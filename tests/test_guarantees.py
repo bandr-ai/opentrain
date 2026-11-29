@@ -190,6 +190,37 @@ def test_a_baseline_where_the_model_never_ran_is_not_kept(tmp_path):
     assert ev.scores_for("frontier:claude") is None
 
 
+def test_a_model_that_runs_out_of_steps_scores_zero_instead_of_breaking_the_eval(tmp_path, capfd):
+    """A small model that loops until the step limit failed the task; the endpoint was fine."""
+    state = tmp_path / "s"
+    repo = tmp_path / "r"
+    repo.mkdir()
+    git(repo, "init", "-q", "-b", "main")
+    git(repo, "config", "user.email", "t@e.com")
+    git(repo, "config", "user.name", "t")
+    (repo / "a").write_text("x")
+    git(repo, "add", ".")
+    git(repo, "commit", "-qm", "base", when=T0)
+    base = git(repo, "rev-parse", "HEAD")
+    t = Task("h", "x", str(repo), base, base, "false", created_at="2026-11-01T00:00:00+00:00")
+    f = tmp_path / "b" / "h"
+    f.mkdir(parents=True)
+    (f / "task.toml").write_text(task_toml(t))
+    (f / "instruction.md").write_text("x")
+    HeldoutStore(state).add(f, Controls(True, False))
+
+    class Loops:
+        name = "base:tiny"
+
+        def attempt(self, instruction, ws, *, task_id, timeout):
+            return Attempt(task_id=task_id, model="tiny", passed=None, seconds=1.0,
+                           error="stopped after 60 steps without finishing")
+
+    scores = Evaluator(state, 3).baseline(Loops(), "base:tiny")
+    assert [s.passed for s in scores] == [False]
+    assert "h: stopped after 60 steps without finishing" in capfd.readouterr().err
+
+
 # ------------------------------------------------------------------ verifier
 
 

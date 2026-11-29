@@ -17,6 +17,7 @@ from __future__ import annotations
 import json
 import re
 import statistics
+import sys
 from dataclasses import asdict
 from pathlib import Path
 from typing import Any
@@ -36,6 +37,23 @@ class EvalBroken(RuntimeError):
 
 class EvalCapReached(RuntimeError):
     pass
+
+
+OUT_OF_ROOM = ("timed out after", "stopped after", "error_max_turns")
+"""Errors that are the model's own failure (it ran out of time or steps without finishing): the
+attempt is a fail, and says nothing about whether the model was reachable."""
+
+
+def infra_error(error: str | None) -> bool:
+    return bool(error) and not error.startswith(OUT_OF_ROOM)
+
+
+def _why(task_id: str, error: str) -> str:
+    """One line for the job log. Out-of-room errors keep only their head (a runner may append the
+    model's last words, which could echo the held-out task); infrastructure errors keep their
+    detail (an HTTP status, a crash), which comes from the endpoint or the runner, not the task."""
+    msg = error.split(":", 1)[0] if not infra_error(error) else error[:300]
+    return f"{task_id}: {msg}"
 
 
 def summarise(scores: list[Score]) -> dict[str, Any]:
@@ -58,13 +76,16 @@ class Evaluator:
         scores, errors = [], 0
         for task in self.heldout:
             att = attempt_task(task, runner, timeout=self.timeout, test_timeout=self.test_timeout)
-            errors += bool(att.error) and not att.passed
+            if att.error and not att.passed:
+                print(_why(task.task_id, att.error), file=sys.stderr, flush=True)
+            errors += infra_error(att.error) and not att.passed
             # The attempt (transcript, patch) is dropped here: only the numbers leave the evaluator.
             tokens = att.tokens_in + att.tokens_out
             scores.append(Score(task.task_id, att.passed is True, round(att.seconds, 3), tokens or None))
         if scores and errors > len(scores) // 2:
-            raise EvalBroken(f"{errors} of {len(scores)} attempts by {runner.name} errored before finishing; "
-                             "check the model is reachable (logged in, endpoint up) and try again")
+            raise EvalBroken(f"{errors} of {len(scores)} attempts by {runner.name} could not reach or run the model "
+                             "(see the job log for each reason); check it is logged in and the endpoint is up, "
+                             "then try again")
         return scores
 
     def requests_used(self, run: Run) -> int:
