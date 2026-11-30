@@ -55,12 +55,15 @@ def artifact_show(ctx, id: str, version: int | None = None) -> Any:
     return {**_out(a), "links": a["links"], "decided": a.get("decision"), "blocks": a["blocks"]}
 
 
-BLOCK = {"type": "object", "description": "One block: {type: text|stats|bars|chart|table|samples|list|callout|html, "
-         "title?, ...}. text: {text}; stats: {items:[{label,value,note?,tone?}]}; bars: {items:[{label,value,max?,"
-         "note?,tone?}]}; chart: {kind: line|bar, series:[{name, points:[[x,y],..]}], unit?, x_label?, y_label?, "
-         "note?, max?, zero?}; table: {columns, rows}; samples: {items:[{title?,left_label,left,right_label,right}]}; "
-         "list: {items:[..]}; callout: {tone: good|warn|bad|info, title?, text}; html: {html} (static HTML and CSS, "
-         "no scripts or outside files). tone is good|warn|bad|info."}
+BLOCK = {"type": "object", "description": "One block: {type: flow|funnel|stats|bars|chart|table|samples|text|list|"
+         "callout|html, title?, ...}. flow: {steps:[{label, note?, cost?, time?, state?: done|running|todo|skip}]} "
+         "(a plan or a process, step by step); funnel: {items:[{label, value, note?}]} (counts that narrow, largest "
+         "first); stats: {items:[{label,value,note?,tone?}]}; bars: {items:[{label,value,max?,note?,tone?}]}; chart: "
+         "{kind: line|bar, series:[{name, points:[[x,y],..]}], unit?, x_label?, y_label?, note?, max?, zero?}; "
+         "table: {columns, rows}; samples: {items:[{title?,left_label,left,right_label,right}]}; text: {text}; list: "
+         "{items:[..]}; callout: {tone: good|warn|bad|info, title?, text}; html: {html} (static HTML and CSS, no "
+         "scripts or outside files). tone is good|warn|bad|info. A page is mostly pictures: summary at most 30 "
+         "words, each text or callout at most 50, all prose at most 140, two callouts at most."}
 
 
 def tools() -> list[Tool]:

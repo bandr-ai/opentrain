@@ -43,13 +43,22 @@ BLOCKS = {
     "stats": ("items",),
     "bars": ("items",),
     "chart": ("series",),
+    "flow": ("steps",),
+    "funnel": ("items",),
     "table": ("columns", "rows"),
     "samples": ("items",),
     "list": ("items",),
     "callout": ("text",),
     "html": ("html",),
 }
-LISTS = {"stats": "items", "bars": "items", "table": "rows", "samples": "items", "list": "items", "chart": "series"}
+LISTS = {"stats": "items", "bars": "items", "table": "rows", "samples": "items", "list": "items", "chart": "series",
+         "flow": "steps", "funnel": "items"}
+VISUAL = ("stats", "bars", "chart", "flow", "funnel", "table", "samples", "html")
+# A page is mostly pictures. The agent's own words on it stay within these limits.
+MAX_SUMMARY_WORDS = 30
+MAX_TEXT_WORDS = 50        # one text or callout block
+MAX_PAGE_WORDS = 140       # all text, callouts and list items together
+MAX_CALLOUTS = 2
 MAX_HTML = 200_000
 BUILTIN = ("data_card", "eval_comparison")
 MAX_BYTES = 2_000_000
@@ -107,6 +116,39 @@ def check_blocks(blocks: Any) -> list[dict[str, Any]]:
     return blocks
 
 
+def _words(v: Any) -> int:
+    return len(str(v or "").split())
+
+
+def check_brief(summary: str, blocks: list[dict[str, Any]]) -> None:
+    """An agent's page shows its point in pictures; its words are few. Refuse a page that is an essay."""
+    if _words(summary) > MAX_SUMMARY_WORDS:
+        raise ArtifactError(f"summary is {_words(summary)} words; keep it to {MAX_SUMMARY_WORDS}: the one answer the "
+                            "page gives")
+    if not any(b.get("type") in VISUAL for b in blocks):
+        raise ArtifactError("a page needs at least one picture: stats, bars, chart, flow (steps of a plan), funnel "
+                            "(counts that narrow), table or samples. Show the point; do not write it")
+    total, callouts = 0, 0
+    for i, b in enumerate(blocks):
+        t = b.get("type")
+        if t in ("text", "callout"):
+            n = _words(b.get("text")) + _words(b.get("title"))
+            if n > MAX_TEXT_WORDS:
+                raise ArtifactError(f"block {i} ({t}) is {n} words; at most {MAX_TEXT_WORDS}. Turn the rest into a "
+                                    "stats, bars, flow or funnel block, or drop it")
+            total += n
+            callouts += t == "callout"
+        elif t == "list":
+            total += sum(_words(x) for x in b.get("items") or [])
+        elif t == "flow":
+            total += sum(_words((s or {}).get("note")) for s in b.get("steps") or [] if isinstance(s, dict))
+    if callouts > MAX_CALLOUTS:
+        raise ArtifactError(f"{callouts} callouts; at most {MAX_CALLOUTS}, for what needs attention before deciding")
+    if total > MAX_PAGE_WORDS:
+        raise ArtifactError(f"the page has {total} words of prose; at most {MAX_PAGE_WORDS}. Say less: let the "
+                            "stats, charts and flow carry it, and keep the detail for when they ask")
+
+
 def _decision(d: Any) -> dict[str, Any] | None:
     if d is None:
         return None
@@ -155,6 +197,8 @@ def save(state: Path, *, kind: str, title: str, blocks: list[dict[str, Any]], su
     art = {"id": aid, "kind": kind, "title": str(title).strip()[:200], "summary": str(summary)[:2000],
            "version": (prev["version"] + 1) if prev else 1, "created": _now(), "source": source,
            "blocks": check_blocks(blocks), "decision": _decision(decision), "links": links}
+    if source == "agent":
+        check_brief(art["summary"], art["blocks"])
     if session_id:
         art["session_id"] = session_id
     if len(json.dumps(art, default=str)) > MAX_BYTES:
@@ -265,47 +309,24 @@ def data_card(state: Path, *, id: str = "data-card") -> dict[str, Any]:
     coding = [r for r in index if r.get("edits")]
     ends = [(e.get("meta") or {}).get("outcome") or {} for e in examples]
     well = sum(1 for o in ends if o.get("ended_well", True))
-    lengths = sorted(len(json.dumps(e.get("messages", []))) // 4 for e in examples)
-    tool_names = Counter(c["function"]["name"] for e in examples for m in e.get("messages", [])
-                         if m.get("tool_calls") for c in m["tool_calls"])
     by_agent = Counter(r["agent"] for r in index)
     # one row per repo by name: several checkouts or worktrees of one repo are the same repo
     by_repo = Counter(Path(r["repo"]).name if r.get("repo") else "(no repo)" for r in coding)
-    why = Counter(k for o in ends for k, bad in (("pushback after", o.get("pushback")),
-                                                 ("stopped", o.get("interrupted")),
-                                                 ("check failing at the end", o.get("checks") is False)) if bad)
     mom = Counter(m.get("kind") for m in moments)
-    pct = lambda q: lengths[min(len(lengths) - 1, int(len(lengths) * q))] if lengths else 0  # noqa: E731
-    top = max(by_agent.values()) if by_agent else 1
+    tasks = heldout = 0
+    try:
+        from .tasks import HeldoutStore, Store
+        tasks, heldout = len(Store(state).ids()), len(HeldoutStore(state).ids())
+    except Exception:  # no task store yet
+        pass
     blocks: list[dict[str, Any]] = [
         {"type": "stats", "items": [
-            {"label": "work sessions", "value": len(index), "note": f"from {len(by_agent)} agent(s)"},
-            {"label": "changed code", "value": len(coding), "note": f"in {len([r for r in by_repo if r != '(no repo)'])} repos"},
-            {"label": "requests to train on", "value": well, "tone": "good",
-             "note": f"of {len(examples)}: the ones that ended well"},
-            {"label": "tokens per request", "value": f"{pct(0.5):,}", "note": f"median; 90% under {pct(0.9):,}"}]},
-        *([{"type": "callout", "tone": "warn", "title": f"{by_repo['(no repo)']} of {len(coding)} sessions that "
-                                                         "changed code have no repo",
-            "text": "Their changes cannot be checked against a commit, so they can teach the model but cannot "
-                    "become test tasks."}] if by_repo.get("(no repo)", 0) * 3 >= max(len(coding), 1) else []),
-        {"type": "bars", "title": "Where the sessions came from",
-         "items": [{"label": AGENTS.get(a, a), "value": n, "max": top} for a, n in by_agent.most_common()]},
-        {"type": "bars", "title": "Repos with code changes (sessions)",
-         "items": [{"label": r, "value": n, "max": max(by_repo.values())}
-                   for r, n in by_repo.most_common(12)]},
-        {"type": "bars", "title": "Requests left out, and why",
-         "items": [{"label": k, "value": n, "max": max(len(examples), 1)} for k, n in why.most_common()]
-         or [{"label": "none left out", "value": 0, "max": 1}]},
-        {"type": "bars", "title": "What the model learns to do (tool calls)",
-         "items": [{"label": k, "value": n, "max": max(tool_names.values())} for k, n in tool_names.most_common()]},
-        {"type": "bars", "title": "Worth a closer look (moments)",
-         "items": [{"label": MOMENTS.get(k, k), "value": n, "max": max(mom.values())} for k, n in mom.most_common()]
-         or [{"label": "none found", "value": 0, "max": 1}]},
-        {"type": "text", "text": "**How it is cleaned.** Credentials are scrubbed. Commands are written from the repo "
-                                 "root and your home folder as `~`, so the model does not learn this machine's "
-                                 "folders. Only the agent's turns are trained; your prompts and tool output are "
-                                 "context. A request is trained when it changed code and ended well: no pushback "
-                                 "after it, not stopped, no check failing at the end."},
+            {"label": "sessions read", "value": len(index),
+             "note": ", ".join(f"{n} {AGENTS.get(a, a)}" for a, n in by_agent.most_common())},
+            {"label": "requests to learn from", "value": well, "tone": "good", "note": f"of {len(examples)}; the rest ended badly"},
+            {"label": "tasks to test on", "value": tasks + heldout, "note": f"{heldout} kept back for the final score"}]},
+        {"type": "bars", "title": "Where the work happened",
+         "items": [{"label": r, "value": n, "max": max(by_repo.values())} for r, n in by_repo.most_common(6)]},
     ]
     themes = []
     try:
@@ -313,25 +334,19 @@ def data_card(state: Path, *, id: str = "data-card") -> dict[str, Any]:
     except (OSError, ValueError):
         pass
     if themes:
-        blocks.append({"type": "table", "title": "What went wrong, read from the moments",
-                       "columns": ["theme", "sessions", "training fixes it?", "the fix", "moments cited"],
-                       "rows": [[t.get("name", ""), t.get("sessions", t.get("count", "")),
-                                 "yes" + (" (chosen)" if t.get("chosen") else "") if t.get("trainable", True)
-                                 else "no: a rule", str(t.get("fix", ""))[:200],
-                                 len(t.get("evidence") or [])] for t in themes]})
-    sample = next((e for e in examples if ((e.get("meta") or {}).get("outcome") or {}).get("ended_well", True)), None)
-    if sample:
-        msgs = sample["messages"]
-        user = next((m["content"] for m in msgs if m["role"] == "user"), "")
-        calls = [c["function"] for m in msgs if m.get("tool_calls") for c in m["tool_calls"]]
-        steps = "\n".join(f"{c['name']} {_short(c['arguments'])}" for c in calls[:12])
-        blocks.append({"type": "samples", "items": [{"title": "One training example", "left_label": "your request",
-                                                     "left": user[:1500], "right_label": "what the model learns to do",
-                                                     "right": steps[:3000]}]})
+        blocks.append({"type": "bars", "title": "What went wrong (sessions)", "items": [
+            {"label": t.get("name", ""), "value": t.get("sessions", t.get("count", 0)) or 0,
+             "tone": "info" if t.get("trainable", True) else "warn",
+             "note": "" if t.get("trainable", True) else "  · a setting fixes it"} for t in themes]})
+    elif mom:
+        blocks.append({"type": "bars", "title": "Worth a closer look",
+                       "items": [{"label": MOMENTS.get(k, k), "value": n, "max": max(mom.values())} for k, n in mom.most_common(5)]})
+    if heldout and heldout < 50:
+        blocks.append({"type": "callout", "tone": "warn", "title": f"{heldout} test tasks is too few",
+                       "text": "One task more or less right is luck at this size. Mine more before trusting a score."})
     return save(state, kind="data_card", id=id, source="opentrain",
-                title=f"Your coding data: {well} requests to train on",
-                summary=f"{len(index)} sessions from {', '.join(AGENTS.get(a, a) for a in by_agent)}; "
-                        f"{len(coding)} changed code; {well} of {len(examples)} requests ended well and are trained.",
+                title=f"Your coding data: {well} requests to learn from",
+                summary=f"{len(index)} sessions read; {well} requests to learn from; {tasks + heldout} tasks to test on.",
                 blocks=blocks)
 
 

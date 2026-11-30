@@ -165,9 +165,9 @@ def test_a_plans_go_ahead_grants_the_whole_run(live):
     props = project.services["proposals"]
     d = {"question": "Run this plan?", "options": ["Run it", "Not now"],
          "approves": {"needs": ["spend", "upload", "job.start"], "cost_usd": 0.65}}
-    a = art.save(project.state, kind="recipe_plan", title="Plan", blocks=[{"type": "text", "text": "x"}],
+    a = art.save(project.state, kind="recipe_plan", title="Plan", blocks=[{"type": "text", "text": "x"}, {"type": "stats", "items": [{"label": "tasks", "value": 6}]}],
                  decision=d, session_id=s["id"])
-    b = art.save(project.state, kind="recipe_plan", title="Plan", blocks=[{"type": "text", "text": "x"}],
+    b = art.save(project.state, kind="recipe_plan", title="Plan", blocks=[{"type": "text", "text": "x"}, {"type": "stats", "items": [{"label": "tasks", "value": 6}]}],
                  decision=d, session_id=s["id"])
 
     c.post(f"/api/artifacts/{b['id']}/decide", {"option": "Not now"})
@@ -192,7 +192,7 @@ def test_the_app_learns_when_it_runs_old_code(live, monkeypatch):
 
 
 def test_a_decision_is_not_made_on_an_older_version(tmp_path):
-    blocks = [{"type": "text", "text": "x"}]
+    blocks = [{"type": "text", "text": "x"}, {"type": "stats", "items": [{"label": "tasks", "value": 6}]}]
     d = {"question": "Run this plan?", "options": ["Run it", "Not now"]}
     a = art.save(tmp_path, kind="recipe_plan", title="Plan", blocks=blocks, decision=d)
     art.save(tmp_path, kind="recipe_plan", title="Plan v2", blocks=blocks, decision=d, id=a["id"])

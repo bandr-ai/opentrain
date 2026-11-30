@@ -337,15 +337,15 @@ function MessageView({ m, jobById }: { m: Message; jobById: Record<string, Job> 
   const text = (ps: Part[]) => ps.filter((p) => p.type === "text").map((p) => p.text || "").join("\n");
   if (m.role === "user") return <div className="msg-user">{text(m.parts)}</div>;
   if (m.role === "synthetic") {
-    const t = text(m.parts);
-    const [first, ...rest] = t.split("\n");
-    return <div className="msg-synth"><b>{first}</b>{rest.length ? "\n" + rest.join("\n") : ""}</div>;
+    return <SynthLine text={text(m.parts)} />;
   }
   if (m.role === "compaction") return <div className="msg-synth">Earlier messages were summarised to save context.</div>;
   const took = m.time?.completed && m.time?.created ? m.time.completed - m.time.created : null;
   return (
     <div className="msg-ai">
-      {m.parts.map((p) => {
+      {groupSteps(m.parts).map((g) => {
+        if (Array.isArray(g)) return <Steps key={g[0].id} parts={g} />;
+        const p = g;
         if (p.type === "text") return p.text ? <Markdown key={p.id} text={p.text} /> : null;
         if (p.type === "reasoning") return p.text ? <Reasoning key={p.id} text={p.text} /> : null;
         if (p.type === "tool" && p.tool) {
@@ -371,6 +371,56 @@ function MessageView({ m, jobById }: { m: Message; jobById: Record<string, Job> 
           {m.error && m.finish !== "interrupted" && <span className="err">{m.error}</span>}
         </div>
       )}
+    </div>
+  );
+}
+
+/** A routine step: done, quick, no page, no job, nothing asked. These fold into one line. */
+function quiet(p: Part): boolean {
+  const t = p.tool;
+  if (p.type !== "tool" || !t) return false;
+  if (t.name === "propose" || t.name === "question" || artifactIdOf(t) || t.metadata?.job_id) return false;
+  return t.state === "completed";
+}
+
+/** Runs of routine steps become one group; everything else stays as it is. */
+function groupSteps(parts: Part[]): (Part | Part[])[] {
+  const out: (Part | Part[])[] = [];
+  for (const p of parts) {
+    if (p.type === "tool" && p.tool && quiet(p)) {
+      const last = out[out.length - 1];
+      if (Array.isArray(last)) last.push(p); else out.push([p]);
+    } else if (!(p.type === "text" && !p.text)) {
+      out.push(p);
+    }
+  }
+  return out;
+}
+
+function Steps({ parts }: { parts: Part[] }) {
+  const [open, setOpen] = useState(false);
+  const names = Array.from(new Set(parts.map((p) => TOOL_LABELS[p.tool!.name] || p.tool!.name.replace(/_/g, " "))));
+  return (
+    <div className="steps">
+      <button className="steps-line" onClick={() => setOpen(!open)} aria-expanded={open}>
+        <span className="steps-caret">{open ? "▾" : "▸"}</span>
+        {parts.length} step{parts.length > 1 ? "s" : ""}
+        <span className="faint"> · {names.slice(0, 4).join(", ")}{names.length > 4 ? "…" : ""}</span>
+      </button>
+      {open && <div className="steps-list">{parts.map((p) => <ToolView key={p.id} tool={p.tool!} />)}</div>}
+    </div>
+  );
+}
+
+/** A note from the harness (a job ended): one line, the rest on click. */
+function SynthLine({ text: t }: { text: string }) {
+  const [open, setOpen] = useState(false);
+  const [first, ...rest] = t.split("\n");
+  const head = first.replace(/\s*job_[A-Za-z0-9]+\s*/g, " ").replace(/\(\w+: /, "(").trim();
+  return (
+    <div className={`msg-synth ${rest.length ? "click" : ""}`} onClick={() => rest.length && setOpen(!open)}>
+      <span>{head}</span>{rest.length > 0 && !open && <span className="faint"> · more</span>}
+      {open && <div className="synth-more">{rest.join("\n")}</div>}
     </div>
   );
 }

@@ -111,6 +111,22 @@ ul{margin:0;padding-left:20px;display:flex;flex-direction:column;gap:6px;max-wid
 .decision .opt.on{border-color:var(--ink);font-weight:600}
 .custom{min-width:0}
 footer{font-size:12.5px;color:var(--faint)}
+.flow{list-style:none;margin:0;padding:0;display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:10px;counter-reset:f}
+.fs{position:relative;display:flex;flex-direction:column;gap:4px;padding:12px 14px;border:1px solid var(--line);border-radius:10px;background:var(--raised);min-width:0}
+.fs b{font:600 14px/1.3 var(--display)}
+.fs-n{font:600 11px/1 var(--text);color:var(--faint)}
+.fs-note{font-size:13px;color:var(--muted);line-height:1.4}
+.fs-meta{margin-top:auto;padding-top:6px;font-size:12.5px;color:var(--ink);font-variant-numeric:tabular-nums}
+.fs.done{border-color:var(--good)}.fs.done .fs-n{color:var(--good)}
+.fs.running{border-color:var(--warn);box-shadow:0 0 0 1px var(--warn) inset}
+.fs.skip{opacity:.55}
+.funnel{display:grid;gap:10px}
+.fu-row{display:grid;grid-template-columns:minmax(120px,30%) 1fr auto;gap:4px 14px;align-items:center;font-size:14px}
+.fu-track{height:14px;background:var(--soft);border-radius:4px;overflow:hidden}
+.fu-fill{height:100%;background:var(--c1);border-radius:4px}
+.fu-v{font:650 15px/1 var(--display);font-variant-numeric:tabular-nums;text-align:right}
+.fu-note{grid-column:2/-1;font-size:12.5px;color:var(--muted);margin-top:-2px}
+.fu-row.zero .fu-v{color:var(--bad)}
 @media (max-width:640px){h1{font-size:25px}.pair{grid-template-columns:1fr}.bars{grid-template-columns:minmax(90px,38%) 1fr auto}}
 @media print{.scroll{overflow:visible}}
 """
@@ -350,6 +366,30 @@ def block(b: dict[str, Any]) -> str:
         return f'<section>{head}<div class="bars">{"".join(rows)}</div></section>'
     if t == "chart":
         return f"<section>{head}{chart_svg(b)}</section>"
+    if t == "flow":
+        steps = [x for x in b.get("steps") or [] if isinstance(x, dict)]
+        boxes = []
+        for i, st in enumerate(steps):
+            state = st.get("state") if st.get("state") in ("done", "running", "todo", "skip") else "todo"
+            meta = " · ".join(esc(st[k]) for k in ("cost", "time") if st.get(k))
+            boxes.append(
+                f'<li class="fs {state}"><span class="fs-n">{i + 1}</span><b>{esc(st.get("label"))}</b>'
+                + (f'<span class="fs-note">{inline(st["note"])}</span>' if st.get("note") else "")
+                + (f'<span class="fs-meta">{meta}</span>' if meta else "") + "</li>")
+        return f'<section>{head}<ol class="flow">{"".join(boxes)}</ol></section>'
+    if t == "funnel":
+        items = [x for x in b.get("items") or [] if isinstance(x, dict)]
+        top = max([_num(x.get("value")) or 0 for x in items] + [1])
+        rows = []
+        for x in items:
+            v = _num(x.get("value")) or 0
+            w = max(2.0, v / top * 100) if v else 0
+            rows.append(f'<div class="fu-row{" zero" if not v else ""}"><span class="fu-l">{esc(x.get("label"))}</span>'
+                        f'<div class="fu-track"><div class="fu-fill" style="width:{w:.1f}%"></div></div>'
+                        f'<span class="fu-v">{esc(x.get("value"))}</span>'
+                        + (f'<span class="fu-note">{inline(x["note"])}</span>' if x.get("note") else "") + "</div>")
+        return f'<section>{head}<div class="funnel">{"".join(rows)}</div></section>'
+
     if t == "table":
         cols = b.get("columns") or []
         rows = b.get("rows") or []

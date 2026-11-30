@@ -757,3 +757,11 @@ tr.g-open td { background: var(--sunken); }
 .home > .now-card { max-width: 760px; width: 100%; justify-self: center; }
 .home-sec { max-width: 760px; width: 100%; justify-self: center; }
 .home-status { text-wrap: balance; }
+
+/* routine steps fold into one line; harness notes are one line */
+.steps-line { border: 0; background: none; padding: 2px 0; color: var(--muted); font: inherit; font-size: var(--fs-s); cursor: pointer; display: inline-flex; gap: 6px; align-items: baseline; }
+.steps-line:hover { color: var(--text); }
+.steps-caret { width: 10px; color: var(--faint); }
+.steps-list { display: grid; gap: 4px; margin: 6px 0 0 16px; }
+.msg-synth.click { cursor: pointer; }
+.synth-more { margin-top: 6px; white-space: pre-wrap; color: var(--muted); }

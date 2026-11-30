@@ -8,6 +8,14 @@ description: How to make an artifact page that someone can decide from in a minu
 An artifact is a page the person decides from. They open it, read the top, glance at the
 evidence and click one option. Make every page for that minute.
 
+## Pictures, not prose
+
+The page explains with pictures; words only label them. The server refuses a page over the limits:
+summary 30 words, one text or callout block 50 words, all prose 140 words, two callouts. A plan is a
+`flow` (one box per step, with its cost and time). Counts that narrow (sessions, then requests, then
+tasks) are a `funnel`. Comparisons are `bars` or a `chart`. If you are writing a paragraph, ask which
+picture would say it, and draw that instead.
+
 ## Order of the page
 
 1. **Title**: what it is, in their words. "Qwen3.5-0.8B on your 6 held-out tasks", not
@@ -27,7 +35,13 @@ The decision goes in `decision`, not in the page: the app shows it as buttons un
 
 ## Blocks
 
-- `text`: short paragraphs. `**bold**`, `` `code` `` and `[links](https://...)` work.
+- `flow`: `steps: [{label, note?, cost?, time?, state?}]`, one box per step in order; `state` is
+  `done`, `running`, `todo` or `skip`. Labels are a few words ("Score the base"), notes one short
+  line, `cost` and `time` the step's own ("~$0.40", "15 min").
+- `funnel`: `items: [{label, value, note?}]`, largest first, each a subset of the one above
+  (sessions read → changed code → requests to learn from → tasks). A zero shows red.
+- `text`: one or two short sentences, only what no picture can show. `**bold**`, `` `code` `` and
+  `[links](https://...)` work.
 - `stats`: `items: [{label, value, note?, tone?}]`. Labels are a few words. Values are the
   number itself ("31%", "$0.42", "1,206"), not a sentence.
 - `bars`: `items: [{label, value, max?, note?, tone?}]` for a ranked count (repos, tool calls,
