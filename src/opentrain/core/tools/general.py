@@ -232,7 +232,8 @@ async def _question(ctx: ToolContext, questions: list[dict[str, Any]]) -> ToolRe
         it = iter(t.answers)
         answers = [[q["default"]] if q.get("default") else next(it, []) for q in questions]
         lines = [f"Q: {q.get('question')}\nA: {', '.join(a)}" for q, a in zip(questions, answers)]
-        lines.append(f"Nobody answered within {answer_window() / 60:.0f} minutes, so your recommended answer was "
+        mins = round(answer_window() / 60) or 1
+        lines.append(f"Nobody answered within {mins} minute{'s' * (mins != 1)}, so your recommended answer was "
                      "taken. Go on with it, say in one line that you did, and change course if the person later "
                      "says otherwise. Do not ask the same thing again.")
         return ToolResult("\n\n".join(lines), title="went with the recommendation",

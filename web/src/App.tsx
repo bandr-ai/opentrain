@@ -2,7 +2,7 @@ import { createContext, useCallback, useContext, useEffect, useMemo, useState } 
 import { api, Board, events, Job, ModelRow, Session, Status } from "./api";
 import RunMap from "./pages/RunMap";
 import Now from "./pages/Now";
-import { money, throttle, Toasts } from "./ui";
+import { Boundary, money, throttle, Toasts } from "./ui";
 import { AgentPanel } from "./pages/Agent";
 import BoardPage, { DropZone } from "./pages/Board";
 import GridPage from "./pages/Grid";
@@ -265,9 +265,9 @@ export default function App() {
           </button>
         </nav>
         <div className={`workspace show-${pane}`}>
-          <RunMap selected={selected} />
-          <main className="main">{main}</main>
-          <AgentPanel />
+          <Boundary resetKey="map"><RunMap selected={selected} /></Boundary>
+          <main className="main"><Boundary resetKey={`${route.page}/${route.arg || ""}`}>{main}</Boundary></main>
+          <Boundary resetKey="agent"><AgentPanel /></Boundary>
         </div>
       </div>
       <DropZone />

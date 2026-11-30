@@ -48,12 +48,18 @@ export default function Now() {
     const d = e.data || {};
     if (e.type.startsWith("job.")) loadTraces();
     if (e.type.startsWith("question.") || e.type.startsWith("proposal.")) loadAsks();
-    if ((e.type === "part.created" || e.type === "part.updated") && d.session_id === sid && d.tool) {
+    if ((e.type === "part.created" || e.type === "part.updated") && d.tool) {
+      // an update carries only what changed: merge it into the step it belongs to
       setSteps((ss) => {
-        const st = toStep(d.id, d.tool, e.time);
         const i = ss.findIndex((x) => x.id === d.id);
-        if (i >= 0) { const n = [...ss]; n[i] = { ...ss[i], ...st, at: ss[i].at }; return n; }
-        return [...ss, st].slice(-8);
+        if (i >= 0) {
+          const n = [...ss];
+          n[i] = { ...ss[i], state: d.tool.error ? "error" : d.tool.state || ss[i].state,
+            title: d.tool.name || d.tool.title ? toStep(d.id, { ...d.tool, name: d.tool.name || ss[i].name }).title : ss[i].title };
+          return n;
+        }
+        if (d.session_id !== sid || !d.tool.name) return ss;
+        return [...ss, toStep(d.id, d.tool, e.time)].slice(-8);
       });
     }
   }), [sid, loadTraces, loadAsks]);
@@ -144,10 +150,11 @@ export default function Now() {
   );
 }
 
-function toStep(id: string, tool: { name: string; state: string; title?: string; error?: string }, at?: number): Step {
-  const verb = VERB[tool.name] || tool.name.replace(/_/g, " ");
+function toStep(id: string, tool: { name?: string; state?: string; title?: string; error?: string }, at?: number): Step {
+  const name = tool.name || "step";
+  const verb = VERB[name] || name.replace(/_/g, " ");
   const detail = tool.title && tool.title !== tool.name ? `: ${tool.title}` : "";
-  return { id, name: tool.name, title: `${verb}${detail}`.slice(0, 140), state: tool.error ? "error" : tool.state, at: at || Date.now() / 1000 };
+  return { id, name, title: `${verb}${detail}`.slice(0, 140), state: tool.error ? "error" : tool.state || "pending", at: at || Date.now() / 1000 };
 }
 
 function deadlineText(deadline: number) {

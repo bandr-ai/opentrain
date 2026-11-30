@@ -1,4 +1,4 @@
-import { ReactNode, useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
+import { Component, ReactNode, useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import DOMPurify from "dompurify";
 import { marked } from "marked";
 
@@ -193,4 +193,28 @@ export function throttle(fn: () => void, ms: number) {
       fn();
     }, ms);
   };
+}
+
+
+/** A view that throws shows what broke and a way back, instead of blanking the whole app. */
+export class Boundary extends Component<{ children: ReactNode; resetKey?: string }, { error: Error | null; key?: string }> {
+  state: { error: Error | null; key?: string } = { error: null, key: this.props.resetKey };
+  static getDerivedStateFromError(error: Error) { return { error }; }
+  static getDerivedStateFromProps(p: { resetKey?: string }, s: { error: Error | null; key?: string }) {
+    return p.resetKey !== s.key ? { error: null, key: p.resetKey } : null;
+  }
+  componentDidCatch(error: Error) { console.error("view failed:", error); }
+  render() {
+    if (!this.state.error) return this.props.children;
+    return (
+      <div className="card card-pad" style={{ margin: 24 }}>
+        <b>This view hit an error.</b>
+        <p className="small faint">{String(this.state.error.message || this.state.error)}</p>
+        <div className="row">
+          <button className="btn sm" onClick={() => this.setState({ error: null })}>Try again</button>
+          <button className="btn sm ghost" onClick={() => window.location.reload()}>Reload the page</button>
+        </div>
+      </div>
+    );
+  }
 }
