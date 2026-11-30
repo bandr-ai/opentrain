@@ -9,7 +9,7 @@ import { RunningNow } from "./Live";
 // Nothing else: the details live in the chats and the pages the agent makes.
 
 const STARTERS: [string, string][] = [
-  ["A small model that does my coding", "Make me a small model that does my coding work, from my coding-agent traces on this machine and the repos they touched. Show me what you find first."],
+  ["Build my own coding model", "Build my own coding model from my coding history: score the base model on my own sealed tasks, post-train it with SFT and RL, then score it again on the same tasks."],
   ["Fix what my coding agent gets wrong", "Look through my coding-agent traces, tell me what keeps going wrong, and train a small model that gets it right."],
   ["Where do things stand?", "In a few lines: what data, tasks and models this project has, what was tried, and the best next step."],
 ];
