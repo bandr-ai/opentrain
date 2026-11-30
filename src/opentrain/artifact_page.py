@@ -20,24 +20,24 @@ APP_ASSETS = Path(__file__).resolve().parent / "web" / "app" / "assets"
 # dark system setting, and for an explicit choice either way (the app passes ?theme=).
 CSS = """
 :root{
-  --bg:#fbfbf8;--ink:#1c1c1a;--muted:#5f5f58;--faint:#8d8d84;--line:#e4e4dd;--soft:#f3f3ee;--raised:#ffffff;
-  --good:#187a3c;--bad:#c42b2b;--warn:#9a5208;--info:#1f5fc4;
+  --bg:#f5f6f8;--ink:#0e1116;--muted:#566070;--faint:#8a92a0;--line:#e5e7ec;--soft:#eef0f3;--raised:#ffffff;
+  --good:#15803d;--bad:#dc2626;--warn:#b45309;--info:#3d5afe;
   --good-bg:#e9f4ec;--bad-bg:#fbeceb;--warn-bg:#f9f0e4;--info-bg:#eaf0fa;
-  --c1:#2b64b0;--c2:#d0782a;--c3:#3a8a57;--c4:#8a58b4;--c5:#b8475d;
+  --c1:#3d5afe;--c2:#d97706;--c3:#15803d;--c4:#8b5cf6;--c5:#db2777;
   --display:"Geist",ui-sans-serif,system-ui,-apple-system,"Segoe UI",sans-serif;
   --text:"Geist",ui-sans-serif,system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;
   --mono:"Geist Mono","JetBrains Mono","SF Mono",ui-monospace,Menlo,Consolas,monospace;
   color-scheme:light}
 @media (prefers-color-scheme:dark){:root:not([data-theme="light"]){
-  --bg:#101112;--ink:#e8e8e3;--muted:#a6a69f;--faint:#77776f;--line:#2a2b2e;--soft:#17181a;--raised:#17181a;
+  --bg:#131417;--ink:#eceef2;--muted:#a2a9b5;--faint:#6d7480;--line:#2c2f35;--soft:#1b1d21;--raised:#1e2024;
   --good:#7fd88f;--bad:#ff8a80;--warn:#f0b45a;--info:#8ab4ff;
   --good-bg:#14261a;--bad-bg:#2c1716;--warn-bg:#2a2114;--info-bg:#152238;
-  --c1:#7aa7ec;--c2:#f0a35e;--c3:#79c993;--c4:#bd95e6;--c5:#ee8aa0;color-scheme:dark}}
+  --c1:#8fa0ff;--c2:#fbbf24;--c3:#4ade80;--c4:#c4b5fd;--c5:#f9a8d4;color-scheme:dark}}
 :root[data-theme="dark"]{
-  --bg:#101112;--ink:#e8e8e3;--muted:#a6a69f;--faint:#77776f;--line:#2a2b2e;--soft:#17181a;--raised:#17181a;
+  --bg:#131417;--ink:#eceef2;--muted:#a2a9b5;--faint:#6d7480;--line:#2c2f35;--soft:#1b1d21;--raised:#1e2024;
   --good:#7fd88f;--bad:#ff8a80;--warn:#f0b45a;--info:#8ab4ff;
   --good-bg:#14261a;--bad-bg:#2c1716;--warn-bg:#2a2114;--info-bg:#152238;
-  --c1:#7aa7ec;--c2:#f0a35e;--c3:#79c993;--c4:#bd95e6;--c5:#ee8aa0;color-scheme:dark}
+  --c1:#8fa0ff;--c2:#fbbf24;--c3:#4ade80;--c4:#c4b5fd;--c5:#f9a8d4;color-scheme:dark}
 *{box-sizing:border-box}
 html{-webkit-text-size-adjust:100%}
 body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.6 var(--text)}

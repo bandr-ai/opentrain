@@ -23,24 +23,24 @@
 /* OpenTrain web: a terminal in a browser tab. One monospace face, a readable size, hairlines, no chrome. */
 
 :root {
-  --bg: #f4f6f3;
-  --panel: #f4f6f3;
+  --bg: #ffffff;
+  --panel: #f5f6f8;
   --raised: #ffffff;
-  --sunken: #eaeee8;
-  --hover: #e6ebe4;
-  --line: #dce1da;
-  --line-strong: #c3cbc1;
-  --text: #1a1d1a;
-  --muted: #5a625b;
-  --faint: #8a928b;
-  --accent: #2f4fd8;
+  --sunken: #f1f2f5;
+  --hover: #eceef2;
+  --line: #e5e7ec;
+  --line-strong: #cfd3db;
+  --text: #0e1116;
+  --muted: #566070;
+  --faint: #8a92a0;
+  --accent: #3d5afe;
   --accent-ink: #ffffff;
-  --link: #2f4fd8;
-  --good: #2e7d4f;
-  --bad: #c4372b;
-  --warn: #a8590b;
-  --info: #2f4fd8;
-  --busy: #b26a00;
+  --link: #3d5afe;
+  --good: #15803d;
+  --bad: #dc2626;
+  --warn: #b45309;
+  --info: #3d5afe;
+  --busy: #d97706;
   --shadow: 0 8px 30px rgba(0, 0, 0, 0.14);
   --sans: "Geist", ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
   --mono: "Geist Mono", "JetBrains Mono", "SF Mono", ui-monospace, Menlo, Consolas, monospace;
@@ -53,48 +53,48 @@
 
 @media (prefers-color-scheme: dark) {
   :root:not([data-theme="light"]) {
-    --bg: #1b1e1c;
-    --panel: #1b1e1c;
-    --raised: #232725;
-    --sunken: #202422;
-    --hover: #2a2f2c;
-    --line: #313632;
-    --line-strong: #454b46;
-    --text: #e7eae6;
-    --muted: #a3aaa4;
-    --faint: #737a74;
-    --accent: #8ea2ff;
-    --accent-ink: #141619;
-    --link: #8ea2ff;
-    --good: #7fcf98;
-    --bad: #ff8a7e;
-    --warn: #f0b45a;
-    --info: #8ea2ff;
-    --busy: #f0b45a;
+    --bg: #17181c;
+    --panel: #131417;
+    --raised: #1e2024;
+    --sunken: #1b1d21;
+    --hover: #25272c;
+    --line: #2c2f35;
+    --line-strong: #40444c;
+    --text: #eceef2;
+    --muted: #a2a9b5;
+    --faint: #6d7480;
+    --accent: #7c8fff;
+    --accent-ink: #0e1116;
+    --link: #8fa0ff;
+    --good: #4ade80;
+    --bad: #f87171;
+    --warn: #fbbf24;
+    --info: #8fa0ff;
+    --busy: #fbbf24;
     --shadow: 0 12px 40px rgba(0, 0, 0, 0.6);
     color-scheme: dark;
   }
 }
 
 :root[data-theme="dark"] {
-  --bg: #1b1e1c;
-  --panel: #1b1e1c;
-  --raised: #232725;
-  --sunken: #202422;
-  --hover: #2a2f2c;
-  --line: #313632;
-  --line-strong: #454b46;
-  --text: #e7eae6;
-  --muted: #a3aaa4;
-  --faint: #737a74;
-  --accent: #8ea2ff;
-  --accent-ink: #141619;
-  --link: #8ea2ff;
-  --good: #7fcf98;
-  --bad: #ff8a7e;
-  --warn: #f0b45a;
-  --info: #8ea2ff;
-  --busy: #f0b45a;
+  --bg: #17181c;
+  --panel: #131417;
+  --raised: #1e2024;
+  --sunken: #1b1d21;
+  --hover: #25272c;
+  --line: #2c2f35;
+  --line-strong: #40444c;
+  --text: #eceef2;
+  --muted: #a2a9b5;
+  --faint: #6d7480;
+  --accent: #7c8fff;
+  --accent-ink: #0e1116;
+  --link: #8fa0ff;
+  --good: #4ade80;
+  --bad: #f87171;
+  --warn: #fbbf24;
+  --info: #8fa0ff;
+  --busy: #fbbf24;
   --shadow: 0 12px 40px rgba(0, 0, 0, 0.6);
   color-scheme: dark;
 }
@@ -795,3 +795,21 @@ tr.g-open td { background: var(--sunken); }
 .steps-line { display: block; width: 100%; }
 .steps-line .faint { margin-left: 4px; }
 .agent-head .dot:not(.busy):not(.waiting) { display: none; }
+
+/* palette pass: the sidebar is the quiet panel, the work area is white; selection is the accent */
+.side { background: var(--panel); border-right: 1px solid var(--line); }
+.workspace .main { border-left: 0; background: var(--bg); }
+.side-chat.on, .side-link.on { background: color-mix(in srgb, var(--accent) 10%, var(--panel)); color: var(--text); }
+.side-new { background: var(--accent); border-color: var(--accent); color: var(--accent-ink); justify-content: center; }
+.side-new:hover { background: var(--accent); opacity: .92; }
+.top { background: var(--panel); }
+.chat-col { background: var(--bg); }
+.panel-col { background: var(--panel); }
+.ptabs button.on { background: var(--bg); border-color: var(--line); }
+.msg-user { background: color-mix(in srgb, var(--accent) 8%, var(--bg)); }
+.home-composer .composer, .chat-col .composer { border-radius: 12px; border-color: var(--line-strong); background: var(--raised); }
+.composer:focus-within { border-color: var(--accent); box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 18%, transparent); }
+.chip:hover { border-color: var(--accent); color: var(--accent); background: transparent; }
+.now-head h1 { color: var(--text); }
+.f-track i, .rm-bar i { background: var(--accent); opacity: 1; }
+.btn { border-radius: 8px; }

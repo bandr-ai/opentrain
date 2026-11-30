@@ -80,6 +80,10 @@ def import_traces(state: Path | None, sources: list[str] | None = None, since: s
 
     progress(None, "reading every agent's logs on this machine")
     traces, unreadable = read_all(sources, since=since)
+    from ...hack import is_opentrain
+
+    own = [t for t in traces if is_opentrain(t)]  # OpenTrain's own claude -p calls and chats: not the person's work
+    traces = [t for t in traces if not is_opentrain(t)]
     one_shot = [t for t in traces if t.one_shot]
     traces = [t for t in traces if not t.one_shot]  # scripts' `claude -p` calls and quick questions: not work
     index, exs, skipped, moms = [], [], Counter(), []
@@ -114,6 +118,7 @@ def import_traces(state: Path | None, sources: list[str] | None = None, since: s
         _write_jsonl(d / "moments.jsonl", moms)
     coding = [r for r in index if r["edits"]]
     return {"traces": len(index), "unreadable": len(unreadable), "one_shot_skipped": len(one_shot),
+            "opentrain_own_skipped": len(own),
             "examples_by_outcome": dict(ended),
             "by_agent": dict(Counter(r["agent"] for r in index)),
             "coding_by_agent": dict(Counter(r["agent"] for r in coding)),
@@ -390,6 +395,32 @@ def students(ctx, tier: str | None = None) -> Any:
                                    "this user's work. A model with empty ready_on needs a trainer connected."}
 
 
+def hack_tracks(ctx, test_share: float = 0.25) -> ToolResult:
+    """Build the two Hack Hour tracks (which files, next command) from the person's traces as datasets."""
+    from ...hack import build, save
+    from ...traces.readers import read_all
+
+    state = ctx.project.state
+
+    def work(job: JobContext) -> Any:
+        job.progress(None, "reading your traces and building the two tracks")
+        traces, _ = read_all(None)
+        built = build(traces, test_share=test_share)
+        saved = save(state, built)
+        return {"sessions": built["sessions"], "opentrain_own_skipped": built["opentrain_own_skipped"],
+                "test_from": built["test_from"], "tracks": saved}
+
+    def summary(r: Any) -> str:
+        t = r["tracks"]
+        return (f"Built 2 tracks from {r['sessions']} sessions (left out {r['opentrain_own_skipped']} of OpenTrain's "
+                f"own logs). hack-files: {t['files']['train']} train, {t['files']['test']} sealed test. hack-command: "
+                f"{t['command']['train']} train, {t['command']['test']} sealed test. Next: baseline the frontier and "
+                "the base model on both (dataset_eval), then train.")
+
+    return _started(_jobs(ctx).start_local(ctx.session_id, "hack", "build your two tracks", work, summarize=summary),
+                    "building tracks")
+
+
 def tools() -> list[Tool]:
     S = schema
     strs = {"type": "array", "items": {"type": "string"}}
@@ -401,6 +432,13 @@ def tools() -> list[Tool]:
         T("traces_scan", "Find every coding agent's logs on this machine (Claude Code, Codex, Cursor, opencode, Gemini "
           "CLI, Cline, Aider, pi, Copilot): where they are and how many. Free, local, reads nothing yet.", S(),
           traces_scan),
+        T("hack_tracks", "Job: turn the person's coding history into the two Hack Hour tracks, as datasets with a "
+          "sealed test split by time and an exact-check grader each: hack-files (given a request, the files it edits; "
+          "scored by F1) and hack-command (given a request and the steps so far, the next workflow command; scored by "
+          "exact match). Leaves out OpenTrain's own logs. Local; nothing is uploaded.",
+          S({"test_share": {"type": "number", "description": "share of rows held out as the sealed test, by time "
+                                                             "(default 0.25)"}}), hack_tracks,
+          permission=lambda a: [("traces.read", "all agents")]),
         T("traces_import", "Job: read the coding-agent logs on this machine (all sources, or `sources`), scrub "
           "credentials, and index them: which repos, which requests changed code, training examples in the trained "
           "model's tool format, and moments where something went wrong. Local; nothing is uploaded.",
