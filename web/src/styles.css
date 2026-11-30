@@ -753,3 +753,7 @@ tr.g-open td { background: var(--sunken); }
 .side > * { min-width: 0; flex-shrink: 0; }
 .side-chats { min-width: 0; }
 .side-chats { grid-template-columns: minmax(0, 1fr); }
+.home-status { margin: 0; color: var(--muted); font-size: var(--fs-s); max-width: 640px; }
+.home > .now-card { max-width: 760px; width: 100%; justify-self: center; }
+.home-sec { max-width: 760px; width: 100%; justify-self: center; }
+.home-status { text-wrap: balance; }

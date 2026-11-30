@@ -1,16 +1,13 @@
 import { useCallback, useEffect, useState } from "react";
 import { api, events, Job, Message, Proposal, Question } from "../api";
 import { useApp } from "../App";
-import { ago, Empty, money, pct, Progress } from "../ui";
+import { ago, money, pct, Progress } from "../ui";
 import { Curve } from "./Board";
 import { Scorecard } from "./Scorecard";
 
 // Live views, so nobody has to ask the agent "how is it going". Everything here updates from server events.
 //   ChatLive       one chat: what it is doing this minute, its jobs with live curves, what waits for you
-//   ProjectGlance  the whole project: what is running, spend, from traces to a model, held-out scores
-
-type TraceView = { sources: { name: string; label: string; count: number; imported: number }[]; imported: number;
-  coding: number; examples: number; repos: { repo: string; traces: number }[] };
+//   RunningNow     jobs running anywhere in the project (shown on Home only while something runs)
 
 type Step = { id: string; name: string; title: string; state: string; at: number };
 
@@ -107,36 +104,16 @@ export function ChatLive({ sid }: { sid: string }) {
   );
 }
 
-/** The whole project at a glance, for the home page. */
-export function ProjectGlance() {
-  const { board, jobs } = useApp();
-  const [traces, setTraces] = useState<TraceView | null>(null);
-  const load = useCallback(() => { api.get<TraceView>("/api/traces").then(setTraces).catch(() => {}); }, []);
-  useEffect(() => { load(); }, [load]);
-  useEffect(() => events.on((e) => { if (e.type.startsWith("job.")) load(); }), [load]);
+/** Jobs running anywhere in the project; nothing at all when nothing runs. */
+export function RunningNow() {
+  const { jobs } = useApp();
   const running = jobs.filter((j) => j.state === "running");
+  if (!running.length) return null;
   return (
-    <div className="now-grid">
-      {running.length > 0 && (
-        <section className="now-card now-wide">
-          <h2><span className="dot busy" /> Running now</h2>
-          {running.map((j) => <JobLive key={j.id} job={j} />)}
-        </section>
-      )}
-      <section className="now-card now-wide">
-        <h2>From your traces to a model</h2>
-        <Funnel traces={traces} coding={board?.coding} versions={board?.versions.length || 0} />
-      </section>
-      <section className="now-card">
-        <h2>Spend</h2>
-        {board ? <Spend b={board.budget} /> : <p className="faint">…</p>}
-      </section>
-      <section className="now-card">
-        <h2>Scores on held-out tasks</h2>
-        {board && board.scoreboard.length ? <Scorecard board={board} /> :
-          <Empty title="No scores yet">The baseline shows up here first, then each trained version beside it.</Empty>}
-      </section>
-    </div>
+    <section className="now-card">
+      <h2><span className="dot busy" /> Running now</h2>
+      {running.map((j) => <JobLive key={j.id} job={j} />)}
+    </section>
   );
 }
 
@@ -207,46 +184,3 @@ function JobLive({ job }: { job: Job }) {
   );
 }
 
-function Spend({ b }: { b: { spent_usd: number; reserved_usd?: number; remaining_usd: number; limit_usd: number; text: string } }) {
-  const lim = b.limit_usd || 1;
-  const spent = Math.min(1, b.spent_usd / lim), held = Math.min(1 - spent, (b.reserved_usd || 0) / lim);
-  return (
-    <div className="now-spend">
-      <div className="now-big">{money(b.spent_usd)} <span className="faint small">of {b.text}</span></div>
-      <div className="meter" role="img" aria-label={`${money(b.spent_usd)} spent of ${money(lim)}`}>
-        <i className="spent" style={{ width: `${spent * 100}%` }} />
-        <i className="held" style={{ width: `${held * 100}%` }} />
-      </div>
-      <div className="faint small">{money(b.remaining_usd)} left{b.reserved_usd ? ` · ${money(b.reserved_usd)} held for running jobs` : ""}</div>
-    </div>
-  );
-}
-
-function Funnel({ traces, coding, versions }: { traces: TraceView | null; coding?: { tasks: number; heldout: number; examples: number }; versions: number }) {
-  if (!traces && !coding) return <p className="faint">…</p>;
-  const found = (traces?.sources || []).reduce((n, s) => n + s.count, 0);
-  const rows: [string, number, string][] = [
-    ["Logs found", found, "every coding agent's logs on this machine"],
-    ["Traces imported", traces?.imported || 0, "read here, credentials scrubbed"],
-    ["Changed code", traces?.coding || 0, "sessions that edited a repo"],
-    ["Training examples", coding?.examples || traces?.examples || 0, "requests that ended well"],
-    ["Verified tasks", coding?.tasks || 0, "each with a check that decides pass or fail"],
-    ["Sealed for proof", coding?.heldout || 0, "never trained on; scores come from these"],
-    ["Models trained", versions, "versions of your model"],
-  ];
-  const max = Math.max(1, ...rows.map((r) => r[1]));
-  return (
-    <div className="funnel">
-      {rows.map(([label, n, hint]) => (
-        <div key={label} className={`f-row ${n === 0 ? "zero" : ""}`} title={hint}>
-          <span className="f-label">{label}</span>
-          <span className="f-track"><i style={{ width: `${Math.max(n ? 1.5 : 0, (n / max) * 100)}%` }} /></span>
-          <span className="f-n">{n.toLocaleString()}</span>
-        </div>
-      ))}
-      {coding && coding.heldout > 0 && coding.heldout < 50 && (
-        <p className="f-note">{coding.heldout} sealed tasks is too few to prove a gain: a difference of one or two is noise. The agent should mine more before claiming anything.</p>
-      )}
-    </div>
-  );
-}
