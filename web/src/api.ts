@@ -9,11 +9,36 @@ export class ApiError extends Error {
   }
 }
 
+// ------------------------------------------------------------------ which project this tab is on
+//
+// `opentrain web` opens `/?directory=<project>`. The tab keeps that project for its whole life and names it
+// on every call, so two tabs on two projects never cross (the server's cookie only remembers the last one).
+
+function readDirectory(): string | null {
+  const fromUrl = new URLSearchParams(window.location.search).get("directory");
+  try {
+    if (fromUrl) sessionStorage.setItem("ot.directory", fromUrl);
+    return fromUrl || sessionStorage.getItem("ot.directory");
+  } catch {
+    return fromUrl;
+  }
+}
+
+export const directory = readDirectory();
+
+/** A server URL for this tab's project: for links, frames and the event stream, which cannot send headers. */
+export function withDir(url: string): string {
+  if (!directory) return url;
+  return `${url}${url.includes("?") ? "&" : "?"}directory=${encodeURIComponent(directory)}`;
+}
+
 async function call<T>(method: string, path: string, body?: unknown): Promise<T> {
+  const headers: Record<string, string> = body === undefined ? {} : { "Content-Type": "application/json" };
+  if (directory) headers["X-OpenTrain-Directory"] = directory;
   const res = await fetch(path, {
     method,
     credentials: "same-origin",
-    headers: body === undefined ? {} : { "Content-Type": "application/json" },
+    headers,
     body: body === undefined ? undefined : JSON.stringify(body),
   });
   const text = await res.text();
@@ -118,7 +143,8 @@ export type Permission = {
 export type Question = {
   id: string;
   session_id: string;
-  questions: { question: string; options: string[]; multiple?: boolean }[];
+  questions: { question: string; options: string[]; multiple?: boolean; recommended?: string }[];
+  time?: { created?: number; deadline?: number };
 };
 
 export type DatasetSummary = {
@@ -279,6 +305,7 @@ export type Board = {
   gate: Gate | null;
   running: { id: string; kind: string; title: string; progress?: number | null; detail?: string; dataset?: string; target?: string }[];
   proposals: Proposal[];
+  coding?: { tasks: number; heldout: number; examples: number };
 };
 
 export type GridCell = { passed: boolean; score: number; error?: string | null; answer?: string | null; reason?: string | null };
@@ -297,7 +324,7 @@ class EventHub {
   start() {
     if (this.source) return;
     const open = () => {
-      const es = new EventSource("/api/event", { withCredentials: true });
+      const es = new EventSource(withDir("/api/event"), { withCredentials: true });
       this.source = es;
       es.onopen = () => this.setConnected(true);
       es.onerror = () => {
@@ -341,7 +368,7 @@ class EventHub {
   }
 }
 
-const KINDS = ["session", "message", "part", "inbox", "job", "todo", "approval", "question", "permission", "proposal"];
+const KINDS = ["session", "message", "part", "inbox", "job", "todo", "approval", "question", "permission", "proposal", "artifact"];
 const KNOWN_TYPES = [
   "server.connected",
   "part.delta",

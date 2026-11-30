@@ -1,17 +1,21 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useState } from "react";
 import { api, Board, events, Job, ModelRow, Session, Status } from "./api";
+import RunMap from "./pages/RunMap";
+import Now from "./pages/Now";
 import { money, throttle, Toasts } from "./ui";
 import { AgentPanel } from "./pages/Agent";
 import BoardPage, { DropZone } from "./pages/Board";
 import GridPage from "./pages/Grid";
 import { EvalDetail } from "./pages/Evals";
 import Jobs from "./pages/Jobs";
-import Artifacts from "./pages/Artifacts";
+import Artifacts, { Artifact } from "./pages/Artifacts";
 import Settings from "./pages/Settings";
 
 // ------------------------------------------------------------------ routing (hash)
 //
-//   #/            the board, at the stage the loop is on
+// The artifact is the app: it fills the middle, the run map sits on its left and the agent on its right.
+//
+//   #/  #/now     the run, live: what is happening, what it made, what it cost, what waits for you
 //   #/s/<stage>   one stage: goal data grade baseline train prove ship
 //   #/grid/<ds>   every held-out row against every model
 //   #/evals/<id>  one eval · #/jobs[/<id>] jobs · #/settings
@@ -39,6 +43,7 @@ type AppState = {
   models: ModelRow[];
   defaultModel: string;
   jobs: Job[];
+  artifacts: Artifact[] | null;
   sid: string | null;
   setSid: (s: string | null) => void;
   setDataset: (d: string) => void;
@@ -46,6 +51,7 @@ type AppState = {
   reloadBoard: () => void;
   reloadSessions: () => void;
   reloadModels: () => void;
+  reloadArtifacts: () => void;
 };
 
 const Ctx = createContext<AppState>(null as unknown as AppState);
@@ -70,6 +76,8 @@ export default function App() {
   const [models, setModels] = useState<ModelRow[]>([]);
   const [defaultModel, setDefaultModel] = useState("");
   const [jobs, setJobs] = useState<Job[]>([]);
+  const [artifacts, setArtifacts] = useState<Artifact[] | null>(null);
+  const [pane, setPane] = useState<"page" | "agent">("page");
   const [sid, setSidState] = useState<string | null>(stored("ot.session"));
   const [connected, setConnected] = useState(true);
   const [authError, setAuthError] = useState(false);
@@ -134,6 +142,9 @@ export default function App() {
   const reloadJobs = useCallback(() => {
     api.get<Job[]>("/api/job").then(setJobs).catch(() => {});
   }, []);
+  const reloadArtifacts = useCallback(() => {
+    api.get<Artifact[]>("/api/artifacts").then(setArtifacts).catch(() => setArtifacts((a) => a ?? []));
+  }, []);
 
   useEffect(() => { reloadBoard(); }, [reloadBoard]);
 
@@ -150,6 +161,7 @@ export default function App() {
     reloadSessions();
     reloadModels();
     reloadJobs();
+    reloadArtifacts();
     events.start();
     const offc = events.onConnection((c) => {
       setConnected(c);
@@ -157,16 +169,18 @@ export default function App() {
         reloadStatus();
         reloadSessions();
         reloadJobs();
+        reloadArtifacts();
       }
     });
     return offc;
-  }, [reloadStatus, reloadSessions, reloadModels, reloadJobs]);
+  }, [reloadStatus, reloadSessions, reloadModels, reloadJobs, reloadArtifacts]);
 
   useEffect(() => {
     const st = throttle(reloadStatus, 1500);
     const bd = throttle(reloadBoard, 700);
     const ss = throttle(reloadSessions, 800);
     const js = throttle(reloadJobs, 500);
+    const ar = throttle(reloadArtifacts, 800);
     return events.on((e) => {
       if (e.type === "session.status") {
         setBusy((b) => {
@@ -179,15 +193,20 @@ export default function App() {
       if (e.type.startsWith("session.")) ss();
       if (e.type.startsWith("job.")) { js(); st(); bd(); }
       if (e.type.startsWith("proposal.")) bd();
-      if (e.type === "part.updated" && e.data?.tool?.state === "completed") bd(); // a tool may have changed data
+      if (e.type === "part.updated" && e.data?.tool?.state === "completed") { bd(); ar(); } // a tool may have changed data
+      if (e.type.startsWith("artifact.")) ar();
       if (e.type === "trainfile.created" || e.type.startsWith("approval.")) { st(); bd(); }
     });
-  }, [reloadStatus, reloadBoard, reloadSessions, reloadJobs]);
+  }, [reloadStatus, reloadBoard, reloadSessions, reloadJobs, reloadArtifacts]);
 
   const state = useMemo(
-    () => ({ status, board, sessions, busy, models, defaultModel, jobs, sid, setSid, setDataset, reloadStatus, reloadBoard, reloadSessions, reloadModels }),
-    [status, board, sessions, busy, models, defaultModel, jobs, sid, setSid, setDataset, reloadStatus, reloadBoard, reloadSessions, reloadModels],
+    () => ({ status, board, sessions, busy, models, defaultModel, jobs, artifacts, sid, setSid, setDataset, reloadStatus, reloadBoard, reloadSessions, reloadModels, reloadArtifacts }),
+    [status, board, sessions, busy, models, defaultModel, jobs, artifacts, sid, setSid, setDataset, reloadStatus, reloadBoard, reloadSessions, reloadModels, reloadArtifacts],
   );
+
+  const stale = useStale();
+  // a new page from the agent pulls the narrow-screen view to it
+  useEffect(() => { if (route.page === "a" && route.arg) setPane("page"); }, [route.page, route.arg]);
 
   if (authError) {
     return (
@@ -199,21 +218,21 @@ export default function App() {
   }
 
   const running = jobs.filter((j) => j.state === "running");
-  const stale = useStale();
   const b = board?.budget;
-  const onChat = route.page === "";
   const waiting = Object.values(busy).some((s) => s === "waiting");
 
-  // The conversation is the app. Every other view opens above the prompt; Esc comes back.
-  let main: React.ReactNode = null;
-  if (route.page === "s") main = <BoardPage stage={route.arg || undefined} />;
+  // What fills the middle. Nothing picked: the run, live.
+  let main: React.ReactNode;
+  let selected = "";
+  if (route.page === "s") { main = <BoardPage stage={route.arg || undefined} />; selected = `s:${route.arg || board?.current || ""}`; }
+  else if (route.page === "a") { main = <Artifacts id={route.arg} />; selected = route.arg ? `a:${route.arg}` : "a:"; }
   else if (route.page === "grid") main = <GridPage dataset={route.arg || board?.dataset || ""} />;
   else if (route.page === "evals" && route.arg) main = <EvalDetail id={route.arg} />;
-  else if (route.page === "evals") main = <BoardPage stage="baseline" />;
-  else if (route.page === "models") main = <BoardPage stage="ship" />;
-  else if (route.page === "jobs") main = <Jobs id={route.arg} />;
+  else if (route.page === "evals") { main = <BoardPage stage="baseline" />; selected = "s:baseline"; }
+  else if (route.page === "models") { main = <BoardPage stage="ship" />; selected = "s:ship"; }
+  else if (route.page === "jobs") { main = <Jobs id={route.arg} />; selected = "jobs"; }
   else if (route.page === "settings") main = <Settings />;
-  else if (route.page === "a") main = <Artifacts id={route.arg} />;
+  else { main = <Now />; selected = "now"; }
 
   return (
     <Ctx.Provider value={state}>
@@ -226,8 +245,6 @@ export default function App() {
           {running.length > 0 && <a className="busy-t" href="#/jobs"><span className="dot busy" /> {running.length} running</a>}
           {waiting && <span className="err"><span className="dot waiting" /> needs you</span>}
           {b && <span className="budget" title={`${money(b.remaining_usd)} left of ${b.text}${b.reserved_usd ? `; ${money(b.reserved_usd)} held for running jobs until they report their real cost` : ""}`}>{money(b.spent_usd)} <span className="faint">spent</span>{b.reserved_usd ? <> <span className="faint">· {money(b.reserved_usd)} held</span></> : null}</span>}
-          <a className="toplink" href="#/a">artifacts</a>
-          <a className="toplink" href="#/jobs">jobs</a>
           <a className="toplink" href="#/settings">settings</a>
           <span className={`conn ${connected ? "" : "off"}`} title={connected ? "connected" : "reconnecting…"}><i /></span>
         </header>
@@ -241,14 +258,16 @@ export default function App() {
             )}
           </div>
         )}
-        <div className={`body ${onChat ? "chat" : "view"}`}>
-          {!onChat && (
-            <main className="main">
-              <div className="back"><a href="#/">← chat</a> <span className="faint">esc</span></div>
-              {main}
-            </main>
-          )}
-          <AgentPanel convo={onChat} />
+        <nav className="panes" aria-label="Show">
+          <button className={pane === "page" ? "on" : ""} onClick={() => setPane("page")}>Page</button>
+          <button className={pane === "agent" ? "on" : ""} onClick={() => setPane("agent")}>
+            Agent{waiting && <span className="dot waiting" />}
+          </button>
+        </nav>
+        <div className={`workspace show-${pane}`}>
+          <RunMap selected={selected} />
+          <main className="main">{main}</main>
+          <AgentPanel />
         </div>
       </div>
       <DropZone />

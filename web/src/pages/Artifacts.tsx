@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { api } from "../api";
+import { api, withDir } from "../api";
 import { ago, Empty, money, toast, toastError } from "../ui";
 import { go, useApp } from "../App";
 
@@ -26,7 +26,7 @@ const KIND: Record<string, string> = {
   data_card: "data card", eval_comparison: "eval comparison", recipe_plan: "recipe plan",
   run_page: "run", release: "release", cost_ledger: "cost ledger",
 };
-const kindLabel = (k: string) => KIND[k] || k.replace(/_/g, " ");
+export const kindLabel = (k: string) => KIND[k] || k.replace(/_/g, " ");
 
 /** The tools whose result is an artifact; the chat shows it as a card and opens it. */
 export const ARTIFACT_TOOLS = new Set(["data_card", "eval_comparison", "artifact_make"]);
@@ -159,8 +159,10 @@ function ArtifactView({ id }: { id: string }) {
 
   return (
     <article className="artifact">
-      <div className="faint small">
-        <a href="#/a">artifacts</a>{a.source === "agent" ? " · made by the agent" : ""}
+      <div className="art-tools">
+        <span className="faint small">{kindLabel(a.kind)}{a.version > 1 ? ` · v${a.version}` : ""} · {ago(a.created)}{a.source === "agent" ? " · made by the agent" : ""}</span>
+        <span className="grow" />
+        <a className="btn sm ghost" href={withDir(`/api/artifacts/${encodeURIComponent(a.id)}/html`)} target="_blank" rel="noreferrer">Open in a new tab</a>
       </div>
       <ArtifactFrame id={a.id} version={a.version} />
       {a.links.length > 0 && (
@@ -186,9 +188,6 @@ function ArtifactView({ id }: { id: string }) {
           )}
         </div>
       )}
-      <div className="row" style={{ marginTop: 14 }}>
-        <a className="btn sm" href={`/api/artifacts/${encodeURIComponent(a.id)}/html`} target="_blank" rel="noreferrer">Open as a page to share</a>
-      </div>
     </article>
   );
 }
@@ -216,6 +215,6 @@ function ArtifactFrame({ id, version }: { id: string; version: number }) {
   return (
     <iframe ref={ref} key={`${id}@${version}`} className="art-frame" title={id} style={{ height }}
       sandbox="allow-same-origin allow-popups allow-popups-to-escape-sandbox"
-      src={`/api/artifacts/${encodeURIComponent(id)}/html?embed=1&version=${version}`} />
+      src={withDir(`/api/artifacts/${encodeURIComponent(id)}/html?embed=1&version=${version}`)} />
   );
 }

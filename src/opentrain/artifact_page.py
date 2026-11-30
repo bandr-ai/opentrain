@@ -24,9 +24,9 @@ CSS = """
   --good:#187a3c;--bad:#c42b2b;--warn:#9a5208;--info:#1f5fc4;
   --good-bg:#e9f4ec;--bad-bg:#fbeceb;--warn-bg:#f9f0e4;--info-bg:#eaf0fa;
   --c1:#2b64b0;--c2:#d0782a;--c3:#3a8a57;--c4:#8a58b4;--c5:#b8475d;
-  --display:"Science Gothic",ui-sans-serif,system-ui,-apple-system,"Segoe UI",sans-serif;
-  --text:ui-sans-serif,system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;
-  --mono:"JetBrains Mono","SF Mono",ui-monospace,Menlo,Consolas,monospace;
+  --display:"Geist",ui-sans-serif,system-ui,-apple-system,"Segoe UI",sans-serif;
+  --text:"Geist",ui-sans-serif,system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;
+  --mono:"Geist Mono","JetBrains Mono","SF Mono",ui-monospace,Menlo,Consolas,monospace;
   color-scheme:light}
 @media (prefers-color-scheme:dark){:root:not([data-theme="light"]){
   --bg:#101112;--ink:#e8e8e3;--muted:#a6a69f;--faint:#77776f;--line:#2a2b2e;--soft:#17181a;--raised:#17181a;
@@ -385,12 +385,23 @@ def block(b: dict[str, Any]) -> str:
     return ""
 
 
+LATIN = ("U+0000-00FF,U+0131,U+0152-0153,U+02BB-02BC,U+02C6,U+02DA,U+02DC,U+0304,U+0308,U+0329,U+2000-206F,"
+         "U+20AC,U+2122,U+2191,U+2193,U+2212,U+2215,U+FEFF,U+FFFD")
+LATIN_EXT = ("U+0100-02BA,U+02BD-02C5,U+02C7-02CC,U+02CE-02D7,U+02DD-02FF,U+0304,U+0308,U+0329,U+1D00-1DBF,U+1E00-1E9F,"
+             "U+1EF2-1EFF,U+2020,U+20A0-20AB,U+20AD-20C4,U+2113,U+2C60-2C7F,U+A720-A7FF")
+
+
 def _fonts() -> str:
-    """Science Gothic from the app's own files, when the page is shown inside the app."""
+    """Geist and Geist Mono from the app's own files, when the page is shown by the server. Each file
+    carries its unicode range, so the extended set never shadows the basic one."""
     faces = []
-    for f in sorted(APP_ASSETS.glob("science-gothic-latin*.woff2")):
-        faces.append(f'@font-face{{font-family:"Science Gothic";font-weight:100 900;font-display:swap;'
-                     f'src:url("/assets/{f.name}") format("woff2")}}')
+    for family, stem in (("Geist", "geist"), ("Geist Mono", "geist-mono")):
+        for sub, rng in (("latin-ext", LATIN_EXT), ("latin", LATIN)):
+            for f in sorted(APP_ASSETS.glob(f"{stem}-{sub}-*.woff2")):
+                if sub == "latin" and f.name.startswith(f"{stem}-latin-ext"):
+                    continue
+                faces.append(f'@font-face{{font-family:"{family}";font-weight:100 900;font-display:swap;'
+                             f'src:url("/assets/{f.name}") format("woff2");unicode-range:{rng}}}')
     return "".join(faces)
 
 

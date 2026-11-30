@@ -343,11 +343,23 @@ async def pair(request: web.Request):
 @routes.get("/auth/connect/{code}")
 async def connect(request: web.Request):
     auth: Auth = request.app[AUTH]
+    nxt = safe_next(request.query.get("next"))
     if not auth.redeem(request.match_info["code"]):
+        # A link opened twice (the browser opened it, then the person clicked it in the terminal) is
+        # fine when this browser is already signed in: go where the link was going.
+        if auth.token_ok(request.cookies.get(COOKIE)):
+            raise web.HTTPFound(nxt)
         return web.Response(status=403, text="This link was already used or has expired. Run `opentrain web` again.")
-    resp = web.HTTPFound(request.query.get("next", "/"))
+    resp = web.HTTPFound(nxt)
     resp.set_cookie(COOKIE, auth.token(), max_age=COOKIE_TTL, httponly=True, samesite="Strict")
     raise resp
+
+
+def safe_next(value: str | None) -> str:
+    """Where a sign-in link may send the browser: a path on this server, never another site."""
+    if not value or not value.startswith("/") or value.startswith("//") or "\\" in value:
+        return "/"
+    return value
 
 
 def make_app(*, password: str, hub: Hub | None = None, local_only: bool = True,

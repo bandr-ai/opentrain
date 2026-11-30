@@ -62,6 +62,24 @@ def scoreboard(state: Path, dataset: str, live: str | None) -> list[dict[str, An
     return sorted(seen.values(), key=lambda r: (-r["score"], r["target"]))
 
 
+def _coding_counts(state: Path) -> dict[str, int]:
+    """A coding project's data: verified tasks, the sealed share, and training examples read from traces."""
+    from .tasks import HeldoutStore, Store
+
+    def lines(p: Path) -> int:
+        try:
+            with p.open("rb") as f:
+                return sum(1 for line in f if line.strip())
+        except OSError:
+            return 0
+
+    try:
+        tasks, heldout = len(Store(state).ids()), len(HeldoutStore(state).ids())
+    except Exception:  # a half-written store must not take the board down
+        tasks = heldout = 0
+    return {"tasks": tasks + heldout, "heldout": heldout, "examples": lines(state / "traces" / "examples.jsonl")}
+
+
 def board(state: Path, directory: Path, *, dataset: str | None = None, jobs: list[dict[str, Any]] | None = None,
           proposals: list[dict[str, Any]] | None = None) -> dict[str, Any]:
     from . import trainfile
@@ -98,7 +116,15 @@ def board(state: Path, directory: Path, *, dataset: str | None = None, jobs: lis
     default_goal = objective.startswith("better than the current model") or not objective
     stages["goal"] = {"state": "todo" if default_goal else "done",
                       "summary": "say what the model should get better at" if default_goal else objective}
-    if not focus:
+    coding = _coding_counts(state) if not focus else None
+    if coding and (coding["tasks"] or coding["examples"]):
+        # a coding project: its data is verified tasks (some sealed) and examples from the traces
+        ok = coding["heldout"] > 0 and coding["tasks"] > 0
+        bits = [f"{coding['tasks']} tasks · {coding['heldout']} sealed" if coding["tasks"] else "no tasks yet"]
+        if coding["examples"]:
+            bits.append(f"{coding['examples']} trace examples")
+        stages["data"] = {"state": "done" if ok else "todo", "summary": " · ".join(bits)}
+    elif not focus:
         stages["data"] = {"state": "todo", "summary": "no examples yet"}
     else:
         c = focus["counts"] or {}
@@ -107,7 +133,12 @@ def board(state: Path, directory: Path, *, dataset: str | None = None, jobs: lis
         stages["data"] = {"state": "done" if ok else "todo",
                           "summary": f"{total} rows · {c.get('heldout', 0)} sealed" if ok else
                           (f"{total} rows, no answers yet" if total else "empty")}
-    stages["grade"] = {"state": "done" if focus else "todo", "summary": focus["grader"] if focus else "—"}
+    if focus:
+        stages["grade"] = {"state": "done", "summary": focus["grader"]}
+    elif coding and coding["tasks"]:
+        stages["grade"] = {"state": "done", "summary": "each task has its own check"}
+    else:
+        stages["grade"] = {"state": "todo", "summary": "—"}
     if eval_running and any(not _is_version(j.get("target") or "") for j in eval_running):
         stages["baseline"] = {"state": "running", "summary": "measuring…"}
     elif baselines:
@@ -158,6 +189,7 @@ def board(state: Path, directory: Path, *, dataset: str | None = None, jobs: lis
         "policy": {"trainer": tf.trainer, "base_model": tf.base_model},
         "budget": budget,
         "datasets": summaries, "dataset": name, "focus": focus,
+        "coding": coding if coding is not None else _coding_counts(state),
         "stages": [stages[k] for k in STAGES], "current": current,
         "scoreboard": board_rows,
         "versions": [{"version": v.version, "base_model": v.base_model, "backend": v.backend, "decision": v.decision,

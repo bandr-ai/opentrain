@@ -31,9 +31,10 @@ function Trainfile() {
   const save = async () => {
     setBusy(true);
     try {
-      const r = await fetch("/api/policy", { method: "POST", credentials: "same-origin", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ text }) });
-      const j = await r.json();
-      if (!r.ok || j.error) { setErr(typeof j.error === "string" ? j.error : j.error?.message || "invalid"); return; }
+      let j: any;
+      try { j = await api.post<any>("/api/policy", { text }); }
+      catch (e: any) { setErr(e?.message || "invalid"); return; }
+      if (j?.error) { setErr(typeof j.error === "string" ? j.error : j.error?.message || "invalid"); return; }
       setErr(null);
       toast("Trainfile saved");
       reload();

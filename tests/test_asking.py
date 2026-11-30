@@ -86,6 +86,24 @@ def test_a_question_without_defaults_waits(live):
     assert "A: mine" in _tools(c, s["id"])[0]["output"]
 
 
+def test_an_unanswered_question_goes_on_with_the_recommendation(live, monkeypatch):
+    monkeypatch.setenv("OPENTRAIN_QUESTION_WINDOW", "5")
+    c, s = _start(live, "a9", [[{"tool": "question", "input": {"questions": [
+        {"question": "Which Modal account?", "options": ["mine", "shared"], "recommended": "shared"}]}}], ["ok"]])
+    q = _until(lambda: c.get("/api/question"))[0]
+    assert q["questions"][0]["recommended"] == "shared" and q["time"]["deadline"] > q["time"]["created"]
+    t = _tools(c, s["id"])[0]
+    assert t["state"] == "completed" and "A: shared" in t["output"] and "recommended answer was taken" in t["output"]
+    assert c.get("/api/question") == []
+
+
+def test_a_recommendation_must_be_an_option(live):
+    c, s = _start(live, "a10", [[{"tool": "question", "input": {"questions": [
+        {"question": "How many?", "options": ["3", "10"], "recommended": "7"}]}}], ["ok"]])
+    t = _tools(c, s["id"])[0]
+    assert t["state"] == "error" and "not one of the options" in t["error"]
+
+
 def test_a_default_must_be_an_option(live):
     c, s = _start(live, "a7", [[{"tool": "question", "input": {"questions": [
         {"question": "How many?", "options": ["3", "10"], "default": "7"}]}}], ["ok"]])

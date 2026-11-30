@@ -3,7 +3,6 @@ import { api, events, Job, Message, Part, Permission, Proposal, Question, Sessio
 import { go, useApp } from "../App";
 import { ago, dur, Icon, Markdown, money, pct, Progress, toastError } from "../ui";
 import { Curve } from "./Board";
-import { Scorecard } from "./Scorecard";
 import { ArtifactInline, artifactIdOf } from "./Artifacts";
 
 // The agent sits beside the board: it does the work, proposes one step at a time, and you steer it.
@@ -50,7 +49,7 @@ export function fillComposer(text: string, submit = false) {
 // ------------------------------------------------------------------ the panel
 
 export function AgentPanel({ convo = true }: { convo?: boolean }) {
-  const { sid, setSid, sessions, busy, jobs, reloadSessions, board } = useApp();
+  const { sid, setSid, sessions, busy, jobs, reloadSessions } = useApp();
   const [session, setSession] = useState<Session | null>(null);
   const [messages, setMessages] = useState<Message[]>([]);
   const [perms, setPerms] = useState<Permission[]>([]);
@@ -185,7 +184,6 @@ export function AgentPanel({ convo = true }: { convo?: boolean }) {
           ))}
         </div>
       )}
-      {convo && board && (board.datasets.length > 0 || board.scoreboard.length > 0) && <Scorecard board={board} />}
       {convo && <div className="agent-scroll" ref={scroller} onScroll={(e) => {
         const el = e.currentTarget;
         stick.current = el.scrollHeight - el.scrollTop - el.clientHeight < 80;
@@ -538,42 +536,76 @@ function PermissionAsk({ p, onDone }: { p: Permission; onDone: () => void }) {
   );
 }
 
-function QuestionAsk({ q, onDone }: { q: Question; onDone: () => void }) {
+/** Seconds left until the agent goes on without an answer, ticking. */
+function useCountdown(deadline?: number) {
+  const [now, setNow] = useState(() => Date.now() / 1000);
+  useEffect(() => {
+    if (!deadline) return;
+    const t = setInterval(() => setNow(Date.now() / 1000), 1000);
+    return () => clearInterval(t);
+  }, [deadline]);
+  return deadline ? Math.max(0, Math.round(deadline - now)) : null;
+}
+
+const mmss = (s: number) => `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`;
+
+// A question the agent cannot answer itself. One click answers a single-choice question; the recommended
+// option is marked, and if nobody picks in time the agent goes on with it, so nothing waits on you for long.
+export function QuestionAsk({ q, onDone }: { q: Question; onDone: () => void }) {
   const [answers, setAnswers] = useState<string[][]>(q.questions.map(() => []));
   const [other, setOther] = useState<string[]>(q.questions.map(() => ""));
-  const submit = async (reject = false) => {
+  const [typing, setTyping] = useState<boolean[]>(q.questions.map(() => false));
+  const [busy, setBusy] = useState(false);
+  const left = useCountdown(q.time?.deadline);
+  const single = q.questions.length === 1 && !q.questions[0].multiple;
+  const submit = async (final: string[][] | null) => {
+    setBusy(true);
     try {
-      const final = answers.map((a, i) => (other[i].trim() ? [...a, other[i].trim()] : a));
-      await api.post(`/api/session/${q.session_id}/question/${q.id}/reply`, reject ? { reject: true } : { answers: final });
+      await api.post(`/api/session/${q.session_id}/question/${q.id}/reply`, final === null ? { reject: true } : { answers: final });
     } catch (e) {
       toastError(e);
+    } finally {
+      setBusy(false);
     }
     onDone();
   };
+  const collect = () => answers.map((a, i) => (other[i].trim() ? [...a, other[i].trim()] : a));
   const ready = answers.every((a, i) => a.length || other[i].trim());
+  const rec = q.questions.map((qq) => qq.recommended || qq.options[0]);
   return (
-    <div className="ask">
+    <div className="ask" role="group" aria-label="The agent needs an answer">
+      <div className="ask-k"><span className="dot waiting" /> needs you
+        {left !== null && <span className="ask-left">goes with the recommended {left > 0 ? `in ${mmss(left)}` : "now"}</span>}
+      </div>
       {q.questions.map((qq, i) => (
-        <div key={i} style={{ display: "grid", gap: 8 }}>
+        <div key={i} className="ask-q">
           <h3>{qq.question}</h3>
           <div className="opts">
             {qq.options.map((o) => {
               const on = answers[i].includes(o);
               return (
-                <button key={o} className={`opt ${on ? "on" : ""}`} onClick={() => { setAnswers((a) => a.map((x, j) =>
-                  j !== i ? x : qq.multiple ? (on ? x.filter((y) => y !== o) : [...x, o]) : [o])); }}>
-                  {o}</button>
+                <button key={o} disabled={busy} className={`opt ${on ? "on" : ""} ${o === rec[i] ? "rec" : ""}`}
+                  onClick={() => {
+                    if (single) { submit([[o]]); return; }
+                    setAnswers((a) => a.map((x, j) => (j !== i ? x : qq.multiple ? (on ? x.filter((y) => y !== o) : [...x, o]) : [o])));
+                  }}>
+                  {o}{o === rec[i] && <span className="rec-tag">recommended</span>}
+                </button>
               );
             })}
+            {!typing[i] && <button className="opt ghost" onClick={() => setTyping((t) => t.map((x, j) => (j === i ? true : x)))}>something else…</button>}
           </div>
-          <input className="input" placeholder="or type your own answer" value={other[i]}
-            onChange={(e) => { setOther((a) => a.map((x, j) => (j === i ? e.target.value : x))); }}
-            onKeyDown={(e) => { if (e.key === "Enter" && ready) submit(); }} />
+          {typing[i] && (
+            <input className="input" autoFocus placeholder="your answer, in your words" value={other[i]}
+              onChange={(e) => { setOther((a) => a.map((x, j) => (j === i ? e.target.value : x))); }}
+              onKeyDown={(e) => { if (e.key === "Enter" && ready) submit(collect()); }} />
+          )}
         </div>
       ))}
       <div className="row">
-        <button className="btn primary sm" disabled={!ready} onClick={() => submit()}>Answer</button>
-        <button className="btn ghost sm" onClick={() => submit(true)}>Dismiss</button>
+        {(!single || typing.some(Boolean)) && <button className="btn primary sm" disabled={!ready || busy} onClick={() => submit(collect())}>Answer</button>}
+        <button className="btn ghost sm" disabled={busy} onClick={() => submit(rec.map((r) => [r]))}>Use the recommended</button>
+        <button className="btn ghost sm" disabled={busy} onClick={() => submit(null)}>Let the agent decide</button>
       </div>
     </div>
   );

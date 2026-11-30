@@ -7,10 +7,19 @@ the tool blocks on. Clients answer through ``POST /api/session/{sid}/question/{q
 from __future__ import annotations
 
 import asyncio
+import os
 import time
 from typing import Any
 
 from .tool import ToolContext, ToolError
+
+
+class TimedOut(Exception):
+    """Nobody answered in the window; ``answers`` are the recommended ones, taken instead."""
+
+    def __init__(self, answers: list[list[str]]):
+        super().__init__("no answer in time")
+        self.answers = answers
 
 
 def _after_wait(project: Any, sid: str) -> None:
@@ -21,10 +30,22 @@ def _after_wait(project: Any, sid: str) -> None:
         project.store.publish("session.status", {"session_id": sid, "status": "busy"}, durable=False)
 
 
+def answer_window() -> float:
+    """How long a question waits before the agent goes on with its recommendation (seconds)."""
+    try:
+        return max(5.0, float(os.environ.get("OPENTRAIN_QUESTION_WINDOW", "600")))
+    except ValueError:
+        return 600.0
+
+
 class Questions:
+    """A question never blocks the work for long: each open question carries the agent's recommended
+    answer, and when nobody answers within the window the agent goes on with it (and says so)."""
+
     def __init__(self, project: Any):
         self.project = project
         self.waiting: dict[str, asyncio.Future] = {}
+        self.timed_out: set[str] = set()
         for q in project.store.find("question"):  # questions orphaned by a restart
             if q.get("status") == "pending":
                 project.store.update("question", q["id"], {"status": "cancelled"})
@@ -41,24 +62,34 @@ class Questions:
                 raise ToolError("each question needs text and at least one option")
             if q.get("default") is not None and q["default"] not in q["options"]:
                 raise ToolError(f"default {q['default']!r} is not one of the options")
+            if q.get("recommended") is not None and q["recommended"] not in q["options"]:
+                raise ToolError(f"recommended {q['recommended']!r} is not one of the options")
         decided = [bool(q.get("default")) for q in questions]
-        open_ = [{k: v for k, v in q.items() if k != "default"} for q in questions if not q.get("default")]
+        open_ = [{**{k: v for k, v in q.items() if k != "default"}, "recommended": q.get("recommended") or q["options"][0]}
+                 for q in questions if not q.get("default")]
         if not open_:
             return [[q["default"]] for q in questions], decided
         meta = (self.project.session(ctx.session_id) or {}).get("metadata") or {}
         if meta.get("unattended"):  # nobody can answer: say so at once instead of waiting forever
             raise ToolError("unattended run: nobody can answer questions. If one option is clearly safe and "
                             "cheap, take it and say which and why; otherwise stop and say what you need.")
+        now, window = time.time(), answer_window()
         q = self.project.store.create("question", {
             "session_id": ctx.session_id, "message_id": ctx.message_id, "call_id": ctx.call_id,
-            "questions": open_, "status": "pending", "time": {"created": time.time()}})
+            "questions": open_, "status": "pending", "time": {"created": now, "deadline": now + window}})
         loop = asyncio.get_running_loop()
         fut = loop.create_future()
         self.waiting[q["id"]] = fut
         self.project.store.publish("session.status", {"session_id": ctx.session_id, "status": "waiting",
                                                       "question_id": q["id"]}, durable=False)
         try:
-            answers = await fut
+            try:
+                answers = await asyncio.wait_for(asyncio.shield(fut), window)
+            except asyncio.TimeoutError:
+                answers = [[o["recommended"]] for o in open_]
+                self.project.store.update("question", q["id"], {"status": "defaulted", "answers": answers})
+                self.timed_out.add(q["id"])
+                raise TimedOut(answers) from None
         except asyncio.CancelledError:
             self.project.store.update("question", q["id"], {"status": "cancelled"})
             raise

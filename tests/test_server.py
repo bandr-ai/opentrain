@@ -68,11 +68,21 @@ def test_pairing_gives_a_cookie_once(live):
     link = c.post("/api/pair")["url"]
     opener = urllib.request.build_opener(urllib.request.HTTPCookieProcessor())
     opener.open(link.replace("/auth/connect", "/auth/connect") + "?next=/api/health")
-    with pytest.raises(urllib.error.HTTPError) as e:  # second use
-        opener.open(link)
+    # the same browser opening the link again (it was opened, then clicked) just goes on, signed in
+    assert json.loads(opener.open(link + "?next=/api/health").read())["ok"]
+    with pytest.raises(urllib.error.HTTPError) as e:  # another browser cannot reuse it
+        urllib.request.build_opener(urllib.request.HTTPCookieProcessor()).open(link)
     assert e.value.code == 403
     # the cookie from the first use authenticates
     assert json.loads(opener.open(live.url + "/api/health").read())["ok"]
+
+
+def test_pairing_only_redirects_within_the_server(live):
+    from opentrain.server.app import safe_next
+
+    assert safe_next("/?directory=/x") == "/?directory=/x"
+    for bad in ("https://evil.example", "//evil.example/x", "/\\evil.example", "", None, "evil"):
+        assert safe_next(bad) == "/"
 
 
 def test_registration_file_roundtrip(tmp_path, monkeypatch):
