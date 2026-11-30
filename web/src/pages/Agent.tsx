@@ -318,7 +318,7 @@ export function ProposalCard({ p, onDone, compact }: { p: Proposal; onDone?: () 
         </div>
       ) : (
         <div className="next-btns">
-          <button className="btn primary" disabled={busy} onClick={() => reply("approve")}>Approve{p.cost_usd ? ` · ${cost}` : ""}</button>
+          <button className="btn primary" disabled={busy} onClick={() => reply("approve")}>Approve{p.cost_usd ? ` (${cost})` : ""}</button>
           <button className="btn" disabled={busy} onClick={() => setChanging(true)}>Change</button>
           <button className="btn ghost" disabled={busy} onClick={() => reply("skip")}>Skip</button>
         </div>
@@ -418,7 +418,7 @@ function Steps({ parts, live }: { parts: Part[]; live: boolean }) {
       <button className="steps-line" onClick={() => setOpen(true)} aria-expanded={false}>
         <span className="steps-caret">▸</span>
         <span>{names.join(", ")}</span>
-        <span className="faint"> · {parts.length} step{parts.length > 1 ? "s" : ""}</span>
+        <span className="faint">({parts.length} step{parts.length > 1 ? "s" : ""})</span>
       </button>
     </div>
   );
@@ -440,7 +440,7 @@ function SynthLine({ text: t }: { text: string }) {
   const head = first.replace(/\s*job_[A-Za-z0-9]+\s*/g, " ").replace(/\(\w+: /, "(").trim();
   return (
     <div className={`msg-synth ${rest.length ? "click" : ""}`} onClick={() => rest.length && setOpen(!open)}>
-      <span>{head}</span>{rest.length > 0 && !open && <span className="faint"> · more</span>}
+      <span>{head}</span>{rest.length > 0 && !open && <span className="link-ish"> Show details</span>}
       {open && <div className="synth-more">{rest.join("\n")}</div>}
     </div>
   );
@@ -454,7 +454,7 @@ function ProposalLine({ tool }: { tool: NonNullable<Part["tool"]> }) {
   return (
     <div className="prop-line">
       <span className="faint">proposed</span> <b>{i.title}</b>
-      {i.cost_usd ? <span className="faint"> · ~{money(i.cost_usd)}</span> : null}
+      {i.cost_usd ? <span className="faint"> (about {money(i.cost_usd)})</span> : null}
       <span className={`badge ${cls === "ok" ? "good" : cls === "err" ? "bad" : cls === "warn" ? "warn" : ""}`}>{out}</span>
     </div>
   );
@@ -543,7 +543,7 @@ export function JobCard({ job }: { job: Job }) {
       <div className="small muted">
         {job.state !== "running" && <span className={job.state === "succeeded" ? "ok" : "err"}>{job.state}. </span>}
         {job.detail}
-        {job.cost_usd ? ` · ${money(job.cost_usd)}` : ""}
+        {job.cost_usd ? `, ${money(job.cost_usd)}` : ""}
         {job.estimate_usd ? ` of ~${money(job.estimate_usd)}` : ""}
         {job.error && job.state !== "succeeded" && <span className="err"> {job.error}</span>}
       </div>
@@ -769,7 +769,7 @@ export function Composer({ onSend, model, setModel, busy, placeholder, commands 
           <span className="grow" />
           <button className="btn primary sm" onClick={() => submitText(text)} disabled={!text.trim() || sending}
             title={busy ? "Send now (steers the running turn)" : "Send"}>
-            {sending ? <span className="spinner" /> : null} {busy ? "steer" : "send ↵"}
+            {sending ? <span className="spinner" /> : null} {busy ? "Steer" : "Send"}
           </button>
         </div>
       </div>

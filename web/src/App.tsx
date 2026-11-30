@@ -196,7 +196,7 @@ export default function App() {
   useEffect(() => { setMenu(false); }, [route.page, route.arg]);
   // the tab says which chat it is on
   const chatTitle = sid ? sessions.find((s) => s.id === sid)?.title : null;
-  useEffect(() => { document.title = chatTitle ? `${chatTitle} · OpenTrain` : "OpenTrain"; }, [chatTitle]);
+  useEffect(() => { document.title = chatTitle || "OpenTrain"; }, [chatTitle]);
 
   if (authError) {
     return (

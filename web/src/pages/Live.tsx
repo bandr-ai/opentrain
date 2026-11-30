@@ -15,7 +15,10 @@ const VERB: Record<string, string> = {
   traces_scan: "looked for traces", traces_import: "imported traces", tasks_mine: "mined tasks",
   tasks_from_history: "made tasks from commits", eval_request: "started an eval", dataset_train: "started training",
   job_wait: "waited on a job", data_card: "made the data card", artifact_make: "made a page", propose: "proposed a step",
-  question: "asked you", read: "read", bash: "ran a command", grep: "searched", status: "checked the status",
+  question: "asked you", read: "read a file", bash: "ran a command", grep: "searched files", status: "checked the project",
+  backends: "checked where to train", students: "checked which models fit", train_estimate: "priced the run",
+  tasks_list: "listed the tasks", themes_set: "named what went wrong", themes_choose: "picked what to fix",
+  moments: "read what went wrong", traces: "read the traces", skill: "read a playbook", students_list: "listed models",
 };
 
 /** The chat's recent steps, live. */
@@ -123,12 +126,12 @@ function Needs({ asks }: { asks: { q: Question[]; p: Proposal[] } }) {
       <h2><span className="dot waiting" /> Waiting for you</h2>
       {asks.q.map((q) => (
         <div key={q.id} className="now-need">
-          <b>{q.questions.map((x) => x.question).join(" · ")}</b>
-          {q.time?.deadline && <span className="faint small"> · goes with “{q.questions[0].recommended || q.questions[0].options[0]}” {deadlineText(q.time.deadline)}</span>}
+          <b>{q.questions.map((x) => x.question).join(" ")}</b>
+          {q.time?.deadline && <span className="faint small"> If you don't answer, the agent goes with “{q.questions[0].recommended || q.questions[0].options[0]}” {deadlineText(q.time.deadline)}.</span>}
         </div>
       ))}
       {asks.p.map((p) => (
-        <div key={p.id} className="now-need"><b>{p.title}</b><span className="faint small"> · {money(p.cost_usd)}{p.minutes ? ` · ~${p.minutes} min` : ""}</span></div>
+        <div key={p.id} className="now-need"><b>{p.title}</b><span className="faint small"> {money(p.cost_usd)}{p.minutes ? `, about ${p.minutes} min` : ""}</span></div>
       ))}
       <p className="faint small">Answer it in the chat.</p>
     </section>
@@ -138,7 +141,7 @@ function Needs({ asks }: { asks: { q: Question[]; p: Proposal[] } }) {
 function toStep(id: string, tool: { name?: string; state?: string; title?: string; error?: string }, at?: number): Step {
   const name = tool.name || "step";
   const verb = VERB[name] || name.replace(/_/g, " ");
-  const detail = tool.title && tool.title !== tool.name ? `: ${tool.title}` : "";
+  const detail = tool.title && tool.title !== tool.name && !VERB[name] ? `: ${tool.title}` : "";
   return { id, name, title: `${verb}${detail}`.slice(0, 140), state: tool.error ? "error" : tool.state || "pending", at: at || Date.now() / 1000 };
 }
 
@@ -150,7 +153,7 @@ function deadlineText(deadline: number) {
 function headline(running: Job[], agent: string | undefined, waiting: number, steps: Step[]) {
   if (waiting) return "Waiting for you: one answer and the work goes on";
   const j = running[0];
-  if (j) return `${j.title}${j.progress != null ? ` · ${pct(j.progress)}` : ""}${running.length > 1 ? ` (+${running.length - 1} more)` : ""}`;
+  if (j) return `${j.title}${j.progress != null ? `, ${pct(j.progress)}` : ""}${running.length > 1 ? ` (+${running.length - 1} more)` : ""}`;
   if (agent && agent !== "idle") {
     const last = steps[steps.length - 1];
     return last ? `The agent is working: ${last.title}` : "The agent is working";
@@ -167,13 +170,13 @@ function JobLive({ job }: { job: Job }) {
       <div className="row">
         <span className={`dot ${tone}`} />
         <a className="grow" href={`#/jobs/${job.id}`}><b>{job.title}</b></a>
-        <span className="faint small">{job.state}{elapsed ? ` · ${Math.round(elapsed / 60)} min` : ""}</span>
+        <span className="faint small">{job.state}{elapsed ? ` in ${Math.round(elapsed / 60)} min` : ""}</span>
       </div>
       {job.state === "running" && <Progress value={job.progress} />}
       <div className="faint small">
         {job.detail || job.kind}
-        {job.cost_usd ? ` · ${money(job.cost_usd)} so far` : ""}{job.estimate_usd ? ` of ~${money(job.estimate_usd)}` : ""}
-        {job.loss != null ? ` · loss ${job.loss.toFixed(3)}` : ""}{job.reward != null ? ` · reward ${job.reward.toFixed(3)}` : ""}
+        {job.cost_usd ? `, ${money(job.cost_usd)} so far` : ""}{job.estimate_usd ? ` of about ${money(job.estimate_usd)}` : ""}
+        {job.loss != null ? `, loss ${job.loss.toFixed(3)}` : ""}{job.reward != null ? `, reward ${job.reward.toFixed(3)}` : ""}
       </div>
       {job.error && <pre className="err small">{job.error.slice(0, 300)}</pre>}
       <div className="now-curves">

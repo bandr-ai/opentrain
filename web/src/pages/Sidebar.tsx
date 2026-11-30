@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { api } from "../api";
 import { go, useApp } from "../App";
-import { ago, toastError } from "../ui";
+import { toastError } from "../ui";
 
 // The sidebar: home, a new chat, and every chat with its own link (#/c/<id>), newest first, each with a dot
 // that says whether it is working, waiting for you, or idle.
@@ -24,10 +24,10 @@ export default function Sidebar({ current, onPick }: { current: string; onPick?:
   return (
     <aside className="side" aria-label="Chats">
       <a className="side-new" href="#/" onClick={() => { onPick?.(); setTimeout(() => document.getElementById("composer")?.focus(), 50); }}>
-        <span aria-hidden="true">+</span> New chat
+        New chat
       </a>
       <a className={`side-link ${current === "home" ? "on" : ""}`} href="#/" onClick={onPick}>
-        Home{running > 0 && <span className="side-badge"><span className="dot busy" /> {running} running</span>}
+        Home{running > 0 && <span className="side-badge">{running} running</span>}
       </a>
 
       <div className="side-k">Chats</div>
@@ -39,9 +39,9 @@ export default function Sidebar({ current, onPick }: { current: string; onPick?:
           return (
             <div key={s.id} className={`side-chat ${on ? "on" : ""}`}>
               <a href={`#/c/${encodeURIComponent(s.id)}`} onClick={onPick} title={s.title || "new chat"}>
-                <span className={`dot ${st === "waiting" ? "waiting" : st && st !== "idle" ? "busy" : ""}`} />
                 <span className="side-t">{s.title || "New chat"}</span>
-                <span className="side-ago">{ago(s.time?.updated ?? s.time?.created)}</span>
+                {st === "waiting" ? <span className="side-state waiting">needs you</span>
+                  : st && st !== "idle" ? <span className="side-state busy">working</span> : null}
               </a>
               {confirm === s.id ? (
                 <span className="side-confirm">

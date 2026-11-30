@@ -46,7 +46,7 @@ main{max-width:860px;margin:0 auto;padding-block:28px 56px;
   display:flex;flex-direction:column;gap:28px}
 .embed main{padding-block:8px 24px}
 header{display:flex;flex-direction:column;gap:8px}
-.eyebrow{font:600 11.5px/1 var(--text);letter-spacing:.08em;text-transform:uppercase;color:var(--faint)}
+.eyebrow{font:500 13px/1.2 var(--text);color:var(--muted)}
 h1{font:650 30px/1.15 var(--display);margin:0;text-wrap:balance;letter-spacing:-.01em}
 .lead{margin:0;color:var(--muted);font-size:16px;max-width:65ch}
 section{display:flex;flex-direction:column;gap:12px;min-width:0}
@@ -60,7 +60,7 @@ a{color:var(--info)}
 .stats{display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:1px;background:var(--line);
   border:1px solid var(--line);border-radius:10px;overflow:hidden}
 .stat{background:var(--raised);padding:14px 16px;display:flex;flex-direction:column;gap:4px;min-width:0}
-.stat .k{font:600 11.5px/1.2 var(--text);letter-spacing:.06em;text-transform:uppercase;color:var(--faint)}
+.stat .k{font:500 13px/1.2 var(--text);color:var(--muted)}
 .stat .v{font:650 28px/1.1 var(--display);font-variant-numeric:tabular-nums;letter-spacing:-.01em}
 .stat .n{font-size:13px;color:var(--muted);line-height:1.4}
 .t-good{color:var(--good)}.t-bad{color:var(--bad)}.t-warn{color:var(--warn)}.t-info{color:var(--info)}
@@ -83,7 +83,7 @@ figcaption{font-size:13px;color:var(--muted)}
 /* tables */
 .scroll{overflow-x:auto;border:1px solid var(--line);border-radius:10px}
 table{width:100%;border-collapse:collapse;font-size:13.5px}
-th{font:600 11.5px/1.2 var(--text);letter-spacing:.05em;text-transform:uppercase;color:var(--faint);text-align:left;
+th{font:600 13px/1.2 var(--text);color:var(--muted);text-align:left;
   padding:10px 12px;background:var(--soft);border-bottom:1px solid var(--line);white-space:nowrap}
 td{padding:9px 12px;border-bottom:1px solid var(--line);vertical-align:top}
 tr:last-child td{border-bottom:0}
@@ -94,7 +94,7 @@ td.r,th.r{text-align:right;font-variant-numeric:tabular-nums}
 /* side by side */
 .pair{display:grid;grid-template-columns:1fr 1fr;gap:12px}
 .pane{display:flex;flex-direction:column;gap:6px;min-width:0}
-.pane .k{font:600 11.5px/1.2 var(--text);letter-spacing:.06em;text-transform:uppercase;color:var(--faint)}
+.pane .k{font:500 13px/1.2 var(--text);color:var(--muted)}
 pre{margin:0;white-space:pre-wrap;word-break:break-word;font:12.5px/1.55 var(--mono);background:var(--soft);
   border:1px solid var(--line);border-radius:8px;padding:12px;max-height:420px;overflow:auto}
 /* callouts: the one thing that needs attention */
@@ -445,6 +445,16 @@ def _fonts() -> str:
     return "".join(faces)
 
 
+def _when(art: dict[str, Any]) -> str:
+    """'30 Nov 2026, 12:57' from the artifact's ISO time."""
+    from datetime import datetime
+    raw = str(art.get("created", ""))
+    try:
+        return datetime.fromisoformat(raw.replace("Z", "+00:00")).strftime("%-d %b %Y, %H:%M")
+    except ValueError:
+        return raw[:16].replace("T", " ")
+
+
 def page(art: dict[str, Any], *, embed: bool = False, theme: str | None = None) -> str:
     """The whole artifact as one page. ``embed``: shown inside the app (the app draws the decision)."""
     d = art.get("decision") or {}
@@ -454,8 +464,9 @@ def page(art: dict[str, Any], *, embed: bool = False, theme: str | None = None) 
         state = (f"<p>Decided: <b>{esc(d['chosen'])}</b>{(' · ' + esc(d['note'])) if d.get('note') else ''}</p>"
                  if d.get("chosen") else '<p class="lead" style="font-size:13.5px">Open it in OpenTrain to decide.</p>')
         dec = f'<div class="decision"><b>{esc(d["question"])}</b><div class="opts">{opts}</div>{state}</div>'
-    when = esc(str(art.get("created", ""))[:16].replace("T", " "))
-    head = (f'<header><span class="eyebrow">{esc(art["kind"].replace("_", " "))} · v{art["version"]} · {when}</span>'
+    kind = art["kind"].replace("_", " ").capitalize()
+    ver = f", version {art['version']}" if art["version"] > 1 else ""
+    head = (f'<header><span class="eyebrow">{esc(kind)}{ver}, {esc(_when(art))}</span>'
             f'<h1>{esc(art["title"])}</h1>' + (f'<p class="lead">{inline(art["summary"])}</p>' if art.get("summary") else "")
             + "</header>")
     links = ""

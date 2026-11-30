@@ -297,7 +297,7 @@ def data_card(state: Path, *, id: str = "data-card") -> dict[str, Any]:
         blocks.append({"type": "bars", "title": "What went wrong (sessions)", "items": [
             {"label": t.get("name", ""), "value": t.get("sessions", t.get("count", 0)) or 0,
              "tone": "info" if t.get("trainable", True) else "warn",
-             "note": "" if t.get("trainable", True) else "  · a setting fixes it"} for t in themes]})
+             "note": "" if t.get("trainable", True) else " (a setting fixes it)"} for t in themes]})
     elif mom:
         blocks.append({"type": "bars", "title": "Worth a closer look",
                        "items": [{"label": MOMENTS.get(k, k), "value": n, "max": max(mom.values())} for k, n in mom.most_common(5)]})

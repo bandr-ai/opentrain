@@ -13,9 +13,9 @@ type Decision = {
   approves?: { needs: string[]; cost_usd: number } | null;
 };
 
-/** The go-ahead button says what it approves: "Run it · ~$0.65". */
+/** The go-ahead button says what it approves: "Run it (about $0.65)". */
 const optionLabel = (d: Decision, o: string, i: number) =>
-  i === 0 && d.approves?.cost_usd ? `${o} · ~${money(d.approves.cost_usd)}` : o;
+  i === 0 && d.approves?.cost_usd ? `${o} (about ${money(d.approves.cost_usd)})` : o;
 
 export type Artifact = {
   id: string; kind: string; title: string; summary: string; version: number; created: string;
@@ -23,10 +23,10 @@ export type Artifact = {
 };
 
 const KIND: Record<string, string> = {
-  data_card: "data card", eval_comparison: "eval comparison", recipe_plan: "recipe plan",
-  run_page: "run", release: "release", cost_ledger: "cost ledger",
+  data_card: "Data card", eval_comparison: "Eval", recipe_plan: "Plan", run_page: "Run", release: "Release",
+  cost_ledger: "Spend",
 };
-export const kindLabel = (k: string) => KIND[k] || k.replace(/_/g, " ");
+export const kindLabel = (k: string) => KIND[k] || (k.charAt(0).toUpperCase() + k.slice(1)).replace(/_/g, " ");
 
 /** The tools whose result is an artifact; the chat shows it as a card and opens it. */
 export const ARTIFACT_TOOLS = new Set(["data_card", "eval_comparison", "artifact_make"]);
@@ -74,7 +74,7 @@ export function ArtifactInline({ id }: { id: string }) {
   };
   return (
     <div className="card card-pad art-inline">
-      <div className="faint small">{kindLabel(a.kind)} · v{a.version}</div>
+      <div><span className="kind">{kindLabel(a.kind)}</span></div>
       <a className="art-title" href={`#/a/${encodeURIComponent(a.id)}`}>{a.title}</a>
       {a.summary && <div className="small">{a.summary}</div>}
       {d && (d.chosen ? <div className="small faint">Decided: {d.chosen}</div> : (
@@ -85,7 +85,7 @@ export function ArtifactInline({ id }: { id: string }) {
           ))}
         </div>
       ))}
-      <div style={{ marginTop: 6 }}><a className="small" href={`#/a/${encodeURIComponent(a.id)}`}>Open the full page →</a></div>
+      <div style={{ marginTop: 6 }}><a className="small" href={`#/a/${encodeURIComponent(a.id)}`}>Open page</a></div>
     </div>
   );
 }
@@ -122,7 +122,7 @@ function ArtifactList() {
         <div className="art-list">
           {list.map((a) => (
             <a key={a.id} className="card art-row" href={`#/a/${encodeURIComponent(a.id)}`}>
-              <div className="faint small">{kindLabel(a.kind)} · v{a.version} · {ago(a.created)}</div>
+              <div className="row"><span className="kind">{kindLabel(a.kind)}</span><span className="faint small">updated {ago(a.created)}</span></div>
               <div className="art-title">{a.title}</div>
               <div className="small">{a.summary}</div>
               {a.decision && (
@@ -160,7 +160,6 @@ function ArtifactView({ id }: { id: string }) {
   return (
     <article className="artifact">
       <div className="art-tools">
-        <span className="faint small">{kindLabel(a.kind)}{a.version > 1 ? ` · v${a.version}` : ""} · {ago(a.created)}{a.source === "agent" ? " · made by the agent" : ""}</span>
         <span className="grow" />
         <a className="btn sm ghost" href={withDir(`/api/artifacts/${encodeURIComponent(a.id)}/html`)} target="_blank" rel="noreferrer">Open in a new tab</a>
       </div>

@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { useApp } from "../App";
 import { AgentPanel } from "./Agent";
-import Artifacts, { kindLabel } from "./Artifacts";
+import Artifacts from "./Artifacts";
 import { ChatLive } from "./Live";
 
 // One chat, at its own link (#/c/<id>): the conversation on the left, and beside it what the chat is doing
@@ -31,17 +31,17 @@ export default function ChatView({ sid }: { sid: string }) {
     <div className={`chat-split show-${pane}`}>
       <nav className="chat-panes" aria-label="Show">
         <button className={pane === "chat" ? "on" : ""} onClick={() => setPane("chat")}>Chat</button>
-        <button className={pane === "panel" ? "on" : ""} onClick={() => setPane("panel")}>Live{pages.length ? ` · ${pages.length} page${pages.length > 1 ? "s" : ""}` : ""}</button>
+        <button className={pane === "panel" ? "on" : ""} onClick={() => setPane("panel")}>{pages.length ? `Live and ${pages.length} page${pages.length > 1 ? "s" : ""}` : "Live"}</button>
       </nav>
       <section className="chat-col"><AgentPanel onPages={onPages} onOpen={onOpen} /></section>
       <section className="panel-col">
         <div className="ptabs" role="tablist">
           <button role="tab" aria-selected={open === "live"} className={open === "live" ? "on" : ""} onClick={() => setTab("live")}>
-            <span className="dot good" /> Live
+            Live
           </button>
           {pages.map((a) => (
             <button key={a.id} role="tab" aria-selected={open === a.id} className={open === a.id ? "on" : ""} onClick={() => setTab(a.id)} title={a.title}>
-              <span className="ptab-k">{kindLabel(a.kind)}</span> {a.title}
+              {a.title}
               {a.decision && !a.decision.chosen && <span className="dot waiting" />}
             </button>
           ))}
