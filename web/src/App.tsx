@@ -1,6 +1,7 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useState } from "react";
 import { api, Board, events, Job, ModelRow, Session, Status } from "./api";
 import Sidebar from "./pages/Sidebar";
+import mark from "./bandr-mark.svg";
 import Home from "./pages/Home";
 import ChatView from "./pages/ChatView";
 import { Boundary, money, throttle, Toasts } from "./ui";
@@ -230,7 +231,7 @@ export default function App() {
       <div className="app">
         <header className="top">
           <button className="menu-btn" aria-label="Chats" aria-expanded={menu} onClick={() => setMenu(!menu)}>☰</button>
-          <a className="brand" href="#/">opentrain</a>
+          <a className="brand" href="#/"><img src={mark} alt="" />opentrain</a>
           <span className="proj" title={board?.project.directory}>{board?.project.directory?.replace(/^\/Users\/[^/]+/, "~") || status?.project?.name || "…"}</span>
           {board?.dataset && <span className="ds" title="the dataset in focus">{board.dataset}</span>}
           <span className="grow" />

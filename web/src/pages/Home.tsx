@@ -44,7 +44,7 @@ export default function Home() {
         <h1>What should your model get better at?</h1>
         <div className="home-composer">
           <Composer onSend={start} model={model} setModel={setModel} commands={commands}
-            placeholder="Say it in your own words. Each chat gets its own page and link." />
+            placeholder="Say it in your own words" />
         </div>
         {board && <p className="home-status">{statusLine(board)}</p>}
         <div className="home-starters">

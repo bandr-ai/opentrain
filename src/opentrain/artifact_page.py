@@ -20,24 +20,24 @@ APP_ASSETS = Path(__file__).resolve().parent / "web" / "app" / "assets"
 # dark system setting, and for an explicit choice either way (the app passes ?theme=).
 CSS = """
 :root{
-  --bg:#f5f6f8;--ink:#0e1116;--muted:#566070;--faint:#8a92a0;--line:#e5e7ec;--soft:#eef0f3;--raised:#ffffff;
-  --good:#15803d;--bad:#dc2626;--warn:#b45309;--info:#3d5afe;
+  --bg:#fbf3e4;--ink:#1f1712;--muted:#5e4838;--faint:#7a6450;--line:#e9dcc4;--soft:#f3e7d0;--raised:#fffaf1;
+  --good:#2f7a4f;--bad:#b3261e;--warn:#9a5b00;--info:#2c6a7a;
   --good-bg:#e9f4ec;--bad-bg:#fbeceb;--warn-bg:#f9f0e4;--info-bg:#eaf0fa;
-  --c1:#3d5afe;--c2:#d97706;--c3:#15803d;--c4:#8b5cf6;--c5:#db2777;
-  --display:"Geist",ui-sans-serif,system-ui,-apple-system,"Segoe UI",sans-serif;
-  --text:"Geist",ui-sans-serif,system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;
-  --mono:"Geist Mono","JetBrains Mono","SF Mono",ui-monospace,Menlo,Consolas,monospace;
+  --c1:#7a4e2d;--c2:#e0a91e;--c3:#2f7a4f;--c4:#2c6a7a;--c5:#b3261e;
+  --display:"Bricolage Grotesque",ui-sans-serif,system-ui,-apple-system,"Segoe UI",sans-serif;
+  --text:"Bricolage Grotesque",ui-sans-serif,system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;
+  --mono:"JetBrains Mono","SF Mono",ui-monospace,Menlo,Consolas,monospace;
   color-scheme:light}
 @media (prefers-color-scheme:dark){:root:not([data-theme="light"]){
-  --bg:#131417;--ink:#eceef2;--muted:#a2a9b5;--faint:#6d7480;--line:#2c2f35;--soft:#1b1d21;--raised:#1e2024;
+  --bg:#120e0b;--ink:#fbf3e4;--muted:#eadcc5;--faint:#bba487;--line:#463629;--soft:#0d0a08;--raised:#2a2019;
   --good:#7fd88f;--bad:#ff8a80;--warn:#f0b45a;--info:#8ab4ff;
   --good-bg:#14261a;--bad-bg:#2c1716;--warn-bg:#2a2114;--info-bg:#152238;
-  --c1:#8fa0ff;--c2:#fbbf24;--c3:#4ade80;--c4:#c4b5fd;--c5:#f9a8d4;color-scheme:dark}}
+  --c1:#f5c542;--c2:#e8b98c;--c3:#6cc28a;--c4:#7cc0cc;--c5:#ff7a6b;color-scheme:dark}}
 :root[data-theme="dark"]{
-  --bg:#131417;--ink:#eceef2;--muted:#a2a9b5;--faint:#6d7480;--line:#2c2f35;--soft:#1b1d21;--raised:#1e2024;
+  --bg:#120e0b;--ink:#fbf3e4;--muted:#eadcc5;--faint:#bba487;--line:#463629;--soft:#0d0a08;--raised:#2a2019;
   --good:#7fd88f;--bad:#ff8a80;--warn:#f0b45a;--info:#8ab4ff;
   --good-bg:#14261a;--bad-bg:#2c1716;--warn-bg:#2a2114;--info-bg:#152238;
-  --c1:#8fa0ff;--c2:#fbbf24;--c3:#4ade80;--c4:#c4b5fd;--c5:#f9a8d4;color-scheme:dark}
+  --c1:#f5c542;--c2:#e8b98c;--c3:#6cc28a;--c4:#7cc0cc;--c5:#ff7a6b;color-scheme:dark}
 *{box-sizing:border-box}
 html{-webkit-text-size-adjust:100%}
 body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.6 var(--text)}
@@ -432,10 +432,10 @@ LATIN_EXT = ("U+0100-02BA,U+02BD-02C5,U+02C7-02CC,U+02CE-02D7,U+02DD-02FF,U+0304
 
 
 def _fonts() -> str:
-    """Geist and Geist Mono from the app's own files, when the page is shown by the server. Each file
+    """Bandr's type (Bricolage Grotesque, JetBrains Mono) from the app's own files, when the page is shown by the server. Each file
     carries its unicode range, so the extended set never shadows the basic one."""
     faces = []
-    for family, stem in (("Geist", "geist"), ("Geist Mono", "geist-mono")):
+    for family, stem in (("Bricolage Grotesque", "bricolage"), ("JetBrains Mono", "jetbrains-mono")):
         for sub, rng in (("latin-ext", LATIN_EXT), ("latin", LATIN)):
             for f in sorted(APP_ASSETS.glob(f"{stem}-{sub}-*.woff2")):
                 if sub == "latin" and f.name.startswith(f"{stem}-latin-ext"):
