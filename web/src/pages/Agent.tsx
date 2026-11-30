@@ -176,7 +176,8 @@ export function AgentPanel({ onPages, onOpen }: { onPages?: (ids: string[]) => v
       }}>
         <div className="agent-convo">
           {!sid && <AgentHello />}
-          {messages.map((m) => <MessageView key={m.id} m={m} jobById={jobById} />)}
+          {messages.map((m, i) => <MessageView key={m.id} m={m} jobById={jobById}
+            live={isBusy && i === messages.length - 1} />)}
           {sessionJobs.filter((j) => !shownJobs.has(j.id)).map((j) => <JobCard key={j.id} job={j} />)}
           {isBusy && state !== "waiting" && !messages.some((m) => m.role === "assistant" && !m.finish && m.parts.length) && (
             <div className="row faint small"><span className="dot busy" /> thinking…</div>
@@ -333,7 +334,7 @@ const NEEDS: Record<string, string> = {
 
 // ------------------------------------------------------------------ messages
 
-function MessageView({ m, jobById }: { m: Message; jobById: Record<string, Job> }) {
+function MessageView({ m, jobById, live = false }: { m: Message; jobById: Record<string, Job>; live?: boolean }) {
   const text = (ps: Part[]) => ps.filter((p) => p.type === "text").map((p) => p.text || "").join("\n");
   if (m.role === "user") return <div className="msg-user">{text(m.parts)}</div>;
   if (m.role === "synthetic") {
@@ -344,7 +345,7 @@ function MessageView({ m, jobById }: { m: Message; jobById: Record<string, Job> 
   return (
     <div className="msg-ai">
       {groupSteps(m.parts).map((g) => {
-        if (Array.isArray(g)) return <Steps key={g[0].id} parts={g} />;
+        if (Array.isArray(g)) return <Steps key={g[0].id} parts={g} live={live} />;
         const p = g;
         if (p.type === "text") return p.text ? <Markdown key={p.id} text={p.text} /> : null;
         if (p.type === "reasoning") return p.text ? <Reasoning key={p.id} text={p.text} /> : null;
@@ -397,20 +398,40 @@ function groupSteps(parts: Part[]): (Part | Part[])[] {
   return out;
 }
 
-function Steps({ parts }: { parts: Part[] }) {
-  const [open, setOpen] = useState(false);
-  const names = Array.from(new Set(parts.map((p) => TOOL_LABELS[p.tool!.name] || p.tool!.name.replace(/_/g, " "))));
+// While the turn runs, every step shows as it happens. Once the turn is done, its routine steps fold into one
+// line that still says, in plain words, everything that was done; a click opens each step.
+function Steps({ parts, live }: { parts: Part[]; live: boolean }) {
+  const [open, setOpen] = useState<boolean | null>(null);
+  const shown = open ?? live;
+  const names = Array.from(new Set(parts.map((p) => STEP_WORDS[p.tool!.name] || TOOL_LABELS[p.tool!.name] || p.tool!.name.replace(/_/g, " "))));
+  if (shown) {
+    return (
+      <div className="steps">
+        {!live && <button className="steps-line" onClick={() => setOpen(false)} aria-expanded>
+          <span className="steps-caret">▾</span> {parts.length} step{parts.length > 1 ? "s" : ""}</button>}
+        <div className={live ? "steps-list live" : "steps-list"}>{parts.map((p) => <ToolView key={p.id} tool={p.tool!} />)}</div>
+      </div>
+    );
+  }
   return (
     <div className="steps">
-      <button className="steps-line" onClick={() => setOpen(!open)} aria-expanded={open}>
-        <span className="steps-caret">{open ? "▾" : "▸"}</span>
-        {parts.length} step{parts.length > 1 ? "s" : ""}
-        <span className="faint"> · {names.slice(0, 4).join(", ")}{names.length > 4 ? "…" : ""}</span>
+      <button className="steps-line" onClick={() => setOpen(true)} aria-expanded={false}>
+        <span className="steps-caret">▸</span>
+        <span>{names.join(", ")}</span>
+        <span className="faint"> · {parts.length} step{parts.length > 1 ? "s" : ""}</span>
       </button>
-      {open && <div className="steps-list">{parts.map((p) => <ToolView key={p.id} tool={p.tool!} />)}</div>}
     </div>
   );
 }
+
+/** The plain words for a routine step, as the person would say what happened. */
+const STEP_WORDS: Record<string, string> = {
+  skill: "read a playbook", status: "checked the project", students: "checked which models fit",
+  traces_scan: "looked for your traces", traces: "read the traces", moments: "read what went wrong",
+  themes_set: "named what went wrong", tasks_list: "listed the tasks", backends: "checked where to train",
+  train_estimate: "priced the run", read: "read a file", grep: "searched files", glob: "listed files",
+  datasets: "listed datasets", evals: "listed evals", artifacts: "listed pages", artifact_show: "opened a page",
+};
 
 /** A note from the harness (a job ended): one line, the rest on click. */
 function SynthLine({ text: t }: { text: string }) {

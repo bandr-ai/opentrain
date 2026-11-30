@@ -10,11 +10,12 @@ evidence and click one option. Make every page for that minute.
 
 ## Pictures, not prose
 
-The page explains with pictures; words only label them. The server refuses a page over the limits:
-summary 30 words, one text or callout block 50 words, all prose 140 words, two callouts. A plan is a
-`flow` (one box per step, with its cost and time). Counts that narrow (sessions, then requests, then
-tasks) are a `funnel`. Comparisons are `bars` or a `chart`. If you are writing a paragraph, ask which
-picture would say it, and draw that instead.
+The page explains with pictures; words mostly label them. A plan is a `flow` (one box per step, with
+its cost and time). Counts that narrow (sessions, then requests, then tasks) are a `funnel`.
+Comparisons are `bars` or a `chart`. Before writing a paragraph, ask whether a picture would say it
+better, and draw that instead. Usually that means a summary of a sentence or two, one or two pictures
+and a short line of text. It is your call: some pages need more words (a caveat that changes the
+decision, a step that needs explaining), and then write them, plainly and short.
 
 ## Order of the page
 

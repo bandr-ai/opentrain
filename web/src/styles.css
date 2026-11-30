@@ -765,3 +765,5 @@ tr.g-open td { background: var(--sunken); }
 .steps-list { display: grid; gap: 4px; margin: 6px 0 0 16px; }
 .msg-synth.click { cursor: pointer; }
 .synth-more { margin-top: 6px; white-space: pre-wrap; color: var(--muted); }
+.steps-line { text-align: left; }
+.steps-list.live { margin-left: 0; }

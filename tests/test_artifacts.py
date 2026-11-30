@@ -60,22 +60,15 @@ def test_the_data_card_shows_what_is_trained_and_why_some_is_left_out(tmp_path):
     assert A.data_card(tmp_path)["version"] == 2  # refreshing keeps one card, versioned
 
 
-def test_a_page_is_pictures_not_an_essay(tmp_path):
-    pic = {"type": "stats", "items": [{"label": "tasks", "value": 6}]}
-    with pytest.raises(A.ArtifactError, match="at least one picture"):
-        A.save(tmp_path, kind="plan", title="Plan", blocks=[{"type": "text", "text": "words"}])
-    with pytest.raises(A.ArtifactError, match="at most 50"):
-        A.save(tmp_path, kind="plan", title="Plan", blocks=[pic, {"type": "text", "text": "word " * 60}])
-    with pytest.raises(A.ArtifactError, match="summary"):
-        A.save(tmp_path, kind="plan", title="Plan", blocks=[pic], summary="word " * 40)
+def test_a_plan_draws_as_a_flow(tmp_path):
     flow = {"type": "flow", "steps": [{"label": "Score the base", "cost": "~$0.40", "state": "done"},
                                       {"label": "Train", "time": "20 min"}]}
     a = A.save(tmp_path, kind="plan", title="Plan", blocks=[flow])
     from opentrain.artifact_page import page
     html = page(a)
     assert 'class="flow"' in html and "Score the base" in html and "~$0.40" in html
-    # pages OpenTrain builds itself are not held to the agent's budget
-    A.save(tmp_path, kind="plan", title="Plan", blocks=[{"type": "text", "text": "x"}], source="opentrain")
+    # words are the agent's call: a text-only page is still a page
+    A.save(tmp_path, kind="plan", title="Plan", blocks=[{"type": "text", "text": "word " * 200}])
 
 
 def test_the_agent_has_the_artifact_tools():

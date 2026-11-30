@@ -53,12 +53,7 @@ BLOCKS = {
 }
 LISTS = {"stats": "items", "bars": "items", "table": "rows", "samples": "items", "list": "items", "chart": "series",
          "flow": "steps", "funnel": "items"}
-VISUAL = ("stats", "bars", "chart", "flow", "funnel", "table", "samples", "html")
-# A page is mostly pictures. The agent's own words on it stay within these limits.
-MAX_SUMMARY_WORDS = 30
-MAX_TEXT_WORDS = 50        # one text or callout block
-MAX_PAGE_WORDS = 140       # all text, callouts and list items together
-MAX_CALLOUTS = 2
+
 MAX_HTML = 200_000
 BUILTIN = ("data_card", "eval_comparison")
 MAX_BYTES = 2_000_000
@@ -116,39 +111,6 @@ def check_blocks(blocks: Any) -> list[dict[str, Any]]:
     return blocks
 
 
-def _words(v: Any) -> int:
-    return len(str(v or "").split())
-
-
-def check_brief(summary: str, blocks: list[dict[str, Any]]) -> None:
-    """An agent's page shows its point in pictures; its words are few. Refuse a page that is an essay."""
-    if _words(summary) > MAX_SUMMARY_WORDS:
-        raise ArtifactError(f"summary is {_words(summary)} words; keep it to {MAX_SUMMARY_WORDS}: the one answer the "
-                            "page gives")
-    if not any(b.get("type") in VISUAL for b in blocks):
-        raise ArtifactError("a page needs at least one picture: stats, bars, chart, flow (steps of a plan), funnel "
-                            "(counts that narrow), table or samples. Show the point; do not write it")
-    total, callouts = 0, 0
-    for i, b in enumerate(blocks):
-        t = b.get("type")
-        if t in ("text", "callout"):
-            n = _words(b.get("text")) + _words(b.get("title"))
-            if n > MAX_TEXT_WORDS:
-                raise ArtifactError(f"block {i} ({t}) is {n} words; at most {MAX_TEXT_WORDS}. Turn the rest into a "
-                                    "stats, bars, flow or funnel block, or drop it")
-            total += n
-            callouts += t == "callout"
-        elif t == "list":
-            total += sum(_words(x) for x in b.get("items") or [])
-        elif t == "flow":
-            total += sum(_words((s or {}).get("note")) for s in b.get("steps") or [] if isinstance(s, dict))
-    if callouts > MAX_CALLOUTS:
-        raise ArtifactError(f"{callouts} callouts; at most {MAX_CALLOUTS}, for what needs attention before deciding")
-    if total > MAX_PAGE_WORDS:
-        raise ArtifactError(f"the page has {total} words of prose; at most {MAX_PAGE_WORDS}. Say less: let the "
-                            "stats, charts and flow carry it, and keep the detail for when they ask")
-
-
 def _decision(d: Any) -> dict[str, Any] | None:
     if d is None:
         return None
@@ -197,8 +159,6 @@ def save(state: Path, *, kind: str, title: str, blocks: list[dict[str, Any]], su
     art = {"id": aid, "kind": kind, "title": str(title).strip()[:200], "summary": str(summary)[:2000],
            "version": (prev["version"] + 1) if prev else 1, "created": _now(), "source": source,
            "blocks": check_blocks(blocks), "decision": _decision(decision), "links": links}
-    if source == "agent":
-        check_brief(art["summary"], art["blocks"])
     if session_id:
         art["session_id"] = session_id
     if len(json.dumps(art, default=str)) > MAX_BYTES:

@@ -62,8 +62,8 @@ BLOCK = {"type": "object", "description": "One block: {type: flow|funnel|stats|b
          "{kind: line|bar, series:[{name, points:[[x,y],..]}], unit?, x_label?, y_label?, note?, max?, zero?}; "
          "table: {columns, rows}; samples: {items:[{title?,left_label,left,right_label,right}]}; text: {text}; list: "
          "{items:[..]}; callout: {tone: good|warn|bad|info, title?, text}; html: {html} (static HTML and CSS, no "
-         "scripts or outside files). tone is good|warn|bad|info. A page is mostly pictures: summary at most 30 "
-         "words, each text or callout at most 50, all prose at most 140, two callouts at most."}
+         "scripts or outside files). tone is good|warn|bad|info. Prefer pictures to prose: a page usually reads "
+         "best as a short summary, one or two pictures and a line of text; write more only when the page needs it."}
 
 
 def tools() -> list[Tool]:
