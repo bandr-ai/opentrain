@@ -1,9 +1,9 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useState } from "react";
 import { api, Board, events, Job, ModelRow, Session, Status } from "./api";
-import RunMap from "./pages/RunMap";
-import Now from "./pages/Now";
+import Sidebar from "./pages/Sidebar";
+import Home from "./pages/Home";
+import ChatView from "./pages/ChatView";
 import { Boundary, money, throttle, Toasts } from "./ui";
-import { AgentPanel } from "./pages/Agent";
 import BoardPage, { DropZone } from "./pages/Board";
 import GridPage from "./pages/Grid";
 import { EvalDetail } from "./pages/Evals";
@@ -13,14 +13,15 @@ import Settings from "./pages/Settings";
 
 // ------------------------------------------------------------------ routing (hash)
 //
-// The artifact is the app: it fills the middle, the run map sits on its left and the agent on its right.
+// Like a chat app: chats on the left, each at its own link; Home is where the app opens.
 //
-//   #/  #/now     the run, live: what is happening, what it made, what it cost, what waits for you
-//   #/s/<stage>   one stage: goal data grade baseline train prove ship
+//   #/            home: start a new chat, go back to one, the project live
+//   #/c/<sid>     one chat: its conversation, and beside it what it is doing live and every page it made
+//   #/s/<stage>   one stage page (goal data grade baseline train prove ship)
 //   #/grid/<ds>   every held-out row against every model
 //   #/evals/<id>  one eval · #/jobs[/<id>] jobs · #/settings
 //   #/a[/<id>]    artifacts: the pages that lead each step (data card, eval comparison, ...)
-//   #/data/<ds>   the data stage on that dataset · #/chat/<sid> opens that conversation beside the board
+//   #/data/<ds>   the data stage on that dataset · #/chat/<sid> (older links) opens that chat
 
 export type Route = { page: string; arg?: string };
 
@@ -57,8 +58,6 @@ type AppState = {
 const Ctx = createContext<AppState>(null as unknown as AppState);
 export const useApp = () => useContext(Ctx);
 
-const STAGE_KEYS = ["goal", "data", "grade", "baseline", "train", "prove", "ship"];
-
 function stored(key: string): string | null {
   try { return localStorage.getItem(key); } catch { return null; }
 }
@@ -77,20 +76,20 @@ export default function App() {
   const [defaultModel, setDefaultModel] = useState("");
   const [jobs, setJobs] = useState<Job[]>([]);
   const [artifacts, setArtifacts] = useState<Artifact[] | null>(null);
-  const [pane, setPane] = useState<"page" | "agent">("page");
-  const [sid, setSidState] = useState<string | null>(stored("ot.session"));
+  const [menu, setMenu] = useState(false);
   const [connected, setConnected] = useState(true);
   const [authError, setAuthError] = useState(false);
 
-  const setSid = useCallback((s: string | null) => { setSidState(s); store("ot.session", s); }, []);
+  // the open chat is the one in the link
+  const sid = route.page === "c" && route.arg ? route.arg : null;
+  const setSid = useCallback((s: string | null) => { if (s) go("c", s); else go(""); }, []);
   const setDataset = useCallback((d: string) => { setDatasetState(d); store("ot.dataset", d); }, []);
 
   useEffect(() => {
     const f = () => {
       const r = parse(window.location.hash);
-      if (r.page === "chat") { // a link to a conversation opens it
-        if (r.arg && r.arg !== "new") setSid(r.arg); else setSid(null);
-        window.location.replace("#/");
+      if (r.page === "chat" || r.page === "now") { // older links
+        window.location.replace(r.page === "chat" && r.arg && r.arg !== "new" ? `#/c/${encodeURIComponent(r.arg)}` : "#/");
         return;
       }
       if (r.page === "data" && r.arg) {
@@ -103,16 +102,13 @@ export default function App() {
     f();
     window.addEventListener("hashchange", f);
     return () => window.removeEventListener("hashchange", f);
-  }, [setSid, setDataset]);
+  }, [setDataset]);
 
   useEffect(() => {
     const f = (e: globalThis.KeyboardEvent) => {
       const t = e.target as HTMLElement;
       if (e.metaKey || e.ctrlKey || e.altKey || t.closest("input, textarea, select, [contenteditable]")) return;
-      const n = Number(e.key);
-      if (n >= 1 && n <= STAGE_KEYS.length) go("s", STAGE_KEYS[n - 1]);
-      else if (e.key === "Escape" || e.key === "0") { if (document.querySelector(".modal")) return; go(""); }
-      else if (e.key === "/" || e.key === "c") document.getElementById("composer")?.focus();
+      if (e.key === "/" || e.key === "c") document.getElementById("composer")?.focus();
       else if (e.key === "g" && board?.dataset) go("grid", board.dataset);
       else return;
       e.preventDefault();
@@ -147,14 +143,6 @@ export default function App() {
   }, []);
 
   useEffect(() => { reloadBoard(); }, [reloadBoard]);
-
-  // the newest conversation opens by default (the panel drops a conversation the server does not know)
-  const [picked, setPicked] = useState(!!sid);
-  useEffect(() => {
-    if (picked || !sessions.length) return;
-    if (!sid) setSid(sessions.find((s) => !s.parent_id)?.id || null);
-    setPicked(true);
-  }, [sessions, sid, setSid, picked]);
 
   useEffect(() => {
     reloadStatus();
@@ -205,8 +193,10 @@ export default function App() {
   );
 
   const stale = useStale();
-  // a new page from the agent pulls the narrow-screen view to it
-  useEffect(() => { if (route.page === "a" && route.arg) setPane("page"); }, [route.page, route.arg]);
+  useEffect(() => { setMenu(false); }, [route.page, route.arg]);
+  // the tab says which chat it is on
+  const chatTitle = sid ? sessions.find((s) => s.id === sid)?.title : null;
+  useEffect(() => { document.title = chatTitle ? `${chatTitle} · OpenTrain` : "OpenTrain"; }, [chatTitle]);
 
   if (authError) {
     return (
@@ -221,23 +211,25 @@ export default function App() {
   const b = board?.budget;
   const waiting = Object.values(busy).some((s) => s === "waiting");
 
-  // What fills the middle. Nothing picked: the run, live.
+  // What fills the main area. Nothing picked: home.
   let main: React.ReactNode;
-  let selected = "";
-  if (route.page === "s") { main = <BoardPage stage={route.arg || undefined} />; selected = `s:${route.arg || board?.current || ""}`; }
-  else if (route.page === "a") { main = <Artifacts id={route.arg} />; selected = route.arg ? `a:${route.arg}` : "a:"; }
+  let selected = "home";
+  if (sid) { main = <ChatView sid={sid} />; selected = `c:${sid}`; }
+  else if (route.page === "s") { main = <BoardPage stage={route.arg || undefined} />; selected = "s"; }
+  else if (route.page === "a") { main = <Artifacts id={route.arg} />; selected = "a"; }
   else if (route.page === "grid") main = <GridPage dataset={route.arg || board?.dataset || ""} />;
   else if (route.page === "evals" && route.arg) main = <EvalDetail id={route.arg} />;
-  else if (route.page === "evals") { main = <BoardPage stage="baseline" />; selected = "s:baseline"; }
-  else if (route.page === "models") { main = <BoardPage stage="ship" />; selected = "s:ship"; }
+  else if (route.page === "evals") main = <BoardPage stage="baseline" />;
+  else if (route.page === "models") main = <BoardPage stage="ship" />;
   else if (route.page === "jobs") { main = <Jobs id={route.arg} />; selected = "jobs"; }
-  else if (route.page === "settings") main = <Settings />;
-  else { main = <Now />; selected = "now"; }
+  else if (route.page === "settings") { main = <Settings />; selected = "settings"; }
+  else main = <Home />;
 
   return (
     <Ctx.Provider value={state}>
       <div className="app">
         <header className="top">
+          <button className="menu-btn" aria-label="Chats" aria-expanded={menu} onClick={() => setMenu(!menu)}>☰</button>
           <a className="brand" href="#/">opentrain</a>
           <span className="proj" title={board?.project.directory}>{board?.project.directory?.replace(/^\/Users\/[^/]+/, "~") || status?.project?.name || "…"}</span>
           {board?.dataset && <span className="ds" title="the dataset in focus">{board.dataset}</span>}
@@ -245,7 +237,6 @@ export default function App() {
           {running.length > 0 && <a className="busy-t" href="#/jobs"><span className="dot busy" /> {running.length} running</a>}
           {waiting && <span className="err"><span className="dot waiting" /> needs you</span>}
           {b && <span className="budget" title={`${money(b.remaining_usd)} left of ${b.text}${b.reserved_usd ? `; ${money(b.reserved_usd)} held for running jobs until they report their real cost` : ""}`}>{money(b.spent_usd)} <span className="faint">spent</span>{b.reserved_usd ? <> <span className="faint">· {money(b.reserved_usd)} held</span></> : null}</span>}
-          <a className="toplink" href="#/settings">settings</a>
           <span className={`conn ${connected ? "" : "off"}`} title={connected ? "connected" : "reconnecting…"}><i /></span>
         </header>
         {stale && (
@@ -258,16 +249,9 @@ export default function App() {
             )}
           </div>
         )}
-        <nav className="panes" aria-label="Show">
-          <button className={pane === "page" ? "on" : ""} onClick={() => setPane("page")}>Page</button>
-          <button className={pane === "agent" ? "on" : ""} onClick={() => setPane("agent")}>
-            Agent{waiting && <span className="dot waiting" />}
-          </button>
-        </nav>
-        <div className={`workspace show-${pane}`}>
-          <Boundary resetKey="map"><RunMap selected={selected} /></Boundary>
-          <main className="main"><Boundary resetKey={`${route.page}/${route.arg || ""}`}>{main}</Boundary></main>
-          <Boundary resetKey="agent"><AgentPanel /></Boundary>
+        <div className={`workspace ${menu ? "menu-open" : ""}`}>
+          <Boundary resetKey="side"><Sidebar current={selected} onPick={() => setMenu(false)} /></Boundary>
+          <main className={`main ${sid ? "is-chat" : ""}`}><Boundary resetKey={`${route.page}/${route.arg || ""}`}>{main}</Boundary></main>
         </div>
       </div>
       <DropZone />

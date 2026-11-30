@@ -19,7 +19,7 @@ const optionLabel = (d: Decision, o: string, i: number) =>
 
 export type Artifact = {
   id: string; kind: string; title: string; summary: string; version: number; created: string;
-  source: string; links: string[]; decision: Decision | null; blocks?: unknown[];
+  source: string; links: string[]; decision: Decision | null; blocks?: unknown[]; session_id?: string;
 };
 
 const KIND: Record<string, string> = {

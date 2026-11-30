@@ -1,7 +1,7 @@
 import { KeyboardEvent, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { api, events, Job, Message, Part, Permission, Proposal, Question, Session } from "../api";
 import { go, useApp } from "../App";
-import { ago, dur, Icon, Markdown, money, pct, Progress, toastError } from "../ui";
+import { dur, Icon, Markdown, money, pct, Progress, toastError } from "../ui";
 import { Curve } from "./Board";
 import { ArtifactInline, artifactIdOf } from "./Artifacts";
 
@@ -48,15 +48,15 @@ export function fillComposer(text: string, submit = false) {
 
 // ------------------------------------------------------------------ the panel
 
-export function AgentPanel({ convo = true }: { convo?: boolean }) {
-  const { sid, setSid, sessions, busy, jobs, reloadSessions } = useApp();
+/** One chat's conversation. `onPages` hears every page (artifact) the chat has made; `onOpen` one just made. */
+export function AgentPanel({ onPages, onOpen }: { onPages?: (ids: string[]) => void; onOpen?: (id: string) => void }) {
+  const { sid, setSid, busy, jobs, reloadSessions } = useApp();
   const [session, setSession] = useState<Session | null>(null);
   const [messages, setMessages] = useState<Message[]>([]);
   const [perms, setPerms] = useState<Permission[]>([]);
   const [questions, setQuestions] = useState<Question[]>([]);
   const [proposals, setProposals] = useState<Proposal[]>([]);
   const [model, setModel] = useState("");
-  const [picking, setPicking] = useState(false);
   const commands = useCommands();
   const scroller = useRef<HTMLDivElement>(null);
   // artifacts already in the conversation when it loaded; any made after that open beside the chat
@@ -95,9 +95,13 @@ export function AgentPanel({ convo = true }: { convo?: boolean }) {
     if (!opened.current) return; // still loading the history
     for (const m of messages) for (const p of m.parts) {
       const aid = p.tool ? artifactIdOf(p.tool) : null;
-      if (aid && !opened.current.has(p.id)) { opened.current.add(p.id); go("a", aid); }
+      if (aid && !opened.current.has(p.id)) { opened.current.add(p.id); if (onOpen) onOpen(aid); else go("a", aid); }
     }
-  }, [messages]);
+  }, [messages, onOpen]);
+
+  // every page this chat has made, for the tabs beside it
+  const pageKey = messages.flatMap((m) => m.parts.map((p) => (p.tool ? artifactIdOf(p.tool) : null)).filter(Boolean)).join(" ");
+  useEffect(() => { onPages?.(pageKey ? Array.from(new Set(pageKey.split(" "))) : []); }, [pageKey, onPages]);
 
   useEffect(() => events.on((e) => {
     const d = e.data || {};
@@ -159,32 +163,14 @@ export function AgentPanel({ convo = true }: { convo?: boolean }) {
     reloadSessions();
   };
 
-  const top = sessions.filter((s) => !s.parent_id);
-
   return (
-    <aside className={`agent ${convo ? "" : "foot-only"}`}>
-      {convo && <div className="agent-head">
-        <button className="agent-title" onClick={() => setPicking(!picking)} title="Switch conversation">
-          <span className={`dot ${isBusy ? (state === "waiting" ? "waiting" : "busy") : ""}`} />
-          <span className="t">{session?.title || (sid ? "…" : "new conversation")}</span>
-          <Icon name="down" />
-        </button>
+    <aside className="agent">
+      <div className="agent-head">
+        <span className={`dot ${isBusy ? (state === "waiting" ? "waiting" : "busy") : ""}`} />
+        <span className="agent-title-t">{session?.title || (sid ? "…" : "New chat")}</span>
         {isBusy && <button className="btn sm ghost" onClick={() => api.post(`/api/session/${sid}/interrupt`).catch(toastError)}>stop</button>}
-        <button className="btn sm ghost" title="New conversation" onClick={() => { setSid(null); setPicking(false); }}>+ new</button>
-      </div>}
-      {convo && picking && (
-        <div className="agent-sessions">
-          {top.length === 0 && <div className="faint small" style={{ padding: "6px 10px" }}>no conversations yet</div>}
-          {top.map((s) => (
-            <button key={s.id} className={s.id === sid ? "on" : ""} onClick={() => { setSid(s.id); setPicking(false); }}>
-              <span className={`dot ${busy[s.id] ? (busy[s.id] === "waiting" ? "waiting" : "busy") : ""}`} />
-              <span className="t">{s.title || "new conversation"}</span>
-              <span className="faint small">{ago(s.time?.updated ?? s.time?.created)}</span>
-            </button>
-          ))}
-        </div>
-      )}
-      {convo && <div className="agent-scroll" ref={scroller} onScroll={(e) => {
+      </div>
+      {<div className="agent-scroll" ref={scroller} onScroll={(e) => {
         const el = e.currentTarget;
         stick.current = el.scrollHeight - el.scrollTop - el.clientHeight < 80;
       }}>
@@ -613,7 +599,7 @@ export function QuestionAsk({ q, onDone }: { q: Question; onDone: () => void }) 
 
 // ------------------------------------------------------------------ composer
 
-function Composer({ onSend, model, setModel, busy, placeholder, commands }: {
+export function Composer({ onSend, model, setModel, busy, placeholder, commands }: {
   onSend: (t: string) => Promise<void> | void; model: string; setModel: (m: string) => void; busy?: boolean;
   placeholder?: string; commands: Command[];
 }) {

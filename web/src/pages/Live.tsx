@@ -4,10 +4,10 @@ import { useApp } from "../App";
 import { ago, Empty, money, pct, Progress } from "../ui";
 import { Curve } from "./Board";
 import { Scorecard } from "./Scorecard";
-import { kindLabel } from "./Artifacts";
 
-// Now: the run, live. What is happening this minute, what it has produced, what it cost and what waits for you,
-// so nobody has to ask the agent "how is it going". Everything here updates from the server's events.
+// Live views, so nobody has to ask the agent "how is it going". Everything here updates from server events.
+//   ChatLive       one chat: what it is doing this minute, its jobs with live curves, what waits for you
+//   ProjectGlance  the whole project: what is running, spend, from traces to a model, held-out scores
 
 type TraceView = { sources: { name: string; label: string; count: number; imported: number }[]; imported: number;
   coding: number; examples: number; repos: { repo: string; traces: number }[] };
@@ -21,132 +21,140 @@ const VERB: Record<string, string> = {
   question: "asked you", read: "read", bash: "ran a command", grep: "searched", status: "checked the status",
 };
 
-export default function Now() {
-  const { board, jobs, artifacts, sid, busy, sessions } = useApp();
-  const [traces, setTraces] = useState<TraceView | null>(null);
+/** The chat's recent steps, live. */
+function useSteps(sid: string) {
   const [steps, setSteps] = useState<Step[]>([]);
-  const [asks, setAsks] = useState<{ q: Question[]; p: Proposal[] }>({ q: [], p: [] });
-
-  const loadTraces = useCallback(() => { api.get<TraceView>("/api/traces").then(setTraces).catch(() => {}); }, []);
-  const loadAsks = useCallback(() => {
-    Promise.all([api.get<Question[]>("/api/question").catch(() => []), api.get<Proposal[]>("/api/proposal").catch(() => [])])
-      .then(([q, p]) => setAsks({ q, p }));
-  }, []);
-
-  // the agent's recent steps in the open conversation
   useEffect(() => {
     setSteps([]);
-    if (!sid) return;
     api.get<Message[]>(`/api/session/${sid}/message`).then((ms) => {
-      const all = ms.flatMap((m) => m.parts.filter((p) => p.tool).map((p) => toStep(p.id, p.tool!, m.time?.created)));
-      setSteps(all.slice(-8));
+      setSteps(ms.flatMap((m) => m.parts.filter((p) => p.tool).map((p) => toStep(p.id, p.tool!, m.time?.created))).slice(-10));
     }).catch(() => {});
   }, [sid]);
-
-  useEffect(() => { loadTraces(); loadAsks(); }, [loadTraces, loadAsks]);
   useEffect(() => events.on((e) => {
     const d = e.data || {};
-    if (e.type.startsWith("job.")) loadTraces();
-    if (e.type.startsWith("question.") || e.type.startsWith("proposal.")) loadAsks();
-    if ((e.type === "part.created" || e.type === "part.updated") && d.tool) {
-      // an update carries only what changed: merge it into the step it belongs to
-      setSteps((ss) => {
-        const i = ss.findIndex((x) => x.id === d.id);
-        if (i >= 0) {
-          const n = [...ss];
-          n[i] = { ...ss[i], state: d.tool.error ? "error" : d.tool.state || ss[i].state,
-            title: d.tool.name || d.tool.title ? toStep(d.id, { ...d.tool, name: d.tool.name || ss[i].name }).title : ss[i].title };
-          return n;
-        }
-        if (d.session_id !== sid || !d.tool.name) return ss;
-        return [...ss, toStep(d.id, d.tool, e.time)].slice(-8);
-      });
-    }
-  }), [sid, loadTraces, loadAsks]);
+    if ((e.type !== "part.created" && e.type !== "part.updated") || !d.tool) return;
+    // an update carries only what changed: merge it into the step it belongs to
+    setSteps((ss) => {
+      const i = ss.findIndex((x) => x.id === d.id);
+      if (i >= 0) {
+        const n = [...ss];
+        n[i] = { ...ss[i], state: d.tool.error ? "error" : d.tool.state || ss[i].state,
+          title: d.tool.name || d.tool.title ? toStep(d.id, { ...d.tool, name: d.tool.name || ss[i].name }).title : ss[i].title };
+        return n;
+      }
+      if (d.session_id !== sid || !d.tool.name) return ss;
+      return [...ss, toStep(d.id, d.tool, e.time)].slice(-10);
+    });
+  }), [sid]);
+  return steps;
+}
 
-  const running = jobs.filter((j) => j.state === "running");
-  const recent = jobs.filter((j) => j.state !== "running").sort((a, b) => (b.time?.ended || 0) - (a.time?.ended || 0)).slice(0, 2);
-  const agentState = sid ? busy[sid] : undefined;
-  const title = sessions.find((s) => s.id === sid)?.title;
+function useAsks(sid?: string) {
+  const [asks, setAsks] = useState<{ q: Question[]; p: Proposal[] }>({ q: [], p: [] });
+  const load = useCallback(() => {
+    const qs = sid ? `?session=${sid}` : "";
+    Promise.all([api.get<Question[]>(`/api/question${qs}`).catch(() => []), api.get<Proposal[]>(`/api/proposal${qs}`).catch(() => [])])
+      .then(([q, p]) => setAsks({ q, p }));
+  }, [sid]);
+  useEffect(() => { load(); }, [load]);
+  useEffect(() => events.on((e) => {
+    if (e.type.startsWith("question.") || e.type.startsWith("proposal.") || e.type === "session.status") load();
+  }), [load]);
+  return asks;
+}
+
+/** One chat, live: the panel beside its conversation. */
+export function ChatLive({ sid }: { sid: string }) {
+  const { jobs, busy, board } = useApp();
+  const steps = useSteps(sid);
+  const asks = useAsks(sid);
+  const mine = jobs.filter((j) => j.session_id === sid);
+  const running = mine.filter((j) => j.state === "running");
+  const done = mine.filter((j) => j.state !== "running").sort((a, b) => (b.time?.ended || 0) - (a.time?.ended || 0)).slice(0, 3);
   const waiting = asks.q.length + asks.p.length;
-
+  const agent = busy[sid];
   return (
     <div className="now">
       <header className="now-head">
-        <h1>{headline(running, agentState, waiting, steps, board?.stages.find((s) => s.current)?.label)}</h1>
-        <p className="faint small">Live. Updates by itself as the work moves{title ? ` · conversation: ${title}` : ""}.</p>
+        <h1>{headline(running, agent, waiting, steps)}</h1>
+        <p className="faint small">Live: this updates by itself while the chat works.</p>
       </header>
-
-      {waiting > 0 && (
-        <section className="now-needs">
-          <h2><span className="dot waiting" /> Waiting for you</h2>
-          {asks.q.map((q) => (
-            <div key={q.id} className="now-need">
-              <b>{q.questions.map((x) => x.question).join(" · ")}</b>
-              {q.time?.deadline && <span className="faint small"> · goes with “{q.questions[0].recommended || q.questions[0].options[0]}” {deadlineText(q.time.deadline)}</span>}
-            </div>
-          ))}
-          {asks.p.map((p) => (
-            <div key={p.id} className="now-need"><b>{p.title}</b><span className="faint small"> · {money(p.cost_usd)}{p.minutes ? ` · ~${p.minutes} min` : ""}</span></div>
-          ))}
-          <p className="faint small">Answer in the agent panel on the right.</p>
+      {waiting > 0 && <Needs asks={asks} />}
+      {(running.length > 0 || done.length > 0) && (
+        <section className="now-card">
+          <h2>{running.length ? "Running" : "Jobs from this chat"}</h2>
+          {[...running, ...done].map((j) => <JobLive key={j.id} job={j} />)}
         </section>
       )}
-
-      <div className="now-grid">
-        <section className="now-card now-wide">
-          <h2>Running</h2>
-          {running.length === 0 && <p className="faint">Nothing is running.{recent.length ? " Last:" : ""}</p>}
-          {[...running, ...(running.length ? [] : recent)].map((j) => <JobLive key={j.id} job={j} />)}
-        </section>
-
-        <section className="now-card">
-          <h2>The agent</h2>
-          {!sid && <p className="faint">No conversation yet. Say what the model should get better at, on the right.</p>}
-          {sid && steps.length === 0 && <p className="faint">No steps yet.</p>}
+      <section className="now-card">
+        <h2>What the agent did</h2>
+        {steps.length === 0 ? <p className="faint">Nothing yet. Steps show up here as the agent takes them.</p> : (
           <ol className="now-steps">
             {steps.slice().reverse().map((s) => (
-              <li key={s.id} className={s.state}>
+              <li key={s.id}>
                 <span className={`dot ${s.state === "running" || s.state === "pending" ? "busy" : s.state === "error" ? "bad" : "good"}`} />
                 <span className="grow">{s.title}</span>
                 <span className="faint small">{ago(s.at)}</span>
               </li>
             ))}
           </ol>
-        </section>
-
-        <section className="now-card">
-          <h2>Spend</h2>
-          {board ? <Spend b={board.budget} /> : <p className="faint">…</p>}
-        </section>
-
-        <section className="now-card now-wide">
-          <h2>From your traces to a model</h2>
-          <Funnel traces={traces} coding={board?.coding} versions={board?.versions.length || 0} />
-        </section>
-
-        <section className="now-card now-wide">
-          <h2>Scores on held-out tasks</h2>
-          {board && board.scoreboard.length ? <Scorecard board={board} /> :
-            <Empty title="No scores yet">The baseline appears here first, then every trained version beside it.</Empty>}
-        </section>
-
-        {artifacts && artifacts.length > 0 && (
-          <section className="now-card now-wide">
-            <h2>Latest pages</h2>
-            <div className="now-pages">
-              {artifacts.slice(0, 4).map((a) => (
-                <a key={a.id} href={`#/a/${encodeURIComponent(a.id)}`} className="now-page">
-                  <span className="faint small">{kindLabel(a.kind)} · {ago(a.created)}</span>
-                  <b>{a.title}</b>
-                  {a.decision && !a.decision.chosen && <span className="rm-ask small">needs you: {a.decision.question}</span>}
-                </a>
-              ))}
-            </div>
-          </section>
         )}
-      </div>
+      </section>
+      {board && board.scoreboard.length > 0 && (
+        <section className="now-card"><h2>Scores on held-out tasks</h2><Scorecard board={board} /></section>
+      )}
     </div>
+  );
+}
+
+/** The whole project at a glance, for the home page. */
+export function ProjectGlance() {
+  const { board, jobs } = useApp();
+  const [traces, setTraces] = useState<TraceView | null>(null);
+  const load = useCallback(() => { api.get<TraceView>("/api/traces").then(setTraces).catch(() => {}); }, []);
+  useEffect(() => { load(); }, [load]);
+  useEffect(() => events.on((e) => { if (e.type.startsWith("job.")) load(); }), [load]);
+  const running = jobs.filter((j) => j.state === "running");
+  return (
+    <div className="now-grid">
+      {running.length > 0 && (
+        <section className="now-card now-wide">
+          <h2><span className="dot busy" /> Running now</h2>
+          {running.map((j) => <JobLive key={j.id} job={j} />)}
+        </section>
+      )}
+      <section className="now-card now-wide">
+        <h2>From your traces to a model</h2>
+        <Funnel traces={traces} coding={board?.coding} versions={board?.versions.length || 0} />
+      </section>
+      <section className="now-card">
+        <h2>Spend</h2>
+        {board ? <Spend b={board.budget} /> : <p className="faint">…</p>}
+      </section>
+      <section className="now-card">
+        <h2>Scores on held-out tasks</h2>
+        {board && board.scoreboard.length ? <Scorecard board={board} /> :
+          <Empty title="No scores yet">The baseline shows up here first, then each trained version beside it.</Empty>}
+      </section>
+    </div>
+  );
+}
+
+function Needs({ asks }: { asks: { q: Question[]; p: Proposal[] } }) {
+  return (
+    <section className="now-needs">
+      <h2><span className="dot waiting" /> Waiting for you</h2>
+      {asks.q.map((q) => (
+        <div key={q.id} className="now-need">
+          <b>{q.questions.map((x) => x.question).join(" · ")}</b>
+          {q.time?.deadline && <span className="faint small"> · goes with “{q.questions[0].recommended || q.questions[0].options[0]}” {deadlineText(q.time.deadline)}</span>}
+        </div>
+      ))}
+      {asks.p.map((p) => (
+        <div key={p.id} className="now-need"><b>{p.title}</b><span className="faint small"> · {money(p.cost_usd)}{p.minutes ? ` · ~${p.minutes} min` : ""}</span></div>
+      ))}
+      <p className="faint small">Answer it in the chat.</p>
+    </section>
   );
 }
 
@@ -162,7 +170,7 @@ function deadlineText(deadline: number) {
   return s <= 0 ? "now" : s < 90 ? `in ${s}s` : `in ${Math.round(s / 60)} min`;
 }
 
-function headline(running: Job[], agent: string | undefined, waiting: number, steps: Step[], next?: string) {
+function headline(running: Job[], agent: string | undefined, waiting: number, steps: Step[]) {
   if (waiting) return "Waiting for you: one answer and the work goes on";
   const j = running[0];
   if (j) return `${j.title}${j.progress != null ? ` · ${pct(j.progress)}` : ""}${running.length > 1 ? ` (+${running.length - 1} more)` : ""}`;
@@ -170,7 +178,8 @@ function headline(running: Job[], agent: string | undefined, waiting: number, st
     const last = steps[steps.length - 1];
     return last ? `The agent is working: ${last.title}` : "The agent is working";
   }
-  return next ? `Idle. Next step: ${next.toLowerCase()}` : "Idle";
+  const last = steps[steps.length - 1];
+  return last ? `Done for now. Last: ${last.title}` : "Ready. Say what to do in the chat.";
 }
 
 function JobLive({ job }: { job: Job }) {
