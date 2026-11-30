@@ -328,6 +328,18 @@ def load_all(root: Path = DEFAULT_ROOT) -> tuple[list[Session], list[tuple[str, 
             continue
         if s is None:
             unreadable.append((str(path), "no timestamped conversation"))
+        elif _opentrain_own(s):
+            unreadable.append((str(path), "OpenTrain's own run"))
         else:
             sessions.append(s)
     return sessions, unreadable
+
+
+def _opentrain_own(s: Session) -> bool:
+    """A log OpenTrain caused (its judge and commit-rewrite ``claude -p`` calls, its agent chats): not the
+    person's work, though it lands in their Claude Code history."""
+    from ..hack import OWN_PROMPTS
+
+    if (s.instruction or "").lstrip().startswith(OWN_PROMPTS):
+        return True
+    return any("opentrain" in (getattr(c, "name", "") or "").lower() for c in s.tool_calls)

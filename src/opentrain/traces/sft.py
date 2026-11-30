@@ -60,7 +60,59 @@ def work_root(trace: Trace) -> str | None:
     if here:
         return here
     roots = Counter(r for r in (root_of(p) for p in trace.edited_files) if r)
-    return roots.most_common(1)[0][0] if roots else None
+    if roots:
+        return roots.most_common(1)[0][0]
+    # edits made through the shell (`cd ~/repo && sed -i ...`, heredocs): the folders the commands work in
+    roots = Counter(r for r in (root_of(p) for p in shell_paths(trace)) if r)
+    if roots:
+        return roots.most_common(1)[0][0]
+    # a worktree deleted after its branch merged: its history is in the main clone of the same name
+    if trace.cwd and not os.path.isdir(trace.cwd):
+        from ..bench.gitstate import resolve_vanished
+
+        return resolve_vanished(trace.cwd, known_repos())
+    return None
+
+
+_CD = re.compile(r"(?:^|&&|;|\(|\|\|)\s*cd\s+(\"[^\"]+\"|'[^']+'|[^\s;&|)]+)")
+_PATH = re.compile(r"(?<![\w.-])((?:~|/)[\w.~/-]{2,})")
+
+
+def shell_paths(trace: Trace) -> list[str]:
+    """Absolute folders and files a trace's shell commands name: ``cd`` targets first, then any path."""
+    out: list[str] = []
+    for t in trace.tool_uses():
+        if t.kind != "shell":
+            continue
+        cmd = t.args.get("command")
+        cmd = " ".join(map(str, cmd)) if isinstance(cmd, list) else cmd
+        if not isinstance(cmd, str):
+            continue
+        for m in _CD.finditer(cmd):
+            out.append(os.path.expanduser(m.group(1).strip("\"'")))
+        for m in _PATH.finditer(cmd):
+            p = os.path.expanduser(m.group(1))
+            if not p.startswith(("/dev", "/tmp", "/private/tmp", "/usr", "/bin", "/opt", "/etc")):
+                out.append(p)
+    return [p for p in out if os.path.isabs(p)]
+
+
+_KNOWN: list[str] | None = None
+
+
+def known_repos() -> list[str]:
+    """Git repos in the usual places on this machine, for matching a deleted worktree to its main clone."""
+    global _KNOWN
+    if _KNOWN is None:
+        from pathlib import Path
+
+        from ..bench.gitstate import find_repos
+
+        home = Path(HOME)
+        bases = [home, *(home / d for d in ("conductor/repos", "code", "src", "projects", "dev", "repos", "github",
+                                            "work", "Developer", "workspace"))]
+        _KNOWN = find_repos(bases)
+    return _KNOWN
 
 
 def _rel(path: str, cwd: str | None) -> str:

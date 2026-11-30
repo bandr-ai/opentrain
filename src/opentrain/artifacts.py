@@ -271,7 +271,7 @@ def data_card(state: Path, *, id: str = "data-card") -> dict[str, Any]:
     well = sum(1 for o in ends if o.get("ended_well", True))
     by_agent = Counter(r["agent"] for r in index)
     # one row per repo by name: several checkouts or worktrees of one repo are the same repo
-    by_repo = Counter(Path(r["repo"]).name if r.get("repo") else "(no repo)" for r in coding)
+    by_repo = Counter(Path(r["repo"]).name if r.get("repo") else "not in a repo (ops, research, scripts)" for r in coding)
     mom = Counter(m.get("kind") for m in moments)
     tasks = heldout = 0
     try:

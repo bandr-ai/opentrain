@@ -60,3 +60,17 @@ def test_rewards_score_what_matters(tmp_path):
     assert cmd("", "`pytest -q 2>&1 | tail -20`", "pytest -q")[0] == 1.0
     assert cmd("", "git commit -m x", "git commit -am y")[0] == 0.5
     assert cmd("", "", "pytest")[0] == 0.0
+
+
+def test_a_repo_edited_through_the_shell_is_found(tmp_path):
+    from opentrain.traces.sft import work_root
+
+    repo = _repo(tmp_path)
+    scratch = tmp_path / "scratch"
+    scratch.mkdir()
+    t0 = datetime(2026, 11, 1, tzinfo=timezone.utc)
+    t = Trace("s", "codex", "/l/s.jsonl", str(scratch), t0, t0, steps=[
+        Step("user", "rename the setting in the app config", at=t0),
+        Step("agent", "", tools=[ToolUse("c", "exec_command", "shell",
+                                         {"command": f"cd {repo} && sed -i '' 's/a/b/' src/a.py"})], at=t0)])
+    assert work_root(t) == str(repo.resolve()) or work_root(t) == str(repo)
