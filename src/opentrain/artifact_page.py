@@ -20,24 +20,24 @@ APP_ASSETS = Path(__file__).resolve().parent / "web" / "app" / "assets"
 # dark system setting, and for an explicit choice either way (the app passes ?theme=).
 CSS = """
 :root{
-  --bg:#fbf3e4;--ink:#1f1712;--muted:#5e4838;--faint:#7a6450;--line:#e9dcc4;--soft:#f3e7d0;--raised:#fffaf1;
-  --good:#2f7a4f;--bad:#b3261e;--warn:#9a5b00;--info:#2c6a7a;
+  --bg:#fafaf8;--ink:#17181b;--muted:#55585e;--faint:#8a8d93;--line:#e1e1dc;--soft:#ecece8;--raised:#ffffff;
+  --good:#2b7a4b;--bad:#c0392b;--warn:#a8650a;--info:#2f6fb0;
   --good-bg:#e9f4ec;--bad-bg:#fbeceb;--warn-bg:#f9f0e4;--info-bg:#eaf0fa;
-  --c1:#7a4e2d;--c2:#e0a91e;--c3:#2f7a4f;--c4:#2c6a7a;--c5:#b3261e;
-  --display:"Bricolage Grotesque",ui-sans-serif,system-ui,-apple-system,"Segoe UI",sans-serif;
-  --text:"Bricolage Grotesque",ui-sans-serif,system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;
-  --mono:"JetBrains Mono","SF Mono",ui-monospace,Menlo,Consolas,monospace;
+  --c1:#b0730a;--c2:#2f6fb0;--c3:#2b7a4b;--c4:#7a5ea8;--c5:#c0392b;
+  --display:"IBM Plex Mono",ui-monospace,system-ui,-apple-system,"Segoe UI",sans-serif;
+  --text:"IBM Plex Sans",ui-sans-serif,system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;
+  --mono:"IBM Plex Mono","SF Mono",ui-monospace,Menlo,Consolas,monospace;
   color-scheme:light}
 @media (prefers-color-scheme:dark){:root:not([data-theme="light"]){
-  --bg:#120e0b;--ink:#fbf3e4;--muted:#eadcc5;--faint:#bba487;--line:#463629;--soft:#0d0a08;--raised:#2a2019;
+  --bg:#16181c;--ink:#e8e6e1;--muted:#a7a9ad;--faint:#6f737a;--line:#2a2e35;--soft:#101215;--raised:#1c1f24;
   --good:#7fd88f;--bad:#ff8a80;--warn:#f0b45a;--info:#8ab4ff;
   --good-bg:#14261a;--bad-bg:#2c1716;--warn-bg:#2a2114;--info-bg:#152238;
-  --c1:#f5c542;--c2:#e8b98c;--c3:#6cc28a;--c4:#7cc0cc;--c5:#ff7a6b;color-scheme:dark}}
+  --c1:#f2b33d;--c2:#8ab4e8;--c3:#7bc98f;--c4:#c3a6f0;--c5:#f0776c;color-scheme:dark}}
 :root[data-theme="dark"]{
-  --bg:#120e0b;--ink:#fbf3e4;--muted:#eadcc5;--faint:#bba487;--line:#463629;--soft:#0d0a08;--raised:#2a2019;
+  --bg:#16181c;--ink:#e8e6e1;--muted:#a7a9ad;--faint:#6f737a;--line:#2a2e35;--soft:#101215;--raised:#1c1f24;
   --good:#7fd88f;--bad:#ff8a80;--warn:#f0b45a;--info:#8ab4ff;
   --good-bg:#14261a;--bad-bg:#2c1716;--warn-bg:#2a2114;--info-bg:#152238;
-  --c1:#f5c542;--c2:#e8b98c;--c3:#6cc28a;--c4:#7cc0cc;--c5:#ff7a6b;color-scheme:dark}
+  --c1:#f2b33d;--c2:#8ab4e8;--c3:#7bc98f;--c4:#c3a6f0;--c5:#f0776c;color-scheme:dark}
 *{box-sizing:border-box}
 html{-webkit-text-size-adjust:100%}
 body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.6 var(--text)}
@@ -432,16 +432,15 @@ LATIN_EXT = ("U+0100-02BA,U+02BD-02C5,U+02C7-02CC,U+02CE-02D7,U+02DD-02FF,U+0304
 
 
 def _fonts() -> str:
-    """Bandr's type (Bricolage Grotesque, JetBrains Mono) from the app's own files, when the page is shown by the server. Each file
-    carries its unicode range, so the extended set never shadows the basic one."""
+    """OpenTrain's type (IBM Plex Mono for headings and numbers, Plex Sans for text) from the app's own files."""
     faces = []
-    for family, stem in (("Bricolage Grotesque", "bricolage"), ("JetBrains Mono", "jetbrains-mono")):
-        for sub, rng in (("latin-ext", LATIN_EXT), ("latin", LATIN)):
-            for f in sorted(APP_ASSETS.glob(f"{stem}-{sub}-*.woff2")):
-                if sub == "latin" and f.name.startswith(f"{stem}-latin-ext"):
-                    continue
-                faces.append(f'@font-face{{font-family:"{family}";font-weight:100 900;font-display:swap;'
-                             f'src:url("/assets/{f.name}") format("woff2");unicode-range:{rng}}}')
+    for f in sorted(APP_ASSETS.glob("plex-mono-*.woff2")):
+        w = f.name.split("-")[2]
+        faces.append(f'@font-face{{font-family:"IBM Plex Mono";font-weight:{w};font-display:swap;'
+                     f'src:url("/assets/{f.name}") format("woff2");unicode-range:{LATIN}}}')
+    for f in sorted(APP_ASSETS.glob("plex-sans-*.woff2")):
+        faces.append(f'@font-face{{font-family:"IBM Plex Sans";font-weight:400 700;font-display:swap;'
+                     f'src:url("/assets/{f.name}") format("woff2");unicode-range:{LATIN}}}')
     return "".join(faces)
 
 
