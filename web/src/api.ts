@@ -44,7 +44,7 @@ async function call<T>(method: string, path: string, body?: unknown, signal?: Ab
     signal,
   });
   const text = await res.text();
-  let data: any = null;
+  let data: any;
   try {
     data = text ? JSON.parse(text) : null;
   } catch {
