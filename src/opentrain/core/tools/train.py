@@ -271,15 +271,66 @@ def sample_run(ctx: ToolContext, task_ids: list[str] | None = None, n: int = 4, 
         raise ToolError("n must be between 1 and 16")
 
     def work(job: JobContext) -> Any:
+        from ...progress import reporting
+
         job.progress(None, f"{n} attempts per task with the {teacher} model")
-        return _refuse(srv.t_sample_run)(task_ids, int(n), teacher)
+        with reporting(job.log):
+            r = _refuse(srv.t_sample_run)(task_ids, int(n), teacher)
+        if r.get("gpu_cost_usd"):
+            job.cost(r["gpu_cost_usd"])
+        return r
 
     def summary(r: Any) -> str:
-        return (f"{r['passed']} of {r['attempts']} attempts passed ({r['teacher']}). {len(r['never_passed'])} tasks "
-                f"never passed. Next: data_build.")
+        ends = ", ".join(f"{v} {k}" for k, v in (r.get("ended") or {}).items())
+        cost = f" About ${r['gpu_cost_usd']:.2f} of GPU time." if r.get("gpu_cost_usd") else ""
+        warn = ""
+        if r["passed"] == 0 and r.get("no_edits") == r["attempts"]:
+            warn = (" No attempt changed any file: that points at the setup (how attempts ended, the model's "
+                    "settings), not at the model's coding. Read one with attempt_show before going on.")
+        elif r["passed"] == 0:
+            warn = " Nothing passed: read a failed attempt with attempt_show before deciding why."
+        return (f"{r['passed']} of {r['attempts']} attempts passed ({r['teacher']}). How they ended: {ends or '?'}; "
+                f"{r.get('no_edits', 0)} made no edits.{cost}{warn} Next: data_build if there are passes.")
 
     return _started(_jobs(ctx).start_local(ctx.session_id, "sample", f"sample {teacher} ×{n}", work,
                                            run_id=srv.run.run_id, summarize=summary), "sampling")
+
+
+def attempt_show(ctx: ToolContext, task_id: str, index: int | None = None) -> Any:
+    """One saved attempt on a training task: how it ended, what it changed, and its last steps. Held-out
+    tasks have no saved attempts (their transcripts never exist), so they cannot be read here."""
+    import json
+
+    from ...sample import attempts_dir
+    from ...tasks import HeldoutStore
+
+    if task_id in HeldoutStore(ctx.project.state):
+        raise ToolError(f"{task_id} is held out; only pass, fail and time leave the evaluator")
+    folder = attempts_dir(ctx.project.state) / task_id
+    files = sorted(folder.glob("*.json"), key=lambda p: int(p.stem) if p.stem.isdigit() else -1)
+    if not files:
+        raise ToolError(f"no saved attempts for {task_id}")
+    pick = next((f for f in files if f.stem == str(index)), None) if index is not None else files[-1]
+    if pick is None:
+        raise ToolError(f"{task_id} has attempts {', '.join(f.stem for f in files)}")
+    a = json.loads(pick.read_text())
+    msgs = a.get("messages") or []
+    steps = []
+    for m in msgs[2:][-16:]:
+        if m.get("role") == "assistant":
+            calls = [f"{c['function']['name']}({c['function']['arguments'][:160]})" for c in m.get("tool_calls") or []]
+            steps.append("model: " + ((m.get("content") or "").strip()[:240] or "(no text)") +
+                         (" -> " + "; ".join(calls) if calls else " -> no tool call"))
+        elif m.get("role") == "tool":
+            steps.append("tool: " + " ".join((m.get("content") or "").split())[:200])
+        elif m.get("role") == "user":
+            steps.append("nudge: " + (m.get("content") or "")[:120])
+    patch = a.get("patch") or ""
+    return {"task_id": task_id, "attempt": int(pick.stem), "attempts": [f.stem for f in files],
+            "model": a.get("model"), "passed": a.get("passed"), "end_reason": a.get("end_reason") or "(not recorded)",
+            "error": a.get("error"), "settings": a.get("settings"), "steps": sum(m.get("role") == "assistant" for m in msgs),
+            "tokens_out": a.get("tokens_out"), "seconds": a.get("seconds"),
+            "patch_lines": len(patch.splitlines()), "patch": patch[:3000], "last_steps": steps}
 
 
 def data_build(ctx: ToolContext, task_ids: list[str] | None = None, traces: str = "auto") -> Any:
@@ -393,19 +444,31 @@ def evaluate_in_process(state: Path, version: str, run_id: str | None, job: JobC
     argv = [sys.executable, "-m", "opentrain.core.evaluate", "--state", str(state), "--version", version]
     if run_id:
         argv += ["--run", run_id]
+    import threading
+
     proc = subprocess.Popen(argv, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, start_new_session=True)
-    while True:
-        try:
-            out, err = proc.communicate(timeout=2)
-            break
-        except subprocess.TimeoutExpired:
-            if job is not None and job.cancel_event.is_set():
-                proc.kill()
-                proc.communicate()
-                job.check()
-    if job is not None and err:
-        for line in err.splitlines()[-200:]:
-            job.log(line)
+    tail: list[str] = []
+
+    def pump() -> None:  # the evaluator's progress lines reach the job log as they happen
+        for line in proc.stderr or []:
+            line = line.rstrip()
+            tail.append(line)
+            if job is not None and line:
+                job.log(line)
+
+    reader = threading.Thread(target=pump, daemon=True)
+    reader.start()
+    import time as _time
+
+    while proc.poll() is None:  # the evaluator prints one JSON line at the end, so stdout cannot fill up
+        if job is not None and job.cancel_event.is_set():
+            proc.kill()
+            proc.wait()
+            job.check()
+        _time.sleep(1)
+    out = proc.stdout.read() if proc.stdout else ""
+    reader.join(timeout=5)
+    err = "\n".join(tail)
     try:
         result = json.loads(out.strip().splitlines()[-1]) if out.strip() else {}
     except ValueError:
@@ -523,6 +586,11 @@ def tools() -> list[Tool]:
           S({"task_ids": ids, "n": {"type": "integer"},
              "teacher": {"type": "string", "description": "frontier, base, or a version id like v1"}}),
           sample_run, permission=lambda a: [("spend", f"sampling ×{a.get('n', 4)}")]),
+        T("attempt_show", "One saved attempt on a training task (the last, or `index`): passed or not, how it ended "
+          "(finished, stopped, out_of_tokens, max_steps, timed_out, model_error, crashed), the error, its settings, "
+          "the patch and its last steps. Read one whenever attempts fail and the reason is not plain from the "
+          "counts, before you say why they failed.",
+          S({"task_id": {"type": "string"}, "index": {"type": "integer"}}, ["task_id"]), attempt_show),
         T("data_build", "Build the training set: per task, the shortest verified pass from each model that passed it "
           "(the teacher's, and a trained version's own from a sampling round), plus "
           "imported trace examples (traces: auto|all|themes|none). Trace examples from on or after the held-out "

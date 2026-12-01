@@ -239,7 +239,8 @@ if MODE == "serve":
               "OT_SERVE_GPU": os.environ.get("OT_SERVE_GPU", "L4"),
               "OT_SERVE_ADAPTERS": json.dumps(ADAPTER_RANKS),
               "OT_SERVE_ARGS": os.environ.get("OT_SERVE_ARGS", "[]"),
-              "OT_SERVE_MAX_LEN": os.environ.get("OT_SERVE_MAX_LEN", "8192")})
+              "OT_SERVE_MAX_LEN": os.environ.get("OT_SERVE_MAX_LEN", "8192"),
+              "OT_SERVE_EAGER": os.environ.get("OT_SERVE_EAGER", "0")})
     )
 
     @app.function(image=serve_image, gpu=gpus("OT_SERVE_GPU", "L4"), timeout=24 * 3600,
@@ -251,8 +252,9 @@ if MODE == "serve":
         import subprocess
 
         cmd = ["vllm", "serve", BASE, "--served-model-name", "base", "--host", "0.0.0.0", "--port", "8000",
-               "--max-model-len", os.environ.get("OT_SERVE_MAX_LEN", "8192"), "--enforce-eager",
-               "--generation-config", "vllm"]
+               "--max-model-len", os.environ.get("OT_SERVE_MAX_LEN", "8192"), "--generation-config", "vllm"]
+        if os.environ.get("OT_SERVE_EAGER") == "1":  # skips CUDA graphs: starts faster, generates far slower
+            cmd.append("--enforce-eager")
         if os.environ.get("OPENTRAIN_SERVE_KEY"):
             cmd += ["--api-key", os.environ["OPENTRAIN_SERVE_KEY"]]
         cmd += json.loads(os.environ.get("OT_SERVE_ARGS") or "[]")  # tool-call and reasoning parsers

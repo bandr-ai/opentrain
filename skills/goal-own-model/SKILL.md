@@ -31,6 +31,13 @@ Each attempt runs in a copy of the repo at the task's start with no git history 
 read from `git log`), with the repo's own venv / node_modules linked in. It still runs on this machine
 as the person; say so if they ask how isolated it is.
 
+## 3b. Smoke test before any baseline
+`sample_run` teacher `base`, n 1, on 3 training tasks from different repos. It proves the model
+serves, the loop runs, the boxes build and the tests grade. Then read the result, not only the count:
+if no attempt edited a file, or they all ended `out_of_tokens`/`model_error`, it is a setup problem.
+`attempt_show` one, say what you found and the fix, and stop there. A 0/3 with real edits is fine for an
+untrained base. Optionally `sample_run` teacher `frontier` on the same 3: a pass proves grading can pass.
+
 ## 4. Baseline (their one money stop)
 Make the plan page (`artifact_make`, kind `recipe_plan`, a `flow` block: baseline, SFT, RL round,
 final score, each with cost and minutes from `train_estimate`) with `decision.approves` covering

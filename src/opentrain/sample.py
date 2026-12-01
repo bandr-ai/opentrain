@@ -33,15 +33,26 @@ def fresh_checkout(task: Task):
 
 
 def attempt_task(task: Task, runner: AgentRunner, *, timeout: float = 900, test_timeout: float = 900) -> Attempt:
-    """One attempt in a fresh worktree, then the task's verifier on that worktree. Sets ``passed``."""
+    """One attempt in a fresh box, then the task's verifier on that box. Sets ``passed`` and ``end_reason``."""
     with fresh_checkout(task) as ws:
         try:
             att = runner.attempt(task.instruction, ws, task_id=task.task_id, timeout=timeout)
         except Exception as exc:  # a crashing runner is a failed attempt, not a crashed run
             return Attempt(task_id=task.task_id, model=getattr(runner, "name", "?"), passed=False, seconds=0.0,
-                           error=f"runner crashed: {type(exc).__name__}: {exc}")
+                           error=f"runner crashed: {type(exc).__name__}: {exc}", end_reason="crashed")
+        if not att.end_reason:
+            att.end_reason = "error" if att.error else "finished"
         att.passed = ws_mod.run_tests(task, ws, test_timeout).passed
     return att
+
+
+def describe(att: Attempt) -> str:
+    """One line on how an attempt went: the result, how it ended and what it changed (no task content)."""
+    lines = len([x for x in (att.patch or "").splitlines() if x[:1] in "+-" and x[:3] not in ("+++", "---")])
+    edits = f"{lines} changed lines" if lines else "no edits"
+    why = f": {att.error[:160]}" if att.error and att.end_reason not in ("finished",) else ""
+    return (f"{'passed' if att.passed else 'failed'} · ended {att.end_reason or '?'}{why} · {att.steps} steps · "
+            f"{edits} · {att.seconds:.0f}s")
 
 
 def attempts_dir(state: Path) -> Path:
@@ -97,6 +108,10 @@ def sample(tasks: list[Task], runner: AgentRunner, n: int, state: Path, ledger: 
         first = _next_index(attempts_dir(state) / task.task_id)
         jobs += [(task, first + i) for i in range(n)]
     run_id = run.run_id if run else None
+    from .progress import carry, say
+
+    say(f"{len(jobs)} attempts ({len(tasks)} tasks × {n}) by {runner.name}, {max(1, workers)} at a time")
+    finished = [0]
 
     def one(job: tuple[Task, int]) -> Attempt | None:
         task, index = job
@@ -127,11 +142,14 @@ def sample(tasks: list[Task], runner: AgentRunner, n: int, state: Path, ledger: 
                         usd=att.cost_usd, tokens_in=att.tokens_in, tokens_out=att.tokens_out,
                         seconds=round(time.monotonic() - started, 3), passed=att.passed)
         save_attempt(state, att, index)
+        with lock:
+            finished[0] += 1
+            say(f"[{finished[0]}/{len(jobs)}] {task.task_id} #{index}: {describe(att)}")
         return att
 
     if workers > 1:
         with ThreadPoolExecutor(max_workers=workers) as pool:
-            results = list(pool.map(one, jobs))
+            results = list(pool.map(carry(one), jobs))
     else:
         results = [one(j) for j in jobs]
     done = [a for a in results if a is not None]

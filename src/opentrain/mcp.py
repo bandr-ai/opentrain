@@ -166,14 +166,38 @@ class Server:
                 runner, who = specialist_runner(version), f"trained {teacher}"
             except Exception as exc:  # noqa: BLE001 - a version that cannot be served says why
                 raise ToolError(f"could not serve {teacher}: {exc}") from None
+        import time as _time
+        from collections import Counter
+
+        t0 = _time.time()
         try:
             atts = sample([store.get(i) for i in ids], runner, n, self.state, self.ledger, self.run,
                           workers=eval_workers())
         except BudgetExceeded as exc:
             raise ToolError(str(exc)) from None
+        gpu = self._charge_serving(runner, _time.time() - t0, f"serving {who} for sampling")
         fr = filter_tasks(atts)
         return {"teacher": who, "attempts": len(atts), "passed": sum(a.passed is True for a in atts),
+                "ended": dict(Counter(a.end_reason or "?" for a in atts)),
+                "no_edits": sum(1 for a in atts if not (a.patch or "").strip()),
+                "gpu_cost_usd": gpu,
                 "never_passed": fr.none_passed, "always_passed": fr.all_passed, "rates": fr.rates}
+
+    def _charge_serving(self, runner: Any, seconds: float, what: str) -> float:
+        """GPU time for a model served on Modal while a job used it, charged to the budget. Attempts on a
+        served model report no token price, so without this the budget would not see the GPU at all.
+        An upper bound: the whole wait (cold start included) at the GPU's list price."""
+        ep = getattr(runner, "endpoint", None)
+        if ep is None or ".modal.run" not in (ep.base_url or ""):
+            return 0.0
+        from .backends.modal_backend import rate, serve_gpu
+
+        usd = round(rate(serve_gpu(self.tf.base_model)) * max(0.0, seconds), 4)
+        if usd > 0:
+            rid = self.ledger.reserve(0.0, what, self.run.run_id)
+            self.ledger.settle(rid, usd)
+            self.run.add("spend", usd=usd, what=what, seconds=round(seconds, 1))
+        return usd
 
     def t_data_build(self, task_ids: list[str] | None = None, traces: str = "auto") -> Any:
         """``traces``: "auto" (imported trace examples when there are any), "all", "themes" (only requests
@@ -348,7 +372,10 @@ class Server:
             ev = Evaluator(self.state, self.tf.eval_cap)
             name = f"base:{self.tf.base_model}"
             try:
-                scores = ev.request(self._base_runner(), name, self.run)
+                runner = self._base_runner()
+                t0 = time.time()
+                scores = ev.request(runner, name, self.run)
+                self._charge_serving(runner, time.time() - t0, f"serving {name} for its held-out score")
             except (EvalCapReached, EvalBroken) as exc:
                 raise ToolError(str(exc)) from None
             ev.save_scores(name, scores)
@@ -357,7 +384,10 @@ class Server:
             raise ToolError(f"{version} is the live version; its scores are the baseline and are not re-requested here")
         ev = Evaluator(self.state, self.tf.eval_cap)
         try:
-            scores = ev.request(specialist_runner(reg.get(version)), f"opentrain/{version}", self.run)
+            runner = specialist_runner(reg.get(version))
+            t0 = time.time()
+            scores = ev.request(runner, f"opentrain/{version}", self.run)
+            self._charge_serving(runner, time.time() - t0, f"serving {version} for its held-out score")
         except (EvalCapReached, EvalBroken) as exc:
             raise ToolError(str(exc)) from None
         ev.save_scores(version, scores)

@@ -51,6 +51,10 @@ class JobContext:
     def log(self, line: str) -> None:
         self.jobs.append_log(self.job_id, line)
 
+    def cost(self, usd: float) -> None:
+        """What the job has spent so far, shown with the job."""
+        self.jobs.store.update("job", self.job_id, {"cost_usd": round(float(usd), 4)})
+
     def check(self) -> None:
         if self.cancel_event.is_set():
             raise JobCancelled()

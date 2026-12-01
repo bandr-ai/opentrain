@@ -431,11 +431,16 @@ def deploy(base: str, adapters: dict[str, int] | None = None) -> str:
     env = {**os.environ, "OT_MODAL_MODE": "serve", "OT_SERVE_BASE": base,
            "OT_SERVE_ADAPTERS": json.dumps(adapters or {}), "OT_SERVE_GPU": json.dumps(serve_gpu(base)),
            "OPENTRAIN_SERVE_KEY": serving_key(), "OT_SERVE_ARGS": json.dumps(vllm_tool_args(base)),
-           "OT_SERVE_MAX_LEN": str(serve_context(base))}
+           "OT_SERVE_MAX_LEN": str(serve_context(base)), "OT_SERVE_EAGER": os.environ.get("OT_SERVE_EAGER", "0")}
+    from ..progress import say
+
+    say(f"deploying the {base} server on Modal ({' or '.join(serve_gpu(base))}); the first time builds its image")
     p = subprocess.run([sys.executable, "-m", "modal", "deploy", str(APP_FILE)], env=env, capture_output=True,
                        text=True, timeout=1800)
     if p.returncode != 0:
+        say(f"modal deploy failed: {(p.stderr or p.stdout).strip()[-300:]}")
         raise ModalError(f"modal deploy failed: {(p.stderr or p.stdout).strip()[-800:]}")
+    say("deployed; the server starts on the first request (weights download once per account)")
     import modal
 
     name = f"opentrain-serve-{_slug(base)}"
@@ -466,7 +471,10 @@ def endpoint(base: str, adapter: str | None = None, rank: int = 32) -> Endpoint:
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text(json.dumps(d, indent=1))
             cur = d[base]
-    return Endpoint(base_url=cur["url"] + "/v1", model=adapter or "base", api_key_env=KEY_ENV)
+    from ..models import request_extra
+
+    return Endpoint(base_url=cur["url"] + "/v1", model=adapter or "base", api_key_env=KEY_ENV,
+                    extra=request_extra(base) or None)
 
 
 @contextmanager
@@ -486,22 +494,67 @@ def answering(base: str):
 _ready: dict[tuple[str, str], float] = {}
 
 
+STARTUP_SIGNS = ("Downloading", "Loading weights took", "Model loading took", "Graph capturing finished",
+                 "init engine", "Application startup complete", "Error", "error:", "Traceback", "out of memory",
+                 "Killed")
+
+
+def _follow_startup(app: str):
+    """Copy the server's own startup lines that say where it is (download, load, ready, errors) into the
+    job log while it starts. Returns a function that stops following."""
+    import threading
+
+    from ..progress import carry, say
+
+    try:
+        proc = subprocess.Popen([sys.executable, "-m", "modal", "app", "logs", app], stdout=subprocess.PIPE,
+                                stderr=subprocess.STDOUT, text=True)
+    except OSError:
+        return lambda: None
+
+    def pump() -> None:
+        for line in proc.stdout or []:
+            line = line.strip()
+            if any(sign in line for sign in STARTUP_SIGNS) and "safetensors checkpoint shards" not in line:
+                say("server: " + line[-220:])
+
+    threading.Thread(target=carry(pump), daemon=True).start()
+    return proc.kill
+
+
 def wait_ready(ep: Endpoint, timeout: float = 1500) -> None:
     """Block until a scaled-to-zero endpoint answers ``/models`` (cold start), or raise. Skipped for
-    an endpoint seen ready in the last minute (it scales down after minutes of idle, not seconds)."""
+    an endpoint seen ready in the last minute (it scales down after minutes of idle, not seconds).
+    While it waits, the job log says how long it has been waiting and what the server reports."""
     import urllib.request
+
+    from ..progress import say
 
     if time.time() - _ready.get((ep.base_url, ep.model), 0) < 60:
         return
-    t_end = time.time() + timeout
-    last = ""
+    start = time.time()
+    t_end = start + timeout
+    base = next((b for b, d in _deployments().items() if ep.base_url.startswith(d.get("url") or "\0")), None)
+    stop = _follow_startup(f"opentrain-serve-{_slug(base)}") if base else (lambda: None)
+    try:
+        return _wait(ep, t_end, start, say, urllib.request)
+    finally:
+        stop()
+
+
+def _wait(ep: Endpoint, t_end: float, start: float, say, urllib_request) -> None:
+    last, said = "", 0.0
     while time.time() < t_end:
-        req = urllib.request.Request(f"{ep.base_url}/models", headers={"Authorization": f"Bearer {serving_key()}"})
+        if time.time() - said >= 30:
+            said = time.time()
+            say(f"waiting for the model to answer ({int(time.time() - start)}s so far)")
+        req = urllib_request.Request(f"{ep.base_url}/models", headers={"Authorization": f"Bearer {serving_key()}"})
         try:
-            with urllib.request.urlopen(req, timeout=120) as r:  # noqa: S310
+            with urllib_request.urlopen(req, timeout=120) as r:  # noqa: S310
                 names = [m["id"] for m in json.loads(r.read().decode()).get("data", [])]
                 if ep.model in names:
                     _ready[(ep.base_url, ep.model)] = time.time()
+                    say(f"model ready after {int(time.time() - start)}s")
                     return
                 last = f"{ep.model} not among {names}"
         except Exception as exc:  # noqa: BLE001 - cold starts surface as several error types

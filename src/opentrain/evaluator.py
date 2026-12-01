@@ -85,12 +85,25 @@ class Evaluator:
         self.timeout, self.test_timeout = timeout, test_timeout
 
     def _score_all(self, runner: AgentRunner) -> list[Score]:
+        import threading
         from concurrent.futures import ThreadPoolExecutor
 
+        from .progress import carry, say
+        from .sample import describe
+
         tasks = list(self.heldout)
+        say(f"scoring {runner.name} on {len(tasks)} sealed tasks, {max(1, min(self.workers, len(tasks) or 1))} at a time")
+        done, lock = [0], threading.Lock()
+
+        def one(t):
+            att = attempt_task(t, runner, timeout=self.timeout, test_timeout=self.test_timeout)
+            with lock:  # how it went, never what the task or the answer said
+                done[0] += 1
+                say(f"[{done[0]}/{len(tasks)}] sealed task {done[0]}: {describe(att).split(': ')[0]}")
+            return att
+
         with ThreadPoolExecutor(max_workers=max(1, min(self.workers, len(tasks) or 1))) as pool:
-            atts = list(pool.map(lambda t: attempt_task(t, runner, timeout=self.timeout,
-                                                        test_timeout=self.test_timeout), tasks))
+            atts = list(pool.map(carry(one), tasks))
         scores, errors = [], 0
         for task, att in zip(tasks, atts):
             if att.error and not att.passed:

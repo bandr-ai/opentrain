@@ -140,6 +140,14 @@ def vllm_tool_args(model_id: str) -> list[str]:
     return out
 
 
+def request_extra(model_id: str, thinking: bool = False) -> dict[str, Any]:
+    """Chat-request fields for this model on vLLM. Reasoning models run with thinking off unless asked:
+    the coding student is trained on transcripts without a thinking block (the teacher's passes, the
+    person's traces), so it is served and scored the same way, before and after training."""
+    _, reason = family_of(model_id)
+    return {"chat_template_kwargs": {"enable_thinking": bool(thinking)}} if reason else {}
+
+
 def serve_context(model_id: str) -> int:
     m = BY_ID.get(model_id)
     return m.context if m else 32768

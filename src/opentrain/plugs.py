@@ -92,6 +92,9 @@ class Endpoint:
     model: str
     api_key_env: str | None = None
     """Name of the environment variable holding the key; never the key itself."""
+    extra: dict[str, Any] | None = None
+    """Fields added to every chat request, e.g. ``chat_template_kwargs`` to turn a model's thinking off on
+    vLLM. Base and trained versions of one model get the same ones, so before and after are comparable."""
 
 
 @runtime_checkable
@@ -136,6 +139,12 @@ class Attempt:
     messages: list[dict[str, Any]] = field(default_factory=list)
     """The full transcript in OpenAI chat format, for training on (never for held-out tasks)."""
     error: str | None = None
+    end_reason: str = ""
+    """How the attempt ended: finished (called finish), stopped (answered without a tool call),
+    out_of_tokens (the turn hit the token cap before acting, again and again), max_steps, timed_out,
+    model_error, crashed. Shown in the job log and to the agent, so a failure says what kind it is."""
+    settings: dict[str, Any] = field(default_factory=dict)
+    """The inference settings the attempt ran with (max tokens per turn, temperature, request extras)."""
 
     @property
     def steps(self) -> int:
