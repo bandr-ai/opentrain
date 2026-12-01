@@ -226,13 +226,19 @@ def infer_command(repo: str, commit: str, test_files: tuple[str, ...] = ()) -> s
 
     if exts[".py"] and exts[".py"] == max(exts.values()):
         py_tests = [f for f in test_files if f.endswith(".py")]
-        subs = Counter(_project_dir(f, files, py_markers, repo) for f in (py_tests or tests if tests else []))
+        if py_tests:
+            # every project folder the change touched runs its own tests, and all of them must pass
+            groups: dict[str, list[str]] = {}
+            for f in py_tests:
+                groups.setdefault(_project_dir(f, files, py_markers, repo), []).append(f)
+            parts = []
+            for sub, fs in sorted(groups.items()):
+                rel = " ".join(shlex.quote(os.path.relpath(f, sub or ".")) for f in fs)
+                parts.append(wrap(sub, f"{_python_for(repo, sub, files, commit)} -m pytest -q {rel}"))
+            return parts[0] if len(parts) == 1 else " && ".join(f"( {p} )" for p in parts)
+        subs = Counter(_project_dir(f, files, py_markers, repo) for f in tests)
         sub = subs.most_common(1)[0][0] if subs else ""
-        cmd = f"{_python_for(repo, sub, files, commit)} -m pytest -q"
-        mine_here = [os.path.relpath(f, sub or ".") for f in py_tests if not sub or f.startswith(sub + "/")]
-        if mine_here:
-            cmd += " " + " ".join(shlex.quote(f) for f in mine_here)
-        return wrap(sub, cmd)
+        return wrap(sub, f"{_python_for(repo, sub, files, commit)} -m pytest -q")
     js = [f for f in (list(test_files) or tests) if re.search(r"\.(c|m)?[jt]sx?$", f)]
     if js:
         sub = Counter(_project_dir(f, files, ("package.json",), repo) for f in js).most_common(1)[0][0]

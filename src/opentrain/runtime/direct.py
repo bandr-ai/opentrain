@@ -203,7 +203,7 @@ class DirectRunner:
     # ------------------------------------------------------------ tools
 
     def _bash(self, workspace: Path, command: str, timeout: float) -> str:
-        env = dict(os.environ)
+        env = ws_mod.box_env()  # no credentials in the agent's shell
         if self.endpoint.api_key_env:
             env.pop(self.endpoint.api_key_env, None)  # the agent's shell never sees the model key
         from ..core.sandbox import wrap

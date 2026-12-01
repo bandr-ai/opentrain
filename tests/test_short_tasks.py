@@ -213,3 +213,26 @@ def test_a_training_run_keeps_its_own_copy_of_the_data(tmp_path):
     data.write_text("changed later by another data_build\n")
     assert frozen.read_text() == '{"messages": []}\n' and snap["data"] == str(frozen)
     assert (frozen.parent / "manifest.json").exists() and snap["heldout_count"] == 0
+
+
+def test_a_change_to_two_python_projects_runs_both_test_groups(repo):
+    from opentrain.mine import infer_command
+
+    _commit(repo, {"api/pyproject.toml": "[project]\nname='api'\n", "api/tests/test_a.py": "def test_a():\n    pass\n",
+                   "web/pyproject.toml": "[project]\nname='web'\n", "web/tests/test_b.py": "def test_b():\n    pass\n"},
+            "two projects", 1)
+    head = git(repo, "rev-parse", "HEAD")
+    cmd = infer_command(str(repo), head, ("api/tests/test_a.py", "web/tests/test_b.py"))
+    assert "cd api &&" in cmd and "cd web &&" in cmd and cmd.count("pytest") == 2 and " && " in cmd
+
+
+def test_box_code_never_sees_credentials(monkeypatch):
+    from opentrain.workspace import box_env
+
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-x")
+    monkeypatch.setenv("GH_TOKEN", "ghp")
+    monkeypatch.setenv("MY_SERVICE_PASSWORD", "p")
+    monkeypatch.setenv("LANG", "en_US.UTF-8")
+    env = box_env({"CI": "1"})
+    assert "OPENAI_API_KEY" not in env and "GH_TOKEN" not in env and "MY_SERVICE_PASSWORD" not in env
+    assert env["LANG"] == "en_US.UTF-8" and env["CI"] == "1" and "PATH" in env

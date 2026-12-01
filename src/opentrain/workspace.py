@@ -33,6 +33,22 @@ class WorkspaceError(RuntimeError):
     pass
 
 
+SECRET_NAME = re.compile(r"(KEY|TOKEN|SECRET|PASSWORD|PASSWD|CREDENTIAL|COOKIE|SESSION|AUTH|PRIVATE)",
+                         re.IGNORECASE)
+SECRET_PREFIX = ("AWS_", "GH_", "GITHUB_", "ANTHROPIC", "OPENAI", "RUNPOD", "FIREWORKS", "TINKER", "AZURE_",
+                 "OPENTRAIN_SERVE", "CLAUDE_CODE_OAUTH")
+
+
+def box_env(extra: dict[str, str] | None = None) -> dict[str, str]:
+    """The environment code in a box runs with (the agent's shell, the verifier): the person's own, minus
+    anything that looks like a credential (keys, tokens, cloud logins). Tests and builds get PATH, HOME,
+    language and tool settings; they never get the keys to the person's accounts."""
+    env = {k: v for k, v in os.environ.items()
+           if not SECRET_NAME.search(k) and not k.upper().startswith(SECRET_PREFIX)}
+    env.update(extra or {})
+    return env
+
+
 ENV_DIRS = (".venv", "venv", "node_modules", ".tox", "vendor/bundle")
 """Untracked dependency folders a task's tests need but a fresh worktree lacks. They are linked
 from the main clone, read-only in spirit: an attempt that changes dependencies changes them for
@@ -247,8 +263,8 @@ def _box_copy(src: Path, dest: Path) -> None:
     Each box gets its own, so a test run or an attempt that writes into ``node_modules`` (a ``.vite``
     cache, an install) cannot damage the folder for the next box or for the person. Where no clone can
     be made, the folder is linked as before."""
-    if not _clone_tree(src, dest):
-        dest.symlink_to(src, target_is_directory=True)
+    if not _clone_tree(src, dest):  # never a link back to the person's own folder
+        shutil.copytree(src, dest, symlinks=True)
 
 
 def _clone_tree(src: Path, dest: Path) -> bool:
@@ -256,8 +272,9 @@ def _clone_tree(src: Path, dest: Path) -> bool:
     delete in the clone never reaches the source."""
     import platform
 
+    # copy-on-write clones only: hardlinks (cp -al) would let a box write into the person's own files
     cmds = ([["cp", "-c", "-R", str(src), str(dest)]] if platform.system() == "Darwin"
-            else [["cp", "-a", "--reflink=always", str(src), str(dest)], ["cp", "-al", str(src), str(dest)]])
+            else [["cp", "-a", "--reflink=always", str(src), str(dest)]])
     for cmd in cmds:
         if subprocess.run(cmd, capture_output=True).returncode == 0:
             return True
@@ -331,12 +348,14 @@ def run_tests(task: Task, workspace: Path, timeout: float = 900) -> Verdict:
         return verdict(task, workspace, timeout)
     overlay_tests(task, workspace)
     start = time.monotonic()
-    env = {**os.environ, "CI": "1", "PYTHONDONTWRITEBYTECODE": "1"}
+    env = box_env({"CI": "1", "PYTHONDONTWRITEBYTECODE": "1"})
     # A linked .venv may hold an editable install pointing at the main clone. Putting the
     # worktree's own source first makes the tests import the code under test, not the user's copy.
     own = [str(p) for p in (workspace / "src", workspace) if p.is_dir()]
     env["PYTHONPATH"] = os.pathsep.join(own + ([env["PYTHONPATH"]] if env.get("PYTHONPATH") else []))
-    proc = subprocess.Popen(task.test_command, shell=True, cwd=workspace, env=env, text=True,
+    from .core.sandbox import wrap
+
+    proc = subprocess.Popen(wrap(["bash", "-c", task.test_command]), cwd=workspace, env=env, text=True,
                             stdout=subprocess.PIPE, stderr=subprocess.STDOUT, start_new_session=True)
     try:
         out, _ = proc.communicate(timeout=timeout)
