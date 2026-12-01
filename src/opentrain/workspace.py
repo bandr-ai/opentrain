@@ -83,15 +83,17 @@ def checkout(task: Task, keep: bool = False) -> Iterator[Path]:
 
 
 def export(repo: str | Path, commit: str, dest: Path) -> None:
-    """The tree at ``commit`` as a fresh one-commit repository at ``dest`` (no remotes, no history)."""
+    """The tree at ``commit`` as a fresh one-commit repository at ``dest`` (no remotes, no history).
+
+    Files are written with ``read-tree`` + ``checkout-index`` into a private index, not ``git archive``:
+    archive leaves out anything marked ``export-ignore`` in ``.gitattributes``, which is often the tests."""
     dest.mkdir(parents=True)
-    archive = subprocess.Popen(["git", "-C", str(repo), "archive", "--format=tar", commit],
-                               stdout=subprocess.PIPE, stderr=subprocess.PIPE)
-    untar = subprocess.run(["tar", "-x", "-C", str(dest)], stdin=archive.stdout, capture_output=True)
-    archive.stdout.close()
-    err = archive.stderr.read().decode(errors="replace")
-    if archive.wait() != 0 or untar.returncode != 0:
-        raise WorkspaceError(f"could not export {commit[:10]}: {(err or untar.stderr.decode(errors='replace'))[:300]}")
+    with tempfile.TemporaryDirectory(prefix="ot-index-") as tmp:
+        env = {**os.environ, "GIT_INDEX_FILE": str(Path(tmp) / "index")}
+        for args in (["read-tree", commit], ["checkout-index", "-a", "-f", f"--prefix={dest}/"]):
+            r = subprocess.run(["git", "-C", str(repo), *args], capture_output=True, text=True, env=env)
+            if r.returncode != 0:
+                raise WorkspaceError(f"could not export {commit[:10]}: {r.stderr.strip()[:300]}")
     ident = ["-c", "user.name=opentrain", "-c", "user.email=opentrain@localhost", "-c", "commit.gpgsign=false",
              "-c", "core.hooksPath=/dev/null"]
     _git(dest, "init", "-q", "-b", "main")

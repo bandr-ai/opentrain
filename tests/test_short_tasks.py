@@ -163,3 +163,14 @@ def test_main_repos_prefers_the_fuller_clone_elsewhere_on_the_machine(repo, tmp_
     git(other, "add", ".")
     git(other, "-c", "user.email=a@b", "-c", "user.name=a", "commit", "-q", "-m", "x")
     assert main_repos([str(scratch)], others=[str(repo), str(other)]) == [str(repo)]
+
+
+def test_box_keeps_files_marked_export_ignore(repo):
+    (repo / ".gitattributes").write_text("tests export-ignore\n")
+    git(repo, "add", ".gitattributes")
+    git(repo, "commit", "-q", "-m", "package without tests", when=T0)
+    base = git(repo, "rev-parse", "HEAD")
+    t = Task(task_id="t", instruction="x", repo=str(repo), base_commit=base, reference_commit=base, test_command="true")
+    with checkout(t) as ws:
+        assert (ws / "tests" / "test_app.py").exists()
+        assert git(ws, "log", "--oneline").count("\n") == 0
