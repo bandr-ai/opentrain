@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { api, withDir } from "../api";
+import { useResource } from "../useResource";
 import { ago, Empty, money, toast, toastError } from "../ui";
 import { go, useApp } from "../App";
 
@@ -54,23 +55,14 @@ export async function decideArtifact(id: string, option: string, note: string, s
 
 /** An artifact as a card in the conversation: what it is, its decision as buttons, a link to open it. */
 export function ArtifactInline({ id }: { id: string }) {
-  const { sid } = useApp();
-  const [a, setA] = useState<Artifact | null>(null);
+  const { sid, savedArtifact } = useApp();
+  const a = useArtifact(id).artifact;
   const [busy, setBusy] = useState(false);
-  const loaded = a !== null;
-  const open = !!a?.decision && !a.decision.chosen;
-  useEffect(() => {
-    const load = () => api.get<Artifact>(`/api/artifacts/${encodeURIComponent(id)}`).then(setA).catch(() => {});
-    if (!loaded) load();
-    if (loaded && !open) return;  // nothing to decide, or decided: nothing more will change
-    const t = setInterval(load, 5000);
-    return () => clearInterval(t);
-  }, [id, loaded, open]);
   if (!a) return null;
   const d = a.decision;
   const pick = async (o: string) => {
     setBusy(true);
-    try { setA(await decideArtifact(a.id, o, "", sid)); } catch (e) { toastError(e); } finally { setBusy(false); }
+    try { savedArtifact(await decideArtifact(a.id, o, "", sid)); } catch (e) { toastError(e); } finally { setBusy(false); }
   };
   return (
     <div className="card card-pad art-inline">
@@ -90,15 +82,26 @@ export function ArtifactInline({ id }: { id: string }) {
   );
 }
 
+/** One artifact, from the app's list of them (the one poll for pages); fetched on its own only while the list
+ *  does not have it yet (just made) or to say it does not exist. */
+function useArtifact(id: string): { artifact: Artifact | null; error: string | null } {
+  const { artifacts } = useApp();
+  const listed = artifacts?.find((a) => a.id === id) ?? null;
+  const single = useResource<Artifact>(listed || artifacts === null ? null : `/api/artifacts/${encodeURIComponent(id)}`);
+  return {
+    artifact: listed ?? single.data ?? null,
+    error: listed ? null : single.error ? String(single.error.message || single.error) : null,
+  };
+}
+
 export default function Artifacts({ id }: { id?: string }) {
-  return id ? <ArtifactView id={id} /> : <ArtifactList />;
+  // keyed by the page, so a note typed on one page is never sent with another page's decision
+  return id ? <ArtifactView key={id} id={id} /> : <ArtifactList />;
 }
 
 function ArtifactList() {
-  const [list, setList] = useState<Artifact[] | null>(null);
+  const { artifacts: list } = useApp();
   const [busy, setBusy] = useState(false);
-  const load = () => api.get<Artifact[]>("/api/artifacts").then(setList).catch(toastError);
-  useEffect(() => { load(); const t = setInterval(load, 5000); return () => clearInterval(t); }, []);
 
   const makeCard = async () => {
     setBusy(true);
@@ -139,20 +142,16 @@ function ArtifactList() {
 }
 
 function ArtifactView({ id }: { id: string }) {
-  const { sid } = useApp();
-  const [a, setA] = useState<Artifact | null>(null);
-  const [err, setErr] = useState<string | null>(null);
+  const { sid, savedArtifact } = useApp();
+  const { artifact: a, error: err } = useArtifact(id);
   const [note, setNote] = useState("");
-  const load = () => api.get<Artifact>(`/api/artifacts/${encodeURIComponent(id)}`).then((x) => { setA(x); setErr(null); })
-    .catch((e) => setErr(String(e.message || e)));
-  useEffect(() => { load(); const t = setInterval(load, 5000); return () => clearInterval(t); }, [id]);
 
   if (err) return <div className="card"><Empty title="Not found">{err}</Empty></div>;
   if (!a) return <div className="faint">Loading…</div>;
 
   const decide = async (option: string) => {
     try {
-      setA(await decideArtifact(id, option, note, sid));
+      savedArtifact(await decideArtifact(id, option, note, sid));
       toast(sid ? `Decided: ${option}. Sent to the agent.` : `Decided: ${option}.`);
     } catch (e) { toastError(e); }
   };

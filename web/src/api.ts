@@ -32,17 +32,19 @@ export function withDir(url: string): string {
   return `${url}${url.includes("?") ? "&" : "?"}directory=${encodeURIComponent(directory)}`;
 }
 
-async function call<T>(method: string, path: string, body?: unknown): Promise<T> {
+async function call<T>(method: string, path: string, body?: unknown, signal?: AbortSignal): Promise<T> {
   const headers: Record<string, string> = body === undefined ? {} : { "Content-Type": "application/json" };
-  if (directory) headers["X-OpenTrain-Directory"] = directory;
+  // URL-encoded: a header must be ASCII, and a project path may not be (the server decodes it)
+  if (directory) headers["X-OpenTrain-Directory"] = encodeURIComponent(directory);
   const res = await fetch(path, {
     method,
     credentials: "same-origin",
     headers,
     body: body === undefined ? undefined : JSON.stringify(body),
+    signal,
   });
   const text = await res.text();
-  let data: any = null;
+  let data: any;
   try {
     data = text ? JSON.parse(text) : null;
   } catch {
@@ -56,7 +58,7 @@ async function call<T>(method: string, path: string, body?: unknown): Promise<T>
 }
 
 export const api = {
-  get: <T,>(p: string) => call<T>("GET", p),
+  get: <T,>(p: string, opts?: { signal?: AbortSignal }) => call<T>("GET", p, undefined, opts?.signal),
   post: <T,>(p: string, b: unknown = {}) => call<T>("POST", p, b),
   patch: <T,>(p: string, b: unknown) => call<T>("PATCH", p, b),
   del: <T,>(p: string) => call<T>("DELETE", p),

@@ -1,4 +1,4 @@
-import { fillComposer } from "./Agent";
+import { fillComposer } from "./Composer";
 import { useEffect, useState } from "react";
 import { api, DatasetSummary, EvalSummary, Row } from "../api";
 import { go, useApp } from "../App";

@@ -1,8 +1,10 @@
-import { useCallback, useEffect, useState } from "react";
-import { api, events, Job, Message, Proposal, Question } from "../api";
+import { useEffect, useState } from "react";
+import { api, events, Job, Message, Permission, Proposal, Question } from "../api";
 import { useApp } from "../App";
 import { ago, money, pct, Progress, toastError } from "../ui";
+import { useResource } from "../useResource";
 import { Artifact, decideArtifact } from "./Artifacts";
+import { describe } from "./Asks";
 import { Curve } from "./Board";
 import { Scorecard } from "./Scorecard";
 
@@ -22,58 +24,52 @@ const VERB: Record<string, string> = {
   moments: "read what went wrong", traces: "read the traces", skill: "read a playbook", students_list: "listed models",
 };
 
-/** The chat's recent steps, live. */
+/** The chat's recent steps, live: loaded per chat (and again on reconnect), then kept up by part events. */
 function useSteps(sid: string) {
-  const [steps, setSteps] = useState<Step[]>([]);
+  const history = useResource<Message[]>(`/api/session/${sid}/message`);
+  const [steps, setSteps] = useState<{ sid: string; list: Step[] }>({ sid, list: [] });
   useEffect(() => {
-    setSteps([]);
-    api.get<Message[]>(`/api/session/${sid}/message`).then((ms) => {
-      setSteps(ms.flatMap((m) => m.parts.filter((p) => p.tool).map((p) => toStep(p.id, p.tool!, m.time?.created))).slice(-10));
-    }).catch(() => {});
-  }, [sid]);
+    if (!history.data) return;
+    const list = history.data.flatMap((m) => m.parts.filter((p) => p.tool).map((p) => toStep(p.id, p.tool!, m.time?.created))).slice(-10);
+    setSteps({ sid, list });
+  }, [sid, history.data]);
   useEffect(() => events.on((e) => {
     const d = e.data || {};
     if ((e.type !== "part.created" && e.type !== "part.updated") || !d.tool) return;
     // an update carries only what changed: merge it into the step it belongs to
-    setSteps((ss) => {
+    setSteps((cur) => {
+      if (cur.sid !== sid) return cur;
+      const ss = cur.list;
       const i = ss.findIndex((x) => x.id === d.id);
       if (i >= 0) {
         const n = [...ss];
         n[i] = { ...ss[i], state: d.tool.error ? "error" : d.tool.state || ss[i].state,
           title: d.tool.name || d.tool.title ? toStep(d.id, { ...d.tool, name: d.tool.name || ss[i].name }).title : ss[i].title };
-        return n;
+        return { sid, list: n };
       }
-      if (d.session_id !== sid || !d.tool.name) return ss;
-      return [...ss, toStep(d.id, d.tool, e.time)].slice(-10);
+      if (d.session_id !== sid || !d.tool.name) return cur;
+      return { sid, list: [...ss, toStep(d.id, d.tool, e.time)].slice(-10) };
     });
   }), [sid]);
-  return steps;
+  return steps.sid === sid ? steps.list : [];
 }
 
-function useAsks(sid?: string) {
-  const [asks, setAsks] = useState<{ q: Question[]; p: Proposal[] }>({ q: [], p: [] });
-  const load = useCallback(() => {
-    const qs = sid ? `?session=${sid}` : "";
-    Promise.all([api.get<Question[]>(`/api/question${qs}`).catch(() => []), api.get<Proposal[]>(`/api/proposal${qs}`).catch(() => [])])
-      .then(([q, p]) => setAsks({ q, p }));
-  }, [sid]);
-  useEffect(() => { load(); }, [load]);
-  useEffect(() => events.on((e) => {
-    if (e.type.startsWith("question.") || e.type.startsWith("proposal.") || e.type === "session.status") load();
-  }), [load]);
-  return asks;
-}
+type ChatAsks = { q: Question[]; p: Proposal[]; perms: Permission[] };
 
 /** One chat, live: the panel beside its conversation. */
 export function ChatLive({ sid }: { sid: string }) {
-  const { jobs, busy, board, open, reloadArtifacts } = useApp();
+  const { jobs, busy, board, open, asks: all, reloadAsks, savedArtifact } = useApp();
   const steps = useSteps(sid);
-  const asks = useAsks(sid);
+  const asks: ChatAsks = {
+    q: all.questions.filter((q) => q.session_id === sid),
+    p: all.proposals.filter((p) => p.session_id === sid),
+    perms: all.permissions.filter((p) => p.session_id === sid),
+  };
   const pages = open.filter((a) => a.session_id === sid);
   const mine = jobs.filter((j) => j.session_id === sid);
   const running = mine.filter((j) => j.state === "running");
   const done = mine.filter((j) => j.state !== "running").sort((a, b) => (b.time?.ended || 0) - (a.time?.ended || 0)).slice(0, 3);
-  const waiting = asks.q.length + asks.p.length + pages.length;
+  const waiting = asks.q.length + asks.p.length + asks.perms.length + pages.length;
   const agent = busy[sid];
   return (
     <div className="now">
@@ -82,7 +78,7 @@ export function ChatLive({ sid }: { sid: string }) {
         <p className="faint small">Live: this updates by itself while the chat works.</p>
       </header>
       {board && <RunStrip board={board} waitingOnYou={waiting > 0} />}
-      {waiting > 0 && <Needs asks={asks} pages={pages} sid={sid} onDecided={reloadArtifacts} />}
+      {waiting > 0 && <Needs asks={asks} pages={pages} sid={sid} onDecided={savedArtifact} onAnswered={reloadAsks} />}
       {(running.length > 0 || done.length > 0) && (
         <section className="now-card">
           <h2>{running.length ? "Running" : "Jobs from this chat"}</h2>
@@ -142,11 +138,18 @@ function RunStrip({ board, waitingOnYou }: { board: NonNullable<ReturnType<typeo
   );
 }
 
-function Needs({ asks, pages, sid, onDecided }: { asks: { q: Question[]; p: Proposal[] }; pages: Artifact[]; sid: string; onDecided: () => void }) {
+function Needs({ asks, pages, sid, onDecided, onAnswered }: {
+  asks: ChatAsks; pages: Artifact[]; sid: string; onDecided: (a: Artifact) => void; onAnswered: () => void;
+}) {
   const [busy, setBusy] = useState(false);
   const pick = async (a: Artifact, o: string) => {
     setBusy(true);
-    try { await decideArtifact(a.id, o, "", sid); onDecided(); } catch (e) { toastError(e); } finally { setBusy(false); }
+    try { onDecided(await decideArtifact(a.id, o, "", sid)); } catch (e) { toastError(e); } finally { setBusy(false); }
+  };
+  const allow = async (p: Permission, reply: "once" | "reject") => {
+    setBusy(true);
+    try { await api.post(`/api/session/${p.session_id}/permission/${p.id}/reply`, { reply }); } catch (e) { toastError(e); }
+    finally { setBusy(false); onAnswered(); }
   };
   return (
     <section className="now-needs">
@@ -161,6 +164,15 @@ function Needs({ asks, pages, sid, onDecided }: { asks: { q: Question[]; p: Prop
                 {i === 0 && a.decision?.approves?.cost_usd ? `${o} (about ${money(a.decision.approves.cost_usd)})` : o}
               </button>
             ))}
+          </div>
+        </div>
+      ))}
+      {asks.perms.map((p) => (
+        <div key={p.id} className="now-need">
+          <b>Wants to {describe(p)}</b>
+          <div className="row wrap" style={{ gap: 6, marginTop: 8 }}>
+            <button disabled={busy} className="btn sm primary" onClick={() => allow(p, "once")}>Allow</button>
+            <button disabled={busy} className="btn sm" onClick={() => allow(p, "reject")}>Deny</button>
           </div>
         </div>
       ))}
@@ -224,7 +236,35 @@ function JobLive({ job }: { job: Job }) {
         {job.curve && job.curve.length > 1 && <figure><Curve run={{ id: job.id, title: job.title, state: job.state, curve: job.curve }} height={90} /><figcaption>loss</figcaption></figure>}
         {job.reward_curve && job.reward_curve.length > 1 && <figure><Curve run={{ id: job.id, title: job.title, state: job.state, curve: job.reward_curve }} height={90} /><figcaption>reward</figcaption></figure>}
       </div>
+      <JobTail job={job} />
     </div>
+  );
+}
+
+/** The job's newest log lines: open under a running job, refreshed while it runs; folded to the last few once it is done. */
+function JobTail({ job }: { job: Job }) {
+  const running = job.state === "running";
+  const logs = useResource<{ lines: string[] }>(`/api/job/${encodeURIComponent(job.id)}/logs?tail=5`, {
+    events: (e) => e.type.startsWith("job.") && e.data?.id === job.id,
+    poll: running ? 3000 : false,
+  });
+  const lines = logs.data?.lines ?? [];
+  const full = <a className="small" href={`#/jobs/${encodeURIComponent(job.id)}`}>Full log</a>;
+  if (running) {
+    return (
+      <div className="now-log">
+        <pre className="logs" aria-live="polite">{lines.length ? lines.join("\n") : logs.loading ? "…" : "No log lines yet."}</pre>
+        {full}
+      </div>
+    );
+  }
+  if (!lines.length) return null;
+  return (
+    <details className="now-log">
+      <summary className="faint small">Last log lines</summary>
+      <pre className="logs">{lines.slice(-3).join("\n")}</pre>
+      {full}
+    </details>
   );
 }
 
