@@ -142,11 +142,17 @@ def verdict_for(c: dict[str, Any]) -> Verdict:
     return Verdict(session=s, repo=rs, passed=["instruction", "edits", "repo state", "tests in repo"], skip=None)
 
 
-def main_repos(paths: list[str]) -> list[str]:
+def main_repos(paths: list[str], others: list[str] | None = None) -> list[str]:
     """Each repo once: worktrees resolve to their main clone, and clones of the same project (same first
-    commit) collapse to the one with the most history. Folders that are gone or not repos are dropped."""
+    commit) collapse to the one with the most history. Folders that are gone or not repos are dropped.
+
+    ``others``: more clones on the machine (``traces.sft.known_repos``). A session often worked in a
+    scratch clone; when the person's main clone of the same project has more history, it is used instead.
+    Projects only in ``others`` are not added."""
     best: dict[str, tuple[int, str]] = {}
-    for p in paths:
+    wanted: set[str] = set()
+    for i, p in enumerate([*paths, *(others or [])]):
+        extra = i >= len(paths)
         if not p or not Path(p).is_dir():
             continue
         common = _git(p, "rev-parse", "--path-format=absolute", "--git-common-dir").strip()
@@ -158,6 +164,9 @@ def main_repos(paths: list[str]) -> list[str]:
         if not first or not count.isdigit():
             continue
         key = min(first)
+        if extra and key not in wanted:
+            continue
+        wanted.add(key)
         if key not in best or int(count) > best[key][0]:
             best[key] = (int(count), root)
     return [root for _, root in sorted(best.values(), reverse=True)]

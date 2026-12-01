@@ -252,7 +252,9 @@ def tasks_from_history(ctx, repos: list[str] | None = None, limit: int = 60, aut
     if not repos:
         idx = _read_jsonl(_dir(ctx) / "index.jsonl")
         repos = [x["repo"] for x in idx if x.get("repo") and x.get("edits")]
-    repos = main_repos([str(Path(r).expanduser()) for r in repos])
+    from ...traces.sft import known_repos
+
+    repos = main_repos([str(Path(r).expanduser()) for r in repos], others=known_repos())
     if not repos:
         raise ToolError("name the repos (repos=[...]) or import traces first so their repos are known")
 

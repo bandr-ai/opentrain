@@ -150,3 +150,16 @@ def test_each_box_gets_its_own_dependency_copy(repo):
     with checkout(t) as ws:
         assert (ws / "node_modules" / "vitest" / "vitest.mjs").exists()
     assert (repo / "node_modules" / "vitest" / "vitest.mjs").exists()
+
+
+def test_main_repos_prefers_the_fuller_clone_elsewhere_on_the_machine(repo, tmp_path):
+    scratch = tmp_path / "scratch"
+    subprocess.run(["git", "clone", "-q", str(repo), str(scratch)], check=True)
+    _commit(repo, {"app.py": "def f():\n    return 2\n"}, "more history in the main clone", 1)
+    other = tmp_path / "unrelated"
+    other.mkdir()
+    git(other, "init", "-q")
+    (other / "x").write_text("x")
+    git(other, "add", ".")
+    git(other, "-c", "user.email=a@b", "-c", "user.name=a", "commit", "-q", "-m", "x")
+    assert main_repos([str(scratch)], others=[str(repo), str(other)]) == [str(repo)]
