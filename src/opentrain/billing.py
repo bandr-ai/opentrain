@@ -3,10 +3,10 @@
 While a job runs, its cost is OpenTrain's estimate (GPU time at the list price), marked ``estimate``.
 Once the provider's own billing has the hours the job ran in, the job's cost is replaced by what the
 provider charged, marked with the provider's name. Modal: ``modal.billing.workspace_billing_report`` per
-app, hourly (Team and Enterprise plans; usually minutes behind). A model server shared by several jobs
-in one hour is split by how much of the hour each job used. Other providers keep the estimate until
-their billing is connected here: RunPod (``GET /v2/billing/pods``), Tinker (``get_billing_usage``) and
-Fireworks (training reported as accelerator-seconds) are the next ones.
+app, hourly (Team and Enterprise plans; usually minutes behind). RunPod: ``GET /v2/billing/pods`` per
+pod, hourly (a key with billing:read). Each hour's bill is split among the jobs that used that app or pod
+in it. Tinker reports its own per-session estimate, and Fireworks reports training only as
+accelerator-seconds, so their jobs keep OpenTrain's figure, marked as an estimate.
 """
 
 from __future__ import annotations
@@ -78,6 +78,49 @@ def modal_cost(*, start: float, end: float, app_name: str | None = None, app_id:
     return round(total, 4)
 
 
+def runpod_cost(*, pod_id: str, start: float, end: float, others: list[tuple[float, float]] | None = None,
+                fetch=None) -> float | None:
+    """What RunPod charged for one pod between two times, from ``GET /v2/billing/pods`` (hourly buckets,
+    key with billing:read), each hour split among the jobs that used the pod like Modal's. None when it
+    cannot be read."""
+    import json as _json
+    import urllib.parse
+    import urllib.request
+
+    try:
+        if fetch is None:
+            from .backends.runpod_backend import api_key
+
+            key = api_key()
+            if not key:
+                return None
+            q = urllib.parse.urlencode({"podId": pod_id, "bucketSize": "hour",
+                                        "startTime": _hour(start).isoformat().replace("+00:00", "Z"),
+                                        "endTime": (_hour(end) + dt.timedelta(hours=1)).isoformat().replace("+00:00", "Z")})
+            req = urllib.request.Request(f"https://api.runpod.io/v2/billing/pods?{q}",
+                                         headers={"Authorization": f"Bearer {key}"})
+            with urllib.request.urlopen(req, timeout=30) as r:  # noqa: S310
+                body = _json.loads(r.read().decode())
+        else:
+            body = fetch(pod_id)
+    except Exception as exc:  # noqa: BLE001 - no billing scope, offline: keep the estimate
+        log.info("runpod billing unavailable: %s", exc)
+        return None
+    total = 0.0
+    for rec in body.get("records") or []:
+        if rec.get("podId") not in (None, pod_id):
+            continue
+        h0 = dt.datetime.fromisoformat(str(rec["startTime"]).replace("Z", "+00:00")).timestamp()
+        h1 = dt.datetime.fromisoformat(str(rec.get("endTime") or rec["startTime"]).replace("Z", "+00:00")).timestamp()
+        h1 = h1 if h1 > h0 else h0 + 3600
+        mine = _overlap(start, end, h0, h1)
+        if mine <= 0:
+            continue
+        theirs = sum(_overlap(s0, s1, h0, h1) for s0, s1 in (others or []))
+        total += float(rec.get("totalAmount") or 0.0) * mine / (mine + theirs)
+    return round(total, 4)
+
+
 def reconcile(project: Any, now: float | None = None, report=None) -> int:
     """Replace finished jobs' estimates with what Modal billed. Returns how many jobs were updated."""
     now = now or time.time()
@@ -91,13 +134,23 @@ def reconcile(project: Any, now: float | None = None, report=None) -> int:
         if not start or not end or now - end < SETTLE_AFTER or now - end > GIVE_UP_AFTER:
             continue
         app_name, app_id = j.get("serving_app"), j.get("modal_app")
-        if not app_id and j.get("backend") == "modal" and j.get("backend_job"):  # a training run: its own app
+        backend_rec: dict[str, Any] = {}
+        if j.get("backend_job"):
             try:
                 from .backends import JobStore
 
-                app_id = JobStore(project.state).load(j["backend_job"]).get("modal_app")
+                backend_rec = JobStore(project.state).load(j["backend_job"])
             except Exception:  # noqa: BLE001 - its record is gone: keep the estimate
-                app_id = None
+                backend_rec = {}
+        if j.get("backend") == "runpod" and backend_rec.get("pod"):  # a training run on its own pod
+            usd = runpod_cost(pod_id=backend_rec["pod"], start=start, end=end)
+            if usd is not None:
+                project.store.update("job", j["id"], {"cost_usd": usd, "cost_source": "runpod",
+                                                      "estimate_usd_was": j.get("cost_usd")})
+                done += 1
+            continue
+        if not app_id and j.get("backend") == "modal":  # a training run: its own app
+            app_id = backend_rec.get("modal_app")
         if not (app_name or app_id):
             continue
         others = [((o.get("time") or {}).get("started") or 0, (o.get("time") or {}).get("ended") or now)

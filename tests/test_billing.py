@@ -50,3 +50,9 @@ def test_an_unreadable_report_keeps_the_estimate():
         raise RuntimeError("billing reports need the Team plan")
 
     assert billing.modal_cost(start=H13, end=H13 + 60, app_name="x", report=broken) is None
+
+
+def test_runpod_cost_from_its_hourly_pod_billing():
+    body = {"records": [{"podId": "p1", "startTime": "2026-12-01T13:00:00Z", "endTime": "2026-12-01T14:00:00Z",
+                         "totalAmount": 1.6}]}
+    assert billing.runpod_cost(pod_id="p1", start=H13 + 600, end=H13 + 1800, fetch=lambda pid: body) == 1.6

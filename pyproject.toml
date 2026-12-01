@@ -57,6 +57,7 @@ packages = ["src/opentrain"]
 "skills" = "opentrain/skills"
 
 [tool.pytest.ini_options]
+faulthandler_timeout = 120  # a test stuck for 2 minutes prints every thread's stack
 testpaths = ["tests"]
 asyncio_default_fixture_loop_scope = "function"
 

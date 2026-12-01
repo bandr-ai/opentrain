@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import subprocess
+import threading
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
@@ -118,3 +119,12 @@ def asking(monkeypatch):
     except reading sealed data), but a person can ask for prompts in config; these tests cover that path."""
     rules = {k: "ask" for k in ("shell", "edit", "write", "spend", "upload", "job.start", "promote", "serve")}
     monkeypatch.setenv("OPENTRAIN_CONFIG_CONTENT", json.dumps({"permissions": rules}))
+
+
+def stop_server(server) -> None:
+    """Stop a test's local HTTP server without hanging: on Python 3.15 ``shutdown()`` can wait forever for
+    ``serve_forever`` to notice. Ask, wait briefly, then close the socket either way."""
+    t = threading.Thread(target=server.shutdown, daemon=True)
+    t.start()
+    t.join(2)
+    server.server_close()

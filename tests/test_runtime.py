@@ -11,7 +11,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 import pytest
-from conftest import T0, git
+from conftest import T0, git, stop_server
 
 from opentrain import workspace
 from opentrain.budget import BudgetExceeded, Ledger
@@ -89,10 +89,10 @@ class FakeOpenAI:
 
         self.server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
         self.url = f"http://127.0.0.1:{self.server.server_address[1]}/v1"
-        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+        threading.Thread(target=self.server.serve_forever, kwargs={'poll_interval': 0.05}, daemon=True).start()
 
     def close(self):
-        self.server.shutdown()
+        stop_server(self.server)
 
 
 class ScriptedRunner:
