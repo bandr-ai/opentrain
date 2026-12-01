@@ -360,9 +360,13 @@ def _score_file_names(state: Path) -> list[str]:
 def version_scores(state: Path, name: str, versions: list[Version] | None = None) -> dict[str, dict[str, Any]]:
     """Held-out scores for a version (or ``base``): the evaluator's score file first, then the
     registry entry, then the eval events of the run that made it."""
-    if not SCORE_NAME.match(name or ""):
+    from ..scores import ALIASES, path
+
+    if not (SCORE_NAME.match(name or "") or name in ALIASES):
         return {}
-    got = normalize_scores(_read_json(state / "heldout" / "scores" / f"{name}.json"))
+    got = normalize_scores(_read_json(path(state, name)))  # "base" is saved as base:<model>
+    if not got and name not in ALIASES:
+        got = normalize_scores(_read_json(state / "heldout" / "scores" / f"{name}.json"))
     if got:
         return got
     versions = versions if versions is not None else _versions(state)

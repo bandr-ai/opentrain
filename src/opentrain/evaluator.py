@@ -15,7 +15,6 @@ Baselines (the base model, the frontier, each served endpoint) are stored under
 from __future__ import annotations
 
 import json
-import re
 import statistics
 import sys
 from dataclasses import asdict
@@ -136,10 +135,12 @@ class Evaluator:
     # ------------------------------------------------------------ baselines
 
     def _scores_path(self, name: str) -> Path:
-        safe = re.sub(r"[^A-Za-z0-9._@+-]", "_", name).lstrip(".")
-        if not safe:
-            raise ValueError(f"bad baseline name {name!r}")
-        return self.heldout.root / "scores" / f"{safe}.json"
+        from .scores import file_stem
+
+        try:
+            return self.heldout.root / "scores" / f"{file_stem(name)}.json"
+        except ValueError:
+            raise ValueError(f"bad baseline name {name!r}") from None
 
     def baseline(self, runner: AgentRunner, name: str) -> list[Score]:
         """Score a reference model (base, frontier, an endpoint) and keep it for the gate to compare against.
