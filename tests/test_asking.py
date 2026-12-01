@@ -14,6 +14,7 @@ import time
 import pytest
 
 from opentrain import artifacts as art
+from opentrain.client import ClientError
 from opentrain.core.providers.scripted import ScriptedProvider
 
 
@@ -192,7 +193,7 @@ def test_a_plans_go_ahead_grants_the_whole_run(live):
     assert props.granted(s["id"], "spend", {"usd": 0.5})
     assert not props.granted(s["id"], "spend", {"usd": 0.6})  # past about the plan's total: asks again
     assert not props.granted(s["id"], "promote", {})  # not part of the plan
-    with pytest.raises(Exception):
+    with pytest.raises(ClientError):
         c.post(f"/api/artifacts/{a['id']}/decide", {"option": "Run it"})  # decided once
 
 

@@ -13,7 +13,7 @@ from __future__ import annotations
 import json
 import re
 from collections import Counter
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -383,7 +383,7 @@ def heldout_cutoffs(state: Path) -> dict[str, datetime]:
     for t in HeldoutStore(state):
         if t.created_at:
             d = datetime.fromisoformat(t.created_at)
-            d = d if d.tzinfo else d.replace(tzinfo=timezone.utc)
+            d = d if d.tzinfo else d.replace(tzinfo=UTC)
             name = repo_identity(t.repo)
             out[name] = min(out.get(name, d), d)
     return out
@@ -454,7 +454,7 @@ def trace_examples(state: Path, *, themes_only: bool = False) -> tuple[list[dict
         at = m.get("at")
         when = datetime.fromisoformat(at) if at else None
         if when and not when.tzinfo:
-            when = when.replace(tzinfo=timezone.utc)
+            when = when.replace(tzinfo=UTC)
         repo = repo_identity(m["repo"]) if m.get("repo") else None
         touches = False
         if repo in sealed_repos:

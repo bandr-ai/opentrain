@@ -18,7 +18,7 @@ import json
 import re
 import statistics
 import tomllib
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -80,7 +80,7 @@ def _parse_at(value: Any) -> datetime | None:
             d = datetime.strptime(value, "%Y%m%dT%H%M%SZ")
         except ValueError:
             return None
-    return d if d.tzinfo else d.replace(tzinfo=timezone.utc)
+    return d if d.tzinfo else d.replace(tzinfo=UTC)
 
 
 def _num(value: Any) -> float | None:
@@ -211,7 +211,7 @@ def _run_summary(state: Path, run: Run, events: list[dict[str, Any]],
     od = opened.get("data", {}) if isinstance(opened.get("data"), dict) else {}
     closed = last.get("kind") == "closed"
     start, end = _parse_at(opened.get("at")), _parse_at(last.get("at"))
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
     if closed:
         cd = last.get("data") or {}
         status = cd.get("status") or ("failed" if cd.get("error") else "done")
@@ -546,7 +546,7 @@ def revert(state: Path, why: str = "rolled back from the web UI") -> dict[str, A
 
 def _serving_share(state: Path, days: int = 7) -> dict[str, Any]:
     rows = _read_jsonl(state / "serving" / "requests.jsonl")
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
 
     def ours(r: dict[str, Any]) -> bool:
         if r.get("fallback") is True or r.get("handoff") is True:

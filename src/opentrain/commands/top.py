@@ -132,7 +132,7 @@ def cmd_run(a: argparse.Namespace) -> int:
                         if not a.json:
                             print("\n  … waiting for the job; the agent continues when it ends (ctrl+c to leave it "
                                   "running)", file=sys.stderr)
-        except Exception as exc:  # the stream dropped: fall back to waiting
+        except Exception as exc:  # noqa: BLE001 - the stream dropped: fall back to waiting
             errors.append(f"event stream: {exc}")
             connected.set()
 

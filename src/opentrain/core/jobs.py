@@ -15,8 +15,9 @@ import logging
 import threading
 import time
 import traceback
+from collections.abc import Callable
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any
 
 log = logging.getLogger("opentrain.jobs")
 
@@ -35,7 +36,7 @@ class JobCancelled(Exception):
 class JobContext:
     """Handed to a local job's function: report progress, write log lines, notice cancellation."""
 
-    def __init__(self, jobs: "Jobs", job_id: str):
+    def __init__(self, jobs: Jobs, job_id: str):
         self.jobs, self.job_id = jobs, job_id
         self.cancel_event = threading.Event()
 
@@ -183,7 +184,7 @@ class Jobs:
         while not self._closed:
             try:
                 done = await asyncio.to_thread(self.refresh, job_id)
-            except Exception as exc:
+            except Exception as exc:  # noqa: BLE001 - a failed poll is retried on the next tick
                 log.warning("polling %s failed: %s", job_id, exc)
                 done = False
             if done:
@@ -272,7 +273,7 @@ class Jobs:
             return
         try:
             self.project.services["runner"].prompt(sid, "\n".join(lines), delivery="queue", synthetic=True)
-        except Exception as exc:  # the job result is recorded either way
+        except Exception as exc:  # noqa: BLE001 - the job result is recorded either way
             log.warning("could not notify session %s: %s", sid, exc)
 
     def close(self) -> None:

@@ -24,9 +24,11 @@ import json
 import shutil
 import threading
 import tomllib
+from collections.abc import Iterator
 from dataclasses import asdict, dataclass, field
+from datetime import UTC
 from pathlib import Path
-from typing import Any, Iterator
+from typing import Any
 
 
 class TaskRejected(ValueError):
@@ -242,7 +244,7 @@ class Store:
             tmp.rename(dest)
         return task
 
-    def move_to(self, task_id: str, other: "Store") -> None:
+    def move_to(self, task_id: str, other: Store) -> None:
         src = self.folder(task_id)
         dest = other.folder(task_id)
         if dest.exists():
@@ -279,7 +281,7 @@ def split_store(state: Path, fraction: float, cutoff: str | None = None) -> dict
 
 def _split(state: Path, fraction: float, cutoff: str | None) -> dict[str, Any]:
     from collections import defaultdict
-    from datetime import datetime, timezone
+    from datetime import datetime
 
     from .bench.split import split_by_date
 
@@ -289,7 +291,7 @@ def _split(state: Path, fraction: float, cutoff: str | None) -> dict[str, Any]:
         if is_judged_task(t) and t.task_id in train:
             continue
         when = datetime.fromisoformat(t.created_at) if t.created_at else datetime.min
-        when = when if when.tzinfo else when.replace(tzinfo=timezone.utc)
+        when = when if when.tzinfo else when.replace(tzinfo=UTC)
         by_repo[repo_identity(t.repo)].append((t.task_id, when))
     used = used_for_training(state)
     moved = frozen = 0

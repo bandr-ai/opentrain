@@ -18,7 +18,7 @@ from __future__ import annotations
 import json
 import os
 import re
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 
 from .. import Step, ToolUse, Trace
@@ -106,7 +106,7 @@ def _sessions(text: str) -> list[tuple[datetime | None, str]]:
     for i, m in enumerate(marks):
         end = marks[i + 1].start() if i + 1 < len(marks) else len(text)
         try:
-            at = datetime.strptime(m.group(1), "%Y-%m-%d %H:%M:%S").astimezone(timezone.utc)
+            at = datetime.strptime(m.group(1), "%Y-%m-%d %H:%M:%S").astimezone(UTC)
         except ValueError:
             at = None
         out.append((at, text[m.end() : end]))

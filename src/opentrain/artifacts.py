@@ -31,7 +31,7 @@ import functools
 import json
 import re
 import threading
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -79,7 +79,7 @@ def _locked(fn):
 
 
 def _now() -> str:
-    return datetime.now(timezone.utc).isoformat(timespec="seconds")
+    return datetime.now(UTC).isoformat(timespec="seconds")
 
 
 def check_blocks(blocks: Any) -> list[dict[str, Any]]:
@@ -294,7 +294,7 @@ def data_card(state: Path, *, id: str = "data-card") -> dict[str, Any]:
     try:
         from .tasks import HeldoutStore, Store
         tasks, heldout = len(Store(state).ids()), len(HeldoutStore(state).ids())
-    except Exception:  # no task store yet
+    except Exception:  # noqa: BLE001 - no task store yet
         pass
     blocks: list[dict[str, Any]] = [
         {"type": "stats", "items": [

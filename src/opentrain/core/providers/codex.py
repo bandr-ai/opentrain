@@ -55,7 +55,7 @@ class CodexProvider(ClaudeCodeProvider):
     id = "codex"
     kind = "agent"
 
-    def argv(self, runner: "Runner", sid: str, agent: Any, prompt: str, thread: str | None) -> list[str]:
+    def argv(self, runner: Runner, sid: str, agent: Any, prompt: str, thread: str | None) -> list[str]:
         from ...runtime.headless import _codex_mcp_overrides
         from ..sandbox import wrap
 
@@ -72,7 +72,7 @@ class CodexProvider(ClaudeCodeProvider):
         argv.append(prompt if not prompt.startswith("-") else " " + prompt)
         return wrap(argv)
 
-    async def run_turn(self, runner: "Runner", turn: "Turn", agent: Any, ref: str) -> None:
+    async def run_turn(self, runner: Runner, turn: Turn, agent: Any, ref: str) -> None:
         store, sid = runner.store, turn.session_id
         session = runner.project.session(sid)
         meta = session.get("metadata") or {}

@@ -1,7 +1,7 @@
 """Hack Hour tracks: rows from a person's traces, OpenTrain's own logs left out, the newest sessions sealed."""
 
 import subprocess
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 
 from opentrain import hack
 from opentrain.datasets import Datasets
@@ -18,7 +18,7 @@ def _repo(tmp_path):
 
 
 def _trace(i, repo, *, prompt="Make the login page remember the last email used", own=False):
-    t0 = datetime(2026, 11, 1, tzinfo=timezone.utc) + timedelta(days=i)
+    t0 = datetime(2026, 11, 1, tzinfo=UTC) + timedelta(days=i)
     tools = [ToolUse(f"r{i}", "Read", "read", {"path": str(repo / "src/a.py")}),
              ToolUse(f"e{i}", "Edit", "edit", {"path": str(repo / "src/a.py"), "old": "1", "new": "2"}),
              ToolUse(f"b{i}", "Bash", "shell", {"command": f"cd {repo} && pytest -q tests/test_a.py"})]
@@ -68,7 +68,7 @@ def test_a_repo_edited_through_the_shell_is_found(tmp_path):
     repo = _repo(tmp_path)
     scratch = tmp_path / "scratch"
     scratch.mkdir()
-    t0 = datetime(2026, 11, 1, tzinfo=timezone.utc)
+    t0 = datetime(2026, 11, 1, tzinfo=UTC)
     t = Trace("s", "codex", "/l/s.jsonl", str(scratch), t0, t0, steps=[
         Step("user", "rename the setting in the app config", at=t0),
         Step("agent", "", tools=[ToolUse("c", "exec_command", "shell",

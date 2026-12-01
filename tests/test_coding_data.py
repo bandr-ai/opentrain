@@ -5,7 +5,7 @@ from __future__ import annotations
 
 import json
 import subprocess
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
@@ -16,7 +16,7 @@ from opentrain.traces import Step, ToolUse, Trace
 from opentrain.traces.sft import Skip, examples, patch_calls, translate
 from opentrain.traces.signals import moments
 
-T0 = datetime(2026, 11, 20, 10, 0, tzinfo=timezone.utc)
+T0 = datetime(2026, 11, 20, 10, 0, tzinfo=UTC)
 
 
 def tu(kind: str, name: str, output: str = "", **args) -> ToolUse:
@@ -202,7 +202,7 @@ def test_only_examples_that_touch_a_sealed_task_are_held_back(tmp_path, monkeypa
                                                       "at": "2026-11-01T00:00:00+00:00", "repo": "/r"}},
             {"messages": edit("api/app.py"), "meta": {"trace": "t4", "request": "0", "at": late, "repo": "/other"}}]
     (state / "traces" / "examples.jsonl").write_text("".join(json.dumps(r) + "\n" for r in rows))
-    since = datetime(2026, 11, 20, tzinfo=timezone.utc).timestamp()
+    since = datetime(2026, 11, 20, tzinfo=UTC).timestamp()
     monkeypatch.setattr(coding, "sealed_footprints", lambda s: [("git:r", {"api/app.py"}, since)])
     monkeypatch.setattr("opentrain.tasks.repo_identity", lambda p: "git:r" if p == "/r" else "git:other")
     keep, dropped = coding.trace_examples(state)

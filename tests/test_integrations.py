@@ -3,6 +3,7 @@ import os
 import pytest
 
 from opentrain import trainfile
+from opentrain.client import ClientError
 
 
 def test_connect_stores_and_exports_a_key(live):
@@ -18,7 +19,7 @@ def test_connect_stores_and_exports_a_key(live):
     assert "tk-secret" not in str(c.get("/api/integration"))
     assert c.delete("/api/integration/tinker")["removed"] is True
     assert "TINKER_API_KEY" not in os.environ
-    with pytest.raises(Exception):
+    with pytest.raises(ClientError):
         c.post("/api/integration/tinker/connect", {"key": "  "})
 
 
@@ -43,7 +44,7 @@ def test_trainer_and_base_model_edit_the_trainfile(live):
     assert out["policy"]["trainer"] == "local" and out["policy"]["base_model"] == "Qwen/Qwen3-0.6B"
     text = (live.proj / "Trainfile").read_text()
     assert text.startswith("# Trainfile") and "trainer      local" in text
-    with pytest.raises(Exception):
+    with pytest.raises(ClientError):
         c.post("/api/trainer", {"trainer": "nope"})
 
 

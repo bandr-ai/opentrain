@@ -34,7 +34,8 @@ import random
 import sys
 import tempfile
 import time
-from typing import Any, Callable
+from collections.abc import Callable
+from typing import Any
 
 METHODS = ("sft", "rejection", "opd", "rl")
 

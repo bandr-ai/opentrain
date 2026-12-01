@@ -26,7 +26,7 @@ def _app(live, **kw):
 async def test_home_then_a_streamed_turn_with_a_tool(live):
     ScriptedProvider.register("tui1", [["Checking the status.", {"tool": "status", "input": {}}],
                                        ["All **good**."]], delay=0.01)
-    live.hub.project(live.proj).services  # open the project
+    _ = live.hub.project(live.proj).services  # open the project
     app = _app(live)
     async with app.run_test(size=(140, 45)) as pilot:
         await settle(pilot, lambda: app.query("#home"))

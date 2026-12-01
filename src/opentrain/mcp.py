@@ -21,8 +21,9 @@ import argparse
 import json
 import sys
 import traceback
+from collections.abc import Callable
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any
 
 from . import __version__
 from .trainfile import Trainfile, find, for_project, load  # noqa: F401
@@ -98,7 +99,7 @@ class Server(RunService):
             return {"content": [{"type": "text", "text": json.dumps(result, indent=1, default=str)}]}
         except (ToolError, TypeError, ValueError, KeyError) as exc:
             return {"content": [{"type": "text", "text": f"refused: {exc}"}], "isError": True}
-        except Exception as exc:  # report to the model; the server stays up
+        except Exception as exc:  # noqa: BLE001 - report to the model; the server stays up
             return {"content": [{"type": "text", "text": f"error: {type(exc).__name__}: {exc}"}], "isError": True}
 
     def handle(self, msg: dict[str, Any]) -> dict[str, Any] | None:
@@ -135,7 +136,7 @@ class Server(RunService):
                 continue
             try:
                 reply = self.handle(msg)
-            except Exception:
+            except Exception:  # noqa: BLE001 - one bad message never stops the server; it is logged
                 traceback.print_exc(file=sys.stderr)
                 reply = {"jsonrpc": "2.0", "id": msg.get("id"), "error": {"code": -32603, "message": "internal error"}}
             if reply is not None:

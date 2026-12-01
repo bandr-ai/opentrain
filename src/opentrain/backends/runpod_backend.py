@@ -252,7 +252,7 @@ def wait_agent(pod: dict[str, Any], *, timeout: float = 1800, log=print, cancell
             last = str(e)[:120]
             code, info = _api("GET", f"/pods/{pod['id']}")
             if code == 404 or (info or {}).get("status") in ("TERMINATED", "ERROR", "EXITED"):
-                raise RunPodError(f"pod {pod['id']} stopped while starting: {(info or {}).get('status', code)}")
+                raise RunPodError(f"pod {pod['id']} stopped while starting: {(info or {}).get('status', code)}") from e
         if time.time() - said > 60:
             log(f"waiting for the pod: {last}")
             said = time.time()

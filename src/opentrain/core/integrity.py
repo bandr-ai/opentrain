@@ -86,7 +86,7 @@ def provenance(project_state: Path, version: str, base_model: str, event_store: 
             run = RunRecord(project_state).get(v.run_id)
             if not run.verify():
                 flags.append(f"run record {v.run_id} fails its hash chain")
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001 - an unreadable record is a flag on the promotion, not a crash
             flags.append(f"run record {v.run_id} unreadable: {exc}")
     if event_store is not None:
         ok, where = event_store.verify()

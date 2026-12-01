@@ -2,6 +2,7 @@ import time
 
 import pytest
 
+from opentrain.client import ClientError
 from opentrain.core.permission import evaluate, matches
 from opentrain.core.providers.scripted import ScriptedProvider
 
@@ -98,7 +99,7 @@ def test_an_approved_step_covers_its_gated_actions(live):
     assert c.get(f"/api/session/{s['id']}")["status"] in ("waiting", "busy")
     board = c.get("/api/board")
     assert board["proposals"][0]["id"] == prop["id"] and board["dataset"] == "pp"
-    with pytest.raises(Exception):
+    with pytest.raises(ClientError):
         c.post(f"/api/session/{s['id']}/proposal/{prop['id']}/reply", {"reply": "change"})  # needs a message
     c.post(f"/api/session/{s['id']}/proposal/{prop['id']}/reply", {"reply": "approve"})
     tools = _tools(c, s["id"])

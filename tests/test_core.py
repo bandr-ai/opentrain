@@ -57,7 +57,9 @@ def test_run_record_is_append_only_and_chained(tmp_path):
     run.add("gate", promote=False, why="regressed")
     run.add("closed")
     assert run.verify() and run.spent() == 1.25
-    with pytest.raises(Exception):
+    from opentrain.record import RecordError
+
+    with pytest.raises(RecordError, match="closed"):
         run.add("note", text="after close")
     lines = run.events_path.read_text().splitlines()
     tampered = json.loads(lines[1])

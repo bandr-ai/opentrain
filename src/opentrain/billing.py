@@ -23,7 +23,7 @@ GIVE_UP_AFTER = 48 * 3600
 
 
 def _hour(ts: float) -> dt.datetime:
-    t = dt.datetime.fromtimestamp(ts, dt.timezone.utc)
+    t = dt.datetime.fromtimestamp(ts, dt.UTC)
     return t.replace(minute=0, second=0, microsecond=0)
 
 
@@ -45,7 +45,7 @@ def _rows(start: float, end: float, report=None) -> list[dict[str, Any]] | None:
         r = r if isinstance(r, dict) else dict(getattr(r, "__dict__", {}))
         h0 = r.get("interval_start")
         h0 = h0 if isinstance(h0, dt.datetime) else dt.datetime.fromisoformat(str(h0))
-        h0 = h0 if h0.tzinfo else h0.replace(tzinfo=dt.timezone.utc)
+        h0 = h0 if h0.tzinfo else h0.replace(tzinfo=dt.UTC)
         cost = r.get("cost")
         out.append({"object_id": r.get("object_id"), "description": r.get("description"), "hour": h0.timestamp(),
                     "cost": float(cost if not isinstance(cost, dict) else sum(float(v) for v in cost.values()))})

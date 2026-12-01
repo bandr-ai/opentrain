@@ -88,7 +88,7 @@ class Questions:
         try:
             try:
                 answers = await (asyncio.wait_for(asyncio.shield(fut), window) if auto else fut)
-            except asyncio.TimeoutError:
+            except TimeoutError:
                 # replies run on this same event loop, so nothing can answer between here and the update
                 answers = [[o["recommended"]] for o in open_]
                 self.project.store.update("question", q["id"], {"status": "defaulted", "answers": answers})

@@ -23,8 +23,9 @@ import json
 import sqlite3
 import threading
 import time
+from collections.abc import Callable, Iterator
 from pathlib import Path
-from typing import Any, Callable, Iterator
+from typing import Any
 
 from . import ids
 
@@ -116,7 +117,7 @@ class Store:
         for fn in list(self._listeners):
             try:
                 fn(event)
-            except Exception:  # a broken subscriber never breaks a write
+            except Exception:  # noqa: BLE001 - a broken subscriber never breaks a write
                 pass
 
     def publish(self, type: str, data: dict[str, Any], *, aggregate: str | None = None,

@@ -226,7 +226,7 @@ def lint(state: Path, timeout: float = 900, *, only_heldout: bool = False) -> di
                 ok, reason, detail = c.valid, c.reason(), c.detail
                 if detail.startswith("environment"):
                     reason = "environment"
-            except Exception as exc:  # a broken task must not stop the lint of the rest
+            except Exception as exc:  # noqa: BLE001 - a broken task must not stop the lint of the rest
                 ok, reason, detail = False, "error", f"{type(exc).__name__}: {exc}"
             row = {"task_id": tid, "store": store.subdir, "ok": ok, "reason": reason}
             if store.subdir != HeldoutStore.subdir:

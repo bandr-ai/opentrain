@@ -8,7 +8,7 @@ from types import SimpleNamespace
 from opentrain import billing
 from opentrain.core.store import Store
 
-H13 = dt.datetime(2026, 12, 1, 13, tzinfo=dt.timezone.utc).timestamp()
+H13 = dt.datetime(2026, 12, 1, 13, tzinfo=dt.UTC).timestamp()
 
 
 def _report(rows):

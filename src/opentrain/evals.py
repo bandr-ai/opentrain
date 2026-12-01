@@ -21,9 +21,10 @@ import json
 import statistics
 import time
 import uuid
+from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any
 
 from .core.complete import Completion, CompletionError, complete
 from .datasets import DatasetError, Datasets, prompt_of, prompt_text, reference_of, with_system

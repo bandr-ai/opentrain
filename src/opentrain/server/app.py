@@ -19,8 +19,9 @@ import hmac
 import json
 import secrets
 import time
+from collections.abc import Awaitable, Callable
 from pathlib import Path
-from typing import Any, Awaitable, Callable
+from typing import Any
 
 from aiohttp import web
 
@@ -89,7 +90,7 @@ class Hub:
                 if name != "hub" and hasattr(svc, "close"):
                     try:
                         svc.close()
-                    except Exception:
+                    except Exception:  # noqa: BLE001 - closing a project is best effort
                         pass
             p.store.close()
 
@@ -285,7 +286,7 @@ async def events(request: web.Request):
         while True:
             try:
                 ev = await asyncio.wait_for(q.get(), HEARTBEAT)
-            except asyncio.TimeoutError:
+            except TimeoutError:
                 if q not in hub.subscribers:
                     break
                 await resp.write(b": heartbeat\n\n")

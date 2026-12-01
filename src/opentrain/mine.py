@@ -558,7 +558,7 @@ def mine_all(verdicts: list[YieldVerdict], state: Path, include_repairable: bool
             rows.append({**base, **mine_one(v, state, timeout)})
         except MineError as exc:
             rows.append({**base, "outcome": "rejected", "reason": exc.reason, "detail": exc.detail})
-        except Exception as exc:  # report, never crash the batch
+        except Exception as exc:  # noqa: BLE001 - report, never crash the batch
             rows.append({**base, "outcome": "rejected", "reason": "error",
                          "detail": f"{type(exc).__name__}: {exc}"[:500]})
     outcomes = Counter(r["outcome"] for r in rows)

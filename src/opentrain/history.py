@@ -21,7 +21,7 @@ from __future__ import annotations
 import re
 import subprocess
 from collections import Counter
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -133,7 +133,7 @@ def rewrite(c: dict[str, Any], model: str = "claude-code/sonnet") -> str:
 def verdict_for(c: dict[str, Any]) -> Verdict:
     """The commit dressed as a judged session, so the session miner builds and certifies it."""
     when = datetime.fromisoformat(c["at"])
-    when = when if when.tzinfo else when.replace(tzinfo=timezone.utc)
+    when = when if when.tzinfo else when.replace(tzinfo=UTC)
     instruction = c.get("instruction") or strip_leaks(c["message"])
     s = Session(session_id=f"commit-{c['commit'][:12]}", agent="git", path=f"{c['repo']}@{c['commit']}",
                 cwd=c["repo"], git_branch=None, started_at=when, ended_at=when, instruction=instruction,
@@ -272,7 +272,7 @@ def mine_history(state: Path, repos: list[str], *, author: str | None = None, si
                                     checks=checks if c.get("judged") else None)}
         except MineError as exc:
             return {**base, "outcome": "rejected", "reason": exc.reason, "detail": exc.detail}
-        except Exception as exc:  # one odd commit must not cost the batch
+        except Exception as exc:  # noqa: BLE001 - one odd commit must not cost the batch
             return {**base, "outcome": "rejected", "reason": "error", "detail": f"{type(exc).__name__}: {exc}"[:400]}
         if r["outcome"] == "accepted" and rewrite_with:
             try:

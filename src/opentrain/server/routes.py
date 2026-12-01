@@ -38,7 +38,7 @@ async def wait(request: web.Request):
     r = _runner(request)
     try:
         await r.wait_idle(request.match_info["sid"], timeout=float(b.get("timeout", 3600)))
-    except asyncio.TimeoutError:
+    except TimeoutError:
         raise ApiError(408, "still running") from None
     return ok(project_of(request).session(request.match_info["sid"]))
 
@@ -58,7 +58,7 @@ async def tool_call(request: web.Request):
     try:
         res = await r.external_tool_call(request.match_info["sid"], b.get("name", ""), b.get("input") or {},
                                          b.get("call_id") or "")
-    except Exception as exc:
+    except Exception as exc:  # noqa: BLE001 - a slash command's failure is shown to the person, not raised
         return ok({"output": str(exc), "is_error": True})
     return ok({"output": res.output, "is_error": bool(res.metadata.get("error"))})
 
@@ -75,7 +75,7 @@ async def outside_call(request: web.Request):
     b = await body_of(request)
     try:
         res = await _runner(request).outside_call(b.get("name", ""), b.get("input") or {})
-    except Exception as exc:
+    except Exception as exc:  # noqa: BLE001 - a slash command's failure is shown to the person, not raised
         return ok({"output": str(exc), "is_error": True})
     return ok({"output": res.output, "is_error": bool(res.metadata.get("error"))})
 

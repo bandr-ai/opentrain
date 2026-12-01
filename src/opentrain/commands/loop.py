@@ -12,7 +12,7 @@ import shutil
 import subprocess
 import sys
 import time
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 from .. import engine, trainfile
@@ -160,7 +160,7 @@ def cmd_approve(args) -> int:
 def _new_sessions_since(when: datetime | None) -> int:
     n = 0
     for p in claude_code.discover():
-        mtime = datetime.fromtimestamp(p.stat().st_mtime, timezone.utc)
+        mtime = datetime.fromtimestamp(p.stat().st_mtime, UTC)
         if when is None or mtime > when:
             n += 1
     return n
@@ -177,7 +177,7 @@ def _last_run_at(state: Path) -> datetime | None:
 def live_health(state: Path, version: str, hours: float = 24) -> dict:
     """How the live version is doing for real: errors and handoffs per request, from the serving log."""
     path = state / "serving" / "requests.jsonl"
-    since = datetime.now(timezone.utc) - timedelta(hours=hours)
+    since = datetime.now(UTC) - timedelta(hours=hours)
     total = bad = handoffs = 0
     if path.exists():
         for line in path.read_text().splitlines():
@@ -215,7 +215,7 @@ def check_rollback(state: Path, min_requests: int = 20, max_error: float = 0.2, 
 
 def watch_once(state: Path, tf: trainfile.Trainfile, sessions_root: Path, say=print, now: datetime | None = None) -> str:
     """One tick of the unattended loop. Returns what it did."""
-    now = now or datetime.now(timezone.utc)
+    now = now or datetime.now(UTC)
     why = check_rollback(state)
     if why:
         say(f"Reverted    {why}")
@@ -224,7 +224,7 @@ def watch_once(state: Path, tf: trainfile.Trainfile, sessions_root: Path, say=pr
     last = _last_run_at(state)
     new = _new_sessions_since(last)
     flags = state / "flags.jsonl"
-    flagged = flags.exists() and last is not None and datetime.fromtimestamp(flags.stat().st_mtime, timezone.utc) > last
+    flagged = flags.exists() and last is not None and datetime.fromtimestamp(flags.stat().st_mtime, UTC) > last
     trigger = None
     if w.new_sessions and new >= w.new_sessions:
         trigger = f"{new} new sessions"
@@ -276,7 +276,7 @@ def cmd_fix(args) -> int:
         path = matches[0]
     message = args.message or (input("> ") if sys.stdin.isatty() else "")
     flag = {"session": path.stem, "path": str(path), "message": message,
-            "at": datetime.now(timezone.utc).isoformat()}
+            "at": datetime.now(UTC).isoformat()}
     with (state / "flags.jsonl").open("a") as fh:
         fh.write(json.dumps(flag) + "\n")
     print(f"Flagged     session {path.stem[:8]}: {message or '(no message)'}")

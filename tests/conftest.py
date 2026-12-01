@@ -2,12 +2,12 @@ from __future__ import annotations
 
 import json
 import subprocess
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
 
-T0 = datetime(2026, 11, 1, 10, 0, 0, tzinfo=timezone.utc)
+T0 = datetime(2026, 11, 1, 10, 0, 0, tzinfo=UTC)
 
 
 def at(seconds: float) -> str:

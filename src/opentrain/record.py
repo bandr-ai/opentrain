@@ -14,10 +14,11 @@ import hashlib
 import json
 import os
 import uuid
+from collections.abc import Iterator
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any, Iterator
+from typing import Any
 
 GENESIS = "0" * 64
 
@@ -41,7 +42,7 @@ class RecordError(RuntimeError):
 
 
 def _now() -> str:
-    return datetime.now(timezone.utc).isoformat()
+    return datetime.now(UTC).isoformat()
 
 
 def _hash(prev: str, body: dict[str, Any]) -> str:
@@ -112,7 +113,7 @@ class RunRecord:
         self.root.mkdir(parents=True, exist_ok=True)
 
     def open(self, trigger: str, policy: dict[str, Any], **extra: Any) -> Run:
-        stamp = datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S")
+        stamp = datetime.now(UTC).strftime("%Y%m%d-%H%M%S")
         run_id = f"{stamp}-{uuid.uuid4().hex[:6]}"
         run = Run(run_id, self.root / run_id)
         run.folder.mkdir(parents=True)

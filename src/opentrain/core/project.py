@@ -45,7 +45,7 @@ class Project:
             out["policy"] = {"goal": tf.goal, "budget": tf.budget.describe(), "trainer": tf.trainer,
                              "base_model": tf.base_model, "runtime": tf.runtime, "heldout": tf.heldout_fraction,
                              "eval_cap": tf.eval_cap}
-        except Exception as exc:  # a broken Trainfile is shown, not fatal
+        except Exception as exc:  # noqa: BLE001 - a broken Trainfile is shown, not fatal
             out["policy_error"] = str(exc)
         return out
 

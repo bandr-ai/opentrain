@@ -160,7 +160,7 @@ def _openai(ep, label: str, messages, max_tokens, timeout, t0, host: tuple[str, 
         else:
             with urllib.request.urlopen(req, timeout=timeout) as r:  # noqa: S310
                 out = json.loads(r.read().decode())
-    except Exception as exc:  # urllib raises several unrelated types
+    except Exception as exc:  # noqa: BLE001 - urllib raises several unrelated types
         raise CompletionError(f"{label} did not answer: {exc}") from None
     u = out.get("usage") or {}
     text = (out.get("choices") or [{}])[0].get("message", {}).get("content") or ""

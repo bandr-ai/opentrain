@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import asyncio
 import time
+from datetime import UTC
 from pathlib import Path
 from typing import Any
 
@@ -230,7 +231,7 @@ def record_query(ctx: ToolContext, run_id: str | None = None, last: int = 5) -> 
 
 
 def sessions_scan(ctx: ToolContext, since: str | None = None) -> Any:
-    from datetime import datetime, timezone
+    from datetime import datetime
 
     from ...bench import timing, yield_
     from ...cli import known_repos
@@ -239,7 +240,7 @@ def sessions_scan(ctx: ToolContext, since: str | None = None) -> Any:
     sessions, unreadable = claude_code.load_all(claude_code.DEFAULT_ROOT)
     if since:
         cut = datetime.fromisoformat(since)
-        cut = cut if cut.tzinfo else cut.replace(tzinfo=timezone.utc)
+        cut = cut if cut.tzinfo else cut.replace(tzinfo=UTC)
         sessions = [s for s in sessions if s.started_at >= cut]
     if not sessions:
         return {"sessions": 0, "note": f"no Claude Code sessions under {claude_code.DEFAULT_ROOT}"}
@@ -296,7 +297,7 @@ def task_add(ctx: ToolContext, folder: str) -> Any:
     p = p if p.is_absolute() else ctx.project.directory / p
     try:
         task = read_task(p)
-    except Exception as exc:
+    except (OSError, KeyError, ValueError) as exc:  # missing files or a bad task.toml
         raise ToolError(f"not a task folder ({exc}); it needs task.toml, instruction.md, tests/, solution/") from None
     patch_file = p / "solution" / "solution.patch"
     controls, _ = run_controls(task, patch_file.read_text() if patch_file.exists() else None)

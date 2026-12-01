@@ -25,10 +25,11 @@ import os
 import subprocess
 import sys
 import uuid
+from collections.abc import Callable
 from dataclasses import asdict
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any
 
 from ..plugs import JobStatus, TrainerBackend, TrainSpec
 
@@ -36,7 +37,7 @@ _DONE = ("succeeded", "failed", "cancelled")
 
 
 def _now() -> str:
-    return datetime.now(timezone.utc).isoformat()
+    return datetime.now(UTC).isoformat()
 
 
 def missing_modules(*names: str) -> list[str]:
@@ -97,7 +98,7 @@ class JobStore:
         return self.root / f"{job_id}.cancel"
 
     def new(self, backend: str, spec: TrainSpec, **fields: Any) -> dict[str, Any]:
-        stamp = datetime.now(timezone.utc).strftime("%Y%m%d%H%M%S")
+        stamp = datetime.now(UTC).strftime("%Y%m%d%H%M%S")
         job = {
             "job_id": f"{backend}-{stamp}-{uuid.uuid4().hex[:6]}",
             "backend": backend,

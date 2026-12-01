@@ -487,13 +487,13 @@ class OpenTrainApp(App):
                     delay = 0.5
                     try:
                         await self.on_server_event(ev)
-                    except Exception as exc:  # one bad event never kills the stream
+                    except Exception as exc:  # noqa: BLE001 - one bad event never kills the stream
                         self.log.error(f"event {ev.get('type')}: {exc}")
-            except (ClientError, OSError, asyncio.TimeoutError) as exc:
+            except (TimeoutError, ClientError, OSError) as exc:
                 self.status_text = "reconnecting"
                 self._topbar()
                 self.log.warning(f"event stream: {exc}")
-            except Exception as exc:
+            except Exception as exc:  # noqa: BLE001 - the event stream dropped: shown, and the TUI reconnects
                 self.log.error(f"event stream: {exc}")
             await asyncio.sleep(delay)
             delay = min(delay * 2, 10)

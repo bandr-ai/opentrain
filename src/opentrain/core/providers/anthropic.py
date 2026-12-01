@@ -6,7 +6,8 @@ preserved thinking and prompt caching keep working across steps.
 
 from __future__ import annotations
 
-from typing import Any, AsyncIterator
+from collections.abc import AsyncIterator
+from typing import Any
 
 from ..llm import Delta, Event, Finish, Native, ProviderError, Reasoning, Request, ToolCall, Usage
 

@@ -119,9 +119,11 @@ class RunService:
                 runner, who = self._base_runner(), f"base model ({self.tf.base_model})"
         else:
             reg = Registry(self.state)
+            from .registry import RegistryError
+
             try:
                 version = reg.get(teacher)
-            except Exception:
+            except RegistryError:
                 raise ToolError(f"teacher must be frontier, base or a trained version; there is no version {teacher}") from None
             try:
                 runner, who = specialist_runner(version), f"trained {teacher}"
@@ -215,7 +217,7 @@ class RunService:
             raise ToolError(str(exc)) from None
         try:
             job_id = backend.launch(spec)
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001 - nothing started: give the reserved budget back, then report
             self.ledger.release(rid)  # nothing started: the reserved budget is free again
             raise ToolError(f"could not start training: {exc}") from None
         self.run.add("job", job_id=job_id, backend=self.tf.trainer, state="launched", estimate_usd=est,

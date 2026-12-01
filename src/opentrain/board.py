@@ -76,7 +76,7 @@ def _coding_counts(state: Path) -> dict[str, int]:
 
     try:
         tasks, heldout = len(Store(state).ids()), len(HeldoutStore(state).ids())
-    except Exception:  # a half-written store must not take the board down
+    except Exception:  # noqa: BLE001 - a half-written store must not take the board down
         tasks = heldout = 0
     return {"tasks": tasks + heldout, "heldout": heldout, "examples": lines(state / "traces" / "examples.jsonl")}
 

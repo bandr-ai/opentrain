@@ -55,7 +55,7 @@ async def _shell(ctx: ToolContext, command: str, timeout: float = 120, descripti
     try:
         await asyncio.wait_for(pump(), timeout)
         await proc.wait()
-    except asyncio.TimeoutError:
+    except TimeoutError:
         timed_out = True
     except asyncio.CancelledError:
         _kill(proc)

@@ -38,7 +38,7 @@ def attempt_task(task: Task, runner: AgentRunner, *, timeout: float = 900, test_
     with fresh_checkout(task) as ws:
         try:
             att = runner.attempt(task.instruction, ws, task_id=task.task_id, timeout=timeout)
-        except Exception as exc:  # a crashing runner is a failed attempt, not a crashed run
+        except Exception as exc:  # noqa: BLE001 - a crashing runner is a failed attempt, not a crashed run
             return Attempt(task_id=task.task_id, model=getattr(runner, "name", "?"), passed=False, seconds=0.0,
                            error=f"runner crashed: {type(exc).__name__}: {exc}", end_reason="crashed")
         if not att.end_reason:
