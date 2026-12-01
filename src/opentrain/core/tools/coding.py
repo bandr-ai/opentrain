@@ -338,15 +338,15 @@ def heldout_cutoff(state: Path) -> datetime | None:
 
 
 def heldout_cutoffs(state: Path) -> dict[str, datetime]:
-    """Per repo (by folder name), the oldest sealed task's date."""
-    from ...tasks import HeldoutStore
+    """Per repo (by its identity, so clones and renamed folders match), the oldest sealed task's date."""
+    from ...tasks import HeldoutStore, repo_identity
 
     out: dict[str, datetime] = {}
     for t in HeldoutStore(state):
         if t.created_at:
             d = datetime.fromisoformat(t.created_at)
             d = d if d.tzinfo else d.replace(tzinfo=timezone.utc)
-            name = Path(t.repo).name
+            name = repo_identity(t.repo)
             out[name] = min(out.get(name, d), d)
     return out
 
@@ -354,7 +354,7 @@ def heldout_cutoffs(state: Path) -> dict[str, datetime]:
 def trace_examples(state: Path, *, themes_only: bool = False) -> tuple[list[dict[str, Any]], dict[str, int]]:
     """Imported trace examples safe to train on: none from on or after the held-out cutoff, none from a
     session a held-out task came from. With ``themes_only``, only requests a chosen theme points at."""
-    from ...tasks import HeldoutStore
+    from ...tasks import HeldoutStore, repo_identity
 
     rows = _read_jsonl(state / "traces" / "examples.jsonl")
     cuts = heldout_cutoffs(state)
@@ -374,7 +374,7 @@ def trace_examples(state: Path, *, themes_only: bool = False) -> tuple[list[dict
         if when and not when.tzinfo:
             when = when.replace(tzinfo=timezone.utc)
         # the sealed period of the repo this example worked in; an example with no repo gets the earliest one
-        cut = cuts.get(Path(m["repo"]).name) if m.get("repo") else first_cut
+        cut = cuts.get(repo_identity(m["repo"])) if m.get("repo") else first_cut
         if cut and (when is None or when >= cut):
             dropped["on or after the held-out cutoff"] += 1
         elif m.get("trace") in held_sessions:

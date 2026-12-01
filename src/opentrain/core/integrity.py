@@ -94,6 +94,12 @@ def provenance(project_state: Path, version: str, base_model: str, event_store: 
             flags.append(f"event log tampered: {where}")
     manifest = project_state / "data" / "manifest.json"
     data = project_state / "data" / "train.jsonl"
+    snap = _snapshot(project_state, v.run_id)
+    if snap:  # what this version was actually trained on, frozen at launch
+        data = Path(snap["data"])
+        manifest = data.with_name("manifest.json")
+        if not data.exists() or _sha(data) != snap.get("data_sha256"):
+            flags.append("the training data this version was trained on is missing or changed since launch")
     if manifest.exists():
         m = json.loads(manifest.read_text())
         used = {t["task_id"] for t in m.get("tasks", [])}
@@ -110,3 +116,23 @@ def provenance(project_state: Path, version: str, base_model: str, event_store: 
             ids = ", ".join(f"{h['task_id']} ({h['what']} {int(h['overlap'] * 100)}%)" for h in hits[:5])
             flags.append(f"training data reproduces held-out tasks: {ids}")
     return flags
+
+
+def _sha(path: Path) -> str:
+    import hashlib
+
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def _snapshot(project_state: Path, run_id: str | None) -> dict[str, Any] | None:
+    """The frozen training data recorded when this run launched its training job (the latest one)."""
+    if not run_id:
+        return None
+    from ..record import RunRecord
+
+    try:
+        events = RunRecord(project_state).get(run_id).events()
+    except Exception:  # noqa: BLE001 - no record: fall back to the project's current data
+        return None
+    snaps = [e["data"].get("data_snapshot") for e in events if e["kind"] == "job" and e["data"].get("data_snapshot")]
+    return snaps[-1] if snaps else None

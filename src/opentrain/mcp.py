@@ -87,6 +87,28 @@ SPECS: dict[str, tuple[str, dict[str, Any]]] = {
 }
 
 
+def _freeze_training_data(state: Path, data: Path, manifest: Path, run_id: str) -> tuple[Path, dict[str, Any]]:
+    """A copy of the training set and its manifest for this job alone, with the hashes of the data and of
+    the held-out set at launch. A later data_build replaces data/train.jsonl; the job, the version it
+    makes and the checks on that version keep pointing at exactly what was trained on."""
+    import hashlib
+    import shutil
+
+    body = data.read_bytes()
+    sha = hashlib.sha256(body).hexdigest()
+    folder = state / "data" / "runs" / f"{run_id}-{sha[:12]}"
+    folder.mkdir(parents=True, exist_ok=True)
+    frozen = folder / "train.jsonl"
+    if not frozen.exists():
+        shutil.copyfile(data, frozen)
+    shutil.copyfile(manifest, folder / "manifest.json")
+    held = sorted(HeldoutStore(state).ids())
+    snap = {"data": str(frozen), "data_sha256": sha,
+            "heldout_sha256": hashlib.sha256("\n".join(held).encode()).hexdigest(), "heldout_count": len(held)}
+    (folder / "snapshot.json").write_text(json.dumps(snap, indent=1))
+    return frozen, snap
+
+
 class Server:
     def __init__(self, state: Path, role: str, run_id: str | None, tf: Trainfile | None = None):
         if role not in TOOLS_BY_ROLE:
@@ -240,6 +262,7 @@ class Server:
         kw = {k: v for k, v in {"epochs": epochs, "lora_rank": lora_rank, "learning_rate": learning_rate,
                                 "method": method, "extra": extra, "batch_size": batch_size}.items()
               if v is not None}
+        data, snapshot = _freeze_training_data(self.state, data, manifest, self.run.run_id)
         spec = TrainSpec(base_model=self.tf.base_model, data=data, name=f"opentrain-{self.run.run_id}", **kw)
         try:
             est = backend.estimate(spec)
@@ -255,7 +278,7 @@ class Server:
             self.ledger.release(rid)  # nothing started: the reserved budget is free again
             raise ToolError(f"could not start training: {exc}") from None
         self.run.add("job", job_id=job_id, backend=self.tf.trainer, state="launched", estimate_usd=est,
-                     reservation=rid, spec={k: str(v) for k, v in asdict(spec).items()})
+                     reservation=rid, spec={k: str(v) for k, v in asdict(spec).items()}, data_snapshot=snapshot)
         return {"job_id": job_id, "estimate_usd": est}
 
     def _job_event(self, job_id: str) -> dict[str, Any]:

@@ -174,3 +174,42 @@ def test_box_keeps_files_marked_export_ignore(repo):
     with checkout(t) as ws:
         assert (ws / "tests" / "test_app.py").exists()
         assert git(ws, "log", "--oneline").count("\n") == 0
+
+
+def test_two_unrelated_repos_with_the_same_name_get_their_own_split(tmp_path):
+    from opentrain.tasks import repo_identity
+
+    state = tmp_path / ".opentrain"
+    store = Store(state)
+    paths = []
+    for side in ("a", "b"):
+        r = tmp_path / side / "api"
+        r.mkdir(parents=True)
+        git(r, "init", "-q", "-b", "main")
+        (r / f"{side}.txt").write_text(side)
+        git(r, "add", ".")
+        git(r, "-c", "user.email=t@e", "-c", "user.name=t", "commit", "-q", "-m", side)
+        paths.append(str(r))
+    assert repo_identity(paths[0]) != repo_identity(paths[1])
+    for i in range(4):
+        _task(state, store, f"a{i}", paths[0], i + 1)
+        _task(state, store, f"b{i}", paths[1], i + 11)
+    out = split_store(state, 0.25)
+    held = set(HeldoutStore(state).ids())
+    assert held == {"a3", "b3"} and len(out["cutoffs"]) == 2
+
+
+def test_a_training_run_keeps_its_own_copy_of_the_data(tmp_path):
+    import json
+
+    from opentrain.mcp import _freeze_training_data
+
+    state = tmp_path / ".opentrain"
+    (state / "data").mkdir(parents=True)
+    data, manifest = state / "data" / "train.jsonl", state / "data" / "manifest.json"
+    data.write_text('{"messages": []}\n')
+    manifest.write_text(json.dumps({"tasks": []}))
+    frozen, snap = _freeze_training_data(state, data, manifest, "run1")
+    data.write_text("changed later by another data_build\n")
+    assert frozen.read_text() == '{"messages": []}\n' and snap["data"] == str(frozen)
+    assert (frozen.parent / "manifest.json").exists() and snap["heldout_count"] == 0
