@@ -18,15 +18,18 @@ unless they named another. Budget: what they said, else $30.
 `traces_scan`, then `traces_import`. One line: sessions, how many changed code, in how many repos.
 OpenTrain's own logs are left out automatically.
 
-## 2. Mint tasks (free, local)
-`tasks_mine` (sessions) and `tasks_from_history` (each repo's commits), as jobs, in parallel.
-`tasks_list` and `status` for the split: the newest tasks are sealed for the final score.
-Say how many tasks each source gave and how many are checked by tests vs a judge. Under ~10
-sealed tasks: say plainly the score will be a rough read, and carry on.
+## 2. Mint short tasks (free, local)
+`tasks_from_history` (every repo their sessions worked in, each once; commits that changed code and
+tests, answer at most 100 lines) and `tasks_mine` (sessions), as jobs, in parallel. The tests decide
+every task: the reference passes, doing nothing fails. The sealed set is the newest ~30% of each
+repo's tasks, so training and test share codebases; judged tasks are training only, never sealed.
+One line: tasks per repo, how many sealed. Under ~15 sealed tasks: say the score will be a rough read
+and offer `tasks_from_history` with a larger `limit` or `max_lines` 150 before carrying on.
 
-## 3. Boxes — not built yet
-Tasks still run against the person's own repo copy. Say so in one line if they ask whether the
-score can be trusted; do not claim isolation the run does not have.
+## 3. Boxes
+Each attempt runs in a copy of the repo at the task's start with no git history (the answer cannot be
+read from `git log`), with the repo's own venv / node_modules linked in. It still runs on this machine
+as the person; say so if they ask how isolated it is.
 
 ## 4. Baseline (their one money stop)
 Make the plan page (`artifact_make`, kind `recipe_plan`, a `flow` block: baseline, SFT, RL round,
@@ -39,10 +42,11 @@ for SFT). Show the base score in one line: it is the number training has to beat
 `data_build` (Claude's shortest verified pass per task, plus their trace examples), then
 `job_start` method `sft`. One line when it ends: steps, loss, cost.
 
-## 6. RL
-Multi-turn RL in boxes is not built yet. Run the stand-in, which is on-policy and test-checked:
-`sample_run` the SFT version on the training tasks (4 tries each), `data_build` from the passes,
-`job_start` again from the SFT version. Call it "a reinforcement round (keep what passes)".
+## 6. Reinforcement round (keep what passes)
+`sample_run` teacher = the SFT version (e.g. `v1`), n 4, on the training tasks: the trained model's own
+attempts, each checked by the tests. `data_build` keeps, per task, the shortest pass from each model
+(Claude's and the model's own), then `job_start` trains the next version from the base on that larger set. Call it "a reinforcement
+round (keep what passes)". Multi-turn GRPO in boxes is not built yet; do not call this GRPO.
 
 ## 7. Prove
 `eval_request` the trained version on the same sealed tasks, then `eval_comparison` (before =

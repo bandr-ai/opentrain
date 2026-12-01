@@ -67,8 +67,8 @@ SPECS: dict[str, tuple[str, dict[str, Any]]] = {
                    "tests. Metered against the budget. teacher: 'frontier' or 'base'.",
                    _schema({"task_ids": {"type": "array", "items": {"type": "string"}},
                             "n": {"type": "integer", "default": 4},
-                            "teacher": {"type": "string", "enum": ["frontier", "base"]}})),
-    "data_build": ("Assemble the training set: the shortest verified pass per task (data/shortest), "
+                            "teacher": {"type": "string", "description": "frontier, base, or a version id"}})),
+    "data_build": ("Assemble the training set: per task, the shortest verified pass from each model that passed it, "
                    "as chat JSONL. Records exactly which tasks went in.",
                    _schema({"task_ids": {"type": "array", "items": {"type": "string"}}})),
     "train_launch": ("Launch fine-tuning on the Trainfile's backend and base model. The estimate is "
@@ -137,7 +137,11 @@ class Server:
                 "reasons": out["report"]["reasons"]}
 
     def t_sample_run(self, task_ids: list[str] | None = None, n: int = 4, teacher: str = "frontier") -> Any:
-        from .engine import parse_provider, teacher_runner
+        """``teacher``: "frontier" (the user's Claude Code or Codex, headless), "base" (the untrained base
+        model: through the Trainfile's provider, else served on its trainer) or a trained version (v1, v2...),
+        served the way the evaluator serves it. Attempts on training tasks only."""
+        from .engine import parse_provider, specialist_runner, teacher_runner
+        from .evaluator import eval_workers
         from .sample import filter_tasks, sample
 
         store = Store(self.state)
@@ -145,12 +149,26 @@ class Server:
         missing = [i for i in ids if i not in store]
         if missing:
             raise ToolError(f"not training tasks: {', '.join(missing[:5])}")
-        if teacher == "base" and parse_provider(self.tf.provider) is None:
-            raise ToolError("no provider line in the Trainfile, so the base model cannot be sampled; use frontier")
-        tf = self.tf if teacher == "base" else dataclasses.replace(self.tf, provider=None)
-        runner, who = teacher_runner(tf)
+        if teacher == "frontier":
+            runner, who = teacher_runner(dataclasses.replace(self.tf, provider=None))
+        elif teacher == "base":
+            if parse_provider(self.tf.provider) is not None:
+                runner, who = teacher_runner(self.tf)
+            else:
+                runner, who = self._base_runner(), f"base model ({self.tf.base_model})"
+        else:
+            reg = Registry(self.state)
+            try:
+                version = reg.get(teacher)
+            except Exception:
+                raise ToolError(f"teacher must be frontier, base or a trained version; there is no version {teacher}") from None
+            try:
+                runner, who = specialist_runner(version), f"trained {teacher}"
+            except Exception as exc:  # noqa: BLE001 - a version that cannot be served says why
+                raise ToolError(f"could not serve {teacher}: {exc}") from None
         try:
-            atts = sample([store.get(i) for i in ids], runner, n, self.state, self.ledger, self.run, workers=2)
+            atts = sample([store.get(i) for i in ids], runner, n, self.state, self.ledger, self.run,
+                          workers=eval_workers())
         except BudgetExceeded as exc:
             raise ToolError(str(exc)) from None
         fr = filter_tasks(atts)
@@ -162,9 +180,9 @@ class Server:
         a chosen theme points at), or "none". Teacher passes on training tasks always come first."""
         from .core.tools.coding import public_examples, trace_examples
         from .data.sft import build_sft
-        from .sample import load_attempts, shortest
+        from .sample import load_attempts, shortest_per_model
 
-        chosen = shortest(load_attempts(self.state, task_ids))
+        chosen = shortest_per_model(load_attempts(self.state, task_ids))
         extra, dropped = ([], {}) if traces == "none" else trace_examples(self.state, themes_only=traces == "themes")
         public = [] if traces == "none" else public_examples(self.state)
         extra = extra + public

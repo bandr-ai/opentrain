@@ -195,7 +195,7 @@ def test_trace_examples_on_or_after_the_heldout_cutoff_are_left_out(tmp_path, mo
             {"messages": [], "meta": {"trace": "new", "request": "0", "at": "2026-11-25T00:00:00+00:00"}},
             {"messages": [], "meta": {"trace": "nodate", "request": "0", "at": ""}}]
     (state / "traces" / "examples.jsonl").write_text("".join(json.dumps(r) + "\n" for r in rows))
-    monkeypatch.setattr(coding, "heldout_cutoff", lambda s: datetime(2026, 11, 20, tzinfo=timezone.utc))
+    monkeypatch.setattr(coding, "heldout_cutoffs", lambda s: {"repo": datetime(2026, 11, 20, tzinfo=timezone.utc)})
     keep, dropped = coding.trace_examples(state)
     assert len(keep) == 1 and "meta" not in keep[0]
     assert dropped == {"on or after the held-out cutoff": 2}

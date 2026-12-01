@@ -157,6 +157,20 @@ def shortest(attempts: list[Attempt]) -> dict[str, Attempt]:
     return best
 
 
+def shortest_per_model(attempts: list[Attempt]) -> list[Attempt]:
+    """The shortest verified pass per task from each model that passed it.
+
+    A round on the trained model's own passes (keep what passes) adds its passes beside the teacher's,
+    rather than losing to the teacher's shorter one on the same task."""
+    by: dict[str, list[Attempt]] = defaultdict(list)
+    for a in attempts:
+        by[a.model].append(a)
+    out: list[Attempt] = []
+    for model in sorted(by):
+        out += [a for _, a in sorted(shortest(by[model]).items())]
+    return out
+
+
 @dataclass
 class FilterReport:
     """Recipe ``cl/filter``: tasks by how many of their ``n`` attempts passed."""

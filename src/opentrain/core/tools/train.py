@@ -516,11 +516,15 @@ def tools() -> list[Tool]:
           "and refuses it unless the reference passes and doing nothing fails.",
           S({"folder": {"type": "string"}}, ["folder"]), task_add),
         T("tasks_lint", "Re-run every stored verifier's controls; ids and reasons of broken ones.", S(), tasks_lint),
-        T("sample_run", "Job: run the teacher (frontier) or base model n times on training tasks; each attempt is "
-          "verified. Metered against the budget.",
-          S({"task_ids": ids, "n": {"type": "integer"}, "teacher": {"type": "string", "enum": ["frontier", "base"]}}),
+        T("sample_run", "Job: attempt training tasks n times each, several at once, each in its own history-free box, "
+          "then verify every attempt by the task's tests. teacher: frontier (the user's Claude Code/Codex), base "
+          "(the untrained base model) or a trained version id (v1, v2: a keep-what-passes round on its own passes). "
+          "Metered against the budget.",
+          S({"task_ids": ids, "n": {"type": "integer"},
+             "teacher": {"type": "string", "description": "frontier, base, or a version id like v1"}}),
           sample_run, permission=lambda a: [("spend", f"sampling ×{a.get('n', 4)}")]),
-        T("data_build", "Build the training set: the shortest verified teacher pass per task (data/shortest), plus "
+        T("data_build", "Build the training set: per task, the shortest verified pass from each model that passed it "
+          "(the teacher's, and a trained version's own from a sampling round), plus "
           "imported trace examples (traces: auto|all|themes|none). Trace examples from on or after the held-out "
           "cutoff, or from a held-out task's session, are left out.",
           S({"task_ids": ids, "traces": {"type": "string", "enum": ["auto", "all", "themes", "none"]}}), data_build),

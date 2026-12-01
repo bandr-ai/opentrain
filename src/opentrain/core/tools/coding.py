@@ -242,14 +242,17 @@ def themes_choose(ctx, names: list[str]) -> Any:
 # ---------------------------------------------------------------------- tasks from repo history
 
 
-def tasks_from_history(ctx, repos: list[str] | None = None, limit: int = 30, author: str | None = None,
-                       since: str | None = None, rewrite: bool = True, verifier: str = "auto",
-                       checks: list[str] | None = None) -> ToolResult:
+def tasks_from_history(ctx, repos: list[str] | None = None, limit: int = 60, author: str | None = None,
+                       since: str | None = None, rewrite: bool = True, verifier: str = "tests",
+                       checks: list[str] | None = None, max_lines: int | None = None) -> ToolResult:
+    from ...history import MAX_LINES, main_repos
+
     srv = _server(ctx)
     state, tf, run = ctx.project.state, srv.tf, srv.run
     if not repos:
         idx = _read_jsonl(_dir(ctx) / "index.jsonl")
-        repos = [r for r, _ in Counter(x["repo"] for x in idx if x.get("repo") and x.get("edits")).most_common(8)]
+        repos = [x["repo"] for x in idx if x.get("repo") and x.get("edits")]
+    repos = main_repos([str(Path(r).expanduser()) for r in repos])
     if not repos:
         raise ToolError("name the repos (repos=[...]) or import traces first so their repos are known")
 
@@ -257,20 +260,21 @@ def tasks_from_history(ctx, repos: list[str] | None = None, limit: int = 30, aut
         from ...history import mine_history
         from ...tasks import HeldoutStore, Store, split_store
 
-        r = mine_history(state, list(repos), author=author, since=since, limit=max(1, min(int(limit), 200)),
+        r = mine_history(state, list(repos), author=author, since=since, limit=max(1, min(int(limit), 500)),
                          rewrite_with="claude-code/sonnet" if rewrite else None, verifier=verifier,
-                         checks=checks, say=job.log)
+                         checks=checks, max_lines=int(max_lines or MAX_LINES), say=job.log)
         split = split_store(state, tf.heldout_fraction)
         run.add("data", source="history", repos=list(repos), accepted=r["accepted"], rejected=r["rejected"],
                 reasons=r["reasons"], split=split)
         by_verifier = dict(Counter(x.get("verifier", "tests") for x in r["rows"] if x.get("outcome") == "accepted"))
         return {**{k: v for k, v in r.items() if k != "rows"}, "rows": r["rows"][:60], "accepted_by_verifier": by_verifier,
+                "repos": [Path(x).name for x in repos], "split": split,
                 "train": len(Store(state).ids()), "heldout": len(HeldoutStore(state).ids())}
 
     def summary(r: Any) -> str:
         top = ", ".join(f"{v} {k}" for k, v in list(r["reasons"].items())[:3])
-        return (f"{r['accepted']} new verified tasks from {r['tried']} commits (rejected: {top or 'none'}). Store: "
-                f"{r['train']} training, {r['heldout']} held out.")
+        return (f"{r['accepted']} new short tasks from {r['tried']} commits in {', '.join(r['repos'])} "
+                f"(rejected: {top or 'none'}). Store: {r['train']} training, {r['heldout']} sealed.")
 
     return _started(_jobs(ctx).start_local(ctx.session_id, "mine", f"tasks from {len(repos)} repos' history", work,
                                            run_id=run.run_id, summarize=summary), "mining repo history")
@@ -326,15 +330,23 @@ def public_examples(state: Path) -> list[dict[str, Any]]:
 
 
 def heldout_cutoff(state: Path) -> datetime | None:
-    """The oldest held-out task's date: traces at or after it may be the very work the eval checks."""
+    """The oldest sealed task's date: traces at or after it may be the very work the eval checks."""
+    cuts = heldout_cutoffs(state)
+    return min(cuts.values()) if cuts else None
+
+
+def heldout_cutoffs(state: Path) -> dict[str, datetime]:
+    """Per repo (by folder name), the oldest sealed task's date."""
     from ...tasks import HeldoutStore
 
-    dates = []
+    out: dict[str, datetime] = {}
     for t in HeldoutStore(state):
         if t.created_at:
             d = datetime.fromisoformat(t.created_at)
-            dates.append(d if d.tzinfo else d.replace(tzinfo=timezone.utc))
-    return min(dates) if dates else None
+            d = d if d.tzinfo else d.replace(tzinfo=timezone.utc)
+            name = Path(t.repo).name
+            out[name] = min(out.get(name, d), d)
+    return out
 
 
 def trace_examples(state: Path, *, themes_only: bool = False) -> tuple[list[dict[str, Any]], dict[str, int]]:
@@ -343,7 +355,8 @@ def trace_examples(state: Path, *, themes_only: bool = False) -> tuple[list[dict
     from ...tasks import HeldoutStore
 
     rows = _read_jsonl(state / "traces" / "examples.jsonl")
-    cut = heldout_cutoff(state)
+    cuts = heldout_cutoffs(state)
+    first_cut = min(cuts.values()) if cuts else None
     held_sessions = {t.source_session for t in HeldoutStore(state) if t.source_session}
     keep, dropped = [], Counter()
     chosen: set[str] = set()
@@ -358,6 +371,8 @@ def trace_examples(state: Path, *, themes_only: bool = False) -> tuple[list[dict
         when = datetime.fromisoformat(at) if at else None
         if when and not when.tzinfo:
             when = when.replace(tzinfo=timezone.utc)
+        # the sealed period of the repo this example worked in; an example with no repo gets the earliest one
+        cut = cuts.get(Path(m["repo"]).name) if m.get("repo") else first_cut
         if cut and (when is None or when >= cut):
             dropped["on or after the held-out cutoff"] += 1
         elif m.get("trace") in held_sessions:
@@ -468,14 +483,17 @@ def tools() -> list[Tool]:
           "the trained model's tool format. Fills in when the user's own traces are few; data_build includes them.",
           S({"dataset": {"type": "string"}, "limit": {"type": "integer"}}, ["dataset"]), coding_data_import,
           permission=lambda a: [("download", a.get("dataset") or "")]),
-        T("tasks_from_history", "Job: verified tasks from the repos' own commits that changed code and tests (the "
-          "repo at the parent commit; the commit's tests decide). Each commit is rewritten into the request a person "
-          "would have typed, by claude-code/sonnet (free on the user's Claude login) unless rewrite=false. Then the "
-          "held-out split is refreshed. Default repos: the ones imported traces worked in. verifier: auto (the "
-          "commit's tests when it changed tests, else a judge that compares the change with the real one, after "
-          "`checks` pass), tests, or judge. Judged tasks are certified the same way and marked as judged.",
+        T("tasks_from_history", "Job: short verified tasks from the repos' own commits: each commit that changed "
+          "code and its tests, with an answer of at most max_lines (default 100) code lines in at most 4 files. The "
+          "repo at the parent commit is the task; the commit's tests decide (reference passes, doing nothing fails). "
+          "Accepted commits are rewritten into the request a person would have typed by claude-code/sonnet (free on "
+          "the user's Claude login) unless rewrite=false. Then the sealed split is refreshed (newest ~30% of each "
+          "repo). Default repos: every repo the imported traces worked in, each once (worktrees and extra clones "
+          "folded into the main clone). limit is per repo (default 60). author: an email to keep one person's "
+          "commits (default every author). verifier: tests (default), auto (also code-only commits checked by a "
+          "judge; training only, never sealed) or judge.",
           S({"repos": strs, "limit": {"type": "integer"}, "author": {"type": "string"},
-             "since": {"type": "string"}, "rewrite": {"type": "boolean"},
-             "verifier": {"type": "string", "enum": ["auto", "tests", "judge"]}, "checks": strs}),
+             "since": {"type": "string"}, "rewrite": {"type": "boolean"}, "max_lines": {"type": "integer"},
+             "verifier": {"type": "string", "enum": ["tests", "auto", "judge"]}, "checks": strs}),
           tasks_from_history),
     ]

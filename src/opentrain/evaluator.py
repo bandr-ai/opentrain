@@ -56,6 +56,16 @@ def _why(task_id: str, error: str) -> str:
     return f"{task_id}: {msg}"
 
 
+def eval_workers() -> int:
+    """Sealed tasks scored at once (``OPENTRAIN_EVAL_WORKERS``, default 6): each runs in its own box."""
+    import os
+
+    try:
+        return max(1, int(os.environ.get("OPENTRAIN_EVAL_WORKERS", "6")))
+    except ValueError:
+        return 6
+
+
 def summarise(scores: list[Score]) -> dict[str, Any]:
     """Pass rate, and median seconds over passing tasks (a fast failure is not speed)."""
     passed = [s for s in scores if s.passed]
@@ -66,16 +76,23 @@ def summarise(scores: list[Score]) -> dict[str, Any]:
 
 
 class Evaluator:
-    def __init__(self, state: Path, cap: int, *, timeout: float = 900, test_timeout: float = 900):
+    def __init__(self, state: Path, cap: int, *, timeout: float = 900, test_timeout: float = 900,
+                 workers: int | None = None):
         self.state = state
+        self.workers = workers or eval_workers()
         self.cap = cap
         self.heldout = HeldoutStore(state)
         self.timeout, self.test_timeout = timeout, test_timeout
 
     def _score_all(self, runner: AgentRunner) -> list[Score]:
+        from concurrent.futures import ThreadPoolExecutor
+
+        tasks = list(self.heldout)
+        with ThreadPoolExecutor(max_workers=max(1, min(self.workers, len(tasks) or 1))) as pool:
+            atts = list(pool.map(lambda t: attempt_task(t, runner, timeout=self.timeout,
+                                                        test_timeout=self.test_timeout), tasks))
         scores, errors = [], 0
-        for task in self.heldout:
-            att = attempt_task(task, runner, timeout=self.timeout, test_timeout=self.test_timeout)
+        for task, att in zip(tasks, atts):
             if att.error and not att.passed:
                 print(_why(task.task_id, att.error), file=sys.stderr, flush=True)
             errors += infra_error(att.error) and not att.passed

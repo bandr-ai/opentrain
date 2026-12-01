@@ -32,8 +32,12 @@ from .sessions.model import Session
 
 DOCS = re.compile(r"(\.(md|mdx|rst|txt|png|jpe?g|gif|svg|lock)$|(^|/)(docs?|LICENSE|CHANGELOG)\b)", re.IGNORECASE)
 MIN_WORDS = 4
-MAX_LINES = 600
-MAX_FILES = 25
+MAX_LINES = 100
+"""A short task: the answer (code, tests and docs left out) changes at most this many lines. Short tasks
+are the ones a model can finish in one sitting, so a before/after score on them can move."""
+MAX_FILES = 4
+"""...in at most this many code files."""
+MAX_TEST_LINES = 1500
 
 
 def _git(repo: str, *args: str) -> str:
@@ -46,10 +50,13 @@ def default_author(repo: str) -> str | None:
 
 
 def candidates(repo: str, *, author: str | None = None, since: str | None = None,
-               limit: int = 40, judge: bool = False) -> tuple[list[dict[str, Any]], Counter]:
-    """With ``judge``, a commit that changed code but no tests is a candidate too, verified by a judge
-    (``opentrain.judge``) instead of tests."""
-    """Commits that could become tasks, newest first, and why the others could not."""
+               limit: int = 40, judge: bool = False, max_lines: int = MAX_LINES,
+               max_files: int = MAX_FILES) -> tuple[list[dict[str, Any]], Counter]:
+    """Commits that could become tasks, newest first, and why the others could not.
+
+    Size is the answer's size: lines changed in code files (tests and docs left out), at most
+    ``max_lines`` in at most ``max_files`` files. With ``judge``, a commit that changed code but no
+    tests is a candidate too, verified by a judge (``opentrain.judge``) instead of tests."""
     args = ["log", "--no-merges", "--format=%x1e%H%x1f%P%x1f%aI%x1f%B%x1f", "--numstat"]
     if author:
         args.append(f"--author={author}")
@@ -64,14 +71,16 @@ def candidates(repo: str, *, author: str | None = None, since: str | None = None
         if not parents.strip():
             skipped["first commit"] += 1
             continue
-        files, lines = [], 0
+        files, sizes = [], {}
         for row in stat.strip().splitlines():
             parts = row.split("\t")
             if len(parts) == 3:
                 files.append(parts[2])
-                lines += sum(int(x) for x in parts[:2] if x.isdigit())
+                sizes[parts[2]] = sum(int(x) for x in parts[:2] if x.isdigit())
         tests = [f for f in files if TEST_FILE.search(f)]
         code = [f for f in files if f not in tests and not DOCS.search(f)]
+        lines = sum(sizes[f] for f in code)
+        test_lines = sum(sizes[f] for f in tests)
         msg = message.strip()
         if not tests and not judge:
             skipped["no test change"] += 1
@@ -79,11 +88,11 @@ def candidates(repo: str, *, author: str | None = None, since: str | None = None
             skipped["tests or docs only"] += 1
         elif len(msg.split()) < MIN_WORDS:
             skipped["message too short to be an instruction"] += 1
-        elif lines > MAX_LINES or len(files) > MAX_FILES:
-            skipped["change too large"] += 1
+        elif lines > max_lines or len(code) > max_files or test_lines > MAX_TEST_LINES:
+            skipped["too big for a short task"] += 1
         else:
             out.append({"repo": repo, "commit": sha, "parent": parents.split()[0], "at": when, "message": msg,
-                        "files": len(files), "lines": lines, "judged": not tests})
+                        "files": len(code), "lines": lines, "judged": not tests})
             if len(out) >= limit:
                 break
     return out, skipped
@@ -133,47 +142,97 @@ def verdict_for(c: dict[str, Any]) -> Verdict:
     return Verdict(session=s, repo=rs, passed=["instruction", "edits", "repo state", "tests in repo"], skip=None)
 
 
+def main_repos(paths: list[str]) -> list[str]:
+    """Each repo once: worktrees resolve to their main clone, and clones of the same project (same first
+    commit) collapse to the one with the most history. Folders that are gone or not repos are dropped."""
+    best: dict[str, tuple[int, str]] = {}
+    for p in paths:
+        if not p or not Path(p).is_dir():
+            continue
+        common = _git(p, "rev-parse", "--path-format=absolute", "--git-common-dir").strip()
+        if not common:
+            continue
+        root = str(Path(common).parent) if Path(common).name == ".git" else p
+        first = _git(root, "rev-list", "--max-parents=0", "HEAD").split()
+        count = _git(root, "rev-list", "--count", "HEAD").strip()
+        if not first or not count.isdigit():
+            continue
+        key = min(first)
+        if key not in best or int(count) > best[key][0]:
+            best[key] = (int(count), root)
+    return [root for _, root in sorted(best.values(), reverse=True)]
+
+
+def _already_mined(state: Path, sha: str) -> bool:
+    from .tasks import HeldoutStore, Store
+
+    sid = f"commit-{sha[:12]}"
+    return any(t.source_session == sid for store in (Store(state), HeldoutStore(state)) for t in store)
+
+
+def _set_instruction(state: Path, task_id: str, text: str) -> None:
+    from .tasks import HeldoutStore, Store
+
+    for store in (Store(state), HeldoutStore(state)):
+        if task_id in store:
+            (store.folder(task_id) / "instruction.md").write_text(text)
+
+
 def mine_history(state: Path, repos: list[str], *, author: str | None = None, since: str | None = None,
-                 limit: int = 40, timeout: float = 600, rewrite_with: str | None = "claude-code/sonnet",
-                 verifier: str = "auto", checks: list[str] | None = None, say=None) -> dict[str, Any]:
-    """Build and certify tasks from each repo's commits; one row per commit tried. ``rewrite_with``
-    names the model that turns each commit into a request (None: the stripped message as is).
-    ``verifier``: "auto" (the commit's tests when it changed tests, else a judge), "tests" or "judge";
-    ``checks``: commands a judged change must also pass (a build, a type check)."""
+                 limit: int = 60, timeout: float = 600, rewrite_with: str | None = "claude-code/sonnet",
+                 verifier: str = "tests", checks: list[str] | None = None, max_lines: int = MAX_LINES,
+                 workers: int = 4, say=None) -> dict[str, Any]:
+    """Build and certify short tasks from each repo's commits; one row per commit tried.
+
+    ``limit`` is per repo. ``author`` None takes every author's commits (the repo's work is the person's
+    codebase); pass an email to keep one person's. ``verifier``: "tests" (default: only commits that
+    changed tests, checked by those tests), "auto" (also code-only commits, checked by a judge; these are
+    training tasks only, never sealed) or "judge". Each commit is certified first (the reference passes,
+    doing nothing fails) and only an accepted one is rewritten by ``rewrite_with`` into the request a
+    person would have typed, so no model call is spent on a commit that cannot be a task."""
+    from concurrent.futures import ThreadPoolExecutor
+
     rows: list[dict[str, Any]] = []
     skipped: Counter = Counter()
-    per_repo = max(1, limit // max(1, len(repos)))
+    todo: list[dict[str, Any]] = []
     for repo in repos:
         if not Path(repo, ".git").exists():
             rows.append({"repo": repo, "outcome": "rejected", "reason": "not a git repo"})
             continue
-        who = author if author is not None else default_author(repo)
-        found, why = candidates(repo, author=who or None, since=since, limit=per_repo, judge=verifier != "tests")
+        found, why = candidates(repo, author=author or None, since=since, limit=max(1, int(limit)),
+                                judge=verifier != "tests", max_lines=max_lines)
         if verifier == "judge":
             for c in found:
                 c["judged"] = True
         skipped.update(why)
+        fresh = [c for c in found if not _already_mined(state, c["commit"])]
+        skipped["already a task"] += len(found) - len(fresh)
+        todo += fresh
         if say:
-            say(f"{Path(repo).name}: {len(found)} commits with code and tests to certify")
-        for c in found:
-            base = {"repo": repo, "commit": c["commit"][:12], "message": c["message"].splitlines()[0][:100]}
+            say(f"{Path(repo).name}: {len(fresh)} short commits to certify"
+                f" ({sum(why.values())} others skipped: {', '.join(f'{v} {k}' for k, v in why.most_common(3))})")
+
+    def one(c: dict[str, Any]) -> dict[str, Any]:
+        base = {"repo": c["repo"], "commit": c["commit"][:12], "message": c["message"].splitlines()[0][:100],
+                "lines": c["lines"], "verifier": "judge" if c.get("judged") else "tests"}
+        try:
+            r = {**base, **mine_one(verdict_for(c), state, timeout, judged=bool(c.get("judged")),
+                                    checks=checks if c.get("judged") else None)}
+        except MineError as exc:
+            return {**base, "outcome": "rejected", "reason": exc.reason, "detail": exc.detail}
+        except Exception as exc:  # one odd commit must not cost the batch
+            return {**base, "outcome": "rejected", "reason": "error", "detail": f"{type(exc).__name__}: {exc}"[:400]}
+        if r["outcome"] == "accepted" and rewrite_with:
             try:
-                if rewrite_with:
-                    try:
-                        c["instruction"] = rewrite(c, rewrite_with)
-                    except Exception as exc:  # noqa: BLE001 - fall back to the message, and say so
-                        base["rewrite"] = f"kept the commit message ({type(exc).__name__}: {str(exc)[:120]})"
-                base["verifier"] = "judge" if c.get("judged") else "tests"
-                rows.append({**base, **mine_one(verdict_for(c), state, timeout, judged=bool(c.get("judged")),
-                                                checks=checks if c.get("judged") else None)})
-            except MineError as exc:
-                rows.append({**base, "outcome": "rejected", "reason": exc.reason, "detail": exc.detail})
-            except Exception as exc:  # one odd commit must not cost the batch
-                rows.append({**base, "outcome": "rejected", "reason": "error",
-                             "detail": f"{type(exc).__name__}: {exc}"[:400]})
-            if say:
-                r = rows[-1]
-                say(f"  {base['commit']} {r['outcome']}: {r.get('reason', '')}")
+                _set_instruction(state, r["task_id"], rewrite(c, rewrite_with))
+            except Exception as exc:  # noqa: BLE001 - keep the stripped message, and say so
+                r["rewrite"] = f"kept the commit message ({type(exc).__name__}: {str(exc)[:120]})"
+        if say:
+            say(f"  {base['commit']} {r['outcome']}: {r.get('reason', '')}")
+        return r
+
+    with ThreadPoolExecutor(max_workers=max(1, int(workers))) as pool:
+        rows += list(pool.map(one, todo))
     outcomes = Counter(r["outcome"] for r in rows)
     return {"tried": len(rows), "accepted": outcomes["accepted"], "kept": outcomes["kept"],
             "rejected": outcomes["rejected"],

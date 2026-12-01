@@ -201,36 +201,50 @@ class HeldoutStore(Store):
         self.root.chmod(0o700)
 
 
-def split_store(state: Path, fraction: float, cutoff: str | None = None) -> dict[str, Any]:
-    """Move the latest ``fraction`` of tasks (by when the work happened) into the held-out store.
+def is_judged_task(t: Task) -> bool:
+    from .judge import is_judged
 
-    Tasks already held out stay held out: a task the evaluator has seen is never handed to the
-    trainer, even if the split moves. New tasks after the cutoff keep the held-out set fresh.
+    return is_judged(t.test_command)
+
+
+def split_store(state: Path, fraction: float, cutoff: str | None = None) -> dict[str, Any]:
+    """Seal the newest ``fraction`` of each repo's test-checked tasks (by when the work happened).
+
+    The split is per repo, so the sealed tasks come from the same codebases the model trains on (one
+    global cut by date would put whole repos on one side). Judged tasks are never sealed: a score that
+    counts is decided by tests. Tasks already sealed stay sealed: a task the evaluator has seen is never
+    handed to the trainer, even if the split moves. A task a model has already attempted or trained on
+    stays a training task for good.
     """
-    from datetime import datetime
+    from collections import defaultdict
+    from datetime import datetime, timezone
 
     from .bench.split import split_by_date
 
     train, held = Store(state), HeldoutStore(state)
-    items = []
+    by_repo: dict[str, list[tuple[str, datetime]]] = defaultdict(list)
     for t in list(train) + list(held):
-        when = datetime.fromisoformat(t.created_at) if t.created_at else datetime.min.replace(tzinfo=None)
-        if when.tzinfo is None:
-            from datetime import timezone
-
-            when = when.replace(tzinfo=timezone.utc)
-        items.append((t.task_id, when))
-    sp = split_by_date(items, fraction, datetime.fromisoformat(cutoff) if cutoff else None)
+        if is_judged_task(t) and t.task_id in train:
+            continue
+        when = datetime.fromisoformat(t.created_at) if t.created_at else datetime.min
+        when = when if when.tzinfo else when.replace(tzinfo=timezone.utc)
+        by_repo[Path(t.repo).name].append((t.task_id, when))
     used = used_for_training(state)
     moved = frozen = 0
-    for tid in sp.heldout:
-        if tid in train:
-            if tid in used:
-                frozen += 1  # a model has already seen it: it can never test anything again
-                continue
-            train.move_to(tid, held)
-            moved += 1
-    out = {"train": len(train.ids()), "heldout": len(held.ids()), "moved": moved, "cutoff": str(sp.cutoff)}
+    cutoffs: dict[str, str] = {}
+    for repo, items in sorted(by_repo.items()):
+        if len(items) < 2 and len(by_repo) > 1:
+            continue  # a repo with one task, among others: training needs it more than a one-task test
+        sp = split_by_date(items, fraction, datetime.fromisoformat(cutoff) if cutoff else None)
+        cutoffs[repo] = str(sp.cutoff)
+        for tid in sp.heldout:
+            if tid in train:
+                if tid in used:
+                    frozen += 1  # a model has already seen it: it can never test anything again
+                    continue
+                train.move_to(tid, held)
+                moved += 1
+    out = {"train": len(train.ids()), "heldout": len(held.ids()), "moved": moved, "cutoff": cutoffs}
     if frozen:
         out["kept_in_training"] = frozen
     return out

@@ -35,13 +35,21 @@ def is_judged(test_command: str) -> bool:
     return test_command.strip().startswith(JUDGE)
 
 
-def candidate_diff(workspace: Path, base_commit: str) -> str:
-    """What the attempt changed, against the base commit (the linked dependency folders left out)."""
+def candidate_diff(workspace: Path, base_commit: str | None = None) -> str:
+    """What the attempt changed since the workspace's starting commit (the linked dependency folders left
+    out). The workspace is a one-commit copy (``workspace.checkout``), so the start is its first commit;
+    ``base_commit`` is used only when that commit is in the workspace too."""
     from .workspace import ENV_DIRS
+
+    roots = subprocess.run(["git", "-C", str(workspace), "rev-list", "--max-parents=0", "HEAD"],
+                           capture_output=True, text=True).stdout.split()
+    has_base = base_commit and subprocess.run(["git", "-C", str(workspace), "cat-file", "-e", f"{base_commit}^{{commit}}"],
+                                              capture_output=True).returncode == 0
+    start = base_commit if has_base else (roots[0] if roots else "HEAD")
 
     skip = [f":(exclude,glob)**/{d}" for d in ENV_DIRS] + [f":(exclude){d}" for d in ENV_DIRS]
     subprocess.run(["git", "-C", str(workspace), "add", "-A", "--", ".", *skip], capture_output=True)
-    r = subprocess.run(["git", "-C", str(workspace), "diff", "--cached", "--no-color", base_commit, "--", ".", *skip],
+    r = subprocess.run(["git", "-C", str(workspace), "diff", "--cached", "--no-color", start, "--", ".", *skip],
                        capture_output=True, text=True)
     return r.stdout
 

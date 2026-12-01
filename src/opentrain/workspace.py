@@ -1,7 +1,8 @@
 """Workspaces and the verifier: the one place a task's code is checked out and judged.
 
-A workspace is a detached ``git worktree`` of the task's repo at its base commit, in a temp
-folder. Nothing touches the user's own checkout. The verifier overlays the task's test files (as
+A workspace is the task's repo exported at its base commit into a temp folder, as a fresh repository
+with one commit and no history (so the answer cannot be read from ``git log``). Nothing touches the
+user's own checkout. The verifier overlays the task's test files (as
 they stood at the reference commit) and runs the test command. The verdict comes from the exit
 code alone, so no model, and no runner, grades its own work.
 
@@ -61,22 +62,41 @@ def _git(repo: str | Path, *args: str, check: bool = True, input: str | None = N
 
 @contextlib.contextmanager
 def checkout(task: Task, keep: bool = False) -> Iterator[Path]:
-    """A throwaway worktree of the task's repo at ``base_commit``."""
+    """A throwaway copy of the task's repo at ``base_commit``, with no history.
+
+    The files at the base commit are exported (``git archive``) into a new repository holding one
+    commit. A worktree of the real repo would share its whole history, and the answer is in it: ``git
+    log --all`` lists the very commit the task was made from and ``git show`` prints its diff. Here
+    the only commit is the starting point, so ``git diff`` still shows what an attempt changed.
+    """
     if not Path(task.repo).is_dir():
         raise WorkspaceError(f"repo {task.repo} is not on this machine")
     tmp = Path(tempfile.mkdtemp(prefix=f"ot-{task.task_id[:12]}-"))
     ws = tmp / "repo"
-    with _git_lock:
-        _git(task.repo, "worktree", "add", "--detach", "-q", str(ws), task.base_commit)
     try:
-        link_env(Path(task.repo), ws)
+        export(task.repo, task.base_commit, ws)
+        prepare_env(Path(task.repo), ws)
         yield ws
     finally:
         if not keep:
-            with _git_lock:
-                _git(task.repo, "worktree", "remove", "--force", str(ws), check=False)
-                shutil.rmtree(tmp, ignore_errors=True)
-                _git(task.repo, "worktree", "prune", check=False)
+            shutil.rmtree(tmp, ignore_errors=True)
+
+
+def export(repo: str | Path, commit: str, dest: Path) -> None:
+    """The tree at ``commit`` as a fresh one-commit repository at ``dest`` (no remotes, no history)."""
+    dest.mkdir(parents=True)
+    archive = subprocess.Popen(["git", "-C", str(repo), "archive", "--format=tar", commit],
+                               stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    untar = subprocess.run(["tar", "-x", "-C", str(dest)], stdin=archive.stdout, capture_output=True)
+    archive.stdout.close()
+    err = archive.stderr.read().decode(errors="replace")
+    if archive.wait() != 0 or untar.returncode != 0:
+        raise WorkspaceError(f"could not export {commit[:10]}: {(err or untar.stderr.decode(errors='replace'))[:300]}")
+    ident = ["-c", "user.name=opentrain", "-c", "user.email=opentrain@localhost", "-c", "commit.gpgsign=false",
+             "-c", "core.hooksPath=/dev/null"]
+    _git(dest, "init", "-q", "-b", "main")
+    _git(dest, "add", "-A", "-f")
+    _git(dest, *ident, "commit", "-q", "--no-verify", "--allow-empty", "-m", "start")
 
 
 def env_dirs(repo: Path, depth: int = 3) -> list[str]:
@@ -100,22 +120,107 @@ def env_dirs(repo: Path, depth: int = 3) -> list[str]:
     return found
 
 
-def link_env(repo: Path, ws: Path) -> list[str]:
-    """Link the main clone's dependency folders into the worktree, where git does not track them."""
+def link_env(repo: Path, ws: Path, skip: set[str] | None = None) -> list[str]:
+    """Link the main clone's dependency folders into the worktree, where git does not track them.
+    ``skip``: folders the box builds itself instead (``prepare_env``)."""
     linked = []
     for rel in env_dirs(repo):
+        if skip and rel in skip:
+            continue
         src, dest = repo / rel, ws / rel
         if src.is_dir() and not dest.exists() and dest.parent.is_dir():
             tracked = subprocess.run(["git", "-C", str(repo), "ls-files", "--error-unmatch", rel],
                                      capture_output=True).returncode == 0
             if not tracked:
                 dest.parent.mkdir(parents=True, exist_ok=True)
-                dest.symlink_to(env_cache(src), target_is_directory=True)
+                _box_copy(src, dest)
                 linked.append(rel)
     return linked
 
 
 ENV_CACHE = Path(tempfile.gettempdir()) / "opentrain-envcache"
+
+LOCKS = {"pnpm-lock.yaml": ["pnpm", "install", "--frozen-lockfile", "--ignore-scripts", "--prefer-offline"],
+         "package-lock.json": ["npm", "ci", "--ignore-scripts", "--prefer-offline", "--no-audit", "--no-fund"],
+         "yarn.lock": ["yarn", "install", "--frozen-lockfile", "--ignore-scripts"],
+         "bun.lockb": ["bun", "install", "--frozen-lockfile"], "bun.lock": ["bun", "install", "--frozen-lockfile"]}
+_env_locks: dict[str, threading.Lock] = {}
+
+
+def _project_dirs(ws: Path, marker: str, depth: int = 3) -> list[str]:
+    """Folders (relative, "" for the root) in the top few levels of ``ws`` that hold ``marker``."""
+    out = []
+    for p in sorted(q for d in range(depth + 1) for q in ws.glob("/".join(["*"] * d + [marker]))):
+        rel = str(p.parent.relative_to(ws))
+        if not any(part in ENV_DIRS or part.startswith(".") for part in Path(rel).parts):
+            out.append("" if rel == "." else rel)
+    return list(dict.fromkeys(out))
+
+
+def prepare_env(repo: Path, ws: Path, timeout: float = 900) -> dict[str, str]:
+    """Make the box able to run its tests, the way a per-repo image would (built once, reused).
+
+    - A uv project (``uv.lock``) gets its own ``.venv`` in the box from ``uv sync`` with every extra and
+      the dev group: fast from uv's cache, and complete even when the person's own venv was synced
+      without the test tools.
+    - A JavaScript project with a lockfile and no ``node_modules`` in the person's clone gets one
+      installed once per lockfile into OpenTrain's cache and cloned into each box.
+    - Everything else links the main clone's dependency folders, as before.
+    """
+    done: dict[str, str] = {}
+    uv_dirs = _project_dirs(ws, "uv.lock") if shutil.which("uv") else []
+    skip = {f"{d}/{v}" if d else v for d in uv_dirs for v in (".venv", "venv")}
+    link_env(repo, ws, skip=skip)
+    for d in uv_dirs:
+        r = subprocess.run(["uv", "sync", "--frozen", "--all-extras", "--quiet"], cwd=ws / d, capture_output=True,
+                           text=True, timeout=timeout, env={**os.environ, "UV_PROJECT_ENVIRONMENT": ".venv"})
+        done[d or "."] = "uv sync" if r.returncode == 0 else f"uv sync failed: {r.stderr.strip()[-300:]}"
+    for lock, cmd in LOCKS.items():
+        for d in _project_dirs(ws, lock):
+            dest = ws / d / "node_modules"
+            if dest.exists() or not shutil.which(cmd[0]) or not (ws / d / "package.json").is_file():
+                continue
+            built = node_cache(ws / d, lock, cmd, timeout)
+            if built is not None:
+                _box_copy(built, dest)
+                done[d or "."] = " ".join(cmd[:2])
+            else:
+                done[d or "."] = f"{cmd[0]} install failed"
+    return done
+
+
+def node_cache(project: Path, lock: str, cmd: list[str], timeout: float) -> Path | None:
+    """``node_modules`` installed once for this package.json + lockfile, kept in OpenTrain's cache."""
+    key = hashlib.sha256((project / "package.json").read_bytes() + (project / lock).read_bytes()).hexdigest()[:16]
+    home = ENV_CACHE / f"node-{key}"
+    with _env_locks.setdefault(key, threading.Lock()):
+        if (home / ".ok").exists():
+            return home / "node_modules"
+        shutil.rmtree(home, ignore_errors=True)
+        home.mkdir(parents=True)
+        for f in ("package.json", lock, ".npmrc"):
+            if (project / f).is_file():
+                shutil.copy2(project / f, home / f)
+        try:
+            r = subprocess.run(cmd, cwd=home, capture_output=True, text=True, timeout=timeout,
+                               env={**os.environ, "CI": "1"})
+        except subprocess.TimeoutExpired:
+            return None
+        if r.returncode != 0 or not (home / "node_modules").is_dir():
+            (home / ".failed").write_text((r.stdout + r.stderr)[-4000:])
+            return None
+        (home / ".ok").write_text("")
+        return home / "node_modules"
+
+
+def _box_copy(src: Path, dest: Path) -> None:
+    """The box's own copy-on-write copy of a dependency folder (APFS clones: ~3 s for 12k files).
+
+    Each box gets its own, so a test run or an attempt that writes into ``node_modules`` (a ``.vite``
+    cache, an install) cannot damage the folder for the next box or for the person. Where no clone can
+    be made, the folder is linked as before."""
+    if not _clone_tree(src, dest):
+        dest.symlink_to(src, target_is_directory=True)
 
 
 def _clone_tree(src: Path, dest: Path) -> bool:
@@ -130,30 +235,6 @@ def _clone_tree(src: Path, dest: Path) -> bool:
             return True
         shutil.rmtree(dest, ignore_errors=True)
     return False
-
-
-def env_cache(src: Path) -> Path:
-    """A private clone of a dependency folder, made once and refreshed when the source changes.
-
-    Attempts get this clone, so ``rm -rf node_modules`` or a broken install in an attempt damages
-    the cache, never the user's own folder. Console scripts in a Python venv carry absolute
-    shebangs to the original interpreter, so ``.venv/bin/pip install`` still installs into the
-    user's venv: the agents' prompts say not to install packages. If no clone can be made the
-    source is linked directly, as before.
-    """
-    key = hashlib.sha256(str(src.resolve()).encode()).hexdigest()[:16]
-    dest = ENV_CACHE / key / src.name
-    stamp = ENV_CACHE / key / ".source-mtime"
-    mtime = str(src.stat().st_mtime_ns)
-    with _git_lock:
-        if dest.is_dir() and stamp.exists() and stamp.read_text() == mtime:
-            return dest
-        shutil.rmtree(dest, ignore_errors=True)
-        dest.parent.mkdir(parents=True, exist_ok=True)
-        if not _clone_tree(src, dest):
-            return src
-        stamp.write_text(mtime)
-    return dest
 
 
 def diff(workspace: Path, exclude: tuple[str, ...] = ()) -> str:
