@@ -19,6 +19,9 @@ Product shape: https://claude.ai/artifact/BaTFKJX7hy1GbAcHF9575J
 - Injected bugs for volume (a flag, off by default).
 
 ## Training recipes
+- Inkling-2-Mini and Caveling-2-Mini as students on Modal (needs a vLLM build with Inkling support; today Tinker only).
+- Export the trained model the way Caveling ships: merged weights, quantized (NVFP4, GGUF) to run on a Mac.
+- On-policy distillation for agent traces (today single answers only; needs an open teacher for token probabilities).
 - Multi-turn RL (GRPO) inside boxes with a test reward.
 - DPO on the preference pairs.
 

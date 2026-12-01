@@ -94,6 +94,11 @@ def run(state: Path, directory: Path, dataset: str, target: str, *, split: str =
                "errors": len(errors), "median_seconds": round(statistics.median(secs), 3) if secs else None,
                "cost_usd": round(sum(r.get("cost", 0.0) for r in results), 4), "wall_seconds": round(time.time() - t0, 1)}
     summary["pass_rate"] = round(summary["passed"] / summary["rows"], 4)
+    toks = [r["tokens"] for r in results if r.get("tokens")]
+    passed_toks = [r["tokens"] for r in results if r.get("tokens") and r.get("passed")]
+    # what an answer costs in tokens (reasoning included): for goals like "same accuracy, fewer tokens"
+    summary["mean_tokens"] = round(statistics.fmean(toks), 1) if toks else None
+    summary["mean_tokens_passed"] = round(statistics.fmean(passed_toks), 1) if passed_toks else None
     record = {"id": eid, "dataset": dataset, "target": target, "split": split, "grader": spec, "time": time.time(),
               "summary": summary,
               "rows": [{k: r.get(k) for k in ("id", "score", "passed", "seconds", "tokens", "error")}

@@ -125,8 +125,10 @@ if MODE == "train":
                     max_length=spec["max_tokens"], bf16=True, logging_steps=1, save_strategy="no",
                     report_to="none", seed=int(extra.get("seed", 0)), gradient_checkpointing=True,
                 )
+                from gpu_train import lora_targets
+
                 lora = LoraConfig(r=spec["lora_rank"], lora_alpha=2 * spec["lora_rank"], lora_dropout=0.0,
-                                  target_modules="all-linear", task_type="CAUSAL_LM")
+                                  target_modules=lora_targets(extra), task_type="CAUSAL_LM")
 
                 class Report(TrainerCallback):
                     checked = [0.0]

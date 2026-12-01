@@ -360,6 +360,12 @@ def eval_comparison(state: Path, *, before: str = "base", after: str, id: str | 
                                  "models' answers never reach the agent that writes training data, so these scores "
                                  "cannot be trained on. Only pass, fail and time leave the evaluator."},
     ]
+    ta = [a[t].get("tokens") for t in both if a[t].get("tokens")]
+    tb = [b[t].get("tokens") for t in both if b[t].get("tokens")]
+    if ta and tb:  # the other half of "better": the same work in fewer tokens
+        ma, mb = sum(ta) / len(ta), sum(tb) / len(tb)
+        blocks[0]["items"].append({"label": "tokens per task", "value": f"{mb:,.0f}",
+                                   "note": f"{before}: {ma:,.0f} ({(mb - ma) / ma:+.0%})"})
     tone = {"better": "good", "worse": "bad"}.get(verdict, "warn")
     say = {"better": f"{after} passes {len(fixed)} more held-out task(s) and breaks none.",
            "worse": f"{after} passes fewer held-out tasks than {before}.",

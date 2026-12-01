@@ -58,6 +58,7 @@ def scoreboard(state: Path, dataset: str, live: str | None) -> list[dict[str, An
             "score": s.get("mean_score", 0.0), "pass_rate": s.get("pass_rate", 0.0), "passed": s.get("passed", 0),
             "rows": s.get("rows", 0), "errors": s.get("errors", 0), "median_seconds": s.get("median_seconds"),
             "cost_usd": s.get("cost_usd", 0.0), "cost_per_1k": round((s.get("cost_usd") or 0.0) / rows * 1000, 4),
+            "mean_tokens": s.get("mean_tokens"),
             "live": e["target"] == live, "time": e["time"]}
     return sorted(seen.values(), key=lambda r: (-r["score"], r["target"]))
 
