@@ -34,7 +34,8 @@ export function withDir(url: string): string {
 
 async function call<T>(method: string, path: string, body?: unknown): Promise<T> {
   const headers: Record<string, string> = body === undefined ? {} : { "Content-Type": "application/json" };
-  if (directory) headers["X-OpenTrain-Directory"] = directory;
+  // URL-encoded: a header must be ASCII, and a project path may not be (the server decodes it)
+  if (directory) headers["X-OpenTrain-Directory"] = encodeURIComponent(directory);
   const res = await fetch(path, {
     method,
     credentials: "same-origin",
