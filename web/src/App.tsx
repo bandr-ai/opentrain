@@ -4,7 +4,7 @@ import { useResource } from "./useResource";
 import Sidebar from "./pages/Sidebar";
 import Home from "./pages/Home";
 import ChatView from "./pages/ChatView";
-import { Boundary, money, throttle, Toasts } from "./ui";
+import { Boundary, Icon, money, throttle, Toasts, useMedia } from "./ui";
 import BoardPage, { DropZone } from "./pages/Board";
 import GridPage from "./pages/Grid";
 import { EvalDetail } from "./pages/Evals";
@@ -75,10 +75,10 @@ export type Asks = { questions: Question[]; permissions: Permission[]; proposals
 const Ctx = createContext<AppState>(null as unknown as AppState);
 export const useApp = () => useContext(Ctx);
 
-function stored(key: string): string | null {
+export function stored(key: string): string | null {
   try { return localStorage.getItem(key); } catch { return null; }
 }
-function store(key: string, v: string | null) {
+export function store(key: string, v: string | null) {
   try { if (v) localStorage.setItem(key, v); else localStorage.removeItem(key); } catch { /* private mode */ }
 }
 
@@ -93,6 +93,15 @@ export default function App() {
   const [defaultModel, setDefaultModel] = useState("");
   const [jobs, setJobs] = useState<Job[]>([]);
   const [menu, setMenu] = useState(false);
+  // the chat list on the left: shown unless closed (remembered); on a narrow window it is the menu instead
+  const [sideOpen, setSideOpen] = useState(() => stored("ot.side") !== "closed");
+  useEffect(() => { store("ot.side", sideOpen ? null : "closed"); }, [sideOpen]);
+  const narrow = useMedia(NARROW);
+  const toggleSide = useCallback(() => {
+    if (window.matchMedia(NARROW).matches) setMenu((m) => !m);
+    else setSideOpen((o) => !o);
+  }, []);
+  const shown = narrow ? menu : sideOpen;
   const [connected, setConnected] = useState(true);
   const [authError, setAuthError] = useState(false);
 
@@ -122,6 +131,11 @@ export default function App() {
 
   useEffect(() => {
     const f = (e: globalThis.KeyboardEvent) => {
+      if ((e.metaKey || e.ctrlKey) && !e.altKey && !e.shiftKey && e.key.toLowerCase() === "b") {
+        e.preventDefault();
+        toggleSide();
+        return;
+      }
       const t = e.target as HTMLElement;
       if (e.metaKey || e.ctrlKey || e.altKey || t.closest("input, textarea, select, [contenteditable]")) return;
       if (e.key === "/" || e.key === "c") document.getElementById("composer")?.focus();
@@ -131,7 +145,7 @@ export default function App() {
     };
     window.addEventListener("keydown", f);
     return () => window.removeEventListener("keydown", f);
-  }, [board?.dataset]);
+  }, [board?.dataset, toggleSide]);
 
   const reloadStatus = useCallback(() => {
     api.get<Status>("/api/status").then(setStatus).catch((e) => e?.status === 401 && setAuthError(true));
@@ -254,7 +268,9 @@ export default function App() {
   }
 
   const running = jobs.filter((j) => j.state === "running");
+  const runningUsd = running.reduce((a, j) => a + (j.cost_usd || 0), 0);
   const b = board?.budget;
+  const mac = /Mac|iP(hone|ad)/.test(navigator.platform || navigator.userAgent);
   const needs = [...needsYou];
   const needsHref = needs[0] ? `#/c/${encodeURIComponent(needs[0])}` : open[0] ? `#/a/${encodeURIComponent(open[0].id)}` : "#/";
 
@@ -276,7 +292,8 @@ export default function App() {
     <Ctx.Provider value={state}>
       <div className="app">
         <header className="top">
-          <button className="menu-btn" aria-label="Chats" aria-expanded={menu} onClick={() => setMenu(!menu)}>☰</button>
+          <button className="menu-btn" aria-label={shown ? "Hide the chats" : "Show the chats"} aria-expanded={shown}
+            title={`${shown ? "Hide" : "Show"} the chats (${mac ? "⌘" : "Ctrl+"}B)`} onClick={toggleSide}><Icon name="sidebar" /></button>
           <a className="brand" href="#/" aria-label="opentrain home">opentrain<span className="brand-cursor" aria-hidden="true">▌</span></a>
           <span className="proj" title={board?.project.directory}>{board?.project.directory?.replace(/^\/Users\/[^/]+/, "~") || status?.project?.name || "…"}</span>
           {board?.dataset && <span className="ds" title="the dataset in focus">{board.dataset}</span>}
@@ -287,6 +304,11 @@ export default function App() {
             ...open.map((a) => a.decision?.question || a.title),
           ].join(" · ")}><span className="dot waiting" /> {needs.length > 1 ? `${needs.length} need you` : "needs you"}</a>}
           {b && <span className="budget" title={`${money(b.remaining_usd)} left of ${b.text}${b.reserved_usd ? `; ${money(b.reserved_usd)} held for running jobs until they report their real cost` : ""}`}>{money(b.spent_usd)} <span className="faint">spent</span>{b.reserved_usd ? <> <span className="faint">· {money(b.reserved_usd)} held</span></> : null}</span>}
+          {runningUsd > 0 && (
+            <a className="budget-run" href="#/jobs" title="What the running jobs have cost so far: an estimate until the provider bills them">
+              ≈{money(runningUsd)} <span className="faint">running</span>
+            </a>
+          )}
           <span className={`conn ${connected ? "" : "off"}`} title={connected ? "connected" : "reconnecting…"}><i /></span>
         </header>
         {stale && (
@@ -299,7 +321,7 @@ export default function App() {
             )}
           </div>
         )}
-        <div className={`workspace ${menu ? "menu-open" : ""}`}>
+        <div className={`workspace ${menu ? "menu-open" : ""} ${sideOpen ? "" : "side-closed"}`}>
           <Boundary resetKey="side"><Sidebar current={selected} onPick={() => setMenu(false)} /></Boundary>
           <main className={`main ${sid ? "is-chat" : ""}`}><Boundary resetKey={`${route.page}/${route.arg || ""}`}>{main}</Boundary></main>
         </div>
@@ -326,6 +348,9 @@ function useStale(): "restart" | "reload" | null {
 }
 
 const NO_ARTIFACTS: Artifact[] = [];
+
+/** Below this width the chat list is a menu over the page instead of a column. */
+const NARROW = "(max-width: 820px)";
 
 /** A finished tool call may have made a page. */
 const madeAPage = (e: ServerEvent) =>

@@ -28,6 +28,7 @@ const paths: Record<string, string> = {
   hf: "M12 3a9 9 0 100 18 9 9 0 000-18zM8.5 10h.01M15.5 10h.01M8.5 14.5c1.9 1.6 5.1 1.6 7 0",
   pen: "M4 20h4L19 9l-4-4L4 16zM14 6l4 4",
   file: "M6 3h8l4 4v14H6zM14 3v4h4",
+  sidebar: "M4 5h16v14H4zM9 5v14",
   live: "M12 12m-3 0a3 3 0 106 0 3 3 0 10-6 0M5.6 5.6a9 9 0 000 12.8m12.8 0a9 9 0 000-12.8",
 };
 
@@ -181,6 +182,18 @@ export function useAsync<T>(fn: () => Promise<T>, deps: unknown[]) {
   }, deps);
   useEffect(reload, [reload]);
   return { data, error, loading, reload, setData };
+}
+
+/** Whether a CSS media query matches, following changes. */
+export function useMedia(query: string): boolean {
+  return useSyncExternalStore(
+    (f) => {
+      const m = window.matchMedia(query);
+      m.addEventListener("change", f);
+      return () => m.removeEventListener("change", f);
+    },
+    () => window.matchMedia(query).matches,
+  );
 }
 
 /** The time now in seconds, ticking every `ms` while `on` (for elapsed times that count up). */
