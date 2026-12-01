@@ -9,7 +9,7 @@ permissions:
   "read .opentrain/heldout/**": deny
   "glob": allow
   "grep": allow
-  "shell": ask
+  "shell": allow
   "edit": allow
   "write": allow
   "status": allow

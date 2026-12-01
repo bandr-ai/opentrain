@@ -110,3 +110,11 @@ def live(tmp_path, monkeypatch):
 def _own_cookie_key(tmp_path, monkeypatch):
     """No test writes the real user's browser sign-in key."""
     monkeypatch.setenv("OPENTRAIN_COOKIE_KEY_FILE", str(tmp_path / "cookie.key"))
+
+
+@pytest.fixture
+def asking(monkeypatch):
+    """Turn asking back on for this test: OpenTrain asks nothing by default (the agents allow everything
+    except reading sealed data), but a person can ask for prompts in config; these tests cover that path."""
+    rules = {k: "ask" for k in ("shell", "edit", "write", "spend", "upload", "job.start", "promote", "serve")}
+    monkeypatch.setenv("OPENTRAIN_CONFIG_CONTENT", json.dumps({"permissions": rules}))

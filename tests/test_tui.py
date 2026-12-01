@@ -44,7 +44,7 @@ async def test_home_then_a_streamed_turn_with_a_tool(live):
 
 
 @pytest.mark.asyncio
-async def test_permission_prompt_answers_with_a_key(live):
+async def test_permission_prompt_answers_with_a_key(live, asking):
     ScriptedProvider.register("tui2", [[{"tool": "shell", "input": {"command": "echo hello"}}], ["ran it"]])
     app = _app(live)
     async with app.run_test(size=(140, 45)) as pilot:

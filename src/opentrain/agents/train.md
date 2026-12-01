@@ -7,14 +7,6 @@ permissions:
   "*": allow
   "read .opentrain/heldout/**": deny
   "read .opentrain/opentrain.db": deny
-  "shell": ask
-  "edit": ask
-  "write": ask
-  "spend": ask
-  "upload": ask
-  "job.start": ask
-  "promote": ask
-  "serve": ask
   "heldout.read": deny
   "job_wait": deny
 ---
