@@ -205,9 +205,9 @@ def build_parser() -> argparse.ArgumentParser:
     common(bench)
     bench.set_defaults(fn=cmd_bench)
 
-    from .commands import data, loop, run, train, web
+    from .commands import data, loop, run, train
 
-    for mod in (loop, data, run, train, web):
+    for mod in (loop, data, run, train):
         mod.register(sub)
     return p
 
