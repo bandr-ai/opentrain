@@ -149,6 +149,9 @@ def save(state: Path, *, kind: str, title: str, blocks: list[dict[str, Any]], su
     if not ID.match(aid):
         raise ArtifactError(f"bad artifact id {aid!r}")
     prev = latest(state, aid)
+    if prev and session_id and prev.get("session_id") and prev["session_id"] != session_id:
+        # another chat's page: this chat gets its own, never a new version of theirs (or their decision)
+        aid, prev = _new_id(state, kind), None
     if prev and prev["kind"] != kind:
         raise ArtifactError(f"{aid} is a {prev['kind']}, not a {kind}")
     known = {a["id"] for a in list_all(state)}
@@ -165,6 +168,20 @@ def save(state: Path, *, kind: str, title: str, blocks: list[dict[str, Any]], su
         raise ArtifactError("artifact too large (2 MB): clip samples or tables")
     write_json(_root(state) / aid / f"v{art['version']}.json", art)
     return art
+
+
+def delete_for_session(state: Path, session_id: str) -> int:
+    """Remove every page a chat made (all versions). Pages without a chat (the data card) stay."""
+    import shutil
+
+    gone = 0
+    with _LOCK:
+        for d in _root(state).iterdir() if _root(state).is_dir() else []:
+            a = latest(state, d.name)
+            if a and a.get("session_id") == session_id:
+                shutil.rmtree(d, ignore_errors=True)
+                gone += 1
+    return gone
 
 
 def _new_id(state: Path, kind: str) -> str:

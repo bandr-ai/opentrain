@@ -361,16 +361,19 @@ def model_try(ctx: ToolContext, model: str, prompt: str, system: str | None = No
 
 def build_training_set(ctx: ToolContext, name: str) -> dict[str, Any]:
     from ...evals import contamination
+    from ...runspace import training_set
+    from .train import _server
 
     state = ctx.project.state
-    out = state / "data" / "train.jsonl"
+    out, mpath = training_set(state, _server(ctx).run.run_id)  # this chat's own training set
+    out.parent.mkdir(parents=True, exist_ok=True)
     manifest = _err(_ds(ctx).training_file)(name, out)
     leaks = contamination(state, name, out)
     if leaks:
         out.unlink(missing_ok=True)
         raise ToolError(f"{len(leaks)} held-out rows overlap the training rows (ids: "
                         f"{', '.join(x['id'] for x in leaks[:10])}); remove the duplicates with dataset_edit")
-    (state / "data" / "manifest.json").write_text(json.dumps(manifest, indent=1))
+    mpath.write_text(json.dumps(manifest, indent=1))
     return manifest
 
 

@@ -325,7 +325,11 @@ def used_for_training(state: Path) -> set[str]:
     attempts = state / "attempts"
     if attempts.is_dir():
         used |= {p.name for p in attempts.iterdir() if p.is_dir()}
-    manifest = state / "data" / "manifest.json"
-    if manifest.exists():
-        used |= {t["task_id"] for t in json.loads(manifest.read_text()).get("tasks", [])}
+    from .runspace import manifests
+
+    for manifest in manifests(state):  # the shared set, every chat's drafts, every frozen copy
+        try:
+            used |= {t["task_id"] for t in json.loads(manifest.read_text()).get("tasks", [])}
+        except (OSError, ValueError):
+            continue
     return used

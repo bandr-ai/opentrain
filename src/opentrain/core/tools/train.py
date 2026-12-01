@@ -33,6 +33,13 @@ def _server(ctx: ToolContext, role: str = "trainer"):
     return srv
 
 
+def tf_run_id(ctx: ToolContext) -> str | None:
+    """This chat's run (a subagent shares its parent's)."""
+    s = ctx.project.session(ctx.session_id)
+    root = ctx.project.session(s["parent_id"]) if s.get("parent_id") else s
+    return (root.get("metadata") or {}).get("run_id")
+
+
 def _refuse(fn):
     """Turn the enforcement server's refusals into ToolErrors the model reads."""
     from ...mcp import ToolError as McpToolError
@@ -345,7 +352,9 @@ def train_estimate(ctx: ToolContext, epochs: int | None = None, lora_rank: int |
 
     srv = _server(ctx)
     tf = srv.tf
-    data = ctx.project.state / "data" / "train.jsonl"
+    from ...runspace import training_set
+
+    data = training_set(ctx.project.state, tf_run_id(ctx))[0]
     examples = sum(1 for ln in data.read_text().splitlines() if ln.strip()) if data.exists() else 0
     backend = get_backend(tf.trainer, ctx.project.state)
     ok, why = backend.available()

@@ -234,7 +234,9 @@ class Server:
         extra = extra + public
         if not chosen and not extra:
             raise ToolError("no verified passes and no imported trace examples yet; run sample_run, or traces_import")
-        m = build_sft(chosen, self.state, run=self.run, extra=extra)
+        from .runspace import training_set
+
+        m = build_sft(chosen, self.state, training_set(self.state, self.run.run_id)[0], run=self.run, extra=extra)
         out = {k: m[k] for k in ("file", "examples", "sha256", "skipped")}
         out["from_teacher"], out["from_traces"] = m["examples"] - len(extra), len(extra) - len(public)
         out["from_public"] = len(public)
@@ -246,11 +248,11 @@ class Server:
                        learning_rate: float | None = None, method: str | None = None,
                        extra: dict[str, Any] | None = None, batch_size: int | None = None) -> Any:
         from .backends import get_backend
+        from .runspace import training_set
 
-        data = self.state / "data" / "train.jsonl"
+        data, manifest = training_set(self.state, self.run.run_id)  # this chat's own training set
         if not data.exists() or not data.read_text().strip():
-            raise ToolError("no training set; run data_build first")
-        manifest = self.state / "data" / "manifest.json"
+            raise ToolError("no training set in this chat yet; run data_build first")
         used = {t["task_id"] for t in json.loads(manifest.read_text()).get("tasks", [])} if manifest.exists() else set()
         leaked = used & set(HeldoutStore(self.state).ids())
         if leaked or not manifest.exists():

@@ -351,10 +351,15 @@ async def patch_session(request: web.Request):
 
 @routes.delete("/api/session/{sid}")
 async def delete_session(request: web.Request):
+    from ..runspace import forget_run
+
     p = project_of(request)
-    p.session(request.match_info["sid"])
-    p.store.delete("session", request.match_info["sid"])
-    return ok({"deleted": request.match_info["sid"]})
+    sid = request.match_info["sid"]
+    s = p.session(sid)
+    run_id = ((s or {}).get("metadata") or {}).get("run_id")
+    p.store.delete("session", sid)
+    gone = forget_run(p.state, run_id, sid)  # its pages and training-set drafts; shared data stays
+    return ok({"deleted": sid, **gone})
 
 
 @routes.get("/api/session/{sid}/message")
