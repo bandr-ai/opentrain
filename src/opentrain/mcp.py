@@ -158,7 +158,8 @@ class Server:
         return {"log": lines, "train": len(out["train"]), "heldout": len(out["heldout"]),
                 "reasons": out["report"]["reasons"]}
 
-    def t_sample_run(self, task_ids: list[str] | None = None, n: int = 4, teacher: str = "frontier") -> Any:
+    def t_sample_run(self, task_ids: list[str] | None = None, n: int = 4, teacher: str = "frontier",
+                     cancelled: Any = None) -> Any:
         """``teacher``: "frontier" (the user's Claude Code or Codex, headless), "base" (the untrained base
         model: through the Trainfile's provider, else served on its trainer) or a trained version (v1, v2...),
         served the way the evaluator serves it. Attempts on training tasks only."""
@@ -194,7 +195,7 @@ class Server:
         t0 = _time.time()
         try:
             atts = sample([store.get(i) for i in ids], runner, n, self.state, self.ledger, self.run,
-                          workers=eval_workers())
+                          workers=eval_workers(), cancelled=cancelled)
         except BudgetExceeded as exc:
             raise ToolError(str(exc)) from None
         gpu = self._charge_serving(runner, _time.time() - t0, f"serving {who} for sampling")

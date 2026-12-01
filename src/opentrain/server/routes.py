@@ -363,3 +363,29 @@ async def project_status(request: web.Request):
     out = await _asyncio.to_thread(status, p)
     out["project"] = p.info()
     return ok(out)
+
+
+# ---------------------------------------------------------------------------- a chat's plan
+
+
+@routes.get("/api/session/{sid}/plan")
+async def plan_get(request: web.Request):
+    from ..core.plan import show
+
+    p = project_of(request)
+    p.session(request.match_info["sid"])
+    return ok(show(p, request.match_info["sid"]))
+
+
+@routes.post("/api/session/{sid}/plan/approve")
+async def plan_approve(request: web.Request):
+    """The person's one go-ahead for the chat's plan, minus any steps they dropped."""
+    from ..core.plan import PlanError, approve
+
+    b = await body_of(request)
+    p = project_of(request)
+    p.session(request.match_info["sid"])
+    try:
+        return ok(approve(p, request.match_info["sid"], [str(x) for x in b.get("skip") or []]))
+    except PlanError as exc:
+        raise ApiError(409, str(exc)) from None

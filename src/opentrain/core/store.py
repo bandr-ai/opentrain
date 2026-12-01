@@ -29,7 +29,8 @@ from typing import Any, Callable, Iterator
 from . import ids
 
 GENESIS = "0" * 64
-PROJECTED = ("session", "message", "part", "inbox", "job", "todo", "approval", "question", "permission", "proposal")
+PROJECTED = ("session", "message", "part", "inbox", "job", "todo", "approval", "question", "permission", "proposal",
+             "plan")
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS event (

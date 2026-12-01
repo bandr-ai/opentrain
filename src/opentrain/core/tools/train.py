@@ -40,6 +40,38 @@ def tf_run_id(ctx: ToolContext) -> str | None:
     return (root.get("metadata") or {}).get("run_id")
 
 
+def _plan_step(ctx: ToolContext, kind: str) -> str:
+    """The approved plan step this paid or long job is for; refuses (to the agent, never a prompt) when the
+    plan is missing, not approved, or the person dropped that step."""
+    from ..plan import PlanError, require
+
+    try:
+        return require(ctx.project, ctx.session_id, kind)
+    except PlanError as exc:
+        raise ToolError(str(exc)) from None
+
+
+def _plan_link(ctx: ToolContext, step: str, job: dict[str, Any]) -> None:
+    from ..plan import link
+
+    link(ctx.project, ctx.session_id, step, job["id"])
+
+
+def plan_set(ctx: ToolContext, recipe: str, steps: list[dict[str, Any]]) -> Any:
+    from ..plan import PlanError, set_plan
+
+    try:
+        return set_plan(ctx.project, ctx.session_id, recipe, steps)
+    except PlanError as exc:
+        raise ToolError(str(exc)) from None
+
+
+def plan_show(ctx: ToolContext) -> Any:
+    from ..plan import show
+
+    return show(ctx.project, ctx.session_id) or {"plan": None, "note": "no plan yet in this chat: plan_set"}
+
+
 def _refuse(fn):
     """Turn the enforcement server's refusals into ToolErrors the model reads."""
     from ...mcp import ToolError as McpToolError
@@ -276,13 +308,16 @@ def sample_run(ctx: ToolContext, task_ids: list[str] | None = None, n: int = 4, 
     srv = _server(ctx)
     if not (1 <= int(n) <= 16):
         raise ToolError("n must be between 1 and 16")
+    step = _plan_step(ctx, "sample_frontier" if teacher == "frontier" else "sample_base" if teacher == "base"
+                      else "sample_version")
 
     def work(job: JobContext) -> Any:
         from ...progress import reporting
 
         job.progress(None, f"{n} attempts per task with the {teacher} model")
         with reporting(job.log):
-            r = _refuse(srv.t_sample_run)(task_ids, int(n), teacher)
+            r = _refuse(srv.t_sample_run)(task_ids, int(n), teacher, cancelled=job.cancel_event.is_set)
+        job.check()  # cancelled: stopped before the next attempt, and the job ends as cancelled
         if r.get("gpu_cost_usd"):
             job.cost(r["gpu_cost_usd"])
         return r
@@ -299,8 +334,10 @@ def sample_run(ctx: ToolContext, task_ids: list[str] | None = None, n: int = 4, 
         return (f"{r['passed']} of {r['attempts']} attempts passed ({r['teacher']}). How they ended: {ends or '?'}; "
                 f"{r.get('no_edits', 0)} made no edits.{cost}{warn} Next: data_build if there are passes.")
 
-    return _started(_jobs(ctx).start_local(ctx.session_id, "sample", f"sample {teacher} ×{n}", work,
-                                           run_id=srv.run.run_id, summarize=summary), "sampling")
+    job = _jobs(ctx).start_local(ctx.session_id, "sample", f"sample {teacher} ×{n}", work,
+                                 run_id=srv.run.run_id, summarize=summary)
+    _plan_link(ctx, step, job)
+    return _started(job, "sampling")
 
 
 def attempt_show(ctx: ToolContext, task_id: str, index: int | None = None) -> Any:
@@ -387,6 +424,7 @@ async def job_start(ctx: ToolContext, epochs: int | None = None, lora_rank: int 
         raise ToolError(f"trainer {est['trainer']} is not available here: {est['backend_detail']}")
     if not est.get("examples"):
         raise ToolError("no training set; run sample_run, then data_build")
+    step = _plan_step(ctx, "train")
     remote = est["trainer"] not in ("local", "fake")
     if remote:
         await ctx.ask("upload", [est["trainer"]], metadata={"what": est["uploads"], "trainer": est["trainer"]},
@@ -400,6 +438,7 @@ async def job_start(ctx: ToolContext, epochs: int | None = None, lora_rank: int 
                                 batch_size)
     job = _jobs(ctx).track_backend(ctx.session_id, r["job_id"], est["trainer"],
                                    f"{est['base_model']} on {est['trainer']}", srv.run.run_id, r.get("estimate_usd"))
+    _plan_link(ctx, step, job)
     return ToolResult(f"Training job {job['id']} launched on {est['trainer']} (backend id {r['job_id']}, estimated "
                       f"${r['estimate_usd']:.2f}, reserved against the budget). You will get a system reminder when it "
                       "ends; end your turn now unless there is other work.", title="training launched",
@@ -492,6 +531,7 @@ def evaluate_in_process(state: Path, version: str, run_id: str | None, job: JobC
 def eval_request(ctx: ToolContext, version: str) -> ToolResult:
     srv = _server(ctx)
     state, run_id = ctx.project.state, srv.run.run_id
+    step = _plan_step(ctx, "eval")
 
     def work(job: JobContext) -> Any:
         job.progress(None, f"scoring {version} on held-out tasks (evaluator process)")
@@ -503,8 +543,10 @@ def eval_request(ctx: ToolContext, version: str) -> ToolResult:
                 f"{r.get('median_seconds')}s. Failed ids: {', '.join(failed[:20]) or 'none'}. "
                 f"Next: version_propose {version}.")
 
-    return _started(_jobs(ctx).start_local(ctx.session_id, "eval", f"score {version} on held-out", work,
-                                           run_id=srv.run.run_id, summarize=summary), f"scoring {version}")
+    job = _jobs(ctx).start_local(ctx.session_id, "eval", f"score {version} on held-out", work,
+                                 run_id=srv.run.run_id, summarize=summary)
+    _plan_link(ctx, step, job)
+    return _started(job, f"scoring {version}")
 
 
 def version_propose(ctx: ToolContext, version: str) -> Any:
@@ -588,6 +630,16 @@ def tools() -> list[Tool]:
           "and refuses it unless the reference passes and doing nothing fails.",
           S({"folder": {"type": "string"}}, ["folder"]), task_add),
         T("tasks_lint", "Re-run every stored verifier's controls; ids and reasons of broken ones.", S(), tasks_lint),
+        T("plan_set", "Set this chat's plan: one step per paid or long job of the recipe you chose, in order, each "
+          "{id?, kind: sample_frontier|sample_base|sample_version|eval|train, label (a few words), note?, "
+          "estimate_usd, minutes}. The person sees it live beside the chat, can drop steps, and approves it once; "
+          "until then nothing paid runs, and a dropped step cannot run. Setting it again replaces it and needs a "
+          "new approval. Free steps (import, mining, building data) are not part of it.",
+          S({"recipe": {"type": "string"}, "steps": {"type": "array", "items": {"type": "object"}}},
+            ["recipe", "steps"]), plan_set),
+        T("plan_show", "This chat's plan as it stands: each step's state (planned, skipped, ready, running, "
+          "succeeded, failed, cancelled), its job, estimate, cost so far and result, whether it is approved, and "
+          "the totals.", S(), plan_show),
         T("sample_run", "Job: attempt training tasks n times each, several at once, each in its own history-free box, "
           "then verify every attempt by the task's tests. teacher: frontier (the user's Claude Code/Codex), base "
           "(the untrained base model) or a trained version id (v1, v2: a keep-what-passes round on its own passes). "

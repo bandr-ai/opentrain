@@ -19,6 +19,7 @@ from collections import defaultdict
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
+from typing import Any
 
 from . import workspace as ws_mod
 from .budget import BudgetExceeded, Ledger
@@ -86,7 +87,7 @@ def load_attempts(state: Path, task_ids: list[str] | None = None) -> list[Attemp
 
 def sample(tasks: list[Task], runner: AgentRunner, n: int, state: Path, ledger: Ledger, run: Run | None = None,
            est_usd_per_attempt: float = 0.0, *, workers: int = 1, timeout: float = 900,
-           test_timeout: float = 900) -> list[Attempt]:
+           test_timeout: float = 900, cancelled: Any = None) -> list[Attempt]:
     """Recipe ``cl/rollout``: every task ``n`` times, verified afterwards, budgeted, recorded, saved.
 
     Raises ``BudgetExceeded`` once the budget refuses a reservation; attempts finished before then are
@@ -108,14 +109,14 @@ def sample(tasks: list[Task], runner: AgentRunner, n: int, state: Path, ledger: 
         first = _next_index(attempts_dir(state) / task.task_id)
         jobs += [(task, first + i) for i in range(n)]
     run_id = run.run_id if run else None
-    from .progress import carry, say
+    from .progress import say
 
     say(f"{len(jobs)} attempts ({len(tasks)} tasks × {n}) by {runner.name}, {max(1, workers)} at a time")
     finished = [0]
 
     def one(job: tuple[Task, int]) -> Attempt | None:
         task, index = job
-        if stop.is_set():
+        if stop.is_set() or (cancelled and cancelled()):  # cancelled: no new attempt starts
             return None
         with lock:
             # Reserve what attempts have actually been costing (with headroom), never less than the
@@ -147,17 +148,39 @@ def sample(tasks: list[Task], runner: AgentRunner, n: int, state: Path, ledger: 
             say(f"[{finished[0]}/{len(jobs)}] {task.task_id} #{index}: {describe(att)}")
         return att
 
-    if workers > 1:
-        with ThreadPoolExecutor(max_workers=workers) as pool:
-            results = list(pool.map(carry(one), jobs))
-    else:
-        results = [one(j) for j in jobs]
+    watcher_done = threading.Event()
+
+    def watch() -> None:  # on cancel, stop the attempts already running too, not only the next ones
+        while not watcher_done.wait(1.0):
+            if cancelled and cancelled():
+                if hasattr(runner, "abort"):
+                    runner.abort.set()
+                from .runtime.headless import stop_running
+
+                stop_running()
+                return
+
+    if cancelled:
+        threading.Thread(target=watch, daemon=True).start()
+    try:
+        results = _run_all(one, jobs, workers)
+    finally:
+        watcher_done.set()
     done = [a for a in results if a is not None]
     if refused:
         if run:
             run.add("note", text=f"sampling stopped by the budget after {len(done)} of {len(jobs)} attempts")
         raise BudgetExceeded(f"{refused[0]} ({len(done)} of {len(jobs)} attempts ran and are saved)")
     return done
+
+
+def _run_all(one, jobs, workers: int):
+    from .progress import carry
+
+    if workers > 1:
+        with ThreadPoolExecutor(max_workers=workers) as pool:
+            return list(pool.map(carry(one), jobs))
+    return [one(j) for j in jobs]
 
 
 def shortest(attempts: list[Attempt]) -> dict[str, Attempt]:

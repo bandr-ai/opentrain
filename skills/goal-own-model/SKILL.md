@@ -39,18 +39,20 @@ if no attempt edited a file, or they all ended `out_of_tokens`/`model_error`, it
 `attempt_show` one, say what you found and the fix, and stop there. A 0/3 with real edits is fine for an
 untrained base. Optionally `sample_run` teacher `frontier` on the same 3: a pass proves grading can pass.
 
-## 4. Baseline (their one money stop)
-Make the plan page (`artifact_make`, kind `recipe_plan`, a `flow` block: baseline, SFT, RL round,
-final score, each with cost and minutes from `train_estimate`) with `decision.approves` covering
-spend, upload and job.start for the whole run. On "Run it": `eval_request` the untrained base on
-the sealed tasks, and `sample_run` the teacher on the training tasks (Claude's verified passes,
-for SFT). Show the base score in one line: it is the number training has to beat.
+## 4. The plan (their one money stop)
+`plan_set` recipe `own-model`, one step per paid or long job, each with its estimate from
+`train_estimate`: `eval` "Score the base", `sample_frontier` "Claude solves training tasks" (free on
+their login, but long: say so in its note), `train` "SFT", `sample_version` + `train` "Keep-what-passes
+round", `eval` "Score again". They drop what they don't want and approve once. Then `eval_request` the
+untrained base on the sealed tasks (the number training has to beat) and, if kept, `sample_run` the
+teacher on the training tasks. If they dropped the Claude step, SFT uses their trace examples alone:
+say plainly how few there are before training.
 
 ## 5. SFT
 `data_build` (Claude's shortest verified pass per task, plus their trace examples), then
 `job_start` method `sft`. One line when it ends: steps, loss, cost.
 
-## 6. Reinforcement round (keep what passes)
+## 6. Reinforcement round (keep what passes), if it is in the approved plan
 `sample_run` teacher = the SFT version (e.g. `v1`), n 4, on the training tasks: the trained model's own
 attempts, each checked by the tests. `data_build` keeps, per task, the shortest pass from each model
 (Claude's and the model's own), then `job_start` trains the next version from the base on that larger set. Call it "a reinforcement

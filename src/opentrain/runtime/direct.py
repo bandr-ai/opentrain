@@ -156,6 +156,9 @@ class DirectRunner:
         self.bash_timeout, self.request_timeout = bash_timeout, request_timeout
         self.retries, self.backoff = retries, backoff
         self.usd_per_mtok_in, self.usd_per_mtok_out = usd_per_mtok_in, usd_per_mtok_out
+        import threading
+
+        self.abort = threading.Event()
 
     # ------------------------------------------------------------ the model call
 
@@ -275,6 +278,9 @@ class DirectRunner:
         truncated = 0
         try:
             for _ in range(self.max_steps):
+                if self.abort.is_set():  # the job was cancelled: stop at the next step
+                    out.error, out.end_reason = "cancelled", "cancelled"
+                    break
                 left = deadline - time.monotonic()
                 if left <= 0:
                     out.error = f"timed out after {timeout:.0f}s"
