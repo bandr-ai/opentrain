@@ -389,15 +389,59 @@ def heldout_cutoffs(state: Path) -> dict[str, datetime]:
     return out
 
 
+def sealed_footprints(state: Path) -> list[tuple[str, set[str], float]]:
+    """For each sealed task: its repo, the files its answer and tests change, and when its work started (the
+    base commit's time). Work on those files from then on may be the sealed answer itself."""
+    import subprocess
+
+    from ...tasks import HeldoutStore, repo_identity
+
+    out = []
+    for t in HeldoutStore(state):
+        files: set[str] = set()
+        since = 0.0
+        try:
+            r = subprocess.run(["git", "-C", t.repo, "diff", "--name-only", t.base_commit, t.reference_commit],
+                               capture_output=True, text=True, timeout=30)
+            files = {f for f in r.stdout.splitlines() if f}
+            c = subprocess.run(["git", "-C", t.repo, "show", "-s", "--format=%ct", t.base_commit],
+                               capture_output=True, text=True, timeout=30)
+            since = float(c.stdout.strip() or 0)
+        except (OSError, subprocess.SubprocessError, ValueError):
+            pass
+        if not files and t.created_at:  # the repo is gone: hold back its whole repo from the task's date on
+            since = datetime.fromisoformat(t.created_at).timestamp()
+        out.append((repo_identity(t.repo), files, since))
+    return out
+
+
+def _edited_paths(ex: dict[str, Any]) -> set[str]:
+    """Files an example's agent wrote or edited (repo-relative, as the model's tools see them)."""
+    paths: set[str] = set()
+    for m in ex.get("messages") or []:
+        for c in m.get("tool_calls") or []:
+            fn = c.get("function") or {}
+            if fn.get("name") in ("write_file", "edit_file"):
+                try:
+                    p = json.loads(fn.get("arguments") or "{}").get("path")
+                except ValueError:
+                    p = None
+                if p:
+                    paths.add(str(p).lstrip("./"))
+    return paths
+
+
 def trace_examples(state: Path, *, themes_only: bool = False) -> tuple[list[dict[str, Any]], dict[str, int]]:
-    """Imported trace examples safe to train on: none from on or after the held-out cutoff, none from a
-    session a held-out task came from. With ``themes_only``, only requests a chosen theme points at."""
+    """Imported trace examples safe to train on. Held back: a session a sealed task came from, and any
+    example in a sealed task's repo that edits that task's files at or after the task's work began (it may
+    be the very answer). Everything else is kept, however recent: a date cut alone held back most of a
+    person's history. With ``themes_only``, only requests a chosen theme points at."""
     from ...tasks import HeldoutStore, repo_identity
 
     rows = _read_jsonl(state / "traces" / "examples.jsonl")
-    cuts = heldout_cutoffs(state)
-    first_cut = min(cuts.values()) if cuts else None
     held_sessions = {t.source_session for t in HeldoutStore(state) if t.source_session}
+    footprints = sealed_footprints(state)
+    sealed_repos = {r for r, _, _ in footprints}
     keep, dropped = [], Counter()
     chosen: set[str] = set()
     if themes_only:
@@ -411,12 +455,17 @@ def trace_examples(state: Path, *, themes_only: bool = False) -> tuple[list[dict
         when = datetime.fromisoformat(at) if at else None
         if when and not when.tzinfo:
             when = when.replace(tzinfo=timezone.utc)
-        # the sealed period of the repo this example worked in; an example with no repo gets the earliest one
-        cut = cuts.get(repo_identity(m["repo"])) if m.get("repo") else first_cut
-        if cut and (when is None or when >= cut):
-            dropped["on or after the held-out cutoff"] += 1
-        elif m.get("trace") in held_sessions:
-            dropped["same session as a held-out task"] += 1
+        repo = repo_identity(m["repo"]) if m.get("repo") else None
+        touches = False
+        if repo in sealed_repos:
+            edited = _edited_paths(ex)
+            ts = when.timestamp() if when else float("inf")
+            touches = any(r == repo and ts >= since and (not files or edited & files)
+                          for r, files, since in footprints)
+        if m.get("trace") in held_sessions:
+            dropped["same session as a sealed task"] += 1
+        elif touches:
+            dropped["edits a sealed task's files after its work began"] += 1
         elif m.get("outcome") and not m["outcome"].get("ended_well"):
             dropped["did not end well (pushed back, stopped, or checks failing)"] += 1
         elif themes_only and f"{m.get('trace')}:{m.get('request')}" not in chosen and m.get("trace") not in chosen:
