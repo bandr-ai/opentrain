@@ -58,6 +58,9 @@ def run(state: Path, directory: Path, dataset: str, target: str, *, split: str =
     if not rows:
         raise DatasetError(f"{dataset} has no {split} rows to evaluate")
     spec = meta.get("grader") or {"type": "judge"}
+    # How every model answers this dataset, recorded with each eval: the base and a trained version get
+    # the same settings, so a change in score or tokens is the model's, not the settings'.
+    inference = dict(meta.get("inference") or {})
     eid = "eval_" + time.strftime("%Y%m%d%H%M%S") + "_" + uuid.uuid4().hex[:6]
     done = [0]
     spent = [0.0]
@@ -69,7 +72,9 @@ def run(state: Path, directory: Path, dataset: str, target: str, *, split: str =
             budget_check(spent[0])
         out: dict[str, Any] = {"id": row["id"]}
         try:
-            c: Completion = complete(target, prompt_of(with_system(row, meta.get("system"))), state=state)
+            c: Completion = complete(target, prompt_of(with_system(row, meta.get("system"))), state=state,
+                                     max_tokens=int(inference.get("max_tokens") or 2048),
+                                     thinking=inference.get("thinking"))
             out.update(seconds=round(c.seconds, 3), tokens=c.output_tokens, cost=c.cost, answer=c.text)
             g: Grade = grade(spec, prompt_text(row), c.text, reference_of(row), directory=directory,
                              default_model=judge_model)
@@ -100,6 +105,8 @@ def run(state: Path, directory: Path, dataset: str, target: str, *, split: str =
     summary["mean_tokens"] = round(statistics.fmean(toks), 1) if toks else None
     summary["mean_tokens_passed"] = round(statistics.fmean(passed_toks), 1) if passed_toks else None
     record = {"id": eid, "dataset": dataset, "target": target, "split": split, "grader": spec, "time": time.time(),
+              "inference": {"max_tokens": int(inference.get("max_tokens") or 2048),
+                            "thinking": bool(inference.get("thinking"))},
               "summary": summary,
               "rows": [{k: r.get(k) for k in ("id", "score", "passed", "seconds", "tokens", "error")}
                        | ({"reason": r.get("reason")} if split != "heldout" else {}) for r in results]}

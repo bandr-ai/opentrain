@@ -75,3 +75,50 @@ def test_rl_length_penalty_prefers_the_shorter_correct_answer():
     gpu_train._rl(pol, _items(), s, lambda e: None, grade, random.Random(0), 0.0)
     adv = dict((len(c), a) for c, a in seen)
     assert adv[4] > 0 > adv[31]  # both correct; the short one is pushed up, the long one down
+
+
+def test_length_penalty_never_makes_a_correct_answer_score_below_zero():
+    long_right = [0] * 39 + [1]
+    pol = FakePolicy({(7,): [long_right, [0, 2]]})
+    pol.spec = {"learning_rate": 1e-4}
+    seen = []
+    pol.step = lambda seqs, advs: seen.extend(advs) or 0.0
+    s = {**gpu_train.DEFAULTS["rl"], "steps": 1, "prompts_per_step": 1, "samples": 2, "max_new_tokens": 40,
+         "length_penalty": 5.0}
+    gpu_train._rl(pol, _items(), s, lambda e: None, lambda p, a, r: 1.0 if a == r else 0.0, random.Random(0), 0.0)
+    # clamped to 1: the long correct answer scores 0 like the wrong one, so there is nothing to push either
+    # way. Unclamped it would score 1 - 5 = -4 and be pushed below a wrong answer.
+    assert seen == []
+
+
+def test_fireworks_refuses_settings_its_loop_does_not_apply():
+    import pytest
+
+    from opentrain.backends.fireworks import FireworksBackend
+    from opentrain.plugs import TrainSpec
+
+    with pytest.raises(ValueError, match="thinking"):
+        FireworksBackend._check(
+            TrainSpec(base_model="x", data=__import__("pathlib").Path("d"), extra={"thinking": True}))
+
+
+def test_evals_answer_with_the_datasets_recorded_settings(tmp_path, monkeypatch):
+    from opentrain import evals
+    from opentrain.core.complete import Completion
+    from opentrain.datasets import Datasets
+
+    seen = []
+
+    def fake(target, messages, **kw):
+        seen.append(kw)
+        return Completion(text="4", seconds=0.1, cost=0.0, input_tokens=5, output_tokens=7, billing="api")
+
+    monkeypatch.setattr(evals, "complete", fake)
+    state = tmp_path / ".opentrain"
+    ds = Datasets(state)
+    ds.add("m", [{"prompt": f"{i}+{4 - i}", "completion": "4"} for i in range(4)], input_key="prompt",
+           output_key="completion", heldout=1.0)
+    ds.update_meta("m", grader={"type": "exact"}, inference={"thinking": True, "max_tokens": 4096})
+    rec = evals.run(state, tmp_path, "m", "openai/x", split="heldout")
+    assert all(k["thinking"] is True and k["max_tokens"] == 4096 for k in seen)
+    assert rec["inference"] == {"thinking": True, "max_tokens": 4096}

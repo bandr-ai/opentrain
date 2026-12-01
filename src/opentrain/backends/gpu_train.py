@@ -535,7 +535,7 @@ def _rl(pol, items, s, emit, grade, rng, t0):
         groups = pol.sample([x["p"] for x in batch], k, float(s["temperature"]), int(s["max_new_tokens"]))
         seqs, advs, rs = [], [], []
         for x, graded in zip(batch, _grade_groups(pol, batch, groups, grade)):
-            lp = float(s.get("length_penalty") or 0.0)
+            lp = max(0.0, min(1.0, float(s.get("length_penalty") or 0.0)))  # above 1 a correct answer would score below 0
             if lp:  # a correct answer is worth less the longer it runs: same accuracy, fewer tokens
                 cap = max(1, int(s["max_new_tokens"]))
                 graded = [(c, a, g * (1.0 - lp * min(1.0, len(c) / cap)) if g > 0 else g) for c, a, g in graded]

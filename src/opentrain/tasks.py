@@ -57,25 +57,29 @@ def store_lock(state: Path) -> Iterator[None]:
     mining jobs, the evaluator), so a task is never half-added or moved while the split runs."""
     import fcntl
 
-    if getattr(_held, "depth", 0):  # already held by this thread (a split that adds): no second lock
-        _held.depth += 1
+    key = str(state.resolve())
+    held = getattr(_held, "states", None)
+    if held is None:
+        held = _held.states = {}
+    if held.get(key):  # already held by this thread (a split that adds): no second lock
+        held[key] += 1
         try:
             yield
         finally:
-            _held.depth -= 1
+            held[key] -= 1
         return
     state.mkdir(parents=True, exist_ok=True)
-    with _thread_lock, open(state / ".tasks.lock", "w") as fh:
+    # flock is per open file, so it also keeps two threads of this process apart; one lock per project
+    with open(state / ".tasks.lock", "w") as fh:
         fcntl.flock(fh, fcntl.LOCK_EX)
-        _held.depth = 1
+        held[key] = 1
         try:
             yield
         finally:
-            _held.depth = 0
+            held[key] = 0
             fcntl.flock(fh, fcntl.LOCK_UN)
 
 
-_thread_lock = threading.Lock()
 _held = threading.local()
 
 

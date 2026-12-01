@@ -14,6 +14,7 @@ The proof is two numbers on the same sealed rows: accuracy kept, tokens per answ
 | Part | What |
 | --- | --- |
 | data | prompts with checkable answers: the person's own, or a public set (`dataset_search`, `dataset_import`); a grader that reads the final answer (exact, number, contains, regex) |
+| settings | `dataset_edit` with `inference: {"thinking": true, "max_tokens": 4096}` first: every eval of this dataset (base and each version) then answers with thinking on and the same cap, matching training |
 | baseline | `dataset_eval` the base on the sealed rows: accuracy and `mean_tokens` (reasoning included) |
 | training | `dataset_train` method `rejection`, settings `{"thinking": true, "prefer": "shortest", "max_new_tokens": 4096, "samples": 8, "keep": 1, "lora_target": "attention"}`: the model's own correct answers, the shortest ones, trained back in |
 | stronger | method `rl` with settings `{"thinking": true, "length_penalty": 0.3, "max_new_tokens": 4096, "lora_target": "attention"}`: a correct answer earns less the longer it runs |

@@ -180,6 +180,7 @@ def dataset_add(ctx: ToolContext, name: str, rows: list[dict[str, Any]], descrip
 
 def dataset_edit(ctx: ToolContext, name: str, description: str | None = None, system: str | None = None,
                  grader: dict[str, Any] | None = None, remove_ids: list[str] | None = None,
+                 inference: dict[str, Any] | None = None,
                  label: dict[str, str] | None = None) -> Any:
     from ...graders import check, describe
 
@@ -190,6 +191,11 @@ def dataset_edit(ctx: ToolContext, name: str, description: str | None = None, sy
         _err(check)(grader, ctx.project.directory)
         _err(ds.update_meta)(name, grader=grader)
         out["grader"] = describe(grader)
+    if inference is not None:  # how every model answers this dataset in evals: {thinking, max_tokens}
+        clean = {"thinking": bool(inference.get("thinking", False)),
+                 "max_tokens": max(64, min(int(inference.get("max_tokens") or 2048), 32768))}
+        _err(ds.update_meta)(name, inference=clean)
+        out["inference"] = clean
     if description is not None or system is not None:
         _err(ds.update_meta)(name, description=description, system=system)
     if remove_ids:
@@ -557,10 +563,11 @@ def tools() -> list[Tool]:
             ["name", "rows"]), dataset_add),
         T("dataset_edit", "Change a dataset: description, system prompt, grader ({type: exact|contains|regex|json|"
           "number|judge|command|python, rubric, pattern, model, command, path, threshold}; python: a .py file "
-          "with reward(prompt, answer, reference) -> 0..1, which also runs inside RL), remove rows by id, or set reference "
-          "answers ({row_id: answer}).",
+          "with reward(prompt, answer, reference) -> 0..1, which also runs inside RL), remove rows by id, set reference "
+          "answers ({row_id: answer}), or set `inference` ({thinking: bool, max_tokens}): how every model answers "
+          "this dataset in evals, the same for the base and each trained version.",
           S({"name": {"type": "string"}, "description": {"type": "string"}, "system": {"type": "string"},
-             "grader": obj, "remove_ids": {"type": "array", "items": {"type": "string"}},
+             "grader": obj, "remove_ids": {"type": "array", "items": {"type": "string"}}, "inference": obj,
              "label": {"type": "object", "additionalProperties": {"type": "string"}}}, ["name"]),
           dataset_edit, permission=lambda a: []),
         T("dataset_label", "Job: write reference answers for training rows with a teacher model (distillation). "
