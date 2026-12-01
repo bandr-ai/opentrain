@@ -20,7 +20,8 @@ OpenTrain's own logs are left out automatically.
 
 ## 2. Mint short tasks (free, local)
 `tasks_from_history` (every repo their sessions worked in, each once; commits that changed code and
-tests, answer at most 100 lines) and `tasks_mine` (sessions), as jobs, in parallel. The tests decide
+tests, answer at most 100 lines) and `tasks_mine` (sessions), as jobs, one after the other. Both stay on
+this machine. Do not pass `rewrite: true` unless the person agreed to send their commit diffs to Claude. The tests decide
 every task: the reference passes, doing nothing fails. The sealed set is the newest ~30% of each
 repo's tasks, so training and test share codebases; judged tasks are training only, never sealed.
 One line: tasks per repo, how many sealed. Under ~15 sealed tasks: say the score will be a rough read

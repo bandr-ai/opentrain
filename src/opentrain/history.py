@@ -188,7 +188,7 @@ def _set_instruction(state: Path, task_id: str, text: str) -> None:
 
 
 def mine_history(state: Path, repos: list[str], *, author: str | None = None, since: str | None = None,
-                 limit: int = 60, timeout: float = 600, rewrite_with: str | None = "claude-code/sonnet",
+                 limit: int = 60, timeout: float = 600, rewrite_with: str | None = None,
                  verifier: str = "tests", checks: list[str] | None = None, max_lines: int = MAX_LINES,
                  workers: int = 4, say=None) -> dict[str, Any]:
     """Build and certify short tasks from each repo's commits; one row per commit tried.

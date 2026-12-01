@@ -243,7 +243,7 @@ def themes_choose(ctx, names: list[str]) -> Any:
 
 
 def tasks_from_history(ctx, repos: list[str] | None = None, limit: int = 60, author: str | None = None,
-                       since: str | None = None, rewrite: bool = True, verifier: str = "tests",
+                       since: str | None = None, rewrite: bool = False, verifier: str = "tests",
                        checks: list[str] | None = None, max_lines: int | None = None) -> ToolResult:
     from ...history import MAX_LINES, main_repos
 
@@ -488,8 +488,10 @@ def tools() -> list[Tool]:
         T("tasks_from_history", "Job: short verified tasks from the repos' own commits: each commit that changed "
           "code and its tests, with an answer of at most max_lines (default 100) code lines in at most 4 files. The "
           "repo at the parent commit is the task; the commit's tests decide (reference passes, doing nothing fails). "
-          "Accepted commits are rewritten into the request a person would have typed by claude-code/sonnet (free on "
-          "the user's Claude login) unless rewrite=false. Then the sealed split is refreshed (newest ~30% of each "
+          "Local by default: the instruction is the commit message with leaks stripped. rewrite=true sends each "
+          "accepted commit's diff to claude-code/sonnet (the person's Claude login) to turn it into the request a "
+          "person would have typed: code leaves the machine, so only when the person agreed to that. Then the "
+          "sealed split is refreshed (newest ~30% of each "
           "repo). Default repos: every repo the imported traces worked in, each once (worktrees and extra clones "
           "folded into the main clone). limit is per repo (default 60). author: an email to keep one person's "
           "commits (default every author). verifier: tests (default), auto (also code-only commits checked by a "
@@ -497,5 +499,6 @@ def tools() -> list[Tool]:
           S({"repos": strs, "limit": {"type": "integer"}, "author": {"type": "string"},
              "since": {"type": "string"}, "rewrite": {"type": "boolean"}, "max_lines": {"type": "integer"},
              "verifier": {"type": "string", "enum": ["tests", "auto", "judge"]}, "checks": strs}),
-          tasks_from_history),
+          tasks_from_history,
+          permission=lambda a: [("upload", "claude-code/sonnet: commit diffs")] if a.get("rewrite") else []),
     ]
