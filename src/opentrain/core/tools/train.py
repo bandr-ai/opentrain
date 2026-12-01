@@ -51,6 +51,17 @@ def _plan_step(ctx: ToolContext, kind: str) -> str:
         raise ToolError(str(exc)) from None
 
 
+def _metered(job: JobContext, tf: Any, served: bool) -> Any:
+    """While a job keeps a model served on Modal, its cost updates every 20 s (GPU time at list price, an
+    estimate); the job also records which server it used, so the server's real bill can replace it."""
+    if not served or tf.trainer != "modal":
+        return lambda: None
+    from ...backends.modal_backend import _slug, rate, serve_gpu
+
+    job.note(serving_app=f"opentrain-serve-{_slug(tf.base_model)}", billing="modal")
+    return job.meter(rate(serve_gpu(tf.base_model)))
+
+
 def _plan_link(ctx: ToolContext, step: str, job: dict[str, Any]) -> None:
     from ..plan import link
 
@@ -315,8 +326,12 @@ def sample_run(ctx: ToolContext, task_ids: list[str] | None = None, n: int = 4, 
         from ...progress import reporting
 
         job.progress(None, f"{n} attempts per task with the {teacher} model")
-        with reporting(job.log):
-            r = _refuse(srv.t_sample_run)(task_ids, int(n), teacher, cancelled=job.cancel_event.is_set)
+        stop = _metered(job, srv.tf, teacher != "frontier")
+        try:
+            with reporting(job.log):
+                r = _refuse(srv.t_sample_run)(task_ids, int(n), teacher, cancelled=job.cancel_event.is_set)
+        finally:
+            stop()
         job.check()  # cancelled: stopped before the next attempt, and the job ends as cancelled
         if r.get("gpu_cost_usd"):
             job.cost(r["gpu_cost_usd"])
@@ -535,7 +550,11 @@ def eval_request(ctx: ToolContext, version: str) -> ToolResult:
 
     def work(job: JobContext) -> Any:
         job.progress(None, f"scoring {version} on held-out tasks (evaluator process)")
-        return evaluate_in_process(state, version, run_id, job)
+        stop = _metered(job, srv.tf, True)
+        try:
+            return evaluate_in_process(state, version, run_id, job)
+        finally:
+            stop()
 
     def summary(r: Any) -> str:
         failed = [t["task_id"] for t in r.get("per_task", []) if not t["passed"]]

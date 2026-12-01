@@ -51,9 +51,26 @@ class JobContext:
     def log(self, line: str) -> None:
         self.jobs.append_log(self.job_id, line)
 
-    def cost(self, usd: float) -> None:
-        """What the job has spent so far, shown with the job."""
-        self.jobs.store.update("job", self.job_id, {"cost_usd": round(float(usd), 4)})
+    def cost(self, usd: float, source: str = "estimate") -> None:
+        """What the job has spent so far, shown with the job, and where the figure comes from."""
+        self.jobs.store.update("job", self.job_id, {"cost_usd": round(float(usd), 4), "cost_source": source})
+
+    def note(self, **fields: Any) -> None:
+        """Extra facts on the job record (which model server it used, for its bill)."""
+        self.jobs.store.update("job", self.job_id, fields)
+
+    def meter(self, usd_per_second: float) -> Any:
+        """Keep the job's cost current while it runs: GPU time so far at ``usd_per_second``. Returns a
+        function that stops the meter."""
+        stop = threading.Event()
+        t0 = time.time()
+
+        def tick() -> None:
+            while not stop.wait(20):
+                self.cost(usd_per_second * (time.time() - t0))
+
+        threading.Thread(target=tick, daemon=True).start()
+        return stop.set
 
     def check(self) -> None:
         if self.cancel_event.is_set():

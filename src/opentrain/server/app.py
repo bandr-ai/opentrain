@@ -438,6 +438,19 @@ def make_app(*, password: str, hub: Hub | None = None, local_only: bool = True,
     async def on_startup(app: web.Application) -> None:
         app[HUB].loop = asyncio.get_running_loop()
 
+        async def bills() -> None:  # every 10 minutes: finished jobs' estimates become what the provider billed
+            from ..billing import reconcile
+
+            while True:
+                await asyncio.sleep(600)
+                for project in list(app[HUB].projects.values()):
+                    try:
+                        await asyncio.to_thread(reconcile, project)
+                    except Exception:  # noqa: BLE001 - billing is best effort, never the server's problem
+                        app.logger.exception("billing reconcile failed")
+
+        app[HUB].bills = asyncio.get_running_loop().create_task(bills())
+
     async def on_shutdown(app: web.Application) -> None:
         for q in list(app[HUB].subscribers):  # end every open event stream
             try:
