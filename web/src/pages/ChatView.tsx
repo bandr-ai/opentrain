@@ -1,19 +1,18 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
-import { useApp } from "../App";
+import { useCallback, useMemo, useState } from "react";
+import { PLAN_PAGES, useApp } from "../App";
 import { AgentPanel } from "./Agent";
 import Artifacts from "./Artifacts";
 import { ChatLive } from "./Live";
 
 // One chat, at its own link (#/c/<id>): the conversation on the left, and beside it what the chat is doing
-// live plus every page it has made, each a tab. A page the agent makes opens by itself.
+// live plus every page it has made, each a tab. A page the agent makes opens by itself. The app mounts one per
+// chat (keyed by its id), so tabs and panes never carry over from another chat.
 
 export default function ChatView({ sid }: { sid: string }) {
   const { artifacts } = useApp();
   const [fromChat, setFromChat] = useState<string[]>([]);
   const [tab, setTab] = useState<string>("live");
   const [pane, setPane] = useState<"chat" | "panel">("chat");
-
-  useEffect(() => { setTab("live"); setFromChat([]); setPane("chat"); }, [sid]);
 
   const pages = useMemo(() => {
     const ids = [...fromChat, ...(artifacts || []).filter((a) => a.session_id === sid).map((a) => a.id)];
@@ -42,7 +41,7 @@ export default function ChatView({ sid }: { sid: string }) {
           {pages.map((a) => (
             <button key={a.id} role="tab" aria-selected={open === a.id} className={open === a.id ? "on" : ""} onClick={() => setTab(a.id)} title={a.title}>
               {a.title}
-              {a.decision && !a.decision.chosen && <span className="dot waiting" />}
+              {a.decision && !a.decision.chosen && !PLAN_PAGES.has(a.kind) && <span className="dot waiting" />}
             </button>
           ))}
         </div>

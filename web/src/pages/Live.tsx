@@ -7,6 +7,7 @@ import { Artifact, decideArtifact } from "./Artifacts";
 import { describe } from "./Asks";
 import { Curve } from "./Board";
 import { Scorecard } from "./Scorecard";
+import { planPending, PlanView } from "./Plan";
 
 // Live views, so nobody has to ask the agent "how is it going". Everything here updates from server events.
 //   ChatLive       one chat: what it is doing this minute, its jobs with live curves, what waits for you
@@ -58,7 +59,7 @@ type ChatAsks = { q: Question[]; p: Proposal[]; perms: Permission[] };
 
 /** One chat, live: the panel beside its conversation. */
 export function ChatLive({ sid }: { sid: string }) {
-  const { jobs, busy, board, open, asks: all, reloadAsks, savedArtifact } = useApp();
+  const { jobs, busy, board, open, asks: all, reloadAsks, savedArtifact, plans } = useApp();
   const steps = useSteps(sid);
   const asks: ChatAsks = {
     q: all.questions.filter((q) => q.session_id === sid),
@@ -69,16 +70,20 @@ export function ChatLive({ sid }: { sid: string }) {
   const mine = jobs.filter((j) => j.session_id === sid);
   const running = mine.filter((j) => j.state === "running");
   const done = mine.filter((j) => j.state !== "running").sort((a, b) => (b.time?.ended || 0) - (a.time?.ended || 0)).slice(0, 3);
-  const waiting = asks.q.length + asks.p.length + asks.perms.length + pages.length;
+  const plan = plans[sid];
+  const asking = asks.q.length + asks.p.length + asks.perms.length + pages.length;
+  const waiting = asking + (planPending(plan) ? 1 : 0);
   const agent = busy[sid];
   return (
     <div className="now">
       <header className="now-head">
-        <h1>{headline(running, agent, waiting, steps, pages)}</h1>
+        <h1>{planPending(plan) && !asking
+          ? `Waiting for you: approve the plan (about ${money(plan.steps.filter((s) => !s.skipped).reduce((a, s) => a + (s.estimate_usd || 0), 0))})`
+          : headline(running, agent, waiting, steps, pages)}</h1>
         <p className="faint small">Live: this updates by itself while the chat works.</p>
       </header>
-      {board && <RunStrip board={board} waitingOnYou={waiting > 0} />}
-      {waiting > 0 && <Needs asks={asks} pages={pages} sid={sid} onDecided={savedArtifact} onAnswered={reloadAsks} />}
+      <PlanView sid={sid} />
+      {asking > 0 && <Needs asks={asks} pages={pages} sid={sid} onDecided={savedArtifact} onAnswered={reloadAsks} />}
       {(running.length > 0 || done.length > 0) && (
         <section className="now-card">
           <h2>{running.length ? "Running" : "Jobs from this chat"}</h2>
@@ -116,25 +121,6 @@ export function RunningNow() {
       <h2><span className="dot busy" /> Running now</h2>
       {running.map((j) => <JobLive key={j.id} job={j} />)}
     </section>
-  );
-}
-
-/** Where the run stands, step by step, from the board: done (with its number), running, waiting on you, next. */
-function RunStrip({ board, waitingOnYou }: { board: NonNullable<ReturnType<typeof useApp>["board"]>; waitingOnYou: boolean }) {
-  const show = board.stages.filter((s) => s.key !== "goal" && s.key !== "grade");
-  return (
-    <ol className="run-strip" aria-label="Where the run stands">
-      {show.map((s) => {
-        const st = s.state === "running" ? "running" : s.state === "done" ? "done" : s.current && waitingOnYou ? "you" : s.current ? "next" : "later";
-        const label = { running: "running", done: "done", you: "waiting on you", next: "next", later: "" }[st];
-        return (
-          <li key={s.key} className={`run-step ${st}`}>
-            <b>{s.label}</b>
-            <span className="small">{st === "done" || st === "running" ? s.summary : label}</span>
-          </li>
-        );
-      })}
-    </ol>
   );
 }
 

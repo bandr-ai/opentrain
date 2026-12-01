@@ -119,6 +119,8 @@ export type Job = {
   progress?: number | null;
   detail?: string;
   cost_usd?: number;
+  /** Where cost_usd comes from: "estimate" while it runs, "modal" once Modal's own bill is in. */
+  cost_source?: "estimate" | "modal" | string | null;
   estimate_usd?: number;
   version?: string;
   dataset?: string;
@@ -224,6 +226,39 @@ export type Status = {
   jobs_running: Job[];
   sandbox: string;
   project: { name: string; directory: string };
+};
+
+// ------------------------------------------------------------------ a chat's plan
+
+export type PlanStepState = "planned" | "ready" | "skipped" | "running" | "succeeded" | "failed" | "cancelled";
+
+export type PlanStep = {
+  id: string;
+  kind: string;
+  label: string;
+  note?: string;
+  estimate_usd?: number;
+  minutes?: number | null;
+  skipped?: boolean;
+  job_id?: string | null;
+  state: PlanStepState;
+  cost_usd?: number | null;
+  cost_source?: "estimate" | "modal" | null;
+  result?: string | null;
+  error?: string | null;
+  started?: number | null;
+  ended?: number | null;
+};
+
+export type Plan = {
+  id: string;
+  session_id: string;
+  recipe?: string | null;
+  approved: boolean;
+  approved_at?: number | null;
+  estimate_usd: number;
+  spent_usd: number;
+  steps: PlanStep[];
 };
 
 // ------------------------------------------------------------------ live events
@@ -370,7 +405,7 @@ class EventHub {
   }
 }
 
-const KINDS = ["session", "message", "part", "inbox", "job", "todo", "approval", "question", "permission", "proposal", "artifact"];
+const KINDS = ["session", "message", "part", "inbox", "job", "todo", "approval", "question", "permission", "proposal", "artifact", "plan"];
 const KNOWN_TYPES = [
   "server.connected",
   "part.delta",

@@ -4,6 +4,7 @@ import { go, useApp } from "../App";
 import { ago, money } from "../ui";
 import { Composer, fillComposer, send, useCommands } from "./Composer";
 import { RunningNow } from "./Live";
+import { planPending } from "./Plan";
 
 // Home: where the app opens. One box to start a chat, one line on where things stand, your recent chats.
 // Nothing else: the details live in the chats and the pages the agent makes.
@@ -26,7 +27,7 @@ function statusLine(b: Board): string {
 }
 
 export default function Home() {
-  const { sessions, busy, reloadSessions, board, open, needsYou } = useApp();
+  const { sessions, busy, reloadSessions, board, open, needsYou, plans } = useApp();
   const commands = useCommands();
   const [model, setModel] = useState("");
   const chats = sessions.filter((s) => !s.parent_id).slice(0, 6);
@@ -60,13 +61,16 @@ export default function Home() {
           <div className="home-chats">
             {chats.map((s) => {
               const page = open.find((a) => a.session_id === s.id);
+              const plan = plans[s.id];
               const st = needsYou.has(s.id) ? "waiting" : busy[s.id];
               return (
                 <a key={s.id} className={`home-chat ${st === "waiting" ? "needs" : ""}`} href={`#/c/${encodeURIComponent(s.id)}`}>
                   <span className="row"><span className={`dot ${st === "waiting" ? "waiting" : st && st !== "idle" ? "busy" : ""}`} />
                     <span className="faint small">{st === "waiting" ? "waiting for you" : st && st !== "idle" ? "working" : ago(s.time?.updated ?? s.time?.created)}</span></span>
                   <b>{s.title || "New chat"}</b>
-                  {page && <span className="small home-ask">{page.decision?.question}{page.decision?.approves?.cost_usd ? ` · about ${money(page.decision.approves.cost_usd)}` : ""}</span>}
+                  {planPending(plan) ? (
+                    <span className="small home-ask">Plan to approve: {plan.steps.length} step{plan.steps.length > 1 ? "s" : ""}, about {money(plan.estimate_usd)}</span>
+                  ) : page && <span className="small home-ask">{page.decision?.question}{page.decision?.approves?.cost_usd ? ` · about ${money(page.decision.approves.cost_usd)}` : ""}</span>}
                 </a>
               );
             })}

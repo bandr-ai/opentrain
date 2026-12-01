@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { api, withDir } from "../api";
 import { useResource } from "../useResource";
 import { ago, Empty, money, toast, toastError } from "../ui";
-import { go, useApp } from "../App";
+import { go, PLAN_PAGES, useApp } from "../App";
 
 // Artifacts: the pages that lead the work. Each one shows evidence for one step; a few ask the one
 // thing that is the person's to decide (spending on a plan, what goes live).
@@ -38,6 +38,9 @@ export function artifactIdOf(tool: { name: string; state: string; output?: strin
   try { return JSON.parse(tool.output).id || null; } catch { return (tool.output.match(/"id":\s*"([^"]+)"/) || [])[1] || null; }
 }
 
+/** What an older plan page says instead of asking: plans are approved on the chat's live plan now. */
+const PLAN_NOTE = "Plans are approved in the chat's Live tab, step by step.";
+
 /** Record a decision and hand it to the agent's conversation, so the work goes on from there. */
 export async function decideArtifact(id: string, option: string, note: string, sid: string | null): Promise<Artifact> {
   const a = await api.post<Artifact>(`/api/artifacts/${encodeURIComponent(id)}/decide`, { option, note });
@@ -60,6 +63,7 @@ export function ArtifactInline({ id }: { id: string }) {
   const [busy, setBusy] = useState(false);
   if (!a) return null;
   const d = a.decision;
+  const asks = d && !d.chosen && !PLAN_PAGES.has(a.kind);
   const pick = async (o: string) => {
     setBusy(true);
     try { savedArtifact(await decideArtifact(a.id, o, "", sid)); } catch (e) { toastError(e); } finally { setBusy(false); }
@@ -69,14 +73,16 @@ export function ArtifactInline({ id }: { id: string }) {
       <div><span className="kind">{kindLabel(a.kind)}</span></div>
       <a className="art-title" href={`#/a/${encodeURIComponent(a.id)}`}>{a.title}</a>
       {a.summary && <div className="small">{a.summary}</div>}
-      {d && (d.chosen ? <div className="small faint">Decided: {d.chosen}</div> : (
+      {d && d.chosen && <div className="small faint">Decided: {d.chosen}</div>}
+      {d && !d.chosen && !asks && <div className="small faint">{PLAN_NOTE}</div>}
+      {d && asks && (
         <div className="row" style={{ flexWrap: "wrap", marginTop: 8 }}>
           <span className="small">{d.question}</span>
           {d.options.map((o, i) => (
             <button key={o} disabled={busy} className={`btn sm ${i === 0 ? "primary" : ""}`} onClick={() => pick(o)}>{optionLabel(d, o, i)}</button>
           ))}
         </div>
-      ))}
+      )}
       <div style={{ marginTop: 6 }}><a className="small" href={`#/a/${encodeURIComponent(a.id)}`}>Open page</a></div>
     </div>
   );
@@ -129,8 +135,8 @@ function ArtifactList() {
               <div className="art-title">{a.title}</div>
               <div className="small">{a.summary}</div>
               {a.decision && (
-                <div className={`small ${a.decision.chosen ? "faint" : "art-ask"}`}>
-                  {a.decision.chosen ? `Decided: ${a.decision.chosen}` : `Needs you: ${a.decision.question}`}
+                <div className={`small ${a.decision.chosen || PLAN_PAGES.has(a.kind) ? "faint" : "art-ask"}`}>
+                  {a.decision.chosen ? `Decided: ${a.decision.chosen}` : PLAN_PAGES.has(a.kind) ? PLAN_NOTE : `Needs you: ${a.decision.question}`}
                 </div>
               )}
             </a>
@@ -173,6 +179,8 @@ function ArtifactView({ id }: { id: string }) {
           {a.decision.chosen ? (
             <p>Decided: <b>{a.decision.chosen}</b>
               {a.decision.note ? ` (${a.decision.note})` : ""} <span className="faint">{ago(a.decision.at)}</span></p>
+          ) : PLAN_PAGES.has(a.kind) ? (
+            <p className="faint">{PLAN_NOTE}</p>
           ) : (
             <>
               <input className="input" placeholder="a note for the agent (optional)" value={note}

@@ -1,5 +1,5 @@
-import { createContext, useCallback, useContext, useEffect, useMemo, useState } from "react";
-import { api, Board, events, Job, ModelRow, Permission, Proposal, Question, ServerEvent, Session, Status } from "./api";
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
+import { api, Board, events, Job, ModelRow, Permission, Plan, Proposal, Question, ServerEvent, Session, Status } from "./api";
 import { useResource } from "./useResource";
 import Sidebar from "./pages/Sidebar";
 import Home from "./pages/Home";
@@ -51,7 +51,12 @@ type AppState = {
   /** What the agents are waiting on, across the project: questions, permission requests, proposed steps. */
   asks: Asks;
   reloadAsks: () => void;
-  /** Chats that wait on the person: a question, a permission request, a proposed step or a page decision. */
+  /** Each chat's plan (null: it has none), loaded for the recent chats and kept up by plan events. */
+  plans: Record<string, Plan | null>;
+  /** Show a plan as the server just returned it (after the approval), before the next load. */
+  savedPlan: (p: Plan) => void;
+  /** Chats that wait on the person: a question, a permission request, a proposed step, a plan to approve or a
+   *  page decision. */
   needsYou: Set<string>;
   sid: string | null;
   setSid: (s: string | null) => void;
@@ -174,6 +179,8 @@ export default function App() {
     reloadProposals();
   }, [reloadQuestions, reloadPermissions, reloadProposals]);
 
+  const { plans, savedPlan } = usePlans(sessions);
+
   useEffect(() => { reloadBoard(); }, [reloadBoard]);
 
   useEffect(() => {
@@ -222,11 +229,13 @@ export default function App() {
     ...asks.questions.map((q) => q.session_id),
     ...asks.permissions.map((p) => p.session_id),
     ...asks.proposals.map((p) => p.session_id),
+    ...Object.values(plans).filter((p): p is Plan => !!p && !p.approved && sessions.some((s) => s.id === p.session_id))
+      .map((p) => p.session_id),
     ...open.map((a) => a.session_id || ""),
-  ]), [busy, asks, open]);
+  ]), [busy, asks, open, plans, sessions]);
   const state = useMemo(
-    () => ({ status, board, sessions, busy, models, defaultModel, jobs, artifacts, open, asks, reloadAsks, needsYou, sid, setSid, setDataset, reloadStatus, reloadBoard, reloadSessions, reloadModels, reloadArtifacts, savedArtifact }),
-    [status, board, sessions, busy, models, defaultModel, jobs, artifacts, open, asks, reloadAsks, needsYou, sid, setSid, setDataset, reloadStatus, reloadBoard, reloadSessions, reloadModels, reloadArtifacts, savedArtifact],
+    () => ({ status, board, sessions, busy, models, defaultModel, jobs, artifacts, open, asks, reloadAsks, plans, savedPlan, needsYou, sid, setSid, setDataset, reloadStatus, reloadBoard, reloadSessions, reloadModels, reloadArtifacts, savedArtifact }),
+    [status, board, sessions, busy, models, defaultModel, jobs, artifacts, open, asks, reloadAsks, plans, savedPlan, needsYou, sid, setSid, setDataset, reloadStatus, reloadBoard, reloadSessions, reloadModels, reloadArtifacts, savedArtifact],
   );
 
   const stale = useStale();
@@ -252,7 +261,7 @@ export default function App() {
   // What fills the main area. Nothing picked: home.
   let main: React.ReactNode;
   let selected = "home";
-  if (sid) { main = <ChatView sid={sid} />; selected = `c:${sid}`; }
+  if (sid) { main = <ChatView key={sid} sid={sid} />; selected = `c:${sid}`; }
   else if (route.page === "s") { main = <BoardPage stage={route.arg || undefined} />; selected = "s"; }
   else if (route.page === "a") { main = <Artifacts id={route.arg} />; selected = "a"; }
   else if (route.page === "grid") main = <GridPage dataset={route.arg || board?.dataset || ""} />;
@@ -273,7 +282,10 @@ export default function App() {
           {board?.dataset && <span className="ds" title="the dataset in focus">{board.dataset}</span>}
           <span className="grow" />
           {running.length > 0 && <a className="busy-t" href="#/jobs"><span className="dot busy" /> {running.length} running</a>}
-          {needs.length > 0 && <a className="needs-t" href={needsHref} title={open.map((a) => a.decision?.question || a.title).join(" · ")}><span className="dot waiting" /> {needs.length > 1 ? `${needs.length} need you` : "needs you"}</a>}
+          {needs.length > 0 && <a className="needs-t" href={needsHref} title={[
+            ...Object.values(plans).filter((p) => p && !p.approved && needsYou.has(p.session_id)).map((p) => `a plan to approve (${sessions.find((x) => x.id === p!.session_id)?.title || "a chat"})`),
+            ...open.map((a) => a.decision?.question || a.title),
+          ].join(" · ")}><span className="dot waiting" /> {needs.length > 1 ? `${needs.length} need you` : "needs you"}</a>}
           {b && <span className="budget" title={`${money(b.remaining_usd)} left of ${b.text}${b.reserved_usd ? `; ${money(b.reserved_usd)} held for running jobs until they report their real cost` : ""}`}>{money(b.spent_usd)} <span className="faint">spent</span>{b.reserved_usd ? <> <span className="faint">· {money(b.reserved_usd)} held</span></> : null}</span>}
           <span className={`conn ${connected ? "" : "off"}`} title={connected ? "connected" : "reconnecting…"}><i /></span>
         </header>
@@ -319,7 +331,53 @@ const NO_ARTIFACTS: Artifact[] = [];
 const madeAPage = (e: ServerEvent) =>
   (e.type === "part.updated" && e.data?.tool?.state === "completed") || e.type.startsWith("artifact.");
 
-/** Pages with a decision nobody has made yet, newest first. */
+/** Pages with a decision nobody has made yet, newest first. A plan is approved on the chat's live plan, not on
+ *  a page, so an older plan page's open question is not one. */
 export function openDecisions(artifacts: Artifact[] | null): Artifact[] {
-  return (artifacts || []).filter((a) => a.decision && !a.decision.chosen);
+  return (artifacts || []).filter((a) => a.decision && !a.decision.chosen && !PLAN_PAGES.has(a.kind));
+}
+
+/** Page kinds from before plans were live data; their decisions are no longer asked. */
+export const PLAN_PAGES = new Set(["recipe_plan", "run_page"]);
+
+const PLAN_CHATS = 40;
+
+/** The plan of each recent chat: fetched once per chat, again on that chat's plan events and on reconnect. */
+function usePlans(sessions: Session[]) {
+  const [plans, setPlans] = useState<Record<string, Plan | null>>({});
+  const ids = useMemo(() => sessions.filter((s) => !s.parent_id).slice(0, PLAN_CHATS).map((s) => s.id).sort().join(" "), [sessions]);
+  const known = useRef(new Set<string>());
+
+  useEffect(() => {
+    if (!ids) return;
+    const list = ids.split(" ");
+    let alive = true;
+    const seen = known.current;
+    const inflight = new Set<string>();
+    const load = (sid: string) => {
+      seen.add(sid);
+      inflight.add(sid);
+      api.get<Plan | null>(`/api/session/${encodeURIComponent(sid)}/plan`).then(
+        (p) => { if (alive) setPlans((cur) => ({ ...cur, [sid]: p })); },
+        () => { seen.delete(sid); }, // tried again on the next change or reconnect
+      ).finally(() => inflight.delete(sid));
+    };
+    for (const sid of list) if (!seen.has(sid)) load(sid);
+    const off = events.on((e) => {
+      if (!e.type.startsWith("plan.")) return;
+      const sid = e.data?.session_id as string | undefined;
+      if (sid) { if (list.includes(sid)) load(sid); }
+      else list.forEach(load);
+    });
+    const offc = events.onConnection((up) => { if (up) list.forEach(load); });
+    return () => {
+      alive = false;
+      inflight.forEach((sid) => seen.delete(sid)); // dropped: the next run loads it again
+      off();
+      offc();
+    };
+  }, [ids]);
+
+  const savedPlan = useCallback((p: Plan) => setPlans((cur) => ({ ...cur, [p.session_id]: p })), []);
+  return { plans, savedPlan };
 }
