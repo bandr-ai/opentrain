@@ -72,7 +72,7 @@ export function JobDetail({ id, job }: { id: string; job?: Job }) {
           {j.state === "running" && <button className="btn danger" onClick={() => api.post(`/api/job/${j.id}/cancel`).catch(toastError)}>Cancel</button>}
         </div>
       </div>
-      <div style={{ marginBottom: 16 }}><JobCard job={j} /></div>
+      <div style={{ marginBottom: 16 }}><JobCard job={j} lines={lines.slice(-20)} /></div>
       {j.result && <div className="card card-pad" style={{ marginBottom: 16 }}>
         <h3 style={{ marginBottom: 8 }}>Result</h3>
         {j.result.eval && <p style={{ marginTop: 0 }}><a href={`#/evals/${j.result.eval}`}>Open the eval</a></p>}

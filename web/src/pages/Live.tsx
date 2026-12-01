@@ -3,10 +3,12 @@ import { api, events, Job, Message, Permission, Proposal, Question } from "../ap
 import { useApp } from "../App";
 import { ago, money, pct, Progress, toastError } from "../ui";
 import { useResource } from "../useResource";
+import { JobLogFold, JobPhaseLine, useJobTail } from "./JobPhase";
 import { Artifact, decideArtifact } from "./Artifacts";
 import { describe } from "./Asks";
 import { Curve } from "./Board";
 import { Scorecard } from "./Scorecard";
+import { planPending, PlanView } from "./Plan";
 
 // Live views, so nobody has to ask the agent "how is it going". Everything here updates from server events.
 //   ChatLive       one chat: what it is doing this minute, its jobs with live curves, what waits for you
@@ -58,7 +60,7 @@ type ChatAsks = { q: Question[]; p: Proposal[]; perms: Permission[] };
 
 /** One chat, live: the panel beside its conversation. */
 export function ChatLive({ sid }: { sid: string }) {
-  const { jobs, busy, board, open, asks: all, reloadAsks, savedArtifact } = useApp();
+  const { jobs, busy, board, open, asks: all, reloadAsks, savedArtifact, plans } = useApp();
   const steps = useSteps(sid);
   const asks: ChatAsks = {
     q: all.questions.filter((q) => q.session_id === sid),
@@ -69,16 +71,20 @@ export function ChatLive({ sid }: { sid: string }) {
   const mine = jobs.filter((j) => j.session_id === sid);
   const running = mine.filter((j) => j.state === "running");
   const done = mine.filter((j) => j.state !== "running").sort((a, b) => (b.time?.ended || 0) - (a.time?.ended || 0)).slice(0, 3);
-  const waiting = asks.q.length + asks.p.length + asks.perms.length + pages.length;
+  const plan = plans[sid];
+  const asking = asks.q.length + asks.p.length + asks.perms.length + pages.length;
+  const waiting = asking + (planPending(plan) ? 1 : 0);
   const agent = busy[sid];
   return (
     <div className="now">
       <header className="now-head">
-        <h1>{headline(running, agent, waiting, steps, pages)}</h1>
+        <h1>{planPending(plan) && !asking
+          ? `Waiting for you: approve the plan (about ${money(plan.steps.filter((s) => !s.skipped).reduce((a, s) => a + (s.estimate_usd || 0), 0))})`
+          : headline(running, agent, waiting, steps, pages)}</h1>
         <p className="faint small">Live: this updates by itself while the chat works.</p>
       </header>
-      {board && <RunStrip board={board} waitingOnYou={waiting > 0} />}
-      {waiting > 0 && <Needs asks={asks} pages={pages} sid={sid} onDecided={savedArtifact} onAnswered={reloadAsks} />}
+      <PlanView sid={sid} />
+      {asking > 0 && <Needs asks={asks} pages={pages} sid={sid} onDecided={savedArtifact} onAnswered={reloadAsks} />}
       {(running.length > 0 || done.length > 0) && (
         <section className="now-card">
           <h2>{running.length ? "Running" : "Jobs from this chat"}</h2>
@@ -116,25 +122,6 @@ export function RunningNow() {
       <h2><span className="dot busy" /> Running now</h2>
       {running.map((j) => <JobLive key={j.id} job={j} />)}
     </section>
-  );
-}
-
-/** Where the run stands, step by step, from the board: done (with its number), running, waiting on you, next. */
-function RunStrip({ board, waitingOnYou }: { board: NonNullable<ReturnType<typeof useApp>["board"]>; waitingOnYou: boolean }) {
-  const show = board.stages.filter((s) => s.key !== "goal" && s.key !== "grade");
-  return (
-    <ol className="run-strip" aria-label="Where the run stands">
-      {show.map((s) => {
-        const st = s.state === "running" ? "running" : s.state === "done" ? "done" : s.current && waitingOnYou ? "you" : s.current ? "next" : "later";
-        const label = { running: "running", done: "done", you: "waiting on you", next: "next", later: "" }[st];
-        return (
-          <li key={s.key} className={`run-step ${st}`}>
-            <b>{s.label}</b>
-            <span className="small">{st === "done" || st === "running" ? s.summary : label}</span>
-          </li>
-        );
-      })}
-    </ol>
   );
 }
 
@@ -216,55 +203,30 @@ function headline(running: Job[], agent: string | undefined, waiting: number, st
 }
 
 function JobLive({ job }: { job: Job }) {
-  const elapsed = job.time?.started ? ((job.time.ended || Date.now() / 1000) - job.time.started) : null;
-  const tone = job.state === "running" ? "busy" : job.state === "succeeded" ? "good" : job.state === "failed" ? "bad" : "";
+  const { lines } = useJobTail(job);
+  const running = job.state === "running";
+  const tone = running ? "busy" : job.state === "succeeded" ? "good" : job.state === "failed" ? "bad" : "";
   return (
     <div className="now-job">
       <div className="row">
         <span className={`dot ${tone}`} />
-        <a className="grow" href={`#/jobs/${job.id}`}><b>{job.title}</b></a>
-        <span className="faint small">{job.state}{elapsed ? ` in ${Math.round(elapsed / 60)} min` : ""}</span>
+        <a className="grow" href={`#/jobs/${encodeURIComponent(job.id)}`}><b>{job.title}</b></a>
+        <span className="faint small">{running ? (job.progress != null ? pct(job.progress) : "running") : job.state}</span>
       </div>
-      {job.state === "running" && <Progress value={job.progress} />}
-      <div className="faint small">
-        {job.detail || job.kind}
-        {job.cost_usd ? `, ${money(job.cost_usd)} so far` : ""}{job.estimate_usd ? ` of about ${money(job.estimate_usd)}` : ""}
-        {job.loss != null ? `, loss ${job.loss.toFixed(3)}` : ""}{job.reward != null ? `, reward ${job.reward.toFixed(3)}` : ""}
-      </div>
-      {job.error && <pre className="err small">{job.error.slice(0, 300)}</pre>}
+      <JobPhaseLine job={job} lines={lines} />
+      {running && <Progress value={job.progress} />}
+      {(job.loss != null || job.reward != null) && (
+        <div className="faint small">
+          {job.loss != null ? `loss ${job.loss.toFixed(3)}` : ""}{job.loss != null && job.reward != null ? ", " : ""}
+          {job.reward != null ? `reward ${job.reward.toFixed(3)}` : ""}
+        </div>
+      )}
+      {job.error && job.state !== "succeeded" && <pre className="err small">{job.error.slice(0, 300)}</pre>}
       <div className="now-curves">
         {job.curve && job.curve.length > 1 && <figure><Curve run={{ id: job.id, title: job.title, state: job.state, curve: job.curve }} height={90} /><figcaption>loss</figcaption></figure>}
         {job.reward_curve && job.reward_curve.length > 1 && <figure><Curve run={{ id: job.id, title: job.title, state: job.state, curve: job.reward_curve }} height={90} /><figcaption>reward</figcaption></figure>}
       </div>
-      <JobTail job={job} />
+      <JobLogFold job={job} lines={lines} />
     </div>
   );
 }
-
-/** The job's newest log lines: open under a running job, refreshed while it runs; folded to the last few once it is done. */
-function JobTail({ job }: { job: Job }) {
-  const running = job.state === "running";
-  const logs = useResource<{ lines: string[] }>(`/api/job/${encodeURIComponent(job.id)}/logs?tail=5`, {
-    events: (e) => e.type.startsWith("job.") && e.data?.id === job.id,
-    poll: running ? 3000 : false,
-  });
-  const lines = logs.data?.lines ?? [];
-  const full = <a className="small" href={`#/jobs/${encodeURIComponent(job.id)}`}>Full log</a>;
-  if (running) {
-    return (
-      <div className="now-log">
-        <pre className="logs" aria-live="polite">{lines.length ? lines.join("\n") : logs.loading ? "…" : "No log lines yet."}</pre>
-        {full}
-      </div>
-    );
-  }
-  if (!lines.length) return null;
-  return (
-    <details className="now-log">
-      <summary className="faint small">Last log lines</summary>
-      <pre className="logs">{lines.slice(-3).join("\n")}</pre>
-      {full}
-    </details>
-  );
-}
-

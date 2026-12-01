@@ -1,19 +1,18 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
-import { useApp } from "../App";
+import { CSSProperties, KeyboardEvent, PointerEvent, useCallback, useMemo, useRef, useState } from "react";
+import { PLAN_PAGES, store, stored, useApp } from "../App";
 import { AgentPanel } from "./Agent";
 import Artifacts from "./Artifacts";
 import { ChatLive } from "./Live";
 
 // One chat, at its own link (#/c/<id>): the conversation on the left, and beside it what the chat is doing
-// live plus every page it has made, each a tab. A page the agent makes opens by itself.
+// live plus every page it has made, each a tab. A page the agent makes opens by itself. The app mounts one per
+// chat (keyed by its id), so tabs and panes never carry over from another chat.
 
 export default function ChatView({ sid }: { sid: string }) {
-  const { artifacts } = useApp();
+  const { artifacts, needsYou } = useApp();
   const [fromChat, setFromChat] = useState<string[]>([]);
   const [tab, setTab] = useState<string>("live");
   const [pane, setPane] = useState<"chat" | "panel">("chat");
-
-  useEffect(() => { setTab("live"); setFromChat([]); setPane("chat"); }, [sid]);
 
   const pages = useMemo(() => {
     const ids = [...fromChat, ...(artifacts || []).filter((a) => a.session_id === sid).map((a) => a.id)];
@@ -27,22 +26,30 @@ export default function ChatView({ sid }: { sid: string }) {
   const onOpen = useCallback((id: string) => { setTab(id); setPane("panel"); }, []);
   const open = tab === "live" || pages.some((p) => p.id === tab) ? tab : "live";
 
+  const split = useSplit();
+  const waiting = needsYou.has(sid);
+
   return (
-    <div className={`chat-split show-${pane}`}>
+    <div ref={split.ref} className={`chat-split show-${pane} ${split.width ? "sized" : ""}`} style={split.style}>
       <nav className="chat-panes" aria-label="Show">
         <button className={pane === "chat" ? "on" : ""} onClick={() => setPane("chat")}>Chat</button>
-        <button className={pane === "panel" ? "on" : ""} onClick={() => setPane("panel")}>{pages.length ? `Live and ${pages.length} page${pages.length > 1 ? "s" : ""}` : "Live"}</button>
+        <button className={pane === "panel" ? "on" : ""} onClick={() => setPane("panel")}>
+          {pages.length ? `Live and ${pages.length} page${pages.length > 1 ? "s" : ""}` : "Live"}{waiting && <> <span className="dot waiting" /></>}
+        </button>
       </nav>
       <section className="chat-col"><AgentPanel onPages={onPages} onOpen={onOpen} /></section>
+      <div className={`split-handle ${split.dragging ? "drag" : ""}`} role="separator" aria-orientation="vertical"
+        aria-label="Resize the chat and the live panel" aria-valuenow={split.width ?? undefined} tabIndex={0}
+        title="Drag to resize; double-click to reset" {...split.handle} />
       <section className="panel-col">
         <div className="ptabs" role="tablist">
           <button role="tab" aria-selected={open === "live"} className={open === "live" ? "on" : ""} onClick={() => setTab("live")}>
-            Live
+            Live{waiting && <span className="dot waiting" />}
           </button>
           {pages.map((a) => (
             <button key={a.id} role="tab" aria-selected={open === a.id} className={open === a.id ? "on" : ""} onClick={() => setTab(a.id)} title={a.title}>
               {a.title}
-              {a.decision && !a.decision.chosen && <span className="dot waiting" />}
+              {a.decision && !a.decision.chosen && !PLAN_PAGES.has(a.kind) && <span className="dot waiting" />}
             </button>
           ))}
         </div>
@@ -50,4 +57,61 @@ export default function ChatView({ sid }: { sid: string }) {
       </section>
     </div>
   );
+}
+
+const MIN = 320; // neither side narrower than this
+const HANDLE = 6;
+const KEY = "ot.chatWidth";
+
+/** The chat column's width, set by dragging the divider (or arrow keys on it) and remembered; null: the default
+ *  split. The grid keeps both sides at least MIN wide whatever the window does. */
+function useSplit() {
+  const ref = useRef<HTMLDivElement>(null);
+  const [width, setWidth] = useState<number | null>(() => {
+    const v = Number(stored(KEY));
+    return Number.isFinite(v) && v >= MIN ? v : null;
+  });
+  const [dragging, setDragging] = useState(false);
+  const clamp = (w: number) => {
+    const total = ref.current?.clientWidth ?? 0;
+    return Math.round(Math.max(MIN, Math.min(w, total - MIN - HANDLE)));
+  };
+  const save = (w: number | null) => store(KEY, w ? String(w) : null);
+  const left = () => ref.current?.getBoundingClientRect().left ?? 0;
+  const current = () => width ?? (ref.current?.querySelector<HTMLElement>(".chat-col")?.offsetWidth || MIN);
+
+  const handle = {
+    onPointerDown: (e: PointerEvent<HTMLDivElement>) => {
+      if (e.button !== 0) return;
+      e.preventDefault();
+      e.currentTarget.setPointerCapture(e.pointerId);
+      document.body.classList.add("resizing");
+      setDragging(true);
+    },
+    onPointerMove: (e: PointerEvent<HTMLDivElement>) => {
+      if (!e.currentTarget.hasPointerCapture(e.pointerId)) return;
+      setWidth(clamp(e.clientX - left()));
+    },
+    onPointerUp: (e: PointerEvent<HTMLDivElement>) => {
+      if (!e.currentTarget.hasPointerCapture(e.pointerId)) return;
+      e.currentTarget.releasePointerCapture(e.pointerId);
+      const w = clamp(e.clientX - left());
+      setWidth(w);
+      save(w);
+    },
+    onLostPointerCapture: () => {
+      document.body.classList.remove("resizing");
+      setDragging(false);
+    },
+    onDoubleClick: () => { setWidth(null); save(null); },
+    onKeyDown: (e: KeyboardEvent<HTMLDivElement>) => {
+      if (e.key !== "ArrowLeft" && e.key !== "ArrowRight") return;
+      e.preventDefault();
+      const w = clamp(current() + (e.key === "ArrowLeft" ? -32 : 32));
+      setWidth(w);
+      save(w);
+    },
+  };
+  const style = width ? ({ "--chat-w": `${width}px` } as CSSProperties) : undefined;
+  return { ref, width, dragging, handle, style };
 }

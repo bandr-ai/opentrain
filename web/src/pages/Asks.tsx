@@ -36,7 +36,7 @@ export function ProposalCard({ p, onDone, compact }: { p: Proposal; onDone?: () 
         <div className="next-change">
           <input className="input" autoFocus placeholder="what should be different?" value={text}
             onChange={(e) => setText(e.target.value)}
-            onKeyDown={(e) => { if (e.key === "Enter" && text.trim()) reply("change", text.trim()); if (e.key === "Escape") setChanging(false); }} />
+            onKeyDown={(e) => { if (e.key === "Enter" && text.trim() && !busy) reply("change", text.trim()); if (e.key === "Escape") setChanging(false); }} />
           <button className="btn sm primary" disabled={!text.trim() || busy} onClick={() => reply("change", text.trim())}>send</button>
         </div>
       ) : (
@@ -79,6 +79,8 @@ export function PermissionAsk({ p, onDone }: { p: Permission; onDone: () => void
       await api.post(`/api/session/${p.session_id}/permission/${p.id}/reply`, { reply: r });
     } catch (e) {
       toastError(e);
+    } finally {
+      setBusy(false); // a failed reply leaves the buttons usable to try again
     }
     onDone();
   };
@@ -157,7 +159,7 @@ export function QuestionAsk({ q, onDone }: { q: Question; onDone: () => void }) 
           {typing[i] && (
             <input className="input" autoFocus placeholder="your answer, in your words" value={other[i]}
               onChange={(e) => { setOther((a) => a.map((x, j) => (j === i ? e.target.value : x))); }}
-              onKeyDown={(e) => { if (e.key === "Enter" && ready) submit(collect()); }} />
+              onKeyDown={(e) => { if (e.key === "Enter" && ready && !busy) submit(collect()); }} />
           )}
         </div>
       ))}
