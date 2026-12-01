@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { api, Job } from "../api";
 import { go, useApp } from "../App";
 import { ago, dur, Empty, money, toastError } from "../ui";
-import { JobCard } from "./Agent";
+import { JobCard } from "./Transcript";
 
 export default function Jobs({ id }: { id?: string }) {
   const { jobs } = useApp();

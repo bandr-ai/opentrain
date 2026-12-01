@@ -1,5 +1,6 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useState } from "react";
-import { api, Board, events, Job, ModelRow, Session, Status } from "./api";
+import { api, Board, events, Job, ModelRow, Permission, Proposal, Question, ServerEvent, Session, Status } from "./api";
+import { useResource } from "./useResource";
 import Sidebar from "./pages/Sidebar";
 import Home from "./pages/Home";
 import ChatView from "./pages/ChatView";
@@ -47,6 +48,11 @@ type AppState = {
   artifacts: Artifact[] | null;
   /** Pages whose decision is still the person's to make (a plan to approve, a version to ship). */
   open: Artifact[];
+  /** What the agents are waiting on, across the project: questions, permission requests, proposed steps. */
+  asks: Asks;
+  reloadAsks: () => void;
+  /** Chats that wait on the person: a question, a permission request, a proposed step or a page decision. */
+  needsYou: Set<string>;
   sid: string | null;
   setSid: (s: string | null) => void;
   setDataset: (d: string) => void;
@@ -55,7 +61,11 @@ type AppState = {
   reloadSessions: () => void;
   reloadModels: () => void;
   reloadArtifacts: () => void;
+  /** Show a page as the server just returned it (after a decision), before the next load. */
+  savedArtifact: (a: Artifact) => void;
 };
+
+export type Asks = { questions: Question[]; permissions: Permission[]; proposals: Proposal[] };
 
 const Ctx = createContext<AppState>(null as unknown as AppState);
 export const useApp = () => useContext(Ctx);
@@ -77,7 +87,6 @@ export default function App() {
   const [models, setModels] = useState<ModelRow[]>([]);
   const [defaultModel, setDefaultModel] = useState("");
   const [jobs, setJobs] = useState<Job[]>([]);
-  const [artifacts, setArtifacts] = useState<Artifact[] | null>(null);
   const [menu, setMenu] = useState(false);
   const [connected, setConnected] = useState(true);
   const [authError, setAuthError] = useState(false);
@@ -140,9 +149,30 @@ export default function App() {
   const reloadJobs = useCallback(() => {
     api.get<Job[]>("/api/job").then(setJobs).catch(() => {});
   }, []);
-  const reloadArtifacts = useCallback(() => {
-    api.get<Artifact[]>("/api/artifacts").then(setArtifacts).catch(() => setArtifacts((a) => a ?? []));
-  }, []);
+  // Pages: the one poll for them (the server sends no event when one is made or decided), and again when a
+  // tool finishes, since that may have made one.
+  const arts = useResource<Artifact[]>("/api/artifacts", { events: madeAPage, poll: 5000 });
+  const artifacts = arts.data ?? (arts.error ? NO_ARTIFACTS : null);
+  const reloadArtifacts = arts.reload;
+  const { mutate: patchArtifacts } = arts;
+  const savedArtifact = useCallback((a: Artifact) => {
+    const { blocks: _blocks, ...row } = a;
+    patchArtifacts((list) => list.map((x) => (x.id === a.id ? { ...x, ...row } : x)));
+    reloadArtifacts();
+  }, [patchArtifacts, reloadArtifacts]);
+  // What waits on the person, loaded at start (so a reload still shows it) and again on each of its events.
+  const questions = useResource<Question[]>("/api/question", { events: (e) => e.type.startsWith("question.") });
+  const permissions = useResource<Permission[]>("/api/permission", { events: (e) => e.type.startsWith("permission.") });
+  const proposals = useResource<Proposal[]>("/api/proposal", { events: (e) => e.type.startsWith("proposal.") });
+  const asks = useMemo<Asks>(() => ({
+    questions: questions.data ?? [], permissions: permissions.data ?? [], proposals: proposals.data ?? [],
+  }), [questions.data, permissions.data, proposals.data]);
+  const reloadQuestions = questions.reload, reloadPermissions = permissions.reload, reloadProposals = proposals.reload;
+  const reloadAsks = useCallback(() => {
+    reloadQuestions();
+    reloadPermissions();
+    reloadProposals();
+  }, [reloadQuestions, reloadPermissions, reloadProposals]);
 
   useEffect(() => { reloadBoard(); }, [reloadBoard]);
 
@@ -151,7 +181,6 @@ export default function App() {
     reloadSessions();
     reloadModels();
     reloadJobs();
-    reloadArtifacts();
     events.start();
     const offc = events.onConnection((c) => {
       setConnected(c);
@@ -159,18 +188,16 @@ export default function App() {
         reloadStatus();
         reloadSessions();
         reloadJobs();
-        reloadArtifacts();
       }
     });
     return offc;
-  }, [reloadStatus, reloadSessions, reloadModels, reloadJobs, reloadArtifacts]);
+  }, [reloadStatus, reloadSessions, reloadModels, reloadJobs]);
 
   useEffect(() => {
     const st = throttle(reloadStatus, 1500);
     const bd = throttle(reloadBoard, 700);
     const ss = throttle(reloadSessions, 800);
     const js = throttle(reloadJobs, 500);
-    const ar = throttle(reloadArtifacts, 800);
     return events.on((e) => {
       if (e.type === "session.status") {
         setBusy((b) => {
@@ -183,16 +210,23 @@ export default function App() {
       if (e.type.startsWith("session.")) ss();
       if (e.type.startsWith("job.")) { js(); st(); bd(); }
       if (e.type.startsWith("proposal.")) bd();
-      if (e.type === "part.updated" && e.data?.tool?.state === "completed") { bd(); ar(); } // a tool may have changed data
-      if (e.type.startsWith("artifact.")) ar();
+      if (e.type === "part.updated" && e.data?.tool?.state === "completed") bd(); // a tool may have changed data
       if (e.type === "trainfile.created" || e.type.startsWith("approval.")) { st(); bd(); }
     });
-  }, [reloadStatus, reloadBoard, reloadSessions, reloadJobs, reloadArtifacts]);
+  }, [reloadStatus, reloadBoard, reloadSessions, reloadJobs]);
 
   const open = useMemo(() => openDecisions(artifacts), [artifacts]);
+  // Everything that waits on the person, in one place: a chat asking something, a page with a decision.
+  const needsYou = useMemo(() => new Set([
+    ...Object.entries(busy).filter(([, s]) => s === "waiting").map(([id]) => id),
+    ...asks.questions.map((q) => q.session_id),
+    ...asks.permissions.map((p) => p.session_id),
+    ...asks.proposals.map((p) => p.session_id),
+    ...open.map((a) => a.session_id || ""),
+  ]), [busy, asks, open]);
   const state = useMemo(
-    () => ({ status, board, sessions, busy, models, defaultModel, jobs, artifacts, open, sid, setSid, setDataset, reloadStatus, reloadBoard, reloadSessions, reloadModels, reloadArtifacts }),
-    [status, board, sessions, busy, models, defaultModel, jobs, artifacts, open, sid, setSid, setDataset, reloadStatus, reloadBoard, reloadSessions, reloadModels, reloadArtifacts],
+    () => ({ status, board, sessions, busy, models, defaultModel, jobs, artifacts, open, asks, reloadAsks, needsYou, sid, setSid, setDataset, reloadStatus, reloadBoard, reloadSessions, reloadModels, reloadArtifacts, savedArtifact }),
+    [status, board, sessions, busy, models, defaultModel, jobs, artifacts, open, asks, reloadAsks, needsYou, sid, setSid, setDataset, reloadStatus, reloadBoard, reloadSessions, reloadModels, reloadArtifacts, savedArtifact],
   );
 
   const stale = useStale();
@@ -212,9 +246,7 @@ export default function App() {
 
   const running = jobs.filter((j) => j.state === "running");
   const b = board?.budget;
-  // Everything that waits on the person, in one place: a chat asking a question, a page with a decision.
-  const waitingChats = Object.entries(busy).filter(([, s]) => s === "waiting").map(([id]) => id);
-  const needs = [...new Set([...waitingChats, ...open.map((a) => a.session_id || "")])];
+  const needs = [...needsYou];
   const needsHref = needs[0] ? `#/c/${encodeURIComponent(needs[0])}` : open[0] ? `#/a/${encodeURIComponent(open[0].id)}` : "#/";
 
   // What fills the main area. Nothing picked: home.
@@ -280,6 +312,12 @@ function useStale(): "restart" | "reload" | null {
   }, []);
   return stale;
 }
+
+const NO_ARTIFACTS: Artifact[] = [];
+
+/** A finished tool call may have made a page. */
+const madeAPage = (e: ServerEvent) =>
+  (e.type === "part.updated" && e.data?.tool?.state === "completed") || e.type.startsWith("artifact.");
 
 /** Pages with a decision nobody has made yet, newest first. */
 export function openDecisions(artifacts: Artifact[] | null): Artifact[] {

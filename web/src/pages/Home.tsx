@@ -2,7 +2,7 @@ import { useState } from "react";
 import { api, Board, Session } from "../api";
 import { go, useApp } from "../App";
 import { ago, money } from "../ui";
-import { Composer, fillComposer, send, useCommands } from "./Agent";
+import { Composer, fillComposer, send, useCommands } from "./Composer";
 import { RunningNow } from "./Live";
 
 // Home: where the app opens. One box to start a chat, one line on where things stand, your recent chats.
@@ -26,7 +26,7 @@ function statusLine(b: Board): string {
 }
 
 export default function Home() {
-  const { sessions, busy, reloadSessions, board, open } = useApp();
+  const { sessions, busy, reloadSessions, board, open, needsYou } = useApp();
   const commands = useCommands();
   const [model, setModel] = useState("");
   const chats = sessions.filter((s) => !s.parent_id).slice(0, 6);
@@ -60,7 +60,7 @@ export default function Home() {
           <div className="home-chats">
             {chats.map((s) => {
               const page = open.find((a) => a.session_id === s.id);
-              const st = page ? "waiting" : busy[s.id];
+              const st = needsYou.has(s.id) ? "waiting" : busy[s.id];
               return (
                 <a key={s.id} className={`home-chat ${st === "waiting" ? "needs" : ""}`} href={`#/c/${encodeURIComponent(s.id)}`}>
                   <span className="row"><span className={`dot ${st === "waiting" ? "waiting" : st && st !== "idle" ? "busy" : ""}`} />

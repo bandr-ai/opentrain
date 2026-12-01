@@ -46,7 +46,7 @@ export default function ChatView({ sid }: { sid: string }) {
             </button>
           ))}
         </div>
-        <div className="panel-body">{open === "live" ? <ChatLive sid={sid} /> : <Artifacts id={open} />}</div>
+        <div className="panel-body">{open === "live" ? <ChatLive sid={sid} /> : <Artifacts key={open} id={open} />}</div>
       </section>
     </div>
   );
