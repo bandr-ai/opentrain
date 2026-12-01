@@ -3,6 +3,7 @@ import { api, events, Job, Message, Permission, Proposal, Question } from "../ap
 import { useApp } from "../App";
 import { ago, money, pct, Progress, toastError } from "../ui";
 import { useResource } from "../useResource";
+import { JobLogFold, JobPhaseLine, useJobTail } from "./JobPhase";
 import { Artifact, decideArtifact } from "./Artifacts";
 import { describe } from "./Asks";
 import { Curve } from "./Board";
@@ -202,55 +203,30 @@ function headline(running: Job[], agent: string | undefined, waiting: number, st
 }
 
 function JobLive({ job }: { job: Job }) {
-  const elapsed = job.time?.started ? ((job.time.ended || Date.now() / 1000) - job.time.started) : null;
-  const tone = job.state === "running" ? "busy" : job.state === "succeeded" ? "good" : job.state === "failed" ? "bad" : "";
+  const { lines } = useJobTail(job);
+  const running = job.state === "running";
+  const tone = running ? "busy" : job.state === "succeeded" ? "good" : job.state === "failed" ? "bad" : "";
   return (
     <div className="now-job">
       <div className="row">
         <span className={`dot ${tone}`} />
-        <a className="grow" href={`#/jobs/${job.id}`}><b>{job.title}</b></a>
-        <span className="faint small">{job.state}{elapsed ? ` in ${Math.round(elapsed / 60)} min` : ""}</span>
+        <a className="grow" href={`#/jobs/${encodeURIComponent(job.id)}`}><b>{job.title}</b></a>
+        <span className="faint small">{running ? (job.progress != null ? pct(job.progress) : "running") : job.state}</span>
       </div>
-      {job.state === "running" && <Progress value={job.progress} />}
-      <div className="faint small">
-        {job.detail || job.kind}
-        {job.cost_usd ? `, ${money(job.cost_usd)} so far` : ""}{job.estimate_usd ? ` of about ${money(job.estimate_usd)}` : ""}
-        {job.loss != null ? `, loss ${job.loss.toFixed(3)}` : ""}{job.reward != null ? `, reward ${job.reward.toFixed(3)}` : ""}
-      </div>
-      {job.error && <pre className="err small">{job.error.slice(0, 300)}</pre>}
+      <JobPhaseLine job={job} lines={lines} />
+      {running && <Progress value={job.progress} />}
+      {(job.loss != null || job.reward != null) && (
+        <div className="faint small">
+          {job.loss != null ? `loss ${job.loss.toFixed(3)}` : ""}{job.loss != null && job.reward != null ? ", " : ""}
+          {job.reward != null ? `reward ${job.reward.toFixed(3)}` : ""}
+        </div>
+      )}
+      {job.error && job.state !== "succeeded" && <pre className="err small">{job.error.slice(0, 300)}</pre>}
       <div className="now-curves">
         {job.curve && job.curve.length > 1 && <figure><Curve run={{ id: job.id, title: job.title, state: job.state, curve: job.curve }} height={90} /><figcaption>loss</figcaption></figure>}
         {job.reward_curve && job.reward_curve.length > 1 && <figure><Curve run={{ id: job.id, title: job.title, state: job.state, curve: job.reward_curve }} height={90} /><figcaption>reward</figcaption></figure>}
       </div>
-      <JobTail job={job} />
+      <JobLogFold job={job} lines={lines} />
     </div>
   );
 }
-
-/** The job's newest log lines: open under a running job, refreshed while it runs; folded to the last few once it is done. */
-function JobTail({ job }: { job: Job }) {
-  const running = job.state === "running";
-  const logs = useResource<{ lines: string[] }>(`/api/job/${encodeURIComponent(job.id)}/logs?tail=5`, {
-    events: (e) => e.type.startsWith("job.") && e.data?.id === job.id,
-    poll: running ? 3000 : false,
-  });
-  const lines = logs.data?.lines ?? [];
-  const full = <a className="small" href={`#/jobs/${encodeURIComponent(job.id)}`}>Full log</a>;
-  if (running) {
-    return (
-      <div className="now-log">
-        <pre className="logs" aria-live="polite">{lines.length ? lines.join("\n") : logs.loading ? "…" : "No log lines yet."}</pre>
-        {full}
-      </div>
-    );
-  }
-  if (!lines.length) return null;
-  return (
-    <details className="now-log">
-      <summary className="faint small">Last log lines</summary>
-      <pre className="logs">{lines.slice(-3).join("\n")}</pre>
-      {full}
-    </details>
-  );
-}
-

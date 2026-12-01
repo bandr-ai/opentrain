@@ -1,9 +1,10 @@
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import { api, Job, Message, Part } from "../api";
 import { go } from "../App";
 import { dur, Icon, Markdown, money, pct, Progress, toastError } from "../ui";
 import { Curve } from "./Board";
 import { ArtifactInline, artifactIdOf } from "./Artifacts";
+import { JobLogFold, JobPhaseLine, useJobTail } from "./JobPhase";
 
 // The conversation as it reads: messages, the steps the agent took (folded once done), its jobs.
 
@@ -187,39 +188,31 @@ function ToolView({ tool }: { tool: NonNullable<Part["tool"]> }) {
   );
 }
 
-export function JobCard({ job }: { job: Job }) {
-  const [now, setNow] = useState(Date.now() / 1000);
-  useEffect(() => {
-    if (job.state !== "running") return;
-    const t = setInterval(() => setNow(Date.now() / 1000), 1000);
-    return () => clearInterval(t);
-  }, [job.state]);
-  const started = job.time?.started;
-  const ended = job.time?.ended;
+/** A job as a card. A running one says its phase (from its newest log lines), elapsed time and cost, with the raw
+ *  lines folded under it; pass `lines` when the caller already has the log (they are then not fetched or shown). */
+export function JobCard({ job, lines }: { job: Job; lines?: string[] }) {
+  const running = job.state === "running";
+  const tail = useJobTail(job, running && lines === undefined);
+  const shown = lines ?? tail.lines;
   const badge = { running: "accent", succeeded: "good", failed: "bad", cancelled: "" }[job.state];
   return (
     <div className="jobcard">
       <div className="top">
         <span className={`badge ${badge}`}>{job.kind}</span>
         <b className="grow">{job.title}</b>
-        {started && <span className="faint small">{dur((ended || now) - started)}</span>}
-        {job.state === "running" && (
+        {running && (
           <button className="btn ghost sm" onClick={() => api.post(`/api/job/${job.id}/cancel`).catch(toastError)}>cancel</button>
         )}
         <button className="btn ghost sm" onClick={() => go("jobs", job.id)}>log</button>
       </div>
-      {job.state === "running" && <Progress value={job.progress} />}
+      <JobPhaseLine job={job} lines={shown} />
+      {running && <Progress value={job.progress} />}
       {job.kind === "train" && (job.reward_curve?.length ?? 0) > 1 ? (
         <div className="curve-l"><span className="faint small">reward {job.reward != null ? pct(job.reward) : ""}</span>
           <Curve run={{ ...(job as any), curve: job.reward_curve }} height={56} /></div>
       ) : job.kind === "train" && (job.curve?.length ?? 0) > 1 && <Curve run={{ ...(job as any), curve: job.curve }} height={56} />}
-      <div className="small muted">
-        {job.state !== "running" && <span className={job.state === "succeeded" ? "ok" : "err"}>{job.state}. </span>}
-        {job.detail}
-        {job.cost_usd ? `, ${money(job.cost_usd)}` : ""}
-        {job.estimate_usd ? ` of ~${money(job.estimate_usd)}` : ""}
-        {job.error && job.state !== "succeeded" && <span className="err"> {job.error}</span>}
-      </div>
+      {job.error && job.state !== "succeeded" && <div className="small err">{job.error}</div>}
+      {running && lines === undefined && <JobLogFold job={job} lines={shown} full={false} />}
     </div>
   );
 }

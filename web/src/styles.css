@@ -884,3 +884,12 @@ body { background: var(--bg); }
 .plan-out.err { color: var(--bad); }
 .plan-go { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; padding-top: 10px; border-top: 1px solid var(--line); }
 .side-state.waiting { color: var(--warn); }
+
+/* a job in plain words: its phase, elapsed time and cost; raw log lines folded under it */
+.job-phase { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 14px; min-width: 0; }
+.job-phase-t { font-size: var(--fs-s); font-weight: 500; min-width: 0; overflow-wrap: anywhere; }
+.job-phase-meta { display: inline-flex; flex-wrap: wrap; gap: 2px 12px; color: var(--muted); font-variant-numeric: tabular-nums; }
+.job-log { display: flex; align-items: flex-start; gap: 12px; min-width: 0; }
+.job-log > details { flex: 1; min-width: 0; }
+.job-log > a { flex: none; line-height: 1.6; }
+.jobcard .job-log { margin-top: 2px; }
