@@ -45,6 +45,8 @@ type AppState = {
   defaultModel: string;
   jobs: Job[];
   artifacts: Artifact[] | null;
+  /** Pages whose decision is still the person's to make (a plan to approve, a version to ship). */
+  open: Artifact[];
   sid: string | null;
   setSid: (s: string | null) => void;
   setDataset: (d: string) => void;
@@ -187,9 +189,10 @@ export default function App() {
     });
   }, [reloadStatus, reloadBoard, reloadSessions, reloadJobs, reloadArtifacts]);
 
+  const open = useMemo(() => openDecisions(artifacts), [artifacts]);
   const state = useMemo(
-    () => ({ status, board, sessions, busy, models, defaultModel, jobs, artifacts, sid, setSid, setDataset, reloadStatus, reloadBoard, reloadSessions, reloadModels, reloadArtifacts }),
-    [status, board, sessions, busy, models, defaultModel, jobs, artifacts, sid, setSid, setDataset, reloadStatus, reloadBoard, reloadSessions, reloadModels, reloadArtifacts],
+    () => ({ status, board, sessions, busy, models, defaultModel, jobs, artifacts, open, sid, setSid, setDataset, reloadStatus, reloadBoard, reloadSessions, reloadModels, reloadArtifacts }),
+    [status, board, sessions, busy, models, defaultModel, jobs, artifacts, open, sid, setSid, setDataset, reloadStatus, reloadBoard, reloadSessions, reloadModels, reloadArtifacts],
   );
 
   const stale = useStale();
@@ -209,7 +212,10 @@ export default function App() {
 
   const running = jobs.filter((j) => j.state === "running");
   const b = board?.budget;
-  const waiting = Object.values(busy).some((s) => s === "waiting");
+  // Everything that waits on the person, in one place: a chat asking a question, a page with a decision.
+  const waitingChats = Object.entries(busy).filter(([, s]) => s === "waiting").map(([id]) => id);
+  const needs = [...new Set([...waitingChats, ...open.map((a) => a.session_id || "")])];
+  const needsHref = needs[0] ? `#/c/${encodeURIComponent(needs[0])}` : open[0] ? `#/a/${encodeURIComponent(open[0].id)}` : "#/";
 
   // What fills the main area. Nothing picked: home.
   let main: React.ReactNode;
@@ -235,7 +241,7 @@ export default function App() {
           {board?.dataset && <span className="ds" title="the dataset in focus">{board.dataset}</span>}
           <span className="grow" />
           {running.length > 0 && <a className="busy-t" href="#/jobs"><span className="dot busy" /> {running.length} running</a>}
-          {waiting && <span className="err"><span className="dot waiting" /> needs you</span>}
+          {needs.length > 0 && <a className="needs-t" href={needsHref} title={open.map((a) => a.decision?.question || a.title).join(" · ")}><span className="dot waiting" /> {needs.length > 1 ? `${needs.length} need you` : "needs you"}</a>}
           {b && <span className="budget" title={`${money(b.remaining_usd)} left of ${b.text}${b.reserved_usd ? `; ${money(b.reserved_usd)} held for running jobs until they report their real cost` : ""}`}>{money(b.spent_usd)} <span className="faint">spent</span>{b.reserved_usd ? <> <span className="faint">· {money(b.reserved_usd)} held</span></> : null}</span>}
           <span className={`conn ${connected ? "" : "off"}`} title={connected ? "connected" : "reconnecting…"}><i /></span>
         </header>
@@ -273,4 +279,9 @@ function useStale(): "restart" | "reload" | null {
     return () => clearInterval(t);
   }, []);
   return stale;
+}
+
+/** Pages with a decision nobody has made yet, newest first. */
+export function openDecisions(artifacts: Artifact[] | null): Artifact[] {
+  return (artifacts || []).filter((a) => a.decision && !a.decision.chosen);
 }

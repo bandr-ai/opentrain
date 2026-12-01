@@ -207,7 +207,7 @@ def list_all(state: Path) -> list[dict[str, Any]]:
         a = latest(state, d.name)
         if a:
             out.append({k: a.get(k) for k in ("id", "kind", "title", "summary", "version", "created", "source",
-                                               "links")} | {"decision": a.get("decision")})
+                                               "links", "session_id")} | {"decision": a.get("decision")})
     return sorted(out, key=lambda a: a["created"] or "", reverse=True)
 
 

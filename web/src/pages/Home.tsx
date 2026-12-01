@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { api, Board, Session } from "../api";
 import { go, useApp } from "../App";
-import { ago } from "../ui";
+import { ago, money } from "../ui";
 import { Composer, fillComposer, send, useCommands } from "./Agent";
 import { RunningNow } from "./Live";
 
@@ -26,7 +26,7 @@ function statusLine(b: Board): string {
 }
 
 export default function Home() {
-  const { sessions, busy, reloadSessions, board } = useApp();
+  const { sessions, busy, reloadSessions, board, open } = useApp();
   const commands = useCommands();
   const [model, setModel] = useState("");
   const chats = sessions.filter((s) => !s.parent_id).slice(0, 6);
@@ -59,12 +59,14 @@ export default function Home() {
           <h2>Recent chats</h2>
           <div className="home-chats">
             {chats.map((s) => {
-              const st = busy[s.id];
+              const page = open.find((a) => a.session_id === s.id);
+              const st = page ? "waiting" : busy[s.id];
               return (
-                <a key={s.id} className="home-chat" href={`#/c/${encodeURIComponent(s.id)}`}>
+                <a key={s.id} className={`home-chat ${st === "waiting" ? "needs" : ""}`} href={`#/c/${encodeURIComponent(s.id)}`}>
                   <span className="row"><span className={`dot ${st === "waiting" ? "waiting" : st && st !== "idle" ? "busy" : ""}`} />
                     <span className="faint small">{st === "waiting" ? "waiting for you" : st && st !== "idle" ? "working" : ago(s.time?.updated ?? s.time?.created)}</span></span>
                   <b>{s.title || "New chat"}</b>
+                  {page && <span className="small home-ask">{page.decision?.question}{page.decision?.approves?.cost_usd ? ` · about ${money(page.decision.approves.cost_usd)}` : ""}</span>}
                 </a>
               );
             })}

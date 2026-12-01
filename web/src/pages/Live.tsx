@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useState } from "react";
 import { api, events, Job, Message, Proposal, Question } from "../api";
 import { useApp } from "../App";
-import { ago, money, pct, Progress } from "../ui";
+import { ago, money, pct, Progress, toastError } from "../ui";
+import { Artifact, decideArtifact } from "./Artifacts";
 import { Curve } from "./Board";
 import { Scorecard } from "./Scorecard";
 
@@ -65,21 +66,23 @@ function useAsks(sid?: string) {
 
 /** One chat, live: the panel beside its conversation. */
 export function ChatLive({ sid }: { sid: string }) {
-  const { jobs, busy, board } = useApp();
+  const { jobs, busy, board, open, reloadArtifacts } = useApp();
   const steps = useSteps(sid);
   const asks = useAsks(sid);
+  const pages = open.filter((a) => a.session_id === sid);
   const mine = jobs.filter((j) => j.session_id === sid);
   const running = mine.filter((j) => j.state === "running");
   const done = mine.filter((j) => j.state !== "running").sort((a, b) => (b.time?.ended || 0) - (a.time?.ended || 0)).slice(0, 3);
-  const waiting = asks.q.length + asks.p.length;
+  const waiting = asks.q.length + asks.p.length + pages.length;
   const agent = busy[sid];
   return (
     <div className="now">
       <header className="now-head">
-        <h1>{headline(running, agent, waiting, steps)}</h1>
+        <h1>{headline(running, agent, waiting, steps, pages)}</h1>
         <p className="faint small">Live: this updates by itself while the chat works.</p>
       </header>
-      {waiting > 0 && <Needs asks={asks} />}
+      {board && <RunStrip board={board} waitingOnYou={waiting > 0} />}
+      {waiting > 0 && <Needs asks={asks} pages={pages} sid={sid} onDecided={reloadArtifacts} />}
       {(running.length > 0 || done.length > 0) && (
         <section className="now-card">
           <h2>{running.length ? "Running" : "Jobs from this chat"}</h2>
@@ -120,10 +123,47 @@ export function RunningNow() {
   );
 }
 
-function Needs({ asks }: { asks: { q: Question[]; p: Proposal[] } }) {
+/** Where the run stands, step by step, from the board: done (with its number), running, waiting on you, next. */
+function RunStrip({ board, waitingOnYou }: { board: NonNullable<ReturnType<typeof useApp>["board"]>; waitingOnYou: boolean }) {
+  const show = board.stages.filter((s) => s.key !== "goal" && s.key !== "grade");
+  return (
+    <ol className="run-strip" aria-label="Where the run stands">
+      {show.map((s) => {
+        const st = s.state === "running" ? "running" : s.state === "done" ? "done" : s.current && waitingOnYou ? "you" : s.current ? "next" : "later";
+        const label = { running: "running", done: "done", you: "waiting on you", next: "next", later: "" }[st];
+        return (
+          <li key={s.key} className={`run-step ${st}`}>
+            <b>{s.label}</b>
+            <span className="small">{st === "done" || st === "running" ? s.summary : label}</span>
+          </li>
+        );
+      })}
+    </ol>
+  );
+}
+
+function Needs({ asks, pages, sid, onDecided }: { asks: { q: Question[]; p: Proposal[] }; pages: Artifact[]; sid: string; onDecided: () => void }) {
+  const [busy, setBusy] = useState(false);
+  const pick = async (a: Artifact, o: string) => {
+    setBusy(true);
+    try { await decideArtifact(a.id, o, "", sid); onDecided(); } catch (e) { toastError(e); } finally { setBusy(false); }
+  };
   return (
     <section className="now-needs">
       <h2><span className="dot waiting" /> Waiting for you</h2>
+      {pages.map((a) => a.decision && (
+        <div key={a.id} className="now-need">
+          <b>{a.decision.question}</b>
+          <span className="faint small"> on <a href={`#/a/${encodeURIComponent(a.id)}`}>{a.title}</a></span>
+          <div className="row wrap" style={{ gap: 6, marginTop: 8 }}>
+            {a.decision.options.map((o, i) => (
+              <button key={o} disabled={busy} className={`btn sm ${i === 0 ? "primary" : ""}`} onClick={() => pick(a, o)}>
+                {i === 0 && a.decision?.approves?.cost_usd ? `${o} (about ${money(a.decision.approves.cost_usd)})` : o}
+              </button>
+            ))}
+          </div>
+        </div>
+      ))}
       {asks.q.map((q) => (
         <div key={q.id} className="now-need">
           <b>{q.questions.map((x) => x.question).join(" ")}</b>
@@ -133,7 +173,7 @@ function Needs({ asks }: { asks: { q: Question[]; p: Proposal[] } }) {
       {asks.p.map((p) => (
         <div key={p.id} className="now-need"><b>{p.title}</b><span className="faint small"> {money(p.cost_usd)}{p.minutes ? `, about ${p.minutes} min` : ""}</span></div>
       ))}
-      <p className="faint small">Answer it in the chat.</p>
+      {(asks.q.length > 0 || asks.p.length > 0) && <p className="faint small">Answer it in the chat.</p>}
     </section>
   );
 }
@@ -150,7 +190,8 @@ function deadlineText(deadline: number) {
   return s <= 0 ? "now" : s < 90 ? `in ${s}s` : `in ${Math.round(s / 60)} min`;
 }
 
-function headline(running: Job[], agent: string | undefined, waiting: number, steps: Step[]) {
+function headline(running: Job[], agent: string | undefined, waiting: number, steps: Step[], pages: Artifact[] = []) {
+  if (pages[0]?.decision) return `Waiting for you: ${pages[0].decision.question}`;
   if (waiting) return "Waiting for you: one answer and the work goes on";
   const j = running[0];
   if (j) return `${j.title}${j.progress != null ? `, ${pct(j.progress)}` : ""}${running.length > 1 ? ` (+${running.length - 1} more)` : ""}`;
