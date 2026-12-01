@@ -236,7 +236,35 @@ function JobLive({ job }: { job: Job }) {
         {job.curve && job.curve.length > 1 && <figure><Curve run={{ id: job.id, title: job.title, state: job.state, curve: job.curve }} height={90} /><figcaption>loss</figcaption></figure>}
         {job.reward_curve && job.reward_curve.length > 1 && <figure><Curve run={{ id: job.id, title: job.title, state: job.state, curve: job.reward_curve }} height={90} /><figcaption>reward</figcaption></figure>}
       </div>
+      <JobTail job={job} />
     </div>
+  );
+}
+
+/** The job's newest log lines: open under a running job, refreshed while it runs; folded to the last few once it is done. */
+function JobTail({ job }: { job: Job }) {
+  const running = job.state === "running";
+  const logs = useResource<{ lines: string[] }>(`/api/job/${encodeURIComponent(job.id)}/logs?tail=5`, {
+    events: (e) => e.type.startsWith("job.") && e.data?.id === job.id,
+    poll: running ? 3000 : false,
+  });
+  const lines = logs.data?.lines ?? [];
+  const full = <a className="small" href={`#/jobs/${encodeURIComponent(job.id)}`}>Full log</a>;
+  if (running) {
+    return (
+      <div className="now-log">
+        <pre className="logs" aria-live="polite">{lines.length ? lines.join("\n") : logs.loading ? "…" : "No log lines yet."}</pre>
+        {full}
+      </div>
+    );
+  }
+  if (!lines.length) return null;
+  return (
+    <details className="now-log">
+      <summary className="faint small">Last log lines</summary>
+      <pre className="logs">{lines.slice(-3).join("\n")}</pre>
+      {full}
+    </details>
   );
 }
 
