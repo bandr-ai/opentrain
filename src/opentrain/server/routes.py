@@ -389,3 +389,12 @@ async def plan_approve(request: web.Request):
         return ok(approve(p, request.match_info["sid"], [str(x) for x in b.get("skip") or []]))
     except PlanError as exc:
         raise ApiError(409, str(exc)) from None
+
+
+@routes.get("/api/plan")
+async def plans(request: web.Request):
+    """Every chat's plan, live, keyed by chat: what waits on the person shows wherever they are."""
+    from ..core.plan import show
+
+    p = project_of(request)
+    return ok({rec["session_id"]: show(p, rec["session_id"]) for rec in p.store.find("plan")})

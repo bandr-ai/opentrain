@@ -72,3 +72,16 @@ def test_changing_the_plan_needs_a_new_approval(tmp_path):
     plan.approve(p, "ses_a")
     plan.set_plan(p, "ses_a", "own-model", STEPS + [{"kind": "eval", "label": "Score again", "estimate_usd": 2}])
     assert plan.show(p, "ses_a")["approved"] is False
+
+
+def test_the_plan_routes_list_and_approve(live):
+    c = live.client(live.proj)
+    s = c.post("/api/session", {"title": "plan"})
+    project = live.hub.project(live.proj)
+    plan.set_plan(project, s["id"], "own-model", STEPS)
+    allp = c.get("/api/plan")
+    assert allp[s["id"]]["approved"] is False and len(allp[s["id"]]["steps"]) == 3
+    got = c.post(f"/api/session/{s['id']}/plan/approve", {"skip": ["s2"]})
+    assert got["approved"] and [x["state"] for x in got["steps"]] == ["ready", "skipped", "ready"]
+    c.delete(f"/api/session/{s['id']}")
+    assert c.get("/api/plan") == {}  # a deleted chat's plan goes with it

@@ -1,4 +1,4 @@
-import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
+import { createContext, useCallback, useContext, useEffect, useMemo, useState } from "react";
 import { api, Board, events, Job, ModelRow, Permission, Plan, Proposal, Question, ServerEvent, Session, Status } from "./api";
 import { useResource } from "./useResource";
 import Sidebar from "./pages/Sidebar";
@@ -365,43 +365,27 @@ export function openDecisions(artifacts: Artifact[] | null): Artifact[] {
 /** Page kinds from before plans were live data; their decisions are no longer asked. */
 export const PLAN_PAGES = new Set(["recipe_plan", "run_page"]);
 
-const PLAN_CHATS = 40;
 
-/** The plan of each recent chat: fetched once per chat, again on that chat's plan events and on reconnect. */
-function usePlans(sessions: Session[]) {
+/** Every chat's plan, from one call: loaded at start, again on any plan event and on reconnect. */
+function usePlans(_sessions: Session[]) {
   const [plans, setPlans] = useState<Record<string, Plan | null>>({});
-  const ids = useMemo(() => sessions.filter((s) => !s.parent_id).slice(0, PLAN_CHATS).map((s) => s.id).sort().join(" "), [sessions]);
-  const known = useRef(new Set<string>());
 
   useEffect(() => {
-    if (!ids) return;
-    const list = ids.split(" ");
     let alive = true;
-    const seen = known.current;
-    const inflight = new Set<string>();
-    const load = (sid: string) => {
-      seen.add(sid);
-      inflight.add(sid);
-      api.get<Plan | null>(`/api/session/${encodeURIComponent(sid)}/plan`).then(
-        (p) => { if (alive) setPlans((cur) => ({ ...cur, [sid]: p })); },
-        () => { seen.delete(sid); }, // tried again on the next change or reconnect
-      ).finally(() => inflight.delete(sid));
+    let pending = false;
+    const load = () => {
+      if (pending) return;
+      pending = true;
+      api.get<Record<string, Plan | null>>("/api/plan").then(
+        (all) => { if (alive) setPlans(all || {}); },
+        () => { /* kept as is; tried again on the next event or reconnect */ },
+      ).finally(() => { pending = false; });
     };
-    for (const sid of list) if (!seen.has(sid)) load(sid);
-    const off = events.on((e) => {
-      if (!e.type.startsWith("plan.")) return;
-      const sid = e.data?.session_id as string | undefined;
-      if (sid) { if (list.includes(sid)) load(sid); }
-      else list.forEach(load);
-    });
-    const offc = events.onConnection((up) => { if (up) list.forEach(load); });
-    return () => {
-      alive = false;
-      inflight.forEach((sid) => seen.delete(sid)); // dropped: the next run loads it again
-      off();
-      offc();
-    };
-  }, [ids]);
+    load();
+    const off = events.on((e) => { if (e.type.startsWith("plan.") || e.type === "session.deleted") load(); });
+    const offc = events.onConnection((up) => { if (up) load(); });
+    return () => { alive = false; off(); offc(); };
+  }, []);
 
   const savedPlan = useCallback((p: Plan) => setPlans((cur) => ({ ...cur, [p.session_id]: p })), []);
   return { plans, savedPlan };
