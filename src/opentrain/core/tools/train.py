@@ -1,6 +1,6 @@
 """Train tools: the typed actions that cost money, touch the evals, or change what is live.
 
-Each one goes through the server's enforcement in ``opentrain.mcp.Server`` (budget ledger, eval
+Each one goes through the server's enforcement in ``opentrain.service.RunService`` (budget ledger, eval
 cap, held-out isolation, the gate, the registry) under the session's own run in the run record.
 Work that takes minutes or hours (mining, sampling, scoring, training) starts a job and returns at
 once; the job reports back into the session when it ends.
@@ -20,7 +20,7 @@ from ..tool import Tool, ToolContext, ToolError, ToolResult, schema
 def _server(ctx: ToolContext, role: str = "trainer"):
     """The enforcement server for this session's run (opened on first use)."""
     from ... import trainfile
-    from ...mcp import Server
+    from ...service import RunService as Server
 
     s = ctx.project.session(ctx.session_id)
     root = ctx.project.session(s["parent_id"]) if s.get("parent_id") else s  # subagents share the parent's run
@@ -85,7 +85,7 @@ def plan_show(ctx: ToolContext) -> Any:
 
 def _refuse(fn):
     """Turn the enforcement server's refusals into ToolErrors the model reads."""
-    from ...mcp import ToolError as McpToolError
+    from ...service import ToolError as McpToolError
 
     def wrapped(*a, **kw):
         try:

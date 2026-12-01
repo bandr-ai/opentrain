@@ -20,8 +20,9 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--version", required=True)
     ap.add_argument("--run")
     a = ap.parse_args(argv)
-    from ..mcp import Server, ToolError
     from ..progress import reporting
+    from ..service import RunService as Server
+    from ..service import ToolError
 
     state = Path(a.state)
     try:

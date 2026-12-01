@@ -192,7 +192,7 @@ class Jobs:
 
     def refresh(self, job_id: str) -> bool:
         """Read a backend job's status once; settle and register the checkpoint when it ends."""
-        from ..mcp import Server
+        from ..service import RunService as Server
 
         j = self.get(job_id)
         if j["state"] in TERMINAL:

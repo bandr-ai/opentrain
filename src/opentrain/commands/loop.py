@@ -409,7 +409,7 @@ def cmd_skill_add(args) -> int:
 
 
 def cmd_mcp(args) -> int:
-    from ..mcp import Server
+    from ..service import RunService as Server
 
     Server(ensure(args.state), args.role, args.run).serve()
     return 0
