@@ -7,7 +7,8 @@
     "dev": "vite",
     "build": "tsc --noEmit && vite build",
     "typecheck": "tsc --noEmit",
-    "lint": "eslint ."
+    "lint": "eslint .",
+    "e2e": "node --test e2e/"
   },
   "dependencies": {
     "dompurify": "3.2.6",
@@ -23,6 +24,7 @@
     "eslint": "10.14.0",
     "eslint-plugin-react-hooks": "7.1.1",
     "globals": "17.14.0",
+    "playwright-core": "1.52.0",
     "typescript": "5.8.3",
     "typescript-eslint": "8.72.2",
     "vite": "6.3.5"

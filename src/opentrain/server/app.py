@@ -289,7 +289,9 @@ async def events(request: web.Request):
             except TimeoutError:
                 if q not in hub.subscribers:
                     break
-                await resp.write(b": heartbeat\n\n")
+                # a named event, not an SSE comment: browsers hide comments from the page, and the app needs
+                # to see the stream is alive to notice a connection that died without closing
+                await send({"type": "server.heartbeat", "data": {}, "time": time.time()})
                 continue
             if ev is None:  # server shutting down
                 break

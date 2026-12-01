@@ -61,3 +61,13 @@ jobs:
             echo "The committed web bundle is stale: run 'pnpm run build' in web/ and commit src/opentrain/web/app."
             exit 1
           fi
+      - uses: astral-sh/setup-uv@v5
+      - name: Browser tests (reload, two projects, reconnect, switching chats) against a real server
+        run: |
+          uv sync --extra dev
+          mkdir -p /tmp/ot-e2e/a /tmp/ot-e2e/b
+          OPENTRAIN_SERVICE_FILE=/tmp/ot-e2e/svc.json uv run opentrain serve --port 7499 --dir /tmp/ot-e2e/a &
+          for i in $(seq 1 30); do curl -sf http://127.0.0.1:7499/api/health && break; sleep 1; done
+          cd web
+          OT_E2E_URL=http://127.0.0.1:7499 OT_E2E_A=/tmp/ot-e2e/a OT_E2E_B=/tmp/ot-e2e/b \
+            CHROME=/usr/bin/google-chrome pnpm run e2e

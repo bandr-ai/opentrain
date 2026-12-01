@@ -209,12 +209,20 @@ def worker_main(argv: list[str], run: Callable[[JobStore, dict[str, Any]], None]
     job = json.loads(path.read_text())
     jid = job["job_id"]
     store.update(jid, state="running", pid=os.getpid())
+    # Every provider's job log opens and closes the same way, whatever the provider writes in between.
+    spec = job.get("spec") or {}
+    store.log(jid, f"started on {job.get('backend', '?')}: {spec.get('method', 'sft')} on {spec.get('base_model', '?')}")
     try:
         run(store, store.load(jid))
     except Exception as e:  # noqa: BLE001 - every failure must land in the job file, not just stderr
         store.log(jid, f"failed: {type(e).__name__}: {e}")
         store.update(jid, state="failed", detail=f"{type(e).__name__}: {e}")
         raise
+    end = store.load(jid)
+    cost = end.get("cost_usd")
+    store.log(jid, f"finished: {end.get('state', '?')}" + (f" · ${cost:.2f} so far by estimate" if
+                                                           isinstance(cost, (int, float)) else "")
+              + (f" · {end['detail']}" if end.get("detail") else ""))
     return 0
 
 

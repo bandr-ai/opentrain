@@ -358,12 +358,15 @@ class EventHub {
   connected = false;
   private connListeners = new Set<(c: boolean) => void>();
 
+  private lastSeen = 0;
+
   start() {
     if (this.source) return;
     const open = () => {
       const es = new EventSource(withDir("/api/event"), { withCredentials: true });
       this.source = es;
-      es.onopen = () => this.setConnected(true);
+      this.lastSeen = Date.now();
+      es.onopen = () => { this.lastSeen = Date.now(); this.setConnected(true); };
       es.onerror = () => {
         this.setConnected(false);
         if (es.readyState === EventSource.CLOSED) {
@@ -376,6 +379,17 @@ class EventHub {
       const forward = (m: MessageEvent) => this.dispatch(m.data);
       for (const t of KNOWN_TYPES) es.addEventListener(t, forward as EventListener);
     };
+    // A connection can die without closing (a network drop, a laptop asleep): the server sends a heartbeat
+    // every 15 s, so 40 s of silence, or the browser coming back online, means open a fresh stream. Going
+    // disconnected then connected makes every view reload what it shows.
+    const reopen = () => {
+      this.source?.close();
+      this.source = null;
+      this.setConnected(false);
+      open();
+    };
+    setInterval(() => { if (this.source && Date.now() - this.lastSeen > 40000) reopen(); }, 5000);
+    window.addEventListener("online", () => reopen());
     open();
   }
 
@@ -386,6 +400,7 @@ class EventHub {
   }
 
   private dispatch(raw: string) {
+    this.lastSeen = Date.now();
     try {
       const e = JSON.parse(raw) as ServerEvent;
       this.listeners.forEach((l) => l(e));
@@ -408,6 +423,7 @@ class EventHub {
 const KINDS = ["session", "message", "part", "inbox", "job", "todo", "approval", "question", "permission", "proposal", "artifact", "plan"];
 const KNOWN_TYPES = [
   "server.connected",
+  "server.heartbeat",
   "part.delta",
   "session.status",
   "trainfile.created",
