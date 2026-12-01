@@ -309,9 +309,14 @@ def cmd_web(a: argparse.Namespace) -> int:
 
     directory = Path(a.dir).resolve()
     c = _client(directory, a.server, a.password)
-    link = c.post("/api/pair")["url"] + "?next=" + urllib.parse.quote(f"/?directory={directory}")
-    base = link.split("/auth/", 1)[0]
-    print(f"OpenTrain: {link}\n(signs this browser in for 30 days; after that just open {base})")
+    page = f"/?directory={urllib.parse.quote(str(directory))}"
+    if c.get("/api/health").get("sign_in", True):  # shared or asked for: a one-time sign-in link
+        link = c.post("/api/pair")["url"] + "?next=" + urllib.parse.quote(f"/?directory={directory}")
+        base = link.split("/auth/", 1)[0]
+        print(f"OpenTrain: {link}\n(signs this browser in for 30 days; after that just open {base})")
+    else:  # on this machine alone: no sign-in, the address just works in any browser
+        link = c.url + page
+        print(f"OpenTrain: {link}")
     if not a.no_open:
         webbrowser.open(link)
     return 0

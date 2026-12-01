@@ -63,7 +63,8 @@ def test_event_stream_delivers_project_events(live):
     assert got[0]["type"] == "server.connected" and got[-1]["type"] == "session.created"
 
 
-def test_pairing_gives_a_cookie_once(live):
+def test_pairing_gives_a_cookie_once(live, monkeypatch):
+    monkeypatch.setenv("OPENTRAIN_SIGN_IN", "1")  # links only matter when sign-in is required
     c = live.client(live.proj)
     link = c.post("/api/pair")["url"]
     opener = urllib.request.build_opener(urllib.request.HTTPCookieProcessor())
@@ -81,8 +82,42 @@ def test_pairing_only_redirects_within_the_server(live):
     from opentrain.server.app import safe_next
 
     assert safe_next("/?directory=/x") == "/?directory=/x"
-    for bad in ("https://evil.example", "//evil.example/x", "/\\evil.example", "", None, "evil"):
-        assert safe_next(bad) == "/"
+    for bad in ("https://evil.example", "//evil.example/x", "/\\evil.example", "", None, "evil",
+                "/\t/evil.example", "/\n//evil.example", "/%09/evil.example", "/%2F%2Fevil.example",
+                "/%5Cevil.example", "/\r/evil.example"):
+        assert safe_next(bad) == "/", bad
+    assert safe_next("/?directory=/Users/a b/项目") == "/?directory=/Users/a b/项目"
+
+
+def test_on_this_machine_no_sign_in_is_needed_but_other_sites_are_refused(live):
+    # no credentials at all: the address just works
+    assert json.loads(urllib.request.urlopen(live.url + "/api/health").read())["sign_in"] is False
+    # a page on another site using the person's browser is refused
+    for headers in ({"Origin": "https://evil.example"}, {"Sec-Fetch-Site": "cross-site"}):
+        req = urllib.request.Request(live.url + "/api/session", headers=headers)
+        with pytest.raises(urllib.error.HTTPError) as e:
+            urllib.request.urlopen(req)
+        assert e.value.code == 403
+    # the app's own page is fine
+    ok = urllib.request.Request(live.url + "/api/health", headers={"Origin": live.url})
+    assert json.loads(urllib.request.urlopen(ok).read())["ok"]
+
+
+def test_sign_in_can_be_required_on_a_shared_machine(live, monkeypatch):
+    monkeypatch.setenv("OPENTRAIN_SIGN_IN", "1")
+    with pytest.raises(urllib.error.HTTPError) as e:
+        urllib.request.urlopen(live.url + "/api/session")
+    assert e.value.code == 401
+
+
+def test_a_url_encoded_project_header_is_decoded(live, tmp_path):
+    import urllib.parse
+
+    proj = tmp_path / "项目 x"
+    proj.mkdir()
+    req = urllib.request.Request(live.url + "/api/session",
+                                 headers={"X-OpenTrain-Directory": urllib.parse.quote(str(proj))})
+    assert json.loads(urllib.request.urlopen(req).read()) == []
 
 
 def test_registration_file_roundtrip(tmp_path, monkeypatch):
