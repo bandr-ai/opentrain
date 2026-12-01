@@ -86,15 +86,29 @@ def test_a_question_without_defaults_waits(live):
     assert "A: mine" in _tools(c, s["id"])[0]["output"]
 
 
-def test_an_unanswered_question_goes_on_with_the_recommendation(live, monkeypatch):
-    monkeypatch.setenv("OPENTRAIN_QUESTION_WINDOW", "5")
+def test_an_unanswered_safe_question_goes_on_with_the_recommendation(live, monkeypatch):
+    monkeypatch.setenv("OPENTRAIN_QUESTION_WINDOW", "1")
     c, s = _start(live, "a9", [[{"tool": "question", "input": {"questions": [
+        {"question": "Show the loss chart in steps or tokens?", "options": ["steps", "tokens"],
+         "recommended": "tokens", "auto_ok": True}]}}], ["ok"]])
+    q = _until(lambda: c.get("/api/question"))[0]
+    assert q["questions"][0]["recommended"] == "tokens" and q["time"]["deadline"] > q["time"]["created"]
+    t = _tools(c, s["id"])[0]
+    assert t["state"] == "completed" and "A: tokens" in t["output"] and "recommended answer was taken" in t["output"]
+    assert c.get("/api/question") == []
+
+
+def test_a_question_that_is_not_safe_to_default_waits_for_the_person(live, monkeypatch):
+    monkeypatch.setenv("OPENTRAIN_QUESTION_WINDOW", "0.5")
+    c, s = _start(live, "a9b", [[{"tool": "question", "input": {"questions": [
         {"question": "Which Modal account?", "options": ["mine", "shared"], "recommended": "shared"}]}}], ["ok"]])
     q = _until(lambda: c.get("/api/question"))[0]
-    assert q["questions"][0]["recommended"] == "shared" and q["time"]["deadline"] > q["time"]["created"]
+    assert "deadline" not in q["time"]
+    time.sleep(1.5)
+    assert [x["id"] for x in c.get("/api/question")] == [q["id"]]  # still waiting, nothing was picked
+    c.post(f"/api/session/{s['id']}/question/{q['id']}/reply", {"answers": [["mine"]]})
     t = _tools(c, s["id"])[0]
-    assert t["state"] == "completed" and "A: shared" in t["output"] and "recommended answer was taken" in t["output"]
-    assert c.get("/api/question") == []
+    assert t["state"] == "completed" and "A: mine" in t["output"]
 
 
 def test_a_recommendation_must_be_an_option(live):

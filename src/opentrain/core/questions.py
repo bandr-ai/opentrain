@@ -33,7 +33,7 @@ def _after_wait(project: Any, sid: str) -> None:
 def answer_window() -> float:
     """How long a question waits before the agent goes on with its recommendation (seconds)."""
     try:
-        return max(5.0, float(os.environ.get("OPENTRAIN_QUESTION_WINDOW", "600")))
+        return max(0.5, float(os.environ.get("OPENTRAIN_QUESTION_WINDOW", "600")))
     except ValueError:
         return 600.0
 
@@ -45,7 +45,6 @@ class Questions:
     def __init__(self, project: Any):
         self.project = project
         self.waiting: dict[str, asyncio.Future] = {}
-        self.timed_out: set[str] = set()
         for q in project.store.find("question"):  # questions orphaned by a restart
             if q.get("status") == "pending":
                 project.store.update("question", q["id"], {"status": "cancelled"})
@@ -73,10 +72,14 @@ class Questions:
         if meta.get("unattended"):  # nobody can answer: say so at once instead of waiting forever
             raise ToolError("unattended run: nobody can answer questions. If one option is clearly safe and "
                             "cheap, take it and say which and why; otherwise stop and say what you need.")
+        # Only a question whose recommended answer is safe to take with nobody there (no account, key, money,
+        # deletion or anything live) may time out to it; any other waits for the person, shown as "needs you".
+        auto = all(bool(q.get("auto_ok")) for q in questions if not q.get("default"))
         now, window = time.time(), answer_window()
         q = self.project.store.create("question", {
             "session_id": ctx.session_id, "message_id": ctx.message_id, "call_id": ctx.call_id,
-            "questions": open_, "status": "pending", "time": {"created": now, "deadline": now + window}})
+            "questions": open_, "status": "pending",
+            "time": {"created": now, **({"deadline": now + window} if auto else {})}})
         loop = asyncio.get_running_loop()
         fut = loop.create_future()
         self.waiting[q["id"]] = fut
@@ -84,11 +87,11 @@ class Questions:
                                                       "question_id": q["id"]}, durable=False)
         try:
             try:
-                answers = await asyncio.wait_for(asyncio.shield(fut), window)
+                answers = await (asyncio.wait_for(asyncio.shield(fut), window) if auto else fut)
             except asyncio.TimeoutError:
+                # replies run on this same event loop, so nothing can answer between here and the update
                 answers = [[o["recommended"]] for o in open_]
                 self.project.store.update("question", q["id"], {"status": "defaulted", "answers": answers})
-                self.timed_out.add(q["id"])
                 raise TimedOut(answers) from None
         except asyncio.CancelledError:
             self.project.store.update("question", q["id"], {"status": "cancelled"})

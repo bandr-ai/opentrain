@@ -356,14 +356,17 @@ def tools() -> list[Tool]:
              "cannot tell from what they said. Never ask what they already told you, what you can find out, what "
              "you can decide and undo, or anything about OpenTrain itself. A question given a default is decided by "
              "that default at once and never shown. Every other question names the option you recommend "
-             "(`recommended`); if the person does not answer within a few minutes it is taken and you go on. Keep "
+             "(`recommended`). Set `auto_ok` true only when going with it is safe if nobody is there (no account, "
+             "key, money, deletion or anything live): then it is taken after a few minutes without an answer. "
+             "Otherwise the question waits for the person. Keep "
              "the question one short sentence and each option a few words.",
              schema({"questions": {"type": "array", "items": {"type": "object", "properties": {
                  "question": {"type": "string"}, "options": {"type": "array", "items": {"type": "string"}},
                  "multiple": {"type": "boolean"},
                  "default": {"type": "string", "description": "one of options: decides it without asking"},
-                 "recommended": {"type": "string", "description": "one of options: what you would pick; taken if "
-                                                                  "nobody answers in time"}},
+                 "recommended": {"type": "string", "description": "one of options: what you would pick"},
+                 "auto_ok": {"type": "boolean", "description": "true: safe to take the recommendation if nobody "
+                                                               "answers in a few minutes"}},
                  "required": ["question", "options"]}}}, ["questions"]),
              _question),
         Tool("propose", "Propose the next step and wait for the user to approve, change or skip it. Use this for "
