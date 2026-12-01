@@ -41,11 +41,13 @@ untrained base. Optionally `sample_run` teacher `frontier` on the same 3: a pass
 
 ## 4. The plan (their one money stop)
 `plan_set` recipe `own-model`, one step per paid or long job, each with its estimate from
-`train_estimate`: `eval` "Score the base", `sample_frontier` "Claude solves training tasks" (free on
+`train_estimate`: `rewrite` "Clearer task instructions" first (commit messages are vague; this sends
+commit diffs to Claude, say so in its note), `eval` "Score the base", `sample_frontier` "Claude solves training tasks" (free on
 their login, but long: say so in its note), `train` "SFT", `sample_version` + `train` "Keep-what-passes
 round", `eval` "Score again". They drop what they don't want and approve once. Then `eval_request` the
 untrained base on the sealed tasks (the number training has to beat) and, if kept, `sample_run` the
-teacher on the training tasks. If they dropped the Claude step, SFT uses their trace examples alone:
+teacher on the training tasks. If the `rewrite` step is kept, run `tasks_rewrite` before anything is
+scored, so every model sees the same clearer instructions. If they dropped the Claude step, SFT uses their trace examples alone:
 say plainly how few there are before training.
 
 ## 5. SFT

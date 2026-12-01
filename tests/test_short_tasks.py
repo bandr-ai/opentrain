@@ -236,3 +236,34 @@ def test_box_code_never_sees_credentials(monkeypatch):
     env = box_env({"CI": "1"})
     assert "OPENAI_API_KEY" not in env and "GH_TOKEN" not in env and "MY_SERVICE_PASSWORD" not in env
     assert env["LANG"] == "en_US.UTF-8" and env["CI"] == "1" and "PATH" in env
+
+
+def _with_venv(repo):
+    import sys
+
+    (repo / ".venv" / "bin").mkdir(parents=True)
+    py = repo / ".venv" / "bin" / "python"
+    py.write_text(f'#!/bin/sh\nexec "{sys.executable}" "$@"\n')
+    py.chmod(0o755)
+    (repo / ".gitignore").write_text(".venv/\n")
+    git(repo, "add", ".gitignore")
+    git(repo, "commit", "-q", "-m", "ignore the venv", when=T0)
+
+
+def test_rewriting_changes_only_the_instruction_and_keeps_the_original(repo, tmp_path, monkeypatch):
+    import opentrain.history as history
+
+    _with_venv(repo)
+    _commit(repo, {"app.py": "def f():\n    return 2\n",
+                   "tests/test_app.py": "from app import f\n\ndef test_f():\n    assert f() == 2\n"},
+            "Make f return two because callers count from two", 1)
+    state = tmp_path / ".opentrain"
+    assert mine_history(state, [str(repo)], timeout=120)["accepted"] == 1
+    tid = Store(state).ids()[0]
+    before = (Store(state).folder(tid) / "instruction.md").read_text()
+    monkeypatch.setattr(history, "rewrite", lambda c, model: "Callers count from two: make f start there.")
+    r = history.rewrite_tasks(state)
+    folder = Store(state).folder(tid)
+    assert r["rewritten"] == 1 and (folder / "instruction.md").read_text().startswith("Callers count")
+    assert (folder / "instruction.original.md").read_text() == before
+    assert Store(state).get(tid).test_command  # tests untouched

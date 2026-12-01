@@ -188,6 +188,47 @@ def _set_instruction(state: Path, task_id: str, text: str) -> None:
             (store.folder(task_id) / "instruction.md").write_text(text)
 
 
+def rewrite_tasks(state: Path, task_ids: list[str] | None = None, model: str = "claude-code/sonnet",
+                  say=None) -> dict[str, Any]:
+    """Rewrite tasks made from commits into the request a person would have typed (the commit message
+    alone is often too vague: even a strong model then guesses at the change). Training and sealed tasks
+    alike, so the model is tested on the same kind of request it trains on; a sealed task's text goes only
+    to the rewriting call, never to the agent. Each task keeps its tests; only instruction.md changes, and
+    the old text is kept beside it."""
+    import json as _json
+
+    from .tasks import HeldoutStore, Store
+
+    done, failed = [], []
+    for store in (Store(state), HeldoutStore(state)):
+        for t in store:
+            if task_ids is not None and t.task_id not in task_ids:
+                continue
+            if not (t.source_session or "").startswith("commit-"):
+                continue
+            folder = store.folder(t.task_id)
+            msg = _git(t.repo, "log", "-1", "--format=%B", t.reference_commit).strip()
+            c = {"repo": t.repo, "commit": t.reference_commit, "message": msg}
+            try:
+                text = rewrite(c, model)
+            except Exception as exc:  # noqa: BLE001 - keep the old instruction, and say so
+                failed.append({"task_id": t.task_id, "error": f"{type(exc).__name__}: {str(exc)[:160]}"})
+                continue
+            if not text.strip():
+                continue
+            old = folder / "instruction.md"
+            (folder / "instruction.original.md").write_text(old.read_text())
+            old.write_text(text)
+            meta_p = folder / "meta.json"
+            meta = _json.loads(meta_p.read_text()) if meta_p.exists() else {}
+            meta["instruction_source"] = f"rewritten by {model}"
+            meta_p.write_text(_json.dumps(meta, indent=2))
+            done.append(t.task_id)
+            if say:
+                say(f"rewrote {t.task_id}")
+    return {"rewritten": len(done), "failed": failed, "ids": done}
+
+
 def mine_history(state: Path, repos: list[str], *, author: str | None = None, since: str | None = None,
                  limit: int = 60, timeout: float = 600, rewrite_with: str | None = None,
                  verifier: str = "tests", checks: list[str] | None = None, max_lines: int = MAX_LINES,

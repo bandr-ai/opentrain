@@ -249,6 +249,7 @@ def tasks_from_history(ctx, repos: list[str] | None = None, limit: int = 60, aut
 
     srv = _server(ctx)
     state, tf, run = ctx.project.state, srv.tf, srv.run
+    step = _rewrite_step(ctx) if rewrite else None
     if not repos:
         idx = _read_jsonl(_dir(ctx) / "index.jsonl")
         repos = [x["repo"] for x in idx if x.get("repo") and x.get("edits")]
@@ -278,8 +279,45 @@ def tasks_from_history(ctx, repos: list[str] | None = None, limit: int = 60, aut
         return (f"{r['accepted']} new short tasks from {r['tried']} commits in {', '.join(r['repos'])} "
                 f"(rejected: {top or 'none'}). Store: {r['train']} training, {r['heldout']} sealed.")
 
-    return _started(_jobs(ctx).start_local(ctx.session_id, "mine", f"tasks from {len(repos)} repos' history", work,
-                                           run_id=run.run_id, summarize=summary), "mining repo history")
+    job = _jobs(ctx).start_local(ctx.session_id, "mine", f"tasks from {len(repos)} repos' history", work,
+                                 run_id=run.run_id, summarize=summary)
+    if step:
+        from ..plan import link
+
+        link(ctx.project, ctx.session_id, step, job["id"])
+    return _started(job, "mining repo history")
+
+
+def _rewrite_step(ctx) -> str:
+    """Sending commit diffs to Claude is the person's call: it needs an approved "rewrite" step."""
+    from ..plan import PlanError, require
+
+    try:
+        return require(ctx.project, ctx.session_id, "rewrite")
+    except PlanError as exc:
+        raise ToolError(f"{exc}. Rewriting sends commit diffs to Claude: put a 'rewrite' step in the plan") \
+            from None
+
+
+def tasks_rewrite(ctx, task_ids: list[str] | None = None) -> ToolResult:
+    """Job: clearer instructions for tasks made from commits."""
+    step = _rewrite_step(ctx)
+    state = ctx.project.state
+
+    def work(job: JobContext) -> Any:
+        from ...history import rewrite_tasks
+
+        return rewrite_tasks(state, task_ids, say=job.log)
+
+    def summary(r: Any) -> str:
+        return (f"Rewrote {r['rewritten']} task instructions" + (f"; {len(r['failed'])} kept their commit message"
+                                                                 if r["failed"] else "") + ".")
+
+    job = _jobs(ctx).start_local(ctx.session_id, "rewrite", "rewrite task instructions", work, summarize=summary)
+    from ..plan import link
+
+    link(ctx.project, ctx.session_id, step, job["id"])
+    return _started(job, "rewriting task instructions")
 
 
 # ---------------------------------------------------------------------- public coding trajectories
@@ -485,6 +523,12 @@ def tools() -> list[Tool]:
           "the trained model's tool format. Fills in when the user's own traces are few; data_build includes them.",
           S({"dataset": {"type": "string"}, "limit": {"type": "integer"}}, ["dataset"]), coding_data_import,
           permission=lambda a: [("download", a.get("dataset") or "")]),
+        T("tasks_rewrite", "Job: rewrite the instructions of tasks made from commits into the request a person "
+          "would have typed, with claude-code/sonnet (the person's Claude login). Commit messages alone are often "
+          "too vague for any model. Sends each commit's diff to Claude, so it needs an approved 'rewrite' step in "
+          "the plan. All commit tasks by default (training and sealed alike, so tests match training; sealed text "
+          "goes only to that call, never to you); task_ids to limit it. Tests are unchanged.",
+          S({"task_ids": strs}), tasks_rewrite),
         T("tasks_from_history", "Job: short verified tasks from the repos' own commits: each commit that changed "
           "code and its tests, with an answer of at most max_lines (default 100) code lines in at most 4 files. The "
           "repo at the parent commit is the task; the commit's tests decide (reference passes, doing nothing fails). "
