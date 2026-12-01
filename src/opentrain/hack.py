@@ -23,20 +23,16 @@ import re
 from pathlib import Path
 from typing import Any
 
-from .traces import EDIT_KINDS, Trace
-
 # --------------------------------------------------------------------------- OpenTrain's own logs
-
-OWN_PROMPTS = ("You are grading one answer", "Commit message:", "Call the echo tool",
-               "Test of the question card", "Same test again:")
+from .own_logs import OWN_PROMPTS, own_prompt, own_tool  # noqa: E402,F401
+from .traces import EDIT_KINDS, Trace
 
 
 def is_opentrain(t: Trace) -> bool:
     """A log OpenTrain itself caused: a ``claude -p`` call or an agent chat run through OpenTrain."""
-    if any("opentrain" in u.name.lower() for u in t.tool_uses(main_only=False)):
+    if any(own_tool(u.name) for u in t.tool_uses(main_only=False)):
         return True
-    first = (t.prompts[0] if t.prompts else "").lstrip()
-    return first.startswith(OWN_PROMPTS)
+    return own_prompt(t.prompts[0] if t.prompts else "")
 
 
 # --------------------------------------------------------------------------- rewards (shipped as source)
@@ -243,7 +239,9 @@ def build(traces: list[Trace], test_share: float = 0.25) -> dict[str, Any]:
         tracks[k] = {"train": [row for _, rows in sessions[:cut] for row in rows], "test": test}
         first = sessions[cut][0] if cut < len(sessions) else None
         test_from[k] = first.started_at.isoformat() if first is not None and first.started_at else None
-    return {"tracks": tracks, "sessions": len(per), "test_sessions": len(per) - cut, "test_from": test_from,
+    # sessions that gave sealed rows, counted over both tracks (not the last track's cut alone)
+    sealed = {row["session"] for split in tracks.values() for row in split["test"]}
+    return {"tracks": tracks, "sessions": len(per), "test_sessions": len(sealed), "test_from": test_from,
             "opentrain_own_skipped": len(own)}
 
 

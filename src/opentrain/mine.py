@@ -176,15 +176,13 @@ def normalize_command(raw: str, cwd: str | None, bases: list[str]) -> str | None
 
 
 def _test_extras(repo: str, commit: str, pyproject: str) -> list[str]:
-    """The optional-dependency extras that bring pytest (``[project.optional-dependencies] dev = [pytest]``)."""
-    import tomllib
+    """The extras that bring pytest, read from ``pyproject`` as it stood at ``commit``."""
+    from .workspace import pytest_extras
 
     try:
-        doc = tomllib.loads(_git(repo, "show", f"{commit}:{pyproject}"))
-    except (MineError, ValueError):
+        return pytest_extras(_git(repo, "show", f"{commit}:{pyproject}"))
+    except MineError:
         return []
-    extras = (doc.get("project") or {}).get("optional-dependencies") or {}
-    return [k for k, deps in extras.items() if any(str(d).lower().startswith("pytest") for d in deps)]
 
 
 def _python_for(repo: str, sub: str, files: set[str], commit: str = "HEAD") -> str:

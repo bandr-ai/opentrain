@@ -172,11 +172,12 @@ def main_repos(paths: list[str], others: list[str] | None = None) -> list[str]:
     return [root for _, root in sorted(best.values(), reverse=True)]
 
 
-def _already_mined(state: Path, sha: str) -> bool:
+def _mined_commits(state: Path) -> set[str]:
+    """Every commit (first 12 characters) that is already a task, read once per mining run."""
     from .tasks import HeldoutStore, Store
 
-    sid = f"commit-{sha[:12]}"
-    return any(t.source_session == sid for store in (Store(state), HeldoutStore(state)) for t in store)
+    return {t.source_session[len("commit-"):] for store in (Store(state), HeldoutStore(state)) for t in store
+            if (t.source_session or "").startswith("commit-")}
 
 
 def _set_instruction(state: Path, task_id: str, text: str) -> None:
@@ -204,6 +205,7 @@ def mine_history(state: Path, repos: list[str], *, author: str | None = None, si
     rows: list[dict[str, Any]] = []
     skipped: Counter = Counter()
     todo: list[dict[str, Any]] = []
+    mined = _mined_commits(state)
     for repo in repos:
         if not Path(repo, ".git").exists():
             rows.append({"repo": repo, "outcome": "rejected", "reason": "not a git repo"})
@@ -214,7 +216,7 @@ def mine_history(state: Path, repos: list[str], *, author: str | None = None, si
             for c in found:
                 c["judged"] = True
         skipped.update(why)
-        fresh = [c for c in found if not _already_mined(state, c["commit"])]
+        fresh = [c for c in found if c["commit"][:12] not in mined]
         skipped["already a task"] += len(found) - len(fresh)
         todo += fresh
         if say:

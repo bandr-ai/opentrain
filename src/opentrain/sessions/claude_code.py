@@ -338,8 +338,6 @@ def load_all(root: Path = DEFAULT_ROOT) -> tuple[list[Session], list[tuple[str, 
 def _opentrain_own(s: Session) -> bool:
     """A log OpenTrain caused (its judge and commit-rewrite ``claude -p`` calls, its agent chats): not the
     person's work, though it lands in their Claude Code history."""
-    from ..hack import OWN_PROMPTS
+    from ..own_logs import own_prompt, own_tool
 
-    if (s.instruction or "").lstrip().startswith(OWN_PROMPTS):
-        return True
-    return any("opentrain" in (getattr(c, "name", "") or "").lower() for c in s.tool_calls)
+    return own_prompt(s.instruction) or any(own_tool(getattr(c, "name", "")) for c in s.tool_calls)

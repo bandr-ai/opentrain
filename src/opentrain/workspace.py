@@ -221,25 +221,42 @@ def prepare_env(repo: Path, ws: Path, timeout: float = 900) -> dict[str, str]:
     return done
 
 
-def _pytest_extras(pyproject: Path) -> list[str]:
-    """Optional-dependency extras that bring pytest (the dev group comes with ``uv sync`` already)."""
+def pytest_extras(pyproject_text: str) -> list[str]:
+    """The optional-dependency extras that bring pytest (``[project.optional-dependencies] dev = [pytest]``);
+    the dev dependency group comes with ``uv sync`` already."""
     import tomllib
 
     try:
-        doc = tomllib.loads(pyproject.read_text())
-    except (OSError, ValueError):
+        doc = tomllib.loads(pyproject_text)
+    except ValueError:
         return []
     extras = (doc.get("project") or {}).get("optional-dependencies") or {}
     return [k for k, deps in extras.items() if any(str(d).lower().startswith("pytest") for d in deps)]
+
+
+def _pytest_extras(pyproject: Path) -> list[str]:
+    try:
+        return pytest_extras(pyproject.read_text())
+    except OSError:
+        return []
 
 
 def node_cache(project: Path, lock: str, cmd: list[str], timeout: float) -> Path | None:
     """``node_modules`` installed once for this package.json + lockfile, kept in OpenTrain's cache."""
     key = hashlib.sha256((project / "package.json").read_bytes() + (project / lock).read_bytes()).hexdigest()[:16]
     home = ENV_CACHE / f"node-{key}"
-    with _env_locks.setdefault(key, threading.Lock()):
+    import fcntl
+
+    ENV_CACHE.mkdir(parents=True, exist_ok=True)
+    # one install per lockfile, across threads and processes; a failed one is remembered for an hour so
+    # each new box does not repeat a long failing install
+    with _env_locks.setdefault(key, threading.Lock()), open(ENV_CACHE / f"node-{key}.lock", "w") as lk:
+        fcntl.flock(lk, fcntl.LOCK_EX)
         if (home / ".ok").exists():
             return home / "node_modules"
+        failed = home / ".failed"
+        if failed.exists() and time.time() - failed.stat().st_mtime < 3600:
+            return None
         shutil.rmtree(home, ignore_errors=True)
         home.mkdir(parents=True)
         for f in ("package.json", lock, ".npmrc"):

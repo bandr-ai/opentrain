@@ -98,12 +98,17 @@ def shell_paths(trace: Trace) -> list[str]:
 
 
 _KNOWN: list[str] | None = None
+_KNOWN_AT = 0.0
 
 
 def known_repos() -> list[str]:
-    """Git repos in the usual places on this machine, for matching a deleted worktree to its main clone."""
-    global _KNOWN
-    if _KNOWN is None:
+    """Git repos in the usual places on this machine, for matching a deleted worktree to its main clone.
+    Looked up again after ten minutes, so a repo cloned while the server runs is found."""
+    global _KNOWN, _KNOWN_AT
+    import time
+
+    if _KNOWN is None or time.time() - _KNOWN_AT > 600:
+        _KNOWN_AT = time.time()
         from pathlib import Path
 
         from ..bench.gitstate import find_repos
