@@ -61,7 +61,7 @@ connect. The tiers, cheapest first:
 
 ## 5. One plan, one go-ahead
 
-Before anything is paid for, one `recipe_plan` page covers the whole run: the baselines below, the
+Before anything is paid for, one plan (`plan_set`) covers the whole run: the baselines below, the
 teacher passes, training and the re-score, with the total cost and time, and its `approves` (spend,
 upload, job.start; cost_usd the total). After "Run it", do steps 5 to 7 without asking again.
 

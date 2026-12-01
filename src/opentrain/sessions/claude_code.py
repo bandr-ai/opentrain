@@ -19,7 +19,7 @@ import json
 import os
 import re
 from collections.abc import Iterator
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 
 from .model import Interval, Session, TestRun, ToolCall
@@ -82,7 +82,7 @@ def _ts(record: dict) -> datetime | None:
         ts = datetime.fromisoformat(raw.replace("Z", "+00:00"))
     except ValueError:
         return None
-    return ts if ts.tzinfo else ts.replace(tzinfo=timezone.utc)
+    return ts if ts.tzinfo else ts.replace(tzinfo=UTC)
 
 
 def _content(record: dict) -> list[dict]:
@@ -328,6 +328,16 @@ def load_all(root: Path = DEFAULT_ROOT) -> tuple[list[Session], list[tuple[str, 
             continue
         if s is None:
             unreadable.append((str(path), "no timestamped conversation"))
+        elif _opentrain_own(s):
+            unreadable.append((str(path), "OpenTrain's own run"))
         else:
             sessions.append(s)
     return sessions, unreadable
+
+
+def _opentrain_own(s: Session) -> bool:
+    """A log OpenTrain caused (its judge and commit-rewrite ``claude -p`` calls, its agent chats): not the
+    person's work, though it lands in their Claude Code history."""
+    from ..own_logs import own_prompt, own_tool
+
+    return own_prompt(s.instruction) or any(own_tool(getattr(c, "name", "")) for c in s.tool_calls)

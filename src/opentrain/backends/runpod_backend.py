@@ -252,7 +252,7 @@ def wait_agent(pod: dict[str, Any], *, timeout: float = 1800, log=print, cancell
             last = str(e)[:120]
             code, info = _api("GET", f"/pods/{pod['id']}")
             if code == 404 or (info or {}).get("status") in ("TERMINATED", "ERROR", "EXITED"):
-                raise RunPodError(f"pod {pod['id']} stopped while starting: {(info or {}).get('status', code)}")
+                raise RunPodError(f"pod {pod['id']} stopped while starting: {(info or {}).get('status', code)}") from e
         if time.time() - said > 60:
             log(f"waiting for the pod: {last}")
             said = time.time()
@@ -430,6 +430,12 @@ def _alive(pod: dict[str, Any]) -> dict | None:
         return None
 
 
+def _extra(base: str) -> dict | None:
+    from ..models import request_extra
+
+    return request_extra(base) or None
+
+
 def endpoint(base: str, adapter: str | None = None, rank: int = 32) -> Endpoint:
     """The pod serving ``base`` (and ``adapter``), creating it or adding the adapter when needed."""
     from .modal_backend import serve_gpu
@@ -442,7 +448,8 @@ def endpoint(base: str, adapter: str | None = None, rank: int = 32) -> Endpoint:
         if adapter:
             want[adapter] = rank
         if health and set(want) <= set(health.get("serving") or []) and health.get("base") == base:
-            return Endpoint(base_url=cur["url"] + "/v1", model=adapter or "base", api_key_env=SERVE_KEY_ENV)
+            return Endpoint(base_url=cur["url"] + "/v1", model=adapter or "base", api_key_env=SERVE_KEY_ENV,
+                            extra=_extra(base))
         if not health:
             cur = create_pod(f"opentrain-serve-{base.split('/')[-1]}", serve_gpu(base))
             try:
@@ -458,7 +465,8 @@ def endpoint(base: str, adapter: str | None = None, rank: int = 32) -> Endpoint:
                 _agent(cur["url"], "POST", f"/adapter?name={name}", src.read_bytes(), timeout=95)
         _agent(cur["url"], "POST", "/serve", {"base": base, "adapters": want, **_serve_args(base)})
         _remember(base, cur, want)
-        return Endpoint(base_url=cur["url"] + "/v1", model=adapter or "base", api_key_env=SERVE_KEY_ENV)
+        return Endpoint(base_url=cur["url"] + "/v1", model=adapter or "base", api_key_env=SERVE_KEY_ENV,
+                            extra=_extra(base))
 
 
 def hourly(base: str) -> float:

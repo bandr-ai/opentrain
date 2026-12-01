@@ -15,8 +15,9 @@ import logging
 import threading
 import time
 import traceback
+from collections.abc import Callable
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any
 
 log = logging.getLogger("opentrain.jobs")
 
@@ -35,7 +36,7 @@ class JobCancelled(Exception):
 class JobContext:
     """Handed to a local job's function: report progress, write log lines, notice cancellation."""
 
-    def __init__(self, jobs: "Jobs", job_id: str):
+    def __init__(self, jobs: Jobs, job_id: str):
         self.jobs, self.job_id = jobs, job_id
         self.cancel_event = threading.Event()
 
@@ -50,6 +51,27 @@ class JobContext:
 
     def log(self, line: str) -> None:
         self.jobs.append_log(self.job_id, line)
+
+    def cost(self, usd: float, source: str = "estimate") -> None:
+        """What the job has spent so far, shown with the job, and where the figure comes from."""
+        self.jobs.store.update("job", self.job_id, {"cost_usd": round(float(usd), 4), "cost_source": source})
+
+    def note(self, **fields: Any) -> None:
+        """Extra facts on the job record (which model server it used, for its bill)."""
+        self.jobs.store.update("job", self.job_id, fields)
+
+    def meter(self, usd_per_second: float) -> Any:
+        """Keep the job's cost current while it runs: GPU time so far at ``usd_per_second``. Returns a
+        function that stops the meter."""
+        stop = threading.Event()
+        t0 = time.time()
+
+        def tick() -> None:
+            while not stop.wait(20):
+                self.cost(usd_per_second * (time.time() - t0))
+
+        threading.Thread(target=tick, daemon=True).start()
+        return stop.set
 
     def check(self) -> None:
         if self.cancel_event.is_set():
@@ -162,7 +184,7 @@ class Jobs:
         while not self._closed:
             try:
                 done = await asyncio.to_thread(self.refresh, job_id)
-            except Exception as exc:
+            except Exception as exc:  # noqa: BLE001 - a failed poll is retried on the next tick
                 log.warning("polling %s failed: %s", job_id, exc)
                 done = False
             if done:
@@ -171,7 +193,7 @@ class Jobs:
 
     def refresh(self, job_id: str) -> bool:
         """Read a backend job's status once; settle and register the checkpoint when it ends."""
-        from ..mcp import Server
+        from ..service import RunService as Server
 
         j = self.get(job_id)
         if j["state"] in TERMINAL:
@@ -251,7 +273,7 @@ class Jobs:
             return
         try:
             self.project.services["runner"].prompt(sid, "\n".join(lines), delivery="queue", synthetic=True)
-        except Exception as exc:  # the job result is recorded either way
+        except Exception as exc:  # noqa: BLE001 - the job result is recorded either way
             log.warning("could not notify session %s: %s", sid, exc)
 
     def close(self) -> None:

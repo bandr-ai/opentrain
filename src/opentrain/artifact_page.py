@@ -20,24 +20,24 @@ APP_ASSETS = Path(__file__).resolve().parent / "web" / "app" / "assets"
 # dark system setting, and for an explicit choice either way (the app passes ?theme=).
 CSS = """
 :root{
-  --bg:#fbfbf8;--ink:#1c1c1a;--muted:#5f5f58;--faint:#8d8d84;--line:#e4e4dd;--soft:#f3f3ee;--raised:#ffffff;
-  --good:#187a3c;--bad:#c42b2b;--warn:#9a5208;--info:#1f5fc4;
+  --bg:#fafaf8;--ink:#17181b;--muted:#55585e;--faint:#8a8d93;--line:#e1e1dc;--soft:#ecece8;--raised:#ffffff;
+  --good:#2b7a4b;--bad:#c0392b;--warn:#a8650a;--info:#2f6fb0;
   --good-bg:#e9f4ec;--bad-bg:#fbeceb;--warn-bg:#f9f0e4;--info-bg:#eaf0fa;
-  --c1:#2b64b0;--c2:#d0782a;--c3:#3a8a57;--c4:#8a58b4;--c5:#b8475d;
-  --display:"Science Gothic",ui-sans-serif,system-ui,-apple-system,"Segoe UI",sans-serif;
-  --text:ui-sans-serif,system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;
-  --mono:"JetBrains Mono","SF Mono",ui-monospace,Menlo,Consolas,monospace;
+  --c1:#b0730a;--c2:#2f6fb0;--c3:#2b7a4b;--c4:#7a5ea8;--c5:#c0392b;
+  --display:"IBM Plex Mono",ui-monospace,system-ui,-apple-system,"Segoe UI",sans-serif;
+  --text:"IBM Plex Sans",ui-sans-serif,system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;
+  --mono:"IBM Plex Mono","SF Mono",ui-monospace,Menlo,Consolas,monospace;
   color-scheme:light}
 @media (prefers-color-scheme:dark){:root:not([data-theme="light"]){
-  --bg:#101112;--ink:#e8e8e3;--muted:#a6a69f;--faint:#77776f;--line:#2a2b2e;--soft:#17181a;--raised:#17181a;
+  --bg:#16181c;--ink:#e8e6e1;--muted:#a7a9ad;--faint:#6f737a;--line:#2a2e35;--soft:#101215;--raised:#1c1f24;
   --good:#7fd88f;--bad:#ff8a80;--warn:#f0b45a;--info:#8ab4ff;
   --good-bg:#14261a;--bad-bg:#2c1716;--warn-bg:#2a2114;--info-bg:#152238;
-  --c1:#7aa7ec;--c2:#f0a35e;--c3:#79c993;--c4:#bd95e6;--c5:#ee8aa0;color-scheme:dark}}
+  --c1:#f2b33d;--c2:#8ab4e8;--c3:#7bc98f;--c4:#c3a6f0;--c5:#f0776c;color-scheme:dark}}
 :root[data-theme="dark"]{
-  --bg:#101112;--ink:#e8e8e3;--muted:#a6a69f;--faint:#77776f;--line:#2a2b2e;--soft:#17181a;--raised:#17181a;
+  --bg:#16181c;--ink:#e8e6e1;--muted:#a7a9ad;--faint:#6f737a;--line:#2a2e35;--soft:#101215;--raised:#1c1f24;
   --good:#7fd88f;--bad:#ff8a80;--warn:#f0b45a;--info:#8ab4ff;
   --good-bg:#14261a;--bad-bg:#2c1716;--warn-bg:#2a2114;--info-bg:#152238;
-  --c1:#7aa7ec;--c2:#f0a35e;--c3:#79c993;--c4:#bd95e6;--c5:#ee8aa0;color-scheme:dark}
+  --c1:#f2b33d;--c2:#8ab4e8;--c3:#7bc98f;--c4:#c3a6f0;--c5:#f0776c;color-scheme:dark}
 *{box-sizing:border-box}
 html{-webkit-text-size-adjust:100%}
 body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.6 var(--text)}
@@ -46,7 +46,7 @@ main{max-width:860px;margin:0 auto;padding-block:28px 56px;
   display:flex;flex-direction:column;gap:28px}
 .embed main{padding-block:8px 24px}
 header{display:flex;flex-direction:column;gap:8px}
-.eyebrow{font:600 11.5px/1 var(--text);letter-spacing:.08em;text-transform:uppercase;color:var(--faint)}
+.eyebrow{font:500 13px/1.2 var(--text);color:var(--muted)}
 h1{font:650 30px/1.15 var(--display);margin:0;text-wrap:balance;letter-spacing:-.01em}
 .lead{margin:0;color:var(--muted);font-size:16px;max-width:65ch}
 section{display:flex;flex-direction:column;gap:12px;min-width:0}
@@ -60,7 +60,7 @@ a{color:var(--info)}
 .stats{display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:1px;background:var(--line);
   border:1px solid var(--line);border-radius:10px;overflow:hidden}
 .stat{background:var(--raised);padding:14px 16px;display:flex;flex-direction:column;gap:4px;min-width:0}
-.stat .k{font:600 11.5px/1.2 var(--text);letter-spacing:.06em;text-transform:uppercase;color:var(--faint)}
+.stat .k{font:500 13px/1.2 var(--text);color:var(--muted)}
 .stat .v{font:650 28px/1.1 var(--display);font-variant-numeric:tabular-nums;letter-spacing:-.01em}
 .stat .n{font-size:13px;color:var(--muted);line-height:1.4}
 .t-good{color:var(--good)}.t-bad{color:var(--bad)}.t-warn{color:var(--warn)}.t-info{color:var(--info)}
@@ -83,7 +83,7 @@ figcaption{font-size:13px;color:var(--muted)}
 /* tables */
 .scroll{overflow-x:auto;border:1px solid var(--line);border-radius:10px}
 table{width:100%;border-collapse:collapse;font-size:13.5px}
-th{font:600 11.5px/1.2 var(--text);letter-spacing:.05em;text-transform:uppercase;color:var(--faint);text-align:left;
+th{font:600 13px/1.2 var(--text);color:var(--muted);text-align:left;
   padding:10px 12px;background:var(--soft);border-bottom:1px solid var(--line);white-space:nowrap}
 td{padding:9px 12px;border-bottom:1px solid var(--line);vertical-align:top}
 tr:last-child td{border-bottom:0}
@@ -94,7 +94,7 @@ td.r,th.r{text-align:right;font-variant-numeric:tabular-nums}
 /* side by side */
 .pair{display:grid;grid-template-columns:1fr 1fr;gap:12px}
 .pane{display:flex;flex-direction:column;gap:6px;min-width:0}
-.pane .k{font:600 11.5px/1.2 var(--text);letter-spacing:.06em;text-transform:uppercase;color:var(--faint)}
+.pane .k{font:500 13px/1.2 var(--text);color:var(--muted)}
 pre{margin:0;white-space:pre-wrap;word-break:break-word;font:12.5px/1.55 var(--mono);background:var(--soft);
   border:1px solid var(--line);border-radius:8px;padding:12px;max-height:420px;overflow:auto}
 /* callouts: the one thing that needs attention */
@@ -111,6 +111,22 @@ ul{margin:0;padding-left:20px;display:flex;flex-direction:column;gap:6px;max-wid
 .decision .opt.on{border-color:var(--ink);font-weight:600}
 .custom{min-width:0}
 footer{font-size:12.5px;color:var(--faint)}
+.flow{list-style:none;margin:0;padding:0;display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:10px;counter-reset:f}
+.fs{position:relative;display:flex;flex-direction:column;gap:4px;padding:12px 14px;border:1px solid var(--line);border-radius:10px;background:var(--raised);min-width:0}
+.fs b{font:600 14px/1.3 var(--display)}
+.fs-n{font:600 11px/1 var(--text);color:var(--faint)}
+.fs-note{font-size:13px;color:var(--muted);line-height:1.4}
+.fs-meta{margin-top:auto;padding-top:6px;font-size:12.5px;color:var(--ink);font-variant-numeric:tabular-nums}
+.fs.done{border-color:var(--good)}.fs.done .fs-n{color:var(--good)}
+.fs.running{border-color:var(--warn);box-shadow:0 0 0 1px var(--warn) inset}
+.fs.skip{opacity:.55}
+.funnel{display:grid;gap:10px}
+.fu-row{display:grid;grid-template-columns:minmax(120px,30%) 1fr auto;gap:4px 14px;align-items:center;font-size:14px}
+.fu-track{height:14px;background:var(--soft);border-radius:4px;overflow:hidden}
+.fu-fill{height:100%;background:var(--c1);border-radius:4px}
+.fu-v{font:650 15px/1 var(--display);font-variant-numeric:tabular-nums;text-align:right}
+.fu-note{grid-column:2/-1;font-size:12.5px;color:var(--muted);margin-top:-2px}
+.fu-row.zero .fu-v{color:var(--bad)}
 @media (max-width:640px){h1{font-size:25px}.pair{grid-template-columns:1fr}.bars{grid-template-columns:minmax(90px,38%) 1fr auto}}
 @media print{.scroll{overflow:visible}}
 """
@@ -350,6 +366,30 @@ def block(b: dict[str, Any]) -> str:
         return f'<section>{head}<div class="bars">{"".join(rows)}</div></section>'
     if t == "chart":
         return f"<section>{head}{chart_svg(b)}</section>"
+    if t == "flow":
+        steps = [x for x in b.get("steps") or [] if isinstance(x, dict)]
+        boxes = []
+        for i, st in enumerate(steps):
+            state = st.get("state") if st.get("state") in ("done", "running", "todo", "skip") else "todo"
+            meta = " · ".join(esc(st[k]) for k in ("cost", "time") if st.get(k))
+            boxes.append(
+                f'<li class="fs {state}"><span class="fs-n">{i + 1}</span><b>{esc(st.get("label"))}</b>'
+                + (f'<span class="fs-note">{inline(st["note"])}</span>' if st.get("note") else "")
+                + (f'<span class="fs-meta">{meta}</span>' if meta else "") + "</li>")
+        return f'<section>{head}<ol class="flow">{"".join(boxes)}</ol></section>'
+    if t == "funnel":
+        items = [x for x in b.get("items") or [] if isinstance(x, dict)]
+        top = max([_num(x.get("value")) or 0 for x in items] + [1])
+        rows = []
+        for x in items:
+            v = _num(x.get("value")) or 0
+            w = max(2.0, v / top * 100) if v else 0
+            rows.append(f'<div class="fu-row{" zero" if not v else ""}"><span class="fu-l">{esc(x.get("label"))}</span>'
+                        f'<div class="fu-track"><div class="fu-fill" style="width:{w:.1f}%"></div></div>'
+                        f'<span class="fu-v">{esc(x.get("value"))}</span>'
+                        + (f'<span class="fu-note">{inline(x["note"])}</span>' if x.get("note") else "") + "</div>")
+        return f'<section>{head}<div class="funnel">{"".join(rows)}</div></section>'
+
     if t == "table":
         cols = b.get("columns") or []
         rows = b.get("rows") or []
@@ -385,13 +425,33 @@ def block(b: dict[str, Any]) -> str:
     return ""
 
 
+LATIN = ("U+0000-00FF,U+0131,U+0152-0153,U+02BB-02BC,U+02C6,U+02DA,U+02DC,U+0304,U+0308,U+0329,U+2000-206F,"
+         "U+20AC,U+2122,U+2191,U+2193,U+2212,U+2215,U+FEFF,U+FFFD")
+LATIN_EXT = ("U+0100-02BA,U+02BD-02C5,U+02C7-02CC,U+02CE-02D7,U+02DD-02FF,U+0304,U+0308,U+0329,U+1D00-1DBF,U+1E00-1E9F,"
+             "U+1EF2-1EFF,U+2020,U+20A0-20AB,U+20AD-20C4,U+2113,U+2C60-2C7F,U+A720-A7FF")
+
+
 def _fonts() -> str:
-    """Science Gothic from the app's own files, when the page is shown inside the app."""
+    """OpenTrain's type (IBM Plex Mono for headings and numbers, Plex Sans for text) from the app's own files."""
     faces = []
-    for f in sorted(APP_ASSETS.glob("science-gothic-latin*.woff2")):
-        faces.append(f'@font-face{{font-family:"Science Gothic";font-weight:100 900;font-display:swap;'
-                     f'src:url("/assets/{f.name}") format("woff2")}}')
+    for f in sorted(APP_ASSETS.glob("plex-mono-*.woff2")):
+        w = f.name.split("-")[2]
+        faces.append(f'@font-face{{font-family:"IBM Plex Mono";font-weight:{w};font-display:swap;'
+                     f'src:url("/assets/{f.name}") format("woff2");unicode-range:{LATIN}}}')
+    for f in sorted(APP_ASSETS.glob("plex-sans-*.woff2")):
+        faces.append(f'@font-face{{font-family:"IBM Plex Sans";font-weight:400 700;font-display:swap;'
+                     f'src:url("/assets/{f.name}") format("woff2");unicode-range:{LATIN}}}')
     return "".join(faces)
+
+
+def _when(art: dict[str, Any]) -> str:
+    """'30 Nov 2026, 12:57' from the artifact's ISO time."""
+    from datetime import datetime
+    raw = str(art.get("created", ""))
+    try:
+        return datetime.fromisoformat(raw.replace("Z", "+00:00")).strftime("%-d %b %Y, %H:%M")
+    except ValueError:
+        return raw[:16].replace("T", " ")
 
 
 def page(art: dict[str, Any], *, embed: bool = False, theme: str | None = None) -> str:
@@ -403,8 +463,9 @@ def page(art: dict[str, Any], *, embed: bool = False, theme: str | None = None) 
         state = (f"<p>Decided: <b>{esc(d['chosen'])}</b>{(' · ' + esc(d['note'])) if d.get('note') else ''}</p>"
                  if d.get("chosen") else '<p class="lead" style="font-size:13.5px">Open it in OpenTrain to decide.</p>')
         dec = f'<div class="decision"><b>{esc(d["question"])}</b><div class="opts">{opts}</div>{state}</div>'
-    when = esc(str(art.get("created", ""))[:16].replace("T", " "))
-    head = (f'<header><span class="eyebrow">{esc(art["kind"].replace("_", " "))} · v{art["version"]} · {when}</span>'
+    kind = art["kind"].replace("_", " ").capitalize()
+    ver = f", version {art['version']}" if art["version"] > 1 else ""
+    head = (f'<header><span class="eyebrow">{esc(kind)}{ver}, {esc(_when(art))}</span>'
             f'<h1>{esc(art["title"])}</h1>' + (f'<p class="lead">{inline(art["summary"])}</p>' if art.get("summary") else "")
             + "</header>")
     links = ""

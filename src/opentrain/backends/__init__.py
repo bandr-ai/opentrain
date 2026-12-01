@@ -25,10 +25,11 @@ import os
 import subprocess
 import sys
 import uuid
+from collections.abc import Callable
 from dataclasses import asdict
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any
 
 from ..plugs import JobStatus, TrainerBackend, TrainSpec
 
@@ -36,7 +37,7 @@ _DONE = ("succeeded", "failed", "cancelled")
 
 
 def _now() -> str:
-    return datetime.now(timezone.utc).isoformat()
+    return datetime.now(UTC).isoformat()
 
 
 def missing_modules(*names: str) -> list[str]:
@@ -97,7 +98,7 @@ class JobStore:
         return self.root / f"{job_id}.cancel"
 
     def new(self, backend: str, spec: TrainSpec, **fields: Any) -> dict[str, Any]:
-        stamp = datetime.now(timezone.utc).strftime("%Y%m%d%H%M%S")
+        stamp = datetime.now(UTC).strftime("%Y%m%d%H%M%S")
         job = {
             "job_id": f"{backend}-{stamp}-{uuid.uuid4().hex[:6]}",
             "backend": backend,
@@ -208,12 +209,20 @@ def worker_main(argv: list[str], run: Callable[[JobStore, dict[str, Any]], None]
     job = json.loads(path.read_text())
     jid = job["job_id"]
     store.update(jid, state="running", pid=os.getpid())
+    # Every provider's job log opens and closes the same way, whatever the provider writes in between.
+    spec = job.get("spec") or {}
+    store.log(jid, f"started on {job.get('backend', '?')}: {spec.get('method', 'sft')} on {spec.get('base_model', '?')}")
     try:
         run(store, store.load(jid))
     except Exception as e:  # noqa: BLE001 - every failure must land in the job file, not just stderr
         store.log(jid, f"failed: {type(e).__name__}: {e}")
         store.update(jid, state="failed", detail=f"{type(e).__name__}: {e}")
         raise
+    end = store.load(jid)
+    cost = end.get("cost_usd")
+    store.log(jid, f"finished: {end.get('state', '?')}" + (f" · ${cost:.2f} so far by estimate" if
+                                                           isinstance(cost, (int, float)) else "")
+              + (f" · {end['detail']}" if end.get("detail") else ""))
     return 0
 
 

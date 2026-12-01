@@ -14,7 +14,7 @@ import json
 import os
 import threading
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -84,7 +84,7 @@ class Registry:
             serving=serving or {},
             scores=scores or {},
             decision=decision,
-            created_at=datetime.now(timezone.utc).isoformat(),
+            created_at=datetime.now(UTC).isoformat(),
         )
         data["versions"].append(v.__dict__)
         self._save(data)
@@ -93,7 +93,7 @@ class Registry:
     def _set_current(self, version: str | None, why: str) -> None:
         data = self._load()
         data["history"].append({"from": data["current"], "to": version, "why": why,
-                                "at": datetime.now(timezone.utc).isoformat()})
+                                "at": datetime.now(UTC).isoformat()})
         data["current"] = version
         self._save(data)
 

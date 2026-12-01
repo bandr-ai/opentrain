@@ -21,7 +21,7 @@ def test_run_prints_the_answer_and_tool_lines(live):
     assert "✓ status" in r.stderr
 
 
-def test_run_unattended_denies_asks(live):
+def test_run_unattended_denies_asks(live, asking):
     ScriptedProvider.register("cli2", [[{"tool": "shell", "input": {"command": "echo hi"}}], ["could not run it"]])
     r = _run(live, "run", "--model", "scripted/cli2", "run echo")
     assert r.returncode == 0

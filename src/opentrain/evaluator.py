@@ -15,7 +15,6 @@ Baselines (the base model, the frontier, each served endpoint) are stored under
 from __future__ import annotations
 
 import json
-import re
 import statistics
 import sys
 from dataclasses import asdict
@@ -56,6 +55,16 @@ def _why(task_id: str, error: str) -> str:
     return f"{task_id}: {msg}"
 
 
+def eval_workers() -> int:
+    """Sealed tasks scored at once (``OPENTRAIN_EVAL_WORKERS``, default 6): each runs in its own box."""
+    import os
+
+    try:
+        return max(1, int(os.environ.get("OPENTRAIN_EVAL_WORKERS", "6")))
+    except ValueError:
+        return 6
+
+
 def summarise(scores: list[Score]) -> dict[str, Any]:
     """Pass rate, and median seconds over passing tasks (a fast failure is not speed)."""
     passed = [s for s in scores if s.passed]
@@ -66,16 +75,36 @@ def summarise(scores: list[Score]) -> dict[str, Any]:
 
 
 class Evaluator:
-    def __init__(self, state: Path, cap: int, *, timeout: float = 900, test_timeout: float = 900):
+    def __init__(self, state: Path, cap: int, *, timeout: float = 900, test_timeout: float = 900,
+                 workers: int | None = None):
         self.state = state
+        self.workers = workers or eval_workers()
         self.cap = cap
         self.heldout = HeldoutStore(state)
         self.timeout, self.test_timeout = timeout, test_timeout
 
     def _score_all(self, runner: AgentRunner) -> list[Score]:
+        import threading
+        from concurrent.futures import ThreadPoolExecutor
+
+        from .progress import carry, say
+        from .sample import describe
+
+        tasks = list(self.heldout)
+        say(f"scoring {runner.name} on {len(tasks)} sealed tasks, {max(1, min(self.workers, len(tasks) or 1))} at a time")
+        done, lock = [0], threading.Lock()
+
+        def one(t):
+            att = attempt_task(t, runner, timeout=self.timeout, test_timeout=self.test_timeout)
+            with lock:  # how it went, never what the task or the answer said
+                done[0] += 1
+                say(f"[{done[0]}/{len(tasks)}] sealed task {done[0]}: {describe(att).split(': ')[0]}")
+            return att
+
+        with ThreadPoolExecutor(max_workers=max(1, min(self.workers, len(tasks) or 1))) as pool:
+            atts = list(pool.map(carry(one), tasks))
         scores, errors = [], 0
-        for task in self.heldout:
-            att = attempt_task(task, runner, timeout=self.timeout, test_timeout=self.test_timeout)
+        for task, att in zip(tasks, atts):
             if att.error and not att.passed:
                 print(_why(task.task_id, att.error), file=sys.stderr, flush=True)
             errors += infra_error(att.error) and not att.passed
@@ -106,10 +135,12 @@ class Evaluator:
     # ------------------------------------------------------------ baselines
 
     def _scores_path(self, name: str) -> Path:
-        safe = re.sub(r"[^A-Za-z0-9._@+-]", "_", name).lstrip(".")
-        if not safe:
-            raise ValueError(f"bad baseline name {name!r}")
-        return self.heldout.root / "scores" / f"{safe}.json"
+        from .scores import file_stem
+
+        try:
+            return self.heldout.root / "scores" / f"{file_stem(name)}.json"
+        except ValueError:
+            raise ValueError(f"bad baseline name {name!r}") from None
 
     def baseline(self, runner: AgentRunner, name: str) -> list[Score]:
         """Score a reference model (base, frontier, an endpoint) and keep it for the gate to compare against.

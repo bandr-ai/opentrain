@@ -126,20 +126,39 @@ def strip_timing(message: dict[str, Any]) -> dict[str, Any]:
     return {k: v for k, v in message.items() if k != "seconds"}
 
 
+OUT_OF_TOKENS_RETRIES = 2
+"""Turns in a row that may hit the token cap before acting; each gets one nudge to act, then the attempt
+ends as ``out_of_tokens`` instead of being mistaken for a finished one."""
+NUDGE = ("Your last turn ran out of tokens before you acted. Do not think at length: call one tool now "
+         "(or finish if the change is done).")
+
+
+def turn_tokens() -> int:
+    """Most tokens one model turn may produce (``OPENTRAIN_TURN_TOKENS``, default 8192)."""
+    try:
+        return max(256, int(os.environ.get("OPENTRAIN_TURN_TOKENS", "8192")))
+    except ValueError:
+        return 8192
+
+
 class DirectRunner:
     """Runs one model through the tool loop on one task. Does not verify (see ``AgentRunner``)."""
 
     def __init__(self, endpoint: Endpoint, max_steps: int = 60, *, name: str | None = None,
-                 temperature: float | None = 0.0, max_tokens: int | None = 4096, bash_timeout: float = 120,
+                 temperature: float | None = 0.0, max_tokens: int | None = None, bash_timeout: float = 120,
                  request_timeout: float = 300, retries: int = 5, backoff: float = 1.0,
                  usd_per_mtok_in: float = 0.0, usd_per_mtok_out: float = 0.0):
         self.endpoint = endpoint
         self.max_steps = max_steps
         self.name = name or f"direct:{endpoint.model}"
-        self.temperature, self.max_tokens = temperature, max_tokens
+        self.temperature = temperature
+        self.max_tokens = max_tokens if max_tokens is not None else turn_tokens()
         self.bash_timeout, self.request_timeout = bash_timeout, request_timeout
         self.retries, self.backoff = retries, backoff
         self.usd_per_mtok_in, self.usd_per_mtok_out = usd_per_mtok_in, usd_per_mtok_out
+        import threading
+
+        self.abort = threading.Event()
 
     # ------------------------------------------------------------ the model call
 
@@ -158,6 +177,7 @@ class DirectRunner:
             body["temperature"] = self.temperature
         if self.max_tokens is not None:
             body["max_tokens"] = self.max_tokens
+        body.update(self.endpoint.extra or {})
         url = self.endpoint.base_url.rstrip("/") + "/chat/completions"
         data = json.dumps(body).encode()
         last = ""
@@ -186,7 +206,7 @@ class DirectRunner:
     # ------------------------------------------------------------ tools
 
     def _bash(self, workspace: Path, command: str, timeout: float) -> str:
-        env = dict(os.environ)
+        env = ws_mod.box_env()  # no credentials in the agent's shell
         if self.endpoint.api_key_env:
             env.pop(self.endpoint.api_key_env, None)  # the agent's shell never sees the model key
         from ..core.sandbox import wrap
@@ -251,13 +271,20 @@ class DirectRunner:
         deadline = start + timeout
         messages: list[dict[str, Any]] = [{"role": "system", "content": SYSTEM_PROMPT},
                                           {"role": "user", "content": instruction}]
-        out = Attempt(task_id=task_id, model=self.name, passed=None, seconds=0.0, messages=messages)
+        out = Attempt(task_id=task_id, model=self.name, passed=None, seconds=0.0, messages=messages,
+                      settings={"max_tokens": self.max_tokens, "temperature": self.temperature,
+                                **({"request": self.endpoint.extra} if self.endpoint.extra else {})})
         finished = False
+        truncated = 0
         try:
             for _ in range(self.max_steps):
+                if self.abort.is_set():  # the job was cancelled: stop at the next step
+                    out.error, out.end_reason = "cancelled", "cancelled"
+                    break
                 left = deadline - time.monotonic()
                 if left <= 0:
                     out.error = f"timed out after {timeout:.0f}s"
+                    out.end_reason = "timed_out"
                     break
                 t0 = time.monotonic()
                 resp = self.complete(messages, left)
@@ -270,6 +297,7 @@ class DirectRunner:
                 if not choices:
                     raise ModelError(f"no choices in the response: {json.dumps(resp)[:300]}")
                 msg = choices[0].get("message") or {}
+                why = choices[0].get("finish_reason")
                 calls = [{"id": c.get("id") or f"call_{uuid.uuid4().hex[:12]}", "type": "function",
                           "function": {"name": (c.get("function") or {}).get("name", ""),
                                        "arguments": (c.get("function") or {}).get("arguments") or "{}"}}
@@ -279,9 +307,23 @@ class DirectRunner:
                     assistant["tool_calls"] = calls
                 assistant["seconds"] = round(model_secs, 3)
                 messages.append(assistant)
-                if not calls:  # the model stopped talking to tools: it considers itself done
+                if not calls:
+                    if why == "length" or not (msg.get("content") or "").strip():
+                        # The turn hit the token cap (often while thinking) or came back empty: the model has
+                        # not decided it is done. Nudge it to act; give up after a few such turns in a row.
+                        truncated += 1
+                        if truncated > OUT_OF_TOKENS_RETRIES:
+                            out.end_reason = "out_of_tokens"
+                            out.error = (f"stopped: {truncated} turns in a row ran out of tokens "
+                                         f"({self.max_tokens} per turn) before calling a tool")
+                            break
+                        messages.append({"role": "user", "content": NUDGE})
+                        continue
+                    # the model answered in words without a tool call: it considers itself done
                     finished = True
+                    out.end_reason = "stopped"
                     break
+                truncated = 0
                 for call in calls:
                     fn = call["function"]
                     t1 = time.monotonic()
@@ -299,11 +341,14 @@ class DirectRunner:
                                      "seconds": round(time.monotonic() - t1, 3)})
                     finished = finished or fn["name"] == "finish"
                 if finished:
+                    out.end_reason = "finished"
                     break
             else:
                 out.error = f"stopped after {self.max_steps} steps without finishing"
+                out.end_reason = "max_steps"
         except ModelError as exc:
             out.error = f"model call failed: {exc}"
+            out.end_reason = "model_error"
         out.model_seconds = round(out.model_seconds, 3)
         out.cost_usd = round(out.tokens_in * self.usd_per_mtok_in / 1e6 + out.tokens_out * self.usd_per_mtok_out / 1e6,
                              6)

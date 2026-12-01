@@ -1,0 +1,139 @@
+"""Codex as the engine, under the user's own ChatGPT login (``codex/<model>``).
+
+The same shape as ``claude-code``: each turn runs the user's installed Codex CLI once (``codex exec
+--json``), with OpenTrain's tools served to it by the MCP bridge, so every OpenTrain tool call comes back
+to this server where it is recorded, budgeted and checked like any other. The conversation continues
+across turns with ``codex exec resume <thread>``. No token is read or reused: Codex signs in itself
+(``codex login``, with ChatGPT or an API key), exactly as when the person runs it.
+
+Codex always has its own shell. The whole Codex process therefore runs inside OpenTrain's sandbox
+(``core.sandbox``), the one the agent's own shell uses: whatever Codex runs cannot read the sealed
+held-out tasks, the event log or OpenTrain's saved credentials. Codex's own sandbox and approvals are
+off (nothing ever stops to ask), and its user config, hooks and plugins are not loaded.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import os
+import shutil
+from typing import TYPE_CHECKING, Any
+
+from .. import llm
+from ..context import system_prompt
+from .claude_code import INIT_NOTE, ClaudeCodeProvider, runner_now
+
+if TYPE_CHECKING:
+    from ..runner import Runner, Turn
+
+
+def codex_path() -> str | None:
+    """The user's Codex CLI: on PATH, or where npm puts it in ~/.local/node."""
+    found = shutil.which("codex")
+    if found:
+        return found
+    for cand in ("~/.local/node/bin/codex", "~/.npm-global/bin/codex", "/opt/homebrew/bin/codex"):
+        p = os.path.expanduser(cand)
+        if os.path.isfile(p) and os.access(p, os.X_OK):
+            return p
+    return None
+
+
+def signed_in() -> str | None:
+    """How Codex is signed in ("chatgpt" or "api key"), or None. Reads only the login mode, never a token."""
+    home = os.environ.get("CODEX_HOME") or os.path.expanduser("~/.codex")
+    try:
+        with open(os.path.join(home, "auth.json")) as f:
+            mode = (json.load(f) or {}).get("auth_mode")
+    except (OSError, ValueError):
+        return "api key" if os.environ.get("OPENAI_API_KEY") else None
+    return {"chatgpt": "chatgpt", "apikey": "api key", "api_key": "api key"}.get(str(mode), str(mode) if mode else None)
+
+
+class CodexProvider(ClaudeCodeProvider):
+    id = "codex"
+    kind = "agent"
+
+    def argv(self, runner: Runner, sid: str, agent: Any, prompt: str, thread: str | None) -> list[str]:
+        from ...runtime.headless import _codex_mcp_overrides
+        from ..sandbox import wrap
+
+        mcp = self._mcp_config(runner, sid, agent)
+        exe = codex_path() or "codex"
+        head = [exe, "exec"] + (["resume", thread] if thread else [])
+        argv = [*head, "--json", "--skip-git-repo-check", "--ignore-user-config",
+                "--dangerously-bypass-approvals-and-sandbox",  # OpenTrain's sandbox is around the whole process
+                "-c", "approval_policy=\"never\"", *_codex_mcp_overrides(mcp)]
+        if not thread:
+            argv += ["-C", str(runner.project.directory)]
+        if self.model not in ("default", ""):
+            argv += ["-m", self.model]
+        argv.append(prompt if not prompt.startswith("-") else " " + prompt)
+        return wrap(argv)
+
+    async def run_turn(self, runner: Runner, turn: Turn, agent: Any, ref: str) -> None:
+        store, sid = runner.store, turn.session_id
+        session = runner.project.session(sid)
+        meta = session.get("metadata") or {}
+        thread = meta.get("codex_thread")
+        seen = set(meta.get("codex_seen") or [])
+        prompt, ids = self._prompt(runner, sid, seen)
+        if not thread:  # Codex has no system-prompt flag: the agent's instructions open the first turn
+            prompt = f"{system_prompt(runner.project, agent, [INIT_NOTE])}\n\n---\n\n{prompt}"
+        msg = store.create("message", {"session_id": sid, "role": "assistant", "agent": agent.name, "model": ref,
+                                       "time": {"created": runner_now()}, "tokens": {"input": 0, "output": 0},
+                                       "cost": 0.0})
+        turn.message_id = msg["id"]
+        env = {**os.environ, "MCP_TOOL_TIMEOUT": str(24 * 3600 * 1000)}
+        proc = await asyncio.create_subprocess_exec(*self.argv(runner, sid, agent, prompt, thread),
+                                                    cwd=str(runner.project.directory), env=env,
+                                                    stdin=asyncio.subprocess.DEVNULL, stdout=asyncio.subprocess.PIPE,
+                                                    stderr=asyncio.subprocess.PIPE, limit=64 * 1024 * 1024)
+        turn.process = proc
+        usage, finish, error = llm.Usage(), "stop", None
+        billing = "subscription" if signed_in() == "chatgpt" else "api"
+        try:
+            assert proc.stdout is not None
+            async for raw in proc.stdout:
+                try:
+                    ev = json.loads(raw)
+                except ValueError:
+                    continue
+                t = ev.get("type")
+                item = ev.get("item") or {}
+                if t == "thread.started" and ev.get("thread_id"):
+                    thread = ev["thread_id"]
+                elif t == "item.completed" and item.get("type") == "agent_message":
+                    runner._text(turn, (item.get("text") or "") + "\n")
+                    runner._flush(turn)
+                elif t == "item.completed" and item.get("type") == "reasoning" and item.get("text"):
+                    runner._reason(turn, item["text"])
+                elif t == "item.completed" and item.get("type") == "command_execution":
+                    # Codex's own shell (inside OpenTrain's sandbox): shown, so nothing it does is hidden
+                    runner._reason(turn, f"ran `{str(item.get('command', ''))[:300]}` "
+                                         f"(exit {item.get('exit_code')})")
+                elif t == "turn.completed":
+                    u = ev.get("usage") or {}
+                    usage = llm.Usage(input=u.get("input_tokens", 0) or 0, output=u.get("output_tokens", 0) or 0,
+                                      cache_read=u.get("cached_input_tokens", 0) or 0)
+                elif t in ("turn.failed", "error"):
+                    finish = "error"
+                    error = (ev.get("error") or {}).get("message") if isinstance(ev.get("error"), dict) else \
+                        (ev.get("message") or str(ev.get("error") or "codex failed"))
+            await proc.wait()
+            if proc.returncode not in (0, None) and finish != "error":
+                err = (await proc.stderr.read()).decode(errors="replace")[-2000:] if proc.stderr else ""
+                finish, error = "error", f"codex exited with {proc.returncode}: {err.strip() or 'no output'}"
+        finally:
+            if proc.returncode is None:
+                proc.kill()
+            runner._flush(turn)
+            turn.process = None
+            store.update("session", sid, {"metadata": {"codex_thread": thread, "codex_seen": sorted(seen | set(ids)),
+                                                       "billing": billing}})
+        store.update("message", msg["id"], {"finish": finish, "error": error, "cost": 0.0, "billing": billing,
+                                            "tokens": {"input": usage.input, "output": usage.output,
+                                                       "cache_read": usage.cache_read},
+                                            "time": {"completed": runner_now()}})
+        runner._account(sid, msg["id"], usage, 0.0)

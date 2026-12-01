@@ -1,0 +1,124 @@
+"""A chat's plan: the recipe's steps as live data, approved once, each paid step checked against it.
+
+The agent sets the plan (``plan_set``) from the recipe it chose: one step per paid or long job (score the
+base, Claude solves training tasks, SFT, a keep-what-passes round, score again), each with its estimate.
+The person sees it live beside the chat, drops any step they do not want and approves the rest once.
+From then on each such job must match an approved step of its kind: a dropped step cannot run, and
+nothing paid runs before the approval. The checks are code, not prompts, and never ask anything.
+
+A step's state, cost and result are read from its job as it runs; nobody hand-updates them.
+"""
+
+from __future__ import annotations
+
+import time
+from typing import Any
+
+KINDS = {
+    "sample_frontier": "Claude (or Codex) solves training tasks: the examples to learn from",
+    "sample_base": "the untrained base model tries training tasks",
+    "sample_version": "a trained version tries training tasks (a keep-what-passes round)",
+    "eval": "score a model on the sealed tasks",
+    "train": "train on a cluster (SFT or another method)",
+    "rewrite": "send commit diffs to Claude to write clearer task instructions (code leaves this machine)",
+}
+"""Step kinds that need the plan: everything that costs money or runs long."""
+
+
+class PlanError(ValueError):
+    pass
+
+
+def root_session(project: Any, sid: str) -> str:
+    s = project.session(sid) or {}
+    return s.get("parent_id") or sid  # a subagent works under its parent's plan
+
+
+def _record(project: Any, sid: str) -> dict[str, Any] | None:
+    return next(iter(project.store.find("plan", session_id=root_session(project, sid))), None)
+
+
+def set_plan(project: Any, sid: str, recipe: str, steps: list[dict[str, Any]]) -> dict[str, Any]:
+    """Replace the chat's plan. A changed plan needs approving again; steps already run keep their job."""
+    root = root_session(project, sid)
+    old = _record(project, sid)
+    done = {s["id"]: s for s in (old or {}).get("steps", []) if s.get("job_id")}
+    clean = []
+    for i, s in enumerate(steps or []):
+        kind = str(s.get("kind") or "")
+        if kind not in KINDS:
+            raise PlanError(f"step {i + 1}: kind must be one of {', '.join(KINDS)}")
+        sid_ = str(s.get("id") or f"s{i + 1}")
+        clean.append({"id": sid_, "kind": kind, "label": str(s.get("label") or KINDS[kind])[:120],
+                      "note": str(s.get("note") or "")[:300],
+                      "estimate_usd": round(float(s.get("estimate_usd") or 0.0), 2),
+                      "minutes": s.get("minutes"), "skipped": False,
+                      **({"job_id": done[sid_]["job_id"]} if sid_ in done else {})})
+    if not clean:
+        raise PlanError("a plan needs at least one step")
+    body = {"session_id": root, "recipe": str(recipe or "")[:80], "steps": clean, "approved": False,
+            "updated": time.time()}
+    if old:
+        project.store.update("plan", old["id"], body)
+        return show(project, sid)
+    project.store.create("plan", body)
+    return show(project, sid)
+
+
+def approve(project: Any, sid: str, skip: list[str] | None = None) -> dict[str, Any]:
+    rec = _record(project, sid)
+    if rec is None:
+        raise PlanError("this chat has no plan to approve")
+    skip = set(skip or [])
+    steps = [{**s, "skipped": s["id"] in skip} for s in rec["steps"]]
+    project.store.update("plan", rec["id"], {"steps": steps, "approved": True, "approved_at": time.time()})
+    return show(project, sid)
+
+
+def require(project: Any, sid: str, kind: str) -> str:
+    """The approved, not-yet-run step of ``kind`` this job is for. Raises PlanError (shown to the agent)
+    when there is no plan, it is not approved, or the person dropped every step of that kind."""
+    rec = _record(project, sid)
+    if rec is None:
+        raise PlanError("this costs money or runs long: set this chat's plan first (plan_set), so the person "
+                        "can see every step and approve it")
+    if not rec.get("approved"):
+        raise PlanError("the plan is waiting for the person's approval; nothing paid runs before it")
+    open_ = [s for s in rec["steps"] if s["kind"] == kind and not s.get("job_id")]
+    if not open_:
+        raise PlanError(f"no step for this ({KINDS[kind]}) is left in the approved plan")
+    keep = [s for s in open_ if not s.get("skipped")]
+    if not keep:
+        raise PlanError(f"the person removed this step ({open_[0]['label']}) from the plan; do not run it")
+    return keep[0]["id"]
+
+
+def link(project: Any, sid: str, step_id: str, job_id: str) -> None:
+    rec = _record(project, sid)
+    if rec is None:
+        return
+    steps = [{**s, "job_id": job_id} if s["id"] == step_id else s for s in rec["steps"]]
+    project.store.update("plan", rec["id"], {"steps": steps})
+
+
+def show(project: Any, sid: str) -> dict[str, Any] | None:
+    """The plan with each step's live state, cost and result, read from its job."""
+    rec = _record(project, sid)
+    if rec is None:
+        return None
+    steps, spent, estimate = [], 0.0, 0.0
+    for s in rec["steps"]:
+        job = project.store.get("job", s["job_id"]) if s.get("job_id") else None
+        state = ("skipped" if s.get("skipped") else
+                 (job or {}).get("state") or ("ready" if rec.get("approved") else "planned"))
+        cost = (job or {}).get("cost_usd")
+        if not s.get("skipped"):
+            estimate += s["estimate_usd"] or 0.0
+        spent += float(cost or 0.0)
+        t = (job or {}).get("time") or {}
+        steps.append({**s, "state": state, "cost_usd": cost, "cost_source": (job or {}).get("cost_source") or
+                      ("estimate" if cost else None), "result": (job or {}).get("summary") or (job or {}).get("detail"),
+                      "error": (job or {}).get("error"), "started": t.get("started"), "ended": t.get("ended")})
+    return {"id": rec["id"], "session_id": rec["session_id"], "recipe": rec.get("recipe"), "steps": steps,
+            "approved": bool(rec.get("approved")), "approved_at": rec.get("approved_at"),
+            "estimate_usd": round(estimate, 2), "spent_usd": round(spent, 2)}

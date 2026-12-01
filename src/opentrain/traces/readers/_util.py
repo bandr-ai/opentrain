@@ -12,7 +12,7 @@ import sqlite3
 import sys
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -94,7 +94,7 @@ def parse_ts(value: Any) -> datetime | None:
         while v > 1e11:  # ms, us, ns
             v /= 1000
         try:
-            return datetime.fromtimestamp(v, tz=timezone.utc)
+            return datetime.fromtimestamp(v, tz=UTC)
         except (OverflowError, OSError, ValueError):
             return None
     if isinstance(value, str):
@@ -107,7 +107,7 @@ def parse_ts(value: Any) -> datetime | None:
             ts = datetime.fromisoformat(s.replace("Z", "+00:00"))
         except ValueError:
             return None
-        return ts if ts.tzinfo else ts.replace(tzinfo=timezone.utc)
+        return ts if ts.tzinfo else ts.replace(tzinfo=UTC)
     return None
 
 

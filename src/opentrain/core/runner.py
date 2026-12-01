@@ -81,7 +81,7 @@ def _now() -> float:
 
 
 class Runner:
-    def __init__(self, project: "Project", loop: asyncio.AbstractEventLoop | None = None):
+    def __init__(self, project: Project, loop: asyncio.AbstractEventLoop | None = None):
         self.project = project
         self.store = project.store
         self.loop = loop
@@ -200,7 +200,7 @@ class Runner:
         t.cancel()
         try:
             await t
-        except (asyncio.CancelledError, Exception):
+        except (asyncio.CancelledError, Exception):  # noqa: BLE001 - cleanup of a cancelled turn: nothing left to report
             pass
         return True
 
@@ -469,7 +469,7 @@ class Runner:
             self.store.update("part", part["id"], {"tool": {"state": "error", "error": "interrupted",
                                                             "time": {"end": _now()}}})
             raise
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001 - any tool failure goes back to the model as its result
             msg = str(exc) if isinstance(exc, ToolError) else f"{type(exc).__name__}: {exc}"
             self.store.update("part", part["id"], {"tool": {"state": "error", "error": msg, "time": {"end": _now()}}})
             result = ToolResult(msg, metadata={"error": True})

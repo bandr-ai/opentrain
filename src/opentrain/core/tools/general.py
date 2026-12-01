@@ -55,7 +55,7 @@ async def _shell(ctx: ToolContext, command: str, timeout: float = 120, descripti
     try:
         await asyncio.wait_for(pump(), timeout)
         await proc.wait()
-    except asyncio.TimeoutError:
+    except TimeoutError:
         timed_out = True
     except asyncio.CancelledError:
         _kill(proc)
@@ -223,8 +223,21 @@ def _todo(ctx: ToolContext, todos: list[dict[str, Any]]) -> ToolResult:
 
 
 async def _question(ctx: ToolContext, questions: list[dict[str, Any]]) -> ToolResult:
+    from ..questions import TimedOut, answer_window
+
     qs = ctx.project.services["questions"]
-    answers, decided = await qs.ask(ctx, questions)
+    try:
+        answers, decided = await qs.ask(ctx, questions)
+    except TimedOut as t:
+        it = iter(t.answers)
+        answers = [[q["default"]] if q.get("default") else next(it, []) for q in questions]
+        lines = [f"Q: {q.get('question')}\nA: {', '.join(a)}" for q, a in zip(questions, answers)]
+        mins = round(answer_window() / 60) or 1
+        lines.append(f"Nobody answered within {mins} minute{'s' * (mins != 1)}, so your recommended answer was "
+                     "taken. Go on with it, say in one line that you did, and change course if the person later "
+                     "says otherwise. Do not ask the same thing again.")
+        return ToolResult("\n\n".join(lines), title="went with the recommendation",
+                          metadata={"answers": answers, "timed_out": True})
     lines = []
     for q, a, d in zip(questions, answers, decided):
         lines.append(f"Q: {q.get('question')}\nA: {', '.join(a) if a else '(no answer)'}"
@@ -339,14 +352,21 @@ def tools() -> list[Tool]:
                                                            "enum": ["pending", "in_progress", "completed", "cancelled"]}},
                  "required": ["content", "status"]}}}, ["todos"]),
              _todo),
-        Tool("question", "Ask the person something only they can answer, and wait. Rare: a missing account or key, "
-             "a goal you cannot tell from what they said. Never ask what they already told you, what you can find "
-             "out, what you can decide and undo, or anything about OpenTrain itself. A question given a default is "
-             "decided by that default at once and never shown.",
+        Tool("question", "Ask the person something only they can answer. Rare: a missing account or key, a goal you "
+             "cannot tell from what they said. Never ask what they already told you, what you can find out, what "
+             "you can decide and undo, or anything about OpenTrain itself. A question given a default is decided by "
+             "that default at once and never shown. Every other question names the option you recommend "
+             "(`recommended`). Set `auto_ok` true only when going with it is safe if nobody is there (no account, "
+             "key, money, deletion or anything live): then it is taken after a few minutes without an answer. "
+             "Otherwise the question waits for the person. Keep "
+             "the question one short sentence and each option a few words.",
              schema({"questions": {"type": "array", "items": {"type": "object", "properties": {
                  "question": {"type": "string"}, "options": {"type": "array", "items": {"type": "string"}},
                  "multiple": {"type": "boolean"},
-                 "default": {"type": "string", "description": "one of options: decides it without asking"}},
+                 "default": {"type": "string", "description": "one of options: decides it without asking"},
+                 "recommended": {"type": "string", "description": "one of options: what you would pick"},
+                 "auto_ok": {"type": "boolean", "description": "true: safe to take the recommendation if nobody "
+                                                               "answers in a few minutes"}},
                  "required": ["question", "options"]}}}, ["questions"]),
              _question),
         Tool("propose", "Propose the next step and wait for the user to approve, change or skip it. Use this for "

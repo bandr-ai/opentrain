@@ -46,21 +46,41 @@ def artifact_make(ctx, kind: str, title: str, blocks: list[dict[str, Any]], summ
     return _out(a)
 
 
+def _mine(ctx, a: dict[str, Any]) -> bool:
+    """A page this chat made, or one that belongs to the whole project (no chat: the data card)."""
+    return not a.get("session_id") or a["session_id"] == ctx.session_id or a["session_id"] == _parent(ctx)
+
+
+def _parent(ctx) -> str | None:
+    s = ctx.project.session(ctx.session_id) or {}
+    return s.get("parent_id")
+
+
 def artifacts_list(ctx) -> Any:
-    return {"artifacts": [{**a, "open": f"#/a/{a['id']}"} for a in art.list_all(_state(ctx))]}
+    """This chat's pages and the project-wide ones. Other chats' pages are their own experiments."""
+    mine = [a for a in art.list_all(_state(ctx)) if _mine(ctx, a)]
+    return {"artifacts": [{**a, "open": f"#/a/{a['id']}"} for a in mine]}
 
 
 def artifact_show(ctx, id: str, version: int | None = None) -> Any:
     a = _guard(art.get, _state(ctx), id, version)
-    return {**_out(a), "links": a["links"], "decided": a.get("decision"), "blocks": a["blocks"]}
+    out = {**_out(a), "links": a["links"], "decided": a.get("decision"), "blocks": a["blocks"]}
+    if not _mine(ctx, a):  # readable as evidence, but its decision was made for another chat's run
+        out["decided"] = None
+        out["note"] = ("This page belongs to another chat. Its decision (for example a plan's Run it) does not "
+                       "approve anything here: make this chat's own plan page and wait for its answer.")
+    return out
 
 
-BLOCK = {"type": "object", "description": "One block: {type: text|stats|bars|chart|table|samples|list|callout|html, "
-         "title?, ...}. text: {text}; stats: {items:[{label,value,note?,tone?}]}; bars: {items:[{label,value,max?,"
-         "note?,tone?}]}; chart: {kind: line|bar, series:[{name, points:[[x,y],..]}], unit?, x_label?, y_label?, "
-         "note?, max?, zero?}; table: {columns, rows}; samples: {items:[{title?,left_label,left,right_label,right}]}; "
-         "list: {items:[..]}; callout: {tone: good|warn|bad|info, title?, text}; html: {html} (static HTML and CSS, "
-         "no scripts or outside files). tone is good|warn|bad|info."}
+BLOCK = {"type": "object", "description": "One block: {type: flow|funnel|stats|bars|chart|table|samples|text|list|"
+         "callout|html, title?, ...}. flow: {steps:[{label, note?, cost?, time?, state?: done|running|todo|skip}]} "
+         "(a plan or a process, step by step); funnel: {items:[{label, value, note?}]} (counts that narrow, largest "
+         "first); stats: {items:[{label,value,note?,tone?}]}; bars: {items:[{label,value,max?,note?,tone?}]}; chart: "
+         "{kind: line|bar, series:[{name, points:[[x,y],..]}], unit?, x_label?, y_label?, note?, max?, zero?}; "
+         "table: {columns, rows}; samples: {items:[{title?,left_label,left,right_label,right}]}; text: {text}; list: "
+         "{items:[..]}; callout: {tone: good|warn|bad|info, title?, text}; html: {html} (static HTML and CSS, no "
+         "scripts or outside files). tone is good|warn|bad|info. Prefer pictures to prose: a page usually reads "
+         "best as a short summary, one or two pictures and a line of text; write more only when the page needs it."}
 
 
 def tools() -> list[Tool]:

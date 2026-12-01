@@ -15,7 +15,7 @@ import contextlib
 import fcntl
 import json
 import uuid
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 from .trainfile import Budget
@@ -54,7 +54,7 @@ class Ledger:
         return round(sum(s["amount"] for s in self._states(run_id, now).values() if s["open"]), 6)
 
     def _states(self, run_id: str | None = None, now: datetime | None = None) -> dict[str, dict]:
-        now = now or datetime.now(timezone.utc)
+        now = now or datetime.now(UTC)
         start = self._window_start(now)
         state: dict[str, dict] = {}
         for e in self._entries():
@@ -102,11 +102,11 @@ class Ledger:
             )
         rid = uuid.uuid4().hex[:12]
         self._append({"op": "reserve", "id": rid, "usd": usd, "what": what, "run_id": run_id,
-                      "at": datetime.now(timezone.utc).isoformat()})
+                      "at": datetime.now(UTC).isoformat()})
         return rid
 
     def settle(self, rid: str, usd: float) -> None:
-        self._append({"op": "settle", "id": rid, "usd": usd, "at": datetime.now(timezone.utc).isoformat()})
+        self._append({"op": "settle", "id": rid, "usd": usd, "at": datetime.now(UTC).isoformat()})
 
     def release(self, rid: str) -> None:
-        self._append({"op": "release", "id": rid, "usd": 0, "at": datetime.now(timezone.utc).isoformat()})
+        self._append({"op": "release", "id": rid, "usd": 0, "at": datetime.now(UTC).isoformat()})

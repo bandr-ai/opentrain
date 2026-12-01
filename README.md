@@ -147,38 +147,33 @@ The same shape as opencode: one server per user, and every front end is a client
 
 ## The web app
 
-`opentrain web` opens it in your browser (a one-time sign-in link; it talks to your local server).
-One screen: the conversation, with a scorecard pinned above it.
+`opentrain web` opens it in your browser. On your own machine there is nothing to sign in to: the
+address (`http://127.0.0.1:7477`) just works, and other websites cannot reach it. On a shared computer,
+`OPENTRAIN_SIGN_IN=1` asks for a one-time link instead.
 
 ```
- opentrain  ~/support-bot · tickets                              $0.03 spent  jobs  settings
- ───────────────────────────────────────────────────────────────────────────────────────────
-                                                 quality   $/1k   speed
-   cc/sonnet                     best              100%    free    2.4s
-   v1                            live              100%   $0.07    0.9s
-   Qwen/Qwen2.5-0.5B-Instruct    base, untrained    42%   $0.08    0.9s
-   ▬▬▬▬▬▬▬  ✓ v1 live                                               details
- ───────────────────────────────────────────────────────────────────────────────────────────
-   the conversation: what the agent did, in a few lines; jobs with their loss curve
-   ┌ next step ─────────────────────────────────────────────┐
-   │ Train Qwen2.5-0.5B on 54 rows   ~$0.17 · 2 min          │
-   │ [Approve] [Change] [Skip]                               │
-   └─────────────────────────────────────────────────────────┘
- > reply…
+ opentrain▌ ~                                              ● needs you   $0 spent  ●
+ ┌──────────────┬───────────────────────────────┬──────────────────────────────────────┐
+ │ New chat     │ Build my own coding model     │ Live │ Plan │ Data card              │
+ │ Home         │                               │  Data ── Baseline ── Train ── Prove  │
+ │ Chats        │ the conversation: what the    │  done    waiting on you              │
+ │  · my model  │ agent did, in a few lines     │  Waiting for you: Run this plan?     │
+ │    needs you │                               │  [Run it (about $19)] [Not now]      │
+ │              │                               │  Running: sample base ×1  ▓▓▓░ 2/3   │
+ │              │ > reply…                      │   13:50 [2/3] dawe: failed · …       │
+ └──────────────┴───────────────────────────────┴──────────────────────────────────────┘
 ```
 
-- **The scorecard is the point.** The best model, the cheapest one at about the same quality, what
-  is live, what was trained and the untrained base: quality on the sealed rows, cost per 1,000
-  answers, speed. Click a row for every held-out row against every model, with each answer and
-  the grader's reason (you can read held-out rows; the agent never can).
-- **One step at a time.** Anything that costs money, uploads data, trains or changes what is live
-  comes as a card with its cost and time. Approving covers exactly what that step needs.
-- **Details** opens the step behind the progress bar (data, grading, training runs, the gate).
-- **Drop a file anywhere** to make a dataset.
+- **Home**: say what the model should get better at, or pick a starter; recent chats; what runs now.
+- **A chat** has its own link (`#/c/<id>`): the conversation on the left, the live panel and the
+  agent's pages (plan, data card, before/after) as tabs on the right.
+- **Live panel**: where the run stands (data, baseline, train, prove, ship), what waits on you with
+  its buttons, every running job with its newest log lines and loss or reward curve.
+- **Nothing stops to ask.** The agent's tools are allowed; what stays closed stays closed without a
+  prompt: the sealed tasks, the budget cap, and the plan page as the one go-ahead for a paid run.
 
-The app is built from `web/` (Vite + React) into the package, so using it needs no Node:
-`cd web && pnpm install && pnpm build` after changing it, `pnpm dev` to work on it against a
-running server (`OPENTRAIN_URL` picks which).
+The app is built from `web/` (Vite + React) into the package, so using it needs no Node. To work on
+it, see [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## From Claude Code
 

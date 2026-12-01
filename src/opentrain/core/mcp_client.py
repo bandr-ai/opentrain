@@ -89,7 +89,7 @@ class McpServer:
         try:
             self.proc.terminate()
             self.proc.wait(5)
-        except Exception:
+        except Exception:  # noqa: BLE001 - a server that will not stop politely is killed
             self.proc.kill()
 
 
@@ -114,7 +114,7 @@ class McpServers:
             try:
                 srv = McpServer(name, cmd, s.get("env"), str(self.project.directory))
                 tools = srv.tools()
-            except Exception as exc:
+            except Exception as exc:  # noqa: BLE001 - one MCP server that fails to start does not stop the others
                 self.status[name] = f"failed: {exc}"
                 log.warning("MCP server %s failed: %s", name, exc)
                 continue

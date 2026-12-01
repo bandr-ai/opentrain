@@ -2,12 +2,13 @@ from __future__ import annotations
 
 import json
 import subprocess
-from datetime import datetime, timedelta, timezone
+import threading
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
 
-T0 = datetime(2026, 11, 1, 10, 0, 0, tzinfo=timezone.utc)
+T0 = datetime(2026, 11, 1, 10, 0, 0, tzinfo=UTC)
 
 
 def at(seconds: float) -> str:
@@ -110,3 +111,20 @@ def live(tmp_path, monkeypatch):
 def _own_cookie_key(tmp_path, monkeypatch):
     """No test writes the real user's browser sign-in key."""
     monkeypatch.setenv("OPENTRAIN_COOKIE_KEY_FILE", str(tmp_path / "cookie.key"))
+
+
+@pytest.fixture
+def asking(monkeypatch):
+    """Turn asking back on for this test: OpenTrain asks nothing by default (the agents allow everything
+    except reading sealed data), but a person can ask for prompts in config; these tests cover that path."""
+    rules = {k: "ask" for k in ("shell", "edit", "write", "spend", "upload", "job.start", "promote", "serve")}
+    monkeypatch.setenv("OPENTRAIN_CONFIG_CONTENT", json.dumps({"permissions": rules}))
+
+
+def stop_server(server) -> None:
+    """Stop a test's local HTTP server without hanging: on Python 3.15 ``shutdown()`` can wait forever for
+    ``serve_forever`` to notice. Ask, wait briefly, then close the socket either way."""
+    t = threading.Thread(target=server.shutdown, daemon=True)
+    t.start()
+    t.join(2)
+    server.server_close()

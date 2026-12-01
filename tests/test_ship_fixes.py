@@ -149,9 +149,10 @@ def test_a_launch_that_fails_gives_the_budget_back(tmp_path, monkeypatch):
     from opentrain.budget import Ledger
     from opentrain.trainfile import Budget
 
-    (tmp_path / "data").mkdir()
-    (tmp_path / "data" / "train.jsonl").write_text('{"messages": []}\n')
-    (tmp_path / "data" / "manifest.json").write_text('{"tasks": []}')
+    drafts = tmp_path / "data" / "drafts" / "r1"  # run r1's own training set
+    drafts.mkdir(parents=True)
+    (drafts / "train.jsonl").write_text('{"messages": []}\n')
+    (drafts / "manifest.json").write_text('{"tasks": []}')
 
     class Refusing:
         def available(self):

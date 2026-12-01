@@ -57,7 +57,9 @@ def test_run_record_is_append_only_and_chained(tmp_path):
     run.add("gate", promote=False, why="regressed")
     run.add("closed")
     assert run.verify() and run.spent() == 1.25
-    with pytest.raises(Exception):
+    from opentrain.record import RecordError
+
+    with pytest.raises(RecordError, match="closed"):
         run.add("note", text="after close")
     lines = run.events_path.read_text().splitlines()
     tampered = json.loads(lines[1])
@@ -163,7 +165,8 @@ def test_split_store_moves_latest_and_never_moves_back(tmp_path):
         f, _ = _task_folder(tmp_path, f"t{i}", f"2026-11-{i + 1:02d}T00:00:00+00:00")
         store.add(f, Controls(True, False))
     r = split_store(state, 0.3)
-    assert r == {"train": 7, "heldout": 3, "moved": 3, "cutoff": r["cutoff"]}
+    assert {k: r[k] for k in ("train", "heldout", "moved")} == {"train": 7, "heldout": 3, "moved": 3}
+    assert isinstance(r["cutoff"], str) and r["cutoff"] in r["cutoffs"].values()
     held = HeldoutStore(state)
     assert held.ids() == ["t7", "t8", "t9"]
     r2 = split_store(state, 0.1)

@@ -14,6 +14,7 @@ import time
 import pytest
 
 from opentrain import artifacts as art
+from opentrain.client import ClientError
 from opentrain.core.providers.scripted import ScriptedProvider
 
 
@@ -86,6 +87,38 @@ def test_a_question_without_defaults_waits(live):
     assert "A: mine" in _tools(c, s["id"])[0]["output"]
 
 
+def test_an_unanswered_safe_question_goes_on_with_the_recommendation(live, monkeypatch):
+    monkeypatch.setenv("OPENTRAIN_QUESTION_WINDOW", "1")
+    c, s = _start(live, "a9", [[{"tool": "question", "input": {"questions": [
+        {"question": "Show the loss chart in steps or tokens?", "options": ["steps", "tokens"],
+         "recommended": "tokens", "auto_ok": True}]}}], ["ok"]])
+    q = _until(lambda: c.get("/api/question"))[0]
+    assert q["questions"][0]["recommended"] == "tokens" and q["time"]["deadline"] > q["time"]["created"]
+    t = _tools(c, s["id"])[0]
+    assert t["state"] == "completed" and "A: tokens" in t["output"] and "recommended answer was taken" in t["output"]
+    assert c.get("/api/question") == []
+
+
+def test_a_question_that_is_not_safe_to_default_waits_for_the_person(live, monkeypatch):
+    monkeypatch.setenv("OPENTRAIN_QUESTION_WINDOW", "0.5")
+    c, s = _start(live, "a9b", [[{"tool": "question", "input": {"questions": [
+        {"question": "Which Modal account?", "options": ["mine", "shared"], "recommended": "shared"}]}}], ["ok"]])
+    q = _until(lambda: c.get("/api/question"))[0]
+    assert "deadline" not in q["time"]
+    time.sleep(1.5)
+    assert [x["id"] for x in c.get("/api/question")] == [q["id"]]  # still waiting, nothing was picked
+    c.post(f"/api/session/{s['id']}/question/{q['id']}/reply", {"answers": [["mine"]]})
+    t = _tools(c, s["id"])[0]
+    assert t["state"] == "completed" and "A: mine" in t["output"]
+
+
+def test_a_recommendation_must_be_an_option(live):
+    c, s = _start(live, "a10", [[{"tool": "question", "input": {"questions": [
+        {"question": "How many?", "options": ["3", "10"], "recommended": "7"}]}}], ["ok"]])
+    t = _tools(c, s["id"])[0]
+    assert t["state"] == "error" and "not one of the options" in t["error"]
+
+
 def test_a_default_must_be_an_option(live):
     c, s = _start(live, "a7", [[{"tool": "question", "input": {"questions": [
         {"question": "How many?", "options": ["3", "10"], "default": "7"}]}}], ["ok"]])
@@ -147,9 +180,9 @@ def test_a_plans_go_ahead_grants_the_whole_run(live):
     props = project.services["proposals"]
     d = {"question": "Run this plan?", "options": ["Run it", "Not now"],
          "approves": {"needs": ["spend", "upload", "job.start"], "cost_usd": 0.65}}
-    a = art.save(project.state, kind="recipe_plan", title="Plan", blocks=[{"type": "text", "text": "x"}],
+    a = art.save(project.state, kind="recipe_plan", title="Plan", blocks=[{"type": "text", "text": "x"}, {"type": "stats", "items": [{"label": "tasks", "value": 6}]}],
                  decision=d, session_id=s["id"])
-    b = art.save(project.state, kind="recipe_plan", title="Plan", blocks=[{"type": "text", "text": "x"}],
+    b = art.save(project.state, kind="recipe_plan", title="Plan", blocks=[{"type": "text", "text": "x"}, {"type": "stats", "items": [{"label": "tasks", "value": 6}]}],
                  decision=d, session_id=s["id"])
 
     c.post(f"/api/artifacts/{b['id']}/decide", {"option": "Not now"})
@@ -160,7 +193,7 @@ def test_a_plans_go_ahead_grants_the_whole_run(live):
     assert props.granted(s["id"], "spend", {"usd": 0.5})
     assert not props.granted(s["id"], "spend", {"usd": 0.6})  # past about the plan's total: asks again
     assert not props.granted(s["id"], "promote", {})  # not part of the plan
-    with pytest.raises(Exception):
+    with pytest.raises(ClientError):
         c.post(f"/api/artifacts/{a['id']}/decide", {"option": "Run it"})  # decided once
 
 
@@ -174,7 +207,7 @@ def test_the_app_learns_when_it_runs_old_code(live, monkeypatch):
 
 
 def test_a_decision_is_not_made_on_an_older_version(tmp_path):
-    blocks = [{"type": "text", "text": "x"}]
+    blocks = [{"type": "text", "text": "x"}, {"type": "stats", "items": [{"label": "tasks", "value": 6}]}]
     d = {"question": "Run this plan?", "options": ["Run it", "Not now"]}
     a = art.save(tmp_path, kind="recipe_plan", title="Plan", blocks=blocks, decision=d)
     art.save(tmp_path, kind="recipe_plan", title="Plan v2", blocks=blocks, decision=d, id=a["id"])

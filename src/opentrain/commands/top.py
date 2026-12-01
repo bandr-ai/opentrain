@@ -132,7 +132,7 @@ def cmd_run(a: argparse.Namespace) -> int:
                         if not a.json:
                             print("\n  … waiting for the job; the agent continues when it ends (ctrl+c to leave it "
                                   "running)", file=sys.stderr)
-        except Exception as exc:  # the stream dropped: fall back to waiting
+        except Exception as exc:  # noqa: BLE001 - the stream dropped: fall back to waiting
             errors.append(f"event stream: {exc}")
             connected.set()
 
@@ -227,12 +227,15 @@ def _answer_question(c, sid: str, q: dict[str, Any], interactive: bool) -> None:
             print(f"  {i}. {o}", file=sys.stderr)
         if not interactive:
             continue
-        try:
-            with open("/dev/tty") as tty:
-                sys.stderr.write("  answer (number or words): ")
-                sys.stderr.flush()
-                ans = tty.readline().strip()
-        except OSError:
+        deadline = (q.get("time") or {}).get("deadline")
+        if deadline:
+            import datetime as _dt
+
+            at = _dt.datetime.fromtimestamp(deadline).strftime("%H:%M")
+            print(f"  (if nobody answers by {at}, it goes with “{item.get('recommended') or opts[0]}”)", file=sys.stderr)
+        ans = _read_answer(c, q["id"], deadline)
+        if ans is None:  # answered in the web app, or the server went with the recommendation
+            print("  (answered elsewhere; going on)", file=sys.stderr)
             return
         pick = [opts[int(x) - 1] for x in ans.replace(",", " ").split() if x.isdigit() and 0 < int(x) <= len(opts)]
         answers.append(pick or [ans or (opts[0] if opts else "")])
@@ -241,6 +244,30 @@ def _answer_question(c, sid: str, q: dict[str, Any], interactive: bool) -> None:
             c.post(f"/api/session/{sid}/question/{q['id']}/reply", {"answers": answers})
         except Exception as exc:  # noqa: BLE001 - answered elsewhere (the web app) meanwhile
             print(f"  ({exc})", file=sys.stderr)
+
+
+def _read_answer(c, qid: str, deadline: float | None) -> str | None:
+    """A line typed at the terminal, or None once the question is no longer waiting (answered in the web
+    app, or taken by its recommendation at the deadline), so the terminal never sits on a closed question."""
+    import select
+
+    try:
+        tty = open("/dev/tty")
+    except OSError:
+        return None
+    with tty:
+        sys.stderr.write("  answer (number or words): ")
+        sys.stderr.flush()
+        while True:
+            ready, _, _ = select.select([tty], [], [], 2.0)
+            if ready:
+                return tty.readline().strip()
+            try:
+                still = any(x.get("id") == qid for x in c.get("/api/question"))
+            except Exception:  # noqa: BLE001 - the server is busy or restarting: keep waiting for a key
+                still = True
+            if not still:
+                return None
 
 
 def _show_proposal(c, sid: str, p: dict[str, Any], interactive: bool) -> None:
@@ -309,9 +336,14 @@ def cmd_web(a: argparse.Namespace) -> int:
 
     directory = Path(a.dir).resolve()
     c = _client(directory, a.server, a.password)
-    link = c.post("/api/pair")["url"] + "?next=" + urllib.parse.quote(f"/?directory={directory}")
-    base = link.split("/auth/", 1)[0]
-    print(f"OpenTrain: {link}\n(signs this browser in for 30 days; after that just open {base})")
+    page = f"/?directory={urllib.parse.quote(str(directory))}"
+    if c.get("/api/health").get("sign_in", True):  # shared or asked for: a one-time sign-in link
+        link = c.post("/api/pair")["url"] + "?next=" + urllib.parse.quote(f"/?directory={directory}")
+        base = link.split("/auth/", 1)[0]
+        print(f"OpenTrain: {link}\n(signs this browser in for 30 days; after that just open {base})")
+    else:  # on this machine alone: no sign-in, the address just works in any browser
+        link = c.url + page
+        print(f"OpenTrain: {link}")
     if not a.no_open:
         webbrowser.open(link)
     return 0

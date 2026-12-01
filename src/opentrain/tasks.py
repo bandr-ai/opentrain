@@ -17,17 +17,72 @@ passes an empty answer, or fails the reference, would teach the wrong thing and 
 
 from __future__ import annotations
 
+import contextlib
+import functools
 import hashlib
 import json
 import shutil
+import threading
 import tomllib
+from collections.abc import Iterator
 from dataclasses import asdict, dataclass, field
+from datetime import UTC
 from pathlib import Path
-from typing import Any, Iterator
+from typing import Any
 
 
 class TaskRejected(ValueError):
     pass
+
+
+def repo_identity(path: str) -> str:
+    """Which project a repo is, whatever folder it sits in: its first commit, so a clone, a worktree or a
+    renamed folder is the same project, and two unrelated repos called ``api`` are not. A folder that is
+    gone or is not a repo falls back to its name."""
+    return _identity(str(path)) or Path(path).name
+
+
+@functools.lru_cache(maxsize=512)
+def _identity(path: str) -> str | None:
+    import subprocess
+
+    if not Path(path).is_dir():
+        return None
+    r = subprocess.run(["git", "-C", path, "rev-list", "--max-parents=0", "HEAD"], capture_output=True, text=True)
+    roots = r.stdout.split() if r.returncode == 0 else []
+    return f"git:{min(roots)[:16]}" if roots else None
+
+
+@contextlib.contextmanager
+def store_lock(state: Path) -> Iterator[None]:
+    """One writer at a time for the task stores and the split, across threads and processes (two
+    mining jobs, the evaluator), so a task is never half-added or moved while the split runs."""
+    import fcntl
+
+    key = str(state.resolve())
+    held = getattr(_held, "states", None)
+    if held is None:
+        held = _held.states = {}
+    if held.get(key):  # already held by this thread (a split that adds): no second lock
+        held[key] += 1
+        try:
+            yield
+        finally:
+            held[key] -= 1
+        return
+    state.mkdir(parents=True, exist_ok=True)
+    # flock is per open file, so it also keeps two threads of this process apart; one lock per project
+    with open(state / ".tasks.lock", "w") as fh:
+        fcntl.flock(fh, fcntl.LOCK_EX)
+        held[key] = 1
+        try:
+            yield
+        finally:
+            held[key] = 0
+            fcntl.flock(fh, fcntl.LOCK_UN)
+
+
+_held = threading.local()
 
 
 @dataclass(frozen=True)
@@ -176,16 +231,20 @@ class Store:
         if not controls.valid:
             raise TaskRejected(controls.reason())
         task = read_task(folder)
-        if self.subdir == "tasks" and task.task_id in HeldoutStore(self.root.parent):
-            raise TaskRejected(f"{task.task_id} is held out; it can never become a training task")
-        dest = self.folder(task.task_id)
-        if dest.exists():
-            shutil.rmtree(dest)
-        shutil.copytree(folder, dest)
-        (dest / "controls.json").write_text(json.dumps(asdict(controls), indent=2))
+        with store_lock(self.root.parent):
+            if self.subdir == "tasks" and task.task_id in HeldoutStore(self.root.parent):
+                raise TaskRejected(f"{task.task_id} is held out; it can never become a training task")
+            dest = self.folder(task.task_id)
+            tmp = self.root / f".{task.task_id}.adding"  # appears whole or not at all
+            shutil.rmtree(tmp, ignore_errors=True)
+            shutil.copytree(folder, tmp)
+            (tmp / "controls.json").write_text(json.dumps(asdict(controls), indent=2))
+            if dest.exists():
+                shutil.rmtree(dest)
+            tmp.rename(dest)
         return task
 
-    def move_to(self, task_id: str, other: "Store") -> None:
+    def move_to(self, task_id: str, other: Store) -> None:
         src = self.folder(task_id)
         dest = other.folder(task_id)
         if dest.exists():
@@ -201,36 +260,62 @@ class HeldoutStore(Store):
         self.root.chmod(0o700)
 
 
-def split_store(state: Path, fraction: float, cutoff: str | None = None) -> dict[str, Any]:
-    """Move the latest ``fraction`` of tasks (by when the work happened) into the held-out store.
+def is_judged_task(t: Task) -> bool:
+    from .judge import is_judged
 
-    Tasks already held out stay held out: a task the evaluator has seen is never handed to the
-    trainer, even if the split moves. New tasks after the cutoff keep the held-out set fresh.
+    return is_judged(t.test_command)
+
+
+def split_store(state: Path, fraction: float, cutoff: str | None = None) -> dict[str, Any]:
+    """Seal the newest ``fraction`` of each repo's test-checked tasks (by when the work happened).
+
+    The split is per repo, so the sealed tasks come from the same codebases the model trains on (one
+    global cut by date would put whole repos on one side). Judged tasks are never sealed: a score that
+    counts is decided by tests. Tasks already sealed stay sealed: a task the evaluator has seen is never
+    handed to the trainer, even if the split moves. A task a model has already attempted or trained on
+    stays a training task for good.
     """
+    with store_lock(state):
+        return _split(state, fraction, cutoff)
+
+
+def _split(state: Path, fraction: float, cutoff: str | None) -> dict[str, Any]:
+    from collections import defaultdict
     from datetime import datetime
 
     from .bench.split import split_by_date
 
     train, held = Store(state), HeldoutStore(state)
-    items = []
+    by_repo: dict[str, list[tuple[str, datetime]]] = defaultdict(list)
     for t in list(train) + list(held):
-        when = datetime.fromisoformat(t.created_at) if t.created_at else datetime.min.replace(tzinfo=None)
-        if when.tzinfo is None:
-            from datetime import timezone
-
-            when = when.replace(tzinfo=timezone.utc)
-        items.append((t.task_id, when))
-    sp = split_by_date(items, fraction, datetime.fromisoformat(cutoff) if cutoff else None)
+        if is_judged_task(t) and t.task_id in train:
+            continue
+        when = datetime.fromisoformat(t.created_at) if t.created_at else datetime.min
+        when = when if when.tzinfo else when.replace(tzinfo=UTC)
+        by_repo[repo_identity(t.repo)].append((t.task_id, when))
     used = used_for_training(state)
     moved = frozen = 0
-    for tid in sp.heldout:
-        if tid in train:
-            if tid in used:
-                frozen += 1  # a model has already seen it: it can never test anything again
-                continue
-            train.move_to(tid, held)
-            moved += 1
-    out = {"train": len(train.ids()), "heldout": len(held.ids()), "moved": moved, "cutoff": str(sp.cutoff)}
+    cutoffs: dict[str, str] = {}
+    names: dict[str, str] = {}
+    for t in list(train) + list(held):
+        names.setdefault(repo_identity(t.repo), Path(t.repo).name)
+    taken = [n for n in names.values()]
+    names = {k: (n if taken.count(n) == 1 else f"{n} ({k[-6:]})") for k, n in names.items()}
+    for repo, items in sorted(by_repo.items()):
+        if len(items) < 2 and len(by_repo) > 1:
+            continue  # a repo with one task, among others: training needs it more than a one-task test
+        sp = split_by_date(items, fraction, datetime.fromisoformat(cutoff) if cutoff else None)
+        cutoffs[names.get(repo, repo)] = str(sp.cutoff)
+        for tid in sp.heldout:
+            if tid in train:
+                if tid in used:
+                    frozen += 1  # a model has already seen it: it can never test anything again
+                    continue
+                train.move_to(tid, held)
+                moved += 1
+    # "cutoff" stays a single date (the earliest) as before; "cutoffs" has one per repo
+    out = {"train": len(train.ids()), "heldout": len(held.ids()), "moved": moved,
+           "cutoff": min(cutoffs.values()) if cutoffs else None, "cutoffs": cutoffs}
     if frozen:
         out["kept_in_training"] = frozen
     return out
@@ -242,7 +327,11 @@ def used_for_training(state: Path) -> set[str]:
     attempts = state / "attempts"
     if attempts.is_dir():
         used |= {p.name for p in attempts.iterdir() if p.is_dir()}
-    manifest = state / "data" / "manifest.json"
-    if manifest.exists():
-        used |= {t["task_id"] for t in json.loads(manifest.read_text()).get("tasks", [])}
+    from .runspace import manifests
+
+    for manifest in manifests(state):  # the shared set, every chat's drafts, every frozen copy
+        try:
+            used |= {t["task_id"] for t in json.loads(manifest.read_text()).get("tasks", [])}
+        except (OSError, ValueError):
+            continue
     return used

@@ -43,7 +43,7 @@ class ClaudeCodeProvider:
     def __init__(self, model: str):
         self.model = model
 
-    def _mcp_config(self, runner: "Runner", sid: str, agent: Any) -> str:
+    def _mcp_config(self, runner: Runner, sid: str, agent: Any) -> str:
         hub = runner.project.services["hub"]
         cfg = {"mcpServers": {SERVER_NAME: {
             "command": sys.executable, "args": ["-m", "opentrain.core.bridge"],
@@ -58,7 +58,7 @@ class ClaudeCodeProvider:
             json.dump(cfg, f)
         return str(path)
 
-    def _prompt(self, runner: "Runner", sid: str, seen: set[str]) -> tuple[str, list[str]]:
+    def _prompt(self, runner: Runner, sid: str, seen: set[str]) -> tuple[str, list[str]]:
         parts, ids = [], []
         for m in runner.project.messages(sid):
             if m["role"] in ("user", "synthetic") and m["id"] not in seen and not m.get("answered_in_turn"):
@@ -67,7 +67,7 @@ class ClaudeCodeProvider:
                 ids.append(m["id"])
         return "\n\n".join(parts) or "Continue.", ids
 
-    async def run_turn(self, runner: "Runner", turn: "Turn", agent: Any, ref: str) -> None:
+    async def run_turn(self, runner: Runner, turn: Turn, agent: Any, ref: str) -> None:
         store, sid = runner.store, turn.session_id
         session = runner.project.session(sid)
         meta = session.get("metadata") or {}

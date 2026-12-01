@@ -100,10 +100,13 @@ def test_mcp_refuses_to_train_on_a_stale_training_set(tmp_path):
 
     state = ensure(tmp_path)
     HeldoutStore(state).add(_folder(tmp_path, "h1", "2026-11-01T00:00:00+00:00"), Controls(True, False))
-    (state / "data").mkdir(exist_ok=True)
-    (state / "data" / "train.jsonl").write_text('{"messages": []}\n')
-    (state / "data" / "manifest.json").write_text(json.dumps({"tasks": [{"task_id": "h1"}]}))
+    from opentrain.runspace import training_set
+
     srv = Server(state, "trainer", None, trainfile.parse("trainer  fake"))
+    data, manifest = training_set(state, srv.run.run_id)  # this chat's own training set
+    data.parent.mkdir(parents=True, exist_ok=True)
+    data.write_text('{"messages": []}\n')
+    manifest.write_text(json.dumps({"tasks": [{"task_id": "h1"}]}))
     out = srv.call("train_launch", {})
     assert out["isError"] and "stale" in out["content"][0]["text"]
 

@@ -61,7 +61,7 @@ def load(directory: Path | None) -> dict[str, Command]:
             name = str(f.relative_to(d).with_suffix(""))
             try:
                 meta, body = parse_markdown(f.read_text(), str(f))
-            except Exception:
+            except Exception:  # noqa: BLE001 - a broken command file is skipped, the rest still load
                 continue
             out[name] = Command(name, meta.get("description") or "", body, meta.get("agent"), meta.get("model"),
                                 "built-in" if kind == "built-in" else str(f))

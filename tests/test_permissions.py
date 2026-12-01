@@ -2,6 +2,7 @@ import time
 
 import pytest
 
+from opentrain.client import ClientError
 from opentrain.core.permission import evaluate, matches
 from opentrain.core.providers.scripted import ScriptedProvider
 
@@ -46,7 +47,7 @@ def _tools(c, sid):
     return [p["tool"] for m in c.get(f"/api/session/{sid}/message") for p in m["parts"] if p["type"] == "tool"]
 
 
-def test_ask_once_reject_and_always(live):
+def test_ask_once_reject_and_always(live, asking):
     c, s = _start(live, "p1", [[{"tool": "shell", "input": {"command": "echo hi"}}],
                                [{"tool": "shell", "input": {"command": "echo again"}}],
                                [{"tool": "shell", "input": {"command": "rm -rf build"}}], ["done"]])
@@ -98,7 +99,7 @@ def test_an_approved_step_covers_its_gated_actions(live):
     assert c.get(f"/api/session/{s['id']}")["status"] in ("waiting", "busy")
     board = c.get("/api/board")
     assert board["proposals"][0]["id"] == prop["id"] and board["dataset"] == "pp"
-    with pytest.raises(Exception):
+    with pytest.raises(ClientError):
         c.post(f"/api/session/{s['id']}/proposal/{prop['id']}/reply", {"reply": "change"})  # needs a message
     c.post(f"/api/session/{s['id']}/proposal/{prop['id']}/reply", {"reply": "approve"})
     tools = _tools(c, s["id"])
@@ -107,7 +108,7 @@ def test_an_approved_step_covers_its_gated_actions(live):
     assert c.get("/api/permission") == []  # the spend did not ask again
 
 
-def test_a_skipped_step_is_not_done_and_ungranted_actions_still_ask(live):
+def test_a_skipped_step_is_not_done_and_ungranted_actions_still_ask(live, asking):
     c = live.client(live.proj)
     _dataset(c, "pq")
     ScriptedProvider.register("pq-eval", [])
@@ -135,7 +136,7 @@ def test_propose_refuses_ungrantable_needs(live):
     assert t["state"] == "error" and "still ask on their own" in t["error"]
 
 
-def test_unattended_sessions_never_wait(live):
+def test_unattended_sessions_never_wait(live, asking):
     c, s = _start(live, "p3", [[{"tool": "shell", "input": {"command": "echo hi"}}], ["done"]],
                   metadata={"unattended": True})
     t = _tools(c, s["id"])[0]
@@ -143,7 +144,7 @@ def test_unattended_sessions_never_wait(live):
     assert c.get("/api/permission") == []
 
 
-def test_interrupt_cancels_a_pending_ask(live):
+def test_interrupt_cancels_a_pending_ask(live, asking):
     c, s = _start(live, "p4", [[{"tool": "shell", "input": {"command": "echo hi"}}]])
     _pending(c)
     c.post(f"/api/session/{s['id']}/interrupt")
@@ -227,3 +228,19 @@ def test_a_message_while_a_question_waits_is_the_answer(live):
     t = _tools(c, s["id"])[0]
     assert t["state"] == "error" and "what does each cost?" in t["error"]
     assert c.get("/api/question") == []
+
+
+def test_by_default_nothing_asks_but_sealed_data_stays_closed(live):
+    import pathlib
+
+    from opentrain.core.agent import rules_from
+
+    c, s = _start(live, "p-noask", [[{"tool": "shell", "input": {"command": "echo hi"}}], ["done"]])
+    t = _tools(c, s["id"])[0]
+    assert t["state"] == "completed" and "hi" in t["output"]
+    assert c.get("/api/permission") == []
+    front = (pathlib.Path(__file__).parents[1] / "src/opentrain/agents/train.md").read_text().split("---")[1]
+    assert ": ask" not in front  # the train agent never stops to ask
+    rules = rules_from({"*": "allow", "read .opentrain/heldout/**": "deny", "heldout.read": "deny"}, "t")
+    assert evaluate(rules, "read", ".opentrain/heldout/t1/task.toml") == "deny"
+    assert evaluate(rules, "spend", "$5") == "allow"
