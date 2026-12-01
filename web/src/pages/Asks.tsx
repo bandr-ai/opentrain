@@ -1,0 +1,173 @@
+import { useEffect, useState } from "react";
+import { api, Permission, Proposal, Question } from "../api";
+import { money, toastError } from "../ui";
+
+// What the agent waits on you for: a proposed next step, a permission, a question.
+
+// ------------------------------------------------------------------ the next step
+
+export function ProposalCard({ p, onDone, compact }: { p: Proposal; onDone?: () => void; compact?: boolean }) {
+  const [busy, setBusy] = useState(false);
+  const [changing, setChanging] = useState(false);
+  const [text, setText] = useState("");
+  const reply = async (reply: "approve" | "change" | "skip", message?: string) => {
+    setBusy(true);
+    try {
+      await api.post(`/api/session/${p.session_id}/proposal/${p.id}/reply`, { reply, ...(message ? { message } : {}) });
+      onDone?.();
+    } catch (e) {
+      toastError(e);
+    } finally {
+      setBusy(false);
+    }
+  };
+  const cost = p.cost_usd ? `~${money(p.cost_usd)}` : "free";
+  return (
+    <div className={`next ${compact ? "compact" : ""}`}>
+      <div className="next-k">next step{p.stage ? ` · ${p.stage}` : ""}</div>
+      <div className="next-t">{p.title}</div>
+      {p.why && <div className="next-why">{p.why}</div>}
+      <div className="next-meta">
+        <span>{cost}</span>
+        {p.minutes ? <span>~{p.minutes < 1 ? "<1" : Math.round(p.minutes)} min</span> : null}
+        {p.needs.map((n) => <span key={n} className="need">{NEEDS[n] || n}</span>)}
+      </div>
+      {changing ? (
+        <div className="next-change">
+          <input className="input" autoFocus placeholder="what should be different?" value={text}
+            onChange={(e) => setText(e.target.value)}
+            onKeyDown={(e) => { if (e.key === "Enter" && text.trim() && !busy) reply("change", text.trim()); if (e.key === "Escape") setChanging(false); }} />
+          <button className="btn sm primary" disabled={!text.trim() || busy} onClick={() => reply("change", text.trim())}>send</button>
+        </div>
+      ) : (
+        <div className="next-btns">
+          <button className="btn primary" disabled={busy} onClick={() => reply("approve")}>Approve{p.cost_usd ? ` (${cost})` : ""}</button>
+          <button className="btn" disabled={busy} onClick={() => setChanging(true)}>Change</button>
+          <button className="btn ghost" disabled={busy} onClick={() => reply("skip")}>Skip</button>
+        </div>
+      )}
+    </div>
+  );
+}
+
+const NEEDS: Record<string, string> = {
+  spend: "spends", upload: "uploads data", "job.start": "starts training", promote: "changes what's live",
+  serve: "serves a model", webfetch: "fetches from the web",
+};
+
+export function describe(p: Permission) {
+  const r = p.resources.join(", ");
+  const md = p.metadata || {};
+  switch (p.action) {
+    case "spend": return <>spend <b>{r}</b>{md.budget_remaining_usd !== undefined && <> (budget left {money(md.budget_remaining_usd)})</>}</>;
+    case "upload": return <>upload <b>{md.what || "data"}</b> to <b>{r}</b></>;
+    case "job.start": return <>start training on <b>{r}</b>{md.base_model && <> with {md.base_model}</>}</>;
+    case "shell": return <>run <code>{md.command || r}</code></>;
+    case "edit": case "write": return <>{p.action} <code>{r}</code></>;
+    case "promote": return <>make <b>{r}</b> the live model</>;
+    case "serve": return <>serve <b>{r}</b></>;
+    case "webfetch": return <>fetch <b>{r}</b></>;
+    default: return <>{p.action} <b>{r}</b></>;
+  }
+}
+
+export function PermissionAsk({ p, onDone }: { p: Permission; onDone: () => void }) {
+  const [busy, setBusy] = useState(false);
+  const reply = async (r: "once" | "always" | "reject") => {
+    setBusy(true);
+    try {
+      await api.post(`/api/session/${p.session_id}/permission/${p.id}/reply`, { reply: r });
+    } catch (e) {
+      toastError(e);
+    } finally {
+      setBusy(false); // a failed reply leaves the buttons usable to try again
+    }
+    onDone();
+  };
+  return (
+    <div className="ask">
+      <h3>Wants to {describe(p)}</h3>
+      {p.metadata?.command && p.action === "shell" && p.metadata.description && <div className="what muted">{p.metadata.description}</div>}
+      <div className="row">
+        <button className="btn primary sm" disabled={busy} onClick={() => reply("once")}>Allow</button>
+        {p.action !== "spend" && <button className="btn sm" disabled={busy} onClick={() => reply("always")}>Always</button>}
+        <button className="btn sm ghost" disabled={busy} onClick={() => reply("reject")}>Reject</button>
+      </div>
+    </div>
+  );
+}
+
+/** Seconds left until the agent goes on without an answer, ticking. */
+function useCountdown(deadline?: number) {
+  const [now, setNow] = useState(() => Date.now() / 1000);
+  useEffect(() => {
+    if (!deadline) return;
+    const t = setInterval(() => setNow(Date.now() / 1000), 1000);
+    return () => clearInterval(t);
+  }, [deadline]);
+  return deadline ? Math.max(0, Math.round(deadline - now)) : null;
+}
+
+const mmss = (s: number) => `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`;
+
+// A question the agent cannot answer itself. One click answers a single-choice question; the recommended
+// option is marked, and if nobody picks in time the agent goes on with it, so nothing waits on you for long.
+export function QuestionAsk({ q, onDone }: { q: Question; onDone: () => void }) {
+  const [answers, setAnswers] = useState<string[][]>(q.questions.map(() => []));
+  const [other, setOther] = useState<string[]>(q.questions.map(() => ""));
+  const [typing, setTyping] = useState<boolean[]>(q.questions.map(() => false));
+  const [busy, setBusy] = useState(false);
+  const left = useCountdown(q.time?.deadline);
+  const single = q.questions.length === 1 && !q.questions[0].multiple;
+  const submit = async (final: string[][] | null) => {
+    setBusy(true);
+    try {
+      await api.post(`/api/session/${q.session_id}/question/${q.id}/reply`, final === null ? { reject: true } : { answers: final });
+    } catch (e) {
+      toastError(e);
+    } finally {
+      setBusy(false);
+    }
+    onDone();
+  };
+  const collect = () => answers.map((a, i) => (other[i].trim() ? [...a, other[i].trim()] : a));
+  const ready = answers.every((a, i) => a.length || other[i].trim());
+  const rec = q.questions.map((qq) => qq.recommended || qq.options[0]);
+  return (
+    <div className="ask" role="group" aria-label="The agent needs an answer">
+      <div className="ask-k"><span className="dot waiting" /> needs you
+        {left !== null && <span className="ask-left">goes with the recommended {left > 0 ? `in ${mmss(left)}` : "now"}</span>}
+      </div>
+      {q.questions.map((qq, i) => (
+        <div key={i} className="ask-q">
+          <h3>{qq.question}</h3>
+          <div className="opts">
+            {qq.options.map((o) => {
+              const on = answers[i].includes(o);
+              return (
+                <button key={o} disabled={busy} className={`opt ${on ? "on" : ""} ${o === rec[i] ? "rec" : ""}`}
+                  onClick={() => {
+                    if (single) { submit([[o]]); return; }
+                    setAnswers((a) => a.map((x, j) => (j !== i ? x : qq.multiple ? (on ? x.filter((y) => y !== o) : [...x, o]) : [o])));
+                  }}>
+                  {o}{o === rec[i] && <span className="rec-tag">recommended</span>}
+                </button>
+              );
+            })}
+            {!typing[i] && <button className="opt ghost" onClick={() => setTyping((t) => t.map((x, j) => (j === i ? true : x)))}>something else…</button>}
+          </div>
+          {typing[i] && (
+            <input className="input" autoFocus placeholder="your answer, in your words" value={other[i]}
+              onChange={(e) => { setOther((a) => a.map((x, j) => (j === i ? e.target.value : x))); }}
+              onKeyDown={(e) => { if (e.key === "Enter" && ready && !busy) submit(collect()); }} />
+          )}
+        </div>
+      ))}
+      <div className="row">
+        {(!single || typing.some(Boolean)) && <button className="btn primary sm" disabled={!ready || busy} onClick={() => submit(collect())}>Answer</button>}
+        <button className="btn ghost sm" disabled={busy} onClick={() => submit(rec.map((r) => [r]))}>Use the recommended</button>
+        <button className="btn ghost sm" disabled={busy} onClick={() => submit(null)}>Let the agent decide</button>
+      </div>
+    </div>
+  );
+}

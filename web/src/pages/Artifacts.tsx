@@ -1,7 +1,8 @@
 import { useEffect, useRef, useState } from "react";
-import { api } from "../api";
+import { api, withDir } from "../api";
+import { useResource } from "../useResource";
 import { ago, Empty, money, toast, toastError } from "../ui";
-import { go, useApp } from "../App";
+import { go, PLAN_PAGES, useApp } from "../App";
 
 // Artifacts: the pages that lead the work. Each one shows evidence for one step; a few ask the one
 // thing that is the person's to decide (spending on a plan, what goes live).
@@ -13,20 +14,20 @@ type Decision = {
   approves?: { needs: string[]; cost_usd: number } | null;
 };
 
-/** The go-ahead button says what it approves: "Run it · ~$0.65". */
+/** The go-ahead button says what it approves: "Run it (about $0.65)". */
 const optionLabel = (d: Decision, o: string, i: number) =>
-  i === 0 && d.approves?.cost_usd ? `${o} · ~${money(d.approves.cost_usd)}` : o;
+  i === 0 && d.approves?.cost_usd ? `${o} (about ${money(d.approves.cost_usd)})` : o;
 
 export type Artifact = {
   id: string; kind: string; title: string; summary: string; version: number; created: string;
-  source: string; links: string[]; decision: Decision | null; blocks?: unknown[];
+  source: string; links: string[]; decision: Decision | null; blocks?: unknown[]; session_id?: string;
 };
 
 const KIND: Record<string, string> = {
-  data_card: "data card", eval_comparison: "eval comparison", recipe_plan: "recipe plan",
-  run_page: "run", release: "release", cost_ledger: "cost ledger",
+  data_card: "Data card", eval_comparison: "Eval", recipe_plan: "Plan", run_page: "Run", release: "Release",
+  cost_ledger: "Spend",
 };
-const kindLabel = (k: string) => KIND[k] || k.replace(/_/g, " ");
+export const kindLabel = (k: string) => KIND[k] || (k.charAt(0).toUpperCase() + k.slice(1)).replace(/_/g, " ");
 
 /** The tools whose result is an artifact; the chat shows it as a card and opens it. */
 export const ARTIFACT_TOOLS = new Set(["data_card", "eval_comparison", "artifact_make"]);
@@ -36,6 +37,9 @@ export function artifactIdOf(tool: { name: string; state: string; output?: strin
   if (!ARTIFACT_TOOLS.has(tool.name) || tool.state !== "completed" || !tool.output) return null;
   try { return JSON.parse(tool.output).id || null; } catch { return (tool.output.match(/"id":\s*"([^"]+)"/) || [])[1] || null; }
 }
+
+/** What an older plan page says instead of asking: plans are approved on the chat's live plan now. */
+const PLAN_NOTE = "Plans are approved in the chat's Live tab, step by step.";
 
 /** Record a decision and hand it to the agent's conversation, so the work goes on from there. */
 export async function decideArtifact(id: string, option: string, note: string, sid: string | null): Promise<Artifact> {
@@ -54,51 +58,56 @@ export async function decideArtifact(id: string, option: string, note: string, s
 
 /** An artifact as a card in the conversation: what it is, its decision as buttons, a link to open it. */
 export function ArtifactInline({ id }: { id: string }) {
-  const { sid } = useApp();
-  const [a, setA] = useState<Artifact | null>(null);
+  const { sid, savedArtifact } = useApp();
+  const a = useArtifact(id).artifact;
   const [busy, setBusy] = useState(false);
-  const loaded = a !== null;
-  const open = !!a?.decision && !a.decision.chosen;
-  useEffect(() => {
-    const load = () => api.get<Artifact>(`/api/artifacts/${encodeURIComponent(id)}`).then(setA).catch(() => {});
-    if (!loaded) load();
-    if (loaded && !open) return;  // nothing to decide, or decided: nothing more will change
-    const t = setInterval(load, 5000);
-    return () => clearInterval(t);
-  }, [id, loaded, open]);
   if (!a) return null;
   const d = a.decision;
+  const asks = d && !d.chosen && !PLAN_PAGES.has(a.kind);
   const pick = async (o: string) => {
     setBusy(true);
-    try { setA(await decideArtifact(a.id, o, "", sid)); } catch (e) { toastError(e); } finally { setBusy(false); }
+    try { savedArtifact(await decideArtifact(a.id, o, "", sid)); } catch (e) { toastError(e); } finally { setBusy(false); }
   };
   return (
     <div className="card card-pad art-inline">
-      <div className="faint small">{kindLabel(a.kind)} · v{a.version}</div>
+      <div><span className="kind">{kindLabel(a.kind)}</span></div>
       <a className="art-title" href={`#/a/${encodeURIComponent(a.id)}`}>{a.title}</a>
       {a.summary && <div className="small">{a.summary}</div>}
-      {d && (d.chosen ? <div className="small faint">Decided: {d.chosen}</div> : (
+      {d && d.chosen && <div className="small faint">Decided: {d.chosen}</div>}
+      {d && !d.chosen && !asks && <div className="small faint">{PLAN_NOTE}</div>}
+      {d && asks && (
         <div className="row" style={{ flexWrap: "wrap", marginTop: 8 }}>
           <span className="small">{d.question}</span>
           {d.options.map((o, i) => (
             <button key={o} disabled={busy} className={`btn sm ${i === 0 ? "primary" : ""}`} onClick={() => pick(o)}>{optionLabel(d, o, i)}</button>
           ))}
         </div>
-      ))}
-      <div style={{ marginTop: 6 }}><a className="small" href={`#/a/${encodeURIComponent(a.id)}`}>Open the full page →</a></div>
+      )}
+      <div style={{ marginTop: 6 }}><a className="small" href={`#/a/${encodeURIComponent(a.id)}`}>Open page</a></div>
     </div>
   );
 }
 
+/** One artifact, from the app's list of them (the one poll for pages); fetched on its own only while the list
+ *  does not have it yet (just made) or to say it does not exist. */
+function useArtifact(id: string): { artifact: Artifact | null; error: string | null } {
+  const { artifacts } = useApp();
+  const listed = artifacts?.find((a) => a.id === id) ?? null;
+  const single = useResource<Artifact>(listed || artifacts === null ? null : `/api/artifacts/${encodeURIComponent(id)}`);
+  return {
+    artifact: listed ?? single.data ?? null,
+    error: listed ? null : single.error ? String(single.error.message || single.error) : null,
+  };
+}
+
 export default function Artifacts({ id }: { id?: string }) {
-  return id ? <ArtifactView id={id} /> : <ArtifactList />;
+  // keyed by the page, so a note typed on one page is never sent with another page's decision
+  return id ? <ArtifactView key={id} id={id} /> : <ArtifactList />;
 }
 
 function ArtifactList() {
-  const [list, setList] = useState<Artifact[] | null>(null);
+  const { artifacts: list } = useApp();
   const [busy, setBusy] = useState(false);
-  const load = () => api.get<Artifact[]>("/api/artifacts").then(setList).catch(toastError);
-  useEffect(() => { load(); const t = setInterval(load, 5000); return () => clearInterval(t); }, []);
 
   const makeCard = async () => {
     setBusy(true);
@@ -122,12 +131,12 @@ function ArtifactList() {
         <div className="art-list">
           {list.map((a) => (
             <a key={a.id} className="card art-row" href={`#/a/${encodeURIComponent(a.id)}`}>
-              <div className="faint small">{kindLabel(a.kind)} · v{a.version} · {ago(a.created)}</div>
+              <div className="row"><span className="kind">{kindLabel(a.kind)}</span><span className="faint small">updated {ago(a.created)}</span></div>
               <div className="art-title">{a.title}</div>
               <div className="small">{a.summary}</div>
               {a.decision && (
-                <div className={`small ${a.decision.chosen ? "faint" : "art-ask"}`}>
-                  {a.decision.chosen ? `Decided: ${a.decision.chosen}` : `Needs you: ${a.decision.question}`}
+                <div className={`small ${a.decision.chosen || PLAN_PAGES.has(a.kind) ? "faint" : "art-ask"}`}>
+                  {a.decision.chosen ? `Decided: ${a.decision.chosen}` : PLAN_PAGES.has(a.kind) ? PLAN_NOTE : `Needs you: ${a.decision.question}`}
                 </div>
               )}
             </a>
@@ -139,28 +148,25 @@ function ArtifactList() {
 }
 
 function ArtifactView({ id }: { id: string }) {
-  const { sid } = useApp();
-  const [a, setA] = useState<Artifact | null>(null);
-  const [err, setErr] = useState<string | null>(null);
+  const { sid, savedArtifact } = useApp();
+  const { artifact: a, error: err } = useArtifact(id);
   const [note, setNote] = useState("");
-  const load = () => api.get<Artifact>(`/api/artifacts/${encodeURIComponent(id)}`).then((x) => { setA(x); setErr(null); })
-    .catch((e) => setErr(String(e.message || e)));
-  useEffect(() => { load(); const t = setInterval(load, 5000); return () => clearInterval(t); }, [id]);
 
   if (err) return <div className="card"><Empty title="Not found">{err}</Empty></div>;
   if (!a) return <div className="faint">Loading…</div>;
 
   const decide = async (option: string) => {
     try {
-      setA(await decideArtifact(id, option, note, sid));
+      savedArtifact(await decideArtifact(id, option, note, sid));
       toast(sid ? `Decided: ${option}. Sent to the agent.` : `Decided: ${option}.`);
     } catch (e) { toastError(e); }
   };
 
   return (
     <article className="artifact">
-      <div className="faint small">
-        <a href="#/a">artifacts</a>{a.source === "agent" ? " · made by the agent" : ""}
+      <div className="art-tools">
+        <span className="grow" />
+        <a className="btn sm ghost" href={withDir(`/api/artifacts/${encodeURIComponent(a.id)}/html`)} target="_blank" rel="noreferrer">Open in a new tab</a>
       </div>
       <ArtifactFrame id={a.id} version={a.version} />
       {a.links.length > 0 && (
@@ -173,6 +179,8 @@ function ArtifactView({ id }: { id: string }) {
           {a.decision.chosen ? (
             <p>Decided: <b>{a.decision.chosen}</b>
               {a.decision.note ? ` (${a.decision.note})` : ""} <span className="faint">{ago(a.decision.at)}</span></p>
+          ) : PLAN_PAGES.has(a.kind) ? (
+            <p className="faint">{PLAN_NOTE}</p>
           ) : (
             <>
               <input className="input" placeholder="a note for the agent (optional)" value={note}
@@ -186,9 +194,6 @@ function ArtifactView({ id }: { id: string }) {
           )}
         </div>
       )}
-      <div className="row" style={{ marginTop: 14 }}>
-        <a className="btn sm" href={`/api/artifacts/${encodeURIComponent(a.id)}/html`} target="_blank" rel="noreferrer">Open as a page to share</a>
-      </div>
     </article>
   );
 }
@@ -216,6 +221,6 @@ function ArtifactFrame({ id, version }: { id: string; version: number }) {
   return (
     <iframe ref={ref} key={`${id}@${version}`} className="art-frame" title={id} style={{ height }}
       sandbox="allow-same-origin allow-popups allow-popups-to-escape-sandbox"
-      src={`/api/artifacts/${encodeURIComponent(id)}/html?embed=1&version=${version}`} />
+      src={withDir(`/api/artifacts/${encodeURIComponent(id)}/html?embed=1&version=${version}`)} />
   );
 }

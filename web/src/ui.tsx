@@ -1,4 +1,4 @@
-import { ReactNode, useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
+import { Component, ReactNode, useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import DOMPurify from "dompurify";
 import { marked } from "marked";
 
@@ -28,6 +28,7 @@ const paths: Record<string, string> = {
   hf: "M12 3a9 9 0 100 18 9 9 0 000-18zM8.5 10h.01M15.5 10h.01M8.5 14.5c1.9 1.6 5.1 1.6 7 0",
   pen: "M4 20h4L19 9l-4-4L4 16zM14 6l4 4",
   file: "M6 3h8l4 4v14H6zM14 3v4h4",
+  sidebar: "M4 5h16v14H4zM9 5v14",
   live: "M12 12m-3 0a3 3 0 106 0 3 3 0 10-6 0M5.6 5.6a9 9 0 000 12.8m12.8 0a9 9 0 000-12.8",
 };
 
@@ -183,6 +184,30 @@ export function useAsync<T>(fn: () => Promise<T>, deps: unknown[]) {
   return { data, error, loading, reload, setData };
 }
 
+/** Whether a CSS media query matches, following changes. */
+export function useMedia(query: string): boolean {
+  return useSyncExternalStore(
+    (f) => {
+      const m = window.matchMedia(query);
+      m.addEventListener("change", f);
+      return () => m.removeEventListener("change", f);
+    },
+    () => window.matchMedia(query).matches,
+  );
+}
+
+/** The time now in seconds, ticking every `ms` while `on` (for elapsed times that count up). */
+export function useNow(on: boolean, ms = 1000): number {
+  const [now, setNow] = useState(() => Date.now() / 1000);
+  useEffect(() => {
+    if (!on) return;
+    setNow(Date.now() / 1000);
+    const t = setInterval(() => setNow(Date.now() / 1000), ms);
+    return () => clearInterval(t);
+  }, [on, ms]);
+  return now;
+}
+
 /** Re-run `fn` at most every `ms` while events keep arriving. */
 export function throttle(fn: () => void, ms: number) {
   let t: ReturnType<typeof setTimeout> | null = null;
@@ -193,4 +218,28 @@ export function throttle(fn: () => void, ms: number) {
       fn();
     }, ms);
   };
+}
+
+
+/** A view that throws shows what broke and a way back, instead of blanking the whole app. */
+export class Boundary extends Component<{ children: ReactNode; resetKey?: string }, { error: Error | null; key?: string }> {
+  state: { error: Error | null; key?: string } = { error: null, key: this.props.resetKey };
+  static getDerivedStateFromError(error: Error) { return { error }; }
+  static getDerivedStateFromProps(p: { resetKey?: string }, s: { error: Error | null; key?: string }) {
+    return p.resetKey !== s.key ? { error: null, key: p.resetKey } : null;
+  }
+  componentDidCatch(error: Error) { console.error("view failed:", error); }
+  render() {
+    if (!this.state.error) return this.props.children;
+    return (
+      <div className="card card-pad" style={{ margin: 24 }}>
+        <b>This view hit an error.</b>
+        <p className="small faint">{String(this.state.error.message || this.state.error)}</p>
+        <div className="row">
+          <button className="btn sm" onClick={() => this.setState({ error: null })}>Try again</button>
+          <button className="btn sm ghost" onClick={() => window.location.reload()}>Reload the page</button>
+        </div>
+      </div>
+    );
+  }
 }

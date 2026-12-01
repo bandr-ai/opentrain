@@ -1,22 +1,28 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useState } from "react";
-import { api, Board, events, Job, ModelRow, Session, Status } from "./api";
-import { money, throttle, Toasts } from "./ui";
-import { AgentPanel } from "./pages/Agent";
+import { api, Board, events, Job, ModelRow, Permission, Plan, Proposal, Question, ServerEvent, Session, Status } from "./api";
+import { useResource } from "./useResource";
+import Sidebar from "./pages/Sidebar";
+import Home from "./pages/Home";
+import ChatView from "./pages/ChatView";
+import { Boundary, Icon, money, throttle, Toasts, useMedia } from "./ui";
 import BoardPage, { DropZone } from "./pages/Board";
 import GridPage from "./pages/Grid";
 import { EvalDetail } from "./pages/Evals";
 import Jobs from "./pages/Jobs";
-import Artifacts from "./pages/Artifacts";
+import Artifacts, { Artifact } from "./pages/Artifacts";
 import Settings from "./pages/Settings";
 
 // ------------------------------------------------------------------ routing (hash)
 //
-//   #/            the board, at the stage the loop is on
-//   #/s/<stage>   one stage: goal data grade baseline train prove ship
+// Like a chat app: chats on the left, each at its own link; Home is where the app opens.
+//
+//   #/            home: start a new chat, go back to one, the project live
+//   #/c/<sid>     one chat: its conversation, and beside it what it is doing live and every page it made
+//   #/s/<stage>   one stage page (goal data grade baseline train prove ship)
 //   #/grid/<ds>   every held-out row against every model
 //   #/evals/<id>  one eval · #/jobs[/<id>] jobs · #/settings
 //   #/a[/<id>]    artifacts: the pages that lead each step (data card, eval comparison, ...)
-//   #/data/<ds>   the data stage on that dataset · #/chat/<sid> opens that conversation beside the board
+//   #/data/<ds>   the data stage on that dataset · #/chat/<sid> (older links) opens that chat
 
 export type Route = { page: string; arg?: string };
 
@@ -39,6 +45,19 @@ type AppState = {
   models: ModelRow[];
   defaultModel: string;
   jobs: Job[];
+  artifacts: Artifact[] | null;
+  /** Pages whose decision is still the person's to make (a plan to approve, a version to ship). */
+  open: Artifact[];
+  /** What the agents are waiting on, across the project: questions, permission requests, proposed steps. */
+  asks: Asks;
+  reloadAsks: () => void;
+  /** Each chat's plan (null: it has none), loaded for the recent chats and kept up by plan events. */
+  plans: Record<string, Plan | null>;
+  /** Show a plan as the server just returned it (after the approval), before the next load. */
+  savedPlan: (p: Plan) => void;
+  /** Chats that wait on the person: a question, a permission request, a proposed step, a plan to approve or a
+   *  page decision. */
+  needsYou: Set<string>;
   sid: string | null;
   setSid: (s: string | null) => void;
   setDataset: (d: string) => void;
@@ -46,17 +65,20 @@ type AppState = {
   reloadBoard: () => void;
   reloadSessions: () => void;
   reloadModels: () => void;
+  reloadArtifacts: () => void;
+  /** Show a page as the server just returned it (after a decision), before the next load. */
+  savedArtifact: (a: Artifact) => void;
 };
+
+export type Asks = { questions: Question[]; permissions: Permission[]; proposals: Proposal[] };
 
 const Ctx = createContext<AppState>(null as unknown as AppState);
 export const useApp = () => useContext(Ctx);
 
-const STAGE_KEYS = ["goal", "data", "grade", "baseline", "train", "prove", "ship"];
-
-function stored(key: string): string | null {
+export function stored(key: string): string | null {
   try { return localStorage.getItem(key); } catch { return null; }
 }
-function store(key: string, v: string | null) {
+export function store(key: string, v: string | null) {
   try { if (v) localStorage.setItem(key, v); else localStorage.removeItem(key); } catch { /* private mode */ }
 }
 
@@ -70,19 +92,29 @@ export default function App() {
   const [models, setModels] = useState<ModelRow[]>([]);
   const [defaultModel, setDefaultModel] = useState("");
   const [jobs, setJobs] = useState<Job[]>([]);
-  const [sid, setSidState] = useState<string | null>(stored("ot.session"));
+  const [menu, setMenu] = useState(false);
+  // the chat list on the left: shown unless closed (remembered); on a narrow window it is the menu instead
+  const [sideOpen, setSideOpen] = useState(() => stored("ot.side") !== "closed");
+  useEffect(() => { store("ot.side", sideOpen ? null : "closed"); }, [sideOpen]);
+  const narrow = useMedia(NARROW);
+  const toggleSide = useCallback(() => {
+    if (window.matchMedia(NARROW).matches) setMenu((m) => !m);
+    else setSideOpen((o) => !o);
+  }, []);
+  const shown = narrow ? menu : sideOpen;
   const [connected, setConnected] = useState(true);
   const [authError, setAuthError] = useState(false);
 
-  const setSid = useCallback((s: string | null) => { setSidState(s); store("ot.session", s); }, []);
+  // the open chat is the one in the link
+  const sid = route.page === "c" && route.arg ? route.arg : null;
+  const setSid = useCallback((s: string | null) => { if (s) go("c", s); else go(""); }, []);
   const setDataset = useCallback((d: string) => { setDatasetState(d); store("ot.dataset", d); }, []);
 
   useEffect(() => {
     const f = () => {
       const r = parse(window.location.hash);
-      if (r.page === "chat") { // a link to a conversation opens it
-        if (r.arg && r.arg !== "new") setSid(r.arg); else setSid(null);
-        window.location.replace("#/");
+      if (r.page === "chat" || r.page === "now") { // older links
+        window.location.replace(r.page === "chat" && r.arg && r.arg !== "new" ? `#/c/${encodeURIComponent(r.arg)}` : "#/");
         return;
       }
       if (r.page === "data" && r.arg) {
@@ -95,23 +127,25 @@ export default function App() {
     f();
     window.addEventListener("hashchange", f);
     return () => window.removeEventListener("hashchange", f);
-  }, [setSid, setDataset]);
+  }, [setDataset]);
 
   useEffect(() => {
     const f = (e: globalThis.KeyboardEvent) => {
+      if ((e.metaKey || e.ctrlKey) && !e.altKey && !e.shiftKey && e.key.toLowerCase() === "b") {
+        e.preventDefault();
+        toggleSide();
+        return;
+      }
       const t = e.target as HTMLElement;
       if (e.metaKey || e.ctrlKey || e.altKey || t.closest("input, textarea, select, [contenteditable]")) return;
-      const n = Number(e.key);
-      if (n >= 1 && n <= STAGE_KEYS.length) go("s", STAGE_KEYS[n - 1]);
-      else if (e.key === "Escape" || e.key === "0") { if (document.querySelector(".modal")) return; go(""); }
-      else if (e.key === "/" || e.key === "c") document.getElementById("composer")?.focus();
+      if (e.key === "/" || e.key === "c") document.getElementById("composer")?.focus();
       else if (e.key === "g" && board?.dataset) go("grid", board.dataset);
       else return;
       e.preventDefault();
     };
     window.addEventListener("keydown", f);
     return () => window.removeEventListener("keydown", f);
-  }, [board?.dataset]);
+  }, [board?.dataset, toggleSide]);
 
   const reloadStatus = useCallback(() => {
     api.get<Status>("/api/status").then(setStatus).catch((e) => e?.status === 401 && setAuthError(true));
@@ -134,16 +168,34 @@ export default function App() {
   const reloadJobs = useCallback(() => {
     api.get<Job[]>("/api/job").then(setJobs).catch(() => {});
   }, []);
+  // Pages: the one poll for them (the server sends no event when one is made or decided), and again when a
+  // tool finishes, since that may have made one.
+  const arts = useResource<Artifact[]>("/api/artifacts", { events: madeAPage, poll: 5000 });
+  const artifacts = arts.data ?? (arts.error ? NO_ARTIFACTS : null);
+  const reloadArtifacts = arts.reload;
+  const { mutate: patchArtifacts } = arts;
+  const savedArtifact = useCallback((a: Artifact) => {
+    const { blocks: _blocks, ...row } = a;
+    patchArtifacts((list) => list.map((x) => (x.id === a.id ? { ...x, ...row } : x)));
+    reloadArtifacts();
+  }, [patchArtifacts, reloadArtifacts]);
+  // What waits on the person, loaded at start (so a reload still shows it) and again on each of its events.
+  const questions = useResource<Question[]>("/api/question", { events: (e) => e.type.startsWith("question.") });
+  const permissions = useResource<Permission[]>("/api/permission", { events: (e) => e.type.startsWith("permission.") });
+  const proposals = useResource<Proposal[]>("/api/proposal", { events: (e) => e.type.startsWith("proposal.") });
+  const asks = useMemo<Asks>(() => ({
+    questions: questions.data ?? [], permissions: permissions.data ?? [], proposals: proposals.data ?? [],
+  }), [questions.data, permissions.data, proposals.data]);
+  const reloadQuestions = questions.reload, reloadPermissions = permissions.reload, reloadProposals = proposals.reload;
+  const reloadAsks = useCallback(() => {
+    reloadQuestions();
+    reloadPermissions();
+    reloadProposals();
+  }, [reloadQuestions, reloadPermissions, reloadProposals]);
+
+  const { plans, savedPlan } = usePlans(sessions);
 
   useEffect(() => { reloadBoard(); }, [reloadBoard]);
-
-  // the newest conversation opens by default (the panel drops a conversation the server does not know)
-  const [picked, setPicked] = useState(!!sid);
-  useEffect(() => {
-    if (picked || !sessions.length) return;
-    if (!sid) setSid(sessions.find((s) => !s.parent_id)?.id || null);
-    setPicked(true);
-  }, [sessions, sid, setSid, picked]);
 
   useEffect(() => {
     reloadStatus();
@@ -184,10 +236,27 @@ export default function App() {
     });
   }, [reloadStatus, reloadBoard, reloadSessions, reloadJobs]);
 
+  const open = useMemo(() => openDecisions(artifacts), [artifacts]);
+  // Everything that waits on the person, in one place: a chat asking something, a page with a decision.
+  const needsYou = useMemo(() => new Set([
+    ...Object.entries(busy).filter(([, s]) => s === "waiting").map(([id]) => id),
+    ...asks.questions.map((q) => q.session_id),
+    ...asks.permissions.map((p) => p.session_id),
+    ...asks.proposals.map((p) => p.session_id),
+    ...Object.values(plans).filter((p): p is Plan => !!p && !p.approved && sessions.some((s) => s.id === p.session_id))
+      .map((p) => p.session_id),
+    ...open.map((a) => a.session_id || ""),
+  ]), [busy, asks, open, plans, sessions]);
   const state = useMemo(
-    () => ({ status, board, sessions, busy, models, defaultModel, jobs, sid, setSid, setDataset, reloadStatus, reloadBoard, reloadSessions, reloadModels }),
-    [status, board, sessions, busy, models, defaultModel, jobs, sid, setSid, setDataset, reloadStatus, reloadBoard, reloadSessions, reloadModels],
+    () => ({ status, board, sessions, busy, models, defaultModel, jobs, artifacts, open, asks, reloadAsks, plans, savedPlan, needsYou, sid, setSid, setDataset, reloadStatus, reloadBoard, reloadSessions, reloadModels, reloadArtifacts, savedArtifact }),
+    [status, board, sessions, busy, models, defaultModel, jobs, artifacts, open, asks, reloadAsks, plans, savedPlan, needsYou, sid, setSid, setDataset, reloadStatus, reloadBoard, reloadSessions, reloadModels, reloadArtifacts, savedArtifact],
   );
+
+  const stale = useStale();
+  useEffect(() => { setMenu(false); }, [route.page, route.arg]);
+  // the tab says which chat it is on
+  const chatTitle = sid ? sessions.find((s) => s.id === sid)?.title : null;
+  useEffect(() => { document.title = chatTitle || "OpenTrain"; }, [chatTitle]);
 
   if (authError) {
     return (
@@ -199,36 +268,47 @@ export default function App() {
   }
 
   const running = jobs.filter((j) => j.state === "running");
-  const stale = useStale();
+  const runningUsd = running.reduce((a, j) => a + (j.cost_usd || 0), 0);
   const b = board?.budget;
-  const onChat = route.page === "";
-  const waiting = Object.values(busy).some((s) => s === "waiting");
+  const mac = /Mac|iP(hone|ad)/.test(navigator.platform || navigator.userAgent);
+  const needs = [...needsYou];
+  const needsHref = needs[0] ? `#/c/${encodeURIComponent(needs[0])}` : open[0] ? `#/a/${encodeURIComponent(open[0].id)}` : "#/";
 
-  // The conversation is the app. Every other view opens above the prompt; Esc comes back.
-  let main: React.ReactNode = null;
-  if (route.page === "s") main = <BoardPage stage={route.arg || undefined} />;
+  // What fills the main area. Nothing picked: home.
+  let main: React.ReactNode;
+  let selected = "home";
+  if (sid) { main = <ChatView key={sid} sid={sid} />; selected = `c:${sid}`; }
+  else if (route.page === "s") { main = <BoardPage stage={route.arg || undefined} />; selected = "s"; }
+  else if (route.page === "a") { main = <Artifacts id={route.arg} />; selected = "a"; }
   else if (route.page === "grid") main = <GridPage dataset={route.arg || board?.dataset || ""} />;
   else if (route.page === "evals" && route.arg) main = <EvalDetail id={route.arg} />;
   else if (route.page === "evals") main = <BoardPage stage="baseline" />;
   else if (route.page === "models") main = <BoardPage stage="ship" />;
-  else if (route.page === "jobs") main = <Jobs id={route.arg} />;
-  else if (route.page === "settings") main = <Settings />;
-  else if (route.page === "a") main = <Artifacts id={route.arg} />;
+  else if (route.page === "jobs") { main = <Jobs id={route.arg} />; selected = "jobs"; }
+  else if (route.page === "settings") { main = <Settings />; selected = "settings"; }
+  else main = <Home />;
 
   return (
     <Ctx.Provider value={state}>
       <div className="app">
         <header className="top">
-          <a className="brand" href="#/">opentrain</a>
+          <button className="menu-btn" aria-label={shown ? "Hide the chats" : "Show the chats"} aria-expanded={shown}
+            title={`${shown ? "Hide" : "Show"} the chats (${mac ? "⌘" : "Ctrl+"}B)`} onClick={toggleSide}><Icon name="sidebar" /></button>
+          <a className="brand" href="#/" aria-label="opentrain home">opentrain<span className="brand-cursor" aria-hidden="true">▌</span></a>
           <span className="proj" title={board?.project.directory}>{board?.project.directory?.replace(/^\/Users\/[^/]+/, "~") || status?.project?.name || "…"}</span>
           {board?.dataset && <span className="ds" title="the dataset in focus">{board.dataset}</span>}
           <span className="grow" />
           {running.length > 0 && <a className="busy-t" href="#/jobs"><span className="dot busy" /> {running.length} running</a>}
-          {waiting && <span className="err"><span className="dot waiting" /> needs you</span>}
+          {needs.length > 0 && <a className="needs-t" href={needsHref} title={[
+            ...Object.values(plans).filter((p) => p && !p.approved && needsYou.has(p.session_id)).map((p) => `a plan to approve (${sessions.find((x) => x.id === p!.session_id)?.title || "a chat"})`),
+            ...open.map((a) => a.decision?.question || a.title),
+          ].join(" · ")}><span className="dot waiting" /> {needs.length > 1 ? `${needs.length} need you` : "needs you"}</a>}
           {b && <span className="budget" title={`${money(b.remaining_usd)} left of ${b.text}${b.reserved_usd ? `; ${money(b.reserved_usd)} held for running jobs until they report their real cost` : ""}`}>{money(b.spent_usd)} <span className="faint">spent</span>{b.reserved_usd ? <> <span className="faint">· {money(b.reserved_usd)} held</span></> : null}</span>}
-          <a className="toplink" href="#/a">artifacts</a>
-          <a className="toplink" href="#/jobs">jobs</a>
-          <a className="toplink" href="#/settings">settings</a>
+          {runningUsd > 0 && (
+            <a className="budget-run" href="#/jobs" title="What the running jobs have cost so far: an estimate until the provider bills them">
+              ≈{money(runningUsd)} <span className="faint">running</span>
+            </a>
+          )}
           <span className={`conn ${connected ? "" : "off"}`} title={connected ? "connected" : "reconnecting…"}><i /></span>
         </header>
         {stale && (
@@ -241,14 +321,9 @@ export default function App() {
             )}
           </div>
         )}
-        <div className={`body ${onChat ? "chat" : "view"}`}>
-          {!onChat && (
-            <main className="main">
-              <div className="back"><a href="#/">← chat</a> <span className="faint">esc</span></div>
-              {main}
-            </main>
-          )}
-          <AgentPanel convo={onChat} />
+        <div className={`workspace ${menu ? "menu-open" : ""} ${sideOpen ? "" : "side-closed"}`}>
+          <Boundary resetKey="side"><Sidebar current={selected} onPick={() => setMenu(false)} /></Boundary>
+          <main className={`main ${sid ? "is-chat" : ""}`}><Boundary resetKey={`${route.page}/${route.arg || ""}`}>{main}</Boundary></main>
         </div>
       </div>
       <DropZone />
@@ -270,4 +345,48 @@ function useStale(): "restart" | "reload" | null {
     return () => clearInterval(t);
   }, []);
   return stale;
+}
+
+const NO_ARTIFACTS: Artifact[] = [];
+
+/** Below this width the chat list is a menu over the page instead of a column. */
+const NARROW = "(max-width: 820px)";
+
+/** A finished tool call may have made a page. */
+const madeAPage = (e: ServerEvent) =>
+  (e.type === "part.updated" && e.data?.tool?.state === "completed") || e.type.startsWith("artifact.");
+
+/** Pages with a decision nobody has made yet, newest first. A plan is approved on the chat's live plan, not on
+ *  a page, so an older plan page's open question is not one. */
+export function openDecisions(artifacts: Artifact[] | null): Artifact[] {
+  return (artifacts || []).filter((a) => a.decision && !a.decision.chosen && !PLAN_PAGES.has(a.kind));
+}
+
+/** Page kinds from before plans were live data; their decisions are no longer asked. */
+export const PLAN_PAGES = new Set(["recipe_plan", "run_page"]);
+
+
+/** Every chat's plan, from one call: loaded at start, again on any plan event and on reconnect. */
+function usePlans(_sessions: Session[]) {
+  const [plans, setPlans] = useState<Record<string, Plan | null>>({});
+
+  useEffect(() => {
+    let alive = true;
+    let pending = false;
+    const load = () => {
+      if (pending) return;
+      pending = true;
+      api.get<Record<string, Plan | null>>("/api/plan").then(
+        (all) => { if (alive) setPlans(all || {}); },
+        () => { /* kept as is; tried again on the next event or reconnect */ },
+      ).finally(() => { pending = false; });
+    };
+    load();
+    const off = events.on((e) => { if (e.type.startsWith("plan.") || e.type === "session.deleted") load(); });
+    const offc = events.onConnection((up) => { if (up) load(); });
+    return () => { alive = false; off(); offc(); };
+  }, []);
+
+  const savedPlan = useCallback((p: Plan) => setPlans((cur) => ({ ...cur, [p.session_id]: p })), []);
+  return { plans, savedPlan };
 }

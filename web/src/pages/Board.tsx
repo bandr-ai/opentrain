@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import { api, Board as BoardT, ScoreRow, Stage, StageKey, TrainRun } from "../api";
 import { go, useApp } from "../App";
 import { ago, dur, Empty, Icon, money, pct, toast, toastError } from "../ui";
-import { fillComposer } from "./Agent";
+import { fillComposer } from "./Composer";
 import { DatasetView, GraderModal, NewDataset } from "./Data";
 import { RunEvalModal } from "./Evals";
 import { Playground, PromoteModal } from "./Models";
@@ -98,8 +98,7 @@ function GoalStage({ board }: { board: BoardT }) {
       const i = lines.findIndex((l) => /^goal\s/.test(l.trim()) || l.trim() === "goal");
       const line = `goal         ${text.trim().replace(/\s+/g, " ")}`;
       if (i >= 0) lines[i] = line; else lines.unshift(line);
-      const r = await fetch("/api/policy", { method: "POST", credentials: "same-origin", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ text: lines.join("\n") }) });
-      if (!r.ok) throw new Error((await r.json()).error?.message || "could not save");
+      await api.post("/api/policy", { text: lines.join("\n") });
       setEditing(false);
       toast("goal saved");
     } catch (e) { toastError(e); }
