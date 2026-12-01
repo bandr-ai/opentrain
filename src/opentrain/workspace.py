@@ -172,9 +172,23 @@ def prepare_env(repo: Path, ws: Path, timeout: float = 900) -> dict[str, str]:
     skip = {f"{d}/{v}" if d else v for d in uv_dirs for v in (".venv", "venv")}
     link_env(repo, ws, skip=skip)
     for d in uv_dirs:
-        r = subprocess.run(["uv", "sync", "--frozen", "--all-extras", "--quiet"], cwd=ws / d, capture_output=True,
-                           text=True, timeout=timeout, env={**os.environ, "UV_PROJECT_ENVIRONMENT": ".venv"})
-        done[d or "."] = "uv sync" if r.returncode == 0 else f"uv sync failed: {r.stderr.strip()[-300:]}"
+        extras = _pytest_extras(ws / d / "pyproject.toml")
+        cmd = ["uv", "sync", "--frozen", "--quiet", *[x for e in extras for x in ("--extra", e)]]
+        own = repo / d / ".venv"
+        if (own / "pyvenv.cfg").is_file():  # the Python the person's own venv uses, so wheels exist for it
+            ver = re.search(r"^version(?:_info)?\s*=\s*(\d+\.\d+)", (own / "pyvenv.cfg").read_text(), re.M)
+            if ver:
+                cmd += ["--python", ver.group(1)]
+        r = subprocess.run(cmd, cwd=ws / d, capture_output=True, text=True, timeout=timeout,
+                           env={**os.environ, "UV_PROJECT_ENVIRONMENT": ".venv"})
+        if r.returncode == 0:
+            done[d or "."] = "uv sync"
+            continue
+        done[d or "."] = f"uv sync failed: {r.stderr.strip()[-300:]}"
+        if own.is_dir() and not (ws / d / ".venv").exists():  # fall back to a copy of the person's own venv
+            shutil.rmtree(ws / d / ".venv", ignore_errors=True)
+            _box_copy(own, ws / d / ".venv")
+            done[d or "."] += "; using a copy of the repo's own .venv"
     for lock, cmd in LOCKS.items():
         for d in _project_dirs(ws, lock):
             dest = ws / d / "node_modules"
@@ -187,6 +201,18 @@ def prepare_env(repo: Path, ws: Path, timeout: float = 900) -> dict[str, str]:
             else:
                 done[d or "."] = f"{cmd[0]} install failed"
     return done
+
+
+def _pytest_extras(pyproject: Path) -> list[str]:
+    """Optional-dependency extras that bring pytest (the dev group comes with ``uv sync`` already)."""
+    import tomllib
+
+    try:
+        doc = tomllib.loads(pyproject.read_text())
+    except (OSError, ValueError):
+        return []
+    extras = (doc.get("project") or {}).get("optional-dependencies") or {}
+    return [k for k, deps in extras.items() if any(str(d).lower().startswith("pytest") for d in deps)]
 
 
 def node_cache(project: Path, lock: str, cmd: list[str], timeout: float) -> Path | None:
