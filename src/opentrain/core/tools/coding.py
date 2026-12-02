@@ -144,13 +144,25 @@ def traces_import(ctx, sources: list[str] | None = None, since: str | None = Non
                                            summarize=summary), "importing traces")
 
 
+def _sealed_sessions(ctx) -> set[str]:
+    """Sessions a sealed task came from: their prompts are the sealed tasks' own words, so the agent never
+    sees them (trace_show refuses them; lists and moments leave them out)."""
+    from ...tasks import HeldoutStore
+
+    try:
+        return {t.source_session for t in HeldoutStore(ctx.project.state) if t.source_session}
+    except Exception:  # noqa: BLE001 - no sealed tasks yet
+        return set()
+
+
 def traces_list(ctx, agent: str | None = None, repo: str | None = None, coding_only: bool = True,
                 limit: int = 50) -> Any:
     rows = _read_jsonl(_dir(ctx) / "index.jsonl")
     if not rows:
         raise ToolError("no traces imported yet; call traces_import")
+    sealed = _sealed_sessions(ctx)
     rows = [r for r in rows if (not agent or r["agent"] == agent) and (not repo or repo in (r["repo"] or ""))
-            and (not coding_only or r["edits"])]
+            and (not coding_only or r["edits"]) and r["trace"] not in sealed]
     rows.sort(key=lambda r: r.get("started_at") or "", reverse=True)
     repos = Counter(r["repo"] for r in rows if r["repo"])
     return {"traces": rows[: max(1, min(int(limit), 200))], "total": len(rows),
@@ -164,6 +176,8 @@ def trace_show(ctx, trace: str, request: int | None = None) -> Any:
     row = next((r for r in _read_jsonl(_dir(ctx) / "index.jsonl") if r["trace"] == trace), None)
     if row is None:
         raise ToolError(f"no imported trace {trace}")
+    if trace in _sealed_sessions(ctx):
+        raise ToolError("a sealed task came from this session, so it is sealed too")
     src = next((s for s in SOURCES if s.name == row["agent"]), None)
     found = src.read(row["path"]) if src else None
     if found is None:
@@ -196,7 +210,8 @@ def moments_list(ctx, kind: str | None = None, offset: int = 0, limit: int = 40)
     rows = _read_jsonl(_dir(ctx) / "moments.jsonl")
     if not rows and not (_dir(ctx) / "index.jsonl").exists():
         raise ToolError("no traces imported yet; call traces_import")
-    rows = [r for r in rows if not kind or r["kind"] == kind]
+    sealed = _sealed_sessions(ctx)
+    rows = [r for r in rows if (not kind or r["kind"] == kind) and r.get("trace") not in sealed]
     rows.sort(key=lambda r: r.get("at") or "", reverse=True)
     page = rows[int(offset): int(offset) + max(1, min(int(limit), 100))]
     return {"moments": page, "total": len(rows), "offset": int(offset),
@@ -219,8 +234,8 @@ def themes_set(ctx, themes: list[dict[str, Any]]) -> Any:
                     "trainable": t.get("trainable") is not False, "fix": str(t.get("fix") or "")[:400],
                     "chosen": old.get(name, {}).get("chosen", bool(t.get("chosen", False)))})
     path.write_text(json.dumps(out, indent=1))
-    return {"themes": out, "note": "They show on the data card as evidence. Ask one yes/no only for a trainable "
-                                   "theme seen in 5+ sessions (data/diagnose)."}
+    return {"themes": out, "note": "They show on the data card as evidence. Train against a trainable theme seen in "
+                                   "5+ sessions (themes_choose) and say so in a line; ask nothing (data/diagnose)."}
 
 
 def themes(ctx) -> Any:
@@ -432,6 +447,29 @@ def _edited_paths(ex: dict[str, Any]) -> set[str]:
     return paths
 
 
+_SHELL_WRITES = re.compile(r"(?:^|[;&|\s])(?:sed\s+-i|perl\s+-[a-z]*i|tee\b|patch\b|git\s+apply|apply_patch|"
+                           r"git\s+(?:checkout|restore|cherry-pick|am|merge)\b|mv\s|cp\s|python3?\s+-c)|>>?\s*[\w./-]")
+
+
+def _shell_may_edit(ex: dict[str, Any], files: set[str]) -> bool:
+    """A shell command that may have changed files the write/edit tools do not show: one that names a sealed
+    file, or one that writes in place (sed -i, a redirect, patch, git apply...). Unknown counts as an edit."""
+    names = {Path(f).name for f in files} | files
+    for m in ex.get("messages") or []:
+        for c in m.get("tool_calls") or []:
+            fn = c.get("function") or {}
+            if fn.get("name") in ("write_file", "edit_file", "read_file", "finish"):
+                continue
+            try:
+                args = json.loads(fn.get("arguments") or "{}")
+            except ValueError:
+                args = {}
+            cmd = " ".join(str(v) for v in args.values()) if isinstance(args, dict) else str(args)
+            if (names and any(n and n in cmd for n in names)) or _SHELL_WRITES.search(cmd):
+                return True
+    return False
+
+
 def trace_examples(state: Path, *, themes_only: bool = False) -> tuple[list[dict[str, Any]], dict[str, int]]:
     """Imported trace examples safe to train on. Held back: a session a sealed task came from, and any
     example in a sealed task's repo that edits that task's files at or after the task's work began (it may
@@ -461,7 +499,7 @@ def trace_examples(state: Path, *, themes_only: bool = False) -> tuple[list[dict
         if repo in sealed_repos:
             edited = _edited_paths(ex)
             ts = when.timestamp() if when else float("inf")
-            touches = any(r == repo and ts >= since and (not files or edited & files)
+            touches = any(r == repo and ts >= since and (not files or edited & files or _shell_may_edit(ex, files))
                           for r, files, since in footprints)
         if m.get("trace") in held_sessions:
             dropped["same session as a sealed task"] += 1

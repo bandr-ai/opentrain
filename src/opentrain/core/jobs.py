@@ -90,9 +90,23 @@ class Jobs:
                 continue
             if j.get("backend_job"):
                 self._schedule_poll(j["id"])
+            elif self._resume(j):
+                continue
             else:
                 self.store.update("job", j["id"], {"state": "failed", "error": "the server restarted during the job",
                                                    "time": {"ended": _now()}})
+
+    def _resume(self, j: dict[str, Any]) -> bool:
+        """A command job whose processes outlived the server is followed again, not marked failed."""
+        if j.get("kind") != "command" or not j.get("pid"):
+            return False
+        try:
+            from .tools.command import resume
+
+            return resume(self, j)
+        except Exception:  # noqa: BLE001 - when it cannot be followed, it is marked failed as before
+            log.exception("could not follow job %s again", j["id"])
+            return False
 
     # ------------------------------------------------------------------ reading
 
@@ -123,10 +137,15 @@ class Jobs:
     # ------------------------------------------------------------------ local jobs
 
     def start_local(self, session_id: str | None, kind: str, title: str, fn: Callable[[JobContext], Any], *,
-                    run_id: str | None = None, summarize: Callable[[Any], str] | None = None) -> dict[str, Any]:
-        job = self.store.create("job", {"session_id": session_id, "kind": kind, "title": title, "state": "running",
-                                        "progress": None, "detail": "", "run_id": run_id,
-                                        "time": {"created": _now(), "started": _now()}})
+                    run_id: str | None = None, summarize: Callable[[Any], str] | None = None,
+                    job_id: str | None = None) -> dict[str, Any]:
+        """Run ``fn`` in a thread as a job. ``job_id`` carries on an existing job's record (after a restart)."""
+        if job_id:
+            job = self.store.update("job", job_id, {"state": "running"}) or self.get(job_id)
+        else:
+            job = self.store.create("job", {"session_id": session_id, "kind": kind, "title": title,
+                                            "state": "running", "progress": None, "detail": "", "run_id": run_id,
+                                            "time": {"created": _now(), "started": _now()}})
         ctx = JobContext(self, job["id"])
         self.contexts[job["id"]] = ctx
 

@@ -193,6 +193,10 @@ def test_only_examples_that_touch_a_sealed_task_are_held_back(tmp_path, monkeypa
         return [{"role": "assistant", "tool_calls": [{"function": {"name": "edit_file",
                                                                     "arguments": json.dumps({"path": path})}}]}]
 
+    def bash(cmd):
+        return [{"role": "assistant", "tool_calls": [{"function": {"name": "bash",
+                                                                    "arguments": json.dumps({"command": cmd})}}]}]
+
     state = tmp_path / ".opentrain"
     (state / "traces").mkdir(parents=True)
     late = "2026-11-25T00:00:00+00:00"
@@ -200,15 +204,21 @@ def test_only_examples_that_touch_a_sealed_task_are_held_back(tmp_path, monkeypa
             {"messages": edit("web/page.tsx"), "meta": {"trace": "t2", "request": "0", "at": late, "repo": "/r"}},
             {"messages": edit("api/app.py"), "meta": {"trace": "t3", "request": "0",
                                                       "at": "2026-11-01T00:00:00+00:00", "repo": "/r"}},
-            {"messages": edit("api/app.py"), "meta": {"trace": "t4", "request": "0", "at": late, "repo": "/other"}}]
+            {"messages": edit("api/app.py"), "meta": {"trace": "t4", "request": "0", "at": late, "repo": "/other"}},
+            {"messages": bash("sed -i 's/a/b/' api/app.py"), "meta": {"trace": "t5", "request": "0", "at": late,
+                                                                       "repo": "/r"}},
+            {"messages": bash("git diff | git apply -R"), "meta": {"trace": "t6", "request": "0", "at": late,
+                                                                  "repo": "/r"}},
+            {"messages": bash("pytest -q tests"), "meta": {"trace": "t7", "request": "0", "at": late, "repo": "/r"}}]
     (state / "traces" / "examples.jsonl").write_text("".join(json.dumps(r) + "\n" for r in rows))
     since = datetime(2026, 11, 20, tzinfo=UTC).timestamp()
     monkeypatch.setattr(coding, "sealed_footprints", lambda s: [("git:r", {"api/app.py"}, since)])
     monkeypatch.setattr("opentrain.tasks.repo_identity", lambda p: "git:r" if p == "/r" else "git:other")
     keep, dropped = coding.trace_examples(state)
-    # held back: t1 only (same repo, a sealed task's file, after its work began). Kept: other files, earlier
-    # work on that file, the same file in another repo.
-    assert len(keep) == 3 and dropped == {"edits a sealed task's files after its work began": 1}
+    # held back: t1 (an edit of a sealed task's file after its work began), t5 (the same through the shell) and
+    # t6 (a shell write whose files cannot be known). Kept: other files, earlier work on that file, the same
+    # file in another repo, and a shell command that only runs the tests.
+    assert len(keep) == 4 and dropped == {"edits a sealed task's files after its work began": 3}
 
 def test_public_trajectories_in_both_shapes_become_examples():
     from opentrain.traces.public import rows_to_traces
@@ -348,3 +358,27 @@ def test_a_judged_task_fails_an_empty_change_and_asks_the_judge_otherwise(tmp_pa
     assert v.passed and "+x = 2" in seen[0][1]["content"]
     task.meta = {"checks": ["false"]}
     assert not judge.verdict(task, repo).passed  # a check the work must not break failed
+
+
+def test_a_session_a_sealed_task_came_from_is_hidden_from_the_trace_tools(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    import pytest
+
+    from opentrain.core.tool import ToolError
+    from opentrain.core.tools import coding
+
+    state = tmp_path / ".opentrain"
+    (state / "traces").mkdir(parents=True)
+    row = {"agent": "claude-code", "repo": "/r", "edits": 3, "path": "/x.jsonl", "started_at": "2026-11-01"}
+    (state / "traces" / "index.jsonl").write_text(json.dumps({**row, "trace": "open"}) + "\n" +
+                                                  json.dumps({**row, "trace": "sealed"}) + "\n")
+    (state / "traces" / "moments.jsonl").write_text(
+        json.dumps({"trace": "sealed", "kind": "pushback", "prompt": "the sealed task's own words"}) + "\n" +
+        json.dumps({"trace": "open", "kind": "pushback", "prompt": "fine"}) + "\n")
+    ctx = SimpleNamespace(project=SimpleNamespace(state=state))
+    monkeypatch.setattr(coding, "_sealed_sessions", lambda c: {"sealed"})
+    assert [r["trace"] for r in coding.traces_list(ctx)["traces"]] == ["open"]
+    assert [m["trace"] for m in coding.moments_list(ctx)["moments"]] == ["open"]
+    with pytest.raises(ToolError, match="sealed"):
+        coding.trace_show(ctx, "sealed")

@@ -244,7 +244,9 @@ content or a model's answers to it in an artifact.
   like any other, in Live and Runs with its log, progress and cost, cancellable, inside the budget. A
   paid one is a `plan_set` step of kind `command`. An artifact's `approves` is not a plan: it tracks
   nothing, so paid work is always a plan step. Already started outside OpenTrain? `job_command` with
-  `attach_pid` (and `log_path`) follows it.
+  `attach_pid` (and `log_path`) follows it. When the bill can be read (a gateway's usage API, the provider's CLI), pass
+  `cost_command` so the real cost replaces the estimate. Jobs still running when the server restarts are
+  followed again.
 - "How is it going?" gets a real answer: `job_status` and `job_logs` on what runs, then two lines:
   what it is doing now, how far (n of N, elapsed, about how long left), what it has cost, and anything
   wrong in the log. The Live tab shows the same, so point there too.

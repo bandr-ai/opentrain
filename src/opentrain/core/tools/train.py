@@ -786,14 +786,18 @@ def tools() -> list[Tool]:
           "cancel_command, e.g. `modal app stop <app>`), its cost counts against the budget, and you are told when "
           "it ends. A paid one (cost_usd or usd_per_hour) must be an approved plan step of kind `command`. Progress: "
           "progress_regex on its log lines (two groups done/total, or one group with `total`), or progress_files, a "
-          "glob of files it writes, with `total`. log_path: a file it writes its log to, shown live.",
+          "glob of files it writes, with `total`. log_path: a file it writes its log to, shown live. cost_command: when "
+          "the bill can be read (a gateway's usage, the provider's CLI), the real cost replaces the estimate.",
           S({"title": {"type": "string", "description": "a few words, shown in Live and Runs"},
              "command": {"type": "string"}, "workdir": {"type": "string"},
              "cost_usd": {"type": "number", "description": "the approved estimate; reserved from the budget"},
              "usd_per_hour": {"type": "number", "description": "for a cost that grows with time (a GPU): metered"},
              "cost_source": {"type": "string", "description": "who bills it (modal, litellm, openai…)"},
              "progress_regex": {"type": "string"}, "progress_files": {"type": "string"}, "total": {"type": "integer"},
-             "attach_pid": {"type": "integer"}, "log_path": {"type": "string"}, "cancel_command": {"type": "string"}},
+             "attach_pid": {"type": "integer"}, "log_path": {"type": "string"}, "cancel_command": {"type": "string"},
+             "cost_command": {"type": "string", "description": "a command printing the dollars this work has cost "
+                              "so far, read from whoever bills it (a gateway's usage API, the provider's CLI). "
+                              "Checked every minute and at the end; its number replaces the estimate"}},
             ["title"]), _job_command),
         T("job_stop", "Cancel a job.", S({"job_id": {"type": "string"}}, ["job_id"]), job_stop,
           permission=lambda a: [("job.stop", a["job_id"])]),

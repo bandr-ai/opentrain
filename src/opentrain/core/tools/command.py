@@ -109,6 +109,24 @@ def _tail_file(path: Path, pos: int, job: JobContext, prog: _Progress, project: 
         return pos
 
 
+_DOLLARS = re.compile(r"-?\d+(?:\.\d+)?")
+
+
+def read_cost(command: str, cwd: Path) -> float | None:
+    """Dollars spent so far, as the biller reports them: the last number ``command`` prints. None when it fails."""
+    from ..sandbox import wrap
+
+    try:
+        r = subprocess.run(wrap(["bash", "-lc", command]), cwd=str(cwd), capture_output=True, text=True, timeout=60)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    nums = _DOLLARS.findall((r.stdout or "").replace(",", "").replace("$", ""))
+    if r.returncode != 0 or not nums:
+        return None
+    v = float(nums[-1])
+    return v if v >= 0 else None
+
+
 def _budget(ctx: ToolContext, cost_usd: float | None, what: str) -> tuple[Any, str | None]:
     if not cost_usd or cost_usd <= 0:
         return None, None
@@ -127,7 +145,7 @@ def job_command(ctx: ToolContext, title: str, command: str | None = None, workdi
                 cost_usd: float | None = None, usd_per_hour: float | None = None, cost_source: str | None = None,
                 progress_regex: str | None = None, progress_files: str | None = None, total: int | None = None,
                 attach_pid: int | None = None, log_path: str | None = None, cancel_command: str | None = None,
-                kind: str = "command") -> ToolResult:
+                cost_command: str | None = None, kind: str = "command") -> ToolResult:
     from .general import resolve
     from .paths import guard
     from .train import _jobs, _plan_link, _plan_step, _started
@@ -155,8 +173,21 @@ def job_command(ctx: ToolContext, title: str, command: str | None = None, workdi
         prog = _Progress(job, cwd, progress_regex, progress_files, total)
         job.note(command=command, workdir=str(cwd), pid=attach_pid, log_path=str(log_file) if log_file else None,
                  usd_per_hour=usd_per_hour, provider=source if source not in (None, "estimate") else None,
-                 estimate_usd=cost_usd)
-        stop_meter = job.meter(usd_per_hour / 3600) if usd_per_hour else (lambda: None)
+                 estimate_usd=cost_usd, reservation=rid, began=time.time(), cancel_command=cancel_command,
+                 cost_command=cost_command)
+        billed: list[float] = []  # the latest real cost cost_command reported
+        checked = [0.0]
+
+        def _bill(final: bool = False) -> None:
+            if not cost_command or (not final and time.time() - checked[0] < 60):
+                return
+            checked[0] = time.time()
+            v = read_cost(cost_command, cwd)
+            if v is not None:
+                billed[:] = [v]
+                job.cost(v, cost_source or "billed")
+        # the meter shows a time-based estimate; with cost_command the biller's own figure is shown instead
+        stop_meter = job.meter(usd_per_hour / 3600) if usd_per_hour and not cost_command else (lambda: None)
         t0, code, pos = time.time(), None, 0
 
         def _cancel(pid: int, group: bool) -> None:
@@ -173,7 +204,9 @@ def job_command(ctx: ToolContext, title: str, command: str | None = None, workdi
 
         def _ceiling() -> None:
             """An hourly job stops at its reserved ceiling: the budget never runs past what was reserved."""
-            if usd_per_hour and cost_usd and usd_per_hour * (time.time() - t0) / 3600 >= cost_usd:
+            _bill()
+            so_far = billed[0] if billed else (usd_per_hour * (time.time() - t0) / 3600 if usd_per_hour else 0.0)
+            if cost_usd and so_far >= cost_usd and (billed or usd_per_hour):
                 job.log(f"reached its ceiling of ${cost_usd:.2f}; stopping")
                 job.cancel_event.set()
         try:
@@ -227,10 +260,14 @@ def job_command(ctx: ToolContext, title: str, command: str | None = None, workdi
             prog.tick()
         finally:
             stop_meter()
-            spent = (round(min(usd_per_hour * (time.time() - t0) / 3600, cost_usd or float("inf")), 4)
-                     if usd_per_hour else (cost_usd or 0.0))
+            _bill(final=True)
+            if billed:  # what the biller says, not the estimate
+                spent = round(billed[0], 4)
+            else:
+                spent = (round(min(usd_per_hour * (time.time() - t0) / 3600, cost_usd or float("inf")), 4)
+                         if usd_per_hour else (cost_usd or 0.0))
             if spent:
-                job.cost(spent, source or "estimate")
+                job.cost(spent, (cost_source or "billed") if billed else (source or "estimate"))
             if ledger is not None and rid:
                 ledger.settle(rid, spent)
         if code:
@@ -288,3 +325,66 @@ def follow_leftovers(ctx: ToolContext, pgid: int, command: str, cwd: Path) -> st
 
     job = jobs.start_local(ctx.session_id, "command", f"background: {command[:80]}", work, summarize=summary)
     return job["id"]
+
+
+def resume(jobs: Any, j: dict[str, Any]) -> bool:
+    """The server restarted while this command job's processes ran on: follow them again under the same job,
+    with its log, its hourly ceiling and its budget reservation, instead of marking it failed."""
+    pid = int(j["pid"])
+    try:
+        group = os.getpgid(pid) == pid
+        alive = _alive(pid, group)
+    except ProcessLookupError:
+        group, alive = False, False
+    per_hour, ceiling = j.get("usd_per_hour"), j.get("estimate_usd")
+    t0 = float(j.get("began") or time.time())
+    if not alive:  # it ended while the server was down: settle its hold at the most it could have cost
+        if j.get("reservation"):
+            from ... import trainfile
+            from ...budget import Ledger
+
+            project = jobs.project
+            Ledger(project.state, trainfile.for_project(project.directory).budget).settle(
+                j["reservation"], float(ceiling or 0.0))
+        return False
+    log_file = Path(j["log_path"]) if j.get("log_path") else None
+    project = jobs.project
+
+    def work(job: JobContext) -> Any:
+        job.log(f"the server restarted; following process {pid} again")
+        prog = _Progress(job, Path(j.get("workdir") or "."), None, None, None)
+        pos = log_file.stat().st_size if log_file and log_file.exists() else 0  # lines before are in the log
+        stop_meter = job.meter(per_hour / 3600) if per_hour else (lambda: None)
+        try:
+            while _alive(pid, group):
+                if per_hour and ceiling and per_hour * (time.time() - t0) / 3600 >= ceiling:
+                    job.log(f"reached its ceiling of ${ceiling:.2f}; stopping")
+                    job.cancel_event.set()
+                if job.cancel_event.is_set():
+                    _stop(pid, group)
+                    raise JobCancelled()
+                if log_file:
+                    pos = _tail_file(log_file, pos, job, prog, project)
+                time.sleep(2)
+            if log_file:
+                _tail_file(log_file, pos, job, prog, project)
+        finally:
+            stop_meter()
+            spent = (round(min(per_hour * (time.time() - t0) / 3600, ceiling or float("inf")), 4)
+                     if per_hour else (ceiling or 0.0))
+            if spent:
+                job.cost(spent, j.get("provider") or "estimate")
+            if j.get("reservation"):
+                from ... import trainfile
+                from ...budget import Ledger
+
+                Ledger(project.state, trainfile.for_project(project.directory).budget).settle(j["reservation"], spent)
+        return {"exit": None, "seconds": round(time.time() - t0, 1), "cost_usd": spent or None}
+
+    def summary(r: Any) -> str:
+        return (f"The process ended after {r['seconds']:.0f}s (followed again after a server restart). "
+                "Last log lines:\n" + "\n".join(jobs.logs(j["id"], TAIL)))
+
+    jobs.start_local(j.get("session_id"), "command", j.get("title") or "command", work, summarize=summary,
+                     job_id=j["id"])
+    return True

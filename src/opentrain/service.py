@@ -11,6 +11,7 @@ import dataclasses
 import json
 import os
 import time
+from contextlib import contextmanager
 from dataclasses import asdict
 from pathlib import Path
 from typing import Any
@@ -130,16 +131,15 @@ class RunService:
                 runner, who = specialist_runner(version), f"trained {teacher}"
             except Exception as exc:  # noqa: BLE001 - a version that cannot be served says why
                 raise ToolError(f"could not serve {teacher}: {exc}") from None
-        import time as _time
         from collections import Counter
 
-        t0 = _time.time()
-        try:
-            atts = sample([store.get(i) for i in ids], runner, n, self.state, self.ledger, self.run,
-                          workers=eval_workers(), cancelled=cancelled)
-        except BudgetExceeded as exc:
-            raise ToolError(str(exc)) from None
-        gpu = self._charge_serving(runner, _time.time() - t0, f"serving {who} for sampling")
+        with self._serving(runner, f"serving {who} for sampling") as charged:
+            try:
+                atts = sample([store.get(i) for i in ids], runner, n, self.state, self.ledger, self.run,
+                              workers=eval_workers(), cancelled=cancelled)
+            except BudgetExceeded as exc:
+                raise ToolError(str(exc)) from None
+        gpu = charged[0]
         fr = filter_tasks(atts)
         return {"teacher": who, "attempts": len(atts), "passed": sum(a.passed is True for a in atts),
                 "ended": dict(Counter(a.end_reason or "?" for a in atts)),
@@ -148,21 +148,47 @@ class RunService:
                 "gpu_cost_usd": gpu,
                 "never_passed": fr.none_passed, "always_passed": fr.all_passed, "rates": fr.rates}
 
-    def _charge_serving(self, runner: Any, seconds: float, what: str) -> float:
-        """GPU time for a model served on Modal while a job used it, charged to the budget. Attempts on a
-        served model report no token price, so without this the budget would not see the GPU at all.
-        An upper bound: the whole wait (cold start included) at the GPU's list price."""
-        ep = getattr(runner, "endpoint", None)
-        if ep is None or ".modal.run" not in (ep.base_url or ""):
-            return 0.0
-        from .backends.modal_backend import rate, serve_gpu
+    HOLD_SECONDS = 1800  # reserved up front for serving: half an hour of the GPU, settled to what was used
 
-        usd = round(rate(serve_gpu(self.tf.base_model)) * max(0.0, seconds), 4)
-        if usd > 0:
-            rid = self.ledger.reserve(0.0, what, self.run.run_id)
-            self.ledger.settle(rid, usd)
-            self.run.add("spend", usd=usd, what=what, seconds=round(seconds, 1))
-        return usd
+    def _serving_rate(self, runner: Any) -> float:
+        """$/s of the GPU serving ``runner``'s model on the person's own account (Modal or RunPod), else 0.
+        Attempts on a served model report no token price, so without this the budget would not see the GPU."""
+        ep = getattr(runner, "endpoint", None)
+        url = (ep.base_url or "") if ep is not None else ""
+        if ".modal.run" in url:
+            from .backends.modal_backend import rate, serve_gpu
+
+            return rate(serve_gpu(self.tf.base_model))
+        if ".proxy.runpod.net" in url:
+            from .backends.runpod_backend import hourly
+
+            return hourly(self.tf.base_model) / 3600
+        return 0.0
+
+    @contextmanager
+    def _serving(self, runner: Any, what: str):
+        """Hold the budget for serving before the GPU is used (refused when the budget cannot cover it), and
+        settle the real time afterwards, on success, failure or cancellation alike. Yields a list that gets
+        the dollars charged. An upper bound: the whole wait (cold start included) at the GPU's list price."""
+        per_s, t0, out = self._serving_rate(runner), time.time(), [0.0]
+        rid = None
+        if per_s > 0:
+            hold = round(per_s * self.HOLD_SECONDS, 4)
+            try:
+                rid = self.ledger.reserve(min(hold, max(self.ledger.remaining(self.run.run_id), 0.0)) or hold,
+                                          what, self.run.run_id)
+            except BudgetExceeded as exc:
+                raise ToolError(f"no budget left to serve the model: {exc}") from None
+        try:
+            yield out
+        finally:
+            if rid:
+                seconds = max(0.0, time.time() - t0)
+                usd = round(per_s * seconds, 4)
+                self.ledger.settle(rid, usd)
+                if usd > 0:
+                    self.run.add("spend", usd=usd, what=what, seconds=round(seconds, 1))
+                out[0] = usd
 
     def t_data_build(self, task_ids: list[str] | None = None, traces: str = "auto") -> Any:
         """``traces``: "auto" (imported trace examples when there are any), "all", "themes" (only requests
@@ -345,9 +371,8 @@ class RunService:
             name = f"base:{self.tf.base_model}"
             try:
                 runner = self._base_runner()
-                t0 = time.time()
-                scores = ev.request(runner, name, self.run)
-                self._charge_serving(runner, time.time() - t0, f"serving {name} for its held-out score")
+                with self._serving(runner, f"serving {name} for its held-out score"):
+                    scores = ev.request(runner, name, self.run)
             except (EvalCapReached, EvalBroken) as exc:
                 raise ToolError(str(exc)) from None
             ev.save_scores(name, scores)
@@ -357,9 +382,8 @@ class RunService:
         ev = Evaluator(self.state, self.tf.eval_cap)
         try:
             runner = specialist_runner(reg.get(version))
-            t0 = time.time()
-            scores = ev.request(runner, f"opentrain/{version}", self.run)
-            self._charge_serving(runner, time.time() - t0, f"serving {version} for its held-out score")
+            with self._serving(runner, f"serving {version} for its held-out score"):
+                scores = ev.request(runner, f"opentrain/{version}", self.run)
         except (EvalCapReached, EvalBroken) as exc:
             raise ToolError(str(exc)) from None
         ev.save_scores(version, scores)

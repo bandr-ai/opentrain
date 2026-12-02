@@ -131,3 +131,54 @@ def test_bad_inputs_are_refused_before_anything_is_reserved_or_run(live):
     assert r["is_error"] and "cost_usd" in r["output"]
     r = _call(c, "job_command", title="x", command="true", log_path=".opentrain/heldout/t1/instruction.md")
     assert r["is_error"] and "sealed" in r["output"]
+
+
+def test_a_command_still_running_after_a_server_restart_is_followed_again(tmp_path):
+    import threading
+    from types import SimpleNamespace
+
+    from opentrain.core.jobs import JobContext
+    from opentrain.core.tools.command import resume
+
+    class Jobs:
+        def __init__(self):
+            self.store = SimpleNamespace(update=lambda *a, **k: None)
+            self.lines, self.done, self.kw = [], threading.Event(), {}
+            self.project = SimpleNamespace(directory=tmp_path, state=tmp_path / ".opentrain")
+
+        def append_log(self, _id, line):
+            self.lines.append(line)
+
+        def logs(self, _id, tail=200):
+            return self.lines[-tail:]
+
+        def start_local(self, sid, kind, title, fn, **kw):
+            self.kw = kw
+
+            def run():
+                self.result = fn(JobContext(self, kw["job_id"]))
+                self.done.set()
+            threading.Thread(target=run, daemon=True).start()
+            return {"id": kw["job_id"]}
+
+    log = tmp_path / "run.log"
+    log.write_text("before the restart\n")
+    proc = subprocess.Popen(["bash", "-c", f"sleep 1; echo after the restart >> {log}"], start_new_session=True)
+    threading.Thread(target=proc.wait, daemon=True).start()  # reaped, as an orphan is after the server is gone
+    jobs = Jobs()
+    j = {"id": "job_1", "kind": "command", "pid": proc.pid, "log_path": str(log), "title": "rollout",
+         "session_id": "s", "workdir": str(tmp_path)}
+    assert resume(jobs, j) and jobs.kw["job_id"] == "job_1"  # the same job carries on
+    assert jobs.done.wait(15)
+    assert "after the restart" in jobs.lines and "before the restart" not in jobs.lines
+    assert not resume(jobs, j)  # once it has ended there is nothing to follow: it is marked failed as before
+
+
+def test_the_real_bill_replaces_the_estimate_when_it_can_be_read(live):
+    c = live.client(live.proj)
+    bill = live.proj / "bill.txt"
+    bill.write_text("spent: $0.42\n")
+    jid = _job_id(_call(c, "job_command", title="gateway run", command="echo working",
+                        cost_command=f"cat {bill}", cost_source="litellm"))
+    job = _wait(c, jid)
+    assert job["state"] == "succeeded" and job["cost_usd"] == 0.42  # the biller's figure, not an estimate
