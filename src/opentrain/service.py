@@ -97,7 +97,7 @@ class RunService:
         return {"log": lines, "train": len(out["train"]), "heldout": len(out["heldout"]),
                 "reasons": out["report"]["reasons"]}
 
-    def t_sample_run(self, task_ids: list[str] | None = None, n: int = 4, teacher: str = "frontier",
+    def t_sample_run(self, task_ids: list[str] | None = None, n: int = 4, teacher: str = "base",
                      cancelled: Any = None) -> Any:
         """``teacher``: "frontier" (the user's Claude Code or Codex, headless), "base" (the untrained base
         model: through the Trainfile's provider, else served on its trainer) or a trained version (v1, v2...),

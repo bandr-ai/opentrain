@@ -438,8 +438,8 @@ def tools() -> list[Tool]:
                                                           "ship"]},
                      "dataset": {"type": "string"}}, ["title"]),
              propose_tool, title=lambda a: a["title"]),
-        Tool("skill", "Load a recipe (skill) by name, e.g. goal/speed, data/shortest, train/sft, cl/mine, "
-             "bandits/certify. Read it before running that recipe.",
+        Tool("skill", "Load a playbook (skill) by name, e.g. goal/coding, goal/efficient, data/diagnose, "
+             "data/tasks, data/find, train/env. Read it before running that playbook.",
              schema({"name": {"type": "string"}}, ["name"]), _skill, title=lambda a: a["name"]),
         Tool("subagent", "Hand a self-contained job to a subagent (data: mine and repair tasks; monitor: watch jobs). "
              "It runs in its own session and returns its final report. Pass session_id to follow up.",

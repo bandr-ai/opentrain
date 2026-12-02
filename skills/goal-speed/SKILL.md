@@ -15,7 +15,7 @@ description: Make the user's routine coding tasks much faster at the same pass r
 
 ## Run it
 
-`opentrain train` runs the whole thing with an approval step. `opentrain watch` runs it unattended
+`opentrain debug train` runs the whole thing with an approval step. `opentrain watch` runs it unattended
 on new sessions.
 
 ## Before promising a speedup

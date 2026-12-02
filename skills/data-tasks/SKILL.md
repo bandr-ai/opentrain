@@ -56,8 +56,9 @@ for a narrow task; open-ended tasks need fewer, better rows):
    path=` for big, regular conversions). Each prompt must be answerable from what the model will
    see at run time, so put the needed context in the prompt. One right answer, varied wording and
    difficulty, no copies.
-3. Check the batch: read it back (`dataset_show`) and have a strong free model answer exactly
-   those rows (`dataset_eval model=claude-code/sonnet split=train ids=[...]`, then
+3. Check the batch: read it back (`dataset_show`) and for a batch you are unsure of, have a strong
+   model answer exactly those rows, 20 at most (`dataset_eval model=claude-code/sonnet split=train ids=[...]`:
+   no dollars, but it uses their Claude plan's limits; then
    `evals eval_id=...` for its answers). A failure is a reason to look at the row, not to drop it:
    drop or fix it only when the reference is wrong or the prompt is ambiguous. Hard rows that are
    right are the valuable ones.

@@ -137,6 +137,7 @@ def traces_import(ctx, sources: list[str] | None = None, since: str | None = Non
         agents = ", ".join(f"{n} {a}" for a, n in r["by_agent"].items())
         return (f"Imported {r['traces']} traces ({agents}); {r['coding_traces']} changed code in {r['repos']} repos. "
                 f"{r['examples']} training examples; {sum(r['moments'].values())} moments where something went wrong. "
+                + _history_reference(r) +
                 "Next: moments (what went wrong), tasks_mine and tasks_from_history (verified tasks).")
 
     return _started(_jobs(ctx).start_local(ctx.session_id, "import", "import coding-agent traces", work,
@@ -518,11 +519,21 @@ def hack_tracks(ctx, test_share: float = 0.25) -> ToolResult:
         t = r["tracks"]
         return (f"Built 2 tracks from {r['sessions']} sessions (left out {r['opentrain_own_skipped']} of OpenTrain's "
                 f"own logs). hack-files: {t['files']['train']} train, {t['files']['test']} sealed test. hack-command: "
-                f"{t['command']['train']} train, {t['command']['test']} sealed test. Next: baseline the frontier and "
-                "the base model on both (dataset_eval), then train.")
+                f"{t['command']['train']} train, {t['command']['test']} sealed test. Next: baseline the base model on both "
+                "(dataset_eval), then train. The frontier reference is the person's own history; do not rerun Claude.")
 
     return _started(_jobs(ctx).start_local(ctx.session_id, "hack", "build your two tracks", work, summarize=summary),
                     "building tracks")
+
+
+def _history_reference(r: dict) -> str:
+    """How the person's own agent did on this work, from the traces: the frontier reference, with no reruns."""
+    ends = r.get("examples_by_outcome") or {}
+    good, bad = ends.get("ended well", 0), ends.get("pushed back, stopped or failing", 0)
+    if not good + bad:
+        return ""
+    return (f"How your agent did on this work, from your history: {good} of {good + bad} requests ended well "
+            f"({100 * good / (good + bad):.0f}%). That is the frontier reference; do not rerun Claude or Codex to get one. ")
 
 
 def tools() -> list[Tool]:
@@ -564,8 +575,8 @@ def tools() -> list[Tool]:
           "work; false: a rule or setting fixes it) and the fix (the training data, or the rule).",
           S({"themes": {"type": "array", "items": {"type": "object"}}}, ["themes"]), themes_set),
         T("themes", "The saved themes and which ones the person chose to fix.", S(), themes),
-        T("themes_choose", "Record a trainable theme the person said yes to (only after the one yes/no question "
-          "data/diagnose allows; never a menu of themes).",
+        T("themes_choose", "Train against these themes: the trainable ones seen in 5+ sessions you read as real "
+          "(data/diagnose), or ones the person named. Decide and say so in a line; never offer a menu of themes.",
           S({"names": strs}, ["names"]), themes_choose),
         T("coding_data_import", "Job: a public coding-agent trajectory dataset from Hugging Face (SWE-bench/SWE-smith-"
           "trajectories, SWE-Gym/OpenHands-SFT-Trajectories, R2E-Gym/R2EGym-SFT-Trajectories) as training examples in "
