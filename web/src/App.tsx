@@ -268,8 +268,7 @@ export default function App() {
   }
 
   const running = jobs.filter((j) => j.state === "running");
-  const runningUsd = running.reduce((a, j) => a + (j.cost_usd || 0), 0);
-  const b = board?.budget;
+  const chatSpend = sid ? spendOf(sid, jobs, sessions) : null;
   const mac = /Mac|iP(hone|ad)/.test(navigator.platform || navigator.userAgent);
   const needs = [...needsYou];
   const needsHref = needs[0] ? `#/c/${encodeURIComponent(needs[0])}` : open[0] ? `#/a/${encodeURIComponent(open[0].id)}` : "#/";
@@ -302,11 +301,10 @@ export default function App() {
           {needs.length > 0 && <a className="needs-t" href={needsHref} title={[
             ...Object.values(plans).filter((p) => p && !p.approved && needsYou.has(p.session_id)).map((p) => `a plan to approve (${sessions.find((x) => x.id === p!.session_id)?.title || "a chat"})`),
             ...open.map((a) => a.decision?.question || a.title),
-          ].join(" · ")}><span className="dot waiting" /> {needs.length > 1 ? `${needs.length} need you` : "needs you"}</a>}
-          {b && <span className="budget" title={`${money(b.remaining_usd)} left of ${b.text}${b.reserved_usd ? `; ${money(b.reserved_usd)} held for running jobs until they report their real cost` : ""}`}>{money(b.spent_usd)} <span className="faint">spent</span>{b.reserved_usd ? <> <span className="faint">· {money(b.reserved_usd)} held</span></> : null}</span>}
-          {runningUsd > 0 && (
-            <a className="budget-run" href="#/jobs" title="What the running jobs have cost so far: an estimate until the provider bills them">
-              ≈{money(runningUsd)} <span className="faint">running</span>
+          ].join(" · ")}>{needs.length > 1 ? `${needs.length} chats need you` : sid && needs[0] === sid ? "Waiting for you" : "A chat needs you"}</a>}
+          {chatSpend && (
+            <a className="chat-spend" href={`#/c/${encodeURIComponent(sid!)}`} title={chatSpend.title}>
+              {money(chatSpend.usd)} <span className="faint">compute in this chat{chatSpend.running ? `, ${chatSpend.running} running` : ""}</span>
             </a>
           )}
           <span className={`conn ${connected ? "" : "off"}`} title={connected ? "connected" : "reconnecting…"}><i /></span>
@@ -389,4 +387,21 @@ function usePlans(_sessions: Session[]) {
 
   const savedPlan = useCallback((p: Plan) => setPlans((cur) => ({ ...cur, [p.session_id]: p })), []);
   return { plans, savedPlan };
+}
+
+
+/** What one chat's jobs (its subagents' too) have cost in compute: the providers' bills where they are in,
+ *  estimates until then. Null when the chat has run nothing that costs. */
+function spendOf(sid: string, jobs: Job[], sessions: Session[]) {
+  const mine = new Set([sid, ...sessions.filter((s) => s.parent_id === sid).map((s) => s.id)]);
+  const js = jobs.filter((j) => j.session_id && mine.has(j.session_id) && (j.cost_usd || j.state === "running"));
+  if (!js.length) return null;
+  const usd = js.reduce((a, j) => a + (j.cost_usd || 0), 0);
+  const running = js.filter((j) => j.state === "running").length;
+  const estimated = js.filter((j) => (j.cost_usd || 0) > 0 && (!j.cost_source || j.cost_source === "estimate"));
+  return {
+    usd, running,
+    title: `${js.length} job${js.length > 1 ? "s" : ""}: ${js.map((j) => `${j.title} ${money(j.cost_usd)}`).join(", ")}` +
+      (estimated.length ? `. ${estimated.length === js.length ? "All" : estimated.length} still an estimate until the provider bills it.` : "."),
+  };
 }
