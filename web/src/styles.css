@@ -1068,3 +1068,53 @@ h1, .home-hero h1, .now-head h1 { font-weight: 500; letter-spacing: -0.035em; li
 .tabpage .stat b { font-weight: 500; letter-spacing: -0.03em; font-size: 28px; }
 .md h1, .md h2 { font-weight: 600; letter-spacing: -0.02em; font-size: 18px; }
 body { letter-spacing: -0.005em; }
+
+/* ---------------------------------------------------------------- settings: a side list, then one part at a time */
+.settings-inner { max-width: 1060px; display: grid; grid-template-columns: 200px minmax(0, 1fr); gap: 40px; align-items: start; }
+.settings-nav { position: sticky; top: 18px; display: grid; gap: 2px; }
+.settings-nav h1 { font-size: 28px; margin: 0 0 14px; }
+.settings-nav button { border: 0; background: none; text-align: left; padding: 7px 10px; color: var(--muted); cursor: pointer; font-size: 14px; box-shadow: inset 2px 0 0 transparent; }
+.settings-nav button:hover { color: var(--text); background: var(--hover); }
+.settings-nav button.on { color: var(--text); font-weight: 600; box-shadow: inset 2px 0 0 var(--accent); background: var(--raised); }
+.settings-body { min-width: 0; background: var(--raised); border: 1px solid var(--line); padding: 22px 26px 18px; }
+.set-head { margin-bottom: 10px; }
+.set-head h2 { font-size: 20px; font-weight: 600; letter-spacing: -0.02em; }
+.set-head p { margin: 4px 0 0; max-width: 64ch; }
+.set-row { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.2fr); gap: 24px; padding: 16px 0; border-top: 1px solid var(--line); align-items: start; }
+.set-l b { display: block; font-weight: 600; }
+.set-l span { display: block; color: var(--muted); font-size: var(--fs-s); margin-top: 2px; max-width: 46ch; }
+.set-r .textarea { min-height: 0; }
+.set-foot { display: flex; align-items: center; gap: 10px; padding-top: 16px; border-top: 1px solid var(--line); }
+.choices { display: flex; flex-wrap: wrap; gap: 8px; }
+.choice { display: grid; gap: 0; text-align: left; border: 1px solid var(--line-strong); background: var(--raised); padding: 7px 12px; cursor: pointer; min-width: 104px; }
+.choice b { font-weight: 600; }
+.choice span { font-size: 12px; }
+.choice:hover { border-color: var(--text); }
+.choice.on { border-color: var(--accent); box-shadow: inset 0 0 0 1px var(--accent); }
+.choices p { flex-basis: 100%; margin: 2px 0 0; }
+.warn-t { color: var(--warn); }
+.conn-group { padding: 16px 0 6px; border-top: 1px solid var(--line); }
+.conn-group h3 { font-size: 15px; font-weight: 600; }
+.conn-group > p { margin: 2px 0 8px; }
+.conn-row { display: grid; grid-template-columns: minmax(0, 1fr) 200px 250px; gap: 16px; align-items: center; padding: 10px 0; border-top: 1px dashed var(--line); }
+.conn-l b { display: block; font-weight: 600; }
+.conn-l span { display: block; }
+.conn-s { display: grid; gap: 1px; min-width: 0; }
+.conn-s span { overflow: hidden; text-overflow: ellipsis; }
+.conn-a { display: flex; gap: 10px; align-items: center; justify-content: flex-end; white-space: nowrap; }
+@media (max-width: 820px) {
+  .settings-inner { grid-template-columns: minmax(0, 1fr); gap: 16px; }
+  .settings-nav { position: static; display: flex; flex-wrap: wrap; }
+  .settings-nav h1 { flex-basis: 100%; }
+  .set-row, .conn-row { grid-template-columns: minmax(0, 1fr); gap: 8px; }
+  .conn-a { justify-content: flex-start; }
+  .settings-body { padding: 16px; }
+}
+
+/* ---------------------------------------------------------------- the agent at work, under the conversation */
+.working { display: flex; gap: 12px; align-items: flex-start; padding: 10px 12px; border-left: 2px solid var(--accent); background: var(--raised); }
+.working .monkey { margin-top: 1px; }
+.working-main { min-width: 0; display: grid; gap: 2px; font-size: var(--fs-s); }
+.working-main b { font-weight: 600; }
+.working-thought { color: var(--faint); font-style: italic; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tool-held { color: var(--muted); padding: 2px 0 2px 25px; }

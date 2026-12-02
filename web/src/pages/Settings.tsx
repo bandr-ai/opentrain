@@ -1,138 +1,186 @@
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { api } from "../api";
 import { useApp } from "../App";
-import { ago, Icon, Modal, toast, toastError, useAsync } from "../ui";
+import { Modal, toast, toastError, useAsync } from "../ui";
 
-type Policy = { path: string; exists: boolean; text: string; parsed: any; error: string | null };
-type Integration = { id: string; name: string; kind: string; env?: string | null; url?: string; connected: boolean; via?: string | null; hint?: string | null };
-type Trainer = { name: string; available: boolean; detail: string; credential?: string | null; base_models: { id: string; params?: string; note?: string }[] };
-type Approval = { id: string; action: string; resource: string; time?: { created?: number } };
+// Settings, in three parts a person can find their way through: this project's rules (the Trainfile, as a
+// form, each setting with one sentence on what it means), connections grouped by what they are for, and
+// the model the agent runs on. The Trainfile stays a plain file: "Edit as text" shows it.
+
+type Setting = { key: string; name: string; explain: string; value: string };
+type SettingsT = { path: string | null; exists: boolean; error: string | null; text: string; settings: Setting[] };
+type Trainer = { name: string; available: boolean; detail: string; base_models: { id: string; params?: string; note?: string }[] };
+type Conn = {
+  id: string; name: string; group: string; what: string; env?: string | null; url?: string; connected: boolean;
+  via?: string | null; hint?: string | null; how?: string | null;
+};
+
+const SECTIONS = [["project", "This project"], ["connections", "Connections"], ["agent", "The agent's model"]] as const;
 
 export default function Settings() {
+  const [section, setSection] = useState<string>(() => window.location.hash.split("?s=")[1] || "project");
   return (
-    <div className="page"><div className="page-inner">
-      <div className="page-head"><div><h1>Settings</h1><p>Policy, trainer and connected accounts.</p></div></div>
-      <Trainfile />
-      <TrainerCard />
-      <Connections />
-      <Approvals />
+    <div className="page settings"><div className="page-inner settings-inner">
+      <nav className="settings-nav" aria-label="Settings">
+        <h1>Settings</h1>
+        {SECTIONS.map(([id, label]) => (
+          <button key={id} className={section === id ? "on" : ""} onClick={() => setSection(id)}>{label}</button>
+        ))}
+      </nav>
+      <div className="settings-body">
+        {section === "project" && <Project />}
+        {section === "connections" && <Connections />}
+        {section === "agent" && <AgentModel />}
+      </div>
     </div></div>
   );
 }
 
-function Trainfile() {
-  const { data, reload } = useAsync(() => api.get<Policy>("/api/policy"), []);
+// ------------------------------------------------------------------ this project: the Trainfile as a form
+
+function Project() {
+  const { data, reload } = useAsync(() => api.get<SettingsT>("/api/settings"), []);
+  const trainers = useAsync(() => api.get<{ trainers: Trainer[] }>("/api/trainer"), []);
   const { reloadStatus } = useApp();
-  const [text, setText] = useState("");
-  const [err, setErr] = useState<string | null>(null);
+  const [draft, setDraft] = useState<Record<string, string>>({});
+  const [asText, setAsText] = useState(false);
   const [busy, setBusy] = useState(false);
-  useEffect(() => { if (data) setText(data.text); }, [data]);
-  const dirty = data && text !== data.text;
+  useEffect(() => { if (data) setDraft(Object.fromEntries(data.settings.map((s) => [s.key, s.value]))); }, [data]);
+  const changed = useMemo(() => (data ? data.settings.filter((s) => (draft[s.key] ?? "") !== s.value) : []), [data, draft]);
+  const list = (trainers.data?.trainers || []).filter((t) => t.name !== "fake" && t.name !== "local");
+  const trainer = list.find((t) => t.name === draft.trainer);
+
   const save = async () => {
     setBusy(true);
     try {
-      let j: any;
-      try { j = await api.post<any>("/api/policy", { text }); }
-      catch (e: any) { setErr(e?.message || "invalid"); return; }
-      if (j?.error) { setErr(typeof j.error === "string" ? j.error : j.error?.message || "invalid"); return; }
-      setErr(null);
-      toast("Trainfile saved");
+      await api.post("/api/settings", { values: Object.fromEntries(changed.map((s) => [s.key, draft[s.key] ?? ""])) });
+      toast("Saved");
       reload();
       reloadStatus();
     } catch (e) { toastError(e); } finally { setBusy(false); }
   };
-  return (
-    <div className="card" style={{ marginBottom: 20 }}>
-      <div className="card-head">
-        <h3>Trainfile</h3>
-        <span className="small faint" title={data?.path}>the policy the server enforces, line by line</span>
+
+  if (!data) return <p className="faint"><span className="spinner" /> loading…</p>;
+  const field = (key: string) => data.settings.find((s) => s.key === key);
+  const row = (key: string, input: React.ReactNode) => {
+    const s = field(key);
+    if (!s) return null;
+    return (
+      <div className="set-row" key={key}>
+        <div className="set-l"><b>{label(s)}</b><span>{s.explain}</span></div>
+        <div className="set-r">{input}</div>
       </div>
-      <div className="card-pad">
-        <textarea className="textarea editor" value={text} onChange={(e) => { setText(e.target.value); setErr(null); }} spellCheck={false} />
-        <div className="row" style={{ marginTop: 10 }}>
-          <span className="grow small">{err ? <span className="err">{err}</span> : !data?.exists ? <span className="faint">Not saved yet: these are the defaults.</span> : null}</span>
-          {dirty && <button className="btn" onClick={() => setText(data!.text)}>Revert</button>}
-          <button className="btn primary" disabled={busy || (!dirty && data?.exists)} onClick={save}>Save</button>
-        </div>
+    );
+  };
+  const text = (key: string, props: React.InputHTMLAttributes<HTMLInputElement> = {}) => (
+    <input className="input" value={draft[key] ?? ""} onChange={(e) => setDraft({ ...draft, [key]: e.target.value })} {...props} />
+  );
+
+  return (
+    <section>
+      <header className="set-head">
+        <h2>This project</h2>
+        <p className="muted">What OpenTrain may do here. The server keeps every one of these; the agent cannot change them.</p>
+      </header>
+      {data.error && <p className="err">The Trainfile has a mistake: {data.error}. Fix it as text below.</p>}
+      {asText ? <AsText data={data} onSaved={() => { setAsText(false); reload(); reloadStatus(); }} /> : (
+        <>
+          {row("goal", <textarea className="textarea" rows={2} value={draft.goal ?? ""} onChange={(e) => setDraft({ ...draft, goal: e.target.value })} />)}
+          {row("budget", text("budget", { placeholder: "$30 a week" }))}
+          {row("trainer", (
+            <div className="choices">
+              {list.map((t) => (
+                <button key={t.name} className={`choice ${draft.trainer === t.name ? "on" : ""}`} onClick={() => setDraft({ ...draft, trainer: t.name })}>
+                  <b>{t.name}</b><span className={t.available ? "ok" : "faint"}>{t.available ? "ready" : "not set up"}</span>
+                </button>
+              ))}
+              {trainer && !trainer.available && <p className="small warn-t">{trainer.detail}</p>}
+            </div>
+          ))}
+          {row("base model", (
+            <>
+              {text("base model", { list: "bases", className: "input mono" })}
+              <datalist id="bases">{(trainer?.base_models || []).map((b) => <option key={b.id} value={b.id}>{[b.params, b.note].filter(Boolean).join(", ")}</option>)}</datalist>
+            </>
+          ))}
+          {row("heldout", text("heldout", { placeholder: "30%", style: { maxWidth: 120 } }))}
+          {row("eval cap", text("eval cap", { inputMode: "numeric", style: { maxWidth: 120 } }))}
+          {row("promote", text("promote"))}
+          {row("data", text("data"))}
+          {data.settings.filter((s) => !["goal", "budget", "trainer", "base model", "heldout", "eval cap", "promote", "data"].includes(s.key))
+            .map((s) => row(s.key, text(s.key)))}
+          <div className="set-foot">
+            <button className="btn ghost sm" onClick={() => setAsText(true)}>Edit as text</button>
+            <span className="grow small faint" title={data.path || undefined}>{data.exists ? `Saved in ${data.path?.replace(/^\/Users\/[^/]+/, "~")}` : "Not saved yet: these are the defaults."}</span>
+            {changed.length > 0 && <button className="btn" onClick={() => setDraft(Object.fromEntries(data.settings.map((s) => [s.key, s.value])))}>Undo</button>}
+            <button className="btn primary" disabled={busy || (!changed.length && data.exists)} onClick={save}>
+              {changed.length ? `Save ${changed.length} change${changed.length > 1 ? "s" : ""}` : "Save"}
+            </button>
+          </div>
+        </>
+      )}
+    </section>
+  );
+}
+
+function label(s: Setting) {
+  const names: Record<string, string> = {
+    goal: "Goal", budget: "Budget", trainer: "Where training runs", "base model": "Base model", heldout: "Sealed",
+    "eval cap": "Scores per run", promote: "Replace the current model when", data: "Your data",
+  };
+  return names[s.key] || s.name;
+}
+
+function AsText({ data, onSaved }: { data: SettingsT; onSaved: () => void }) {
+  const [text, setText] = useState(data.text);
+  const [err, setErr] = useState<string | null>(null);
+  const save = async () => {
+    try {
+      const j = await api.post<{ error?: unknown }>("/api/policy", { text });
+      if (j?.error) { setErr(typeof j.error === "string" ? j.error : JSON.stringify(j.error)); return; }
+      toast("Saved");
+      onSaved();
+    } catch (e) { setErr(e instanceof Error ? e.message : String(e)); }
+  };
+  return (
+    <div>
+      <textarea className="textarea editor" value={text} onChange={(e) => { setText(e.target.value); setErr(null); }} spellCheck={false} rows={24} />
+      <div className="set-foot">
+        <span className="grow small">{err && <span className="err">{err}</span>}</span>
+        <button className="btn" onClick={onSaved}>Back to the form</button>
+        <button className="btn primary" disabled={text === data.text} onClick={save}>Save</button>
       </div>
     </div>
   );
 }
 
-function TrainerCard() {
-  const { data, reload } = useAsync(() => api.get<{ trainers: Trainer[]; policy: any }>("/api/trainer"), []);
-  const { reloadStatus, models, defaultModel, reloadModels } = useApp();
-  const [base, setBase] = useState("");
-  useEffect(() => { if (data?.policy) setBase(data.policy.base_model); }, [data]);
-  const set = async (body: any) => {
-    try {
-      await api.post("/api/trainer", body);
-      toast("Updated the Trainfile");
-      reload();
-      reloadStatus();
-    } catch (e) { toastError(e); }
-  };
-  const current = data?.policy?.trainer;
-  const t = data?.trainers.find((x) => x.name === current);
-  return (
-    <div className="card" style={{ marginBottom: 20 }}>
-      <div className="card-head"><h3>Training and the engine</h3></div>
-      <div className="card-pad">
-        <div className="field">
-          <span>Trainer</span>
-          <div className="row" style={{ flexWrap: "wrap", gap: 8 }}>
-            {data?.trainers.filter((x) => x.name !== "fake").map((x) => (
-              <button key={x.name} className={`btn ${x.name === current ? "primary" : ""}`} onClick={() => set({ trainer: x.name })} title={x.detail}>
-                {x.name} {x.available ? <Icon name="check" /> : <span className="faint small">needs setup</span>}
-              </button>
-            ))}
-          </div>
-          {t && <small className={t.available ? "ok" : "err"}>{t.detail}</small>}
-        </div>
-        <div className="field">
-          <span>Base model</span>
-          <div className="row">
-            <input className="input mono" list="bases" value={base} onChange={(e) => setBase(e.target.value)} />
-            <datalist id="bases">{(t?.base_models || []).map((b) => <option key={b.id} value={b.id}>{[b.params, b.note].filter(Boolean).join(" · ")}</option>)}</datalist>
-            <button className="btn" disabled={!base || base === data?.policy?.base_model} onClick={() => set({ base_model: base })}>Set</button>
-          </div>
-          <small>The open model training starts from.</small>
-        </div>
-        <div className="field" style={{ marginBottom: 0 }}>
-          <span>Engine model (what the agent runs on, and the default judge)</span>
-          <select className="select" value={defaultModel} onChange={async (e) => {
-            try { await api.post("/api/model/default", { ref: e.target.value }); reloadModels(); toast("Default model set"); } catch (er) { toastError(er); }
-          }}>
-            {!models.some((m) => m.ref === defaultModel) && <option value={defaultModel}>{defaultModel}</option>}
-            {Object.entries(models.filter((m) => m.connected).reduce<Record<string, typeof models>>((g, m) => ((g[m.provider_name] ||= []).push(m), g), {})).map(([g, ms]) => (
-              <optgroup key={g} label={g}>{ms.map((m) => <option key={m.ref} value={m.ref}>{m.name}</option>)}</optgroup>
-            ))}
-          </select>
-        </div>
-      </div>
-    </div>
-  );
-}
+// ------------------------------------------------------------------ connections, by what they are for
+
+const GROUPS: [string, string, string][] = [
+  ["agent", "Who does the work", "The coding agent that runs your chats and solves training tasks, on your own plan."],
+  ["compute", "Where training runs", "GPUs and training services. Each job's cost comes from the provider's own bill."],
+  ["models", "Models by API key", "Optional: hosted models for the agent or a judge, billed per token."],
+  ["data", "Data", "Where datasets and base models come from, and where a trained model can go."],
+];
 
 function Connections() {
-  const { data, reload } = useAsync(() => api.get<Integration[]>("/api/integration"), []);
+  const { data, reload } = useAsync(() => api.get<Conn[]>("/api/integration"), []);
   const { reloadModels, reloadStatus } = useApp();
-  const [connecting, setConnecting] = useState<Integration | null>(null);
+  const [connecting, setConnecting] = useState<Conn | null>(null);
   const [key, setKey] = useState("");
+  const [signing, setSigning] = useState(false);
+  const refresh = () => { reload(); reloadModels(); reloadStatus(); };
+
   const connect = async () => {
     try {
       await api.post(`/api/integration/${connecting!.id}/connect`, { key });
       toast(`${connecting!.name} connected`);
       setConnecting(null);
       setKey("");
-      reload();
-      reloadModels();
-      reloadStatus();
+      refresh();
     } catch (e) { toastError(e); }
   };
-  const [signing, setSigning] = useState(false);
   const signInRunPod = async () => {
-    // RunPod's own browser approval: open the console, then wait for the key to arrive
     const tab = window.open("about:blank", "_blank");
     try {
       setSigning(true);
@@ -141,43 +189,53 @@ function Connections() {
       for (let i = 0; i < 300; i++) {
         await new Promise((r) => setTimeout(r, 2000));
         const st = await api.get<{ connected: boolean }>(`/api/integration/runpod/login/${start.request}`);
-        if (st.connected) {
-          toast("RunPod connected");
-          reload(); reloadModels(); reloadStatus();
-          return;
-        }
+        if (st.connected) { toast("RunPod connected"); refresh(); return; }
       }
       toast("RunPod sign-in timed out");
     } catch (e) { tab?.close(); toastError(e); } finally { setSigning(false); }
   };
-  const disconnect = async (i: Integration) => {
-    if (!confirm(`Remove the stored key for ${i.name}?`)) return;
-    try { await api.del(`/api/integration/${i.id}`); reload(); reloadModels(); } catch (e) { toastError(e); }
+  const disconnect = async (c: Conn) => {
+    if (!confirm(`Remove the stored key for ${c.name}?`)) return;
+    try { await api.del(`/api/integration/${c.id}`); refresh(); } catch (e) { toastError(e); }
   };
-  const groups: Record<string, Integration[]> = {};
-  for (const i of data || []) (groups[i.kind] ||= []).push(i);
+
+  if (!data) return <p className="faint"><span className="spinner" /> loading…</p>;
   return (
-    <div className="card" style={{ marginBottom: 20 }}>
-      <div className="card-head"><h3>Connections</h3><span className="small faint">keys are stored on this machine only (0600)</span></div>
-      <table className="table">
-        <tbody>
-          {Object.entries(groups).map(([kind, items]) => [
-            <tr key={kind}><th colSpan={3}>{kind === "provider" ? "Model providers" : kind === "trainer" ? "Trainers" : kind}</th></tr>,
-            ...items.map((i) => (
-              <tr key={i.id}>
-                <td style={{ width: "40%" }}><b>{i.name}</b>{i.url && <> · <a href={i.url} target="_blank" rel="noreferrer" className="small">site</a></>}</td>
-                <td className="small">{i.connected ? <span className="badge good">{i.via === "connected" ? `key stored${i.hint ? ` (${i.hint})` : ""}` : i.via?.startsWith("$") ? `from ${i.via}` : "found"}</span> : <span className="faint">{i.env ? `set ${i.env} or add a key` : "not found"}</span>}</td>
-                <td className="num">
-                  {i.id === "runpod" && !i.connected && <button className="btn sm primary" disabled={signing} onClick={signInRunPod}
-                    style={{ marginRight: 6 }}>{signing ? "waiting for RunPod…" : "Sign in with RunPod"}</button>}
-                  {i.env && (i.via === "connected" ? <button className="btn sm" onClick={() => disconnect(i)}>Remove</button>
-                    : <button className="btn sm" onClick={() => setConnecting(i)}>{i.connected ? "Replace key" : i.id === "runpod" ? "Paste a key" : "Connect"}</button>)}
-                </td>
-              </tr>
-            )),
-          ])}
-        </tbody>
-      </table>
+    <section>
+      <header className="set-head">
+        <h2>Connections</h2>
+        <p className="muted">Keys stay on this machine (readable only by you) and are never sent to the agent.</p>
+      </header>
+      {GROUPS.map(([g, title, blurb]) => {
+        const rows = data.filter((c) => c.group === g).sort((a, b) => Number(b.connected) - Number(a.connected));
+        if (!rows.length) return null;
+        return (
+          <div key={g} className="conn-group">
+            <h3>{title}</h3>
+            <p className="small faint">{blurb}</p>
+            {rows.map((c) => (
+              <div key={c.id} className={`conn-row ${c.connected ? "is-on" : ""}`}>
+                <div className="conn-l">
+                  <b>{c.name.replace(/ \(.*\)$/, "")}</b>
+                  <span className="small muted">{c.what}</span>
+                </div>
+                <div className="conn-s small">
+                  {c.connected ? <span className="ok">Connected</span> : <span className="faint">Not connected</span>}
+                  {c.connected && c.via && <span className="faint" title={c.via}>{viaText(c)}</span>}
+                  {!c.connected && c.how && <span className="faint">{c.how}</span>}
+                </div>
+                <div className="conn-a">
+                  {c.id === "runpod" && !c.connected && <button className="btn sm primary" disabled={signing} onClick={signInRunPod}>{signing ? "Waiting for RunPod…" : "Sign in"}</button>}
+                  {c.env && (c.via === "connected"
+                    ? <button className="btn sm" onClick={() => disconnect(c)}>Remove key</button>
+                    : <button className="btn sm" onClick={() => setConnecting(c)}>{c.connected ? "Replace key" : "Add key"}</button>)}
+                  {c.url && !c.connected && <a className="small" href={c.url} target="_blank" rel="noreferrer">{c.env ? "Get a key" : "Install"}</a>}
+                </div>
+              </div>
+            ))}
+          </div>
+        );
+      })}
       {connecting && (
         <Modal title={`Connect ${connecting.name}`} onClose={() => setConnecting(null)} foot={<>
           <button className="btn" onClick={() => setConnecting(null)}>Cancel</button>
@@ -185,29 +243,45 @@ function Connections() {
         </>}>
           <label className="field"><span>API key</span>
             <input className="input mono" type="password" autoFocus value={key} onChange={(e) => setKey(e.target.value)} onKeyDown={(e) => e.key === "Enter" && key.trim() && connect()} />
-            {connecting.env && <small>Or set {connecting.env} in the environment the server runs in.</small>}
+            {connecting.env && <small>Or set {connecting.env} where the server runs.{connecting.url && <> <a href={connecting.url} target="_blank" rel="noreferrer">Get a key</a>.</>}</small>}
           </label>
         </Modal>
       )}
-    </div>
+    </section>
   );
 }
 
-function Approvals() {
-  const { data, reload } = useAsync(() => api.get<Approval[]>("/api/approval"), []);
+function viaText(c: Conn) {
+  const v = c.via || "";
+  if (v === "connected") return `key saved${c.hint ? ` (${c.hint})` : ""}`;
+  if (v.startsWith("$")) return `from ${v}`;
+  if (v.startsWith("found at")) return v.replace(/^found at /, "from ").replace(/^from \/Users\/[^/]+/, "from ~");
+  if (v.startsWith("/")) return "installed";
+  return v;
+}
+
+// ------------------------------------------------------------------ the agent's model
+
+function AgentModel() {
+  const { models, defaultModel, reloadModels } = useApp();
+  const groups = Object.entries(models.filter((m) => m.connected).reduce<Record<string, typeof models>>((g, m) => ((g[m.provider_name] ||= []).push(m), g), {}));
   return (
-    <div className="card">
-      <div className="card-head"><h3>Saved approvals</h3><span className="small faint">things you said "always allow" to</span></div>
-      {!data?.length ? <div className="card-pad small muted">None. Spending is always asked, every time.</div> : (
-        <table className="table">
-          <tbody>{data.map((a) => (
-            <tr key={a.id}>
-              <td className="mono">{a.action}</td><td className="mono small">{a.resource}</td><td className="muted small">{ago(a.time?.created)}</td>
-              <td className="num"><button className="btn sm" onClick={() => api.del(`/api/approval/${a.id}`).then(reload).catch(toastError)}>Revoke</button></td>
-            </tr>
-          ))}</tbody>
-        </table>
-      )}
-    </div>
+    <section>
+      <header className="set-head">
+        <h2>The agent's model</h2>
+        <p className="muted">What new chats run on, and the default judge when answers are graded by a model. A chat can pick another in its composer.</p>
+      </header>
+      <div className="set-row">
+        <div className="set-l"><b>New chats use</b><span>Only connected models are listed; add more under Connections.</span></div>
+        <div className="set-r">
+          <select className="select" value={defaultModel} onChange={async (e) => {
+            try { await api.post("/api/model/default", { ref: e.target.value }); reloadModels(); toast("Saved"); } catch (er) { toastError(er); }
+          }}>
+            {!models.some((m) => m.ref === defaultModel) && <option value={defaultModel}>{defaultModel}</option>}
+            {groups.map(([g, ms]) => <optgroup key={g} label={g}>{ms.map((m) => <option key={m.ref} value={m.ref}>{m.name}</option>)}</optgroup>)}
+          </select>
+        </div>
+      </div>
+    </section>
   );
 }

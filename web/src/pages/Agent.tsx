@@ -8,6 +8,7 @@ import { PermissionAsk, ProposalCard, QuestionAsk } from "./Asks";
 import { AgentHello } from "./AgentHello";
 import { Composer, send, useCommands } from "./Composer";
 import { JobCard, MessageView } from "./Transcript";
+import { Working } from "./Working";
 
 // The agent sits beside the board: it does the work, proposes one step at a time, and you steer it.
 //   Agent.tsx       the panel: one chat's conversation, live
@@ -155,9 +156,7 @@ export function AgentPanel({ onPages, onOpen }: { onPages?: (ids: string[]) => v
           {messages.map((m, i) => <MessageView key={m.id} m={m} jobById={jobById}
             live={isBusy && i === messages.length - 1} />)}
           {sessionJobs.filter((j) => !shownJobs.has(j.id)).map((j) => <JobCard key={j.id} job={j} />)}
-          {isBusy && state !== "waiting" && !messages.some((m) => m.role === "assistant" && !m.finish && m.parts.length) && (
-            <div className="row faint small"><span className="dot busy" /> thinking…</div>
-          )}
+          {isBusy && state !== "waiting" && <Working messages={messages} />}
         </div>
       </div>}
       <div className="agent-foot">

@@ -159,6 +159,7 @@ function ToolView({ tool }: { tool: NonNullable<Part["tool"]> }) {
   const [open, setOpen] = useState(false);
   const took = tool.time?.end && tool.time?.start ? tool.time.end - tool.time.start : null;
   const running = tool.state === "running" || tool.state === "pending";
+  const held = tool.state === "error" && heldForPlan(tool.error);
   let out = tool.state === "error" ? tool.error || "error" : tool.output || (tool.metadata?.output as string) || "";
   try {
     if (out && (out.startsWith("{") || out.startsWith("["))) out = JSON.stringify(JSON.parse(out), null, 2);
@@ -166,8 +167,8 @@ function ToolView({ tool }: { tool: NonNullable<Part["tool"]> }) {
   return (
     <div className="tool">
       <div className="tool-head" onClick={() => setOpen(!open)}>
-        <span className={`tool-icon ${tool.state === "completed" ? "ok" : tool.state === "error" ? "bad" : ""}`}>
-          {running ? <span className="spinner" /> : <Icon name={tool.state === "error" ? "x" : "check"} />}
+        <span className={`tool-icon ${tool.state === "completed" ? "ok" : tool.state === "error" && !held ? "bad" : ""}`}>
+          {running ? <span className="spinner" /> : held ? null : <Icon name={tool.state === "error" ? "x" : "check"} />}
         </span>
         <span className="name">{TOOL_LABELS[tool.name] || tool.name.replace(/_/g, " ")}</span>
         <span className="sum">{summary(tool)}</span>
@@ -181,7 +182,8 @@ function ToolView({ tool }: { tool: NonNullable<Part["tool"]> }) {
             <pre className={tool.state === "error" ? "err" : ""}>{out || "running…"}</pre></>}
         </div>
       )}
-      {!open && tool.state === "error" && tool.error && (
+      {!open && held && <div className="tool-held small">Held until the plan is approved. Nothing ran and nothing was spent.</div>}
+      {!open && tool.state === "error" && tool.error && !held && (
         <div className="tool-body"><pre className="err">{tool.error.slice(0, 300)}</pre></div>
       )}
     </div>
@@ -215,4 +217,10 @@ export function JobCard({ job, lines }: { job: Job; lines?: string[] }) {
       {running && lines === undefined && <JobLogFold job={job} lines={shown} full={false} />}
     </div>
   );
+}
+
+
+/** The plan check said no (no plan yet, not approved, or the step was dropped): not a failure, nothing ran. */
+function heldForPlan(error?: string) {
+  return !!error && /set this chat's plan first|plan is waiting for the person's approval|left in the approved plan|removed this step .* from the plan/.test(error);
 }
