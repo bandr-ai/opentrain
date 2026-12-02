@@ -413,7 +413,30 @@ def attempt_show(ctx: ToolContext, task_id: str, index: int | None = None) -> An
 
 
 def data_build(ctx: ToolContext, task_ids: list[str] | None = None, traces: str = "auto") -> Any:
-    return _refuse(_server(ctx).t_data_build)(task_ids, traces)
+    from ..recipes import used
+
+    r = _refuse(_server(ctx).t_data_build)(task_ids, traces)
+    used(ctx.project, ctx.session_id, "data", {
+        "examples": r.get("examples"), "from_solved_tasks": r.get("from_teacher"), "from_traces": r.get("from_traces"),
+        "from_public": r.get("from_public") or None, "traces": traces, "tasks_chosen": len(task_ids) if task_ids else "all",
+        "held_back": r.get("traces_left_out") or None, "skipped": len(r.get("skipped") or []) or None,
+        "sha256": (r.get("sha256") or "")[:12] or None})
+    return r
+
+
+def recipe_set(ctx: ToolContext, data: dict[str, Any] | None = None, training: dict[str, Any] | None = None) -> Any:
+    """This run's recipes as the agent means them: a name, why, and the choices made. What was actually
+    built and launched is recorded by data_build and job_start themselves."""
+    from ..recipes import get, intend
+
+    if not data and not training:
+        raise ToolError("give the data recipe, the training recipe, or both")
+    if data:
+        intend(ctx.project, ctx.session_id, "data", data)
+    if training:
+        intend(ctx.project, ctx.session_id, "training", training)
+    r = get(ctx.project, ctx.session_id)
+    return {"data": r["data"], "training": r["training"]}
 
 
 def train_estimate(ctx: ToolContext, epochs: int | None = None, lora_rank: int | None = None,
@@ -474,6 +497,13 @@ async def job_start(ctx: ToolContext, epochs: int | None = None, lora_rank: int 
     job = _jobs(ctx).track_backend(ctx.session_id, r["job_id"], est["trainer"],
                                    f"{est['base_model']} on {est['trainer']}", srv.run.run_id, r.get("estimate_usd"))
     _plan_link(ctx, step, job)
+    from ..recipes import used
+
+    used(ctx.project, ctx.session_id, "training", {
+        "method": method or "sft", "base_model": est["base_model"], "trainer": est["trainer"], "epochs": epochs,
+        "lora_rank": lora_rank, "learning_rate": learning_rate, "batch_size": batch_size,
+        "settings": extra or None, "examples": est.get("examples"), "estimate_usd": r.get("estimate_usd"),
+        "job_id": job["id"]})
     return ToolResult(f"Training job {job['id']} launched on {est['trainer']} (backend id {r['job_id']}, estimated "
                       f"${r['estimate_usd']:.2f}, reserved against the budget). You will get a system reminder when it "
                       "ends; end your turn now unless there is other work.", title="training launched",
@@ -692,6 +722,14 @@ def tools() -> list[Tool]:
           "the patch and its last steps. Read one whenever attempts fail and the reason is not plain from the "
           "counts, before you say why they failed.",
           S({"task_id": {"type": "string"}, "index": {"type": "integer"}}, ["task_id"]), attempt_show),
+        T("recipe_set", "Write this run's recipes as you mean them: `data` (what the training set is made of and "
+          "why: a short name, the sources, what is left out and why, the size you aim for) and/or `training` (how "
+          "the model learns: name, method, base model, the settings that matter and why). Each chat is one run with "
+          "its own recipes; set them when you choose them and again when you change them. What data_build and "
+          "job_start actually used is recorded beside them by those tools.",
+          S({"data": {"type": "object", "description": "e.g. {name, why, sources, leave_out, aim}"},
+             "training": {"type": "object", "description": "e.g. {name, why, method, base_model, settings}"}}),
+          recipe_set, title=lambda a: "recipes"),
         T("data_build", "Build the training set: per task, the shortest verified pass from each model that passed it "
           "(the teacher's, and a trained version's own from a sampling round), plus "
           "imported trace examples (traces: auto|all|themes|none). Trace examples from on or after the held-out "

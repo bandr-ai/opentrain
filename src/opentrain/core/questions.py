@@ -14,6 +14,14 @@ from typing import Any
 from .tool import ToolContext, ToolError
 
 
+class InTheirWords(Exception):
+    """The person answered by writing a message instead of picking an option."""
+
+    def __init__(self, text: str):
+        super().__init__(text)
+        self.text = text
+
+
 class TimedOut(Exception):
     """Nobody answered in the window; ``answers`` are the recommended ones, taken instead."""
 
@@ -123,8 +131,7 @@ class Questions:
         if q is None or fut is None or fut.done():
             return
         self.project.store.update("question", qid, {"status": "answered", "answers": [[text]], "free_text": True})
-        fut.set_exception(ToolError(f"Instead of picking an option, the person wrote: {text}\nTake that as their "
-                                    "answer (it may be a question for you: answer it first) and continue."))
+        fut.set_exception(InTheirWords(text))  # an answer, not a failure: the question tool says so
 
     def pending(self, sid: str | None = None) -> list[dict[str, Any]]:
         return [q for q in self.project.store.find("question", session_id=sid)

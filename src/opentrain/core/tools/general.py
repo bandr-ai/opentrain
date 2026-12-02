@@ -222,12 +222,45 @@ def _todo(ctx: ToolContext, todos: list[dict[str, Any]]) -> ToolResult:
                       title=f"{left} to do", metadata={"todos": clean})
 
 
+async def _key_request(ctx: ToolContext, service: str, why: str) -> ToolResult:
+    """A secure field in the chat for one service's key. The key goes from the person's browser into
+    OpenTrain's key store; it is never in the conversation and never reaches the agent."""
+    from ..integrations import INTEGRATIONS, status
+
+    if service not in INTEGRATIONS:
+        raise ToolError(f"no service {service!r}; one of: {', '.join(INTEGRATIONS)}")
+    if status(service)["connected"]:
+        return ToolResult(f"{INTEGRATIONS[service][0]} is already connected.", title=f"{service} connected")
+    name, _, env, url = INTEGRATIONS[service]
+    q = {"question": f"Add your {name.split(' (')[0]} key", "options": ["Added"], "recommended": "Added",
+         "secret": {"service": service, "why": " ".join(str(why).split())[:300], "env": env, "url": url}}
+    from ..questions import InTheirWords
+
+    try:
+        answers, _ = await ctx.project.services["questions"].ask(ctx, [q])
+    except InTheirWords as w:
+        return ToolResult(f"The person wrote instead of adding the key: {w.text}\nAnswer that first.",
+                          title="answered in their words")
+    except ToolError:
+        raise
+    if not status(service)["connected"]:
+        return ToolResult(f"The person did not add a {name} key. Go on without it if you can, or say what "
+                          "it would unlock.", title="no key")
+    return ToolResult(f"{name} is connected. The key is stored on this machine; you never see it.",
+                      title=f"{service} connected")
+
+
 async def _question(ctx: ToolContext, questions: list[dict[str, Any]]) -> ToolResult:
-    from ..questions import TimedOut, answer_window
+    from ..questions import InTheirWords, TimedOut, answer_window
 
     qs = ctx.project.services["questions"]
     try:
         answers, decided = await qs.ask(ctx, questions)
+    except InTheirWords as w:
+        return ToolResult(f"The person answered in their own words instead of picking an option:\n\n{w.text}\n\n"
+                          "That is their answer. If it is a question or asks for something else, do that first; "
+                          "if it means 'not now', stop that line of work and say what you will do instead.",
+                          title="answered in their words", metadata={"answers": [[w.text]], "free_text": True})
     except TimedOut as t:
         it = iter(t.answers)
         answers = [[q["default"]] if q.get("default") else next(it, []) for q in questions]
@@ -352,6 +385,16 @@ def tools() -> list[Tool]:
                                                            "enum": ["pending", "in_progress", "completed", "cancelled"]}},
                  "required": ["content", "status"]}}}, ["todos"]),
              _todo),
+        Tool("key_request", "Ask the person for one service's API key with a secure field in the chat (like a "
+             "password box): the key goes straight into OpenTrain's key store and never into the conversation, and you "
+             "never see it. Use it whenever a key is missing (a trainer, a model provider, Hugging Face). Never ask "
+             "for a key in a message, and never send the person to Settings for one.",
+             schema({"service": {"type": "string", "description": "anthropic, openai, openrouter, together, groq, "
+                                                                  "fireworks, tinker, modal, runpod, huggingface, kaggle "
+                                                                  "or prime"},
+                     "why": {"type": "string", "description": "one line: what the key unlocks for them now"}},
+                    ["service", "why"]),
+             _key_request, title=lambda a: f"key for {a.get('service', '?')}"),
         Tool("question", "Ask the person something only they can answer. Rare: a missing account or key, a goal you "
              "cannot tell from what they said. Never ask what they already told you, what you can find out, what "
              "you can decide and undo, or anything about OpenTrain itself. A question given a default is decided by "

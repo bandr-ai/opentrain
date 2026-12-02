@@ -16,7 +16,8 @@ def _out(a: dict[str, Any]) -> dict[str, Any]:
     d = a.get("decision") or {}
     return {"id": a["id"], "kind": a["kind"], "version": a["version"], "title": a["title"], "summary": a["summary"],
             "open": f"#/a/{a['id']}", "decision": d.get("question"), "options": d.get("options"),
-            "chosen": d.get("chosen"), "approves": d.get("approves")}
+            "chosen": d.get("chosen"), "approves": d.get("approves"),
+            "shown_in": f"the chat's {a['tab'].capitalize()} tab" if a.get("tab") else "a tab of its own"}
 
 
 def _guard(fn, *a, **kw):
@@ -37,12 +38,12 @@ def eval_comparison(ctx, after: str, before: str = "base", links: list[str] | No
 
 def artifact_make(ctx, kind: str, title: str, blocks: list[dict[str, Any]], summary: str = "",
                   decision: dict[str, Any] | None = None, links: list[str] | None = None,
-                  id: str | None = None) -> Any:
+                  id: str | None = None, tab: str | None = None) -> Any:
     if kind in art.BUILTIN:
         raise ToolError(f"{kind} is built from the project's own data: call the {kind} tool")
     links = [x.split("#/a/")[-1] for x in links or []]  # the page's open link works as well as its id
     a = _guard(art.save, _state(ctx), kind=kind, title=title, blocks=blocks, summary=summary,
-               decision=decision, links=links, id=id, session_id=ctx.session_id)
+               decision=decision, links=links, id=id, session_id=ctx.session_id, tab=tab)
     return _out(a)
 
 
@@ -99,7 +100,12 @@ def tools() -> list[Tool]:
           "this version, so do not ask again.",
           S({"after": {"type": "string"}, "before": {"type": "string"}, "links": strs}, ["after"]), eval_comparison),
         T("artifact_make", "Make an artifact of any other kind, or a new version of one (pass its id): a page of "
-          "blocks that leads one step. Use it at each milestone: recipe_plan (base model, method stages, "
+          "blocks that leads one step. Put it where it belongs with `tab`: `data` (what the training set is made of, "
+          "what was held back, how examples look), `metrics` (scores, comparisons, curves: did it work), `runs` "
+          "(compute, settings, cost of the jobs), `live` (the run's story: what was tried, found and decided next). "
+          "A page with a tab shows inside that tab, and making the same kind again in this chat updates it in place: "
+          "keep one page per kind and tab current instead of making new ones. Leave `tab` out only for a page that "
+          "fits none of them. Use it at each milestone: recipe_plan (base model, method stages, "
           "settings, trainer, cost and time, which tests gate it; before spending: the one page that asks to "
           "spend, with approves), "
           "run_page (curves as steps and loss, cost so far), release (scores, limits, download and serving), "
@@ -107,6 +113,8 @@ def tools() -> list[Tool]:
           "page reads well (summary, one callout, a few numbers, then evidence as charts, tables or side-by-sides). "
           "Show evidence, not claims. Never put held-out task content or answers in an artifact.",
           S({"kind": {"type": "string", "description": "snake_case: recipe_plan, run_page, release, cost_ledger, ..."},
+             "tab": {"type": "string", "enum": ["live", "data", "metrics", "runs"],
+                     "description": "the chat tab this page belongs in"},
              "title": {"type": "string"}, "summary": {"type": "string"},
              "blocks": {"type": "array", "items": BLOCK},
              "decision": {"type": "object", "description": "Only for what the person must decide: spending, "
