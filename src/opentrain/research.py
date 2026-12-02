@@ -37,10 +37,15 @@ PRACTICE = ("github", "hn", "web", "x", "reddit")
 SOURCES = PAPERS + PRACTICE
 
 
+MAX_BYTES = 8 << 20  # a paper's HTML is a few MB; nothing read here needs more
+
+
 def _get(url: str, timeout: float = 15, headers: dict[str, str] | None = None) -> bytes:
     req = urllib.request.Request(url, headers={"User-Agent": UA, **(headers or {})})
     with urllib.request.urlopen(req, timeout=timeout) as r:  # noqa: S310 - fixed https hosts
-        return r.read()
+        if not r.geturl().startswith("https://"):
+            raise RuntimeError(f"redirected off https: {r.geturl()[:80]}")
+        return r.read(MAX_BYTES)
 
 
 def _json(url: str, **kw: Any) -> Any:
@@ -281,6 +286,17 @@ def _merge_papers(found: dict[str, list[dict]], since: int | None) -> list[dict]
     return out
 
 
+def _shingles(text: str, n: int = 6) -> set[str]:
+    w = re.findall(r"[a-z0-9]+", (text or "").lower())
+    return {" ".join(w[i:i + n]) for i in range(max(0, len(w) - n + 1))}
+
+
+def leaks(queries: list[str], sealed_texts: list[str], n: int = 6) -> bool:
+    """A query that shares a run of ``n`` words with a sealed task's text would carry it off this machine."""
+    q = set().union(*(_shingles(x, n) for x in queries)) if queries else set()
+    return bool(q) and any(q & _shingles(t, n) for t in sealed_texts)
+
+
 def search(queries: list[str], sources: list[str] | None = None, limit: int = 10, since: int | None = None,
            fetch: dict[str, Callable] | None = None) -> dict[str, Any]:
     """Every query on every source at once; papers merged and ranked, practice kept as leads."""
@@ -366,6 +382,8 @@ def read(paper: str, sections: list[str] | None = None, max_chars: int = 5000,
                 "sections": None, "note": "no HTML version: the abstract only; the PDF is at "
                 f"https://arxiv.org/pdf/{aid}"}
     abstract = next((t for h, t in secs if h.lower().startswith("abstract")), "")
+    if not abstract and (m := re.search(r'<div[^>]*class="ltx_abstract"[^>]*>(.*?)</div>', page, re.S)):
+        abstract = re.sub(r"^\s*Abstract\s*", "", re.sub(r"\s+", " ", _strip(m.group(1))).strip())
     if not sections:
         return {"arxiv": aid, "title": title, "abstract": _clip(abstract, 2000), "code": code or None,
                 "outline": [{"section": h, "chars": len(t)} for h, t in secs if t],

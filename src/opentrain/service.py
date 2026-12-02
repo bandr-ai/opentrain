@@ -383,6 +383,14 @@ class RunService:
         from .engine import baseline_name
 
         name = baseline_name(self.tf, reg)
+        if not reg.current() and name.startswith("frontier:"):
+            # Nothing is live: the bar is the base model's saved score. Claude or Codex is never run on the
+            # sealed tasks to make one (it would eat the person's plan limits); the base is scored once, in the plan.
+            name = f"base:{self.tf.base_model}"
+            base = ev.scores_for(name)
+            if base is None or {s.task_id for s in base} != set(HeldoutStore(self.state).ids()):
+                raise ToolError("the base model has no score on the current sealed tasks: eval_request base "
+                                "(an eval step of the plan) first, then propose again")
         cur_scores = ev.scores_for(name)
         if cur_scores is None or {s.task_id for s in cur_scores} != set(HeldoutStore(self.state).ids()):
             # The bar is re-measured here, server-side and outside the trainer's eval cap, whenever

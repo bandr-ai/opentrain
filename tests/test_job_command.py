@@ -113,3 +113,21 @@ def test_what_shell_leaves_running_becomes_a_job(tmp_path):
     assert "finished" in "\n".join(jobs.lines)
     quick = asyncio.run(_shell(ctx, "echo hi"))
     assert "follows them" not in quick.output
+
+
+def test_a_worker_left_running_by_the_command_keeps_its_job_open(live):
+    c = live.client(live.proj)
+    jid = _job_id(_call(c, "job_command", title="launcher", command="(sleep 2; echo worker done) & echo launched"))
+    job = _wait(c, jid)
+    assert job["state"] == "succeeded"
+    assert "worker done" in _call(c, "job_logs", job_id=jid)["output"]
+
+
+def test_bad_inputs_are_refused_before_anything_is_reserved_or_run(live):
+    c = live.client(live.proj)
+    r = _call(c, "job_command", title="x", command="true", progress_regex="(unclosed")
+    assert r["is_error"] and "progress_regex" in r["output"]
+    r = _call(c, "job_command", title="x", command="true", usd_per_hour=3.0)
+    assert r["is_error"] and "cost_usd" in r["output"]
+    r = _call(c, "job_command", title="x", command="true", log_path=".opentrain/heldout/t1/instruction.md")
+    assert r["is_error"] and "sealed" in r["output"]

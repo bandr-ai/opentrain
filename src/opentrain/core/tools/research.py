@@ -8,11 +8,26 @@ from ... import research as R
 from ..tool import Tool, ToolError, schema
 
 
+def _sealed_texts(ctx) -> list[str]:
+    """The sealed tasks' instructions, read here in the server (never shown to the agent) to keep them out of
+    outbound queries."""
+    from ...tasks import HeldoutStore
+
+    try:
+        root = HeldoutStore(ctx.project.state)
+        return [(root.folder(i) / "instruction.md").read_text(errors="replace") for i in root.ids()]
+    except Exception:  # noqa: BLE001 - no sealed tasks (or none readable): nothing to compare against
+        return []
+
+
 def research_search(ctx, queries: list[str] | str, sources: list[str] | None = None, limit: int = 10,
                     since_year: int | None = None) -> Any:
     qs = [queries] if isinstance(queries, str) else [q for q in queries if q and q.strip()]
     if not qs:
         raise ToolError("give one to four queries")
+    if R.leaks(qs, _sealed_texts(ctx)):
+        raise ToolError("a query repeats text from a sealed task; describe the method and the failure in your own "
+                        "words, without the task's wording")
     bad = [s for s in sources or [] if s not in R.SOURCES]
     if bad:
         raise ToolError(f"unknown source {', '.join(bad)}; use any of {', '.join(R.SOURCES)}")
