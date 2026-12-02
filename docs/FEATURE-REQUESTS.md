@@ -32,7 +32,7 @@ Product shape: https://claude.ai/artifact/BaTFKJX7hy1GbAcHF9575J
 - Harness A/B: the agent alone vs the agent with OpenTrain, same goal and budget.
 - PostTrainBench (the benchmark Locus reports on).
 
-## Harness, for long runs on a subscription (from caveman)
+## Harness, for long runs on a subscription
 - Pace to the 5-hour and 7-day usage windows; resume a stopped run.
 - Short logs and eval output for the agent, with a tool to fetch the full text.
 - Effort per step (low for waiting, high for designing experiments); cache-stable prompts.
