@@ -214,3 +214,38 @@ def test_a_decision_is_not_made_on_an_older_version(tmp_path):
     with pytest.raises(art.ArtifactError):
         art.decide(tmp_path, a["id"], "Run it", version=a["version"])
     assert not art.get(tmp_path, a["id"])["decision"].get("chosen")
+
+
+class _SlowTool:
+    """An agent provider whose turn sits in one long tool call (a slow model check, a long wait)."""
+    kind = "agent"
+    seen: list = []
+
+    async def run_turn(self, runner, turn, agent, ref):
+        msg = runner.store.create("message", {"session_id": turn.session_id, "role": "assistant", "agent": agent.name,
+                                              "model": ref, "time": {"created": time.time()},
+                                              "tokens": {"input": 0, "output": 0}, "cost": 0.0})
+        turn.message_id = msg["id"]
+        res = await runner.external_tool_call(turn.session_id, "shell", {"command": "sleep 30"}, "c1")
+        self.seen.append(res)
+        runner.store.update("message", msg["id"], {"finish": "stop", "time": {"completed": time.time()}})
+
+
+def test_a_message_sent_during_a_long_tool_call_reaches_the_agent_now(live, monkeypatch):
+    from opentrain.core import providers
+
+    real = providers.get
+    monkeypatch.setattr(providers, "get", lambda ref: _SlowTool() if ref == "fake/slow" else real(ref))
+    c = live.client(live.proj)
+    s = c.post("/api/session", {"model": "fake/slow", "agent": "train"})
+    c.post(f"/api/session/{s['id']}/prompt", {"text": "go"})
+    _until(lambda: any(p["tool"]["state"] == "running" for m in c.get(f"/api/session/{s['id']}/message")
+                       for p in m["parts"] if p["type"] == "tool"))
+    t0 = time.time()
+    c.post(f"/api/session/{s['id']}/prompt", {"text": "what is happening?"})
+    res = _until(lambda: _SlowTool.seen)[0]
+    assert time.time() - t0 < 5  # not after the 30 s call
+    assert "set aside" in res.output.lower() and "what is happening?" in res.output
+    users = [m for m in c.get(f"/api/session/{s['id']}/message") if m["role"] == "user"]
+    assert users[-1]["parts"][0]["text"] == "what is happening?"  # shown in the chat, and handed over only once
+    assert users[-1].get("answered_in_turn")
