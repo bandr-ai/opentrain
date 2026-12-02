@@ -113,6 +113,49 @@ const mmss = (s: number) => `${Math.floor(s / 60)}:${String(s % 60).padStart(2, 
 // A question the agent cannot answer itself. One click answers a single-choice question; the recommended
 // option is marked, and if nobody picks in time the agent goes on with it, so nothing waits on you for long.
 export function QuestionAsk({ q, onDone }: { q: Question; onDone: () => void }) {
+  if (q.questions[0]?.secret) return <KeyAsk q={q} onDone={onDone} />;
+  return <ChoiceAsk q={q} onDone={onDone} />;
+}
+
+/** The agent needs a key: a password field, saved straight to the key store (never shown in the chat). */
+function KeyAsk({ q, onDone }: { q: Question; onDone: () => void }) {
+  const s = q.questions[0].secret!;
+  const [key, setKey] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState<string | null>(null);
+  const save = async () => {
+    setBusy(true);
+    setErr(null);
+    try {
+      await api.post(`/api/session/${q.session_id}/question/${q.id}/key`, { key });
+      setKey("");
+      onDone();
+    } catch (e) { setErr(e instanceof Error ? e.message : String(e)); } finally { setBusy(false); }
+  };
+  const skip = async () => {
+    setBusy(true);
+    try { await api.post(`/api/session/${q.session_id}/question/${q.id}/reply`, { reject: true }); } catch (e) { toastError(e); }
+    finally { setBusy(false); onDone(); }
+  };
+  return (
+    <form className="ask key-ask" onSubmit={(e) => { e.preventDefault(); if (key.trim() && !busy) save(); }} aria-label="The agent needs a key">
+      <h3>{q.questions[0].question}</h3>
+      {s.why && <p className="small muted">{s.why}</p>}
+      <div className="row">
+        <input className="input mono" type="password" autoFocus autoComplete="off" spellCheck={false} placeholder="paste the key"
+          value={key} onChange={(e) => setKey(e.target.value)} aria-label="API key" />
+        <button className="btn primary sm" type="submit" disabled={!key.trim() || busy}>{busy ? "Saving…" : "Save key"}</button>
+      </div>
+      {err && <p className="small err">{err}</p>}
+      <p className="small faint">
+        Stored on this machine only; the agent never sees it.{s.url && <> <a href={s.url} target="_blank" rel="noreferrer">Get a key</a>.</>}
+        {" "}<button type="button" className="link-ish small" onClick={skip} disabled={busy}>Not now</button>
+      </p>
+    </form>
+  );
+}
+
+function ChoiceAsk({ q, onDone }: { q: Question; onDone: () => void }) {
   const [answers, setAnswers] = useState<string[][]>(q.questions.map(() => []));
   const [other, setOther] = useState<string[]>(q.questions.map(() => ""));
   const [typing, setTyping] = useState<boolean[]>(q.questions.map(() => false));

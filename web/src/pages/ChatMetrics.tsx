@@ -2,6 +2,7 @@ import { useApp } from "../App";
 import { money, Monkey, pct } from "../ui";
 import { useResource } from "../useResource";
 import { BarList, LineChart } from "./charts";
+import { TabPages } from "./Artifacts";
 
 // A chat's Metrics tab: the numbers that say whether it worked. Every model's score on the sealed tasks (the
 // one number training has to move), how each model did on the training tasks, this chat's training curves,
@@ -34,6 +35,7 @@ export function ChatMetrics({ sid }: { sid: string }) {
         <h1>Did it work?</h1>
         <p className="faint small">Scores on the sealed tasks, how each model did on the training tasks, this chat's curves and its spend.</p>
       </header>
+      <TabPages sid={sid} tab="metrics" />
       {!data && <p className="faint"><span className="spinner" /> loading…</p>}
       {empty && <div className="quiet"><Monkey size={56} mood="sleeping" /><p>Nothing measured yet. The plan's first step, scoring the base model on the sealed tasks, fills this in.</p></div>}
 

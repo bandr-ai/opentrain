@@ -1119,3 +1119,19 @@ body { letter-spacing: -0.005em; }
 .working-thought { color: var(--faint); font-style: italic; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .tool-held { color: var(--muted); padding: 2px 0 2px 25px; }
 .logs.peek { margin: 4px 0 2px; padding: 6px 10px; background: var(--sunken); color: var(--muted); font-size: 11.5px; line-height: 1.5; white-space: pre-wrap; overflow-wrap: anywhere; max-height: none; }
+.key-ask { display: grid; gap: 8px; }
+.key-ask h3 { font-size: 15px; font-weight: 600; }
+.key-ask p { margin: 0; }
+.key-ask .row .input { flex: 1; }
+.link-ish { border: 0; background: none; padding: 0; cursor: pointer; text-decoration: underline; }
+
+/* ---------------------------------------------------------------- a run's recipes, and pages inside tabs */
+.this-run { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 14px; }
+.recipe-name { font-size: 16px; font-weight: 600; letter-spacing: -0.01em; margin: -2px 0 4px; }
+.recipe-why { margin: 0 0 8px; font-size: var(--fs-s); }
+.recipe-kv { grid-template-columns: 130px 1fr; font-size: var(--fs-s); margin: 4px 0; }
+.recipe-kv dd { overflow-wrap: anywhere; }
+.recipe-used { margin-top: 10px; padding-top: 8px; border-top: 1px dashed var(--line); }
+.tab-page { padding: 0; overflow: hidden; }
+.tab-page .artifact { padding: 0; }
+.tab-page .art-tools { padding: 8px 12px 0; }

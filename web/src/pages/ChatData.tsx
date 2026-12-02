@@ -3,6 +3,8 @@ import { api } from "../api";
 import { Empty, Markdown, Modal, Monkey, useAsync } from "../ui";
 import { useResource } from "../useResource";
 import { BarList, Histogram } from "./charts";
+import { TabPages } from "./Artifacts";
+import { RecipeCard, useRecipes } from "./Recipes";
 
 // A chat's Data tab: everything there is to learn from, before anything is trained. The tasks (and how each
 // model did on them), the sealed tasks as counts only, this chat's training set example by example, and why
@@ -37,6 +39,7 @@ export function ChatData({ sid }: { sid: string }) {
   const { data, error } = useResource<ChatData>(`/api/session/${sid}/data`, {
     events: (e) => e.type === "job.updated" && e.data?.state && e.data.state !== "running", poll: 30000,
   });
+  const recipes = useRecipes(sid);
   const [task, setTask] = useState<string | null>(null);
   const [row, setRow] = useState<number | null>(null);
   if (error && !data) return <div className="now"><Empty title="Could not load the data">{error.message}</Empty></div>;
@@ -50,6 +53,9 @@ export function ChatData({ sid }: { sid: string }) {
         <h1>What there is to learn from</h1>
         <p className="faint small">Before training: the tasks, how each model did on them, and every example this chat would train on.</p>
       </header>
+      <RecipeCard title="This run's data recipe" part={recipes?.data}
+        empty="Not chosen yet. The agent writes it when it decides what this run trains on; what data_build actually used shows beside it." />
+      <TabPages sid={sid} tab="data" />
       {nothing ? (
         <div className="quiet"><Monkey size={56} mood="sleeping" /><p>No data yet. Ask the agent to read your coding history and make tasks from it.</p></div>
       ) : (

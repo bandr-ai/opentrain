@@ -147,7 +147,9 @@ export type Permission = {
 export type Question = {
   id: string;
   session_id: string;
-  questions: { question: string; options: string[]; multiple?: boolean; recommended?: string }[];
+  questions: { question: string; options: string[]; multiple?: boolean; recommended?: string;
+    /** A key request: a secure field whose value goes to the key store, never to the chat or the agent. */
+    secret?: { service: string; why: string; env?: string; url?: string } }[];
   time?: { created?: number; deadline?: number };
 };
 
