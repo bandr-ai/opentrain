@@ -90,7 +90,7 @@ export function PlanView({ sid }: { sid: string }) {
       set(p);
       const labels = p.steps.filter((s) => s.skipped).map((s) => s.label);
       await api.post(`/api/session/${encodeURIComponent(sid)}/prompt`, {
-        text: `Plan approved. Dropped: ${labels.length ? labels.join("; ") : "none"}. Run the approved steps.`,
+        text: `Plan approved. Dropped: ${labels.length ? labels.join("; ") : "none"}. Run the approved steps.`, decided: true,
       }).catch(() => toast("Plan approved; the agent will see it next time it looks."));
     } catch (e) { toastError(e); } finally { setBusy(false); }
   };

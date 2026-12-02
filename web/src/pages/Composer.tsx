@@ -134,7 +134,7 @@ export function Composer({ onSend, model, setModel, busy, placeholder, commands 
           <span className="grow" />
           <button className="btn primary sm" onClick={() => submitText(text)} disabled={!text.trim() || sending}
             title={busy ? "Send now (steers the running turn)" : "Send"}>
-            {sending ? <span className="spinner" /> : null} {busy ? "Steer" : "Send"}
+            {sending ? <span className="spinner" /> : null} Send
           </button>
         </div>
       </div>

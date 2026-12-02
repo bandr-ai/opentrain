@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { api, events, Job, Message, Permission, Proposal, Question } from "../api";
 import { useApp } from "../App";
-import { money, pct, Progress, toastError } from "../ui";
+import { dur, money, pct, Progress, toastError, useNow } from "../ui";
 import { useResource } from "../useResource";
 import { JobLogFold, JobPhaseLine, useJobTail } from "./JobPhase";
 import { Artifact, decideArtifact } from "./Artifacts";
@@ -16,7 +16,7 @@ import { ThisRun } from "./Recipes";
 //   ChatLive       one chat: what it is doing this minute, its jobs with live curves, what waits for you
 //   RunningNow     jobs running anywhere in the project (shown on Home only while something runs)
 
-type Step = { id: string; name: string; title: string; state: string; at: number };
+type Step = { id: string; name: string; title: string; state: string; at: number; output?: string };
 
 const VERB: Record<string, string> = {
   traces_scan: "looked for traces", traces_import: "imported traces", tasks_mine: "mined tasks",
@@ -34,7 +34,8 @@ function useSteps(sid: string) {
   const [steps, setSteps] = useState<{ sid: string; list: Step[] }>({ sid, list: [] });
   useEffect(() => {
     if (!history.data) return;
-    const list = history.data.flatMap((m) => m.parts.filter((p) => p.tool).map((p) => toStep(p.id, p.tool!, m.time?.created))).slice(-10);
+    const list = history.data.flatMap((m) => m.parts.filter((p) => p.tool).map((p) => ({ ...toStep(p.id, p.tool!, p.tool?.time?.start || m.time?.created),
+      output: typeof p.tool?.metadata?.output === "string" ? (p.tool.metadata.output as string) : undefined }))).slice(-10);
     setSteps({ sid, list });
   }, [sid, history.data]);
   useEffect(() => events.on((e) => {
@@ -48,7 +49,8 @@ function useSteps(sid: string) {
       if (i >= 0) {
         const n = [...ss];
         n[i] = { ...ss[i], state: d.tool.error ? "error" : d.tool.state || ss[i].state,
-          title: d.tool.name || d.tool.title ? toStep(d.id, { ...d.tool, name: d.tool.name || ss[i].name }).title : ss[i].title };
+          title: d.tool.name || d.tool.title ? toStep(d.id, { ...d.tool, name: d.tool.name || ss[i].name }).title : ss[i].title,
+          output: typeof d.tool.metadata?.output === "string" ? d.tool.metadata.output : ss[i].output };
         return { sid, list: n };
       }
       if (d.session_id !== sid || !d.tool.name) return cur;
@@ -85,13 +87,14 @@ export function ChatLive({ sid }: { sid: string }) {
           : headline(running, agent, waiting, steps, pages)}</h1>
         <p className="faint small">Live: this updates by itself while the chat works.</p>
       </header>
+      <AgentNow steps={steps} agent={agent} />
       <PlanView sid={sid} />
       <ThisRun sid={sid} />
       {asking > 0 && <Needs asks={asks} pages={pages} sid={sid} onDecided={savedArtifact} onAnswered={reloadAsks} />}
       {(running.length > 0 || done.length > 0) && (
         <section className="now-card">
           <h2>{running.length ? "Running" : "Jobs from this chat"}</h2>
-          {[...running, ...done].map((j) => <JobLive key={j.id} job={j} />)}
+          {[...running, ...done].map((j) => <JobLive key={j.id} job={j} peek={j.state === "running" ? 8 : 3} />)}
         </section>
       )}
       <TabPages sid={sid} tab="live" />
@@ -192,7 +195,28 @@ function headline(running: Job[], agent: string | undefined, waiting: number, st
   return last ? `Done for now. Last: ${last.title}` : "Ready. Say what to do in the chat.";
 }
 
-function JobLive({ job }: { job: Job }) {
+/** What the agent is doing this minute: the step running now, for how long, and its output as it comes. */
+function AgentNow({ steps, agent }: { steps: Step[]; agent?: string }) {
+  const step = [...steps].reverse().find((s) => s.state === "running" || s.state === "pending");
+  const working = !!agent && agent !== "idle";
+  const now = useNow(working && !!step);
+  if (!working || !step) return null;
+  const secs = Math.max(0, Math.round(now - step.at));
+  const out = (step.output || "").trimEnd().split("\n").slice(-6).join("\n");
+  return (
+    <section className="now-card agent-now">
+      <div className="row">
+        <span className="dot busy" />
+        <b className="grow">{step.title}</b>
+        <span className="faint small">{dur(secs) || "just now"}</span>
+      </div>
+      {out ? <pre className="logs peek">{out}</pre>
+        : secs > 20 ? <p className="faint small">No output yet. It is still running; you can write in the chat any time.</p> : null}
+    </section>
+  );
+}
+
+function JobLive({ job, peek = 3 }: { job: Job; peek?: number }) {
   const { lines } = useJobTail(job);
   const running = job.state === "running";
   const tone = running ? "busy" : job.state === "succeeded" ? "good" : job.state === "failed" ? "bad" : "";
@@ -216,7 +240,7 @@ function JobLive({ job }: { job: Job }) {
         {job.curve && job.curve.length > 1 && <figure><Curve run={{ id: job.id, title: job.title, state: job.state, curve: job.curve }} height={90} /><figcaption>loss</figcaption></figure>}
         {job.reward_curve && job.reward_curve.length > 1 && <figure><Curve run={{ id: job.id, title: job.title, state: job.state, curve: job.reward_curve }} height={90} /><figcaption>reward</figcaption></figure>}
       </div>
-      <JobLogFold job={job} lines={lines} />
+      <JobLogFold job={job} lines={lines} peekLines={peek} />
     </div>
   );
 }

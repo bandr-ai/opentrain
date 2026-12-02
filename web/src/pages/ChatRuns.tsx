@@ -15,10 +15,10 @@ type Run = {
   time: { created?: number; started?: number; ended?: number }; seconds?: number | null;
   provider?: string | null; gpu?: string | string[] | null; device?: string | null; usd_per_hour?: number | null; model?: string | null;
   app?: string | null; backend_job?: string; settings?: Record<string, string | number | boolean> | null; examples?: number | null;
-  loss?: number | null; reward?: number | null;
+  loss?: number | null; reward?: number | null; command?: string | null; workdir?: string | null; pid?: number | null;
 };
 
-const KIND: Record<string, string> = { train: "training", eval: "scoring", sample: "solving tasks", mine: "making tasks" };
+const KIND: Record<string, string> = { train: "training", eval: "scoring", sample: "solving tasks", mine: "making tasks", command: "command" };
 
 export function ChatRuns({ sid }: { sid: string }) {
   const { jobs } = useApp();
@@ -70,6 +70,8 @@ function RunCard({ run, job }: { run: Run; job?: Job }) {
       {job && <JobPhaseLine job={job} lines={lines} />}
       {live && <Progress value={run.progress} />}
       <dl className="kv run-kv">
+        {run.command && <><dt>Command</dt><dd className="mono small">{run.command.slice(0, 300)}{run.workdir ? <span className="faint"> · in {run.workdir}</span> : null}</dd></>}
+        {!run.command && run.pid != null && <><dt>Process</dt><dd className="mono small">pid {run.pid}{run.workdir ? <span className="faint"> · in {run.workdir}</span> : null}</dd></>}
         {run.provider && <><dt>Where</dt><dd>{run.provider}{run.app ? <span className="faint mono small"> · {run.app}</span> : null}</dd></>}
         {(gpu || run.device) && <><dt>GPU</dt><dd>{run.device || gpu}{run.device && gpu && !String(gpu).includes(run.device) ? <span className="faint"> (asked for {gpu})</span> : null}</dd></>}
         {run.usd_per_hour != null && <><dt>Rate</dt><dd>{money(run.usd_per_hour)}/hour</dd></>}
@@ -83,7 +85,7 @@ function RunCard({ run, job }: { run: Run; job?: Job }) {
         {run.version && <><dt>Made</dt><dd className="mono small">{run.version}</dd></>}
       </dl>
       {run.error && run.state !== "succeeded" && <pre className="err small">{run.error.slice(0, 600)}</pre>}
-      {job && <JobLogFold job={job} lines={lines} />}
+      {job && <JobLogFold job={job} lines={lines} peekLines={live ? 8 : 3} />}
     </section>
   );
 }
