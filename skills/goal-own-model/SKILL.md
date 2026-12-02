@@ -32,6 +32,13 @@ Each attempt runs in a copy of the repo at the task's start with no git history 
 read from `git log`), with the repo's own venv / node_modules linked in. It still runs on this machine
 as the person; say so if they ask how isolated it is.
 
+## 3c. The run's recipes
+`recipe_set` before the plan. Data recipe: a short name, the sources (their solved tasks, Claude's
+shortest verified passes, their trace examples), what is left out and why (sealed tasks' files, sessions
+that did not end well), the size you aim for. Training recipe: the method (SFT first; then a
+keep-what-passes round), the base model, the settings that matter (epochs, rank, learning rate) and
+why. Change them with `recipe_set` when the evidence says to, and say why.
+
 ## 4. The plan (their one money stop), before anything runs on a GPU
 Every paid or long job is a plan step, the smoke test included: a `sample_run` or `eval_request` before
 the plan is approved is refused. `plan_set` recipe `own-model`, one step per job, each with its estimate
