@@ -43,6 +43,9 @@ OUT_OF_ROOM = ("timed out after", "stopped after", "error_max_turns")
 attempt is a fail, and says nothing about whether the model was reachable."""
 
 
+STOP_AFTER = 3  # attempts that all fail to reach the model before a scoring run stops
+
+
 def infra_error(error: str | None) -> bool:
     return bool(error) and not error.startswith(OUT_OF_ROOM)
 
@@ -93,16 +96,28 @@ class Evaluator:
         tasks = list(self.heldout)
         say(f"scoring {runner.name} on {len(tasks)} sealed tasks, {max(1, min(self.workers, len(tasks) or 1))} at a time")
         done, lock = [0], threading.Lock()
+        firsts: list[str | None] = []  # how the first attempts to finish ended: an infra error's text, else None
+        broken: list[str] = []
 
         def one(t):
+            if broken:  # the first attempts all failed to reach the model: the rest would too
+                return None
             att = attempt_task(t, runner, timeout=self.timeout, test_timeout=self.test_timeout)
             with lock:  # how it went, never what the task or the answer said
                 done[0] += 1
                 say(f"[{done[0]}/{len(tasks)}] sealed task {done[0]}: {describe(att).split(': ')[0]}")
+                if len(firsts) < STOP_AFTER:
+                    firsts.append(att.error[:300] if infra_error(att.error) and not att.passed else None)
+                    if len(firsts) == min(STOP_AFTER, len(tasks)) and all(firsts) and len(tasks) > STOP_AFTER:
+                        broken.append(firsts[0] or "")
+                        say(f"stopping: the first {len(firsts)} attempts could not reach or run the model")
             return att
 
         with ThreadPoolExecutor(max_workers=max(1, min(self.workers, len(tasks) or 1))) as pool:
             atts = list(pool.map(carry(one), tasks))
+        if broken:
+            raise EvalBroken(f"stopped after the first {len(firsts)} attempts by {runner.name}: none reached the model. "
+                             f"The endpoint said: {broken[0]}")
         scores, errors = [], 0
         for task, att in zip(tasks, atts):
             if att.error and not att.passed:
