@@ -1118,3 +1118,4 @@ body { letter-spacing: -0.005em; }
 .working-main b { font-weight: 600; }
 .working-thought { color: var(--faint); font-style: italic; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .tool-held { color: var(--muted); padding: 2px 0 2px 25px; }
+.logs.peek { margin: 4px 0 2px; padding: 6px 10px; background: var(--sunken); color: var(--muted); font-size: 11.5px; line-height: 1.5; white-space: pre-wrap; overflow-wrap: anywhere; max-height: none; }

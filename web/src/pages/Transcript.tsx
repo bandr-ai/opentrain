@@ -194,7 +194,7 @@ function ToolView({ tool }: { tool: NonNullable<Part["tool"]> }) {
  *  lines folded under it; pass `lines` when the caller already has the log (they are then not fetched or shown). */
 export function JobCard({ job, lines }: { job: Job; lines?: string[] }) {
   const running = job.state === "running";
-  const tail = useJobTail(job, running && lines === undefined);
+  const tail = useJobTail(job, (running || job.state === "failed") && lines === undefined);
   const shown = lines ?? tail.lines;
   const badge = { running: "accent", succeeded: "good", failed: "bad", cancelled: "" }[job.state];
   return (
@@ -214,7 +214,7 @@ export function JobCard({ job, lines }: { job: Job; lines?: string[] }) {
           <Curve run={{ ...(job as any), curve: job.reward_curve }} height={56} /></div>
       ) : job.kind === "train" && (job.curve?.length ?? 0) > 1 && <Curve run={{ ...(job as any), curve: job.curve }} height={56} />}
       {job.error && job.state !== "succeeded" && <div className="small err">{job.error}</div>}
-      {running && lines === undefined && <JobLogFold job={job} lines={shown} full={false} />}
+      {(running || job.state === "failed") && lines === undefined && <JobLogFold job={job} lines={shown} full={false} />}
     </div>
   );
 }
