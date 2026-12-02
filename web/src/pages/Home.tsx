@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { api, Board, Session } from "../api";
 import { go, useApp } from "../App";
-import { ago, money } from "../ui";
+import { ago, money, Monkey } from "../ui";
 import { Composer, fillComposer, send, useCommands } from "./Composer";
 import { RunningNow } from "./Live";
 import { planPending } from "./Plan";
@@ -27,7 +27,8 @@ function statusLine(b: Board): string {
 }
 
 export default function Home() {
-  const { sessions, busy, reloadSessions, board, open, needsYou, plans } = useApp();
+  const { sessions, busy, reloadSessions, board, open, needsYou, plans, jobs } = useApp();
+  const busyAny = jobs.some((j) => j.state === "running") || Object.values(busy).some((s) => s && s !== "idle" && s !== "waiting");
   const commands = useCommands();
   const [model, setModel] = useState("");
   const chats = sessions.filter((s) => !s.parent_id).slice(0, 6);
@@ -42,6 +43,7 @@ export default function Home() {
   return (
     <div className="home">
       <section className="home-hero">
+        <Monkey size={48} mood={busyAny ? "working" : "idle"} />
         <h1>What should your model get better at?</h1>
         <div className="home-composer">
           <Composer onSend={start} model={model} setModel={setModel} commands={commands}

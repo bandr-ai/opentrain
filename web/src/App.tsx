@@ -4,7 +4,7 @@ import { useResource } from "./useResource";
 import Sidebar from "./pages/Sidebar";
 import Home from "./pages/Home";
 import ChatView from "./pages/ChatView";
-import { Boundary, Icon, money, throttle, Toasts, useMedia } from "./ui";
+import { Boundary, Icon, Monkey, money, throttle, Toasts, useMedia } from "./ui";
 import BoardPage, { DropZone } from "./pages/Board";
 import GridPage from "./pages/Grid";
 import { EvalDetail } from "./pages/Evals";
@@ -294,7 +294,7 @@ export default function App() {
         <header className="top">
           <button className="menu-btn" aria-label={shown ? "Hide the chats" : "Show the chats"} aria-expanded={shown}
             title={`${shown ? "Hide" : "Show"} the chats (${mac ? "⌘" : "Ctrl+"}B)`} onClick={toggleSide}><Icon name="sidebar" /></button>
-          <a className="brand" href="#/" aria-label="opentrain home">opentrain<span className="brand-cursor" aria-hidden="true">▌</span></a>
+          <a className="brand" href="#/" aria-label="opentrain home"><Monkey size={22} mood={running.length ? "working" : "idle"} />opentrain</a>
           <span className="proj" title={board?.project.directory}>{board?.project.directory?.replace(/^\/Users\/[^/]+/, "~") || status?.project?.name || "…"}</span>
           {board?.dataset && <span className="ds" title="the dataset in focus">{board.dataset}</span>}
           <span className="grow" />

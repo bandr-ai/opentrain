@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { api, EvalSummary, Version } from "../api";
 import { useApp } from "../App";
-import { dur, Icon, Modal, money, pct, toast, toastError, useAsync } from "../ui";
+import { dur, Modal, money, pct, toast, toastError, useAsync } from "../ui";
 
 
 export function PromoteModal({ v, current, onClose, onDone }: { v: Version; current: string | null; onClose: () => void; onDone: () => void }) {
@@ -94,14 +94,14 @@ export function Playground({ versions }: { versions: Version[] }) {
               {options.map((o) => <option key={o.ref} value={o.ref}>{o.label}</option>)}
             </select>
           ))}
-          {picks.length < 4 && <button className="btn sm" onClick={() => setPicks([...picks, ""])}><Icon name="plus" /> model</button>}
+          {picks.length < 4 && <button className="btn sm" onClick={() => setPicks([...picks, ""])}>model</button>}
           {picks.length > 1 && <button className="btn sm ghost" onClick={() => setPicks(picks.slice(0, -1))}>remove</button>}
         </div>
         <input className="input" placeholder="System prompt (optional)" value={system} onChange={(e) => setSystem(e.target.value)} />
         <textarea className="textarea" placeholder="A prompt to try…" value={prompt} onChange={(e) => setPrompt(e.target.value)}
           onKeyDown={(e) => { if (e.key === "Enter" && (e.metaKey || e.ctrlKey) && prompt.trim()) run(); }} />
         <div className="row"><span className="small faint grow">⌘/Ctrl+Enter to run. Paid models count against your budget.</span>
-          <button className="btn primary" disabled={!prompt.trim()} onClick={run}><Icon name="play" /> Run</button></div>
+          <button className="btn primary" disabled={!prompt.trim()} onClick={run}>Run</button></div>
         {answers.length > 0 && (
           <div className="compare">
             {answers.map((a, i) => (
