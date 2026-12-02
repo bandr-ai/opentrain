@@ -5,8 +5,8 @@ description: The same accuracy in fewer tokens. A reasoning model trained to sto
 
 # goal/efficient
 
-What caveman did for Caveling-2-Mini (Inkling-2-Mini, attention layers only, about 40% fewer reasoning
-tokens at about the same accuracy), as a run any person can repeat on their own model and prompts.
+Same accuracy, fewer tokens: a known recipe (on Inkling-2-Mini, attention layers only, it cut reasoning
+tokens by about 40% at about the same accuracy), as a run any person can repeat on their own model and prompts.
 The proof is two numbers on the same sealed rows: accuracy kept, tokens per answer down.
 
 ## The recipe
