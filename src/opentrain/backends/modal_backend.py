@@ -286,7 +286,8 @@ def run(store: JobStore, job: dict[str, Any]) -> None:
             st["gpu"] = device_gpu(ev["gpu"]) or st["gpu"]
             st["per_s"] = rate(st["gpu"])
             store.log(jid, f"container up on {ev['gpu']}: {ev['versions']}")
-            store.update(jid, detail=f"loading {spec.base_model} on {ev['gpu']}")
+            store.update(jid, detail=f"loading {spec.base_model} on {ev['gpu']}", device=ev["gpu"],
+                         usd_per_hour=round(st["per_s"] * 3600, 2))
         cost = round((now - st["started"]) * st["per_s"], 4) if st["started"] else 0.0
         gpu = st["gpu"]
         if ev["event"] == "step":

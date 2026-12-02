@@ -59,8 +59,10 @@ def _metered(job: JobContext, tf: Any, served: bool) -> Any:
         return lambda: None
     from ...backends.modal_backend import _slug, rate, serve_gpu
 
-    job.note(serving_app=f"opentrain-serve-{_slug(tf.base_model)}", billing="modal")
-    return job.meter(rate(serve_gpu(tf.base_model)))
+    gpus = serve_gpu(tf.base_model)
+    job.note(serving_app=f"opentrain-serve-{_slug(tf.base_model)}", billing="modal", gpu=gpus,
+             model=tf.base_model, usd_per_hour=round(rate(gpus) * 3600, 2))
+    return job.meter(rate(gpus))
 
 
 def _plan_link(ctx: ToolContext, step: str, job: dict[str, Any]) -> None:
