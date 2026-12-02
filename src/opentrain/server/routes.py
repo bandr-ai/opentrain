@@ -461,3 +461,45 @@ async def chat_runs(request: web.Request):
     p = project_of(request)
     p.session(request.match_info["sid"])
     return ok(await asyncio.to_thread(views.runs, p, request.match_info["sid"]))
+
+
+# ------------------------------------------------------------------ Settings: the Trainfile as a form
+
+
+@routes.get("/api/settings")
+async def settings_get(request: web.Request):
+    """The project's Trainfile, setting by setting: its plain name, what it means and its value."""
+    from .. import trainfile
+
+    p = project_of(request)
+    path = trainfile.find(p.directory)
+    text = path.read_text() if path else trainfile.default_text()
+    try:
+        raw, error = trainfile.parse(text, str(path) if path else None).raw, None
+    except trainfile.TrainfileError as exc:
+        raw, error = {}, str(exc)
+    keys = [k for k in trainfile.ORDER if k in raw or k in ("goal", "budget", "base model", "trainer", "heldout",
+                                                            "eval cap", "promote", "data")]
+    return ok({"path": str(path) if path else None, "exists": bool(path), "error": error, "text": text,
+               "settings": [{"key": k, "name": trainfile.SHOWN.get(k, k), "explain": trainfile.EXPLAIN.get(k, ""),
+                             "value": raw.get(k, "")} for k in keys]})
+
+
+@routes.post("/api/settings")
+async def settings_set(request: web.Request):
+    """Change settings by name; the file is written back with each line explained."""
+    from .. import trainfile
+
+    b = await body_of(request)
+    p = project_of(request)
+    values = {str(k): str(v) for k, v in (b.get("values") or {}).items()}
+    if "trainer" in values:
+        from ..backends import BACKENDS
+
+        if values["trainer"] not in BACKENDS:
+            raise ApiError(400, f"no trainer {values['trainer']!r}; known: {', '.join(BACKENDS)}")
+    try:
+        path = trainfile.set_values(p.directory, values)
+    except trainfile.TrainfileError as exc:
+        raise ApiError(400, str(exc)) from None
+    return ok({"trainfile": str(path), "policy": p.info().get("policy")})

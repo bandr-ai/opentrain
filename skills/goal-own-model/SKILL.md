@@ -32,23 +32,25 @@ Each attempt runs in a copy of the repo at the task's start with no git history 
 read from `git log`), with the repo's own venv / node_modules linked in. It still runs on this machine
 as the person; say so if they ask how isolated it is.
 
-## 3b. Smoke test before any baseline
-`sample_run` teacher `base`, n 1, on 3 training tasks from different repos. It proves the model
-serves, the loop runs, the boxes build and the tests grade. Then read the result, not only the count:
-if no attempt edited a file, or they all ended `out_of_tokens`/`model_error`, it is a setup problem.
-`attempt_show` one, say what you found and the fix, and stop there. A 0/3 with real edits is fine for an
-untrained base. Optionally `sample_run` teacher `frontier` on the same 3: a pass proves grading can pass.
+## 4. The plan (their one money stop), before anything runs on a GPU
+Every paid or long job is a plan step, the smoke test included: a `sample_run` or `eval_request` before
+the plan is approved is refused. `plan_set` recipe `own-model`, one step per job, each with its estimate
+from `train_estimate`, in this order: `sample_base` "Smoke test: base on 3 tasks" (minutes, cents: it
+proves the setup before the big steps), `rewrite` "Clearer task instructions" (only if the instructions
+read like commit messages; it sends commit diffs to Claude, say so in its note), `eval` "Score the base",
+`sample_frontier` "Claude solves training tasks" (free on their login, but long: say so), `train` "SFT",
+`sample_version` + `train` "Keep-what-passes round", `eval` "Score again". They drop what they don't want
+and approve once. If they dropped the Claude step, SFT uses their trace examples alone: say plainly how
+few there are before training.
 
-## 4. The plan (their one money stop)
-`plan_set` recipe `own-model`, one step per paid or long job, each with its estimate from
-`train_estimate`: `rewrite` "Clearer task instructions" first (commit messages are vague; this sends
-commit diffs to Claude, say so in its note), `eval` "Score the base", `sample_frontier` "Claude solves training tasks" (free on
-their login, but long: say so in its note), `train` "SFT", `sample_version` + `train` "Keep-what-passes
-round", `eval` "Score again". They drop what they don't want and approve once. Then `eval_request` the
-untrained base on the sealed tasks (the number training has to beat) and, if kept, `sample_run` the
-teacher on the training tasks. If the `rewrite` step is kept, run `tasks_rewrite` before anything is
-scored, so every model sees the same clearer instructions. If they dropped the Claude step, SFT uses their trace examples alone:
-say plainly how few there are before training.
+## 4b. The smoke test, the plan's first step
+`sample_run` teacher `base`, n 1, on 3 training tasks from different repos. It proves the model serves,
+the loop runs, the boxes build and the tests grade. Read the result, not only the count: if no attempt
+edited a file, or they all ended `out_of_tokens`/`model_error`, it is a setup problem: `attempt_show`
+one, say what you found and the fix, and stop there. A 0/3 with real edits is fine for an untrained base.
+Then, in order: `tasks_rewrite` if that step is kept (before anything is scored, so every model sees the
+same instructions), `eval_request` the untrained base on the sealed tasks (the number training has to
+beat), and `sample_run` the teacher on the training tasks if that step is kept.
 
 ## 5. SFT
 `data_build` (Claude's shortest verified pass per task, plus their trace examples), then

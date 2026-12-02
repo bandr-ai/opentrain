@@ -68,7 +68,7 @@ def test_first_prompt_writes_a_default_trainfile(live):
     assert not (live.proj / "Trainfile").exists()
     c.post(f"/api/session/{s['id']}/prompt", {"text": "hi"})
     c.post(f"/api/session/{s['id']}/wait", {"timeout": 20})
-    assert (live.proj / "Trainfile").read_text().startswith("# Trainfile")
+    assert (live.proj / "Trainfile").read_text().startswith("# What OpenTrain may do")
 
 
 def test_an_mcp_server_adds_tools(live, tmp_path):
