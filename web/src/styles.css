@@ -914,7 +914,8 @@ body { background: var(--bg); }
 .job-phase { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 14px; min-width: 0; }
 .job-phase-t { font-size: var(--fs-s); font-weight: 500; min-width: 0; overflow-wrap: anywhere; }
 .job-phase-meta { display: inline-flex; flex-wrap: wrap; gap: 2px 12px; color: var(--muted); font-variant-numeric: tabular-nums; }
-.job-log { display: flex; align-items: flex-start; gap: 12px; min-width: 0; }
+.job-log { display: flex; flex-wrap: wrap; align-items: flex-start; gap: 6px 12px; min-width: 0; }
+.job-log > pre.peek { flex: 1 1 100%; min-width: 0; margin: 0; white-space: pre-wrap; word-break: break-word; }
 .job-log > details { flex: 1; min-width: 0; }
 .job-log > a { flex: none; line-height: 1.6; }
 .jobcard .job-log { margin-top: 2px; }

@@ -76,6 +76,8 @@ export function JobPhaseLine({ job, lines }: { job: Job; lines: string[] }) {
   const started = job.time?.started || job.time?.created;
   const elapsed = started ? (running ? now - started : job.time?.ended ? job.time.ended - started : null) : null;
   const cost = costLine(job);
+  const p = job.progress;
+  const left = running && elapsed && elapsed > 20 && p != null && p > 0.03 && p < 0.999 ? Math.round(elapsed * (1 - p) / p) : null;
   return (
     <div className="job-phase">
       {running ? <span className="job-phase-t">{phaseOf(job, lines)}</span> : (
@@ -86,6 +88,7 @@ export function JobPhaseLine({ job, lines }: { job: Job; lines: string[] }) {
       )}
       <span className="job-phase-meta small">
         {elapsed !== null && elapsed > 0 && <span>{dur(Math.round(elapsed))}{running ? "" : " total"}</span>}
+        {left != null && <span>about {dur(left)} left</span>}
         {cost && <span>{cost}</span>}
       </span>
     </div>
@@ -94,17 +97,17 @@ export function JobPhaseLine({ job, lines }: { job: Job; lines: string[] }) {
 
 /** The newest log lines: the last few always in view (a running or failed job), more one click away, and
  *  the full log one link away. */
-export function JobLogFold({ job, lines, full = true }: { job: Job; lines: string[]; full?: boolean }) {
+export function JobLogFold({ job, lines, full = true, peekLines = 3 }: { job: Job; lines: string[]; full?: boolean; peekLines?: number }) {
   if (!lines.length && job.state !== "running") return null;
-  const peek = lines.slice(-3);
+  const peek = lines.slice(-peekLines);
   const live = job.state === "running" || job.state === "failed";
   return (
     <div className="job-log">
       {live && <pre className="logs peek" aria-live={job.state === "running" ? "polite" : "off"}>{peek.length ? peek.join("\n") : "No log lines yet."}</pre>}
-      {lines.length > (live ? 3 : 0) && (
+      {lines.length > (live ? peekLines : 0) && (
         <details className="now-log">
           <summary className="faint small">{live ? "more of the log" : "log"}</summary>
-          <pre className="logs">{lines.slice(-SHOWN).join("\n")}</pre>
+          <pre className="logs">{lines.slice(-Math.max(SHOWN, peekLines * 3)).join("\n")}</pre>
         </details>
       )}
       {full && <a className="small" href={`#/jobs/${encodeURIComponent(job.id)}`}>Full log</a>}

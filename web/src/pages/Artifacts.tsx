@@ -51,8 +51,9 @@ export async function decideArtifact(id: string, option: string, note: string, s
     ? ` This approves the whole plan (${d.approves.needs.join(", ")}${d.approves.cost_usd ? `, up to about ${money(d.approves.cost_usd)}` : ""}): do all of it now without asking again.`
     : "";
   if (sid) {
+    const said = option ? `${option}.${note ? ` ${note}` : ""}` : `They answered in their own words instead of picking an option: ${note}`;
     await api.post(`/api/session/${sid}/prompt`, {
-      text: `${d?.question} ${option}.${note ? ` ${note}` : ""}${go} (decided on ${a.title}, #/a/${a.id})`,
+      text: `${d?.question} ${said}${go} (decided on ${a.title}, #/a/${a.id})`, decided: true,
     }).catch(() => toast("Decision saved; the agent will see it next time it looks."));
   }
   return a;
@@ -168,7 +169,8 @@ function ArtifactView({ id }: { id: string }) {
   const decide = async (option: string) => {
     try {
       savedArtifact(await decideArtifact(id, option, note, sid));
-      toast(sid ? `Decided: ${option}. Sent to the agent.` : `Decided: ${option}.`);
+      setNote("");
+      toast(!option ? "Sent to the agent." : sid ? `Decided: ${option}. Sent to the agent.` : `Decided: ${option}.`);
     } catch (e) { toastError(e); }
   };
 
@@ -193,8 +195,10 @@ function ArtifactView({ id }: { id: string }) {
             <p className="faint">{PLAN_NOTE}</p>
           ) : (
             <>
-              <input className="input" placeholder="a note for the agent (optional)" value={note}
-                onChange={(e) => setNote(e.target.value)} style={{ margin: "10px 0" }} />
+              <input className="input" placeholder="or answer in your own words, then Enter" value={note}
+                onChange={(e) => setNote(e.target.value)} style={{ margin: "10px 0" }}
+                onKeyDown={(e) => { if (e.key === "Enter" && note.trim()) { e.preventDefault(); decide(""); } }} />
+              <p className="faint small" style={{ margin: "0 0 8px" }}>Enter sends it as your answer; with an option below, it goes along as a note.</p>
               <div className="row" style={{ flexWrap: "wrap" }}>
                 {a.decision.options.map((o, i) => (
                   <button key={o} className={`btn ${i === 0 ? "primary" : ""}`} onClick={() => decide(o)}>{optionLabel(a.decision!, o, i)}</button>
