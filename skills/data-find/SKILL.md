@@ -12,7 +12,7 @@ measures X, honestly.
 
 What the model receives, what a good answer looks like, how you would check it (one right answer,
 a number, a label, JSON, or open text a judge grades). If you cannot say these, ask one `question`.
-Set the goal with `goal_set`.
+Record this chat's goal with `goal_set`.
 
 ## 2. Search until you have real candidates
 
