@@ -4,6 +4,10 @@ It runs apart from the CLI so a multi-hour job is not tied to a terminal. Everyt
 goes into the job file (progress, tokens, accrued cost, loss, checkpoint) and the job log; the
 CLI only reads those. API calls follow the sync form documented for tinker 0.40 (each call
 returns a future; ``.result()`` waits), see ``opentrain.backends.tinker`` for the doc links.
+
+SFT trains on rendered conversations (``run_sft``). Rejection sampling, on-policy distillation and RL
+run the same recipes as the GPU loop (``algorithm``), on ``TinkerPolicy``: Tinker's sampling client
+samples, Tinker's training client takes each step, and a fresh sampling client follows the new weights.
 """
 
 from __future__ import annotations
@@ -12,6 +16,7 @@ import json
 import math
 import random
 import sys
+import time
 from typing import Any
 
 from . import JobStore, missing_modules, spec_from_dict, worker_main
@@ -107,7 +112,37 @@ def _hf_datums(rows: list[dict[str, Any]], tokenizer: Any, spec, log) -> list[An
     return out
 
 
+def lora_layers(extra: dict[str, Any]) -> dict[str, bool]:
+    """Tinker's switches for ``extra.lora_target``: "attention" trains the attention projections only (MLP,
+    experts and the output layer as they were); otherwise Tinker's default, every layer."""
+    if extra.get("lora_target") == "attention":
+        return {"train_mlp": False, "train_attn": True, "train_unembed": False}
+    return {}
+
+
+def _clients(spec, log):
+    import tinker
+
+    service = tinker.ServiceClient()
+    layers = lora_layers(spec.extra)
+    training = service.create_lora_training_client(base_model=spec.base_model, rank=spec.lora_rank,
+                                                   **layers).result()
+    log(f"training client ready: {spec.base_model}, LoRA rank {spec.lora_rank}"
+        + (" (attention layers only)" if layers else ""))
+    try:
+        log(f"console: {training.get_console_url()}")
+    except Exception:  # noqa: BLE001 - a missing console link must not stop training
+        pass
+    return service, training
+
+
 def run(store: JobStore, job: dict[str, Any]) -> None:
+    if spec_from_dict(job["spec"]).method == "sft":
+        return run_sft(store, job)
+    return run_loop(store, job)
+
+
+def run_sft(store: JobStore, job: dict[str, Any]) -> None:
     import tinker
 
     jid = job["job_id"]
@@ -117,13 +152,7 @@ def run(store: JobStore, job: dict[str, Any]) -> None:
     def log(line: str) -> None:
         store.log(jid, line)
 
-    service = tinker.ServiceClient()
-    training = service.create_lora_training_client(base_model=spec.base_model, rank=spec.lora_rank).result()
-    log(f"training client ready: {spec.base_model}, LoRA rank {spec.lora_rank}")
-    try:
-        log(f"console: {training.get_console_url()}")
-    except Exception:  # noqa: BLE001 - a missing console link must not stop training
-        pass
+    _, training = _clients(spec, log)
     rows = read_examples(spec.data)
     if tml_model(spec.base_model):  # Tinker has no tokenizer for these: get_tokenizer() raises
         tokenizer, build = None, _tml_datums
@@ -172,18 +201,279 @@ def run(store: JobStore, job: dict[str, Any]) -> None:
                          loss=loss, detail=f"step {step}/{total}; ~${cost} from {tokens_done} tokens "
                                            f"x ${price}/Mtok (estimate; Tinker billing is authoritative)")
 
-    saved = training.save_weights_for_sampler(name=jid).result()
     cost = round(tokens_done * price / 1e6, 4)
-    log(f"sampler weights saved: {saved.path}")
+    _finish(store, jid, training, cost, f"done: {total} steps, {tokens_done} tokens, ~${cost} (estimate; Tinker "
+                                        "billing is authoritative)")
+
+
+def _finish(store: JobStore, jid: str, training: Any, cost: float, detail: str, **fields: Any) -> None:
+    """Save the adapter where Tinker serves it (the checkpoint) and as downloadable files, and close the job."""
+    saved = training.save_weights_for_sampler(name=jid).result()
+    store.log(jid, f"sampler weights saved: {saved.path}")
     weights = None
     try:  # the adapter as files you can take anywhere: tinker checkpoint download <path>, or push-hf
         weights = training.save_weights_external(name=jid).result().path
-        log(f"downloadable weights saved: {weights} (tinker checkpoint download {weights})")
+        store.log(jid, f"downloadable weights saved: {weights} (tinker checkpoint download {weights})")
     except Exception as exc:  # noqa: BLE001 - the model is trained and served either way
-        log(f"could not save downloadable weights ({type(exc).__name__}: {exc}); the model still serves on Tinker")
+        store.log(jid, f"could not save downloadable weights ({type(exc).__name__}: {exc}); the model still serves "
+                       "on Tinker")
     store.update(jid, state="succeeded", progress=1.0, checkpoint=saved.path, weights=weights, cost_usd=cost,
-                 detail=f"done: {total} steps, {tokens_done} tokens, ~${cost} (estimate; Tinker billing "
-                        "is authoritative)")
+                 detail=detail, **fields)
+
+
+# ---------------------------------------------------------------- rejection sampling, OPD and RL
+
+PROBE = "Natalia sold 48 clips in April. <|im_end|> 12 + 7 = 19 ✓"
+"""Text two tokenizers must split the same way for a teacher's logprobs to line up with the student's tokens."""
+
+
+class Prompter:
+    """How one model family turns a conversation into prompt tokens, where its turns stop, and what its
+    tokens say: the same renderer SFT on Tinker uses, so a model is sampled the way it is trained and
+    served. Inkling (tml-renderers), else tinker-cookbook's renderer, else the HF chat template."""
+
+    def __init__(self, base_model: str, tokenizer: Any, spec, log):
+        family = base_model.split(":")[0]
+        self.tokenizer, self.kind = tokenizer, "hf"
+        if tml_model(base_model):
+            from tml_renderers import renderers
+
+            self.renderer = renderers.Inkling2() if family.split("/")[-1].startswith("Inkling-2") else renderers.Inkling()
+            self.kind = "tml"
+        elif not missing_modules("tinker_cookbook"):
+            from tinker_cookbook import model_info, renderers
+
+            name = spec.extra.get("renderer") or model_info.get_recommended_renderer_name(family)
+            self.renderer = renderers.get_renderer(name, tokenizer, model_name=family)
+            self.kind = "cookbook"
+        log(f"prompts rendered with {self.kind}"
+            + (f" ({type(self.renderer).__name__})" if self.kind != "hf" else " (HF chat template, thinking off)"))
+
+    def prompt(self, messages: list[dict[str, Any]]) -> list[int]:
+        if self.kind == "tml":
+            from tml_renderers import chat
+            from tml_renderers.tinker import token_spans_to_tinker_model_input
+
+            spans, _ = self.renderer.render_for_completion(chat.OpenAIMessage.from_openai_chat_dicts(messages))
+            return list(token_spans_to_tinker_model_input(spans).to_ints())
+        if self.kind == "cookbook":
+            msgs = [{"role": m["role"], "content": m.get("content") or ""} for m in messages]
+            return list(self.renderer.build_generation_prompt(msgs).to_ints())
+        from .gpu_train import render
+
+        return render(self.tokenizer, messages, generation=True)
+
+    def stop(self) -> list:
+        if self.kind == "tml":
+            return list(self.renderer.stop())
+        if self.kind == "cookbook":
+            return list(self.renderer.get_stop_sequences())
+        return [self.tokenizer.eos_token_id]
+
+    def decode(self, ids: list[int]) -> str:
+        if self.kind == "tml":
+            stops = set(self.stop())
+            return self.renderer.tokenizer.decode([t for t in ids if t not in stops])
+        return self.tokenizer.decode(ids, skip_special_tokens=True)
+
+    def probe(self) -> list[int]:
+        if self.kind == "tml":
+            return list(self.renderer.tokenizer.encode_ordinary(PROBE))
+        return list(self.tokenizer.encode(PROBE, add_special_tokens=False))
+
+
+class TinkerPolicy:
+    """The policy operations ``algorithm`` runs on (see its docstring), on Tinker's clients.
+
+    * ``sample``: the current sampling client, with each token's logprob kept for the step that trains on it.
+    * ``step``: an advantage of 1 on every completion is supervised learning on those tokens (rejection
+      sampling): ``cross_entropy`` with each token weighted ``1 / tokens``. Otherwise (RL, OPD) the
+      ``importance_sampling`` loss with the sampler's logprobs, its per-token advantages divided by the
+      batch's completion tokens. Both are the GPU loop's ``-sum(adv * logprob) / tokens``: one step per
+      sampled batch is on-policy, so the importance ratio is 1. Adam as the GPU loop runs it (betas 0.9,
+      0.99, gradients clipped at norm 1). Then a fresh sampling client follows the new weights.
+    * ``token_logprobs``: the sampler's own logprobs for the student, ``compute_logprobs`` on the teacher.
+    """
+
+    def __init__(self, service: Any, training: Any, spec, prompter: Prompter, stop: Any, log: Any):
+        from .algorithm import settings
+
+        self.service, self.training, self.prompter, self.log = service, training, prompter, log
+        self.s = settings({"method": spec.method, "extra": spec.extra})
+        self.spec = {"learning_rate": spec.learning_rate, "batch_size": spec.batch_size, "base_model": spec.base_model}
+        self.stop = stop
+        self.lr = spec.learning_rate
+        self.usage = {"prefill": 0, "sample": 0, "train": 0, "teacher_prefill": 0}
+        self.teacher: Any = None
+        self.teacher_id: str | None = None
+        self._lp: dict[tuple, list[float]] = {}
+        self.sampler = training.save_weights_and_get_sampling_client().result()
+
+    # -- sampling
+
+    def sample(self, prompts: list[list[int]], n: int, temperature: float, max_new: int) -> list[list[list[int]]]:
+        import tinker
+
+        params = tinker.SamplingParams(max_tokens=max_new, temperature=temperature, stop=self.prompter.stop())
+        futures = [self.sampler.sample(prompt=tinker.ModelInput.from_ints(list(p)), num_samples=n,
+                                       sampling_params=params) for p in prompts]
+        out = []
+        for p, f in zip(prompts, futures):
+            group = []
+            for q in f.result().sequences:
+                c = list(q.tokens)
+                self._lp[(tuple(p), tuple(c))] = [float(v) for v in (q.logprobs or [0.0] * len(c))][:len(c)]
+                self.usage["sample"] += len(c)
+                group.append(c)
+            self.usage["prefill"] += len(p)
+            out.append(group)
+        return out
+
+    def decode(self, ids: list[int]) -> str:
+        return self.prompter.decode(ids)
+
+    # -- logprobs
+
+    def token_logprobs(self, seqs: list[tuple[list[int], list[int]]], teacher: bool = False) -> list[list[float]]:
+        import tinker
+
+        if not teacher and all((tuple(p), tuple(c)) in self._lp for p, c in seqs):
+            return [self._lp[(tuple(p), tuple(c))] for p, c in seqs]
+        client = self.teacher if teacher else self.sampler
+        futures = [client.compute_logprobs(tinker.ModelInput.from_ints(list(p) + list(c)),
+                                           prompt_logprobs_last_n=len(c)) for p, c in seqs]
+        out = []
+        for (p, c), f in zip(seqs, futures):
+            lps = list(f.result())[-len(c):] if c else []
+            out.append([float(v) if v is not None else 0.0 for v in lps])
+            self.usage["teacher_prefill" if teacher else "prefill"] += len(p) + len(c)
+        return out
+
+    def load_teacher(self, teacher_id: str) -> None:
+        teacher = self.service.create_sampling_client(base_model=teacher_id).result()
+        if self.prompter.kind == "tml":
+            same = tml_model(teacher_id) and (teacher_id.split("/")[-1].startswith("Inkling-2")
+                                              == self.spec["base_model"].split("/")[-1].startswith("Inkling-2"))
+        else:
+            same = list(teacher.get_tokenizer().encode(PROBE, add_special_tokens=False)) == self.prompter.probe()
+        if not same:
+            raise ValueError(f"teacher {teacher_id} tokenizes differently from {self.spec['base_model']}; "
+                             "on-policy distillation needs a teacher of the same family")
+        self.teacher, self.teacher_id = teacher, teacher_id
+
+    def drop_teacher(self) -> None:
+        self.teacher = None
+
+    # -- training
+
+    def set_lr(self, lr: float) -> None:
+        self.lr = lr
+
+    def step(self, seqs: list[tuple[list[int], list[int]]], advantages: list[Any]) -> float:
+        import tinker
+
+        seqs = [(list(p), list(c)) for p, c in seqs if c]
+        tokens = sum(len(c) for _, c in seqs) or 1
+        supervised = all(not isinstance(a, list) and a == 1.0 for a in advantages)
+        data = []
+        for (p, c), adv in zip(seqs, advantages):
+            full, pad = p + c, [0.0] * (len(p) - 1)
+            inputs: dict[str, Any] = {"target_tokens": full[1:]}
+            if supervised:
+                inputs["weights"] = pad + [1.0 / tokens] * len(c)
+            else:
+                per = adv if isinstance(adv, list) else [adv] * len(c)
+                lp = self._lp.get((tuple(p), tuple(c))) or self.token_logprobs([(p, c)])[0]
+                inputs["logprobs"] = pad + lp
+                inputs["advantages"] = pad + [float(a) / tokens for a in per]
+            data.append(tinker.Datum(model_input=tinker.ModelInput.from_ints(full[:-1]), loss_fn_inputs=inputs))
+            self.usage["train"] += len(full)
+        fwd = self.training.forward_backward(data, "cross_entropy" if supervised else "importance_sampling")
+        opt = self.training.optim_step(tinker.AdamParams(learning_rate=self.lr, beta1=0.9, beta2=0.99,
+                                                         grad_clip_norm=1.0))
+        loss = fwd.result().metrics.get("loss:sum")
+        opt.result()
+        self.sampler = self.training.save_weights_and_get_sampling_client().result()  # sample the new weights
+        self._lp.clear()
+        return float(loss or 0.0)
+
+
+def loop_items(rows: list[dict[str, Any]], prompter: Prompter, method: str) -> list[dict[str, Any]]:
+    """Single-turn prompts with their reference answers, as ``algorithm`` takes them."""
+    from .gpu_train import text_of
+
+    items = []
+    for row in rows:
+        msgs = row["messages"]
+        tool_use = row.get("tools") or any(m.get("tool_calls") or m.get("role") == "tool" for m in msgs)
+        if tool_use or sum(m.get("role") == "assistant" for m in msgs) > 1:
+            raise ValueError(f"{method} samples single-turn answers; agent traces and tool-calling examples train "
+                             "with sft")
+        answered = msgs[-1].get("role") == "assistant"
+        prompt = msgs[:-1] if answered else msgs
+        ref = (msgs[-1].get("content") or "") if answered else ""
+        items.append({"p": prompter.prompt(hf_messages(prompt)), "text": text_of(prompt), "reference": ref})
+    return items
+
+
+def run_loop(store: JobStore, job: dict[str, Any]) -> None:
+    """Rejection sampling, on-policy distillation or RL on Tinker, through ``algorithm``."""
+    from . import algorithm
+    from .gpu_train import grader_fn
+
+    jid = job["job_id"]
+    spec = spec_from_dict(job["spec"])
+    prices = job.get("prices") or {"train": float(job["usd_per_mtok"])}
+
+    def log(line: str) -> None:
+        store.log(jid, line)
+
+    grade = grader_fn(spec.extra.get("grader"), inprocess=False)  # runs here, beside the sealed rows: sandboxed
+    if grade is None and spec.method in ("rejection", "rl"):
+        raise RuntimeError(f"{spec.method} needs a grader that runs in the loop (exact, contains, regex, json, number, "
+                           "python)")
+    service, training = _clients(spec, log)
+    tokenizer = None if tml_model(spec.base_model) else training.get_tokenizer()
+    prompter = Prompter(spec.base_model, tokenizer, spec, log)
+    items = loop_items(read_examples(spec.data), prompter, spec.method)
+    log(f"{len(items)} prompts; {spec.method}")
+    pol = TinkerPolicy(service, training, spec, prompter, lambda: store.cancel_requested(jid), log)
+
+    def cost() -> float:
+        u = pol.usage
+        return round((u["train"] * prices.get("train", 0) + u["sample"] * prices.get("sample", 0)
+                      + u["prefill"] * prices.get("prefill", 0)
+                      + u["teacher_prefill"] * prices.get("teacher_prefill", 0)) / 1e6, 4)
+
+    def emit(ev: dict[str, Any]) -> None:
+        if ev["event"] == "log":
+            log(ev["note"])
+            return
+        if ev["event"] != "step":
+            return
+        extra = {k: ev[k] for k in ("reward", "kl") if k in ev}
+        log(f"step {ev['step']}/{ev['total']} loss={ev['loss']}"
+            + "".join(f" {k}={v}" for k, v in extra.items()) + f" ~${cost()}")
+        store.update(jid, progress=round(ev["step"] / max(1, ev["total"]), 4), loss=ev["loss"], cost_usd=cost(),
+                     usage=dict(pol.usage), **({"reward": ev["reward"]} if "reward" in ev else {}),
+                     detail=f"step {ev['step']}/{ev['total']}"
+                            + (f" · reward {ev['reward']:.0%}" if "reward" in ev else "")
+                            + f" · ~${cost()} (estimate; Tinker billing is authoritative)")
+
+    rng = random.Random(int(pol.s.get("seed", 0)))
+    try:
+        summary = algorithm.run(spec.method, pol, items, emit, grade, rng, time.time())
+    except RuntimeError:
+        store.update(jid, cost_usd=cost(), usage=dict(pol.usage))  # the sampling was paid for
+        raise
+    if store.cancel_requested(jid):
+        log("cancelled")
+        store.update(jid, state="cancelled", cost_usd=cost(), usage=dict(pol.usage),
+                     detail=f"cancelled; ~${cost()} accrued (estimate)")
+        return
+    _finish(store, jid, training, cost(), f"done: {spec.method}, {summary.get('steps')} steps, ~${cost()} (estimate; "
+                                          "Tinker billing is authoritative)", usage=dict(pol.usage),
+            summary={k: v for k, v in summary.items() if k != "method"})
 
 
 if __name__ == "__main__":

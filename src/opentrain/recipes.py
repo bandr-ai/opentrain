@@ -49,8 +49,19 @@ TEACHERS = [
 ]
 
 
-def teacher_for(base_model: str) -> str | None:
-    return next((t for pat, t in TEACHERS if re.match(pat, base_model)), None)
+# The same on Tinker, where the teacher is hosted and need not share the student's GPU: the family's
+# largest model there. The tokenizer probe still checks each pair before anything is sampled.
+TINKER_TEACHERS = [
+    (r"^Qwen/Qwen3\.5-(4|9)B", "Qwen/Qwen3.5-397B-A17B"),
+    (r"^Qwen/Qwen3\.6-35B-A3B", "Qwen/Qwen3.5-397B-A17B"),
+    (r"^thinkingmachines/Inkling-2-Mini", "thinkingmachines/Inkling-2-Small"),
+    (r"^thinkingmachines/Inkling-Small", "thinkingmachines/Inkling"),
+]
+
+
+def teacher_for(base_model: str, trainer: str | None = None) -> str | None:
+    table = TINKER_TEACHERS if trainer == "tinker" else TEACHERS
+    return next((t for pat, t in table if re.match(pat, base_model)), None)
 
 
 def task_kind(grader: dict[str, Any] | None, references: list[str] | None = None) -> str:
@@ -76,7 +87,7 @@ def _params_b(model: str) -> float:
 
 
 def recipe(kind: str, rows: int, base_model: str, *, labelled: int | None = None, method: str | None = None,
-           grader: dict[str, Any] | None = None) -> dict[str, Any]:
+           grader: dict[str, Any] | None = None, trainer: str | None = None) -> dict[str, Any]:
     """The settings for one training run, and why. ``method`` defaults to the plan's first step."""
     p = _params_b(base_model)
     epochs = 4 if rows < 100 else 3 if rows < 500 else 2 if rows < 5000 else 1
@@ -89,7 +100,7 @@ def recipe(kind: str, rows: int, base_model: str, *, labelled: int | None = None
     if p > 10:
         lr /= 2
     graded_here = (grader or {}).get("type") in GRADED_HERE
-    teacher = teacher_for(base_model)
+    teacher = teacher_for(base_model, trainer)
     plan = _plan(kind, graded_here, teacher)
     method = method or plan[0]
     if method not in METHODS:

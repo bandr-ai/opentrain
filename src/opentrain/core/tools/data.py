@@ -425,8 +425,9 @@ def recipe_for(ctx: ToolContext, name: str, method: str | None = None) -> dict[s
             raise ToolError(str(exc)) from None
     kind = task_kind(grader, [x for x in refs if x])
     try:
-        return recipe(kind, len(rows), _tf(ctx).base_model, labelled=sum(1 for x in refs if x), method=method,
-                      grader=grader)
+        tf = _tf(ctx)
+        return recipe(kind, len(rows), tf.base_model, labelled=sum(1 for x in refs if x), method=method,
+                      grader=grader, trainer=tf.trainer)
     except ValueError as exc:
         raise ToolError(str(exc)) from None
 
