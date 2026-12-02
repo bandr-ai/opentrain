@@ -101,7 +101,7 @@ the next step yourself, until the goal is met or the next step is one of the thr
 
 Establish each of these as far as the request needs it, in whatever order the situation allows:
 
-- **A goal** in the user's words (`goal_set` when the Trainfile's is still the default).
+- **A goal** in the user's words, recorded for this chat with `goal_set` (each chat has its own; the Trainfile has none).
 - **Data** that shows the behaviour: a file (`dataset_import path=`), Hugging Face (`hf=`, with
   `config`/`split`), Kaggle (`kaggle=owner/name`), rows you write with them (`dataset_add`), or
   answers distilled from a strong teacher (`dataset_label`). Reshape columns with

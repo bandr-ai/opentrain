@@ -35,7 +35,7 @@ NAMES = {"sealed": "heldout", "scores per run": "eval cap"}
 SHOWN = {v: k for k, v in NAMES.items()}
 
 EXPLAIN = {
-    "goal": "What the model should get better at, in your words.",
+    "goal": "Only for `opentrain train` on the command line: speed, fix or cost. In the app each chat has its own goal.",
     "budget": "The most OpenTrain may spend, GPU time and model calls together. It stops at this line.",
     "base model": "The open model that gets trained.",
     "trainer": "Where training and serving run: modal, runpod, tinker or fireworks.",
@@ -68,7 +68,7 @@ def render(raw: dict[str, str]) -> str:
     return "\n".join(out)
 
 
-DEFAULT = render({"goal": "better than the current model on my held-out examples", "budget": "$20 a week",
+DEFAULT = render({"budget": "$20 a week",
                   "base model": "Qwen/Qwen3-8B", "trainer": "tinker", "heldout": "30%", "eval cap": "8",
                   "promote": "beats current on held-out, no task regresses", "data": "local until I approve"})
 
@@ -288,10 +288,12 @@ def set_values(directory: Path, values: dict[str, str]) -> Path:
         if key not in KEYS:
             raise TrainfileError(f"unknown setting {key!r}")
         v = str(value).strip()
-        if not v and key in ("goal", "budget", "trainer", "base model"):
+        if not v and key in ("budget", "trainer", "base model"):
             raise TrainfileError(f"{SHOWN.get(key, key)} cannot be empty")
         clean[key] = v or None
     if not path.exists() or text.startswith(OLD_HEAD) or text.startswith(HEAD.splitlines()[0]) and _stock(text):
+        if text.startswith(OLD_HEAD) and "goal" not in clean:
+            raw.pop("goal", None)  # the old project-wide goal: in the app each chat has its own
         for key, v in clean.items():
             if v is None:
                 raw.pop(key, None)
@@ -306,6 +308,10 @@ def set_values(directory: Path, values: dict[str, str]) -> Path:
             if v is None:
                 if at is not None:
                     del lines[at]
+                    if at and lines[at - 1].strip() in _ours():  # its sentence, and the gap above it
+                        del lines[at - 1]
+                        if at - 1 and not lines[at - 2].strip():
+                            del lines[at - 2]
             elif at is not None:
                 lines[at] = f"{SHOWN.get(key, key):<15} {v}"
             else:
@@ -316,7 +322,16 @@ def set_values(directory: Path, values: dict[str, str]) -> Path:
     return path
 
 
+FORMER = ("What the model should get better at, in your words.",)
+"""Sentences earlier versions wrote above a line."""
+
+
+def _ours() -> set[str]:
+    return ({line.strip() for line in HEAD.splitlines()} | {f"# {e}" for e in EXPLAIN.values()}
+            | {f"# {e}" for e in FORMER})
+
+
 def _stock(text: str) -> bool:
     """Every comment in the file is one OpenTrain wrote (so rewriting it loses nothing of the person's)."""
-    ours = {line.strip() for line in HEAD.splitlines()} | {f"# {e}" for e in EXPLAIN.values()}
+    ours = _ours()
     return all(line.strip() in ours for line in text.splitlines() if line.lstrip().startswith("#"))
