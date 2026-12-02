@@ -478,8 +478,8 @@ async def settings_get(request: web.Request):
         raw, error = trainfile.parse(text, str(path) if path else None).raw, None
     except trainfile.TrainfileError as exc:
         raw, error = {}, str(exc)
-    keys = [k for k in trainfile.ORDER if k in raw or k in ("goal", "budget", "base model", "trainer", "heldout",
-                                                            "eval cap", "promote", "data")]
+    keys = [k for k in trainfile.ORDER if k != "goal" and (k in raw or k in ("budget", "base model", "trainer",
+                                                                             "heldout", "eval cap", "promote", "data"))]
     return ok({"path": str(path) if path else None, "exists": bool(path), "error": error, "text": text,
                "settings": [{"key": k, "name": trainfile.SHOWN.get(k, k), "explain": trainfile.EXPLAIN.get(k, ""),
                              "value": raw.get(k, "")} for k in keys]})

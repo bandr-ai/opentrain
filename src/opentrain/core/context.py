@@ -47,10 +47,11 @@ def environment(project: Any) -> str:
     ]
     if pol:
         lines.append("Trainfile policy (enforced by the server; you cannot change it): "
-                     f"goal {pol['goal']}, budget {pol['budget']}, trainer {pol['trainer']}, base model "
+                     f"budget {pol['budget']}, trainer {pol['trainer']}, base model "
                      f"{pol['base_model']}, {int(pol['heldout'] * 100)}% of tasks sealed, "
                      f"scores per run {pol['eval_cap']} (how many times this chat may score a model on all the sealed "
-                     f"tasks, not a number of tasks).")
+                     f"tasks, not a number of tasks). The goal is not in the Trainfile: each chat has its own, "
+                     f"from what the person asks in it (`goal_set` records it for this chat).")
     elif info.get("policy_error"):
         lines.append(f"Trainfile problem: {info['policy_error']}")
     else:

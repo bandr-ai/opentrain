@@ -112,7 +112,7 @@ def _started(job: dict[str, Any], what: str) -> ToolResult:
 
 
 def status(ctx: ToolContext) -> Any:
-    return project_status(ctx.project)
+    return {"chat_goal": _chat_goal(ctx), **project_status(ctx.project)}
 
 
 def project_status(project: Any) -> dict[str, Any]:
@@ -134,7 +134,7 @@ def project_status(project: Any) -> dict[str, Any]:
 
     return {
         "trainfile": str(tf_path) if tf_path else "none (defaults apply; the init tool writes one)",
-        "policy": {"goal": tf.objective or tf.goal, "budget": tf.budget.describe(), "promote": tf.promote, "trainer": tf.trainer,
+        "policy": {"budget": tf.budget.describe(), "promote": tf.promote, "trainer": tf.trainer,
                    "base_model": tf.base_model, "runtime": tf.runtime, "heldout": tf.heldout_fraction,
                    "eval_cap": tf.eval_cap, "provider": tf.provider},
         "budget": {"committed_usd": round(ledger.committed(), 4), "reserved_usd": round(ledger.reserved(), 4),
@@ -158,7 +158,7 @@ def _sandbox() -> str:
             "off": "OFF (OPENTRAIN_SANDBOX=off)", "none": "unavailable on this machine"}[kind()]
 
 
-def init(ctx: ToolContext, goal: str = "better than the current model on my held-out examples", budget: str = "$20 a week", trainer: str | None = None,
+def init(ctx: ToolContext, goal: str | None = None, budget: str = "$20 a week", trainer: str | None = None,
          base_model: str = "Qwen/Qwen3-8B", heldout: str = "30%") -> ToolResult:
     from ... import trainfile
 
@@ -168,31 +168,42 @@ def init(ctx: ToolContext, goal: str = "better than the current model on my held
     if path.exists():
         raise ToolError("a Trainfile already exists; edit it instead")
     try:  # written in the explained layout; anything the server would not accept is refused
-        trainfile.set_values(ctx.project.directory, {"goal": goal, "budget": budget, "trainer": trainer,
-                                                     "base model": base_model, "heldout": heldout})
+        values = {"budget": budget, "trainer": trainer, "base model": base_model, "heldout": heldout}
+        if goal:  # only a command-line recipe (speed, fix, cost); in the app each chat has its own goal
+            values["goal"] = goal
+        trainfile.set_values(ctx.project.directory, values)
     except trainfile.TrainfileError as exc:
         raise ToolError(str(exc)) from None
     text = path.read_text()
     return ToolResult(f"Wrote {path}:\n\n{text}", title="Trainfile")
 
 
+def _chat_goal(ctx: ToolContext) -> str | None:
+    from ..plan import root_session
+
+    if not ctx.session_id:
+        return None
+    try:
+        s = ctx.project.session(root_session(ctx.project, ctx.session_id))
+    except KeyError:
+        return None
+    return (s.get("metadata") or {}).get("goal")
+
+
 def goal_set(ctx: ToolContext, goal: str) -> ToolResult:
-    """Only the goal line: the user's words for what the model should get better at. Budget and gate stay."""
-    from ... import trainfile
+    """This chat's goal, in the user's words. Each chat has its own; the Trainfile has none."""
+    from ..plan import root_session
 
     goal = " ".join(goal.split())
     if not goal:
         raise ToolError("say the goal in words")
-    path = ctx.project.directory / "Trainfile"
-    text = path.read_text() if path.exists() else trainfile.default_text()
-    lines = text.splitlines()
-    if any(ln.split("  ")[0].strip() == "goal" for ln in lines):
-        text = "\n".join(f"{'goal':<12} {goal}" if ln.split("  ")[0].strip() == "goal" else ln for ln in lines) + "\n"
-    else:
-        text = f"{'goal':<12} {goal}\n" + text
-    trainfile.parse(text)
-    path.write_text(text)
-    return ToolResult(f"Goal set: {goal}", title="goal")
+    if not ctx.session_id:
+        raise ToolError("a goal belongs to a chat; there is no chat here")
+    sid = root_session(ctx.project, ctx.session_id)
+    meta = dict(ctx.project.session(sid).get("metadata") or {})
+    meta["goal"] = goal
+    ctx.project.store.update("session", sid, {"metadata": meta})
+    return ToolResult(f"This chat's goal: {goal}", title="goal")
 
 
 def trainer_set(ctx: ToolContext, trainer: str | None = None, base_model: str | None = None) -> ToolResult:
@@ -623,12 +634,13 @@ def tools() -> list[Tool]:
         T("init", "Write a Trainfile for this project (only when none exists). It asks nothing: creating one "
           "spends nothing, and every spend still waits for the person's go-ahead. Keep the default budget unless "
           "they named one.",
-          S({"goal": {"type": "string", "description": "what the model should get better at, in plain words "
-                                                      "(or speed/fix/cost for coding-session work)"}, "budget": {"type": "string"},
+          S({"goal": {"type": "string", "description": "only for the command line's built-in recipes (speed, fix, "
+                                                      "cost); leave it out: a chat's goal is recorded with goal_set"},
+             "budget": {"type": "string"},
              "trainer": {"type": "string"}, "base_model": {"type": "string"}, "heldout": {"type": "string"}}),
           init),
-        T("goal_set", "Set the Trainfile's goal: what the model should get better at, in the user's words. Changes "
-          "only the goal line; creates the Trainfile with defaults when there is none.",
+        T("goal_set", "Record this chat's goal: what the model should get better at, in the user's words. Each chat "
+          "has its own goal; the Trainfile (budget, trainer, limits) is shared by the project and has none.",
           S({"goal": {"type": "string"}}, ["goal"]), goal_set, title=lambda a: a["goal"][:60]),
         T("trainer_set", "Set where to train (trainer: modal, runpod, fireworks, tinker, local) and the base model "
           "(a Hugging Face id, e.g. Qwen/Qwen3.5-4B). Changes only those Trainfile lines; budget and gate stay.",

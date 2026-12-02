@@ -32,7 +32,8 @@ def test_every_line_is_explained_and_values_survive_a_rewrite(tmp_path):
     assert "scores per run  8\n" in text and "heldout" not in text.split("sealed")[0].splitlines()[-1]
     tf = trainfile.parse(text)
     assert (tf.trainer, tf.base_model, tf.eval_cap, tf.heldout_fraction) == ("modal", "Qwen/Qwen3.8-27B", 8, 0.2)
-    assert tf.objective == "My own coding model" and tf.budget.dollars == 30
+    assert tf.budget.dollars == 30
+    assert "goal" not in tf.raw  # the old project-wide goal goes: in the app each chat has its own
 
 
 def test_required_settings_cannot_be_emptied(tmp_path):
@@ -43,3 +44,11 @@ def test_required_settings_cannot_be_emptied(tmp_path):
         trainfile.set_values(tmp_path, {"budget": ""})
     trainfile.set_values(tmp_path, {"promote": ""})  # an optional one can go
     assert "promote" not in trainfile.parse((tmp_path / "Trainfile").read_text()).raw
+
+
+def test_removing_a_setting_takes_its_sentence_with_it(tmp_path):
+    (tmp_path / "Trainfile").write_text("# mine\n\n# Whether your data may leave this machine.\ndata  local\n\nbudget  $5 a week\n"
+                                        "trainer  modal\nbase model  x\n")
+    trainfile.set_values(tmp_path, {"data": ""})
+    text = (tmp_path / "Trainfile").read_text()
+    assert text.startswith("# mine") and "Whether your data" not in text and "data" not in trainfile.parse(text).raw

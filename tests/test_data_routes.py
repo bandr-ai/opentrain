@@ -157,9 +157,10 @@ def test_an_outside_agent_gets_the_tools_and_the_rules(live):
     assert not r["is_error"] and "epochs" in r["output"]
     r = c.post("/api/outside/call", {"name": "goal_set", "input": {"goal": "answer yes reliably"}})
     assert not r["is_error"]
-    assert "answer yes reliably" in (live.proj / "Trainfile").read_text()
     s = [s for s in c.get("/api/session") if (s.get("metadata") or {}).get("outside")]
     assert len(s) == 1 and s[0]["agent"] == "outside"
+    assert s[0]["metadata"]["goal"] == "answer yes reliably"  # the chat's own goal
+    assert not (live.proj / "Trainfile").exists() or "answer yes" not in (live.proj / "Trainfile").read_text()
     parts = [p for m in c.get(f"/api/session/{s[0]['id']}/message") for p in m["parts"] if p["type"] == "tool"]
     assert [p["tool"]["name"] for p in parts] == ["dataset_recipe", "goal_set"]
     assert all(p["tool"]["state"] == "completed" for p in parts)
