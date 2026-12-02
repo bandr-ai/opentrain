@@ -92,15 +92,21 @@ export function JobPhaseLine({ job, lines }: { job: Job; lines: string[] }) {
   );
 }
 
-/** The newest raw log lines, folded by default, with the full log one link away. */
+/** The newest log lines: the last few always in view (a running or failed job), more one click away, and
+ *  the full log one link away. */
 export function JobLogFold({ job, lines, full = true }: { job: Job; lines: string[]; full?: boolean }) {
   if (!lines.length && job.state !== "running") return null;
+  const peek = lines.slice(-3);
+  const live = job.state === "running" || job.state === "failed";
   return (
     <div className="job-log">
-      <details className="now-log">
-        <summary className="faint small">log</summary>
-        <pre className="logs" aria-live={job.state === "running" ? "polite" : "off"}>{lines.length ? lines.slice(-SHOWN).join("\n") : "No log lines yet."}</pre>
-      </details>
+      {live && <pre className="logs peek" aria-live={job.state === "running" ? "polite" : "off"}>{peek.length ? peek.join("\n") : "No log lines yet."}</pre>}
+      {lines.length > (live ? 3 : 0) && (
+        <details className="now-log">
+          <summary className="faint small">{live ? "more of the log" : "log"}</summary>
+          <pre className="logs">{lines.slice(-SHOWN).join("\n")}</pre>
+        </details>
+      )}
       {full && <a className="small" href={`#/jobs/${encodeURIComponent(job.id)}`}>Full log</a>}
     </div>
   );
