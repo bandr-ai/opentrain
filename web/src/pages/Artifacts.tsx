@@ -21,6 +21,8 @@ const optionLabel = (d: Decision, o: string, i: number) =>
 export type Artifact = {
   id: string; kind: string; title: string; summary: string; version: number; created: string;
   source: string; links: string[]; decision: Decision | null; blocks?: unknown[]; session_id?: string;
+  /** The chat tab the page lives in (live, data, metrics, runs); none: a tab of its own. */
+  tab?: string | null;
 };
 
 const KIND: Record<string, string> = {
@@ -98,6 +100,14 @@ function useArtifact(id: string): { artifact: Artifact | null; error: string | n
     artifact: listed ?? single.data ?? null,
     error: listed ? null : single.error ? String(single.error.message || single.error) : null,
   };
+}
+
+/** The pages this chat's agent put in one of its tabs, newest first, each kept current in place. */
+export function TabPages({ sid, tab }: { sid: string; tab: string }) {
+  const { artifacts } = useApp();
+  const mine = (artifacts || []).filter((a) => a.session_id === sid && a.tab === tab);
+  if (!mine.length) return null;
+  return <>{mine.map((a) => <section key={a.id} className="now-card tab-page"><ArtifactView key={a.id} id={a.id} /></section>)}</>;
 }
 
 export default function Artifacts({ id }: { id?: string }) {

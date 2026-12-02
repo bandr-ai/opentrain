@@ -3,6 +3,8 @@ import { useApp } from "../App";
 import { dur, money, Monkey, pct, Progress, useNow } from "../ui";
 import { useResource } from "../useResource";
 import { JobLogFold, JobPhaseLine, useJobTail } from "./JobPhase";
+import { TabPages } from "./Artifacts";
+import { RecipeCard, useRecipes } from "./Recipes";
 
 // A chat's Runs tab: each job in full. What it ran on (provider, GPU, the card it actually got), what that
 // costs an hour, its settings, how long it took and what it cost, with its live phase and log.
@@ -22,6 +24,7 @@ export function ChatRuns({ sid }: { sid: string }) {
   const { jobs } = useApp();
   const { data } = useResource<Run[]>(`/api/session/${sid}/runs`, { events: (e) => e.type.startsWith("job."), poll: 20000 });
   const runs = data || [];
+  const recipes = useRecipes(sid);
   const running = runs.filter((r) => r.state === "running");
   const spent = runs.reduce((a, r) => a + (r.cost_usd || 0), 0);
   const gpuSeconds = runs.filter((r) => r.gpu || r.device).reduce((a, r) => a + (r.seconds || 0), 0);
@@ -31,6 +34,9 @@ export function ChatRuns({ sid }: { sid: string }) {
         <h1>Runs</h1>
         <p className="faint small">Every job this chat started: what it ran on, its settings, how long it took and what it cost.</p>
       </header>
+      <RecipeCard title="This run's training recipe" part={recipes?.training}
+        empty="Not chosen yet. The agent writes it when it picks how this run trains; what job_start actually launched shows beside it." />
+      <TabPages sid={sid} tab="runs" />
       {!data && <p className="faint"><span className="spinner" /> loading…</p>}
       {data && runs.length === 0 && <div className="quiet"><Monkey size={56} mood="sleeping" /><p>No jobs yet. Once the plan is approved, each step shows up here as it runs.</p></div>}
       {runs.length > 0 && (

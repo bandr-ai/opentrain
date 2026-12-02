@@ -9,6 +9,8 @@ import { describe } from "./Asks";
 import { Curve } from "./Board";
 import { Scorecard } from "./Scorecard";
 import { planPending, PlanView } from "./Plan";
+import { TabPages } from "./Artifacts";
+import { ThisRun } from "./Recipes";
 
 // Live views, so nobody has to ask the agent "how is it going". Everything here updates from server events.
 //   ChatLive       one chat: what it is doing this minute, its jobs with live curves, what waits for you
@@ -84,6 +86,7 @@ export function ChatLive({ sid }: { sid: string }) {
         <p className="faint small">Live: this updates by itself while the chat works.</p>
       </header>
       <PlanView sid={sid} />
+      <ThisRun sid={sid} />
       {asking > 0 && <Needs asks={asks} pages={pages} sid={sid} onDecided={savedArtifact} onAnswered={reloadAsks} />}
       {(running.length > 0 || done.length > 0) && (
         <section className="now-card">
@@ -91,6 +94,7 @@ export function ChatLive({ sid }: { sid: string }) {
           {[...running, ...done].map((j) => <JobLive key={j.id} job={j} />)}
         </section>
       )}
+      <TabPages sid={sid} tab="live" />
       {board && board.scoreboard.length > 0 && (
         <section className="now-card"><h2>Scores on held-out tasks</h2><Scorecard board={board} /></section>
       )}

@@ -24,13 +24,18 @@ export default function ChatView({ sid }: { sid: string }) {
   const pages = useMemo(() => {
     const ids = [...fromChat, ...(artifacts || []).filter((a) => a.session_id === sid).map((a) => a.id)];
     const uniq = Array.from(new Set(ids));
-    return uniq.map((id) => (artifacts || []).find((a) => a.id === id)).filter((a): a is NonNullable<typeof a> => !!a);
+    // a page the agent put in one of the chat's tabs shows inside that tab, not as a tab of its own
+    return uniq.map((id) => (artifacts || []).find((a) => a.id === id)).filter((a): a is NonNullable<typeof a> => !!a && !a.tab);
   }, [fromChat, artifacts, sid]);
 
   const onPages = useCallback((ids: string[]) => {
     setFromChat((cur) => (cur.join(" ") === ids.join(" ") ? cur : ids));
   }, []);
-  const onOpen = useCallback((id: string) => { setTab(id); setPane("panel"); }, []);
+  const onOpen = useCallback((id: string) => {
+    const a = (artifacts || []).find((x) => x.id === id);
+    setTab(a?.tab || id);
+    setPane("panel");
+  }, [artifacts]);
   const open = isFixed(tab) || pages.some((p) => p.id === tab) ? tab : "live";
 
   const split = useSplit();
