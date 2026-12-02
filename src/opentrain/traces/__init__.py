@@ -30,7 +30,7 @@ SHELL_EDIT = re.compile(r"(\bsed\s+-i|\bperl\s+-p?i|\bcat\s*>|\btee\s+(-a\s+)?[\
                         r"\bapply_patch\b|\bgit\s+apply\b|\bpatch\s+-p|>\s*[\w./-]+\.\w{1,5}\b)")
 
 
-def changes_files(t: "ToolUse") -> bool:
+def changes_files(t: ToolUse) -> bool:
     """An edit tool, or a shell command that writes files."""
     if t.kind in EDIT_KINDS:
         return True

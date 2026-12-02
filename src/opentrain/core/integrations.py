@@ -198,12 +198,43 @@ def status(iid: str) -> dict[str, Any]:
             "hint": stored["hint"] if stored else None}
 
 
+PURPOSE = {
+    "claude-code": ("agent", "Runs the agent in your chats and solves training tasks, on your Claude plan."),
+    "codex": ("agent", "The same, on your ChatGPT plan: pick a codex model in a chat."),
+    "modal": ("compute", "GPUs on your Modal account: serves the model, trains it, scores it."),
+    "runpod": ("compute", "GPU pods on your RunPod account, for the same jobs."),
+    "tinker": ("compute", "Managed training on Thinking Machines' service."),
+    "fireworks": ("compute", "Managed fine-tuning and serving on Fireworks; also its hosted models."),
+    "prime": ("compute", "GPUs on Prime Intellect."),
+    "anthropic": ("models", "Claude by API key: the agent or a judge, billed per token."),
+    "openai": ("models", "OpenAI by API key, billed per token."),
+    "openrouter": ("models", "Many hosted models through one key."),
+    "together": ("models", "Hosted open models."),
+    "groq": ("models", "Fast hosted open models."),
+    "huggingface": ("data", "Download gated base models and datasets; publish a trained one."),
+    "kaggle": ("data", "Import Kaggle datasets."),
+}
+"""What each connection is for, by group: agent, compute, models, data."""
+
+
 def listing() -> list[dict[str, Any]]:
+    from .providers.codex import codex_path, signed_in
+
     out = [status(i) for i in INTEGRATIONS]
     claude = shutil.which("claude")
-    out.insert(0, {"id": "claude-code", "name": "Claude Code (your own login)", "kind": "provider", "env": None,
-                   "url": "https://claude.com/claude-code", "connected": bool(claude),
-                   "via": claude, "hint": None})
+    codex, codex_login = codex_path(), signed_in()
+    out[:0] = [
+        {"id": "claude-code", "name": "Claude Code", "kind": "provider", "env": None,
+         "url": "https://claude.com/claude-code", "connected": bool(claude), "via": claude, "hint": None,
+         "how": None if claude else "Install Claude Code, then run `claude` once in a terminal to sign in."},
+        {"id": "codex", "name": "Codex", "kind": "provider", "env": None, "url": "https://developers.openai.com/codex",
+         "connected": bool(codex and codex_login), "via": f"signed in with {codex_login}" if codex and codex_login
+         else None, "hint": None,
+         "how": None if codex and codex_login else "Install Codex, then run `codex login` in a terminal." if not codex
+         else "Run `codex login` in a terminal to sign in."},
+    ]
+    for row in out:
+        row["group"], row["what"] = PURPOSE.get(row["id"], ("models" if row["kind"] == "provider" else "compute", ""))
     return out
 
 

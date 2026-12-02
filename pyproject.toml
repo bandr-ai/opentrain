@@ -57,6 +57,7 @@ packages = ["src/opentrain"]
 "skills" = "opentrain/skills"
 
 [tool.pytest.ini_options]
+faulthandler_timeout = 120  # a test stuck for 2 minutes prints every thread's stack
 testpaths = ["tests"]
 asyncio_default_fixture_loop_scope = "function"
 
@@ -65,4 +66,5 @@ target-version = "py311"
 line-length = 120
 
 [tool.ruff.lint]
-select = ["E4", "E7", "E9", "F", "I"]
+select = ["E4", "E7", "E9", "F", "I", "B", "UP", "BLE001"]
+ignore = ["B905", "B008", "UP007"]

@@ -19,6 +19,7 @@ from collections import defaultdict
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
+from typing import Any
 
 from . import workspace as ws_mod
 from .budget import BudgetExceeded, Ledger
@@ -33,15 +34,26 @@ def fresh_checkout(task: Task):
 
 
 def attempt_task(task: Task, runner: AgentRunner, *, timeout: float = 900, test_timeout: float = 900) -> Attempt:
-    """One attempt in a fresh worktree, then the task's verifier on that worktree. Sets ``passed``."""
+    """One attempt in a fresh box, then the task's verifier on that box. Sets ``passed`` and ``end_reason``."""
     with fresh_checkout(task) as ws:
         try:
             att = runner.attempt(task.instruction, ws, task_id=task.task_id, timeout=timeout)
-        except Exception as exc:  # a crashing runner is a failed attempt, not a crashed run
+        except Exception as exc:  # noqa: BLE001 - a crashing runner is a failed attempt, not a crashed run
             return Attempt(task_id=task.task_id, model=getattr(runner, "name", "?"), passed=False, seconds=0.0,
-                           error=f"runner crashed: {type(exc).__name__}: {exc}")
+                           error=f"runner crashed: {type(exc).__name__}: {exc}", end_reason="crashed")
+        if not att.end_reason:
+            att.end_reason = "error" if att.error else "finished"
         att.passed = ws_mod.run_tests(task, ws, test_timeout).passed
     return att
+
+
+def describe(att: Attempt) -> str:
+    """One line on how an attempt went: the result, how it ended and what it changed (no task content)."""
+    lines = len([x for x in (att.patch or "").splitlines() if x[:1] in "+-" and x[:3] not in ("+++", "---")])
+    edits = f"{lines} changed lines" if lines else "no edits"
+    why = f": {att.error[:160]}" if att.error and att.end_reason not in ("finished",) else ""
+    return (f"{'passed' if att.passed else 'failed'} · ended {att.end_reason or '?'}{why} · {att.steps} steps · "
+            f"{edits} · {att.seconds:.0f}s")
 
 
 def attempts_dir(state: Path) -> Path:
@@ -75,7 +87,7 @@ def load_attempts(state: Path, task_ids: list[str] | None = None) -> list[Attemp
 
 def sample(tasks: list[Task], runner: AgentRunner, n: int, state: Path, ledger: Ledger, run: Run | None = None,
            est_usd_per_attempt: float = 0.0, *, workers: int = 1, timeout: float = 900,
-           test_timeout: float = 900) -> list[Attempt]:
+           test_timeout: float = 900, cancelled: Any = None) -> list[Attempt]:
     """Recipe ``cl/rollout``: every task ``n`` times, verified afterwards, budgeted, recorded, saved.
 
     Raises ``BudgetExceeded`` once the budget refuses a reservation; attempts finished before then are
@@ -97,10 +109,14 @@ def sample(tasks: list[Task], runner: AgentRunner, n: int, state: Path, ledger: 
         first = _next_index(attempts_dir(state) / task.task_id)
         jobs += [(task, first + i) for i in range(n)]
     run_id = run.run_id if run else None
+    from .progress import say
+
+    say(f"{len(jobs)} attempts ({len(tasks)} tasks × {n}) by {runner.name}, {max(1, workers)} at a time")
+    finished = [0]
 
     def one(job: tuple[Task, int]) -> Attempt | None:
         task, index = job
-        if stop.is_set():
+        if stop.is_set() or (cancelled and cancelled()):  # cancelled: no new attempt starts
             return None
         with lock:
             # Reserve what attempts have actually been costing (with headroom), never less than the
@@ -127,19 +143,44 @@ def sample(tasks: list[Task], runner: AgentRunner, n: int, state: Path, ledger: 
                         usd=att.cost_usd, tokens_in=att.tokens_in, tokens_out=att.tokens_out,
                         seconds=round(time.monotonic() - started, 3), passed=att.passed)
         save_attempt(state, att, index)
+        with lock:
+            finished[0] += 1
+            say(f"[{finished[0]}/{len(jobs)}] {task.task_id} #{index}: {describe(att)}")
         return att
 
-    if workers > 1:
-        with ThreadPoolExecutor(max_workers=workers) as pool:
-            results = list(pool.map(one, jobs))
-    else:
-        results = [one(j) for j in jobs]
+    watcher_done = threading.Event()
+
+    def watch() -> None:  # on cancel, stop the attempts already running too, not only the next ones
+        while not watcher_done.wait(1.0):
+            if cancelled and cancelled():
+                if hasattr(runner, "abort"):
+                    runner.abort.set()
+                from .runtime.headless import stop_running
+
+                stop_running()
+                return
+
+    if cancelled:
+        threading.Thread(target=watch, daemon=True).start()
+    try:
+        results = _run_all(one, jobs, workers)
+    finally:
+        watcher_done.set()
     done = [a for a in results if a is not None]
     if refused:
         if run:
             run.add("note", text=f"sampling stopped by the budget after {len(done)} of {len(jobs)} attempts")
         raise BudgetExceeded(f"{refused[0]} ({len(done)} of {len(jobs)} attempts ran and are saved)")
     return done
+
+
+def _run_all(one, jobs, workers: int):
+    from .progress import carry
+
+    if workers > 1:
+        with ThreadPoolExecutor(max_workers=workers) as pool:
+            return list(pool.map(carry(one), jobs))
+    return [one(j) for j in jobs]
 
 
 def shortest(attempts: list[Attempt]) -> dict[str, Attempt]:
@@ -155,6 +196,20 @@ def shortest(attempts: list[Attempt]) -> dict[str, Attempt]:
         if cur is None or (a.steps, a.tool_calls, a.seconds) < (cur.steps, cur.tool_calls, cur.seconds):
             best[a.task_id] = a
     return best
+
+
+def shortest_per_model(attempts: list[Attempt]) -> list[Attempt]:
+    """The shortest verified pass per task from each model that passed it.
+
+    A round on the trained model's own passes (keep what passes) adds its passes beside the teacher's,
+    rather than losing to the teacher's shorter one on the same task."""
+    by: dict[str, list[Attempt]] = defaultdict(list)
+    for a in attempts:
+        by[a.model].append(a)
+    out: list[Attempt] = []
+    for model in sorted(by):
+        out += [a for _, a in sorted(shortest(by[model]).items())]
+    return out
 
 
 @dataclass

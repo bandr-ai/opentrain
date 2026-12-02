@@ -1,0 +1,99 @@
+"""A chat's plan: approved once, dropped steps cannot run, nothing paid before approval, live from jobs."""
+
+from __future__ import annotations
+
+from types import SimpleNamespace
+
+import pytest
+
+from opentrain.core import plan
+from opentrain.core.store import Store
+
+
+def _project(tmp_path):
+    store = Store(tmp_path / ".opentrain")
+    p = SimpleNamespace(store=store, session=lambda sid: store.get("session", sid))
+    store.create("session", {"id": "ses_a", "title": "a"})
+    store.create("session", {"id": "ses_b", "title": "b"})
+    return p
+
+
+STEPS = [{"kind": "eval", "label": "Score the base", "estimate_usd": 2.0},
+         {"kind": "sample_frontier", "label": "Claude solves training tasks", "estimate_usd": 0.0},
+         {"kind": "train", "label": "SFT", "estimate_usd": 5.0}]
+
+
+def test_nothing_paid_runs_without_an_approved_plan(tmp_path):
+    p = _project(tmp_path)
+    with pytest.raises(plan.PlanError, match="set this chat's plan"):
+        plan.require(p, "ses_a", "eval")
+    plan.set_plan(p, "ses_a", "own-model", STEPS)
+    with pytest.raises(plan.PlanError, match="waiting for the person"):
+        plan.require(p, "ses_a", "eval")
+
+
+def test_a_dropped_step_cannot_run_and_the_rest_can(tmp_path):
+    p = _project(tmp_path)
+    plan.set_plan(p, "ses_a", "own-model", STEPS)
+    shown = plan.approve(p, "ses_a", skip=["s2"])
+    assert shown["estimate_usd"] == 7.0 and [s["state"] for s in shown["steps"]] == ["ready", "skipped", "ready"]
+    with pytest.raises(plan.PlanError, match="removed this step"):
+        plan.require(p, "ses_a", "sample_frontier")
+    assert plan.require(p, "ses_a", "eval") == "s1"
+
+
+def test_a_plan_approved_in_one_chat_does_not_cover_another(tmp_path):
+    p = _project(tmp_path)
+    plan.set_plan(p, "ses_a", "own-model", STEPS)
+    plan.approve(p, "ses_a")
+    with pytest.raises(plan.PlanError, match="set this chat's plan"):
+        plan.require(p, "ses_b", "eval")
+
+
+def test_steps_read_their_state_and_cost_from_the_job(tmp_path):
+    p = _project(tmp_path)
+    plan.set_plan(p, "ses_a", "own-model", STEPS)
+    plan.approve(p, "ses_a")
+    step = plan.require(p, "ses_a", "eval")
+    job = p.store.create("job", {"session_id": "ses_a", "kind": "eval", "state": "running", "cost_usd": 0.4})
+    plan.link(p, "ses_a", step, job["id"])
+    s1 = plan.show(p, "ses_a")["steps"][0]
+    assert s1["state"] == "running" and s1["cost_usd"] == 0.4 and s1["job_id"] == job["id"]
+    p.store.update("job", job["id"], {"state": "succeeded", "cost_usd": 1.9, "cost_source": "modal"})
+    s1 = plan.show(p, "ses_a")["steps"][0]
+    assert s1["state"] == "succeeded" and s1["cost_source"] == "modal" and plan.show(p, "ses_a")["spent_usd"] == 1.9
+    again = plan.require(p, "ses_a", "eval")  # run again after approval: allowed, and shown in the plan
+    added = next(s for s in plan.show(p, "ses_a")["steps"] if s["id"] == again)
+    assert added["added"] and added["note"] == "run again after approval" and again != step
+    new = plan.require(p, "ses_a", "rewrite")  # a kind nobody planned: allowed after approval, and shown
+    assert next(s for s in plan.show(p, "ses_a")["steps"] if s["id"] == new)["note"] == "added after approval"
+
+
+def test_changing_the_plan_needs_a_new_approval(tmp_path):
+    p = _project(tmp_path)
+    plan.set_plan(p, "ses_a", "own-model", STEPS)
+    plan.approve(p, "ses_a")
+    plan.set_plan(p, "ses_a", "own-model", STEPS + [{"kind": "eval", "label": "Score again", "estimate_usd": 2}])
+    assert plan.show(p, "ses_a")["approved"] is False
+
+
+def test_the_plan_routes_list_and_approve(live):
+    c = live.client(live.proj)
+    s = c.post("/api/session", {"title": "plan"})
+    project = live.hub.project(live.proj)
+    plan.set_plan(project, s["id"], "own-model", STEPS)
+    allp = c.get("/api/plan")
+    assert allp[s["id"]]["approved"] is False and len(allp[s["id"]]["steps"]) == 3
+    got = c.post(f"/api/session/{s['id']}/plan/approve", {"skip": ["s2"]})
+    assert got["approved"] and [x["state"] for x in got["steps"]] == ["ready", "skipped", "ready"]
+    c.delete(f"/api/session/{s['id']}")
+    assert c.get("/api/plan") == {}  # a deleted chat's plan goes with it
+
+
+
+def test_a_sampling_job_that_never_reached_the_model_fails():
+    from opentrain.core.tools.train import unreached
+
+    with pytest.raises(RuntimeError, match="no attempt reached the model.*1010"):
+        unreached({"attempts": 3, "passed": 0, "ended": {"model_error": 3}, "model_errors": ["HTTP 403: error code: 1010"]})
+    unreached({"attempts": 3, "passed": 0, "ended": {"model_error": 2, "finished": 1}})  # one reached it: a result

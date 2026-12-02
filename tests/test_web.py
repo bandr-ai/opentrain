@@ -1,8 +1,6 @@
 from __future__ import annotations
 
-import http.client
 import json
-import threading
 from pathlib import Path
 
 import pytest
@@ -13,7 +11,6 @@ from opentrain.registry import Registry
 from opentrain.state import ensure, write_json
 from opentrain.tasks import Controls, HeldoutStore, Store, Task, task_toml
 from opentrain.web import api
-from opentrain.web.server import make_server
 
 SECRET = "SENTINEL-heldout-instruction-7f3a91"
 
@@ -162,151 +159,3 @@ def test_empty_state_views(tmp_path):
     assert api.data(s)["bench"] is None
     assert api.race(s)["race"] is None
     assert not s.exists(), "reading views must not create the state folder"
-
-
-# ---------------------------------------------------------------- server
-
-
-@pytest.fixture
-def server(state):
-    srv = make_server(state, 0)
-    t = threading.Thread(target=srv.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True)
-    t.start()
-    yield srv
-    srv.shutdown()
-    srv.server_close()
-
-
-def _req(srv, method, path, body=None, headers=None):
-    c = http.client.HTTPConnection("127.0.0.1", srv.server_address[1], timeout=5)
-    h = {"Host": f"127.0.0.1:{srv.server_address[1]}", **(headers or {})}
-    data = json.dumps(body).encode() if body is not None else None
-    if data is not None:
-        h.setdefault("Content-Type", "application/json")
-    c.request(method, path, body=data, headers=h)
-    r = c.getresponse()
-    out = r.status, r.getheader("Content-Type") or "", r.read().decode()
-    c.close()
-    return out
-
-
-def _post(srv, path, body, token=True):
-    return _req(srv, "POST", path, body, {"X-OpenTrain-Token": srv.token} if token else {})
-
-
-GETS = ["/api/home", "/api/runs", "/api/evals", "/api/evals?a=v1&b=v2", "/api/versions", "/api/race",
-        "/api/data", "/api/skills", "/api/policy", "/api/tasks/t-train-1"]
-
-
-def test_get_routes(server, state):
-    run_id = api.runs(state)["runs"][0]["run_id"]
-    for path in GETS + [f"/api/runs/{run_id}"]:
-        status, ctype, body = _req(server, "GET", path)
-        assert status == 200, (path, body)
-        assert ctype.startswith("application/json")
-        json.loads(body)
-    status, ctype, html = _req(server, "GET", "/")
-    assert status == 200 and "text/html" in ctype
-    assert server.token in html and "__OPENTRAIN_TOKEN__" not in html
-    for asset in ("/app.js", "/app.css"):
-        assert _req(server, "GET", asset)[0] == 200
-    assert _req(server, "GET", "/api/runs/nope")[0] == 404
-    assert _req(server, "GET", "/api/tasks/h1")[0] == 404
-    assert _req(server, "GET", "/api/home", headers={"Host": "evil.example:80"})[0] == 403
-
-
-def test_post_requires_token(server, state):
-    assert _post(server, "/api/versions/revert", {}, token=False)[0] == 403
-    assert _req(server, "POST", "/api/versions/revert", {}, {"X-OpenTrain-Token": "wrong"})[0] == 403
-    assert _req(server, "POST", "/api/policy", {"text": "goal  fix\n"},
-                {"X-OpenTrain-Token": server.token, "Origin": "http://evil.example"})[0] == 403
-    assert Registry(state).current().version == "v2"
-
-
-def test_revert(server, state):
-    status, _, body = _post(server, "/api/versions/revert", {"why": "test"})
-    assert status == 200, body
-    assert json.loads(body) == {"reverted": "v2", "current": "v1"}
-    assert Registry(state).current().version == "v1"
-    assert Registry(state).get("v2").decision == "reverted"
-    status, _, body = _post(server, "/api/versions/revert", {})
-    assert status == 200 and json.loads(body)["current"] is None
-    assert _post(server, "/api/versions/revert", {})[0] == 409  # nothing is live
-
-
-def test_policy_post(server, state):
-    path = state.parent / "Trainfile"
-    before = path.read_text()
-    status, _, body = _post(server, "/api/policy", {"text": "budget  lots\n"})
-    assert status == 400 and "dollar amount" in json.loads(body)["error"]
-    status, _, body = _post(server, "/api/policy", {"text": "bogus key  1\n"})
-    assert status == 400 and json.loads(body)["invalid"]
-    assert path.read_text() == before
-    new = before.replace("goal         better than the current model on my held-out examples", "goal         fix")
-    status, _, body = _post(server, "/api/policy", {"text": new})
-    assert status == 200, body
-    assert json.loads(body)["parsed"]["goal"] == "fix"
-    assert trainfile.load(path).goal == "fix"
-
-
-def test_heldout_content_never_served(server, state):
-    run_ids = [r["run_id"] for r in api.runs(state)["runs"]]
-    paths = ["/", *GETS, *(f"/api/runs/{r}" for r in run_ids), "/api/tasks/h1", "/api/tasks/h2",
-             "/api/evals?a=v2&b=v1", "/api/evals?a=base&b=v2"]
-    for p in paths:
-        _, _, body = _req(server, "GET", p)
-        assert SECRET not in body, p
-    # the pure views too, including the summarised Data and Race screens
-    for view in (api.home, api.runs, api.versions, api.data, api.race, api.skills, api.policy, api.evals):
-        assert SECRET not in json.dumps(view(state), default=str)
-
-
-def test_sse_streams_new_events(server, state):
-    live = next(r for r in api.runs(state)["runs"] if r["status"] == "live")
-    run = RunRecord(state).get(live["run_id"])
-    c = http.client.HTTPConnection("127.0.0.1", server.server_address[1], timeout=5)
-    c.request("GET", f"/api/runs/{run.run_id}/events?after=1",
-              headers={"Host": f"127.0.0.1:{server.server_address[1]}"})
-    r = c.getresponse()
-    assert r.status == 200 and r.getheader("Content-Type").startswith("text/event-stream")
-    run.add("note", text="streamed")
-    run.add("closed", status="done")
-    text = r.read().decode()  # the server ends the stream once the run closes
-    c.close()
-    assert '"streamed"' in text and "event: end" in text
-    assert "id: 2" in text and "id: 3" in text and "id: 1\n" not in text
-
-
-def test_version_scores_shapes():
-    assert api.normalize_scores({"h1": True, "h2": {"passed": False, "seconds": 3}})["h2"]["seconds"] == 3.0
-    assert api.normalize_scores({"scores": [{"task_id": "x", "passed": True}]})["x"]["passed"] is True
-    assert api.normalize_scores({"pass_rate": 0.5}) == {}
-
-
-
-def test_real_writer_shapes(state):
-    """The shapes evaluator.py, serving.py, backends/ and race.py write."""
-    write_json(state / "heldout" / "scores" / "claude@frontier.json", {
-        "name": "claude@frontier", "runner": "claude", "tasks": 2, "passed": 2, "pass_rate": 1.0,
-        "median_seconds": 30.0, "scores": [{"task_id": "h1", "passed": True, "seconds": 30.0, "tokens": 9},
-                                           {"task_id": "h2", "passed": True, "seconds": 31.0, "tokens": 9}]})
-    e = api.evals(state, "claude@frontier", "v2")
-    assert e["a"] == "claude@frontier" and e["counts"]["regressed"] == 1
-    with (state / "serving" / "requests.jsonl").open("a") as fh:
-        fh.write("\n" + json.dumps({"at": "2026-11-24T11:00:00+00:00", "model": "opentrain/current",
-                                    "version": "v2", "handoff": True, "status": 200}) + "\n")
-        fh.write(json.dumps({"at": "2026-11-24T11:00:00+00:00", "model": "opentrain/current",
-                             "status": 502}) + "\n")
-    share = api.home(state)["share"]
-    assert share["requests"] == 5 and share["ours"] == 3
-    write_json(state / "jobs" / "tinker-1.json", {"job_id": "tinker-1", "state": "running", "progress": 0.4})
-    (state / "jobs" / "tinker-1.log").write_text("a\nb\n")
-    run = RunRecord(state).open("manual", {})
-    run.add("job", job_id="tinker-1", backend="tinker")
-    run.add("eval", model="opentrain/v9", scores=[{"task_id": "h1", "passed": True}])
-    assert api.run(state, run.run_id)["job"]["logs"] == ["a", "b"]
-    write_json(state / "races" / "race-2.json", {"task_id": "h1", "lanes": {
-        "frontier": {"name": "frontier", "model": "claude", "passed": True, "seconds": 90.0}}})
-    import os
-    os.utime(state / "races" / "race-2.json", (2e9, 2e9))
-    assert api.race(state)["race"]["lanes"]["frontier"]["seconds"] == 90.0

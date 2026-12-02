@@ -166,7 +166,18 @@ class FireworksBackend:
         return True, ("ready: serverless LoRA on " + ", ".join(MODELS)
                       + "; small models need trainer modal")
 
+    UNSUPPORTED = ("thinking", "prefer", "length_penalty", "lora_target")
+    """Recipe settings Fireworks' own training loop does not apply: refused up front, not silently dropped."""
+
+    @staticmethod
+    def _check(spec: TrainSpec) -> None:
+        bad = [k for k in FireworksBackend.UNSUPPORTED if (spec.extra or {}).get(k) not in (None, False, "", 0, "all")]
+        if bad:
+            raise ValueError(f"Fireworks training does not support {', '.join(bad)}; train on modal or runpod for "
+                             "this recipe")
+
     def estimate(self, spec: TrainSpec) -> float:
+        FireworksBackend._check(spec)
         only_methods("fireworks", spec, ("sft", "rejection", "rl"))
         refuse_tool_calls(spec)
         _, train, sample = MODELS[model_id(spec.base_model)]
@@ -179,6 +190,7 @@ class FireworksBackend:
         return round(tokens * spec.epochs * train / 1e6, 6)
 
     def launch(self, spec: TrainSpec) -> str:
+        FireworksBackend._check(spec)
         ok, why = self.available()
         if not ok:
             raise RuntimeError(f"fireworks backend unavailable: {why}")

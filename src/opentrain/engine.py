@@ -27,6 +27,7 @@ import shutil
 import time
 from collections.abc import Callable
 from dataclasses import asdict, dataclass, field
+from datetime import UTC
 from pathlib import Path
 from typing import Any
 
@@ -142,7 +143,7 @@ def _policy(tf: Trainfile) -> dict[str, Any]:
 
 def mine_step(state: Path, sessions_root: Path, tf: Trainfile, run: Run, say: Say,
               include_repairable: bool = False, since: str | None = None) -> dict[str, Any]:
-    from datetime import datetime, timezone
+    from datetime import datetime
 
     from .bench import yield_
     from .cli import known_repos
@@ -153,7 +154,7 @@ def mine_step(state: Path, sessions_root: Path, tf: Trainfile, run: Run, say: Sa
     sessions, _ = claude_code.load_all(sessions_root)
     if since:
         cut = datetime.fromisoformat(since)
-        cut = cut if cut.tzinfo else cut.replace(tzinfo=timezone.utc)
+        cut = cut if cut.tzinfo else cut.replace(tzinfo=UTC)
         sessions = [s for s in sessions if s.started_at >= cut]
     repos = {s.cwd for s in sessions if s.cwd}
     say(f"Found       {len(sessions)} Claude Code sessions in {len(repos)} folders")

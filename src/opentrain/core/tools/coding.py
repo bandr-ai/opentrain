@@ -13,7 +13,7 @@ from __future__ import annotations
 import json
 import re
 from collections import Counter
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -80,6 +80,10 @@ def import_traces(state: Path | None, sources: list[str] | None = None, since: s
 
     progress(None, "reading every agent's logs on this machine")
     traces, unreadable = read_all(sources, since=since)
+    from ...hack import is_opentrain
+
+    own = [t for t in traces if is_opentrain(t)]  # OpenTrain's own claude -p calls and chats: not the person's work
+    traces = [t for t in traces if not is_opentrain(t)]
     one_shot = [t for t in traces if t.one_shot]
     traces = [t for t in traces if not t.one_shot]  # scripts' `claude -p` calls and quick questions: not work
     index, exs, skipped, moms = [], [], Counter(), []
@@ -114,6 +118,7 @@ def import_traces(state: Path | None, sources: list[str] | None = None, since: s
         _write_jsonl(d / "moments.jsonl", moms)
     coding = [r for r in index if r["edits"]]
     return {"traces": len(index), "unreadable": len(unreadable), "one_shot_skipped": len(one_shot),
+            "opentrain_own_skipped": len(own),
             "examples_by_outcome": dict(ended),
             "by_agent": dict(Counter(r["agent"] for r in index)),
             "coding_by_agent": dict(Counter(r["agent"] for r in coding)),
@@ -132,6 +137,7 @@ def traces_import(ctx, sources: list[str] | None = None, since: str | None = Non
         agents = ", ".join(f"{n} {a}" for a, n in r["by_agent"].items())
         return (f"Imported {r['traces']} traces ({agents}); {r['coding_traces']} changed code in {r['repos']} repos. "
                 f"{r['examples']} training examples; {sum(r['moments'].values())} moments where something went wrong. "
+                + _history_reference(r) +
                 "Next: moments (what went wrong), tasks_mine and tasks_from_history (verified tasks).")
 
     return _started(_jobs(ctx).start_local(ctx.session_id, "import", "import coding-agent traces", work,
@@ -237,14 +243,20 @@ def themes_choose(ctx, names: list[str]) -> Any:
 # ---------------------------------------------------------------------- tasks from repo history
 
 
-def tasks_from_history(ctx, repos: list[str] | None = None, limit: int = 30, author: str | None = None,
-                       since: str | None = None, rewrite: bool = True, verifier: str = "auto",
-                       checks: list[str] | None = None) -> ToolResult:
+def tasks_from_history(ctx, repos: list[str] | None = None, limit: int = 60, author: str | None = None,
+                       since: str | None = None, rewrite: bool = False, verifier: str = "tests",
+                       checks: list[str] | None = None, max_lines: int | None = None) -> ToolResult:
+    from ...history import MAX_LINES, main_repos
+
     srv = _server(ctx)
     state, tf, run = ctx.project.state, srv.tf, srv.run
+    step = _rewrite_step(ctx) if rewrite else None
     if not repos:
         idx = _read_jsonl(_dir(ctx) / "index.jsonl")
-        repos = [r for r, _ in Counter(x["repo"] for x in idx if x.get("repo") and x.get("edits")).most_common(8)]
+        repos = [x["repo"] for x in idx if x.get("repo") and x.get("edits")]
+    from ...traces.sft import known_repos
+
+    repos = main_repos([str(Path(r).expanduser()) for r in repos], others=known_repos())
     if not repos:
         raise ToolError("name the repos (repos=[...]) or import traces first so their repos are known")
 
@@ -252,23 +264,61 @@ def tasks_from_history(ctx, repos: list[str] | None = None, limit: int = 30, aut
         from ...history import mine_history
         from ...tasks import HeldoutStore, Store, split_store
 
-        r = mine_history(state, list(repos), author=author, since=since, limit=max(1, min(int(limit), 200)),
+        r = mine_history(state, list(repos), author=author, since=since, limit=max(1, min(int(limit), 500)),
                          rewrite_with="claude-code/sonnet" if rewrite else None, verifier=verifier,
-                         checks=checks, say=job.log)
+                         checks=checks, max_lines=int(max_lines or MAX_LINES), say=job.log)
         split = split_store(state, tf.heldout_fraction)
         run.add("data", source="history", repos=list(repos), accepted=r["accepted"], rejected=r["rejected"],
                 reasons=r["reasons"], split=split)
         by_verifier = dict(Counter(x.get("verifier", "tests") for x in r["rows"] if x.get("outcome") == "accepted"))
         return {**{k: v for k, v in r.items() if k != "rows"}, "rows": r["rows"][:60], "accepted_by_verifier": by_verifier,
+                "repos": [Path(x).name for x in repos], "split": split,
                 "train": len(Store(state).ids()), "heldout": len(HeldoutStore(state).ids())}
 
     def summary(r: Any) -> str:
         top = ", ".join(f"{v} {k}" for k, v in list(r["reasons"].items())[:3])
-        return (f"{r['accepted']} new verified tasks from {r['tried']} commits (rejected: {top or 'none'}). Store: "
-                f"{r['train']} training, {r['heldout']} held out.")
+        return (f"{r['accepted']} new short tasks from {r['tried']} commits in {', '.join(r['repos'])} "
+                f"(rejected: {top or 'none'}). Store: {r['train']} training, {r['heldout']} sealed.")
 
-    return _started(_jobs(ctx).start_local(ctx.session_id, "mine", f"tasks from {len(repos)} repos' history", work,
-                                           run_id=run.run_id, summarize=summary), "mining repo history")
+    job = _jobs(ctx).start_local(ctx.session_id, "mine", f"tasks from {len(repos)} repos' history", work,
+                                 run_id=run.run_id, summarize=summary)
+    if step:
+        from ..plan import link
+
+        link(ctx.project, ctx.session_id, step, job["id"])
+    return _started(job, "mining repo history")
+
+
+def _rewrite_step(ctx) -> str:
+    """Sending commit diffs to Claude is the person's call: it needs an approved "rewrite" step."""
+    from ..plan import PlanError, require
+
+    try:
+        return require(ctx.project, ctx.session_id, "rewrite")
+    except PlanError as exc:
+        raise ToolError(f"{exc}. Rewriting sends commit diffs to Claude: put a 'rewrite' step in the plan") \
+            from None
+
+
+def tasks_rewrite(ctx, task_ids: list[str] | None = None) -> ToolResult:
+    """Job: clearer instructions for tasks made from commits."""
+    step = _rewrite_step(ctx)
+    state = ctx.project.state
+
+    def work(job: JobContext) -> Any:
+        from ...history import rewrite_tasks
+
+        return rewrite_tasks(state, task_ids, say=job.log)
+
+    def summary(r: Any) -> str:
+        return (f"Rewrote {r['rewritten']} task instructions" + (f"; {len(r['failed'])} kept their commit message"
+                                                                 if r["failed"] else "") + ".")
+
+    job = _jobs(ctx).start_local(ctx.session_id, "rewrite", "rewrite task instructions", work, summarize=summary)
+    from ..plan import link
+
+    link(ctx.project, ctx.session_id, step, job["id"])
+    return _started(job, "rewriting task instructions")
 
 
 # ---------------------------------------------------------------------- public coding trajectories
@@ -321,25 +371,78 @@ def public_examples(state: Path) -> list[dict[str, Any]]:
 
 
 def heldout_cutoff(state: Path) -> datetime | None:
-    """The oldest held-out task's date: traces at or after it may be the very work the eval checks."""
-    from ...tasks import HeldoutStore
+    """The oldest sealed task's date: traces at or after it may be the very work the eval checks."""
+    cuts = heldout_cutoffs(state)
+    return min(cuts.values()) if cuts else None
 
-    dates = []
+
+def heldout_cutoffs(state: Path) -> dict[str, datetime]:
+    """Per repo (by its identity, so clones and renamed folders match), the oldest sealed task's date."""
+    from ...tasks import HeldoutStore, repo_identity
+
+    out: dict[str, datetime] = {}
     for t in HeldoutStore(state):
         if t.created_at:
             d = datetime.fromisoformat(t.created_at)
-            dates.append(d if d.tzinfo else d.replace(tzinfo=timezone.utc))
-    return min(dates) if dates else None
+            d = d if d.tzinfo else d.replace(tzinfo=UTC)
+            name = repo_identity(t.repo)
+            out[name] = min(out.get(name, d), d)
+    return out
+
+
+def sealed_footprints(state: Path) -> list[tuple[str, set[str], float]]:
+    """For each sealed task: its repo, the files its answer and tests change, and when its work started (the
+    base commit's time). Work on those files from then on may be the sealed answer itself."""
+    import subprocess
+
+    from ...tasks import HeldoutStore, repo_identity
+
+    out = []
+    for t in HeldoutStore(state):
+        files: set[str] = set()
+        since = 0.0
+        try:
+            r = subprocess.run(["git", "-C", t.repo, "diff", "--name-only", t.base_commit, t.reference_commit],
+                               capture_output=True, text=True, timeout=30)
+            files = {f for f in r.stdout.splitlines() if f}
+            c = subprocess.run(["git", "-C", t.repo, "show", "-s", "--format=%ct", t.base_commit],
+                               capture_output=True, text=True, timeout=30)
+            since = float(c.stdout.strip() or 0)
+        except (OSError, subprocess.SubprocessError, ValueError):
+            pass
+        if not files and t.created_at:  # the repo is gone: hold back its whole repo from the task's date on
+            since = datetime.fromisoformat(t.created_at).timestamp()
+        out.append((repo_identity(t.repo), files, since))
+    return out
+
+
+def _edited_paths(ex: dict[str, Any]) -> set[str]:
+    """Files an example's agent wrote or edited (repo-relative, as the model's tools see them)."""
+    paths: set[str] = set()
+    for m in ex.get("messages") or []:
+        for c in m.get("tool_calls") or []:
+            fn = c.get("function") or {}
+            if fn.get("name") in ("write_file", "edit_file"):
+                try:
+                    p = json.loads(fn.get("arguments") or "{}").get("path")
+                except ValueError:
+                    p = None
+                if p:
+                    paths.add(str(p).lstrip("./"))
+    return paths
 
 
 def trace_examples(state: Path, *, themes_only: bool = False) -> tuple[list[dict[str, Any]], dict[str, int]]:
-    """Imported trace examples safe to train on: none from on or after the held-out cutoff, none from a
-    session a held-out task came from. With ``themes_only``, only requests a chosen theme points at."""
-    from ...tasks import HeldoutStore
+    """Imported trace examples safe to train on. Held back: a session a sealed task came from, and any
+    example in a sealed task's repo that edits that task's files at or after the task's work began (it may
+    be the very answer). Everything else is kept, however recent: a date cut alone held back most of a
+    person's history. With ``themes_only``, only requests a chosen theme points at."""
+    from ...tasks import HeldoutStore, repo_identity
 
     rows = _read_jsonl(state / "traces" / "examples.jsonl")
-    cut = heldout_cutoff(state)
     held_sessions = {t.source_session for t in HeldoutStore(state) if t.source_session}
+    footprints = sealed_footprints(state)
+    sealed_repos = {r for r, _, _ in footprints}
     keep, dropped = [], Counter()
     chosen: set[str] = set()
     if themes_only:
@@ -352,11 +455,18 @@ def trace_examples(state: Path, *, themes_only: bool = False) -> tuple[list[dict
         at = m.get("at")
         when = datetime.fromisoformat(at) if at else None
         if when and not when.tzinfo:
-            when = when.replace(tzinfo=timezone.utc)
-        if cut and (when is None or when >= cut):
-            dropped["on or after the held-out cutoff"] += 1
-        elif m.get("trace") in held_sessions:
-            dropped["same session as a held-out task"] += 1
+            when = when.replace(tzinfo=UTC)
+        repo = repo_identity(m["repo"]) if m.get("repo") else None
+        touches = False
+        if repo in sealed_repos:
+            edited = _edited_paths(ex)
+            ts = when.timestamp() if when else float("inf")
+            touches = any(r == repo and ts >= since and (not files or edited & files)
+                          for r, files, since in footprints)
+        if m.get("trace") in held_sessions:
+            dropped["same session as a sealed task"] += 1
+        elif touches:
+            dropped["edits a sealed task's files after its work began"] += 1
         elif m.get("outcome") and not m["outcome"].get("ended_well"):
             dropped["did not end well (pushed back, stopped, or checks failing)"] += 1
         elif themes_only and f"{m.get('trace')}:{m.get('request')}" not in chosen and m.get("trace") not in chosen:
@@ -390,6 +500,42 @@ def students(ctx, tier: str | None = None) -> Any:
                                    "this user's work. A model with empty ready_on needs a trainer connected."}
 
 
+def hack_tracks(ctx, test_share: float = 0.25) -> ToolResult:
+    """Build the two Hack Hour tracks (which files, next command) from the person's traces as datasets."""
+    from ...hack import build, save
+    from ...traces.readers import read_all
+
+    state = ctx.project.state
+
+    def work(job: JobContext) -> Any:
+        job.progress(None, "reading your traces and building the two tracks")
+        traces, _ = read_all(None)
+        built = build(traces, test_share=test_share)
+        saved = save(state, built)
+        return {"sessions": built["sessions"], "opentrain_own_skipped": built["opentrain_own_skipped"],
+                "test_from": built["test_from"], "tracks": saved}
+
+    def summary(r: Any) -> str:
+        t = r["tracks"]
+        return (f"Built 2 tracks from {r['sessions']} sessions (left out {r['opentrain_own_skipped']} of OpenTrain's "
+                f"own logs). hack-files: {t['files']['train']} train, {t['files']['test']} sealed test. hack-command: "
+                f"{t['command']['train']} train, {t['command']['test']} sealed test. Next: baseline the base model on both "
+                "(dataset_eval), then train. The frontier reference is the person's own history; do not rerun Claude.")
+
+    return _started(_jobs(ctx).start_local(ctx.session_id, "hack", "build your two tracks", work, summarize=summary),
+                    "building tracks")
+
+
+def _history_reference(r: dict) -> str:
+    """How the person's own agent did on this work, from the traces: the frontier reference, with no reruns."""
+    ends = r.get("examples_by_outcome") or {}
+    good, bad = ends.get("ended well", 0), ends.get("pushed back, stopped or failing", 0)
+    if not good + bad:
+        return ""
+    return (f"How your agent did on this work, from your history: {good} of {good + bad} requests ended well "
+            f"({100 * good / (good + bad):.0f}%). That is the frontier reference; do not rerun Claude or Codex to get one. ")
+
+
 def tools() -> list[Tool]:
     S = schema
     strs = {"type": "array", "items": {"type": "string"}}
@@ -401,6 +547,13 @@ def tools() -> list[Tool]:
         T("traces_scan", "Find every coding agent's logs on this machine (Claude Code, Codex, Cursor, opencode, Gemini "
           "CLI, Cline, Aider, pi, Copilot): where they are and how many. Free, local, reads nothing yet.", S(),
           traces_scan),
+        T("hack_tracks", "Job: turn the person's coding history into the two Hack Hour tracks, as datasets with a "
+          "sealed test split by time and an exact-check grader each: hack-files (given a request, the files it edits; "
+          "scored by F1) and hack-command (given a request and the steps so far, the next workflow command; scored by "
+          "exact match). Leaves out OpenTrain's own logs. Local; nothing is uploaded.",
+          S({"test_share": {"type": "number", "description": "share of rows held out as the sealed test, by time "
+                                                             "(default 0.25)"}}), hack_tracks,
+          permission=lambda a: [("traces.read", "all agents")]),
         T("traces_import", "Job: read the coding-agent logs on this machine (all sources, or `sources`), scrub "
           "credentials, and index them: which repos, which requests changed code, training examples in the trained "
           "model's tool format, and moments where something went wrong. Local; nothing is uploaded.",
@@ -422,22 +575,34 @@ def tools() -> list[Tool]:
           "work; false: a rule or setting fixes it) and the fix (the training data, or the rule).",
           S({"themes": {"type": "array", "items": {"type": "object"}}}, ["themes"]), themes_set),
         T("themes", "The saved themes and which ones the person chose to fix.", S(), themes),
-        T("themes_choose", "Record a trainable theme the person said yes to (only after the one yes/no question "
-          "data/diagnose allows; never a menu of themes).",
+        T("themes_choose", "Train against these themes: the trainable ones seen in 5+ sessions you read as real "
+          "(data/diagnose), or ones the person named. Decide and say so in a line; never offer a menu of themes.",
           S({"names": strs}, ["names"]), themes_choose),
         T("coding_data_import", "Job: a public coding-agent trajectory dataset from Hugging Face (SWE-bench/SWE-smith-"
           "trajectories, SWE-Gym/OpenHands-SFT-Trajectories, R2E-Gym/R2EGym-SFT-Trajectories) as training examples in "
           "the trained model's tool format. Fills in when the user's own traces are few; data_build includes them.",
           S({"dataset": {"type": "string"}, "limit": {"type": "integer"}}, ["dataset"]), coding_data_import,
           permission=lambda a: [("download", a.get("dataset") or "")]),
-        T("tasks_from_history", "Job: verified tasks from the repos' own commits that changed code and tests (the "
-          "repo at the parent commit; the commit's tests decide). Each commit is rewritten into the request a person "
-          "would have typed, by claude-code/sonnet (free on the user's Claude login) unless rewrite=false. Then the "
-          "held-out split is refreshed. Default repos: the ones imported traces worked in. verifier: auto (the "
-          "commit's tests when it changed tests, else a judge that compares the change with the real one, after "
-          "`checks` pass), tests, or judge. Judged tasks are certified the same way and marked as judged.",
+        T("tasks_rewrite", "Job: rewrite the instructions of tasks made from commits into the request a person "
+          "would have typed, with claude-code/sonnet (the person's Claude login). Commit messages alone are often "
+          "too vague for any model. Sends each commit's diff to Claude, so it needs an approved 'rewrite' step in "
+          "the plan. All commit tasks by default (training and sealed alike, so tests match training; sealed text "
+          "goes only to that call, never to you); task_ids to limit it. Tests are unchanged.",
+          S({"task_ids": strs}), tasks_rewrite),
+        T("tasks_from_history", "Job: short verified tasks from the repos' own commits: each commit that changed "
+          "code and its tests, with an answer of at most max_lines (default 100) code lines in at most 4 files. The "
+          "repo at the parent commit is the task; the commit's tests decide (reference passes, doing nothing fails). "
+          "Local by default: the instruction is the commit message with leaks stripped. rewrite=true sends each "
+          "accepted commit's diff to claude-code/sonnet (the person's Claude login) to turn it into the request a "
+          "person would have typed: code leaves the machine, so only when the person agreed to that. Then the "
+          "sealed split is refreshed (newest ~30% of each "
+          "repo). Default repos: every repo the imported traces worked in, each once (worktrees and extra clones "
+          "folded into the main clone). limit is per repo (default 60). author: an email to keep one person's "
+          "commits (default every author). verifier: tests (default), auto (also code-only commits checked by a "
+          "judge; training only, never sealed) or judge.",
           S({"repos": strs, "limit": {"type": "integer"}, "author": {"type": "string"},
-             "since": {"type": "string"}, "rewrite": {"type": "boolean"},
-             "verifier": {"type": "string", "enum": ["auto", "tests", "judge"]}, "checks": strs}),
-          tasks_from_history),
+             "since": {"type": "string"}, "rewrite": {"type": "boolean"}, "max_lines": {"type": "integer"},
+             "verifier": {"type": "string", "enum": ["tests", "auto", "judge"]}, "checks": strs}),
+          tasks_from_history,
+          permission=lambda a: [("upload", "claude-code/sonnet: commit diffs")] if a.get("rewrite") else []),
     ]

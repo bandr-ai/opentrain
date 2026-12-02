@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import { api, Board as BoardT, ScoreRow, Stage, StageKey, TrainRun } from "../api";
 import { go, useApp } from "../App";
 import { ago, dur, Empty, Icon, money, pct, toast, toastError } from "../ui";
-import { fillComposer } from "./Agent";
+import { fillComposer } from "./Composer";
 import { DatasetView, GraderModal, NewDataset } from "./Data";
 import { RunEvalModal } from "./Evals";
 import { Playground, PromoteModal } from "./Models";
@@ -98,8 +98,7 @@ function GoalStage({ board }: { board: BoardT }) {
       const i = lines.findIndex((l) => /^goal\s/.test(l.trim()) || l.trim() === "goal");
       const line = `goal         ${text.trim().replace(/\s+/g, " ")}`;
       if (i >= 0) lines[i] = line; else lines.unshift(line);
-      const r = await fetch("/api/policy", { method: "POST", credentials: "same-origin", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ text: lines.join("\n") }) });
-      if (!r.ok) throw new Error((await r.json()).error?.message || "could not save");
+      await api.post("/api/policy", { text: lines.join("\n") });
       setEditing(false);
       toast("goal saved");
     } catch (e) { toastError(e); }
@@ -124,14 +123,14 @@ function GoalStage({ board }: { board: BoardT }) {
   }
   return (
     <>
-      <Head title="Goal" actions={!editing && goalSet && <button className="btn" onClick={() => { setText(board.goal); setEditing(true); }}><Icon name="pen" /> edit</button>}>
+      <Head title="Goal" actions={!editing && goalSet && <button className="btn" onClick={() => { setText(board.goal); setEditing(true); }}>edit</button>}>
         What the model should get better at. Every score on this board is measured against it.
       </Head>
       {!goalSet && !editing && (
         <div className="card card-pad" style={{ display: "grid", gap: 10 }}>
           <div className="muted">No goal written down yet. One sentence is enough: what should the model do better, and for whom?</div>
           <div className="row">
-            <button className="btn primary" onClick={() => { setText(""); setEditing(true); }}><Icon name="pen" /> write it</button>
+            <button className="btn primary" onClick={() => { setText(""); setEditing(true); }}>write it</button>
             <Ask text="Write my goal into the Trainfile from what we've discussed, in my words. One sentence.">let the agent write it from our conversation</Ask>
           </div>
         </div>
@@ -279,7 +278,7 @@ function BaselineStage({ board }: { board: BoardT }) {
     <>
       <Head title="Baseline" actions={<>
         <Ask text={`Measure a baseline on ${board.dataset}: the base model ${base} and one strong frontier model, on the held-out rows.`}>ask the agent</Ask>
-        <button className="btn primary" onClick={() => setRun(true)}><Icon name="play" /> evaluate a model</button></>}>
+        <button className="btn primary" onClick={() => setRun(true)}>evaluate a model</button></>}>
         The number to beat. Models scored on held-out rows that no model ever trains on.
       </Head>
       {board.scoreboard.length ? <Scoreboard rows={board.scoreboard} dataset={board.dataset} /> : (
@@ -335,7 +334,7 @@ function TrainStage({ board }: { board: BoardT }) {
   const ds = board.dataset;
   return (
     <>
-      <Head title="Train" actions={<Ask primary text={`Train ${board.policy.base_model} on ${ds}. Propose it with the cost first.`}><Icon name="spark" /> train on {ds}</Ask>}>
+      <Head title="Train" actions={<Ask primary text={`Train ${board.policy.base_model} on ${ds}. Propose it with the cost first.`}>train on {ds}</Ask>}>
         Fine-tune <span className="mono">{board.policy.base_model}</span> on <span className="mono">{ds}</span> with {board.policy.trainer}. The agent proposes each run with its cost; nothing uploads or spends until you approve.
       </Head>
       {board.training.length === 0 ? (

@@ -31,7 +31,7 @@ import functools
 import json
 import re
 import threading
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -43,13 +43,17 @@ BLOCKS = {
     "stats": ("items",),
     "bars": ("items",),
     "chart": ("series",),
+    "flow": ("steps",),
+    "funnel": ("items",),
     "table": ("columns", "rows"),
     "samples": ("items",),
     "list": ("items",),
     "callout": ("text",),
     "html": ("html",),
 }
-LISTS = {"stats": "items", "bars": "items", "table": "rows", "samples": "items", "list": "items", "chart": "series"}
+LISTS = {"stats": "items", "bars": "items", "table": "rows", "samples": "items", "list": "items", "chart": "series",
+         "flow": "steps", "funnel": "items"}
+
 MAX_HTML = 200_000
 BUILTIN = ("data_card", "eval_comparison")
 MAX_BYTES = 2_000_000
@@ -75,7 +79,7 @@ def _locked(fn):
 
 
 def _now() -> str:
-    return datetime.now(timezone.utc).isoformat(timespec="seconds")
+    return datetime.now(UTC).isoformat(timespec="seconds")
 
 
 def check_blocks(blocks: Any) -> list[dict[str, Any]]:
@@ -134,17 +138,30 @@ def _decision(d: Any) -> dict[str, Any] | None:
 @_locked
 def save(state: Path, *, kind: str, title: str, blocks: list[dict[str, Any]], summary: str = "",
          decision: dict[str, Any] | None = None, links: list[str] | None = None, id: str | None = None,
-         source: str = "agent", session_id: str | None = None) -> dict[str, Any]:
-    """Save a new artifact, or a new version of ``id``. Returns it."""
+         source: str = "agent", session_id: str | None = None, tab: str | None = None) -> dict[str, Any]:
+    """Save a new artifact, or a new version of ``id``. Returns it.
+
+    ``tab``: the chat tab the page belongs in (live, data, metrics, runs). A page with a tab shows inside
+    that tab, not as a tab of its own, and making the same kind again in the same chat and tab updates
+    it in place: one data page per run that keeps up, not a new page each time."""
     kind = (kind or "").strip()
     if not re.fullmatch(r"[a-z][a-z0-9_]{0,40}", kind):
         raise ArtifactError("kind is a short snake_case name (data_card, recipe_plan, run_page, ...)")
     if not title or not str(title).strip():
         raise ArtifactError("an artifact needs a title")
+    if tab is not None and tab not in TABS:
+        raise ArtifactError(f"tab is one of {', '.join(TABS)} (or leave it out for a page of its own)")
+    if tab and not id and session_id:
+        same = next((a for a in list_all(state) if a.get("session_id") == session_id and a.get("tab") == tab
+                     and a["kind"] == kind), None)
+        id = same["id"] if same else None
     aid = id or _new_id(state, kind)
     if not ID.match(aid):
         raise ArtifactError(f"bad artifact id {aid!r}")
     prev = latest(state, aid)
+    if prev and session_id and prev.get("session_id") and prev["session_id"] != session_id:
+        # another chat's page: this chat gets its own, never a new version of theirs (or their decision)
+        aid, prev = _new_id(state, kind), None
     if prev and prev["kind"] != kind:
         raise ArtifactError(f"{aid} is a {prev['kind']}, not a {kind}")
     known = {a["id"] for a in list_all(state)}
@@ -157,10 +174,30 @@ def save(state: Path, *, kind: str, title: str, blocks: list[dict[str, Any]], su
            "blocks": check_blocks(blocks), "decision": _decision(decision), "links": links}
     if session_id:
         art["session_id"] = session_id
+    if tab or (prev or {}).get("tab"):
+        art["tab"] = tab or prev["tab"]
     if len(json.dumps(art, default=str)) > MAX_BYTES:
         raise ArtifactError("artifact too large (2 MB): clip samples or tables")
     write_json(_root(state) / aid / f"v{art['version']}.json", art)
     return art
+
+
+TABS = ("live", "data", "metrics", "runs")
+"""The chat's own tabs a page can live in."""
+
+
+def delete_for_session(state: Path, session_id: str) -> int:
+    """Remove every page a chat made (all versions). Pages without a chat (the data card) stay."""
+    import shutil
+
+    gone = 0
+    with _LOCK:
+        for d in _root(state).iterdir() if _root(state).is_dir() else []:
+            a = latest(state, d.name)
+            if a and a.get("session_id") == session_id:
+                shutil.rmtree(d, ignore_errors=True)
+                gone += 1
+    return gone
 
 
 def _new_id(state: Path, kind: str) -> str:
@@ -203,7 +240,7 @@ def list_all(state: Path) -> list[dict[str, Any]]:
         a = latest(state, d.name)
         if a:
             out.append({k: a.get(k) for k in ("id", "kind", "title", "summary", "version", "created", "source",
-                                               "links")} | {"decision": a.get("decision")})
+                                               "links", "session_id", "tab")} | {"decision": a.get("decision")})
     return sorted(out, key=lambda a: a["created"] or "", reverse=True)
 
 
@@ -221,13 +258,45 @@ def decide(state: Path, aid: str, option: str, note: str = "", by: str = "person
     d = art.get("decision")
     if not d:
         raise ArtifactError(f"{aid} asks for no decision")
-    if option not in d["options"]:
+    if not option and str(note).strip():  # they answered in their own words instead of picking an option
+        option = IN_WORDS
+    elif option not in d["options"]:
         raise ArtifactError(f"choose one of: {', '.join(d['options'])}")
     if d.get("chosen"):
         raise ArtifactError(f"{aid} was already decided: {d['chosen']}")
     d.update(chosen=option, note=str(note)[:2000], by=by, at=_now())
     write_json(vs[-1], art)
     return art
+
+
+IN_WORDS = "Answered in their words"
+
+
+def answer_in_words(state: Path, session_id: str, text: str) -> list[str]:
+    """A message typed in the chat while this chat's pages wait on a decision is the answer to them: close
+    each as answered in their words (no option, so nothing is approved), so none stays open as a question
+    nobody can answer any more."""
+    if _a_question(text):  # "how's it going?" asks something; it answers nothing
+        return []
+    open_ = [a for a in list_all(state) if a.get("session_id") == session_id
+             and (a.get("decision") or {}) and not a["decision"].get("chosen")]
+    if not open_:
+        return []
+    newest = max(open_, key=lambda a: (a.get("created") or "", a["id"]))
+    try:
+        decide(state, newest["id"], "", text)  # the page on screen now; older ones stay for the agent to settle
+    except ArtifactError:
+        return []
+    return [newest["id"]]
+
+
+_ASKS = re.compile(r"^\s*(how|what|why|when|where|which|who|is|are|was|were|can|could|did|does|do|will|any|status)\b",
+                   re.I)
+
+
+def _a_question(text: str) -> bool:
+    t = (text or "").strip()
+    return not t or t.endswith("?") or bool(_ASKS.match(t))
 
 
 def approval(art: dict[str, Any]) -> dict[str, Any] | None:
@@ -265,47 +334,24 @@ def data_card(state: Path, *, id: str = "data-card") -> dict[str, Any]:
     coding = [r for r in index if r.get("edits")]
     ends = [(e.get("meta") or {}).get("outcome") or {} for e in examples]
     well = sum(1 for o in ends if o.get("ended_well", True))
-    lengths = sorted(len(json.dumps(e.get("messages", []))) // 4 for e in examples)
-    tool_names = Counter(c["function"]["name"] for e in examples for m in e.get("messages", [])
-                         if m.get("tool_calls") for c in m["tool_calls"])
     by_agent = Counter(r["agent"] for r in index)
     # one row per repo by name: several checkouts or worktrees of one repo are the same repo
-    by_repo = Counter(Path(r["repo"]).name if r.get("repo") else "(no repo)" for r in coding)
-    why = Counter(k for o in ends for k, bad in (("pushback after", o.get("pushback")),
-                                                 ("stopped", o.get("interrupted")),
-                                                 ("check failing at the end", o.get("checks") is False)) if bad)
+    by_repo = Counter(Path(r["repo"]).name if r.get("repo") else "not in a repo (ops, research, scripts)" for r in coding)
     mom = Counter(m.get("kind") for m in moments)
-    pct = lambda q: lengths[min(len(lengths) - 1, int(len(lengths) * q))] if lengths else 0  # noqa: E731
-    top = max(by_agent.values()) if by_agent else 1
+    tasks = heldout = 0
+    try:
+        from .tasks import HeldoutStore, Store
+        tasks, heldout = len(Store(state).ids()), len(HeldoutStore(state).ids())
+    except Exception:  # noqa: BLE001 - no task store yet
+        pass
     blocks: list[dict[str, Any]] = [
         {"type": "stats", "items": [
-            {"label": "work sessions", "value": len(index), "note": f"from {len(by_agent)} agent(s)"},
-            {"label": "changed code", "value": len(coding), "note": f"in {len([r for r in by_repo if r != '(no repo)'])} repos"},
-            {"label": "requests to train on", "value": well, "tone": "good",
-             "note": f"of {len(examples)}: the ones that ended well"},
-            {"label": "tokens per request", "value": f"{pct(0.5):,}", "note": f"median; 90% under {pct(0.9):,}"}]},
-        *([{"type": "callout", "tone": "warn", "title": f"{by_repo['(no repo)']} of {len(coding)} sessions that "
-                                                         "changed code have no repo",
-            "text": "Their changes cannot be checked against a commit, so they can teach the model but cannot "
-                    "become test tasks."}] if by_repo.get("(no repo)", 0) * 3 >= max(len(coding), 1) else []),
-        {"type": "bars", "title": "Where the sessions came from",
-         "items": [{"label": AGENTS.get(a, a), "value": n, "max": top} for a, n in by_agent.most_common()]},
-        {"type": "bars", "title": "Repos with code changes (sessions)",
-         "items": [{"label": r, "value": n, "max": max(by_repo.values())}
-                   for r, n in by_repo.most_common(12)]},
-        {"type": "bars", "title": "Requests left out, and why",
-         "items": [{"label": k, "value": n, "max": max(len(examples), 1)} for k, n in why.most_common()]
-         or [{"label": "none left out", "value": 0, "max": 1}]},
-        {"type": "bars", "title": "What the model learns to do (tool calls)",
-         "items": [{"label": k, "value": n, "max": max(tool_names.values())} for k, n in tool_names.most_common()]},
-        {"type": "bars", "title": "Worth a closer look (moments)",
-         "items": [{"label": MOMENTS.get(k, k), "value": n, "max": max(mom.values())} for k, n in mom.most_common()]
-         or [{"label": "none found", "value": 0, "max": 1}]},
-        {"type": "text", "text": "**How it is cleaned.** Credentials are scrubbed. Commands are written from the repo "
-                                 "root and your home folder as `~`, so the model does not learn this machine's "
-                                 "folders. Only the agent's turns are trained; your prompts and tool output are "
-                                 "context. A request is trained when it changed code and ended well: no pushback "
-                                 "after it, not stopped, no check failing at the end."},
+            {"label": "sessions read", "value": len(index),
+             "note": ", ".join(f"{n} {AGENTS.get(a, a)}" for a, n in by_agent.most_common())},
+            {"label": "requests to learn from", "value": well, "tone": "good", "note": f"of {len(examples)}; the rest ended badly"},
+            {"label": "tasks to test on", "value": tasks + heldout, "note": f"{heldout} kept back for the final score"}]},
+        {"type": "bars", "title": "Where the work happened",
+         "items": [{"label": r, "value": n, "max": max(by_repo.values())} for r, n in by_repo.most_common(6)]},
     ]
     themes = []
     try:
@@ -313,25 +359,19 @@ def data_card(state: Path, *, id: str = "data-card") -> dict[str, Any]:
     except (OSError, ValueError):
         pass
     if themes:
-        blocks.append({"type": "table", "title": "What went wrong, read from the moments",
-                       "columns": ["theme", "sessions", "training fixes it?", "the fix", "moments cited"],
-                       "rows": [[t.get("name", ""), t.get("sessions", t.get("count", "")),
-                                 "yes" + (" (chosen)" if t.get("chosen") else "") if t.get("trainable", True)
-                                 else "no: a rule", str(t.get("fix", ""))[:200],
-                                 len(t.get("evidence") or [])] for t in themes]})
-    sample = next((e for e in examples if ((e.get("meta") or {}).get("outcome") or {}).get("ended_well", True)), None)
-    if sample:
-        msgs = sample["messages"]
-        user = next((m["content"] for m in msgs if m["role"] == "user"), "")
-        calls = [c["function"] for m in msgs if m.get("tool_calls") for c in m["tool_calls"]]
-        steps = "\n".join(f"{c['name']} {_short(c['arguments'])}" for c in calls[:12])
-        blocks.append({"type": "samples", "items": [{"title": "One training example", "left_label": "your request",
-                                                     "left": user[:1500], "right_label": "what the model learns to do",
-                                                     "right": steps[:3000]}]})
+        blocks.append({"type": "bars", "title": "What went wrong (sessions)", "items": [
+            {"label": t.get("name", ""), "value": t.get("sessions", t.get("count", 0)) or 0,
+             "tone": "info" if t.get("trainable", True) else "warn",
+             "note": "" if t.get("trainable", True) else " (a setting fixes it)"} for t in themes]})
+    elif mom:
+        blocks.append({"type": "bars", "title": "Worth a closer look",
+                       "items": [{"label": MOMENTS.get(k, k), "value": n, "max": max(mom.values())} for k, n in mom.most_common(5)]})
+    if heldout and heldout < 50:
+        blocks.append({"type": "callout", "tone": "warn", "title": f"{heldout} test tasks is too few",
+                       "text": "One task more or less right is luck at this size. Mine more before trusting a score."})
     return save(state, kind="data_card", id=id, source="opentrain",
-                title=f"Your coding data: {well} requests to train on",
-                summary=f"{len(index)} sessions from {', '.join(AGENTS.get(a, a) for a in by_agent)}; "
-                        f"{len(coding)} changed code; {well} of {len(examples)} requests ended well and are trained.",
+                title=f"Your coding data: {well} requests to learn from",
+                summary=f"{len(index)} sessions read; {well} requests to learn from; {tasks + heldout} tasks to test on.",
                 blocks=blocks)
 
 
@@ -385,6 +425,12 @@ def eval_comparison(state: Path, *, before: str = "base", after: str, id: str | 
                                  "models' answers never reach the agent that writes training data, so these scores "
                                  "cannot be trained on. Only pass, fail and time leave the evaluator."},
     ]
+    ta = [a[t].get("tokens") for t in both if a[t].get("tokens")]
+    tb = [b[t].get("tokens") for t in both if b[t].get("tokens")]
+    if ta and tb:  # the other half of "better": the same work in fewer tokens
+        ma, mb = sum(ta) / len(ta), sum(tb) / len(tb)
+        blocks[0]["items"].append({"label": "tokens per task", "value": f"{mb:,.0f}",
+                                   "note": f"{before}: {ma:,.0f} ({(mb - ma) / ma:+.0%})"})
     tone = {"better": "good", "worse": "bad"}.get(verdict, "warn")
     say = {"better": f"{after} passes {len(fixed)} more held-out task(s) and breaks none.",
            "worse": f"{after} passes fewer held-out tasks than {before}.",

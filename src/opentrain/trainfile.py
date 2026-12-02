@@ -30,19 +30,47 @@ PERIODS = {"run": None, "day": 1, "week": 7, "month": 30}
 
 KEYS = ("goal", "budget", "promote", "runtime", "trainer", "base model", "data", "watch", "serve", "heldout",
         "eval cap", "provider")
+NAMES = {"sealed": "heldout", "scores per run": "eval cap"}
+"""Plain names a person writes, for settings whose internal names are older: both are accepted."""
+SHOWN = {v: k for k, v in NAMES.items()}
 
-DEFAULT = """\
-# Trainfile: what OpenTrain may do on your behalf. The server enforces every line.
-# goal: say in plain words what the model should get better at.
-goal         better than the current model on my held-out examples
-budget       $20 a week, model tokens and compute together
-promote      beats current on held-out, no task regresses
-trainer      tinker
-base model   Qwen/Qwen3-8B
-data         local until I approve
-heldout      30%
-eval cap     8 per run
+EXPLAIN = {
+    "goal": "Only for `opentrain train` on the command line: speed, fix or cost. In the app each chat has its own goal.",
+    "budget": "The most OpenTrain may spend, GPU time and model calls together. It stops at this line.",
+    "base model": "The open model that gets trained.",
+    "trainer": "Where training and serving run: modal, runpod, tinker or fireworks.",
+    "heldout": "Share of your tasks kept sealed: used only to score models, never trained on.",
+    "eval cap": "How many times one chat may score a model on the sealed tasks (so nothing is tuned to them).",
+    "promote": "When a trained model may replace the current one.",
+    "data": "Whether your data may leave this machine.",
+    "runtime": "What runs the coding agent during attempts: claude, codex or direct.",
+    "provider": "For the direct runtime: an OpenAI-compatible URL or a named provider.",
+    "serve": "Where a trained version answers.",
+    "watch": "Start a run by itself when this happens.",
+}
+ORDER = ("goal", "budget", "base model", "trainer", "heldout", "eval cap", "promote", "data", "runtime",
+         "provider", "serve", "watch")
+
+HEAD = """\
+# What OpenTrain may do for you in this project. Change it here or in Settings in the app.
+# Every line is a rule the server keeps, not a suggestion.
 """
+
+
+def render(raw: dict[str, str]) -> str:
+    """The Trainfile for these settings, each line under one sentence that says what it means."""
+    out = [HEAD]
+    for key in sorted(raw, key=lambda k: ORDER.index(k) if k in ORDER else len(ORDER)):
+        name, value = SHOWN.get(key, key), raw[key]
+        if key == "eval cap":
+            value = re.sub(r"\s*(requests?\s+)?per run$", "", value)
+        out.append(f"# {EXPLAIN.get(key, '')}\n{name:<15} {value}\n")
+    return "\n".join(out)
+
+
+DEFAULT = render({"budget": "$20 a week",
+                  "base model": "Qwen/Qwen3-8B", "trainer": "tinker", "heldout": "30%", "eval cap": "8",
+                  "promote": "beats current on held-out, no task regresses", "data": "local until I approve"})
 
 
 def ready_trainer() -> str:
@@ -63,7 +91,7 @@ def ready_trainer() -> str:
 
 def default_text() -> str:
     """``DEFAULT`` with the trainer that can run here."""
-    return DEFAULT.replace("trainer      tinker", f"trainer      {ready_trainer()}")
+    return re.sub(r"(?m)^(trainer\s+)tinker$", lambda m: m.group(1) + ready_trainer(), DEFAULT)
 
 
 class TrainfileError(ValueError):
@@ -144,7 +172,7 @@ def _watch(text: str) -> Watch:
 
 def _split(line: str) -> tuple[str, str]:
     low = line.lower()
-    for key in sorted(KEYS, key=len, reverse=True):
+    for key in sorted((*KEYS, *NAMES), key=len, reverse=True):
         if low.startswith(key) and (len(line) == len(key) or line[len(key)].isspace()):
             return key, line[len(key):].strip()
     parts = re.split(r"\s{2,}|\t", line, maxsplit=1)
@@ -160,10 +188,12 @@ def parse(text: str, path: str | None = None) -> Trainfile:
         if not line:
             continue
         key, value = _split(line)
+        key = NAMES.get(key, key)
         if key not in KEYS:
-            raise TrainfileError(f"line {n}: unknown setting {key!r}. Known: {', '.join(KEYS)}")
+            raise TrainfileError(f"line {n}: unknown setting {key!r}. Known: "
+                                 f"{', '.join(SHOWN.get(k, k) for k in KEYS)}")
         if key in raw:
-            raise TrainfileError(f"line {n}: {key!r} is set twice")
+            raise TrainfileError(f"line {n}: {SHOWN.get(key, key)!r} is set twice")
         raw[key] = value
 
     kw: dict = {"raw": raw, "path": path}
@@ -190,15 +220,15 @@ def parse(text: str, path: str | None = None) -> Trainfile:
     if "heldout" in raw:
         m = re.match(r"(\d+(?:\.\d+)?)\s*%?", raw["heldout"])
         if not m:
-            raise TrainfileError("heldout must be a percentage, like 30%")
+            raise TrainfileError("sealed must be a percentage, like 30%")
         frac = float(m.group(1)) / (100 if float(m.group(1)) > 1 else 1)
         if not 0 < frac < 1:
-            raise TrainfileError("heldout must be between 0% and 100%")
+            raise TrainfileError("sealed must be between 0% and 100%")
         kw["heldout_fraction"] = frac
     if "eval cap" in raw:
         m = re.match(r"(\d+)", raw["eval cap"])
         if not m or int(m.group(1)) < 1:
-            raise TrainfileError("eval cap must be a positive number of requests per run")
+            raise TrainfileError("scores per run must be a positive number")
         kw["eval_cap"] = int(m.group(1))
     if "watch" in raw:
         kw["watch"] = _watch(raw["watch"])
@@ -227,25 +257,81 @@ def load(path: Path | None = None) -> Trainfile:
 
 
 def set_value(directory: Path, key: str, value: str) -> Path:
-    """Set one line of the project's Trainfile (writing the defaults first if there is none).
+    """Set one setting of the project's Trainfile (writing the defaults first if there is none).
 
-    The other lines, comments and alignment are kept; the result must still parse.
+    The file is written back in the explained layout (one sentence above each line), so a file from an
+    older version comes out readable; the result must still parse.
     """
+    key = NAMES.get(key, key)
     if key not in KEYS:
         raise TrainfileError(f"unknown setting {key!r}")
+    return set_values(directory, {key: value})
+
+
+OLD_HEAD = "# Trainfile: what OpenTrain may do on your behalf."
+"""How files written by earlier versions start: those come back in the explained layout."""
+
+
+def set_values(directory: Path, values: dict[str, str]) -> Path:
+    """Set several settings at once (an empty value removes an optional one).
+
+    A new file, or one still in an earlier version's stock layout, is written in the explained layout
+    (one sentence above each line). A file the person has shaped keeps its comments and order: only
+    the lines that change are rewritten, and a new setting is added at the end with its sentence.
+    """
     path = find(Path(directory)) or Path(directory) / "Trainfile"
     text = path.read_text() if path.exists() else default_text()
-    lines, done = text.splitlines(), False
-    for i, line in enumerate(lines):
-        stripped = line.strip()
-        if stripped and not stripped.startswith("#"):
-            k, _ = _split(stripped.split(" #", 1)[0])
-            if k == key:
-                lines[i] = f"{key:<12} {value}"
-                done = True
-    if not done:
-        lines.append(f"{key:<12} {value}")
-    new = "\n".join(lines) + "\n"
+    raw = dict(parse(text, str(path)).raw)
+    clean: dict[str, str | None] = {}
+    for key, value in values.items():
+        key = NAMES.get(key, key)
+        if key not in KEYS:
+            raise TrainfileError(f"unknown setting {key!r}")
+        v = str(value).strip()
+        if not v and key in ("budget", "trainer", "base model"):
+            raise TrainfileError(f"{SHOWN.get(key, key)} cannot be empty")
+        clean[key] = v or None
+    if not path.exists() or text.startswith(OLD_HEAD) or text.startswith(HEAD.splitlines()[0]) and _stock(text):
+        if text.startswith(OLD_HEAD) and "goal" not in clean:
+            raw.pop("goal", None)  # the old project-wide goal: in the app each chat has its own
+        for key, v in clean.items():
+            if v is None:
+                raw.pop(key, None)
+            else:
+                raw[key] = v
+        new = render(raw)
+    else:
+        lines = text.splitlines()
+        for key, v in clean.items():
+            at = next((i for i, line in enumerate(lines) if line.strip() and not line.lstrip().startswith("#")
+                       and NAMES.get(_split(line.split(" #", 1)[0].strip())[0], _split(line.split(" #", 1)[0].strip())[0]) == key), None)
+            if v is None:
+                if at is not None:
+                    del lines[at]
+                    if at and lines[at - 1].strip() in _ours():  # its sentence, and the gap above it
+                        del lines[at - 1]
+                        if at - 1 and not lines[at - 2].strip():
+                            del lines[at - 2]
+            elif at is not None:
+                lines[at] = f"{SHOWN.get(key, key):<15} {v}"
+            else:
+                lines += ["", f"# {EXPLAIN.get(key, '')}", f"{SHOWN.get(key, key):<15} {v}"]
+        new = "\n".join(lines) + "\n"
     parse(new, str(path))
     path.write_text(new)
     return path
+
+
+FORMER = ("What the model should get better at, in your words.",)
+"""Sentences earlier versions wrote above a line."""
+
+
+def _ours() -> set[str]:
+    return ({line.strip() for line in HEAD.splitlines()} | {f"# {e}" for e in EXPLAIN.values()}
+            | {f"# {e}" for e in FORMER})
+
+
+def _stock(text: str) -> bool:
+    """Every comment in the file is one OpenTrain wrote (so rewriting it loses nothing of the person's)."""
+    ours = _ours()
+    return all(line.strip() in ours for line in text.splitlines() if line.lstrip().startswith("#"))

@@ -76,6 +76,22 @@ def _safe_prompt(prompt: str) -> str:
     return " " + prompt if prompt.startswith("-") else prompt
 
 
+RUNNING: set[subprocess.Popen] = set()
+"""Headless CLI runs in flight (Claude or Codex solving a task), so a cancelled job can stop them."""
+
+
+def stop_running() -> int:
+    """Stop every headless run in flight (a sampling job was cancelled). Returns how many."""
+    n = 0
+    for proc in list(RUNNING):
+        try:
+            os.killpg(proc.pid, signal.SIGTERM)
+            n += 1
+        except (ProcessLookupError, PermissionError):
+            pass
+    return n
+
+
 def _codex_mcp_overrides(mcp_config: Path) -> list[str]:
     """Codex has no --mcp-config; the same servers go in as ``-c mcp_servers.<name>.<key>=<toml>`` overrides."""
     servers = json.loads(Path(mcp_config).read_text()).get("mcpServers", {})
@@ -222,12 +238,15 @@ def run_headless(argv: list[str], cwd: Path, timeout: float) -> HeadlessResult:
         return HeadlessResult("", None, 0, None, error=f"{argv[0]} is not installed or not on PATH",
                               seconds=round(time.monotonic() - start, 3))
     timed_out = False
+    RUNNING.add(proc)
     try:
         out, err = proc.communicate(timeout=timeout)
     except subprocess.TimeoutExpired:
         os.killpg(proc.pid, signal.SIGKILL)
         out, err = proc.communicate()
         timed_out = True
+    finally:
+        RUNNING.discard(proc)
     res = parse_events((out or "").splitlines())
     res.seconds = round(time.monotonic() - start, 3)
     res.exit_code = None if timed_out else proc.returncode

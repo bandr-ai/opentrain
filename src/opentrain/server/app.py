@@ -19,8 +19,9 @@ import hmac
 import json
 import secrets
 import time
+from collections.abc import Awaitable, Callable
 from pathlib import Path
-from typing import Any, Awaitable, Callable
+from typing import Any
 
 from aiohttp import web
 
@@ -30,7 +31,8 @@ from ..core.project import Project, default_directory
 Attacher = Callable[["Hub", Project], None]
 QUEUE_SIZE = 4096
 HEARTBEAT = 15.0
-PAIR_TTL = 300.0
+PAIR_TTL = 24 * 3600.0
+"""A sign-in link works once, within a day (links are only needed when the server is shared)."""
 COOKIE = "opentrain_session"
 COOKIE_TTL = 30 * 24 * 3600
 LOCAL_HOSTS = {"127.0.0.1", "localhost", "[::1]", "::1"}
@@ -88,7 +90,7 @@ class Hub:
                 if name != "hub" and hasattr(svc, "close"):
                     try:
                         svc.close()
-                    except Exception:
+                    except Exception:  # noqa: BLE001 - closing a project is best effort
                         pass
             p.store.close()
 
@@ -162,8 +164,35 @@ class Auth:
 
 
 def _directory(request: web.Request) -> str | None:
-    return (request.query.get("directory") or request.headers.get("x-opentrain-directory")
+    """The project the request is for. The header is URL-encoded by the web app (a raw non-ASCII path
+    cannot be sent as a header), so it is decoded here; a plain ASCII path decodes to itself."""
+    import urllib.parse
+
+    header = request.headers.get("x-opentrain-directory")
+    return (request.query.get("directory") or (urllib.parse.unquote(header) if header else None)
             or request.cookies.get("opentrain_dir"))
+
+
+def sign_in_required(app: web.Application) -> bool:
+    """Sign-in is needed when the server can be reached from other machines, or when asked for
+    (``OPENTRAIN_SIGN_IN=1``, for a shared computer). On this machine alone it is not: what keeps other
+    websites out is the host check, the cross-site check and JSON-only writes, not a cookie."""
+    import os
+
+    return not app[LOCAL_ONLY] or os.environ.get("OPENTRAIN_SIGN_IN", "") not in ("", "0")
+
+
+def cross_site(request: web.Request) -> bool:
+    """A request a page on another site made from the person's browser."""
+    import urllib.parse
+
+    if request.headers.get("Sec-Fetch-Site") == "cross-site":
+        return True
+    origin = request.headers.get("Origin")
+    if not origin or origin == "null":
+        return bool(origin)
+    host = urllib.parse.urlsplit(origin).hostname or ""
+    return host not in {h.strip("[]") for h in LOCAL_HOSTS}
 
 
 def project_of(request: web.Request) -> Project:
@@ -195,8 +224,11 @@ async def guard(request: web.Request, handler: Callable[[web.Request], Awaitable
     open_paths = (request.path.startswith(("/auth/connect/", "/assets/"))
                   or request.path in ("/", "/favicon.ico", "/app.js", "/app.css"))
     auth: Auth = app[AUTH]
-    if not open_paths and not (auth.basic_ok(request.headers.get("Authorization"))
-                               or auth.token_ok(request.cookies.get(COOKIE))):
+    if app[LOCAL_ONLY] and cross_site(request):  # a page on another site, using the person's browser
+        return ok({"error": {"type": "forbidden", "message": "requests from other websites are not allowed"}}, 403)
+    given = request.headers.get("Authorization")
+    signed_in = auth.basic_ok(given) or auth.token_ok(request.cookies.get(COOKIE))
+    if not open_paths and not signed_in and (given or sign_in_required(app)):
         return ok({"error": {"type": "unauthorized", "message": "missing or wrong credentials"}}, 401)
     if request.method in ("POST", "PUT", "PATCH", "DELETE") and request.can_read_body \
             and not request.content_type.startswith("application/json"):
@@ -226,7 +258,7 @@ routes = web.RouteTableDef()
 @routes.get("/api/health")
 async def health(request: web.Request):
     return ok({"ok": True, "version": __version__, "pid": request.app[PID],
-               "projects": sorted(request.app[HUB].projects)})
+               "projects": sorted(request.app[HUB].projects), "sign_in": sign_in_required(request.app)})
 
 
 @routes.get("/api/project")
@@ -254,10 +286,12 @@ async def events(request: web.Request):
         while True:
             try:
                 ev = await asyncio.wait_for(q.get(), HEARTBEAT)
-            except asyncio.TimeoutError:
+            except TimeoutError:
                 if q not in hub.subscribers:
                     break
-                await resp.write(b": heartbeat\n\n")
+                # a named event, not an SSE comment: browsers hide comments from the page, and the app needs
+                # to see the stream is alive to notice a connection that died without closing
+                await send({"type": "server.heartbeat", "data": {}, "time": time.time()})
                 continue
             if ev is None:  # server shutting down
                 break
@@ -320,10 +354,15 @@ async def patch_session(request: web.Request):
 
 @routes.delete("/api/session/{sid}")
 async def delete_session(request: web.Request):
+    from ..runspace import forget_run
+
     p = project_of(request)
-    p.session(request.match_info["sid"])
-    p.store.delete("session", request.match_info["sid"])
-    return ok({"deleted": request.match_info["sid"]})
+    sid = request.match_info["sid"]
+    s = p.session(sid)
+    run_id = ((s or {}).get("metadata") or {}).get("run_id")
+    p.store.delete("session", sid)
+    gone = forget_run(p.state, run_id, sid)  # its pages and training-set drafts; shared data stays
+    return ok({"deleted": sid, **gone})
 
 
 @routes.get("/api/session/{sid}/message")
@@ -343,11 +382,45 @@ async def pair(request: web.Request):
 @routes.get("/auth/connect/{code}")
 async def connect(request: web.Request):
     auth: Auth = request.app[AUTH]
+    nxt = safe_next(request.query.get("next"))
     if not auth.redeem(request.match_info["code"]):
-        return web.Response(status=403, text="This link was already used or has expired. Run `opentrain web` again.")
-    resp = web.HTTPFound(request.query.get("next", "/"))
+        # A link opened twice (the browser opened it, then the person clicked it in the terminal) is
+        # fine when this browser is already signed in: go where the link was going.
+        if auth.token_ok(request.cookies.get(COOKIE)) or not sign_in_required(request.app):
+            raise web.HTTPFound(nxt)
+        return web.Response(status=403, content_type="text/html", text=SIGNED_OUT)
+    resp = web.HTTPFound(nxt)
     resp.set_cookie(COOKIE, auth.token(), max_age=COOKIE_TTL, httponly=True, samesite="Strict")
     raise resp
+
+
+def safe_next(value: str | None) -> str:
+    """Where a sign-in link may send the browser: a path on this server, never another site.
+
+    Browsers drop tabs and newlines inside URLs and read ``/\\`` as ``//``, so ``/\t/evil.com`` would
+    become ``//evil.com``: any whitespace or control character, any backslash, and anything that parses
+    with a scheme or a host is refused."""
+    import urllib.parse
+
+    if not value or not value.startswith("/"):
+        return "/"
+    parts = urllib.parse.urlsplit(value)
+    if parts.scheme or parts.netloc:
+        return "/"
+    for path in (parts.path, urllib.parse.unquote(parts.path)):  # the path decides where the browser goes
+        if path.startswith("//") or "\\" in path or any(ord(c) < 0x21 or ord(c) == 0x7F for c in path):
+            return "/"
+    if any(ord(c) < 0x20 or ord(c) == 0x7F for c in value):  # tabs and newlines anywhere are dropped by browsers
+        return "/"
+    return value
+
+SIGNED_OUT = """<!doctype html><meta charset="utf-8"><title>OpenTrain</title>
+<style>body{font:15px/1.5 system-ui,sans-serif;max-width:520px;margin:15vh auto;padding:0 16px;color:#17181b}
+code{background:#f2f2ef;padding:6px 10px;display:inline-block;font:14px ui-monospace,Menlo,monospace}
+@media(prefers-color-scheme:dark){body{background:#16181c;color:#e8e6e1}code{background:#1e2126}}</style>
+<h1 style="font:600 20px ui-monospace,Menlo,monospace">This sign-in link was already used</h1>
+<p>Run this in a terminal on the computer running OpenTrain. It opens a fresh one:</p>
+<p><code>opentrain web</code></p>"""
 
 
 def make_app(*, password: str, hub: Hub | None = None, local_only: bool = True,
@@ -367,6 +440,19 @@ def make_app(*, password: str, hub: Hub | None = None, local_only: bool = True,
 
     async def on_startup(app: web.Application) -> None:
         app[HUB].loop = asyncio.get_running_loop()
+
+        async def bills() -> None:  # every 10 minutes: finished jobs' estimates become what the provider billed
+            from ..billing import reconcile
+
+            while True:
+                await asyncio.sleep(600)
+                for project in list(app[HUB].projects.values()):
+                    try:
+                        await asyncio.to_thread(reconcile, project)
+                    except Exception:  # noqa: BLE001 - billing is best effort, never the server's problem
+                        app.logger.exception("billing reconcile failed")
+
+        app[HUB].bills = asyncio.get_running_loop().create_task(bills())
 
     async def on_shutdown(app: web.Application) -> None:
         for q in list(app[HUB].subscribers):  # end every open event stream

@@ -8,6 +8,34 @@ description: How to make an artifact page that someone can decide from in a minu
 An artifact is a page the person decides from. They open it, read the top, glance at the
 evidence and click one option. Make every page for that minute.
 
+## Where a page goes
+
+A chat is one run, and its panel has four tabs that are always there. Put each page in the one it
+belongs to (`tab`), and keep it current: making the same kind again in the same chat updates that page
+in place, so a run has one data page that keeps up, not a new page per step.
+
+- `live`: the run's story for someone arriving now: the goal, what was tried, what was found, what
+  happens next. Lead with the finding, not the activity.
+- `data`: the data recipe in pictures: where examples come from (a `funnel`), what was held back and
+  why (`bars`), a few examples side by side (`samples`), how big they are.
+- `metrics`: did it work: the scores against the base on the same sealed tasks (`chart` bar), where
+  it got better and worse (`table`), how many tokens and seconds it takes.
+- `runs`: the training recipe and its compute: method and settings (`stats`), the curves (`chart`
+  line), cost against the estimate.
+
+The tabs already show the live numbers (tasks, attempts, scores, jobs, costs). A page adds what they
+cannot: the comparison, the reading of the numbers, the decision. A page without a tab opens as a tab
+of its own; that is for the rare page that fits none of the four.
+
+## Pictures, not prose
+
+The page explains with pictures; words mostly label them. A plan is a `flow` (one box per step, with
+its cost and time). Counts that narrow (sessions, then requests, then tasks) are a `funnel`.
+Comparisons are `bars` or a `chart`. Before writing a paragraph, ask whether a picture would say it
+better, and draw that instead. Usually that means a summary of a sentence or two, one or two pictures
+and a short line of text. It is your call: some pages need more words (a caveat that changes the
+decision, a step that needs explaining), and then write them, plainly and short.
+
 ## Order of the page
 
 1. **Title**: what it is, in their words. "Qwen3.5-0.8B on your 6 held-out tasks", not
@@ -27,7 +55,13 @@ The decision goes in `decision`, not in the page: the app shows it as buttons un
 
 ## Blocks
 
-- `text`: short paragraphs. `**bold**`, `` `code` `` and `[links](https://...)` work.
+- `flow`: `steps: [{label, note?, cost?, time?, state?}]`, one box per step in order; `state` is
+  `done`, `running`, `todo` or `skip`. Labels are a few words ("Score the base"), notes one short
+  line, `cost` and `time` the step's own ("~$0.40", "15 min").
+- `funnel`: `items: [{label, value, note?}]`, largest first, each a subset of the one above
+  (sessions read → changed code → requests to learn from → tasks). A zero shows red.
+- `text`: one or two short sentences, only what no picture can show. `**bold**`, `` `code` `` and
+  `[links](https://...)` work.
 - `stats`: `items: [{label, value, note?, tone?}]`. Labels are a few words. Values are the
   number itself ("31%", "$0.42", "1,206"), not a sentence.
 - `bars`: `items: [{label, value, max?, note?, tone?}]` for a ranked count (repos, tool calls,

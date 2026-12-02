@@ -180,6 +180,7 @@ def dataset_add(ctx: ToolContext, name: str, rows: list[dict[str, Any]], descrip
 
 def dataset_edit(ctx: ToolContext, name: str, description: str | None = None, system: str | None = None,
                  grader: dict[str, Any] | None = None, remove_ids: list[str] | None = None,
+                 inference: dict[str, Any] | None = None,
                  label: dict[str, str] | None = None) -> Any:
     from ...graders import check, describe
 
@@ -190,6 +191,11 @@ def dataset_edit(ctx: ToolContext, name: str, description: str | None = None, sy
         _err(check)(grader, ctx.project.directory)
         _err(ds.update_meta)(name, grader=grader)
         out["grader"] = describe(grader)
+    if inference is not None:  # how every model answers this dataset in evals: {thinking, max_tokens}
+        clean = {"thinking": bool(inference.get("thinking", False)),
+                 "max_tokens": max(64, min(int(inference.get("max_tokens") or 2048), 32768))}
+        _err(ds.update_meta)(name, inference=clean)
+        out["inference"] = clean
     if description is not None or system is not None:
         _err(ds.update_meta)(name, description=description, system=system)
     if remove_ids:
@@ -343,9 +349,14 @@ def model_try(ctx: ToolContext, model: str, prompt: str, system: str | None = No
 
     msgs = ([{"role": "system", "content": system}] if system else []) + [{"role": "user", "content": prompt}]
     try:
-        c = complete(model, msgs, state=ctx.project.state)
+        # a quick check: a model we host gets two minutes to start, not the half hour a job may wait
+        c = complete(model, msgs, state=ctx.project.state, ready_timeout=120)
     except CompletionError as exc:
-        raise ToolError(str(exc)) from None
+        msg = str(exc)
+        if "did not come up" in msg:
+            msg += (" (gave it 2 minutes: a cold start of a big model can take 10 or more. Jobs that use it wait as "
+                    "long as it takes, so starting the job is fine; or try again in a few minutes.)")
+        raise ToolError(msg) from None
     _charge(ctx, c.cost, f"try {model}")
     return {"model": model, "answer": c.text, "seconds": round(c.seconds, 2), "cost_usd": round(c.cost, 5)}
 
@@ -355,16 +366,19 @@ def model_try(ctx: ToolContext, model: str, prompt: str, system: str | None = No
 
 def build_training_set(ctx: ToolContext, name: str) -> dict[str, Any]:
     from ...evals import contamination
+    from ...runspace import training_set
+    from .train import _server
 
     state = ctx.project.state
-    out = state / "data" / "train.jsonl"
+    out, mpath = training_set(state, _server(ctx).run.run_id)  # this chat's own training set
+    out.parent.mkdir(parents=True, exist_ok=True)
     manifest = _err(_ds(ctx).training_file)(name, out)
     leaks = contamination(state, name, out)
     if leaks:
         out.unlink(missing_ok=True)
         raise ToolError(f"{len(leaks)} held-out rows overlap the training rows (ids: "
                         f"{', '.join(x['id'] for x in leaks[:10])}); remove the duplicates with dataset_edit")
-    (state / "data" / "manifest.json").write_text(json.dumps(manifest, indent=1))
+    mpath.write_text(json.dumps(manifest, indent=1))
     return manifest
 
 
@@ -381,6 +395,9 @@ async def dataset_train(ctx: ToolContext, name: str, epochs: int | None = None, 
     extra = {**r["extra"], **(settings or {})}
     res = await job_start(ctx, epochs, lora_rank, learning_rate, r["method"], extra, r["batch_size"])
     jid = res.metadata.get("job_id")
+    from ..recipes import used
+
+    used(ctx.project, ctx.session_id, "data", {"dataset": name, "examples": manifest.get("examples")})
     if jid:
         ctx.project.store.update("job", jid, {"dataset": name, "title": f"{r['method']} on {name}",
                                               "method": r["method"],
@@ -557,10 +574,11 @@ def tools() -> list[Tool]:
             ["name", "rows"]), dataset_add),
         T("dataset_edit", "Change a dataset: description, system prompt, grader ({type: exact|contains|regex|json|"
           "number|judge|command|python, rubric, pattern, model, command, path, threshold}; python: a .py file "
-          "with reward(prompt, answer, reference) -> 0..1, which also runs inside RL), remove rows by id, or set reference "
-          "answers ({row_id: answer}).",
+          "with reward(prompt, answer, reference) -> 0..1, which also runs inside RL), remove rows by id, set reference "
+          "answers ({row_id: answer}), or set `inference` ({thinking: bool, max_tokens}): how every model answers "
+          "this dataset in evals, the same for the base and each trained version.",
           S({"name": {"type": "string"}, "description": {"type": "string"}, "system": {"type": "string"},
-             "grader": obj, "remove_ids": {"type": "array", "items": {"type": "string"}},
+             "grader": obj, "remove_ids": {"type": "array", "items": {"type": "string"}}, "inference": obj,
              "label": {"type": "object", "additionalProperties": {"type": "string"}}}, ["name"]),
           dataset_edit, permission=lambda a: []),
         T("dataset_label", "Job: write reference answers for training rows with a teacher model (distillation). "

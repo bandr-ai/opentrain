@@ -14,7 +14,7 @@ worktree and its exit code alone decides pass or fail.
 1. Pick the teacher. With a `provider` line in the Trainfile, the base model itself (training then
    sharpens what it can already do). Without one, the user's frontier CLI, restricted to Bash, Read,
    Write and Edit so every pass maps one-to-one onto the specialist's tools.
-2. `opentrain sample --n 4` (or the `sample_run` tool). Each attempt reserves its estimated cost
+2. `opentrain debug sample --n 4` (or the `sample_run` tool). Each attempt reserves its estimated cost
    against the budget first; a refused reservation stops sampling, and finished attempts are kept.
 3. Read the result: attempts, passes, tasks that never passed, tasks that always passed.
 

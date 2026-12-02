@@ -1,85 +1,83 @@
 ---
 name: goal/coding
-description: Make a small model that does the person's own coding work, from every coding agent's traces on their machine and the repos they worked in. The playbook for "train on my coding", "make me a small coding model", "fix what my agent keeps getting wrong".
+description: The playbook for "make my own coding model", "train on my coding", "build my own Claude Code", "Hack Hour", "my agent keeps doing X". Mine verified tasks from the person's own sessions and commits, score the base Qwen on the sealed ones, train it on their history, score it again on the same tasks, report.
 ---
 
 # goal/coding
 
-The person's own work is the data: their coding-agent traces (Claude Code, Codex, Cursor, opencode,
-Gemini CLI, Cline, Aider, pi, Copilot) and the repos those traces touched. The result is a small
-model, served on their own account, that does that work about as well as what they use today, for
-far less, with proof on tasks it never saw. Adapt every step to what you find; the order below is
-the usual one, not a script.
+The arc is the product: **tasks from their own work → the base model on the sealed tasks (low) → train
+on their history → the same sealed tasks again (higher)**. Every number comes from real tests on tasks
+from their own sessions and commits. Decide everything that is not theirs and keep going; say where you
+are in a line. Their one stop is the plan (step 4).
 
-## 1. Show them what they have (free, local)
+**Never run Claude or Codex on the tasks** unless the person asked for that in their own words. It costs
+no dollars but eats their Claude plan's limits, and it is not needed: their history already is the
+frontier at work (step 1 gives its number).
 
-`traces_scan`, then tell them in two lines what was found per agent ("587 Claude Code sessions,
-26 Codex"). `traces_import` reads and indexes them locally (credentials scrubbed; nothing is
-uploaded). Report: how many traces changed code, in which repos, how many training examples, how
-many moments where something went wrong. If almost nothing changed code, say so plainly: this
-machine has little coding history, and the repos' commit history (step 3) carries the work.
+## 1. Read the history (free, local)
+`status` (no Trainfile → `init`). `traces_scan`, then `traces_import`: one line with sessions, how many
+changed code, in how many repos. Its result also gives **how their agent did on this work, from their
+history** (requests that ended well, of those with a known end). That is the frontier reference for every
+comparison later: call it exactly that, never a measured score. If almost nothing changed code, say so:
+the repos' commits (step 2) carry the work.
 
-## 2. What went wrong, as evidence (skill data/diagnose)
+## 2. Mine tasks (free, local)
+`tasks_from_history` (every repo their sessions worked in; commits that changed code and tests, answer at
+most 100 lines) and `tasks_mine` (`include_repairable=true`, sessions that ended in a commit with tests),
+as jobs, one after the other. The tests decide every task: the reference passes, doing nothing fails.
+Judged tasks (no tests) are training only, never sealed. The sealed set is the newest ~30% of each
+repo's tasks. Do not pass `rewrite: true` unless they agreed to send commit diffs to Claude.
+One line: tasks per repo, how many sealed. Under ~15 sealed tasks the score is a rough read: mine more
+(`limit` higher, `max_lines` 150) before carrying on.
 
-The goal is their routine work, cheaper; do not ask them to pick what to fix from a menu. Read
-`moments` in batches, name the recurring themes in their words and sort each one: **trainable**
-(how the model does the work: does more than asked, wrong approach in their stack, long or vague
-reports) or **a rule, not training** (commit trailers, spending without asking, a setting, the
-environment: say the one-line rule or setting that fixes it; OpenTrain's approvals already gate
-spending). `themes_set`, then `data_card`: the themes show there with their evidence.
-Ask nothing about them. A trainable theme seen in 5+ sessions you read as real goes in:
-`themes_choose` it and say so in a line ("Also training against <theme>, seen in 8 sessions").
+Each attempt runs in a copy of the repo at the task's start with no git history, its own venv /
+node_modules linked in, on this machine as the person (say so if they ask how isolated it is).
 
-## 3. Tasks, and what checks them (skills cl/mine, data/history)
+While mining runs, read `moments` (skill data/diagnose): a trainable theme seen in 5+ sessions goes in
+(`themes_choose`, one line saying so). Rules that are not training (commit trailers, a setting) get a
+one-line fix, not a theme.
 
-The verifier is chosen per task, strongest first: the repo's tests; tests you write for the task
-(`task_add` accepts them only when the reference passes and doing nothing fails); a judge comparing
-the change with the real one, after the checks the work must not break (a build, a type check).
-- `tasks_mine` (`include_repairable=true`): tasks from traces that ended in a commit with tests.
-- `tasks_from_history` (verifier auto): tasks from the repos' own commits, each rewritten into the
-  request a person would type (free on their Claude login); the commit's tests check it when it
-  changed tests, a judge otherwise (pass `checks` such as the repo's type check or build).
-- Say how many tasks each kind of verifier checks; a judge is weaker proof than tests.
-- Check the split (`status`, `tasks_list`): the newest tasks are held out. Under ~10 held-out
-  tasks a pass-rate difference of one or two tasks is noise; mine more before claiming anything.
+## 3. The model and the recipes
+The student is a Qwen from `students`, by its exact id, unless they named another: Qwen3.8-27B (one H200
+on Modal, or Tinker), Qwen3.5-9B / 4B for a cheap first run. Pick the one `ready_on` a trainer they have
+connected and say why in a line; ask only what to connect when none is. `trainer_set`.
 
-## 4. Pick the student (`students`)
+`recipe_set`: data recipe (their sessions that ended well, the chosen themes, what is left out and why:
+the sealed tasks' files, sessions that did not end well), training recipe (SFT first, then a
+keep-what-passes round; base model; epochs, rank, learning rate and why).
 
-Pick only models `students` lists, by their exact ids; never a size or family it does not list.
+## 4. One plan, one go-ahead
+`plan_set`, one step per paid or long job with its estimate (`train_estimate`), in order:
+1. `sample_base` "Smoke test: base on 3 tasks" (cents; proves the model serves, the boxes build, the tests grade),
+2. `eval` "Score the base" (the number training has to beat),
+3. `train` "SFT",
+4. `sample_version` + `train` "Keep-what-passes round",
+5. `eval` "Score again".
+Add `rewrite` only if they agreed to it. No `sample_frontier` step unless they asked for Claude runs.
+After they approve, run every step without asking again.
 
-If they named a model, use it (one line if it is not on the list or you expect it to fall short, then
-the closest listed one). Otherwise pick yourself and say why in a line: the smallest one that is
-`ready_on` a trainer they have connected. Ask only when no trainer is connected, and then only what to
-connect. The tiers, cheapest first:
-- small: Inkling 2 Mini on Tinker (strongest coding per active parameter; Tinker key needed; a free
-  tier at 64K context as `thinkingmachines/Inkling-2-Mini:peft:65536:free`, good for a first run),
-  Qwen3.5-4B / 9B on Modal or RunPod (cheapest self-hosted; works with their GPU account today);
-- mid: Qwen3.8-27B (Tinker or one H200 on Modal), Qwen3.6-35B-A3B (3B active);
-- large: Inkling-Small on Tinker, when the small ones fall short.
-`trainer_set` with the pick. For a trainer that is not connected, say what to connect (Settings,
-`opentrain login runpod`, or a Tinker key).
+## 5. Run it
+- **Smoke test**: `sample_run` teacher `base`, n 1, 3 training tasks from different repos. If no attempt
+  edited a file, or all ended `out_of_tokens`/`model_error`, it is setup: `attempt_show` one, say the
+  cause and the fix, and stop. 0/3 with real edits is fine for an untrained base.
+- **Base score**: `eval_request` `version="base"`. Report pass rate, time and cost per task, next to the
+  history reference. If the base is already good enough, say so and stop.
+- **SFT**: `data_build` (traces auto, plus the themes), `job_start`. One line when it ends: steps, loss, cost.
+- **Keep-what-passes**: `sample_run` teacher = the SFT version (`v1`), n 4, training tasks; `data_build`
+  keeps the shortest pass per task; `job_start` again. Call it "a reinforcement round (keep what passes)",
+  not GRPO.
 
-## 5. One plan, one go-ahead
+## 6. Prove and report
+`eval_request` the trained version on the same sealed tasks, then `eval_comparison` (before = base).
+End with one line: base X% → yours Y% on N sealed tasks (your agent's record on this work: Z%), cost $C,
+and whether the gap is bigger than chance at this N. Show regressed tasks next to fixed ones.
+`version_propose` if they want it live; the gate decides.
 
-Before anything is paid for, one `recipe_plan` page covers the whole run: the baselines below, the
-teacher passes, training and the re-score, with the total cost and time, and its `approves` (spend,
-upload, job.start; cost_usd the total). After "Run it", do steps 5 to 7 without asking again.
+If it did not beat the base: say so plainly, then follow `research/after-failure` (it rules out a broken
+setup first, then brings back at most three ideas with their evidence; the person picks one). One change per run: more tasks, more
+keep-what-passes samples, the themes-only data, or a bigger student.
 
-Baselines (proof starts here): `eval_request` on the held-out tasks for: what they use today (the frontier baseline the gate
-measures; free on their Claude login) and `version="base"` (the untrained student). Report pass
-rate, median time and cost per task for each, and stop if the small base is already good enough.
-
-## 6. Data and training
-
-- `sample_run` (teacher frontier, n 2-4): the teacher's verified passes on training tasks.
-- `data_build` (traces auto, or themes): shortest verified teacher pass per task plus the imported
-  trace examples (left out automatically: anything on or after the held-out cutoff).
-- `train_estimate` (its cost goes in the plan's total); `job_start` once the plan is approved.
-
-## 7. Prove, ship, repeat
-
-`eval_request` the new version on the same held-out tasks; `version_propose`; report fixed and
-regressed tasks, and the chosen themes' tasks separately. Then the next step, one change per run:
-more tasks (newer sessions, more commits), more teacher passes per task, the themes-only data, or
-a bigger student. Rejection sampling on the student's own coding passes is not wired yet: do not
-promise it.
+## Never
+- Train on sealed tasks or read them. Never report a gain the sealed tasks did not show.
+- Run Claude or Codex on the tasks for a reference number.
+- Ask anything the steps above already decide.

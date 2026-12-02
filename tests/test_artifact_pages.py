@@ -5,7 +5,7 @@ import pytest
 from opentrain import artifact_page as ap
 from opentrain import artifacts as art
 
-TEXT = [{"type": "text", "text": "x"}]
+TEXT = [{"type": "text", "text": "x"}, {"type": "stats", "items": [{"label": "tasks", "value": 6}]}]
 
 
 def test_ticks_are_round_and_cover_the_range():

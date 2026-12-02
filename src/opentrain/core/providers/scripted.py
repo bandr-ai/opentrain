@@ -8,11 +8,12 @@ script runs out it answers "done".
 from __future__ import annotations
 
 import asyncio
-from typing import Any, AsyncIterator
+from collections.abc import AsyncIterator
+from typing import Any
 
 from ..llm import Delta, Event, Finish, Request, ToolCall, Usage
 
-_SCRIPTS: dict[str, "ScriptedProvider"] = {}
+_SCRIPTS: dict[str, ScriptedProvider] = {}
 
 
 class ScriptedProvider:
@@ -23,12 +24,12 @@ class ScriptedProvider:
         self.requests: list[Request] = []
 
     @classmethod
-    def register(cls, name: str, turns: list[list[Any]], delay: float = 0.0, cost: float = 0.0) -> "ScriptedProvider":
+    def register(cls, name: str, turns: list[list[Any]], delay: float = 0.0, cost: float = 0.0) -> ScriptedProvider:
         _SCRIPTS[name] = cls(name, turns, delay, cost)
         return _SCRIPTS[name]
 
     @classmethod
-    def named(cls, name: str) -> "ScriptedProvider":
+    def named(cls, name: str) -> ScriptedProvider:
         if name not in _SCRIPTS:
             _SCRIPTS[name] = cls(name, [])
         return _SCRIPTS[name]

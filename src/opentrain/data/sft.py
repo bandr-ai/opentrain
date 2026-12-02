@@ -61,12 +61,15 @@ def example(attempt: Attempt, instruction: str) -> tuple[dict[str, Any] | None, 
     return {"messages": messages, "tools": TOOLS}, None
 
 
-def build_sft(chosen: dict[str, Attempt], state: Path, out: Path | None = None, *,
+def build_sft(chosen: dict[str, Attempt] | list[Attempt], state: Path, out: Path | None = None, *,
               run: Run | None = None, extra: list[dict[str, Any]] | None = None) -> dict[str, Any]:
     """Write ``train.jsonl`` (default ``<state>/data/train.jsonl``) and ``manifest.json`` beside it.
-    ``extra``: more examples already in the runtime's format (imported traces), appended as they are."""
+    ``chosen``: one attempt per task (``{task_id: attempt}``), or a list of attempts (several per task,
+    e.g. the teacher's and the trained model's). ``extra``: more examples already in the runtime's format
+    (imported traces), appended as they are."""
+    pairs = sorted(chosen.items()) if isinstance(chosen, dict) else [(a.task_id, a) for a in chosen]
     held = HeldoutStore(state)
-    leaked = sorted(t for t in {a.task_id for a in chosen.values()} | set(chosen) if t in held)
+    leaked = sorted(t for t in {a.task_id for _, a in pairs} | {k for k, _ in pairs} if t in held)
     if leaked:
         raise HeldoutLeak(f"held-out tasks must never become training data: {', '.join(leaked)}")
 
@@ -75,8 +78,7 @@ def build_sft(chosen: dict[str, Attempt], state: Path, out: Path | None = None, 
     rows: list[str] = []
     included: list[dict[str, Any]] = []
     skipped: list[dict[str, str]] = []
-    for task_id in sorted(chosen):
-        att = chosen[task_id]
+    for task_id, att in pairs:
         if att.task_id != task_id:
             skipped.append({"task_id": task_id, "reason": f"attempt is for {att.task_id}"})
             continue

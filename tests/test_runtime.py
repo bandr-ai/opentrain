@@ -11,7 +11,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 import pytest
-from conftest import T0, git
+from conftest import T0, git, stop_server
 
 from opentrain import workspace
 from opentrain.budget import BudgetExceeded, Ledger
@@ -77,7 +77,8 @@ class FakeOpenAI:
                     self.wfile.write(b'{"error": "busy"}')
                     return
                 reply = {"choices": [{"message": {"role": "assistant", "content": step.get("content"),
-                                                  "tool_calls": step.get("calls")}}],
+                                                  "tool_calls": step.get("calls")},
+                                      "finish_reason": step.get("finish", "tool_calls" if step.get("calls") else "stop")}],
                          "usage": {"prompt_tokens": 100, "completion_tokens": 10}}
                 data = json.dumps(reply).encode()
                 self.send_response(200)
@@ -88,10 +89,10 @@ class FakeOpenAI:
 
         self.server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
         self.url = f"http://127.0.0.1:{self.server.server_address[1]}/v1"
-        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+        threading.Thread(target=self.server.serve_forever, kwargs={'poll_interval': 0.05}, daemon=True).start()
 
     def close(self):
-        self.server.shutdown()
+        stop_server(self.server)
 
 
 class ScriptedRunner:
@@ -379,3 +380,66 @@ def test_register_adds_subcommands():
     assert p.parse_args(["race", "--model", "v2"]).frontier == "claude"
     a = p.parse_args(["bench-models", "--headless", "claude", "--direct", "http://x/v1", "qwen"])
     assert a.direct == [["http://x/v1", "qwen"]]
+
+
+def test_a_turn_that_runs_out_of_tokens_is_not_taken_as_done(task):
+    """The smoke-test bug: a thinking model hit the per-turn cap, came back with nothing, and the loop
+    ended the attempt as if the model had finished."""
+    srv = FakeOpenAI([
+        {"content": "", "finish": "length"},  # thinking cut off: no text, no tool call
+        {"calls": [call("edit_file", path="app.py", old_string="return 1", new_string="return 2")]},
+        {"calls": [call("finish", summary="f returns 2")]},
+    ])
+    try:
+        ep = Endpoint(srv.url, "m", extra={"chat_template_kwargs": {"enable_thinking": False}})
+        with workspace.checkout(task) as ws:
+            att = DirectRunner(ep).attempt("make f return 2", ws, task_id="t1", timeout=60)
+    finally:
+        srv.close()
+    assert att.end_reason == "finished" and "return 2" in att.patch
+    assert any(m["role"] == "user" and "ran out of tokens" in m["content"] for m in att.messages)
+    assert srv.requests[0]["body"]["chat_template_kwargs"] == {"enable_thinking": False}  # sent every turn
+    assert att.settings["request"]["chat_template_kwargs"] == {"enable_thinking": False}
+
+
+def test_turns_that_keep_running_out_of_tokens_end_the_attempt_with_that_reason(task):
+    srv = FakeOpenAI([{"content": "", "finish": "length"}] * 4)
+    try:
+        with workspace.checkout(task) as ws:
+            att = DirectRunner(Endpoint(srv.url, "m")).attempt("x", ws, task_id="t1", timeout=60)
+    finally:
+        srv.close()
+    assert att.end_reason == "out_of_tokens" and "ran out of tokens" in att.error and att.patch == ""
+
+
+def test_attempt_endings_are_recorded(task):
+    srv = FakeOpenAI([{"content": "I think it is fine as is."}])
+    try:
+        with workspace.checkout(task) as ws:
+            att = DirectRunner(Endpoint(srv.url, "m")).attempt("x", ws, task_id="t1", timeout=60)
+    finally:
+        srv.close()
+    assert att.end_reason == "stopped"
+
+
+def test_vllm_reasoning_models_are_asked_to_answer_without_thinking():
+    from opentrain.models import request_extra
+
+    assert request_extra("Qwen/Qwen3.8-27B") == {"chat_template_kwargs": {"enable_thinking": False}}
+    assert request_extra("Qwen/Qwen3.8-27B", thinking=True)["chat_template_kwargs"]["enable_thinking"] is True
+
+
+def test_sampling_writes_a_line_per_attempt_with_how_it_ended(task, tmp_path):
+    from opentrain.progress import reporting
+
+    state = tmp_path / ".opentrain"
+    add_to(Store(state), task, tmp_path)
+    ledger = Ledger(state, Budget(10.0, 7, "$10 a week"))
+    lines: list[str] = []
+    with reporting(lines.append):
+        sample([task], ScriptedRunner([(2, True), (1, False)]), 2, state, ledger, None, workers=2)
+    assert lines[0].split("  ", 1)[1].startswith("2 attempts (1 tasks × 2)")
+    done = [ln for ln in lines if "] t1 #" in ln]
+    assert len(done) == 2 and any("passed" in ln and "changed lines" in ln for ln in done)
+    assert any("failed" in ln and "no edits" in ln for ln in done)
+    assert all("ended finished" in ln for ln in done)

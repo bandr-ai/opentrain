@@ -50,25 +50,28 @@ def is_version(target: str) -> bool:
 
 
 def complete(target: str, messages: list[dict[str, str]], *, state: Path | None = None, max_tokens: int = 2048,
-             timeout: float = 300.0) -> Completion:
-    """``messages`` is plain chat (system/user/assistant with string content)."""
+             timeout: float = 300.0, thinking: bool | None = None, ready_timeout: float | None = None) -> Completion:
+    """``ready_timeout``: how long to wait for a model server we host to start (None: as long as a cold
+    start of a big model can take). ``messages`` is plain chat (system/user/assistant with string content). ``thinking``: for an open
+    reasoning model we serve, whether it thinks before answering (None: off, the long-standing default).
+    Evals pass the dataset's recorded setting, so the base and a trained version answer the same way."""
     m = VERSION.match(target or "")
     t0 = time.time()
     if m:
         if state is None:
             raise CompletionError("a model version needs the project state")
-        return _version(state, m.group(1), messages, max_tokens, timeout, t0)
+        return _version(state, m.group(1), messages, max_tokens, timeout, t0, thinking)
     if "/" not in (target or ""):
         raise CompletionError(f"{target!r} is not a model: use provider/model (e.g. claude-code/haiku) or a version (v3)")
     provider = target.split("/", 1)[0]
     if provider == "claude-code":
         return _claude_code(target.split("/", 1)[1], messages, timeout, t0)
     if provider in HOSTS:
-        return _hosted(provider, target.split("/", 1)[1], messages, max_tokens, timeout, t0)
+        return _hosted(provider, target.split("/", 1)[1], messages, max_tokens, timeout, t0, thinking, ready_timeout)
     return _provider(target, messages, max_tokens, t0)
 
 
-def _version(state: Path, version: str, messages, max_tokens, timeout, t0) -> Completion:
+def _version(state: Path, version: str, messages, max_tokens, timeout, t0, thinking: bool | None = None) -> Completion:
     from ..registry import Registry, RegistryError
     from ..serving import ServingError, endpoint_for
 
@@ -83,7 +86,8 @@ def _version(state: Path, version: str, messages, max_tokens, timeout, t0) -> Co
     except ServingError as exc:
         raise CompletionError(str(exc)) from None
     host = next((h for h in HOSTS if v.backend == h or v.checkpoint.startswith(f"{h}://")), None)
-    return _openai(ep, version, messages, max_tokens, timeout, t0, host=(host, v.base_model) if host else None)
+    return _openai(ep, version, messages, max_tokens, timeout, t0, host=(host, v.base_model) if host else None,
+                   thinking=thinking)
 
 
 def _fireworks(v, messages, max_tokens, timeout, t0) -> Completion:
@@ -114,13 +118,15 @@ def _host(name: str):
     return runpod_backend
 
 
-def _hosted(host: str, base: str, messages, max_tokens, timeout, t0) -> Completion:
+def _hosted(host: str, base: str, messages, max_tokens, timeout, t0, thinking: bool | None = None,
+            ready_timeout: float | None = None) -> Completion:
     """``modal/<id>`` or ``runpod/<id>``: an open model served on your own GPU account (started on first use)."""
     try:
         ep = _host(host).endpoint(base)
     except RuntimeError as exc:
         raise CompletionError(str(exc)) from None
-    return _openai(ep, f"{host}/{base}", messages, max_tokens, timeout, t0, host=(host, base))
+    return _openai(ep, f"{host}/{base}", messages, max_tokens, timeout, t0, host=(host, base), thinking=thinking,
+                   ready_timeout=ready_timeout)
 
 
 THINK = re.compile(r"^\s*<think>.*?</think>\s*", re.S)
@@ -129,7 +135,8 @@ THINK_OPEN = re.compile(r"^\s*(?:<think>)?.*?</think>\s*", re.S)
 inside the reasoning; only for them is a lone closing tag the end of it."""
 
 
-def _openai(ep, label: str, messages, max_tokens, timeout, t0, host: tuple[str, str] | None = None) -> Completion:
+def _openai(ep, label: str, messages, max_tokens, timeout, t0, host: tuple[str, str] | None = None,
+            thinking: bool | None = None, ready_timeout: float | None = None) -> Completion:
     headers = {"Content-Type": "application/json"}
     if ep.api_key_env:
         key = os.environ.get(ep.api_key_env)
@@ -140,12 +147,13 @@ def _openai(ep, label: str, messages, max_tokens, timeout, t0, host: tuple[str, 
     mod = _host(host[0]) if host else None
     if host:
         try:
-            mod.wait_ready(ep)  # a scaled-to-zero endpoint starts on the first request
+            # a scaled-to-zero endpoint starts on the first request
+            mod.wait_ready(ep, **({"timeout": ready_timeout} if ready_timeout else {}))
         except RuntimeError as exc:
             raise CompletionError(str(exc)) from None
         t0 = time.time()  # the answer's time, not the cold start's
         if "qwen3" in host[1].lower() and "instruct" not in host[1].lower():
-            body["chat_template_kwargs"] = {"enable_thinking": False}
+            body["chat_template_kwargs"] = {"enable_thinking": bool(thinking)}
     req = urllib.request.Request(f"{ep.base_url}/chat/completions", data=json.dumps(body).encode(), headers=headers)
     cost_of = None
     try:
@@ -156,7 +164,7 @@ def _openai(ep, label: str, messages, max_tokens, timeout, t0, host: tuple[str, 
         else:
             with urllib.request.urlopen(req, timeout=timeout) as r:  # noqa: S310
                 out = json.loads(r.read().decode())
-    except Exception as exc:  # urllib raises several unrelated types
+    except Exception as exc:  # noqa: BLE001 - urllib raises several unrelated types
         raise CompletionError(f"{label} did not answer: {exc}") from None
     u = out.get("usage") or {}
     text = (out.get("choices") or [{}])[0].get("message", {}).get("content") or ""

@@ -16,7 +16,7 @@ from __future__ import annotations
 import hashlib
 import json
 import shutil
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -74,7 +74,7 @@ def export(state: Path, out: Path, include_heldout: bool = False) -> dict[str, A
 
     manifest: dict[str, Any] = {
         "opentrain": __version__,
-        "exported_at": datetime.now(timezone.utc).isoformat(),
+        "exported_at": datetime.now(UTC).isoformat(),
         "include_heldout": include_heldout,
         "tasks": copy(train, "tasks"),
         "files": {},

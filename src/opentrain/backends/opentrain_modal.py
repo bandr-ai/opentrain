@@ -125,8 +125,10 @@ if MODE == "train":
                     max_length=spec["max_tokens"], bf16=True, logging_steps=1, save_strategy="no",
                     report_to="none", seed=int(extra.get("seed", 0)), gradient_checkpointing=True,
                 )
+                from gpu_train import lora_targets
+
                 lora = LoraConfig(r=spec["lora_rank"], lora_alpha=2 * spec["lora_rank"], lora_dropout=0.0,
-                                  target_modules="all-linear", task_type="CAUSAL_LM")
+                                  target_modules=lora_targets(extra), task_type="CAUSAL_LM")
 
                 class Report(TrainerCallback):
                     checked = [0.0]
@@ -237,7 +239,8 @@ if MODE == "serve":
               "OT_SERVE_GPU": os.environ.get("OT_SERVE_GPU", "L4"),
               "OT_SERVE_ADAPTERS": json.dumps(ADAPTER_RANKS),
               "OT_SERVE_ARGS": os.environ.get("OT_SERVE_ARGS", "[]"),
-              "OT_SERVE_MAX_LEN": os.environ.get("OT_SERVE_MAX_LEN", "8192")})
+              "OT_SERVE_MAX_LEN": os.environ.get("OT_SERVE_MAX_LEN", "8192"),
+              "OT_SERVE_EAGER": os.environ.get("OT_SERVE_EAGER", "0")})
     )
 
     @app.function(image=serve_image, gpu=gpus("OT_SERVE_GPU", "L4"), timeout=24 * 3600,
@@ -249,8 +252,9 @@ if MODE == "serve":
         import subprocess
 
         cmd = ["vllm", "serve", BASE, "--served-model-name", "base", "--host", "0.0.0.0", "--port", "8000",
-               "--max-model-len", os.environ.get("OT_SERVE_MAX_LEN", "8192"), "--enforce-eager",
-               "--generation-config", "vllm"]
+               "--max-model-len", os.environ.get("OT_SERVE_MAX_LEN", "8192"), "--generation-config", "vllm"]
+        if os.environ.get("OT_SERVE_EAGER") == "1":  # skips CUDA graphs: starts faster, generates far slower
+            cmd.append("--enforce-eager")
         if os.environ.get("OPENTRAIN_SERVE_KEY"):
             cmd += ["--api-key", os.environ["OPENTRAIN_SERVE_KEY"]]
         cmd += json.loads(os.environ.get("OT_SERVE_ARGS") or "[]")  # tool-call and reasoning parsers

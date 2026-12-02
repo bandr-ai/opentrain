@@ -1,41 +1,69 @@
-import { ReactNode, useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
+import { Component, ReactNode, useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import DOMPurify from "dompurify";
 import { marked } from "marked";
 
-// ------------------------------------------------------------------ icons (inline, 24-grid strokes)
+// ------------------------------------------------------------------ pixel glyphs and the mascot
+//
+// No icon set: a handful of 8x8 pixel glyphs where a mark says more than a word, and a pixel monkey (bandr's
+// mascot) for the brand, empty tabs and "working". Drawn as crisp rects so they stay sharp at any size.
 
-const paths: Record<string, string> = {
-  chat: "M4 5h16v11H8l-4 4z",
-  data: "M4 6c0-1.7 3.6-3 8-3s8 1.3 8 3-3.6 3-8 3-8-1.3-8-3zm0 0v12c0 1.7 3.6 3 8 3s8-1.3 8-3V6M4 12c0 1.7 3.6 3 8 3s8-1.3 8-3",
-  evals: "M4 20V10m6 10V4m6 16v-7m4 7H2",
-  models: "M12 2l9 5v10l-9 5-9-5V7zm0 0v20M3 7l9 5 9-5",
-  jobs: "M12 7v5l3 2m6-2a9 9 0 11-18 0 9 9 0 0118 0z",
-  settings: "M12 15a3 3 0 100-6 3 3 0 000 6zm7.4-3a7.4 7.4 0 00-.1-1.2l2-1.6-2-3.4-2.4 1a7.3 7.3 0 00-2-1.2L14.5 2h-4l-.4 2.6a7.3 7.3 0 00-2 1.2l-2.4-1-2 3.4 2 1.6a7.4 7.4 0 000 2.4l-2 1.6 2 3.4 2.4-1a7.3 7.3 0 002 1.2l.4 2.6h4l.4-2.6a7.3 7.3 0 002-1.2l2.4 1 2-3.4-2-1.6c.1-.4.1-.8.1-1.2z",
-  plus: "M12 5v14M5 12h14",
-  send: "M5 12h14m-6-6l6 6-6 6",
-  stop: "M7 7h10v10H7z",
-  check: "M5 12l5 5L20 7",
-  x: "M6 6l12 12M18 6L6 18",
-  chevron: "M9 6l6 6-6 6",
-  down: "M6 9l6 6 6-6",
-  upload: "M12 16V4m0 0l-5 5m5-5l5 5M4 16v3a1 1 0 001 1h14a1 1 0 001-1v-3",
-  trash: "M4 7h16M9 7V4h6v3m-8 0l1 13h8l1-13",
-  play: "M7 5l12 7-12 7z",
-  refresh: "M20 11a8 8 0 10-2.3 5.7M20 4v7h-7",
-  spark: "M12 3v4m0 10v4M3 12h4m10 0h4M6 6l2.5 2.5m7 7L18 18M6 18l2.5-2.5m7-7L18 6",
-  logo: "M4 15l4-4 3 3 6-7",
-  shield: "M12 3l8 3v6c0 4.5-3.4 8.3-8 9-4.6-.7-8-4.5-8-9V6z",
-  hf: "M12 3a9 9 0 100 18 9 9 0 000-18zM8.5 10h.01M15.5 10h.01M8.5 14.5c1.9 1.6 5.1 1.6 7 0",
-  pen: "M4 20h4L19 9l-4-4L4 16zM14 6l4 4",
-  file: "M6 3h8l4 4v14H6zM14 3v4h4",
-  live: "M12 12m-3 0a3 3 0 106 0 3 3 0 10-6 0M5.6 5.6a9 9 0 000 12.8m12.8 0a9 9 0 000-12.8",
+const glyphs: Record<string, string[]> = {
+  check: ["........", ".......#", "......##", "#....##.", "##..##..", ".####...", "..##....", "........"],
+  x: ["##....##", ".##..##.", "..####..", "...##...", "..####..", ".##..##.", "##....##", "........"],
+  sidebar: ["########", "#..#...#", "#..#...#", "#..#...#", "#..#...#", "#..#...#", "########", "........"],
+  upload: ["...##...", "..####..", ".######.", "...##...", "...##...", "#..##..#", "#......#", "########"],
+  hf: [".######.", "#......#", "#.#..#.#", "#......#", "#.#..#.#", "#..##..#", "#......#", ".######."],
+  pen: ["......##", ".....###", "....###.", "...###..", "..###...", ".###....", "##......", "##......"],
 };
 
-export function Icon({ name, className }: { name: keyof typeof paths | string; className?: string }) {
+function pixels(rows: string[], color: (ch: string) => string | null) {
+  const out: ReactNode[] = [];
+  rows.forEach((row, y) => {
+    for (let x = 0; x < row.length; x++) {
+      const c = color(row[x]);
+      if (c) out.push(<rect key={`${x}.${y}`} x={x} y={y} width={1.04} height={1.04} fill={c} />);
+    }
+  });
+  return out;
+}
+
+export function Icon({ name, className }: { name: keyof typeof glyphs | string; className?: string }) {
+  const rows = glyphs[name];
+  if (!rows) return null;
   return (
-    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={1.8} strokeLinecap="round"
-      strokeLinejoin="round" className={className} aria-hidden="true">
-      <path d={paths[name] || ""} />
+    <svg viewBox="0 0 8 8" className={`px ${className || ""}`} shapeRendering="crispEdges" aria-hidden="true">
+      {pixels(rows, (ch) => (ch === "#" ? "currentColor" : null))}
+    </svg>
+  );
+}
+
+const MONKEY = [
+  "......BBBB......",
+  "....BBBBBBBB....",
+  "...BBBBBBBBBB...",
+  ".BBBBTTBBTTBBBB.",
+  "BTTBTTTTTTTTBTTB",
+  "BTTBTWETTWETBTTB",
+  "BTTBTEETTEETBTTB",
+  ".BBBTTTTTTTTBBB.",
+  "...BTTTTTTTTB...",
+  "...BTTNTTNTTB...",
+  "...BTTTTTTTTB...",
+  "....BTTMMTTB....",
+  ".....BTTTTB.....",
+  "......BBBB......",
+];
+const FUR: Record<string, string> = { B: "var(--fur)", T: "var(--face)", E: "var(--eye)", W: "#ffffff", N: "var(--fur)", M: "var(--fur)" };
+
+/** bandr's monkey, in pixels. `mood`: "idle", "working" (bobs) or "sleeping" (eyes shut, for empty states). */
+export function Monkey({ size = 32, mood = "idle", className }: { size?: number; mood?: "idle" | "working" | "sleeping"; className?: string }) {
+  const rows = mood === "sleeping"
+    ? MONKEY.map((r, y) => (y === 5 ? r.replace(/[WE]/g, "T") : y === 6 ? r.replace(/E/g, "M") : r))
+    : MONKEY;
+  return (
+    <svg viewBox="0 0 16 14" width={size} height={(size * 14) / 16} shapeRendering="crispEdges" aria-hidden="true"
+      className={`monkey ${mood} ${className || ""}`}>
+      {pixels(rows, (ch) => FUR[ch] || null)}
     </svg>
   );
 }
@@ -138,7 +166,7 @@ export function money(x?: number | null) {
 export function dur(s?: number | null) {
   if (s === null || s === undefined) return "";
   if (s < 1) return `${Math.round(s * 1000)}ms`;
-  if (s < 60) return `${s.toFixed(1)}s`;
+  if (s < 60) return s < 10 ? `${s.toFixed(1)}s` : `${Math.round(s)}s`;
   const m = Math.floor(s / 60);
   if (m < 60) return `${m}m ${String(Math.floor(s % 60)).padStart(2, "0")}s`;
   return `${Math.floor(m / 60)}h ${String(m % 60).padStart(2, "0")}m`;
@@ -183,6 +211,30 @@ export function useAsync<T>(fn: () => Promise<T>, deps: unknown[]) {
   return { data, error, loading, reload, setData };
 }
 
+/** Whether a CSS media query matches, following changes. */
+export function useMedia(query: string): boolean {
+  return useSyncExternalStore(
+    (f) => {
+      const m = window.matchMedia(query);
+      m.addEventListener("change", f);
+      return () => m.removeEventListener("change", f);
+    },
+    () => window.matchMedia(query).matches,
+  );
+}
+
+/** The time now in seconds, ticking every `ms` while `on` (for elapsed times that count up). */
+export function useNow(on: boolean, ms = 1000): number {
+  const [now, setNow] = useState(() => Date.now() / 1000);
+  useEffect(() => {
+    if (!on) return;
+    setNow(Date.now() / 1000);
+    const t = setInterval(() => setNow(Date.now() / 1000), ms);
+    return () => clearInterval(t);
+  }, [on, ms]);
+  return now;
+}
+
 /** Re-run `fn` at most every `ms` while events keep arriving. */
 export function throttle(fn: () => void, ms: number) {
   let t: ReturnType<typeof setTimeout> | null = null;
@@ -193,4 +245,28 @@ export function throttle(fn: () => void, ms: number) {
       fn();
     }, ms);
   };
+}
+
+
+/** A view that throws shows what broke and a way back, instead of blanking the whole app. */
+export class Boundary extends Component<{ children: ReactNode; resetKey?: string }, { error: Error | null; key?: string }> {
+  state: { error: Error | null; key?: string } = { error: null, key: this.props.resetKey };
+  static getDerivedStateFromError(error: Error) { return { error }; }
+  static getDerivedStateFromProps(p: { resetKey?: string }, s: { error: Error | null; key?: string }) {
+    return p.resetKey !== s.key ? { error: null, key: p.resetKey } : null;
+  }
+  componentDidCatch(error: Error) { console.error("view failed:", error); }
+  render() {
+    if (!this.state.error) return this.props.children;
+    return (
+      <div className="card card-pad" style={{ margin: 24 }}>
+        <b>This view hit an error.</b>
+        <p className="small faint">{String(this.state.error.message || this.state.error)}</p>
+        <div className="row">
+          <button className="btn sm" onClick={() => this.setState({ error: null })}>Try again</button>
+          <button className="btn sm ghost" onClick={() => window.location.reload()}>Reload the page</button>
+        </div>
+      </div>
+    );
+  }
 }

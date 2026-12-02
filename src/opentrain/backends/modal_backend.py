@@ -286,7 +286,8 @@ def run(store: JobStore, job: dict[str, Any]) -> None:
             st["gpu"] = device_gpu(ev["gpu"]) or st["gpu"]
             st["per_s"] = rate(st["gpu"])
             store.log(jid, f"container up on {ev['gpu']}: {ev['versions']}")
-            store.update(jid, detail=f"loading {spec.base_model} on {ev['gpu']}")
+            store.update(jid, detail=f"loading {spec.base_model} on {ev['gpu']}", device=ev["gpu"],
+                         usd_per_hour=round(st["per_s"] * 3600, 2))
         cost = round((now - st["started"]) * st["per_s"], 4) if st["started"] else 0.0
         gpu = st["gpu"]
         if ev["event"] == "step":
@@ -431,11 +432,16 @@ def deploy(base: str, adapters: dict[str, int] | None = None) -> str:
     env = {**os.environ, "OT_MODAL_MODE": "serve", "OT_SERVE_BASE": base,
            "OT_SERVE_ADAPTERS": json.dumps(adapters or {}), "OT_SERVE_GPU": json.dumps(serve_gpu(base)),
            "OPENTRAIN_SERVE_KEY": serving_key(), "OT_SERVE_ARGS": json.dumps(vllm_tool_args(base)),
-           "OT_SERVE_MAX_LEN": str(serve_context(base))}
+           "OT_SERVE_MAX_LEN": str(serve_context(base)), "OT_SERVE_EAGER": os.environ.get("OT_SERVE_EAGER", "0")}
+    from ..progress import say
+
+    say(f"deploying the {base} server on Modal ({' or '.join(serve_gpu(base))}); the first time builds its image")
     p = subprocess.run([sys.executable, "-m", "modal", "deploy", str(APP_FILE)], env=env, capture_output=True,
                        text=True, timeout=1800)
     if p.returncode != 0:
+        say(f"modal deploy failed: {(p.stderr or p.stdout).strip()[-300:]}")
         raise ModalError(f"modal deploy failed: {(p.stderr or p.stdout).strip()[-800:]}")
+    say("deployed; the server starts on the first request (weights download once per account)")
     import modal
 
     name = f"opentrain-serve-{_slug(base)}"
@@ -443,6 +449,31 @@ def deploy(base: str, adapters: dict[str, int] | None = None) -> str:
         return modal.Function.from_name(name, "serve").get_web_url().rstrip("/")
     except Exception as exc:  # noqa: BLE001 - the SDK raises several types here
         raise ModalError(f"deployed {name}, but could not read its URL: {exc}") from None
+
+
+_live: dict[str, tuple[float, str | None]] = {}
+
+
+def _live_url(base: str) -> str | None:
+    """The serving app's URL in the Modal account in use now; None when it is not deployed there;
+    "unknown" when Modal could not be asked (offline): then the remembered one is tried. Asked at
+    most once a minute."""
+    hit = _live.get(base)
+    if hit and time.time() - hit[0] < 60:
+        return hit[1]
+    try:
+        import modal
+        from modal.exception import NotFoundError
+    except ImportError:
+        return "unknown"
+    try:
+        url: str | None = modal.Function.from_name(f"opentrain-serve-{_slug(base)}", "serve").get_web_url().rstrip("/")
+    except NotFoundError:
+        url = None
+    except Exception:  # noqa: BLE001 - a network problem is not proof the app is gone
+        return "unknown"
+    _live[base] = (time.time(), url)
+    return url
 
 
 def _slug(base: str) -> str:
@@ -456,17 +487,28 @@ def endpoint(base: str, adapter: str | None = None, rank: int = 32) -> Endpoint:
     with _lock:
         d = _deployments()
         cur = d.get(base) or {}
+        if cur.get("url") and _live_url(base) not in (cur["url"], "unknown"):
+            # the remembered server is gone from the Modal account in use (stopped, or another workspace
+            # or profile since): deploy it here instead of calling an address that no longer answers
+            from ..progress import say
+
+            say(f"the {base} server is not deployed in this Modal account; deploying it")
+            cur = {}
         want = dict(cur.get("adapters") or {})
         if adapter:
             want[adapter] = rank
         if not cur.get("url") or want != (cur.get("adapters") or {}):
             url = deploy(base, want)
+            _live[base] = (time.time(), url)
             d[base] = {"url": url, "adapters": want, "gpu": serve_gpu(base), "deployed": time.time()}
             path = _deployments_path()
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text(json.dumps(d, indent=1))
             cur = d[base]
-    return Endpoint(base_url=cur["url"] + "/v1", model=adapter or "base", api_key_env=KEY_ENV)
+    from ..models import request_extra
+
+    return Endpoint(base_url=cur["url"] + "/v1", model=adapter or "base", api_key_env=KEY_ENV,
+                    extra=request_extra(base) or None)
 
 
 @contextmanager
@@ -486,26 +528,78 @@ def answering(base: str):
 _ready: dict[tuple[str, str], float] = {}
 
 
+STARTUP_SIGNS = ("Downloading", "Loading weights took", "Model loading took", "Graph capturing finished",
+                 "init engine", "Application startup complete", "Error", "error:", "Traceback", "out of memory",
+                 "Killed")
+
+
+def _follow_startup(app: str):
+    """Copy the server's own startup lines that say where it is (download, load, ready, errors) into the
+    job log while it starts. Returns a function that stops following."""
+    import threading
+
+    from ..progress import carry, say
+
+    try:
+        proc = subprocess.Popen([sys.executable, "-m", "modal", "app", "logs", app], stdout=subprocess.PIPE,
+                                stderr=subprocess.STDOUT, text=True)
+    except OSError:
+        return lambda: None
+
+    def pump() -> None:
+        for line in proc.stdout or []:
+            line = line.strip()
+            if any(sign in line for sign in STARTUP_SIGNS) and "safetensors checkpoint shards" not in line:
+                say("server: " + line[-220:])
+
+    threading.Thread(target=carry(pump), daemon=True).start()
+    return proc.kill
+
+
 def wait_ready(ep: Endpoint, timeout: float = 1500) -> None:
     """Block until a scaled-to-zero endpoint answers ``/models`` (cold start), or raise. Skipped for
-    an endpoint seen ready in the last minute (it scales down after minutes of idle, not seconds)."""
+    an endpoint seen ready in the last minute (it scales down after minutes of idle, not seconds).
+    While it waits, the job log says how long it has been waiting and what the server reports."""
     import urllib.request
+
+    from ..progress import say
 
     if time.time() - _ready.get((ep.base_url, ep.model), 0) < 60:
         return
-    t_end = time.time() + timeout
-    last = ""
+    start = time.time()
+    t_end = start + timeout
+    base = next((b for b, d in _deployments().items() if ep.base_url.startswith(d.get("url") or "\0")), None)
+    stop = _follow_startup(f"opentrain-serve-{_slug(base)}") if base else (lambda: None)
+    try:
+        return _wait(ep, t_end, start, say, urllib.request)
+    finally:
+        stop()
+
+
+def _wait(ep: Endpoint, t_end: float, start: float, say, urllib_request) -> None:
+    last, said = "", 0.0
     while time.time() < t_end:
-        req = urllib.request.Request(f"{ep.base_url}/models", headers={"Authorization": f"Bearer {serving_key()}"})
+        if time.time() - said >= 30:
+            said = time.time()
+            say(f"waiting for the model to answer ({int(time.time() - start)}s so far)")
+        req = urllib_request.Request(f"{ep.base_url}/models", headers={"Authorization": f"Bearer {serving_key()}"})
         try:
-            with urllib.request.urlopen(req, timeout=120) as r:  # noqa: S310
+            with urllib_request.urlopen(req, timeout=120) as r:  # noqa: S310
                 names = [m["id"] for m in json.loads(r.read().decode()).get("data", [])]
                 if ep.model in names:
                     _ready[(ep.base_url, ep.model)] = time.time()
+                    say(f"model ready after {int(time.time() - start)}s")
                     return
                 last = f"{ep.model} not among {names}"
         except Exception as exc:  # noqa: BLE001 - cold starts surface as several error types
             last = str(exc)
+            code = getattr(exc, "code", None)
+            if code in (401, 403, 404) and time.time() - start > 90:
+                # a cold start answers late, never "not found" or "refused" for minutes: the address is wrong
+                # (the app is gone or belongs to another account). Say so now rather than wait out the clock.
+                _live.pop(next((b for b, d in _deployments().items() if ep.base_url.startswith(d.get("url") or "\0")), ""), None)
+                raise ModalError(f"{ep.base_url} answers HTTP {code} ({last[:120]}): the server there is gone or "
+                                 "not this account's. Starting the job again deploys it in the Modal account in use.") from None
         time.sleep(5)
     raise ModalError(f"{ep.base_url} did not come up: {last}")
 

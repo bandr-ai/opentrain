@@ -30,8 +30,9 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
+from collections.abc import Iterable
 from pathlib import Path
-from typing import Any, Iterable
+from typing import Any
 
 NAME = re.compile(r"^[a-z0-9][a-z0-9._-]{0,63}$")
 PROMPT_KEYS = ("prompt", "input", "question", "instruction", "query", "text", "source", "problem", "user",

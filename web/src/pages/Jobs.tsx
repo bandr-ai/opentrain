@@ -1,8 +1,9 @@
-import { useEffect, useRef, useState } from "react";
-import { api, Job } from "../api";
+import { useEffect, useRef } from "react";
+import { api, Job, ServerEvent } from "../api";
+import { useResource } from "../useResource";
 import { go, useApp } from "../App";
 import { ago, dur, Empty, money, toastError } from "../ui";
-import { JobCard } from "./Agent";
+import { JobCard } from "./Transcript";
 
 export default function Jobs({ id }: { id?: string }) {
   const { jobs } = useApp();
@@ -49,26 +50,18 @@ function result(j: Job) {
 }
 
 export function JobDetail({ id, job }: { id: string; job?: Job }) {
-  const [lines, setLines] = useState<string[]>([]);
-  const [j, setJ] = useState<Job | undefined>(job);
+  // The job and its log, refreshed every 2 s while it runs and on its events, so the log follows along.
+  const fetched = useResource<Job>(`/api/job/${encodeURIComponent(id)}`, { events: (e) => ofJob(e, id) });
+  const j = job ?? fetched.data;
+  const running = (j?.state ?? "running") === "running";
+  const log = useResource<{ lines: string[] }>(`/api/job/${encodeURIComponent(id)}/logs?tail=1000`, {
+    events: (e) => ofJob(e, id), poll: running ? 2000 : false,
+  });
+  const lines = log.data?.lines ?? [];
   const pre = useRef<HTMLPreElement>(null);
-  useEffect(() => setJ(job), [job]);
-  useEffect(() => {
-    let alive = true;
-    const load = () => {
-      api.get<Job>(`/api/job/${id}`).then((x) => alive && setJ(x)).catch(() => {});
-      api.get<{ lines: string[] }>(`/api/job/${id}/logs?tail=1000`).then((r) => alive && setLines(r.lines)).catch(() => {});
-    };
-    load();
-    const t = setInterval(() => (j?.state ?? "running") === "running" && load(), 2000);
-    return () => {
-      alive = false;
-      clearInterval(t);
-    };
-  }, [id, j?.state]);
   useEffect(() => {
     if (pre.current) pre.current.scrollTop = pre.current.scrollHeight;
-  }, [lines]);
+  }, [log.data]);
   if (!j) return <div className="page"><div className="page-inner row muted"><span className="spinner" /> Loading…</div></div>;
   return (
     <div className="page"><div className="page-inner">
@@ -79,7 +72,7 @@ export function JobDetail({ id, job }: { id: string; job?: Job }) {
           {j.state === "running" && <button className="btn danger" onClick={() => api.post(`/api/job/${j.id}/cancel`).catch(toastError)}>Cancel</button>}
         </div>
       </div>
-      <div style={{ marginBottom: 16 }}><JobCard job={j} /></div>
+      <div style={{ marginBottom: 16 }}><JobCard job={j} lines={lines.slice(-20)} /></div>
       {j.result && <div className="card card-pad" style={{ marginBottom: 16 }}>
         <h3 style={{ marginBottom: 8 }}>Result</h3>
         {j.result.eval && <p style={{ marginTop: 0 }}><a href={`#/evals/${j.result.eval}`}>Open the eval</a></p>}
@@ -90,3 +83,5 @@ export function JobDetail({ id, job }: { id: string; job?: Job }) {
     </div></div>
   );
 }
+
+const ofJob = (e: ServerEvent, id: string) => e.type.startsWith("job.") && e.data?.id === id;

@@ -21,7 +21,14 @@ async def prompt(request: web.Request):
     text = (b.get("text") or "").strip()
     if not text:
         raise ApiError(400, "text is required")
-    item = _runner(request).prompt(request.match_info["sid"], text, delivery=b.get("delivery", "steer"),
+    sid = request.match_info["sid"]
+    if not b.get("decided"):  # typed in the chat: it answers any decision this chat's pages are waiting on
+        from .. import artifacts
+
+        closed = artifacts.answer_in_words(project_of(request).state, sid, text)
+        if closed:
+            text += f"\n\n(This answers the open decision on {', '.join(closed)}: they wrote it instead of picking an option.)"
+    item = _runner(request).prompt(sid, text, delivery=b.get("delivery", "steer"),
                                    agent=b.get("agent"), model=b.get("model"))
     return ok(item, 202)
 
@@ -38,7 +45,7 @@ async def wait(request: web.Request):
     r = _runner(request)
     try:
         await r.wait_idle(request.match_info["sid"], timeout=float(b.get("timeout", 3600)))
-    except asyncio.TimeoutError:
+    except TimeoutError:
         raise ApiError(408, "still running") from None
     return ok(project_of(request).session(request.match_info["sid"]))
 
@@ -58,7 +65,7 @@ async def tool_call(request: web.Request):
     try:
         res = await r.external_tool_call(request.match_info["sid"], b.get("name", ""), b.get("input") or {},
                                          b.get("call_id") or "")
-    except Exception as exc:
+    except Exception as exc:  # noqa: BLE001 - a slash command's failure is shown to the person, not raised
         return ok({"output": str(exc), "is_error": True})
     return ok({"output": res.output, "is_error": bool(res.metadata.get("error"))})
 
@@ -75,7 +82,7 @@ async def outside_call(request: web.Request):
     b = await body_of(request)
     try:
         res = await _runner(request).outside_call(b.get("name", ""), b.get("input") or {})
-    except Exception as exc:
+    except Exception as exc:  # noqa: BLE001 - a slash command's failure is shown to the person, not raised
         return ok({"output": str(exc), "is_error": True})
     return ok({"output": res.output, "is_error": bool(res.metadata.get("error"))})
 
@@ -98,6 +105,25 @@ async def question_reply(request: web.Request):
     b = await body_of(request)
     qs = project_of(request).services["questions"]
     return ok(qs.reply(request.match_info["qid"], b.get("answers"), rejected=bool(b.get("reject"))))
+
+
+@routes.post("/api/session/{sid}/question/{qid}/key")
+async def question_key(request: web.Request):
+    """The answer to a key request: the key is stored (never in the question, the chat or the agent's view),
+    then the waiting step is told it is connected."""
+    from ..core import integrations
+
+    b = await body_of(request)
+    qs = project_of(request).services["questions"]
+    q = project_of(request).store.get("question", request.match_info["qid"])
+    secret = ((q or {}).get("questions") or [{}])[0].get("secret") if q else None
+    if not secret:
+        raise ApiError(404, "no key request here")
+    try:
+        integrations.connect(secret["service"], str(b.get("key") or ""))
+    except (KeyError, ValueError) as exc:
+        raise ApiError(400, str(exc)) from None
+    return ok(qs.reply(request.match_info["qid"], [["Added"]]))
 
 
 @routes.get("/api/question")
@@ -363,3 +389,153 @@ async def project_status(request: web.Request):
     out = await _asyncio.to_thread(status, p)
     out["project"] = p.info()
     return ok(out)
+
+
+# ---------------------------------------------------------------------------- a chat's plan
+
+
+@routes.get("/api/session/{sid}/plan")
+async def plan_get(request: web.Request):
+    from ..core.plan import show
+
+    p = project_of(request)
+    p.session(request.match_info["sid"])
+    return ok(show(p, request.match_info["sid"]))
+
+
+@routes.post("/api/session/{sid}/plan/approve")
+async def plan_approve(request: web.Request):
+    """The person's one go-ahead for the chat's plan, minus any steps they dropped."""
+    from ..core.plan import PlanError, approve
+
+    b = await body_of(request)
+    p = project_of(request)
+    p.session(request.match_info["sid"])
+    try:
+        return ok(approve(p, request.match_info["sid"], [str(x) for x in b.get("skip") or []]))
+    except PlanError as exc:
+        raise ApiError(409, str(exc)) from None
+
+
+@routes.get("/api/plan")
+async def plans(request: web.Request):
+    """Every chat's plan, live, keyed by chat: what waits on the person shows wherever they are."""
+    from ..core.plan import show
+
+    p = project_of(request)
+    return ok({rec["session_id"]: show(p, rec["session_id"]) for rec in p.store.find("plan")})
+
+
+# ------------------------------------------------------------------ a chat's Data, Metrics and Runs tabs
+
+
+@routes.get("/api/session/{sid}/data")
+async def chat_data(request: web.Request):
+    from .. import views
+
+    p = project_of(request)
+    p.session(request.match_info["sid"])
+    return ok(await asyncio.to_thread(views.data, p, request.match_info["sid"]))
+
+
+@routes.get("/api/session/{sid}/data/rows")
+async def chat_rows(request: web.Request):
+    from .. import views
+
+    p = project_of(request)
+    p.session(request.match_info["sid"])
+    off, lim = int(request.query.get("offset", 0)), min(200, int(request.query.get("limit", 50)))
+    return ok(await asyncio.to_thread(views.training_rows, p, request.match_info["sid"], off, lim))
+
+
+@routes.get("/api/session/{sid}/data/rows/{i}")
+async def chat_row(request: web.Request):
+    from .. import views
+
+    p = project_of(request)
+    p.session(request.match_info["sid"])
+    try:
+        return ok(await asyncio.to_thread(views.training_row, p, request.match_info["sid"], int(request.match_info["i"])))
+    except (KeyError, ValueError, OSError) as exc:
+        raise ApiError(404, str(exc)) from None
+
+
+@routes.get("/api/task/{tid}")
+async def task_detail(request: web.Request):
+    from .. import views
+
+    p = project_of(request)
+    try:
+        return ok(await asyncio.to_thread(views.task, p.state, request.match_info["tid"]))
+    except PermissionError as exc:
+        raise ApiError(403, str(exc)) from None
+    except (KeyError, ValueError) as exc:
+        raise ApiError(404, str(exc)) from None
+
+
+@routes.get("/api/metrics")
+async def metrics(request: web.Request):
+    from .. import views
+
+    return ok(await asyncio.to_thread(views.metrics, project_of(request)))
+
+
+@routes.get("/api/session/{sid}/runs")
+async def chat_runs(request: web.Request):
+    from .. import views
+
+    p = project_of(request)
+    p.session(request.match_info["sid"])
+    return ok(await asyncio.to_thread(views.runs, p, request.match_info["sid"]))
+
+
+# ------------------------------------------------------------------ Settings: the Trainfile as a form
+
+
+@routes.get("/api/settings")
+async def settings_get(request: web.Request):
+    """The project's Trainfile, setting by setting: its plain name, what it means and its value."""
+    from .. import trainfile
+
+    p = project_of(request)
+    path = trainfile.find(p.directory)
+    text = path.read_text() if path else trainfile.default_text()
+    try:
+        raw, error = trainfile.parse(text, str(path) if path else None).raw, None
+    except trainfile.TrainfileError as exc:
+        raw, error = {}, str(exc)
+    keys = [k for k in trainfile.ORDER if k != "goal" and (k in raw or k in ("budget", "base model", "trainer",
+                                                                             "heldout", "eval cap", "promote", "data"))]
+    return ok({"path": str(path) if path else None, "exists": bool(path), "error": error, "text": text,
+               "settings": [{"key": k, "name": trainfile.SHOWN.get(k, k), "explain": trainfile.EXPLAIN.get(k, ""),
+                             "value": raw.get(k, "")} for k in keys]})
+
+
+@routes.post("/api/settings")
+async def settings_set(request: web.Request):
+    """Change settings by name; the file is written back with each line explained."""
+    from .. import trainfile
+
+    b = await body_of(request)
+    p = project_of(request)
+    values = {str(k): str(v) for k, v in (b.get("values") or {}).items()}
+    if "trainer" in values:
+        from ..backends import BACKENDS
+
+        if values["trainer"] not in BACKENDS:
+            raise ApiError(400, f"no trainer {values['trainer']!r}; known: {', '.join(BACKENDS)}")
+    try:
+        path = trainfile.set_values(p.directory, values)
+    except trainfile.TrainfileError as exc:
+        raise ApiError(400, str(exc)) from None
+    return ok({"trainfile": str(path), "policy": p.info().get("policy")})
+
+
+@routes.get("/api/session/{sid}/recipes")
+async def chat_recipes(request: web.Request):
+    """The run's data recipe and training recipe: what the agent intends and what was actually used."""
+    from ..core import recipes
+
+    p = project_of(request)
+    p.session(request.match_info["sid"])
+    return ok(recipes.get(p, request.match_info["sid"]))

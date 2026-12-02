@@ -11,8 +11,9 @@ from __future__ import annotations
 import asyncio
 import inspect
 import json
+from collections.abc import Callable
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, Any, Callable
+from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
     from .project import Project
@@ -33,7 +34,7 @@ class ToolResult:
 
 @dataclass
 class ToolContext:
-    project: "Project"
+    project: Project
     session_id: str
     message_id: str
     call_id: str

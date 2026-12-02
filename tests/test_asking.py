@@ -9,11 +9,13 @@
 """
 
 import asyncio
+import json
 import time
 
 import pytest
 
 from opentrain import artifacts as art
+from opentrain.client import ClientError
 from opentrain.core.providers.scripted import ScriptedProvider
 
 
@@ -86,6 +88,38 @@ def test_a_question_without_defaults_waits(live):
     assert "A: mine" in _tools(c, s["id"])[0]["output"]
 
 
+def test_an_unanswered_safe_question_goes_on_with_the_recommendation(live, monkeypatch):
+    monkeypatch.setenv("OPENTRAIN_QUESTION_WINDOW", "1")
+    c, s = _start(live, "a9", [[{"tool": "question", "input": {"questions": [
+        {"question": "Show the loss chart in steps or tokens?", "options": ["steps", "tokens"],
+         "recommended": "tokens", "auto_ok": True}]}}], ["ok"]])
+    q = _until(lambda: c.get("/api/question"))[0]
+    assert q["questions"][0]["recommended"] == "tokens" and q["time"]["deadline"] > q["time"]["created"]
+    t = _tools(c, s["id"])[0]
+    assert t["state"] == "completed" and "A: tokens" in t["output"] and "recommended answer was taken" in t["output"]
+    assert c.get("/api/question") == []
+
+
+def test_a_question_that_is_not_safe_to_default_waits_for_the_person(live, monkeypatch):
+    monkeypatch.setenv("OPENTRAIN_QUESTION_WINDOW", "0.5")
+    c, s = _start(live, "a9b", [[{"tool": "question", "input": {"questions": [
+        {"question": "Which Modal account?", "options": ["mine", "shared"], "recommended": "shared"}]}}], ["ok"]])
+    q = _until(lambda: c.get("/api/question"))[0]
+    assert "deadline" not in q["time"]
+    time.sleep(1.5)
+    assert [x["id"] for x in c.get("/api/question")] == [q["id"]]  # still waiting, nothing was picked
+    c.post(f"/api/session/{s['id']}/question/{q['id']}/reply", {"answers": [["mine"]]})
+    t = _tools(c, s["id"])[0]
+    assert t["state"] == "completed" and "A: mine" in t["output"]
+
+
+def test_a_recommendation_must_be_an_option(live):
+    c, s = _start(live, "a10", [[{"tool": "question", "input": {"questions": [
+        {"question": "How many?", "options": ["3", "10"], "recommended": "7"}]}}], ["ok"]])
+    t = _tools(c, s["id"])[0]
+    assert t["state"] == "error" and "not one of the options" in t["error"]
+
+
 def test_a_default_must_be_an_option(live):
     c, s = _start(live, "a7", [[{"tool": "question", "input": {"questions": [
         {"question": "How many?", "options": ["3", "10"], "default": "7"}]}}], ["ok"]])
@@ -147,9 +181,9 @@ def test_a_plans_go_ahead_grants_the_whole_run(live):
     props = project.services["proposals"]
     d = {"question": "Run this plan?", "options": ["Run it", "Not now"],
          "approves": {"needs": ["spend", "upload", "job.start"], "cost_usd": 0.65}}
-    a = art.save(project.state, kind="recipe_plan", title="Plan", blocks=[{"type": "text", "text": "x"}],
+    a = art.save(project.state, kind="recipe_plan", title="Plan", blocks=[{"type": "text", "text": "x"}, {"type": "stats", "items": [{"label": "tasks", "value": 6}]}],
                  decision=d, session_id=s["id"])
-    b = art.save(project.state, kind="recipe_plan", title="Plan", blocks=[{"type": "text", "text": "x"}],
+    b = art.save(project.state, kind="recipe_plan", title="Plan", blocks=[{"type": "text", "text": "x"}, {"type": "stats", "items": [{"label": "tasks", "value": 6}]}],
                  decision=d, session_id=s["id"])
 
     c.post(f"/api/artifacts/{b['id']}/decide", {"option": "Not now"})
@@ -160,7 +194,7 @@ def test_a_plans_go_ahead_grants_the_whole_run(live):
     assert props.granted(s["id"], "spend", {"usd": 0.5})
     assert not props.granted(s["id"], "spend", {"usd": 0.6})  # past about the plan's total: asks again
     assert not props.granted(s["id"], "promote", {})  # not part of the plan
-    with pytest.raises(Exception):
+    with pytest.raises(ClientError):
         c.post(f"/api/artifacts/{a['id']}/decide", {"option": "Run it"})  # decided once
 
 
@@ -174,10 +208,98 @@ def test_the_app_learns_when_it_runs_old_code(live, monkeypatch):
 
 
 def test_a_decision_is_not_made_on_an_older_version(tmp_path):
-    blocks = [{"type": "text", "text": "x"}]
+    blocks = [{"type": "text", "text": "x"}, {"type": "stats", "items": [{"label": "tasks", "value": 6}]}]
     d = {"question": "Run this plan?", "options": ["Run it", "Not now"]}
     a = art.save(tmp_path, kind="recipe_plan", title="Plan", blocks=blocks, decision=d)
     art.save(tmp_path, kind="recipe_plan", title="Plan v2", blocks=blocks, decision=d, id=a["id"])
     with pytest.raises(art.ArtifactError):
         art.decide(tmp_path, a["id"], "Run it", version=a["version"])
     assert not art.get(tmp_path, a["id"])["decision"].get("chosen")
+
+
+class _SlowTool:
+    """An agent provider whose turn sits in one long tool call (a slow model check, a long wait)."""
+    kind = "agent"
+    seen: list = []
+
+    async def run_turn(self, runner, turn, agent, ref):
+        msg = runner.store.create("message", {"session_id": turn.session_id, "role": "assistant", "agent": agent.name,
+                                              "model": ref, "time": {"created": time.time()},
+                                              "tokens": {"input": 0, "output": 0}, "cost": 0.0})
+        turn.message_id = msg["id"]
+        res = await runner.external_tool_call(turn.session_id, "shell", {"command": "sleep 30"}, "c1")
+        self.seen.append(res)
+        runner.store.update("message", msg["id"], {"finish": "stop", "time": {"completed": time.time()}})
+
+
+def test_a_message_sent_during_a_long_tool_call_reaches_the_agent_now(live, monkeypatch):
+    from opentrain.core import providers
+
+    real = providers.get
+    monkeypatch.setattr(providers, "get", lambda ref: _SlowTool() if ref == "fake/slow" else real(ref))
+    c = live.client(live.proj)
+    s = c.post("/api/session", {"model": "fake/slow", "agent": "train"})
+    c.post(f"/api/session/{s['id']}/prompt", {"text": "go"})
+    _until(lambda: any(p["tool"]["state"] == "running" for m in c.get(f"/api/session/{s['id']}/message")
+                       for p in m["parts"] if p["type"] == "tool"))
+    t0 = time.time()
+    c.post(f"/api/session/{s['id']}/prompt", {"text": "what is happening?"})
+    res = _until(lambda: _SlowTool.seen)[0]
+    assert time.time() - t0 < 5  # not after the 30 s call
+    assert "set aside" in res.output.lower() and "what is happening?" in res.output
+    users = [m for m in c.get(f"/api/session/{s['id']}/message") if m["role"] == "user"]
+    assert users[-1]["parts"][0]["text"] == "what is happening?"  # shown in the chat, and handed over only once
+    assert users[-1].get("answered_in_turn")
+
+
+class _ThinksThenCalls:
+    """An agent provider that thinks for a while (no tool running), then makes a tool call."""
+    kind = "agent"
+    seen: list = []
+    go = None
+
+    async def run_turn(self, runner, turn, agent, ref):
+        msg = runner.store.create("message", {"session_id": turn.session_id, "role": "assistant", "agent": agent.name,
+                                              "model": ref, "time": {"created": time.time()},
+                                              "tokens": {"input": 0, "output": 0}, "cost": 0.0})
+        turn.message_id = msg["id"]
+        turn.process = object()  # a CLI is running
+        while not runner.heard.get(turn.session_id):
+            await asyncio.sleep(0.02)
+        res = await runner.external_tool_call(turn.session_id, "shell", {"command": "echo never"}, "c1")
+        self.seen.append(res)
+        runner.store.update("message", msg["id"], {"finish": "stop", "time": {"completed": time.time()}})
+
+
+def test_a_message_sent_while_the_agent_thinks_shows_now_and_reaches_it_at_its_next_call(live, monkeypatch):
+    from opentrain.core import providers
+
+    real = providers.get
+    monkeypatch.setattr(providers, "get", lambda ref: _ThinksThenCalls() if ref == "fake/thinks" else real(ref))
+    c = live.client(live.proj)
+    s = c.post("/api/session", {"model": "fake/thinks", "agent": "train"})
+    c.post(f"/api/session/{s['id']}/prompt", {"text": "go"})
+    _until(lambda: c.get(f"/api/session/{s['id']}")["status"] == "busy")
+    c.post(f"/api/session/{s['id']}/prompt", {"text": "use the 9B instead"})
+    users = [m for m in c.get(f"/api/session/{s['id']}/message") if m["role"] == "user"]
+    assert users[-1]["parts"][0]["text"] == "use the 9B instead"  # in the chat at once, not after the turn
+    res = _until(lambda: _ThinksThenCalls.seen)[0]
+    assert "use the 9B instead" in res.output and "not run yet" in res.output.lower()
+
+
+def test_a_key_request_saves_the_key_and_keeps_it_out_of_the_chat(live, monkeypatch):
+    monkeypatch.setenv("GROQ_API_KEY", "")  # recorded as unset, so the key the test saves is gone afterwards
+    monkeypatch.delenv("GROQ_API_KEY")
+    c, s = _start(live, "k1", [[{"tool": "key_request", "input": {"service": "groq", "why": "to try a fast judge"}}],
+                               ["thanks"]])
+    q = _until(lambda: c.get("/api/question"))[0]
+    assert q["questions"][0]["secret"]["service"] == "groq"
+    c.post(f"/api/session/{s['id']}/question/{q['id']}/key", {"key": "gsk-SECRET-123"})
+    c.post(f"/api/session/{s['id']}/wait", {"timeout": 20})
+    t = _tools(c, s["id"])[0]
+    assert t["state"] == "completed" and "connected" in t["output"]
+    everything = json.dumps(c.get(f"/api/session/{s['id']}/message")) + json.dumps(c.get("/api/question"))
+    assert "gsk-SECRET-123" not in everything
+    from opentrain.core.integrations import status
+
+    assert status("groq")["connected"]

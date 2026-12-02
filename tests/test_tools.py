@@ -122,9 +122,9 @@ def test_status_init_and_versions(live):
     t, _ = call(live, "st2", "init", {"goal": "cost", "budget": "$5 a week", "heldout": "25%"})
     assert t["state"] == "completed"
     text = (live.proj / "Trainfile").read_text()
-    assert "goal         cost" in text and "$5 a week" in text and "heldout      25%" in text
+    assert "goal            cost" in text and "$5 a week" in text and "sealed          25%" in text
     st = json.loads(call(live, "st3", "status", {})[0]["output"])
-    assert st["policy"]["goal"] == "cost" and st["policy"]["heldout"] == 0.25
+    assert "goal" not in st["policy"] and st["policy"]["heldout"] == 0.25 and st["chat_goal"] is None
     t, _ = call(live, "st4", "init", {})
     assert t["state"] == "error"
     assert json.loads(call(live, "st5", "versions", {})[0]["output"])["versions"] == []

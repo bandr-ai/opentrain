@@ -20,12 +20,15 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--version", required=True)
     ap.add_argument("--run")
     a = ap.parse_args(argv)
-    from ..mcp import Server, ToolError
+    from ..progress import reporting
+    from ..service import RunService as Server
+    from ..service import ToolError
 
     state = Path(a.state)
     try:
-        srv = Server(state, "evaluator", a.run)
-        out = srv.t_eval_request(a.version)
+        with reporting(lambda line: print(line, file=sys.stderr, flush=True)):  # the job log, line by line
+            srv = Server(state, "evaluator", a.run)
+            out = srv.t_eval_request(a.version)
     except ToolError as exc:
         print(json.dumps({"error": str(exc)}))
         return 2

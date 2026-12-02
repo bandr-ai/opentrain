@@ -55,7 +55,7 @@ async def _shell(ctx: ToolContext, command: str, timeout: float = 120, descripti
     try:
         await asyncio.wait_for(pump(), timeout)
         await proc.wait()
-    except asyncio.TimeoutError:
+    except TimeoutError:
         timed_out = True
     except asyncio.CancelledError:
         _kill(proc)
@@ -68,8 +68,17 @@ async def _shell(ctx: ToolContext, command: str, timeout: float = 120, descripti
     if timed_out:
         out += f"\n[timed out after {timeout:.0f}s and was killed]"
     code = proc.returncode
+    left = None
+    if not timed_out:
+        from .command import follow_leftovers
+
+        left = follow_leftovers(ctx, proc.pid, command, cwd)
+    if left:
+        out += (f"\n[this command left processes running in the background; OpenTrain follows them as job {left}: "
+                "it shows in Live and Runs, job_stop ends them, and you are told when they finish. Do not poll it. "
+                "Next time start long work with job_command, which also tracks progress and cost]")
     return ToolResult(out + (f"\n[exit code {code}]" if code else ""), title=description or command[:80],
-                      metadata={"exit": code, "timed_out": timed_out})
+                      metadata={"exit": code, "timed_out": timed_out, **({"job_id": left} if left else {})})
 
 
 def _kill(proc: Any) -> None:
@@ -222,9 +231,55 @@ def _todo(ctx: ToolContext, todos: list[dict[str, Any]]) -> ToolResult:
                       title=f"{left} to do", metadata={"todos": clean})
 
 
+async def _key_request(ctx: ToolContext, service: str, why: str) -> ToolResult:
+    """A secure field in the chat for one service's key. The key goes from the person's browser into
+    OpenTrain's key store; it is never in the conversation and never reaches the agent."""
+    from ..integrations import INTEGRATIONS, status
+
+    if service not in INTEGRATIONS:
+        raise ToolError(f"no service {service!r}; one of: {', '.join(INTEGRATIONS)}")
+    if status(service)["connected"]:
+        return ToolResult(f"{INTEGRATIONS[service][0]} is already connected.", title=f"{service} connected")
+    name, _, env, url = INTEGRATIONS[service]
+    q = {"question": f"Add your {name.split(' (')[0]} key", "options": ["Added"], "recommended": "Added",
+         "secret": {"service": service, "why": " ".join(str(why).split())[:300], "env": env, "url": url}}
+    from ..questions import InTheirWords
+
+    try:
+        answers, _ = await ctx.project.services["questions"].ask(ctx, [q])
+    except InTheirWords as w:
+        return ToolResult(f"The person wrote instead of adding the key: {w.text}\nAnswer that first.",
+                          title="answered in their words")
+    except ToolError:
+        raise
+    if not status(service)["connected"]:
+        return ToolResult(f"The person did not add a {name} key. Go on without it if you can, or say what "
+                          "it would unlock.", title="no key")
+    return ToolResult(f"{name} is connected. The key is stored on this machine; you never see it.",
+                      title=f"{service} connected")
+
+
 async def _question(ctx: ToolContext, questions: list[dict[str, Any]]) -> ToolResult:
+    from ..questions import InTheirWords, TimedOut, answer_window
+
     qs = ctx.project.services["questions"]
-    answers, decided = await qs.ask(ctx, questions)
+    try:
+        answers, decided = await qs.ask(ctx, questions)
+    except InTheirWords as w:
+        return ToolResult(f"The person answered in their own words instead of picking an option:\n\n{w.text}\n\n"
+                          "That is their answer. If it is a question or asks for something else, do that first; "
+                          "if it means 'not now', stop that line of work and say what you will do instead.",
+                          title="answered in their words", metadata={"answers": [[w.text]], "free_text": True})
+    except TimedOut as t:
+        it = iter(t.answers)
+        answers = [[q["default"]] if q.get("default") else next(it, []) for q in questions]
+        lines = [f"Q: {q.get('question')}\nA: {', '.join(a)}" for q, a in zip(questions, answers)]
+        mins = round(answer_window() / 60) or 1
+        lines.append(f"Nobody answered within {mins} minute{'s' * (mins != 1)}, so your recommended answer was "
+                     "taken. Go on with it, say in one line that you did, and change course if the person later "
+                     "says otherwise. Do not ask the same thing again.")
+        return ToolResult("\n\n".join(lines), title="went with the recommendation",
+                          metadata={"answers": answers, "timed_out": True})
     lines = []
     for q, a, d in zip(questions, answers, decided):
         lines.append(f"Q: {q.get('question')}\nA: {', '.join(a) if a else '(no answer)'}"
@@ -311,8 +366,9 @@ def _path_perm(action: str):
 
 def tools() -> list[Tool]:
     return [
-        Tool("shell", "Run a bash command in the project directory. Use for git, tests, inspecting repos and logs. "
-             "Not for anything that spends money or touches evals: use the train tools.",
+        Tool("shell", "Run a bash command and wait for it (up to `timeout`). Use for git, tests, inspecting repos and "
+             "logs. Anything long or paid (a rollout, an eval harness, a training script) goes through job_command "
+             "instead, so it is a tracked run; processes a command leaves in the background are followed as a job.",
              schema({"command": {"type": "string"}, "timeout": {"type": "number", "description": "seconds, default 120"},
                      "description": {"type": "string", "description": "5-10 words on what it does"},
                      "workdir": {"type": "string"}}, ["command"]),
@@ -339,14 +395,31 @@ def tools() -> list[Tool]:
                                                            "enum": ["pending", "in_progress", "completed", "cancelled"]}},
                  "required": ["content", "status"]}}}, ["todos"]),
              _todo),
-        Tool("question", "Ask the person something only they can answer, and wait. Rare: a missing account or key, "
-             "a goal you cannot tell from what they said. Never ask what they already told you, what you can find "
-             "out, what you can decide and undo, or anything about OpenTrain itself. A question given a default is "
-             "decided by that default at once and never shown.",
+        Tool("key_request", "Ask the person for one service's API key with a secure field in the chat (like a "
+             "password box): the key goes straight into OpenTrain's key store and never into the conversation, and you "
+             "never see it. Use it whenever a key is missing (a trainer, a model provider, Hugging Face). Never ask "
+             "for a key in a message, and never send the person to Settings for one.",
+             schema({"service": {"type": "string", "description": "anthropic, openai, openrouter, together, groq, "
+                                                                  "fireworks, tinker, modal, runpod, huggingface, kaggle "
+                                                                  "or prime"},
+                     "why": {"type": "string", "description": "one line: what the key unlocks for them now"}},
+                    ["service", "why"]),
+             _key_request, title=lambda a: f"key for {a.get('service', '?')}"),
+        Tool("question", "Ask the person something only they can answer. Rare: a missing account or key, a goal you "
+             "cannot tell from what they said. Never ask what they already told you, what you can find out, what "
+             "you can decide and undo, or anything about OpenTrain itself. A question given a default is decided by "
+             "that default at once and never shown. Every other question names the option you recommend "
+             "(`recommended`). Set `auto_ok` true only when going with it is safe if nobody is there (no account, "
+             "key, money, deletion or anything live): then it is taken after a few minutes without an answer. "
+             "Otherwise the question waits for the person. Keep "
+             "the question one short sentence and each option a few words.",
              schema({"questions": {"type": "array", "items": {"type": "object", "properties": {
                  "question": {"type": "string"}, "options": {"type": "array", "items": {"type": "string"}},
                  "multiple": {"type": "boolean"},
-                 "default": {"type": "string", "description": "one of options: decides it without asking"}},
+                 "default": {"type": "string", "description": "one of options: decides it without asking"},
+                 "recommended": {"type": "string", "description": "one of options: what you would pick"},
+                 "auto_ok": {"type": "boolean", "description": "true: safe to take the recommendation if nobody "
+                                                               "answers in a few minutes"}},
                  "required": ["question", "options"]}}}, ["questions"]),
              _question),
         Tool("propose", "Propose the next step and wait for the user to approve, change or skip it. Use this for "
@@ -365,8 +438,8 @@ def tools() -> list[Tool]:
                                                           "ship"]},
                      "dataset": {"type": "string"}}, ["title"]),
              propose_tool, title=lambda a: a["title"]),
-        Tool("skill", "Load a recipe (skill) by name, e.g. goal/speed, data/shortest, train/sft, cl/mine, "
-             "bandits/certify. Read it before running that recipe.",
+        Tool("skill", "Load a playbook (skill) by name, e.g. goal/coding, goal/efficient, data/diagnose, "
+             "data/tasks, data/find, train/env. Read it before running that playbook.",
              schema({"name": {"type": "string"}}, ["name"]), _skill, title=lambda a: a["name"]),
         Tool("subagent", "Hand a self-contained job to a subagent (data: mine and repair tasks; monitor: watch jobs). "
              "It runs in its own session and returns its final report. Pass session_id to follow up.",

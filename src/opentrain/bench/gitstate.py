@@ -12,7 +12,7 @@ import re
 import subprocess
 from dataclasses import dataclass
 from datetime import datetime, timedelta
-from functools import lru_cache
+from functools import cache
 from pathlib import Path
 
 TEST_FILE = re.compile(
@@ -35,14 +35,14 @@ def _git(cwd: str, *args: str, timeout: float = 20) -> str | None:
     return out.stdout.strip() if out.returncode == 0 else None
 
 
-@lru_cache(maxsize=None)
+@cache
 def repo_root(cwd: str) -> str | None:
     if not Path(cwd).is_dir():
         return None
     return _git(cwd, "rev-parse", "--show-toplevel")
 
 
-@lru_cache(maxsize=None)
+@cache
 def has_tests(root: str, commit: str) -> bool:
     files = _git(root, "ls-tree", "-r", "--name-only", commit, timeout=60)
     return bool(files) and any(TEST_FILE.search(f) for f in files.splitlines())

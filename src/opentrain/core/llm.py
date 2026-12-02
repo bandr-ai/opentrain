@@ -17,8 +17,9 @@ tools back through the MCP bridge. Those implement ``AgentProvider`` instead of 
 
 from __future__ import annotations
 
+from collections.abc import AsyncIterator
 from dataclasses import dataclass, field
-from typing import Any, AsyncIterator, Protocol, Union
+from typing import Any, Protocol, Union
 
 
 @dataclass

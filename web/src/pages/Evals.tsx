@@ -1,7 +1,7 @@
 import { useMemo, useState } from "react";
 import { api, DatasetSummary, EvalRow, EvalSummary, Version } from "../api";
 import { go, useApp } from "../App";
-import { ago, dur, Empty, Icon, Modal, money, pct, toast, toastError, useAsync } from "../ui";
+import { ago, dur, Empty, Modal, money, pct, toast, toastError, useAsync } from "../ui";
 
 export default function Evals({ id }: { id?: string }) {
   return id ? <EvalDetail key={id} id={id} /> : <EvalList />;
@@ -23,10 +23,10 @@ function EvalList() {
           <h1>Evals</h1>
           <p>Models scored on the same held-out rows.</p>
         </div>
-        <div className="actions"><button className="btn primary" onClick={() => setRun(true)}><Icon name="play" /> Run an eval</button></div>
+        <div className="actions"><button className="btn primary" onClick={() => setRun(true)}>Run an eval</button></div>
       </div>
       {loading && !evals ? <div className="row muted"><span className="spinner" /> Loading…</div> : !evals?.length ? (
-        <div className="card"><Empty title="No evals yet" action={<button className="btn primary" onClick={() => setRun(true)}><Icon name="play" /> Run an eval</button>}>
+        <div className="card"><Empty title="No evals yet" action={<button className="btn primary" onClick={() => setRun(true)}>Run an eval</button>}>
           Start with a baseline: the model you use today on your held-out rows. Training only makes sense when you know the number to beat.
         </Empty></div>
       ) : (

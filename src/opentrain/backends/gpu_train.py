@@ -34,7 +34,8 @@ import random
 import sys
 import tempfile
 import time
-from typing import Any, Callable
+from collections.abc import Callable
+from typing import Any
 
 METHODS = ("sft", "rejection", "opd", "rl")
 
@@ -54,21 +55,24 @@ def settings(spec: dict[str, Any]) -> dict[str, Any]:
 # ---------------------------------------------------------------------------- shared pieces
 
 
-def render(tokenizer, messages: list[dict[str, Any]], *, generation: bool) -> list[int]:
-    """Chat-template token ids. ``enable_thinking=False``: answers are trained and served without a
-    thinking block (templates that do not know the flag ignore it)."""
+def render(tokenizer, messages: list[dict[str, Any]], *, generation: bool, thinking: bool = False) -> list[int]:
+    """Chat-template token ids. By default ``enable_thinking=False``: answers are trained and served without
+    a thinking block. ``thinking`` (the recipe's ``extra.thinking``) keeps it, for a reasoning model whose
+    reasoning is what gets sampled and trained (to reason shorter, say). Templates that do not know the
+    flag ignore it."""
     out = tokenizer.apply_chat_template(messages, tokenize=True, add_generation_prompt=generation,
-                                        enable_thinking=False)
+                                        enable_thinking=thinking)
     if isinstance(out, dict) or hasattr(out, "input_ids"):  # transformers 5 may return a BatchEncoding
         out = out["input_ids"]
     return list(out)
 
 
-def completion_ids(tokenizer, prompt: list[dict[str, Any]], answer: str) -> tuple[list[int], list[int]]:
+def completion_ids(tokenizer, prompt: list[dict[str, Any]], answer: str,
+                   thinking: bool = False) -> tuple[list[int], list[int]]:
     """(prompt ids, answer ids) where prompt + answer is exactly the rendered conversation, so the
     answer's tokens are the ones the template puts there (end-of-turn token included)."""
-    p = render(tokenizer, prompt, generation=True)
-    full = render(tokenizer, prompt + [{"role": "assistant", "content": answer}], generation=False)
+    p = render(tokenizer, prompt, generation=True, thinking=thinking)
+    full = render(tokenizer, prompt + [{"role": "assistant", "content": answer}], generation=False, thinking=thinking)
     if full[:len(p)] != p:  # a template that rewrites earlier turns: fall back to plain concatenation
         a = tokenizer.encode(answer, add_special_tokens=False) + [tokenizer.eos_token_id]
         return p, a
@@ -130,6 +134,23 @@ def _trailing(tokenizer) -> set[int]:
     return {i for i in tokenizer.encode("\n", add_special_tokens=False)}
 
 
+ATTENTION = ["q_proj", "k_proj", "v_proj", "o_proj"]
+
+
+def lora_targets(s: dict[str, Any]) -> Any:
+    """Which layers the adapter trains (``extra.lora_target``): "all" (every linear layer, the default) or
+    "attention" (the attention projections only, leaving the MLP and experts as they were)."""
+    return ATTENTION if s.get("lora_target") == "attention" else "all-linear"
+
+
+THINK_END = "</think>"
+
+
+def final_answer(text: str) -> str:
+    """The answer after a reasoning block, which is what a grader should read."""
+    return text.rsplit(THINK_END, 1)[-1].strip() if THINK_END in text else text
+
+
 def text_of(messages: list[dict[str, Any]]) -> str:
     return "\n".join(str(m.get("content") or "") for m in messages if m.get("role") == "user")
 
@@ -177,7 +198,7 @@ class Policy:
             model.enable_input_require_grads()
         r = int(spec["lora_rank"])
         self.model = get_peft_model(model, LoraConfig(r=r, lora_alpha=2 * r, lora_dropout=0.0,
-                                                      target_modules="all-linear", task_type="CAUSAL_LM"))
+                                                      target_modules=lora_targets(self.s), task_type="CAUSAL_LM"))
         params = [p for p in self.model.parameters() if p.requires_grad]
         self.opt = torch.optim.AdamW(params, lr=float(spec["learning_rate"]), betas=(0.9, 0.99),
                                      weight_decay=0.0)
@@ -383,7 +404,7 @@ def run(spec: dict[str, Any], rows: list[dict[str, Any]], out_dir: str, emit: Ca
             items += [{"trace": ex} for ex in trace_tokens(pol.tok, r, int(spec.get("max_tokens") or 8192))]
             continue
         ref = (r["completion"][-1].get("content") or "") if r.get("completion") else ""
-        p, a = completion_ids(pol.tok, r["prompt"], ref)
+        p, a = completion_ids(pol.tok, r["prompt"], ref, thinking=bool(pol.s.get("thinking")))
         items.append({"prompt": r["prompt"], "text": text_of(r["prompt"]), "reference": ref, "p": p, "a": a})
     s = pol.s
     fn = {"sft": _sft, "rejection": _rejection, "opd": _opd, "rl": _rl}[method]
@@ -452,7 +473,7 @@ def _grade_groups(pol, batch, groups, grade):
     out = []
     for x, group in zip(batch, groups):
         answers = [pol.decode(c) for c in group]
-        out.append([(c, a, float(grade(x["text"], a, x["reference"]))) for c, a in zip(group, answers)])
+        out.append([(c, a, float(grade(x["text"], final_answer(a), x["reference"]))) for c, a in zip(group, answers)])
     return out
 
 
@@ -464,7 +485,7 @@ def _rejection(pol, items, s, emit, grade, rng, t0):
     for rnd in range(rounds):
         if pol.stop():
             break
-        kept, solved, rewards = [], 0, []
+        kept, solved, rewards, lengths = [], 0, [], []
         for chunk in [items[i:i + 64] for i in range(0, len(items), 64)]:
             groups = pol.sample([x["p"] for x in chunk], k, float(s["temperature"]), int(s["max_new_tokens"]))
             for x, graded in zip(chunk, _grade_groups(pol, chunk, groups, grade)):
@@ -475,10 +496,14 @@ def _rejection(pol, items, s, emit, grade, rng, t0):
                         seen.add(a.strip())
                         good.append(c)
                 solved += bool(good)
+                lengths += [len(c) for c in good]
+                if s.get("prefer") == "shortest":  # same answer, less reasoning: keep the shortest correct ones
+                    good.sort(key=len)
                 kept += [(x["p"], c) for c in good[:keep]]
         rate = sum(rewards) / max(1, len(rewards))
         history.append({"round": rnd + 1, "sample_accuracy": round(rate, 4), "prompts_solved": solved,
-                        "kept": len(kept)})
+                        "kept": len(kept),
+                        "correct_tokens_mean": round(sum(lengths) / len(lengths), 1) if lengths else None})
         emit({"event": "log", "note": f"round {rnd + 1}: {rate:.1%} of samples correct, {solved}/{len(items)} "
                                       f"prompts solved, training on {len(kept)} answers",
               "seconds": round(time.time() - t0, 1)})
@@ -511,6 +536,10 @@ def _rl(pol, items, s, emit, grade, rng, t0):
         groups = pol.sample([x["p"] for x in batch], k, float(s["temperature"]), int(s["max_new_tokens"]))
         seqs, advs, rs = [], [], []
         for x, graded in zip(batch, _grade_groups(pol, batch, groups, grade)):
+            lp = max(0.0, min(1.0, float(s.get("length_penalty") or 0.0)))  # above 1 a correct answer would score below 0
+            if lp:  # a correct answer is worth less the longer it runs: same accuracy, fewer tokens
+                cap = max(1, int(s["max_new_tokens"]))
+                graded = [(c, a, g * (1.0 - lp * min(1.0, len(c) / cap)) if g > 0 else g) for c, a, g in graded]
             r = [g for _, _, g in graded]
             rs += r
             mean = sum(r) / len(r)

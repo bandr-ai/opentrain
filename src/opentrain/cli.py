@@ -20,7 +20,7 @@ from __future__ import annotations
 import argparse
 import json
 import sys
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 
 from . import __version__
@@ -33,7 +33,7 @@ from .state import ensure, stamp, write_json
 
 def _parse_date(value: str) -> datetime:
     d = datetime.fromisoformat(value)
-    return d if d.tzinfo else d.replace(tzinfo=timezone.utc)
+    return d if d.tzinfo else d.replace(tzinfo=UTC)
 
 
 def load_sessions(args) -> list[Session]:
@@ -205,9 +205,9 @@ def build_parser() -> argparse.ArgumentParser:
     common(bench)
     bench.set_defaults(fn=cmd_bench)
 
-    from .commands import data, loop, run, train, web
+    from .commands import data, loop, run, train
 
-    for mod in (loop, data, run, train, web):
+    for mod in (loop, data, run, train):
         mod.register(sub)
     return p
 

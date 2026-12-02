@@ -5,7 +5,7 @@ from __future__ import annotations
 
 import json
 import subprocess
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
@@ -16,7 +16,7 @@ from opentrain.traces import Step, ToolUse, Trace
 from opentrain.traces.sft import Skip, examples, patch_calls, translate
 from opentrain.traces.signals import moments
 
-T0 = datetime(2026, 11, 20, 10, 0, tzinfo=timezone.utc)
+T0 = datetime(2026, 11, 20, 10, 0, tzinfo=UTC)
 
 
 def tu(kind: str, name: str, output: str = "", **args) -> ToolUse:
@@ -186,23 +186,29 @@ def test_a_hugging_face_login_is_found_where_the_cli_keeps_it(tmp_path, monkeypa
 # ---------------------------------------------------------------- held-out work stays out of training
 
 
-def test_trace_examples_on_or_after_the_heldout_cutoff_are_left_out(tmp_path, monkeypatch):
+def test_only_examples_that_touch_a_sealed_task_are_held_back(tmp_path, monkeypatch):
     from opentrain.core.tools import coding
+
+    def edit(path):
+        return [{"role": "assistant", "tool_calls": [{"function": {"name": "edit_file",
+                                                                    "arguments": json.dumps({"path": path})}}]}]
 
     state = tmp_path / ".opentrain"
     (state / "traces").mkdir(parents=True)
-    rows = [{"messages": [], "meta": {"trace": "old", "request": "0", "at": "2026-11-01T00:00:00+00:00"}},
-            {"messages": [], "meta": {"trace": "new", "request": "0", "at": "2026-11-25T00:00:00+00:00"}},
-            {"messages": [], "meta": {"trace": "nodate", "request": "0", "at": ""}}]
+    late = "2026-11-25T00:00:00+00:00"
+    rows = [{"messages": edit("api/app.py"), "meta": {"trace": "t1", "request": "0", "at": late, "repo": "/r"}},
+            {"messages": edit("web/page.tsx"), "meta": {"trace": "t2", "request": "0", "at": late, "repo": "/r"}},
+            {"messages": edit("api/app.py"), "meta": {"trace": "t3", "request": "0",
+                                                      "at": "2026-11-01T00:00:00+00:00", "repo": "/r"}},
+            {"messages": edit("api/app.py"), "meta": {"trace": "t4", "request": "0", "at": late, "repo": "/other"}}]
     (state / "traces" / "examples.jsonl").write_text("".join(json.dumps(r) + "\n" for r in rows))
-    monkeypatch.setattr(coding, "heldout_cutoff", lambda s: datetime(2026, 11, 20, tzinfo=timezone.utc))
+    since = datetime(2026, 11, 20, tzinfo=UTC).timestamp()
+    monkeypatch.setattr(coding, "sealed_footprints", lambda s: [("git:r", {"api/app.py"}, since)])
+    monkeypatch.setattr("opentrain.tasks.repo_identity", lambda p: "git:r" if p == "/r" else "git:other")
     keep, dropped = coding.trace_examples(state)
-    assert len(keep) == 1 and "meta" not in keep[0]
-    assert dropped == {"on or after the held-out cutoff": 2}
-
-
-# ---------------------------------------------------------------- public trajectories
-
+    # held back: t1 only (same repo, a sealed task's file, after its work began). Kept: other files, earlier
+    # work on that file, the same file in another repo.
+    assert len(keep) == 3 and dropped == {"edits a sealed task's files after its work began": 1}
 
 def test_public_trajectories_in_both_shapes_become_examples():
     from opentrain.traces.public import rows_to_traces

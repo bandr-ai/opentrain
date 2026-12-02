@@ -175,13 +175,76 @@ def normalize_command(raw: str, cwd: str | None, bases: list[str]) -> str | None
     return f"cd {shlex.quote(sub)} && {test}" if sub else test
 
 
+def _test_extras(repo: str, commit: str, pyproject: str) -> list[str]:
+    """The extras that bring pytest, read from ``pyproject`` as it stood at ``commit``."""
+    from .workspace import pytest_extras
+
+    try:
+        return pytest_extras(_git(repo, "show", f"{commit}:{pyproject}"))
+    except MineError:
+        return []
+
+
+def _python_for(repo: str, sub: str, files: set[str], commit: str = "HEAD") -> str:
+    """How this repo (or its subfolder ``sub``) runs Python: its own venv, else uv (with the extras that
+    hold pytest), else python3."""
+    pre = f"{sub}/" if sub else ""
+    if Path(repo, sub, ".venv", "bin", "python").exists():
+        return ".venv/bin/python"
+    if Path(repo, sub, "venv", "bin", "python").exists():
+        return "venv/bin/python"
+    if f"{pre}uv.lock" in files:
+        extras = _test_extras(repo, commit, f"{pre}pyproject.toml") if f"{pre}pyproject.toml" in files else []
+        return "uv run " + "".join(f"--extra {shlex.quote(e)} " for e in extras) + "python"
+    return "python3"
+
+
+def _project_dir(test_file: str, files: set[str], markers: tuple[str, ...], repo: str) -> str:
+    """The nearest folder above ``test_file`` that holds one of ``markers`` (tracked, or a venv on disk)."""
+    parts = Path(test_file).parts[:-1]
+    for i in range(len(parts), -1, -1):
+        d = "/".join(parts[:i])
+        pre = f"{d}/" if d else ""
+        if any(f"{pre}{m}" in files for m in markers) or Path(repo, d, ".venv").is_dir():
+            return d
+    return ""
+
+
 def infer_command(repo: str, commit: str, test_files: tuple[str, ...] = ()) -> str | None:
-    """A test command for a repo whose session never ran one, by the repo's own conventions."""
+    """A test command for a commit or session that never ran one, by the repo's own conventions: run from
+    the project folder that holds the tests (``cd api && ...`` in a monorepo), with the repo's own venv or
+    uv when it has one, and aimed at the changed test files when there are any."""
     files = set(_git(repo, "ls-tree", "-r", "--name-only", commit).splitlines())
     tests = [f for f in files if TEST_FILE.search(f)]
     exts = Counter(Path(f).suffix for f in (list(test_files) or tests))
+    py_markers = ("pyproject.toml", "setup.py", "setup.cfg", "pytest.ini", "uv.lock", "requirements.txt")
+
+    def wrap(sub: str, cmd: str) -> str:
+        return f"cd {shlex.quote(sub)} && {cmd}" if sub else cmd
+
     if exts[".py"] and exts[".py"] == max(exts.values()):
-        return "python3 -m pytest -q"
+        py_tests = [f for f in test_files if f.endswith(".py")]
+        if py_tests:
+            # every project folder the change touched runs its own tests, and all of them must pass
+            groups: dict[str, list[str]] = {}
+            for f in py_tests:
+                groups.setdefault(_project_dir(f, files, py_markers, repo), []).append(f)
+            parts = []
+            for sub, fs in sorted(groups.items()):
+                rel = " ".join(shlex.quote(os.path.relpath(f, sub or ".")) for f in fs)
+                parts.append(wrap(sub, f"{_python_for(repo, sub, files, commit)} -m pytest -q {rel}"))
+            return parts[0] if len(parts) == 1 else " && ".join(f"( {p} )" for p in parts)
+        subs = Counter(_project_dir(f, files, py_markers, repo) for f in tests)
+        sub = subs.most_common(1)[0][0] if subs else ""
+        return wrap(sub, f"{_python_for(repo, sub, files, commit)} -m pytest -q")
+    js = [f for f in (list(test_files) or tests) if re.search(r"\.(c|m)?[jt]sx?$", f)]
+    if js:
+        sub = Counter(_project_dir(f, files, ("package.json",), repo) for f in js).most_common(1)[0][0]
+        pkg_path = f"{sub}/package.json" if sub else "package.json"
+        if pkg_path in files:
+            pkg = json.loads(_git(repo, "show", f"{commit}:{pkg_path}") or "{}")
+            if (pkg.get("scripts") or {}).get("test"):
+                return wrap(sub, "npm test")
     if "package.json" in files:
         pkg = json.loads(_git(repo, "show", f"{commit}:package.json") or "{}")
         if (pkg.get("scripts") or {}).get("test"):
@@ -191,7 +254,7 @@ def infer_command(repo: str, commit: str, test_files: tuple[str, ...] = ()) -> s
     if "Cargo.toml" in files:
         return "cargo test"
     if exts[".py"]:
-        return "python3 -m pytest -q"
+        return f"{_python_for(repo, '', files, commit)} -m pytest -q"
     return None
 
 
@@ -333,6 +396,20 @@ git apply --whitespace=nowarn "$HERE/solution.patch"
 """
 
 
+def answer_size(repo: str, base: str, ref: str, test_files: tuple[str, ...]) -> dict[str, int]:
+    """Lines and files the answer changes in code (tests and docs left out)."""
+    from .history import DOCS
+
+    lines = files = 0
+    for row in _git(repo, "diff", "--numstat", "--no-renames", base, ref).splitlines():
+        parts = row.split("\t")
+        if len(parts) != 3 or parts[2] in test_files or DOCS.search(parts[2]):
+            continue
+        files += 1
+        lines += sum(int(x) for x in parts[:2] if x.isdigit())
+    return {"lines": lines, "files": files}
+
+
 def mine(verdict: YieldVerdict, out_dir: Path, test_command: str | None = None, *,
          checks: list[str] | None = None) -> Path:
     """Build the task folder for one judged session under ``out_dir``; return the folder.
@@ -370,6 +447,13 @@ def mine(verdict: YieldVerdict, out_dir: Path, test_command: str | None = None, 
     patch = reference_patch(task)
     if not patch.strip():
         raise MineError("patch empty", "the reference changes only test files")
+    size = answer_size(rs.root, rs.base_commit, rs.reference_commit, test_files)
+    from .history import MAX_FILES, MAX_LINES
+
+    if size["lines"] > MAX_LINES or size["files"] > MAX_FILES:
+        raise MineError("too big for a short task",
+                        f"the answer changes {size['lines']} lines in {size['files']} files "
+                        f"(short: at most {MAX_LINES} lines in {MAX_FILES} files)")
 
     folder = Path(out_dir) / task.task_id
     if folder.exists():
@@ -474,7 +558,7 @@ def mine_all(verdicts: list[YieldVerdict], state: Path, include_repairable: bool
             rows.append({**base, **mine_one(v, state, timeout)})
         except MineError as exc:
             rows.append({**base, "outcome": "rejected", "reason": exc.reason, "detail": exc.detail})
-        except Exception as exc:  # report, never crash the batch
+        except Exception as exc:  # noqa: BLE001 - report, never crash the batch
             rows.append({**base, "outcome": "rejected", "reason": "error",
                          "detail": f"{type(exc).__name__}: {exc}"[:500]})
     outcomes = Counter(r["outcome"] for r in rows)

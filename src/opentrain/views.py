@@ -1,0 +1,347 @@
+"""What a chat's Data, Metrics and Runs tabs show, read from what OpenTrain already keeps.
+
+Data: the tasks to learn from (with how each model did on them), the sealed tasks as counts only (their
+contents stay sealed in the app too), this chat's training set example by example, and why trace
+examples were kept or held back. Metrics: every model's score on the sealed tasks, and how each model
+did on the training tasks. Runs: each job's compute: provider, GPU, rate, settings, time and cost.
+
+Read-only, and cheap enough to call on every refresh.
+"""
+
+from __future__ import annotations
+
+import functools
+import json
+import time
+from collections import Counter, defaultdict
+from pathlib import Path
+from typing import Any
+
+PATCH_CAP = 60_000
+CONTENT_CAP = 20_000
+
+
+def run_id(project: Any, sid: str) -> str | None:
+    s = project.session(sid) or {}
+    root = s.get("parent_id") or sid
+    meta = ((project.session(root) or {}) if root != sid else s).get("metadata") or {}
+    return meta.get("run_id")
+
+
+@functools.lru_cache(maxsize=256)
+def _repo_name(repo: str) -> str:
+    """A repo's short name: its remote's (``bandr-ai/bandits`` -> ``bandits``), so a clone in a scratch folder
+    reads as the project it is; else the folder's."""
+    import subprocess
+
+    folder = Path(str(repo).rstrip("/"))
+    try:
+        r = subprocess.run(["git", "-C", str(folder), "remote", "get-url", "origin"], capture_output=True, text=True,
+                           timeout=5)
+        url = r.stdout.strip() if r.returncode == 0 else ""
+    except (OSError, subprocess.SubprocessError):
+        url = ""
+    name = url.rstrip("/").rsplit("/", 1)[-1].rsplit(":", 1)[-1].removesuffix(".git") if url else ""
+    return name or folder.name or str(repo)
+
+
+def _patch_size(patch: str) -> tuple[int, int]:
+    """(files, changed lines) of a unified diff."""
+    files = lines = 0
+    for line in patch.splitlines():
+        if line.startswith("diff --git"):
+            files += 1
+        elif line.startswith(("+++", "---")):
+            continue
+        elif line.startswith(("+", "-")):
+            lines += 1
+    return files, lines
+
+
+def _read(p: Path, cap: int | None = None) -> str:
+    try:
+        text = p.read_text(errors="replace")
+    except OSError:
+        return ""
+    return text if cap is None or len(text) <= cap else text[:cap] + f"\n… ({len(text) - cap} more characters)"
+
+
+def _attempts_by_task(state: Path) -> dict[str, list[Any]]:
+    from .sample import load_attempts
+
+    by: dict[str, list[Any]] = defaultdict(list)
+    try:
+        for a in load_attempts(state):
+            by[a.task_id].append(a)
+    except Exception:  # noqa: BLE001 - one unreadable attempt must not blank the tab
+        pass
+    return by
+
+
+# ------------------------------------------------------------------ data
+
+
+def data(project: Any, sid: str) -> dict[str, Any]:
+    from .runspace import training_set
+    from .tasks import HeldoutStore, Store
+
+    state: Path = project.state
+    by_task = _attempts_by_task(state)
+    items, repos = [], defaultdict(lambda: {"training": 0, "sealed": 0})
+    for t in Store(state):
+        folder = Store(state).folder(t.task_id)
+        files, lines = _patch_size(_read(folder / "solution" / "solution.patch"))
+        tries = by_task.get(t.task_id, [])
+        models: dict[str, dict[str, int]] = {}
+        for a in tries:
+            m = models.setdefault(a.model, {"passed": 0, "tries": 0})
+            m["tries"] += 1
+            m["passed"] += int(bool(a.passed))
+        name = _repo_name(t.repo)
+        repos[name]["training"] += 1
+        items.append({"id": t.task_id, "repo": name, "family": t.family, "instruction": t.instruction[:400],
+                      "test_command": t.test_command, "created_at": t.created_at, "files": files, "lines": lines,
+                      "rewritten": (t.meta or {}).get("instruction_source") == "rewritten",
+                      "models": models})
+    sealed = 0
+    for t in HeldoutStore(state):  # counts only: what a sealed task asks stays sealed
+        sealed += 1
+        repos[_repo_name(t.repo)]["sealed"] += 1
+
+    rid = run_id(project, sid)
+    path, manifest_path = training_set(state, rid)
+    manifest = _json(manifest_path)
+    training = None
+    if manifest or path.is_file():
+        tasks = (manifest or {}).get("tasks") or []
+        training = {"run_id": rid, "examples": (manifest or {}).get("examples") or _count_lines(path),
+                    "from_traces": (manifest or {}).get("from_traces") or 0, "from_tasks": len(tasks),
+                    "models": dict(Counter(x.get("model") or "?" for x in tasks)),
+                    "skipped": (manifest or {}).get("skipped") or [], "bytes": path.stat().st_size if path.is_file() else 0,
+                    "sizes": _sizes(path)}
+    frozen = [{"folder": p.parent.name, "examples": (_json(p) or {}).get("examples")}
+              for p in sorted((state / "data" / "runs").glob(f"{rid}-*/manifest.json"))] if rid else []
+
+    traces = {"imported": _count_lines(state / "traces" / "examples.jsonl"), "kept": 0, "held_back": {}}
+    if traces["imported"]:
+        try:
+            from .core.tools.coding import trace_examples
+
+            keep, dropped = trace_examples(state)
+            traces.update(kept=len(keep), held_back=dropped)
+        except Exception as exc:  # noqa: BLE001
+            traces["error"] = str(exc)[:200]
+
+    datasets = []
+    try:
+        from .core.tools.data import summarize
+        from .datasets import Datasets
+
+        datasets = [summarize(state, n) for n in Datasets(state).names()]
+    except Exception:  # noqa: BLE001
+        pass
+
+    return {"tasks": {"training": len(items), "sealed": sealed, "items": items,
+                      "repos": [{"repo": k, **v} for k, v in sorted(repos.items())]},
+            "training_set": training, "frozen": frozen, "traces": traces, "datasets": datasets}
+
+
+def task(state: Path, task_id: str) -> dict[str, Any]:
+    """One training task in full: what it asks, the reference answer, the check, every attempt. Sealed
+    tasks are refused here as everywhere."""
+    from .tasks import HeldoutStore, Store
+
+    if task_id in HeldoutStore(state):
+        raise PermissionError("that task is sealed")
+    store = Store(state)
+    if task_id not in store:
+        raise KeyError(f"no task {task_id}")
+    t, folder = store.get(task_id), store.folder(task_id)
+    patch = _read(folder / "solution" / "solution.patch")
+    files, lines = _patch_size(patch)
+    c = store.controls(task_id)
+    atts = sorted(_attempts_by_task(state).get(task_id, []), key=lambda a: a.model)
+    return {"id": t.task_id, "repo": t.repo, "repo_name": _repo_name(t.repo), "instruction": t.instruction,
+            "base_commit": t.base_commit, "reference_commit": t.reference_commit, "test_command": t.test_command,
+            "test_files": list(t.test_files), "created_at": t.created_at, "family": t.family, "meta": t.meta,
+            "patch": patch[:PATCH_CAP], "files": files, "lines": lines,
+            "controls": None if c is None else {"valid": c.valid, "reason": c.reason(), "seconds": c.seconds},
+            "attempts": [{"model": a.model, "passed": a.passed, "seconds": a.seconds, "tool_calls": a.tool_calls,
+                          "tokens_in": a.tokens_in, "tokens_out": a.tokens_out, "cost_usd": a.cost_usd,
+                          "end_reason": getattr(a, "end_reason", None), "error": a.error,
+                          "patch": (a.patch or "")[:PATCH_CAP]} for a in atts]}
+
+
+def training_rows(project: Any, sid: str, offset: int = 0, limit: int = 50) -> dict[str, Any]:
+    """This chat's training set, one line per example: where it comes from and its shape."""
+    from .runspace import training_set
+
+    path, _ = training_set(project.state, run_id(project, sid))
+    rows, total = [], 0
+    if path.is_file():
+        with path.open() as f:
+            for i, line in enumerate(f):
+                if not line.strip():
+                    continue
+                total += 1
+                if offset <= i < offset + limit:
+                    rows.append({"index": i, **_shape(json.loads(line))})
+    return {"total": total, "offset": offset, "rows": rows}
+
+
+def training_row(project: Any, sid: str, index: int) -> dict[str, Any]:
+    from .runspace import training_set
+
+    path, _ = training_set(project.state, run_id(project, sid))
+    with path.open() as f:
+        for i, line in enumerate(f):
+            if i == index:
+                row = json.loads(line)
+                msgs = [{**m, "content": _cap(m.get("content"))} for m in row.get("messages") or []]
+                return {"index": i, **_shape(row), "messages": msgs,
+                        "tools": [t.get("function", t).get("name") for t in row.get("tools") or []]}
+    raise KeyError(f"no example {index}")
+
+
+def _cap(content: Any) -> Any:
+    if isinstance(content, str) and len(content) > CONTENT_CAP:
+        return content[:CONTENT_CAP] + f"\n… ({len(content) - CONTENT_CAP} more characters)"
+    return content
+
+
+def _text(content: Any) -> str:
+    if isinstance(content, list):
+        return " ".join(str(p.get("text", "")) for p in content if isinstance(p, dict))
+    return str(content or "")
+
+
+def _shape(row: dict[str, Any]) -> dict[str, Any]:
+    msgs = row.get("messages") or []
+    users = [m for m in msgs if m.get("role") == "user"]
+    turns = sum(1 for m in msgs if m.get("role") == "assistant")
+    calls = sum(len(m.get("tool_calls") or []) for m in msgs if m.get("role") == "assistant")
+    chars = sum(len(_text(m.get("content"))) for m in msgs)
+    meta = row.get("meta") or {}
+    return {"ask": _text(users[0].get("content"))[:240] if users else "", "turns": turns, "tool_calls": calls,
+            "chars": chars, "approx_tokens": chars // 4, "source": meta.get("source") or ("trace" if calls else "task")}
+
+
+def _sizes(path: Path, cap: int = 5000) -> list[int]:
+    """Each example's rough size in tokens (characters / 4), for the size spread."""
+    out: list[int] = []
+    try:
+        with path.open() as f:
+            for line in f:
+                if line.strip() and len(out) < cap:
+                    out.append(_shape(json.loads(line))["approx_tokens"])
+    except (OSError, ValueError):
+        pass
+    return out
+
+
+def _json(p: Path) -> dict[str, Any] | None:
+    try:
+        return json.loads(p.read_text())
+    except (OSError, ValueError):
+        return None
+
+
+def _count_lines(p: Path) -> int:
+    try:
+        with p.open("rb") as f:
+            return sum(1 for line in f if line.strip())
+    except OSError:
+        return 0
+
+
+# ------------------------------------------------------------------ metrics
+
+
+def metrics(project: Any) -> dict[str, Any]:
+    """Scores on the sealed tasks per model, and how each model did on the training tasks."""
+    state: Path = project.state
+    scores = []
+    for p in sorted((state / "heldout" / "scores").glob("*.json")):
+        d = _json(p) or {}
+        rows = d.get("scores") or []
+        toks = [s.get("tokens") for s in rows if s.get("tokens")]
+        scores.append({"name": d.get("name") or p.stem, "pass_rate": d.get("pass_rate"), "tasks": d.get("tasks"),
+                       "passed": d.get("passed"), "median_seconds": d.get("median_seconds"),
+                       "mean_tokens": round(sum(toks) / len(toks)) if toks else None, "time": p.stat().st_mtime})
+    models: dict[str, dict[str, Any]] = {}
+    for task_id, atts in _attempts_by_task(state).items():
+        for a in atts:
+            m = models.setdefault(a.model, {"model": a.model, "tries": 0, "passed": 0, "tasks": set(),
+                                            "solved": set(), "tokens_out": 0, "tool_calls": 0, "seconds": 0.0,
+                                            "cost_usd": 0.0, "ends": Counter()})
+            m["tries"] += 1
+            m["passed"] += int(bool(a.passed))
+            m["tasks"].add(task_id)
+            if a.passed:
+                m["solved"].add(task_id)
+            m["tokens_out"] += a.tokens_out or 0
+            m["tool_calls"] += a.tool_calls or 0
+            m["seconds"] += a.seconds or 0.0
+            m["cost_usd"] += a.cost_usd or 0.0
+            m["ends"][getattr(a, "end_reason", None) or "unknown"] += 1
+    attempts = []
+    for m in models.values():
+        n = m["tries"] or 1
+        attempts.append({"model": m["model"], "tries": m["tries"], "passed": m["passed"],
+                         "pass_rate": round(m["passed"] / n, 4), "tasks": len(m["tasks"]), "solved": len(m["solved"]),
+                         "mean_tokens_out": round(m["tokens_out"] / n), "mean_tool_calls": round(m["tool_calls"] / n, 1),
+                         "mean_seconds": round(m["seconds"] / n, 1), "cost_usd": round(m["cost_usd"], 4),
+                         "ends": dict(m["ends"])})
+    attempts.sort(key=lambda r: -r["pass_rate"])
+    return {"scores": sorted(scores, key=lambda s: s["time"]), "attempts": attempts}
+
+
+# ------------------------------------------------------------------ runs
+
+
+def runs(project: Any, sid: str) -> list[dict[str, Any]]:
+    """This chat's jobs (its subagents' too) with what each ran on and what it cost."""
+    store = project.store
+    sids = {sid, *(s["id"] for s in store.find("session", parent_id=sid))}
+    jobs = [j for s in sids for j in store.find("job", session_id=s)]
+    jobs.sort(key=lambda j: -((j.get("time") or {}).get("created") or 0))
+    return [_compute(project, j) for j in jobs]
+
+
+def _compute(project: Any, j: dict[str, Any]) -> dict[str, Any]:
+    t = j.get("time") or {}
+    started, ended = t.get("started") or t.get("created"), t.get("ended")
+    out: dict[str, Any] = {
+        "id": j["id"], "title": j.get("title"), "kind": j.get("kind"), "state": j.get("state"),
+        "session_id": j.get("session_id"), "progress": j.get("progress"), "detail": j.get("detail"),
+        "error": j.get("error"), "version": j.get("version"), "cost_usd": j.get("cost_usd"),
+        "cost_source": j.get("cost_source"), "estimate_usd": j.get("estimate_usd"), "time": t,
+        "seconds": round((ended or time.time()) - started, 1) if started else None,
+        "provider": j.get("backend") or j.get("billing"), "gpu": j.get("gpu"), "device": j.get("device"),
+        "usd_per_hour": j.get("usd_per_hour"), "model": j.get("model"), "app": j.get("serving_app"),
+        "settings": None, "loss": j.get("loss"), "reward": j.get("reward"),
+        "command": j.get("command"), "workdir": j.get("workdir"), "pid": j.get("pid"),
+    }
+    if j.get("backend_job"):
+        try:
+            from .backends import JobStore
+
+            b = JobStore(project.state).load(j["backend_job"])
+        except Exception:  # noqa: BLE001 - the backend's own record may be gone
+            b = {}
+        spec = b.get("spec") or {}
+        out.update(provider=j.get("backend") or b.get("backend"), model=spec.get("base_model"),
+                   gpu=b.get("gpu") or out["gpu"], device=b.get("device") or out["device"],
+                   usd_per_hour=b.get("usd_per_hour") or out["usd_per_hour"], backend_job=j["backend_job"],
+                   settings={k: spec.get(k) for k in ("method", "lora_rank", "epochs", "learning_rate",
+                                                      "batch_size", "max_tokens") if k in spec}
+                   | {k: v for k, v in (spec.get("extra") or {}).items() if isinstance(v, (str, int, float, bool))},
+                   examples=_count_lines(Path(spec["data"])) if spec.get("data") else None)
+    if out["usd_per_hour"] is None and out["gpu"] and out["provider"] in ("modal",):
+        try:
+            from .backends.modal_backend import rate
+
+            out["usd_per_hour"] = round(rate(out["gpu"]) * 3600, 2)
+        except Exception:  # noqa: BLE001
+            pass
+    return out

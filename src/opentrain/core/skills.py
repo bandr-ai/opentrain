@@ -1,7 +1,7 @@
 """Recipes as skills: folders holding a SKILL.md (name, description, the playbook).
 
 Searched in order, later wins on a name clash: the bundled recipes, ``~/.config/opentrain/skills``,
-``<project>/.opentrain/skills``. Skill names are ``family/verb`` (``goal/speed``, ``data/shortest``).
+``<project>/.opentrain/skills``. Skill names are ``family/verb`` (``goal/coding``, ``data/find``).
 """
 
 from __future__ import annotations
@@ -52,7 +52,7 @@ class Skills:
             for f in sorted(d.glob("*/SKILL.md")) + sorted(d.glob("*/*/SKILL.md")):
                 try:
                     meta, body = parse_markdown(f.read_text(), str(f))
-                except Exception:
+                except Exception:  # noqa: BLE001 - a broken skill file is skipped, the rest still load
                     continue
                 name = meta.get("name") or f.parent.name.replace("-", "/", 1)
                 out[name] = Skill(name, meta.get("description") or "", body, str(f), source)

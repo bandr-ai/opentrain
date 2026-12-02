@@ -1,7 +1,7 @@
 import { Board, ScoreRow } from "../api";
 import { go } from "../App";
 import { pct } from "../ui";
-import { fillComposer } from "./Agent";
+import { fillComposer } from "./Composer";
 
 // The one card that matters: the models worth knowing about, side by side, and the next step.
 

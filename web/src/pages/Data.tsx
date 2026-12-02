@@ -1,4 +1,4 @@
-import { fillComposer } from "./Agent";
+import { fillComposer } from "./Composer";
 import { useEffect, useState } from "react";
 import { api, DatasetSummary, EvalSummary, Row } from "../api";
 import { go, useApp } from "../App";
@@ -203,10 +203,10 @@ export function DatasetView({ name, onNew }: { name: string; onNew?: () => void 
           <p>{data.description || "Examples of what the model should do. A share is held out and sealed from training, so scores mean something."}</p>
         </div>
         <div className="actions">
-          <button className="btn" onClick={() => setAdding(true)}><Icon name="plus" /> add rows</button>
+          <button className="btn" onClick={() => setAdding(true)}>add rows</button>
           {onNew && <button className="btn" onClick={onNew}>new dataset</button>}
-          <button className="btn" onClick={() => setEvalOpen(true)}><Icon name="play" /> evaluate</button>
-          <button className="btn primary" onClick={train}><Icon name="spark" /> train on this</button>
+          <button className="btn" onClick={() => setEvalOpen(true)}>evaluate</button>
+          <button className="btn primary" onClick={train}>train on this</button>
         </div>
       </div>
       <div className="stats">
@@ -236,7 +236,7 @@ export function DatasetView({ name, onNew }: { name: string; onNew?: () => void 
       <div className="card">
         <div className="card-head">
           <h3>Training rows</h3>
-          {selected.size > 0 && <button className="btn sm danger" onClick={remove}><Icon name="trash" /> Remove {selected.size}</button>}
+          {selected.size > 0 && <button className="btn sm danger" onClick={remove}>Remove {selected.size}</button>}
           <input className="input" style={{ width: 240, height: 30 }} placeholder="Search rows" value={q}
             onChange={(e) => { setQ(e.target.value); setOffset(0); }} />
         </div>
@@ -290,7 +290,7 @@ export function DatasetView({ name, onNew }: { name: string; onNew?: () => void 
         <div className="small muted grow">
           {data.sources.map((s, i) => <div key={i}>Source: {s.hf ? `Hugging Face ${s.hf} (${s.config}/${s.split})` : s.upload ? `upload ${s.upload}` : s.file ? s.file : s.agent ? `written by the ${s.agent} agent` : s.web || "?"} · {s.rows} rows · {ago(s.time)}</div>)}
         </div>
-        <button className="btn sm danger" onClick={del}><Icon name="trash" /> Delete dataset</button>
+        <button className="btn sm danger" onClick={del}>Delete dataset</button>
       </div>
 
       {grading && <GraderModal name={name} spec={data.grader_spec} system={data.system} description={data.description || ""} onClose={() => setGrading(false)} onSaved={() => { setGrading(false); reload(); }} />}

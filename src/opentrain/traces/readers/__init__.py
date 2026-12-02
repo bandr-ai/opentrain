@@ -11,7 +11,7 @@ SQLite file (opencode, Cursor).
 from __future__ import annotations
 
 import os
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 
 from .. import Trace
 from . import aider, claude_code, cline, codex, copilot, cursor, gemini_cli, opencode, pi
@@ -92,7 +92,7 @@ def read_all(
     for each log that could not be read. ``since`` keeps traces active at or after that time
     (files last modified before it are skipped unread)."""
     if since is not None and since.tzinfo is None:
-        since = since.replace(tzinfo=timezone.utc)
+        since = since.replace(tzinfo=UTC)
     traces: list[Trace] = []
     bad: list[tuple[str, str]] = []
     for s in _select(source_names):

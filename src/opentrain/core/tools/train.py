@@ -1,6 +1,6 @@
 """Train tools: the typed actions that cost money, touch the evals, or change what is live.
 
-Each one goes through the server's enforcement in ``opentrain.mcp.Server`` (budget ledger, eval
+Each one goes through the server's enforcement in ``opentrain.service.RunService`` (budget ledger, eval
 cap, held-out isolation, the gate, the registry) under the session's own run in the run record.
 Work that takes minutes or hours (mining, sampling, scoring, training) starts a job and returns at
 once; the job reports back into the session when it ends.
@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import asyncio
 import time
+from datetime import UTC
 from pathlib import Path
 from typing import Any
 
@@ -20,7 +21,7 @@ from ..tool import Tool, ToolContext, ToolError, ToolResult, schema
 def _server(ctx: ToolContext, role: str = "trainer"):
     """The enforcement server for this session's run (opened on first use)."""
     from ... import trainfile
-    from ...mcp import Server
+    from ...service import RunService as Server
 
     s = ctx.project.session(ctx.session_id)
     root = ctx.project.session(s["parent_id"]) if s.get("parent_id") else s  # subagents share the parent's run
@@ -33,9 +34,61 @@ def _server(ctx: ToolContext, role: str = "trainer"):
     return srv
 
 
+def tf_run_id(ctx: ToolContext) -> str | None:
+    """This chat's run (a subagent shares its parent's)."""
+    s = ctx.project.session(ctx.session_id)
+    root = ctx.project.session(s["parent_id"]) if s.get("parent_id") else s
+    return (root.get("metadata") or {}).get("run_id")
+
+
+def _plan_step(ctx: ToolContext, kind: str) -> str:
+    """The approved plan step this paid or long job is for; refuses (to the agent, never a prompt) when the
+    plan is missing, not approved, or the person dropped that step."""
+    from ..plan import PlanError, require
+
+    try:
+        return require(ctx.project, ctx.session_id, kind)
+    except PlanError as exc:
+        raise ToolError(str(exc)) from None
+
+
+def _metered(job: JobContext, tf: Any, served: bool) -> Any:
+    """While a job keeps a model served on Modal, its cost updates every 20 s (GPU time at list price, an
+    estimate); the job also records which server it used, so the server's real bill can replace it."""
+    if not served or tf.trainer != "modal":
+        return lambda: None
+    from ...backends.modal_backend import _slug, rate, serve_gpu
+
+    gpus = serve_gpu(tf.base_model)
+    job.note(serving_app=f"opentrain-serve-{_slug(tf.base_model)}", billing="modal", gpu=gpus,
+             model=tf.base_model, usd_per_hour=round(rate(gpus) * 3600, 2))
+    return job.meter(rate(gpus))
+
+
+def _plan_link(ctx: ToolContext, step: str, job: dict[str, Any]) -> None:
+    from ..plan import link
+
+    link(ctx.project, ctx.session_id, step, job["id"])
+
+
+def plan_set(ctx: ToolContext, recipe: str, steps: list[dict[str, Any]]) -> Any:
+    from ..plan import PlanError, set_plan
+
+    try:
+        return set_plan(ctx.project, ctx.session_id, recipe, steps)
+    except PlanError as exc:
+        raise ToolError(str(exc)) from None
+
+
+def plan_show(ctx: ToolContext) -> Any:
+    from ..plan import show
+
+    return show(ctx.project, ctx.session_id) or {"plan": None, "note": "no plan yet in this chat: plan_set"}
+
+
 def _refuse(fn):
     """Turn the enforcement server's refusals into ToolErrors the model reads."""
-    from ...mcp import ToolError as McpToolError
+    from ...service import ToolError as McpToolError
 
     def wrapped(*a, **kw):
         try:
@@ -59,7 +112,7 @@ def _started(job: dict[str, Any], what: str) -> ToolResult:
 
 
 def status(ctx: ToolContext) -> Any:
-    return project_status(ctx.project)
+    return {"chat_goal": _chat_goal(ctx), **project_status(ctx.project)}
 
 
 def project_status(project: Any) -> dict[str, Any]:
@@ -81,7 +134,7 @@ def project_status(project: Any) -> dict[str, Any]:
 
     return {
         "trainfile": str(tf_path) if tf_path else "none (defaults apply; the init tool writes one)",
-        "policy": {"goal": tf.objective or tf.goal, "budget": tf.budget.describe(), "promote": tf.promote, "trainer": tf.trainer,
+        "policy": {"budget": tf.budget.describe(), "promote": tf.promote, "trainer": tf.trainer,
                    "base_model": tf.base_model, "runtime": tf.runtime, "heldout": tf.heldout_fraction,
                    "eval_cap": tf.eval_cap, "provider": tf.provider},
         "budget": {"committed_usd": round(ledger.committed(), 4), "reserved_usd": round(ledger.reserved(), 4),
@@ -105,7 +158,7 @@ def _sandbox() -> str:
             "off": "OFF (OPENTRAIN_SANDBOX=off)", "none": "unavailable on this machine"}[kind()]
 
 
-def init(ctx: ToolContext, goal: str = "better than the current model on my held-out examples", budget: str = "$20 a week", trainer: str | None = None,
+def init(ctx: ToolContext, goal: str | None = None, budget: str = "$20 a week", trainer: str | None = None,
          base_model: str = "Qwen/Qwen3-8B", heldout: str = "30%") -> ToolResult:
     from ... import trainfile
 
@@ -114,36 +167,43 @@ def init(ctx: ToolContext, goal: str = "better than the current model on my held
     path = ctx.project.directory / "Trainfile"
     if path.exists():
         raise ToolError("a Trainfile already exists; edit it instead")
-    text = trainfile.default_text()
-    for key, val in (("goal", goal), ("budget", f"{budget}, model tokens and compute together"),
-                     ("trainer", trainer), ("base model", base_model), ("heldout", heldout)):
-        lines = text.splitlines()
-        if any(ln.split("  ")[0].strip() == key for ln in lines):
-            text = "\n".join(f"{key:<12} {val}" if ln.split("  ")[0].strip() == key else ln for ln in lines) + "\n"
-        else:
-            text = text.rstrip("\n") + f"\n{key:<12} {val}\n"
-    trainfile.parse(text)  # refuse anything the server would not accept
-    path.write_text(text)
+    try:  # written in the explained layout; anything the server would not accept is refused
+        values = {"budget": budget, "trainer": trainer, "base model": base_model, "heldout": heldout}
+        if goal:  # only a command-line recipe (speed, fix, cost); in the app each chat has its own goal
+            values["goal"] = goal
+        trainfile.set_values(ctx.project.directory, values)
+    except trainfile.TrainfileError as exc:
+        raise ToolError(str(exc)) from None
+    text = path.read_text()
     return ToolResult(f"Wrote {path}:\n\n{text}", title="Trainfile")
 
 
+def _chat_goal(ctx: ToolContext) -> str | None:
+    from ..plan import root_session
+
+    if not ctx.session_id:
+        return None
+    try:
+        s = ctx.project.session(root_session(ctx.project, ctx.session_id))
+    except KeyError:
+        return None
+    return (s.get("metadata") or {}).get("goal")
+
+
 def goal_set(ctx: ToolContext, goal: str) -> ToolResult:
-    """Only the goal line: the user's words for what the model should get better at. Budget and gate stay."""
-    from ... import trainfile
+    """This chat's goal, in the user's words. Each chat has its own; the Trainfile has none."""
+    from ..plan import root_session
 
     goal = " ".join(goal.split())
     if not goal:
         raise ToolError("say the goal in words")
-    path = ctx.project.directory / "Trainfile"
-    text = path.read_text() if path.exists() else trainfile.default_text()
-    lines = text.splitlines()
-    if any(ln.split("  ")[0].strip() == "goal" for ln in lines):
-        text = "\n".join(f"{'goal':<12} {goal}" if ln.split("  ")[0].strip() == "goal" else ln for ln in lines) + "\n"
-    else:
-        text = f"{'goal':<12} {goal}\n" + text
-    trainfile.parse(text)
-    path.write_text(text)
-    return ToolResult(f"Goal set: {goal}", title="goal")
+    if not ctx.session_id:
+        raise ToolError("a goal belongs to a chat; there is no chat here")
+    sid = root_session(ctx.project, ctx.session_id)
+    meta = dict(ctx.project.session(sid).get("metadata") or {})
+    meta["goal"] = goal
+    ctx.project.store.update("session", sid, {"metadata": meta})
+    return ToolResult(f"This chat's goal: {goal}", title="goal")
 
 
 def trainer_set(ctx: ToolContext, trainer: str | None = None, base_model: str | None = None) -> ToolResult:
@@ -180,7 +240,7 @@ def record_query(ctx: ToolContext, run_id: str | None = None, last: int = 5) -> 
 
 
 def sessions_scan(ctx: ToolContext, since: str | None = None) -> Any:
-    from datetime import datetime, timezone
+    from datetime import datetime
 
     from ...bench import timing, yield_
     from ...cli import known_repos
@@ -189,7 +249,7 @@ def sessions_scan(ctx: ToolContext, since: str | None = None) -> Any:
     sessions, unreadable = claude_code.load_all(claude_code.DEFAULT_ROOT)
     if since:
         cut = datetime.fromisoformat(since)
-        cut = cut if cut.tzinfo else cut.replace(tzinfo=timezone.utc)
+        cut = cut if cut.tzinfo else cut.replace(tzinfo=UTC)
         sessions = [s for s in sessions if s.started_at >= cut]
     if not sessions:
         return {"sessions": 0, "note": f"no Claude Code sessions under {claude_code.DEFAULT_ROOT}"}
@@ -246,7 +306,7 @@ def task_add(ctx: ToolContext, folder: str) -> Any:
     p = p if p.is_absolute() else ctx.project.directory / p
     try:
         task = read_task(p)
-    except Exception as exc:
+    except (OSError, KeyError, ValueError) as exc:  # missing files or a bad task.toml
         raise ToolError(f"not a task folder ({exc}); it needs task.toml, instruction.md, tests/, solution/") from None
     patch_file = p / "solution" / "solution.patch"
     controls, _ = run_controls(task, patch_file.read_text() if patch_file.exists() else None)
@@ -265,25 +325,118 @@ def tasks_lint(ctx: ToolContext) -> Any:
                                                    for b in r.get("broken", [])]}
 
 
-def sample_run(ctx: ToolContext, task_ids: list[str] | None = None, n: int = 4, teacher: str = "frontier") -> ToolResult:
+def unreached(r: dict[str, Any]) -> None:
+    """A sampling result where no attempt reached the model is not a result about the model: the job
+    fails and says why, instead of "succeeded, 0 of 3"."""
+    if r.get("attempts") and (r.get("ended") or {}).get("model_error") == r["attempts"]:
+        raise RuntimeError(f"no attempt reached the model: all {r['attempts']} ended model_error ("
+                           f"{'; '.join(r.get('model_errors') or []) or 'see attempt_show'}). Fix the connection "
+                           "and run it again; nothing about the model's coding was measured.")
+
+
+def sample_run(ctx: ToolContext, task_ids: list[str] | None = None, n: int = 4, teacher: str = "base") -> ToolResult:
     srv = _server(ctx)
     if not (1 <= int(n) <= 16):
         raise ToolError("n must be between 1 and 16")
+    step = _plan_step(ctx, "sample_frontier" if teacher == "frontier" else "sample_base" if teacher == "base"
+                      else "sample_version")
 
     def work(job: JobContext) -> Any:
+        from ...progress import reporting
+
         job.progress(None, f"{n} attempts per task with the {teacher} model")
-        return _refuse(srv.t_sample_run)(task_ids, int(n), teacher)
+        stop = _metered(job, srv.tf, teacher != "frontier")
+        try:
+            with reporting(job.log):
+                r = _refuse(srv.t_sample_run)(task_ids, int(n), teacher, cancelled=job.cancel_event.is_set)
+        finally:
+            stop()
+        job.check()  # cancelled: stopped before the next attempt, and the job ends as cancelled
+        if r.get("gpu_cost_usd"):
+            job.cost(r["gpu_cost_usd"])
+        unreached(r)
+        return r
 
     def summary(r: Any) -> str:
-        return (f"{r['passed']} of {r['attempts']} attempts passed ({r['teacher']}). {len(r['never_passed'])} tasks "
-                f"never passed. Next: data_build.")
+        ends = ", ".join(f"{v} {k}" for k, v in (r.get("ended") or {}).items())
+        cost = f" About ${r['gpu_cost_usd']:.2f} of GPU time." if r.get("gpu_cost_usd") else ""
+        warn = ""
+        if r["passed"] == 0 and r.get("no_edits") == r["attempts"]:
+            warn = (" No attempt changed any file: that points at the setup (how attempts ended, the model's "
+                    "settings), not at the model's coding. Read one with attempt_show before going on.")
+        elif r["passed"] == 0:
+            warn = " Nothing passed: read a failed attempt with attempt_show before deciding why."
+        return (f"{r['passed']} of {r['attempts']} attempts passed ({r['teacher']}). How they ended: {ends or '?'}; "
+                f"{r.get('no_edits', 0)} made no edits.{cost}{warn} Next: data_build if there are passes.")
 
-    return _started(_jobs(ctx).start_local(ctx.session_id, "sample", f"sample {teacher} ×{n}", work,
-                                           run_id=srv.run.run_id, summarize=summary), "sampling")
+    job = _jobs(ctx).start_local(ctx.session_id, "sample", f"sample {teacher} ×{n}", work,
+                                 run_id=srv.run.run_id, summarize=summary)
+    _plan_link(ctx, step, job)
+    return _started(job, "sampling")
+
+
+def attempt_show(ctx: ToolContext, task_id: str, index: int | None = None) -> Any:
+    """One saved attempt on a training task: how it ended, what it changed, and its last steps. Held-out
+    tasks have no saved attempts (their transcripts never exist), so they cannot be read here."""
+    import json
+
+    from ...sample import attempts_dir
+    from ...tasks import HeldoutStore
+
+    if task_id in HeldoutStore(ctx.project.state):
+        raise ToolError(f"{task_id} is held out; only pass, fail and time leave the evaluator")
+    folder = attempts_dir(ctx.project.state) / task_id
+    files = sorted(folder.glob("*.json"), key=lambda p: int(p.stem) if p.stem.isdigit() else -1)
+    if not files:
+        raise ToolError(f"no saved attempts for {task_id}")
+    pick = next((f for f in files if f.stem == str(index)), None) if index is not None else files[-1]
+    if pick is None:
+        raise ToolError(f"{task_id} has attempts {', '.join(f.stem for f in files)}")
+    a = json.loads(pick.read_text())
+    msgs = a.get("messages") or []
+    steps = []
+    for m in msgs[2:][-16:]:
+        if m.get("role") == "assistant":
+            calls = [f"{c['function']['name']}({c['function']['arguments'][:160]})" for c in m.get("tool_calls") or []]
+            steps.append("model: " + ((m.get("content") or "").strip()[:240] or "(no text)") +
+                         (" -> " + "; ".join(calls) if calls else " -> no tool call"))
+        elif m.get("role") == "tool":
+            steps.append("tool: " + " ".join((m.get("content") or "").split())[:200])
+        elif m.get("role") == "user":
+            steps.append("nudge: " + (m.get("content") or "")[:120])
+    patch = a.get("patch") or ""
+    return {"task_id": task_id, "attempt": int(pick.stem), "attempts": [f.stem for f in files],
+            "model": a.get("model"), "passed": a.get("passed"), "end_reason": a.get("end_reason") or "(not recorded)",
+            "error": a.get("error"), "settings": a.get("settings"), "steps": sum(m.get("role") == "assistant" for m in msgs),
+            "tokens_out": a.get("tokens_out"), "seconds": a.get("seconds"),
+            "patch_lines": len(patch.splitlines()), "patch": patch[:3000], "last_steps": steps}
 
 
 def data_build(ctx: ToolContext, task_ids: list[str] | None = None, traces: str = "auto") -> Any:
-    return _refuse(_server(ctx).t_data_build)(task_ids, traces)
+    from ..recipes import used
+
+    r = _refuse(_server(ctx).t_data_build)(task_ids, traces)
+    used(ctx.project, ctx.session_id, "data", {
+        "examples": r.get("examples"), "from_solved_tasks": r.get("from_teacher"), "from_traces": r.get("from_traces"),
+        "from_public": r.get("from_public") or None, "traces": traces, "tasks_chosen": len(task_ids) if task_ids else "all",
+        "held_back": r.get("traces_left_out") or None, "skipped": len(r.get("skipped") or []) or None,
+        "sha256": (r.get("sha256") or "")[:12] or None})
+    return r
+
+
+def recipe_set(ctx: ToolContext, data: dict[str, Any] | None = None, training: dict[str, Any] | None = None) -> Any:
+    """This run's recipes as the agent means them: a name, why, and the choices made. What was actually
+    built and launched is recorded by data_build and job_start themselves."""
+    from ..recipes import get, intend
+
+    if not data and not training:
+        raise ToolError("give the data recipe, the training recipe, or both")
+    if data:
+        intend(ctx.project, ctx.session_id, "data", data)
+    if training:
+        intend(ctx.project, ctx.session_id, "training", training)
+    r = get(ctx.project, ctx.session_id)
+    return {"data": r["data"], "training": r["training"]}
 
 
 def train_estimate(ctx: ToolContext, epochs: int | None = None, lora_rank: int | None = None,
@@ -294,7 +447,9 @@ def train_estimate(ctx: ToolContext, epochs: int | None = None, lora_rank: int |
 
     srv = _server(ctx)
     tf = srv.tf
-    data = ctx.project.state / "data" / "train.jsonl"
+    from ...runspace import training_set
+
+    data = training_set(ctx.project.state, tf_run_id(ctx))[0]
     examples = sum(1 for ln in data.read_text().splitlines() if ln.strip()) if data.exists() else 0
     backend = get_backend(tf.trainer, ctx.project.state)
     ok, why = backend.available()
@@ -327,6 +482,7 @@ async def job_start(ctx: ToolContext, epochs: int | None = None, lora_rank: int 
         raise ToolError(f"trainer {est['trainer']} is not available here: {est['backend_detail']}")
     if not est.get("examples"):
         raise ToolError("no training set; run sample_run, then data_build")
+    step = _plan_step(ctx, "train")
     remote = est["trainer"] not in ("local", "fake")
     if remote:
         await ctx.ask("upload", [est["trainer"]], metadata={"what": est["uploads"], "trainer": est["trainer"]},
@@ -340,6 +496,14 @@ async def job_start(ctx: ToolContext, epochs: int | None = None, lora_rank: int 
                                 batch_size)
     job = _jobs(ctx).track_backend(ctx.session_id, r["job_id"], est["trainer"],
                                    f"{est['base_model']} on {est['trainer']}", srv.run.run_id, r.get("estimate_usd"))
+    _plan_link(ctx, step, job)
+    from ..recipes import used
+
+    used(ctx.project, ctx.session_id, "training", {
+        "method": method or "sft", "base_model": est["base_model"], "trainer": est["trainer"], "epochs": epochs,
+        "lora_rank": lora_rank, "learning_rate": learning_rate, "batch_size": batch_size,
+        "settings": extra or None, "examples": est.get("examples"), "estimate_usd": r.get("estimate_usd"),
+        "job_id": job["id"]})
     return ToolResult(f"Training job {job['id']} launched on {est['trainer']} (backend id {r['job_id']}, estimated "
                       f"${r['estimate_usd']:.2f}, reserved against the budget). You will get a system reminder when it "
                       "ends; end your turn now unless there is other work.", title="training launched",
@@ -376,6 +540,12 @@ def job_logs(ctx: ToolContext, job_id: str, tail: int = 80) -> ToolResult:
     return ToolResult("\n".join(lines) or "(no log lines yet)", title=f"logs {job_id}")
 
 
+def _job_command(ctx: ToolContext, **kw: Any) -> ToolResult:
+    from .command import job_command
+
+    return job_command(ctx, **kw)
+
+
 def job_stop(ctx: ToolContext, job_id: str) -> Any:
     j = _jobs(ctx).cancel(job_id)
     return {"id": j["id"], "state": j["state"], "detail": j.get("detail")}
@@ -393,19 +563,31 @@ def evaluate_in_process(state: Path, version: str, run_id: str | None, job: JobC
     argv = [sys.executable, "-m", "opentrain.core.evaluate", "--state", str(state), "--version", version]
     if run_id:
         argv += ["--run", run_id]
+    import threading
+
     proc = subprocess.Popen(argv, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, start_new_session=True)
-    while True:
-        try:
-            out, err = proc.communicate(timeout=2)
-            break
-        except subprocess.TimeoutExpired:
-            if job is not None and job.cancel_event.is_set():
-                proc.kill()
-                proc.communicate()
-                job.check()
-    if job is not None and err:
-        for line in err.splitlines()[-200:]:
-            job.log(line)
+    tail: list[str] = []
+
+    def pump() -> None:  # the evaluator's progress lines reach the job log as they happen
+        for line in proc.stderr or []:
+            line = line.rstrip()
+            tail.append(line)
+            if job is not None and line:
+                job.log(line)
+
+    reader = threading.Thread(target=pump, daemon=True)
+    reader.start()
+    import time as _time
+
+    while proc.poll() is None:  # the evaluator prints one JSON line at the end, so stdout cannot fill up
+        if job is not None and job.cancel_event.is_set():
+            proc.kill()
+            proc.wait()
+            job.check()
+        _time.sleep(1)
+    out = proc.stdout.read() if proc.stdout else ""
+    reader.join(timeout=5)
+    err = "\n".join(tail)
     try:
         result = json.loads(out.strip().splitlines()[-1]) if out.strip() else {}
     except ValueError:
@@ -417,22 +599,51 @@ def evaluate_in_process(state: Path, version: str, run_id: str | None, job: JobC
     return result
 
 
+def _next_after_score(state: Any, version: str, r: dict) -> str:
+    """What a score means for the next step: a trained version that does not beat the base is a failure to
+    research (after ruling out the setup), not a version to propose."""
+    if version == "base":
+        return "Next: train, then score the trained version on the same tasks."
+    try:
+        from ...web.api import version_scores
+
+        base = version_scores(state, "base")
+    except Exception:  # noqa: BLE001 - no base score is not an error here
+        base = {}
+    mine = {t["task_id"]: t["passed"] for t in r.get("per_task", [])}
+    both = [t for t in mine if t in base]
+    if not both:
+        return f"Next: score the base on the same tasks to compare, then eval_comparison {version}."
+    pa, pb = sum(1 for t in both if base[t]["passed"]), sum(1 for t in both if mine[t])
+    if pb > pa:
+        return f"Base {pa}/{len(both)} → {version} {pb}/{len(both)}. Next: eval_comparison, version_propose {version}."
+    return (f"Base {pa}/{len(both)} → {version} {pb}/{len(both)}: not better. Next: eval_comparison, rule out the "
+            "setup (attempt_show on failures), then skill research/after-failure before the next run.")
+
+
 def eval_request(ctx: ToolContext, version: str) -> ToolResult:
     srv = _server(ctx)
     state, run_id = ctx.project.state, srv.run.run_id
+    step = _plan_step(ctx, "eval")
 
     def work(job: JobContext) -> Any:
         job.progress(None, f"scoring {version} on held-out tasks (evaluator process)")
-        return evaluate_in_process(state, version, run_id, job)
+        stop = _metered(job, srv.tf, True)
+        try:
+            return evaluate_in_process(state, version, run_id, job)
+        finally:
+            stop()
 
     def summary(r: Any) -> str:
         failed = [t["task_id"] for t in r.get("per_task", []) if not t["passed"]]
-        return (f"{version}: {r.get('passed')}/{r.get('tasks')} held-out tasks passed, median "
-                f"{r.get('median_seconds')}s. Failed ids: {', '.join(failed[:20]) or 'none'}. "
-                f"Next: version_propose {version}.")
+        head = (f"{version}: {r.get('passed')}/{r.get('tasks')} held-out tasks passed, median "
+                f"{r.get('median_seconds')}s. Failed ids: {', '.join(failed[:20]) or 'none'}. ")
+        return head + _next_after_score(state, version, r)
 
-    return _started(_jobs(ctx).start_local(ctx.session_id, "eval", f"score {version} on held-out", work,
-                                           run_id=srv.run.run_id, summarize=summary), f"scoring {version}")
+    job = _jobs(ctx).start_local(ctx.session_id, "eval", f"score {version} on held-out", work,
+                                 run_id=srv.run.run_id, summarize=summary)
+    _plan_link(ctx, step, job)
+    return _started(job, f"scoring {version}")
 
 
 def version_propose(ctx: ToolContext, version: str) -> Any:
@@ -491,12 +702,13 @@ def tools() -> list[Tool]:
         T("init", "Write a Trainfile for this project (only when none exists). It asks nothing: creating one "
           "spends nothing, and every spend still waits for the person's go-ahead. Keep the default budget unless "
           "they named one.",
-          S({"goal": {"type": "string", "description": "what the model should get better at, in plain words "
-                                                      "(or speed/fix/cost for coding-session work)"}, "budget": {"type": "string"},
+          S({"goal": {"type": "string", "description": "only for the command line's built-in recipes (speed, fix, "
+                                                      "cost); leave it out: a chat's goal is recorded with goal_set"},
+             "budget": {"type": "string"},
              "trainer": {"type": "string"}, "base_model": {"type": "string"}, "heldout": {"type": "string"}}),
           init),
-        T("goal_set", "Set the Trainfile's goal: what the model should get better at, in the user's words. Changes "
-          "only the goal line; creates the Trainfile with defaults when there is none.",
+        T("goal_set", "Record this chat's goal: what the model should get better at, in the user's words. Each chat "
+          "has its own goal; the Trainfile (budget, trainer, limits) is shared by the project and has none.",
           S({"goal": {"type": "string"}}, ["goal"]), goal_set, title=lambda a: a["goal"][:60]),
         T("trainer_set", "Set where to train (trainer: modal, runpod, fireworks, tinker, local) and the base model "
           "(a Hugging Face id, e.g. Qwen/Qwen3.5-4B). Changes only those Trainfile lines; budget and gate stay.",
@@ -516,18 +728,47 @@ def tools() -> list[Tool]:
           "and refuses it unless the reference passes and doing nothing fails.",
           S({"folder": {"type": "string"}}, ["folder"]), task_add),
         T("tasks_lint", "Re-run every stored verifier's controls; ids and reasons of broken ones.", S(), tasks_lint),
-        T("sample_run", "Job: run the teacher (frontier) or base model n times on training tasks; each attempt is "
-          "verified. Metered against the budget.",
-          S({"task_ids": ids, "n": {"type": "integer"}, "teacher": {"type": "string", "enum": ["frontier", "base"]}}),
+        T("plan_set", "Set this chat's plan: one step per paid or long job of the recipe you chose, in order, each "
+          "{id?, kind: sample_base|sample_version|eval|train|rewrite|command|sample_frontier, label (a few words), note?, "
+          "estimate_usd, minutes}. The person sees it live beside the chat, can drop steps, and approves it once; "
+          "until then nothing paid runs, and a dropped step cannot run. Setting it again replaces it and needs a "
+          "new approval. Free steps (import, mining, building data) are not part of it.",
+          S({"recipe": {"type": "string"}, "steps": {"type": "array", "items": {"type": "object"}}},
+            ["recipe", "steps"]), plan_set),
+        T("plan_show", "This chat's plan as it stands: each step's state (planned, skipped, ready, running, "
+          "succeeded, failed, cancelled), its job, estimate, cost so far and result, whether it is approved, and "
+          "the totals.", S(), plan_show),
+        T("sample_run", "Job: attempt training tasks n times each, several at once, each in its own history-free box, "
+          "then verify every attempt by the task's tests. teacher: base (the default: the untrained base model), a trained "
+          "version id (v1, v2: a keep-what-passes round on its own passes), or frontier (the user's Claude Code/Codex) ONLY "
+          "when the person asked for Claude runs in their own words: it eats their Claude plan's limits. Never for a "
+          "reference number: their history is the frontier reference. "
+          "Metered against the budget.",
+          S({"task_ids": ids, "n": {"type": "integer"},
+             "teacher": {"type": "string", "description": "base (default), a version id like v1, or frontier only when the person asked"}}),
           sample_run, permission=lambda a: [("spend", f"sampling ×{a.get('n', 4)}")]),
-        T("data_build", "Build the training set: the shortest verified teacher pass per task (data/shortest), plus "
+        T("attempt_show", "One saved attempt on a training task (the last, or `index`): passed or not, how it ended "
+          "(finished, stopped, out_of_tokens, max_steps, timed_out, model_error, crashed), the error, its settings, "
+          "the patch and its last steps. Read one whenever attempts fail and the reason is not plain from the "
+          "counts, before you say why they failed.",
+          S({"task_id": {"type": "string"}, "index": {"type": "integer"}}, ["task_id"]), attempt_show),
+        T("recipe_set", "Write this run's recipes as you mean them: `data` (what the training set is made of and "
+          "why: a short name, the sources, what is left out and why, the size you aim for) and/or `training` (how "
+          "the model learns: name, method, base model, the settings that matter and why). Each chat is one run with "
+          "its own recipes; set them when you choose them and again when you change them. What data_build and "
+          "job_start actually used is recorded beside them by those tools.",
+          S({"data": {"type": "object", "description": "e.g. {name, why, sources, leave_out, aim}"},
+             "training": {"type": "object", "description": "e.g. {name, why, method, base_model, settings}"}}),
+          recipe_set, title=lambda a: "recipes"),
+        T("data_build", "Build the training set: per task, the shortest verified pass from each model that passed it "
+          "(the teacher's, and a trained version's own from a sampling round), plus "
           "imported trace examples (traces: auto|all|themes|none). Trace examples from on or after the held-out "
           "cutoff, or from a held-out task's session, are left out.",
           S({"task_ids": ids, "traces": {"type": "string", "enum": ["auto", "all", "themes", "none"]}}), data_build),
         T("train_estimate", "Estimated cost of training on the current data, what would be uploaded, budget left.",
           S({"epochs": {"type": "integer"}, "lora_rank": {"type": "integer"}}), train_estimate),
-        T("job_start", "Launch training on the Trainfile's trainer and base model. Asks the user before uploading and "
-          "spending. Returns at once; the job reports back.",
+        T("job_start", "Launch training on the Trainfile's trainer and base model: a `train` step of the approved "
+          "plan (it uploads the built examples, scrubbed). Returns at once; the job reports back.",
           S({"epochs": {"type": "integer"}, "lora_rank": {"type": "integer"}, "learning_rate": {"type": "number"}}),
           job_start, permission=lambda a: []),
         T("jobs", "List jobs (mining, sampling, scoring, training).", S({"active_only": {"type": "boolean"}}), jobs_list),
@@ -538,6 +779,22 @@ def tools() -> list[Tool]:
                                               ["job_id"]), job_wait),
         T("job_logs", "The last lines of a job's log.", S({"job_id": {"type": "string"}, "tail": {"type": "integer"}},
                                                          ["job_id"]), job_logs),
+        T("job_command", "Job: run any command or script as a tracked run (the user's own RL rollout, eval harness, "
+          "training script, a Modal or cluster launch), or follow one already running (attach_pid). Use it for "
+          "anything long or paid that OpenTrain's own tools do not cover, never shell with nohup or &. It shows in "
+          "Live and Runs with its log, progress and cost, job_stop ends the whole process group (and runs "
+          "cancel_command, e.g. `modal app stop <app>`), its cost counts against the budget, and you are told when "
+          "it ends. A paid one (cost_usd or usd_per_hour) must be an approved plan step of kind `command`. Progress: "
+          "progress_regex on its log lines (two groups done/total, or one group with `total`), or progress_files, a "
+          "glob of files it writes, with `total`. log_path: a file it writes its log to, shown live.",
+          S({"title": {"type": "string", "description": "a few words, shown in Live and Runs"},
+             "command": {"type": "string"}, "workdir": {"type": "string"},
+             "cost_usd": {"type": "number", "description": "the approved estimate; reserved from the budget"},
+             "usd_per_hour": {"type": "number", "description": "for a cost that grows with time (a GPU): metered"},
+             "cost_source": {"type": "string", "description": "who bills it (modal, litellm, openai…)"},
+             "progress_regex": {"type": "string"}, "progress_files": {"type": "string"}, "total": {"type": "integer"},
+             "attach_pid": {"type": "integer"}, "log_path": {"type": "string"}, "cancel_command": {"type": "string"}},
+            ["title"]), _job_command),
         T("job_stop", "Cancel a job.", S({"job_id": {"type": "string"}}, ["job_id"]), job_stop,
           permission=lambda a: [("job.stop", a["job_id"])]),
         T("eval_request", "Job: the evaluator scores a version on held-out tasks (pass/fail and time per task id, "

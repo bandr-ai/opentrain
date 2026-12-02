@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 import sqlite3
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
@@ -638,7 +638,7 @@ def test_read_all_reports_unreadable_and_filters_since(home):
     reasons = dict(bad)
     assert reasons[str(proj / "empty.jsonl")] == "no conversation in log"
     assert reasons[str(chats / "session-bad.json")].startswith("invalid JSON")
-    traces, _ = read_all(["claude-code"], since=datetime(2030, 1, 1, tzinfo=timezone.utc))
+    traces, _ = read_all(["claude-code"], since=datetime(2030, 1, 1, tzinfo=UTC))
     assert traces == []
     with pytest.raises(KeyError):
         read_all(["nope"])

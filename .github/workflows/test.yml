@@ -29,3 +29,45 @@ jobs:
       - run: uv build
       - run: uvx twine check --strict dist/*
       - run: scripts/smoke_wheel.sh dist/*.whl
+
+  web:
+    # The web app: types, lint, and a rebuild from source that must match the bundle committed under
+    # src/opentrain/web/app (the wheel ships that bundle without rebuilding it).
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@v4
+        with:
+          package_json_file: web/package.json # the locked pnpm version, from "packageManager"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+          cache-dependency-path: web/pnpm-lock.yaml
+      - run: pnpm install --frozen-lockfile
+        working-directory: web
+      - run: pnpm exec tsc --noEmit
+        working-directory: web
+      - run: pnpm run lint
+        working-directory: web
+      - run: pnpm run build
+        working-directory: web
+      - name: The committed bundle matches the source
+        run: |
+          if [ -n "$(git status --porcelain src/opentrain/web/app)" ]; then
+            git status --porcelain src/opentrain/web/app
+            echo "The committed web bundle is stale: run 'pnpm run build' in web/ and commit src/opentrain/web/app."
+            exit 1
+          fi
+      - uses: astral-sh/setup-uv@v5
+      - name: Browser tests (reload, two projects, reconnect, switching chats) against a real server
+        run: |
+          uv sync --extra dev
+          mkdir -p /tmp/ot-e2e/a /tmp/ot-e2e/b
+          OPENTRAIN_SERVICE_FILE=/tmp/ot-e2e/svc.json uv run opentrain serve --port 7499 --dir /tmp/ot-e2e/a &
+          for i in $(seq 1 30); do curl -sf http://127.0.0.1:7499/api/health && break; sleep 1; done
+          cd web
+          OT_E2E_URL=http://127.0.0.1:7499 OT_E2E_A=/tmp/ot-e2e/a OT_E2E_B=/tmp/ot-e2e/b \
+            CHROME=/usr/bin/google-chrome pnpm run e2e

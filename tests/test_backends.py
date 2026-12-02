@@ -11,6 +11,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 import pytest
+from conftest import stop_server
 
 from opentrain.backends import BACKENDS, JobStore, get_backend, list_backends
 from opentrain.backends import tinker as tk
@@ -269,10 +270,10 @@ class Upstream:
 
         self.server = ThreadingHTTPServer(("127.0.0.1", 0), H)
         self.url = f"http://127.0.0.1:{self.server.server_address[1]}/v1"
-        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+        threading.Thread(target=self.server.serve_forever, kwargs={'poll_interval': 0.05}, daemon=True).start()
 
     def close(self):
-        self.server.shutdown()
+        stop_server(self.server)
         self.server.server_close()
 
 
@@ -295,7 +296,7 @@ def served(tmp_path, monkeypatch):
 
 def _proxy(state, handoff=None):
     server = make_server(state, port=0, handoff=handoff)
-    threading.Thread(target=server.serve_forever, daemon=True).start()
+    threading.Thread(target=server.serve_forever, kwargs={'poll_interval': 0.05}, daemon=True).start()
     return server, f"http://127.0.0.1:{server.server_address[1]}"
 
 
@@ -355,7 +356,7 @@ def test_serve_maps_names_and_hot_switches(served):
             assert e.code == 415
         assert live_version(state) == "v1"
     finally:
-        server.shutdown()
+        stop_server(server)
         server.server_close()
 
     log = [json.loads(x) for x in (state / "serving" / "requests.jsonl").read_text().splitlines()]
@@ -377,7 +378,7 @@ def test_serve_streams_through(served):
             assert r.headers["Content-Type"].startswith("text/event-stream")
             events = [line for line in r.read().decode().splitlines() if line.startswith("data:")]
     finally:
-        server.shutdown()
+        stop_server(server)
         server.server_close()
     assert events[-1] == "data: [DONE]"
     chunks = [json.loads(e[5:]) for e in events[:-1]]
@@ -395,13 +396,13 @@ def test_serve_hands_off_to_frontier_when_specialist_fails(served):
     try:
         assert _post(f"{base}/v1/chat/completions", msg)[0] == 503  # no handoff: the error goes back
     finally:
-        server.shutdown()
+        stop_server(server)
         server.server_close()
     server, base = _proxy(state, Handoff(a.url, "frontier-model", "UPSTREAM_KEY"))
     try:
         status, headers, body = _post(f"{base}/v1/chat/completions", msg)
     finally:
-        server.shutdown()
+        stop_server(server)
         server.server_close()
     assert status == 200 and headers["X-OpenTrain-Handoff"] == "frontier"
     assert json.loads(body)["model"] == "frontier-model"  # not passed off as the specialist's answer
@@ -419,7 +420,7 @@ def test_serve_anthropic_messages_only_where_native(served):
         status, _, _ = _post(f"{base}/v1/messages", {"model": "opentrain/v2", "messages": []})
         assert status == 200 and b.seen[-1]["path"] == "/v1/messages"
     finally:
-        server.shutdown()
+        stop_server(server)
         server.server_close()
 
 

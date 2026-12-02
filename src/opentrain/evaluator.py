@@ -39,21 +39,41 @@ class EvalCapReached(RuntimeError):
     pass
 
 
-OUT_OF_ROOM = ("timed out after", "stopped after", "error_max_turns")
+OUT_OF_ROOM = ("timed out after", "stopped after", "stopped:", "error_max_turns")  # ran out of room, not the endpoint
 """Errors that are the model's own failure (it ran out of time or steps without finishing): the
 attempt is a fail, and says nothing about whether the model was reachable."""
+
+
+STOP_AFTER = 3  # attempts that all fail to reach the model before a scoring run stops
 
 
 def infra_error(error: str | None) -> bool:
     return bool(error) and not error.startswith(OUT_OF_ROOM)
 
 
+def _endpoint_said(error: str) -> str:
+    """The head of an endpoint's error (status, kind), never a body that could quote the sealed prompt back."""
+    head = error.splitlines()[0] if error else ""
+    head = re.sub(r"(\"[^\"]{40,}\"|'[^']{40,}')", '"…"', head)  # a long quoted string may be the prompt
+    return head[:200].rstrip(" :,") or "an error with no message"
+
+
 def _why(task_id: str, error: str) -> str:
     """One line for the job log. Out-of-room errors keep only their head (a runner may append the
     model's last words, which could echo the held-out task); infrastructure errors keep their
     detail (an HTTP status, a crash), which comes from the endpoint or the runner, not the task."""
-    msg = error.split(":", 1)[0] if not infra_error(error) else error[:300]
+    msg = error.split(":", 1)[0] if not infra_error(error) else _endpoint_said(error)
     return f"{task_id}: {msg}"
+
+
+def eval_workers() -> int:
+    """Sealed tasks scored at once (``OPENTRAIN_EVAL_WORKERS``, default 6): each runs in its own box."""
+    import os
+
+    try:
+        return max(1, int(os.environ.get("OPENTRAIN_EVAL_WORKERS", "6")))
+    except ValueError:
+        return 6
 
 
 def summarise(scores: list[Score]) -> dict[str, Any]:
@@ -66,16 +86,48 @@ def summarise(scores: list[Score]) -> dict[str, Any]:
 
 
 class Evaluator:
-    def __init__(self, state: Path, cap: int, *, timeout: float = 900, test_timeout: float = 900):
+    def __init__(self, state: Path, cap: int, *, timeout: float = 900, test_timeout: float = 900,
+                 workers: int | None = None):
         self.state = state
+        self.workers = workers or eval_workers()
         self.cap = cap
         self.heldout = HeldoutStore(state)
         self.timeout, self.test_timeout = timeout, test_timeout
 
     def _score_all(self, runner: AgentRunner) -> list[Score]:
+        import threading
+        from concurrent.futures import ThreadPoolExecutor
+
+        from .progress import carry, say
+        from .sample import describe
+
+        tasks = list(self.heldout)
+        say(f"scoring {runner.name} on {len(tasks)} sealed tasks, {max(1, min(self.workers, len(tasks) or 1))} at a time")
+        done, lock = [0], threading.Lock()
+        firsts: list[str | None] = []  # how the first attempts to finish ended: an infra error's text, else None
+        broken: list[str] = []
+
+        def one(t):
+            if broken:  # the first attempts all failed to reach the model: the rest would too
+                return None
+            att = attempt_task(t, runner, timeout=self.timeout, test_timeout=self.test_timeout)
+            with lock:  # how it went, never what the task or the answer said
+                done[0] += 1
+                say(f"[{done[0]}/{len(tasks)}] sealed task {done[0]}: {describe(att).split(': ')[0]}")
+                if len(firsts) < STOP_AFTER:
+                    firsts.append(att.error if infra_error(att.error) and not att.passed else None)
+                    if len(firsts) == min(STOP_AFTER, len(tasks)) and all(firsts) and len(tasks) > STOP_AFTER:
+                        broken.append(firsts[0] or "")
+                        say(f"stopping: the first {len(firsts)} attempts could not reach or run the model")
+            return att
+
+        with ThreadPoolExecutor(max_workers=max(1, min(self.workers, len(tasks) or 1))) as pool:
+            atts = list(pool.map(carry(one), tasks))
+        if broken:
+            raise EvalBroken(f"stopped after the first {len(firsts)} attempts by {runner.name}: none reached the model. "
+                             f"The endpoint said: {_endpoint_said(broken[0])}")
         scores, errors = [], 0
-        for task in self.heldout:
-            att = attempt_task(task, runner, timeout=self.timeout, test_timeout=self.test_timeout)
+        for task, att in zip(tasks, atts):
             if att.error and not att.passed:
                 print(_why(task.task_id, att.error), file=sys.stderr, flush=True)
             errors += infra_error(att.error) and not att.passed
@@ -106,10 +158,12 @@ class Evaluator:
     # ------------------------------------------------------------ baselines
 
     def _scores_path(self, name: str) -> Path:
-        safe = re.sub(r"[^A-Za-z0-9._@+-]", "_", name).lstrip(".")
-        if not safe:
-            raise ValueError(f"bad baseline name {name!r}")
-        return self.heldout.root / "scores" / f"{safe}.json"
+        from .scores import file_stem
+
+        try:
+            return self.heldout.root / "scores" / f"{file_stem(name)}.json"
+        except ValueError:
+            raise ValueError(f"bad baseline name {name!r}") from None
 
     def baseline(self, runner: AgentRunner, name: str) -> list[Score]:
         """Score a reference model (base, frontier, an endpoint) and keep it for the gate to compare against.

@@ -103,7 +103,7 @@ class Bridge:
                 result = {}
             else:
                 return {"jsonrpc": "2.0", "id": mid, "error": {"code": -32601, "message": f"unknown method {method}"}}
-        except Exception as exc:  # the agent sees the error; the bridge stays up
+        except Exception as exc:  # noqa: BLE001 - the agent sees the error; the bridge stays up
             return {"jsonrpc": "2.0", "id": mid, "error": {"code": -32000, "message": f"{type(exc).__name__}: {exc}"}}
         return {"jsonrpc": "2.0", "id": mid, "result": result}
 
