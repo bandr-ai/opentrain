@@ -540,6 +540,12 @@ def job_logs(ctx: ToolContext, job_id: str, tail: int = 80) -> ToolResult:
     return ToolResult("\n".join(lines) or "(no log lines yet)", title=f"logs {job_id}")
 
 
+def _job_command(ctx: ToolContext, **kw: Any) -> ToolResult:
+    from .command import job_command
+
+    return job_command(ctx, **kw)
+
+
 def job_stop(ctx: ToolContext, job_id: str) -> Any:
     j = _jobs(ctx).cancel(job_id)
     return {"id": j["id"], "state": j["state"], "detail": j.get("detail")}
@@ -749,6 +755,22 @@ def tools() -> list[Tool]:
                                               ["job_id"]), job_wait),
         T("job_logs", "The last lines of a job's log.", S({"job_id": {"type": "string"}, "tail": {"type": "integer"}},
                                                          ["job_id"]), job_logs),
+        T("job_command", "Job: run any command or script as a tracked run (the user's own RL rollout, eval harness, "
+          "training script, a Modal or cluster launch), or follow one already running (attach_pid). Use it for "
+          "anything long or paid that OpenTrain's own tools do not cover, never shell with nohup or &. It shows in "
+          "Live and Runs with its log, progress and cost, job_stop ends the whole process group (and runs "
+          "cancel_command, e.g. `modal app stop <app>`), its cost counts against the budget, and you are told when "
+          "it ends. A paid one (cost_usd or usd_per_hour) must be an approved plan step of kind `command`. Progress: "
+          "progress_regex on its log lines (two groups done/total, or one group with `total`), or progress_files, a "
+          "glob of files it writes, with `total`. log_path: a file it writes its log to, shown live.",
+          S({"title": {"type": "string", "description": "a few words, shown in Live and Runs"},
+             "command": {"type": "string"}, "workdir": {"type": "string"},
+             "cost_usd": {"type": "number", "description": "the approved estimate; reserved from the budget"},
+             "usd_per_hour": {"type": "number", "description": "for a cost that grows with time (a GPU): metered"},
+             "cost_source": {"type": "string", "description": "who bills it (modal, litellm, openai…)"},
+             "progress_regex": {"type": "string"}, "progress_files": {"type": "string"}, "total": {"type": "integer"},
+             "attach_pid": {"type": "integer"}, "log_path": {"type": "string"}, "cancel_command": {"type": "string"}},
+            ["title"]), _job_command),
         T("job_stop", "Cancel a job.", S({"job_id": {"type": "string"}}, ["job_id"]), job_stop,
           permission=lambda a: [("job.stop", a["job_id"])]),
         T("eval_request", "Job: the evaluator scores a version on held-out tasks (pass/fail and time per task id, "
