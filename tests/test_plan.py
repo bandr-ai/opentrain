@@ -62,8 +62,11 @@ def test_steps_read_their_state_and_cost_from_the_job(tmp_path):
     p.store.update("job", job["id"], {"state": "succeeded", "cost_usd": 1.9, "cost_source": "modal"})
     s1 = plan.show(p, "ses_a")["steps"][0]
     assert s1["state"] == "succeeded" and s1["cost_source"] == "modal" and plan.show(p, "ses_a")["spent_usd"] == 1.9
-    with pytest.raises(plan.PlanError, match="no step"):
-        plan.require(p, "ses_a", "eval")  # one approved scoring step: it has run
+    again = plan.require(p, "ses_a", "eval")  # run again after approval: allowed, and shown in the plan
+    added = next(s for s in plan.show(p, "ses_a")["steps"] if s["id"] == again)
+    assert added["added"] and added["note"] == "run again after approval" and again != step
+    new = plan.require(p, "ses_a", "rewrite")  # a kind nobody planned: allowed after approval, and shown
+    assert next(s for s in plan.show(p, "ses_a")["steps"] if s["id"] == new)["note"] == "added after approval"
 
 
 def test_changing_the_plan_needs_a_new_approval(tmp_path):
@@ -85,3 +88,12 @@ def test_the_plan_routes_list_and_approve(live):
     assert got["approved"] and [x["state"] for x in got["steps"]] == ["ready", "skipped", "ready"]
     c.delete(f"/api/session/{s['id']}")
     assert c.get("/api/plan") == {}  # a deleted chat's plan goes with it
+
+
+
+def test_a_sampling_job_that_never_reached_the_model_fails():
+    from opentrain.core.tools.train import unreached
+
+    with pytest.raises(RuntimeError, match="no attempt reached the model.*1010"):
+        unreached({"attempts": 3, "passed": 0, "ended": {"model_error": 3}, "model_errors": ["HTTP 403: error code: 1010"]})
+    unreached({"attempts": 3, "passed": 0, "ended": {"model_error": 2, "finished": 1}})  # one reached it: a result

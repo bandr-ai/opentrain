@@ -325,6 +325,15 @@ def tasks_lint(ctx: ToolContext) -> Any:
                                                    for b in r.get("broken", [])]}
 
 
+def unreached(r: dict[str, Any]) -> None:
+    """A sampling result where no attempt reached the model is not a result about the model: the job
+    fails and says why, instead of "succeeded, 0 of 3"."""
+    if r.get("attempts") and (r.get("ended") or {}).get("model_error") == r["attempts"]:
+        raise RuntimeError(f"no attempt reached the model: all {r['attempts']} ended model_error ("
+                           f"{'; '.join(r.get('model_errors') or []) or 'see attempt_show'}). Fix the connection "
+                           "and run it again; nothing about the model's coding was measured.")
+
+
 def sample_run(ctx: ToolContext, task_ids: list[str] | None = None, n: int = 4, teacher: str = "frontier") -> ToolResult:
     srv = _server(ctx)
     if not (1 <= int(n) <= 16):
@@ -345,6 +354,7 @@ def sample_run(ctx: ToolContext, task_ids: list[str] | None = None, n: int = 4, 
         job.check()  # cancelled: stopped before the next attempt, and the job ends as cancelled
         if r.get("gpu_cost_usd"):
             job.cost(r["gpu_cost_usd"])
+        unreached(r)
         return r
 
     def summary(r: Any) -> str:

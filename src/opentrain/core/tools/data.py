@@ -349,9 +349,14 @@ def model_try(ctx: ToolContext, model: str, prompt: str, system: str | None = No
 
     msgs = ([{"role": "system", "content": system}] if system else []) + [{"role": "user", "content": prompt}]
     try:
-        c = complete(model, msgs, state=ctx.project.state)
+        # a quick check: a model we host gets two minutes to start, not the half hour a job may wait
+        c = complete(model, msgs, state=ctx.project.state, ready_timeout=120)
     except CompletionError as exc:
-        raise ToolError(str(exc)) from None
+        msg = str(exc)
+        if "did not come up" in msg:
+            msg += (" (gave it 2 minutes: a cold start of a big model can take 10 or more. Jobs that use it wait as "
+                    "long as it takes, so starting the job is fine; or try again in a few minutes.)")
+        raise ToolError(msg) from None
     _charge(ctx, c.cost, f"try {model}")
     return {"model": model, "answer": c.text, "seconds": round(c.seconds, 2), "cost_usd": round(c.cost, 5)}
 

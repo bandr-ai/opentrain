@@ -451,6 +451,31 @@ def deploy(base: str, adapters: dict[str, int] | None = None) -> str:
         raise ModalError(f"deployed {name}, but could not read its URL: {exc}") from None
 
 
+_live: dict[str, tuple[float, str | None]] = {}
+
+
+def _live_url(base: str) -> str | None:
+    """The serving app's URL in the Modal account in use now; None when it is not deployed there;
+    "unknown" when Modal could not be asked (offline): then the remembered one is tried. Asked at
+    most once a minute."""
+    hit = _live.get(base)
+    if hit and time.time() - hit[0] < 60:
+        return hit[1]
+    try:
+        import modal
+        from modal.exception import NotFoundError
+    except ImportError:
+        return "unknown"
+    try:
+        url: str | None = modal.Function.from_name(f"opentrain-serve-{_slug(base)}", "serve").get_web_url().rstrip("/")
+    except NotFoundError:
+        url = None
+    except Exception:  # noqa: BLE001 - a network problem is not proof the app is gone
+        return "unknown"
+    _live[base] = (time.time(), url)
+    return url
+
+
 def _slug(base: str) -> str:
     return re.sub(r"[^a-z0-9]+", "-", base.lower()).strip("-")[:40]
 
@@ -462,11 +487,19 @@ def endpoint(base: str, adapter: str | None = None, rank: int = 32) -> Endpoint:
     with _lock:
         d = _deployments()
         cur = d.get(base) or {}
+        if cur.get("url") and _live_url(base) not in (cur["url"], "unknown"):
+            # the remembered server is gone from the Modal account in use (stopped, or another workspace
+            # or profile since): deploy it here instead of calling an address that no longer answers
+            from ..progress import say
+
+            say(f"the {base} server is not deployed in this Modal account; deploying it")
+            cur = {}
         want = dict(cur.get("adapters") or {})
         if adapter:
             want[adapter] = rank
         if not cur.get("url") or want != (cur.get("adapters") or {}):
             url = deploy(base, want)
+            _live[base] = (time.time(), url)
             d[base] = {"url": url, "adapters": want, "gpu": serve_gpu(base), "deployed": time.time()}
             path = _deployments_path()
             path.parent.mkdir(parents=True, exist_ok=True)
@@ -560,6 +593,13 @@ def _wait(ep: Endpoint, t_end: float, start: float, say, urllib_request) -> None
                 last = f"{ep.model} not among {names}"
         except Exception as exc:  # noqa: BLE001 - cold starts surface as several error types
             last = str(exc)
+            code = getattr(exc, "code", None)
+            if code in (401, 403, 404) and time.time() - start > 90:
+                # a cold start answers late, never "not found" or "refused" for minutes: the address is wrong
+                # (the app is gone or belongs to another account). Say so now rather than wait out the clock.
+                _live.pop(next((b for b, d in _deployments().items() if ep.base_url.startswith(d.get("url") or "\0")), ""), None)
+                raise ModalError(f"{ep.base_url} answers HTTP {code} ({last[:120]}): the server there is gone or "
+                                 "not this account's. Starting the job again deploys it in the Modal account in use.") from None
         time.sleep(5)
     raise ModalError(f"{ep.base_url} did not come up: {last}")
 

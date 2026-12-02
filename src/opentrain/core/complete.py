@@ -50,8 +50,9 @@ def is_version(target: str) -> bool:
 
 
 def complete(target: str, messages: list[dict[str, str]], *, state: Path | None = None, max_tokens: int = 2048,
-             timeout: float = 300.0, thinking: bool | None = None) -> Completion:
-    """``messages`` is plain chat (system/user/assistant with string content). ``thinking``: for an open
+             timeout: float = 300.0, thinking: bool | None = None, ready_timeout: float | None = None) -> Completion:
+    """``ready_timeout``: how long to wait for a model server we host to start (None: as long as a cold
+    start of a big model can take). ``messages`` is plain chat (system/user/assistant with string content). ``thinking``: for an open
     reasoning model we serve, whether it thinks before answering (None: off, the long-standing default).
     Evals pass the dataset's recorded setting, so the base and a trained version answer the same way."""
     m = VERSION.match(target or "")
@@ -66,7 +67,7 @@ def complete(target: str, messages: list[dict[str, str]], *, state: Path | None 
     if provider == "claude-code":
         return _claude_code(target.split("/", 1)[1], messages, timeout, t0)
     if provider in HOSTS:
-        return _hosted(provider, target.split("/", 1)[1], messages, max_tokens, timeout, t0, thinking)
+        return _hosted(provider, target.split("/", 1)[1], messages, max_tokens, timeout, t0, thinking, ready_timeout)
     return _provider(target, messages, max_tokens, t0)
 
 
@@ -117,13 +118,15 @@ def _host(name: str):
     return runpod_backend
 
 
-def _hosted(host: str, base: str, messages, max_tokens, timeout, t0, thinking: bool | None = None) -> Completion:
+def _hosted(host: str, base: str, messages, max_tokens, timeout, t0, thinking: bool | None = None,
+            ready_timeout: float | None = None) -> Completion:
     """``modal/<id>`` or ``runpod/<id>``: an open model served on your own GPU account (started on first use)."""
     try:
         ep = _host(host).endpoint(base)
     except RuntimeError as exc:
         raise CompletionError(str(exc)) from None
-    return _openai(ep, f"{host}/{base}", messages, max_tokens, timeout, t0, host=(host, base), thinking=thinking)
+    return _openai(ep, f"{host}/{base}", messages, max_tokens, timeout, t0, host=(host, base), thinking=thinking,
+                   ready_timeout=ready_timeout)
 
 
 THINK = re.compile(r"^\s*<think>.*?</think>\s*", re.S)
@@ -133,7 +136,7 @@ inside the reasoning; only for them is a lone closing tag the end of it."""
 
 
 def _openai(ep, label: str, messages, max_tokens, timeout, t0, host: tuple[str, str] | None = None,
-            thinking: bool | None = None) -> Completion:
+            thinking: bool | None = None, ready_timeout: float | None = None) -> Completion:
     headers = {"Content-Type": "application/json"}
     if ep.api_key_env:
         key = os.environ.get(ep.api_key_env)
@@ -144,7 +147,8 @@ def _openai(ep, label: str, messages, max_tokens, timeout, t0, host: tuple[str, 
     mod = _host(host[0]) if host else None
     if host:
         try:
-            mod.wait_ready(ep)  # a scaled-to-zero endpoint starts on the first request
+            # a scaled-to-zero endpoint starts on the first request
+            mod.wait_ready(ep, **({"timeout": ready_timeout} if ready_timeout else {}))
         except RuntimeError as exc:
             raise CompletionError(str(exc)) from None
         t0 = time.time()  # the answer's time, not the cold start's

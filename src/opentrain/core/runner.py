@@ -70,6 +70,8 @@ class Turn:
     process: Any = None  # an agent provider's subprocess
     calls: set = field(default_factory=set)  # tool calls from an agent provider, still running
     withdrawn: set = field(default_factory=set)  # those cancelled because the turn ended
+    heard: list = field(default_factory=list)  # messages the person sent while a tool call was running
+    interjected: Any = None  # an asyncio.Event set when one arrives
 
 
 # outside agents get no system reminders: tell them to check instead of waiting for one
@@ -113,6 +115,15 @@ class Runner:
             self._first_run()
         item = self.store.create("inbox", {"session_id": sid, "text": text, "delivery": delivery, "status": "pending",
                                            "synthetic": synthetic, "files": files or [], "time": {"created": _now()}})
+        turn = self.turns.get(sid)
+        if not synthetic and delivery == "steer" and turn is not None and turn.calls and turn.interjected is not None:
+            # A tool call is running (a long wait, a slow model): the agent would only see this message
+            # after it ends, maybe many minutes later. It reaches the agent now instead, as that call's
+            # result, and the call is set aside.
+            self._deliver([item], answered=True)
+            turn.heard.append(text)
+            self._call_on_loop(turn.interjected.set)
+            return self.store.get("inbox", item["id"]) or item
         if not synthetic and delivery == "steer" and self._waiting_on_person(sid):
             # The turn is blocked on a proposal, question or permission, so a steering message would
             # sit in the inbox until someone clicks. The message is the answer: show it now and hand
@@ -491,15 +502,34 @@ class Runner:
         task = asyncio.get_running_loop().create_task(self._execute(turn, agent, name, args, call_id, part))
         turn.calls.add(task)
         task.add_done_callback(turn.calls.discard)
+        if turn.interjected is None:
+            turn.interjected = asyncio.Event()
+        turn.interjected.clear()
+        heard = asyncio.get_running_loop().create_task(turn.interjected.wait())
         try:
-            return await task
+            done, _ = await asyncio.wait({task, heard}, return_when=asyncio.FIRST_COMPLETED)
+            if task in done:
+                return task.result()
+            said = "\n".join(f'"{t}"' for t in turn.heard)
+            turn.heard.clear()
+            turn.withdrawn.add(task)
+            task.cancel()
+            msg = (f"Set aside so you can answer: while this {name} call was running, the person wrote to you: {said}. "
+                   "Answer them now. Nothing this call started on the server was stopped (jobs keep running); "
+                   "call it again if it is still needed.")
+            self.store.update("part", part["id"], {"tool": {"state": "error", "error": "set aside: you wrote while it ran",
+                                                            "time": {"end": _now()}}})
+            return ToolResult(msg, metadata={"error": True})
         except asyncio.CancelledError:
+            task.cancel()
             if task not in turn.withdrawn:  # our caller was cancelled: pass it on
                 raise
             msg = "the turn ended before this finished"
             # the task may have been cancelled before it ran, so its own cleanup never closed the part
             self.store.update("part", part["id"], {"tool": {"state": "error", "error": msg, "time": {"end": _now()}}})
             return ToolResult(msg, metadata={"error": True})
+        finally:
+            heard.cancel()
 
     async def outside_call(self, name: str, args: dict[str, Any]) -> ToolResult:
         """A tool call from an agent outside OpenTrain (``opentrain mcp``), recorded as one message in

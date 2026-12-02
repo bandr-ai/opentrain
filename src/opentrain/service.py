@@ -142,6 +142,7 @@ class RunService:
         fr = filter_tasks(atts)
         return {"teacher": who, "attempts": len(atts), "passed": sum(a.passed is True for a in atts),
                 "ended": dict(Counter(a.end_reason or "?" for a in atts)),
+                "model_errors": sorted({(a.error or "")[:200] for a in atts if a.end_reason == "model_error"})[:3],
                 "no_edits": sum(1 for a in atts if not (a.patch or "").strip()),
                 "gpu_cost_usd": gpu,
                 "never_passed": fr.none_passed, "always_passed": fr.all_passed, "rates": fr.rates}

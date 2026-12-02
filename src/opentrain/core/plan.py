@@ -4,7 +4,9 @@ The agent sets the plan (``plan_set``) from the recipe it chose: one step per pa
 base, Claude solves training tasks, SFT, a keep-what-passes round, score again), each with its estimate.
 The person sees it live beside the chat, drops any step they do not want and approves the rest once.
 From then on each such job must match an approved step of its kind: a dropped step cannot run, and
-nothing paid runs before the approval. The checks are code, not prompts, and never ask anything.
+nothing paid runs before the approval. After it, a job the plan did not foresee (a step run again, a step
+the work turned out to need) runs and joins the plan, marked as added, so nothing is hidden; only a kind
+of step the person dropped is refused. The checks are code, not prompts, and never ask anything.
 
 A step's state, cost and result are read from its job as it runs; nobody hand-updates them.
 """
@@ -76,21 +78,28 @@ def approve(project: Any, sid: str, skip: list[str] | None = None) -> dict[str, 
 
 
 def require(project: Any, sid: str, kind: str) -> str:
-    """The approved, not-yet-run step of ``kind`` this job is for. Raises PlanError (shown to the agent)
-    when there is no plan, it is not approved, or the person dropped every step of that kind."""
+    """The plan step this job is for. Before the person approves the plan nothing paid runs (PlanError,
+    shown to the agent). After it, the work may need more than was planned (a step run again after a
+    fix, a step nobody foresaw): such a job runs and is added to the plan, marked, so the person sees
+    it with its cost. Only a kind of step the person dropped stays refused. The budget caps spend."""
     rec = _record(project, sid)
     if rec is None:
         raise PlanError("this costs money or runs long: set this chat's plan first (plan_set), so the person "
                         "can see every step and approve it")
     if not rec.get("approved"):
         raise PlanError("the plan is waiting for the person's approval; nothing paid runs before it")
-    open_ = [s for s in rec["steps"] if s["kind"] == kind and not s.get("job_id")]
-    if not open_:
-        raise PlanError(f"no step for this ({KINDS[kind]}) is left in the approved plan")
-    keep = [s for s in open_ if not s.get("skipped")]
-    if not keep:
-        raise PlanError(f"the person removed this step ({open_[0]['label']}) from the plan; do not run it")
-    return keep[0]["id"]
+    of_kind = [s for s in rec["steps"] if s["kind"] == kind]
+    keep = [s for s in of_kind if not s.get("skipped") and not s.get("job_id")]
+    if keep:
+        return keep[0]["id"]
+    if of_kind and all(s.get("skipped") for s in of_kind):
+        raise PlanError(f"the person removed this step ({of_kind[0]['label']}) from the plan; do not run it")
+    again = any(not s.get("skipped") for s in of_kind)
+    step = {"id": f"a{len(rec['steps']) + 1}", "kind": kind, "label": KINDS[kind].capitalize()[:120],
+            "note": "run again after approval" if again else "added after approval", "estimate_usd": 0.0,
+            "minutes": None, "skipped": False, "added": True}
+    project.store.update("plan", rec["id"], {"steps": [*rec["steps"], step]})
+    return step["id"]
 
 
 def link(project: Any, sid: str, step_id: str, job_id: str) -> None:
