@@ -1,8 +1,8 @@
 """The four training recipes, run on one GPU (Modal, RunPod) or a CPU (tests): SFT, rejection
 sampling, on-policy distillation and RL.
 
-This file is shipped to the GPU as it stands, with ``graders.py`` next to it, so it imports only the
-standard library at the top; torch, transformers and peft are imported inside, and vLLM only when it
+This file is shipped to the GPU as it stands, with ``algorithm.py`` and ``graders.py`` next to it, so it
+imports only the standard library and ``algorithm`` at the top; torch, transformers and peft are imported inside, and vLLM only when it
 is installed (it samples ~10x faster than ``generate``; without it, sampling falls back to
 transformers, which is what the CPU tests use).
 
@@ -10,7 +10,9 @@ transformers, which is what the CPU tests use).
 ``{"prompt": [messages], "completion": [{"role": "assistant", "content": reference}]}``. ``emit``
 receives ``{"event": "step", "step", "total", "loss", "reward"?, "seconds", "note"?}`` dicts.
 
-The methods (``spec["method"]``), all on one LoRA adapter, one optimizer:
+``Policy`` here is the vLLM + PEFT policy: it trains SFT itself and hands rejection, OPD and RL to
+``algorithm``, which runs the same math on every policy (Tinker's too). The methods
+(``spec["method"]``), all on one LoRA adapter, one optimizer:
 
 * ``sft``: cross-entropy on the reference answers (the completion tokens only).
 * ``rejection`` (rejection-sampling fine-tuning, a.k.a. RFT / STaR): each round, sample ``k`` answers
@@ -37,19 +39,14 @@ import time
 from collections.abc import Callable
 from typing import Any
 
-METHODS = ("sft", "rejection", "opd", "rl")
+try:  # the package (opentrain.backends), or loose files next to each other on a GPU
+    from . import algorithm
+except ImportError:
+    import algorithm  # type: ignore[no-redef]
 
-# Defaults per method; spec["extra"] overrides any of them.
-DEFAULTS: dict[str, dict[str, Any]] = {
-    "sft": {},
-    "rejection": {"rounds": 2, "samples": 8, "keep": 2, "temperature": 1.0, "max_new_tokens": 512},
-    "opd": {"steps": 40, "prompts_per_step": 16, "samples": 2, "temperature": 1.0, "max_new_tokens": 512},
-    "rl": {"steps": 40, "prompts_per_step": 16, "samples": 8, "temperature": 1.0, "max_new_tokens": 512},
-}
-
-
-def settings(spec: dict[str, Any]) -> dict[str, Any]:
-    return {**DEFAULTS[spec.get("method", "sft")], **(spec.get("extra") or {})}
+# The method constants and the sampling recipes live in ``algorithm``; these names stay importable here.
+METHODS, DEFAULTS, settings = algorithm.METHODS, algorithm.DEFAULTS, algorithm.settings
+THINK_END, final_answer, cosine = algorithm.THINK_END, algorithm.final_answer, algorithm.cosine
 
 
 # ---------------------------------------------------------------------------- shared pieces
@@ -141,14 +138,6 @@ def lora_targets(s: dict[str, Any]) -> Any:
     """Which layers the adapter trains (``extra.lora_target``): "all" (every linear layer, the default) or
     "attention" (the attention projections only, leaving the MLP and experts as they were)."""
     return ATTENTION if s.get("lora_target") == "attention" else "all-linear"
-
-
-THINK_END = "</think>"
-
-
-def final_answer(text: str) -> str:
-    """The answer after a reasoning block, which is what a grader should read."""
-    return text.rsplit(THINK_END, 1)[-1].strip() if THINK_END in text else text
 
 
 def text_of(messages: list[dict[str, Any]]) -> str:
@@ -305,6 +294,32 @@ class Policy:
         micro = int(self.s.get("micro_batch", 8))
         return [lp for i in range(0, len(seqs), micro) for lp in self.logprobs(model, seqs[i:i + micro], False)]
 
+    # -- the policy operations ``algorithm`` uses for on-policy distillation
+
+    teacher = None
+
+    def load_teacher(self, teacher_id: str) -> None:
+        """Load a frozen teacher next to the student; refuse one that tokenizes differently."""
+        from transformers import AutoTokenizer
+
+        ttok = AutoTokenizer.from_pretrained(teacher_id)
+        probe = "Natalia sold 48 clips in April. <|im_end|> 12 + 7 = 19 ✓"
+        if ttok.encode(probe, add_special_tokens=False) != self.tok.encode(probe, add_special_tokens=False):
+            raise ValueError(f"teacher {teacher_id} tokenizes differently from {self.spec['base_model']}; "
+                             "on-policy distillation needs a teacher of the same family")
+        self.teacher = load_lm(teacher_id, self.dtype).to(self.device).eval()
+
+    def token_logprobs(self, seqs: list[tuple[list[int], list[int]]], teacher: bool = False) -> list[list[float]]:
+        """Per-token logprobs of each completion, under the teacher or the current policy (no gradient)."""
+        return [lp.tolist() for lp in self.no_grad_logprobs(self.teacher if teacher else self.model, seqs)]
+
+    def drop_teacher(self) -> None:
+        import torch
+
+        self.teacher = None
+        if self.device == "cuda":
+            torch.cuda.empty_cache()
+
     def step(self, seqs: list[tuple[list[int], list[int]]], advantages: list[Any]) -> float:
         """One optimizer step on ``-sum(adv * logprob) / tokens`` (token mean over the whole batch).
         ``advantages[i]`` is a number (whole sequence) or a per-token list. SFT is advantage 1."""
@@ -364,13 +379,6 @@ class Policy:
         self.tok.save_pretrained(self.out_dir)
 
 
-def cosine(step: int, total: int, lr: float, warmup: float = 0.05) -> float:
-    w = max(1, int(total * warmup))
-    if step < w:
-        return lr * (step + 1) / w
-    return lr * 0.5 * (1 + math.cos(math.pi * (step - w) / max(1, total - w)))
-
-
 # ---------------------------------------------------------------------------- the recipes
 
 
@@ -407,8 +415,8 @@ def run(spec: dict[str, Any], rows: list[dict[str, Any]], out_dir: str, emit: Ca
         p, a = completion_ids(pol.tok, r["prompt"], ref, thinking=bool(pol.s.get("thinking")))
         items.append({"prompt": r["prompt"], "text": text_of(r["prompt"]), "reference": ref, "p": p, "a": a})
     s = pol.s
-    fn = {"sft": _sft, "rejection": _rejection, "opd": _opd, "rl": _rl}[method]
-    summary = fn(pol, items, s, emit, grade, rng, t0)
+    summary = _sft(pol, items, s, emit, grade, rng, t0) if method == "sft" else \
+        algorithm.run(method, pol, items, emit, grade, rng, t0)
     pol.save()
     return {**summary, **({"stopped_early": True} if pol.stop.fired else {}), "seconds": round(time.time() - t0, 1)}
 
@@ -435,15 +443,8 @@ def _stopper(should_stop: Callable[[], bool] | None, log: Callable[[str], None])
     return stop
 
 
-def _emit_step(emit, t0, step, total, loss, **kw):
-    emit({"event": "step", "step": step, "total": total, "loss": round(loss, 5),
-          "seconds": round(time.time() - t0, 1), **kw})
-
-
-def _batches(items, size, rng):
-    order = list(items)
-    rng.shuffle(order)
-    return [order[i:i + size] for i in range(0, len(order), size)]
+_emit_step, _batches, _grade_groups = algorithm.emit_step, algorithm.batches, algorithm.grade_groups
+_rejection, _rl, _opd = algorithm.rejection, algorithm.rl, algorithm.opd
 
 
 def _sft(pol, items, s, emit, grade, rng, t0):
@@ -466,139 +467,6 @@ def _sft(pol, items, s, emit, grade, rng, t0):
 def _as_trace(x: dict[str, Any]) -> dict[str, list[int]]:
     """A prompt-completion item as a masked example, to share a batch with traces."""
     return {"input_ids": x["p"] + x["a"], "labels": [-100] * len(x["p"]) + x["a"]}
-
-
-def _grade_groups(pol, batch, groups, grade):
-    """Decoded answers and their scores, per prompt."""
-    out = []
-    for x, group in zip(batch, groups):
-        answers = [pol.decode(c) for c in group]
-        out.append([(c, a, float(grade(x["text"], final_answer(a), x["reference"]))) for c, a in zip(group, answers)])
-    return out
-
-
-def _rejection(pol, items, s, emit, grade, rng, t0):
-    rounds, k, keep = int(s["rounds"]), int(s["samples"]), int(s["keep"])
-    bs, lr = int(pol.spec["batch_size"]), float(pol.spec["learning_rate"])
-    step, history = 0, []
-    est_total = rounds * math.ceil(len(items) * min(k, keep) / bs)
-    for rnd in range(rounds):
-        if pol.stop():
-            break
-        kept, solved, rewards, lengths = [], 0, [], []
-        for chunk in [items[i:i + 64] for i in range(0, len(items), 64)]:
-            groups = pol.sample([x["p"] for x in chunk], k, float(s["temperature"]), int(s["max_new_tokens"]))
-            for x, graded in zip(chunk, _grade_groups(pol, chunk, groups, grade)):
-                rewards += [g for _, _, g in graded]
-                seen, good = set(), []
-                for c, a, g in graded:
-                    if g >= 1.0 and a.strip() not in seen:
-                        seen.add(a.strip())
-                        good.append(c)
-                solved += bool(good)
-                lengths += [len(c) for c in good]
-                if s.get("prefer") == "shortest":  # same answer, less reasoning: keep the shortest correct ones
-                    good.sort(key=len)
-                kept += [(x["p"], c) for c in good[:keep]]
-        rate = sum(rewards) / max(1, len(rewards))
-        history.append({"round": rnd + 1, "sample_accuracy": round(rate, 4), "prompts_solved": solved,
-                        "kept": len(kept),
-                        "correct_tokens_mean": round(sum(lengths) / len(lengths), 1) if lengths else None})
-        emit({"event": "log", "note": f"round {rnd + 1}: {rate:.1%} of samples correct, {solved}/{len(items)} "
-                                      f"prompts solved, training on {len(kept)} answers",
-              "seconds": round(time.time() - t0, 1)})
-        if not kept:
-            continue
-        rng.shuffle(kept)
-        batches = [kept[i:i + bs] for i in range(0, len(kept), bs)]
-        for b in batches:
-            pol.set_lr(cosine(min(step, est_total - 1), est_total, lr))
-            loss = pol.step(b, [1.0] * len(b))
-            step += 1
-            _emit_step(emit, t0, step, max(est_total, step), loss, reward=round(rate, 4))
-    if not step:
-        raise RuntimeError("no sampled answer was correct in any round: the base model cannot solve these prompts "
-                           "yet; train with sft (or opd) first")
-    return {"method": "rejection", "steps": step, "rounds": history}
-
-
-def _rl(pol, items, s, emit, grade, rng, t0):
-    steps, n, k = int(s["steps"]), int(s["prompts_per_step"]), int(s["samples"])
-    lr = float(pol.spec["learning_rate"])
-    pool: list = []
-    rewards_seen = []
-    for step in range(steps):
-        if pol.stop():
-            break
-        if len(pool) < n:
-            pool += _batches(items, len(items), rng)[0]
-        batch, pool = pool[:n], pool[n:]
-        groups = pol.sample([x["p"] for x in batch], k, float(s["temperature"]), int(s["max_new_tokens"]))
-        seqs, advs, rs = [], [], []
-        for x, graded in zip(batch, _grade_groups(pol, batch, groups, grade)):
-            lp = max(0.0, min(1.0, float(s.get("length_penalty") or 0.0)))  # above 1 a correct answer would score below 0
-            if lp:  # a correct answer is worth less the longer it runs: same accuracy, fewer tokens
-                cap = max(1, int(s["max_new_tokens"]))
-                graded = [(c, a, g * (1.0 - lp * min(1.0, len(c) / cap)) if g > 0 else g) for c, a, g in graded]
-            r = [g for _, _, g in graded]
-            rs += r
-            mean = sum(r) / len(r)
-            if max(r) - min(r) < 1e-6:
-                continue  # every sample scored the same: no signal in this group
-            for (c, _, g) in graded:
-                if c:
-                    seqs.append((x["p"], c))
-                    advs.append(g - mean)
-        reward = sum(rs) / max(1, len(rs))
-        rewards_seen.append(reward)
-        pol.set_lr(cosine(step, steps, lr, warmup=0.0))
-        loss = pol.step(seqs, advs) if seqs else 0.0
-        _emit_step(emit, t0, step + 1, steps, loss, reward=round(reward, 4),
-                   note=f"{len(seqs)} samples with signal")
-    return {"method": "rl", "steps": len(rewards_seen),
-            **({"reward_first": rewards_seen[0], "reward_last": rewards_seen[-1]} if rewards_seen else {})}
-
-
-def _opd(pol, items, s, emit, grade, rng, t0):
-    import torch
-    from transformers import AutoTokenizer
-
-    teacher_id = s.get("teacher")
-    if not teacher_id:
-        raise ValueError("opd needs a teacher model (extra.teacher), of the same tokenizer as the student")
-    ttok = AutoTokenizer.from_pretrained(teacher_id)
-    probe = "Natalia sold 48 clips in April. <|im_end|> 12 + 7 = 19 ✓"
-    if ttok.encode(probe, add_special_tokens=False) != pol.tok.encode(probe, add_special_tokens=False):
-        raise ValueError(f"teacher {teacher_id} tokenizes differently from {pol.spec['base_model']}; "
-                         "on-policy distillation needs a teacher of the same family")
-    teacher = load_lm(teacher_id, pol.dtype).to(pol.device).eval()
-    emit({"event": "log", "note": f"teacher {teacher_id} loaded", "seconds": round(time.time() - t0, 1)})
-    steps, n, k = int(s["steps"]), int(s["prompts_per_step"]), int(s["samples"])
-    lr = float(pol.spec["learning_rate"])
-    pool: list = []
-    for step in range(steps):
-        if pol.stop():
-            break
-        if len(pool) < n:
-            pool += _batches(items, len(items), rng)[0]
-        batch, pool = pool[:n], pool[n:]
-        groups = pol.sample([x["p"] for x in batch], k, float(s["temperature"]), int(s["max_new_tokens"]))
-        seqs = [(x["p"], c) for x, g in zip(batch, groups) for c in g if c]
-        t_lp = pol.no_grad_logprobs(teacher, seqs)
-        s_lp = pol.no_grad_logprobs(pol.model, seqs)
-        advs = [(t - st).tolist() for t, st in zip(t_lp, s_lp)]
-        kl = sum(float((st - t).sum()) for t, st in zip(t_lp, s_lp)) / max(1, sum(len(c) for _, c in seqs))
-        rs = []
-        if grade is not None:
-            for x, g in zip(batch, groups):
-                rs += [float(grade(x["text"], pol.decode(c), x["reference"])) for c in g]
-        pol.set_lr(cosine(step, steps, lr, warmup=0.0))
-        loss = pol.step(seqs, advs)
-        extra = {"reward": round(sum(rs) / len(rs), 4)} if rs else {}
-        _emit_step(emit, t0, step + 1, steps, loss, kl=round(kl, 5), **extra)
-    del teacher
-    torch.cuda.empty_cache() if pol.device == "cuda" else None
-    return {"method": "opd", "steps": steps, "teacher": teacher_id}
 
 
 # ---------------------------------------------------------------------------- a command line, for pods

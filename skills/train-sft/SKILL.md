@@ -8,7 +8,9 @@ description: Fine-tune a small LoRA adapter on the chosen attempts with the Trai
 ## Steps
 
 1. Check the trainer: `backends` says which can run here (modal and runpod need their sign-in,
-   tinker needs `TINKER_API_KEY`, local needs torch and a GPU or MPS); `trainer_set` switches.
+   tinker needs `TINKER_API_KEY`, local needs torch and a GPU or MPS), what each one's loop runs
+   (methods, and the recipe settings it applies per method), and whether it trains the base model;
+   `trainer_set` switches. A setting the trainer does not apply is refused before anything is paid.
 2. `train_estimate` gives the price; it goes in the chat's plan as a `train` step (`plan_set`). `job_start` reserves the estimate against the
    budget and refuses if it does not fit.
 3. The job runs on the server; you get a reminder when it ends. Do not poll; `job_logs` when the

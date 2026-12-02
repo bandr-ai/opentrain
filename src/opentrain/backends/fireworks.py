@@ -39,7 +39,7 @@ from pathlib import Path
 from typing import Any
 
 from ..plugs import JobStatus, TrainSpec
-from . import JobStore, only_methods
+from . import JobStore, check
 
 WORKER = "opentrain.backends.fireworks_worker"
 SAMPLER = "opentrain.backends.fireworks_sampler"
@@ -166,19 +166,13 @@ class FireworksBackend:
         return True, ("ready: serverless LoRA on " + ", ".join(MODELS)
                       + "; small models need trainer modal")
 
-    UNSUPPORTED = ("thinking", "prefer", "length_penalty", "lora_target")
-    """Recipe settings Fireworks' own training loop does not apply: refused up front, not silently dropped."""
-
     @staticmethod
     def _check(spec: TrainSpec) -> None:
-        bad = [k for k in FireworksBackend.UNSUPPORTED if (spec.extra or {}).get(k) not in (None, False, "", 0, "all")]
-        if bad:
-            raise ValueError(f"Fireworks training does not support {', '.join(bad)}; train on modal or runpod for "
-                             "this recipe")
+        """Methods and recipe settings Fireworks' own loop does not run: refused up front, not dropped."""
+        check("fireworks", spec)
 
     def estimate(self, spec: TrainSpec) -> float:
         FireworksBackend._check(spec)
-        only_methods("fireworks", spec, ("sft", "rejection", "rl"))
         refuse_tool_calls(spec)
         _, train, sample = MODELS[model_id(spec.base_model)]
         if spec.method != "sft":

@@ -90,6 +90,8 @@ if MODE == "train":
         .env({"HF_XET_HIGH_PERFORMANCE": "1"})
         .add_local_file(os.path.join(os.path.dirname(os.path.abspath(__file__)), "gpu_train.py"),
                         "/root/gpu_train.py")
+        .add_local_file(os.path.join(os.path.dirname(os.path.abspath(__file__)), "algorithm.py"),
+                        "/root/algorithm.py")
     )
 
     @app.function(image=train_image, gpu=gpus("OT_TRAIN_GPU", "L40S"), timeout=6 * 3600,
@@ -184,6 +186,7 @@ if MODE == "train":
         .uv_pip_install("vllm==0.21.0", "transformers==5.8.1", "peft")
         .env({"HF_XET_HIGH_PERFORMANCE": "1", "VLLM_ENABLE_V1_MULTIPROCESSING": "0"})
         .add_local_file(os.path.join(HERE, "gpu_train.py"), "/root/gpu_train.py")
+        .add_local_file(os.path.join(HERE, "algorithm.py"), "/root/algorithm.py")
         .add_local_file(os.path.join(os.path.dirname(HERE), "graders.py"), "/root/graders.py")
     )
 

@@ -1,0 +1,158 @@
+"""What each training loop runs is declared once (``opentrain.frameworks``) and every trainer refuses, before
+anything is priced, a method or recipe setting its loop would not run as asked."""
+
+from __future__ import annotations
+
+import ast
+import itertools
+import random
+import re
+from pathlib import Path
+
+import pytest
+
+from opentrain import frameworks
+from opentrain.backends import algorithm, check
+from opentrain.plugs import RECIPE_OPTIONS, TrainSpec
+
+ROOT = Path(__file__).parents[1] / "src/opentrain"
+ON = {"thinking": True, "prefer": "shortest", "length_penalty": 0.3, "lora_target": "attention"}
+
+
+def _spec(method, **extra):
+    return TrainSpec(base_model="Qwen/Qwen3.5-4B", data=Path("d.jsonl"), method=method, extra=extra)
+
+
+@pytest.mark.parametrize("trainer,method", list(itertools.product(frameworks.TRAINERS, algorithm.METHODS)))
+def test_every_trainer_and_method_runs_or_is_refused_with_where_it_runs(trainer, method):
+    cap = frameworks.capabilities(frameworks.NATIVE[trainer], trainer)
+    if method in cap.methods:
+        check(trainer, _spec(method))
+        return
+    with pytest.raises(ValueError, match=rf"not {method}; {method} runs on: ") as e:
+        check(trainer, _spec(method))
+    for where in frameworks.where(method):
+        assert where in str(e.value)
+
+
+@pytest.mark.parametrize("trainer,method,option",
+                         list(itertools.product(frameworks.TRAINERS, algorithm.METHODS, RECIPE_OPTIONS)))
+def test_a_recipe_setting_is_applied_or_refused_never_dropped(trainer, method, option):
+    cap = frameworks.capabilities(frameworks.NATIVE[trainer], trainer)
+    if method not in cap.methods:
+        return
+    spec = _spec(method, **{option: ON[option]})
+    if option in cap.options.get(method, ()):
+        check(trainer, spec)
+    else:
+        with pytest.raises(ValueError, match=option):
+            check(trainer, spec)
+
+
+def test_settings_left_at_their_off_value_are_not_refused():
+    check("tinker", _spec("sft", thinking=False, lora_target="all", length_penalty=0, prefer=None))
+
+
+def test_the_options_a_loop_claims_are_the_ones_its_code_reads():
+    """The sampling options are read by the shared recipes; lora_target and thinking by the GPU policy."""
+    src = (ROOT / "backends/algorithm.py").read_text()
+    assert 's.get("prefer")' in src and 's.get("length_penalty")' in src
+    gpu = (ROOT / "backends/gpu_train.py").read_text()
+    assert "lora_targets(self.s)" in gpu and 'pol.s.get("thinking")' in gpu
+
+
+def test_an_unknown_framework_is_refused():
+    with pytest.raises(ValueError, match="no training framework"):
+        check("modal", TrainSpec(base_model="x", data=Path("d"), framework="nope"))
+
+
+def test_a_framework_on_a_trainer_it_does_not_run_on_is_refused():
+    with pytest.raises(ValueError, match="does not run on trainer modal"):
+        check("modal", TrainSpec(base_model="x", data=Path("d"), framework="tinker"))
+
+
+def test_the_menu_follows_the_model_catalog():
+    assert {c["trainer"] for c in frameworks.menu("thinkingmachines/Inkling-2-Mini")} == {"tinker"}
+    assert {c["trainer"] for c in frameworks.menu("someone/unknown-model")} == set(frameworks.TRAINERS)
+
+
+def test_every_place_that_ships_gpu_train_ships_algorithm_next_to_it():
+    for f in ("backends/opentrain_modal.py", "backends/runpod_backend.py"):
+        src = (ROOT / f).read_text()
+        assert src.count('"gpu_train.py"') == src.count('"algorithm.py"'), f
+
+
+def test_algorithm_imports_only_the_standard_library():
+    """It runs on a GPU as a loose file next to gpu_train, where opentrain is not installed."""
+    tree = ast.parse((ROOT / "backends/algorithm.py").read_text())
+    names = {a.name.split(".")[0] for n in ast.walk(tree) if isinstance(n, ast.Import) for a in n.names}
+    names |= {n.module.split(".")[0] for n in ast.walk(tree) if isinstance(n, ast.ImportFrom) and n.module}
+    assert names <= {"__future__", "math", "time", "collections", "typing"}, names
+
+
+def test_gpu_train_keeps_the_names_other_modules_import():
+    from opentrain.backends import gpu_train
+
+    for name in ("settings", "DEFAULTS", "METHODS", "final_answer", "cosine", "completion_ids", "text_of",
+                 "grader_fn", "lora_targets", "trace_tokens", "run"):
+        assert hasattr(gpu_train, name), name
+
+
+class FakePolicy:
+    """A policy with the operations ``algorithm`` uses, scored by hand: the teacher prefers token 1."""
+
+    def __init__(self):
+        self.s = {**algorithm.DEFAULTS["opd"], "steps": 2, "prompts_per_step": 2, "teacher": "t"}
+        self.spec = {"learning_rate": 1e-4}
+        self.loaded, self.dropped, self.steps = None, False, []
+
+    def stop(self):
+        return False
+
+    def sample(self, prompts, n, temperature, max_new):
+        return [[[1, 2]] * n for _ in prompts]
+
+    def decode(self, ids):
+        return " ".join(map(str, ids))
+
+    def set_lr(self, lr):
+        pass
+
+    def load_teacher(self, teacher_id):
+        self.loaded = teacher_id
+
+    def token_logprobs(self, seqs, teacher=False):
+        return [[-0.1 if teacher else -0.5, -2.0 if teacher else -1.0] for _ in seqs]
+
+    def drop_teacher(self):
+        self.dropped = True
+
+    def step(self, seqs, advs):
+        self.steps.append(advs)
+        return 0.0
+
+
+def test_opd_pushes_toward_the_teacher_token_by_token_through_the_policy_operations():
+    pol, events = FakePolicy(), []
+    items = [{"p": [7], "text": "q", "reference": "r"}, {"p": [8], "text": "q", "reference": "r"}]
+    out = algorithm.run("opd", pol, items, events.append, None, random.Random(0), 0.0)
+    assert out == {"method": "opd", "steps": 2, "teacher": "t"}
+    assert pol.loaded == "t" and pol.dropped
+    for advs in pol.steps:  # teacher minus student, per token
+        assert all(a == pytest.approx([0.4, -1.0]) for a in advs)
+    kls = [e["kl"] for e in events if e["event"] == "step"]
+    assert kls == [pytest.approx(0.3)] * 2  # mean of (student - teacher) over tokens: (-0.4 + 1.0) / 2
+
+
+def test_opd_frees_the_teacher_when_a_step_fails():
+    pol = FakePolicy()
+    pol.step = lambda seqs, advs: (_ for _ in ()).throw(RuntimeError("boom"))
+    with pytest.raises(RuntimeError, match="boom"):
+        algorithm.run("opd", pol, [{"p": [7], "text": "q", "reference": "r"}], lambda e: None, None,
+                      random.Random(0), 0.0)
+    assert pol.dropped
+
+
+def test_no_trainer_names_methods_by_hand_any_more():
+    for f in (ROOT / "backends").glob("*.py"):
+        assert not re.search(r"only_methods|UNSUPPORTED\s*=", f.read_text()), f.name

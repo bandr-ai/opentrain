@@ -7,7 +7,7 @@ exposes at ``https://<pod id>-8000.proxy.runpod.net``. Every request needs
 ``Authorization: Bearer $OT_TOKEN``: the proxy URL is public.
 
 * ``GET  /health``                    ``{"ready": bool, "training": bool, "serving": [names]}``
-* ``POST /train`` ``{spec, rows, files}``   writes ``files`` (gpu_train.py, graders.py) and starts
+* ``POST /train`` ``{spec, rows, files}``   writes ``files`` (gpu_train.py, algorithm.py, graders.py) and starts
   ``python gpu_train.py job.json /work/adapters/<job>``; events go to ``GET /events?after=N``.
 * ``GET  /adapter?name=X``            the adapter as a .tar.gz (OpenTrain keeps a copy)
 * ``POST /adapter?name=X``            upload an adapter (.tar.gz) to serve

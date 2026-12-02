@@ -68,7 +68,7 @@ def test_estimates_per_method(keys, tmp_path):
 def test_backends_that_only_do_sft_refuse_the_rest(tmp_path):
     data = tmp_path / "t.jsonl"
     data.write_text(json.dumps({"messages": [{"role": "user", "content": "q"}, {"role": "assistant", "content": "a"}]}))
-    with pytest.raises(ValueError, match="modal or runpod"):
+    with pytest.raises(ValueError, match="rl runs on: modal, runpod"):
         get_backend("local", tmp_path).estimate(TrainSpec(base_model="Qwen/Qwen3-0.6B", data=data, method="rl"))
 
 

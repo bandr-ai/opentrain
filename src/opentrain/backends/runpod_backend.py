@@ -42,7 +42,7 @@ from pathlib import Path
 from typing import Any
 
 from ..plugs import Endpoint, JobStatus, TrainSpec
-from . import JobStore, spec_from_dict, spec_to_dict, worker_main
+from . import JobStore, check, spec_from_dict, spec_to_dict, worker_main
 
 API = "https://api.runpod.io/v2"
 IMAGE = "vllm/vllm-openai:v0.21.0"
@@ -273,6 +273,7 @@ class RunPodBackend:
         return True, "ready: GPU pods on your RunPod account (sft, rejection, opd, rl)"
 
     def estimate(self, spec: TrainSpec) -> float:
+        check("runpod", spec)
         from .modal_backend import _rows, gpu_seconds, loop_gpu
 
         gpus = loop_gpu(spec.base_model, spec.method, spec.extra.get("teacher"))
@@ -281,6 +282,7 @@ class RunPodBackend:
         return round(seconds / 3600 * max(HOURLY.get(g, 2.0) for g in gpus) * 1.3, 4)
 
     def launch(self, spec: TrainSpec) -> str:
+        check("runpod", spec)
         from .modal_backend import loop_gpu
 
         ok, why = self.available()
@@ -331,6 +333,7 @@ def run(store: JobStore, job: dict[str, Any]) -> None:
     try:
         wait_agent(pod, log=log, cancelled=lambda: store.cancel_requested(jid))
         files = {"gpu_train.py": (HERE / "gpu_train.py").read_text(),
+                 "algorithm.py": (HERE / "algorithm.py").read_text(),
                  "graders.py": (HERE.parent / "graders.py").read_text()}
         _agent(pod["url"], "POST", "/train", {"spec": spec_to_dict(spec), "rows": rows, "files": files,
                                               "job_id": jid}, timeout=95)

@@ -65,11 +65,12 @@ def pid_alive(pid: int | None) -> bool:
     return True
 
 
-def only_methods(backend: str, spec: TrainSpec, methods: tuple[str, ...] = ("sft",)) -> None:
-    """Refuse a training method this backend does not run, naming the ones that do."""
-    if spec.method not in methods:
-        raise ValueError(f"trainer {backend} runs {', '.join(methods)}, not {spec.method}; "
-                         "all four (sft, rejection, opd, rl) run on trainer modal or runpod")
+def check(trainer: str, spec: TrainSpec) -> None:
+    """Refuse, before anything is priced or billed, a job the training loop on ``trainer`` would not run as
+    asked: a method it does not have, or a recipe option it would not apply (``opentrain.frameworks``)."""
+    from ..frameworks import check as framework_check
+
+    framework_check(spec, trainer)
 
 
 def spec_to_dict(spec: TrainSpec) -> dict[str, Any]:

@@ -230,5 +230,5 @@ def test_rl_samples_grades_and_trains_with_importance_sampling(sdk, data, tmp_pa
 
 
 def test_opd_is_refused_on_fireworks(data):
-    with pytest.raises(ValueError, match="modal or runpod"):
+    with pytest.raises(ValueError, match="opd runs on: modal, runpod"):
         fireworks.FireworksBackend.estimate(None, TrainSpec(base_model="qwen3p6-35b-a3b", data=data, method="opd"))

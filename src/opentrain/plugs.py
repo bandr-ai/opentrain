@@ -34,6 +34,34 @@ class TrainSpec:
     max_tokens: int = 16384
     name: str = "opentrain"
     extra: dict[str, Any] = field(default_factory=dict)
+    framework: str = ""
+    """The training loop that runs the job (``opentrain.frameworks``). Empty: the trainer's own (our loop on
+    modal, runpod and local; Tinker's on tinker; Fireworks' on fireworks)."""
+
+
+RECIPE_OPTIONS = ("thinking", "prefer", "length_penalty", "lora_target")
+"""Recipe settings (``TrainSpec.extra`` keys) that change what is learned. A loop that does not apply one
+refuses it up front instead of dropping it, so a run never claims a recipe it did not run."""
+
+
+@dataclass(frozen=True)
+class Capabilities:
+    """What one framework's loop runs on one trainer: the methods, and per method the recipe options it
+    applies. Every check, refusal and menu reads these, so what OpenTrain offers is what each loop does."""
+
+    framework: str
+    trainer: str
+    methods: tuple[str, ...]
+    options: dict[str, tuple[str, ...]] = field(default_factory=dict)
+    """Per method, the ``RECIPE_OPTIONS`` its loop applies. Any other one set is refused."""
+    traces: bool = False
+    """SFT on multi-turn agent traces (tool calls, many turns), not only prompt-answer pairs."""
+    note: str = ""
+
+    def public(self) -> dict[str, Any]:
+        return {"framework": self.framework, "trainer": self.trainer, "methods": list(self.methods),
+                "options": {m: list(self.options.get(m, ())) for m in self.methods}, "agent_traces": self.traces,
+                **({"note": self.note} if self.note else {})}
 
 
 @dataclass(frozen=True)
