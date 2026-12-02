@@ -7,7 +7,7 @@ import { ChatData } from "./ChatData";
 import { ChatMetrics } from "./ChatMetrics";
 import { ChatRuns } from "./ChatRuns";
 
-/** The chat's own tabs, always there, numbered; the pages the agent makes follow them. */
+/** The chat's own tabs, always there; the pages the agent makes follow them. */
 const FIXED = [["live", "Live"], ["data", "Data"], ["metrics", "Metrics"], ["runs", "Runs"]] as const;
 const isFixed = (t: string) => FIXED.some(([id]) => id === t);
 
@@ -50,9 +50,9 @@ export default function ChatView({ sid }: { sid: string }) {
         title="Drag to resize; double-click to reset" {...split.handle} />
       <section className="panel-col">
         <div className="ptabs" role="tablist">
-          {FIXED.map(([id, label], i) => (
+          {FIXED.map(([id, label]) => (
             <button key={id} role="tab" aria-selected={open === id} className={`fixed ${open === id ? "on" : ""}`} onClick={() => setTab(id)}>
-              <span className="n">{String(i + 1).padStart(2, "0")}</span>{label}{id === "live" && waiting && <span className="dot waiting" />}
+              {label}{id === "live" && waiting && <span className="dot waiting" />}
             </button>
           ))}
           {pages.length > 0 && <span className="ptabs-sep" aria-hidden="true" />}

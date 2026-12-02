@@ -1036,3 +1036,24 @@ svg.px { width: 12px; height: 12px; flex: none; }
 .home-sec h2 { font: 500 11px var(--mono); letter-spacing: 0.08em; text-transform: uppercase; color: var(--faint); }
 .home-ask { font-family: var(--sans); font-size: var(--fs-s); font-weight: 500; }
 .home-hero .monkey { display: block; margin: 0 auto 10px; }
+
+/* ---------------------------------------------------------------- calm pass
+   Nothing blinks: state is said in words and a still dot (the monkey moves while work runs, nothing else).
+   Labels are sentence case in the reading face; mono stays for code, ids and bandr's main action. */
+.dot.busy, .dot.waiting, .pips i.running, .plan-step.st-running .plan-n, .plan-chip.st-running { animation: none; }
+.label, .card-head h3, .stat span, .field > span, .next-k, .side-k, .now-card > h2, .now-needs > h2, .home-sec h2,
+.chart figcaption .label, .task-detail .label, .run .label {
+  font: 600 13px/1.4 var(--sans); letter-spacing: 0; text-transform: none; color: var(--muted);
+}
+.table th { font: 500 12.5px var(--sans); letter-spacing: 0; text-transform: none; color: var(--faint); }
+.stat span { font-weight: 400; color: var(--faint); }
+.side-k { font-weight: 500; color: var(--faint); font-size: 12.5px; }
+.now-needs > h2 { color: var(--warn); }
+.tag, .plan-chip, .plan-recipe { font: 500 11.5px var(--sans); letter-spacing: 0; text-transform: none; }
+.tag { border: 0; padding: 0; margin-right: 6px; color: var(--faint); }
+.tag.trace { color: var(--accent); border: 0; }
+.needs-t { font: 600 13px var(--sans); border: 0; padding: 0; color: var(--warn); }
+.needs-t:hover { background: none; text-decoration: underline; }
+.chat-spend { color: var(--text); font-variant-numeric: tabular-nums; font-size: 13px; }
+.chat-spend:hover { text-decoration: none; }
+.ptabs button { padding: 11px 14px 10px; }
