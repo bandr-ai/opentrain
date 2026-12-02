@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import dataclasses
 import json
+import os
 import time
 from dataclasses import asdict
 from pathlib import Path
@@ -328,6 +329,10 @@ class RunService:
                                 f"{trainer}")
         except (ServingError, RuntimeError) as exc:
             raise ToolError(f"could not serve {base}: {exc}") from None
+        if ep.api_key_env and not os.environ.get(ep.api_key_env):
+            raise ToolError(f"the Trainfile's trainer is {trainer}, so the base model is called on {trainer}, and there is "
+                            f"no {trainer} key ({ep.api_key_env} is not set). Connect {trainer} (key_request), or change "
+                            "the Trainfile's trainer to where the model actually runs (modal or runpod).")
         return DirectRunner(ep, max_steps=60, name=f"base:{base}")
 
     def _scores(self, version: str) -> list[gate_mod.Score]:

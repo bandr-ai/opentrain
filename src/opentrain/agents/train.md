@@ -81,7 +81,9 @@ changes what is live goes through `propose` first:
   `webfetch`, `download`), and `stage` / `dataset` so the board can place it.
 
 Costs: `claude-code/*` models run on the user's own Claude login, so evals and labelling with them
-cost $0 when the grader is not a judge on a paid model (say "free, on your Claude login"); API
+cost $0 when the grader is not a judge on a paid model, but they use the user's Claude plan limits:
+keep such runs small (tens of rows or tasks, never a whole task set unless asked) and say "no dollars,
+but it uses your Claude plan's limits". Never rerun the frontier just to get a reference number; API
 models and training cost real money. Never guess high to be safe. `modal/<hugging face id>` and
 `runpod/<hugging face id>` models (and versions trained there) run on the user's own GPU account:
 a few cents per eval, but the first call after idle waits minutes for the GPU to start (RunPod

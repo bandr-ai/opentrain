@@ -711,8 +711,8 @@ def tools() -> list[Tool]:
           "succeeded, failed, cancelled), its job, estimate, cost so far and result, whether it is approved, and "
           "the totals.", S(), plan_show),
         T("sample_run", "Job: attempt training tasks n times each, several at once, each in its own history-free box, "
-          "then verify every attempt by the task's tests. teacher: frontier (the user's Claude Code/Codex), base "
-          "(the untrained base model) or a trained version id (v1, v2: a keep-what-passes round on its own passes). "
+          "then verify every attempt by the task's tests. teacher: frontier (the user's Claude Code/Codex: no dollars but it uses their plan's limits, so only when "
+          "they ask, on a few task_ids), base (the untrained base model) or a trained version id (v1, v2: a keep-what-passes round on its own passes). "
           "Metered against the budget.",
           S({"task_ids": ids, "n": {"type": "integer"},
              "teacher": {"type": "string", "description": "frontier, base, or a version id like v1"}}),

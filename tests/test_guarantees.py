@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import dataclasses
 import json
 import sys
 from datetime import timedelta
@@ -280,3 +281,51 @@ def test_the_same_session_is_never_mined_twice(tmp_path):
     assert Store(state).ids() == []
 
 
+
+
+def test_scoring_stops_after_the_first_attempts_all_fail_to_reach_the_model(tmp_path):
+    """A wrong key fails every task the same way: stop after the first few and say what the endpoint said."""
+    state = tmp_path / "s"
+    repo = tmp_path / "r"
+    repo.mkdir()
+    git(repo, "init", "-q", "-b", "main")
+    git(repo, "config", "user.email", "t@e.com")
+    git(repo, "config", "user.name", "t")
+    (repo / "a").write_text("x")
+    git(repo, "add", ".")
+    git(repo, "commit", "-qm", "base", when=T0)
+    base = git(repo, "rev-parse", "HEAD")
+    for i in range(8):
+        t = Task(f"h{i}", "x", str(repo), base, base, "false", created_at="2026-11-01T00:00:00+00:00")
+        f = tmp_path / "b" / f"h{i}"
+        f.mkdir(parents=True)
+        (f / "task.toml").write_text(task_toml(t))
+        (f / "instruction.md").write_text("x")
+        HeldoutStore(state).add(f, Controls(True, False))
+    calls = []
+
+    class NoKey:
+        name = "base:m"
+
+        def attempt(self, instruction, ws, *, task_id, timeout):
+            calls.append(task_id)
+            return Attempt(task_id=task_id, model="m", passed=None, seconds=0.1,
+                           error="model call failed: HTTP 401: X-Api-Key token is empty")
+
+    ev = Evaluator(state, 3)
+    ev.workers = 1
+    with pytest.raises(EvalBroken, match="X-Api-Key token is empty"):
+        ev.baseline(NoKey(), "base:m")
+    assert len(calls) == 3
+
+
+def test_scoring_the_base_without_the_trainers_key_says_so_before_any_attempt(tmp_path, monkeypatch):
+    from opentrain.service import RunService, ToolError
+
+    monkeypatch.delenv("TINKER_API_KEY", raising=False)
+    tf = dataclasses.replace(trainfile.parse(trainfile.default_text()), trainer="tinker", base_model="Qwen/Qwen3.8-27B")
+    state = tmp_path / ".opentrain"
+    state.mkdir()
+    srv = RunService(state, "t", None, tf)
+    with pytest.raises(ToolError, match="no tinker key"):
+        srv._base_runner()
