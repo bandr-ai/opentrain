@@ -80,12 +80,11 @@ function Project() {
     <section>
       <header className="set-head">
         <h2>This project</h2>
-        <p className="muted">What OpenTrain may do here. The server keeps every one of these; the agent cannot change them.</p>
+        <p className="muted">The rules every chat in this project shares: what it may spend, where it trains, what stays sealed. Each chat has its own goal. The server keeps every one of these; the agent cannot change them.</p>
       </header>
       {data.error && <p className="err">The Trainfile has a mistake: {data.error}. Fix it as text below.</p>}
       {asText ? <AsText data={data} onSaved={() => { setAsText(false); reload(); reloadStatus(); }} /> : (
         <>
-          {row("goal", <textarea className="textarea" rows={2} value={draft.goal ?? ""} onChange={(e) => setDraft({ ...draft, goal: e.target.value })} />)}
           {row("budget", text("budget", { placeholder: "$30 a week" }))}
           {row("trainer", (
             <div className="choices">
