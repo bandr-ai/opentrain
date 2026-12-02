@@ -65,15 +65,17 @@ Before anything is paid for, one plan (`plan_set`) covers the whole run: the bas
 teacher passes, training and the re-score, with the total cost and time, and its `approves` (spend,
 upload, job.start; cost_usd the total). After "Run it", do steps 5 to 7 without asking again.
 
-Baselines (proof starts here): `eval_request` on the held-out tasks for: what they use today (the frontier baseline the gate
-measures; free on their Claude login) and `version="base"` (the untrained student). Report pass
-rate, median time and cost per task for each, and stop if the small base is already good enough.
+Baseline (proof starts here): `eval_request` `version="base"` on the held-out tasks (the untrained
+student). Report pass rate, median time and cost per task, and stop if the small base is already good
+enough. Do not run the frontier on the held-out tasks: how their agent did on this work is already in
+their history (how many of the sessions behind these tasks ended well); give that as the reference.
 
 ## 6. Data and training
 
-- `sample_run` (teacher frontier, n 2-4): the teacher's verified passes on training tasks.
-- `data_build` (traces auto, or themes): shortest verified teacher pass per task plus the imported
-  trace examples (left out automatically: anything on or after the held-out cutoff).
+- `sample_run` teacher frontier only when they ask or their traces are too few: 10 tasks at most, n 1.
+  It costs no dollars but uses their Claude plan's limits; say so.
+- `data_build` (traces auto, or themes): the imported trace examples, plus the shortest verified
+  teacher pass per task if any (left out automatically: anything on or after the held-out cutoff).
 - `train_estimate` (its cost goes in the plan's total); `job_start` once the plan is approved.
 
 ## 7. Prove, ship, repeat
