@@ -1,6 +1,6 @@
 ---
 name: goal/efficient
-description: The same accuracy in fewer tokens. A reasoning model trained to stop over-checking and dead-ending, on prompts with checkable answers. Load it for "think less", "fewer tokens", "faster answers, same quality", "make it cheaper to run", or a Caveling-style run.
+description: The same accuracy in fewer tokens. A reasoning model trained to stop over-checking and dead-ending, on prompts with checkable answers. Load it for "think less", "fewer tokens", "faster answers, same quality", "make it cheaper to run", or an efficiency run.
 ---
 
 # goal/efficient
@@ -24,7 +24,7 @@ The proof is two numbers on the same sealed rows: accuracy kept, tokens per answ
 
 - The base must be a reasoning model (one with a thinking mode). Prefer a small one first; it is the
   cheapest way to see the recipe work.
-- `lora_target: attention` follows Caveling (MLP and experts untouched, so knowledge is kept); use
+- `lora_target: attention` follows that recipe (MLP and experts untouched, so knowledge is kept); use
   `all` if attention alone does not move the token count.
 - Stop when accuracy drops by more than the noise at this many rows, even if tokens fell a lot.
 
