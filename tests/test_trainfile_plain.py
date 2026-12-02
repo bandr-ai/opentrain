@@ -1,0 +1,45 @@
+"""The Trainfile in plain words: each line explained, plain names, and older files still read."""
+
+from __future__ import annotations
+
+from opentrain import trainfile
+
+OLD = """\
+# Trainfile: what OpenTrain may do on your behalf. The server enforces every line.
+goal         My own coding model
+budget       $30 a week, model tokens and compute together
+promote      beats current on held-out, no task regresses
+trainer      modal
+base model   Qwen/Qwen3.8-27B
+data         local until I approve
+heldout      30%
+eval cap     8 per run
+"""
+
+
+def test_plain_names_and_old_names_mean_the_same():
+    new = trainfile.parse("goal  x\nbudget  $5 a week\nsealed  25%\nscores per run  3\n")
+    assert new.heldout_fraction == 0.25 and new.eval_cap == 3
+    old = trainfile.parse(OLD)
+    assert old.heldout_fraction == 0.3 and old.eval_cap == 8 and old.trainer == "modal"
+
+
+def test_every_line_is_explained_and_values_survive_a_rewrite(tmp_path):
+    (tmp_path / "Trainfile").write_text(OLD)
+    trainfile.set_value(tmp_path, "sealed", "20%")
+    text = (tmp_path / "Trainfile").read_text()
+    assert "# Share of your tasks kept sealed" in text and "sealed          20%" in text
+    assert "scores per run  8\n" in text and "heldout" not in text.split("sealed")[0].splitlines()[-1]
+    tf = trainfile.parse(text)
+    assert (tf.trainer, tf.base_model, tf.eval_cap, tf.heldout_fraction) == ("modal", "Qwen/Qwen3.8-27B", 8, 0.2)
+    assert tf.objective == "My own coding model" and tf.budget.dollars == 30
+
+
+def test_required_settings_cannot_be_emptied(tmp_path):
+    (tmp_path / "Trainfile").write_text(OLD)
+    import pytest
+
+    with pytest.raises(trainfile.TrainfileError, match="budget cannot be empty"):
+        trainfile.set_values(tmp_path, {"budget": ""})
+    trainfile.set_values(tmp_path, {"promote": ""})  # an optional one can go
+    assert "promote" not in trainfile.parse((tmp_path / "Trainfile").read_text()).raw
