@@ -51,3 +51,20 @@ def test_a_page_with_a_tab_updates_in_place_per_chat(tmp_path):
 
     with pytest.raises(art.ArtifactError, match="tab is one of"):
         art.save(state, kind="data_view", title="x", blocks=blocks, session_id="ses_a", tab="elsewhere")
+
+
+def test_a_message_typed_in_the_chat_answers_the_open_decision_on_its_pages(tmp_path):
+    from opentrain import artifacts as art
+
+    state = tmp_path / ".opentrain"
+    blocks = [{"type": "text", "text": "x"}]
+    ask = {"question": "Run Grok on the hard tasks?", "options": ["Go", "Not yet"],
+           "approves": {"needs": ["spend"], "cost_usd": 5}}
+    mine = art.save(state, kind="run_plan", title="Plan", blocks=blocks, session_id="ses_a", decision=ask)
+    theirs = art.save(state, kind="run_plan", title="Plan", blocks=blocks, session_id="ses_b", decision=ask)
+    assert art.answer_in_words(state, "ses_a", "not until the key works") == [mine["id"]]
+    d = art.get(state, mine["id"])["decision"]
+    assert d["chosen"] == art.IN_WORDS and d["note"] == "not until the key works"
+    assert art.approval(art.get(state, mine["id"])) is None  # their words approve nothing
+    assert not art.get(state, theirs["id"])["decision"].get("chosen")
+    assert art.answer_in_words(state, "ses_a", "again") == []

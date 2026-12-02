@@ -320,6 +320,7 @@ def _compute(project: Any, j: dict[str, Any]) -> dict[str, Any]:
         "provider": j.get("backend") or j.get("billing"), "gpu": j.get("gpu"), "device": j.get("device"),
         "usd_per_hour": j.get("usd_per_hour"), "model": j.get("model"), "app": j.get("serving_app"),
         "settings": None, "loss": j.get("loss"), "reward": j.get("reward"),
+        "command": j.get("command"), "workdir": j.get("workdir"), "pid": j.get("pid"),
     }
     if j.get("backend_job"):
         try:

@@ -1,0 +1,253 @@
+"""Any command as a job: the way work in the user's own environment becomes a run.
+
+OpenTrain's own tools cover its recipes (sampling coding tasks, scoring, training on a trainer). Post-training
+work is wider than that: a rollout in the user's RL environment, an eval harness of theirs, a training script
+on their cluster, a Modal app they launched. ``job_command`` runs such a command in a directory as a server
+job, so it is like any other run: it shows in Live and Runs with its log, progress and cost, it can be
+cancelled (the whole process group), its cost counts against the Trainfile budget, a paid one is a plan step,
+and the agent is woken when it ends. ``attach_pid`` follows something already running the same way.
+
+``shell`` waits for one command; when a command leaves processes running in the background (``nohup … &``),
+``follow_leftovers`` turns them into a job here, so nothing the agent starts is invisible.
+"""
+
+from __future__ import annotations
+
+import os
+import re
+import signal
+import subprocess
+import threading
+import time
+from glob import glob
+from pathlib import Path
+from typing import Any
+
+from ..jobs import JobCancelled, JobContext
+from ..tool import ToolContext, ToolError, ToolResult
+
+TAIL = 15  # log lines handed to the agent when the job ends
+
+
+def _alive(pid: int, group: bool) -> bool:
+    try:
+        (os.killpg if group else os.kill)(pid, 0)
+        return True
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+
+
+def _stop(pid: int, group: bool) -> None:
+    for sig in (signal.SIGTERM, signal.SIGKILL):
+        try:
+            (os.killpg if group else os.kill)(pid, sig)
+        except (ProcessLookupError, PermissionError):
+            return
+        for _ in range(20):
+            if not _alive(pid, group):
+                return
+            time.sleep(0.25)
+
+
+class _Progress:
+    """Progress read from the work itself: a regex on its log lines, or a count of files it writes."""
+
+    def __init__(self, job: JobContext, cwd: Path, regex: str | None, files: str | None, total: int | None):
+        self.job, self.cwd, self.files, self.total = job, cwd, files, total
+        try:
+            self.regex = re.compile(regex) if regex else None
+        except re.error as exc:
+            raise ToolError(f"progress_regex does not compile: {exc}") from None
+        self.last = 0.0
+
+    def line(self, text: str) -> None:
+        if not self.regex:
+            return
+        m = self.regex.search(text)
+        if not m:
+            return
+        try:
+            nums = [float(g) for g in m.groups() if g is not None]
+        except ValueError:
+            return
+        if len(nums) >= 2 and nums[1] > 0:
+            self.job.progress(nums[0] / nums[1], f"{int(nums[0])} of {int(nums[1])}")
+        elif len(nums) == 1 and self.total:
+            self.job.progress(nums[0] / self.total, f"{int(nums[0])} of {self.total}")
+        elif len(nums) == 1:
+            self.job.progress(nums[0] if nums[0] <= 1 else nums[0] / 100)
+
+    def tick(self) -> None:
+        if not self.files or time.time() - self.last < 5:
+            return
+        self.last = time.time()
+        n = len(glob(str(self.cwd / self.files), recursive=True))
+        if self.total:
+            self.job.progress(n / self.total, f"{n} of {self.total}")
+        else:
+            self.job.progress(None, f"{n} written")
+
+
+def _tail_file(path: Path, pos: int, job: JobContext, prog: _Progress) -> int:
+    try:
+        with open(path, errors="replace") as f:
+            f.seek(pos)
+            for line in f:
+                job.log(line.rstrip("\n"))
+                prog.line(line)
+            return f.tell()
+    except OSError:
+        return pos
+
+
+def _budget(ctx: ToolContext, cost_usd: float | None, what: str) -> tuple[Any, str | None]:
+    if not cost_usd or cost_usd <= 0:
+        return None, None
+    from ...budget import BudgetExceeded, Ledger
+    from .train import _server
+
+    srv = _server(ctx)
+    ledger = Ledger(ctx.project.state, srv.tf.budget)
+    try:
+        return ledger, ledger.reserve(float(cost_usd), what, srv.run.run_id)
+    except BudgetExceeded as exc:
+        raise ToolError(str(exc)) from None
+
+
+def job_command(ctx: ToolContext, title: str, command: str | None = None, workdir: str | None = None,
+                cost_usd: float | None = None, usd_per_hour: float | None = None, cost_source: str | None = None,
+                progress_regex: str | None = None, progress_files: str | None = None, total: int | None = None,
+                attach_pid: int | None = None, log_path: str | None = None, cancel_command: str | None = None,
+                kind: str = "command") -> ToolResult:
+    from .general import resolve
+    from .train import _jobs, _plan_link, _plan_step, _started
+
+    if bool(command) == bool(attach_pid):
+        raise ToolError("give either command (to run) or attach_pid (to follow something already running)")
+    cwd = resolve(ctx.project, workdir) if workdir else ctx.project.directory
+    if not cwd.is_dir():
+        raise ToolError(f"no such directory: {workdir}")
+    if command and any(f"{ctx.project.state.name}/{s}" in command for s in ("heldout", "opentrain.db")):
+        raise ToolError("held-out tasks and the run record are sealed; use the train tools")
+    paid = bool((cost_usd or 0) > 0 or (usd_per_hour or 0) > 0)
+    step = _plan_step(ctx, "command") if paid else None
+    ledger, rid = _budget(ctx, cost_usd, title)
+    log_file = (cwd / log_path) if log_path else None
+    source = cost_source or ("estimate" if paid else None)
+
+    def work(job: JobContext) -> Any:
+        prog = _Progress(job, cwd, progress_regex, progress_files, total)
+        job.note(command=command, workdir=str(cwd), pid=attach_pid, log_path=str(log_file) if log_file else None,
+                 usd_per_hour=usd_per_hour, provider=source if source not in (None, "estimate") else None,
+                 estimate_usd=cost_usd)
+        stop_meter = job.meter(usd_per_hour / 3600) if usd_per_hour else (lambda: None)
+        t0, code, pos = time.time(), None, 0
+        try:
+            if command:
+                proc = subprocess.Popen(["bash", "-lc", command], cwd=str(cwd), stdout=subprocess.PIPE,
+                                        stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, start_new_session=True,
+                                        env={**os.environ, "OPENTRAIN_AGENT": ctx.agent.name, "OPENTRAIN_JOB": job.job_id})
+                job.note(pid=proc.pid)
+
+                def pump() -> None:
+                    assert proc.stdout is not None
+                    for raw in proc.stdout:
+                        line = raw.decode(errors="replace").rstrip("\n")
+                        job.log(line)
+                        prog.line(line)
+
+                reader = threading.Thread(target=pump, daemon=True)
+                reader.start()
+                while proc.poll() is None:
+                    if job.cancel_event.is_set():
+                        if cancel_command:
+                            subprocess.run(["bash", "-lc", cancel_command], cwd=str(cwd), timeout=120,
+                                           capture_output=True)
+                        _stop(proc.pid, True)
+                        raise JobCancelled()
+                    if log_file:
+                        pos = _tail_file(log_file, pos, job, prog)
+                    prog.tick()
+                    time.sleep(1)
+                reader.join(timeout=5)
+                code = proc.returncode
+            else:
+                assert attach_pid is not None
+                try:
+                    group = os.getpgid(attach_pid) == attach_pid
+                except ProcessLookupError:
+                    raise RuntimeError(f"no process {attach_pid} is running") from None
+                job.log(f"following process {attach_pid}{' and its group' if group else ''}")
+                while _alive(attach_pid, group):
+                    if job.cancel_event.is_set():
+                        if cancel_command:
+                            subprocess.run(["bash", "-lc", cancel_command], cwd=str(cwd), timeout=120,
+                                           capture_output=True)
+                        _stop(attach_pid, group)
+                        raise JobCancelled()
+                    if log_file:
+                        pos = _tail_file(log_file, pos, job, prog)
+                    prog.tick()
+                    time.sleep(2)
+            if log_file:
+                _tail_file(log_file, pos, job, prog)
+            prog.tick()
+        finally:
+            stop_meter()
+            spent = round(usd_per_hour * (time.time() - t0) / 3600, 4) if usd_per_hour else (cost_usd or 0.0)
+            if spent:
+                job.cost(spent, source or "estimate")
+            if ledger is not None and rid:
+                ledger.settle(rid, spent)
+        if code:
+            raise RuntimeError(f"exit code {code}. Last log lines:\n" + "\n".join(_jobs(ctx).logs(job.job_id, TAIL)))
+        return {"exit": code, "seconds": round(time.time() - t0, 1), "cost_usd": spent or None}
+
+    def summary(r: Any) -> str:
+        tail = _jobs(ctx).logs(job["id"], TAIL)
+        return (f"Exit code {r.get('exit')}" if r.get("exit") is not None else "The process ended") + \
+            f" after {r['seconds']:.0f}s. Last log lines:\n" + "\n".join(tail)
+
+    job = _jobs(ctx).start_local(ctx.session_id, kind or "command", title[:120], work, summarize=summary)
+    if step:
+        _plan_link(ctx, step, job)
+    return _started(job, title[:80])
+
+
+_REDIRECT = re.compile(r">>?\s*([^\s;&|]+)")
+
+
+def follow_leftovers(ctx: ToolContext, pgid: int, command: str, cwd: Path) -> str | None:
+    """``shell`` left processes running in the background: follow them as a job. Returns the job id."""
+    if not _alive(pgid, True):
+        return None
+    logs = [m for m in _REDIRECT.findall(command) if m not in ("/dev/null", "&1", "&2")]
+    log_path = logs[-1] if logs else None
+    jobs = ctx.project.services.get("jobs")
+    if jobs is None:
+        return None
+
+    def work(job: JobContext) -> Any:
+        job.note(command=command, workdir=str(cwd), pid=pgid, log_path=log_path)
+        job.log(f"following what this command left running in the background: {command[:300]}")
+        prog = _Progress(job, cwd, None, None, None)
+        pos, t0 = 0, time.time()
+        while _alive(pgid, True):
+            if job.cancel_event.is_set():
+                _stop(pgid, True)
+                raise JobCancelled()
+            if log_path:
+                pos = _tail_file(cwd / log_path, pos, job, prog)
+            time.sleep(2)
+        if log_path:
+            _tail_file(cwd / log_path, pos, job, prog)
+        return {"exit": None, "seconds": round(time.time() - t0, 1)}
+
+    def summary(r: Any) -> str:
+        return f"The background processes ended after {r['seconds']:.0f}s. Last log lines:\n" + \
+            "\n".join(jobs.logs(job["id"], TAIL))
+
+    job = jobs.start_local(ctx.session_id, "command", f"background: {command[:80]}", work, summarize=summary)
+    return job["id"]
