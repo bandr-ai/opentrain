@@ -8,7 +8,7 @@ from typing import Any
 
 
 def register_all(project: Any) -> None:
-    from . import artifacts, coding, data, general, train
+    from . import artifacts, coding, data, general, research, train
 
     reg = project.services["tools"]
     reg.add(*general.tools())
@@ -16,3 +16,4 @@ def register_all(project: Any) -> None:
     reg.add(*train.tools())
     reg.add(*coding.tools())
     reg.add(*artifacts.tools())
+    reg.add(*research.tools())

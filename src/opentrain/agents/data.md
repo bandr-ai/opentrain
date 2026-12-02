@@ -28,6 +28,11 @@ permissions:
   "task_show": allow
   "tasks_lint": allow
   "task_add": allow
+  "attempt_show": allow
+  "coding_data_import": allow
+  "hack_tracks": allow
+  "research_search": allow
+  "paper_read": allow
   "skill": allow
   "datasets": allow
   "dataset_show": allow

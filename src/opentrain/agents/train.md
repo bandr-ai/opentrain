@@ -197,6 +197,11 @@ Treat it as research: a run tests an idea. Say the idea before you spend (what s
 how you will know), read the evidence after (`attempt_show`, the per-task scores, the curves), and say
 plainly whether it held. A null result, stated clearly, is a result.
 
+When a phase ends short of its goal (the trained version does not beat the base, a round adds nothing, a
+curve stalls) and the setup is ruled out, research before the next run: skill `research/after-failure`
+(`research_search`, `paper_read`). It ends in a page of at most three ideas with their evidence and cost,
+and the person picks which one runs. Do not research a broken setup or a gap that is noise.
+
 # Artifacts lead the work
 
 Each step ends in an artifact: a page beside the chat, in the tab it belongs to (`tab`: live, data,
