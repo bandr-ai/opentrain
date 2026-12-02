@@ -3,6 +3,13 @@ import { PLAN_PAGES, store, stored, useApp } from "../App";
 import { AgentPanel } from "./Agent";
 import Artifacts from "./Artifacts";
 import { ChatLive } from "./Live";
+import { ChatData } from "./ChatData";
+import { ChatMetrics } from "./ChatMetrics";
+import { ChatRuns } from "./ChatRuns";
+
+/** The chat's own tabs, always there, numbered; the pages the agent makes follow them. */
+const FIXED = [["live", "Live"], ["data", "Data"], ["metrics", "Metrics"], ["runs", "Runs"]] as const;
+const isFixed = (t: string) => FIXED.some(([id]) => id === t);
 
 // One chat, at its own link (#/c/<id>): the conversation on the left, and beside it what the chat is doing
 // live plus every page it has made, each a tab. A page the agent makes opens by itself. The app mounts one per
@@ -24,7 +31,7 @@ export default function ChatView({ sid }: { sid: string }) {
     setFromChat((cur) => (cur.join(" ") === ids.join(" ") ? cur : ids));
   }, []);
   const onOpen = useCallback((id: string) => { setTab(id); setPane("panel"); }, []);
-  const open = tab === "live" || pages.some((p) => p.id === tab) ? tab : "live";
+  const open = isFixed(tab) || pages.some((p) => p.id === tab) ? tab : "live";
 
   const split = useSplit();
   const waiting = needsYou.has(sid);
@@ -34,7 +41,7 @@ export default function ChatView({ sid }: { sid: string }) {
       <nav className="chat-panes" aria-label="Show">
         <button className={pane === "chat" ? "on" : ""} onClick={() => setPane("chat")}>Chat</button>
         <button className={pane === "panel" ? "on" : ""} onClick={() => setPane("panel")}>
-          {pages.length ? `Live and ${pages.length} page${pages.length > 1 ? "s" : ""}` : "Live"}{waiting && <> <span className="dot waiting" /></>}
+          {pages.length ? `Live, data, runs and ${pages.length} page${pages.length > 1 ? "s" : ""}` : "Live, data and runs"}{waiting && <> <span className="dot waiting" /></>}
         </button>
       </nav>
       <section className="chat-col"><AgentPanel onPages={onPages} onOpen={onOpen} /></section>
@@ -43,9 +50,12 @@ export default function ChatView({ sid }: { sid: string }) {
         title="Drag to resize; double-click to reset" {...split.handle} />
       <section className="panel-col">
         <div className="ptabs" role="tablist">
-          <button role="tab" aria-selected={open === "live"} className={open === "live" ? "on" : ""} onClick={() => setTab("live")}>
-            Live{waiting && <span className="dot waiting" />}
-          </button>
+          {FIXED.map(([id, label], i) => (
+            <button key={id} role="tab" aria-selected={open === id} className={`fixed ${open === id ? "on" : ""}`} onClick={() => setTab(id)}>
+              <span className="n">{String(i + 1).padStart(2, "0")}</span>{label}{id === "live" && waiting && <span className="dot waiting" />}
+            </button>
+          ))}
+          {pages.length > 0 && <span className="ptabs-sep" aria-hidden="true" />}
           {pages.map((a) => (
             <button key={a.id} role="tab" aria-selected={open === a.id} className={open === a.id ? "on" : ""} onClick={() => setTab(a.id)} title={a.title}>
               {a.title}
@@ -53,7 +63,8 @@ export default function ChatView({ sid }: { sid: string }) {
             </button>
           ))}
         </div>
-        <div className="panel-body">{open === "live" ? <ChatLive sid={sid} /> : <Artifacts key={open} id={open} />}</div>
+        <div className="panel-body">{open === "live" ? <ChatLive sid={sid} /> : open === "data" ? <ChatData sid={sid} />
+          : open === "metrics" ? <ChatMetrics sid={sid} /> : open === "runs" ? <ChatRuns sid={sid} /> : <Artifacts key={open} id={open} />}</div>
       </section>
     </div>
   );

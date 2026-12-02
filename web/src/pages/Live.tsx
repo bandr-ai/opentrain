@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { api, events, Job, Message, Permission, Proposal, Question } from "../api";
 import { useApp } from "../App";
-import { ago, money, pct, Progress, toastError } from "../ui";
+import { money, pct, Progress, toastError } from "../ui";
 import { useResource } from "../useResource";
 import { JobLogFold, JobPhaseLine, useJobTail } from "./JobPhase";
 import { Artifact, decideArtifact } from "./Artifacts";
@@ -91,20 +91,6 @@ export function ChatLive({ sid }: { sid: string }) {
           {[...running, ...done].map((j) => <JobLive key={j.id} job={j} />)}
         </section>
       )}
-      <section className="now-card">
-        <h2>What the agent did</h2>
-        {steps.length === 0 ? <p className="faint">Nothing yet. Steps show up here as the agent takes them.</p> : (
-          <ol className="now-steps">
-            {steps.slice().reverse().map((s) => (
-              <li key={s.id}>
-                <span className={`dot ${s.state === "running" || s.state === "pending" ? "busy" : s.state === "error" ? "bad" : "good"}`} />
-                <span className="grow">{s.title}</span>
-                <span className="faint small">{ago(s.at)}</span>
-              </li>
-            ))}
-          </ol>
-        )}
-      </section>
       {board && board.scoreboard.length > 0 && (
         <section className="now-card"><h2>Scores on held-out tasks</h2><Scorecard board={board} /></section>
       )}

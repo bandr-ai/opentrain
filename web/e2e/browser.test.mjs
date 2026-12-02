@@ -79,3 +79,18 @@ test("switching chats quickly shows the chat you switched to", async () => {
   assert.match((await p.locator(".agent-title-t").textContent()) || "", /second chat/);
   await p.close();
 });
+
+test("a chat's Data, Metrics and Runs tabs open, with no page errors", async () => {
+  const s = await api(A, "POST", "/api/session", { title: "tabs check" });
+  const p = await browser.newPage();
+  const errors = [];
+  p.on("pageerror", (e) => errors.push(String(e)));
+  await p.goto(page(A, `#/c/${s.id}`));
+  for (const [tab, heading] of [["Data", "What there is to learn from"], ["Metrics", "Did it work?"], ["Runs", "Runs"]]) {
+    await p.getByRole("tab", { name: new RegExp(tab) }).click();
+    await until(async () => (await p.locator(".panel-body h1").first().textContent())?.includes(heading));
+  }
+  assert.equal(await p.getByText("What the agent did").count(), 0);
+  assert.deepEqual(errors, []);
+  await p.close();
+});
