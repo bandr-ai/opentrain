@@ -21,7 +21,14 @@ async def prompt(request: web.Request):
     text = (b.get("text") or "").strip()
     if not text:
         raise ApiError(400, "text is required")
-    item = _runner(request).prompt(request.match_info["sid"], text, delivery=b.get("delivery", "steer"),
+    sid = request.match_info["sid"]
+    if not b.get("decided"):  # typed in the chat: it answers any decision this chat's pages are waiting on
+        from .. import artifacts
+
+        closed = artifacts.answer_in_words(project_of(request).state, sid, text)
+        if closed:
+            text += f"\n\n(This answers the open decision on {', '.join(closed)}: they wrote it instead of picking an option.)"
+    item = _runner(request).prompt(sid, text, delivery=b.get("delivery", "steer"),
                                    agent=b.get("agent"), model=b.get("model"))
     return ok(item, 202)
 

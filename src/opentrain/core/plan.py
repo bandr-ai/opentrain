@@ -22,6 +22,7 @@ KINDS = {
     "sample_version": "a trained version tries training tasks (a keep-what-passes round)",
     "eval": "score a model on the sealed tasks",
     "train": "train on a cluster (SFT or another method)",
+    "command": "a command or script run as a job (the user's own environment, harness, cluster): its cost counts",
     "rewrite": "send commit diffs to Claude to write clearer task instructions (code leaves this machine)",
 }
 """Step kinds that need the plan: everything that costs money or runs long."""

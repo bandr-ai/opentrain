@@ -68,8 +68,17 @@ async def _shell(ctx: ToolContext, command: str, timeout: float = 120, descripti
     if timed_out:
         out += f"\n[timed out after {timeout:.0f}s and was killed]"
     code = proc.returncode
+    left = None
+    if not timed_out:
+        from .command import follow_leftovers
+
+        left = follow_leftovers(ctx, proc.pid, command, cwd)
+    if left:
+        out += (f"\n[this command left processes running in the background; OpenTrain follows them as job {left}: "
+                "it shows in Live and Runs, job_stop ends them, and you are told when they finish. Do not poll it. "
+                "Next time start long work with job_command, which also tracks progress and cost]")
     return ToolResult(out + (f"\n[exit code {code}]" if code else ""), title=description or command[:80],
-                      metadata={"exit": code, "timed_out": timed_out})
+                      metadata={"exit": code, "timed_out": timed_out, **({"job_id": left} if left else {})})
 
 
 def _kill(proc: Any) -> None:
@@ -357,8 +366,9 @@ def _path_perm(action: str):
 
 def tools() -> list[Tool]:
     return [
-        Tool("shell", "Run a bash command in the project directory. Use for git, tests, inspecting repos and logs. "
-             "Not for anything that spends money or touches evals: use the train tools.",
+        Tool("shell", "Run a bash command and wait for it (up to `timeout`). Use for git, tests, inspecting repos and "
+             "logs. Anything long or paid (a rollout, an eval harness, a training script) goes through job_command "
+             "instead, so it is a tracked run; processes a command leaves in the background are followed as a job.",
              schema({"command": {"type": "string"}, "timeout": {"type": "number", "description": "seconds, default 120"},
                      "description": {"type": "string", "description": "5-10 words on what it does"},
                      "workdir": {"type": "string"}}, ["command"]),

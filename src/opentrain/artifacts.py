@@ -258,13 +258,35 @@ def decide(state: Path, aid: str, option: str, note: str = "", by: str = "person
     d = art.get("decision")
     if not d:
         raise ArtifactError(f"{aid} asks for no decision")
-    if option not in d["options"]:
+    if not option and str(note).strip():  # they answered in their own words instead of picking an option
+        option = IN_WORDS
+    elif option not in d["options"]:
         raise ArtifactError(f"choose one of: {', '.join(d['options'])}")
     if d.get("chosen"):
         raise ArtifactError(f"{aid} was already decided: {d['chosen']}")
     d.update(chosen=option, note=str(note)[:2000], by=by, at=_now())
     write_json(vs[-1], art)
     return art
+
+
+IN_WORDS = "Answered in their words"
+
+
+def answer_in_words(state: Path, session_id: str, text: str) -> list[str]:
+    """A message typed in the chat while this chat's pages wait on a decision is the answer to them: close
+    each as answered in their words (no option, so nothing is approved), so none stays open as a question
+    nobody can answer any more."""
+    closed = []
+    for a in list_all(state):
+        d = a.get("decision") or {}
+        if a.get("session_id") != session_id or not d or d.get("chosen"):
+            continue
+        try:
+            decide(state, a["id"], "", text)
+            closed.append(a["id"])
+        except ArtifactError:
+            pass
+    return closed
 
 
 def approval(art: dict[str, Any]) -> dict[str, Any] | None:
