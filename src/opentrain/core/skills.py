@@ -1,7 +1,7 @@
 """Recipes as skills: folders holding a SKILL.md (name, description, the playbook).
 
 Searched in order, later wins on a name clash: the bundled recipes, ``~/.config/opentrain/skills``,
-``<project>/.opentrain/skills``. Skill names are ``family/verb`` (``goal/speed``, ``data/shortest``).
+``<project>/.opentrain/skills``. Skill names are ``family/verb`` (``goal/coding``, ``data/find``).
 """
 
 from __future__ import annotations

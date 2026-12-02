@@ -17,7 +17,7 @@ import time
 from typing import Any
 
 KINDS = {
-    "sample_frontier": "Claude (or Codex) solves a few training tasks: extra examples (uses your Claude plan's limits)",
+    "sample_frontier": "Claude (or Codex) solves a few training tasks, only because you asked (uses your Claude plan's limits)",
     "sample_base": "the untrained base model tries training tasks",
     "sample_version": "a trained version tries training tasks (a keep-what-passes round)",
     "eval": "score a model on the sealed tasks",

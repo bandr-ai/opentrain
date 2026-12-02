@@ -16,7 +16,7 @@ description: Sort tasks by how often a model passes them (never, sometimes, alwa
 ## Steps
 
 1. The `sample_run` tool returns the buckets (CLI: `opentrain debug sample`).
-2. For never-passed tasks, try the frontier teacher before giving up; if it also fails, the task may
+2. For never-passed tasks, read one attempt (`attempt_show`) before giving up; the task may
    need context the instruction lacks (see cl/mine: multi-prompt sessions).
 3. Say which bucket each task fell in when you report, so the next run starts from it (the run
    record keeps the sample results: `record_query`).

@@ -12,6 +12,9 @@ tasks, keep them away from every trainer, and keep the set fresh.
 
 - **Split by date, never at random.** The latest share of tasks (by when the work happened) is held
   out. A random split puts next week's refactor in training and grades the model on its twin.
+  The split is per repo: the newest ~30% of each repo's tasks, so training and test share codebases.
+- **Judged tasks are never held out.** A task with no tests (a judge decides it) is training only;
+  the sealed set is decided by tests alone.
 - **Once held out, always held out.** A task the evaluator has seen is never moved to training,
   even if the cutoff moves.
 - **The trainer never reads `.opentrain/heldout/`.** Not the folders, not the instructions, not the
@@ -23,12 +26,12 @@ tasks, keep them away from every trainer, and keep the set fresh.
 1. Set the share in the Trainfile: `heldout  30%` (the default).
 2. `tasks_mine` refreshes the split after every mine: new tasks after the cutoff go to
    `.opentrain/heldout/`, owner-only (0700).
-3. `opentrain task ls` shows training tasks and only a count of held-out ones; `opentrain task show`
+3. `opentrain debug task ls` shows training tasks and only a count of held-out ones; `opentrain debug task show`
    refuses a held-out id.
 4. `tasks_lint` checks held-out verifiers too, reporting only id and reason.
-5. `opentrain export <dir>` writes training tasks, `train.jsonl` and a manifest. Add
-   `--include-heldout` (writes `evals.jsonl` and the held-out folders) only for an evaluator you
-   control.
+5. `opentrain export <dir>` writes training tasks, `train.jsonl` and a manifest. Only for an evaluator
+   you control: `opentrain debug export <dir> --include-heldout` (also writes `evals.jsonl` and the
+   held-out folders).
 
 ## Measure of success
 

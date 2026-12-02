@@ -334,7 +334,7 @@ def unreached(r: dict[str, Any]) -> None:
                            "and run it again; nothing about the model's coding was measured.")
 
 
-def sample_run(ctx: ToolContext, task_ids: list[str] | None = None, n: int = 4, teacher: str = "frontier") -> ToolResult:
+def sample_run(ctx: ToolContext, task_ids: list[str] | None = None, n: int = 4, teacher: str = "base") -> ToolResult:
     srv = _server(ctx)
     if not (1 <= int(n) <= 16):
         raise ToolError("n must be between 1 and 16")
@@ -707,7 +707,7 @@ def tools() -> list[Tool]:
           S({"folder": {"type": "string"}}, ["folder"]), task_add),
         T("tasks_lint", "Re-run every stored verifier's controls; ids and reasons of broken ones.", S(), tasks_lint),
         T("plan_set", "Set this chat's plan: one step per paid or long job of the recipe you chose, in order, each "
-          "{id?, kind: sample_frontier|sample_base|sample_version|eval|train, label (a few words), note?, "
+          "{id?, kind: sample_base|sample_version|eval|train|rewrite|command|sample_frontier, label (a few words), note?, "
           "estimate_usd, minutes}. The person sees it live beside the chat, can drop steps, and approves it once; "
           "until then nothing paid runs, and a dropped step cannot run. Setting it again replaces it and needs a "
           "new approval. Free steps (import, mining, building data) are not part of it.",
@@ -717,11 +717,13 @@ def tools() -> list[Tool]:
           "succeeded, failed, cancelled), its job, estimate, cost so far and result, whether it is approved, and "
           "the totals.", S(), plan_show),
         T("sample_run", "Job: attempt training tasks n times each, several at once, each in its own history-free box, "
-          "then verify every attempt by the task's tests. teacher: frontier (the user's Claude Code/Codex: no dollars but it uses their plan's limits, so only when "
-          "they ask, on a few task_ids), base (the untrained base model) or a trained version id (v1, v2: a keep-what-passes round on its own passes). "
+          "then verify every attempt by the task's tests. teacher: base (the default: the untrained base model), a trained "
+          "version id (v1, v2: a keep-what-passes round on its own passes), or frontier (the user's Claude Code/Codex) ONLY "
+          "when the person asked for Claude runs in their own words: it eats their Claude plan's limits. Never for a "
+          "reference number: their history is the frontier reference. "
           "Metered against the budget.",
           S({"task_ids": ids, "n": {"type": "integer"},
-             "teacher": {"type": "string", "description": "frontier, base, or a version id like v1"}}),
+             "teacher": {"type": "string", "description": "base (default), a version id like v1, or frontier only when the person asked"}}),
           sample_run, permission=lambda a: [("spend", f"sampling ×{a.get('n', 4)}")]),
         T("attempt_show", "One saved attempt on a training task (the last, or `index`): passed or not, how it ended "
           "(finished, stopped, out_of_tokens, max_steps, timed_out, model_error, crashed), the error, its settings, "
@@ -743,8 +745,8 @@ def tools() -> list[Tool]:
           S({"task_ids": ids, "traces": {"type": "string", "enum": ["auto", "all", "themes", "none"]}}), data_build),
         T("train_estimate", "Estimated cost of training on the current data, what would be uploaded, budget left.",
           S({"epochs": {"type": "integer"}, "lora_rank": {"type": "integer"}}), train_estimate),
-        T("job_start", "Launch training on the Trainfile's trainer and base model. Asks the user before uploading and "
-          "spending. Returns at once; the job reports back.",
+        T("job_start", "Launch training on the Trainfile's trainer and base model: a `train` step of the approved "
+          "plan (it uploads the built examples, scrubbed). Returns at once; the job reports back.",
           S({"epochs": {"type": "integer"}, "lora_rank": {"type": "integer"}, "learning_rate": {"type": "number"}}),
           job_start, permission=lambda a: []),
         T("jobs", "List jobs (mining, sampling, scoring, training).", S({"active_only": {"type": "boolean"}}), jobs_list),

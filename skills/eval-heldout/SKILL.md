@@ -7,7 +7,7 @@ description: Score a version on held-out tasks through the evaluator: pass/fail 
 
 ## Steps
 
-1. `opentrain eval --model v3` (or the `eval_request` tool). The evaluator runs the version on every
+1. `opentrain debug eval --model v3` (or the `eval_request` tool). The evaluator runs the version on every
    held-out task in fresh worktrees and verifies each attempt.
 2. You get the pass rate, the median time on passes and pass/fail per task id. Nothing else leaves
    the evaluator: no instructions, no test output, no transcripts.
