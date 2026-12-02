@@ -1,10 +1,9 @@
-/* Faces from bandr.ai (SIL OFL 1.1, from Google Fonts), served with the app. Latin only. */
-@font-face { font-family: "Cormorant Garamond"; font-style: normal; font-weight: 500 600; font-display: swap; src: url("./fonts/cormorant.woff2") format("woff2"); }
-@font-face { font-family: "Inter Tight"; font-style: normal; font-weight: 400 600; font-display: swap; src: url("./fonts/inter-tight.woff2") format("woff2"); }
-@font-face { font-family: "JetBrains Mono"; font-style: normal; font-weight: 400 500; font-display: swap; src: url("./fonts/jetbrains-mono.woff2") format("woff2"); }
+/* Geist and Geist Mono (SIL OFL 1.1, from Google Fonts), served with the app. Latin only. */
+@font-face { font-family: "Geist"; font-style: normal; font-weight: 300 700; font-display: swap; src: url("./fonts/geist.woff2") format("woff2"); }
+@font-face { font-family: "Geist Mono"; font-style: normal; font-weight: 400 600; font-display: swap; src: url("./fonts/geist-mono.woff2") format("woff2"); }
 
-/* OpenTrain web, in bandr's hand: paper with a dot grid, a serif for what matters, a sans to read, small
-   spaced capitals in mono for labels, one burnt-orange accent, hairlines and square corners. */
+/* OpenTrain web: paper with a dot grid, one tight grotesk for everything (headlines set large, medium
+   weight, tracked in), its mono for code and the main action, one burnt-orange accent, square corners. */
 
 :root {
   --bg: #fafafa;
@@ -31,9 +30,9 @@
   --series: #c64b2b;
   --series-2: #2f6fb0;
   --shadow: 0 8px 30px rgba(32, 38, 48, 0.14);
-  --serif: "Cormorant Garamond", Garamond, Georgia, serif;
-  --sans: "Inter Tight", ui-sans-serif, system-ui, -apple-system, "Segoe UI", Helvetica, Arial, sans-serif;
-  --mono: "JetBrains Mono", "SF Mono", ui-monospace, Menlo, Consolas, monospace;
+  --serif: "Geist", ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif; /* headlines: the same face, set large */
+  --sans: "Geist", ui-sans-serif, system-ui, -apple-system, "Segoe UI", Helvetica, Arial, sans-serif;
+  --mono: "Geist Mono", "SF Mono", ui-monospace, Menlo, Consolas, monospace;
   --fs: 15px;      /* body */
   --fs-s: 13.5px;  /* secondary */
   --fs-xs: 12px;   /* labels */
@@ -1057,3 +1056,12 @@ svg.px { width: 12px; height: 12px; flex: none; }
 .chat-spend { color: var(--text); font-variant-numeric: tabular-nums; font-size: 13px; }
 .chat-spend:hover { text-decoration: none; }
 .ptabs button { padding: 11px 14px 10px; }
+
+/* ---------------------------------------------------------------- one face: headlines in Geist, medium, tracked in */
+.brand { font-weight: 600; font-size: 18px; letter-spacing: -0.03em; }
+h1, .home-hero h1, .now-head h1 { font-weight: 500; letter-spacing: -0.035em; line-height: 1.1; }
+.home-hero h1 { font-size: 44px; }
+.now-head h1 { font-size: 28px; }
+.tabpage .stat b { font-weight: 500; letter-spacing: -0.03em; font-size: 28px; }
+.md h1, .md h2 { font-weight: 600; letter-spacing: -0.02em; font-size: 18px; }
+body { letter-spacing: -0.005em; }
