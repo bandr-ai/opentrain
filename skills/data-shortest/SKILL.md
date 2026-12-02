@@ -10,7 +10,7 @@ The speed goal trains the model to take the short path it can already find some 
 ## Steps
 
 1. Run cl/rollout first (several attempts per task).
-2. `opentrain data build` (or the `data_build` tool) picks, per task, the verified pass with the fewest
+2. `opentrain debug data build` (or the `data_build` tool) picks, per task, the verified pass with the fewest
    assistant turns; ties go to fewer tool calls, then less time.
 3. It writes `.opentrain/data/train.jsonl` (OpenAI chat format with tool calls, the direct runtime's
    system prompt and tools) and `manifest.json` (task ids, digests, example hashes). That manifest is

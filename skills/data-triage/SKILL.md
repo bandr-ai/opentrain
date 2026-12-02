@@ -24,8 +24,9 @@ Repeat, one batch at a time:
 4. **Stop** when another batch would not change your verdict (the shares and the kinds of problems
    have settled), or you have read every row. Small sets: read them all.
 
-When the set is too big to read enough of it, add a scaled check: `dataset_eval` a strong free
-model (`claude-code/sonnet`) on `split=train` with a `limit` (it samples across the set) and the
+When the set is too big to read enough of it, add a scaled check: `dataset_eval` a strong model on
+`split=train` with a `limit` of 20 or fewer (it samples across the set; `claude-code/sonnet` costs no
+dollars but uses their Claude plan's limits, so keep it that small and say so) and the
 dataset's grader, then `evals eval_id=...` shows each answer next to its score. Rows where it
 disagrees with the reference are suspects; decide for a sample of them whether the reference or the
 model is wrong. The share of wrong references is a second estimate; report both.

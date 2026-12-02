@@ -15,7 +15,7 @@ description: File a bug against the model: reproduce a flagged failure, build re
 
 ## Run it
 
-`opentrain fix --session latest -m "it keeps using our old auth API"` flags the session and starts
+`opentrain debug fix --session latest -m "it keeps using our old auth API"` flags the session and starts
 the engine on this recipe. `--flag-only` records the flag for the next run.
 
 ## Honesty
