@@ -1,4 +1,7 @@
-/* Geist and Geist Mono (SIL OFL 1.1, from Google Fonts), served with the app. Latin only. */
+/* ABC Areal and ABC Areal Mono (Dinamo), Latin, served with the app; Geist (SIL OFL) is the fallback. */
+@font-face { font-family: "ABC Areal"; font-style: normal; font-weight: 400 700; font-display: swap; src: url("./fonts/areal.woff2") format("woff2"); }
+@font-face { font-family: "ABC Areal"; font-style: italic; font-weight: 400 700; font-display: swap; src: url("./fonts/areal-italic.woff2") format("woff2"); }
+@font-face { font-family: "ABC Areal Mono"; font-style: normal; font-weight: 400 700; font-display: swap; src: url("./fonts/areal-mono.woff2") format("woff2"); }
 @font-face { font-family: "Geist"; font-style: normal; font-weight: 300 700; font-display: swap; src: url("./fonts/geist.woff2") format("woff2"); }
 @font-face { font-family: "Geist Mono"; font-style: normal; font-weight: 400 600; font-display: swap; src: url("./fonts/geist-mono.woff2") format("woff2"); }
 
@@ -30,9 +33,9 @@
   --series: #c64b2b;
   --series-2: #2f6fb0;
   --shadow: 0 8px 30px rgba(32, 38, 48, 0.14);
-  --serif: "Geist", ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif; /* headlines: the same face, set large */
-  --sans: "Geist", ui-sans-serif, system-ui, -apple-system, "Segoe UI", Helvetica, Arial, sans-serif;
-  --mono: "Geist Mono", "SF Mono", ui-monospace, Menlo, Consolas, monospace;
+  --serif: "ABC Areal", "Geist", ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif; /* headlines: the same face, set large */
+  --sans: "ABC Areal", "Geist", ui-sans-serif, system-ui, -apple-system, "Segoe UI", Helvetica, Arial, sans-serif;
+  --mono: "ABC Areal Mono", "Geist Mono", "SF Mono", ui-monospace, Menlo, Consolas, monospace;
   --fs: 15px;      /* body */
   --fs-s: 13.5px;  /* secondary */
   --fs-xs: 12px;   /* labels */
@@ -1057,7 +1060,7 @@ svg.px { width: 12px; height: 12px; flex: none; }
 .chat-spend:hover { text-decoration: none; }
 .ptabs button { padding: 11px 14px 10px; }
 
-/* ---------------------------------------------------------------- one face: headlines in Geist, medium, tracked in */
+/* ---------------------------------------------------------------- one face: headlines set large, medium, tracked in */
 .brand { font-weight: 600; font-size: 18px; letter-spacing: -0.03em; }
 h1, .home-hero h1, .now-head h1 { font-weight: 500; letter-spacing: -0.035em; line-height: 1.1; }
 .home-hero h1 { font-size: 44px; }
