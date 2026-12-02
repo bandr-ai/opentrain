@@ -94,3 +94,15 @@ test("a chat's Data, Metrics and Runs tabs open, with no page errors", async () 
   assert.deepEqual(errors, []);
   await p.close();
 });
+
+test("Settings: the project's rules as a form, connections by purpose, no page errors", async () => {
+  const p = await browser.newPage();
+  const errors = [];
+  p.on("pageerror", (e) => errors.push(String(e)));
+  await p.goto(page(A, "#/settings"));
+  await until(async () => (await p.getByText("Scores per run").count()) > 0);
+  await p.getByRole("button", { name: "Connections" }).click();
+  await until(async () => (await p.getByText("Where training runs").count()) > 0);
+  assert.deepEqual(errors, []);
+  await p.close();
+});
