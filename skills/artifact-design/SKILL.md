@@ -8,6 +8,25 @@ description: How to make an artifact page that someone can decide from in a minu
 An artifact is a page the person decides from. They open it, read the top, glance at the
 evidence and click one option. Make every page for that minute.
 
+## Where a page goes
+
+A chat is one run, and its panel has four tabs that are always there. Put each page in the one it
+belongs to (`tab`), and keep it current: making the same kind again in the same chat updates that page
+in place, so a run has one data page that keeps up, not a new page per step.
+
+- `live`: the run's story for someone arriving now: the goal, what was tried, what was found, what
+  happens next. Lead with the finding, not the activity.
+- `data`: the data recipe in pictures: where examples come from (a `funnel`), what was held back and
+  why (`bars`), a few examples side by side (`samples`), how big they are.
+- `metrics`: did it work: the scores against the base on the same sealed tasks (`chart` bar), where
+  it got better and worse (`table`), how many tokens and seconds it takes.
+- `runs`: the training recipe and its compute: method and settings (`stats`), the curves (`chart`
+  line), cost against the estimate.
+
+The tabs already show the live numbers (tasks, attempts, scores, jobs, costs). A page adds what they
+cannot: the comparison, the reading of the numbers, the decision. A page without a tab opens as a tab
+of its own; that is for the rare page that fits none of the four.
+
 ## Pictures, not prose
 
 The page explains with pictures; words mostly label them. A plan is a `flow` (one box per step, with

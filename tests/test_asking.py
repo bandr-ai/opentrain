@@ -9,6 +9,7 @@
 """
 
 import asyncio
+import json
 import time
 
 import pytest
@@ -249,3 +250,56 @@ def test_a_message_sent_during_a_long_tool_call_reaches_the_agent_now(live, monk
     users = [m for m in c.get(f"/api/session/{s['id']}/message") if m["role"] == "user"]
     assert users[-1]["parts"][0]["text"] == "what is happening?"  # shown in the chat, and handed over only once
     assert users[-1].get("answered_in_turn")
+
+
+class _ThinksThenCalls:
+    """An agent provider that thinks for a while (no tool running), then makes a tool call."""
+    kind = "agent"
+    seen: list = []
+    go = None
+
+    async def run_turn(self, runner, turn, agent, ref):
+        msg = runner.store.create("message", {"session_id": turn.session_id, "role": "assistant", "agent": agent.name,
+                                              "model": ref, "time": {"created": time.time()},
+                                              "tokens": {"input": 0, "output": 0}, "cost": 0.0})
+        turn.message_id = msg["id"]
+        turn.process = object()  # a CLI is running
+        while not runner.heard.get(turn.session_id):
+            await asyncio.sleep(0.02)
+        res = await runner.external_tool_call(turn.session_id, "shell", {"command": "echo never"}, "c1")
+        self.seen.append(res)
+        runner.store.update("message", msg["id"], {"finish": "stop", "time": {"completed": time.time()}})
+
+
+def test_a_message_sent_while_the_agent_thinks_shows_now_and_reaches_it_at_its_next_call(live, monkeypatch):
+    from opentrain.core import providers
+
+    real = providers.get
+    monkeypatch.setattr(providers, "get", lambda ref: _ThinksThenCalls() if ref == "fake/thinks" else real(ref))
+    c = live.client(live.proj)
+    s = c.post("/api/session", {"model": "fake/thinks", "agent": "train"})
+    c.post(f"/api/session/{s['id']}/prompt", {"text": "go"})
+    _until(lambda: c.get(f"/api/session/{s['id']}")["status"] == "busy")
+    c.post(f"/api/session/{s['id']}/prompt", {"text": "use the 9B instead"})
+    users = [m for m in c.get(f"/api/session/{s['id']}/message") if m["role"] == "user"]
+    assert users[-1]["parts"][0]["text"] == "use the 9B instead"  # in the chat at once, not after the turn
+    res = _until(lambda: _ThinksThenCalls.seen)[0]
+    assert "use the 9B instead" in res.output and "not run yet" in res.output.lower()
+
+
+def test_a_key_request_saves_the_key_and_keeps_it_out_of_the_chat(live, monkeypatch):
+    monkeypatch.setenv("GROQ_API_KEY", "")  # recorded as unset, so the key the test saves is gone afterwards
+    monkeypatch.delenv("GROQ_API_KEY")
+    c, s = _start(live, "k1", [[{"tool": "key_request", "input": {"service": "groq", "why": "to try a fast judge"}}],
+                               ["thanks"]])
+    q = _until(lambda: c.get("/api/question"))[0]
+    assert q["questions"][0]["secret"]["service"] == "groq"
+    c.post(f"/api/session/{s['id']}/question/{q['id']}/key", {"key": "gsk-SECRET-123"})
+    c.post(f"/api/session/{s['id']}/wait", {"timeout": 20})
+    t = _tools(c, s["id"])[0]
+    assert t["state"] == "completed" and "connected" in t["output"]
+    everything = json.dumps(c.get(f"/api/session/{s['id']}/message")) + json.dumps(c.get("/api/question"))
+    assert "gsk-SECRET-123" not in everything
+    from opentrain.core.integrations import status
+
+    assert status("groq")["connected"]

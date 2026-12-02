@@ -226,7 +226,8 @@ def test_a_message_while_a_question_waits_is_the_answer(live):
         time.sleep(0.05)
     c.post(f"/api/session/{s['id']}/prompt", {"text": "what does each cost?"})
     t = _tools(c, s["id"])[0]
-    assert t["state"] == "error" and "what does each cost?" in t["error"]
+    # an answer in their words, not a failure: the step reads as answered and the agent gets the text
+    assert t["state"] == "completed" and "what does each cost?" in t["output"] and "own words" in t["output"]
     assert c.get("/api/question") == []
 
 

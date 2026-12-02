@@ -395,6 +395,9 @@ async def dataset_train(ctx: ToolContext, name: str, epochs: int | None = None, 
     extra = {**r["extra"], **(settings or {})}
     res = await job_start(ctx, epochs, lora_rank, learning_rate, r["method"], extra, r["batch_size"])
     jid = res.metadata.get("job_id")
+    from ..recipes import used
+
+    used(ctx.project, ctx.session_id, "data", {"dataset": name, "examples": manifest.get("examples")})
     if jid:
         ctx.project.store.update("job", jid, {"dataset": name, "title": f"{r['method']} on {name}",
                                               "method": r["method"],

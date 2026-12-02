@@ -100,6 +100,25 @@ async def question_reply(request: web.Request):
     return ok(qs.reply(request.match_info["qid"], b.get("answers"), rejected=bool(b.get("reject"))))
 
 
+@routes.post("/api/session/{sid}/question/{qid}/key")
+async def question_key(request: web.Request):
+    """The answer to a key request: the key is stored (never in the question, the chat or the agent's view),
+    then the waiting step is told it is connected."""
+    from ..core import integrations
+
+    b = await body_of(request)
+    qs = project_of(request).services["questions"]
+    q = project_of(request).store.get("question", request.match_info["qid"])
+    secret = ((q or {}).get("questions") or [{}])[0].get("secret") if q else None
+    if not secret:
+        raise ApiError(404, "no key request here")
+    try:
+        integrations.connect(secret["service"], str(b.get("key") or ""))
+    except (KeyError, ValueError) as exc:
+        raise ApiError(400, str(exc)) from None
+    return ok(qs.reply(request.match_info["qid"], [["Added"]]))
+
+
 @routes.get("/api/question")
 async def questions(request: web.Request):
     return ok(project_of(request).services["questions"].pending(request.query.get("session")))
@@ -503,3 +522,13 @@ async def settings_set(request: web.Request):
     except trainfile.TrainfileError as exc:
         raise ApiError(400, str(exc)) from None
     return ok({"trainfile": str(path), "policy": p.info().get("policy")})
+
+
+@routes.get("/api/session/{sid}/recipes")
+async def chat_recipes(request: web.Request):
+    """The run's data recipe and training recipe: what the agent intends and what was actually used."""
+    from ..core import recipes
+
+    p = project_of(request)
+    p.session(request.match_info["sid"])
+    return ok(recipes.get(p, request.match_info["sid"]))

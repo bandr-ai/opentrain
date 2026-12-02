@@ -138,13 +138,23 @@ def _decision(d: Any) -> dict[str, Any] | None:
 @_locked
 def save(state: Path, *, kind: str, title: str, blocks: list[dict[str, Any]], summary: str = "",
          decision: dict[str, Any] | None = None, links: list[str] | None = None, id: str | None = None,
-         source: str = "agent", session_id: str | None = None) -> dict[str, Any]:
-    """Save a new artifact, or a new version of ``id``. Returns it."""
+         source: str = "agent", session_id: str | None = None, tab: str | None = None) -> dict[str, Any]:
+    """Save a new artifact, or a new version of ``id``. Returns it.
+
+    ``tab``: the chat tab the page belongs in (live, data, metrics, runs). A page with a tab shows inside
+    that tab, not as a tab of its own, and making the same kind again in the same chat and tab updates
+    it in place: one data page per run that keeps up, not a new page each time."""
     kind = (kind or "").strip()
     if not re.fullmatch(r"[a-z][a-z0-9_]{0,40}", kind):
         raise ArtifactError("kind is a short snake_case name (data_card, recipe_plan, run_page, ...)")
     if not title or not str(title).strip():
         raise ArtifactError("an artifact needs a title")
+    if tab is not None and tab not in TABS:
+        raise ArtifactError(f"tab is one of {', '.join(TABS)} (or leave it out for a page of its own)")
+    if tab and not id and session_id:
+        same = next((a for a in list_all(state) if a.get("session_id") == session_id and a.get("tab") == tab
+                     and a["kind"] == kind), None)
+        id = same["id"] if same else None
     aid = id or _new_id(state, kind)
     if not ID.match(aid):
         raise ArtifactError(f"bad artifact id {aid!r}")
@@ -164,10 +174,16 @@ def save(state: Path, *, kind: str, title: str, blocks: list[dict[str, Any]], su
            "blocks": check_blocks(blocks), "decision": _decision(decision), "links": links}
     if session_id:
         art["session_id"] = session_id
+    if tab or (prev or {}).get("tab"):
+        art["tab"] = tab or prev["tab"]
     if len(json.dumps(art, default=str)) > MAX_BYTES:
         raise ArtifactError("artifact too large (2 MB): clip samples or tables")
     write_json(_root(state) / aid / f"v{art['version']}.json", art)
     return art
+
+
+TABS = ("live", "data", "metrics", "runs")
+"""The chat's own tabs a page can live in."""
 
 
 def delete_for_session(state: Path, session_id: str) -> int:
@@ -224,7 +240,7 @@ def list_all(state: Path) -> list[dict[str, Any]]:
         a = latest(state, d.name)
         if a:
             out.append({k: a.get(k) for k in ("id", "kind", "title", "summary", "version", "created", "source",
-                                               "links", "session_id")} | {"decision": a.get("decision")})
+                                               "links", "session_id", "tab")} | {"decision": a.get("decision")})
     return sorted(out, key=lambda a: a["created"] or "", reverse=True)
 
 
