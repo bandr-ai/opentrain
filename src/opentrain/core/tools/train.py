@@ -599,6 +599,28 @@ def evaluate_in_process(state: Path, version: str, run_id: str | None, job: JobC
     return result
 
 
+def _next_after_score(state: Any, version: str, r: dict) -> str:
+    """What a score means for the next step: a trained version that does not beat the base is a failure to
+    research (after ruling out the setup), not a version to propose."""
+    if version == "base":
+        return "Next: train, then score the trained version on the same tasks."
+    try:
+        from ...web.api import version_scores
+
+        base = version_scores(state, "base")
+    except Exception:  # noqa: BLE001 - no base score is not an error here
+        base = {}
+    mine = {t["task_id"]: t["passed"] for t in r.get("per_task", [])}
+    both = [t for t in mine if t in base]
+    if not both:
+        return f"Next: score the base on the same tasks to compare, then eval_comparison {version}."
+    pa, pb = sum(1 for t in both if base[t]["passed"]), sum(1 for t in both if mine[t])
+    if pb > pa:
+        return f"Base {pa}/{len(both)} → {version} {pb}/{len(both)}. Next: eval_comparison, version_propose {version}."
+    return (f"Base {pa}/{len(both)} → {version} {pb}/{len(both)}: not better. Next: eval_comparison, rule out the "
+            "setup (attempt_show on failures), then skill research/after-failure before the next run.")
+
+
 def eval_request(ctx: ToolContext, version: str) -> ToolResult:
     srv = _server(ctx)
     state, run_id = ctx.project.state, srv.run.run_id
@@ -614,9 +636,9 @@ def eval_request(ctx: ToolContext, version: str) -> ToolResult:
 
     def summary(r: Any) -> str:
         failed = [t["task_id"] for t in r.get("per_task", []) if not t["passed"]]
-        return (f"{version}: {r.get('passed')}/{r.get('tasks')} held-out tasks passed, median "
-                f"{r.get('median_seconds')}s. Failed ids: {', '.join(failed[:20]) or 'none'}. "
-                f"Next: version_propose {version}.")
+        head = (f"{version}: {r.get('passed')}/{r.get('tasks')} held-out tasks passed, median "
+                f"{r.get('median_seconds')}s. Failed ids: {', '.join(failed[:20]) or 'none'}. ")
+        return head + _next_after_score(state, version, r)
 
     job = _jobs(ctx).start_local(ctx.session_id, "eval", f"score {version} on held-out", work,
                                  run_id=srv.run.run_id, summarize=summary)

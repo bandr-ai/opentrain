@@ -73,8 +73,8 @@ End with one line: base X% → yours Y% on N sealed tasks (your agent's record o
 and whether the gap is bigger than chance at this N. Show regressed tasks next to fixed ones.
 `version_propose` if they want it live; the gate decides.
 
-If it did not beat the base: say so plainly, read failed `attempt_show`s to see why, and say the idea
-for the next run before spending on it. One change per run: more tasks, more
+If it did not beat the base: say so plainly, then follow `research/after-failure` (it rules out a broken
+setup first, then brings back at most three ideas with their evidence; the person picks one). One change per run: more tasks, more
 keep-what-passes samples, the themes-only data, or a bigger student.
 
 ## Never
