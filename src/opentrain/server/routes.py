@@ -398,3 +398,66 @@ async def plans(request: web.Request):
 
     p = project_of(request)
     return ok({rec["session_id"]: show(p, rec["session_id"]) for rec in p.store.find("plan")})
+
+
+# ------------------------------------------------------------------ a chat's Data, Metrics and Runs tabs
+
+
+@routes.get("/api/session/{sid}/data")
+async def chat_data(request: web.Request):
+    from .. import views
+
+    p = project_of(request)
+    p.session(request.match_info["sid"])
+    return ok(await asyncio.to_thread(views.data, p, request.match_info["sid"]))
+
+
+@routes.get("/api/session/{sid}/data/rows")
+async def chat_rows(request: web.Request):
+    from .. import views
+
+    p = project_of(request)
+    p.session(request.match_info["sid"])
+    off, lim = int(request.query.get("offset", 0)), min(200, int(request.query.get("limit", 50)))
+    return ok(await asyncio.to_thread(views.training_rows, p, request.match_info["sid"], off, lim))
+
+
+@routes.get("/api/session/{sid}/data/rows/{i}")
+async def chat_row(request: web.Request):
+    from .. import views
+
+    p = project_of(request)
+    p.session(request.match_info["sid"])
+    try:
+        return ok(await asyncio.to_thread(views.training_row, p, request.match_info["sid"], int(request.match_info["i"])))
+    except (KeyError, ValueError, OSError) as exc:
+        raise ApiError(404, str(exc)) from None
+
+
+@routes.get("/api/task/{tid}")
+async def task_detail(request: web.Request):
+    from .. import views
+
+    p = project_of(request)
+    try:
+        return ok(await asyncio.to_thread(views.task, p.state, request.match_info["tid"]))
+    except PermissionError as exc:
+        raise ApiError(403, str(exc)) from None
+    except (KeyError, ValueError) as exc:
+        raise ApiError(404, str(exc)) from None
+
+
+@routes.get("/api/metrics")
+async def metrics(request: web.Request):
+    from .. import views
+
+    return ok(await asyncio.to_thread(views.metrics, project_of(request)))
+
+
+@routes.get("/api/session/{sid}/runs")
+async def chat_runs(request: web.Request):
+    from .. import views
+
+    p = project_of(request)
+    p.session(request.match_info["sid"])
+    return ok(await asyncio.to_thread(views.runs, p, request.match_info["sid"]))
