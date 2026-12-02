@@ -205,6 +205,6 @@ def test_an_outside_agent_picks_the_trainer_and_model(live):
     r = c.post("/api/outside/call", {"name": "trainer_set", "input": {"trainer": "modal", "base_model": "Qwen/Qwen3.5-4B"}})
     assert not r["is_error"], r["output"]
     text = (live.proj / "Trainfile").read_text()
-    assert "trainer      modal" in text and "base model   Qwen/Qwen3.5-4B" in text and "budget" in text
+    assert "trainer         modal" in text and "base model      Qwen/Qwen3.5-4B" in text and "budget" in text
     r = c.post("/api/outside/call", {"name": "trainer_set", "input": {"trainer": "fake"}})
     assert r["is_error"]

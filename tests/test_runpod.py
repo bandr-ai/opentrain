@@ -155,7 +155,7 @@ def test_a_new_project_trains_where_it_can(monkeypatch, tmp_path):
     monkeypatch.setattr(modal_backend, "configured", lambda: (True, "token"))
     monkeypatch.setattr("opentrain.backends.missing_modules", lambda *m: [])
     assert trainfile.for_project(tmp_path).trainer == "modal"
-    assert "trainer      modal" in trainfile.default_text()
+    assert "trainer         modal" in trainfile.default_text()
     (tmp_path / "Trainfile").write_text(trainfile.DEFAULT)
     assert trainfile.for_project(tmp_path).trainer == "tinker"  # a written Trainfile is the user's choice
 

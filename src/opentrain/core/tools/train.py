@@ -167,16 +167,12 @@ def init(ctx: ToolContext, goal: str = "better than the current model on my held
     path = ctx.project.directory / "Trainfile"
     if path.exists():
         raise ToolError("a Trainfile already exists; edit it instead")
-    text = trainfile.default_text()
-    for key, val in (("goal", goal), ("budget", f"{budget}, model tokens and compute together"),
-                     ("trainer", trainer), ("base model", base_model), ("heldout", heldout)):
-        lines = text.splitlines()
-        if any(ln.split("  ")[0].strip() == key for ln in lines):
-            text = "\n".join(f"{key:<12} {val}" if ln.split("  ")[0].strip() == key else ln for ln in lines) + "\n"
-        else:
-            text = text.rstrip("\n") + f"\n{key:<12} {val}\n"
-    trainfile.parse(text)  # refuse anything the server would not accept
-    path.write_text(text)
+    try:  # written in the explained layout; anything the server would not accept is refused
+        trainfile.set_values(ctx.project.directory, {"goal": goal, "budget": budget, "trainer": trainer,
+                                                     "base model": base_model, "heldout": heldout})
+    except trainfile.TrainfileError as exc:
+        raise ToolError(str(exc)) from None
+    text = path.read_text()
     return ToolResult(f"Wrote {path}:\n\n{text}", title="Trainfile")
 
 

@@ -43,7 +43,7 @@ def test_trainer_and_base_model_edit_the_trainfile(live):
     out = c.post("/api/trainer", {"trainer": "local", "base_model": "Qwen/Qwen3-0.6B"})
     assert out["policy"]["trainer"] == "local" and out["policy"]["base_model"] == "Qwen/Qwen3-0.6B"
     text = (live.proj / "Trainfile").read_text()
-    assert text.startswith("# Trainfile") and "trainer      local" in text
+    assert text.startswith("# What OpenTrain may do") and "trainer         local" in text
     with pytest.raises(ClientError):
         c.post("/api/trainer", {"trainer": "nope"})
 
@@ -53,7 +53,7 @@ def test_set_value_keeps_comments(tmp_path):
     trainfile.set_value(tmp_path, "goal", "cost")
     trainfile.set_value(tmp_path, "heldout", "20%")
     text = (tmp_path / "Trainfile").read_text()
-    assert text.splitlines()[0] == "# mine" and "goal         cost" in text and "heldout      20%" in text
+    assert text.splitlines()[0] == "# mine" and "goal            cost" in text and "sealed          20%" in text
     tf = trainfile.for_project(tmp_path)
     assert tf.goal == "cost" and tf.heldout_fraction == 0.2
     with pytest.raises(trainfile.TrainfileError):
