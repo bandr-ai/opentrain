@@ -62,6 +62,8 @@ def test_a_message_typed_in_the_chat_answers_the_open_decision_on_its_pages(tmp_
            "approves": {"needs": ["spend"], "cost_usd": 5}}
     mine = art.save(state, kind="run_plan", title="Plan", blocks=blocks, session_id="ses_a", decision=ask)
     theirs = art.save(state, kind="run_plan", title="Plan", blocks=blocks, session_id="ses_b", decision=ask)
+    assert art.answer_in_words(state, "ses_a", "how's it going?") == []  # a question answers nothing
+    assert art.answer_in_words(state, "ses_a", "what is running") == []
     assert art.answer_in_words(state, "ses_a", "not until the key works") == [mine["id"]]
     d = art.get(state, mine["id"])["decision"]
     assert d["chosen"] == art.IN_WORDS and d["note"] == "not until the key works"

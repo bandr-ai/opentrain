@@ -79,3 +79,14 @@ def test_a_trained_version_that_does_not_beat_the_base_points_to_research(monkey
     better = {"per_task": [{"task_id": "t1", "passed": True}, {"task_id": "t2", "passed": True},
                            {"task_id": "t3", "passed": False}]}
     assert "version_propose v1" in train._next_after_score(None, "v1", better)
+
+
+def test_a_query_that_repeats_a_sealed_task_is_caught_and_an_endpoint_error_keeps_only_its_head():
+    from opentrain.evaluator import _endpoint_said
+
+    sealed = ["Please fix the flaky retry in the payments webhook handler so it stops double charging"]
+    assert R.leaks(["fix the flaky retry in the payments webhook handler"], sealed)
+    assert not R.leaks(["rejection sampling fine-tuning coding agents"], sealed)
+    said = _endpoint_said('HTTP 400: prompt "' + "the sealed task text " * 4 + '" is too long\ntrace')
+    assert said == 'HTTP 400: prompt "…" is too long'
+    assert _endpoint_said('HTTP 401: {"error": "X-Api-Key token is empty"}') == 'HTTP 401: {"error": "X-Api-Key token is empty"}'

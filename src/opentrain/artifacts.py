@@ -276,17 +276,27 @@ def answer_in_words(state: Path, session_id: str, text: str) -> list[str]:
     """A message typed in the chat while this chat's pages wait on a decision is the answer to them: close
     each as answered in their words (no option, so nothing is approved), so none stays open as a question
     nobody can answer any more."""
-    closed = []
-    for a in list_all(state):
-        d = a.get("decision") or {}
-        if a.get("session_id") != session_id or not d or d.get("chosen"):
-            continue
-        try:
-            decide(state, a["id"], "", text)
-            closed.append(a["id"])
-        except ArtifactError:
-            pass
-    return closed
+    if _a_question(text):  # "how's it going?" asks something; it answers nothing
+        return []
+    open_ = [a for a in list_all(state) if a.get("session_id") == session_id
+             and (a.get("decision") or {}) and not a["decision"].get("chosen")]
+    if not open_:
+        return []
+    newest = max(open_, key=lambda a: (a.get("created") or "", a["id"]))
+    try:
+        decide(state, newest["id"], "", text)  # the page on screen now; older ones stay for the agent to settle
+    except ArtifactError:
+        return []
+    return [newest["id"]]
+
+
+_ASKS = re.compile(r"^\s*(how|what|why|when|where|which|who|is|are|was|were|can|could|did|does|do|will|any|status)\b",
+                   re.I)
+
+
+def _a_question(text: str) -> bool:
+    t = (text or "").strip()
+    return not t or t.endswith("?") or bool(_ASKS.match(t))
 
 
 def approval(art: dict[str, Any]) -> dict[str, Any] | None:

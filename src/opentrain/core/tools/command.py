@@ -90,11 +90,18 @@ class _Progress:
             self.job.progress(None, f"{n} written")
 
 
-def _tail_file(path: Path, pos: int, job: JobContext, prog: _Progress) -> int:
+def _tail_file(path: Path, pos: int, job: JobContext, prog: _Progress, project: Any = None) -> int:
+    """New lines of a log file. Resolved again on every read (a symlink may change), never a sealed file,
+    only a regular file, and at most 1 MB per read."""
+    from .paths import sealed
+
     try:
-        with open(path, errors="replace") as f:
+        real = path.resolve()
+        if (project is not None and sealed(project, real)) or not real.is_file():
+            return pos
+        with open(real, errors="replace") as f:
             f.seek(pos)
-            for line in f:
+            for line in f.readlines(1 << 20):
                 job.log(line.rstrip("\n"))
                 prog.line(line)
             return f.tell()
@@ -122,6 +129,7 @@ def job_command(ctx: ToolContext, title: str, command: str | None = None, workdi
                 attach_pid: int | None = None, log_path: str | None = None, cancel_command: str | None = None,
                 kind: str = "command") -> ToolResult:
     from .general import resolve
+    from .paths import guard
     from .train import _jobs, _plan_link, _plan_step, _started
 
     if bool(command) == bool(attach_pid):
@@ -131,10 +139,16 @@ def job_command(ctx: ToolContext, title: str, command: str | None = None, workdi
         raise ToolError(f"no such directory: {workdir}")
     if command and any(f"{ctx.project.state.name}/{s}" in command for s in ("heldout", "opentrain.db")):
         raise ToolError("held-out tasks and the run record are sealed; use the train tools")
+    log_file = (cwd / log_path) if log_path else None
+    if log_file is not None:
+        guard(ctx.project, log_file)
+    if usd_per_hour and not cost_usd:
+        raise ToolError("a job billed by the hour needs cost_usd too: the most it may spend. It is reserved "
+                        "from the budget, and the job is stopped when the meter reaches it")
+    _Progress(None, cwd, progress_regex, None, None)  # a bad regex fails here, before any money is reserved
     paid = bool((cost_usd or 0) > 0 or (usd_per_hour or 0) > 0)
     step = _plan_step(ctx, "command") if paid else None
     ledger, rid = _budget(ctx, cost_usd, title)
-    log_file = (cwd / log_path) if log_path else None
     source = cost_source or ("estimate" if paid else None)
 
     def work(job: JobContext) -> Any:
@@ -144,9 +158,29 @@ def job_command(ctx: ToolContext, title: str, command: str | None = None, workdi
                  estimate_usd=cost_usd)
         stop_meter = job.meter(usd_per_hour / 3600) if usd_per_hour else (lambda: None)
         t0, code, pos = time.time(), None, 0
+
+        def _cancel(pid: int, group: bool) -> None:
+            try:
+                if cancel_command:
+                    from ..sandbox import wrap
+
+                    subprocess.run(wrap(["bash", "-lc", cancel_command]), cwd=str(cwd), timeout=120,
+                                   capture_output=True)
+            except (OSError, subprocess.SubprocessError) as exc:
+                job.log(f"cancel_command failed ({exc}); stopping the processes")
+            finally:
+                _stop(pid, group)
+
+        def _ceiling() -> None:
+            """An hourly job stops at its reserved ceiling: the budget never runs past what was reserved."""
+            if usd_per_hour and cost_usd and usd_per_hour * (time.time() - t0) / 3600 >= cost_usd:
+                job.log(f"reached its ceiling of ${cost_usd:.2f}; stopping")
+                job.cancel_event.set()
         try:
             if command:
-                proc = subprocess.Popen(["bash", "-lc", command], cwd=str(cwd), stdout=subprocess.PIPE,
+                from ..sandbox import wrap
+
+                proc = subprocess.Popen(wrap(["bash", "-lc", command]), cwd=str(cwd), stdout=subprocess.PIPE,
                                         stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, start_new_session=True,
                                         env={**os.environ, "OPENTRAIN_AGENT": ctx.agent.name, "OPENTRAIN_JOB": job.job_id})
                 job.note(pid=proc.pid)
@@ -160,15 +194,14 @@ def job_command(ctx: ToolContext, title: str, command: str | None = None, workdi
 
                 reader = threading.Thread(target=pump, daemon=True)
                 reader.start()
-                while proc.poll() is None:
+                # the shell may exit while workers it started still run: follow the whole group
+                while proc.poll() is None or _alive(proc.pid, True):
                     if job.cancel_event.is_set():
-                        if cancel_command:
-                            subprocess.run(["bash", "-lc", cancel_command], cwd=str(cwd), timeout=120,
-                                           capture_output=True)
-                        _stop(proc.pid, True)
+                        _cancel(proc.pid, True)
                         raise JobCancelled()
+                    _ceiling()
                     if log_file:
-                        pos = _tail_file(log_file, pos, job, prog)
+                        pos = _tail_file(log_file, pos, job, prog, ctx.project)
                     prog.tick()
                     time.sleep(1)
                 reader.join(timeout=5)
@@ -182,21 +215,20 @@ def job_command(ctx: ToolContext, title: str, command: str | None = None, workdi
                 job.log(f"following process {attach_pid}{' and its group' if group else ''}")
                 while _alive(attach_pid, group):
                     if job.cancel_event.is_set():
-                        if cancel_command:
-                            subprocess.run(["bash", "-lc", cancel_command], cwd=str(cwd), timeout=120,
-                                           capture_output=True)
-                        _stop(attach_pid, group)
+                        _cancel(attach_pid, group)
                         raise JobCancelled()
+                    _ceiling()
                     if log_file:
-                        pos = _tail_file(log_file, pos, job, prog)
+                        pos = _tail_file(log_file, pos, job, prog, ctx.project)
                     prog.tick()
                     time.sleep(2)
             if log_file:
-                _tail_file(log_file, pos, job, prog)
+                _tail_file(log_file, pos, job, prog, ctx.project)
             prog.tick()
         finally:
             stop_meter()
-            spent = round(usd_per_hour * (time.time() - t0) / 3600, 4) if usd_per_hour else (cost_usd or 0.0)
+            spent = (round(min(usd_per_hour * (time.time() - t0) / 3600, cost_usd or float("inf")), 4)
+                     if usd_per_hour else (cost_usd or 0.0))
             if spent:
                 job.cost(spent, source or "estimate")
             if ledger is not None and rid:
@@ -210,7 +242,12 @@ def job_command(ctx: ToolContext, title: str, command: str | None = None, workdi
         return (f"Exit code {r.get('exit')}" if r.get("exit") is not None else "The process ended") + \
             f" after {r['seconds']:.0f}s. Last log lines:\n" + "\n".join(tail)
 
-    job = _jobs(ctx).start_local(ctx.session_id, kind or "command", title[:120], work, summarize=summary)
+    try:
+        job = _jobs(ctx).start_local(ctx.session_id, kind or "command", title[:120], work, summarize=summary)
+    except Exception:
+        if ledger is not None and rid:
+            ledger.release(rid)
+        raise
     if step:
         _plan_link(ctx, step, job)
     return _started(job, title[:80])
@@ -239,10 +276,10 @@ def follow_leftovers(ctx: ToolContext, pgid: int, command: str, cwd: Path) -> st
                 _stop(pgid, True)
                 raise JobCancelled()
             if log_path:
-                pos = _tail_file(cwd / log_path, pos, job, prog)
+                pos = _tail_file(cwd / log_path, pos, job, prog, ctx.project)
             time.sleep(2)
         if log_path:
-            _tail_file(cwd / log_path, pos, job, prog)
+            _tail_file(cwd / log_path, pos, job, prog, ctx.project)
         return {"exit": None, "seconds": round(time.time() - t0, 1)}
 
     def summary(r: Any) -> str:
