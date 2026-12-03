@@ -53,8 +53,9 @@ async def wait(request: web.Request):
 @routes.get("/api/session/{sid}/tools")
 async def session_tools(request: web.Request):
     p = project_of(request)
-    agent = p.services["agents"].get(p.session(request.match_info["sid"]).get("agent"))
-    return ok([t.spec() for t in p.services["runner"].tools_for(agent)])
+    sid = request.match_info["sid"]
+    agent = p.services["agents"].get(p.session(sid).get("agent"))
+    return ok([t.spec() for t in p.services["runner"].tools_for(agent, sid)])
 
 
 @routes.post("/api/session/{sid}/tool-call")

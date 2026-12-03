@@ -138,11 +138,19 @@ class Registry:
             raise ToolError(f"unknown tool {name!r}")
         return self.tools[name]
 
-    def for_agent(self, agent: Any, perms: Any = None) -> list[Tool]:
-        """Tools this agent may see: any whose whole action is denied to it is hidden."""
+    def for_agent(self, agent: Any, perms: Any = None, packs: set[str] | None = None) -> list[Tool]:
+        """Tools this agent may see: any whose whole action is denied to it is hidden. With ``packs`` (the main
+        agent's chat), only the core tools and the loaded packs' tools; tools from MCP servers always show."""
+        from .tools import CORE, PACKS, pack_of
+
+        visible = None
+        if packs is not None:
+            visible = set(CORE).union(*(PACKS[p] for p in packs if p in PACKS))
         out = []
         for t in self.tools.values():
             if perms is not None and perms.hidden(agent, t.name):
                 continue
+            if visible is not None and t.name not in visible and pack_of(t.name) not in (None, "other"):
+                continue  # a pack's tool whose skill this chat has not loaded (custom and MCP tools always show)
             out.append(t)
         return sorted(out, key=lambda t: (t.group != "general", t.name))

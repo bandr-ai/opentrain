@@ -83,3 +83,26 @@ def test_the_coding_playbook_never_runs_claude_by_default():
     assert inspect.signature(RunService.t_sample_run).parameters["teacher"].default == "base"
     body = (ROOT / "skills/goal-coding/SKILL.md").read_text()
     assert "teacher frontier" not in body and "Never run Claude or Codex on the tasks" in body
+
+
+def test_the_main_agent_starts_small_and_a_skill_brings_its_tools():
+    from opentrain.core.skills import Skills
+    from opentrain.core.tool import Registry
+    from opentrain.core.tools import CORE, PACKS
+
+    reg = Registry()
+    reg.add(*_tools())
+
+    class Agent:
+        name = "train"
+
+    start = {t.name for t in reg.for_agent(Agent(), None, set())}
+    assert start == set(CORE) and "tasks_mine" not in start and "dataset_import" not in start
+    coding = Skills().get("goal/coding")
+    assert set(coding.tools) == {"coding", "train"}
+    after = {t.name for t in reg.for_agent(Agent(), None, set(coding.tools))}
+    assert {"tasks_mine", "tasks_generate", "sample_run", "eval_request", "data_build"} <= after
+    assert not after & PACKS["data"]  # the dataset tools wait for a data skill
+    assert len({t.name for t in reg.for_agent(Agent(), None, None)}) == len(_tools())  # no packs: everything
+    for name, sk in Skills().all().items():
+        assert set(sk.tools) <= set(PACKS), (name, sk.tools)

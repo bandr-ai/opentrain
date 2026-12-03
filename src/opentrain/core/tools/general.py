@@ -297,9 +297,16 @@ async def _question(ctx: ToolContext, questions: list[dict[str, Any]]) -> ToolRe
 
 def _skill(ctx: ToolContext, name: str) -> ToolResult:
     from ..skills import Skills
+    from . import PACKS, add_packs
 
     sk = Skills(ctx.project.directory).get(name)
-    return ToolResult(f"# Skill {sk.name}\n(from {sk.path})\n\n{sk.body}", title=sk.name)
+    note = ""
+    if sk.tools and ctx.session_id:
+        new = add_packs(ctx.project, ctx.session_id, sk.tools)
+        if new:
+            names = sorted(n for p in new for n in PACKS[p])
+            note = f"\n\nTools now available ({', '.join(new)}): {', '.join(names)}."
+    return ToolResult(f"# Skill {sk.name}\n(from {sk.path})\n\n{sk.body}{note}", title=sk.name)
 
 
 async def _subagent(ctx: ToolContext, agent: str, prompt: str, description: str = "",
@@ -438,8 +445,9 @@ def tools() -> list[Tool]:
                                                           "ship"]},
                      "dataset": {"type": "string"}}, ["title"]),
              propose_tool, title=lambda a: a["title"]),
-        Tool("skill", "Load a playbook (skill) by name, e.g. goal/coding, goal/efficient, data/diagnose, "
-             "data/tasks, data/find, train/env. Read it before running that playbook.",
+        Tool("skill", "Load a playbook (skill) by name, e.g. goal/coding, data/mine, data/find, data/tasks, "
+             "train/sft or research/after-failure, and read it before running that playbook: loading it also brings the "
+             "tools it needs (coding, training, data or research tools are not visible until a skill brings them).",
              schema({"name": {"type": "string"}}, ["name"]), _skill, title=lambda a: a["name"]),
         Tool("subagent", "Hand a self-contained job to a subagent (data: mine and repair tasks; monitor: watch jobs). "
              "It runs in its own session and returns its final report. Pass session_id to follow up.",

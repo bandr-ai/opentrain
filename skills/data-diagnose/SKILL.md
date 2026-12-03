@@ -1,6 +1,7 @@
 ---
 name: data/diagnose
 description: Name what goes wrong in the person's coding-agent traces, in their words, and sort what training can fix from what a rule fixes. A looped prompt over the moments the import flagged.
+tools: coding
 ---
 
 # data/diagnose

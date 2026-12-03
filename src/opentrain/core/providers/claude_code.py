@@ -74,7 +74,7 @@ class ClaudeCodeProvider:
         claude_session = meta.get("claude_session")
         seen = set(meta.get("claude_seen") or [])
         prompt, ids = self._prompt(runner, sid, seen)
-        tools = runner.tools_for(agent)
+        tools = runner.tools_for(agent)  # every tool the agent may use; the bridge lists what is visible now
         allowed = ",".join(f"mcp__{SERVER_NAME}__{t.name}" for t in tools)
         argv = [shutil.which("claude") or "claude", "-p", prompt, "--output-format", "stream-json", "--verbose",
                 "--include-partial-messages", "--tools", "", "--mcp-config", self._mcp_config(runner, sid, agent),

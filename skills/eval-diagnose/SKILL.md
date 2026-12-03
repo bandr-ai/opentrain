@@ -1,6 +1,7 @@
 ---
 name: eval/diagnose
 description: Find which held-out tasks flipped between two versions, so a regression is understood before the next run.
+tools: train
 ---
 
 # eval/diagnose

@@ -1,6 +1,7 @@
 ---
 name: goal/coding
 description: The playbook for "make my own coding model", "train on my coding", "build my own Claude Code", "Hack Hour", "my agent keeps doing X". Mine verified tasks from the person's own sessions and commits, score the base Qwen on the sealed ones, train it on their history, score it again on the same tasks, report.
+tools: coding, train
 ---
 
 # goal/coding

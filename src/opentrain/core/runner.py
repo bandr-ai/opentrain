@@ -334,9 +334,9 @@ class Runner:
     async def _step_loop(self, turn: Turn, provider: Any, agent: Any, ref: str) -> None:
         sid = turn.session_id
         model = _model_info(ref)
-        tools = self.tools_for(agent)
         steps = 0
         while True:
+            tools = self.tools_for(agent, sid)  # a skill loaded last step brings its tools into this one
             steps += 1
             if steps > 1:
                 steer = self._pending(sid, "steer")
@@ -452,8 +452,15 @@ class Runner:
 
     # ------------------------------------------------------------------ tools
 
-    def tools_for(self, agent: Any) -> list[Any]:
-        return self.project.services["tools"].for_agent(agent, self.project.services.get("permissions"))
+    def tools_for(self, agent: Any, sid: str | None = None) -> list[Any]:
+        """The tools this turn offers. The main agent in a chat sees the core tools plus the packs its skills
+        brought (``core.tools.PACKS``); subagents and outside agents see everything their permissions allow."""
+        packs = None
+        if sid and getattr(agent, "name", "") == "train":
+            from .tools import session_packs
+
+            packs = session_packs(self.project, sid)
+        return self.project.services["tools"].for_agent(agent, self.project.services.get("permissions"), packs)
 
     async def _run_calls(self, turn: Turn, agent: Any, calls: list[llm.ToolCall]) -> None:
         parts = [self._tool_part(turn, c.name, c.input, c.id) for c in calls]

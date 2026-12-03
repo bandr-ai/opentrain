@@ -1,6 +1,7 @@
 ---
 name: research/after-failure
 description: When a phase ends short of its goal (the trained model does not beat the base, a round adds nothing, a curve stalls), find out what others did about the same failure and bring back at most three ideas worth a run, each with its evidence and cost. The person picks one.
+tools: research, train
 ---
 
 # research/after-failure

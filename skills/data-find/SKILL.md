@@ -1,6 +1,7 @@
 ---
 name: data/find
 description: The user names a model and a use case but has no data. Search Hugging Face and Kaggle, shortlist, peek, import, triage, and settle on training and evaluation data.
+tools: data
 ---
 
 # data/find

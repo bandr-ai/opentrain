@@ -1,6 +1,7 @@
 ---
 name: train/sft
 description: Fine-tune a small LoRA adapter on the chosen attempts with the Trainfile's backend. The training half of goal/coding.
+tools: train
 ---
 
 # train/sft

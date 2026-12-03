@@ -28,6 +28,8 @@ class Skill:
     body: str
     path: str
     source: str
+    tools: tuple[str, ...] = ()
+    """Tool packs this skill brings (``tools: coding, train`` in its front matter): loading it makes them visible."""
 
     def public(self) -> dict:
         return {"name": self.name, "description": self.description, "path": self.path, "source": self.source}
@@ -55,7 +57,9 @@ class Skills:
                 except Exception:  # noqa: BLE001 - a broken skill file is skipped, the rest still load
                     continue
                 name = meta.get("name") or f.parent.name.replace("-", "/", 1)
-                out[name] = Skill(name, meta.get("description") or "", body, str(f), source)
+                packs = meta.get("tools") or ()
+                packs = tuple(p.strip() for p in (packs.split(",") if isinstance(packs, str) else packs) if p.strip())
+                out[name] = Skill(name, meta.get("description") or "", body, str(f), source, packs)
         return out
 
     def get(self, name: str) -> Skill:

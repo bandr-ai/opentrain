@@ -1,6 +1,7 @@
 ---
 name: data/mine
 description: How coding tasks are mined from the person's sessions, proved (certified) and sealed, and what to do with the mining report. Read before repairing tasks, when the yield is low, or when tasks_lint reports broken verifiers.
+tools: coding
 ---
 
 # data/mine

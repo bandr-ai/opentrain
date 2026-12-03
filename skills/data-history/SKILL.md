@@ -1,6 +1,7 @@
 ---
 name: data/history
 description: Verified coding tasks from the repos' own commit history, when sessions alone yield too few. Each commit that changed code and its tests becomes a task, rewritten into the request a person would have typed.
+tools: coding
 ---
 
 # data/history

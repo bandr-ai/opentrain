@@ -1,6 +1,7 @@
 ---
 name: train/env
 description: RL and rejection sampling need a reward that runs in the training loop. When the dataset has none, ask the user for their environment, wrap it as reward.py, prove it on controls, or fall back to a checkable grader or to SFT/OPD.
+tools: data, train
 ---
 
 # train/env

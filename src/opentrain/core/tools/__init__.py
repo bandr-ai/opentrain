@@ -6,6 +6,63 @@ from __future__ import annotations
 
 from typing import Any
 
+# What the main agent always sees: talking, files, the plan and jobs, status and pages. Everything else
+# arrives with the skill that needs it (a skill's ``tools:`` names packs), so a turn starts small.
+CORE = frozenset({
+    "shell", "read", "write", "edit", "glob", "grep", "todo", "question", "key_request", "propose", "skill",
+    "subagent", "webfetch", "status", "init", "goal_set", "plan_set", "plan_show", "jobs", "job_status",
+    "job_wait", "job_logs", "job_stop", "artifact_make", "artifacts", "artifact_show",
+})
+PACKS: dict[str, frozenset[str]] = {
+    # the person's coding agents: traces, tasks from sessions, commits and generated bugs, attempts with pi
+    "coding": frozenset({"traces_scan", "traces_import", "traces", "trace_show", "moments", "themes", "themes_set",
+                         "themes_choose", "tasks_mine", "tasks_from_history", "tasks_generate", "tasks_prove",
+                         "tasks_list", "task_show", "task_add", "tasks_lint", "tasks_rewrite", "sample_run",
+                         "attempt_show", "coding_data_import", "hack_tracks", "students"}),
+    # training, scoring and shipping, on any data
+    "train": frozenset({"data_build", "recipe_set", "train_estimate", "job_start", "job_command", "trainer_set",
+                        "backends", "eval_request", "eval_comparison", "version_propose", "versions", "version_use",
+                        "record_query", "export", "data_card", "run_doctor"}),
+    # any other data: find, import, grade, evaluate, train, gate
+    "data": frozenset({"dataset_search", "dataset_peek", "dataset_import", "dataset_add", "dataset_edit",
+                       "dataset_label", "dataset_show", "datasets", "dataset_recipe", "dataset_grade", "dataset_eval",
+                       "evals", "dataset_train", "dataset_promote", "model_try"}),
+    # papers and practice, when a run falls short
+    "research": frozenset({"research_search", "paper_read"}),
+}
+
+
+def session_packs(project: Any, sid: str | None) -> set[str]:
+    """Packs this chat has loaded (kept on its root session, so subsessions and later turns see them)."""
+    if not sid:
+        return set()
+    try:
+        from ..plan import root_session
+
+        meta = (project.session(root_session(project, sid)) or {}).get("metadata") or {}
+    except (KeyError, ValueError):
+        return set()
+    return set(meta.get("packs") or [])
+
+
+def add_packs(project: Any, sid: str, packs: list[str] | tuple[str, ...]) -> list[str]:
+    """Make ``packs`` visible in this chat from now on; return the ones that were new."""
+    from ..plan import root_session
+
+    new = [p for p in packs if p in PACKS and p not in session_packs(project, sid)]
+    if new:
+        root = root_session(project, sid)
+        meta = dict((project.session(root) or {}).get("metadata") or {})
+        meta["packs"] = sorted({*meta.get("packs", []), *new})
+        project.store.update("session", root, {"metadata": meta})
+    return new
+
+
+def pack_of(tool: str) -> str | None:
+    if tool in CORE:
+        return None
+    return next((p for p, names in PACKS.items() if tool in names), "other")
+
 
 def register_all(project: Any) -> None:
     from . import artifacts, coding, data, general, research, train
