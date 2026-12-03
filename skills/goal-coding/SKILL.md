@@ -1,91 +1,109 @@
 ---
 name: goal/coding
-description: The playbook for "make my own coding model", "train on my coding", "build my own Claude Code", "Hack Hour", "my agent keeps doing X". Mine verified tasks from the person's own sessions and commits, score the base Qwen on the sealed ones, train it on their history, score it again on the same tasks, report.
+description: The playbook for "make my own coding model", "train on my coding", "build my own Claude Code", "Hack Hour", "my agent keeps doing X". Verified tasks from the person's sessions, commits and generated bugs; the base student scored by pi in each task's container on the sealed ones; trained on their history; scored again on the same tasks; reported with an interval.
 tools: coding, train
 ---
 
 # goal/coding
 
-The arc is the product: **tasks from their own work → the base model on the sealed tasks (low) → train
-on their history → the same sealed tasks again (higher)**. Every number comes from real tests on tasks
-from their own sessions and commits. Decide everything that is not theirs and keep going; say where you
-are in a line. Their one stop is the plan (step 4).
+The arc is the product: **tasks from their own work → the base student on the sealed tasks → train →
+the same sealed tasks again**, every number from their own tests. This is the coding playbook on top of
+skill train/post-train (the method: the ladder, settings, how to read a result). Load that too and
+`read` its references when a step below needs them.
 
-**Never run Claude or Codex on the tasks** unless the person asked for that in their own words. It costs
-no dollars but eats their Claude plan's limits, and it is not needed: their history already is the
-frontier at work (step 1 gives its number).
+Decide everything that is not theirs and keep going; say where you are in a line. Their one stop is the
+plan (step 4).
+
+**Never run Claude or Codex on the tasks** unless the person asked for that in their own words: it eats
+their Claude plan's limits, and it is not needed. Their history already is the frontier at work.
+
+## What runs where
+
+- **The agent is pi.** Every attempt, every score and every training example uses pi's exact tools and
+  request format, so the student is trained in the harness it will run in.
+- **Each task is a container** (Harbor): the repo at the task's start, its toolchain and dependencies,
+  its tests as the verifier. `sample_run` and `eval_request` take `where`: auto (Docker here when
+  available), or a cloud environment (modal, daytona, e2b, runloop) for many attempts at once.
+- **The sealed set is real work only**: the newest ~30% of each repo's tasks mined from sessions and
+  commits. Generated and judged tasks are training only. You never read sealed tasks.
 
 ## 1. Read the history (free, local)
-`status` (no Trainfile → `init`). `traces_scan`, then `traces_import`: one line with sessions, how many
-changed code, in how many repos. Its result also gives **how their agent did on this work, from their
-history** (requests that ended well, of those with a known end). That is the frontier reference for every
-comparison later: call it exactly that, never a measured score. If almost nothing changed code, say so:
-the repos' commits (step 2) carry the work.
 
-## 2. Mine tasks (free, local)
-`tasks_from_history` (every repo their sessions worked in; commits that changed code and tests, answer at
-most 100 lines) and `tasks_mine` (`include_repairable=true`, sessions that ended in a commit with tests),
-as jobs, one after the other. The tests decide every task: the reference passes, doing nothing fails (how, and what each skip reason means: `data/mine`).
-Judged tasks (no tests) are training only, never sealed. The sealed set is the newest ~30% of each
-repo's tasks. Do not pass `rewrite: true` unless they agreed to send commit diffs to Claude.
-One line: tasks per repo, how many sealed. Under ~15 sealed tasks the score is a rough read: mine more
-(`limit` higher, `max_lines` 150) before carrying on.
+`status` (no Trainfile → `init`). `traces_scan`, then `traces_import` (every coding agent on the
+machine). One line: sessions, how many changed code, in how many repos. Its result gives **how their
+agent did on this work, from their history**: the frontier reference for every later comparison; call
+it exactly that, never a measured score.
 
-Then volume: `tasks_generate` on each repo with tests (Python today) breaks functions its tests cover and
-keeps the bugs the tests catch, up to `limit` (100 is a good start). Free, local, training only. Then
-`tasks_prove` (`where` docker, or the person's cloud) checks every task builds and proves in its own
-container, so it scores the same wherever attempts run.
+## 2. Tasks: real ones to seal, generated ones for volume (free, local)
 
-Each attempt runs in a copy of the repo at the task's start with no git history, its own venv /
-node_modules linked in, on this machine as the person (say so if they ask how isolated it is).
+- `tasks_from_history` and `tasks_mine` (`include_repairable` true), as jobs, one after the other. The
+  tests decide every task (reference passes, doing nothing fails; skip reasons: skill data/mine). Do not
+  pass `rewrite` unless they agreed to send commit diffs to Claude.
+- One line: tasks per repo, how many sealed. Under ~15 sealed tasks no result can be told from luck:
+  raise `limit` and `max_lines` (150) and mine again before going on.
+- `tasks_generate` on each repo with tests (Python, pytest today), `limit` 100 to start: bugs its own
+  tests catch, in their code. This is the volume the ladder needs (hundreds of verified training
+  tasks); SWE-smith and R2E-Gym found such synthetic tasks train about as well as real ones.
+- `tasks_prove` (`where` docker, or their cloud): every task builds and proves in its own container.
+  Drop what does not; it depended on the laptop.
+- While jobs run, read `moments` (skill data/diagnose). A trainable theme seen in 5+ sessions goes in
+  (`themes_choose`, one line). A rule (commit trailers, a setting) gets a one-line fix, not training.
 
-While mining runs, read `moments` (skill data/diagnose): a trainable theme seen in 5+ sessions goes in
-(`themes_choose`, one line saying so). Rules that are not training (commit trailers, a setting) get a
-one-line fix, not a theme.
+## 3. Student and recipes
 
-## 3. The model and the recipes
-The student is a Qwen from `students`, by its exact id, unless they named another: Qwen3.8-27B (one H200
-on Modal, or Tinker), Qwen3.5-9B / 4B for a cheap first run. Pick the one `ready_on` a trainer they have
-connected and say why in a line; ask only what to connect when none is. `trainer_set`.
+The student is from `students`, by exact id, unless they named one: Qwen3.5-4B or 9B for a first run,
+Qwen3.8-27B or Qwen3.6-35B-A3B when traces are long or the small base scores near zero (post-train
+references/students.md). Pick one `ready_on` a connected trainer, say why in a line, `trainer_set`.
+Ask only what to connect when none is.
 
-`recipe_set`: data recipe (their sessions that ended well, the chosen themes, what is left out and why:
-the sealed tasks' files, sessions that did not end well), training recipe (SFT first, then a
-keep-what-passes round; base model; epochs, rank, learning rate and why).
+`recipe_set` both recipes, with the idea under test:
+- **data**: their sessions that ended well, verified passes, generated tasks' passes, the chosen
+  themes; a public share (`coding_data_import`) when their own passes number under a few hundred;
+  what is left out (sealed tasks' sessions, sessions that did not end well, loops) and why.
+- **training**: rung 1 then rung 2 of the ladder (SFT, then a keep-what-passes round); the student;
+  rank 32, lr 1e-4, 2 epochs unless the data says otherwise (references/recipes.md), and why.
 
 ## 4. One plan, one go-ahead
+
 `plan_set`, one step per paid or long job with its estimate (`train_estimate`), in order:
-1. `sample_base` "Smoke test: base on 3 tasks" (cents; proves the model serves, the boxes build, the tests grade),
-2. `eval` "Score the base" (the number training has to beat),
+1. `sample_base` "Smoke test: base on 3 tasks" (cents: the model serves, boxes build, tests grade),
+2. `eval` "Score the base" (the number to beat),
 3. `train` "SFT",
 4. `sample_version` + `train` "Keep-what-passes round",
 5. `eval` "Score again".
-Add `rewrite` only if they agreed to it. No `sample_frontier` step unless they asked for Claude runs.
-After they approve, run every step without asking again.
+
+Add `rewrite` only if they agreed to it; no `sample_frontier` step unless they asked for Claude runs.
+After they approve, run every step without asking again. A fixed re-run joins the plan, marked.
 
 ## 5. Run it
-- **Smoke test**: `sample_run` teacher `base`, n 1, 3 training tasks from different repos. If no attempt
-  edited a file, or all ended `out_of_tokens`/`model_error`, it is setup: `attempt_show` one, say the
-  cause and the fix, and stop. 0/3 with real edits is fine for an untrained base.
-- **Base score**: `eval_request` `version="base"`. Report pass rate, time and cost per task, next to the
-  history reference. If the base is already good enough, say so and stop.
-- **SFT**: `data_build` (traces auto, plus the themes), `job_start`. One line when it ends: steps, loss, cost.
-- **Keep-what-passes**: `sample_run` teacher = the SFT version (`v1`), n 4, training tasks; `data_build`
-  keeps the shortest pass per task; `job_start` again. Call it "a reinforcement round (keep what passes)",
-  not GRPO. Tasks it sometimes passes are the best data; always-passed ones still teach a shorter path;
-  never-passed ones teach nothing: `attempt_show` one before blaming the model (`tasks_lint` if every
-  attempt fails the same way: the verifier may have broken).
+
+- **Smoke test**: `sample_run`, n 1, 3 training tasks from different repos. If no attempt edited a
+  file, or all ended out_of_tokens or model_error, it is setup: `run_doctor`, fix, smoke again. 0 of 3
+  with real edits is fine for an untrained base.
+- **Base score**: `eval_request` `version` "base". Pass rate with its interval, minutes and dollars per
+  task, next to the history reference. If the base is already good enough, say so and stop.
+- **SFT**: `data_build` (it says what each filter dropped), `job_start`. Check the first log lines
+  (`job_status`): the example count and settings you meant. One line when it ends: steps, loss, cost.
+- **Keep-what-passes**: `sample_run` with `teacher` the SFT version (v1), n 4, on training tasks;
+  `data_build` keeps the shortest pass per task; `job_start`. Call it "a reinforcement round (keep what
+  passes)", never GRPO. Tasks passed sometimes are the best data; never-passed ones teach nothing:
+  `attempt_show` one before blaming the model.
 
 ## 6. Prove and report
-`eval_request` the trained version on the same sealed tasks, then `eval_comparison` (before = base).
-End with one line: base X% → yours Y% on N sealed tasks (your agent's record on this work: Z%), cost $C,
-and whether the gap is bigger than chance at this N. Show regressed tasks next to fixed ones.
-`version_propose` if they want it live; the gate decides.
 
-If it did not beat the base: say so plainly, then follow `research/after-failure` (it rules out a broken
-setup first, then brings back at most three ideas with their evidence; the person picks one). One change per run: more tasks, more
-keep-what-passes samples, the themes-only data, or a bigger student.
+`eval_request` the trained version on the same sealed tasks (same `where`), then `eval_comparison`
+(before = base). End with one line: base X% → yours Y% on N sealed tasks (your agent's record on this
+work: Z%), cost $C, minutes per task, and whether the gap is outside noise at this N (post-train
+references/eval.md). Regressed tasks next to fixed ones. `version_propose` if they want it live; the
+gate decides.
+
+Short of the goal: `run_doctor` first (broken, noise or weak: references/debug.md). Broken: fix and
+re-run. Noise: more sealed tasks. Weak: one change (more generated tasks, n 8 in the round, the
+themes-only data, a bigger student), or research/after-failure when those are used up.
 
 ## Never
-- Train on sealed tasks or read them. Never report a gain the sealed tasks did not show.
+
+- Train on sealed tasks or read them; seal generated tasks; claim a gain the sealed tasks did not show.
 - Run Claude or Codex on the tasks for a reference number.
+- Score base and trained differently (scaffold, `where`, caps, thinking).
 - Ask anything the steps above already decide.

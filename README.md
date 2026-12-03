@@ -289,7 +289,7 @@ are in [docs/RECIPES.md](https://github.com/bandr-ai/opentrain/blob/main/docs/RE
 
 The agent loads a playbook from `skills/` before it runs that recipe. `goal/coding` is the main one:
 mine tasks from your sessions and commits (`data/mine`, `data/history`), score the base model on the
-sealed ones, train (`train/sft`, then a keep-what-passes round), score again on the same tasks. When
+sealed ones, train (`train/post-train`: SFT, then a keep-what-passes round), score again on the same tasks. When
 a run does not beat the base, `research/after-failure` searches papers and practice for at most three
 ideas, and you pick one.
 
