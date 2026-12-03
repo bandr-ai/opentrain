@@ -740,7 +740,7 @@ def tools() -> list[Tool]:
         T("goal_set", "Record this chat's goal: what the model should get better at, in the user's words. Each chat "
           "has its own goal; the Trainfile (budget, trainer, limits) is shared by the project and has none.",
           S({"goal": {"type": "string"}}, ["goal"]), goal_set, title=lambda a: a["goal"][:60]),
-        T("trainer_set", "Set where to train (trainer: modal, runpod, fireworks, tinker, local) and the base model "
+        T("trainer_set", "Set where to train (trainer: modal, runpod, fireworks, tinker, river, local) and the base model "
           "(a Hugging Face id, e.g. Qwen/Qwen3.5-4B). Changes only those Trainfile lines; budget and gate stay.",
           S({"trainer": {"type": "string"}, "base_model": {"type": "string"}}), trainer_set,
           title=lambda a: " ".join(x for x in (a.get("trainer"), a.get("base_model")) if x)),

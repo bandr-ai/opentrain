@@ -133,7 +133,7 @@ Establish each of these as far as the request needs it, in whatever order the si
     steadier than RL, same grader requirement.
   `dataset_train method=...` applies the recipe (`settings` overrides it); to change settings,
   price them first with `dataset_recipe` given the same overrides, and quote that. `rl`, `opd` and
-  `rejection` run on `modal`, `runpod` or `tinker` (Fireworks: `rl` and `rejection` on its
+  `rejection` run on `modal`, `runpod`, `tinker` or `river` (Fireworks: `rl` and `rejection` on its
   serverless models); `backends` lists, per trainer, the methods its loop runs and the recipe settings
   (`thinking`, `prefer`, `length_penalty`, `lora_target`) it applies for each, and a trainer refuses
   a setting it would not apply rather than drop it. On `modal`, other frameworks' loops run too

@@ -28,7 +28,7 @@ $ opentrain web              # the web app (or: opentrain, for the terminal app)
 - **Any model to compare.** Evaluate Claude, GPT, an open model or your own trained versions on the
   same held-out rows; the scorecard tells you whether training is even worth it.
 - **Your compute.** Train and serve on your own Modal account or RunPod pods (any GPU, billed by
-  the second, stops when idle), on Fireworks' serverless training, on Tinker, or on your own GPU.
+  the second, stops when idle), on Fireworks' serverless training, on Tinker, on River, or on your own GPU.
   `modal/Qwen/Qwen3.5-4B` is a model you can evaluate before training it.
 - **Proof before shipping.** Part of every dataset is sealed from training. A version goes live only
   when it beats the baseline on those rows with nothing regressing.
@@ -38,7 +38,7 @@ $ opentrain web              # the web app (or: opentrain, for the terminal app)
 ## Install
 
 ```bash
-uv tool install "opentrain-cli[modal]"   # add ,tinker to train on Tinker
+uv tool install "opentrain-cli[modal]"   # add ,tinker to train on Tinker, ,river for River
 modal setup                     # once: signs in to your Modal account
 cd your-project && opentrain web
 ```
@@ -95,10 +95,10 @@ and a stop rule. Add your own in `.opentrain/skills/`.
 
 | Method | Learns from | Needs | Runs on |
 | --- | --- | --- | --- |
-| `sft` | the reference answers | answers | Modal, RunPod, Fireworks, Tinker, local; TRL on Modal |
-| `rejection` | the model's own answers that pass the grader | a grader that runs in the loop | Modal, RunPod, Fireworks, Tinker |
-| `opd` | a bigger same-family teacher scoring each of the model's tokens | a teacher (picked for you) | Modal, RunPod, Tinker; TRL (GKD) on Modal |
-| `rl` | GRPO on the grader's score of the model's own samples | a grader that runs in the loop | Modal, RunPod, Fireworks, Tinker; TRL, ART, SkyRL on Modal |
+| `sft` | the reference answers | answers | Modal, RunPod, Fireworks, Tinker, River, local; TRL on Modal |
+| `rejection` | the model's own answers that pass the grader | a grader that runs in the loop | Modal, RunPod, Fireworks, Tinker, River |
+| `opd` | a bigger same-family teacher scoring each of the model's tokens | a teacher (picked for you) | Modal, RunPod, Tinker, River; TRL (GKD) on Modal |
+| `rl` | GRPO on the grader's score of the model's own samples | a grader that runs in the loop | Modal, RunPod, Fireworks, Tinker, River; TRL, ART, SkyRL on Modal |
 | `rl` on Harbor tasks | the agent working your task folders over many turns, the verifier's verdict | Harbor tasks (`tasks_mine`, `task_add`) | Tinker |
 
 The math for `rejection`, `opd` and `rl` is one file (`backends/algorithm.py`) on every trainer; what
@@ -336,6 +336,7 @@ are in [docs/RECIPES.md](https://github.com/bandr-ai/opentrain/blob/main/docs/RE
 | Fireworks training (SFT, rejection, RL) | Tested against a fake SDK; **no live run yet** |
 | Dataset search (Hugging Face, Kaggle), Kaggle import | Search run live; Kaggle import tested against a recorded zip |
 | Tinker training | SFT **run** against a real key; rejection, OPD and RL written against SDK 0.40 and tested on a fake client, **no real run yet** |
+| River training | SFT, rejection, OPD and RL written against river-client 0.24.0 and its docs, tested on a fake client, **no real run yet** |
 | TRL, ART, SkyRL on Modal | Written against TRL 1.18.2, openpipe-art 0.5.24, skyrl-train 0.3.1 (read from their source) and tested with those frameworks faked; **no GPU run yet**, so the pinned images are unproven |
 | RL on Harbor tasks (Tinker) | Tested on a fake Tinker client with the real agent loop's plumbing faked; **no real run yet** |
 | Local training (TRL + PEFT) | Written; untested here |

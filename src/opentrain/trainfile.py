@@ -38,7 +38,7 @@ EXPLAIN = {
     "goal": "Only for `opentrain train` on the command line: speed, fix or cost. In the app each chat has its own goal.",
     "budget": "The most OpenTrain may spend, GPU time and model calls together. It stops at this line.",
     "base model": "The open model that gets trained.",
-    "trainer": "Where training and serving run: modal, runpod, tinker or fireworks.",
+    "trainer": "Where training and serving run: modal, runpod, tinker, river or fireworks.",
     "framework": "Whose training loop runs on the trainer: left out, the trainer's own; on modal also trl, art or skyrl.",
     "heldout": "Share of your tasks kept sealed: used only to score models, never trained on.",
     "eval cap": "How many times one chat may score a model on the sealed tasks (so nothing is tuned to them).",

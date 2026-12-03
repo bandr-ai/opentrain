@@ -24,10 +24,11 @@ from typing import Any
 
 from ..plugs import RECIPE_OPTIONS, Capabilities, TrainSpec
 
-FRAMEWORKS = ("own", "tinker", "fireworks", "trl", "art", "skyrl")
+FRAMEWORKS = ("own", "tinker", "river", "fireworks", "trl", "art", "skyrl")
 """Registered frameworks, each a module here with ``capabilities(trainer)``."""
 
-NATIVE = {"modal": "own", "runpod": "own", "local": "own", "tinker": "tinker", "fireworks": "fireworks"}
+NATIVE = {"modal": "own", "runpod": "own", "local": "own", "tinker": "tinker", "river": "river",
+          "fireworks": "fireworks"}
 """The framework a trainer runs when a job names none."""
 
 TRAINERS = tuple(NATIVE)

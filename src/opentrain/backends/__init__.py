@@ -236,6 +236,12 @@ def _tinker(state: Path) -> TrainerBackend:
     return TinkerBackend(state)
 
 
+def _river(state: Path) -> TrainerBackend:
+    from .river import RiverBackend
+
+    return RiverBackend(state)
+
+
 def _local(state: Path) -> TrainerBackend:
     from .local import LocalBackend
 
@@ -268,6 +274,7 @@ def _fake(state: Path) -> TrainerBackend:
 
 BACKENDS: dict[str, Callable[[Path], TrainerBackend]] = {
     "tinker": _tinker,
+    "river": _river,
     "modal": _modal,
     "runpod": _runpod,
     "local": _local,
