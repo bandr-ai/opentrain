@@ -28,6 +28,7 @@ permissions:
   "tasks_lint": allow
   "task_add": allow
   "attempt_show": allow
+  "run_doctor": allow
   "coding_data_import": allow
   "hack_tracks": allow
   "research_search": allow

@@ -672,8 +672,17 @@ def _next_after_score(state: Any, version: str, r: dict) -> str:
     pa, pb = sum(1 for t in both if base[t]["passed"]), sum(1 for t in both if mine[t])
     if pb > pa:
         return f"Base {pa}/{len(both)} → {version} {pb}/{len(both)}. Next: eval_comparison, version_propose {version}."
-    return (f"Base {pa}/{len(both)} → {version} {pb}/{len(both)}: not better. Next: eval_comparison, rule out the "
-            "setup (attempt_show on failures), then skill research/after-failure before the next run.")
+    return (f"Base {pa}/{len(both)} → {version} {pb}/{len(both)}: not better. Next: eval_comparison, then run_doctor "
+            f"(version {version}) to rule out the setup, the format, the budget and noise; only when it finds none of "
+            "those, skill research/after-failure before the next run.")
+
+
+def run_doctor(ctx: ToolContext, version: str | None = None) -> Any:
+    """The run doctor on this chat's latest sampling, scoring and training: causes, evidence, one next change."""
+    from ... import doctor
+
+    signals, seen = doctor.gather(ctx.project, ctx.session_id, version)
+    return doctor.report(doctor.diagnose(signals), seen)
 
 
 def eval_request(ctx: ToolContext, version: str) -> ToolResult:
@@ -781,6 +790,13 @@ def tools() -> list[Tool]:
           "and refuses it unless the reference passes and doing nothing fails.",
           S({"folder": {"type": "string"}}, ["folder"]), task_add),
         T("tasks_lint", "Re-run every stored verifier's controls; ids and reasons of broken ones.", S(), tasks_lint),
+        T("run_doctor", "Diagnose this chat's latest sampling, eval and training from what was recorded (how attempts "
+          "ended, tool-call errors, loops in the trajectories, sealed scores against the base with a confidence "
+          "interval, flaky verifiers, the job's state and spend): the likely causes in order, each with its evidence "
+          "and kind (setup, format, budget, data, overfit, noise, verifier, infrastructure), and the one change to "
+          "try next. Free: no model call. Run it after a job ends short of its goal, before research or more spend.",
+          S({"version": {"type": "string", "description": "the scored version to compare with the base (default: "
+                                                          "the latest one scored in this chat)"}}), run_doctor),
         T("tasks_generate", "Job: training tasks from one of the person's repos by breaking functions its tests cover "
           "(flip a comparison, swap an operator, drop a line, return None ...) and keeping only the bugs its own tests "
           "catch. Hundreds of checked tasks per repo, in their code and style, with no model and no cost. Python "
