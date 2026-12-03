@@ -26,7 +26,7 @@ from typing import Any
 
 from .. import __version__
 
-VERBS = ("run", "serve", "web", "mcp", "login", "traces", "report", "attach", "pair", "stop", "export", "watch", "model", "debug", "help")
+VERBS = ("run", "serve", "web", "mcp", "login", "traces", "report", "frameworks", "attach", "pair", "stop", "export", "watch", "model", "debug", "help")
 
 
 def _client(directory: Path, url: str | None = None, password: str | None = None):
@@ -495,6 +495,16 @@ def parser() -> argparse.ArgumentParser:
     rp.add_argument("--json", action="store_true", help="the raw JSON only")
     rp.set_defaults(fn=cmd_report)
 
+    fw = sub.add_parser("frameworks", help="training loops and where they run; with a name, a dry run of one job")
+    fw.add_argument("name", nargs="?", default=None, help="a framework (trl, art, skyrl, own, tinker, fireworks)")
+    fw.add_argument("--trainer", default=None, help="where it runs (default: the framework's own, else modal)")
+    fw.add_argument("--method", default="rl", help="sft, rejection, opd or rl (default rl)")
+    fw.add_argument("--base-model", default="Qwen/Qwen3.5-4B")
+    fw.add_argument("--data", default="train.jsonl", help="the training rows (only named in the plan)")
+    fw.add_argument("--set", action="append", default=[], metavar="KEY=VALUE",
+                    help="a setting, e.g. --set steps=20 --set length_penalty=0.2 (JSON values)")
+    fw.set_defaults(fn=cmd_frameworks)
+
     at = sub.add_parser("attach", help="the terminal app against a server elsewhere")
     at.add_argument("url")
     at.add_argument("--password", default=None)
@@ -525,6 +535,43 @@ def parser() -> argparse.ArgumentParser:
 
     sub.add_parser("debug", help="every pipeline step on its own: opentrain debug --help")
     return p
+
+
+def cmd_frameworks(a) -> int:
+    """Without a name: every framework and what it runs where. With one: what a job would run (image, GPUs,
+    runner, settings), checked as a launch would check it, nothing started or uploaded."""
+    import json as _json
+
+    from ..frameworks import NATIVE, check, everywhere, external
+    from ..plugs import TrainSpec
+
+    if not a.name:
+        for c in everywhere():
+            p = c.public()
+            print(f"{c.framework:10} on {c.trainer:10} {', '.join(p['methods'])}"
+                  + (f"  (harbor tasks: {', '.join(p['harbor_tasks'])})" if p.get("harbor_tasks") else "")
+                  + (f"  - {p['note']}" if p.get("note") else ""))
+        return 0
+    extra = {}
+    for kv in a.set:
+        k, _, v = kv.partition("=")
+        try:
+            extra[k] = _json.loads(v)
+        except ValueError:
+            extra[k] = v
+    trainer = a.trainer or next((t for t, f in NATIVE.items() if f == a.name), "modal")
+    spec = TrainSpec(base_model=a.base_model, data=Path(a.data), method=a.method, extra=extra,
+                     framework="" if NATIVE.get(trainer) == a.name else a.name)
+    try:
+        check(spec, trainer)
+    except ValueError as exc:
+        print(f"refused: {exc}")
+        return 1
+    fw = external(a.name)
+    plan = fw.build(spec) if fw else {"framework": a.name, "trainer": trainer, "method": a.method,
+                                       "runs": "inside OpenTrain's own worker for this trainer"}
+    print(_json.dumps(plan, indent=2, default=str))
+    return 0
 
 
 def cmd_report(a) -> int:

@@ -484,14 +484,18 @@ def recipe_cost(ctx: ToolContext, name: str, r: dict[str, Any]) -> dict[str, Any
         data = Path(tmp) / "train.jsonl"
         try:
             _err(_ds(ctx).training_file)(name, data)
+            from ...frameworks import split_choice
+
+            framework, settings = split_choice(r["extra"], getattr(tf, "framework", ""))
             spec = TrainSpec(base_model=tf.base_model, data=data, method=r["method"], lora_rank=r["lora_rank"],
                              epochs=r["epochs"], learning_rate=r["learning_rate"], batch_size=r["batch_size"],
-                             name="estimate", extra=r["extra"])
+                             name="estimate", extra=settings, framework=framework)
             out["usd"] = round(backend.estimate(spec), 2)
             if tf.trainer in ("modal", "runpod"):
-                from ...backends.modal_backend import _rows, gpu_seconds, loop_gpu
+                from ...backends.modal_backend import _rows, gpu_seconds, job_gpus, loop_gpu
 
-                gpus = loop_gpu(spec.base_model, spec.method, spec.extra.get("teacher"))
+                gpus = (job_gpus(spec) if tf.trainer == "modal"
+                        else loop_gpu(spec.base_model, spec.method, spec.extra.get("teacher")))
                 out["gpu"] = " or ".join(gpus)  # priced at the dearest: whichever has capacity runs it
                 out["minutes"] = round(gpu_seconds(spec, _rows(data)) / 60 + (5 if tf.trainer == "runpod" else 0))
         except (ToolError, ValueError, RuntimeError) as exc:

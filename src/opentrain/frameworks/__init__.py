@@ -2,18 +2,19 @@
 
 A trainer (``opentrain.backends``) is compute: Modal, RunPod, Tinker, Fireworks, this machine. A framework
 is the training loop on it: OpenTrain's own (``gpu_train`` + ``algorithm``), Tinker's, Fireworks', and
-later outside ones (ART, SkyRL, TRL). The two vary separately, so one framework can run on several
-trainers and a trainer can host more than one framework.
+outside ones (TRL, ART, SkyRL) that run on a Modal GPU. The two vary separately, so one framework can run
+on several trainers and a trainer can host more than one framework. A job names its framework with
+``TrainSpec.framework`` (or ``extra["framework"]``, or the Trainfile's ``framework`` line); left empty, the
+trainer's own loop runs.
 
 Each framework module declares ``capabilities(trainer) -> Capabilities | None``: which methods its loop
 runs there and which recipe options it applies. Everything that offers, checks or refuses training
 reads them: ``check`` before a job is priced or launched, ``menu`` for what a model can do and where.
 
-A framework whose loop runs outside OpenTrain's own workers adds three functions when it arrives:
-``build(spec, data)`` (the pinned image, config, data and command: also the export, printed by a dry
-run), ``parse(line)`` (its log lines as OpenTrain step events) and ``collect(out_dir)`` (its checkpoint
-as a PEFT LoRA adapter the evaluator can score). The loops registered today run inside OpenTrain's
-workers, which already do all three.
+A framework whose loop runs outside OpenTrain's own workers (``remote.External``) also gives
+``build(spec)`` (the pinned image, GPU, runner and settings: printed by a dry run), ``parse(line)`` (its
+own log lines as OpenTrain events) and a runner script (``frameworks/runners``) that drives the
+framework's real Python API on the GPU and leaves a PEFT LoRA adapter the evaluator and vLLM serve.
 """
 
 from __future__ import annotations
@@ -23,7 +24,7 @@ from typing import Any
 
 from ..plugs import RECIPE_OPTIONS, Capabilities, TrainSpec
 
-FRAMEWORKS = ("own", "tinker", "fireworks")
+FRAMEWORKS = ("own", "tinker", "fireworks", "trl", "art", "skyrl")
 """Registered frameworks, each a module here with ``capabilities(trainer)``."""
 
 NATIVE = {"modal": "own", "runpod": "own", "local": "own", "tinker": "tinker", "fireworks": "fireworks"}
@@ -31,9 +32,26 @@ NATIVE = {"modal": "own", "runpod": "own", "local": "own", "tinker": "tinker", "
 
 TRAINERS = tuple(NATIVE)
 
+HARBOR_OPTIONS = ("lora_target",)
+"""What RL on Harbor tasks applies: the reward is the task's verifier, so the sampling options do not apply."""
+
 
 def framework_of(spec: TrainSpec, trainer: str) -> str:
-    return spec.framework or NATIVE.get(trainer, "own")
+    return spec.framework or str((spec.extra or {}).get("framework") or "") or NATIVE.get(trainer, "own")
+
+
+def external(name: str):
+    """The ``External`` description of a framework that runs its own loop on a GPU, or None for the loops
+    that run inside OpenTrain's workers."""
+    if name not in FRAMEWORKS:
+        raise ValueError(f"no training framework {name!r}; known: {', '.join(FRAMEWORKS)}")
+    return getattr(import_module(f"{__name__}.{name}"), "FRAMEWORK", None)
+
+
+def split_choice(extra: dict[str, Any] | None, default: str = "") -> tuple[str, dict[str, Any]]:
+    """``(framework, extra without it)``: a tool call may name the framework among its settings."""
+    extra = dict(extra or {})
+    return str(extra.pop("framework", "") or default or ""), extra
 
 
 def capabilities(framework: str, trainer: str) -> Capabilities | None:
@@ -70,7 +88,15 @@ def check(spec: TrainSpec, trainer: str) -> Capabilities:
     if spec.method not in cap.methods:
         raise ValueError(f"{who} runs {', '.join(cap.methods)}, not {spec.method}; "
                          f"{spec.method} runs on: {', '.join(where(spec.method)) or 'none yet'}")
-    applied = cap.options.get(spec.method, ())
+    env = (spec.extra or {}).get("environment")
+    if env not in (None, "", "prompts", "harbor"):
+        raise ValueError(f"environment {env!r}: use prompts (graded prompts) or harbor (task folders)")
+    if env == "harbor" and spec.method not in cap.harbor:
+        there = [f"{c.framework}@{c.trainer}" if c.framework != NATIVE.get(c.trainer) else c.trainer
+                 for c in everywhere() if spec.method in c.harbor]
+        raise ValueError(f"{who} does not run {spec.method} on Harbor tasks; it runs there on: "
+                         f"{', '.join(there) or 'none yet'}")
+    applied = HARBOR_OPTIONS if env == "harbor" else cap.options.get(spec.method, ())
     bad = [k for k in RECIPE_OPTIONS if _set((spec.extra or {}).get(k)) and k not in applied]
     if bad:
         elsewhere = [w for w in where(spec.method) if _applies(w, spec.method, bad)]

@@ -230,11 +230,15 @@ class RunService:
         ok, why = backend.available()
         if not ok:
             raise ToolError(f"backend {self.tf.trainer} unavailable: {why}")
+        from .frameworks import split_choice
+
+        framework, settings = split_choice(extra, getattr(self.tf, "framework", ""))
         kw = {k: v for k, v in {"epochs": epochs, "lora_rank": lora_rank, "learning_rate": learning_rate,
-                                "method": method, "extra": extra, "batch_size": batch_size}.items()
-              if v is not None}
+                                "method": method, "extra": settings if extra is not None else None,
+                                "batch_size": batch_size}.items() if v is not None}
         data, snapshot = _freeze_training_data(self.state, data, manifest, self.run.run_id)
-        spec = TrainSpec(base_model=self.tf.base_model, data=data, name=f"opentrain-{self.run.run_id}", **kw)
+        spec = TrainSpec(base_model=self.tf.base_model, data=data, name=f"opentrain-{self.run.run_id}",
+                         framework=framework, **kw)
         try:
             est = backend.estimate(spec)
         except (ValueError, RuntimeError) as exc:

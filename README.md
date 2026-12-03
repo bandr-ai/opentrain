@@ -95,14 +95,24 @@ and a stop rule. Add your own in `.opentrain/skills/`.
 
 | Method | Learns from | Needs | Runs on |
 | --- | --- | --- | --- |
-| `sft` | the reference answers | answers | Modal, RunPod, Fireworks, Tinker, local |
+| `sft` | the reference answers | answers | Modal, RunPod, Fireworks, Tinker, local; TRL on Modal |
 | `rejection` | the model's own answers that pass the grader | a grader that runs in the loop | Modal, RunPod, Fireworks, Tinker |
-| `opd` | a bigger same-family teacher scoring each of the model's tokens | a teacher (picked for you) | Modal, RunPod, Tinker |
-| `rl` | GRPO on the grader's score of the model's own samples | a grader that runs in the loop | Modal, RunPod, Fireworks, Tinker |
+| `opd` | a bigger same-family teacher scoring each of the model's tokens | a teacher (picked for you) | Modal, RunPod, Tinker; TRL (GKD) on Modal |
+| `rl` | GRPO on the grader's score of the model's own samples | a grader that runs in the loop | Modal, RunPod, Fireworks, Tinker; TRL, ART, SkyRL on Modal |
+| `rl` on Harbor tasks | the agent working your task folders over many turns, the verifier's verdict | Harbor tasks (`tasks_mine`, `task_add`) | Tinker |
 
 The math for `rejection`, `opd` and `rl` is one file (`backends/algorithm.py`) on every trainer; what
 each trainer runs, and which recipe settings it applies, is declared in `opentrain/frameworks` and
 shown by the `backends` tool. A setting a trainer would not apply is refused before anything is paid.
+
+Other training frameworks run on Modal with their own loop: TRL (`SFTTrainer`, `GRPOTrainer`, GKD), ART
+(`LocalBackend`) and SkyRL (`skyrl-train`, one or more GPUs). Pick one with `framework trl` in the
+Trainfile or `{"framework": "art"}` in a run's settings; `opentrain frameworks` lists what runs where and
+`opentrain frameworks skyrl --method rl --set gpus=2` prints the pinned image, GPUs, runner and settings
+without starting anything. Each runner (`frameworks/runners`) drives the framework's real API, scores with
+the same grader as every other loop, and leaves a LoRA adapter that serves and scores like any other.
+`{"environment": "harbor"}` trains `rl` on Tinker from your Harbor task folders: each step the agent works
+tasks through Tinker's sampling endpoint and the verifier is the reward.
 
 Graders that run in the loop: exact, contains, regex, json, number, and `python`, your own
 environment:
@@ -326,6 +336,8 @@ are in [docs/RECIPES.md](https://github.com/bandr-ai/opentrain/blob/main/docs/RE
 | Fireworks training (SFT, rejection, RL) | Tested against a fake SDK; **no live run yet** |
 | Dataset search (Hugging Face, Kaggle), Kaggle import | Search run live; Kaggle import tested against a recorded zip |
 | Tinker training | SFT **run** against a real key; rejection, OPD and RL written against SDK 0.40 and tested on a fake client, **no real run yet** |
+| TRL, ART, SkyRL on Modal | Written against TRL 1.18.2, openpipe-art 0.5.24, skyrl-train 0.3.1 (read from their source) and tested with those frameworks faked; **no GPU run yet**, so the pinned images are unproven |
+| RL on Harbor tasks (Tinker) | Tested on a fake Tinker client with the real agent loop's plumbing faked; **no real run yet** |
 | Local training (TRL + PEFT) | Written; untested here |
 
 ## Development

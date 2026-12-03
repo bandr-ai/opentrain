@@ -10,6 +10,9 @@ for serving, bakes into the image so the container defines the same function):
   adapter's path on the ``opentrain`` volume, or ``error``. The caller runs it inside
   ``app.run(detach=True)`` and stops the app when it is done or cancelled; if the caller loses its
   connection, the job goes on and the caller follows it through ``EventLog``.
+* another framework (``OT_MODAL_MODE=framework``): ``OT_FW`` (JSON, from ``frameworks.remote``) names the
+  pinned image, the runner script and the files shipped next to it; ``OT_FW_GPU`` the GPUs. ``train`` yields
+  the same events as above, plus ``out`` lines (the framework's own output, not kept in ``EventLog``).
 * serving (``OT_MODAL_MODE=serve``): one app per base model, ``opentrain-serve-<base>``, serving
   the base model as ``base`` and every adapter in ``OT_SERVE_ADAPTERS`` (``{name: rank}``) under its
   name, behind ``--api-key`` (the key comes in a secret). It scales to zero after
@@ -229,6 +232,92 @@ if MODE == "train":
             yield keep(ev)
             if ev["event"] in ("done", "error"):
                 return
+
+if MODE == "framework":
+    # Another framework's loop (TRL, ART, SkyRL: ``opentrain.frameworks``): its pinned image, its runner script
+    # with OpenTrain's shared files next to it, run as a child process. The runner prints ``OT_EVENT {...}``
+    # lines and leaves a PEFT adapter; the framework's own output is passed on as ``out`` lines.
+    FW = json.loads(os.environ["OT_FW"])
+    app = modal.App(f"opentrain-{FW['name']}")
+    fw_image = (modal.Image.from_registry(FW["base"], add_python=FW["python"]) if FW.get("python")
+                else modal.Image.from_registry(FW["base"]))
+    fw_image = fw_image.entrypoint([]).uv_pip_install(*FW["pip"]).env(FW["env"])
+    for _name, _path in FW["files"].items():
+        fw_image = fw_image.add_local_file(_path, f"/root/{_name}")
+
+    @app.function(image=fw_image, gpu=gpus("OT_FW_GPU", "H100"), timeout=12 * 3600, volumes=mounts,
+                  secrets=_secrets())
+    def train(job_id: str, spec: dict, rows: list[dict]):
+        import subprocess
+        import threading
+        import time
+        from collections import deque
+        from pathlib import Path
+
+        t0 = time.time()
+        keep = EventLog(job_id)
+        work = Path("/tmp/ot")
+        work.mkdir(parents=True, exist_ok=True)
+        (work / "spec.json").write_text(json.dumps(spec))
+        (work / "rows.jsonl").write_text("\n".join(json.dumps(r) for r in rows))
+        out = f"{ADAPTERS}/{job_id}"
+        stop_file = work / "stop"
+        env = {**os.environ, "OT_STOP_FILE": str(stop_file), "PYTHONUNBUFFERED": "1"}
+        proc = subprocess.Popen(["python", f"/root/{FW['runner']}", str(work / "spec.json"), str(work / "rows.jsonl"),
+                                 out], cwd="/root", env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                                text=True, bufsize=1)
+        yield keep({"event": "started", "gpu": _gpu_name(), "versions": {"framework": FW["name"], "pip": FW["pip"]}})
+
+        def watch_stop() -> None:  # OpenTrain asks the job to end and keep its adapter: tell the runner
+            while proc.poll() is None:
+                if keep.stop_requested():
+                    stop_file.touch()
+                    return
+                time.sleep(10)
+
+        threading.Thread(target=watch_stop, daemon=True).start()
+        tail: deque = deque(maxlen=60)
+        summary: dict = {}
+        error = None
+        for line in proc.stdout:
+            line = line.rstrip("\n")
+            at = line.find("OT_EVENT ")
+            if at < 0:
+                tail.append(line)
+                yield {"event": "out", "line": line[:1000]}  # the framework's own output: not kept
+                continue
+            try:
+                ev = json.loads(line[at + len("OT_EVENT "):])
+            except ValueError:
+                continue
+            if ev.get("event") == "summary":
+                summary = {k: v for k, v in ev.items() if k != "event"}
+            elif ev.get("event") == "error":
+                error = ev
+            else:
+                yield keep(ev)
+        code = proc.wait()
+        if error or code:
+            yield keep({"event": "error", "error": (error or {}).get("error") or f"{FW['name']} exited with {code}",
+                        "trace": (error or {}).get("trace") or "\n".join(tail)[-2000:]})
+            return
+        if not Path(out, "adapter_config.json").is_file():
+            yield keep({"event": "error", "error": f"{FW['name']} finished without a PEFT adapter in {out}",
+                        "trace": "\n".join(tail)[-2000:]})
+            return
+        vol.commit()
+        yield keep({"event": "done", "adapter": out, **summary, "seconds": round(time.time() - t0, 1)})
+
+
+def _gpu_name() -> str:
+    try:
+        import subprocess
+
+        return subprocess.run(["nvidia-smi", "--query-gpu=name", "--format=csv,noheader"], capture_output=True,
+                              text=True, timeout=30).stdout.strip().splitlines()[0]
+    except Exception:  # noqa: BLE001 - only shown to the user
+        return "gpu"
+
 
 if MODE == "serve":
     BASE = os.environ["OT_SERVE_BASE"]

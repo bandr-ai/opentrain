@@ -136,7 +136,11 @@ Establish each of these as far as the request needs it, in whatever order the si
   `rejection` run on `modal`, `runpod` or `tinker` (Fireworks: `rl` and `rejection` on its
   serverless models); `backends` lists, per trainer, the methods its loop runs and the recipe settings
   (`thinking`, `prefer`, `length_penalty`, `lora_target`) it applies for each, and a trainer refuses
-  a setting it would not apply rather than drop it. `trainer_set` switches the trainer and base
+  a setting it would not apply rather than drop it. On `modal`, other frameworks' loops run too
+  (`also_runs` in `backends`): put `"framework": "trl"` (SFT, RL, OPD), `"art"` or `"skyrl"` (RL) in
+  `settings` only when the user asks for one or the goal needs what it adds; OpenTrain's own loop is
+  the default. On `tinker`, `"environment": "harbor"` runs `rl` on the training tasks themselves
+  (multi-turn, the verifier is the reward). `trainer_set` switches the trainer and base
   model. One method per run; if it does not
   beat the baseline, follow the recipe's `if_it_does_not_beat_the_baseline`, one change per run.
 - **Proof**: `dataset_eval` each new version on the same held-out rows as its baseline, full evals

@@ -285,7 +285,8 @@ def train(
         if not manifest["examples"]:
             reasons = {s["reason"] for s in manifest["skipped"]}
             raise EngineStop(f"no usable training examples ({'; '.join(sorted(reasons))})")
-        spec = TrainSpec(base_model=tf.base_model, data=Path(manifest["file"]), name=f"opentrain-{run.run_id}")
+        spec = TrainSpec(base_model=tf.base_model, data=Path(manifest["file"]), name=f"opentrain-{run.run_id}",
+                         framework=getattr(tf, "framework", ""))
         est = backend.estimate(spec)
         uploads = 0 if tf.trainer == "local" else manifest.get("examples", len(chosen))
         say(f"\nProposed    goal/{tf.goal}: tune {tf.base_model} on shortest verified passes")

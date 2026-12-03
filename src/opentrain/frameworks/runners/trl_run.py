@@ -1,0 +1,133 @@
+"""TRL on the GPU (trl 1.18.2): SFT with ``SFTTrainer``, RL with ``GRPOTrainer`` (vLLM colocated), OPD with
+``GKDTrainer`` (``lmbda=1``: every batch is the student's own samples; ``beta=1``: reverse KL to the teacher,
+token by token, which is what on-policy distillation minimises). See ``frameworks/trl.py``."""
+
+from __future__ import annotations
+
+import math
+from typing import Any
+
+import common
+
+
+def lora(spec: dict[str, Any]):
+    from peft import LoraConfig
+
+    r = int(spec["lora_rank"])
+    return LoraConfig(r=r, lora_alpha=2 * r, lora_dropout=0.0, target_modules=common.lora_targets(spec),
+                      task_type="CAUSAL_LM")
+
+
+def reporter(stopped: list[bool]):
+    from transformers import TrainerCallback
+
+    class Report(TrainerCallback):
+        def on_log(self, args, state, control, logs=None, **kw):
+            logs = logs or {}
+            if "loss" in logs:
+                common.step(state.global_step, state.max_steps, logs["loss"], reward=logs.get("reward"),
+                            kl=logs.get("kl"))
+
+        def on_step_end(self, args, state, control, **kw):
+            if common.stop_requested() and not stopped[0]:
+                stopped[0] = True
+                control.should_training_stop = True
+                common.log("asked to stop early: saving the adapter")
+
+    return Report()
+
+
+def common_args(spec: dict[str, Any], s: dict[str, Any]) -> dict[str, Any]:
+    extra = spec.get("extra") or {}
+    return {"output_dir": "/tmp/trl-out", "learning_rate": float(spec["learning_rate"]), "bf16": True,
+            "logging_steps": 1, "save_strategy": "no", "report_to": "none", "seed": int(extra.get("seed", 0)),
+            "gradient_checkpointing": True}
+
+
+def sft(spec, rows, s):
+    from datasets import Dataset
+    from trl import SFTConfig, SFTTrainer
+
+    data = []
+    for r in rows:
+        msgs = common.chat(r.get("messages") or [])
+        if not msgs or msgs[-1]["role"] != "assistant":
+            raise ValueError("an SFT row must end with the assistant's answer")
+        data.append({"prompt": msgs[:-1], "completion": msgs[-1:]})  # loss on the answer only
+    device = int((spec.get("extra") or {}).get("device_batch", 4))
+    cfg = SFTConfig(num_train_epochs=spec["epochs"], per_device_train_batch_size=device,
+                    gradient_accumulation_steps=max(1, int(spec["batch_size"]) // device),
+                    lr_scheduler_type="cosine", warmup_steps=0.05, max_length=spec["max_tokens"],
+                    **common_args(spec, s))
+    return lambda cb: SFTTrainer(model=spec["base_model"], args=cfg, train_dataset=Dataset.from_list(data),
+                                 peft_config=lora(spec), callbacks=[cb])
+
+
+def grpo_reward(score):
+    """TRL's reward signature: one score per completion; dataset columns arrive as keyword lists."""
+
+    def reward(prompts, completions, completion_ids=None, reference=None, text=None, **kw) -> list[float]:
+        out = []
+        for i, c in enumerate(completions):
+            answer = c[-1]["content"] if isinstance(c, list) else str(c)
+            tokens = len(completion_ids[i]) if completion_ids is not None else len(answer) // 4
+            out.append(score(text[i], answer, reference[i], tokens))
+        return out
+
+    reward.__name__ = "opentrain_grader"
+    return reward
+
+
+def grpo(spec, rows, s):
+    from datasets import Dataset
+    from trl import GRPOConfig, GRPOTrainer
+
+    items = common.prompts(rows)
+    k, per_step = int(s["samples"]), int(s["prompts_per_step"])
+    cfg = GRPOConfig(
+        max_steps=int(s["steps"]), num_generations=k,
+        per_device_train_batch_size=k, gradient_accumulation_steps=per_step,  # one optimizer step: per_step groups
+        max_completion_length=int(s["max_new_tokens"]), temperature=float(s["temperature"]),
+        use_vllm=True, vllm_mode="colocate", vllm_gpu_memory_utilization=float(s.get("vllm_memory", 0.3)),
+        scale_rewards="none", loss_type="dapo", beta=0.0,  # Dr. GRPO advantages, token-mean loss, no KL term
+        **common_args(spec, s))
+    return lambda cb: GRPOTrainer(model=spec["base_model"], reward_funcs=grpo_reward(common.reward(spec)), args=cfg,
+                                  train_dataset=Dataset.from_list(items), peft_config=lora(spec), callbacks=[cb])
+
+
+def gkd(spec, rows, s):
+    from datasets import Dataset
+    from trl.experimental.gkd import GKDConfig, GKDTrainer
+
+    if not s.get("teacher"):
+        raise ValueError("OPD needs a teacher model (extra.teacher) that shares the student's tokenizer")
+    items = common.prompts(rows)
+    per_step = int(s["prompts_per_step"])
+    cfg = GKDConfig(
+        max_steps=int(s["steps"]), per_device_train_batch_size=min(per_step, 4),
+        gradient_accumulation_steps=max(1, math.ceil(per_step / 4)),
+        lmbda=1.0, beta=1.0, seq_kd=False, temperature=float(s["temperature"]),
+        max_new_tokens=int(s["max_new_tokens"]), max_length=int(spec["max_tokens"]), **common_args(spec, s))
+    data = [{"messages": x["prompt"] + [{"role": "assistant", "content": x["reference"]}]} for x in items]
+    return lambda cb: GKDTrainer(model=spec["base_model"], teacher_model=s["teacher"], args=cfg,
+                                 train_dataset=Dataset.from_list(data), peft_config=lora(spec), callbacks=[cb])
+
+
+BUILD = {"sft": sft, "rl": grpo, "opd": gkd}
+
+
+def run(spec: dict[str, Any], rows: list[dict[str, Any]], out: str) -> None:
+    method = spec["method"]
+    if method not in BUILD:
+        raise ValueError(f"TRL here runs {', '.join(BUILD)}, not {method}")
+    s = common.settings(spec)
+    stopped = [False]
+    trainer = BUILD[method](spec, rows, s)(reporter(stopped))
+    common.log(f"TRL {method}: {type(trainer).__name__} on {spec['base_model']}")
+    trainer.train()
+    trainer.save_model(out)
+    common.finish(out, method=method, steps=trainer.state.global_step, stopped_early=stopped[0])
+
+
+if __name__ == "__main__":
+    common.main(run)

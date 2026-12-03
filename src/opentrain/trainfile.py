@@ -28,8 +28,8 @@ GOALS = ("speed", "fix", "cost")
 RUNTIMES = {"claude -p": "claude", "claude": "claude", "codex exec": "codex", "codex": "codex", "direct": "direct"}
 PERIODS = {"run": None, "day": 1, "week": 7, "month": 30}
 
-KEYS = ("goal", "budget", "promote", "runtime", "trainer", "base model", "data", "watch", "serve", "heldout",
-        "eval cap", "provider")
+KEYS = ("goal", "budget", "promote", "runtime", "trainer", "framework", "base model", "data", "watch", "serve",
+        "heldout", "eval cap", "provider")
 NAMES = {"sealed": "heldout", "scores per run": "eval cap"}
 """Plain names a person writes, for settings whose internal names are older: both are accepted."""
 SHOWN = {v: k for k, v in NAMES.items()}
@@ -39,6 +39,7 @@ EXPLAIN = {
     "budget": "The most OpenTrain may spend, GPU time and model calls together. It stops at this line.",
     "base model": "The open model that gets trained.",
     "trainer": "Where training and serving run: modal, runpod, tinker or fireworks.",
+    "framework": "Whose training loop runs on the trainer: left out, the trainer's own; on modal also trl, art or skyrl.",
     "heldout": "Share of your tasks kept sealed: used only to score models, never trained on.",
     "eval cap": "How many times one chat may score a model on the sealed tasks (so nothing is tuned to them).",
     "promote": "When a trained model may replace the current one.",
@@ -127,6 +128,8 @@ class Trainfile:
     promote: str = "beats current on held-out, no task regresses"
     runtime: str = "claude"
     trainer: str = "tinker"
+    framework: str = ""
+    """Whose training loop runs on the trainer (``opentrain.frameworks``); empty: the trainer's own."""
     base_model: str = "Qwen/Qwen3-8B"
     data: str = "local until I approve"
     heldout_fraction: float = 0.3
@@ -213,6 +216,12 @@ def parse(text: str, path: str | None = None) -> Trainfile:
         if rt is None:
             raise TrainfileError(f"runtime must be one of {', '.join(RUNTIMES)}, not {raw['runtime']!r}")
         kw["runtime"] = rt
+    if raw.get("framework"):
+        from .frameworks import FRAMEWORKS
+
+        if raw["framework"].strip().lower() not in FRAMEWORKS:
+            raise TrainfileError(f"framework must be one of {', '.join(FRAMEWORKS)}, not {raw['framework']!r}")
+        kw["framework"] = raw["framework"].strip().lower()
     for key, attr in (("trainer", "trainer"), ("base model", "base_model"), ("data", "data"),
                       ("serve", "serve"), ("provider", "provider")):
         if key in raw:

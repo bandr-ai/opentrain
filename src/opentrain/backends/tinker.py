@@ -331,6 +331,11 @@ class TinkerBackend:
 
     def estimate(self, spec: TrainSpec) -> float:
         check("tinker", spec)
+        if spec.extra.get("environment") == "harbor":  # agent attempts on task folders, not the rows
+            from .harbor_rl import tokens_estimate
+
+            tokens, prices = tokens_estimate(spec.extra), loop_prices(spec)
+            return round(sum(tokens[k] * prices.get(k, 0.0) for k in tokens) / 1e6, 6)
         if spec.method != "sft":
             rows = read_examples(spec.data)
             chars = sum(len(json.dumps(r["messages"][:-1] if r["messages"][-1].get("role") == "assistant"

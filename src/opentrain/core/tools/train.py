@@ -231,7 +231,7 @@ def backends(ctx: ToolContext) -> Any:
     per method, agent traces), and whether the model catalog lists the Trainfile's base model for it."""
     from ... import trainfile
     from ...backends import list_backends
-    from ...frameworks import NATIVE, capabilities
+    from ...frameworks import NATIVE, capabilities, everywhere
     from ...models import get as model
 
     try:  # read the Trainfile directly: listing trainers must not open a run
@@ -245,6 +245,9 @@ def backends(ctx: ToolContext) -> Any:
         row: dict[str, Any] = {"name": n, "available": ok, "detail": why}
         if cap:
             row["runs"] = cap.public()
+        others = [c.public() for c in everywhere() if c.trainer == n and c.framework != NATIVE.get(n)]
+        if others:  # other loops that run on this trainer: name one in settings as {"framework": ...}
+            row["also_runs"] = others
         if m:
             row["trains_base_model"] = n in m.trainers
         out.append(row)
@@ -462,7 +465,7 @@ def train_estimate(ctx: ToolContext, epochs: int | None = None, lora_rank: int |
                    method: str | None = None, extra: dict[str, Any] | None = None) -> Any:
     from ...backends import get_backend
     from ...budget import Ledger
-    from ...frameworks import NATIVE, capabilities
+    from ...frameworks import NATIVE, capabilities, split_choice
     from ...plugs import TrainSpec
 
     srv = _server(ctx)
@@ -478,13 +481,17 @@ def train_estimate(ctx: ToolContext, epochs: int | None = None, lora_rank: int |
                            "budget_remaining_usd": round(Ledger(ctx.project.state, tf.budget).remaining(), 2),
                            "uploads": f"{examples} redacted training examples" if tf.trainer not in ("local", "fake")
                            else "nothing (trains on this machine)"}
+    framework, settings = split_choice(extra, getattr(tf, "framework", ""))
     if examples and ok:
         kw = {k: v for k, v in {"epochs": epochs, "lora_rank": lora_rank, "method": method,
-                                "extra": extra}.items() if v is not None}
+                                "extra": settings if extra is not None else None}.items() if v is not None}
         out["estimate_usd"] = round(backend.estimate(TrainSpec(base_model=tf.base_model, data=data, name="estimate",
-                                                               **kw)), 2)
+                                                               framework=framework, **kw)), 2)
     if tf.trainer in NATIVE:  # what this trainer's loop runs, so a refused method or setting is no surprise
-        out["trainer_runs"] = capabilities(NATIVE[tf.trainer], tf.trainer).public()
+        cap = capabilities(framework or NATIVE[tf.trainer], tf.trainer)
+        if cap is None:
+            raise ValueError(f"framework {framework} does not run on trainer {tf.trainer}")
+        out["trainer_runs"] = cap.public()
     elif not examples:
         out["note"] = "no training set yet: sample_run, then data_build"
     return out
@@ -738,7 +745,9 @@ def tools() -> list[Tool]:
           S({"trainer": {"type": "string"}, "base_model": {"type": "string"}}), trainer_set,
           title=lambda a: " ".join(x for x in (a.get("trainer"), a.get("base_model")) if x)),
         T("backends", "Trainer backends: whether each can run here, which methods its loop runs and which recipe "
-                      "settings it applies per method, and whether it trains the base model.", S(), backends),
+                      "settings it applies per method, other frameworks that run there (TRL, ART, SkyRL on modal: "
+                      "pick one with settings {\"framework\": name}), and whether it trains the base model.", S(),
+          backends),
         T("record_query", "Past runs: triggers, data, recipes, spend, scores, gate decisions.",
           S({"run_id": {"type": "string"}, "last": {"type": "integer"}}), record_query),
         T("sessions_scan", "Scan the user's Claude Code sessions: how many can become tasks and where their time goes.",

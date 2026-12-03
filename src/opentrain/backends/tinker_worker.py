@@ -137,6 +137,10 @@ def _clients(spec, log):
 
 
 def run(store: JobStore, job: dict[str, Any]) -> None:
+    if spec_from_dict(job["spec"]).extra.get("environment") == "harbor":
+        from .harbor_rl import run_harbor
+
+        return run_harbor(store, job)
     if spec_from_dict(job["spec"]).method == "sft":
         return run_sft(store, job)
     return run_loop(store, job)
