@@ -10,7 +10,7 @@ one proposed step, with its price, to approve, change or skip.
 
 ```
 $ uvx opentrain-cli traces   # what your coding agents left on this machine, and where they went wrong
-$ opentrain web              # the web app (or: opentrain, for the terminal app)
+$ opentrain web              # the web app (plain `opentrain` does the same)
 ```
 
 - **A small model that does your coding.** OpenTrain finds every coding agent's logs on your machine
@@ -121,7 +121,7 @@ your trainer, so every proposal carries a real price.
 The same shape as opencode: one server per user, and every front end is a client of it.
 
 ```
-  opentrain (terminal app)   opentrain run "..."   opentrain web   SDK / scripts
+  opentrain web (the app)    opentrain run "..."   opentrain mcp   SDK / scripts
             └──────────────────────┬──────────────────────┘
                      HTTP /api  +  SSE /api/event
             ┌──────────────────────┴──────────────────────┐
@@ -262,19 +262,17 @@ eval cap     8 per run
 
 | | |
 | --- | --- |
-| `opentrain [dir]` | the terminal app |
+| `opentrain [dir]` | the web app for that folder (same as `opentrain web`) |
 | `opentrain run "..."` | one instruction, no interface (`--yes` approves asks, `--json` streams events) |
 | `opentrain serve` | the server in the foreground (`--host`, `--password` for a remote box) |
 | `opentrain web` | the web app in a browser (one-time sign-in link) |
 | `opentrain mcp` | OpenTrain's tools for Claude Code or any MCP client (`--install` adds it to Claude Code) |
 | `opentrain login runpod` | sign in to RunPod in the browser |
-| `opentrain attach URL` | the terminal app against a server elsewhere |
 | `opentrain export` | tasks and training set in open formats, for any trainer |
 | `opentrain model serve` | a trained version as an OpenAI-compatible endpoint (`model ls`, `model use`, `model connect`) |
 | `opentrain traces` | every coding agent's logs on this machine: what is there, and import it |
 
-In the terminal app: **enter** send · **ctrl+j** new line · **esc** interrupt ·
-**ctrl+p** commands · **ctrl+o** models · **ctrl+l** sessions · **ctrl+b** sidebar. Slash commands:
+In a chat, slash commands:
 `/train` `/status` `/data` `/mine` `/fix <what is wrong>` `/eval <version>` `/export`, and
 `/models` `/connect` `/trainer` `/agents` `/sessions` `/jobs` `/versions` `/help`. Add your own as
 Markdown in `.opentrain/commands/`.
@@ -305,7 +303,7 @@ ideas, and you pick one.
 | Tools, permissions, budget, jobs, sandbox, provenance gate | Tested |
 | Datasets (file, Hugging Face, agent-written), graders, evals, the dataset gate | Tested; evals run live with Claude Code |
 | Web app | Driven end to end in a browser: upload, grading, a live eval, chat with approvals |
-| Terminal app, `run`, `attach` | Tested (Textual pilot and live server) |
+| `run` | Tested (live server) |
 | Mining tasks from Claude Code sessions | Runs on real logs; yield on real sessions is low (see docs/FINDINGS.md) |
 | Tasks from repo history | Run on this repo: 3 of 4 candidate commits certified; Claude's rewrite of a commit into a request read well |
 | Trace readers (Claude Code, Codex, opencode, Gemini CLI, Cursor, Cline, Aider, pi, Copilot) | Claude Code and Codex read on real logs; the others tested on synthetic logs written from their documented formats |

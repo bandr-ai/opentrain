@@ -12,7 +12,6 @@ readme = "README.md"
 requires-python = ">=3.11"
 dependencies = [
     "aiohttp>=3.10",   # the server, its SSE stream, and provider streaming
-    "textual>=1.0",    # the terminal app
 ]
 keywords = ["post-training", "fine-tuning", "lora", "coding-agents", "continual-learning", "evals"]
 classifiers = [

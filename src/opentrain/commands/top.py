@@ -1,10 +1,9 @@
 """The ``opentrain`` command: a handful of verbs, shaped like opencode's.
 
-    opentrain [dir]              the terminal app (starts the background server if needed)
+    opentrain [dir]              the web app for this folder (same as opentrain web)
     opentrain run "..."          one instruction, no interface: prints the answer, exits
     opentrain serve              the server in the foreground (for a remote or headless box)
     opentrain web [dir]          the dashboard in a browser (a one-time sign-in link)
-    opentrain attach URL         the terminal app against a server elsewhere
     opentrain pair               print a one-time link to sign a browser in
     opentrain stop               stop the background server
     opentrain export [--out D]   tasks and training set in open formats, for any trainer
@@ -24,26 +23,13 @@ from typing import Any
 
 from .. import __version__
 
-VERBS = ("run", "serve", "web", "mcp", "login", "traces", "report", "attach", "pair", "stop", "export", "model", "help")
+VERBS = ("run", "serve", "web", "mcp", "login", "traces", "report", "pair", "stop", "export", "model", "help")
 
 
 def _client(directory: Path, url: str | None = None, password: str | None = None):
     from ..client import connect
 
     return connect(directory, url=url, password=password)
-
-
-def _tui(directory: Path, url: str | None, password: str | None, session: str | None, prompt: str | None) -> int:
-    from ..server import service
-    from ..tui import run as run_tui
-
-    if url:
-        return run_tui(directory, url, password or os.environ.get("OPENTRAIN_SERVER_PASSWORD", ""), session, prompt)
-    reg = service.ensure()
-    return run_tui(directory, reg.url, reg.password, session, prompt)
-
-
-# ---------------------------------------------------------------------- run
 
 
 def cmd_run(a: argparse.Namespace) -> int:
@@ -296,12 +282,25 @@ def _show_proposal(c, sid: str, p: dict[str, Any], interactive: bool) -> None:
         print(f"  ({exc})", file=sys.stderr)
 
 
+def _describe_permission(req: dict[str, Any]) -> str:
+    a, res, meta = req.get("action"), req.get("resources") or [], req.get("metadata") or {}
+    who = f"{req.get('agent', 'agent')} wants to "
+    if a == "spend":
+        left = meta.get("budget_remaining_usd")
+        return who + f"spend {res[0] if res else ''}" + (f"   (budget left ${left:.2f})" if left is not None else "")
+    if a == "upload":
+        return who + f"upload {meta.get('what', 'data')} to {res[0] if res else 'the trainer'}"
+    if a == "job.start":
+        return who + f"launch training on {res[0] if res else ''}"
+    if a == "shell":
+        return who + "run\n  $ " + "\n  ".join(res)
+    return who + f"{a} {', '.join(res)}"
+
+
 def _answer_permission(c, sid: str, req: dict[str, Any], interactive: bool) -> None:
     if not interactive:
         return  # unattended: the server denies asks itself
-    from ..tui.app import describe_permission
-
-    print("\n" + describe_permission(req).plain, file=sys.stderr)
+    print("\n" + _describe_permission(req), file=sys.stderr)
     try:
         with open("/dev/tty") as tty:
             sys.stderr.write("allow? [y]es once / [a]lways / [n]o: ")
@@ -388,10 +387,6 @@ def cmd_mcp(a: argparse.Namespace) -> int:
     return 0
 
 
-def cmd_attach(a: argparse.Namespace) -> int:
-    return _tui(Path(a.dir).resolve(), a.url, a.password, a.session, None)
-
-
 def cmd_export(a: argparse.Namespace) -> int:
     from ..export import export
 
@@ -426,7 +421,7 @@ def cmd_login(a: argparse.Namespace) -> int:
 
 def parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(prog="opentrain", description="OpenTrain: the open harness for training models. "
-                                "With no command, opens the terminal app in the current directory.")
+                                "With no command, opens the web app for the current directory.")
     p.add_argument("--version", action="version", version=f"opentrain {__version__}")
     sub = p.add_subparsers(dest="verb")
 
@@ -486,12 +481,6 @@ def parser() -> argparse.ArgumentParser:
     rp.add_argument("--json", action="store_true", help="the raw JSON only")
     rp.set_defaults(fn=cmd_report)
 
-    at = sub.add_parser("attach", help="the terminal app against a server elsewhere")
-    at.add_argument("url")
-    at.add_argument("--password", default=None)
-    at.add_argument("--session", default=None)
-    at.add_argument("--dir", default=".", help="project directory on that server")
-    at.set_defaults(fn=cmd_attach)
 
     pa = sub.add_parser("pair", help="print a one-time link that signs a browser in")
     server_opts(pa)
@@ -587,19 +576,8 @@ def main(argv: list[str] | None = None) -> int:
         parser().print_help()
         return 0
     first = argv[0] if argv else None
-    if first is None or (first not in VERBS and not first.startswith("-") and Path(first).is_dir()) \
-            or (first and first.startswith("--") and first in ("--session", "--prompt", "--server", "--password")):
-        tui = argparse.ArgumentParser(prog="opentrain")
-        tui.add_argument("dir", nargs="?", default=".")
-        tui.add_argument("--session", default=None)
-        tui.add_argument("--prompt", default=None, help="send this as the first message")
-        tui.add_argument("--server", default=None)
-        tui.add_argument("--password", default=None)
-        a = tui.parse_args(argv)
-        if not sys.stdout.isatty():
-            parser().print_help()
-            return 0
-        return _tui(Path(a.dir).resolve(), a.server, a.password, a.session, a.prompt)
+    if first is None or (first not in VERBS and not first.startswith("-") and Path(first).is_dir()):
+        return main(["web", "--dir", first or ".", *argv[1:]])  # no verb: the web app for this folder
     a = parser().parse_args(argv)
     if not getattr(a, "fn", None):
         parser().print_help()

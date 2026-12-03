@@ -1,7 +1,7 @@
 """The client every front end uses: the TUI, ``opentrain run``, scripts, tests.
 
 ``Client`` is synchronous (urllib) for commands and scripts. ``AsyncClient`` uses aiohttp and adds
-the SSE event stream for the terminal app. Both scope every request to one project directory.
+the SSE event stream for `opentrain run`. Both scope every request to one project directory.
 """
 
 from __future__ import annotations

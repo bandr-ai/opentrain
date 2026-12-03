@@ -2,7 +2,7 @@
 
 ``opentrain web`` opens a one-time pairing link; the browser gets a signed cookie and, with
 ``?directory=``, a cookie naming the project. The page (runs, evals, versions, race, data,
-skills, policy) reads the same state the terminal app and the engine use.
+skills, policy) reads the same state the engine uses.
 """
 
 from __future__ import annotations
