@@ -93,22 +93,26 @@ def baseline_name(tf: Trainfile, registry: Registry) -> str:
     return f"frontier:{tf.runtime}"
 
 
-def mine_step(state: Path, sessions_root: Path, tf: Trainfile, run: Run, say: Say,
-              include_repairable: bool = False, since: str | None = None) -> dict[str, Any]:
+def mine_step(state: Path, tf: Trainfile, run: Run, say: Say, include_repairable: bool = False,
+              since: str | None = None, sources: list[str] | None = None) -> dict[str, Any]:
+    """Judge every coding agent's sessions (or only the named trace ``sources``) and build tasks from
+    the ones that can be verified."""
+    from collections import Counter
     from datetime import datetime
 
     from .bench import yield_
     from .mine import mine_all
-    from .sessions import claude_code
+    from .sessions.from_traces import load_all
     from .tasks import HeldoutStore, Store, split_store
 
-    sessions, _ = claude_code.load_all(sessions_root)
+    cut = None
     if since:
         cut = datetime.fromisoformat(since)
         cut = cut if cut.tzinfo else cut.replace(tzinfo=UTC)
-        sessions = [s for s in sessions if s.started_at >= cut]
+    sessions, _ = load_all(sources, since=cut)
     repos = {s.cwd for s in sessions if s.cwd}
-    say(f"Found       {len(sessions)} Claude Code sessions in {len(repos)} folders")
+    agents = ", ".join(f"{n} {a}" for a, n in Counter(s.agent for s in sessions).most_common()) or "none"
+    say(f"Found       {len(sessions)} sessions ({agents}) in {len(repos)} folders")
     say("Trainer is building tasks...")
     verdicts = [yield_.judge(s, yield_.known_repos(sessions, [])) for s in sessions]
     report = mine_all(verdicts, state, include_repairable=include_repairable)

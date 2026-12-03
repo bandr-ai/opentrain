@@ -1,7 +1,8 @@
 """The session model every bench measure and data recipe reads.
 
-A session is one coding-agent conversation as the agent recorded it. Readers for each agent
-(Claude Code first) produce this shape; nothing downstream opens a raw log again.
+A session is one coding-agent conversation as the agent recorded it. Every agent's logs are read
+into a :class:`~opentrain.traces.Trace` and turned into this shape by
+:mod:`opentrain.sessions.from_traces`; nothing downstream opens a raw log again.
 
 Times are measured, never synthesised: an interval is only recorded when the log holds a
 timestamp at both ends. Where it does not, the interval is left out and counted in
@@ -48,8 +49,8 @@ class TestRun:
     at: datetime
     outcome: TestOutcome
     cwd: str | None = None
-    """The shell's folder when the command started. Claude Code's shell keeps its folder between
-    commands, so a bare ``pnpm test`` may have run wherever an earlier ``cd`` left it."""
+    """The shell's folder when the command started. Some agents' shells (Claude Code's) keep their
+    folder between commands, so a bare ``pnpm test`` may have run wherever an earlier ``cd`` left it."""
 
 
 @dataclass(frozen=True)
@@ -94,7 +95,8 @@ class Session:
 
     @property
     def edited(self) -> bool:
-        return bool(self.files_edited)
+        """Changed code: through an edit tool, or a shell command that writes files."""
+        return bool(self.files_edited) or bool(self.extra.get("shell_edits"))
 
     def seconds(self, kind: str) -> float:
         return sum(i.seconds for i in self.intervals if i.kind == kind)

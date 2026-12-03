@@ -4,7 +4,7 @@ One log per session. Subagent transcripts that newer versions write beside it
 (``<session>/subagents/agent-*.jsonl``) are merged in as sidechain steps, as are sidechain records
 inside the main log (``isSidechain``).
 
-- A user record a person typed becomes a ``user`` step (cleaned with the summary reader's
+- A user record a person typed becomes a ``user`` step (cleaned with
   :func:`clean_prompt`). Other user-role text (task notifications, PR-watch updates, compaction
   summaries, ``isMeta`` skill bodies, interrupt markers, a subagent's own prompt) becomes ``system``.
 - Assistant records that share a ``message.id`` (Claude Code writes one record per content block)
@@ -17,13 +17,87 @@ inside the main log (``isSidechain``).
 
 from __future__ import annotations
 
+import re
+from datetime import UTC, datetime
 from pathlib import Path
 
-from ...sessions.claude_code import _content, _human_prompt, _result_text, _ts, clean_prompt
 from .. import Step, ToolKind, ToolUse, Trace
 from ._util import Source, canonical, env_dir, existing, exit_code_in, finish, home, iter_jsonl, split_instructions
 
 NAME = "claude-code"
+
+_WRAPPERS = re.compile(
+    r"<(system-reminder|command-name|command-message|local-command-stdout|"
+    r"local-command-stderr|local-command-caveat|artifact-view-context)\b[^>]*>.*?</\1>",
+    re.DOTALL,
+)
+
+
+def _ts(record: dict) -> datetime | None:
+    raw = record.get("timestamp")
+    if not isinstance(raw, str):
+        return None
+    try:
+        ts = datetime.fromisoformat(raw.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    return ts if ts.tzinfo else ts.replace(tzinfo=UTC)
+
+
+def _content(record: dict) -> list[dict]:
+    message = record.get("message")
+    if not isinstance(message, dict):
+        return []
+    content = message.get("content")
+    if isinstance(content, str):
+        return [{"type": "text", "text": content}]
+    return [b for b in content if isinstance(b, dict)] if isinstance(content, list) else []
+
+
+def _result_text(block: dict) -> str:
+    content = block.get("content")
+    if isinstance(content, str):
+        return content
+    if isinstance(content, list):
+        return "\n".join(b.get("text", "") for b in content if isinstance(b, dict))
+    return ""
+
+
+NOT_HUMAN = re.compile(
+    r"^(<task-notification>|Update on pull requests? #?\d*|This session is being continued from a previous"
+    r"|Caveat: The messages below were generated|\[Sent to Claude from an artifact|\[Artifact comment sent to Claude)"
+)
+"""Messages a harness injects into the user's turn: background-task notices, PR-watch updates,
+compaction summaries, artifact relays. They arrive as user turns but nobody typed them."""
+
+
+_ARGS = re.compile(r"<command-args>(.*?)</command-args>", re.DOTALL)
+
+
+def clean_prompt(text: str) -> str:
+    """The words a person typed, without the harness's wrappers and reminders. A slash command's
+    arguments are kept: ``/fix the login loop`` carries its ask in them."""
+    text = _ARGS.sub(lambda m: m.group(1), text)
+    text = _WRAPPERS.sub("", text)
+    return text.strip()
+
+
+def _human_prompt(record: dict) -> str | None:
+    """The prompt text when this record is a person speaking, else None."""
+    if record.get("type") != "user" or record.get("isSidechain") or record.get("isMeta"):
+        return None
+    if record.get("isCompactSummary") or record.get("isVisibleInTranscriptOnly"):
+        return None
+    if record.get("promptSource") == "system" or record.get("turnOrigin") == "task_notification":
+        return None
+    blocks = _content(record)
+    if not blocks or any(b.get("type") == "tool_result" for b in blocks):
+        return None
+    text = clean_prompt("\n".join(b.get("text", "") for b in blocks if b.get("type") == "text"))
+    if not text or NOT_HUMAN.match(text):
+        return None
+    return text
+
 
 _KINDS: dict[str, ToolKind] = {
     "Bash": "shell", "BashOutput": "other", "Read": "read", "Edit": "edit", "MultiEdit": "edit",
@@ -100,6 +174,13 @@ def read(loc: str) -> Trace | None:
     last_msg_id: str | None = None
     for r, from_sub in recs:
         rtype = r.get("type")
+        if rtype == "cost-state" and not from_sub:
+            # Claude Code's own totals: dollars, and model and tool time in milliseconds.
+            for src, dst, scale in (("totalCostUSD", "cost_usd", 1), ("totalAPIDuration", "api_seconds", 1000),
+                                    ("totalToolDuration", "tool_seconds", 1000)):
+                if isinstance(r.get(src), (int, float)):
+                    trace.extra[dst] = r[src] / scale
+            continue
         if rtype in ("custom-title", "ai-title") and isinstance(r.get("title") or r.get("customTitle"), str):
             trace.extra.setdefault("title", r.get("customTitle") or r.get("title"))
             continue

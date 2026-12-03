@@ -86,10 +86,9 @@ class RunService:
 
     def t_tasks_mine(self, include_repairable: bool = False) -> Any:
         from .runners import mine_step
-        from .sessions.claude_code import DEFAULT_ROOT
 
         lines: list[str] = []
-        out = mine_step(self.state, DEFAULT_ROOT, self.tf, self.run, lines.append, include_repairable)
+        out = mine_step(self.state, self.tf, self.run, lines.append, include_repairable)
         return {"log": lines, "train": len(out["train"]), "heldout": len(out["heldout"]),
                 "reasons": out["report"]["reasons"]}
 

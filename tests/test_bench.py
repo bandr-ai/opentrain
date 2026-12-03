@@ -2,11 +2,10 @@ from __future__ import annotations
 
 from datetime import timedelta
 
-from conftest import T0, git
+from conftest import T0, git, load_session
 
 from opentrain.bench import split, yield_
 from opentrain.bench.gitstate import find_repos, resolve_vanished
-from opentrain.sessions.claude_code import load_session
 
 
 def _coding_session(writer, tmp_path, cwd, *, passing=True, sid="s1"):

@@ -27,7 +27,6 @@ import re
 from pathlib import Path
 from typing import Any
 
-from ...sessions.claude_code import NOT_HUMAN
 from .. import Step, ToolKind, ToolUse, Trace
 from ._util import (
     Source,
@@ -45,6 +44,7 @@ from ._util import (
     split_instructions,
     text_of,
 )
+from .claude_code import NOT_HUMAN
 
 NAME = "codex"
 
