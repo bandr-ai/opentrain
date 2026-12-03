@@ -1,6 +1,7 @@
 ---
 name: train/trajectory-audit
 description: Read the agent's trajectories when a run's numbers moved (or did not) and the counts do not say why. Pick the right attempts, label their stages, name the failure pattern with evidence, attribute it (capability, data, environment, infrastructure), and change one thing.
+tools: train, coding
 ---
 
 # train/trajectory-audit
