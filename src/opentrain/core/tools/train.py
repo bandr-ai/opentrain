@@ -9,6 +9,7 @@ once; the job reports back into the session when it ends.
 from __future__ import annotations
 
 import asyncio
+import json
 import time
 from pathlib import Path
 from typing import Any
@@ -298,6 +299,42 @@ def tasks_lint(ctx: ToolContext) -> Any:
     r = lint(ctx.project.state)
     return {"checked": r.get("checked"), "broken": [{"task_id": b["task_id"], "reason": b.get("reason")}
                                                    for b in r.get("broken", [])]}
+
+
+def tasks_prove(ctx: ToolContext, task_ids: list[str] | None = None, where: str = "docker", limit: int = 40) -> ToolResult:
+    """Prove training tasks inside their own container (Harbor): the reference must pass, doing nothing must
+    fail. A task that passes on the laptop but not in a container would score differently anywhere else."""
+    from ... import harbor
+    from ...tasks import Store
+
+    store = Store(ctx.project.state)
+    ids = [i for i in (task_ids or store.ids()) if i in store][: max(1, min(int(limit), 200))]
+    if not ids:
+        raise ToolError("no training tasks to prove; mine some first (tasks_mine, tasks_from_history)")
+    if where not in harbor.ENVIRONMENTS:
+        raise ToolError(f"where must be one of {', '.join(harbor.ENVIRONMENTS)}")
+
+    def work(job: JobContext) -> Any:
+        job.progress(None, f"building and proving {len(ids)} task(s) in {where}")
+        work_dir = ctx.project.state / "tmp" / "harbor"
+        work_dir.mkdir(parents=True, exist_ok=True)
+        res = harbor.prove([store.folder(i) for i in ids], env=where, work=work_dir, concurrent=4)
+        rows = []
+        for tid, p in res.items():
+            (store.folder(tid) / "container.json").write_text(json.dumps(
+                {"where": where, "reference": p.reference, "noop": p.noop, "ok": p.ok, "detail": p.detail}))
+            rows.append({"task_id": tid, "ok": p.ok, "reference": p.reference, "noop": p.noop, "detail": p.detail})
+        return {"where": where, "proved": sum(r["ok"] for r in rows), "tasks": rows}
+
+    def summary(r: Any) -> str:
+        bad = [t for t in r["tasks"] if not t["ok"]]
+        why = "; ".join(f"{t['task_id']}: " + ("doing nothing passes" if t["noop"] else "reference fails"
+                        if t["reference"] is False else (t["detail"][:80] or "did not run")) for t in bad[:4])
+        return (f"{r['proved']} of {len(r['tasks'])} tasks proved in {r['where']}." + (f" Not proved: {why}." if bad else "")
+                + " Proved tasks run the same on any Harbor environment (Docker, Modal, Daytona, E2B).")
+
+    job = _jobs(ctx).start_local(ctx.session_id, "prove", f"prove {len(ids)} task(s) in {where}", work, summarize=summary)
+    return _started(job, "proving tasks")
 
 
 def unreached(r: dict[str, Any]) -> None:
@@ -701,6 +738,11 @@ def tools() -> list[Tool]:
           "and refuses it unless the reference passes and doing nothing fails.",
           S({"folder": {"type": "string"}}, ["folder"]), task_add),
         T("tasks_lint", "Re-run every stored verifier's controls; ids and reasons of broken ones.", S(), tasks_lint),
+        T("tasks_prove", "Job: prove training tasks inside their own container through Harbor (the reference passes, "
+          "doing nothing fails), so they run the same on any environment. `where`: docker (this machine, default), "
+          "modal, daytona, e2b, runloop or ssh. Free on docker; a cloud environment bills its own account.",
+          S({"task_ids": {"type": "array", "items": {"type": "string"}}, "where": {"type": "string"},
+             "limit": {"type": "integer"}}), tasks_prove),
         T("plan_set", "Set this chat's plan: one step per paid or long job of the recipe you chose, in order, each "
           "{id?, kind: sample_base|sample_version|eval|train|rewrite|command|sample_frontier, label (a few words), note?, "
           "estimate_usd, minutes}. The person sees it live beside the chat, can drop steps, and approves it once; "

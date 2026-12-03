@@ -348,27 +348,11 @@ def _family(changed: list[str]) -> str | None:
     return tops.most_common(1)[0][0] if tops else None
 
 
-_DOCKER_BASE = {"python3 -m pytest": "python:3.12-slim", "pytest": "python:3.12-slim",
-                "npm": "node:20-slim", "go test": "golang:1.22", "cargo": "rust:1"}
+def _in_container(task: Task) -> str:
+    """The test command as it runs inside the task's container, where the repo is at /app."""
+    from .envs import container_command
 
-
-def _dockerfile(task: Task) -> str:
-    image = next((img for k, img in _DOCKER_BASE.items() if k in task.test_command), "ubuntu:24.04")
-    return f"""\
-# Environment for Harbor: the repo exactly as it stood at the base commit. Nothing is cloned.
-# Build context: environment/repo/ must hold that snapshot, e.g.
-#   mkdir -p environment/repo && git -C <repo> archive {task.base_commit} | tar -x -C environment/repo
-# Locally OpenTrain does not build this image: the environment is a git worktree of the repo at
-# the base commit (opentrain.workspace.checkout), using the machine's own toolchain.
-FROM {image}
-RUN apt-get update && apt-get install -y --no-install-recommends git ca-certificates \\
-    && rm -rf /var/lib/apt/lists/*
-WORKDIR /app
-COPY repo/ /app/
-RUN if [ -f requirements.txt ]; then pip install -r requirements.txt; fi; \\
-    if [ -f pyproject.toml ]; then pip install -e . pytest; fi; \\
-    if [ -f package.json ]; then npm install; fi
-"""
+    return container_command(task.test_command, task.repo)
 
 
 def _test_sh(task: Task, deleted: list[str]) -> str:
@@ -382,7 +366,7 @@ HERE="$(cd "$(dirname "$0")" && pwd)"
 cd "${{APP_DIR:-/app}}"
 if [ -d "$HERE/files" ]; then cp -R "$HERE/files/." .; fi
 {removes}mkdir -p /logs/verifier
-if ( {task.test_command} ); then echo 1 > /logs/verifier/reward.txt; else echo 0 > /logs/verifier/reward.txt; fi
+if ( {_in_container(task)} ); then echo 1 > /logs/verifier/reward.txt; else echo 0 > /logs/verifier/reward.txt; fi
 """
 
 
@@ -462,7 +446,9 @@ def mine(verdict: YieldVerdict, out_dir: Path, test_command: str | None = None, 
         (folder / d).mkdir(parents=True)
     (folder / "task.toml").write_text(task_toml(task))
     (folder / "instruction.md").write_text(compose_instruction(s.prompts, s.instruction)[0])
-    (folder / "environment" / "Dockerfile").write_text(_dockerfile(task))
+    from . import envs
+
+    envs.write(folder / "environment", rs.root, rs.base_commit, snapshot=False, test_command=command)
     deleted = []
     for rel in test_files:
         blob = subprocess.run(["git", "-C", rs.root, "show", f"{rs.reference_commit}:{rel}"], capture_output=True)

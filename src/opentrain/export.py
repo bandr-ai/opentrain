@@ -1,6 +1,6 @@
 """``opentrain export``: the task store and training data in open formats, for any other tool.
 
-    <out>/tasks/<id>/      each accepted training task, a Harbor folder copied as stored
+    <out>/tasks/<id>/      each accepted training task as a self-contained Harbor task (runs with `harbor run -p`)
     <out>/train.jsonl      the training data, if it has been built (.opentrain/data/train.jsonl)
     <out>/evals.jsonl      held-out tasks (id, instruction, test command): only with include_heldout
     <out>/heldout/<id>/    their Harbor folders: only with include_heldout
@@ -16,6 +16,7 @@ from __future__ import annotations
 import hashlib
 import json
 import shutil
+import subprocess
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -64,12 +65,19 @@ def export(state: Path, out: Path, include_heldout: bool = False) -> dict[str, A
 
     def copy(store: Store, dest: str) -> list[dict[str, Any]]:
         rows = []
+        from .harbor import HarborError, materialize
+
         for tid in store.ids():
             target = out / dest / tid
-            shutil.copytree(store.folder(tid), target)
+            try:  # a self-contained Harbor task: Dockerfile, manifests and the repo snapshot
+                materialize(store.folder(tid), out / dest)
+                runnable = True
+            except (HarborError, OSError, subprocess.CalledProcessError):
+                shutil.copytree(store.folder(tid), target)  # the repo is gone: the folder as stored
+                runnable = False
             t = store.get(tid)
             rows.append({"task_id": tid, "digest": t.digest(), "folder_sha256": _folder_digest(target),
-                         "family": t.family, "created_at": t.created_at})
+                         "family": t.family, "created_at": t.created_at, "runnable": runnable})
         return rows
 
     manifest: dict[str, Any] = {
