@@ -15,13 +15,12 @@ them, and timing is dropped, so the example is what the model will see when it i
 
 from __future__ import annotations
 
-import json
 import os
 import re
 import shlex
 from typing import Any
 
-from ..runtime.direct import SYSTEM_PROMPT, TOOLS, clip
+from ..runtime.direct import clip
 from . import Step, ToolUse, Trace
 
 Example = dict[str, Any]
@@ -273,10 +272,27 @@ def requests(trace: Trace) -> list[tuple[str, list[Step]]]:
     return out
 
 
-def example(prompt: str, steps: list[Step], cwd: str | None) -> Example:
-    """One request as a chat example in the runtime's format, or ``Skip`` with the reason."""
-    msgs: list[dict[str, Any]] = [{"role": "system", "content": SYSTEM_PROMPT},
-                                  {"role": "user", "content": _home(prompt)}]
+def _canonical(name: str, args: dict[str, Any], result: str) -> tuple[str, dict[str, Any], str, int | None]:
+    """A runtime-format call back to its kind (shell, read, write, edit), output and exit code."""
+    if name == "bash":
+        m = re.match(r"exit code (-?\d+)\n", result)
+        return "shell", {"command": args["command"]}, result[m.end():] if m else result, int(m.group(1)) if m else None
+    if name == "read_file":
+        return "read", args, result, None
+    if name == "write_file":
+        return "write", {"path": args["path"], "content": args["content"]}, result, None
+    if name == "edit_file":
+        return "edit", {"path": args["path"], "old": args["old_string"], "new": args["new_string"]}, result, None
+    raise Skip(f"uses {name}, which the trained model will not have")
+
+
+def example(prompt: str, steps: list[Step], cwd: str | None, scaffold: str | None = None) -> Example:
+    """One request as a chat example in the format of the agent the model will run in (pi by default:
+    ``opentrain.scaffolds``), or ``Skip`` with the reason."""
+    from ..scaffolds import get
+
+    sc = get(scaffold) if scaffold else get()
+    msgs: list[dict[str, Any]] = [{"role": "system", "content": sc.system()}, sc.user(_home(prompt))]
     n = 0
     last_text = ""
     for s in steps:
@@ -289,11 +305,12 @@ def example(prompt: str, steps: list[Step], cwd: str | None) -> Example:
             if BOOKKEEPING.match(t.name):
                 continue
             for name, args, result in translate(t, cwd):
+                kind, cargs, out, code = _canonical(name, args, result)
+                tool, targs = sc.call(kind, cargs)
+                cid = f"call_{n}" if sc.name == "pi" else f"call_{n + 1}"
                 n += 1
-                cid = f"call_{n}"
-                calls.append({"id": cid, "type": "function",
-                              "function": {"name": name, "arguments": json.dumps(args, ensure_ascii=False)}})
-                results.append({"role": "tool", "tool_call_id": cid, "content": result})
+                calls.append({"id": cid, "type": "function", "function": {"name": tool, "arguments": sc.arguments(targs)}})
+                results.append({"role": "tool", "tool_call_id": cid, "content": sc.result(kind, targs, out, code)})
         if not calls:
             if s.text.strip():
                 last_text = s.text.strip()
@@ -303,12 +320,12 @@ def example(prompt: str, steps: list[Step], cwd: str | None) -> Example:
     if n == 0:
         raise Skip("a reply with no tool use (a question or a chat)")
     summary = _home((last_text.splitlines() or ["done"])[0][:200])
-    msgs.append({"role": "assistant", "content": "", "tool_calls": [{"id": f"call_{n + 1}", "type": "function",
-                 "function": {"name": "finish", "arguments": json.dumps({"summary": summary})}}]})
-    return {"messages": msgs, "tools": TOOLS}
+    msgs.append(sc.finish(summary if sc.name != "pi" else _home(last_text[:2000]) or "Done.", n + 1))
+    return {"messages": msgs, "tools": sc.tools, "scaffold": sc.name}
 
 
-def examples(trace: Trace, *, edits_only: bool = True) -> tuple[list[Example], list[dict[str, str]]]:
+def examples(trace: Trace, *, edits_only: bool = True, scaffold: str | None = None
+             ) -> tuple[list[Example], list[dict[str, str]]]:
     """Every usable request of a trace as an example, and why each other one was left out."""
     good: list[Example] = []
     skipped: list[dict[str, str]] = []
@@ -323,7 +340,7 @@ def examples(trace: Trace, *, edits_only: bool = True) -> tuple[list[Example], l
             skipped.append({**where, "reason": "changed no code"})
             continue
         try:
-            ex = example(prompt, steps, root)
+            ex = example(prompt, steps, root, scaffold)
         except Skip as exc:
             skipped.append({**where, "reason": str(exc)})
             continue

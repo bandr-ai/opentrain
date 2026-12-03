@@ -238,14 +238,20 @@ def test_build_sft_writes_chat_jsonl_and_refuses_heldout(task, tmp_path):
     good = ScriptedRunner([(2, True)]).attempt("ignored", Path(task.repo), task_id="t1", timeout=1)
     good.passed = True
     good.messages[2]["seconds"] = 1.5
-    manifest = build_sft({"t1": good}, state, run=run)
+    manifest = build_sft({"t1": good}, state, run=run, scaffold="opentrain")
 
     lines = (state / "data" / "train.jsonl").read_text().splitlines()
-    assert manifest["examples"] == len(lines) == 1
+    assert manifest["examples"] == len(lines) == 1 and manifest["scaffold"] == "opentrain"
     ex = json.loads(lines[0])
     assert ex["tools"] == TOOLS
     assert ex["messages"][0] == {"role": "system", "content": SYSTEM_PROMPT}
     assert ex["messages"][1] == {"role": "user", "content": task.instruction}  # from the store
+    m2 = build_sft({"t1": good}, state, out=tmp_path / "pi.jsonl")  # the default: pi's own format
+    ex2 = json.loads((tmp_path / "pi.jsonl").read_text().splitlines()[0])
+    assert m2["scaffold"] == "pi" and ex2["scaffold"] == "pi"
+    assert {t["function"]["name"] for t in ex2["tools"]} == {"read", "bash", "edit", "write"}
+    assert ex2["messages"][1] == {"role": "user", "content": [{"type": "text", "text": task.instruction}]}
+    assert not any(c["function"]["name"] == "finish" for m in ex2["messages"] for c in m.get("tool_calls") or [])
     assert ex["messages"][-1]["role"] == "assistant"
     assert not any("seconds" in m for m in ex["messages"])
     assert manifest["tasks"][0]["task_digest"] == task.digest()

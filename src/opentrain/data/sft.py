@@ -62,11 +62,16 @@ def example(attempt: Attempt, instruction: str) -> tuple[dict[str, Any] | None, 
 
 
 def build_sft(chosen: dict[str, Attempt] | list[Attempt], state: Path, out: Path | None = None, *,
-              run: Run | None = None, extra: list[dict[str, Any]] | None = None) -> dict[str, Any]:
+              run: Run | None = None, extra: list[dict[str, Any]] | None = None, scaffold: str | None = None
+              ) -> dict[str, Any]:
     """Write ``train.jsonl`` (default ``<state>/data/train.jsonl``) and ``manifest.json`` beside it.
     ``chosen``: one attempt per task (``{task_id: attempt}``), or a list of attempts (several per task,
-    e.g. the teacher's and the trained model's). ``extra``: more examples already in the runtime's format
-    (imported traces), appended as they are."""
+    e.g. the teacher's and the trained model's). ``extra``: more examples (imported traces, public data).
+    Every example is written in one ``scaffold``'s format (pi by default), whatever it was made with, so
+    the model trains on exactly what the agent it will run in sends it."""
+    from ..scaffolds import DEFAULT, convert, get
+
+    target = scaffold or DEFAULT
     pairs = sorted(chosen.items()) if isinstance(chosen, dict) else [(a.task_id, a) for a in chosen]
     held = HeldoutStore(state)
     leaked = sorted(t for t in {a.task_id for _, a in pairs} | {k for k, _ in pairs} if t in held)
@@ -93,20 +98,30 @@ def build_sft(chosen: dict[str, Attempt] | list[Attempt], state: Path, out: Path
         if ex is None:
             skipped.append({"task_id": task_id, "reason": why or "unusable"})
             continue
+        try:
+            ex = convert(ex, target)
+        except ValueError as exc:
+            skipped.append({"task_id": task_id, "reason": str(exc)})
+            continue
         line = json.dumps(ex, sort_keys=True)
         rows.append(line)
         included.append({"task_id": task_id, "task_digest": task.digest(), "example_sha256": _sha(line)[:16],
                          "model": att.model, "steps": att.steps, "tool_calls": att.tool_calls,
                          "seconds": att.seconds})
 
+    converted = 0
     for ex in extra or []:
-        rows.append(json.dumps(ex, sort_keys=True))
+        try:
+            rows.append(json.dumps(convert(ex, target), sort_keys=True))
+            converted += 1
+        except ValueError as exc:
+            skipped.append({"task_id": (ex.get("meta") or {}).get("trace", "?"), "reason": str(exc)})
     out.parent.mkdir(parents=True, exist_ok=True)
     body = "".join(r + "\n" for r in rows)
     out.write_text(body)
-    manifest = {"format": "openai-chat-tools", "file": str(out), "sha256": _sha(body), "examples": len(rows),
-                "system_prompt_sha256": _sha(SYSTEM_PROMPT)[:16], "tasks": included, "skipped": skipped,
-                "from_traces": len(extra or [])}
+    manifest = {"format": "openai-chat-tools", "scaffold": target, "file": str(out), "sha256": _sha(body),
+                "examples": len(rows), "system_prompt_sha256": _sha(get(target).system())[:16], "tasks": included,
+                "skipped": skipped, "from_traces": converted}
     write_json(out.with_name("manifest.json"), manifest)
     if run:
         run.add("data", **manifest)

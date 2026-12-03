@@ -406,7 +406,7 @@ def _edited_paths(ex: dict[str, Any]) -> set[str]:
     for m in ex.get("messages") or []:
         for c in m.get("tool_calls") or []:
             fn = c.get("function") or {}
-            if fn.get("name") in ("write_file", "edit_file"):
+            if fn.get("name") in ("write_file", "edit_file", "write", "edit"):
                 try:
                     p = json.loads(fn.get("arguments") or "{}").get("path")
                 except ValueError:
@@ -427,7 +427,7 @@ def _shell_may_edit(ex: dict[str, Any], files: set[str]) -> bool:
     for m in ex.get("messages") or []:
         for c in m.get("tool_calls") or []:
             fn = c.get("function") or {}
-            if fn.get("name") in ("write_file", "edit_file", "read_file", "finish"):
+            if fn.get("name") in ("write_file", "edit_file", "read_file", "finish", "write", "edit", "read"):
                 continue
             try:
                 args = json.loads(fn.get("arguments") or "{}")
