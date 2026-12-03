@@ -69,7 +69,7 @@ def test_the_framework_can_come_in_the_settings_or_the_trainfile(tmp_path):
 def test_the_dry_run_says_what_would_run_and_starts_nothing():
     plan = external("trl").build(_spec(steps=5, length_penalty=0.1))
     assert plan["framework"] == "trl" and plan["runner"] == "frameworks/runners/trl_run.py"
-    assert "trl==1.18.2" in plan["image"]["pip"] and plan["settings"]["steps"] == 5
+    assert "trl[vllm,peft]==1.18.2" in plan["image"]["pip"] and "vllm==0.33.0" in plan["image"]["pip"] and plan["settings"]["steps"] == 5
     assert "grader" not in plan["settings"]
     assert external("skyrl").gpus(_spec(framework="skyrl", gpus=2)) == ["H100:2", "H200:2", "B200:2"]
     assert external("own") is None and external("tinker") is None

@@ -12,7 +12,7 @@ from .remote import External
 
 FRAMEWORK = External(
     name="trl", runner="trl_run.py",
-    pins=("trl==1.18.2", "vllm==0.21.0", "transformers==5.8.1", "peft", "datasets", "accelerate"),
+    pins=("trl[vllm,peft]==1.18.2", "vllm==0.33.0", "datasets"),  # trl 1.18.2 supports vllm >=0.23,<0.34; vllm picks transformers
     methods=("sft", "rl", "opd"),
     options={"sft": ("lora_target",), "rl": ("length_penalty", "lora_target"), "opd": ("lora_target",)},
     docs="trl 1.18.2: SFTTrainer, GRPOTrainer(reward_funcs, peft_config), trl.experimental.gkd.GKDTrainer",

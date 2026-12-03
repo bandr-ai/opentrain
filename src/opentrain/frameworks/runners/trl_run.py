@@ -24,8 +24,8 @@ def reporter(stopped: list[bool]):
     class Report(TrainerCallback):
         def on_log(self, args, state, control, logs=None, **kw):
             logs = logs or {}
-            if "loss" in logs:
-                common.step(state.global_step, state.max_steps, logs["loss"], reward=logs.get("reward"),
+            if "loss" in logs or "reward" in logs:  # Trainer logs "loss"; GRPO adds "reward", "kl", ...
+                common.step(state.global_step, state.max_steps, logs.get("loss"), reward=logs.get("reward"),
                             kl=logs.get("kl"))
 
         def on_step_end(self, args, state, control, **kw):

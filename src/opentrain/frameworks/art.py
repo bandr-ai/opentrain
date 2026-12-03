@@ -17,6 +17,6 @@ FRAMEWORK = External(
     methods=("rl",),
     options={"rl": ("length_penalty",)},
     docs="openpipe-art 0.5.24: TrainableModel, LocalBackend.train, Trajectory, TrajectoryGroup",
-    note="ART picks the LoRA layers itself (lora_target is refused); its loss is CISPO with normalized advantages",
+    note="ART picks the LoRA layers itself (lora_target is refused); LocalBackend trains with its default GRPO-style loss",
 )
 capabilities = FRAMEWORK.capabilities
