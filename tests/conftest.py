@@ -59,6 +59,15 @@ def writer():
     return SessionWriter
 
 
+def load_session(path: Path):
+    """A Claude Code log read the way the miner reads it: as a trace, then a session."""
+    from opentrain.sessions.from_traces import from_trace
+    from opentrain.traces.readers import claude_code
+
+    t = claude_code.read(str(path))
+    return from_trace(t) if t else None
+
+
 def git(repo: Path, *args: str, when: datetime | None = None) -> str:
     env = None
     if when is not None:

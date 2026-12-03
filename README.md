@@ -304,7 +304,7 @@ ideas, and you pick one.
 | Datasets (file, Hugging Face, agent-written), graders, evals, the dataset gate | Tested; evals run live with Claude Code |
 | Web app | Driven end to end in a browser: upload, grading, a live eval, chat with approvals |
 | `run` | Tested (live server) |
-| Mining tasks from Claude Code sessions | Runs on real logs; yield on real sessions is low (see docs/FINDINGS.md) |
+| Mining tasks from every agent's sessions (same readers as traces) | Runs on real Claude Code logs; Codex and opencode tested on synthetic logs; yield on real sessions is low (see docs/FINDINGS.md) |
 | Tasks from repo history | Run on this repo: 3 of 4 candidate commits certified; Claude's rewrite of a commit into a request read well |
 | Trace readers (Claude Code, Codex, opencode, Gemini CLI, Cursor, Cline, Aider, pi, Copilot) | Claude Code and Codex read on real logs; the others tested on synthetic logs written from their documented formats |
 | Public coding trajectories (SWE-smith, SWE-Gym, R2E-Gym) | Converted live from Hugging Face samples: 73 examples from 90 rows |

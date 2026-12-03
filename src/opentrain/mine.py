@@ -1,6 +1,8 @@
 """Mine tasks from sessions (skill ``data/mine``): from a judged session to an accepted task.
 
-A session the yield judge passed (or could repair) becomes a Harbor task folder (layout in
+Sessions come from every coding agent's logs (Claude Code, Codex, Cursor, opencode, Gemini CLI,
+Cline, Aider, pi, Copilot; :mod:`opentrain.sessions.from_traces`). A session the yield judge passed
+(or could repair) becomes a Harbor task folder (layout in
 :mod:`opentrain.tasks`): the person's instruction verbatim, the repo at the base commit as the
 environment, the test files changed by the reference as the verifier, and the rest of the
 reference change as the solution. The folder is then certified (:mod:`opentrain.certify`) and
@@ -33,7 +35,7 @@ from .bench.gitstate import TEST_FILE
 from .bench.yield_ import Verdict as YieldVerdict
 from .certify import run_controls
 from .judge import JUDGE, is_judged
-from .sessions.claude_code import TEST_COMMAND
+from .sessions.from_traces import TEST_COMMAND
 from .tasks import Controls, HeldoutStore, Store, Task, TaskRejected, read_task, task_toml
 from .workspace import reference_patch
 

@@ -10,6 +10,11 @@ invent an instruction, a test or an answer. (Commits without a session: `data/hi
 
 ## What `tasks_mine` does, per session
 
+Sessions come from every coding agent on the machine: Claude Code, Codex, Cursor, opencode, Gemini
+CLI, Cline, Aider, pi and Copilot (the same readers as `traces_import`). OpenTrain's own runs are left
+out. A log that records no folder, no test run or no timestamps still counts; the report names what
+it lacked.
+
 - `instruction.md`: every prompt the person typed, in order and verbatim (harness notices left out;
   agent replies never go in).
 - Environment: the repo at the last commit before the session. Reference: the first commit after it

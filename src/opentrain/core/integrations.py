@@ -247,19 +247,11 @@ def trainers(state: Path) -> list[dict[str, Any]]:
 
 
 def data_sources() -> list[dict[str, Any]]:
-    from ..sessions import claude_code
+    """Every coding agent whose logs OpenTrain reads (``traces_import``, ``tasks_mine``), and how many it found."""
+    from ..traces.readers import scan
 
-    home = Path.home()
-    out = []
-    root = claude_code.DEFAULT_ROOT
-    n = sum(1 for _ in root.glob("*/*.jsonl")) if root.is_dir() else 0
-    out.append({"id": "claude-code", "name": "Claude Code sessions", "path": str(root), "found": n,
-                "supported": True})
-    for sid, name, path in (("codex", "Codex sessions", home / ".codex" / "sessions"),
-                            ("opencode", "opencode sessions", home / ".local" / "share" / "opencode"),
-                            ("pi", "pi sessions", home / ".pi" / "agent" / "sessions")):
-        out.append({"id": sid, "name": name, "path": str(path), "found": path.exists(), "supported": False})
-    return out
+    return [{"id": s["name"], "name": f"{s['label']} sessions", "path": (s["roots"] or [""])[0],
+             "found": s["count"], "supported": True} for s in scan()]
 
 
 def load_plugins() -> list[str]:
