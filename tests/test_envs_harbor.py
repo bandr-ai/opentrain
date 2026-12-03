@@ -71,7 +71,7 @@ def _task(tmp_path: Path, repo: Path, commit: str) -> Path:
     (t / "instruction.md").write_text("fix it")
     cmd = f"cd {repo.resolve()} && pytest -q"
     (t / "task.toml").write_text(f'version = "1.0"\n[opentrain]\ntask_id = "t1"\nrepo = "{repo}"\n'
-                                 f'base_commit = "{commit}"\ntest_command = "{cmd}"\n')
+                                 f'base_commit = "{commit}"\nreference_commit = "{commit}"\ntest_command = "{cmd}"\n')
     (t / "tests" / "test.sh").write_text(f"if ( {cmd} ); then echo 1; fi\n")
     (t / "controls.json").write_text("{}")
     return t
@@ -112,3 +112,56 @@ def test_harbor_results_become_trials(tmp_path):
 def test_an_unknown_environment_is_refused(tmp_path):
     with pytest.raises(harbor.HarborError, match="unknown environment"):
         harbor.run([], env="mars", work=tmp_path)
+
+
+ATIF = {"schema_version": "ATIF-v1.7", "steps": [
+    {"step_id": 1, "source": "user", "message": "These tests fail: tests/test_a.py"},
+    {"step_id": 2, "source": "agent", "message": "Looking.", "tool_calls": [
+        {"tool_call_id": "call_0", "function_name": "bash", "arguments": {"command": "pytest -q"}},
+        {"tool_call_id": "call_1", "function_name": "edit", "arguments": {"path": "a.py", "edits": [
+            {"oldText": "x - 1", "newText": "x + 1"}]}}],
+     "observation": {"results": [{"source_call_id": "call_0", "content": "1 failed"},
+                                 {"source_call_id": "call_1", "content": "Successfully replaced 1 block(s) in a.py."}]}},
+    {"step_id": 3, "source": "agent", "message": "Fixed the sign."}]}
+
+
+def test_a_pi_trajectory_becomes_an_example_in_pis_own_format():
+    ex = harbor.atif_example(ATIF)
+    assert ex["scaffold"] == "pi" and [m["role"] for m in ex["messages"]] == [
+        "system", "user", "assistant", "tool", "tool", "assistant"]
+    assert ex["messages"][1] == {"role": "user", "content": [{"type": "text", "text": "These tests fail: tests/test_a.py"}]}
+    assert ex["messages"][2]["tool_calls"][1]["function"]["arguments"] == \
+        '{"path":"a.py","edits":[{"oldText":"x - 1","newText":"x + 1"}]}'
+    assert harbor.atif_example({"steps": [{"source": "user", "message": "hi"}]}) is None  # nothing done
+
+
+def test_pi_attempts_are_saved_and_train_in_pis_format(tmp_path, monkeypatch):
+    from opentrain.data.sft import example
+    from opentrain.plugs import Endpoint
+    from opentrain.sample import container_url, load_attempts, sample_harbor
+    from opentrain.tasks import Controls, Store
+
+    assert container_url("http://localhost:8000/v1", "docker") == "http://host.docker.internal:8000/v1"
+    assert container_url("http://127.0.0.1:8000/v1", "modal") == "http://127.0.0.1:8000/v1"
+    r, c = _repo(tmp_path, {"m.py": ""})
+    state = tmp_path / ".opentrain"
+    state.mkdir()
+    t = _task(tmp_path, r, c)
+    (t / "solution").mkdir()
+    task = Store(state).add(t, Controls(reference=True, noop=False))
+    trial_dir = tmp_path / "trial"
+    (trial_dir / "agent").mkdir(parents=True)
+    (trial_dir / "agent" / "trajectory.json").write_text(json.dumps(ATIF))
+    seen = {}
+
+    def fake_run(folders, **kw):
+        seen.update(kw)
+        return harbor.Run(trials=[harbor.Trial("t1", 1.0, 12.0, trial_dir=trial_dir, tokens_in=50, tokens_out=9)])
+
+    monkeypatch.setattr(harbor, "run", fake_run)
+    sample_harbor([task], Endpoint("http://localhost:9/v1", "qwen"), 1, state, where="docker", name="base")
+    assert seen["agent"] == "pi" and seen["base_url"] == "http://host.docker.internal:9/v1" and seen["api_key_env"]
+    (a,) = load_attempts(state)
+    assert a.passed and a.settings["scaffold"] == "pi" and a.tokens_in == 50
+    ex, why = example(a, task.instruction)
+    assert why is None and ex["scaffold"] == "pi" and ex["messages"][1]["content"][0]["text"] == "fix it"
