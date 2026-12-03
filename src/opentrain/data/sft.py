@@ -36,6 +36,8 @@ def _sha(text: str) -> str:
 def example(attempt: Attempt, instruction: str) -> tuple[dict[str, Any] | None, str | None]:
     """The training example for one attempt, or None and the reason it cannot be one."""
     msgs = attempt.messages
+    if (attempt.settings or {}).get("scaffold") == "pi":  # made by pi itself: already in its own format
+        return _pi_example(msgs, instruction)
     first_user = next((i for i, m in enumerate(msgs) if m.get("role") == "user"), None)
     if first_user is None:
         return None, "transcript has no user turn"
@@ -59,6 +61,22 @@ def example(attempt: Attempt, instruction: str) -> tuple[dict[str, Any] | None, 
             return None, f"unexpected {m.get('role')!r} turn after the instruction"
     messages = [{"role": "system", "content": SYSTEM_PROMPT}, {"role": "user", "content": instruction}, *rest]
     return {"messages": messages, "tools": TOOLS}, None
+
+
+def _pi_example(msgs: list[dict[str, Any]], instruction: str) -> tuple[dict[str, Any] | None, str | None]:
+    from ..scaffolds import get
+
+    sc = get("pi")
+    if not msgs or not any(m.get("tool_calls") for m in msgs):
+        return None, "the attempt made no tool calls"
+    for m in msgs:
+        for c in m.get("tool_calls") or []:
+            if c.get("function", {}).get("name") not in sc.tool_names:
+                return None, f"uses tool {c.get('function', {}).get('name')!r}, which pi does not have"
+    first_user = next((i for i, m in enumerate(msgs) if m.get("role") == "user"), None)
+    rest = msgs[first_user + 1:] if first_user is not None else msgs
+    return {"messages": [{"role": "system", "content": sc.system()}, sc.user(instruction), *rest],
+            "tools": sc.tools, "scaffold": "pi"}, None
 
 
 def build_sft(chosen: dict[str, Attempt] | list[Attempt], state: Path, out: Path | None = None, *,

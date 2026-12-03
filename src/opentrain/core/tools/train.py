@@ -373,10 +373,25 @@ def unreached(r: dict[str, Any]) -> None:
                            "and run it again; nothing about the model's coding was measured.")
 
 
-def sample_run(ctx: ToolContext, task_ids: list[str] | None = None, n: int = 4, teacher: str = "base") -> ToolResult:
+def _where(where: str, teacher: str) -> str:
+    """auto: pi in each task's container on Docker when this machine has it (and uv), else the local box."""
+    import shutil
+
+    from ...harbor import ENVIRONMENTS
+
+    if where == "auto":
+        return "docker" if teacher != "frontier" and shutil.which("docker") and shutil.which("uvx") else "local"
+    if where != "local" and where not in ENVIRONMENTS:
+        raise ToolError(f"where must be auto, local or one of {', '.join(ENVIRONMENTS)}")
+    return where
+
+
+def sample_run(ctx: ToolContext, task_ids: list[str] | None = None, n: int = 4, teacher: str = "base",
+               where: str = "auto") -> ToolResult:
     srv = _server(ctx)
     if not (1 <= int(n) <= 16):
         raise ToolError("n must be between 1 and 16")
+    where = _where(where, teacher)
     step = _plan_step(ctx, "sample_frontier" if teacher == "frontier" else "sample_base" if teacher == "base"
                       else "sample_version")
 
@@ -387,7 +402,8 @@ def sample_run(ctx: ToolContext, task_ids: list[str] | None = None, n: int = 4, 
         stop = _metered(job, srv.tf, teacher != "frontier")
         try:
             with reporting(job.log):
-                r = _refuse(srv.t_sample_run)(task_ids, int(n), teacher, cancelled=job.cancel_event.is_set)
+                r = _refuse(srv.t_sample_run)(task_ids, int(n), teacher, cancelled=job.cancel_event.is_set,
+                                              where=where)
         finally:
             stop()
         job.check()  # cancelled: stopped before the next attempt, and the job ends as cancelled
@@ -791,9 +807,11 @@ def tools() -> list[Tool]:
           "version id (v1, v2: a keep-what-passes round on its own passes), or frontier (the user's Claude Code/Codex) ONLY "
           "when the person asked for Claude runs in their own words: it eats their Claude plan's limits. Never for a "
           "reference number: their history is the frontier reference. "
-          "Metered against the budget.",
+          "where: auto (pi in each task's own container on Docker when available, else the local box), local, or a "
+          "cloud Harbor environment (modal, daytona, e2b, ...) for many attempts at once. Metered against the budget.",
           S({"task_ids": ids, "n": {"type": "integer"},
-             "teacher": {"type": "string", "description": "base (default), a version id like v1, or frontier only when the person asked"}}),
+             "teacher": {"type": "string", "description": "base (default), a version id like v1, or frontier only when the person asked"},
+             "where": {"type": "string", "description": "auto (default), local, docker, modal, daytona, e2b, runloop, ssh"}}),
           sample_run, permission=lambda a: [("spend", f"sampling ×{a.get('n', 4)}")]),
         T("attempt_show", "One saved attempt on a training task (the last, or `index`): passed or not, how it ended "
           "(finished, stopped, out_of_tokens, max_steps, timed_out, model_error, crashed), the error, its settings, "

@@ -51,6 +51,12 @@ def _freeze_training_data(state: Path, data: Path, manifest: Path, run_id: str) 
     return frozen, snap
 
 
+def _edited(att: Any) -> bool:
+    """An attempt made in a container keeps its trajectory, not a diff: did it write or edit anything?"""
+    return any(c.get("function", {}).get("name") in ("edit", "write", "edit_file", "write_file")
+               for m in att.messages or [] for c in m.get("tool_calls") or [])
+
+
 class RunService:
     def __init__(self, state: Path, role: str, run_id: str | None, tf: Trainfile | None = None):
         self.state, self.role = state, role
@@ -93,7 +99,7 @@ class RunService:
                 "reasons": out["report"]["reasons"]}
 
     def t_sample_run(self, task_ids: list[str] | None = None, n: int = 4, teacher: str = "base",
-                     cancelled: Any = None) -> Any:
+                     cancelled: Any = None, where: str = "local") -> Any:
         """``teacher``: "frontier" (the user's Claude Code or Codex, headless), "base" (the untrained base
         model: through the Trainfile's provider, else served on its trainer) or a trained version (v1, v2...),
         served the way the evaluator serves it. Attempts on training tasks only."""
@@ -129,8 +135,22 @@ class RunService:
 
         with self._serving(runner, f"serving {who} for sampling") as charged:
             try:
-                atts = sample([store.get(i) for i in ids], runner, n, self.state, self.ledger, self.run,
-                              workers=eval_workers(), cancelled=cancelled)
+                if where != "local":  # pi in each task's own container, through Harbor
+                    from .harbor import HarborError
+                    from .sample import sample_harbor
+
+                    ep = getattr(runner, "endpoint", None)
+                    if ep is None:
+                        raise ToolError("only a served model (base or a trained version) runs in containers; "
+                                        "frontier attempts run with where=local")
+                    try:
+                        atts = sample_harbor([store.get(i) for i in ids], ep, n, self.state, where=where,
+                                             name=getattr(runner, "name", "") or who, run=self.run)
+                    except HarborError as exc:
+                        raise ToolError(str(exc)) from None
+                else:
+                    atts = sample([store.get(i) for i in ids], runner, n, self.state, self.ledger, self.run,
+                                  workers=eval_workers(), cancelled=cancelled)
             except BudgetExceeded as exc:
                 raise ToolError(str(exc)) from None
         gpu = charged[0]
@@ -138,7 +158,8 @@ class RunService:
         return {"teacher": who, "attempts": len(atts), "passed": sum(a.passed is True for a in atts),
                 "ended": dict(Counter(a.end_reason or "?" for a in atts)),
                 "model_errors": sorted({(a.error or "")[:200] for a in atts if a.end_reason == "model_error"})[:3],
-                "no_edits": sum(1 for a in atts if not (a.patch or "").strip()),
+                "no_edits": sum(1 for a in atts if not (a.patch or "").strip() and not _edited(a)),
+                "where": where,
                 "gpu_cost_usd": gpu,
                 "never_passed": fr.none_passed, "always_passed": fr.all_passed, "rates": fr.rates}
 

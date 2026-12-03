@@ -49,6 +49,14 @@ class Trial:
     def passed(self) -> bool:
         return self.reward is not None and self.reward >= 1.0
 
+    def example(self, scaffold: str = "pi") -> dict[str, Any] | None:
+        """This attempt as a training example in the agent's own format, from Harbor's ATIF trajectory: what
+        the model was sent and what it answered, step by step. None without a trajectory."""
+        p = self.trial_dir / "agent" / "trajectory.json" if self.trial_dir else None
+        if not p or not p.exists():
+            return None
+        return atif_example(json.loads(p.read_text()), scaffold)
+
     def trajectory(self) -> Path | None:
         """The agent's own log (pi writes JSON lines; Harbor's ATIF ``trajectory.json`` when present)."""
         if not self.trial_dir:
@@ -72,6 +80,37 @@ class Run:
         for t in self.trials:
             out.setdefault(t.task_id, []).append(t)
         return out
+
+
+def atif_example(traj: dict[str, Any], scaffold: str = "pi") -> dict[str, Any] | None:
+    """An ATIF trajectory (Harbor's agent log) as a chat example in ``scaffold``'s format."""
+    from .scaffolds import get
+
+    sc = get(scaffold)
+    msgs: list[dict[str, Any]] = [{"role": "system", "content": sc.system()}]
+    calls_seen = False
+    for step in traj.get("steps") or []:
+        src = step.get("source")
+        if src == "user":
+            msgs.append(sc.user(step.get("message") or ""))
+        elif src == "agent":
+            calls = [{"id": c.get("tool_call_id") or f"call_{i}", "type": "function",
+                      "function": {"name": c.get("function_name"), "arguments": sc.arguments(c.get("arguments") or {})}}
+                     for i, c in enumerate(step.get("tool_calls") or [])]
+            text = step.get("message") or ""
+            if calls:
+                calls_seen = True
+                msgs.append({"role": "assistant", "content": text, "tool_calls": calls})
+                for r in (step.get("observation") or {}).get("results") or []:
+                    content = r.get("content")
+                    if isinstance(content, list):
+                        content = "".join(p.get("text", "") for p in content if isinstance(p, dict))
+                    msgs.append({"role": "tool", "tool_call_id": r.get("source_call_id"), "content": content or ""})
+            elif text:
+                msgs.append({"role": "assistant", "content": text})
+    if not calls_seen or msgs[-1]["role"] != "assistant":
+        return None  # nothing done, or it stopped mid-step: not something to imitate
+    return {"messages": msgs, "tools": sc.tools, "scaffold": sc.name}
 
 
 def _meta(folder: Path) -> dict[str, Any]:
@@ -166,7 +205,12 @@ def run(folders: list[Path], *, agent: str = "pi", env: str = "docker", work: Pa
         args += ["--base-url", base_url, "--api-format", "openai_chat_completions"]
     if api_key_env:
         args += ["--api-key-name", api_key_env]
-    for k, v in (agent_kwargs or {}).items():
+    kwargs = dict(agent_kwargs or {})
+    if agent == "pi":  # the pi the training format was recorded from, so attempts and training match
+        from .scaffolds import get
+
+        kwargs.setdefault("version", get("pi").profile["version"])
+    for k, v in kwargs.items():
         args += ["--ak", f"{k}={v}"]
     if say:
         say(f"harbor: {agent} on {len(folders)} task(s) x {attempts} in {env}")

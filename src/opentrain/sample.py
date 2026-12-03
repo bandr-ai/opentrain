@@ -13,8 +13,10 @@ their transcripts must never exist on disk where the trainer can read them.
 from __future__ import annotations
 
 import json
+import re
 import threading
 import time
+import uuid
 from collections import defaultdict
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict, dataclass, field
@@ -172,6 +174,56 @@ def sample(tasks: list[Task], runner: AgentRunner, n: int, state: Path, ledger: 
             run.add("note", text=f"sampling stopped by the budget after {len(done)} of {len(jobs)} attempts")
         raise BudgetExceeded(f"{refused[0]} ({len(done)} of {len(jobs)} attempts ran and are saved)")
     return done
+
+
+def container_url(base_url: str, where: str) -> str:
+    """An endpoint as an attempt's container reaches it: this machine's localhost is the host's from Docker."""
+    if where == "docker":
+        return re.sub(r"//(localhost|127\.0\.0\.1)(?=[:/])", "//host.docker.internal", base_url)
+    return base_url
+
+
+def sample_harbor(tasks: list[Task], endpoint: Any, n: int, state: Path, *, where: str = "docker",
+                  name: str = "", run: Run | None = None, concurrent: int = 8) -> list[Attempt]:
+    """Every task ``n`` times by pi in the task's own container (Harbor), scored by the task's tests, each
+    attempt saved with its trajectory in pi's format, ready to train on."""
+    import os
+
+    from . import harbor
+    from .progress import say
+    from .tasks import Store
+
+    held = HeldoutStore(state)
+    leaked = [t.task_id for t in tasks if t.task_id in held]
+    if leaked:
+        raise ValueError(f"refusing to sample held-out tasks: {', '.join(leaked)}")
+    key_env = endpoint.api_key_env
+    if not key_env:  # pi needs a key variable even for an endpoint that takes none
+        key_env = "OPENTRAIN_ENDPOINT_KEY"
+        os.environ.setdefault(key_env, "unused-" + uuid.uuid4().hex[:8])
+    store = Store(state)
+    folders = [store.folder(t.task_id) for t in tasks]
+    say(f"{len(tasks) * n} attempts ({len(tasks)} tasks × {n}) by pi with {name or endpoint.model}, in {where}")
+    work = state / "tmp" / "harbor"
+    work.mkdir(parents=True, exist_ok=True)
+    res = harbor.run(folders, agent="pi", env=where, work=work, model=endpoint.model,
+                     base_url=container_url(endpoint.base_url, where), api_key_env=key_env, attempts=n,
+                     concurrent=concurrent)
+    out: list[Attempt] = []
+    for tr in res.trials:
+        ex = tr.example("pi")
+        att = Attempt(task_id=tr.task_id, model=name or endpoint.model, passed=tr.passed, seconds=tr.seconds or 0.0,
+                      tokens_in=tr.tokens_in or 0, tokens_out=tr.tokens_out or 0, cost_usd=tr.cost_usd or 0.0,
+                      messages=ex["messages"] if ex else [], error=tr.error,
+                      end_reason="crashed" if tr.error else ("finished" if ex else "stopped"),
+                      settings={"scaffold": "pi", "where": where, "trial": str(tr.trial_dir or "")})
+        save_attempt(state, att, _next_index(attempts_dir(state) / tr.task_id))
+        if run:
+            run.add("attempt", task_id=att.task_id, model=att.model, passed=att.passed, seconds=att.seconds,
+                    via="harbor", where=where)
+        out.append(att)
+    say(f"{sum(a.passed is True for a in out)} of {len(out)} passed")
+    return out
 
 
 def _run_all(one, jobs, workers: int):
