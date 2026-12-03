@@ -380,6 +380,29 @@ git apply --whitespace=nowarn "$HERE/solution.patch"
 """
 
 
+def write_task(task: Task, out_dir: Path, solution: str) -> Path:
+    """A task folder for a task that brings no test files of its own (it runs the repo's tests as they are):
+    generated tasks. Sessions and commits go through :func:`mine`, which also overlays the reference's tests."""
+    from . import envs
+
+    folder = Path(out_dir) / task.task_id
+    if folder.exists():
+        shutil.rmtree(folder)
+    for d in ("environment", "tests", "solution"):
+        (folder / d).mkdir(parents=True)
+    envs.write(folder / "environment", task.repo, task.base_commit, snapshot=False, test_command=task.test_command,
+               start_patch=task.start_patch)
+    (folder / "task.toml").write_text(task_toml(task))
+    (folder / "instruction.md").write_text(task.instruction)
+    (folder / "tests" / "test.sh").write_text(_test_sh(task, []))
+    (folder / "solution" / "solution.patch").write_text(solution)
+    (folder / "solution" / "solve.sh").write_text(_SOLVE_SH)
+    for sh in (folder / "tests" / "test.sh", folder / "solution" / "solve.sh"):
+        sh.chmod(0o755)
+    (folder / "meta.json").write_text(json.dumps(task.meta, indent=2))
+    return folder
+
+
 def answer_size(repo: str, base: str, ref: str, test_files: tuple[str, ...]) -> dict[str, int]:
     """Lines and files the answer changes in code (tests and docs left out)."""
     from .history import DOCS

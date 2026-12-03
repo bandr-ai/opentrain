@@ -40,6 +40,15 @@ set the evaluator alone reads. Once sealed, always sealed. Judged tasks (no test
 Under ~15 sealed tasks the score is a rough read: mine more before trusting a promotion. Never open
 sealed tasks; you see only their ids and pass/fail.
 
+## More tasks, and tasks that run anywhere
+
+- `tasks_generate` (a repo path): bugs generated in the repo's own functions, kept only when its tests
+  fail with the bug and pass without it. The instruction is the failing tests, the answer the reverse of
+  the bug. Training only: the sealed set stays real work.
+- `tasks_prove`: builds each task's container (the repo's toolchain detected, dependencies installed, the
+  tests' folder for a monorepo) and proves it there through Harbor. A task that passes on the laptop but
+  not in a clean container depended on the laptop; drop it.
+
 ## Read the report
 
 Group the skips by reason and fix the biggest group first. Then `task_show` two or three new tasks:

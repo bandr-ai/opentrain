@@ -30,6 +30,11 @@ repo's tasks. Do not pass `rewrite: true` unless they agreed to send commit diff
 One line: tasks per repo, how many sealed. Under ~15 sealed tasks the score is a rough read: mine more
 (`limit` higher, `max_lines` 150) before carrying on.
 
+Then volume: `tasks_generate` on each repo with tests (Python today) breaks functions its tests cover and
+keeps the bugs the tests catch, up to `limit` (100 is a good start). Free, local, training only. Then
+`tasks_prove` (`where` docker, or the person's cloud) checks every task builds and proves in its own
+container, so it scores the same wherever attempts run.
+
 Each attempt runs in a copy of the repo at the task's start with no git history, its own venv /
 node_modules linked in, on this machine as the person (say so if they ask how isolated it is).
 

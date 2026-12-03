@@ -89,7 +89,9 @@ def materialize(folder: Path, dest_root: Path) -> Path:
     if not (env_dir / "repo.tar").exists():
         if not meta.get("repo") or not Path(meta["repo"]).is_dir():
             raise HarborError(f"{folder.name}: its repo {meta.get('repo')!r} is not on this machine")
-        envs.write(env_dir, meta["repo"], meta["base_commit"], test_command=meta.get("test_command"))
+        start = (folder / meta["start_patch"]).read_text() if meta.get("start_patch") else ""
+        envs.write(env_dir, meta["repo"], meta["base_commit"], test_command=meta.get("test_command"),
+                   start_patch=start)
     test_sh = dest / "tests" / "test.sh"
     if meta.get("repo") and test_sh.exists():
         test_sh.write_text(_container_test_sh(test_sh.read_text(), meta))

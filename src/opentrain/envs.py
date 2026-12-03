@@ -122,7 +122,7 @@ def detect(repo: str | Path, commit: str, test_command: str | None = None) -> To
     return Toolchain("unknown", "none", "debian:bookworm-slim", [], [], [], subdir=sub)
 
 
-def dockerfile(tc: Toolchain) -> str:
+def dockerfile(tc: Toolchain, start_patch: bool = False) -> str:
     """The build file for a toolchain. Manifests first (a shared layer per repo), then the code."""
     apt = "git ca-certificates curl build-essential" + (" python3 python3-venv" if tc.extra_python else "")
     lines = [
@@ -137,22 +137,44 @@ def dockerfile(tc: Toolchain) -> str:
     lines += [f"RUN {c}" for c in tc.deps]
     lines.append("ADD repo.tar ./")
     lines += [f"RUN {c}" for c in tc.project]
-    lines.append("RUN git init -q && git add -A && git -c user.email=env@opentrain -c user.name=env "
+    if start_patch:  # a generated task: its bug goes in before the baseline, so git diff shows only the fix
+        lines += ["COPY start.patch /tmp/start.patch", "RUN git apply --whitespace=nowarn /tmp/start.patch "
+                  "&& rm /tmp/start.patch"]
+    lines.append("RUN (git init -q 2>/dev/null || true) && git add -A && git -c user.email=env@opentrain -c user.name=env "
                  "commit -qm base --no-verify || true")
     lines.append(f"ENV PATH={APP}/{tc.subdir + '/' if tc.subdir else ''}.venv/bin:$PATH")
     return "\n".join(lines) + "\n"
 
 
+def snapshot_tar(repo: str | Path, commit: str) -> bytes:
+    """The files at ``commit`` as a tar, without history. Not ``git archive``: that drops paths marked
+    ``export-ignore``, which are often the tests."""
+    import tempfile
+
+    from .workspace import export
+
+    with tempfile.TemporaryDirectory(prefix="ot-snap-") as tmp:
+        dest = Path(tmp) / "repo"
+        export(repo, commit, dest)
+        buf = io.BytesIO()
+        with tarfile.open(fileobj=buf, mode="w") as tar:
+            for p in sorted(dest.rglob("*")):
+                rel = p.relative_to(dest)
+                if rel.parts[0] == ".git" or p.is_dir():
+                    continue
+                tar.add(p, arcname=str(rel), recursive=False)
+        return buf.getvalue()
+
+
 def write(env_dir: Path, repo: str | Path, commit: str, tc: Toolchain | None = None, *, snapshot: bool = True,
-          test_command: str | None = None) -> Toolchain:
+          test_command: str | None = None, start_patch: str = "") -> Toolchain:
     """Fill ``env_dir`` (a task's ``environment/``) with the Dockerfile, the manifests and (``snapshot``) the repo.
 
     The task store keeps tasks without the snapshot (it is the repo's size); ``opentrain.harbor.materialize``
     adds it when a task runs in a container or is exported."""
     tc = tc or detect(repo, commit, test_command)
     env_dir.mkdir(parents=True, exist_ok=True)
-    archive = subprocess.run(["git", "-C", str(repo), "archive", "--format=tar", commit],
-                             capture_output=True, check=True).stdout
+    archive = snapshot_tar(repo, commit)
     if snapshot:
         (env_dir / "repo.tar").write_bytes(archive)
     deps = env_dir / "deps"
@@ -165,7 +187,9 @@ def write(env_dir: Path, repo: str | Path, commit: str, tc: Toolchain | None = N
                 if f is not None:
                     (deps / name).parent.mkdir(parents=True, exist_ok=True)
                     (deps / name).write_bytes(f.read())
-    (env_dir / "Dockerfile").write_text(dockerfile(tc))
+    if start_patch:
+        (env_dir / "start.patch").write_text(start_patch)
+    (env_dir / "Dockerfile").write_text(dockerfile(tc, start_patch=bool(start_patch)))
     return tc
 
 

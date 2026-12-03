@@ -337,6 +337,33 @@ def tasks_prove(ctx: ToolContext, task_ids: list[str] | None = None, where: str 
     return _started(job, "proving tasks")
 
 
+def tasks_generate(ctx: ToolContext, repo: str, limit: int = 100, commit: str = "HEAD") -> ToolResult:
+    """Training tasks from bugs generated in one of the person's repos and caught by its own tests."""
+    from ... import synth
+    from ...tasks import Store
+
+    path = Path(repo).expanduser()
+    if not (path / ".git").exists():
+        raise ToolError(f"{repo} is not a git repo on this machine; give the path of a local clone")
+    limit = max(1, min(int(limit), 500))
+
+    def work(job: JobContext) -> Any:
+        job.progress(None, f"generating up to {limit} bugs in {path.name}, keeping the ones its tests catch")
+        out = ctx.project.state / "tmp" / "generated"
+        r = synth.generate(path, out, commit=commit, limit=limit, say=job.log, cancelled=job.cancel_event.is_set,
+                           store=Store(ctx.project.state))
+        return {"repo": str(path), "kept": len(r["kept"]), "tried": r["tried"], "dropped": r["dropped"],
+                "commit": r["commit"][:10]}
+
+    def summary(r: Any) -> str:
+        why = ", ".join(f"{v} {k}" for k, v in r["dropped"].items())
+        return (f"{r['kept']} generated tasks from {Path(r['repo']).name} at {r['commit']} (training only; the sealed "
+                f"set stays real work). Tried {r['tried']} bugs" + (f"; dropped: {why}" if why else "") + ".")
+
+    job = _jobs(ctx).start_local(ctx.session_id, "generate", f"generate tasks in {path.name}", work, summarize=summary)
+    return _started(job, "generating tasks")
+
+
 def unreached(r: dict[str, Any]) -> None:
     """A sampling result where no attempt reached the model is not a result about the model: the job
     fails and says why, instead of "succeeded, 0 of 3"."""
@@ -738,6 +765,12 @@ def tools() -> list[Tool]:
           "and refuses it unless the reference passes and doing nothing fails.",
           S({"folder": {"type": "string"}}, ["folder"]), task_add),
         T("tasks_lint", "Re-run every stored verifier's controls; ids and reasons of broken ones.", S(), tasks_lint),
+        T("tasks_generate", "Job: training tasks from one of the person's repos by breaking functions its tests cover "
+          "(flip a comparison, swap an operator, drop a line, return None ...) and keeping only the bugs its own tests "
+          "catch. Hundreds of checked tasks per repo, in their code and style, with no model and no cost. Python "
+          "repos with pytest today. Training only; the sealed set stays real work.",
+          S({"repo": {"type": "string", "description": "path of a local clone"}, "limit": {"type": "integer"},
+             "commit": {"type": "string"}}, ["repo"]), tasks_generate),
         T("tasks_prove", "Job: prove training tasks inside their own container through Harbor (the reference passes, "
           "doing nothing fails), so they run the same on any environment. `where`: docker (this machine, default), "
           "modal, daytona, e2b, runloop or ssh. Free on docker; a cloud environment bills its own account.",
