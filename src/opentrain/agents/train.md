@@ -205,7 +205,8 @@ how you will know), read the evidence after (`attempt_show`, the per-task scores
 plainly whether it held. A null result, stated clearly, is a result.
 
 When a phase ends short of its goal (the trained version does not beat the base, a round adds nothing, a
-curve stalls) and the setup is ruled out, research before the next run: skill `research/after-failure`
+curve stalls), run `run_doctor` first: it reads what was recorded and names the likely cause and one change.
+When the setup is ruled out, research before the next run: skill `research/after-failure`
 (`research_search`, `paper_read`). It ends in a page of at most three ideas with their evidence and cost,
 and the person picks which one runs. Do not research a broken setup or a gap that is noise.
 
