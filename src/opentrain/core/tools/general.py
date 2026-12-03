@@ -306,6 +306,9 @@ def _skill(ctx: ToolContext, name: str) -> ToolResult:
         if new:
             names = sorted(n for p in new for n in PACKS[p])
             note = f"\n\nTools now available ({', '.join(new)}): {', '.join(names)}."
+    refs = sorted((Path(sk.path).parent / "references").glob("*.md"))
+    if refs:  # reference files beside the SKILL.md: read on demand, by these paths
+        note += "\n\nReference files (read when the skill says): " + ", ".join(str(r) for r in refs) + "."
     return ToolResult(f"# Skill {sk.name}\n(from {sk.path})\n\n{sk.body}{note}", title=sk.name)
 
 
@@ -446,8 +449,9 @@ def tools() -> list[Tool]:
                      "dataset": {"type": "string"}}, ["title"]),
              propose_tool, title=lambda a: a["title"]),
         Tool("skill", "Load a playbook (skill) by name, e.g. goal/coding, data/mine, data/find, data/tasks, "
-             "train/sft or research/after-failure, and read it before running that playbook: loading it also brings the "
-             "tools it needs (coding, training, data or research tools are not visible until a skill brings them).",
+             "train/post-train (the method for any training run; its reference files sit beside its SKILL.md) or "
+             "research/after-failure, and read it before running that playbook: loading it also brings the tools it "
+             "needs (coding, training, data or research tools are not visible until a skill brings them).",
              schema({"name": {"type": "string"}}, ["name"]), _skill, title=lambda a: a["name"]),
         Tool("subagent", "Hand a self-contained job to a subagent (data: mine and repair tasks; monitor: watch jobs). "
              "It runs in its own session and returns its final report. Pass session_id to follow up.",

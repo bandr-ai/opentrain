@@ -76,8 +76,10 @@ def test_glob_grep_todo_skill(live):
     assert live.client(live.proj).get(f"/api/session/{sid}/todo")[1]["content"] == "train"
     t, _ = call(live, "g4", "skill", {"name": "goal/coding"})
     assert t["state"] == "completed" and "goal/coding" in t["output"]
+    t, _ = call(live, "g5", "skill", {"name": "train/post-train"})
+    assert "Reference files" in t["output"] and "post-train/references/debug.md" in t["output"]
     names = [s["name"] for s in live.client(live.proj).get("/api/skill")]
-    assert "data/mine" in names and "train/sft" in names
+    assert "data/mine" in names and "train/post-train" in names
 
 
 def test_question_waits_for_the_user(live):

@@ -12,7 +12,7 @@ DOCS = sorted(ROOT.glob("skills/*/SKILL.md")) + sorted((ROOT / "src/opentrain/ag
 # backticked snake_case words that are not tools or tool parameters: outcomes, page fields, recipe keys
 VOCAB = {"failing_check", "tool_errors", "model_error", "out_of_tokens", "mean_tokens", "ready_on",
          "if_it_does_not_beat_the_baseline", "left_label", "right_label", "x_label", "y_label", "lora_target",
-         "research_ideas"}
+         "research_ideas", "drop_tool_loops"}
 
 
 def _tools():
@@ -73,6 +73,19 @@ def test_every_skill_a_prompt_routes_to_exists():
             if f"{fam}/{verb}" not in names:
                 bad.append((f.name, f"{fam}/{verb}"))
     assert not bad, bad
+
+
+def test_every_reference_file_a_skill_names_exists_beside_it():
+    bad = []
+    for f in sorted(ROOT.glob("skills/*/SKILL.md")):
+        for ref in re.findall(r"references/([a-z0-9-]+\.md)", f.read_text()):
+            beside, method = f.parent / "references" / ref, ROOT / "skills/post-train/references" / ref
+            if not beside.is_file() and not ("train/post-train" in f.read_text() and method.is_file()):
+                bad.append((f.parent.name, ref))
+        for ref in sorted((f.parent / "references").glob("*.md")):
+            assert f"references/{ref.name}" in f.read_text(), (f.parent.name, ref.name, "never pointed to")
+    assert not bad, bad
+    assert (ROOT / "skills/post-train/references/recipes.md").is_file()
 
 
 def test_the_coding_playbook_never_runs_claude_by_default():
