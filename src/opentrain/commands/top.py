@@ -8,9 +8,7 @@
     opentrain pair               print a one-time link to sign a browser in
     opentrain stop               stop the background server
     opentrain export [--out D]   tasks and training set in open formats, for any trainer
-    opentrain watch              the unattended loop
     opentrain model ...          serve a trained version (OpenAI-compatible), list, switch, connect an agent
-    opentrain debug ...          every pipeline step on its own (bench, mine, sample, eval, ...)
 """
 
 from __future__ import annotations
@@ -26,7 +24,7 @@ from typing import Any
 
 from .. import __version__
 
-VERBS = ("run", "serve", "web", "mcp", "login", "traces", "report", "attach", "pair", "stop", "export", "watch", "model", "debug", "help")
+VERBS = ("run", "serve", "web", "mcp", "login", "traces", "report", "attach", "pair", "stop", "export", "model", "help")
 
 
 def _client(directory: Path, url: str | None = None, password: str | None = None):
@@ -408,10 +406,9 @@ def cmd_export(a: argparse.Namespace) -> int:
 
 
 def cmd_model(a: argparse.Namespace) -> int:
-    from ..cli import debug_main
+    from .model import main
 
-    mapping = {"serve": ["serve"], "connect": ["connect"], "ls": ["model", "ls"], "use": ["model", "use"]}
-    return debug_main(mapping[a.what] + a.rest)
+    return main([a.what] + a.rest)
 
 
 def cmd_login(a: argparse.Namespace) -> int:
@@ -425,12 +422,6 @@ def cmd_login(a: argparse.Namespace) -> int:
         return 1
     print(f"Signed in to RunPod (key {hint} kept in OpenTrain's auth store). Trainer runpod is ready.")
     return 0
-
-
-def cmd_watch(a: argparse.Namespace) -> int:
-    from ..cli import debug_main
-
-    return debug_main(["watch"] + a.rest)
 
 
 def parser() -> argparse.ArgumentParser:
@@ -514,16 +505,10 @@ def parser() -> argparse.ArgumentParser:
     ex.add_argument("--out", default=None)
     ex.set_defaults(fn=cmd_export)
 
-    wa = sub.add_parser("watch", help="the unattended loop (see opentrain debug watch --help)")
-    wa.add_argument("rest", nargs=argparse.REMAINDER)
-    wa.set_defaults(fn=cmd_watch)
-
     m = sub.add_parser("model", help="serve a trained version, list or switch versions, connect a coding agent")
     m.add_argument("what", choices=["serve", "ls", "use", "connect"])
     m.add_argument("rest", nargs=argparse.REMAINDER)
     m.set_defaults(fn=cmd_model)
-
-    sub.add_parser("debug", help="every pipeline step on its own: opentrain debug --help")
     return p
 
 
@@ -598,10 +583,6 @@ def _reader(source: dict) -> str:
 
 def main(argv: list[str] | None = None) -> int:
     argv = list(sys.argv[1:] if argv is None else argv)
-    if argv and argv[0] == "debug":
-        from ..cli import debug_main
-
-        return debug_main(argv[1:])
     if argv and argv[0] == "help":
         parser().print_help()
         return 0

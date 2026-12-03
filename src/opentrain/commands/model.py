@@ -1,12 +1,8 @@
-"""Training and serving commands: ``backends``, ``job``, ``serve``, ``model`` and ``connect``.
-
-Jobs run in detached workers, so these commands only read and signal what is on disk under
-``.opentrain/``: any shell can see a job another shell launched, and closing the terminal that
-launched it does not stop it.
-"""
+"""``opentrain model``: serve the live version (OpenAI-compatible), list or switch versions, connect a coding agent."""
 
 from __future__ import annotations
 
+import argparse
 import json
 import sys
 
@@ -21,57 +17,6 @@ def _table(rows: list[list[str]], header: list[str]) -> str:
     widths = [max(len(str(r[i])) for r in [header, *rows]) for i in range(len(header))]
     fmt = lambda r: "  ".join(str(c).ljust(w) for c, w in zip(r, widths)).rstrip()  # noqa: E731
     return "\n".join([fmt(header), fmt(["-" * w for w in widths]), *(fmt(r) for r in rows)])
-
-
-def cmd_backends(args) -> int:
-    from ..backends import list_backends
-
-    rows = [[name, "yes" if ok else "no", why] for name, ok, why in list_backends(ensure(args.state))]
-    print(_table(rows, ["Backend", "Ready", "Why"]))
-    return 0
-
-
-def cmd_job_ps(args) -> int:
-    from ..backends import JobStore
-
-    store = JobStore(ensure(args.state))
-    rows = []
-    for job in store.jobs():
-        st = store.status(job["job_id"])
-        pct = "" if st.progress is None else f"{st.progress * 100:.0f}%"
-        rows.append([st.job_id, job["backend"], st.state, pct, f"${st.cost_usd:.2f}", st.checkpoint or "",
-                     st.detail[:60]])
-    if not rows:
-        print("No training jobs yet.")
-        return 0
-    print(_table(rows, ["Job", "Backend", "State", "Done", "Cost", "Checkpoint", "Detail"]))
-    return 0
-
-
-def cmd_job_logs(args) -> int:
-    from ..backends import JobStore
-
-    try:
-        lines = JobStore(ensure(args.state)).logs(args.job_id, tail=args.lines)
-    except KeyError as e:
-        print(e.args[0], file=sys.stderr)
-        return 1
-    print("\n".join(lines) if lines else "(no log lines yet)")
-    return 0
-
-
-def cmd_job_cancel(args) -> int:
-    from ..backends import JobStore, get_backend
-
-    d = ensure(args.state)
-    try:
-        job = JobStore(d).load(args.job_id)
-        get_backend(job["backend"], d).cancel(job["job_id"])
-    except (KeyError, NotImplementedError) as e:
-        print(e.args[0] if e.args else str(e), file=sys.stderr)
-        return 1
-    print(f"Cancel requested for {job['job_id']}; the worker stops at its next step.")
-    return 0
 
 
 def cmd_serve(args) -> int:
@@ -153,28 +98,11 @@ def cmd_connect(args) -> int:
     return 0
 
 
-def register(sub) -> None:
+def parser() -> argparse.ArgumentParser:
     from ..serving import DEFAULT_PORT
 
-    p = sub.add_parser("backends", help="trainer backends and whether each can run here")
-    _state(p)
-    p.set_defaults(fn=cmd_backends)
-
-    job = sub.add_parser("job", help="training jobs")
-    jsub = job.add_subparsers(dest="sub", required=True)
-    p = jsub.add_parser("ps", help="list training jobs")
-    _state(p)
-    p.set_defaults(fn=cmd_job_ps)
-    p = jsub.add_parser("logs", help="show a job's log")
-    p.add_argument("job_id")
-    p.add_argument("-n", "--lines", type=int, default=200, help="last N lines (0: all)")
-    _state(p)
-    p.set_defaults(fn=cmd_job_logs)
-    p = jsub.add_parser("cancel", help="stop a job at its next step")
-    p.add_argument("job_id")
-    _state(p)
-    p.set_defaults(fn=cmd_job_cancel)
-
+    top = argparse.ArgumentParser(prog="opentrain model")
+    sub = top.add_subparsers(dest="what", required=True)
     p = sub.add_parser("serve", help="OpenAI-compatible endpoint for opentrain/current, hot-switchable")
     p.add_argument("--host", default="127.0.0.1")
     p.add_argument("--port", type=int, default=DEFAULT_PORT)
@@ -184,13 +112,11 @@ def register(sub) -> None:
     _state(p)
     p.set_defaults(fn=cmd_serve)
 
-    model = sub.add_parser("model", help="model versions")
-    msub = model.add_subparsers(dest="sub", required=True)
-    p = msub.add_parser("ls", help="list versions")
+    p = sub.add_parser("ls", help="list versions")
     p.add_argument("--json", action="store_true", help="print machine-readable output")
     _state(p)
     p.set_defaults(fn=cmd_model_ls)
-    p = msub.add_parser("use", help="point opentrain/current at a version (no restart needed)")
+    p = sub.add_parser("use", help="point opentrain/current at a version (no restart needed)")
     p.add_argument("version")
     p.add_argument("--why", default="manual", help="recorded with the switch")
     _state(p)
@@ -202,4 +128,9 @@ def register(sub) -> None:
     p.add_argument("--port", type=int, default=DEFAULT_PORT)
     _state(p)
     p.set_defaults(fn=cmd_connect)
+    return top
 
+
+def main(argv: list[str]) -> int:
+    a = parser().parse_args(argv)
+    return a.fn(a)

@@ -375,16 +375,6 @@ def data_card(state: Path, *, id: str = "data-card") -> dict[str, Any]:
                 blocks=blocks)
 
 
-def _short(args: str, n: int = 140) -> str:
-    try:
-        a = json.loads(args)
-    except ValueError:
-        return args[:n]
-    v = a.get("command") or a.get("path") or a.get("summary") or json.dumps(a)
-    v = str(v).replace("\n", " ")
-    return v if len(v) <= n else v[:n] + "..."
-
-
 def eval_comparison(state: Path, *, before: str = "base", after: str, id: str | None = None,
                     links: list[str] | None = None, session_id: str | None = None) -> dict[str, Any]:
     """Did it get better: two score sets on the same held-out tasks, task by task."""

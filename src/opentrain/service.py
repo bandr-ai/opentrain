@@ -1,6 +1,5 @@
 """The training service: what a run does (sample, build data, train, score, promote, charge), for every
-caller alike. The MCP server (``opentrain.mcp``) puts roles and the JSON-RPC protocol on top of it; the
-web app's tools and the evaluator process use it directly. It owns the run's inputs (each chat's
+caller alike: the chat agent's tools and the evaluator process use it directly. It owns the run's inputs (each chat's
 training set, frozen per job), score names (``opentrain.scores``), job launch and status, provenance
 and the budget; coding tasks and datasets keep their own graders.
 """
@@ -76,10 +75,6 @@ class RunService:
                         "notes": [e["data"].get("text") for e in ev if e["kind"] == "note"][-5:]})
         return out
 
-    def t_budget_status(self) -> Any:
-        return {"budget": self.tf.budget.describe(), "committed_usd": self.ledger.committed(self.run.run_id),
-                "remaining_usd": self.ledger.remaining(self.run.run_id)}
-
     def t_tasks_list(self, family: str | None = None) -> Any:
         rows = []
         for t in Store(self.state):
@@ -90,7 +85,7 @@ class RunService:
         return {"tasks": rows, "heldout_count": len(HeldoutStore(self.state).ids())}
 
     def t_tasks_mine(self, include_repairable: bool = False) -> Any:
-        from .engine import mine_step
+        from .runners import mine_step
         from .sessions.claude_code import DEFAULT_ROOT
 
         lines: list[str] = []
@@ -103,8 +98,8 @@ class RunService:
         """``teacher``: "frontier" (the user's Claude Code or Codex, headless), "base" (the untrained base
         model: through the Trainfile's provider, else served on its trainer) or a trained version (v1, v2...),
         served the way the evaluator serves it. Attempts on training tasks only."""
-        from .engine import parse_provider, specialist_runner, teacher_runner
         from .evaluator import eval_workers
+        from .runners import parse_provider, specialist_runner, teacher_runner
         from .sample import filter_tasks, sample
 
         store = Store(self.state)
@@ -323,12 +318,6 @@ class RunService:
         except (OSError, ValueError):
             return None
 
-    def t_train_cancel(self, job_id: str) -> Any:
-        from .backends import get_backend
-
-        get_backend(self._job_event(job_id)["backend"], self.state).cancel(job_id)
-        return {"cancelling": job_id}
-
     def _base_runner(self):
         """The untrained student (the Trainfile's base model) on its trainer's serving, as a coding agent."""
         from .runtime import DirectRunner
@@ -362,8 +351,8 @@ class RunService:
         return DirectRunner(ep, max_steps=60, name=f"base:{base}")
 
     def _scores(self, version: str) -> list[gate_mod.Score]:
-        from .engine import baseline_name, specialist_runner
         from .evaluator import EvalBroken
+        from .runners import baseline_name, specialist_runner
 
         reg = Registry(self.state)
         if version == "base":
@@ -404,7 +393,7 @@ class RunService:
         cand = ev.scores_for(version)
         if cand is None:
             raise ToolError(f"{version} has no held-out scores; call eval_request first")
-        from .engine import baseline_name
+        from .runners import baseline_name
 
         name = baseline_name(self.tf, reg)
         if not reg.current() and name.startswith("frontier:"):
@@ -419,12 +408,12 @@ class RunService:
         if cur_scores is None or {s.task_id for s in cur_scores} != set(HeldoutStore(self.state).ids()):
             # The bar is re-measured here, server-side and outside the trainer's eval cap, whenever
             # the held-out set has moved since it was scored.
-            from .engine import _baseline_runner, specialist_runner
             from .evaluator import EvalBroken
+            from .runners import baseline_runner, specialist_runner
 
             cur = reg.current()
             try:
-                cur_scores = ev.baseline(specialist_runner(cur) if cur else _baseline_runner(self.tf), name)
+                cur_scores = ev.baseline(specialist_runner(cur) if cur else baseline_runner(self.tf), name)
             except EvalBroken as exc:
                 raise ToolError(f"could not score the baseline {name}: {exc}") from None
         broken = [r["task_id"] for r in lint(self.state, only_heldout=True)["broken"]]
@@ -436,9 +425,3 @@ class RunService:
         if d.promote:
             reg.promote(version, d.explain())
         return {"promoted": d.promote, "reasons": d.reasons, "regressed": d.regressions, "fixed": d.fixed}
-
-    def t_heldout_lint(self) -> Any:
-        from .certify import lint
-
-        return lint(self.state, only_heldout=True)
-

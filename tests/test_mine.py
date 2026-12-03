@@ -6,7 +6,6 @@ so the controls are exercised for what they are: running tests against known ans
 
 from __future__ import annotations
 
-import argparse
 import json
 import shlex
 import sys
@@ -17,7 +16,6 @@ from conftest import T0, git
 
 from opentrain import certify, mine
 from opentrain.bench import yield_
-from opentrain.commands import data as data_cmd
 from opentrain.export import export
 from opentrain.sessions.claude_code import load_session
 from opentrain.tasks import Controls, HeldoutStore, Store, read_task, split_store
@@ -261,27 +259,20 @@ def test_export_leaves_heldout_out_by_default(tmp_path, writer, repo):
         export(state, stranger)
 
 
-def test_cli_mine_then_task_commands(tmp_path, writer, repo, capsys):
+def test_the_mining_step_builds_verified_tasks_and_seals_part_of_them(tmp_path, writer, repo):
+    from opentrain import runners, trainfile
+    from opentrain.record import RunRecord
+    from opentrain.state import ensure
+
     _bugfix(repo)
     _session(writer, tmp_path, repo, files=("app.py", "util.py"))
-    parser = argparse.ArgumentParser(prog="opentrain")
-    data_cmd.register(parser.add_subparsers(dest="cmd", required=True))
-    state = str(tmp_path / "state")
-
-    def run(*argv):
-        args = parser.parse_args(list(argv))
-        return args.fn(args)
-
-    assert run("mine", "--sessions", str(tmp_path / "logs"), "--state", state, "--repos", str(repo.parent)) == 0
-    out = capsys.readouterr().out
-    assert "1 verified tasks, 1 held out for the evaluator" in out  # one task: the split holds it out
-    assert run("task", "ls", "--state", state) == 0
-    assert "1 held out" in capsys.readouterr().out
-    held = HeldoutStore(tmp_path / "state" / ".opentrain").ids()[0]
-    assert run("task", "show", held, "--state", state) == 1
-    assert "held out" in capsys.readouterr().err
-    assert run("lint", "--state", state) == 0
-    assert run("export", str(tmp_path / "out"), "--state", state) == 0
+    state = ensure(tmp_path / "state")
+    run = RunRecord(state).open("test", {})
+    lines: list[str] = []
+    out = runners.mine_step(state, tmp_path / "logs", trainfile.parse("heldout  40%"), run, lines.append)
+    assert out["report"]["accepted"] == 1 and len(out["heldout"]) == 1  # one task: the split holds it out
+    assert any("1 verified tasks, 1 held out" in x for x in lines)
+    export(state, tmp_path / "out")
 
 
 def test_subshell_cd_is_kept_in_the_command():

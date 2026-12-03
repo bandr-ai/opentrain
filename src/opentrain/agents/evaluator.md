@@ -6,7 +6,7 @@ color: red
 steps: 40
 permissions:
   "*": deny
-  "heldout_lint": allow
+  "tasks_lint": allow
   "eval_request": allow
   "heldout.read": allow
 ---

@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import argparse
 import json
 import subprocess
 import sys
@@ -453,11 +452,9 @@ def test_client_configs():
 
 
 def _run(argv, capsys):
-    from opentrain.commands import train
+    from opentrain.commands import model
 
-    p = argparse.ArgumentParser()
-    train.register(p.add_subparsers(dest="cmd", required=True))
-    args = p.parse_args(argv)
+    args = model.parser().parse_args(argv[1:] if argv[0] == "model" else argv)
     code = args.fn(args)
     return code, capsys.readouterr()
 
@@ -465,17 +462,7 @@ def _run(argv, capsys):
 def test_commands(tmp_path, data, monkeypatch, capsys):
     monkeypatch.setenv("OPENTRAIN_FAKE_BACKEND", "1")
     st = ["--state", str(tmp_path)]
-    code, out = _run(["backends", *st], capsys)
-    assert code == 0 and "fireworks" in out.out and "tinker" in out.out
-
     state = tmp_path / ".opentrain"
-    jid = get_backend("fake", state).launch(spec(data, extra={"hold": True}))
-    code, out = _run(["job", "ps", *st], capsys)
-    assert code == 0 and jid in out.out and "running" in out.out
-    code, out = _run(["job", "cancel", jid, *st], capsys)
-    assert code == 0 and "Cancel requested" in out.out
-    code, out = _run(["job", "logs", jid, *st], capsys)
-    assert "cancel requested" in out.out
 
     reg = Registry(state)
     reg.add(run_id=None, base_model="Qwen/Qwen3-8B", backend="tinker", checkpoint="tinker://r/sampler_weights/a")

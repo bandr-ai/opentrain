@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import argparse
 import json
 import sys
 import threading
@@ -19,7 +18,6 @@ from opentrain.data.sft import HeldoutLeak, build_sft
 from opentrain.evaluator import EvalCapReached, Evaluator
 from opentrain.gate import Score
 from opentrain.plugs import AgentRunner, Attempt, Endpoint
-from opentrain.race import race
 from opentrain.record import RunRecord
 from opentrain.runtime import SYSTEM_PROMPT, TOOLS, DirectRunner, HeadlessRunner, headless_command
 from opentrain.runtime.direct import ToolError, resolve
@@ -262,7 +260,7 @@ def test_build_sft_writes_chat_jsonl_and_refuses_heldout(task, tmp_path):
         build_sft({"t1": good}, state)
 
 
-# ---------------------------------------------------------------- evaluator and race
+# ---------------------------------------------------------------- evaluator
 
 
 def test_evaluator_returns_scores_only_and_enforces_the_cap(task, tmp_path):
@@ -283,18 +281,6 @@ def test_evaluator_returns_scores_only_and_enforces_the_cap(task, tmp_path):
     assert ev.scores_for("base:Qwen/Qwen3-8B") == base and ev.scores_for("nope") is None
     assert (state / "heldout" / "scores").is_dir()
     assert len(run.events()) == 2  # baselines do not use the run's cap
-
-
-def test_race_runs_lanes_and_renders(task):
-    res = race(task, {"frontier": ScriptedRunner([(5, True)], "claude"),
-                      "specialist": ScriptedRunner([(2, True)], "v2")})
-    assert res.lanes["frontier"].passed and res.lanes["specialist"].passed
-    assert res.winner == "specialist"
-    out = res.render()
-    assert "frontier" in out and "specialist" in out and "winner: specialist, 2.5x faster than frontier" in out
-
-
-# ---------------------------------------------------------------- headless runtime
 
 
 def test_headless_command_claude_argv(tmp_path):
@@ -367,19 +353,6 @@ def test_headless_runner_reports_missing_cli(task, monkeypatch):
 
 
 # ---------------------------------------------------------------- commands
-
-
-def test_register_adds_subcommands():
-    from opentrain.commands.run import register
-
-    p = argparse.ArgumentParser()
-    register(p.add_subparsers(dest="cmd", required=True))
-    a = p.parse_args(["sample", "--n", "2", "--model", "qwen", "--endpoint", "http://x/v1"])
-    assert a.n == 2 and a.fn.__name__ == "cmd_sample"
-    assert p.parse_args(["data", "build"]).fn.__name__ == "cmd_data_build"
-    assert p.parse_args(["race", "--model", "v2"]).frontier == "claude"
-    a = p.parse_args(["bench-models", "--headless", "claude", "--direct", "http://x/v1", "qwen"])
-    assert a.direct == [["http://x/v1", "qwen"]]
 
 
 def test_a_turn_that_runs_out_of_tokens_is_not_taken_as_done(task):

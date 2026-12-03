@@ -270,16 +270,14 @@ eval cap     8 per run
 | `opentrain login runpod` | sign in to RunPod in the browser |
 | `opentrain attach URL` | the terminal app against a server elsewhere |
 | `opentrain export` | tasks and training set in open formats, for any trainer |
-| `opentrain model serve` | a trained version as an OpenAI-compatible endpoint |
-| `opentrain debug ...` | every pipeline step on its own (bench, mine, sample, eval, ...) |
+| `opentrain model serve` | a trained version as an OpenAI-compatible endpoint (`model ls`, `model use`, `model connect`) |
+| `opentrain traces` | every coding agent's logs on this machine: what is there, and import it |
 
 In the terminal app: **enter** send · **ctrl+j** new line · **esc** interrupt ·
 **ctrl+p** commands · **ctrl+o** models · **ctrl+l** sessions · **ctrl+b** sidebar. Slash commands:
 `/train` `/status` `/data` `/mine` `/fix <what is wrong>` `/eval <version>` `/export`, and
 `/models` `/connect` `/trainer` `/agents` `/sessions` `/jobs` `/versions` `/help`. Add your own as
 Markdown in `.opentrain/commands/`.
-
-`goal` is plain words. `speed`, `fix` and `cost` are built-in recipes for coding-agent work.
 
 ## Recipes
 
@@ -291,11 +289,11 @@ are in [docs/RECIPES.md](https://github.com/bandr-ai/opentrain/blob/main/docs/RE
 
 ### Coding-agent work: recipes are skills
 
-| Goal | Data recipe | Training recipe | Proved by |
-| --- | --- | --- | --- |
-| `goal/speed` | `data/shortest` | `train/sft` | time per task, at the same pass rate |
-| `goal/fix` | `data/expand`, from flagged failures | `train/sft` | the flagged tasks pass, nothing regresses |
-| `goal/cost` | fewest tokens among verified passes | `train/sft` | tokens per task, at the same pass rate |
+The agent loads a playbook from `skills/` before it runs that recipe. `goal/coding` is the main one:
+mine tasks from your sessions and commits (`data/mine`, `data/history`), score the base model on the
+sealed ones, train (`train/sft`, then a keep-what-passes round), score again on the same tasks. When
+a run does not beat the base, `research/after-failure` searches papers and practice for at most three
+ideas, and you pick one.
 
 ## What is real today
 
@@ -331,4 +329,4 @@ uv sync --extra dev
 .venv/bin/pytest -q
 ```
 
-Plan and roadmap: [docs/PLAN.md](https://github.com/bandr-ai/opentrain/blob/main/docs/PLAN.md). Results on real sessions: [docs/FINDINGS.md](https://github.com/bandr-ai/opentrain/blob/main/docs/FINDINGS.md).
+What is wanted next: [docs/FEATURE-REQUESTS.md](https://github.com/bandr-ai/opentrain/blob/main/docs/FEATURE-REQUESTS.md). Results on real sessions: [docs/FINDINGS.md](https://github.com/bandr-ai/opentrain/blob/main/docs/FINDINGS.md).

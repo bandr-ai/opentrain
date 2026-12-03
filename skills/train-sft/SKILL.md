@@ -1,6 +1,6 @@
 ---
 name: train/sft
-description: Fine-tune a small LoRA adapter on the chosen attempts with the Trainfile's backend. The training half of goal/speed, goal/fix and goal/cost.
+description: Fine-tune a small LoRA adapter on the chosen attempts with the Trainfile's backend. The training half of goal/coding.
 ---
 
 # train/sft
@@ -13,7 +13,7 @@ description: Fine-tune a small LoRA adapter on the chosen attempts with the Trai
    budget and refuses if it does not fit.
 3. The job runs on the server; you get a reminder when it ends. Do not poll; `job_logs` when the
    user asks how it is going, `job_stop` to cancel.
-4. When it succeeds the checkpoint becomes a new version (not live). Next: eval/heldout.
+4. When it succeeds the checkpoint becomes a new version (not live). Next: `eval_request` on the sealed tasks.
 
 ## Settings
 

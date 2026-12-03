@@ -45,10 +45,6 @@ def _git(repo: str, *args: str) -> str:
     return r.stdout if r.returncode == 0 else ""
 
 
-def default_author(repo: str) -> str | None:
-    return _git(repo, "config", "user.email").strip() or None
-
-
 def candidates(repo: str, *, author: str | None = None, since: str | None = None,
                limit: int = 40, judge: bool = False, max_lines: int = MAX_LINES,
                max_files: int = MAX_FILES) -> tuple[list[dict[str, Any]], Counter]:

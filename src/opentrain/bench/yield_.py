@@ -25,6 +25,7 @@ from pathlib import Path
 from typing import Any
 
 from ..sessions.model import Session
+from . import gitstate
 from .gitstate import RepoState, repo_state
 
 STEPS = (
@@ -136,3 +137,13 @@ def summarise(verdicts: list[Verdict]) -> dict[str, Any]:
         "skip_details": dict(details.most_common()),
         "multi_prompt_candidates": sum(1 for v in verdicts if v.verified and v.session.human_turns > 3),
     }
+
+
+def known_repos(sessions: list[Session], extra: list[str]) -> list[str]:
+    """Where to look for the repo of a session whose worktree was deleted."""
+    search = [Path(p).expanduser() for p in extra] + [Path.home() / "conductor" / "repos"]
+    for s in sessions:
+        root = gitstate.repo_root(s.cwd) if s.cwd else None
+        if root:
+            search.append(Path(root).parent)
+    return gitstate.find_repos(list(dict.fromkeys(search)))

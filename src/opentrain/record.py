@@ -64,10 +64,6 @@ class Run:
             return []
         return [json.loads(line) for line in self.events_path.read_text().splitlines() if line.strip()]
 
-    def _last_hash(self) -> str:
-        ev = self.events()
-        return ev[-1]["hash"] if ev else GENESIS
-
     def add(self, kind: str, **data: Any) -> dict[str, Any]:
         if kind not in KINDS:
             raise RecordError(f"unknown event kind {kind!r}")

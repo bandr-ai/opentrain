@@ -35,7 +35,7 @@ NAMES = {"sealed": "heldout", "scores per run": "eval cap"}
 SHOWN = {v: k for k, v in NAMES.items()}
 
 EXPLAIN = {
-    "goal": "Only for `opentrain train` on the command line: speed, fix or cost. In the app each chat has its own goal.",
+    "goal": "What the promotion gate weighs besides the pass rate: speed (time per task), cost (tokens), fix, or plain words. In the app each chat has its own goal.",
     "budget": "The most OpenTrain may spend, GPU time and model calls together. It stops at this line.",
     "base model": "The open model that gets trained.",
     "trainer": "Where training and serving run: modal, runpod, tinker or fireworks.",

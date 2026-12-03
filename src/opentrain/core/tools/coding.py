@@ -40,17 +40,6 @@ def _write_jsonl(path: Path, rows: list[dict[str, Any]]) -> None:
     tmp.replace(path)
 
 
-def _repo_of(cwd: str | None) -> str | None:
-    if not cwd:
-        return None
-    from ...bench import gitstate
-
-    try:
-        return gitstate.repo_root(cwd)
-    except Exception:  # noqa: BLE001 - a folder that is gone or not a repo
-        return None
-
-
 # ---------------------------------------------------------------------- find and import
 
 
@@ -383,26 +372,6 @@ def public_examples(state: Path) -> list[dict[str, Any]]:
 
 
 # ---------------------------------------------------------------------- training data from traces
-
-
-def heldout_cutoff(state: Path) -> datetime | None:
-    """The oldest sealed task's date: traces at or after it may be the very work the eval checks."""
-    cuts = heldout_cutoffs(state)
-    return min(cuts.values()) if cuts else None
-
-
-def heldout_cutoffs(state: Path) -> dict[str, datetime]:
-    """Per repo (by its identity, so clones and renamed folders match), the oldest sealed task's date."""
-    from ...tasks import HeldoutStore, repo_identity
-
-    out: dict[str, datetime] = {}
-    for t in HeldoutStore(state):
-        if t.created_at:
-            d = datetime.fromisoformat(t.created_at)
-            d = d if d.tzinfo else d.replace(tzinfo=UTC)
-            name = repo_identity(t.repo)
-            out[name] = min(out.get(name, d), d)
-    return out
 
 
 def sealed_footprints(state: Path) -> list[tuple[str, set[str], float]]:

@@ -55,13 +55,6 @@ class ToolContext:
         if perms is not None:
             await perms.assert_allowed(self, action, resources, metadata=metadata or {}, always=always)
 
-    def ask_sync(self, action: str, resources: list[str], **kw: Any) -> None:
-        """``ask`` from a tool running in a worker thread."""
-        if self.loop is None:
-            return
-        asyncio.run_coroutine_threadsafe(self.ask(action, resources, **kw), self.loop).result()
-
-
 Execute = Callable[..., Any]
 
 

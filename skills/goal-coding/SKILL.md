@@ -24,7 +24,7 @@ the repos' commits (step 2) carry the work.
 ## 2. Mine tasks (free, local)
 `tasks_from_history` (every repo their sessions worked in; commits that changed code and tests, answer at
 most 100 lines) and `tasks_mine` (`include_repairable=true`, sessions that ended in a commit with tests),
-as jobs, one after the other. The tests decide every task: the reference passes, doing nothing fails.
+as jobs, one after the other. The tests decide every task: the reference passes, doing nothing fails (how, and what each skip reason means: `data/mine`).
 Judged tasks (no tests) are training only, never sealed. The sealed set is the newest ~30% of each
 repo's tasks. Do not pass `rewrite: true` unless they agreed to send commit diffs to Claude.
 One line: tasks per repo, how many sealed. Under ~15 sealed tasks the score is a rough read: mine more
@@ -65,7 +65,9 @@ After they approve, run every step without asking again.
 - **SFT**: `data_build` (traces auto, plus the themes), `job_start`. One line when it ends: steps, loss, cost.
 - **Keep-what-passes**: `sample_run` teacher = the SFT version (`v1`), n 4, training tasks; `data_build`
   keeps the shortest pass per task; `job_start` again. Call it "a reinforcement round (keep what passes)",
-  not GRPO.
+  not GRPO. Tasks it sometimes passes are the best data; always-passed ones still teach a shorter path;
+  never-passed ones teach nothing: `attempt_show` one before blaming the model (`tasks_lint` if every
+  attempt fails the same way: the verifier may have broken).
 
 ## 6. Prove and report
 `eval_request` the trained version on the same sealed tasks, then `eval_comparison` (before = base).

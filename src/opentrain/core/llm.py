@@ -123,10 +123,3 @@ def parse_ref(ref: str) -> tuple[str, str]:
         raise ValueError(f"model must be provider/model, got {ref!r}")
     return provider, model
 
-
-def tool_result_text(content: Any) -> str:
-    if isinstance(content, str):
-        return content
-    if isinstance(content, list):
-        return "\n".join(c.get("text", "") if isinstance(c, dict) else str(c) for c in content)
-    return str(content)

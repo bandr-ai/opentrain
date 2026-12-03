@@ -1,13 +1,11 @@
 from __future__ import annotations
 
-import json
 from datetime import timedelta
 
 from conftest import T0, git
 
 from opentrain.bench import split, timing, yield_
 from opentrain.bench.gitstate import find_repos, resolve_vanished
-from opentrain.cli import main
 from opentrain.sessions.claude_code import load_session
 
 
@@ -108,17 +106,3 @@ def test_amdahl_ceiling():
     assert round(timing.ceiling_speedup(0.5, 10), 2) == 1.82
     assert timing.command_head("cd /x && FOO=1 uv run pytest") == "uv"
     assert timing.command_head("cd /x") == "cd"
-
-
-def test_cli_end_to_end(tmp_path, writer, repo, capsys):
-    _commit_fix(repo)
-    _coding_session(writer, tmp_path, repo)
-    state = tmp_path / "state"
-    rc = main(["debug", "bench", "--sessions", str(tmp_path / "logs"), "--state", str(state), "--json"])
-    assert rc == 0
-    out = json.loads(capsys.readouterr().out)
-    assert out["yield"]["verified_candidates"] == 1
-    assert out["split"]["heldout"] == 1
-    held = json.loads((state / ".opentrain" / "heldout" / "ids.json").read_text())
-    assert held["ids"] == ["s1"]
-    assert oct((state / ".opentrain" / "heldout").stat().st_mode)[-3:] == "700"

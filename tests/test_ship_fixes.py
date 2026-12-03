@@ -145,8 +145,9 @@ def test_tinker_preflight_asks_the_deployment_the_sdk_will_use(monkeypatch):
 def test_a_launch_that_fails_gives_the_budget_back(tmp_path, monkeypatch):
     import types
 
-    from opentrain import backends, mcp
+    from opentrain import backends
     from opentrain.budget import Ledger
+    from opentrain.service import RunService, ToolError
     from opentrain.trainfile import Budget
 
     drafts = tmp_path / "data" / "drafts" / "r1"  # run r1's own training set
@@ -165,10 +166,10 @@ def test_a_launch_that_fails_gives_the_budget_back(tmp_path, monkeypatch):
             raise RuntimeError("Tinker: Access is blocked due to billing status")
 
     monkeypatch.setattr(backends, "get_backend", lambda name, state: Refusing())
-    t = mcp.Server.__new__(mcp.Server)  # only what t_train_launch reads
+    t = RunService.__new__(RunService)  # only what t_train_launch reads
     t.state, t.ledger = tmp_path, Ledger(tmp_path, Budget(5.0, 7, "$5 a week"))
     t.tf = types.SimpleNamespace(trainer="tinker", base_model="m")
     t.run = types.SimpleNamespace(run_id="r1", add=lambda *a, **k: None)
-    with pytest.raises(mcp.ToolError, match="billing"):
+    with pytest.raises(ToolError, match="billing"):
         t.t_train_launch()
     assert t.ledger.reserved() == 0 and t.ledger.remaining() == 5.0

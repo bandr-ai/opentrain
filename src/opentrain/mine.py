@@ -1,4 +1,4 @@
-"""Mine tasks from sessions (recipe ``cl/mine``): from a judged session to an accepted task.
+"""Mine tasks from sessions (skill ``data/mine``): from a judged session to an accepted task.
 
 A session the yield judge passed (or could repair) becomes a Harbor task folder (layout in
 :mod:`opentrain.tasks`): the person's instruction verbatim, the repo at the base commit as the

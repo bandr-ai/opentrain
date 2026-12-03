@@ -51,11 +51,9 @@ def test_web_link_signs_in_and_serves_the_dashboard(live):
     assert home["state"] == str(live.proj.resolve() / ".opentrain")
 
 
-def test_help_and_debug(live):
+def test_help_lists_the_verbs(live):
     r = subprocess.run([sys.executable, "-m", "opentrain", "--help"], capture_output=True, text=True)
-    assert "run" in r.stdout and "debug" in r.stdout
-    r = subprocess.run([sys.executable, "-m", "opentrain", "debug", "--help"], capture_output=True, text=True)
-    assert "bench" in r.stdout and "mine" in r.stdout
+    assert "run" in r.stdout and "model" in r.stdout and "web" in r.stdout
 
 
 def test_run_follows_a_job_to_the_end(live):

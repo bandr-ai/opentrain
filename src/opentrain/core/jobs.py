@@ -16,7 +16,6 @@ import threading
 import time
 import traceback
 from collections.abc import Callable
-from pathlib import Path
 from typing import Any
 
 log = logging.getLogger("opentrain.jobs")
@@ -312,6 +311,3 @@ def _jsonable(x: Any) -> Any:
     except (TypeError, ValueError):
         return str(x)
 
-
-def job_dir(state: Path) -> Path:
-    return state / "jobs"

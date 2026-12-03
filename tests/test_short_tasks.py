@@ -202,7 +202,7 @@ def test_two_unrelated_repos_with_the_same_name_get_their_own_split(tmp_path):
 def test_a_training_run_keeps_its_own_copy_of_the_data(tmp_path):
     import json
 
-    from opentrain.mcp import _freeze_training_data
+    from opentrain.service import _freeze_training_data
 
     state = tmp_path / ".opentrain"
     (state / "data").mkdir(parents=True)

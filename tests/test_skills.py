@@ -52,21 +52,14 @@ def test_every_backticked_tool_name_in_a_playbook_is_a_real_tool_or_parameter():
 
 
 def test_every_opentrain_command_in_a_playbook_exists():
-    from opentrain.cli import build_parser
     from opentrain.commands.top import parser
 
-    def subs(p):
-        return next(a for a in p._actions if a.__class__.__name__ == "_SubParsersAction").choices
-
-    top, dbg = subs(parser()), subs(build_parser())
+    top = next(a for a in parser()._actions if a.__class__.__name__ == "_SubParsersAction").choices
     bad = []
-    for f in DOCS:
-        for cmd, sub in re.findall(r"`opentrain ([a-z][a-z-]*)(?: ([a-z][a-z-]*))?", f.read_text()):
+    for f in DOCS + [ROOT / "README.md"]:
+        for cmd in re.findall(r"`opentrain ([a-z][a-z-]*)", f.read_text()):
             if cmd not in top:
                 bad.append((f.name if f.name != "SKILL.md" else f.parent.name, cmd))
-            elif cmd == "debug" and sub:
-                if sub not in dbg:
-                    bad.append((f.parent.name, f"debug {sub}"))
     assert not bad, bad
 
 
@@ -76,7 +69,7 @@ def test_every_skill_a_prompt_routes_to_exists():
     names = set(Skills().all())
     bad = []
     for f in DOCS + [ROOT / "src/opentrain/core/tools/general.py", ROOT / "src/opentrain/core/bridge.py"]:
-        for fam, verb in re.findall(r"(?<![\w./])(goal|data|train|eval|cl|bandits|artifact|research)/([a-z-]+)\b(?![./])", f.read_text()):
+        for fam, verb in re.findall(r"(?<![\w./])(goal|data|train|eval|artifact|research)/([a-z-]+)\b(?![./])", f.read_text()):
             if f"{fam}/{verb}" not in names:
                 bad.append((f.name, f"{fam}/{verb}"))
     assert not bad, bad

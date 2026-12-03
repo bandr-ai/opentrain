@@ -157,6 +157,3 @@ def trainers_for(model_id: str) -> tuple[str, ...]:
     m = BY_ID.get(model_id)
     return m.trainers if m else ("modal", "runpod")
 
-
-def catalog(tier: str | None = None) -> list[dict[str, Any]]:
-    return [m.public() for m in CATALOG if tier is None or m.tier == tier]

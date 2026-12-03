@@ -243,7 +243,6 @@ def sessions_scan(ctx: ToolContext, since: str | None = None) -> Any:
     from datetime import datetime
 
     from ...bench import timing, yield_
-    from ...cli import known_repos
     from ...sessions import claude_code
 
     sessions, unreadable = claude_code.load_all(claude_code.DEFAULT_ROOT)
@@ -253,7 +252,7 @@ def sessions_scan(ctx: ToolContext, since: str | None = None) -> Any:
         sessions = [s for s in sessions if s.started_at >= cut]
     if not sessions:
         return {"sessions": 0, "note": f"no Claude Code sessions under {claude_code.DEFAULT_ROOT}"}
-    verdicts = [yield_.judge(s, known_repos(sessions, [])) for s in sessions]
+    verdicts = [yield_.judge(s, yield_.known_repos(sessions, [])) for s in sessions]
     y = yield_.summarise(verdicts)
     t = timing.breakdown(sessions)
     return {"sessions": len(sessions), "unreadable": len(unreadable),

@@ -1,0 +1,126 @@
+"""Who attempts tasks (the base model, a trained version, the person's frontier CLI) and the mining step.
+
+Shared by the chat agent's tools (``service.py``) and the evaluator.
+"""
+
+from __future__ import annotations
+
+import re
+from collections.abc import Callable
+from datetime import UTC
+from pathlib import Path
+from typing import Any
+
+from .plugs import AgentRunner, Endpoint
+from .record import Run
+from .registry import Registry, Version
+from .trainfile import Trainfile
+
+Say = Callable[[str], None]
+
+
+def parse_provider(text: str | None) -> tuple[str, str | None] | None:
+    """``provider  https://host/v1 key ENV_NAME price 0.2 0.6`` -> (base_url, key env).
+
+    The key itself is never stored, only the variable that holds it. ``price`` (USD per million
+    input and output tokens) is read by ``provider_prices``.
+    """
+    if not text:
+        return None
+    m = re.match(r"\s*(https?://\S+)(?:\s+key\s+([A-Za-z_][A-Za-z0-9_]*))?(?:\s+price\s+[\d.]+\s+[\d.]+)?\s*$", text)
+    if not m:
+        raise ValueError("provider must be 'https://host/v1', then optionally 'key ENV_NAME' and "
+                         f"'price <in> <out>' (USD per million tokens), not {text!r}")
+    return m.group(1).rstrip("/"), m.group(2)
+
+
+def provider_prices(text: str | None) -> tuple[float, float]:
+    m = re.search(r"\bprice\s+([\d.]+)\s+([\d.]+)", text or "")
+    return (float(m.group(1)), float(m.group(2))) if m else (0.0, 0.0)
+
+
+def teacher_runner(tf: Trainfile, *, max_steps: int = 60) -> tuple[AgentRunner, str]:
+    """Who attempts the training tasks.
+
+    With a ``provider`` line, the base model itself (the plan's recipe: sample the base model,
+    keep its shortest verified pass, so training sharpens what it can already do). Without one,
+    the Trainfile's runtime (the user's frontier CLI) is the teacher, and the specialist learns
+    from the frontier's shortest verified passes instead.
+    """
+    from .runtime import DirectRunner, HeadlessRunner
+    from .runtime.headless import TEACHER_TOOLS
+
+    prov = parse_provider(tf.provider)
+    if prov:
+        p_in, p_out = provider_prices(tf.provider)
+        return DirectRunner(Endpoint(prov[0], tf.base_model, prov[1]), max_steps=max_steps,
+                            name=f"base:{tf.base_model}", usd_per_mtok_in=p_in, usd_per_mtok_out=p_out), "base model"
+    kind = tf.runtime if tf.runtime in ("claude", "codex") else "claude"
+    return (HeadlessRunner(kind, name=f"teacher:{kind}", allowed_tools=TEACHER_TOOLS, tools=TEACHER_TOOLS),
+            f"frontier ({kind}, headless)")
+
+
+def baseline_runner(tf: Trainfile) -> AgentRunner:
+    from .runtime import HeadlessRunner
+
+    prov = parse_provider(tf.provider)
+    if prov:
+        return teacher_runner(tf)[0]
+    kind = tf.runtime if tf.runtime in ("claude", "codex") else "claude"
+    return HeadlessRunner(kind, name=f"frontier:{kind}")
+
+
+def specialist_runner(version: Version, *, max_steps: int = 60) -> AgentRunner:
+    from .runtime import DirectRunner
+    from .serving import endpoint_for
+
+    ep = endpoint_for(version)
+    if version.backend == "modal":  # scaled to zero: wait out the cold start once, not inside every attempt
+        from .backends import modal_backend
+
+        modal_backend.wait_ready(ep)
+    return DirectRunner(ep, max_steps=max_steps, name=version.model_name)
+
+
+def baseline_name(tf: Trainfile, registry: Registry) -> str:
+    """The scores a new version must beat: the live version's, else the base model's (when it can be
+    run through a provider), else the frontier teacher's."""
+    cur = registry.current()
+    if cur:
+        return cur.version
+    if parse_provider(tf.provider):
+        return f"base:{tf.base_model}"
+    return f"frontier:{tf.runtime}"
+
+
+def mine_step(state: Path, sessions_root: Path, tf: Trainfile, run: Run, say: Say,
+              include_repairable: bool = False, since: str | None = None) -> dict[str, Any]:
+    from datetime import datetime
+
+    from .bench import yield_
+    from .mine import mine_all
+    from .sessions import claude_code
+    from .tasks import HeldoutStore, Store, split_store
+
+    sessions, _ = claude_code.load_all(sessions_root)
+    if since:
+        cut = datetime.fromisoformat(since)
+        cut = cut if cut.tzinfo else cut.replace(tzinfo=UTC)
+        sessions = [s for s in sessions if s.started_at >= cut]
+    repos = {s.cwd for s in sessions if s.cwd}
+    say(f"Found       {len(sessions)} Claude Code sessions in {len(repos)} folders")
+    say("Trainer is building tasks...")
+    verdicts = [yield_.judge(s, yield_.known_repos(sessions, [])) for s in sessions]
+    report = mine_all(verdicts, state, include_repairable=include_repairable)
+    split = split_store(state, tf.heldout_fraction)
+    train_ids, held_ids = Store(state).ids(), HeldoutStore(state).ids()
+    skipped = {k: v for k, v in report["reasons"].items()}
+    say(f"  {len(train_ids) + len(held_ids)} verified tasks, {len(held_ids)} held out for the evaluator")
+    if skipped:
+        top = ", ".join(f"{v} {k}" for k, v in list(skipped.items())[:4])
+        say(f"  {report['skipped'] + report['rejected']} skipped ({top})")
+    digests = {t.task_id: t.digest() for t in Store(state)}
+    run.add("data", sessions=len(sessions), accepted=report["accepted"], rejected=report["rejected"],
+            skipped=report["skipped"], reasons=skipped, train=train_ids, heldout_count=len(held_ids),
+            digests=digests, split=split)
+    return {"train": train_ids, "heldout": held_ids, "report": report}

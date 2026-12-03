@@ -1,4 +1,4 @@
-"""Sampling: recipes ``cl/rollout``, ``cl/filter`` and ``data/shortest``.
+"""Sampling: attempts on training tasks, verified, and the keep-what-passes selection.
 
 ``sample`` runs each training task ``n`` times, each in a fresh worktree, then runs the task's
 verifier on that same worktree after the runner has finished. The runner never verifies, so no
@@ -88,7 +88,7 @@ def load_attempts(state: Path, task_ids: list[str] | None = None) -> list[Attemp
 def sample(tasks: list[Task], runner: AgentRunner, n: int, state: Path, ledger: Ledger, run: Run | None = None,
            est_usd_per_attempt: float = 0.0, *, workers: int = 1, timeout: float = 900,
            test_timeout: float = 900, cancelled: Any = None) -> list[Attempt]:
-    """Recipe ``cl/rollout``: every task ``n`` times, verified afterwards, budgeted, recorded, saved.
+    """Every task ``n`` times, verified afterwards, budgeted, recorded, saved.
 
     Raises ``BudgetExceeded`` once the budget refuses a reservation; attempts finished before then are
     already saved (``load_attempts``) and in the record.
@@ -184,7 +184,7 @@ def _run_all(one, jobs, workers: int):
 
 
 def shortest(attempts: list[Attempt]) -> dict[str, Attempt]:
-    """Recipe ``data/shortest``: per task, the verified pass with the fewest steps.
+    """Per task, the verified pass with the fewest steps.
 
     Ties go to fewer tool calls, then fewer seconds. Unverified and failed attempts never qualify.
     """
@@ -214,7 +214,7 @@ def shortest_per_model(attempts: list[Attempt]) -> list[Attempt]:
 
 @dataclass
 class FilterReport:
-    """Recipe ``cl/filter``: tasks by how many of their ``n`` attempts passed."""
+    """Tasks by how many of their ``n`` attempts passed."""
 
     none_passed: list[str] = field(default_factory=list)
     all_passed: list[str] = field(default_factory=list)
