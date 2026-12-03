@@ -609,7 +609,8 @@ def job_stop(ctx: ToolContext, job_id: str) -> Any:
 # ---------------------------------------------------------------------- evals and versions
 
 
-def evaluate_in_process(state: Path, version: str, run_id: str | None, job: JobContext | None = None) -> Any:
+def evaluate_in_process(state: Path, version: str, run_id: str | None, job: JobContext | None = None,
+                        where: str = "local") -> Any:
     """Run the evaluator as its own process; only scores come back."""
     import json
     import subprocess
@@ -618,9 +619,11 @@ def evaluate_in_process(state: Path, version: str, run_id: str | None, job: JobC
     argv = [sys.executable, "-m", "opentrain.core.evaluate", "--state", str(state), "--version", version]
     if run_id:
         argv += ["--run", run_id]
+    import os
     import threading
 
-    proc = subprocess.Popen(argv, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, start_new_session=True)
+    proc = subprocess.Popen(argv, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, start_new_session=True,
+                            env={**os.environ, "OPENTRAIN_EVAL_WHERE": where})
     tail: list[str] = []
 
     def pump() -> None:  # the evaluator's progress lines reach the job log as they happen
@@ -676,16 +679,17 @@ def _next_after_score(state: Any, version: str, r: dict) -> str:
             "setup (attempt_show on failures), then skill research/after-failure before the next run.")
 
 
-def eval_request(ctx: ToolContext, version: str) -> ToolResult:
+def eval_request(ctx: ToolContext, version: str, where: str = "auto") -> ToolResult:
     srv = _server(ctx)
     state, run_id = ctx.project.state, srv.run.run_id
+    where = _where(where, "base")
     step = _plan_step(ctx, "eval")
 
     def work(job: JobContext) -> Any:
-        job.progress(None, f"scoring {version} on held-out tasks (evaluator process)")
+        job.progress(None, f"scoring {version} on held-out tasks (evaluator process, {where})")
         stop = _metered(job, srv.tf, True)
         try:
-            return evaluate_in_process(state, version, run_id, job)
+            return evaluate_in_process(state, version, run_id, job, where=where)
         finally:
             stop()
 
@@ -869,7 +873,10 @@ def tools() -> list[Tool]:
           permission=lambda a: [("job.stop", a["job_id"])]),
         T("eval_request", "Job: the evaluator scores a version on held-out tasks (pass/fail and time per task id, "
           "never content). Capped per run. version='base' scores the untrained base model (Trainfile base_model, "
-          "served on the modal or runpod trainer) as the small-model baseline.", S({"version": {"type": "string"}}, ["version"]), eval_request),
+          "served on the modal or runpod trainer) as the small-model baseline. where: auto (pi in each sealed task's own "
+          "container on Docker when available, the same way attempts run, so base and trained are scored alike), local, "
+          "or a cloud Harbor environment.", S({"version": {"type": "string"}, "where": {"type": "string"}}, ["version"]),
+          eval_request),
         T("version_propose", "Submit a scored version to the promotion gate. The gate decides and deploys.",
           S({"version": {"type": "string"}}, ["version"]), version_propose,
           permission=lambda a: [("promote", a["version"])]),

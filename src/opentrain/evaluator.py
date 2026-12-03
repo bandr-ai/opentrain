@@ -87,14 +87,60 @@ def summarise(scores: list[Score]) -> dict[str, Any]:
 
 class Evaluator:
     def __init__(self, state: Path, cap: int, *, timeout: float = 900, test_timeout: float = 900,
-                 workers: int | None = None):
+                 workers: int | None = None, where: str | None = None):
+        import os
+
         self.state = state
+        self.where = where or os.environ.get("OPENTRAIN_EVAL_WHERE") or "local"
         self.workers = workers or eval_workers()
         self.cap = cap
         self.heldout = HeldoutStore(state)
         self.timeout, self.test_timeout = timeout, test_timeout
 
+    def _score_harbor(self, runner: AgentRunner) -> list[Score]:
+        """pi in each sealed task's own container (Harbor), scored by the task's tests. The trial folders hold
+        transcripts of sealed tasks, so they live under heldout/ and are deleted as soon as the scores are read."""
+        import os
+        import shutil
+        import uuid
+
+        from . import harbor
+        from .progress import say
+        from .sample import container_url
+
+        ep = runner.endpoint
+        key_env = ep.api_key_env or "OPENTRAIN_ENDPOINT_KEY"
+        os.environ.setdefault(key_env, "unused-" + uuid.uuid4().hex[:8])
+        tasks = list(self.heldout)
+        say(f"scoring {runner.name} on {len(tasks)} sealed tasks with pi, in {self.where}")
+        work = self.heldout.root / f".harbor-{uuid.uuid4().hex[:8]}"
+        try:
+            res = harbor.run([self.heldout.folder(t.task_id) for t in tasks], agent="pi", env=self.where, work=work,
+                             model=ep.model, base_url=container_url(ep.base_url, self.where), api_key_env=key_env,
+                             concurrent=max(1, min(self.workers, 16)))
+            by = {t.task_id: t for t in res.trials}
+        except harbor.HarborError as exc:
+            raise EvalBroken(f"could not run the sealed tasks in {self.where}: {exc}") from None
+        finally:
+            shutil.rmtree(work, ignore_errors=True)  # transcripts of sealed tasks never outlive the scoring
+        scores, errors = [], 0
+        for t in tasks:
+            tr = by.get(t.task_id)
+            if tr is None or tr.error:
+                errors += 1
+                if tr is not None:
+                    print(_why(t.task_id, tr.error or ""), file=sys.stderr, flush=True)
+            passed = bool(tr and tr.passed)
+            tokens = ((tr.tokens_in or 0) + (tr.tokens_out or 0)) if tr else 0
+            scores.append(Score(t.task_id, passed, round(tr.seconds or 0.0, 3) if tr else 0.0, tokens or None))
+        if scores and errors > len(scores) // 2:
+            raise EvalBroken(f"{errors} of {len(scores)} sealed attempts by {runner.name} did not run in {self.where} "
+                             "(see the job log); check the endpoint and the environment, then try again")
+        return scores
+
     def _score_all(self, runner: AgentRunner) -> list[Score]:
+        if self.where != "local" and getattr(runner, "endpoint", None) is not None:
+            return self._score_harbor(runner)
         import threading
         from concurrent.futures import ThreadPoolExecutor
 

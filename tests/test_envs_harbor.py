@@ -165,3 +165,33 @@ def test_pi_attempts_are_saved_and_train_in_pis_format(tmp_path, monkeypatch):
     assert a.passed and a.settings["scaffold"] == "pi" and a.tokens_in == 50
     ex, why = example(a, task.instruction)
     assert why is None and ex["scaffold"] == "pi" and ex["messages"][1]["content"][0]["text"] == "fix it"
+
+
+def test_sealed_scoring_in_containers_keeps_numbers_and_deletes_transcripts(tmp_path, monkeypatch):
+    from opentrain.evaluator import Evaluator
+    from opentrain.plugs import Endpoint
+    from opentrain.tasks import Controls, HeldoutStore
+
+    r, c = _repo(tmp_path, {"m.py": ""})
+    state = tmp_path / ".opentrain"
+    state.mkdir()
+    t = _task(tmp_path, r, c)
+    (t / "solution").mkdir()
+    HeldoutStore(state).add(t, Controls(reference=True, noop=False))
+    seen = {}
+
+    def fake_run(folders, *, work, **kw):
+        seen["work"] = work
+        (work / "trials" / "t1__x" / "agent").mkdir(parents=True)
+        (work / "trials" / "t1__x" / "agent" / "trajectory.json").write_text("{}")  # a sealed transcript
+        return harbor.Run(trials=[harbor.Trial("t1", 1.0, 7.5, tokens_in=3, tokens_out=2)])
+
+    monkeypatch.setattr(harbor, "run", fake_run)
+
+    class Runner:
+        name = "base"
+        endpoint = Endpoint("http://localhost:9/v1", "qwen")
+
+    scores = Evaluator(state, 4, where="docker")._score_all(Runner())
+    assert [(s.task_id, s.passed, s.seconds, s.tokens) for s in scores] == [("t1", True, 7.5, 5)]
+    assert seen["work"].parent == HeldoutStore(state).root and not seen["work"].exists()
