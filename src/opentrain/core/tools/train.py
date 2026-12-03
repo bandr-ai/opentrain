@@ -467,15 +467,19 @@ def attempt_show(ctx: ToolContext, task_id: str, index: int | None = None) -> An
             "patch_lines": len(patch.splitlines()), "patch": patch[:3000], "last_steps": steps}
 
 
-def data_build(ctx: ToolContext, task_ids: list[str] | None = None, traces: str = "auto") -> Any:
+def data_build(ctx: ToolContext, task_ids: list[str] | None = None, traces: str = "auto",
+               recipe: dict[str, Any] | None = None) -> Any:
     from ..recipes import used
 
-    r = _refuse(_server(ctx).t_data_build)(task_ids, traces)
+    r = _refuse(_server(ctx).t_data_build)(task_ids, traces, recipe)
     used(ctx.project, ctx.session_id, "data", {
         "examples": r.get("examples"), "from_solved_tasks": r.get("from_teacher"), "from_traces": r.get("from_traces"),
         "from_public": r.get("from_public") or None, "traces": traces, "tasks_chosen": len(task_ids) if task_ids else "all",
         "held_back": r.get("traces_left_out") or None, "skipped": len(r.get("skipped") or []) or None,
-        "sha256": (r.get("sha256") or "")[:12] or None})
+        "sha256": (r.get("sha256") or "")[:12] or None, "recipe_hash": r.get("recipe_hash"),
+        "sources": r.get("sources") or None,
+        "steps": [f"{s['step']}: -{s['dropped']} ({s['why']})" for s in r.get("recipe_steps") or [] if s.get("dropped")]
+        or None})
     return r
 
 
@@ -833,8 +837,15 @@ def tools() -> list[Tool]:
         T("data_build", "Build the training set: per task, the shortest verified pass from each model that passed it "
           "(the teacher's, and a trained version's own from a sampling round), plus "
           "imported trace examples (traces: auto|all|themes|none). Trace examples from on or after the held-out "
-          "cutoff, or from a held-out task's session, are left out.",
-          S({"task_ids": ids, "traces": {"type": "string", "enum": ["auto", "all", "themes", "none"]}}), data_build),
+          "cutoff, or from a held-out task's session, are left out. Every example is written in pi's own format. "
+          "recipe: {filters: [dedup, decontaminate, drop_tool_loops, max_turns:N, max_chars:N, edits_only], "
+          "mix: {attempts: w, traces: w, public: w}, seed}; default filters dedup, decontaminate, drop_tool_loops, "
+          "max_turns:80. The result says what each step dropped and why, and the recipe's hash: change one thing "
+          "between runs and compare.",
+          S({"task_ids": ids, "traces": {"type": "string", "enum": ["auto", "all", "themes", "none"]},
+             "recipe": {"type": "object", "properties": {"filters": {"type": "array", "items": {"type": "string"}},
+                                                         "mix": {"type": "object"}, "seed": {"type": "integer"}}}}),
+          data_build),
         T("train_estimate", "Estimated cost of training on the current data, what would be uploaded, budget left.",
           S({"epochs": {"type": "integer"}, "lora_rank": {"type": "integer"}}), train_estimate),
         T("job_start", "Launch training on the Trainfile's trainer and base model: a `train` step of the approved "

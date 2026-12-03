@@ -205,7 +205,8 @@ class RunService:
                     self.run.add("spend", usd=usd, what=what, seconds=round(seconds, 1))
                 out[0] = usd
 
-    def t_data_build(self, task_ids: list[str] | None = None, traces: str = "auto") -> Any:
+    def t_data_build(self, task_ids: list[str] | None = None, traces: str = "auto",
+                     recipe: dict[str, Any] | None = None) -> Any:
         """``traces``: "auto" (imported trace examples when there are any), "all", "themes" (only requests
         a chosen theme points at), or "none". Teacher passes on training tasks always come first."""
         from .core.tools.coding import public_examples, trace_examples
@@ -215,13 +216,24 @@ class RunService:
         chosen = shortest_per_model(load_attempts(self.state, task_ids))
         extra, dropped = ([], {}) if traces == "none" else trace_examples(self.state, themes_only=traces == "themes")
         public = [] if traces == "none" else public_examples(self.state)
+        for ex in extra:
+            ex.setdefault("meta", {})["source"] = "traces"
+        public = [{**ex, "meta": {"source": "public"}} for ex in public]
         extra = extra + public
+        from .data_recipe import DataRecipe
+
+        try:
+            dr = DataRecipe.parse(recipe)
+        except ValueError as exc:
+            raise ToolError(str(exc)) from None
         if not chosen and not extra:
             raise ToolError("no verified passes and no imported trace examples yet; run sample_run, or traces_import")
         from .runspace import training_set
 
-        m = build_sft(chosen, self.state, training_set(self.state, self.run.run_id)[0], run=self.run, extra=extra)
+        m = build_sft(chosen, self.state, training_set(self.state, self.run.run_id)[0], run=self.run, extra=extra,
+                      recipe=dr)
         out = {k: m[k] for k in ("file", "examples", "sha256", "skipped")}
+        out["recipe_hash"], out["recipe_steps"], out["sources"] = m["recipe_hash"], m["recipe_steps"], m["sources"]
         out["from_teacher"], out["from_traces"] = m["examples"] - len(extra), len(extra) - len(public)
         out["from_public"] = len(public)
         if dropped:
