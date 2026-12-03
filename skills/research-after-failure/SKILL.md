@@ -10,7 +10,10 @@ recipe. It ends in one page with at most three ideas; the person picks which one
 abstracts before papers, outlines before sections, and stop as soon as three good ideas stand.
 
 ## 0. Is it a failure worth researching? (no searching yet)
-Rule out the setup first: a key, the endpoint, out_of_tokens or model_error attempts, no edited files, a
+Rule out the setup first. Run `run_doctor`: it reads what the run recorded and names the likely cause
+(setup, format, budget, noise, flaky verifier, infrastructure) with its evidence and one next change.
+When its findings point at how the agent behaves (loops, endless search, edits that learn nothing),
+audit the trajectories with skill train/trajectory-audit before searching. Then check by hand: a key, the endpoint, out_of_tokens or model_error attempts, no edited files, a
 grader that passes nothing, sealed tasks too few (a gap of one or two tasks is noise). Read two or three
 failed attempts (`attempt_show`) and the job's numbers (loss, steps, examples). If it is setup, fix it;
 do not research. Research when the run worked and the result is still flat or worse.
