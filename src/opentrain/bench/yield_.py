@@ -1,6 +1,6 @@
 """Task yield: of the sessions we have, how many could become a valid, verified task, and why the rest cannot.
 
-This is the first risk in the plan ("Task yield is low") and the first step of v0.1 bench. Each
+Used by ``tasks_mine`` before it builds anything. Each
 session goes down a funnel; it stops at the first check it fails, and that check is its skip
 reason. The checks are the cheap, local ones: they say a task *could* be built. Building it and
 proving its verifier (reference passes, doing nothing fails) is the next step, and its own count.

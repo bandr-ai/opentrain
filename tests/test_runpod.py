@@ -6,8 +6,8 @@ import pytest
 
 from opentrain.backends import get_backend
 from opentrain.backends import runpod_backend as rb
+from opentrain.dataset_recipes import recipe, task_kind, teacher_for
 from opentrain.plugs import TrainSpec
-from opentrain.recipes import recipe, task_kind, teacher_for
 
 
 @pytest.fixture
@@ -162,7 +162,7 @@ def test_a_new_project_trains_where_it_can(monkeypatch, tmp_path):
 
 def test_qwen3_8b_distils_from_14b():
     from opentrain.backends.modal_backend import loop_gpu
-    from opentrain.recipes import teacher_for
+    from opentrain.dataset_recipes import teacher_for
 
     assert teacher_for("Qwen/Qwen3-8B") == "Qwen/Qwen3-14B"
     assert loop_gpu("Qwen/Qwen3-8B", "opd", "Qwen/Qwen3-14B")[0] == "H200"

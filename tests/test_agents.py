@@ -17,8 +17,7 @@ def test_builtins_load_with_their_rules(tmp_path):
     a = Agents(P(tmp_path))
     assert [x.name for x in a.primaries()] == ["train"]
     assert [x.name for x in a.subagents()] == ["data", "monitor"]
-    ev = a.find("evaluator")
-    assert ev.hidden and ev.subagent
+    assert a.find("evaluator") is None  # the evaluator is a process (core/evaluate.py), not an agent
     train = a.get(None)
     assert train.name == "train" and "status" in train.prompt
     assert {"action": "heldout.read", "resource": "*", "effect": "deny"} in train.permissions

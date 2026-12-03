@@ -1,16 +1,17 @@
 """The ``.opentrain/`` state folder that sits beside the Trainfile.
 
     .opentrain/
-      sessions/index.jsonl   one summary per imported session (counts and paths, no content)
-      bench/                 v0.1 bench results, one JSON per run plus report.md
-      tasks/                 the task store; train.json lists the training split
-      heldout/               held-out task ids. Only the evaluator reads this.
-      runs/                  the run record (append-only)
-      models/                the model registry
+      opentrain.db           chats, messages, jobs, plans: the event log (core/store.py)
+      tasks/                 the training tasks
+      heldout/               the sealed tasks (0700). Only the evaluator process reads them.
+      attempts/              every sampled attempt, verified
+      data/                  training sets, frozen per job
+      traces/                imported coding-agent logs, scrubbed
+      artifacts/             the pages the agent makes
+      jobs/ runs/ models/    trainer jobs, the run record (append-only), the model registry
 
-The held-out folder is made private to the owner here. That is not a wall against a trainer
-process running as the same user; the plan's answer to that (a separate account or container
-for the evaluator) arrives with the evaluator in v0.2.
+The held-out folder is private to the owner. Against the agent's own shell the wall is the sandbox
+(core/sandbox.py), which denies every path under heldout/ and opentrain.db.
 """
 
 from __future__ import annotations
@@ -22,7 +23,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-LAYOUT = ("sessions", "bench", "tasks", "heldout", "runs", "models")
+LAYOUT = ("tasks", "heldout", "runs", "models")
 
 
 def state_dir(root: str | Path | None = None) -> Path:

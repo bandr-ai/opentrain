@@ -1,6 +1,6 @@
 """Dataset tools: bring any data, say how answers are checked, evaluate any model, train, gate.
 
-This is the general path. The coding-session pipeline (``sessions_scan``, ``tasks_mine``, ...) is
+This is the general path. The coding-session pipeline (``traces_import``, ``tasks_mine``, ...) is
 one specialised source next to it, used when the user asks for it.
 """
 
@@ -409,8 +409,8 @@ async def dataset_train(ctx: ToolContext, name: str, epochs: int | None = None, 
 
 
 def recipe_for(ctx: ToolContext, name: str, method: str | None = None) -> dict[str, Any]:
+    from ...dataset_recipes import recipe, task_kind
     from ...datasets import reference_of
-    from ...recipes import recipe, task_kind
 
     ds = _ds(ctx)
     rows = _err(ds.rows)(name)

@@ -4,7 +4,7 @@ from datetime import timedelta
 
 from conftest import T0, git
 
-from opentrain.bench import split, timing, yield_
+from opentrain.bench import split, yield_
 from opentrain.bench.gitstate import find_repos, resolve_vanished
 from opentrain.sessions.claude_code import load_session
 
@@ -100,9 +100,3 @@ def test_split_ties_stay_together():
     items = [("a", T0), ("b", T0 + timedelta(days=1)), ("c", T0 + timedelta(days=1))]
     sp = split.split_by_date(items, heldout_fraction=0.34)
     assert sp.heldout == ["b", "c"]
-
-
-def test_amdahl_ceiling():
-    assert round(timing.ceiling_speedup(0.5, 10), 2) == 1.82
-    assert timing.command_head("cd /x && FOO=1 uv run pytest") == "uv"
-    assert timing.command_head("cd /x") == "cd"

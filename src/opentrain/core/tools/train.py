@@ -10,7 +10,6 @@ from __future__ import annotations
 
 import asyncio
 import time
-from datetime import UTC
 from pathlib import Path
 from typing import Any
 
@@ -237,29 +236,6 @@ def record_query(ctx: ToolContext, run_id: str | None = None, last: int = 5) -> 
 
 
 # ---------------------------------------------------------------------- data
-
-
-def sessions_scan(ctx: ToolContext, since: str | None = None) -> Any:
-    from datetime import datetime
-
-    from ...bench import timing, yield_
-    from ...sessions import claude_code
-
-    sessions, unreadable = claude_code.load_all(claude_code.DEFAULT_ROOT)
-    if since:
-        cut = datetime.fromisoformat(since)
-        cut = cut if cut.tzinfo else cut.replace(tzinfo=UTC)
-        sessions = [s for s in sessions if s.started_at >= cut]
-    if not sessions:
-        return {"sessions": 0, "note": f"no Claude Code sessions under {claude_code.DEFAULT_ROOT}"}
-    verdicts = [yield_.judge(s, yield_.known_repos(sessions, [])) for s in sessions]
-    y = yield_.summarise(verdicts)
-    t = timing.breakdown(sessions)
-    return {"sessions": len(sessions), "unreadable": len(unreadable),
-            "yield": {k: y[k] for k in ("verified_candidates", "repairable", "coding_sessions", "yield_per_100",
-                                        "yield_with_repair_per_100")},
-            "skipped": {f["label"]: f["dropped"] for f in y["funnel"] if f["dropped"]},
-            "time_hours": t["hours"], "model_share_of_working_time_pct": t["model_share_of_working_time_pct"]}
 
 
 def tasks_mine(ctx: ToolContext, include_repairable: bool = False) -> ToolResult:
@@ -714,10 +690,8 @@ def tools() -> list[Tool]:
           S({"trainer": {"type": "string"}, "base_model": {"type": "string"}}), trainer_set,
           title=lambda a: " ".join(x for x in (a.get("trainer"), a.get("base_model")) if x)),
         T("backends", "Trainer backends and whether each can run here.", S(), backends),
-        T("record_query", "Past runs: triggers, data, recipes, spend, scores, gate decisions.",
+        T("record_query", "Past runs: data, recipes, spend, scores, gate decisions.",
           S({"run_id": {"type": "string"}, "last": {"type": "integer"}}), record_query),
-        T("sessions_scan", "Scan the user's Claude Code sessions: how many can become tasks and where their time goes.",
-          S({"since": {"type": "string", "description": "ISO date"}}), sessions_scan),
         T("tasks_mine", "Job: build verified tasks from the user's sessions (verifiers certified by controls), then "
           "split held-out by date.", S({"include_repairable": {"type": "boolean"}}), tasks_mine),
         T("tasks_list", "Training tasks (never held-out ones).", S({"family": {"type": "string"}}), tasks_list),

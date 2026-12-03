@@ -13,7 +13,6 @@ permissions:
   "edit": allow
   "write": allow
   "status": allow
-  "sessions_scan": allow
   "traces_scan": allow
   "traces_import": allow
   "traces.read": allow
