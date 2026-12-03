@@ -327,11 +327,45 @@ def cmd_serve(a: argparse.Namespace) -> int:
     return run(a.host, a.port, register=a.register, default=Path(a.dir).resolve() if a.dir else None)
 
 
+HACK_TRAINFILE = """\
+# Hack Hour: your own coding model in an hour, on your own tasks. Change anything here or in Settings.
+goal         my own coding model (Hack Hour)
+budget       $30 a day
+base model   Qwen/Qwen3.5-9B
+trainer      modal
+heldout      30%
+eval cap     4
+"""
+
+
+def hack_checks(directory: Path) -> list[tuple[str, bool, str]]:
+    """What Hack Hour needs on this machine: (thing, ready, how to fix)."""
+    import shutil
+
+    modal_ok = (Path.home() / ".modal.toml").is_file() or bool(os.environ.get("MODAL_TOKEN_ID"))
+    return [("Docker (runs every attempt in its own container)", bool(shutil.which("docker")),
+             "install Docker Desktop and start it"),
+            ("uv (runs Harbor and the trainer)", bool(shutil.which("uvx")), "curl -LsSf https://astral.sh/uv/install.sh | sh"),
+            ("Modal signed in (GPU for serving and training)", modal_ok, "pip install modal && modal setup"),
+            ("a git repo with tests in this folder or below", any(directory.glob("*/.git")) or (directory / ".git").exists(),
+             "run this in the folder that holds your repos")]
+
+
 def cmd_web(a: argparse.Namespace) -> int:
     import urllib.parse
     import webbrowser
 
     directory = Path(a.dir).resolve()
+    if getattr(a, "hack", False):
+        tf = directory / "Trainfile"
+        if not tf.exists():
+            tf.write_text(HACK_TRAINFILE)
+            print(f"Hack Hour: wrote {tf} (Qwen3.5-9B on your Modal, $30 cap)")
+        else:
+            print(f"Hack Hour: keeping your Trainfile at {tf}")
+        for what, ready, fix in hack_checks(directory):
+            print(f"  {'ok ' if ready else 'TODO'} {what}" + ("" if ready else f": {fix}"))
+        print('In the app, say: "Hack Hour: make my own coding model"')
     c = _client(directory, a.server, a.password)
     page = f"/?directory={urllib.parse.quote(str(directory))}"
     if c.get("/api/health").get("sign_in", True):  # shared or asked for: a one-time sign-in link
@@ -453,6 +487,8 @@ def parser() -> argparse.ArgumentParser:
 
     w = sub.add_parser("web", help="open the dashboard in a browser")
     w.add_argument("--no-open", action="store_true", help="print the link only")
+    w.add_argument("--hack", action="store_true", help="Hack Hour: a ready Trainfile (small Qwen, $30 cap) and a check "
+                   "of what this machine needs")
     server_opts(w)
     w.set_defaults(fn=cmd_web)
 

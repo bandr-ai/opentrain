@@ -75,3 +75,13 @@ def test_run_follows_a_job_to_the_end(live):
                                        ["started"]])
     r = _run(live, "run", "--yes", "--detach", "--model", "scripted/cli6", "x")
     assert r.returncode == 0 and "waiting for the job" not in r.stderr
+
+
+def test_hack_hour_writes_a_ready_trainfile_once(tmp_path):
+    from opentrain import trainfile
+    from opentrain.commands.top import HACK_TRAINFILE, hack_checks
+
+    t = trainfile.parse(HACK_TRAINFILE)
+    assert t.trainer == "modal" and t.base_model == "Qwen/Qwen3.5-9B" and t.budget.describe() == "$30 a day"
+    names = [w for w, _, _ in hack_checks(tmp_path)]
+    assert any("Docker" in n for n in names) and any("Modal" in n for n in names)
