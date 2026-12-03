@@ -248,4 +248,4 @@ def test_river_is_registered_served_and_listed(tmp_path, monkeypatch):
     assert ep.base_url == "https://api.river.ai/v1" and ep.model == v.checkpoint and ep.api_key_env == "RIVER_API_KEY"
     monkeypatch.delenv("RIVER_API_KEY", raising=False)
     ok, why = get_backend("river", tmp_path).available()
-    assert not ok and ("opentrain-cli[river]" in why or "RIVER_API_KEY" in why)
+    assert not ok and ("opentrain-cli[river]" in why or "RIVER_API_KEY" in why or "3.12" in why)

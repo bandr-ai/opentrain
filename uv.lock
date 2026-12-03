@@ -4191,6 +4191,9 @@ local = [
 modal = [
     { name = "modal" },
 ]
+river = [
+    { name = "river-client", marker = "python_full_version >= '3.12'" },
+]
 serve-local = [
     { name = "vllm" },
 ]
@@ -4210,6 +4213,7 @@ requires-dist = [
     { name = "peft", marker = "extra == 'local'", specifier = ">=0.13" },
     { name = "pytest", marker = "extra == 'dev'", specifier = ">=8" },
     { name = "pytest-asyncio", marker = "extra == 'dev'", specifier = ">=0.24" },
+    { name = "river-client", marker = "python_full_version >= '3.12' and extra == 'river'", specifier = ">=0.24" },
     { name = "ruff", marker = "extra == 'dev'", specifier = ">=0.9" },
     { name = "textual", specifier = ">=1.0" },
     { name = "tinker", marker = "extra == 'tinker'", specifier = ">=0.40" },
@@ -4221,7 +4225,7 @@ requires-dist = [
     { name = "trl", marker = "extra == 'local'", specifier = ">=1.18" },
     { name = "vllm", marker = "extra == 'serve-local'" },
 ]
-provides-extras = ["anthropic", "dev", "local", "modal", "serve-local", "tinker"]
+provides-extras = ["anthropic", "dev", "local", "modal", "river", "serve-local", "tinker"]
 
 [[package]]
 name = "orjson"
@@ -5928,6 +5932,30 @@ wheels = [
     { url = "https://files.pythonhosted.org/packages/3d/73/463687fb803db4c97fbe3d54354a8030b908e9685f29f4556335dc65c94c/rignore-0.8.1-pp311-pypy311_pp73-musllinux_1_2_armv7l.whl", hash = "sha256:4cc3003a462778a75aadabde87edebc0e1d205c119c703c155bb03a4f3e8be23", size = 1137382, upload-time = "2026-08-04T22:27:02.931Z" },
     { url = "https://files.pythonhosted.org/packages/70/6f/6d90ff36a046d2d05c55c9f8d6287e3d5a8ebe0fddd50dce8872019d4462/rignore-0.8.1-pp311-pypy311_pp73-musllinux_1_2_i686.whl", hash = "sha256:0dc7765f94d6660574d648c89e28c9932248499d47dad49c2786f2e49231e1d9", size = 1147729, upload-time = "2026-08-04T22:27:04.729Z" },
     { url = "https://files.pythonhosted.org/packages/d8/de/d2c11ed977298cee41c23b6625da9f816ba9f7b91005dfb6674cc0bec09c/rignore-0.8.1-pp311-pypy311_pp73-musllinux_1_2_x86_64.whl", hash = "sha256:f7b929db3f8f3fa240b0f328453de0b1b747e51b7992a9198c8412d16f4f0027", size = 1144578, upload-time = "2026-08-04T22:27:06.473Z" },
+]
+
+[[package]]
+name = "river-client"
+version = "0.24.0"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [
+    { name = "grpcio" },
+    { name = "huggingface-hub" },
+    { name = "jinja2" },
+    { name = "jsonschema" },
+    { name = "numpy", version = "2.3.5", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.13'" },
+    { name = "numpy", version = "2.4.6", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.13'" },
+    { name = "protobuf" },
+    { name = "referencing" },
+    { name = "tiktoken" },
+    { name = "transformers" },
+    { name = "xxhash" },
+]
+sdist = { url = "https://files.pythonhosted.org/packages/54/8f/c52cab1a78fff32a38a6b3baadc0f7701e9b9be7e4a55964e86f27f5d236/river_client-0.24.0.tar.gz", hash = "sha256:8c6a9ecbe8598749205de80320d4d09f36a3264e3d2ab88c17751ceb3c24ae25", size = 622006, upload-time = "2026-12-02T04:57:25.157Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/e7/52/79d3a916582f50323ea35a53392406ae01c5b32379173babdc0f34195b86/river_client-0.24.0-cp312-abi3-macosx_11_0_arm64.whl", hash = "sha256:ba4173d66c4a3d396991da565bc2613dd765c00b7dee7be2103a93b797d826f5", size = 3584182, upload-time = "2026-12-02T04:57:19.467Z" },
+    { url = "https://files.pythonhosted.org/packages/29/1b/8cfee197bab4623f2b4c2fcf78fccb3c0f06f3338320ab5808c6d1ea51db/river_client-0.24.0-cp312-abi3-manylinux_2_28_aarch64.whl", hash = "sha256:9dddcd0023b07e6f27cc6313afb54478e16b49cc7cb598d594cc52ff27966ca9", size = 3857395, upload-time = "2026-12-02T04:57:20.734Z" },
+    { url = "https://files.pythonhosted.org/packages/f5/2b/dc15c7d00570cc0b2153c3874a46192e8918adf3026f956bb6c01f422e6e/river_client-0.24.0-cp312-abi3-manylinux_2_28_x86_64.whl", hash = "sha256:4373a8a0b4d2d6b27b108ca2520e88f4f96e5c221c51ae53ac1bedbb018c00e6", size = 3903114, upload-time = "2026-12-02T04:57:23.905Z" },
 ]
 
 [[package]]

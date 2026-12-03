@@ -36,6 +36,7 @@ from __future__ import annotations
 
 import json
 import os
+import sys
 from pathlib import Path
 
 from ..plugs import JobStatus, TrainSpec
@@ -110,6 +111,9 @@ class RiverBackend:
 
     def available(self) -> tuple[bool, str]:
         if missing_modules("river_client"):
+            if sys.version_info < (3, 12):
+                return False, "the River client needs Python 3.12 or newer (this is " \
+                              f"{sys.version_info.major}.{sys.version_info.minor})"
             return False, "the River client is not installed: pip install 'opentrain-cli[river]'"
         if not os.environ.get(KEY_ENV):
             return False, f"set {KEY_ENV} (create a key at {CONSOLE}, API Keys)"
