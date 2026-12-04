@@ -41,7 +41,7 @@ def _fake(monkeypatch, tmp_path, drop_after: int | None, final=None):
                                 train_loop=types.SimpleNamespace(remote_gen=remote_gen))
     monkeypatch.setitem(sys.modules, "modal", types.SimpleNamespace(Dict=Dict, enable_output=contextlib.nullcontext))
     monkeypatch.setattr(modal_backend, "load_app", lambda **env: mod)
-    monkeypatch.setattr(modal_backend, "stop_app", lambda a: stopped.append(a))
+    monkeypatch.setattr(modal_backend, "stop_app", lambda a: (stopped.append(a), (True, f"Modal app {a} stopped"))[1])
     monkeypatch.setattr(modal_backend.time, "sleep", lambda s: None)
     data = tmp_path / "d.jsonl"
     data.write_text('{"messages": [{"role": "user", "content": "q"}, {"role": "assistant", "content": "a"}]}\n')

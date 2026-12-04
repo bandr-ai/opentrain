@@ -188,6 +188,19 @@ server, which enforces the Trainfile's budget, keeps held-out rows sealed and re
 the gate rejects. Claude Code's own permission prompts are the approval. Its calls appear live in
 the web app as the "Claude Code (attached)" conversation, and the scorecard fills in as it works.
 
+## GPUs: start, stop, check
+
+Every provider's lifecycle (what OpenTrain starts, what bills while it runs, how it is stopped on
+success, failure, cancel and crash, and how to check nothing is left) is in
+[docs/providers/](https://github.com/bandr-ai/opentrain/blob/main/docs/providers/README.md):
+[Modal](https://github.com/bandr-ai/opentrain/blob/main/docs/providers/modal.md),
+[RunPod](https://github.com/bandr-ai/opentrain/blob/main/docs/providers/runpod.md),
+[Tinker](https://github.com/bandr-ai/opentrain/blob/main/docs/providers/tinker.md),
+[Fireworks](https://github.com/bandr-ai/opentrain/blob/main/docs/providers/fireworks.md),
+[local](https://github.com/bandr-ai/opentrain/blob/main/docs/providers/local.md).
+`opentrain gpus` lists what is up right now, with its price per hour, and `opentrain gpus --stop`
+stops all of it.
+
 ## Training on RunPod
 
 `trainer runpod`. Sign in once in the browser with `opentrain login runpod` (the same flow as
@@ -271,6 +284,7 @@ eval cap     8 per run
 | `opentrain export` | tasks and training set in open formats, for any trainer |
 | `opentrain model serve` | a trained version as an OpenAI-compatible endpoint (`model ls`, `model use`, `model connect`) |
 | `opentrain traces` | every coding agent's logs on this machine: what is there, and import it |
+| `opentrain gpus` | everything OpenTrain has running on any GPU provider, with $/hour (`--stop` stops it all) |
 
 In a chat, slash commands:
 `/train` `/status` `/data` `/mine` `/fix <what is wrong>` `/eval <version>` `/export`, and

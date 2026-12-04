@@ -17,7 +17,27 @@ _listener: contextvars.ContextVar[Callable[[str], None] | None] = contextvars.Co
                                                                                          default=None)
 _cancelled: contextvars.ContextVar[Callable[[], bool] | None] = contextvars.ContextVar("opentrain_cancelled",
                                                                                        default=None)
+_servers: contextvars.ContextVar[list[str] | None] = contextvars.ContextVar("opentrain_servers", default=None)
 _KEEP: Any = object()
+
+
+def note_server(line: str) -> None:
+    """Record that this job used a model server that outlives it (a Modal app idling until it scales to
+    zero, a RunPod pod until it deletes itself), so the job's log can end by saying so."""
+    notes = _servers.get()
+    if notes is not None and line not in notes:
+        notes.append(line)
+
+
+@contextlib.contextmanager
+def serving_notes() -> Iterator[list[str]]:
+    """Collect ``note_server`` lines from everything below (threads included, through ``carry``)."""
+    notes: list[str] = []
+    token = _servers.set(notes)
+    try:
+        yield notes
+    finally:
+        _servers.reset(token)
 
 
 class Cancelled(Exception):
@@ -62,10 +82,14 @@ def reporting(fn: Callable[[str], None] | None, cancelled: Callable[[], bool] | 
 
 def carry(fn: Callable[..., Any]) -> Callable[..., Any]:
     """``fn`` wrapped to run with the current listener, from any thread (for a thread pool)."""
-    listener, stop = _listener.get(), _cancelled.get()
+    listener, stop, servers = _listener.get(), _cancelled.get(), _servers.get()
 
     def run(*a: Any, **k: Any) -> Any:
-        with reporting(listener, stop):
-            return fn(*a, **k)
+        token = _servers.set(servers)
+        try:
+            with reporting(listener, stop):
+                return fn(*a, **k)
+        finally:
+            _servers.reset(token)
 
     return run

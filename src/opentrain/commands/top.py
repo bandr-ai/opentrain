@@ -389,6 +389,14 @@ def cmd_pair(a: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_gpus(a: argparse.Namespace) -> int:
+    from ..core.integrations import load_into_env
+    from ..gpus import cmd
+
+    load_into_env()  # the stored provider keys (RunPod) so their listings can be asked
+    return cmd(a)
+
+
 def cmd_stop(a: argparse.Namespace) -> int:
     from ..server import service
 
@@ -524,6 +532,12 @@ def parser() -> argparse.ArgumentParser:
 
     st = sub.add_parser("stop", help="stop the background server (running jobs on remote trainers go on)")
     st.set_defaults(fn=cmd_stop)
+
+    gp = sub.add_parser("gpus", help="everything OpenTrain has running on any GPU provider, with $/hour; "
+                                     "--stop stops it all")
+    gp.add_argument("--stop", action="store_true", help="stop every app, pod and worker listed")
+    gp.add_argument("--json", action="store_true", help="also print the list as JSON")
+    gp.set_defaults(fn=cmd_gpus)
 
     ex = sub.add_parser("export", help="tasks and training set in open formats")
     ex.add_argument("--dir", default=".")

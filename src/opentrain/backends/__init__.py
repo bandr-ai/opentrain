@@ -56,6 +56,10 @@ def missing_modules(*names: str) -> list[str]:
 def pid_alive(pid: int | None) -> bool:
     if not pid:
         return False
+    try:  # a worker this process spawned and that exited stays a zombie (still "alive") until reaped
+        os.waitpid(pid, os.WNOHANG)
+    except (ChildProcessError, OSError):
+        pass
     try:
         os.kill(pid, 0)
     except ProcessLookupError:
@@ -170,16 +174,31 @@ class JobStore:
         job = self.load(job_id)
         jid = job["job_id"]
         if job["state"] not in _DONE and not pid_alive(job.get("pid")):
+            # a dead worker cannot stop its GPU: do it here, once, as the job is marked over
             if self.cancel_requested(jid):
-                job = self.update(jid, state="cancelled", detail=(job.get("detail") or "") + " cancelled")
+                held = self._release(job)
+                job = self.update(jid, state="cancelled", detail=(job.get("detail") or "") + " cancelled" + held)
             elif job.get("pid"):
+                held = self._release(job)
                 job = self.update(jid, state="failed",
-                                  detail=f"worker (pid {job['pid']}) exited without reporting; see job logs {jid}")
+                                  detail=f"worker (pid {job['pid']}) exited without reporting; see job logs {jid}"
+                                         + held)
         return JobStatus(job_id=jid, state=job["state"], cost_usd=float(job.get("cost_usd") or 0.0),
                          checkpoint=job.get("checkpoint"), progress=job.get("progress"),
                          detail=job.get("detail") or "", logs=self.logs(jid, tail=20),
                          loss=job.get("loss") if isinstance(job.get("loss"), (int, float)) else None,
                          reward=job.get("reward") if isinstance(job.get("reward"), (int, float)) else None)
+
+    def _release(self, job: dict[str, Any]) -> str:
+        """Stop the Modal app or RunPod pod a job whose worker is gone still holds; a note for its detail."""
+        if not (job.get("modal_app") or job.get("pod")):
+            return ""
+        from ..gpus import release_job
+
+        lines = release_job(job, log=lambda line: self.log(job["job_id"], line))
+        stuck = [ln for ln in lines if ln.startswith("could not")]
+        return ("; " + "; ".join(stuck) + " (it may still be billing: opentrain gpus --stop)") if stuck else \
+            "; its GPU was released"
 
     def spawn(self, module: str, job_id: str, *, python: list[str] | None = None,
               env: dict[str, str] | None = None) -> int:
@@ -199,6 +218,24 @@ class JobStore:
         return proc.pid
 
 
+class Stopped(BaseException):
+    """The worker got SIGTERM (``opentrain gpus --stop``, a shutdown). A BaseException, so ``except
+    Exception`` handlers that keep a job going do not swallow it, while every ``finally`` (stopping a
+    Modal app, deleting a pod, closing a remote session) still runs."""
+
+
+def _exit_on_sigterm() -> None:
+    import signal
+
+    def handler(signum, frame):  # noqa: ARG001
+        raise Stopped()
+
+    try:
+        signal.signal(signal.SIGTERM, handler)
+    except ValueError:  # not the main thread (tests): leave the default
+        pass
+
+
 def worker_main(argv: list[str], run: Callable[[JobStore, dict[str, Any]], None]) -> int:
     """Shared entry for detached workers: load the job, run it, record any crash as ``failed``."""
     if len(argv) != 1:
@@ -209,11 +246,17 @@ def worker_main(argv: list[str], run: Callable[[JobStore, dict[str, Any]], None]
     job = json.loads(path.read_text())
     jid = job["job_id"]
     store.update(jid, state="running", pid=os.getpid())
+    _exit_on_sigterm()
     # Every provider's job log opens and closes the same way, whatever the provider writes in between.
     spec = job.get("spec") or {}
     store.log(jid, f"started on {job.get('backend', '?')}: {spec.get('method', 'sft')} on {spec.get('base_model', '?')}")
     try:
         run(store, store.load(jid))
+    except Stopped:
+        store.log(jid, "the worker was told to stop (SIGTERM); its GPU was released on the way out")
+        if store.load(jid)["state"] not in _DONE:
+            store.update(jid, state="cancelled", detail="stopped: the worker was told to stop")
+        return 143
     except Exception as e:  # noqa: BLE001 - every failure must land in the job file, not just stderr
         store.log(jid, f"failed: {type(e).__name__}: {e}")
         store.update(jid, state="failed", detail=f"{type(e).__name__}: {e}")

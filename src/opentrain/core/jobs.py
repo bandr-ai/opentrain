@@ -149,10 +149,12 @@ class Jobs:
         self.contexts[job["id"]] = ctx
 
         def work() -> None:
-            from ..progress import Cancelled, reporting
+            from ..progress import Cancelled, reporting, serving_notes
 
+            servers: list[str] = []
             try:
-                with reporting(None, ctx.cancel_event.is_set):  # deep waits (a GPU starting) can see a cancel
+                # deep waits (a GPU starting) can see a cancel; servers it used are named at the end
+                with reporting(None, ctx.cancel_event.is_set), serving_notes() as servers:
                     result = fn(ctx)
                 state, err = "succeeded", None
             except (JobCancelled, Cancelled):
@@ -163,6 +165,8 @@ class Jobs:
                 result, state, err = None, "failed", f"{type(exc).__name__}: {exc}"
             finally:
                 self.contexts.pop(job["id"], None)
+            for line in servers:  # never end a job silent about a GPU that is still up
+                self.append_log(job["id"], line)
             cost = result.get("cost_usd") if isinstance(result, dict) else None
             self.store.update("job", job["id"], {"state": state, "result": _jsonable(result), "error": err,
                                                  "progress": 1.0 if state == "succeeded" else None,
