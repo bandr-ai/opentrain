@@ -77,3 +77,37 @@ def test_the_project_route_names_the_folder_a_tilde_path_means(live, monkeypatch
     with urllib.request.urlopen(req) as r:
         got = json.loads(r.read())
     assert got["folder"] == str(live.proj.resolve()) and got["directory"] == str(live.proj.resolve())
+
+
+def test_a_tab_naming_no_folder_opens_the_last_project_not_the_home_folder(tmp_path, monkeypatch):
+    from opentrain.server.app import Hub
+
+    monkeypatch.setenv("HOME", str(tmp_path))
+    proj = tmp_path / "work"
+    _project_with_chats(proj, "a chat").store.close()
+    hub = Hub(tmp_path)  # a service starts in the home folder
+    try:
+        assert hub.fallback() == proj and hub.project().directory == proj.resolve()
+    finally:
+        hub.close()
+    empty = Hub(tmp_path / "work")  # started in a project folder: that folder, as before
+    try:
+        assert empty.fallback() == tmp_path / "work"
+    finally:
+        empty.close()
+
+
+def test_the_home_folder_is_refused_as_a_project_and_ignored_as_a_tab_folder(live, monkeypatch):
+    import json
+    import urllib.error
+    import urllib.request
+
+    monkeypatch.setenv("HOME", str(live.proj.parent))
+    c = live.client(live.proj)
+    for asked in ("~", "~/", str(live.proj.parent), "/"):
+        req = urllib.request.Request(c._url("/api/project", {"directory": asked}), headers=c.headers)
+        try:
+            urllib.request.urlopen(req)
+            raise AssertionError(f"{asked} was opened as a project")
+        except urllib.error.HTTPError as e:
+            assert e.code == 400 and "home folder" in json.loads(e.read())["error"]["message"]

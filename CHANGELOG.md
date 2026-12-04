@@ -20,6 +20,7 @@ says so here.
 - The sidebar groups chats by project: the one you are in open on top, the others folded with a chat
   count, a worktree's chats tagged with its name, a **+** per project for a new chat there, and
   **Add folder** to open any folder (git or not) by typing its path. The top bar names the project.
+- A tab that names no folder opens the project used last, never the home folder the service starts in.
 
 ## [0.2.0] - 2026-11-27
 

@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
-import { api, directory, type Session } from "../api";
+import { api, ApiError, directory, type Session } from "../api";
 import { go, useApp } from "../App";
 import { toastError } from "../ui";
 
@@ -200,8 +200,8 @@ function AddFolder({ onClose }: { onClose: () => void }) {
     try {  // the server says whether it is a folder before the tab moves there
       await api.get(`/api/project?directory=${encodeURIComponent(p)}`);
       window.location.href = projectHref(p);
-    } catch {
-      setErr(`No folder at ${p}`);
+    } catch (e) {  // a 400 says why (the home folder is no project); anything else, it isn't there
+      setErr(e instanceof ApiError && e.status === 400 ? e.message : `No folder at ${p}`);
     }
   };
   return (

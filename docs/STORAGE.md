@@ -100,5 +100,10 @@ that project; **New chat** starts one in the project the tab is on. **Add folder
 git or not: type a path (Tab completes), since a web page cannot read a path from the system's folder
 dialog. The top bar shows the project's name, and the worktree when the tab came from one.
 
+A tab that names no folder opens the folder the server was started in, unless that is the home
+folder or `/`: the background service starts in the home folder, and neither is a project, so such a
+tab opens the project used last instead. Add folder refuses the home folder itself; any folder in it
+is fine.
+
 The list is read from each project's event log read-only (`GET /api/projects`), so listing a project
 never opens it or resumes its jobs. A folder only looked at, never chatted in, is not listed.
