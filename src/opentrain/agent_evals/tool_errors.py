@@ -84,9 +84,9 @@ def group(parts: list[dict[str, Any]]) -> list[Group]:
 
 def from_project(directory: Path) -> list[Group]:
     """Groups from every chat in a project, its store opened read-only."""
-    from .decisions.cases import _ReadOnlyStore
+    from .readonly import ReadOnlyStore
 
-    store = _ReadOnlyStore(Path(directory) / ".opentrain" / "opentrain.db")
+    store = ReadOnlyStore.of(directory)
     try:
         return group(store.find("part"))
     finally:

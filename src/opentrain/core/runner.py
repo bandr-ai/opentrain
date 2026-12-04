@@ -360,6 +360,10 @@ class Runner:
         if getattr(provider, "kind", "step") == "agent":
             try:
                 await provider.run_turn(self, turn, agent, ref)
+                # an engine that runs its own loop (Claude Code, Codex) can stop mid-plan the same way: the
+                # reminder goes in as a new message and the engine's session resumes to read it
+                while self._nudge(turn):
+                    await provider.run_turn(self, turn, agent, ref)
             finally:
                 self._end_calls(turn)
             return

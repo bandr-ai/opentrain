@@ -192,3 +192,32 @@ def test_tool_errors_command_reads_a_project(tmp_path, capsys):
     assert cmd_tool_errors(argparse.Namespace(project=str(tmp_path), top=5, json=True)) == 0
     out = json.loads(capsys.readouterr().out)
     assert out[0]["tool"] == "echo" and out[0]["kind"] == "arguments"
+
+
+def test_an_engine_with_its_own_loop_is_resumed_when_it_stops_mid_plan(live, monkeypatch):
+    """Claude Code and Codex run a whole turn themselves: when that turn ends with an approved plan left and
+    nothing running, the reminder is added and the engine's session resumes, at most twice."""
+    from opentrain.core import providers
+    from opentrain.core.plan import approve, set_plan
+
+    runs = []
+
+    class Engine:
+        kind = "agent"
+
+        async def run_turn(self, runner, turn, agent, ref):
+            unseen = [m for m in runner.project.messages(turn.session_id) if m["role"] == "synthetic"]
+            runs.append(len(unseen))
+
+    real = providers.get
+    monkeypatch.setattr(providers, "get", lambda ref: Engine() if ref.startswith("scripted/engine") else real(ref))
+    c = live.client(live.proj)
+    p, _ = _tools(live, live.proj)
+    ScriptedProvider.register("engine", [["unused"]])
+    s = c.post("/api/session", {"model": "scripted/engine"})
+    set_plan(p, s["id"], "sft", [{"kind": "train", "label": "SFT", "estimate_usd": 1}])
+    approve(p, s["id"])
+    _run(c, s["id"], "go")
+    assert runs == [0, 1, 2]  # the first run, then two resumes, each seeing one more reminder
+    msgs = c.get(f"/api/session/{s['id']}/message")
+    assert len([m for m in msgs if m["role"] == "synthetic"]) == 2
