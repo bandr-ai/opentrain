@@ -277,6 +277,39 @@ async def project_info(request: web.Request):
     return ok(project_of(request).info())
 
 
+@routes.get("/api/projects")
+async def projects_list(request: web.Request):
+    """Every project in the OpenTrain home, last opened first, each with its chat count and newest chats
+    (read only: listing a project does not open it). ``current`` is the one this request is for."""
+    from ..home import project_state, projects, recent_chats
+
+    def build() -> dict[str, Any]:
+        here = project_of(request)
+        cur = str(here.state)
+        out = []
+        for pj in projects():
+            n, recent = recent_chats(Path(pj["state"]))
+            if not n and pj["state"] != cur:
+                continue  # a folder that was only looked at, never chatted in
+            out.append({"name": pj.get("name"), "root": pj.get("root"), "opened": pj.get("opened"),
+                        "git": (Path(pj.get("root") or "") / ".git").exists(), "chats": n, "recent": recent,
+                        "current": pj["state"] == cur})
+        if not any(x["current"] for x in out):  # opened just now: project.json may not be listed yet
+            out.insert(0, {"name": here.name, "root": str(here.directory), "opened": None, "chats": 0, "recent": [],
+                           "git": (here.directory / ".git").exists(), "current": True})
+        return {"projects": out, "home": str(project_state(here.directory).parent.parent)}
+
+    return ok(await asyncio.to_thread(build))
+
+
+@routes.get("/api/folders")
+async def folder_suggestions(request: web.Request):
+    """Folders that start with what was typed, so a path can be picked without the system's dialog."""
+    from ..home import folders
+
+    return ok({"folders": await asyncio.to_thread(folders, request.query.get("prefix", ""))})
+
+
 @routes.get("/api/event")
 async def events(request: web.Request):
     hub: Hub = request.app[HUB]

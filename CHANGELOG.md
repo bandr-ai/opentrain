@@ -17,6 +17,9 @@ says so here.
 - One server per person: the server locks `~/.opentrain/server.lock` while it runs, and a second one
   refuses to start and names the first, instead of both picking up the same running jobs.
 - A chat records the folder it was started in, so a worktree's chats can be told apart.
+- The sidebar groups chats by project: the one you are in open on top, the others folded with a chat
+  count, a worktree's chats tagged with its name, a **+** per project for a new chat there, and
+  **Add folder** to open any folder (git or not) by typing its path. The top bar names the project.
 
 ## [0.2.0] - 2026-11-27
 

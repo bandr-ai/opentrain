@@ -91,9 +91,14 @@ folder by itself, because an older server may still be writing to it.
 From T3 Code (pingdotgg/t3code): one home with an override (`T3CODE_HOME`), and a single owner of
 the home enforced by a lock rather than by convention.
 
-## Next: switching projects in the app
+## Switching projects in the app
 
-The server already holds several projects and each browser tab names its own. What is missing is
-a way to pick one: a project menu listing every project under `~/.opentrain/projects/` (name,
-path, last opened, chats), and an "open folder" field that takes a typed path with completion,
-since a web page cannot read a path from the system's folder dialog. That is the next PR.
+The sidebar groups chats by project. The project the tab is on is open on top with its chats live;
+every other project is folded under its name with a chat count and opens in place. A chat started in
+a worktree carries the worktree's name. Opening another project's chat, or its **+**, moves the tab to
+that project; **New chat** starts one in the project the tab is on. **Add folder** opens any folder,
+git or not: type a path (Tab completes), since a web page cannot read a path from the system's folder
+dialog. The top bar shows the project's name, and the worktree when the tab came from one.
+
+The list is read from each project's event log read-only (`GET /api/projects`), so listing a project
+never opens it or resumes its jobs. A folder only looked at, never chatted in, is not listed.

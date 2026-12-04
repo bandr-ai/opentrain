@@ -113,6 +113,43 @@ def projects() -> list[dict[str, Any]]:
     return sorted(out, key=lambda p: -(p.get("opened") or p.get("created") or 0))
 
 
+def recent_chats(state: Path, limit: int = 5) -> tuple[int, list[dict[str, Any]]]:
+    """How many chats a project has and its newest ones, read without opening the project (no jobs
+    resumed, no schema written): (count, [{id, title, directory, updated}])."""
+    import sqlite3
+
+    db = Path(state) / "opentrain.db"
+    if not db.is_file():
+        return 0, []
+    try:
+        con = sqlite3.connect(f"file:{db}?mode=ro", uri=True, timeout=2)
+    except sqlite3.Error:
+        return 0, []
+    try:
+        top = "kind='session' AND json_extract(data, '$.parent_id') IS NULL"
+        n = con.execute(f"SELECT count(*) FROM object WHERE {top}").fetchone()[0]
+        rows = con.execute(f"SELECT id, json_extract(data, '$.title'), json_extract(data, '$.directory'), updated "
+                           f"FROM object WHERE {top} ORDER BY updated DESC LIMIT ?", (limit,)).fetchall()
+    except sqlite3.Error:
+        return 0, []
+    finally:
+        con.close()
+    return n, [{"id": r[0], "title": r[1], "directory": r[2], "updated": r[3]} for r in rows]
+
+
+def folders(prefix: str, limit: int = 20) -> list[str]:
+    """Folders whose path starts with ``prefix`` (``~`` allowed), for typing a path with suggestions.
+    Hidden folders only when the typed name starts with a dot."""
+    typed = os.path.expanduser(prefix or "~/")
+    base, part = (typed, "") if typed.endswith(os.sep) else os.path.split(typed)
+    try:
+        names = sorted(e.name for e in os.scandir(base or os.sep) if e.is_dir(follow_symlinks=True))
+    except OSError:
+        return []
+    names = [n for n in names if n.lower().startswith(part.lower()) and (part.startswith(".") or not n.startswith("."))]
+    return [os.path.join(base, n) for n in names[:limit]]
+
+
 # ---------------------------------------------------------------------- one server per home
 
 
