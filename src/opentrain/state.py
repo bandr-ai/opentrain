@@ -1,6 +1,6 @@
-"""The ``.opentrain/`` state folder that sits beside the Trainfile.
+"""A project's state folder: ``~/.opentrain/projects/<name>-<hash>/`` (home.py, docs/STORAGE.md).
 
-    .opentrain/
+    <state>/
       opentrain.db           chats, messages, jobs, plans: the event log (core/store.py)
       tasks/                 the training tasks
       heldout/               the sealed tasks (0700). Only the evaluator process reads them.
@@ -27,8 +27,14 @@ LAYOUT = ("tasks", "heldout", "runs", "models")
 
 
 def state_dir(root: str | Path | None = None) -> Path:
+    """The state folder of the project ``root`` (default: here) belongs to, in the OpenTrain home. A path
+    that already names a state folder (``.../.opentrain``, or one under the home) is used as it is."""
+    from .home import project_state, projects_dir
+
     base = Path(root) if root else Path.cwd()
-    return base / ".opentrain" if base.name != ".opentrain" else base
+    if base.name == ".opentrain" or base.resolve().parent == projects_dir().resolve():
+        return base
+    return project_state(base)
 
 
 def ensure(root: str | Path | None = None) -> Path:

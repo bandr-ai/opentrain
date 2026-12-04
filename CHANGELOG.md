@@ -6,6 +6,17 @@ says so here.
 
 ## [Unreleased]
 
+### Your data lives in ~/.opentrain, one project per repository
+- **State format change.** Chats, jobs, sealed tasks, traces and models move from `<folder>/.opentrain/`
+  to `~/.opentrain/projects/<repo>-<hash>/` (`OPENTRAIN_HOME` moves it). Every worktree of a repository
+  opens the same project, so a new worktree no longer starts empty. The Trainfile and committed config
+  (`.opentrain/agents`, `skills`, `commands`, `opentrain.json`) stay in the repository. See docs/STORAGE.md.
+- `opentrain migrate` moves old folders in: this repository's checkout and every worktree, merged into
+  one project (chats by id, the event log re-chained and still verifiable, files moved, clashes kept
+  both). `--dry-run` shows the plan. The server also does it the first time it opens a project.
+- One server per project: a second server asked for a project another one has open answers 409 and
+  names it, instead of both picking up the same running jobs.
+
 ## [0.2.0] - 2026-11-27
 
 The first release on PyPI, for beta users.

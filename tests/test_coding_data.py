@@ -12,6 +12,7 @@ import pytest
 
 from opentrain import models
 from opentrain.history import candidates, strip_leaks
+from opentrain.state import state_dir
 from opentrain.traces import Step, ToolUse, Trace
 from opentrain.traces.sft import Skip, examples, patch_calls, translate
 from opentrain.traces.signals import moments
@@ -303,7 +304,7 @@ def test_the_report_holds_counts_not_names(tmp_path, monkeypatch):
     from opentrain import report
 
     monkeypatch.setattr("opentrain.traces.readers.scan", lambda: [{"label": "Claude Code", "count": 3}])
-    d = tmp_path / ".opentrain" / "traces"
+    d = state_dir(tmp_path) / "traces"
     d.mkdir(parents=True)
     (d / "index.jsonl").write_text(json.dumps({"agent": "claude-code", "repo": "/work/acme-secret-repo", "edits": 2,
                                                "examples": 1, "moments": {"corrected": 1}}) + "\n")

@@ -27,11 +27,17 @@ def rel(project: Any, p: Path) -> str:
 
 
 def sealed(project: Any, p: Path) -> bool:
-    try:
-        inside = p.resolve().relative_to(project.state.resolve())
-    except ValueError:
-        return False
-    return bool(inside.parts) and inside.parts[0] in SEALED
+    """Whether ``p`` is a held-out task or the run record: under the project's state folder, or under the
+    repository's old ``.opentrain/`` (data not moved to the home yet is just as sealed)."""
+    p = p.resolve()
+    for state in (project.state, project.directory / ".opentrain"):
+        try:
+            inside = p.relative_to(Path(state).resolve())
+        except ValueError:
+            continue
+        if inside.parts and inside.parts[0] in SEALED:
+            return True
+    return False
 
 
 def guard(project: Any, p: Path) -> None:

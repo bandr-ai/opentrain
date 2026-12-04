@@ -68,7 +68,7 @@ def test_cases_from_a_project_leave_its_store_unchanged(tmp_path):
         m = p.store.create("message", {"session_id": s["id"], "role": role, "time": {"created": i}})
         p.store.create("part", {"session_id": s["id"], "message_id": m["id"], "type": "text", "text": text})
     p.store.close()
-    db = tmp_path / ".opentrain" / "opentrain.db"
+    db = p.state / "opentrain.db"
     before = hashlib.sha256(db.read_bytes()).hexdigest()
     got = cases.resolve(str(tmp_path))
     assert [c.kind for c in got] == ["after_failure"] and got[0].facts["spent_usd"] == 0.4

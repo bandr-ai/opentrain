@@ -18,6 +18,7 @@ from typing import Any
 from . import gate as gate_mod
 from .budget import BudgetExceeded, Ledger
 from .evaluator import EvalCapReached, Evaluator, summarise
+from .home import repo_of
 from .plugs import TrainSpec
 from .record import RunRecord
 from .registry import Registry
@@ -81,7 +82,7 @@ def _edited(att: Any) -> bool:
 class RunService:
     def __init__(self, state: Path, role: str, run_id: str | None, tf: Trainfile | None = None):
         self.state, self.role = state, role
-        self.tf = tf or for_project(state.parent)
+        self.tf = tf or for_project(repo_of(state))
         self.record = RunRecord(state)
         self.run = self.record.get(run_id) if run_id else self.record.open(f"mcp:{role}", {"goal": self.tf.goal})
         self.ledger = Ledger(state, self.tf.budget)

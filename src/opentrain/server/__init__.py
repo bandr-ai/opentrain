@@ -46,6 +46,8 @@ async def _serve(host: str, port: int, password: str, register: bool, default: P
     from .app import HUB
 
     app[HUB].url = url
+    for project in app[HUB].by_state.values():  # opened before the port was known
+        project.services["owner_lock"].note_url(url)
     if register:
         service.write_registration(service.Registration(url=url, pid=os.getpid(), version=__version__,
                                                         password=password))

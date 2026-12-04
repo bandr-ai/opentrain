@@ -76,7 +76,7 @@ def resolve(where: str) -> list[Case]:
     if where in ("", "seed"):
         return seed()
     p = Path(where).expanduser()
-    if (p / ".opentrain" / "opentrain.db").is_file():
+    if p.is_dir() and ReadOnlyStore.db_of(p).is_file():
         return from_project(p)
     if p.is_dir():
         return from_dir(p)

@@ -36,9 +36,10 @@ def _clean(text: str) -> str:
 
 def collect(directory: Path, *, names: bool = False) -> dict[str, Any]:
     from . import __version__, trainfile
+    from .state import state_dir
     from .traces.readers import scan
 
-    state = directory / ".opentrain"
+    state = state_dir(directory)
     out: dict[str, Any] = {"opentrain": __version__, "python": sys.version.split()[0],
                            "os": f"{platform.system()} {platform.machine()}"}
     try:

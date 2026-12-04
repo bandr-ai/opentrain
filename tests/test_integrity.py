@@ -6,6 +6,7 @@ import pytest
 from opentrain.core import integrity, sandbox
 from opentrain.core.providers.scripted import ScriptedProvider
 from opentrain.registry import Registry
+from opentrain.state import state_dir
 from opentrain.tasks import Task, task_toml
 
 INSTR = ("Rename the fetch_user helper to load_account across the billing service and update every caller so "
@@ -29,7 +30,7 @@ def held_task(state, tid="h1", instruction=INSTR):
 
 
 def test_contamination_is_found(tmp_path):
-    state = tmp_path / ".opentrain"
+    state = state_dir(tmp_path)
     held_task(state)
     clean = integrity.contaminated(state, "an unrelated training example about pagination limits " * 20)
     assert clean == []
@@ -38,7 +39,7 @@ def test_contamination_is_found(tmp_path):
 
 
 def test_provenance_flags(tmp_path, monkeypatch):
-    state = tmp_path / ".opentrain"
+    state = state_dir(tmp_path)
     held_task(state)
     v = Registry(state).add(run_id=None, base_model="other/model", backend="fake", checkpoint="ck")
     data = state / "data"
@@ -57,7 +58,7 @@ def test_provenance_flags(tmp_path, monkeypatch):
 
 
 def test_propose_refuses_a_flagged_version(live):
-    state = live.proj / ".opentrain"
+    state = state_dir(live.proj)
     held_task(state)
     v = Registry(state).add(run_id=None, base_model="someone/else", backend="fake", checkpoint="ck")
     c = live.client(live.proj)
@@ -75,7 +76,7 @@ def test_propose_refuses_a_flagged_version(live):
 
 @pytest.mark.skipif(sandbox.kind() not in ("seatbelt", "bwrap"), reason="no OS sandbox here")
 def test_the_shell_cannot_read_heldout_even_indirectly(live):
-    state = live.proj / ".opentrain"
+    state = state_dir(live.proj)
     held_task(state)
     live.hub.project(live.proj)
     # The path is assembled at run time, so no check on the command text can see it: only the OS wall can.

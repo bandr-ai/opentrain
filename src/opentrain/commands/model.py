@@ -10,7 +10,7 @@ from ..state import ensure
 
 
 def _state(p) -> None:
-    p.add_argument("--state", default=None, help="folder that holds .opentrain/ (default: here)")
+    p.add_argument("--state", default=None, help="the project folder, or a state folder (default: this project)")
 
 
 def _table(rows: list[list[str]], header: list[str]) -> str:

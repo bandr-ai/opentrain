@@ -8,6 +8,7 @@ import pytest
 
 from opentrain import graders
 from opentrain.backends.gpu_train import grader_fn
+from opentrain.state import state_dir
 
 REWARD = '''
 def reward(prompt, answer, reference):
@@ -58,7 +59,7 @@ def test_rl_on_a_dataset_ships_the_reward(live):
     from opentrain.core.tools.data import recipe_for
 
     class Ctx:  # what dataset_train sees: the code travels with the job
-        project = type("P", (), {"directory": live.proj, "state": live.proj / ".opentrain"})()
+        project = type("P", (), {"directory": live.proj, "state": state_dir(live.proj)})()
     assert recipe_for(Ctx(), "env", "rl")["extra"]["grader"]["source"] == REWARD
 
 

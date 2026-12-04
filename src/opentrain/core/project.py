@@ -1,8 +1,8 @@
-"""A project: one directory, its ``.opentrain/`` state, and the services the server runs for it.
+"""A project: one repository, its state in the OpenTrain home, and the services the server runs for it.
 
-The server holds one Project per directory a client has asked about (opencode's "location").
-Everything a request touches is reached through it, so two repos never share a session, a
-budget or a held-out set.
+The server holds one Project per repository a client has asked about (opencode's "location"); every
+worktree of a repository opens the same one (home.py, docs/STORAGE.md). Everything a request touches
+is reached through it, so two repos never share a session, a budget or a held-out set.
 """
 
 from __future__ import annotations
@@ -20,9 +20,17 @@ def _now() -> float:
 
 
 class Project:
-    def __init__(self, directory: str | Path):
-        self.directory = Path(directory).expanduser().resolve()
-        self.state = self.directory / ".opentrain"
+    def __init__(self, directory: str | Path, state: str | Path | None = None):
+        """``state`` pins the state folder (tests, throwaway evals); by default it is the project's
+        folder in the OpenTrain home, and ``directory`` is its repository's main checkout."""
+        from ..home import project_root, project_state
+
+        if state is None:
+            self.directory = project_root(directory)
+            self.state = project_state(self.directory)
+        else:
+            self.directory = Path(directory).expanduser().resolve()
+            self.state = Path(state)
         self.store = Store(self.state, location=str(self.directory))
         from . import sandbox
 

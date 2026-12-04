@@ -155,7 +155,8 @@ def job_command(ctx: ToolContext, title: str, command: str | None = None, workdi
     cwd = resolve(ctx.project, workdir) if workdir else ctx.project.directory
     if not cwd.is_dir():
         raise ToolError(f"no such directory: {workdir}")
-    if command and any(f"{ctx.project.state.name}/{s}" in command for s in ("heldout", "opentrain.db")):
+    if command and any(f"{d}/{s}" in command for d in (ctx.project.state.name, ".opentrain")
+                       for s in ("heldout", "opentrain.db")):
         raise ToolError("held-out tasks and the run record are sealed; use the train tools")
     log_file = (cwd / log_path) if log_path else None
     if log_file is not None:

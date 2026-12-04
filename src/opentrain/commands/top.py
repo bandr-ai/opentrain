@@ -401,6 +401,12 @@ def cmd_gpus(a: argparse.Namespace) -> int:
     return cmd(a)
 
 
+def cmd_migrate(a: argparse.Namespace) -> int:
+    from ..migrate import run
+
+    return run(a.folders, dry_run=a.dry_run, force=a.force)
+
+
 def cmd_stop(a: argparse.Namespace) -> int:
     from ..server import service
 
@@ -438,7 +444,9 @@ def cmd_export(a: argparse.Namespace) -> int:
 
     directory = Path(a.dir).resolve()
     out = Path(a.out).resolve() if a.out else directory / "opentrain-export"
-    m = export(directory / ".opentrain", out, include_heldout=False)
+    from ..state import state_dir
+
+    m = export(state_dir(directory), out, include_heldout=False)
     print(f"Wrote {out}")
     for k in ("tasks", "examples"):
         if k in m:
@@ -534,6 +542,12 @@ def parser() -> argparse.ArgumentParser:
     server_opts(pa)
     pa.set_defaults(fn=cmd_pair)
 
+    mg = sub.add_parser("migrate", help="move old .opentrain/ folders (this repo and its worktrees) into ~/.opentrain")
+    mg.add_argument("folders", nargs="*", help="checkouts or .opentrain/ folders (default: this repo and its worktrees)")
+    mg.add_argument("--dry-run", action="store_true", help="say what would move, move nothing")
+    mg.add_argument("--force", action="store_true", help="move even while a server is running")
+    mg.set_defaults(fn=cmd_migrate)
+
     st = sub.add_parser("stop", help="stop the background server (running jobs on remote trainers go on)")
     st.set_defaults(fn=cmd_stop)
 
@@ -618,7 +632,9 @@ def cmd_traces(a) -> int:
         print("No coding-agent logs found on this machine "
               "(looked for Claude Code, Codex, Cursor, opencode, Gemini CLI, Cline, aider, pi, Copilot).")
         return 0
-    state = Path(a.dir).resolve() / ".opentrain" if a.do_import else None
+    from ..state import state_dir
+
+    state = state_dir(Path(a.dir).resolve()) if a.do_import else None
     if sys.stderr.isatty():
         print("reading your coding-agent logs here (nothing leaves this machine)...", file=sys.stderr, flush=True)
     r = import_traces(state, since=a.since)

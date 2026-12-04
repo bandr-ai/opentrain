@@ -26,6 +26,7 @@ from opentrain.serving import (
     make_server,
     use_version,
 )
+from opentrain.state import state_dir
 
 ROW = {
     "messages": [
@@ -466,7 +467,7 @@ def _run(argv, capsys):
 def test_commands(tmp_path, data, monkeypatch, capsys):
     monkeypatch.setenv("OPENTRAIN_FAKE_BACKEND", "1")
     st = ["--state", str(tmp_path)]
-    state = tmp_path / ".opentrain"
+    state = state_dir(tmp_path)
 
     reg = Registry(state)
     reg.add(run_id=None, base_model="Qwen/Qwen3-8B", backend="tinker", checkpoint="tinker://r/sampler_weights/a")
