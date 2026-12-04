@@ -1,4 +1,7 @@
-"""Tinker (Thinking Machines): LoRA SFT through the Tinker training API. The launch trainer.
+"""Tinker (Thinking Machines): LoRA training through the Tinker API. The launch trainer.
+
+SFT, and rejection sampling, on-policy distillation and RL (the same recipes as the GPU loop, in
+``backends/algorithm.py``, run on Tinker's sampling and training clients: see ``tinker_worker``).
 
 Tinker runs the GPU work remotely; the training loop itself runs on this machine. So ``launch``
 starts a detached worker (``python -m opentrain.backends.tinker_worker <job.json>``) that keeps
@@ -28,8 +31,10 @@ Docs relied on (read 2026-11-25), and the SDK source of ``tinker`` 0.40.0 / ``ti
   https://tinker-docs.thinkingmachines.ai/inference/anthropic/ ,
   https://tinker-docs.thinkingmachines.ai/inference/opencode/
 
-Not run end to end here: no ``TINKER_API_KEY`` was available while this was written. The calls
-match the SDK source signatures; the data conversion and the loop's bookkeeping are unit-tested.
+SFT has been run end to end against a real Tinker key. Rejection sampling, OPD and RL follow the
+tinker 0.40 SDK signatures (``SamplingClient.sample`` / ``compute_logprobs``, ``forward_backward`` with
+``cross_entropy`` or ``importance_sampling``, ``save_weights_and_get_sampling_client``) and are
+unit-tested against a fake client; they have not yet run against a real key.
 """
 
 from __future__ import annotations
@@ -76,6 +81,79 @@ TRAIN_USD_PER_MTOK: dict[str, float] = {
     "nvidia/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-BF16": 0.44,
     "moonshotai/Kimi-K2.6": 4.84,
 }
+
+SAMPLING_PRICES_AS_OF = "2026-12-03"
+# USD per million tokens, from the same models.json ("sample" and "prefill"), as of SAMPLING_PRICES_AS_OF.
+# Rejection sampling, OPD and RL pay for every sampled token and every prompt token read, besides training.
+SAMPLE_USD_PER_MTOK: dict[str, float] = {
+    "thinkingmachines/Inkling-2-Mini": 0.50, "thinkingmachines/Inkling-2-Mini:peft:65536:free": 0.0,
+    "thinkingmachines/Inkling-2-Mini:peft:262144": 0.50, "thinkingmachines/Inkling-2-Small": 1.00,
+    "thinkingmachines/Inkling-2-Small:peft:262144": 1.00, "thinkingmachines/Inkling": 4.68,
+    "thinkingmachines/Inkling-Small": 1.44, "thinkingmachines/Inkling-Small:peft:262144": 1.44,
+    "Qwen/Qwen3.5-4B": 1.005, "Qwen/Qwen3.5-4B:peft:262144": 1.005, "Qwen/Qwen3.5-9B": 0.807,
+    "Qwen/Qwen3.6-35B-A3B": 1.335, "Qwen/Qwen3.6-35B-A3B:peft:262144": 1.335, "Qwen/Qwen3.8-27B": 5.595,
+    "Qwen/Qwen3.8-27B:peft:262144": 5.595, "Qwen/Qwen3.5-397B-A17B": 7.50, "Qwen/Qwen3-8B": 0.60,
+    "openai/gpt-oss-20b": 0.45, "openai/gpt-oss-120b": 0.84, "nvidia/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-BF16": 0.495,
+    "moonshotai/Kimi-K2.6": 5.49,
+}
+PREFILL_USD_PER_MTOK: dict[str, float] = {
+    "thinkingmachines/Inkling-2-Mini": 0.15, "thinkingmachines/Inkling-2-Mini:peft:65536:free": 0.0,
+    "thinkingmachines/Inkling-2-Mini:peft:262144": 0.15, "thinkingmachines/Inkling-2-Small": 0.30,
+    "thinkingmachines/Inkling-2-Small:peft:262144": 0.30, "thinkingmachines/Inkling": 1.87,
+    "thinkingmachines/Inkling-Small": 0.58, "thinkingmachines/Inkling-Small:peft:262144": 0.58,
+    "Qwen/Qwen3.5-4B": 0.33, "Qwen/Qwen3.5-4B:peft:262144": 0.33, "Qwen/Qwen3.5-9B": 0.30,
+    "Qwen/Qwen3.6-35B-A3B": 0.45, "Qwen/Qwen3.6-35B-A3B:peft:262144": 0.45, "Qwen/Qwen3.8-27B": 0.6975,
+    "Qwen/Qwen3.8-27B:peft:262144": 0.6975, "Qwen/Qwen3.5-397B-A17B": 1.65, "Qwen/Qwen3-8B": 0.195,
+    "openai/gpt-oss-20b": 0.18, "openai/gpt-oss-120b": 0.33, "nvidia/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-BF16": 0.184,
+    "moonshotai/Kimi-K2.6": 2.205,
+}
+
+
+def loop_prices(spec: TrainSpec) -> dict[str, float]:
+    """USD per million tokens for a sampling method: train, sample and prefill on the student, prefill on the
+    OPD teacher. A price not on file must come in ``extra`` (``usd_per_mtok_sample``, ``usd_per_mtok_prefill``,
+    ``usd_per_mtok_teacher``); we never guess one."""
+    def look(table: dict[str, float], model: str, key: str, what: str) -> float:
+        if key in spec.extra:
+            return float(spec.extra[key])
+        if model in table:
+            return table[model]
+        raise ValueError(f"no Tinker {what} price on file for {model!r}. Look it up at "
+                         "https://tinker-docs.thinkingmachines.ai/tinker/models/models_and_pricing/ and pass it as "
+                         f"extra {key}, so the budget can be reserved.")
+
+    out = {"train": price_per_mtok(spec),
+           "sample": look(SAMPLE_USD_PER_MTOK, spec.base_model, "usd_per_mtok_sample", "sampling"),
+           "prefill": look(PREFILL_USD_PER_MTOK, spec.base_model, "usd_per_mtok_prefill", "prefill")}
+    if spec.method == "opd":
+        teacher = spec.extra.get("teacher")
+        if not teacher:
+            raise ValueError("opd needs a teacher model (extra.teacher), of the same tokenizer as the student")
+        out["teacher_prefill"] = look(PREFILL_USD_PER_MTOK, teacher, "usd_per_mtok_teacher", "prefill (teacher)")
+    return out
+
+
+def loop_tokens(spec: TrainSpec, prompt_tokens: int, rows: int) -> dict[str, int]:
+    """Upper bounds on the tokens a sampling method reads, samples and trains on: every completion runs to
+    ``max_new_tokens`` (so the budget is over-, never under-reserved)."""
+    from .algorithm import settings
+
+    s = settings({"method": spec.method, "extra": spec.extra})
+    new, k = int(s["max_new_tokens"]), int(s["samples"])
+    per = prompt_tokens / max(1, rows)  # mean prompt length
+    if spec.method == "rejection":
+        rounds = int(s["rounds"])
+        samples = rounds * rows * k
+        trained = rounds * rows * min(k, int(s["keep"]))
+    else:
+        samples = int(s["steps"]) * int(s["prompts_per_step"]) * k
+        trained = samples
+    requests = samples // k
+    out = {"prefill": int(requests * per), "sample": samples * new, "train": int(trained * (per + new))}
+    if spec.method == "opd":
+        out["teacher_prefill"] = int(samples * (per + new))
+    return out
+
 
 CHARS_PER_TOKEN = 3.0
 """For the pre-launch estimate only (no tokenizer needed). Code and JSON tokenize at roughly 3 to 4
@@ -253,6 +331,13 @@ class TinkerBackend:
 
     def estimate(self, spec: TrainSpec) -> float:
         check("tinker", spec)
+        if spec.method != "sft":
+            rows = read_examples(spec.data)
+            chars = sum(len(json.dumps(r["messages"][:-1] if r["messages"][-1].get("role") == "assistant"
+                                       else r["messages"])) for r in rows)
+            tokens = loop_tokens(spec, int(chars / CHARS_PER_TOKEN) + len(rows), len(rows))
+            prices = loop_prices(spec)
+            return round(sum(tokens[k] * prices.get(k, 0.0) for k in tokens) / 1e6, 6)
         price = price_per_mtok(spec)
         tokens = 0
         for line in Path(spec.data).read_text().splitlines():
@@ -269,7 +354,8 @@ class TinkerBackend:
         if not Path(spec.data).is_file():
             raise FileNotFoundError(f"training data {spec.data} does not exist")
         price = price_per_mtok(spec)
-        job = self.store.new(self.name, spec, usd_per_mtok=price,
+        prices = loop_prices(spec) if spec.method != "sft" else None
+        job = self.store.new(self.name, spec, usd_per_mtok=price, **({"prices": prices} if prices else {}),
                              detail=f"starting worker; cost from tokens x ${price}/Mtok (prices {PRICES_AS_OF})")
         self.store.spawn(WORKER, job["job_id"])
         return job["job_id"]

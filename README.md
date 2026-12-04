@@ -96,9 +96,13 @@ and a stop rule. Add your own in `.opentrain/skills/`.
 | Method | Learns from | Needs | Runs on |
 | --- | --- | --- | --- |
 | `sft` | the reference answers | answers | Modal, RunPod, Fireworks, Tinker, local |
-| `rejection` | the model's own answers that pass the grader | a grader that runs in the loop | Modal, RunPod, Fireworks |
-| `opd` | a bigger same-family teacher scoring each of the model's tokens | a teacher (picked for you) | Modal, RunPod |
-| `rl` | GRPO on the grader's score of the model's own samples | a grader that runs in the loop | Modal, RunPod, Fireworks |
+| `rejection` | the model's own answers that pass the grader | a grader that runs in the loop | Modal, RunPod, Fireworks, Tinker |
+| `opd` | a bigger same-family teacher scoring each of the model's tokens | a teacher (picked for you) | Modal, RunPod, Tinker |
+| `rl` | GRPO on the grader's score of the model's own samples | a grader that runs in the loop | Modal, RunPod, Fireworks, Tinker |
+
+The math for `rejection`, `opd` and `rl` is one file (`backends/algorithm.py`) on every trainer; what
+each trainer runs, and which recipe settings it applies, is declared in `opentrain/frameworks` and
+shown by the `backends` tool. A setting a trainer would not apply is refused before anything is paid.
 
 Graders that run in the loop: exact, contains, regex, json, number, and `python`, your own
 environment:
@@ -317,7 +321,7 @@ ideas, and you pick one.
 | RunPod training and serving | Tested end to end against a fake RunPod API with the real agent and trainer; **no live pod run yet** |
 | Fireworks training (SFT, rejection, RL) | Tested against a fake SDK; **no live run yet** |
 | Dataset search (Hugging Face, Kaggle), Kaggle import | Search run live; Kaggle import tested against a recorded zip |
-| Tinker training | Written against SDK 0.40; **no real training run yet** (needs `TINKER_API_KEY`) |
+| Tinker training | SFT **run** against a real key; rejection, OPD and RL written against SDK 0.40 and tested on a fake client, **no real run yet** |
 | Local training (TRL + PEFT) | Written; untested here |
 
 ## Development
