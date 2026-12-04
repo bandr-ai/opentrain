@@ -253,6 +253,8 @@ export type PlanStep = {
   cost_source?: "estimate" | "modal" | null;
   result?: string | null;
   error?: string | null;
+  /** The decision rule written before the step ran: what each kind of result leads to next. */
+  then?: { if: string; next: string }[];
   started?: number | null;
   ended?: number | null;
 };
@@ -266,6 +268,10 @@ export type Plan = {
   estimate_usd: number;
   spent_usd: number;
   steps: PlanStep[];
+  /** What the person wants, folding in every correction so far. */
+  goal?: string;
+  /** On a revised plan: what changed and why. */
+  change?: string;
 };
 
 // ------------------------------------------------------------------ live events

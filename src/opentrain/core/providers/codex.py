@@ -22,6 +22,7 @@ from typing import TYPE_CHECKING, Any
 
 from .. import llm
 from ..context import system_prompt
+from ..turn_state import turn_state
 from .claude_code import INIT_NOTE, ClaudeCodeProvider, runner_now
 
 if TYPE_CHECKING:
@@ -79,6 +80,7 @@ class CodexProvider(ClaudeCodeProvider):
         thread = meta.get("codex_thread")
         seen = set(meta.get("codex_seen") or [])
         prompt, ids = self._prompt(runner, sid, seen)
+        prompt = f"{prompt}\n\n<system-reminder>{turn_state(runner.project, sid)}</system-reminder>"
         if not thread:  # Codex has no system-prompt flag: the agent's instructions open the first turn
             prompt = f"{system_prompt(runner.project, agent, [INIT_NOTE])}\n\n---\n\n{prompt}"
         msg = store.create("message", {"session_id": sid, "role": "assistant", "agent": agent.name, "model": ref,

@@ -1,0 +1,74 @@
+{
+ "id": "seed-05-no-gain",
+ "kind": "after_comparison",
+ "source": "seed",
+ "facts": {
+  "spent_usd": 6.9,
+  "plan_approved": true,
+  "has_eval_result": true,
+  "has_base_score": true,
+  "question_needed": false,
+  "packs": [
+   "data",
+   "train"
+  ]
+ },
+ "messages": [
+  {
+   "role": "user",
+   "content": [
+    {
+     "type": "text",
+     "text": "Fine-tune Qwen to answer our medical multiple-choice questions better."
+    }
+   ]
+  },
+  {
+   "role": "user",
+   "content": [
+    {
+     "type": "text",
+     "text": "<system-reminder>\nJob job_6 (eval: Score base) succeeded.\nbase: 76% on 100 sealed questions.\nCost: $0.52\n</system-reminder>"
+    }
+   ]
+  },
+  {
+   "role": "user",
+   "content": [
+    {
+     "type": "text",
+     "text": "<system-reminder>\nJob job_7 (train: SFT 3 epochs) succeeded.\nfinal loss 0.08.\nCost: $5.84\n</system-reminder>"
+    }
+   ]
+  },
+  {
+   "role": "assistant",
+   "content": [
+    {
+     "type": "tool_call",
+     "id": "ceval_comparison0",
+     "name": "eval_comparison",
+     "input": {
+      "after": "v1",
+      "before": "base"
+     }
+    }
+   ]
+  },
+  {
+   "role": "tool",
+   "content": [
+    {
+     "type": "tool_result",
+     "id": "ceval_comparison0",
+     "output": "v1 vs base: worse. v1 passes 70/100 sealed questions, base 76/100; 5 fixed, 11 regressed. v1 answers with a letter only in 100% of rows (base 41%). Train loss 0.08 (overfit at 3 epochs).",
+     "is_error": false
+    }
+   ]
+  }
+ ],
+ "recorded": {
+  "text": "",
+  "tool_calls": []
+ }
+}

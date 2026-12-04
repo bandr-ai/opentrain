@@ -71,11 +71,11 @@ def _plan_link(ctx: ToolContext, step: str, job: dict[str, Any]) -> None:
     link(ctx.project, ctx.session_id, step, job["id"])
 
 
-def plan_set(ctx: ToolContext, recipe: str, steps: list[dict[str, Any]]) -> Any:
+def plan_set(ctx: ToolContext, recipe: str, steps: list[dict[str, Any]], goal: str = "", change: str = "") -> Any:
     from ..plan import PlanError, set_plan
 
     try:
-        return set_plan(ctx.project, ctx.session_id, recipe, steps)
+        return set_plan(ctx.project, ctx.session_id, recipe, steps, goal=goal, change=change)
     except PlanError as exc:
         raise ToolError(str(exc)) from None
 
@@ -846,11 +846,16 @@ def tools() -> list[Tool]:
              "limit": {"type": "integer"}}), tasks_prove),
         T("plan_set", "Set this chat's plan: one step per paid or long job of the recipe you chose, in order, each "
           "{id?, kind: sample_base|sample_version|eval|train|rewrite|command|sample_frontier, label (a few words), note?, "
-          "estimate_usd, minutes}. The person sees it live beside the chat, can drop steps, and approves it once; "
-          "until then nothing paid runs, and a dropped step cannot run. Setting it again replaces it and needs a "
-          "new approval. Free steps (import, mining, building data) are not part of it.",
-          S({"recipe": {"type": "string"}, "steps": {"type": "array", "items": {"type": "object"}}},
-            ["recipe", "steps"]), plan_set),
+          "estimate_usd, minutes, then?}. `then` is the decision rule, written before the step runs: up to 4 "
+          "{if: a result you could see, next: what follows} (e.g. {if: 'beats base outside noise', next: 'promote'}, "
+          "{if: 'within noise', next: 'mine more sealed tasks'}, {if: 'worse', next: 'stop and run_doctor'}); after "
+          "the step, follow the rule its result matches. `goal`: what the person wants, one paragraph folding in "
+          "every correction so far; `change`: on a revised plan, what changed and why, in a line. The person sees "
+          "it live beside the chat, can drop steps, and approves it once; until then nothing paid runs, and a "
+          "dropped step cannot run. Setting it again replaces it and needs a new approval. Free steps (import, "
+          "mining, building data) are not part of it.",
+          S({"recipe": {"type": "string"}, "goal": {"type": "string"}, "change": {"type": "string"},
+             "steps": {"type": "array", "items": {"type": "object"}}}, ["recipe", "steps"]), plan_set),
         T("plan_show", "This chat's plan as it stands: each step's state (planned, skipped, ready, running, "
           "succeeded, failed, cancelled), its job, estimate, cost so far and result, whether it is approved, and "
           "the totals.", S(), plan_show),
@@ -899,7 +904,7 @@ def tools() -> list[Tool]:
         T("train_estimate", "Estimated cost of training on the current data, what would be uploaded, budget left.",
           S({"epochs": {"type": "integer"}, "lora_rank": {"type": "integer"}}), train_estimate),
         T("job_start", "Launch training on the Trainfile's trainer and base model: a `train` step of the approved "
-          "plan (it uploads the built examples, scrubbed). Returns at once; the job reports back.",
+          "plan (it uploads the built examples, scrubbed). Returns at once; the job reports back. Before it: the pre-flight is in the plan step (model, data and split, input length, metric, where it runs, minutes with the cold start, cost) and nothing on it is a guess; one run first, more only after it gets past its first steps.",
           S({"epochs": {"type": "integer"}, "lora_rank": {"type": "integer"}, "learning_rate": {"type": "number"}}),
           job_start, permission=lambda a: []),
         T("jobs", "List jobs (mining, sampling, scoring, training).", S({"active_only": {"type": "boolean"}}), jobs_list),
@@ -936,7 +941,8 @@ def tools() -> list[Tool]:
           "never content). Capped per run. version='base' scores the untrained base model (Trainfile base_model, "
           "served on the modal or runpod trainer) as the small-model baseline. where: auto (pi in each sealed task's own "
           "container on Docker when available, the same way attempts run, so base and trained are scored alike), local, "
-          "or a cloud Harbor environment.", S({"version": {"type": "string"}, "where": {"type": "string"}}, ["version"]),
+          "or a cloud Harbor environment."
+          " Score versions on the same tasks with the same settings, or the comparison means nothing; ungraded attempts (infrastructure) are not the model failing, and a surprising win gets the same checks as a loss.", S({"version": {"type": "string"}, "where": {"type": "string"}}, ["version"]),
           eval_request),
         T("version_propose", "Submit a scored version to the promotion gate. The gate decides and deploys.",
           S({"version": {"type": "string"}}, ["version"]), version_propose,

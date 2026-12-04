@@ -113,6 +113,8 @@ export function PlanView({ sid }: { sid: string }) {
           )}
         </dl>
       </header>
+      {plan.goal && <p className="plan-goal">{plan.goal}</p>}
+      {plan.change && <p className="small faint plan-change">Changed: {plan.change}</p>}
 
       <ol className="plan-steps">
         {plan.steps.map((s, i) => (
@@ -166,6 +168,11 @@ function StepRow({ step: s, n, now, pending, kept, onToggle, disabled }: {
           {!s.started && s.minutes ? <span>about {s.minutes} min</span> : null}
           {s.job_id && <a href={`#/jobs/${encodeURIComponent(s.job_id)}`}>job log</a>}
         </div>
+        {s.then && s.then.length > 0 && (
+          <ul className="plan-then" aria-label="What the result decides">
+            {s.then.map((r) => <li key={r.if}><span className="plan-if">If {r.if}</span><span className="plan-next">{r.next}</span></li>)}
+          </ul>
+        )}
         {finished && s.error && state !== "succeeded" && <div className="small err plan-out">{s.error.slice(0, 300)}</div>}
         {(finished || running) && s.result && !(s.error && state !== "succeeded") && <div className="small plan-out">{s.result}</div>}
       </div>
