@@ -294,6 +294,11 @@ async def set_default_model(request: web.Request):
     except ValueError as exc:
         raise ApiError(400, str(exc)) from None
     config.save_global({"model": ref})
+    from .. import telemetry
+
+    provider, model = parse_ref(ref)
+    telemetry.track("opentrain_engine_model_chosen", provider=provider if provider in telemetry.PROVIDERS else "custom",
+                    model=model)
     return ok({"default": ref})
 
 
@@ -529,6 +534,16 @@ async def settings_set(request: web.Request):
         path = trainfile.set_values(p.directory, values)
     except trainfile.TrainfileError as exc:
         raise ApiError(400, str(exc)) from None
+    from .. import telemetry
+
+    for key, value in values.items():  # which setting, and the value only where it is one of a fixed few
+        key = trainfile.NAMES.get(key, key)
+        v = value if isinstance(value, str) else ""
+        telemetry.track("opentrain_setting_changed", setting=key,
+                        **({"trainer": v} if key == "trainer" else {}),
+                        **({"runtime": trainfile.RUNTIMES.get(v, v)} if key == "runtime" else {}),
+                        **({"goal": v if v in trainfile.GOALS else "custom"} if key == "goal" else {}),
+                        **({"base_model": v} if key == "base model" else {}))
     return ok({"trainfile": str(path), "policy": p.info().get("policy")})
 
 
@@ -540,3 +555,32 @@ async def chat_recipes(request: web.Request):
     p = project_of(request)
     p.session(request.match_info["sid"])
     return ok(recipes.get(p, request.match_info["sid"]))
+
+
+@routes.get("/api/telemetry")
+async def telemetry_get(request: web.Request):
+    from .. import telemetry
+
+    return ok(telemetry.status())
+
+
+@routes.post("/api/telemetry")
+async def telemetry_post(request: web.Request):
+    """``{"enabled": bool}`` turns telemetry on or off; ``{"page": ..., "arg": ...}`` is a page view."""
+    from .. import telemetry
+
+    b = await body_of(request)
+    if isinstance(b.get("enabled"), bool):
+        telemetry.set_enabled(b["enabled"])
+        return ok(telemetry.status())
+    if isinstance(b.get("click"), dict):  # a control's label is kept only if it is the web app's own text
+        c = b["click"]
+        label = c.get("label") if isinstance(c.get("label"), str) else ""
+        telemetry.track("opentrain_ui_click", page=telemetry.web_page(c.get("page"), c.get("arg")),
+                        control=label.strip() if telemetry.NAMED_CHECKS["ui"](label.strip()) else "other",
+                        tag=c.get("tag") if c.get("tag") in telemetry.TAGS else "other")
+    elif "page" in b:
+        page = telemetry.web_page(b.get("page"), b.get("arg"))
+        telemetry.track("opentrain_page_viewed", page=page,
+                        chat=telemetry.chat_ref(b.get("arg")) if page == "chat" else None)
+    return ok({}, 202)

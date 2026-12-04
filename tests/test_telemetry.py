@@ -1,0 +1,218 @@
+"""Telemetry: only allowlisted fields leave, every off switch works, nothing blocks or raises."""
+
+from __future__ import annotations
+
+import json
+import time
+
+import pytest
+
+from opentrain import telemetry
+
+
+@pytest.fixture
+def sent(monkeypatch, tmp_path):
+    """Telemetry switched on for one test, with posts captured instead of sent."""
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path))
+    for var in ("CI", "DO_NOT_TRACK", "OPENTRAIN_TELEMETRY", "OPENTRAIN_TELEMETRY_DEBUG"):
+        monkeypatch.delenv(var, raising=False)
+    monkeypatch.setattr(telemetry, "_under_tests", lambda: False)
+    monkeypatch.setattr(telemetry, "_gate", None)
+    monkeypatch.setattr(telemetry, "_first_checked", False)
+    monkeypatch.setattr(telemetry, "_start", lambda: None)
+    out: list[dict] = []
+    monkeypatch.setattr(telemetry, "post", lambda payload: out.extend(payload["batch"]))
+    telemetry._queue.clear()
+    yield out
+    telemetry._queue.clear()
+
+
+def events(out):
+    telemetry.flush()
+    return out
+
+
+def test_off_under_pytest_by_default(monkeypatch):
+    monkeypatch.delenv("CI", raising=False)  # on GitHub, CI alone already turns it off
+    monkeypatch.setattr(telemetry, "_gate", None)
+    assert telemetry.why_off() == "tests"
+    assert not telemetry.enabled()
+
+
+def test_unknown_fields_and_values_are_dropped():
+    assert telemetry.clean("nope", {"a": 1}) is None
+    body = telemetry.clean("opentrain_command", {
+        "verb": "run", "flags": ["--dir", "/Users/someone/secret", "--json"], "exit_code": 0,
+        "prompt": "do my secret thing", "outcome": "weird"})
+    assert body == {"verb": "run", "flags": ["--dir", "--json"], "exit_code": 0}
+    assert telemetry.clean("opentrain_job_finished", {"kind": "acme-secret", "error_type": "x: /path"}) == {}
+
+
+def test_error_type_drops_the_message():
+    assert telemetry.error_type("FileNotFoundError: /Users/me/project/x") == "FileNotFoundError"
+    assert telemetry.error_type(ValueError("secret")) == "ValueError"
+    assert telemetry.error_type("not a class name at all") is None
+
+
+def test_frames_are_opentrain_only(tmp_path):
+    from opentrain.core import config
+
+    bad = tmp_path / "opentrain.json"
+    bad.write_text("{")
+    try:
+        config.read(bad)  # fails inside the json module, called from ours
+    except ValueError as exc:
+        fr = telemetry.frames(exc)
+    assert fr == ["opentrain.core.config:read"]
+
+
+def test_event_is_anonymous(sent):
+    telemetry.track("opentrain_server_started")
+    evs = events(sent)
+    names = [e["event"] for e in evs]
+    assert names == ["opentrain_first_run", "opentrain_server_started"]
+    props = evs[1]["properties"]
+    assert props["$process_person_profile"] is True and "$geoip_disable" not in props
+    assert props["app"] == "opentrain"
+    anon = json.loads(telemetry.state_path().read_text())["anonymous_id"]
+    assert all(e["distinct_id"] == anon for e in evs)
+    telemetry.track("opentrain_server_started")  # the first-run event is sent once
+    assert [e["event"] for e in events(sent)][-1] == "opentrain_server_started"
+    assert sum(e["event"] == "opentrain_first_run" for e in sent) == 1
+
+
+@pytest.mark.parametrize("env", [{"OPENTRAIN_TELEMETRY": "0"}, {"DO_NOT_TRACK": "1"}, {"CI": "true"}])
+def test_env_switches_turn_it_off(sent, monkeypatch, env):
+    for k, v in env.items():
+        monkeypatch.setenv(k, v)
+    telemetry.track("opentrain_server_started")
+    assert events(sent) == []
+
+
+def test_command_turns_it_off_and_on(sent, capsys):
+    from opentrain.commands.top import main
+
+    main(["telemetry", "off"])
+    assert "off" in capsys.readouterr().out
+    telemetry.track("opentrain_server_started")
+    assert not any(e["event"] == "opentrain_server_started" for e in events(sent))
+    main(["telemetry", "on"])
+    telemetry.track("opentrain_server_started")
+    assert any(e["event"] == "opentrain_server_started" for e in events(sent))
+
+
+def test_global_config_turns_it_off(sent, tmp_path):
+    (tmp_path / "opentrain").mkdir(exist_ok=True)
+    (tmp_path / "opentrain" / "opentrain.jsonc").write_text('{"telemetry": false}')
+    assert telemetry.why_off() == "opentrain.jsonc"
+
+
+def test_cli_command_event_has_flag_names_only(sent, tmp_path):
+    from opentrain.commands.top import main
+
+    main(["report", "--dir", str(tmp_path), "--json"])
+    cmd = next(e for e in events(sent) if e["event"] == "opentrain_command")
+    p = cmd["properties"]
+    assert p["verb"] == "report" and p["flags"] == ["--dir", "--json"] and p["outcome"] == "ok"
+    assert str(tmp_path) not in json.dumps(sent)
+
+
+def test_offline_never_raises_or_hangs(sent, monkeypatch):
+    def refuse(payload):
+        raise OSError("network down")
+
+    monkeypatch.setattr(telemetry, "post", refuse)
+    telemetry.track("opentrain_server_started")
+    t = time.monotonic()
+    telemetry.flush()
+    assert time.monotonic() - t < 1
+
+
+def test_debug_prints_instead_of_sending(sent, monkeypatch, capsys):
+    monkeypatch.setenv("OPENTRAIN_TELEMETRY_DEBUG", "1")
+    telemetry.track("opentrain_page_viewed", page="settings")
+    assert events(sent) == []
+    assert '"opentrain_page_viewed"' in capsys.readouterr().err
+
+
+def test_watcher_turns_tools_and_jobs(sent):
+    w = telemetry.Watcher(tools=["run_command", "train_start"])
+    sid = "ses_private"
+    w({"type": "message.created", "data": {"id": "m1", "session_id": sid, "role": "assistant",
+                                           "model": "my-private-host/llama", "agent": "train"}})
+    w({"type": "part.created", "data": {"id": "p1", "session_id": sid, "type": "tool",
+                                        "tool": {"name": "run_command", "input": {"cmd": "cat /home/me/secret"}}}})
+    w({"type": "part.updated", "data": {"id": "p1", "session_id": sid, "tool": {"state": "completed", "output": "x"}}})
+    w({"type": "part.created", "data": {"id": "p2", "session_id": sid, "type": "tool", "tool": {"name": "acme_lookup"}}})
+    w({"type": "part.updated", "data": {"id": "p2", "session_id": sid, "tool": {"state": "error", "error": "boom"}}})
+    w({"type": "message.updated", "data": {"id": "m1", "session_id": sid, "finish": "tool_calls",
+                                           "tokens": {"input": 4000, "output": 900}, "cost": 0.4}})
+    w({"type": "session.status", "data": {"session_id": sid, "status": "retry"}})
+    w({"type": "message.created", "data": {"id": "m2", "session_id": sid, "role": "assistant",
+                                           "model": "my-private-host/llama", "agent": "train"}})
+    w({"type": "message.updated", "data": {"id": "m2", "session_id": sid, "finish": "stop",
+                                           "tokens": {"input": 7000, "output": 100}, "cost": 0.7}})
+    w({"type": "session.status", "data": {"session_id": sid, "status": "idle"}})
+    w({"type": "job.created", "data": {"id": "j1", "session_id": sid, "kind": "eval", "backend": "modal"}})
+    w({"type": "job.updated", "data": {"id": "j1", "state": "succeeded", "cost_usd": 3.2, "result": {"pass_rate": 0.55}}})
+    w({"type": "job.created", "data": {"id": "j2", "kind": "train", "backend": "modal"}})
+    w({"type": "job.updated", "data": {"id": "j2", "state": "failed", "error": "RuntimeError: OOM on /home/me/run"}})
+    evs = events(sent)
+    turn = next(e["properties"] for e in evs if e["event"] == "opentrain_turn_finished")
+    assert turn["provider"] == "custom" and turn["finish"] == "stop" and turn["steps"] == "2-9"
+    assert turn["tools"] == "2-9" and turn["tool_errors"] == "1" and turn["tokens"] == "10k-100k"
+    assert turn["cost"] == "1-10" and turn["retries"] == "1"
+    tools = [e["properties"] for e in evs if e["event"] == "opentrain_tool_used"]
+    assert [(x["tool"], x["state"]) for x in tools] == [("run_command", "ok"), ("mcp", "error")]
+    chat = turn["chat"]
+    assert len(chat) == 16 and all(x["chat"] == chat for x in tools)
+    done = [e["properties"] for e in evs if e["event"] == "opentrain_job_finished"]
+    assert done[0]["pass_rate"] == "40-60%" and done[0]["chat"] == chat
+    assert done[1]["error_type"] == "RuntimeError"
+    blob = json.dumps(sent)
+    for secret in ("/home/me", "my-private-host", "ses_private", "acme_lookup", "secret", "boom"):
+        assert secret not in blob
+
+
+def test_decisions(sent):
+    w = telemetry.Watcher()
+    w({"type": "permission.created", "data": {"id": "q1", "session_id": "s", "action": "spend", "metadata": {"x": 1}}})
+    w({"type": "permission.updated", "data": {"id": "q1", "status": "always", "message": "sure, go"}})
+    w({"type": "proposal.created", "data": {"id": "q2", "session_id": "s", "stage": "train", "cost_usd": 12,
+                                            "title": "train on my private repo"}})
+    w({"type": "proposal.updated", "data": {"id": "q2", "status": "changed", "message": "use fewer steps"}})
+    w({"type": "question.created", "data": {"id": "q3", "session_id": "s", "questions": [{"q": "a"}, {"q": "b"}]}})
+    w({"type": "question.updated", "data": {"id": "q3", "status": "answered", "answers": [["mine"]], "free_text": True}})
+    got = {e["event"]: e["properties"] for e in events(sent)}
+    assert got["opentrain_permission_answered"]["reply"] == "always"
+    assert got["opentrain_permission_answered"]["action"] == "spend"
+    assert got["opentrain_proposal_answered"]["stage"] == "stage_train"
+    assert got["opentrain_proposal_answered"]["cost"] == "10-100"
+    q = got["opentrain_question_answered"]
+    assert q["reply"] == "answered" and q["free_text"] is True and q["questions"] == "2-9"
+    assert "private repo" not in json.dumps(sent) and "fewer steps" not in json.dumps(sent)
+
+
+def test_named_checks():
+    assert telemetry.clean("opentrain_setting_changed", {"setting": "base model", "base_model": "acme/secret-ft"}) \
+        == {"setting": "base model"}
+    from opentrain.models import CATALOG
+
+    public = CATALOG[0].id
+    assert telemetry.clean("opentrain_setting_changed", {"base_model": public}) == {"base_model": public}
+    assert telemetry.clean("opentrain_engine_model_chosen", {"model": "claude-opus-5-5"}) == {"model": "claude-opus-5-5"}
+    assert telemetry.clean("opentrain_engine_model_chosen", {"model": "my-finetune-v2"}) == {}
+
+
+def test_ui_labels_only_the_apps_own_text():
+    ok = telemetry.NAMED_CHECKS["ui"]
+    assert ok("Settings") or ok("Save")  # literals in the shipped web app
+    assert not ok("refactor the billing module for acme corp")
+    assert not ok("")
+
+
+def test_web_pages_never_carry_ids():
+    assert telemetry.web_page("c", "ses_123") == "chat"
+    assert telemetry.web_page("s", "train") == "stage_train"
+    assert telemetry.web_page("s", "../etc") == "board"
+    assert telemetry.web_page("whatever") == "other"

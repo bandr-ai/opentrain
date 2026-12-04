@@ -201,6 +201,10 @@ def use_version(state: Path, version: str | None, why: str = "manual") -> None:
     tmp = p.with_name(f"{p.name}.{os.getpid()}.{threading.get_ident()}.tmp")
     tmp.write_text(json.dumps({"version": version, "at": _now(), "why": why}))
     tmp.replace(p)
+    from . import telemetry
+
+    telemetry.track("opentrain_version_switched",
+                    why={"manual": "manual", "set by the train agent": "agent", "switch via serve": "serve"}.get(why, "other"))
 
 
 # ---------------------------------------------------------------- the proxy

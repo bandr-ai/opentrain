@@ -161,6 +161,9 @@ class Jobs:
                 result, state, err = None, "cancelled", "cancelled"
             except Exception as exc:
                 log.exception("job %s failed", job["id"])
+                from .. import telemetry
+
+                telemetry.exception("job", exc)
                 self.append_log(job["id"], traceback.format_exc())
                 result, state, err = None, "failed", f"{type(exc).__name__}: {exc}"
             finally:
