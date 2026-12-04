@@ -11,6 +11,7 @@ import { EvalDetail } from "./pages/Evals";
 import Jobs from "./pages/Jobs";
 import Artifacts, { Artifact } from "./pages/Artifacts";
 import Settings from "./pages/Settings";
+import { TraceExamples } from "./pages/TraceExamples";
 
 // ------------------------------------------------------------------ routing (hash)
 //
@@ -22,7 +23,7 @@ import Settings from "./pages/Settings";
 //   #/grid/<ds>   every held-out row against every model
 //   #/evals/<id>  one eval · #/jobs[/<id>] jobs · #/settings
 //   #/a[/<id>]    artifacts: the pages that lead each step (data card, eval comparison, ...)
-//   #/data/<ds>   the data stage on that dataset · #/chat/<sid> (older links) opens that chat
+//   #/data/<ds>   the data stage on that dataset · #/traces your scored trace examples · #/chat/<sid> (older links) opens that chat
 
 export type Route = { page: string; arg?: string };
 
@@ -295,6 +296,18 @@ export default function App() {
   else if (route.page === "s") { main = <BoardPage stage={route.arg || undefined} />; selected = "s"; }
   else if (route.page === "a") { main = <Artifacts id={route.arg} />; selected = "a"; }
   else if (route.page === "grid") main = <GridPage dataset={route.arg || board?.dataset || ""} />;
+  else if (route.page === "traces") {
+    main = (
+      <div className="now tabpage">
+        <header className="now-head">
+          <h1>Your trace examples</h1>
+          <p className="faint small">Every request from your coding sessions, scored on evidence it was good work. Any chat that trains on traces picks from these; flip one here and every chat follows.</p>
+        </header>
+        <TraceExamples />
+      </div>
+    );
+    selected = "traces";
+  }
   else if (route.page === "evals" && route.arg) main = <EvalDetail id={route.arg} />;
   else if (route.page === "evals") main = <BoardPage stage="baseline" />;
   else if (route.page === "models") main = <BoardPage stage="ship" />;

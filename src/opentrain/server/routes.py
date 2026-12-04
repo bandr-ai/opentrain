@@ -486,6 +486,15 @@ async def metrics(request: web.Request):
     return ok(await asyncio.to_thread(views.metrics, project_of(request)))
 
 
+@routes.get("/api/session/{sid}/metrics")
+async def chat_metrics(request: web.Request):
+    from .. import views
+
+    p = project_of(request)
+    p.session(request.match_info["sid"])
+    return ok(await asyncio.to_thread(views.metrics, p, request.match_info["sid"]))
+
+
 @routes.get("/api/session/{sid}/runs")
 async def chat_runs(request: web.Request):
     from .. import views

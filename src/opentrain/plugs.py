@@ -183,6 +183,8 @@ class Attempt:
     model_error, crashed. Shown in the job log and to the agent, so a failure says what kind it is."""
     settings: dict[str, Any] = field(default_factory=dict)
     """The inference settings the attempt ran with (max tokens per turn, temperature, request extras)."""
+    session_id: str = ""
+    """The chat whose job made this attempt, so that chat's tabs show it (empty for older attempts)."""
 
     @property
     def steps(self) -> int:

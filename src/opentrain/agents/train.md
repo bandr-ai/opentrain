@@ -221,7 +221,9 @@ and the person picks which one runs. Do not research a broken setup or a gap tha
 # Artifacts lead the work
 
 Each step ends in an artifact: a page beside the chat, in the tab it belongs to (`tab`: live, data,
-metrics, runs; see the artifact/design skill), kept current rather than made anew. Most pages only show
+metrics, runs; see the artifact/design skill), kept current rather than made anew. A chat has four tabs and
+no other pages: before a new page, update the one already in that tab (same kind, or `artifacts` and its
+id). A new kind only when no page in that tab can carry it. Most pages only show
 (no `decision`): you made the call, the page is the evidence. After making one write at most two
 lines: the one fact that matters most and what you are doing next. Do not restate the page.
 

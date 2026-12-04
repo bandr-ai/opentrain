@@ -71,6 +71,10 @@ def _next_index(folder: Path) -> int:
 
 
 def save_attempt(state: Path, att: Attempt, index: int) -> Path:
+    if not att.session_id:
+        from .progress import current_session
+
+        att.session_id = current_session() or ""
     path = attempts_dir(state) / att.task_id / f"{index}.json"
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(asdict(att), indent=1, default=str))

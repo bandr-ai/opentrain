@@ -22,6 +22,8 @@ type ChatData = {
   frozen: { folder: string; examples?: number }[];
   traces: { imported: number; kept: number; held_back: Record<string, number>; error?: string };
   datasets: { name: string; counts?: { train: number; heldout: number } }[];
+  /** Whether this chat has started on data or training; until then the tab shows nothing of other chats. */
+  chat?: { started: boolean };
 };
 type RowShape = { index: number; ask: string; turns: number; tool_calls: number; chars: number; approx_tokens: number; source: string };
 type FullRow = RowShape & { messages: { role: string; content: unknown; tool_calls?: { function?: { name?: string; arguments?: string } }[]; name?: string }[]; tools: string[] };
@@ -47,12 +49,29 @@ export function ChatData({ sid }: { sid: string }) {
   if (!data) return <div className="now"><p className="faint"><span className="spinner" /> reading the data…</p></div>;
   const t = data.tasks, ts = data.training_set, tr = data.traces;
   const nothing = !t.training && !t.sealed && !ts && !tr.imported && !data.datasets.length;
+  if (data.chat && !data.chat.started) {
+    const has = [t.training ? `${t.training} tasks (${t.sealed} sealed)` : "", tr.imported ? `${tr.imported} trace examples` : "",
+      data.datasets.length ? `${data.datasets.length} dataset${data.datasets.length > 1 ? "s" : ""}` : ""].filter(Boolean);
+    return (
+      <div className="now tabpage">
+        <header className="now-head">
+          <h1>What this chat learns from</h1>
+          <p className="faint small">This tab fills in as this chat works: its data recipe, the training set it builds, and the tasks it uses.</p>
+        </header>
+        <TabPages sid={sid} tab="data" />
+        <div className="quiet"><Monkey size={56} mood="sleeping" />
+          <p>Nothing here yet: this chat has not started on data.</p>
+          {has.length > 0 && <p className="faint small">Your project already has {has.join(", ")} for it to use. <a href="#/traces">See your trace examples</a></p>}
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div className="now tabpage">
       <header className="now-head">
-        <h1>What there is to learn from</h1>
-        <p className="faint small">Before training: the tasks, how each model did on them, and every example this chat would train on.</p>
+        <h1>What this chat learns from</h1>
+        <p className="faint small">This chat's data recipe and training set, the tasks it uses and how its models did on them.</p>
       </header>
       <RecipeCard title="This run's data recipe" part={recipes?.data}
         empty="Not chosen yet. The agent writes it when it decides what this run trains on; what data_build actually used shows beside it." />

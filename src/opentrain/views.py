@@ -87,11 +87,12 @@ def data(project: Any, sid: str) -> dict[str, Any]:
 
     state: Path = project.state
     by_task = _attempts_by_task(state)
+    sids = chat_sessions(project, sid)
     items, repos = [], defaultdict(lambda: {"training": 0, "sealed": 0})
     for t in Store(state):
         folder = Store(state).folder(t.task_id)
         files, lines = _patch_size(_read(folder / "solution" / "solution.patch"))
-        tries = by_task.get(t.task_id, [])
+        tries = [a for a in by_task.get(t.task_id, []) if getattr(a, "session_id", "") in sids]
         models: dict[str, dict[str, int]] = {}
         for a in tries:
             m = models.setdefault(a.model, {"passed": 0, "tries": 0})
@@ -143,7 +144,27 @@ def data(project: Any, sid: str) -> dict[str, Any]:
 
     return {"tasks": {"training": len(items), "sealed": sealed, "items": items,
                       "repos": [{"repo": k, **v} for k, v in sorted(repos.items())]},
-            "training_set": training, "frozen": frozen, "traces": traces, "datasets": datasets}
+            "training_set": training, "frozen": frozen, "traces": traces, "datasets": datasets,
+            "chat": {"started": bool(training or frozen or _chat_did_data(project, sid))}}
+
+
+DATA_JOBS = {"import", "mine", "generate", "prove", "sample", "eval", "train", "rewrite", "hack", "command"}
+"""Job kinds that mean a chat has started on data or training: its Data tab shows the project's data from then."""
+
+
+def _chat_did_data(project: Any, sid: str) -> bool:
+    """Whether this chat (or a subagent of it) has started on data: a data or training job, or a recipe."""
+    sids = chat_sessions(project, sid)
+    if any(j.get("session_id") in sids and (j.get("kind") in DATA_JOBS or j.get("backend_job"))
+           for j in project.store.find("job")):
+        return True
+    try:
+        from .core import recipes
+
+        r = recipes.get(project, sid) or {}
+        return any(r.get(part) for part in ("data", "training"))
+    except Exception:  # noqa: BLE001 - a recipe that cannot be read is not a reason to show everything
+        return False
 
 
 def task(state: Path, task_id: str) -> dict[str, Any]:
@@ -257,11 +278,23 @@ def _count_lines(p: Path) -> int:
 # ------------------------------------------------------------------ metrics
 
 
-def metrics(project: Any) -> dict[str, Any]:
-    """Scores on the sealed tasks per model, and how each model did on the training tasks."""
+def chat_sessions(project: Any, sid: str) -> set[str]:
+    """A chat and the subagent chats it started: what they record shows in the chat's tabs."""
+    return {sid, *(s["id"] for s in project.store.find("session", parent_id=sid))}
+
+
+def metrics(project: Any, sid: str | None = None) -> dict[str, Any]:
+    """Scores on the sealed tasks per model, and how each model did on the training tasks. With ``sid``,
+    only what that chat (and its subagents) measured: a new chat starts empty."""
+    from .scores import file_stem
+
     state: Path = project.state
+    sids = chat_sessions(project, sid) if sid else None
     scores = []
-    for p in sorted((state / "heldout" / "scores").glob("*.json")):
+    root = state / "heldout" / "scores"
+    files = (sorted(p for s in sids for p in (root / "by-chat" / file_stem(s)).glob("*.json")) if sids
+             else sorted(root.glob("*.json")))
+    for p in files:
         d = _json(p) or {}
         rows = d.get("scores") or []
         toks = [s.get("tokens") for s in rows if s.get("tokens")]
@@ -271,6 +304,8 @@ def metrics(project: Any) -> dict[str, Any]:
     models: dict[str, dict[str, Any]] = {}
     for task_id, atts in _attempts_by_task(state).items():
         for a in atts:
+            if sids is not None and getattr(a, "session_id", "") not in sids:
+                continue
             m = models.setdefault(a.model, {"model": a.model, "tries": 0, "passed": 0, "tasks": set(),
                                             "solved": set(), "tokens_out": 0, "tool_calls": 0, "seconds": 0.0,
                                             "cost_usd": 0.0, "ends": Counter()})

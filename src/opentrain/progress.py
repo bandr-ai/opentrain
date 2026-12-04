@@ -18,7 +18,22 @@ _listener: contextvars.ContextVar[Callable[[str], None] | None] = contextvars.Co
 _cancelled: contextvars.ContextVar[Callable[[], bool] | None] = contextvars.ContextVar("opentrain_cancelled",
                                                                                        default=None)
 _servers: contextvars.ContextVar[list[str] | None] = contextvars.ContextVar("opentrain_servers", default=None)
+_session: contextvars.ContextVar[str | None] = contextvars.ContextVar("opentrain_session", default=None)
 _KEEP: Any = object()
+
+
+def current_session() -> str | None:
+    """The chat the running job works for, so what it records (attempts, scores) shows in that chat."""
+    return _session.get()
+
+
+@contextlib.contextmanager
+def working_for(session_id: str | None) -> Iterator[None]:
+    token = _session.set(session_id)
+    try:
+        yield
+    finally:
+        _session.reset(token)
 
 
 def note_server(line: str) -> None:
@@ -82,12 +97,12 @@ def reporting(fn: Callable[[str], None] | None, cancelled: Callable[[], bool] | 
 
 def carry(fn: Callable[..., Any]) -> Callable[..., Any]:
     """``fn`` wrapped to run with the current listener, from any thread (for a thread pool)."""
-    listener, stop, servers = _listener.get(), _cancelled.get(), _servers.get()
+    listener, stop, servers, sid = _listener.get(), _cancelled.get(), _servers.get(), _session.get()
 
     def run(*a: Any, **k: Any) -> Any:
         token = _servers.set(servers)
         try:
-            with reporting(listener, stop):
+            with reporting(listener, stop), working_for(sid):
                 return fn(*a, **k)
         finally:
             _servers.reset(token)

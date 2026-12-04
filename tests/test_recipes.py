@@ -45,7 +45,7 @@ def test_a_page_with_a_tab_updates_in_place_per_chat(tmp_path):
     other = art.save(state, kind="data_view", title="Data", blocks=blocks, session_id="ses_b", tab="data")
     assert other["id"] != one["id"]  # another chat keeps its own
     loose = art.save(state, kind="data_view", title="Loose", blocks=blocks, session_id="ses_a")
-    assert loose["id"] != one["id"] and "tab" not in loose  # no tab: a page of its own
+    assert loose["id"] == one["id"] and loose["tab"] == "data"  # no tab given: the kind's tab, same page
     assert {a["id"]: a.get("tab") for a in art.list_all(state)}[one["id"]] == "data"
     import pytest
 

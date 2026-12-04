@@ -229,8 +229,15 @@ class Evaluator:
 
     def save_scores(self, name: str, scores: list[Score]) -> Path:
         """Keep a version's held-out scores under its own name, for later gates and ``opentrain diff``."""
-        return write_json(self._scores_path(name), {"name": name, **summarise(scores),
-                                                    "scores": [asdict(s) for s in scores]})
+        from .progress import current_session
+        from .scores import file_stem
+
+        sid = current_session()
+        body = {"name": name, **summarise(scores), "scores": [asdict(s) for s in scores], "session_id": sid or ""}
+        if sid:  # the chat that scored it keeps its own copy: another chat scoring the same version later
+            # must not change what this chat's Metrics tab shows
+            write_json(self.heldout.root / "scores" / "by-chat" / file_stem(sid) / f"{file_stem(name)}.json", body)
+        return write_json(self._scores_path(name), body)
 
     def scores_for(self, name: str) -> list[Score] | None:
         path = self._scores_path(name)

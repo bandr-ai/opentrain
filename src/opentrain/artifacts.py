@@ -150,10 +150,13 @@ def save(state: Path, *, kind: str, title: str, blocks: list[dict[str, Any]], su
     if not title or not str(title).strip():
         raise ArtifactError("an artifact needs a title")
     if tab is not None and tab not in TABS:
-        raise ArtifactError(f"tab is one of {', '.join(TABS)} (or leave it out for a page of its own)")
-    if tab and not id and session_id:
+        raise ArtifactError(f"tab is one of {', '.join(TABS)}")
+    if session_id and not tab and not (id and (latest(state, id) or {}).get("tab")):
+        tab = tab_for(kind)  # a chat's page always lives in one of its tabs, never as a page of its own
+    if tab and not id and session_id and not decision:
+        # a page that shows updates in place; one that asks a decision is its own record, never merged
         same = next((a for a in list_all(state) if a.get("session_id") == session_id and a.get("tab") == tab
-                     and a["kind"] == kind), None)
+                     and a["kind"] == kind and not a.get("decision")), None)
         id = same["id"] if same else None
     aid = id or _new_id(state, kind)
     if not ID.match(aid):
@@ -184,6 +187,19 @@ def save(state: Path, *, kind: str, title: str, blocks: list[dict[str, Any]], su
 
 TABS = ("live", "data", "metrics", "runs")
 """The chat's own tabs a page can live in."""
+
+
+def tab_for(kind: str) -> str:
+    """The tab a kind of page belongs in when the agent did not say: data pages in Data, scores and
+    comparisons in Metrics, runs and releases in Runs, everything else in Live."""
+    k = kind.lower()
+    if k.startswith(("data", "trace", "task", "dataset", "recipe_data")):
+        return "data"
+    if k.startswith(("eval", "score", "metric", "compar", "result", "chart")):
+        return "metrics"
+    if k.startswith(("run", "release", "job", "train", "version", "cost")):
+        return "runs"
+    return "live"
 
 
 def delete_for_session(state: Path, session_id: str) -> int:
@@ -323,7 +339,7 @@ MOMENTS = {"pushback": "pushback, to review", "interrupted": "stopped by you", "
            "churn": "same file, again", "tool_errors": "tool errors"}
 
 
-def data_card(state: Path, *, id: str = "data-card") -> dict[str, Any]:
+def data_card(state: Path, *, id: str | None = None, session_id: str | None = None) -> dict[str, Any]:
     """What the model will learn from: the imported traces, how each request ended, what is trained."""
     from collections import Counter
 
@@ -369,10 +385,10 @@ def data_card(state: Path, *, id: str = "data-card") -> dict[str, Any]:
     if heldout and heldout < 50:
         blocks.append({"type": "callout", "tone": "warn", "title": f"{heldout} test tasks is too few",
                        "text": "One task more or less right is luck at this size. Mine more before trusting a score."})
-    return save(state, kind="data_card", id=id, source="opentrain",
+    return save(state, kind="data_card", id=id if (id or session_id) else "data-card", source="opentrain",
                 title=f"Your coding data: {well} requests to learn from",
                 summary=f"{len(index)} sessions read; {well} requests to learn from; {tasks + heldout} tasks to test on.",
-                blocks=blocks)
+                blocks=blocks, session_id=session_id, tab="data" if session_id else None)
 
 
 def eval_comparison(state: Path, *, before: str = "base", after: str, id: str | None = None,
@@ -437,7 +453,7 @@ def eval_comparison(state: Path, *, before: str = "base", after: str, id: str | 
                 title=f"{after} vs {before}: {verdict}",
                 summary=f"{after} passes {pb}/{len(both)} held-out tasks, {before} {pa}/{len(both)}; "
                         f"{len(fixed)} fixed, {len(broke)} regressed.",
-                blocks=blocks, links=links, session_id=session_id,
+                blocks=blocks, links=links, session_id=session_id, tab="metrics" if session_id else None,
                 decision={"question": f"Ship {after}?",
                           "options": ["Ship it", "Not yet: keep improving"],
                           "approves": {"needs": ["promote"], "cost_usd": 0}})

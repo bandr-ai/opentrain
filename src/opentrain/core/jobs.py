@@ -149,12 +149,13 @@ class Jobs:
         self.contexts[job["id"]] = ctx
 
         def work() -> None:
-            from ..progress import Cancelled, reporting, serving_notes
+            from ..progress import Cancelled, reporting, serving_notes, working_for
 
             servers: list[str] = []
             try:
-                # deep waits (a GPU starting) can see a cancel; servers it used are named at the end
-                with reporting(None, ctx.cancel_event.is_set), serving_notes() as servers:
+                # deep waits (a GPU starting) can see a cancel; servers it used are named at the end; what the
+                # job records (attempts, scores) belongs to its chat
+                with reporting(None, ctx.cancel_event.is_set), serving_notes() as servers, working_for(session_id):
                     result = fn(ctx)
                 state, err = "succeeded", None
             except (JobCancelled, Cancelled):
