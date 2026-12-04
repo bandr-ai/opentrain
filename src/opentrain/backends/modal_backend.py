@@ -219,7 +219,17 @@ class ModalBackend:
         return self.store.status(job_id)
 
     def cancel(self, job_id: str) -> None:
+        """Ask the worker to stop the app. A worker that is gone cannot: stop the app from here."""
+        from . import pid_alive
+
         self.store.request_cancel(job_id)
+        job = self.store.load(job_id)
+        if job["state"] not in ("succeeded", "failed", "cancelled") and job.get("modal_app") \
+                and not pid_alive(job.get("pid")):
+            from ..gpus import release_job
+
+            release_job(job, log=lambda line: self.store.log(job["job_id"], line))
+            self.store.update(job["job_id"], state="cancelled", detail="cancelled; the Modal app was stopped from here")
 
     def stop_early(self, job_id: str) -> bool:
         """End at the next step and keep the adapter (the budget ran out); False if it could not ask."""
@@ -323,31 +333,52 @@ def run(store: JobStore, job: dict[str, Any]) -> None:
         if not store.cancel_requested(jid):
             return False
         store.log(jid, "cancelled; stopping the Modal app")
-        stop_app(st["app"])
+        release(st, store, jid)
         cost = round((time.time() - st["started"]) * st["per_s"], 4) if st["started"] else 0.0
         store.update(jid, state="cancelled", cost_usd=cost, detail="cancelled; no adapter saved")
         return True
 
+    from ..gpus import remember
+
+    # Every way out of here stops the app: the stream ending, an error, a cancel, the worker being told to
+    # stop (SIGTERM). Only a lost stream hands over to _follow, and the app is stopped when that ends too.
     try:
-        with modal.enable_output(), mod.app.run(detach=True):
-            st["app"] = mod.app.app_id
-            store.update(jid, modal_app=st["app"])
-            for ev in fn.remote_gen(jid, spec_to_dict(spec), rows):
-                if handle(ev) or cancelled():
-                    break
-            else:
-                raise ModalError("the Modal app ended without saving an adapter")
-        stop_app(st["app"])
-        return
-    except ModalError:
-        stop_app(st["app"])
-        raise
-    except Exception as exc:  # noqa: BLE001 - a dropped connection; the detached job goes on
-        if not st["app"]:
+        try:
+            with modal.enable_output(), mod.app.run(detach=True):
+                st["app"] = mod.app.app_id
+                remember("modal", "training", st["app"], name="opentrain-train", job_id=jid,
+                         state_dir=str(store.root.parent), usd_per_hour=round(st["per_s"] * 3600, 2))
+                store.update(jid, modal_app=st["app"])
+                for ev in fn.remote_gen(jid, spec_to_dict(spec), rows):
+                    if handle(ev) or cancelled():
+                        break
+                else:
+                    raise ModalError("the Modal app ended without saving an adapter")
+            return
+        except ModalError:
             raise
-        store.log(jid, f"lost the stream from Modal ({type(exc).__name__}: {exc}); the job keeps running "
-                       "there, following its event log instead")
-    _follow(store, jid, st, handle, cancelled)
+        except Exception as exc:  # noqa: BLE001 - a dropped connection; the detached job goes on
+            if not st["app"]:
+                raise
+            store.log(jid, f"lost the stream from Modal ({type(exc).__name__}: {exc}); the job keeps running "
+                           "there, following its event log instead")
+        _follow(store, jid, st, handle, cancelled)
+    finally:
+        release(st, store, jid)
+
+
+def release(st: dict[str, Any], store: JobStore, jid: str) -> None:
+    """Stop the job's Modal app once, and say in the job log whether its GPU is released."""
+    if not st.get("app") or st.get("released"):
+        return
+    from ..gpus import forget
+
+    ok, msg = stop_app(st["app"])
+    st["released"] = ok
+    if ok:
+        forget(st["app"])
+    store.log(jid, ("GPU released: " + msg) if ok else
+              f"{msg}. It may still be billing: run `opentrain gpus --stop`, or `modal app stop -y {st['app']}`")
 
 
 def _follow(store: JobStore, jid: str, st: dict[str, Any], handle, cancelled) -> None:
@@ -361,12 +392,10 @@ def _follow(store: JobStore, jid: str, st: dict[str, Any], handle, cancelled) ->
             n = d.get(f"{jid}/n", 0)
             while st["seen"] < n:
                 if handle(d[f"{jid}/{st['seen']}"]):
-                    stop_app(st["app"])
-                    return
+                    return  # the caller stops the app
                 last_new = time.time()
             wait = 10
         except ModalError:
-            stop_app(st["app"])
             raise
         except Exception as exc:  # noqa: BLE001 - still offline: back off and try again
             store.update(jid, detail=f"reconnecting to Modal ({type(exc).__name__})")
@@ -374,7 +403,6 @@ def _follow(store: JobStore, jid: str, st: dict[str, Any], handle, cancelled) ->
         if cancelled():
             return
         if time.time() - last_new > FOLLOW_SILENCE:
-            stop_app(st["app"])
             raise ModalError(f"no news from the Modal job for {FOLLOW_SILENCE // 3600} hours; stopped it")
         time.sleep(wait)
 
@@ -390,14 +418,14 @@ def request_stop(job_id: str) -> bool:
         return False
 
 
-def stop_app(app_id: str | None) -> None:
-    """Stop a detached training app (it stops by itself when its call ends; this makes sure)."""
+def stop_app(app_id: str | None) -> tuple[bool, str]:
+    """Stop a detached training app and say whether it worked. ``modal app stop -y``: without ``-y`` the
+    CLI waits for a confirmation a detached worker (no terminal) cannot give, and stops nothing."""
     if not app_id:
-        return
-    try:
-        subprocess.run([sys.executable, "-m", "modal", "app", "stop", app_id], capture_output=True, timeout=120)
-    except (OSError, subprocess.TimeoutExpired):
-        pass
+        return True, "no Modal app to stop"
+    from ..gpus import modal_stop
+
+    return modal_stop(app_id)
 
 
 # ------------------------------------------------------------------ serving
@@ -508,7 +536,12 @@ def endpoint(base: str, adapter: str | None = None, rank: int = 32) -> Endpoint:
             path.write_text(json.dumps(d, indent=1))
             cur = d[base]
     from ..models import request_extra
+    from ..progress import note_server
 
+    idle = int(os.environ.get("OT_SERVE_SCALEDOWN", "180"))
+    note_server(f"the {base} server on Modal stays up {idle // 60} min {idle % 60} s after its last request, then "
+                f"scales to zero (up to ${rate(serve_gpu(base)) * 3600:.2f}/h while up; OT_SERVE_SCALEDOWN sets the "
+                "wait). `opentrain gpus` shows it; `opentrain gpus --stop` stops it now")
     return Endpoint(base_url=cur["url"] + "/v1", model=adapter or "base", api_key_env=KEY_ENV,
                     extra=request_extra(base) or None)
 

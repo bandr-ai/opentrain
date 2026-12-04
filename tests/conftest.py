@@ -59,6 +59,13 @@ def writer():
     return SessionWriter
 
 
+@pytest.fixture(autouse=True)
+def _gpu_registry(tmp_path_factory, monkeypatch):
+    """Tests never touch the real list of running GPUs, and a test server never asks providers what runs."""
+    monkeypatch.setenv("OPENTRAIN_GPUS_FILE", str(tmp_path_factory.mktemp("gpus") / "gpus.json"))
+    monkeypatch.setenv("OPENTRAIN_GPU_RECONCILE", "0")
+
+
 def load_session(path: Path):
     """A Claude Code log read the way the miner reads it: as a trace, then a session."""
     from opentrain.sessions.from_traces import from_trace

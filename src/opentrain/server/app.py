@@ -17,6 +17,7 @@ import base64
 import hashlib
 import hmac
 import json
+import os
 import secrets
 import time
 from collections.abc import Awaitable, Callable
@@ -102,7 +103,6 @@ def cookie_key(password: str) -> bytes:
     """The key browser cookies are signed with. Kept on disk (0600) so a browser stays signed in
     across server restarts: the service password is new on every start, so a key derived from it
     signed everyone out each time. Falls back to the password if the file cannot be written."""
-    import os
     from pathlib import Path
 
     from .service import state_home
@@ -177,7 +177,6 @@ def sign_in_required(app: web.Application) -> bool:
     """Sign-in is needed when the server can be reached from other machines, or when asked for
     (``OPENTRAIN_SIGN_IN=1``, for a shared computer). On this machine alone it is not: what keeps other
     websites out is the host check, the cross-site check and JSON-only writes, not a cookie."""
-    import os
 
     return not app[LOCAL_ONLY] or os.environ.get("OPENTRAIN_SIGN_IN", "") not in ("", "0")
 
@@ -425,7 +424,6 @@ code{background:#f2f2ef;padding:6px 10px;display:inline-block;font:14px ui-monos
 
 def make_app(*, password: str, hub: Hub | None = None, local_only: bool = True,
              extra_routes: list[web.RouteTableDef] | None = None) -> web.Application:
-    import os
 
     app = web.Application(middlewares=[guard], client_max_size=32 * 1024 * 1024)
     app[HUB] = hub or Hub()
@@ -453,6 +451,18 @@ def make_app(*, password: str, hub: Hub | None = None, local_only: bool = True,
                         app.logger.exception("billing reconcile failed")
 
         app[HUB].bills = asyncio.get_running_loop().create_task(bills())
+
+        async def gpus() -> None:  # once at start: a training GPU whose job is over gets stopped, the rest is named
+            if os.environ.get("OPENTRAIN_GPU_RECONCILE", "1") == "0":
+                return
+            from ..gpus import reconcile
+
+            try:
+                await asyncio.to_thread(reconcile, log=lambda line: app.logger.warning("gpus: %s", line))
+            except Exception:  # noqa: BLE001 - never the server's problem
+                app.logger.exception("gpu reconcile failed")
+
+        app[HUB].gpus = asyncio.get_running_loop().create_task(gpus())
 
     async def on_shutdown(app: web.Application) -> None:
         for q in list(app[HUB].subscribers):  # end every open event stream

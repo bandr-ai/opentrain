@@ -207,11 +207,17 @@ def create_pod(name: str, gpus: list[str], *, log=print, clouds=("COMMUNITY", "S
     raise RunPodError("no RunPod GPU available: " + "; ".join(refusals))
 
 
-def delete_pod(pod_id: str) -> None:
-    try:
-        _api("DELETE", f"/pods/{pod_id}")
-    except RunPodError:
-        pass
+def delete_pod(pod_id: str, log=None) -> bool:
+    """Terminate the pod (``DELETE``: stopping would keep billing its disk), retried, and checked: 204 or
+    404 means it is gone. Says so in ``log`` either way."""
+    from ..gpus import forget, runpod_terminate
+
+    ok, msg = runpod_terminate(pod_id)
+    if ok:
+        forget(pod_id)
+    if log:
+        log(("GPU released: " + msg) if ok else f"{msg}. It may still be billing: run `opentrain gpus --stop`")
+    return ok
 
 
 def _serve_args(base: str) -> dict[str, Any]:
@@ -301,7 +307,14 @@ class RunPodBackend:
         return self.store.status(job_id)
 
     def cancel(self, job_id: str) -> None:
+        """Ask the worker to delete the pod. A worker that is gone cannot: delete it from here."""
+        from . import pid_alive
+
         self.store.request_cancel(job_id)
+        job = self.store.load(job_id)
+        if job["state"] not in ("succeeded", "failed", "cancelled") and job.get("pod") and not pid_alive(job.get("pid")):
+            delete_pod(job["pod"], log=lambda line: self.store.log(job["job_id"], line))
+            self.store.update(job["job_id"], state="cancelled", detail="cancelled; the pod was terminated from here")
 
 
 def adapter_path(job_id: str) -> Path:
@@ -327,6 +340,10 @@ def run(store: JobStore, job: dict[str, Any]) -> None:
 
     log(f"{len(rows)} examples; {spec.method} on {spec.base_model}; LoRA rank {spec.lora_rank}; GPU {' or '.join(gpus)}")
     pod = create_pod(f"opentrain-{jid}", gpus, log=log)
+    from ..gpus import remember
+
+    remember("runpod", "training", pod["id"], name=f"opentrain-{jid}", job_id=jid, state_dir=str(store.root.parent),
+             usd_per_hour=pod["hourly"])
     store.update(jid, pod=pod["id"], detail=f"pod {pod['id']} starting on {pod['gpu_id']}")
     t0, per_s = time.time(), pod["hourly"] / 3600
     keep = False
@@ -395,8 +412,13 @@ def run(store: JobStore, job: dict[str, Any]) -> None:
                     return
             time.sleep(5)
     finally:
-        if not keep:
-            delete_pod(pod["id"])
+        if keep:  # the pod now serves the adapter: tracked as serving, it deletes itself when idle
+            from ..gpus import remember
+
+            remember("runpod", "serving", pod["id"], name=f"opentrain-{jid}", base=spec.base_model,
+                     usd_per_hour=pod["hourly"])
+        else:
+            delete_pod(pod["id"], log=log)
 
 
 # ------------------------------------------------------------------ serving
@@ -441,6 +463,17 @@ def _extra(base: str) -> dict | None:
 
 def endpoint(base: str, adapter: str | None = None, rank: int = 32) -> Endpoint:
     """The pod serving ``base`` (and ``adapter``), creating it or adding the adapter when needed."""
+    from ..progress import note_server
+
+    ep = _endpoint(base, adapter, rank)
+    idle = int(os.environ.get("OPENTRAIN_RUNPOD_IDLE", "900"))
+    note_server(f"the RunPod pod serving {base} stays up until {idle // 60} idle minutes pass, then deletes itself "
+                f"(${hourly(base):.2f}/h while up; OPENTRAIN_RUNPOD_IDLE sets the wait). `opentrain gpus --stop` "
+                "deletes it now")
+    return ep
+
+
+def _endpoint(base: str, adapter: str | None, rank: int) -> Endpoint:
     from .modal_backend import serve_gpu
 
     serving_key()
@@ -454,11 +487,16 @@ def endpoint(base: str, adapter: str | None = None, rank: int = 32) -> Endpoint:
             return Endpoint(base_url=cur["url"] + "/v1", model=adapter or "base", api_key_env=SERVE_KEY_ENV,
                             extra=_extra(base))
         if not health:
-            cur = create_pod(f"opentrain-serve-{base.split('/')[-1]}", serve_gpu(base))
+            from ..gpus import remember
+            from ..progress import cancelled, say
+
+            cur = create_pod(f"opentrain-serve-{base.split('/')[-1]}", serve_gpu(base), log=say)
+            remember("runpod", "serving", cur["id"], name=f"opentrain-serve-{base.split('/')[-1]}", base=base,
+                     usd_per_hour=cur["hourly"])
             try:
-                wait_agent(cur)
-            except RunPodError:
-                delete_pod(cur["id"])
+                wait_agent(cur, log=say, cancelled=cancelled)
+            except BaseException:  # a failed start, a cancel, a stop: never leave a pod booting with no one to use it
+                delete_pod(cur["id"], log=say)
                 raise
         for name in want:
             if name not in ((health or {}).get("serving") or []):
@@ -495,12 +533,15 @@ _ready: dict[tuple[str, str], float] = {}
 
 def wait_ready(ep: Endpoint, timeout: float = 1500) -> None:
     """Until vLLM on the pod lists the model (it restarts when adapters are added)."""
+    from ..progress import check
+
     if time.time() - _ready.get((ep.base_url, ep.model), 0) < 60:
         return
     t_end, last = time.time() + timeout, ""
     while time.time() < t_end:
         from .. import USER_AGENT
 
+        check()  # a cancelled job stops waiting (the pod deletes itself when idle)
         req = urllib.request.Request(f"{ep.base_url}/models", headers={"Authorization": f"Bearer {serving_key()}",
                                                                        "User-Agent": USER_AGENT})
         try:

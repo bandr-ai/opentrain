@@ -79,7 +79,20 @@ class LocalBackend:
         return self.store.status(job_id)
 
     def cancel(self, job_id: str) -> None:
+        """The trainer sees the cancel flag at the end of a step. Before its first step (loading a model can
+        take minutes) nothing would look, so the worker is stopped outright."""
+        from . import pid_alive
+
         self.store.request_cancel(job_id)
+        job = self.store.load(job_id)
+        if job["state"] not in ("succeeded", "failed", "cancelled") and not job.get("progress") \
+                and pid_alive(job.get("pid")):
+            from ..gpus import kill_group
+
+            ok, msg = kill_group(int(job["pid"]))
+            self.store.log(job["job_id"], f"cancelled before the first step: {msg}")
+            if ok:
+                self.store.update(job["job_id"], state="cancelled", detail="cancelled before the first step")
 
 
 def run(store: JobStore, job: dict[str, Any]) -> None:
