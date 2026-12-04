@@ -264,6 +264,9 @@ class Runner:
                 self.store.update("inbox", it["id"], {"status": "cancelled"})
         except Exception as exc:  # the loop never dies silently
             log.exception("turn failed")
+            from .. import telemetry
+
+            telemetry.exception("turn", exc)
             self._close_turn(sid, "error", f"{type(exc).__name__}: {exc}")
         finally:
             self.turns.pop(sid, None)

@@ -23,7 +23,7 @@ from typing import Any
 
 from .. import __version__
 
-VERBS = ("run", "serve", "web", "mcp", "login", "traces", "report", "pair", "stop", "export", "model", "help")
+VERBS = ("run", "serve", "web", "mcp", "login", "traces", "report", "pair", "stop", "export", "model", "telemetry", "help")
 
 
 def _client(directory: Path, url: str | None = None, password: str | None = None):
@@ -552,7 +552,38 @@ def parser() -> argparse.ArgumentParser:
     m.add_argument("what", choices=["serve", "ls", "use", "connect"])
     m.add_argument("rest", nargs=argparse.REMAINDER)
     m.set_defaults(fn=cmd_model)
+
+    tl = sub.add_parser("telemetry", help="anonymous usage counts: status, on or off")
+    tl.add_argument("what", nargs="?", choices=["status", "on", "off"], default="status")
+    tl.set_defaults(fn=cmd_telemetry)
     return p
+
+
+def cmd_telemetry(a) -> int:
+    from .. import telemetry
+
+    if a.what in ("on", "off"):
+        telemetry.set_enabled(a.what == "on")
+    s = telemetry.status()
+    print(f"telemetry: {'on' if s['enabled'] else 'off'}" + ("" if s["enabled"] else f" ({s['reason']})"))
+    if a.what == "status":
+        print("what is sent: version, OS, which command and flag names, job kinds, backends and outcomes, "
+              "in ranges. Never prompts, code, traces, paths, names or error messages.")
+        print("turn off: opentrain telemetry off, or OPENTRAIN_TELEMETRY=0, or DO_NOT_TRACK=1")
+    return 0
+
+
+def _flag_names(p: argparse.ArgumentParser, argv: list[str]) -> list[str]:
+    """The flags given, by name only, and only ones this parser defines."""
+    known: set[str] = set()
+    stack = [p]
+    while stack:
+        cur = stack.pop()
+        for act in cur._actions:
+            known.update(act.option_strings)
+            if isinstance(act, argparse._SubParsersAction):
+                stack.extend(act.choices.values())
+    return [t.split("=", 1)[0] for t in argv if t.split("=", 1)[0] in known]
 
 
 def cmd_report(a) -> int:
@@ -632,11 +663,29 @@ def main(argv: list[str] | None = None) -> int:
     first = argv[0] if argv else None
     if first is None or (first not in VERBS and not first.startswith("-") and Path(first).is_dir()):
         return main(["web", "--dir", first or ".", *argv[1:]])  # no verb: the web app for this folder
-    a = parser().parse_args(argv)
+    p = parser()
+    a = p.parse_args(argv)
     if not getattr(a, "fn", None):
-        parser().print_help()
+        p.print_help()
         return 0
+    from .. import telemetry
+
+    started, code, outcome = time.monotonic(), 1, "error"
     try:
-        return a.fn(a)
+        code = a.fn(a)
+        outcome = "ok" if not code else "error"
+        return code
     except KeyboardInterrupt:
+        code, outcome = 130, "interrupted"
         return 130
+    except SystemExit as exc:
+        code = exc.code if isinstance(exc.code, int) else 1
+        outcome = "ok" if not code else "error"
+        raise
+    except BaseException as exc:
+        telemetry.exception("cli", exc)
+        raise
+    finally:
+        telemetry.track("opentrain_command", verb=a.verb or "none", flags=_flag_names(p, argv),
+                        exit_code=code if isinstance(code, int) else 0, outcome=outcome,
+                        duration=telemetry.duration(time.monotonic() - started))

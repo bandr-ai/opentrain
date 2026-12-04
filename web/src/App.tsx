@@ -254,6 +254,21 @@ export default function App() {
 
   const stale = useStale();
   useEffect(() => { setMenu(false); }, [route.page, route.arg]);
+  // Usage counts. Everything goes to this machine's own server, which keeps only names it knows (a page, a stage,
+  // a button's own label) and turns a chat's id into a stand-in before anything leaves.
+  useEffect(() => {
+    const arg = route.page === "s" || route.page === "c" ? route.arg : route.arg ? "1" : undefined;
+    api.post("/api/telemetry", { page: route.page, arg }).catch(() => {});
+    const onClick = (e: MouseEvent) => {
+      const el = (e.target as Element | null)?.closest?.("button, a, [role=button], [role=tab], input, select, summary, label");
+      if (!el) return;
+      const label = (el as HTMLElement).dataset?.track || el.getAttribute("aria-label") || el.getAttribute("title")
+        || (el.textContent || "").trim().replace(/\s+/g, " ").slice(0, 60);
+      api.post("/api/telemetry", { click: { page: route.page, arg, label, tag: el.tagName.toLowerCase() } }).catch(() => {});
+    };
+    document.addEventListener("click", onClick, true);
+    return () => document.removeEventListener("click", onClick, true);
+  }, [route.page, route.arg]);
   // the tab says which chat it is on
   const chatTitle = sid ? sessions.find((s) => s.id === sid)?.title : null;
   useEffect(() => { document.title = chatTitle || "OpenTrain"; }, [chatTitle]);

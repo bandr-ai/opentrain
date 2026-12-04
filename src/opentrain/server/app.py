@@ -242,6 +242,9 @@ async def guard(request: web.Request, handler: Callable[[web.Request], Awaitable
         raise
     except Exception as exc:  # never a stack trace to the client; the log has it
         app.logger.exception("handler failed")
+        from .. import telemetry
+
+        telemetry.exception("server", exc)
         return ok({"error": {"type": "server_error", "message": f"{type(exc).__name__}: {exc}"}}, 500)
 
 
@@ -438,6 +441,9 @@ def make_app(*, password: str, hub: Hub | None = None, local_only: bool = True,
 
     async def on_startup(app: web.Application) -> None:
         app[HUB].loop = asyncio.get_running_loop()
+        from .. import telemetry
+
+        telemetry.track("opentrain_server_started")
 
         async def bills() -> None:  # every 10 minutes: finished jobs' estimates become what the provider billed
             from ..billing import reconcile
