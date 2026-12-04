@@ -27,8 +27,10 @@ PACKS: dict[str, frozenset[str]] = {
     "data": frozenset({"dataset_search", "dataset_peek", "dataset_import", "dataset_add", "dataset_edit",
                        "dataset_label", "dataset_show", "datasets", "dataset_recipe", "dataset_grade", "dataset_eval",
                        "evals", "dataset_train", "dataset_promote", "model_try"}),
-    # papers and practice, when a run falls short
-    "research": frozenset({"research_search", "paper_read"}),
+    # recipes from the literature: the main agent hands the reading to the research subagent
+    "research": frozenset({"research_recipes", "research_search", "paper_read"}),
+    # the research subagent's own tools; no skill loads these into the main agent's chat
+    "research_agent": frozenset({"page_read", "recipes_report"}),
 }
 
 
