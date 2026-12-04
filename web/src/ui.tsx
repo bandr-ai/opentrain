@@ -62,7 +62,7 @@ export function Monkey({ size = 32, mood = "idle", className }: { size?: number;
     : MONKEY;
   return (
     <svg viewBox="0 0 16 14" width={size} height={(size * 14) / 16} shapeRendering="crispEdges" aria-hidden="true"
-      className={`monkey ${mood} ${className || ""}`}>
+      className={`monkey monkey-${mood}${className ? ` ${className}` : ""}`}>
       {pixels(rows, (ch) => FUR[ch] || null)}
     </svg>
   );
