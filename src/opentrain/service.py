@@ -234,8 +234,10 @@ class RunService:
                       recipe=dr)
         out = {k: m[k] for k in ("file", "examples", "sha256", "skipped")}
         out["recipe_hash"], out["recipe_steps"], out["sources"] = m["recipe_hash"], m["recipe_steps"], m["sources"]
-        out["from_teacher"], out["from_traces"] = m["examples"] - len(extra), len(extra) - len(public)
-        out["from_public"] = len(public)
+        # Count what is in the file, after the recipe's filters and dedup, by where each row came from.
+        kept = m.get("sources") or {}
+        out["from_teacher"], out["from_traces"] = kept.get("attempts", 0), kept.get("traces", 0)
+        out["from_public"] = kept.get("public", 0)
         if dropped:
             out["traces_left_out"] = dropped
         return out

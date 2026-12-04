@@ -760,7 +760,7 @@ def export(ctx: ToolContext, out: str = "opentrain-export") -> Any:
 
     p = Path(out).expanduser()
     p = p if p.is_absolute() else ctx.project.directory / p
-    m = do_export(ctx.project.state, p, include_heldout=False)
+    m = do_export(ctx.project.state, p, include_heldout=False, run_id=tf_run_id(ctx))
     return {"out": str(p), **{k: m[k] for k in m if k in ("tasks", "examples", "files")}}
 
 
