@@ -1287,3 +1287,30 @@ body { letter-spacing: -0.005em; }
 .plan-if { color: var(--muted); }
 .plan-next { color: var(--text); }
 .plan-next::before { content: "→ "; color: var(--faint); }
+
+/* Projects in the sidebar: one group per repository or folder; the tab's own project open on top. */
+.side-group { display: grid; gap: 1px; margin-bottom: 2px; }
+.side-group-h { display: flex; align-items: center; }
+.side-group-t { flex: 1; min-width: 0; display: flex; align-items: center; gap: 6px; padding: 6px 8px; border: 0; background: none;
+  color: var(--text); font: inherit; text-align: left; cursor: pointer; }
+.side-group-t:hover, .side-group-new:hover { background: var(--hover); text-decoration: none; }
+.side-group.here .side-group-n { font-weight: 600; }
+.side-group-n { min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.side-caret { color: var(--faint); width: 10px; height: 10px; flex: none; transition: transform .12s; }
+.side-caret.open { transform: rotate(90deg); }
+.side-count { margin-left: auto; color: var(--faint); font-size: var(--fs-xs); }
+.side-group-new { flex: none; padding: 4px 10px; color: var(--muted); font-size: 16px; line-height: 1; }
+.side-group .side-chats { padding-left: 14px; }
+.side-tag { flex: none; font-size: 11px; color: var(--muted); border: 1px solid var(--line); padding: 0 5px; line-height: 16px;
+  max-width: 110px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.side-when { flex: none; color: var(--faint); font-size: 11.5px; }
+.side-chat:hover .side-when { display: none; }
+.side-more { border: 0; background: none; color: var(--muted); font: inherit; font-size: var(--fs-xs); text-align: left;
+  padding: 4px 10px; cursor: pointer; }
+.side-add { margin-top: 8px; border: 0; background: none; color: var(--muted); font: inherit; text-align: left; padding: 6px 8px; cursor: pointer; }
+.side-add:hover { color: var(--text); background: var(--hover); }
+.side-addf { display: grid; gap: 6px; margin-top: 8px; padding: 0 4px; }
+.side-addf input { width: 100%; padding: 6px 8px; border: 1px solid var(--line-strong); background: var(--bg, transparent); color: var(--text); font: inherit; }
+.side-addf-row { display: flex; align-items: center; gap: 6px; font-size: var(--fs-xs); }
+.proj-wt { margin-left: 8px; font-size: 11px; color: var(--muted); border: 1px solid var(--line); padding: 0 5px; }
+.side-err { margin: 0; color: var(--bad); font-size: var(--fs-xs); }

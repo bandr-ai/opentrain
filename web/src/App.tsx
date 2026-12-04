@@ -1,5 +1,5 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useState } from "react";
-import { api, Board, events, Job, ModelRow, Permission, Plan, Proposal, Question, ServerEvent, Session, Status } from "./api";
+import { api, Board, directory, events, Job, ModelRow, Permission, Plan, Proposal, Question, ServerEvent, Session, Status } from "./api";
 import { useResource } from "./useResource";
 import Sidebar from "./pages/Sidebar";
 import Home from "./pages/Home";
@@ -322,7 +322,7 @@ export default function App() {
           <button className="menu-btn" aria-label={shown ? "Hide the chats" : "Show the chats"} aria-expanded={shown}
             title={`${shown ? "Hide" : "Show"} the chats (${mac ? "⌘" : "Ctrl+"}B)`} onClick={toggleSide}><Icon name="sidebar" /></button>
           <a className="brand" href="#/" aria-label="opentrain home"><Monkey size={22} mood={running.length ? "working" : "idle"} />opentrain</a>
-          <span className="proj" title={board?.project.directory}>{board?.project.directory?.replace(/^\/Users\/[^/]+/, "~") || status?.project?.name || "…"}</span>
+          <ProjectName root={board?.project.directory || status?.project?.directory} folder={status?.project?.folder} fallback={status?.project?.name} />
           {board?.dataset && <span className="ds" title="the dataset in focus">{board.dataset}</span>}
           <span className="grow" />
           {running.length > 0 && <a className="busy-t" href="#/jobs"><span className="dot busy" /> {running.length} running</a>}
@@ -432,4 +432,16 @@ function spendOf(sid: string, jobs: Job[], sessions: Session[]) {
     title: `${js.length} job${js.length > 1 ? "s" : ""}: ${js.map((j) => `${j.title} ${money(j.cost_usd)}`).join(", ")}` +
       (estimated.length ? `. ${estimated.length === js.length ? "All" : estimated.length} still an estimate until the provider bills it.` : "."),
   };
+}
+
+/** Where this tab is: the project's name, and the worktree when the tab was opened from one. */
+function ProjectName({ root, folder, fallback }: { root?: string; folder?: string; fallback?: string }) {
+  const name = (p?: string) => (p || "").replace(/[\\/]+$/, "").split(/[\\/]/).pop() || "";
+  const here = folder || directory;  // the server's full path: a tab opened at "~/x" names the same folder
+  const wt = here && root && here.replace(/[\\/]+$/, "") !== root.replace(/[\\/]+$/, "") ? name(here) : null;
+  return (
+    <span className="proj" title={[root, wt && `opened from ${here}`].filter(Boolean).join("\n")}>
+      {name(root) || fallback || "…"}{wt && <span className="proj-wt">{wt}</span>}
+    </span>
+  );
 }

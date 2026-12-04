@@ -106,6 +106,8 @@ export type Session = {
   agent?: string;
   model?: string;
   parent_id?: string;
+  /** The folder the chat was started in: the project's main checkout, or one of its worktrees. */
+  directory?: string;
   /** What the agent's own model has used in this chat. */
   cost?: number;
   tokens?: { input?: number; output?: number; cache_read?: number };
@@ -232,7 +234,7 @@ export type Status = {
   live: { version: string | null; base_model?: string };
   jobs_running: Job[];
   sandbox: string;
-  project: { name: string; directory: string };
+  project: { name: string; directory: string; folder?: string };
 };
 
 // ------------------------------------------------------------------ a chat's plan

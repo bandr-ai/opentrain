@@ -46,6 +46,12 @@ class ApiError(Exception):
         self.status, self.message, self.kind = status, message, kind
 
 
+def too_broad(folder: str | Path) -> bool:
+    """The home folder or the root: never a project (everything on the machine would be in it)."""
+    f = Path(folder).expanduser().resolve()
+    return f == Path.home().resolve() or f == Path(f.anchor)
+
+
 class Hub:
     """Projects by directory, and the fan-out of their events to SSE subscribers."""
 
@@ -59,8 +65,22 @@ class Hub:
         self.url = ""  # set once the server is listening (agent providers call back here)
         self.password = ""
 
+    def fallback(self) -> Path:
+        """The folder a tab that names none opens: the folder the server was started in, unless that is the
+        home folder or the root (a service starts there, and neither is a project), in which case the
+        project opened last, from the folder it was last opened from."""
+        if not too_broad(self.default):
+            return self.default
+        from ..home import projects
+
+        for p in projects():
+            for f in [*p.get("folders", []), p.get("root")]:
+                if f and Path(f).is_dir() and not too_broad(f):
+                    return Path(f)
+        return self.default
+
     def project(self, directory: str | Path | None = None) -> Project:
-        key = str(Path(directory or self.default).expanduser().resolve())
+        key = str(Path(directory or self.fallback()).expanduser().resolve())
         if key not in self.projects:
             if not Path(key).is_dir():
                 raise ApiError(404, f"no such directory: {key}", "not_found")
@@ -178,8 +198,9 @@ def _directory(request: web.Request) -> str | None:
     import urllib.parse
 
     header = request.headers.get("x-opentrain-directory")
-    return (request.query.get("directory") or (urllib.parse.unquote(header) if header else None)
-            or request.cookies.get("opentrain_dir"))
+    named = (request.query.get("directory") or (urllib.parse.unquote(header) if header else None)
+             or request.cookies.get("opentrain_dir"))
+    return None if named and too_broad(named) else named  # the home folder means "no folder": the last project
 
 
 def sign_in_required(app: web.Application) -> bool:
@@ -201,6 +222,11 @@ def cross_site(request: web.Request) -> bool:
         return bool(origin)
     host = urllib.parse.urlsplit(origin).hostname or ""
     return host not in {h.strip("[]") for h in LOCAL_HOSTS}
+
+
+def folder_of(request: web.Request) -> str:
+    """The folder this request names, as a full path (``~`` expanded): the project's checkout, or a worktree."""
+    return str(Path(_directory(request) or request.app[HUB].fallback()).expanduser().resolve())
 
 
 def project_of(request: web.Request) -> Project:
@@ -274,7 +300,43 @@ async def health(request: web.Request):
 
 @routes.get("/api/project")
 async def project_info(request: web.Request):
-    return ok(project_of(request).info())
+    asked = request.query.get("directory")
+    if asked and too_broad(asked):  # Add folder asks here first; the home folder is no project
+        raise ApiError(400, "Pick a folder inside your home folder, not the home folder itself", "bad_request")
+    return ok({**project_of(request).info(), "folder": folder_of(request)})
+
+
+@routes.get("/api/projects")
+async def projects_list(request: web.Request):
+    """Every project in the OpenTrain home, last opened first, each with its chat count and newest chats
+    (read only: listing a project does not open it). ``current`` is the one this request is for."""
+    from ..home import project_state, projects, recent_chats
+
+    def build() -> dict[str, Any]:
+        here = project_of(request)
+        cur = str(here.state)
+        out = []
+        for pj in projects():
+            n, recent = recent_chats(Path(pj["state"]))
+            if not n and pj["state"] != cur:
+                continue  # a folder that was only looked at, never chatted in
+            out.append({"name": pj.get("name"), "root": pj.get("root"), "opened": pj.get("opened"),
+                        "git": (Path(pj.get("root") or "") / ".git").exists(), "chats": n, "recent": recent,
+                        "current": pj["state"] == cur})
+        if not any(x["current"] for x in out):  # opened just now: project.json may not be listed yet
+            out.insert(0, {"name": here.name, "root": str(here.directory), "opened": None, "chats": 0, "recent": [],
+                           "git": (here.directory / ".git").exists(), "current": True})
+        return {"projects": out, "home": str(project_state(here.directory).parent.parent)}
+
+    return ok(await asyncio.to_thread(build))
+
+
+@routes.get("/api/folders")
+async def folder_suggestions(request: web.Request):
+    """Folders that start with what was typed, so a path can be picked without the system's dialog."""
+    from ..home import folders
+
+    return ok({"folders": await asyncio.to_thread(folders, request.query.get("prefix", ""))})
 
 
 @routes.get("/api/event")
