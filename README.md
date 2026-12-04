@@ -345,7 +345,7 @@ ideas, and you pick one.
 | RunPod training and serving | Tested end to end against a fake RunPod API with the real agent and trainer; **no live pod run yet** |
 | Fireworks training (SFT, rejection, RL) | Tested against a fake SDK; **no live run yet** |
 | Dataset search (Hugging Face, Kaggle), Kaggle import | Search run live; Kaggle import tested against a recorded zip |
-| Tinker training | SFT **run** against a real key; rejection, OPD and RL written against SDK 0.40 and tested on a fake client, **no real run yet** |
+| Tinker training | SFT **run** against a real key; RL **run live** on the free Inkling 2 Mini (Countdown, 5 steps, $0; smoke/tinker-countdown); rejection and OPD tested on a fake client, **no real run yet** |
 | River training | SFT, rejection, OPD and RL written against river-client 0.24.0 and its docs, tested on a fake client, **no real run yet** |
 | TRL, ART, SkyRL on Modal | Written against TRL 1.18.2, openpipe-art 0.5.24, skyrl-train 0.3.1 (read from their source) and tested with those frameworks faked; **no GPU run yet**, so the pinned images are unproven |
 | RL on Harbor tasks (Tinker) | Tested on a fake Tinker client with the real agent loop's plumbing faked; **no real run yet** |
