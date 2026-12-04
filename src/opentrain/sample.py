@@ -40,11 +40,14 @@ def attempt_task(task: Task, runner: AgentRunner, *, timeout: float = 900, test_
     with fresh_checkout(task) as ws:
         try:
             att = runner.attempt(task.instruction, ws, task_id=task.task_id, timeout=timeout)
-        except Exception as exc:  # noqa: BLE001 - a crashing runner is a failed attempt, not a crashed run
-            return Attempt(task_id=task.task_id, model=getattr(runner, "name", "?"), passed=False, seconds=0.0,
+        except Exception as exc:  # noqa: BLE001 - a crashing runner is an ungraded attempt, not a crashed run
+            return Attempt(task_id=task.task_id, model=getattr(runner, "name", "?"), passed=None, seconds=0.0,
                            error=f"runner crashed: {type(exc).__name__}: {exc}", end_reason="crashed")
         if not att.end_reason:
             att.end_reason = "error" if att.error else "finished"
+        if not att.graded:  # the endpoint failed it, not the model: no verdict, never a 0
+            att.passed = None
+            return att
         att.passed = ws_mod.run_tests(task, ws, test_timeout).passed
     return att
 
@@ -212,17 +215,20 @@ def sample_harbor(tasks: list[Task], endpoint: Any, n: int, state: Path, *, wher
     out: list[Attempt] = []
     for tr in res.trials:
         ex = tr.example("pi")
-        att = Attempt(task_id=tr.task_id, model=name or endpoint.model, passed=tr.passed, seconds=tr.seconds or 0.0,
+        end = tr.end_reason() if tr.error else ("finished" if ex else "stopped")
+        att = Attempt(task_id=tr.task_id, model=name or endpoint.model, passed=tr.passed if tr.graded else None,
+                      seconds=tr.seconds or 0.0,
                       tokens_in=tr.tokens_in or 0, tokens_out=tr.tokens_out or 0, cost_usd=tr.cost_usd or 0.0,
-                      messages=ex["messages"] if ex else [], error=tr.error,
-                      end_reason="crashed" if tr.error else ("finished" if ex else "stopped"),
+                      messages=ex["messages"] if ex else [], error=tr.error, end_reason=end,
                       settings={"scaffold": "pi", "where": where, "trial": str(tr.trial_dir or "")})
         save_attempt(state, att, _next_index(attempts_dir(state) / tr.task_id))
         if run:
             run.add("attempt", task_id=att.task_id, model=att.model, passed=att.passed, seconds=att.seconds,
                     via="harbor", where=where)
         out.append(att)
-    say(f"{sum(a.passed is True for a in out)} of {len(out)} passed")
+    ungraded = sum(not a.graded for a in out)
+    say(f"{sum(a.passed is True for a in out)} of {len(out) - ungraded} passed"
+        + (f"; {ungraded} ungraded (the endpoint or the box failed, not the model)" if ungraded else ""))
     return out
 
 
@@ -285,6 +291,8 @@ def filter_tasks(attempts: list[Attempt]) -> FilterReport:
     """
     tally: dict[str, list[int]] = defaultdict(lambda: [0, 0])
     for a in attempts:
+        if not a.graded:  # an endpoint or box failure says nothing about the task's difficulty
+            continue
         tally[a.task_id][0] += a.passed is True
         tally[a.task_id][1] += 1
     rep = FilterReport(rates={t: (p, n) for t, (p, n) in tally.items()})

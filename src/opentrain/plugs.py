@@ -121,6 +121,12 @@ class Step:
     seconds: float = 0.0
 
 
+UNGRADED_ENDS = ("model_error", "crashed", "environment")
+"""How an attempt can end without saying anything about the model: the endpoint refused or dropped it, the
+runner crashed, or the task's box never came up. Such an attempt is ungraded: it is left out of pass rates,
+training data and rewards, and reported on its own. Never a 0."""
+
+
 @dataclass
 class Attempt:
     task_id: str
@@ -149,6 +155,11 @@ class Attempt:
     @property
     def steps(self) -> int:
         return sum(1 for m in self.messages if m.get("role") == "assistant")
+
+    @property
+    def graded(self) -> bool:
+        """False when the attempt ended for a reason that is not the model's (see ``UNGRADED_ENDS``)."""
+        return self.end_reason not in UNGRADED_ENDS
 
 
 @runtime_checkable

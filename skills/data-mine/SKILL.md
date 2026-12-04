@@ -16,8 +16,10 @@ CLI, Cline, Aider, pi and Copilot (the same readers as `traces_import`). OpenTra
 out. A log that records no folder, no test run or no timestamps still counts; the report names what
 it lacked.
 
-- `instruction.md`: every prompt the person typed, in order and verbatim (harness notices left out;
-  agent replies never go in).
+- `instruction.md`: the prompts the person typed before the agent's first file change, in order and
+  verbatim (harness notices left out; agent replies never go in). Later prompts react to the work in
+  progress ("no, the bug is in X") and can carry the answer, so they never go in. A task stored before
+  this rule keeps its old instruction until it is re-mined.
 - Environment: the repo at the last commit before the session. Reference: the first commit after it
   that touches an edited file. The test files changed between them are the verifier; the rest is the
   solution patch.

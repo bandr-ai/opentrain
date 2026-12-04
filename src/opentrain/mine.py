@@ -319,22 +319,27 @@ def _command(v: YieldVerdict, test_files: tuple[str, ...]) -> tuple[str, str]:
 MAX_PROMPTS = 12
 
 
-def compose_instruction(prompts: list[str], first: str) -> tuple[str, str]:
-    """The task as the person asked for it, over the whole session.
+def compose_instruction(prompts: list[str], first: str, before_work: int | None = None) -> tuple[str, str]:
+    """The task as the person asked for it before the work began.
 
-    A first prompt is often an opening ("look into this, it seems broken"), and the spec arrives in
-    later turns. The verifier checks the finished work, so a model handed only the opening could not
-    know what to build. Every prompt the person typed goes in, in order and verbatim. Nothing comes
-    from the agent's replies or the diff, so the instruction cannot leak the reference answer.
+    Only the prompts typed before the agent's first file change go in (``before_work``; just the first
+    prompt when that is unknown), in order and verbatim. Later prompts react to the work in progress
+    ("no, the bug is in X", "use the other function") and can carry the answer, so they never go in.
+    Nothing comes from the agent's replies or the diff.
     """
     asks = [p for p in prompts if p.strip()] or [first]
+    asks = asks[: max(1, before_work or 1)]
     if len(asks) == 1:
         return asks[0], "first prompt"
     if len(asks) > MAX_PROMPTS:
         asks = asks[: MAX_PROMPTS // 2] + asks[-MAX_PROMPTS // 2:]
     body = "\n\n".join(f"{i}. {a.strip()}" for i, a in enumerate(asks, 1))
-    head = "Over one working session the user asked for the following, in this order. Do all of it.\n\n"
-    return head + body, f"{len(asks)} prompts"
+    head = "The user asked for the following, in this order, before any work began. Do all of it.\n\n"
+    return head + body, f"{len(asks)} prompts before the work began"
+
+
+def _instruction(s) -> tuple[str, str]:
+    return compose_instruction(s.prompts, s.instruction, (s.extra or {}).get("prompts_before_work"))
 
 
 def task_id(v: YieldVerdict) -> str:
@@ -443,7 +448,7 @@ def mine(verdict: YieldVerdict, out_dir: Path, test_command: str | None = None, 
         command, source = (test_command, "narrowed") if test_command else _command(verdict, test_files)
     task = Task(
         task_id=task_id(verdict),
-        instruction=compose_instruction(s.prompts, s.instruction)[0],
+        instruction=_instruction(s)[0],
         repo=rs.root,
         base_commit=rs.base_commit,
         reference_commit=rs.reference_commit,
@@ -470,7 +475,7 @@ def mine(verdict: YieldVerdict, out_dir: Path, test_command: str | None = None, 
     for d in ("environment", "tests/files", "solution"):
         (folder / d).mkdir(parents=True)
     (folder / "task.toml").write_text(task_toml(task))
-    (folder / "instruction.md").write_text(compose_instruction(s.prompts, s.instruction)[0])
+    (folder / "instruction.md").write_text(_instruction(s)[0])
     from . import envs
 
     envs.write(folder / "environment", rs.root, rs.base_commit, snapshot=False, test_command=command)
@@ -488,7 +493,7 @@ def mine(verdict: YieldVerdict, out_dir: Path, test_command: str | None = None, 
     (folder / "solution" / "solve.sh").write_text(_SOLVE_SH)
     for sh in (folder / "tests" / "test.sh", folder / "solution" / "solve.sh"):
         sh.chmod(0o755)
-    meta = {"test_command_source": source, "instruction_source": compose_instruction(s.prompts, s.instruction)[1],
+    meta = {"test_command_source": source, "instruction_source": _instruction(s)[1],
             "session_path": s.path, "agent": s.agent, "verifier": "judge" if source == "judge" else "tests",
             **({"checks": list(checks)} if checks else {}),
             "yield": "verified" if verdict.verified else f"repairable ({verdict.skip})"}

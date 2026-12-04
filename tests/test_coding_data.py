@@ -169,7 +169,8 @@ def test_commit_text_loses_what_would_leak_the_answer():
 
 def test_serving_flags_turn_tool_calls_on_for_known_families():
     assert models.vllm_tool_args("Qwen/Qwen3.5-4B") == ["--enable-auto-tool-choice", "--tool-call-parser",
-                                                        "qwen3_coder", "--reasoning-parser", "qwen3"]
+                                                        "qwen3_coder", "--reasoning-parser", "qwen3",
+                                                        "--default-chat-template-kwargs", '{"enable_thinking": false}']
     assert models.vllm_tool_args("Qwen/Qwen2.5-7B-Instruct")[:3] == ["--enable-auto-tool-choice",
                                                                     "--tool-call-parser", "hermes"]
     assert models.vllm_tool_args("some/unknown-model") == []

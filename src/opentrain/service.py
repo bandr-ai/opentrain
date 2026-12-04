@@ -156,6 +156,7 @@ class RunService:
         gpu = charged[0]
         fr = filter_tasks(atts)
         return {"teacher": who, "attempts": len(atts), "passed": sum(a.passed is True for a in atts),
+                "ungraded": sum(not a.graded for a in atts),
                 "ended": dict(Counter(a.end_reason or "?" for a in atts)),
                 "model_errors": sorted({(a.error or "")[:200] for a in atts if a.end_reason == "model_error"})[:3],
                 "no_edits": sum(1 for a in atts if not (a.patch or "").strip() and not _edited(a)),

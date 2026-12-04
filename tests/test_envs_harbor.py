@@ -63,14 +63,14 @@ def test_a_laptop_test_command_runs_unchanged_in_the_container(tmp_path):
     assert envs.container_command(f"cd {root}/api && pytest", root) == "cd api && pytest"
 
 
-def _task(tmp_path: Path, repo: Path, commit: str) -> Path:
-    t = tmp_path / "tasks" / "t1"
+def _task(tmp_path: Path, repo: Path, commit: str, name: str = "t1") -> Path:
+    t = tmp_path / "tasks" / name
     (t / "tests").mkdir(parents=True)
     (t / "environment").mkdir()
     (t / "environment" / "Dockerfile").write_text("# Build context: environment/repo/ must hold that snapshot\n")
     (t / "instruction.md").write_text("fix it")
     cmd = f"cd {repo.resolve()} && pytest -q"
-    (t / "task.toml").write_text(f'version = "1.0"\n[opentrain]\ntask_id = "t1"\nrepo = "{repo}"\n'
+    (t / "task.toml").write_text(f'version = "1.0"\n[opentrain]\ntask_id = "{name}"\nrepo = "{repo}"\n'
                                  f'base_commit = "{commit}"\nreference_commit = "{commit}"\ntest_command = "{cmd}"\n')
     (t / "tests" / "test.sh").write_text(f"if ( {cmd} ); then echo 1; fi\n")
     (t / "controls.json").write_text("{}")
@@ -195,3 +195,68 @@ def test_sealed_scoring_in_containers_keeps_numbers_and_deletes_transcripts(tmp_
     scores = Evaluator(state, 4, where="docker")._score_all(Runner())
     assert [(s.task_id, s.passed, s.seconds, s.tokens) for s in scores] == [("t1", True, 7.5, 5)]
     assert seen["work"].parent == HeldoutStore(state).root and not seen["work"].exists()
+
+
+def test_a_trial_the_endpoint_or_box_failed_is_ungraded_never_a_zero():
+    own = harbor.Trial("t", 0.0, error="timed out", error_type="AgentTimeoutError")
+    refused = harbor.Trial("t", 0.0, error="HTTP 403: error code: 1010", error_type="ApiError")
+    rate = harbor.Trial("t", None, error="429", error_type="ApiRateLimitError")
+    box = harbor.Trial("t", None, error="build failed", error_type="SandboxBuildFailedError")
+    assert own.graded and own.end_reason() == "timed_out"  # the model ran out of time: a real fail
+    assert not refused.graded and refused.end_reason() == "model_error"
+    assert not rate.graded and not box.graded and box.end_reason() == "environment"
+    assert harbor.Trial("t", 1.0).graded and not harbor.Trial("t", None).graded  # no verdict: no grade
+
+
+def test_harbor_times_out_by_task_count_and_keeps_the_trials_that_finished(tmp_path, monkeypatch):
+    assert harbor.job_timeout(31, 6) == harbor.BUILD_SECONDS + 6 * harbor.PER_TRIAL_SECONDS
+    assert harbor.job_timeout(3, 8) == harbor.BUILD_SECONDS + harbor.PER_TRIAL_SECONDS
+    monkeypatch.setattr(harbor.shutil, "which", lambda name: "/usr/bin/" + name)
+    monkeypatch.setattr(harbor, "materialize", lambda f, root: root / Path(f).name)
+    seen = {}
+
+    def slow(cmd, *, timeout, cwd, **kw):
+        seen["timeout"] = timeout
+        out = Path(cmd[cmd.index("-o") + 1]) / "trials" / "t1__x"
+        out.mkdir(parents=True)
+        (out / "result.json").write_text(json.dumps({"task_name": "t1", "verifier_result": {"rewards": {"reward": 1.0}}}))
+        raise subprocess.TimeoutExpired(cmd, timeout, output=b"half done")
+
+    monkeypatch.setattr(harbor.subprocess, "run", slow)
+    res = harbor.run([tmp_path / "t1", tmp_path / "t2"], env="docker", work=tmp_path / "w", concurrent=1)
+    assert seen["timeout"] == harbor.job_timeout(2, 1)
+    assert [t.task_id for t in res.trials] == ["t1"] and "stopped after" in res.log  # t2 missing, not failed
+
+
+def test_sealed_scoring_leaves_out_tasks_the_endpoint_refused(tmp_path, monkeypatch):
+    from opentrain.evaluator import Evaluator, summarise
+    from opentrain.gate import Score, decide
+    from opentrain.plugs import Endpoint
+    from opentrain.tasks import Controls, HeldoutStore
+
+    r, c = _repo(tmp_path, {"m.py": ""})
+    state = tmp_path / ".opentrain"
+    state.mkdir()
+    for name in ("t1", "t2", "t3"):
+        t = _task(tmp_path, r, c, name)
+        (t / "solution").mkdir()
+        HeldoutStore(state).add(t, Controls(reference=True, noop=False))
+
+    def fake_run(folders, *, work, **kw):
+        return harbor.Run(trials=[harbor.Trial("t1", 1.0, 5.0), harbor.Trial("t2", 0.0, 5.0),
+                                  harbor.Trial("t3", 0.0, 1.0, error="HTTP 403", error_type="ApiError")])
+
+    monkeypatch.setattr(harbor, "run", fake_run)
+
+    class Runner:
+        name = "base"
+        endpoint = Endpoint("http://localhost:9/v1", "qwen")
+
+    scores = Evaluator(state, 4, where="docker")._score_all(Runner())
+    assert [(s.task_id, s.passed, s.graded) for s in scores] == [("t1", True, True), ("t2", False, True),
+                                                                   ("t3", False, False)]
+    s = summarise(scores)
+    assert (s["tasks"], s["passed"], s["pass_rate"], s["ungraded"]) == (2, 1, 0.5, 1)
+    cand = [Score("t1", True), Score("t2", True), Score("t3", True)]
+    d = decide(scores, cand, "quality")
+    assert d.promote and d.summary["ungraded"] == 1 and d.fixed == ["t2"]  # t3 is compared on neither side
