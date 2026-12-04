@@ -29,7 +29,7 @@ async def _shell(ctx: ToolContext, command: str, timeout: float = 120, descripti
     cwd = resolve(ctx.project, workdir) if workdir else ctx.project.directory
     if not cwd.is_dir():
         raise ToolError(f"no such directory: {workdir}")
-    if any(f"{ctx.project.state.name}/{s}" in command for s in ("heldout", "opentrain.db")):
+    if any(f"{d}/{s}" in command for d in (ctx.project.state.name, ".opentrain") for s in ("heldout", "opentrain.db")):
         raise ToolError("held-out tasks and the run record are sealed; use the train tools")
     timeout = max(1.0, min(float(timeout), 3600.0))
     from ..sandbox import wrap

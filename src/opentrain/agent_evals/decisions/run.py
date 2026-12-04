@@ -83,7 +83,7 @@ class Harness:
         from ...core.tools import register_all
 
         self._tmp = tempfile.TemporaryDirectory(prefix="ot-decision-evals-")
-        self.project = Project(self._tmp.name)
+        self.project = Project(self._tmp.name, state=Path(self._tmp.name) / ".opentrain")
         self.project.services["tools"] = Registry()
         register_all(self.project)
         self.agent = Agents(self.project).get("train")

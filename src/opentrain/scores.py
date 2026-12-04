@@ -26,9 +26,10 @@ def full_name(state: Path, name: str) -> str:
     """``base`` and ``frontier`` as the evaluator names them for this project; anything else unchanged."""
     if name not in ALIASES:
         return name
+    from .home import repo_of
     from .trainfile import for_project
 
-    tf = for_project(state.parent)
+    tf = for_project(repo_of(state))
     return f"base:{tf.base_model}" if name == "base" else f"frontier:{tf.runtime}"
 
 

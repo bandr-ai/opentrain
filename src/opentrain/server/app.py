@@ -3,7 +3,8 @@
 HTTP under ``/api``, one SSE stream at ``/api/event`` carrying every event of every project, HTTP
 Basic auth with the service password (``opentrain:<password>``), and one-time pairing links that
 give a browser a signed cookie instead. Requests name their project with ``?directory=`` (or the
-``x-opentrain-directory`` header); the server keeps one :class:`Project` per directory.
+``x-opentrain-directory`` header); the server keeps one :class:`Project` per repository, whichever
+worktree names it (docs/STORAGE.md). One server per OpenTrain home: it holds the home's lock from start.
 
 Route handlers stay thin: each calls a service on the project. Services are attached by
 ``attachers`` when a project is first opened, so the engine, permissions, jobs and so on each
@@ -50,7 +51,8 @@ class Hub:
 
     def __init__(self, default: Path | None = None):
         self.default = Path(default or default_directory())
-        self.projects: dict[str, Project] = {}
+        self.projects: dict[str, Project] = {}  # by the folder a client named
+        self.by_state: dict[str, Project] = {}  # by state folder: one per repository
         self.attachers: list[Attacher] = []
         self.loop: asyncio.AbstractEventLoop | None = None
         self.subscribers: set[asyncio.Queue] = set()
@@ -62,12 +64,19 @@ class Hub:
         if key not in self.projects:
             if not Path(key).is_dir():
                 raise ApiError(404, f"no such directory: {key}", "not_found")
-            p = Project(key)
-            p.services["hub"] = self
-            p.store.subscribe(self.broadcast)
+            from ..home import project_state, touch
+
+            state = project_state(key)
+            p = self.by_state.get(str(state))
+            if p is None:
+                p = Project(key)
+                p.services["hub"] = self
+                p.store.subscribe(self.broadcast)
+                self.by_state[str(state)] = p
+                for attach in self.attachers:
+                    attach(self, p)
+            touch(state, key)
             self.projects[key] = p
-            for attach in self.attachers:
-                attach(self, p)
         return self.projects[key]
 
     def broadcast(self, event: dict[str, Any]) -> None:
@@ -86,7 +95,7 @@ class Hub:
                 self.subscribers.discard(q)  # its stream notices at the next heartbeat and ends
 
     def close(self) -> None:
-        for p in self.projects.values():
+        for p in self.by_state.values():
             for name, svc in p.services.items():
                 if name != "hub" and hasattr(svc, "close"):
                     try:
@@ -334,7 +343,7 @@ async def create_session(request: web.Request):
             isinstance(r, dict) and r.get("effect") in ("allow", "ask", "deny") for r in perms)):
         raise ApiError(400, "permissions must be a list of {action, resource, effect} rules")
     s = p.create_session(title=b.get("title"), agent=agent, model=b.get("model"), parent_id=b.get("parent_id"),
-                         metadata=b.get("metadata"))
+                         metadata=b.get("metadata"), folder=_directory(request))
     if perms:
         s = p.store.update("session", s["id"], {"permissions": perms})
     return ok(s, 201)
@@ -450,7 +459,7 @@ def make_app(*, password: str, hub: Hub | None = None, local_only: bool = True,
 
             while True:
                 await asyncio.sleep(600)
-                for project in list(app[HUB].projects.values()):
+                for project in list(app[HUB].by_state.values()):
                     try:
                         await asyncio.to_thread(reconcile, project)
                     except Exception:  # noqa: BLE001 - billing is best effort, never the server's problem

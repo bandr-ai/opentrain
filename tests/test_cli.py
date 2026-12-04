@@ -5,6 +5,7 @@ import urllib.request
 from http.cookiejar import CookieJar
 
 from opentrain.core.providers.scripted import ScriptedProvider
+from opentrain.state import state_dir
 
 
 def _run(live, *args, input_text=None):
@@ -48,7 +49,7 @@ def test_web_link_signs_in_and_serves_the_dashboard(live):
     page = opener.open(link).read().decode()
     assert "<html" in page
     home = json.loads(opener.open(live.url + "/api/home").read())
-    assert home["state"] == str(live.proj.resolve() / ".opentrain")
+    assert home["state"] == str(state_dir(live.proj))
 
 
 def test_help_lists_the_verbs(live):

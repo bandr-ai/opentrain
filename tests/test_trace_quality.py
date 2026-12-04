@@ -12,6 +12,7 @@ import pytest
 
 from opentrain.core.tools.coding import rescore, trace_examples
 from opentrain.data_recipe import DataRecipe
+from opentrain.state import state_dir
 from opentrain.traces import Step, ToolUse, Trace
 from opentrain.traces.quality import (
     Repos,
@@ -277,7 +278,7 @@ def test_no_repair_when_the_fix_rewrites_what_the_wrong_turn_added():
 
 
 def test_the_data_tab_api_lists_scores_and_takes_the_persons_choice(live):
-    state = Path(live.proj) / ".opentrain"
+    state = state_dir(live.proj)
     (state / "traces").mkdir(parents=True, exist_ok=True)
     rows = [_ex("", KEPT, request="0", checks="passed"), _ex("", KEPT, request="1", pushback=True)]
     (state / "traces" / "examples.jsonl").write_text("".join(json.dumps(r) + "\n" for r in rows))

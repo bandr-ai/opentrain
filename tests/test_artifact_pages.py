@@ -4,6 +4,7 @@ import pytest
 
 from opentrain import artifact_page as ap
 from opentrain import artifacts as art
+from opentrain.state import state_dir
 
 TEXT = [{"type": "text", "text": "x"}, {"type": "stats", "items": [{"label": "tasks", "value": 6}]}]
 
@@ -69,7 +70,7 @@ def test_the_page_route_forbids_scripts_and_outside_loads(live):
 
     c = live.client(live.proj)
     c.get("/api/status")  # opens the project, so its state folder exists
-    art.save(live.proj / ".opentrain", kind="run_page", title="Run", blocks=TEXT)
+    art.save(state_dir(live.proj), kind="run_page", title="Run", blocks=TEXT)
     req = urllib.request.Request(c._url("/api/artifacts/run-page-1/html", {"embed": "1"}), headers=c.headers)
     with urllib.request.urlopen(req) as r:
         csp, body = r.headers["Content-Security-Policy"], r.read().decode()

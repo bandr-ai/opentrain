@@ -5,6 +5,7 @@ import time
 import pytest
 
 from opentrain.core.providers.scripted import ScriptedProvider
+from opentrain.state import state_dir
 
 
 @pytest.fixture(autouse=True)
@@ -133,7 +134,7 @@ def test_status_init_and_versions(live):
 
 
 def test_task_show_refuses_heldout(live):
-    held = live.proj / ".opentrain" / "heldout" / "secret-task"
+    held = state_dir(live.proj) / "heldout" / "secret-task"
     held.mkdir(parents=True)
     (held / "task.toml").write_text("")
     t, _ = call(live, "ts1", "task_show", {"task_id": "secret-task"})

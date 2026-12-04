@@ -54,6 +54,12 @@ class SessionWriter:
         return path
 
 
+@pytest.fixture(autouse=True)
+def _opentrain_home(tmp_path_factory, monkeypatch):
+    """Every test gets its own OpenTrain home: nothing a test does reaches ~/.opentrain."""
+    monkeypatch.setenv("OPENTRAIN_HOME", str(tmp_path_factory.mktemp("opentrain-home")))
+
+
 @pytest.fixture
 def writer():
     return SessionWriter

@@ -5,11 +5,14 @@ any file the user can. So every shell the harness starts — the engine's ``shel
 teacher sampling a task, a candidate model being scored — runs inside a sandbox that cannot read
 or write:
 
-- any project's held-out tasks (``.opentrain/heldout``) and evaluator scratch space,
-- any project's event log (``.opentrain/opentrain.db``),
+- any project's held-out tasks (``<state>/heldout``) and evaluator scratch space,
+- any project's event log (``<state>/opentrain.db``),
 - the user's stored OpenTrain credentials.
 
-macOS uses ``sandbox-exec`` (Seatbelt) with a regex profile that covers every project at once.
+A project's state is ``~/.opentrain/projects/<name>-<hash>/`` (docs/STORAGE.md); folders from before
+that, ``<repo>/.opentrain/``, are covered too. macOS uses ``sandbox-exec`` (Seatbelt) with a regex
+profile that covers every project in either place at once, plus the exact paths of the projects this
+process opened (a home moved with ``OPENTRAIN_HOME`` has no fixed shape).
 Linux uses ``bwrap`` when installed, hiding the sealed folders of known projects under empty
 tmpfs mounts. Where neither exists the command runs unsandboxed and ``status`` says so; the
 path checks in the tools still apply.
@@ -54,12 +57,24 @@ def _auth_file() -> str:
 
 def seatbelt_profile() -> str:
     auth = _auth_file().replace("\\", "\\\\").replace('"', '\\"')
-    sealed = r'"/\.opentrain/(heldout|evaluator)(/|$)"'
-    db = r'"/\.opentrain/opentrain\.db(-wal|-shm)?$"'
+    state = r"/\.opentrain/(projects/[^/]+/)?"
+    sealed = f'"{state}(heldout|evaluator)(/|$)"'
+    db = f'"{state}opentrain\\.db(-wal|-shm)?$"'
+    exact = ""
+    for known in sorted(_KNOWN):
+        q = known.replace("\\", "\\\\").replace('"', '\\"')
+        exact += (f'(deny file-read* file-write* (subpath "{q}/heldout") (subpath "{q}/evaluator")'
+                  f' (regex #"^{_rx(known)}/opentrain\\.db(-wal|-shm)?$"))\n')
     return ("(version 1)\n(allow default)\n"
             f"(deny file-read* file-write* (regex #{sealed}))\n"
             f"(deny file-read* file-write* (regex #{db}))\n"
+            f"{exact}"
             f'(deny file-read* file-write* (literal "{auth}"))\n')
+
+
+def _rx(path: str) -> str:
+    """``path`` as a literal in a Seatbelt regex (POSIX: escape only what is special there)."""
+    return "".join("\\" + c if c in ".^$*+?()[]{}|\\" else c for c in path).replace('"', '\\"')
 
 
 def wrap(argv: list[str]) -> list[str]:

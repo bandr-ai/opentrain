@@ -11,6 +11,7 @@ import pytest
 from opentrain.client import ClientError
 from opentrain.core.providers.scripted import ScriptedProvider
 from opentrain.registry import Registry
+from opentrain.state import state_dir
 
 
 def _wait_job(c, kind="eval", timeout=15.0):
@@ -80,7 +81,7 @@ def test_try_and_versions_and_gate(live):
     content = "".join(json.dumps({"prompt": f"p{i}", "completion": "done"}) + "\n" for i in range(40))
     c.post("/api/dataset/g/upload", {"filename": "g.jsonl", "content": content})
     c.patch("/api/dataset/g", {"grader": {"type": "exact"}})
-    state = live.proj / ".opentrain"
+    state = state_dir(live.proj)
     reg = Registry(state)
     v = reg.add(run_id=None, base_model="b", backend="fake", checkpoint="fake://x")
     reg.update(v.version, dataset="g")

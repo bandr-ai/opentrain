@@ -1,8 +1,8 @@
-"""A project: one directory, its ``.opentrain/`` state, and the services the server runs for it.
+"""A project: one repository, its state in the OpenTrain home, and the services the server runs for it.
 
-The server holds one Project per directory a client has asked about (opencode's "location").
-Everything a request touches is reached through it, so two repos never share a session, a
-budget or a held-out set.
+The server holds one Project per repository a client has asked about (opencode's "location"); every
+worktree of a repository opens the same one (home.py, docs/STORAGE.md). Everything a request touches
+is reached through it, so two repos never share a session, a budget or a held-out set.
 """
 
 from __future__ import annotations
@@ -20,9 +20,17 @@ def _now() -> float:
 
 
 class Project:
-    def __init__(self, directory: str | Path):
-        self.directory = Path(directory).expanduser().resolve()
-        self.state = self.directory / ".opentrain"
+    def __init__(self, directory: str | Path, state: str | Path | None = None):
+        """``state`` pins the state folder (tests, throwaway evals); by default it is the project's
+        folder in the OpenTrain home, and ``directory`` is its repository's main checkout."""
+        from ..home import project_root, project_state
+
+        if state is None:
+            self.directory = project_root(directory)
+            self.state = project_state(self.directory)
+        else:
+            self.directory = Path(directory).expanduser().resolve()
+            self.state = Path(state)
         self.store = Store(self.state, location=str(self.directory))
         from . import sandbox
 
@@ -52,10 +60,13 @@ class Project:
     # ------------------------------------------------------------------ sessions
 
     def create_session(self, *, title: str | None = None, agent: str = "train", model: dict | None = None,
-                       parent_id: str | None = None, metadata: dict | None = None) -> dict[str, Any]:
+                       parent_id: str | None = None, metadata: dict | None = None,
+                       folder: str | Path | None = None) -> dict[str, Any]:
+        """``folder`` is where the chat was started (a worktree, say); the project's main checkout if not given."""
         now = _now()
+        where = Path(folder).expanduser().resolve() if folder else self.directory
         body = {"title": title or "New session", "agent": agent, "model": model, "parent_id": parent_id,
-                "directory": str(self.directory), "status": "idle", "time": {"created": now, "updated": now},
+                "directory": str(where), "status": "idle", "time": {"created": now, "updated": now},
                 "cost": 0.0, "tokens": {"input": 0, "output": 0}, "metadata": metadata or {}}
         return self.store.create("session", {k: v for k, v in body.items() if v is not None})
 

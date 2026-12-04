@@ -50,8 +50,9 @@ def cmd_tool_errors(a: argparse.Namespace) -> int:
     from dataclasses import asdict
 
     from ..agent_evals import tool_errors
+    from ..agent_evals.readonly import ReadOnlyStore
 
-    db = Path(a.project).expanduser() / ".opentrain" / "opentrain.db"
+    db = ReadOnlyStore.db_of(Path(a.project).expanduser())
     if not db.is_file():
         print(f"no OpenTrain project at {Path(a.project).expanduser()}", file=sys.stderr)
         return 2
