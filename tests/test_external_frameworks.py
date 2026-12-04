@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import contextlib
 import importlib.machinery
+import importlib.util
 import json
 import sys
 import types
@@ -171,6 +172,10 @@ def runners(monkeypatch):
     peft.__spec__ = importlib.machinery.ModuleSpec("peft", None)  # transformers asks whether peft is installed
     peft.LoraConfig = Cfg
     monkeypatch.setitem(sys.modules, "peft", peft)
+    if importlib.util.find_spec("transformers") is None:  # and transformers, for TRL's callback base class
+        tf = types.ModuleType("transformers")
+        tf.TrainerCallback = type("TrainerCallback", (), {})
+        monkeypatch.setitem(sys.modules, "transformers", tf)
     import common
 
     yield common
