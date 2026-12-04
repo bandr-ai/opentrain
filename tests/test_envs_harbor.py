@@ -260,3 +260,16 @@ def test_sealed_scoring_leaves_out_tasks_the_endpoint_refused(tmp_path, monkeypa
     cand = [Score("t1", True), Score("t2", True), Score("t3", True)]
     d = decide(scores, cand, "quality")
     assert d.promote and d.summary["ungraded"] == 1 and d.fixed == ["t2"]  # t3 is compared on neither side
+
+
+@pytest.mark.parametrize("override,expected", [({}, "65536"), ({"context_window": "32768"}, "32768")])
+def test_pi_receives_tinker_context_limit(tmp_path, monkeypatch, override, expected):
+    commands = []
+    monkeypatch.setattr(harbor.shutil, "which", lambda _: "/usr/bin/tool")
+    def fake_run(args, *rest, **kwargs):
+        commands.append(args)
+        return 0, ""
+    monkeypatch.setattr(harbor, "_execute", fake_run)
+    harbor.run([], work=tmp_path, model="thinkingmachines/Inkling-2-Mini:peft:65536:free",
+               agent_kwargs=override)
+    assert f"context_window={expected}" in commands[0]

@@ -1,3 +1,4 @@
+import { applyLettering, lettering, Lettering } from "../sketch";
 import { useEffect, useMemo, useState } from "react";
 import { api } from "../api";
 import { useApp } from "../App";
@@ -16,7 +17,7 @@ type Conn = {
   via?: string | null; hint?: string | null; how?: string | null;
 };
 
-const SECTIONS = [["project", "This project"], ["connections", "Connections"], ["agent", "The agent's model"], ["sounds", "Sounds"]] as const;
+const SECTIONS = [["project", "This project"], ["connections", "Connections"], ["agent", "The agent's model"], ["look", "Look"], ["sounds", "Sounds"]] as const;
 
 export default function Settings() {
   const [section, setSection] = useState<string>(() => window.location.hash.split("?s=")[1] || "project");
@@ -32,6 +33,7 @@ export default function Settings() {
         {section === "project" && <Project />}
         {section === "connections" && <Connections />}
         {section === "agent" && <AgentModel />}
+        {section === "look" && <Look />}
         {section === "sounds" && <Sounds />}
       </div>
     </div></div>
@@ -291,6 +293,27 @@ function AgentModel() {
 // Sounds stay in this browser. Background is a chat other than the one on screen, a hidden tab, or a window
 // that is not focused. Both sounds are on unless the person picks Off.
 const SOUND_MODES: [SoundSettings["mode"], string][] = [["off", "Off"], ["background", "Background chats"], ["all", "All chats"]];
+
+function Look() {
+  const [v, setV] = useState<Lettering>(() => lettering());
+  return (
+    <section>
+      <header className="set-head"><h2>Look</h2></header>
+      <div className="set-row">
+        <div className="set-l"><b>Lettering on Live and Plan</b><span>The boxes and arrows stay hand-drawn either way.</span></div>
+        <div className="set-r">
+          <div className="choices" role="radiogroup" aria-label="Lettering">
+            {([["normal", "Normal"], ["hand", "Handwritten"]] as [Lettering, string][]).map(([id, label]) => (
+              <button key={id} type="button" role="radio" aria-checked={v === id} className={`choice ${v === id ? "on" : ""}`}
+                style={id === "hand" ? { fontFamily: '"Kalam", cursive' } : undefined}
+                onClick={() => { setV(id); applyLettering(id); }}><b>{label}</b></button>
+            ))}
+          </div>
+        </div>
+      </div>
+    </section>
+  );
+}
 
 function Sounds() {
   const [s, setS] = useState<SoundSettings>(() => loadSettings());

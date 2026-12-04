@@ -31,7 +31,7 @@ def main() -> None:
         result = event.result
         exc = result.exception_info
         rewards = getattr(result.verifier_result, "rewards", None) or {}
-        record = {"id": str(event.trial_id), "task": event.task_name,
+        record = {"id": str(event.trial_id), "task": event.task_name, "name": event.trial_name,
                   "event": event.event.value, "at": event.timestamp.timestamp(),
                   "reward": rewards.get("reward"),
                   "error_type": exc.exception_type if exc else None}

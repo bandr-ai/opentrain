@@ -1,10 +1,9 @@
+import { ActivityCard } from "./ActivityCard";
 import { ExperimentCard } from "./Experiment";
 import { useEffect, useRef, useState } from "react";
 import { Job } from "../api";
 import { useApp } from "../App";
-import { dur, money, pct, useNow } from "../ui";
-import { Curve } from "./Board";
-import { costLine, phaseOf, useJobTail } from "./JobPhase";
+import { money, pct } from "../ui";
 
 // The chat's work as one loop you can read at a glance: a rail of stations (where in the loop each job sits),
 // one card per job saying in plain words what it is doing, where it runs and whether it costs anything, live
@@ -155,55 +154,8 @@ export function JobFeed({ job, lines, peek = 6 }: { job: Job; lines: string[]; p
 }
 
 /** One job, in plain words, with live numbers and a feed of what it just did. */
-export function LoopJob({ job, peek = 6 }: { job: Job; peek?: number }) {
-  return ["sample", "eval"].includes(job.kind) ? <ExperimentCard job={job} /> : <OtherLoopJob job={job} peek={peek} />;
-}
-
-function OtherLoopJob({ job, peek = 6 }: { job: Job; peek?: number }) {
-  const { lines } = useJobTail(job);
-  const about = aboutJob(job);
-  const running = job.state === "running";
-  const now = useNow(running);
-  const started = job.time?.started || job.time?.created;
-  const elapsed = started ? (running ? now - started : (job.time?.ended || now) - started) : null;
-  const counts = job.counts;
-  const cost = costLine(job);
-  const label = STATIONS.find((s) => s.key === about.station)?.label;
-  const p = job.progress;
-  return (
-    <article className={`lj lj-${job.state}`}>
-      <header className="lj-head">
-        {label && <span className="lj-chip">{label}</span>}
-        <a className="lj-title" href={`#/jobs/${encodeURIComponent(job.id)}`}>{job.title}</a>
-        <span className="lj-time">{elapsed ? dur(Math.round(elapsed)) : ""}{running ? "" : ` · ${job.state}`}</span>
-      </header>
-      <p className="lj-what">{about.what}</p>
-      <div className="lj-tags">
-        <span>runs on {WHERE[about.where]}</span>
-        <span className={about.cost === "free" ? "free" : "paid"}>{about.cost === "free" ? "costs nothing" : cost || about.cost}</span>
-        {running && !counts && !phasesFor(job) && <span>{phaseOf(job, lines)}</span>}
-      </div>
-      <PhaseTrack job={job} lines={lines} />
-      {counts && <Counters c={counts} />}
-      {running && !phasesFor(job) && (
-        <div className={`lj-bar ${p == null ? "indet" : ""}`} role="progressbar" aria-valuenow={p == null ? undefined : Math.round(p * 100)}>
-          <i style={{ width: `${Math.round((p ?? 0) * 100)}%` }} />
-          {p != null && <span>{pct(p)}</span>}
-        </div>
-      )}
-      {(job.loss != null || job.reward != null) && (
-        <div className="lj-tags">{job.loss != null && <span>loss {job.loss.toFixed(3)}</span>}{job.reward != null && <span>reward {job.reward.toFixed(3)}</span>}</div>
-      )}
-      {((job.curve?.length ?? 0) > 1 || (job.reward_curve?.length ?? 0) > 1) && (
-        <div className="now-curves">
-          {job.curve && job.curve.length > 1 && <figure><Curve run={{ id: job.id, title: job.title, state: job.state, curve: job.curve }} height={90} /><figcaption>loss</figcaption></figure>}
-          {job.reward_curve && job.reward_curve.length > 1 && <figure><Curve run={{ id: job.id, title: job.title, state: job.state, curve: job.reward_curve }} height={90} /><figcaption>reward</figcaption></figure>}
-        </div>
-      )}
-      {job.error && job.state !== "succeeded" && <pre className="err small">{job.error.slice(0, 300)}</pre>}
-      <JobFeed job={job} lines={lines} peek={peek} />
-    </article>
-  );
+export function LoopJob({ job }: { job: Job; peek?: number }) {
+  return ["sample", "eval"].includes(job.kind) ? <ExperimentCard job={job} /> : <ActivityCard job={job} />;
 }
 
 function k(n?: number) {
@@ -258,7 +210,6 @@ function useBump(v: number) {
 
 // Backend training reports progress directly; sampling/eval use structured trial events.
 export const unstamp = (line: string) => line.replace(/^\d{2}:\d{2}:\d{2}\s+/, "");
-const phasesFor = (job: Job) => ["sample", "eval", "train"].includes(job.kind);
 
 export function PhaseTrack({ job }: { job: Job; lines: string[] }) {
   if (job.kind !== "train" || job.state !== "running") return null;

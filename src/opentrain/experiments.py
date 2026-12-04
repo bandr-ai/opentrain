@@ -36,8 +36,35 @@ def counts(experiment: dict[str, Any]) -> dict[str, int]:
                for key in ("passed", "failed", "ungraded", "cancelled", "unreported")}}
 
 
+PHASE = {"start": "getting ready", "environment-start": "starting Docker", "agent-start": "model working",
+         "agent-end": "model finished", "verification-start": "running the tests"}
+
+
+def activity(experiment: dict[str, Any], event: dict[str, Any]) -> bool:
+    """What a running attempt is doing: tool, target and step count, attached to its row. Never a stage change."""
+    if not isinstance(event.get("id"), str):
+        return False
+    import hashlib
+
+    ident = "trial-" + hashlib.sha256(event["id"].encode()).hexdigest()[:20] if experiment["sealed"] else event["id"]
+    row = next((r for r in experiment["attempts"] if r["id"] == ident), None)
+    if row is None or row["stage"] in TERMINAL:
+        return False
+    tool = event.get("tool")
+    if not isinstance(tool, str):
+        return False
+    detail = event.get("detail") if isinstance(event.get("detail"), str) and not experiment["sealed"] else None
+    steps = event.get("steps") if type(event.get("steps")) is int else None
+    row["doing"] = {"tool": tool[:32], "detail": detail[:90] if detail else None, "steps": steps, "at": time.time()}
+    experiment["last_activity"] = time.time()
+    experiment["revision"] += 1
+    return True
+
+
 def apply(experiment: dict[str, Any], event: dict[str, Any], task_names: list[str]) -> bool:
     """Apply one allowlisted lifecycle event. Stable ids, monotonic times, terminal immutability."""
+    if event.get("event") == "activity":
+        return activity(experiment, event)
     stage = STAGES.get(event.get("event"))
     if not stage or not isinstance(event.get("id"), str) or event.get("task") not in task_names:
         return False
@@ -63,7 +90,9 @@ def apply(experiment: dict[str, Any], event: dict[str, Any], task_names: list[st
         return False
     if stage == row["stage"]:
         return False
-    row.update(stage=stage, since=at)
+    row.update(stage=stage, since=at, phase=PHASE.get(event["event"]))
+    if stage in TERMINAL:
+        row.pop("doing", None)
     if stage == "cancelled":
         row["outcome"] = "cancelled"
     elif stage == "finished":

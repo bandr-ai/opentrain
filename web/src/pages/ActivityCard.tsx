@@ -1,0 +1,42 @@
+import { Job } from "../api";
+import { api } from "../api";
+import { dur, Icon, pct, toastError, useNow } from "../ui";
+import { Curve } from "./Board";
+import { experimentCost } from "./Experiment";
+
+/** Unknown progress is a distinct state, never a moving progress bar or a guessed location/cost. */
+export function ActivityCard({ job, compact = false }: { job: Job; compact?: boolean }) {
+  const running = job.state === "running";
+  const now = useNow(running);
+  const monitor = job.kind === "command" && job.pid != null;
+  const known = job.progress != null;
+  const elapsed = job.time?.started ? dur((job.time.ended ?? now) - job.time.started) : "";
+  const status = job.detail === "cancelling" ? "Stopping" : running ? monitor ? "Process tracked" : "Running" : job.state === "succeeded" ? "Completed" : job.state;
+  if (compact) return <div className="job-reference">
+    <Icon name={monitor ? "terminal" : "activity"} />
+    <div><a href={`#/jobs/${job.id}`}>{job.title}</a><span>{status}{known ? ` · ${pct(job.progress)}` : ""}</span></div>
+    <a className="job-reference-open" href={`#/jobs/${job.id}`}>Details ↗</a>
+  </div>;
+  return <article className="activity-card">
+    <header><span className="activity-emblem"><Icon name={monitor ? "terminal" : "activity"} /></span>
+      <div><h2>{monitor ? "Process monitor" : job.title}</h2><span className="activity-status">{status}</span></div>
+      <span className="activity-time">{elapsed}</span></header>
+    {running && !known && <div className="activity-unknown">
+      <span className="unknown-mark" aria-hidden="true">?</span><div><h3>{monitor ? "Results are not connected" : "Progress is not reported"}</h3>
+        <p>{monitor ? "Tracking a process does not tell us which tasks finished." : "This worker has not supplied a completion count."}</p></div>
+    </div>}
+    {known && <div className="activity-measured"><strong>{pct(job.progress)}</strong><span>reported progress</span>
+      <div className="observed-progress" role="progressbar" aria-label="Reported progress" aria-valuenow={Math.round(job.progress! * 100)} aria-valuemin={0} aria-valuemax={100}><i style={{ width: `${job.progress! * 100}%` }} /></div></div>}
+    {job.counts && <div className="activity-counts"><span><b>{job.counts.kept}</b> kept</span><span><b>{job.counts.tried}</b> tried</span><span><b>{Object.values(job.counts.dropped).reduce((a, b) => a + b, 0)}</b> excluded</span></div>}
+    {(job.curve?.length ?? 0) > 1 && <figure><Curve run={job} height={120} /><figcaption>Training loss</figcaption></figure>}
+    {(job.reward_curve?.length ?? 0) > 1 && <figure><Curve run={{ ...job, curve: job.reward_curve }} height={120} /><figcaption>Reward</figcaption></figure>}
+    {job.error && <p className="err">{job.error}</p>}
+    <footer><a href={`#/jobs/${job.id}`}>{monitor ? "Inspect process" : "Inspect run"} ↗</a>
+      <span className="grow" />{running && <button className="btn sm ghost" disabled={job.detail === "cancelling"} onClick={() => api.post(`/api/job/${job.id}/cancel`).catch(toastError)}>Stop</button>}</footer>
+    <details className="activity-details"><summary>Technical details</summary>
+      <dl><dt>Job</dt><dd>{job.title}</dd>{job.pid != null && <><dt>Tracked PID</dt><dd>{job.pid}</dd></>}
+        {job.model && <><dt>Model</dt><dd>{job.model}</dd></>}
+        <dt>Spend</dt><dd>{experimentCost(job)}</dd></dl>
+    </details>
+  </article>;
+}

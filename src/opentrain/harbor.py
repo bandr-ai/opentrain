@@ -276,6 +276,11 @@ def run(folders: list[Path], *, agent: str = "pi", env: str = "docker", work: Pa
 
         kwargs.setdefault("version", get("pi").profile["version"])
         kwargs.setdefault("thinking", "off")  # the student is trained without thinking; scored the same way
+        # Tinker encodes the actual context limit in its PEFT model id. Pi's
+        # custom-endpoint default can exceed it, preventing timely compaction.
+        context = re.search(r":peft:(\d+)(?::|$)", model or "")
+        if context:
+            kwargs.setdefault("context_window", context.group(1))
     for k, v in kwargs.items():
         args += ["--ak", f"{k}={v}"]
     from .progress import event
@@ -284,7 +289,7 @@ def run(folders: list[Path], *, agent: str = "pi", env: str = "docker", work: Pa
     event({"event": "begin", "tasks": task_names, "n": attempts, "sealed": sealed})
     limit = timeout if timeout is not None else job_timeout(len(folders) * attempts, concurrent, per_trial)
     try:
-        code, log = _execute(_harbor(*args), work, limit, sealed=sealed, say=say,
+        code, log = _execute(_harbor(*args), work, limit, sealed=sealed, say=say, trials_dir=work / job / "trials",
                              extra_secret=os.environ.get(api_key_env or "", ""))
     except BaseException:
         from .progress import cancelled
@@ -338,7 +343,8 @@ def prove(folders: list[Path], *, env: str = "docker", work: Path, concurrent: i
     return out
 
 
-def _execute(command: list[str], work: Path, limit: float, *, sealed: bool = False, say=None, extra_secret: str = "") -> tuple[int, str]:
+def _execute(command: list[str], work: Path, limit: float, *, sealed: bool = False, say=None, extra_secret: str = "",
+             trials_dir: Path | None = None) -> tuple[int, str]:
     """Drain both pipes continuously; use lifecycle hooks, never log keywords, for stages."""
     from .progress import check, event
     from .progress import say as report
@@ -363,6 +369,8 @@ def _execute(command: list[str], work: Path, limit: float, *, sealed: bool = Fal
         readers.append(reader)
     tail: list[str] = []
     start, beat, closed = time.monotonic(), 0.0, 0
+    watch = AgentWatch(trials_dir, sealed=sealed) if trials_dir is not None else None
+    looked = 0.0
     timed_out = False
     sensitive_values = [v for k, v in os.environ.items() if any(x in k.upper() for x in ("KEY", "TOKEN", "SECRET", "PASSWORD")) and len(v) > 5]
     if extra_secret:
@@ -376,6 +384,10 @@ def _execute(command: list[str], work: Path, limit: float, *, sealed: bool = Fal
             if time.monotonic() - beat > 5:
                 event({"event": "heartbeat"})
                 beat = time.monotonic()
+            if watch is not None and time.monotonic() - looked > 1.5:
+                looked = time.monotonic()
+                for activity in watch.poll(sensitive_values):
+                    event(activity)
             try:
                 line = lines.get(timeout=0.1)
             except queue.Empty:
@@ -389,7 +401,11 @@ def _execute(command: list[str], work: Path, limit: float, *, sealed: bool = Fal
                     payload = envelope["payload"]
                     expected = hmac.new(event_secret.encode(), payload.encode(), hashlib.sha256).hexdigest()
                     if hmac.compare_digest(envelope["signature"], expected):
-                        event(json.loads(payload))
+                        record = json.loads(payload)
+                        if watch is not None:
+                            watch.track(record)
+                        record.pop("name", None)
+                        event(record)
                 except (KeyError, ValueError, TypeError):
                     pass
                 continue
@@ -398,7 +414,7 @@ def _execute(command: list[str], work: Path, limit: float, *, sealed: bool = Fal
             line = _clean(line).strip()
             for secret in sensitive_values:
                 line = line.replace(secret, "[redacted]")
-            line = re.sub(r"(?i)(authorization[:=]\s*|bearer\s+)\S+", r"\1[redacted]", line)
+            line = re.sub(r"(?i)(authorization[:=]\s*(?:bearer\s+)?|bearer\s+)\S+", r"\1[redacted]", line)
             if line:
                 tail.append(line)
                 tail[:] = tail[-200:]
@@ -429,6 +445,84 @@ def _execute(command: list[str], work: Path, limit: float, *, sealed: bool = Fal
         report(note)
         tail.append(note)
     return (-1 if timed_out else proc.returncode), "\n".join(tail)
+
+
+class AgentWatch:
+    """What each running attempt is doing, read live from the agent's own stream.
+
+    Harbor mounts ``trials/<trial>/agent`` into the container and pi tees its JSONL event stream to
+    ``pi.txt`` line by line, so the host can follow it while the attempt runs. Only a short, redacted
+    summary leaves here: the tool, a target (a command's first line, a file path) and a step count.
+    For sealed runs the target is dropped: the tool name and count say nothing about the task.
+    """
+
+    def __init__(self, trials: Path, *, sealed: bool) -> None:
+        self.trials, self.sealed = trials, sealed
+        self.live: dict[str, dict[str, Any]] = {}  # trial dir name -> {id, task, stage, offset, steps, last}
+
+    def track(self, record: dict[str, Any]) -> None:
+        name = record.get("name")
+        if not isinstance(name, str) or "/" in name or name.startswith("."):
+            return
+        state = self.live.setdefault(name, {"id": record.get("id"), "task": record.get("task"), "offset": 0, "steps": 0, "last": None})
+        state["stage"] = record.get("event")
+        if record.get("event") in ("end", "cancel"):
+            self.live.pop(name, None)
+
+    def poll(self, secrets_: list[str] = ()) -> list[dict[str, Any]]:
+        out = []
+        for name, st in list(self.live.items()):
+            summary = self._read(name, st, secrets_)
+            if summary and summary != st["last"]:
+                st["last"] = summary
+                out.append({"event": "activity", "id": st["id"], "task": st["task"], "at": time.time(), **summary})
+        return out
+
+    def _read(self, name: str, st: dict[str, Any], secrets_: list[str]) -> dict[str, Any] | None:
+        agent = self.trials / name / "agent"
+        if st.get("stage") in ("start", "environment-start"):
+            # Between the container starting and the agent's first step Harbor installs the agent.
+            setup = agent / "setup"
+            return {"tool": "setup"} if setup.is_dir() and any(setup.iterdir()) else None
+        path = agent / "pi.txt"
+        try:
+            with path.open("rb") as f:
+                f.seek(st["offset"])
+                chunk = f.read(1 << 20)
+        except OSError:
+            return None
+        end = chunk.rfind(b"\n")
+        if end < 0:
+            return st["last"]
+        st["offset"] += end + 1
+        summary = st["last"]
+        for raw in chunk[:end].splitlines():
+            try:
+                e = json.loads(raw)
+            except ValueError:
+                continue
+            kind = e.get("type")
+            if kind == "tool_execution_start":
+                st["steps"] += 1
+                summary = {"tool": str(e.get("toolName") or "tool")[:32], "detail": None if self.sealed else _target(e, secrets_), "steps": st["steps"]}
+            elif kind == "message_start" and (e.get("message") or {}).get("role") == "assistant":
+                summary = {"tool": "thinking", "detail": None, "steps": st["steps"]}
+            elif kind in ("agent_end", "agent_settled"):
+                summary = {"tool": "done", "detail": None, "steps": st["steps"]}
+        return summary
+
+
+def _target(e: dict[str, Any], secrets_: list[str]) -> str | None:
+    """The one thing a tool call is about, short: a command's first line, or a file path inside /app."""
+    args = e.get("args") if isinstance(e.get("args"), dict) else {}
+    raw = args.get("command") or args.get("path") or args.get("file_path") or args.get("pattern")
+    if not isinstance(raw, str) or not raw.strip():
+        return None
+    text = raw.strip().splitlines()[0].replace("/app/", "").replace(" /app", " .")
+    for secret in secrets_:
+        text = text.replace(secret, "[redacted]")
+    text = re.sub(r"(?i)(authorization[:=]\s*(?:bearer\s+)?|bearer\s+|api[_-]?key[=:]\s*)\S+", r"\1[redacted]", text)
+    return text[:90]
 
 
 def _stream_command(command: list[str]) -> list[str]:

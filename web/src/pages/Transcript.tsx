@@ -1,25 +1,24 @@
+import { ActivityCard } from "./ActivityCard";
 import { ExperimentCard } from "./Experiment";
 import { useState } from "react";
-import { api, Job, Message, Part } from "../api";
-import { go } from "../App";
-import { dur, Icon, Markdown, money, pct, Progress, toastError, useNow } from "../ui";
-import { Curve } from "./Board";
+import { Job, Message, Part } from "../api";
+import { dur, Icon, Markdown, money, Monkey } from "../ui";
 import { ArtifactInline, artifactIdOf } from "./Artifacts";
-import { useJobTail } from "./JobPhase";
-import { aboutJob, Counters, JobFeed, PhaseTrack, stationLabel, unstamp, whereLabel } from "./LoopLive";
 
 // The conversation as it reads: messages, the steps the agent took (folded once done), its jobs.
 
 export function MessageView({ m, jobById, live = false }: { m: Message; jobById: Record<string, Job>; live?: boolean }) {
   const text = (ps: Part[]) => ps.filter((p) => p.type === "text").map((p) => p.text || "").join("\n");
-  if (m.role === "user") return <div className="msg-user">{text(m.parts)}</div>;
+  if (m.role === "user") return <div className="msg-user" aria-label="You wrote"><div>{text(m.parts)}</div></div>;
   if (m.role === "synthetic") {
     return <SynthLine text={text(m.parts)} />;
   }
   if (m.role === "compaction") return <div className="msg-synth">Earlier messages were summarised to save context.</div>;
   const took = m.time?.completed && m.time?.created ? m.time.completed - m.time.created : null;
+  const words = text(m.parts).trim();
   return (
     <div className="msg-ai">
+      <span className="msg-avatar" aria-hidden="true"><Monkey size={20} mood={live ? "working" : "idle"} /></span>
       {groupSteps(m.parts).map((g) => {
         if (Array.isArray(g)) return <Steps key={g[0].id} parts={g} />;
         const p = g;
@@ -47,6 +46,7 @@ export function MessageView({ m, jobById, live = false }: { m: Message; jobById:
           {m.cost ? <span>{money(m.cost)}{m.billing === "subscription" ? " (plan)" : ""}</span> : null}
           {m.finish === "interrupted" && <span className="badge warn">interrupted</span>}
           {m.error && m.finish !== "interrupted" && <span className="err">{m.error}</span>}
+          {words && <CopyButton text={words} />}
         </div>
       )}
     </div>
@@ -84,7 +84,8 @@ function Steps({ parts }: { parts: Part[] }) {
     return (
       <div className="steps">
         <button type="button" className="steps-line" onClick={() => setOpen(false)} aria-expanded>
-          <span className="steps-caret">▾</span> {parts.length} step{parts.length > 1 ? "s" : ""}</button>
+          <span className="row-icon"><Icon name="terminal" /></span><span className="row-label">{parts.length} step{parts.length > 1 ? "s" : ""}</span>
+          <span className="steps-caret open">›</span></button>
         <div className="steps-list">{parts.map((p) => <ToolView key={p.id} tool={p.tool!} />)}</div>
       </div>
     );
@@ -92,29 +93,25 @@ function Steps({ parts }: { parts: Part[] }) {
   return (
     <div className="steps">
       <button type="button" className="steps-line" onClick={() => setOpen(true)} aria-expanded={false}>
-        <span className="steps-caret">▸</span>
-        <span>{names.join(", ")}</span>
-        <span className="faint">({parts.length} step{parts.length > 1 ? "s" : ""})</span>
+        <span className="row-icon"><Icon name="terminal" /></span><span className="row-label">{parts.length} step{parts.length > 1 ? "s" : ""}</span>
+        <span className="steps-caret">›</span><span className="steps-description">{names.join(" · ")}</span>
       </button>
     </div>
   );
 }
 
-/** The assistant's words, with a small copy control that sits under the text so links in it still work. */
+/** The assistant's words. */
 function Answer({ text }: { text: string }) {
+  if (!text.trim()) return null;
+  return <div className="msg-answer"><Markdown text={text} /></div>;
+}
+
+function CopyButton({ text }: { text: string }) {
   const [copied, setCopied] = useState(false);
-  const body = text.trim();
-  if (!body) return null;
-  return (
-    <div className="msg-answer">
-      <Markdown text={text} />
-      <button type="button" className="msg-copy" aria-label="Copy answer" onClick={() => {
-        const done = () => { setCopied(true); window.setTimeout(() => setCopied(false), 1500); };
-        const clip = navigator.clipboard;
-        if (clip?.writeText) clip.writeText(body).then(done).catch(() => {});
-      }}>{copied ? "Copied" : "Copy"}</button>
-    </div>
-  );
+  return <button type="button" className="msg-copy" aria-label="Copy the reply" onClick={() => {
+    const clip = navigator.clipboard;
+    if (clip?.writeText) clip.writeText(text).then(() => { setCopied(true); window.setTimeout(() => setCopied(false), 1500); }).catch(() => {});
+  }}>{copied ? "Copied" : "Copy"}</button>;
 }
 
 /** The plain words for a routine step, as the person would say what happened. */
@@ -122,21 +119,37 @@ const STEP_WORDS: Record<string, string> = {
   skill: "read a playbook", status: "checked the project", students: "checked which models fit",
   traces_scan: "looked for your traces", traces: "read the traces", moments: "read what went wrong",
   themes_set: "named what went wrong", tasks_list: "listed the tasks", backends: "checked where to train",
-  train_estimate: "priced the run", read: "read a file", grep: "searched files", glob: "listed files",
+  shell: "Ran commands", bash: "Ran commands", read: "Read files",
+  train_estimate: "priced the run", grep: "searched files", glob: "listed files",
   datasets: "listed datasets", evals: "listed evals", artifacts: "listed pages", artifact_show: "opened a page",
 };
 
-/** A note from the harness (a job ended): one line, the rest on click. */
+/** A note from the harness, not from a person: a job ended, or a reminder to carry on with the plan.
+ *  One quiet divider line in plain words; the original text on click. */
 function SynthLine({ text: t }: { text: string }) {
   const [open, setOpen] = useState(false);
-  const [first, ...rest] = t.split("\n");
-  const head = first.replace(/\s*job_[A-Za-z0-9]+\s*/g, " ").replace(/\(\w+: /, "(").trim();
+  const note = harnessNote(t);
   return (
-    <div className={`msg-synth ${rest.length ? "click" : ""}`} onClick={() => rest.length && setOpen(!open)}>
-      <span>{head}</span>{rest.length > 0 && !open && <span className="link-ish"> Show details</span>}
-      {open && <div className="synth-more">{rest.join("\n")}</div>}
+    <div className={`msg-synth ${open ? "open" : ""}`}>
+      <button type="button" className="synth-line" onClick={() => setOpen(!open)} aria-expanded={open}>
+        <span className={`synth-icon ${note.tone}`}><Icon name={note.icon} /></span><span>{note.text}</span>
+      </button>
+      {open && <div className="synth-more">{t}</div>}
     </div>
   );
+}
+
+function harnessNote(t: string): { icon: string; text: string; tone: string } {
+  if (t.startsWith("The plan was approved and has steps left")) return { icon: "activity", text: "Reminded the agent to keep going with the plan", tone: "" };
+  const job = t.match(/^Job \S+ \((\w+): ([^)]*)\) (\w+)\./);
+  if (job) {
+    const [, , title, state] = job;
+    const m = t.match(/Measured outcome: (\d+)\/(\d+) graded attempts passed; (\d+) ungraded/);
+    const result = m ? (+m[2] ? ` · ${m[1]} of ${m[2]} passed` : +m[3] ? ` · ${m[3]} without a verdict` : "") : "";
+    const word = state === "succeeded" ? "finished" : state;
+    return { icon: state === "failed" ? "x" : state === "succeeded" ? "check" : "activity", text: `${title} ${word}${result}`, tone: state === "failed" ? "bad" : state === "succeeded" ? "good" : "" };
+  }
+  return { icon: "activity", text: t.split("\n")[0].slice(0, 140), tone: "" };
 }
 
 function ProposalLine({ tool }: { tool: NonNullable<Part["tool"]> }) {
@@ -165,7 +178,7 @@ function thoughtLabel(time: Part["time"] | undefined, live: boolean): string {
 function Reasoning({ text, time, live }: { text: string; time?: Part["time"]; live: boolean }) {
   return (
     <details className="reasoning">
-      <summary>{thoughtLabel(time, live)}</summary>
+      <summary><span className={`row-icon ${live ? "live" : ""}`}><Icon name="thought" /></span><span className="row-label">{thoughtLabel(time, live)}</span><span className="disclosure-caret">›</span></summary>
       <div className="reasoning-body">{text.trim()}</div>
     </details>
   );
@@ -200,11 +213,11 @@ function ToolView({ tool }: { tool: NonNullable<Part["tool"]> }) {
   return (
     <div className="tool">
       <button type="button" className="tool-head" aria-expanded={open} onClick={() => setOpen(!open)}>
-        <span className={`tool-icon ${tool.state === "completed" ? "ok" : tool.state === "error" && !held && !redirected ? "bad" : ""}`}>
-          {running ? <span className="spinner" /> : held || redirected ? null : <Icon name={tool.state === "error" ? "x" : "check"} />}
-        </span>
+        <span className={`row-icon ${running ? "live" : ""}`}><Icon name={["read", "write", "edit", "glob", "grep"].includes(tool.name) ? "file" : "terminal"} /></span>
         <span className="name">{TOOL_LABELS[tool.name] || tool.name.replace(/_/g, " ")}</span>
+        <span className={`disclosure-caret ${open ? "open" : ""}`}>›</span>
         <span className="sum">{summary(tool)}</span>
+        {running && <span className="spinner" />}
         {took !== null && <span className="t">{dur(took)}</span>}
       </button>
       {open && (
@@ -235,70 +248,9 @@ function JobToolDetails({ tool }: { tool: NonNullable<Part["tool"]> }) {
 
 /** A job as a card in the conversation: what it is in plain words, where it is (a phase track for model jobs,
  *  live counts for local ones), what it has cost, and the newest line it wrote. The raw log is one click away. */
-export function JobCard({ job, lines }: { job: Job; lines?: string[] }) {
-  return ["sample", "eval"].includes(job.kind) ? <ExperimentCard job={job} compact /> : <OtherJobCard job={job} lines={lines} />;
+export function JobCard({ job }: { job: Job; lines?: string[] }) {
+  return ["sample", "eval"].includes(job.kind) ? <ExperimentCard job={job} compact /> : <ActivityCard job={job} compact />;
 }
-
-function OtherJobCard({ job, lines }: { job: Job; lines?: string[] }) {
-  const running = job.state === "running";
-  const tail = useJobTail(job, (running || job.state === "failed") && lines === undefined);
-  const shown = lines ?? tail.lines;
-  const now = useNow(running);
-  const about = aboutJob(job);
-  const station = stationLabel(about.station);
-  const started = job.time?.started || job.time?.created;
-  const elapsed = started ? Math.max(0, Math.round((running ? now : job.time?.ended || now) - started)) : null;
-  const cancelling = running && job.detail === "cancelling";
-  const last = [...shown].reverse().map(unstamp).find((l) => l.trim())
-    ?.replace(/\s*\(\d+s so far\)/, "").replace(/^\[\d+\s*\/\s*\d+\]\s*/, "").replace(/ #\d+:/, ":");
-  const spent = job.cost_usd ? `${job.cost_source === "modal" ? "" : "≈"}${money(job.cost_usd)}` : null;
-  const state = cancelling ? "Stopping" : running ? "Running" : job.state === "succeeded" ? "Completed" : job.state;
-  return (
-    <section className={`jc jc-${job.state}${cancelling ? " jc-stopping" : ""}`}>
-      <header className="jc-head">
-        <span className="jc-dot" aria-hidden />
-        <div className="jc-name">
-          <b>{job.title}</b>
-          <span>{station || `Runs on ${whereLabel(about.where)}`}</span>
-        </div>
-        <div className="jc-meta">
-          <span className="jc-state">{state}</span>
-          {elapsed != null && <span>{dur(elapsed)}</span>}
-          <span className={`jc-cost ${about.cost === "free" ? "jc-free" : ""}`}>
-            {about.cost === "free" ? "free" : spent ? `${spent}${job.estimate_usd ? ` of ~${money(job.estimate_usd)}` : " so far"}` : job.estimate_usd ? `~${money(job.estimate_usd)}` : ""}
-          </span>
-        </div>
-      </header>
-      <PhaseTrack job={job} lines={shown} />
-      {job.counts && <Counters c={job.counts} />}
-      {running && !phasesKnown(job) && !job.counts && job.progress != null && <Progress value={job.progress} />}
-      {job.kind === "train" && (job.reward_curve?.length ?? 0) > 1 ? (
-        <div className="curve-l"><span className="faint small">reward {job.reward != null ? pct(job.reward) : ""}</span>
-          <Curve run={{ ...(job as any), curve: job.reward_curve }} height={56} /></div>
-      ) : job.kind === "train" && (job.curve?.length ?? 0) > 1 && <Curve run={{ ...(job as any), curve: job.curve }} height={56} />}
-      {job.counts ? (running && lines === undefined && <JobFeed job={job} lines={shown} peek={4} />)
-        : running && last && !/waiting for the model to answer/i.test(last) && <p className="jc-last">{last}</p>}
-      {job.kind === "train" && job.state === "succeeded" && <p className="small muted">Output generated{job.version ? `: ${job.version}` : ""}. Model improvement requires held-out evaluation.</p>}
-      {job.error && job.state !== "succeeded" && <p className="jc-err">{job.error.slice(0, 400)}</p>}
-      <footer className="jc-foot">
-        {shown.length > 0 && lines === undefined && (
-          <details className="jc-log">
-            <summary>Show the log ({shown.length} line{shown.length === 1 ? "" : "s"})</summary>
-            <pre>{shown.join("\n")}</pre>
-          </details>
-        )}
-        <span className="grow" />
-        <button className="jc-btn" onClick={() => go("jobs", job.id)}>Open job</button>
-        {running && !cancelling && (
-          <button className="jc-btn jc-cancel" onClick={() => api.post(`/api/job/${job.id}/cancel`).catch(toastError)}>Cancel</button>
-        )}
-      </footer>
-    </section>
-  );
-}
-
-const phasesKnown = (job: Job) => ["sample", "eval", "train"].includes(job.kind);
-
 
 /** The plan check said no (no plan yet, not approved, or the step was dropped): not a failure, nothing ran. */
 function heldForPlan(error?: string) {

@@ -119,12 +119,21 @@ export type Session = {
 export type ExperimentAttempt = {
   id: string; task: string; attempt: number; stage: string; since: number;
   outcome: string; reason?: string;
+  /** Lifecycle step in words: "starting Docker", "model working", "running the tests". */
+  phase?: string;
+  /** What the model is doing right now, read live from the agent's own stream. No detail on sealed runs. */
+  doing?: { tool: string; detail?: string | null; steps?: number | null; at: number };
 };
 export type Experiment = {
   version: number; revision: number; sealed: boolean; expected: number;
   started: number; ended?: number; last_activity: number; heartbeat: number; attempts: ExperimentAttempt[];
 };
 export type Job = {
+  pid?: number;
+  model?: string;
+  provider?: string;
+  workdir?: string;
+  moved_at?: number;
   id: string;
   session_id?: string;
   kind: string;
