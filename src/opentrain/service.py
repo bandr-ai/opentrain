@@ -67,6 +67,11 @@ def _smoke_cut(data: Path, kw: dict[str, Any]) -> tuple[Path, dict[str, Any]]:
     return out, {**kw, "epochs": 1}
 
 
+def _same_data(a: Any, b: Any) -> bool:
+    """Two launches trained on the same examples (their frozen training sets hash the same)."""
+    return bool(a and b and a.get("data_sha256") and a.get("data_sha256") == b.get("data_sha256"))
+
+
 def _edited(att: Any) -> bool:
     """An attempt made in a container keeps its trajectory, not a diff: did it write or edit anything?"""
     return any(c.get("function", {}).get("name") in ("edit", "write", "edit_file", "write_file")
@@ -288,6 +293,16 @@ class RunService:
             data, kw = _smoke_cut(data, kw)
             name += "-smoke"
         spec = TrainSpec(base_model=self.tf.base_model, data=data, name=name, **kw)
+        resumed = None if smoke else self._resume_from(spec, snapshot)  # a smoke run always starts fresh
+        if resumed:
+            from dataclasses import replace
+
+            spec = replace(spec, extra={**spec.extra, "resume_from": resumed})
+        from .backends.caps import fits
+
+        too_long = fits(self.tf.trainer, spec)
+        if too_long:
+            raise ToolError(too_long)
         try:
             est = backend.estimate(spec)
         except (ValueError, RuntimeError) as exc:
@@ -306,7 +321,32 @@ class RunService:
         self.run.add("job", job_id=job_id, backend=self.tf.trainer, framework=framework_of(spec, self.tf.trainer),
                      state="launched", estimate_usd=est,
                      reservation=rid, spec={k: str(v) for k, v in asdict(spec).items()}, data_snapshot=snapshot)
-        return {"job_id": job_id, "estimate_usd": est, **({"smoke": True} if smoke else {})}
+        return {"job_id": job_id, "estimate_usd": est, **({"smoke": True} if smoke else {}),
+                **({"resumes": resumed} if resumed else {})}
+
+    def _resume_from(self, spec: TrainSpec, snapshot: Any) -> str | None:
+        """The job this launch goes on from: one named in ``extra.resume_from``, else this run's latest
+        training job on the same trainer, base model, method and data when it ended without finishing
+        (failed, cancelled) and left a save. A finished run is never resumed: training again is a new run."""
+        if spec.extra.get("resume_from"):
+            return str(spec.extra["resume_from"])
+        from .backends import JobStore
+
+        jobs = [e["data"] for e in self.run.events() if e["kind"] == "job" and e["data"].get("state") == "launched"]
+        for prev in reversed(jobs):
+            if prev.get("backend") != self.tf.trainer:
+                continue
+            p = prev.get("spec") or {}
+            same = (p.get("base_model") == spec.base_model and p.get("method") == spec.method
+                    and str(p.get("lora_rank")) == str(spec.lora_rank) and _same_data(prev.get("data_snapshot"), snapshot))
+            try:
+                rec = JobStore(self.state).load(prev["job_id"])
+            except (OSError, ValueError, KeyError):
+                return None
+            if same and rec.get("state") in ("failed", "cancelled") and rec.get("resume"):
+                return prev["job_id"]
+            return None  # only the latest job of this trainer is a candidate
+        return None
 
     def _job_event(self, job_id: str) -> dict[str, Any]:
         for e in self.run.events():

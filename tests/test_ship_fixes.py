@@ -169,7 +169,7 @@ def test_a_launch_that_fails_gives_the_budget_back(tmp_path, monkeypatch):
     t = RunService.__new__(RunService)  # only what t_train_launch reads
     t.state, t.ledger = tmp_path, Ledger(tmp_path, Budget(5.0, 7, "$5 a week"))
     t.tf = types.SimpleNamespace(trainer="tinker", base_model="m")
-    t.run = types.SimpleNamespace(run_id="r1", add=lambda *a, **k: None)
+    t.run = types.SimpleNamespace(run_id="r1", add=lambda *a, **k: None, events=lambda: [])
     with pytest.raises(ToolError, match="billing"):
         t.t_train_launch()
     assert t.ledger.reserved() == 0 and t.ledger.remaining() == 5.0

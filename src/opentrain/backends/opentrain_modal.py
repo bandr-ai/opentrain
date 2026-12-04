@@ -6,8 +6,11 @@ It is configured by environment variables that ``modal_backend`` sets before imp
 for serving, bakes into the image so the container defines the same function):
 
 * training (the default mode): ``OT_TRAIN_GPU`` picks the GPU. ``train`` is a generator: it yields
-  ``started``, then one ``step`` event per logged step (with the loss), then ``done`` with the
-  adapter's path on the ``opentrain`` volume, or ``error``. The caller runs it inside
+  ``started``, then one ``step`` event per logged step (with the loss), a ``checkpoint`` event per
+  resumable save (under ``/vol/adapters/<job>/checkpoints``, committed to the volume), then ``done`` with the
+  adapter's path on the ``opentrain`` volume, or ``error`` (naming the last save, if any). Near the
+  function's time limit a run saves and stops, and ``done`` says ``stopped_at_cap``; ``extra.resume_from``
+  (a job id) goes on from that job's newest save. The caller runs it inside
   ``app.run(detach=True)`` and stops the app when it is done or cancelled; if the caller loses its
   connection, the job goes on and the caller follows it through ``EventLog``.
 * serving (``OT_MODAL_MODE=serve``): one app per base model, ``opentrain-serve-<base>``, serving
@@ -38,6 +41,37 @@ ADAPTERS = "/vol/adapters"
 vol = modal.Volume.from_name(VOLUME, create_if_missing=True)
 hf = modal.Volume.from_name(HF_CACHE, create_if_missing=True)
 mounts = {"/vol": vol, "/root/.cache/huggingface": hf}
+
+# Exact versions for the training images, resolved together for Linux and Python 3.12 against the
+# transformers (and, for the RL image, vLLM) that serving uses. Unpinned packages drift between a smoke run
+# and the real one; bump these on purpose, all at once. The "started" event reports what actually loaded.
+TRAIN_PACKAGES = ("torch==2.15.0", "torchvision==0.29.2", "pillow==13.0.0", "transformers==5.8.1", "peft==0.22.0",
+                  "trl==1.19.0", "datasets==5.2.0", "accelerate==1.16.0")
+LOOP_PACKAGES = ("vllm==0.21.0", "transformers==5.8.1", "peft==0.22.0")
+
+
+def _cap(env: str, default_h: float) -> int:
+    """A function's hard time limit in seconds (Modal allows up to 24 h); ``caps`` reads the same knobs."""
+    return int(min(24 * 3600, float(os.environ.get(env) or default_h * 3600)))
+
+
+TRAIN_TIMEOUT_S = _cap("OT_TRAIN_TIMEOUT_S", 6)
+LOOP_TIMEOUT_S = _cap("OT_LOOP_TIMEOUT_S", 12)
+
+
+def _saves_of(job_id: str) -> str:
+    return f"{ADAPTERS}/{job_id}/checkpoints"
+
+
+def _kept(job_id: str) -> str:
+    """What an error should say about the job's last save, so nothing paid for is lost to it."""
+    import sys
+
+    sys.path.insert(0, "/root")
+    import checkpoints
+
+    found = checkpoints.latest(_saves_of(job_id))
+    return f" · {checkpoints.kept_note(found[0], job_id)}" if found else ""
 
 
 def _secrets() -> list[modal.Secret]:
@@ -85,22 +119,27 @@ if MODE == "train":
     train_image = (
         modal.Image.debian_slim(python_version="3.12")
         # torchvision and pillow: vision-language bases (Qwen3.5, Gemma 3) load an image processor
-        .uv_pip_install("torch", "torchvision", "pillow", "transformers==5.8.1", "peft", "trl", "datasets",
-                        "accelerate")
+        .uv_pip_install(*TRAIN_PACKAGES)
         .env({"HF_XET_HIGH_PERFORMANCE": "1"})
         .add_local_file(os.path.join(os.path.dirname(os.path.abspath(__file__)), "gpu_train.py"),
                         "/root/gpu_train.py")
         .add_local_file(os.path.join(os.path.dirname(os.path.abspath(__file__)), "algorithm.py"),
                         "/root/algorithm.py")
+        .add_local_file(os.path.join(os.path.dirname(os.path.abspath(__file__)), "checkpoints.py"),
+                        "/root/checkpoints.py")
     )
 
-    @app.function(image=train_image, gpu=gpus("OT_TRAIN_GPU", "L40S"), timeout=6 * 3600,
+    @app.function(image=train_image, gpu=gpus("OT_TRAIN_GPU", "L40S"), timeout=TRAIN_TIMEOUT_S,
                   volumes=mounts, secrets=_secrets())
     def train(job_id: str, spec: dict, rows: list[dict]):
         import queue
+        import sys
         import threading
         import time
         from importlib.metadata import version as pkg_version
+
+        sys.path.insert(0, "/root")
+        import checkpoints
 
         events: queue.Queue = queue.Queue()
         t0 = time.time()
@@ -119,14 +158,29 @@ if MODE == "train":
 
                 data = Dataset.from_list(rows, on_mixed_types="use_json")
                 extra = spec.get("extra") or {}
+                every = checkpoints.plan(extra)
+                # saves on the volume, next to where the adapter lands; the trainer keeps the newest few
                 config = SFTConfig(
-                    output_dir="/tmp/out", num_train_epochs=spec["epochs"],
+                    output_dir=_saves_of(job_id), num_train_epochs=spec["epochs"],
                     per_device_train_batch_size=int(extra.get("device_batch", 4)),
                     gradient_accumulation_steps=max(1, spec["batch_size"] // int(extra.get("device_batch", 4))),
                     learning_rate=spec["learning_rate"], lr_scheduler_type="cosine", warmup_ratio=0.05,
                     max_length=spec["max_tokens"], bf16=True, logging_steps=1, save_strategy="no",
-                    report_to="none", seed=int(extra.get("seed", 0)), gradient_checkpointing=True,
+                    save_total_limit=every["keep"], report_to="none", seed=int(extra.get("seed", 0)),
+                    gradient_checkpointing=True,
                 )
+
+                def saved(step: int) -> None:
+                    vol.commit()
+                    events.put({"event": "checkpoint", "step": step, "path": f"{_saves_of(job_id)}/checkpoint-{step}",
+                                "seconds": round(time.time() - t0, 1)})
+
+                capped: list[int] = []
+                saves = checkpoints.trainer_callback(
+                    checkpoints.Cadence(every["every_steps"], every["every_minutes"]),
+                    checkpoints.Deadline(TRAIN_TIMEOUT_S, started=t0), on_saved=saved,
+                    on_cap=lambda step: (capped.append(step),
+                                         events.put({"event": "log", "note": "near the time cap: saving and stopping"})))
                 from gpu_train import lora_targets
 
                 lora = LoraConfig(r=spec["lora_rank"], lora_alpha=2 * spec["lora_rank"], lora_dropout=0.0,
@@ -161,14 +215,22 @@ if MODE == "train":
                     tok = AutoTokenizer.from_pretrained(spec["base_model"])
                     data = Dataset.from_list([ex for r in rows for ex in trace_tokens(tok, r, spec["max_tokens"])])
                 trainer = SFTTrainer(model=spec["base_model"], args=config, train_dataset=data, peft_config=lora,
-                                     callbacks=[Report()])
-                trainer.train()
+                                     callbacks=[Report(), saves])
+                resume = checkpoints.latest(_saves_of(extra["resume_from"])) if extra.get("resume_from") else None
+                if resume:
+                    events.put({"event": "log", "note": f"resuming from the save at step {resume[0]}"})
+                trainer.train(resume_from_checkpoint=resume[1] if resume else None)
                 out = f"{ADAPTERS}/{job_id}"
                 trainer.save_model(out)
                 vol.commit()
-                events.put({"event": "done", "adapter": out, "seconds": round(time.time() - t0, 1)})
+                step = trainer.state.global_step
+                if capped:
+                    events.put({"event": "log", "note": checkpoints.cap_note(step)})
+                events.put({"event": "done", "adapter": out, "seconds": round(time.time() - t0, 1),
+                            **({"stopped_at_cap": True, "step": step} if capped else {}),
+                            **({"resumed_from": resume[0]} if resume else {})})
             except Exception as e:  # noqa: BLE001 - the caller records it
-                events.put({"event": "error", "error": f"{type(e).__name__}: {e}"})
+                events.put({"event": "error", "error": f"{type(e).__name__}: {e}{_kept(job_id)}"})
 
         threading.Thread(target=work, daemon=True).start()
         while True:
@@ -183,14 +245,15 @@ if MODE == "train":
     loop_image = (
         modal.Image.from_registry("nvidia/cuda:12.9.0-devel-ubuntu22.04", add_python="3.12")
         .entrypoint([])
-        .uv_pip_install("vllm==0.21.0", "transformers==5.8.1", "peft")
+        .uv_pip_install(*LOOP_PACKAGES)
         .env({"HF_XET_HIGH_PERFORMANCE": "1", "VLLM_ENABLE_V1_MULTIPROCESSING": "0"})
         .add_local_file(os.path.join(HERE, "gpu_train.py"), "/root/gpu_train.py")
         .add_local_file(os.path.join(HERE, "algorithm.py"), "/root/algorithm.py")
+        .add_local_file(os.path.join(HERE, "checkpoints.py"), "/root/checkpoints.py")
         .add_local_file(os.path.join(os.path.dirname(HERE), "graders.py"), "/root/graders.py")
     )
 
-    @app.function(image=loop_image, gpu=gpus("OT_LOOP_GPU", "L40S"), timeout=12 * 3600,
+    @app.function(image=loop_image, gpu=gpus("OT_LOOP_GPU", "L40S"), timeout=LOOP_TIMEOUT_S,
                   volumes=mounts, secrets=_secrets())
     def train_loop(job_id: str, spec: dict, rows: list[dict]):
         import queue
@@ -212,15 +275,19 @@ if MODE == "train":
         def work() -> None:
             try:
                 out = f"{ADAPTERS}/{job_id}"
-                summary = gpu_train.run(spec, rows, out, events.put,
-                                        gpu_train.grader_fn((spec.get("extra") or {}).get("grader")),
-                                        should_stop=keep.stop_requested)
+                extra = dict(spec.get("extra") or {})
+                if extra.get("resume_from"):  # go on from that job's newest save on the volume
+                    extra["resume_dir"] = _saves_of(extra["resume_from"])
+                summary = gpu_train.run({**spec, "extra": extra}, rows, out, events.put,
+                                        gpu_train.grader_fn(extra.get("grader")), should_stop=keep.stop_requested,
+                                        time_cap_s=LOOP_TIMEOUT_S - (time.time() - t0),
+                                        on_saved=lambda step, path: vol.commit())
                 vol.commit()
                 events.put({"event": "done", "adapter": out, **summary, "seconds": round(time.time() - t0, 1)})
             except Exception as e:  # noqa: BLE001 - the caller records it
                 import traceback
 
-                events.put({"event": "error", "error": f"{type(e).__name__}: {e}",
+                events.put({"event": "error", "error": f"{type(e).__name__}: {e}{_kept(job_id)}",
                             "trace": traceback.format_exc()[-2000:]})
 
         threading.Thread(target=work, daemon=True).start()

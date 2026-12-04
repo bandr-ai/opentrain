@@ -205,11 +205,66 @@ def lora_layers(extra: dict[str, Any]) -> dict[str, bool]:
     return {}
 
 
-def _clients(spec, log):
+class StateSaves:
+    """Resumable saves on Tinker (weights and optimizer, ``save_state``) every few steps or minutes. Tinker
+    bills stored checkpoints, so only the newest ``keep`` stay; older ones are deleted. The job record's
+    ``resume`` says where the newest is, for ``extra.resume_from`` to go on from."""
+
+    def __init__(self, store: JobStore, jid: str, training: Any, extra: dict[str, Any], service: Any = None):
+        from .checkpoints import Cadence, plan
+
+        every = plan(extra)
+        self.store, self.jid, self.training, self.service = store, jid, training, service
+        self.extra, self.keep, self.paths = extra, every["keep"], []
+        self.cadence = Cadence(every["every_steps"], every["every_minutes"])
+
+    def maybe(self, step: int) -> None:
+        if self.cadence.due(step):
+            self.save(step)
+
+    def save(self, step: int) -> str:
+        from .checkpoints import save_record, saved_note
+
+        path = self.training.save_state(name=f"{self.jid}-step{step}").result().path
+        self.paths.append(path)
+        for old in self.paths[:-self.keep]:
+            self._delete(old)
+        self.paths = self.paths[-self.keep:]
+        self.cadence.mark(step)
+        self.store.log(self.jid, f"{saved_note(step)} ({path})")
+        self.store.update(self.jid, **save_record(step, path, self.extra))
+        return path
+
+    def _delete(self, path: str) -> None:
+        try:
+            rest = (self.service or __import__("tinker").ServiceClient()).create_rest_client()
+            rest.delete_checkpoint_from_tinker_path(path).result()
+        except Exception as exc:  # noqa: BLE001 - an old save left behind costs storage, never the run
+            self.store.log(self.jid, f"could not delete the old save {path} ({type(exc).__name__}); it stays billed "
+                                     "for storage until removed in the Tinker console")
+
+
+def resume_point(store: JobStore, extra: dict[str, Any]) -> tuple[int, str] | None:
+    """The newest save of ``extra.resume_from`` (a job id), as (step, tinker path), if there is one."""
+    job_id = extra.get("resume_from")
+    if not job_id:
+        return None
+    try:
+        r = store.load(job_id).get("resume") or {}
+    except (OSError, ValueError, KeyError):
+        return None
+    return (int(r["step"]), r["path"]) if r.get("path") else None
+
+
+def _clients(spec, log, resume: str | None = None):
     import tinker
 
     service = tinker.ServiceClient()
     layers = lora_layers(spec.extra)
+    if resume:  # go on from a save: its weights and its optimizer
+        training = service.create_training_client_from_state_with_optimizer(resume).result()
+        log(f"training client ready: {spec.base_model}, from the save {resume}")
+        return service, training
     training = service.create_lora_training_client(base_model=spec.base_model, rank=spec.lora_rank,
                                                    **layers).result()
     log(f"training client ready: {spec.base_model}, LoRA rank {spec.lora_rank}"
@@ -241,7 +296,13 @@ def run_sft(store: JobStore, job: dict[str, Any]) -> None:
     def log(line: str) -> None:
         store.log(jid, line)
 
-    _, training = _clients(spec, log)
+    point = resume_point(store, spec.extra)
+    service, training = _clients(spec, log, point[1] if point else None)
+    saves = StateSaves(store, jid, training, spec.extra, service)
+    start = point[0] if point else 0
+    if point:
+        saves.cadence.mark(start)
+        log(f"resuming from the save at step {start}: those steps are not trained again")
     rows = read_examples(spec.data)
     if tml_model(spec.base_model):  # Tinker has no tokenizer for these: get_tokenizer() raises
         tokenizer, build = None, _tml_datums
@@ -270,6 +331,9 @@ def run_sft(store: JobStore, job: dict[str, Any]) -> None:
         order = list(datums)
         rng.shuffle(order)
         for b in range(steps_per_epoch):
+            if step < start:  # the same seed gives the same order: a resumed run skips what it already trained
+                step += 1
+                continue
             if store.cancel_requested(jid):
                 cost = round(tokens_done * price / 1e6, 4)
                 log(f"cancelled at step {step}/{total}")
@@ -289,6 +353,8 @@ def run_sft(store: JobStore, job: dict[str, Any]) -> None:
             store.update(jid, progress=round(step / total, 4), cost_usd=cost, tokens=tokens_done,
                          loss=loss, detail=f"step {step}/{total}; ~${cost} from {tokens_done} tokens "
                                            f"x ${price}/Mtok (estimate; Tinker billing is authoritative)")
+            if step < total:
+                saves.maybe(step)
 
     cost = round(tokens_done * price / 1e6, 4)
     _finish(store, jid, training, cost, f"done: {total} steps, {tokens_done} tokens, ~${cost} (estimate; Tinker "
@@ -396,6 +462,8 @@ class TinkerPolicy:
         self.teacher: Any = None
         self.teacher_id: str | None = None
         self._lp: dict[tuple, list[float]] = {}
+        self.saves: StateSaves | None = None  # set by run_loop: resumable saves every few steps
+        self.done = 0  # optimizer steps taken (a resumed run starts at its save's step)
         self.sampler = training.save_weights_and_get_sampling_client().result()
 
     # -- sampling
@@ -484,6 +552,9 @@ class TinkerPolicy:
         opt.result()
         self.sampler = self.training.save_weights_and_get_sampling_client().result()  # sample the new weights
         self._lp.clear()
+        self.done += 1
+        if self.saves:
+            self.saves.maybe(self.done)
         return float(loss or 0.0)
 
 
@@ -521,12 +592,20 @@ def run_loop(store: JobStore, job: dict[str, Any]) -> None:
     if grade is None and spec.method in ("rejection", "rl"):
         raise RuntimeError(f"{spec.method} needs a grader that runs in the loop (exact, contains, regex, json, number, "
                            "python)")
-    service, training = _clients(spec, log)
+    point = resume_point(store, spec.extra)
+    service, training = _clients(spec, log, point[1] if point else None)
     tokenizer = None if tml_model(spec.base_model) else training.get_tokenizer()
     prompter = Prompter(spec.base_model, tokenizer, spec, log)
     items = loop_items(read_examples(spec.data), prompter, spec.method)
     log(f"{len(items)} prompts; {spec.method}")
     pol = TinkerPolicy(service, training, spec, prompter, lambda: store.cancel_requested(jid), log)
+    pol.saves = StateSaves(store, jid, training, spec.extra, service)
+    if point:
+        pol.done = point[0]
+        pol.saves.cadence.mark(point[0])
+        if spec.method in ("rl", "opd"):  # the steps already taken are not taken again
+            pol.s["steps"] = max(0, int(pol.s["steps"]) - point[0])
+        log(f"resuming from the save at step {point[0]}")
 
     def cost() -> float:
         u = pol.usage

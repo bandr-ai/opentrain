@@ -31,6 +31,7 @@ KINDS = (
     "job",           # a training job: id, backend, state
     "checkpoint",    # resulting weights
     "eval",          # pass/fail and time per held-out task
+    "attempt",       # one sampled attempt on a training task (sample_harbor)
     "gate",          # promoted or not, and why
     "note",          # anything the engine wants the next run to know
     "closed",
