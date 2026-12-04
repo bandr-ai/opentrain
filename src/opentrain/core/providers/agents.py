@@ -12,8 +12,9 @@ import json
 import shutil
 import subprocess
 import time
+from collections.abc import Callable
 from dataclasses import dataclass
-from typing import Any, Callable
+from typing import Any
 
 from ..llm import Model
 
@@ -70,7 +71,7 @@ def models_for(spec: AgentSpec, *, refresh: bool = False) -> list[Model]:
         try:
             live = spec.list_models(exe)
             _live[spec.id] = (now + (LIVE_TTL if live else FAILED_TTL), live)
-        except Exception:  # a CLI that cannot list is not an error: the static list stands
+        except (OSError, subprocess.SubprocessError, RuntimeError, ValueError):  # no listing is not an error: the static list stands
             live = []
             _live[spec.id] = (now + FAILED_TTL, live)
     have = {m.id for m in static}

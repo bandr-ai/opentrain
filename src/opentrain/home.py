@@ -228,3 +228,34 @@ else:
 
     def _unlock(f: Any) -> None:
         fcntl.flock(f.fileno(), fcntl.LOCK_UN)
+
+
+def pick_folder() -> str | None | bool:
+    """Ask the system's own folder dialog (Finder, Explorer, GTK/KDE) for a folder: the path, None if the person
+    cancelled, False if this machine has no dialog to show (a server with no screen)."""
+    import shutil
+    import subprocess
+    import sys
+
+    if sys.platform == "darwin":
+        argv = ["osascript", "-e", 'POSIX path of (choose folder with prompt "Open a folder as a project")']
+    elif sys.platform == "win32":
+        ps = ("Add-Type -AssemblyName System.Windows.Forms; $d = New-Object System.Windows.Forms.FolderBrowserDialog; "
+              "$d.Description = 'Open a folder as a project'; if ($d.ShowDialog() -eq 'OK') { $d.SelectedPath }")
+        argv = ["powershell", "-NoProfile", "-STA", "-Command", ps]
+    elif shutil.which("zenity"):
+        argv = ["zenity", "--file-selection", "--directory", "--title=Open a folder as a project"]
+    elif shutil.which("kdialog"):
+        argv = ["kdialog", "--getexistingdirectory", os.path.expanduser("~")]
+    else:
+        return False
+    if shutil.which(argv[0]) is None:
+        return False
+    try:
+        out = subprocess.run(argv, capture_output=True, text=True, timeout=600, stdin=subprocess.DEVNULL)
+    except (OSError, subprocess.SubprocessError):
+        return False
+    path = out.stdout.strip()
+    if out.returncode != 0 or not path:
+        return None  # cancelled (osascript exits 1 with "User canceled")
+    return path.rstrip("/\\") if len(path) > 1 else path
