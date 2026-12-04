@@ -279,7 +279,10 @@ class RunService:
         except Exception as exc:  # noqa: BLE001 - nothing started: give the reserved budget back, then report
             self.ledger.release(rid)  # nothing started: the reserved budget is free again
             raise ToolError(f"could not start training: {exc}") from None
-        self.run.add("job", job_id=job_id, backend=self.tf.trainer, state="launched", estimate_usd=est,
+        from .frameworks import framework_of
+
+        self.run.add("job", job_id=job_id, backend=self.tf.trainer, framework=framework_of(spec, self.tf.trainer),
+                     state="launched", estimate_usd=est,
                      reservation=rid, spec={k: str(v) for k, v in asdict(spec).items()}, data_snapshot=snapshot)
         return {"job_id": job_id, "estimate_usd": est}
 

@@ -41,7 +41,7 @@ from typing import Any
 
 from ..models import serve_context, vllm_tool_args
 from ..plugs import Endpoint, JobStatus, TrainSpec
-from . import JobStore, missing_modules, spec_from_dict, spec_to_dict, worker_main
+from . import JobStore, check, missing_modules, spec_from_dict, spec_to_dict, worker_main
 
 APP_FILE = Path(__file__).with_name("opentrain_modal.py")
 KEY_ENV = "OPENTRAIN_MODAL_KEY"
@@ -195,6 +195,7 @@ class ModalBackend:
 
     def estimate(self, spec: TrainSpec) -> float:
         """GPU seconds at list price, padded 20-30%: see ``gpu_seconds``. The job reports the real cost."""
+        check("modal", spec)
         rows = _rows(spec.data)
         # Modal may run it on any GPU in the list: price the dearest, so the budget's hold covers the run
         gpu = spec.extra.get("gpu") or loop_gpu(spec.base_model, spec.method, spec.extra.get("teacher"))
@@ -202,6 +203,7 @@ class ModalBackend:
         return round(gpu_seconds(spec, rows) * rate(gpu) * pad, 4)
 
     def launch(self, spec: TrainSpec) -> str:
+        check("modal", spec)
         ok, why = self.available()
         if not ok:
             raise RuntimeError(f"modal backend unavailable: {why}")

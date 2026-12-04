@@ -41,7 +41,7 @@ from pathlib import Path
 from typing import Any
 
 from ..plugs import JobStatus, TrainSpec
-from . import JobStore, missing_modules, only_methods
+from . import JobStore, check, missing_modules
 
 WORKER = "opentrain.backends.tinker_worker"
 
@@ -252,7 +252,7 @@ class TinkerBackend:
         return True, "ready (tinker SDK, tinker-cookbook renderers, key from TINKER_API_KEY)"
 
     def estimate(self, spec: TrainSpec) -> float:
-        only_methods("tinker", spec)
+        check("tinker", spec)
         price = price_per_mtok(spec)
         tokens = 0
         for line in Path(spec.data).read_text().splitlines():
@@ -261,6 +261,7 @@ class TinkerBackend:
         return round(tokens * spec.epochs * price / 1e6, 6)
 
     def launch(self, spec: TrainSpec) -> str:
+        check("tinker", spec)
         ok, why = self.available()
         if not ok:
             raise RuntimeError(f"tinker backend unavailable: {why}")

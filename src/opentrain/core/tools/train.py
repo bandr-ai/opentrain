@@ -227,9 +227,28 @@ def trainer_set(ctx: ToolContext, trainer: str | None = None, base_model: str | 
 
 
 def backends(ctx: ToolContext) -> Any:
+    """Each trainer: whether it can run here, what its loop runs (methods, the recipe settings it applies
+    per method, agent traces), and whether the model catalog lists the Trainfile's base model for it."""
+    from ... import trainfile
     from ...backends import list_backends
+    from ...frameworks import NATIVE, capabilities
+    from ...models import get as model
 
-    return [{"name": n, "available": ok, "detail": why} for n, ok, why in list_backends(ctx.project.state)]
+    try:  # read the Trainfile directly: listing trainers must not open a run
+        base = trainfile.for_project(ctx.project.directory).base_model
+    except Exception:  # noqa: BLE001 - no Trainfile yet: list the trainers without the model column
+        base = None
+    m = model(base) if base else None
+    out = []
+    for n, ok, why in list_backends(ctx.project.state):
+        cap = capabilities(NATIVE[n], n) if n in NATIVE else None
+        row: dict[str, Any] = {"name": n, "available": ok, "detail": why}
+        if cap:
+            row["runs"] = cap.public()
+        if m:
+            row["trains_base_model"] = n in m.trainers
+        out.append(row)
+    return out
 
 
 def record_query(ctx: ToolContext, run_id: str | None = None, last: int = 5) -> Any:
@@ -506,6 +525,7 @@ def train_estimate(ctx: ToolContext, epochs: int | None = None, lora_rank: int |
                    method: str | None = None, extra: dict[str, Any] | None = None) -> Any:
     from ...backends import get_backend
     from ...budget import Ledger
+    from ...frameworks import NATIVE, capabilities
     from ...plugs import TrainSpec
 
     srv = _server(ctx)
@@ -526,6 +546,8 @@ def train_estimate(ctx: ToolContext, epochs: int | None = None, lora_rank: int |
                                 "extra": extra}.items() if v is not None}
         out["estimate_usd"] = round(backend.estimate(TrainSpec(base_model=tf.base_model, data=data, name="estimate",
                                                                **kw)), 2)
+    if tf.trainer in NATIVE:  # what this trainer's loop runs, so a refused method or setting is no surprise
+        out["trainer_runs"] = capabilities(NATIVE[tf.trainer], tf.trainer).public()
     elif not examples:
         out["note"] = "no training set yet: sample_run, then data_build"
     return out
@@ -563,7 +585,8 @@ async def job_start(ctx: ToolContext, epochs: int | None = None, lora_rank: int 
     from ..recipes import used
 
     used(ctx.project, ctx.session_id, "training", {
-        "method": method or "sft", "base_model": est["base_model"], "trainer": est["trainer"], "epochs": epochs,
+        "method": method or "sft", "base_model": est["base_model"], "trainer": est["trainer"],
+        "framework": (est.get("trainer_runs") or {}).get("framework"), "epochs": epochs,
         "lora_rank": lora_rank, "learning_rate": learning_rate, "batch_size": batch_size,
         "settings": extra or None, "examples": est.get("examples"), "estimate_usd": r.get("estimate_usd"),
         "job_id": job["id"]})
@@ -790,8 +813,9 @@ def tools() -> list[Tool]:
           "(a Hugging Face id, e.g. Qwen/Qwen3.5-4B). Changes only those Trainfile lines; budget and gate stay.",
           S({"trainer": {"type": "string"}, "base_model": {"type": "string"}}), trainer_set,
           title=lambda a: " ".join(x for x in (a.get("trainer"), a.get("base_model")) if x)),
-        T("backends", "Trainer backends and whether each can run here.", S(), backends),
-        T("record_query", "Past runs: data, recipes, spend, scores, gate decisions.",
+        T("backends", "Trainer backends: whether each can run here, which methods its loop runs and which recipe "
+                      "settings it applies per method, and whether it trains the base model.", S(), backends),
+        T("record_query", "Past runs: triggers, data, recipes, spend, scores, gate decisions.",
           S({"run_id": {"type": "string"}, "last": {"type": "integer"}}), record_query),
         T("tasks_mine", "Job: build verified tasks from the user's sessions (verifiers certified by controls), then "
           "split held-out by date.", S({"include_repairable": {"type": "boolean"}}), tasks_mine),

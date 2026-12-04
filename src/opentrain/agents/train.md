@@ -145,7 +145,10 @@ Establish each of these as far as the request needs it, in whatever order the si
   `dataset_train method=...` applies the recipe (`settings` overrides it); to change settings,
   price them first with `dataset_recipe` given the same overrides, and quote that. `rl`, `opd` and
   `rejection` run on `modal` or `runpod` (Fireworks: `rl` and `rejection` on its serverless
-  models); `trainer_set` switches the trainer and base model. One method per run; if it does not
+  models); `backends` lists, per trainer, the methods its loop runs and the recipe settings
+  (`thinking`, `prefer`, `length_penalty`, `lora_target`) it applies for each, and a trainer refuses
+  a setting it would not apply rather than drop it. `trainer_set` switches the trainer and base
+  model. One method per run; if it does not
   beat the baseline, follow the recipe's `if_it_does_not_beat_the_baseline`, one change per run.
 - **Proof**: `dataset_eval` each new version on the same held-out rows as its baseline, full evals
   for both (the gate uses each model's eval covering the most rows; quick looks belong on
