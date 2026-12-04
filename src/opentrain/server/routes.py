@@ -393,7 +393,9 @@ async def project_status(request: web.Request):
 
     p = project_of(request)
     out = await _asyncio.to_thread(status, p)
-    out["project"] = p.info()
+    from .app import folder_of
+
+    out["project"] = {**p.info(), "folder": folder_of(request)}
     return ok(out)
 
 

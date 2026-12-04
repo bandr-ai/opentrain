@@ -57,3 +57,23 @@ def test_folder_suggestions_follow_what_was_typed(live, tmp_path):
     assert str(tmp_path / ".hidden") not in home.folders(str(tmp_path) + os.sep)
     assert home.folders(str(tmp_path / ".h")) == [str(tmp_path / ".hidden")]
     assert home.folders(str(tmp_path / "missing" / "x")) == []
+
+
+def test_a_path_typed_with_a_tilde_stays_short(tmp_path, monkeypatch):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    (tmp_path / "Desktop" / "projects").mkdir(parents=True)
+    assert home.folders("~/Des") == ["~/Desktop"]
+    assert home.folders("~/Desktop/") == ["~/Desktop/projects"]
+    assert home.folders(str(tmp_path / "Des")) == [str(tmp_path / "Desktop")]  # typed in full, stays full
+
+
+def test_the_project_route_names_the_folder_a_tilde_path_means(live, monkeypatch):
+    import json
+    import urllib.request
+
+    monkeypatch.setenv("HOME", str(live.proj.parent))
+    c = live.client(live.proj)
+    req = urllib.request.Request(c._url("/api/project", {"directory": f"~/{live.proj.name}"}), headers=c.headers)
+    with urllib.request.urlopen(req) as r:
+        got = json.loads(r.read())
+    assert got["folder"] == str(live.proj.resolve()) and got["directory"] == str(live.proj.resolve())

@@ -139,7 +139,8 @@ def recent_chats(state: Path, limit: int = 5) -> tuple[int, list[dict[str, Any]]
 
 def folders(prefix: str, limit: int = 20) -> list[str]:
     """Folders whose path starts with ``prefix`` (``~`` allowed), for typing a path with suggestions.
-    Hidden folders only when the typed name starts with a dot."""
+    Hidden folders only when the typed name starts with a dot. Typed with ``~``, they come back with ``~``."""
+    tilde = (prefix or "~/").startswith("~")
     typed = os.path.expanduser(prefix or "~/")
     base, part = (typed, "") if typed.endswith(os.sep) else os.path.split(typed)
     try:
@@ -147,7 +148,11 @@ def folders(prefix: str, limit: int = 20) -> list[str]:
     except OSError:
         return []
     names = [n for n in names if n.lower().startswith(part.lower()) and (part.startswith(".") or not n.startswith("."))]
-    return [os.path.join(base, n) for n in names[:limit]]
+    out = [os.path.join(base, n) for n in names[:limit]]
+    if tilde:
+        mine = os.path.expanduser("~")
+        out = ["~" + p[len(mine):] if p == mine or p.startswith(mine + os.sep) else p for p in out]
+    return out
 
 
 # ---------------------------------------------------------------------- one server per home

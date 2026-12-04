@@ -234,7 +234,7 @@ export type Status = {
   live: { version: string | null; base_model?: string };
   jobs_running: Job[];
   sandbox: string;
-  project: { name: string; directory: string };
+  project: { name: string; directory: string; folder?: string };
 };
 
 // ------------------------------------------------------------------ a chat's plan

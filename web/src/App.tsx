@@ -322,7 +322,7 @@ export default function App() {
           <button className="menu-btn" aria-label={shown ? "Hide the chats" : "Show the chats"} aria-expanded={shown}
             title={`${shown ? "Hide" : "Show"} the chats (${mac ? "⌘" : "Ctrl+"}B)`} onClick={toggleSide}><Icon name="sidebar" /></button>
           <a className="brand" href="#/" aria-label="opentrain home"><Monkey size={22} mood={running.length ? "working" : "idle"} />opentrain</a>
-          <ProjectName root={board?.project.directory} fallback={status?.project?.name} />
+          <ProjectName root={board?.project.directory || status?.project?.directory} folder={status?.project?.folder} fallback={status?.project?.name} />
           {board?.dataset && <span className="ds" title="the dataset in focus">{board.dataset}</span>}
           <span className="grow" />
           {running.length > 0 && <a className="busy-t" href="#/jobs"><span className="dot busy" /> {running.length} running</a>}
@@ -435,11 +435,12 @@ function spendOf(sid: string, jobs: Job[], sessions: Session[]) {
 }
 
 /** Where this tab is: the project's name, and the worktree when the tab was opened from one. */
-function ProjectName({ root, fallback }: { root?: string; fallback?: string }) {
+function ProjectName({ root, folder, fallback }: { root?: string; folder?: string; fallback?: string }) {
   const name = (p?: string) => (p || "").replace(/[\\/]+$/, "").split(/[\\/]/).pop() || "";
-  const wt = directory && root && directory.replace(/[\\/]+$/, "") !== root.replace(/[\\/]+$/, "") ? name(directory) : null;
+  const here = folder || directory;  // the server's full path: a tab opened at "~/x" names the same folder
+  const wt = here && root && here.replace(/[\\/]+$/, "") !== root.replace(/[\\/]+$/, "") ? name(here) : null;
   return (
-    <span className="proj" title={[root, wt && `opened from ${directory}`].filter(Boolean).join("\n")}>
+    <span className="proj" title={[root, wt && `opened from ${here}`].filter(Boolean).join("\n")}>
       {name(root) || fallback || "…"}{wt && <span className="proj-wt">{wt}</span>}
     </span>
   );

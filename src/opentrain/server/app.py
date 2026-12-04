@@ -203,6 +203,11 @@ def cross_site(request: web.Request) -> bool:
     return host not in {h.strip("[]") for h in LOCAL_HOSTS}
 
 
+def folder_of(request: web.Request) -> str:
+    """The folder this request names, as a full path (``~`` expanded): the project's checkout, or a worktree."""
+    return str(Path(_directory(request) or request.app[HUB].default).expanduser().resolve())
+
+
 def project_of(request: web.Request) -> Project:
     return request.app[HUB].project(_directory(request))
 
@@ -274,7 +279,7 @@ async def health(request: web.Request):
 
 @routes.get("/api/project")
 async def project_info(request: web.Request):
-    return ok(project_of(request).info())
+    return ok({**project_of(request).info(), "folder": folder_of(request)})
 
 
 @routes.get("/api/projects")
