@@ -319,7 +319,7 @@ async def _subagent(ctx: ToolContext, agent: str, prompt: str, description: str 
     if a is None or not a.subagent:
         names = ", ".join(x.name for x in agents.subagents())
         raise ToolError(f"no subagent {agent!r}; available: {names}")
-    if ctx.agent.name in ("data", "monitor") or ctx.project.session(ctx.session_id).get("parent_id"):
+    if not getattr(ctx.agent, "primary", True) or ctx.project.session(ctx.session_id).get("parent_id"):
         raise ToolError("subagents cannot start subagents")
     runner = ctx.project.services["runner"]
     parent = ctx.project.session(ctx.session_id)
@@ -453,7 +453,8 @@ def tools() -> list[Tool]:
              "research/after-failure, and read it before running that playbook: loading it also brings the tools it "
              "needs (coding, training, data or research tools are not visible until a skill brings them).",
              schema({"name": {"type": "string"}}, ["name"]), _skill, title=lambda a: a["name"]),
-        Tool("subagent", "Hand a self-contained job to a subagent (data: mine and repair tasks; monitor: watch jobs). "
+        Tool("subagent", "Hand a self-contained job to a subagent (data: mine and repair tasks; monitor: watch jobs; "
+             "research: recipes from papers, best started with research_recipes, which writes its brief). "
              "It runs in its own session and returns its final report. Pass session_id to follow up.",
              schema({"agent": {"type": "string"}, "prompt": {"type": "string"}, "description": {"type": "string"},
                      "session_id": {"type": "string"}}, ["agent", "prompt"]),

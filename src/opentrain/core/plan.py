@@ -98,7 +98,7 @@ def approve(project: Any, sid: str, skip: list[str] | None = None) -> dict[str, 
     return show(project, sid)
 
 
-def require(project: Any, sid: str, kind: str) -> str:
+def require(project: Any, sid: str, kind: str, smoke: bool = False) -> str:
     """The plan step this job is for. Before the person approves the plan nothing paid runs (PlanError,
     shown to the agent). After it, the work may need more than was planned (a step run again after a
     fix, a step nobody foresaw): such a job runs and is added to the plan, marked, so the person sees
@@ -111,8 +111,16 @@ def require(project: Any, sid: str, kind: str) -> str:
         raise PlanError("the plan is waiting for the person's approval; nothing paid runs before it")
     of_kind = [s for s in rec["steps"] if s["kind"] == kind]
     keep = [s for s in of_kind if not s.get("skipped") and not s.get("job_id")]
+    # a smoke run takes a step planned as one ("Smoke run: ..."), never the real run's step, and the other way round
+    keep = [s for s in keep if _is_smoke(s) == smoke]
     if keep:
         return keep[0]["id"]
+    if smoke:  # a check before the real run, not planned: it joins the plan, marked, with its cost
+        step = {"id": f"a{len(rec['steps']) + 1}", "kind": kind, "label": "Smoke run (a few steps, same shape)",
+                "note": "added after approval", "estimate_usd": 0.0, "minutes": None, "skipped": False,
+                "added": True, "then": []}
+        project.store.update("plan", rec["id"], {"steps": [*rec["steps"], step]})
+        return step["id"]
     if of_kind and all(s.get("skipped") for s in of_kind):
         raise PlanError(f"the person removed this step ({of_kind[0]['label']}) from the plan; do not run it")
     again = any(not s.get("skipped") for s in of_kind)
@@ -121,6 +129,10 @@ def require(project: Any, sid: str, kind: str) -> str:
             "minutes": None, "skipped": False, "added": True}
     project.store.update("plan", rec["id"], {"steps": [*rec["steps"], step]})
     return step["id"]
+
+
+def _is_smoke(step: dict[str, Any]) -> bool:
+    return "smoke" in str(step.get("label") or "").lower()
 
 
 def link(project: Any, sid: str, step_id: str, job_id: str) -> None:

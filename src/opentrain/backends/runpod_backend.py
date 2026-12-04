@@ -43,6 +43,7 @@ from typing import Any
 
 from ..plugs import Endpoint, JobStatus, TrainSpec
 from . import JobStore, check, spec_from_dict, spec_to_dict, worker_main
+from .checkpoints import cap_note, saved_note
 
 API = "https://api.runpod.io/v2"
 IMAGE = "vllm/vllm-openai:v0.21.0"
@@ -351,6 +352,7 @@ def run(store: JobStore, job: dict[str, Any]) -> None:
         wait_agent(pod, log=log, cancelled=lambda: store.cancel_requested(jid))
         files = {"gpu_train.py": (HERE / "gpu_train.py").read_text(),
                  "algorithm.py": (HERE / "algorithm.py").read_text(),
+                 "checkpoints.py": (HERE / "checkpoints.py").read_text(),
                  "graders.py": (HERE.parent / "graders.py").read_text()}
         _agent(pod["url"], "POST", "/train", {"spec": spec_to_dict(spec), "rows": rows, "files": files,
                                               "job_id": jid}, timeout=95)
@@ -389,6 +391,9 @@ def run(store: JobStore, job: dict[str, Any]) -> None:
                 elif ev["event"] == "log":
                     log(ev["note"])
                     store.update(jid, detail=f"{ev['note']} · {pod['gpu']}", cost_usd=cost)
+                elif ev["event"] == "checkpoint":  # a resumable save in the pod's work folder
+                    log(f"{saved_note(ev['step'])} ({ev['path']})")
+                    store.update(jid, resume={"step": ev["step"], "path": ev["path"], "pod": pod["id"]}, cost_usd=cost)
                 elif ev["event"] == "error":
                     if ev.get("trace"):
                         log(ev["trace"])
@@ -405,9 +410,10 @@ def run(store: JobStore, job: dict[str, Any]) -> None:
                                                           **_serve_args(spec.base_model)})
                     keep = True
                     patch = {"rounds": ev["rounds"]} if ev.get("rounds") else {}
+                    capped = f"{cap_note(ev.get('step') or 0)} · " if ev.get("stopped_at_cap") else ""
                     store.update(jid, state="succeeded", progress=1.0, checkpoint=f"runpod://{jid}", cost_usd=cost,
                                  adapter_rank=spec.lora_rank, **patch,
-                                 detail=f"done in {round((time.time() - t0) / 60, 1)} min on {pod['gpu']} · "
+                                 detail=f"{capped}done in {round((time.time() - t0) / 60, 1)} min on {pod['gpu']} · "
                                         f"${cost:.2f}; the pod now serves it and stops itself after 15 idle minutes")
                     return
             time.sleep(5)

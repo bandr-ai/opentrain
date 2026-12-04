@@ -92,11 +92,14 @@ def _normalize(result: Any) -> ToolResult:
 
 
 def validate(tool: Tool, args: dict[str, Any]) -> dict[str, Any]:
-    """Light schema check: required keys present, no unknown keys when additionalProperties is false."""
+    """Check a call's arguments against the tool's schema before anything runs: types, allowed values,
+    required and unknown keys, nested objects and lists. A mismatch is a ToolError naming the argument and
+    the shape it needs. Optional arguments sent as null count as left out."""
     if not isinstance(args, dict):
         raise ToolError("arguments must be a JSON object")
     if "_invalid_json" in args:
         raise ToolError("the arguments were not valid JSON; send them again")
+    args = {k: v for k, v in args.items() if v is not None or k in tool.schema.get("required", [])}
     props = tool.schema.get("properties", {})
     missing = [k for k in tool.schema.get("required", []) if k not in args]
     if missing:
@@ -105,7 +108,78 @@ def validate(tool: Tool, args: dict[str, Any]) -> dict[str, Any]:
         extra = [k for k in args if k not in props]
         if extra:
             raise ToolError(f"unknown argument(s): {', '.join(extra)}; expected {', '.join(props) or 'none'}")
+    for k, v in args.items():
+        if k in props:
+            problem = _mismatch(v, props[k], k)
+            if problem:
+                raise ToolError(problem)
     return args
+
+
+_TYPES: dict[str, tuple[type, ...]] = {"string": (str,), "boolean": (bool,), "object": (dict,), "array": (list,),
+                                       "number": (int, float), "integer": (int,), "null": (type(None),)}
+
+
+def _shape(schema: dict[str, Any]) -> str:
+    """The shape a schema asks for, in words: "a string", "one of a, b", "a list of objects"."""
+    if schema.get("enum"):
+        return "one of " + ", ".join(json.dumps(e) for e in schema["enum"])
+    t = schema.get("type")
+    if isinstance(t, list):
+        return " or ".join(_shape({**schema, "type": x}) for x in t)
+    if t == "array":
+        inner = schema.get("items")
+        return f"a list of {_shape(inner)[2:]}s" if isinstance(inner, dict) and inner.get("type") else "a list"
+    if t == "object":
+        keys = ", ".join(schema.get("properties", {}))
+        return f"an object ({keys})" if keys else "an object"
+    return {"integer": "a whole number", "number": "a number", "string": "a string", "boolean": "true or false",
+            "null": "null"}.get(str(t), "a value of the right kind")
+
+
+def _is(value: Any, t: str) -> bool:
+    if t == "integer":
+        return (isinstance(value, int) and not isinstance(value, bool)) or (
+            isinstance(value, float) and value.is_integer())
+    if t == "number":
+        return isinstance(value, (int, float)) and not isinstance(value, bool)
+    return isinstance(value, _TYPES.get(t, (object,)))
+
+
+def _mismatch(value: Any, schema: Any, where: str) -> str | None:
+    """Why ``value`` does not fit ``schema`` (naming the argument at ``where``), or None. Keywords it does
+    not know (anyOf, patterns, ...) are left to the tool itself."""
+    if not isinstance(schema, dict):
+        return None
+    t = schema.get("type")
+    if t is not None:
+        kinds = t if isinstance(t, list) else [t]
+        if not any(_is(value, k) for k in kinds if isinstance(k, str)):
+            got = "a list" if isinstance(value, list) else "an object" if isinstance(value, dict) else \
+                f"{type(value).__name__} {json.dumps(value, default=str)[:60]}"
+            return f"argument `{where}` must be {_shape(schema)}; got {got}"
+    if "enum" in schema and value not in schema["enum"]:
+        return f"argument `{where}` must be {_shape(schema)}; got {json.dumps(value, default=str)[:60]}"
+    if isinstance(value, dict):
+        props = schema.get("properties", {})
+        missing = [k for k in schema.get("required", []) if k not in value]
+        if missing:
+            return f"argument `{where}` is missing {', '.join(missing)}; it must be {_shape(schema)}"
+        if schema.get("additionalProperties") is False:
+            extra = [k for k in value if k not in props]
+            if extra:
+                return f"argument `{where}` has unknown key(s) {', '.join(extra)}; it must be {_shape(schema)}"
+        for k, v in value.items():
+            if k in props and v is not None:
+                problem = _mismatch(v, props[k], f"{where}.{k}")
+                if problem:
+                    return problem
+    if isinstance(value, list) and isinstance(schema.get("items"), dict):
+        for n, item in enumerate(value):
+            problem = _mismatch(item, schema["items"], f"{where}[{n}]")
+            if problem:
+                return problem
+    return None
 
 
 async def run(tool: Tool, ctx: ToolContext, args: dict[str, Any]) -> ToolResult:

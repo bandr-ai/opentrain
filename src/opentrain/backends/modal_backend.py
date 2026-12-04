@@ -123,6 +123,18 @@ def gpu_seconds(spec: TrainSpec, rows: list[dict[str, Any]]) -> float:
     return seconds
 
 
+def finish_options(spec: TrainSpec, smoke: dict[str, Any] | None = None) -> list[dict[str, Any]]:
+    """Minutes and dollars to finish ``spec`` on each GPU this run may use (``opentrain.hardware``). A passed
+    smoke run's seconds per step, measured on its GPU, replaces the throughput estimate."""
+    from .. import hardware
+
+    rows = _rows(spec.data)
+    steps = max(1, -(-len(rows) * spec.epochs // max(1, spec.batch_size))) if spec.method == "sft" else None
+    sps = (smoke or {}).get("seconds_per_step")
+    return hardware.options(spec.base_model, spec.method, gpu_seconds(spec, rows), measured_on=(smoke or {}).get("gpu"),
+                            sec_per_step=sps if steps else None, steps=steps, teacher=spec.extra.get("teacher"))
+
+
 def serve_gpu(model: str) -> list[str]:
     p = params_b(model) or 8
     if p <= 4:
@@ -314,6 +326,11 @@ def run(store: JobStore, job: dict[str, Any]) -> None:
         elif ev["event"] == "log":
             store.log(jid, ev["note"])
             store.update(jid, detail=f"{ev['note']} · {gpu}", cost_usd=cost)
+        elif ev["event"] == "checkpoint":  # a resumable save on the volume: what a failed run can go on from
+            from .checkpoints import save_record, saved_note
+
+            store.log(jid, f"{saved_note(ev['step'])} ({ev['path']})")
+            store.update(jid, **save_record(ev["step"], ev["path"], spec.extra), cost_usd=cost)
         elif ev["event"] == "error":
             if ev.get("trace"):
                 store.log(jid, ev["trace"])
@@ -322,7 +339,10 @@ def run(store: JobStore, job: dict[str, Any]) -> None:
             store.log(jid, f"adapter saved on the opentrain volume: {ev['adapter']} ({ev['seconds']}s)")
             if ev.get("rounds"):
                 store.update(jid, rounds=ev["rounds"])
-            early = "stopped early (budget), adapter kept · " if ev.get("stopped_early") else ""
+            from .checkpoints import cap_note
+
+            early = "stopped early (budget), adapter kept · " if ev.get("stopped_early") else \
+                f"{cap_note(ev.get('step') or 0)} · " if ev.get("stopped_at_cap") else ""
             store.update(jid, state="succeeded", progress=1.0, checkpoint=f"modal://{jid}", cost_usd=cost,
                          adapter_rank=spec.lora_rank, stopped_early=bool(ev.get("stopped_early")),
                          detail=f"{early}done in {round(ev['seconds'] / 60, 1)} min on {gpu} · ${cost:.2f}")

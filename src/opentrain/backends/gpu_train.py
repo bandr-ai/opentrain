@@ -1,12 +1,13 @@
 """The four training recipes, run on one GPU (Modal, RunPod) or a CPU (tests): SFT, rejection
 sampling, on-policy distillation and RL.
 
-This file is shipped to the GPU as it stands, with ``algorithm.py`` and ``graders.py`` next to it, so it
-imports only the standard library and ``algorithm`` at the top; torch, transformers and peft are imported inside, and vLLM only when it
+This file is shipped to the GPU as it stands, with ``algorithm.py``, ``checkpoints.py`` and ``graders.py``
+next to it, so it imports only the standard library, ``algorithm`` and ``checkpoints`` at the top; torch, transformers and peft are imported inside, and vLLM only when it
 is installed (it samples ~10x faster than ``generate``; without it, sampling falls back to
 transformers, which is what the CPU tests use).
 
-``run(spec, rows, out_dir, emit)`` trains a LoRA adapter and saves it to ``out_dir``. ``rows`` are
+``run(spec, rows, out_dir, emit)`` trains a LoRA adapter and saves it to ``out_dir``, with resumable saves
+under ``out_dir/checkpoints`` along the way (``checkpoints``). ``rows`` are
 ``{"prompt": [messages], "completion": [{"role": "assistant", "content": reference}]}``. ``emit``
 receives ``{"event": "step", "step", "total", "loss", "reward"?, "seconds", "note"?}`` dicts.
 
@@ -40,9 +41,10 @@ from collections.abc import Callable
 from typing import Any
 
 try:  # the package (opentrain.backends), or loose files next to each other on a GPU
-    from . import algorithm
+    from . import algorithm, checkpoints
 except ImportError:
     import algorithm  # type: ignore[no-redef]
+    import checkpoints  # type: ignore[no-redef]
 
 # The method constants and the sampling recipes live in ``algorithm``; these names stay importable here.
 METHODS, DEFAULTS, settings = algorithm.METHODS, algorithm.DEFAULTS, algorithm.settings
@@ -178,6 +180,8 @@ class Policy:
         self.vllm = None
         self.version = 0
         self.lora_dir: str | None = None
+        self.done = 0  # optimizer steps taken (a resumed run counts the saved ones too)
+        self.saves: dict[str, Any] | None = None  # set by ``run``: where and how often to save
         if self.device == "cuda" and spec.get("method") != "sft" and not self.s.get("no_vllm"):
             self._start_vllm()  # before the training model, so vLLM sizes its memory against a free GPU
         model = load_lm(spec["base_model"], self.dtype).to(self.device)
@@ -343,6 +347,7 @@ class Policy:
         torch.nn.utils.clip_grad_norm_(self.params, 1.0)
         self.opt.step()
         self.sync()
+        self._stepped()
         return total
 
     def masked_step(self, batch: list[dict[str, list[int]]]) -> float:
@@ -368,6 +373,7 @@ class Policy:
         torch.nn.utils.clip_grad_norm_(self.params, 1.0)
         self.opt.step()
         self.sync()
+        self._stepped()
         return total
 
     def set_lr(self, lr: float) -> None:
@@ -378,16 +384,67 @@ class Policy:
         self.model.save_pretrained(self.out_dir)
         self.tok.save_pretrained(self.out_dir)
 
+    # -- resumable saves
+
+    def _stepped(self) -> None:
+        self.done += 1
+        if self.saves and self.saves["cadence"].due(self.done):
+            self.checkpoint()
+
+    def checkpoint(self) -> str | None:
+        """Save the adapter, the optimizer and the step under ``checkpoints/step-<n>``; keep the newest few."""
+        import torch
+
+        if not self.saves or self.done == 0:
+            return None
+        root = self.saves["root"]
+        path = checkpoints.step_dir(root, self.done)
+        os.makedirs(path, exist_ok=True)
+        self.model.save_pretrained(path)
+        torch.save(self.opt.state_dict(), os.path.join(path, "optimizer.pt"))
+        checkpoints.write_meta(path, self.done, method=self.spec.get("method", "sft"),
+                               base_model=self.spec["base_model"])
+        checkpoints.prune(root, self.saves["keep"])
+        self.saves["cadence"].mark(self.done)
+        self.saves["on_saved"](self.done, path)
+        return path
+
+    def restore(self, path: str) -> int:
+        """Load a save's adapter weights and optimizer; return its step."""
+        import torch
+        from peft import set_peft_model_state_dict
+
+        weights = os.path.join(path, "adapter_model.safetensors")
+        if os.path.exists(weights):
+            from safetensors.torch import load_file
+
+            state = load_file(weights)
+        else:
+            state = torch.load(os.path.join(path, "adapter_model.bin"), map_location=self.device)
+        set_peft_model_state_dict(self.model, state)
+        opt = os.path.join(path, "optimizer.pt")
+        if os.path.exists(opt):
+            self.opt.load_state_dict(torch.load(opt, map_location=self.device))
+        self.done = int(checkpoints.read_meta(path).get("step") or checkpoints.step_of(os.path.basename(path)) or 0)
+        self.sync()
+        return self.done
+
 
 # ---------------------------------------------------------------------------- the recipes
 
 
 def run(spec: dict[str, Any], rows: list[dict[str, Any]], out_dir: str, emit: Callable[[dict], None],
         grade: Callable[[str, str, str], float] | None = None,
-        should_stop: Callable[[], bool] | None = None) -> dict[str, Any]:
+        should_stop: Callable[[], bool] | None = None, *, time_cap_s: float | None = None,
+        on_saved: Callable[[int, str], None] | None = None) -> dict[str, Any]:
     """Train; return a summary. ``grade(prompt_text, answer, reference) -> score in [0, 1]``.
     ``should_stop()`` is asked before each step: when it says yes (the budget ran out), training ends
-    there and the adapter as it stands is saved, so the steps already paid for are kept."""
+    there and the adapter as it stands is saved, so the steps already paid for are kept.
+
+    Along the way it saves under ``out_dir/checkpoints`` (see ``checkpoints``) and calls
+    ``on_saved(step, path)`` after each save (Modal commits its volume there). ``time_cap_s``: the
+    trainer's hard limit, counted from now; the run saves and stops a margin before it.
+    ``extra.resume_dir``: a folder of saves, or one save, to go on from."""
     method = spec.get("method", "sft")
     if method not in METHODS:
         raise ValueError(f"unknown method {method!r}; one of {', '.join(METHODS)}")
@@ -404,8 +461,26 @@ def run(spec: dict[str, Any], rows: list[dict[str, Any]], out_dir: str, emit: Ca
         emit({"event": "log", "note": note, "seconds": round(time.time() - t0, 1)})
 
     pol = Policy(spec, out_dir, log)
-    pol.stop = _stopper(should_stop, log)
+    pol.stop = _stopper(should_stop, log, checkpoints.Deadline(time_cap_s, started=t0))
     pol.sync()
+    every = checkpoints.plan(spec.get("extra"))
+
+    def saved(step: int, path: str) -> None:
+        emit({"event": "checkpoint", "step": step, "path": path, "seconds": round(time.time() - t0, 1)})
+        if on_saved:
+            on_saved(step, path)
+
+    pol.saves = {"root": os.path.join(out_dir, "checkpoints"), "keep": every["keep"], "on_saved": saved,
+                 "cadence": checkpoints.Cadence(every["every_steps"], every["every_minutes"])}
+    start = 0
+    resume = (spec.get("extra") or {}).get("resume_dir")
+    found = checkpoints.latest(resume) if resume else None
+    if resume and not found:
+        log(f"nothing saved at {resume} to go on from: starting from the base model")
+    if found:
+        start = pol.restore(found[1])
+        pol.saves["cadence"].mark(start)
+        log(f"resumed from the save at step {start}")
     items = []
     for r in rows:
         if multi_turn(r):
@@ -415,18 +490,30 @@ def run(spec: dict[str, Any], rows: list[dict[str, Any]], out_dir: str, emit: Ca
         p, a = completion_ids(pol.tok, r["prompt"], ref, thinking=bool(pol.s.get("thinking")))
         items.append({"prompt": r["prompt"], "text": text_of(r["prompt"]), "reference": ref, "p": p, "a": a})
     s = pol.s
-    summary = _sft(pol, items, s, emit, grade, rng, t0) if method == "sft" else \
+    if start and method in ("rl", "opd"):  # the steps already taken are not taken again
+        s["steps"] = max(0, int(s["steps"]) - start)
+    summary = _sft(pol, items, s, emit, grade, rng, t0, start=start) if method == "sft" else \
         algorithm.run(method, pol, items, emit, grade, rng, t0)
+    if pol.stop.reason == "time_cap":
+        pol.checkpoint()
+        log(checkpoints.cap_note(pol.done))
     pol.save()
-    return {**summary, **({"stopped_early": True} if pol.stop.fired else {}), "seconds": round(time.time() - t0, 1)}
+    stopped = {"stopped_early": True} if pol.stop.reason == "budget" else \
+        {"stopped_at_cap": True, "step": pol.done} if pol.stop.reason == "time_cap" else {}
+    return {**summary, **stopped, **({"resumed_from": start} if start else {}), "seconds": round(time.time() - t0, 1)}
 
 
-def _stopper(should_stop: Callable[[], bool] | None, log: Callable[[str], None]):
-    """``stop()`` is True once ``should_stop`` says so (checked at most every 10 s; errors mean no)."""
+def _stopper(should_stop: Callable[[], bool] | None, log: Callable[[str], None], deadline=None):
+    """``stop()`` is True once ``should_stop`` says so (checked at most every 10 s; errors mean no), or once
+    ``deadline`` (a ``checkpoints.Deadline``) is reached. ``stop.reason``: "budget" or "time_cap"."""
     state = {"at": 0.0}
 
     def stop() -> bool:
         if stop.fired:
+            return True
+        if deadline is not None and deadline.reached():
+            stop.fired, stop.reason = True, "time_cap"
+            log("near the time cap: saving and stopping")
             return True
         if should_stop is None or time.time() - state["at"] < 10:
             return False
@@ -436,10 +523,11 @@ def _stopper(should_stop: Callable[[], bool] | None, log: Callable[[str], None])
         except Exception:  # noqa: BLE001 - a lookup that fails is not a request to stop
             return False
         if stop.fired:
+            stop.reason = "budget"
             log("asked to stop early: saving the adapter as it stands")
         return stop.fired
 
-    stop.fired = False
+    stop.fired, stop.reason = False, None
     return stop
 
 
@@ -447,12 +535,17 @@ _emit_step, _batches, _grade_groups = algorithm.emit_step, algorithm.batches, al
 _rejection, _rl, _opd = algorithm.rejection, algorithm.rl, algorithm.opd
 
 
-def _sft(pol, items, s, emit, grade, rng, t0):
+def _sft(pol, items, s, emit, grade, rng, t0, start: int = 0):
+    """SFT over ``epochs``. ``start``: steps a resumed run already took. The same seed gives the same
+    batches, so those are skipped, not trained again."""
     epochs, bs, lr = int(pol.spec["epochs"]), int(pol.spec["batch_size"]), float(pol.spec["learning_rate"])
     per = math.ceil(len(items) / bs)
     total, step = per * epochs, 0
     for _ in range(epochs):
         for b in _batches(items, bs, rng):
+            if step < start:
+                step += 1
+                continue
             if pol.stop():
                 break
             pol.set_lr(cosine(step, total, lr))
@@ -513,8 +606,10 @@ def main(argv: list[str]) -> int:
     def emit(ev):
         print(json.dumps(ev), flush=True)
 
+    cap = float(os.environ.get("OT_TIME_CAP_S") or 0) or None  # the pod's agent sets it: the hours it has left
     try:
-        summary = run(job["spec"], job["rows"], argv[1], emit, grader_fn(job["spec"].get("extra", {}).get("grader")))
+        summary = run(job["spec"], job["rows"], argv[1], emit, grader_fn(job["spec"].get("extra", {}).get("grader")),
+                      time_cap_s=cap)
         emit({"event": "done", "adapter": argv[1], **summary})
         return 0
     except Exception as e:  # noqa: BLE001

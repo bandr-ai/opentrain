@@ -13,10 +13,11 @@ from __future__ import annotations
 
 import json
 import re
-import sqlite3
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any
+
+from ..readonly import ReadOnlyStore
 
 SEED_DIR = Path(__file__).parent / "seed"
 
@@ -85,28 +86,9 @@ def resolve(where: str) -> list[Case]:
 # ------------------------------------------------------------------ real chats
 
 
-class _ReadOnlyStore:
-    """The project's object table, opened read-only (no schema writes, no WAL switch, no events)."""
-
-    def __init__(self, db: Path):
-        self._db = sqlite3.connect(f"file:{db}?mode=ro", uri=True)
-        self._db.row_factory = sqlite3.Row
-
-    def find(self, kind: str, session_id: str | None = None) -> list[dict[str, Any]]:
-        sql, args = "SELECT data FROM object WHERE kind=?", [kind]
-        if session_id is not None:
-            sql += " AND session_id=?"
-            args.append(session_id)
-        rows = self._db.execute(sql + " ORDER BY created, id", args).fetchall()
-        return [json.loads(r["data"]) for r in rows]
-
-    def close(self) -> None:
-        self._db.close()
-
-
 def from_project(directory: Path, *, limit: int | None = None) -> list[Case]:
     """Cases cut from the main agent's chats in a project (subagent chats are left out)."""
-    store = _ReadOnlyStore(Path(directory) / ".opentrain" / "opentrain.db")
+    store = ReadOnlyStore.of(directory)
     try:
         sessions = [s for s in store.find("session") if not s.get("parent_id") and s.get("agent") in (None, "train")]
         jobs = store.find("job")
@@ -122,7 +104,7 @@ def from_project(directory: Path, *, limit: int | None = None) -> list[Case]:
         store.close()
 
 
-def _messages(store: _ReadOnlyStore, sid: str) -> list[dict[str, Any]]:
+def _messages(store: ReadOnlyStore, sid: str) -> list[dict[str, Any]]:
     parts: dict[str, list[dict[str, Any]]] = {}
     for p in store.find("part", session_id=sid):
         parts.setdefault(p["message_id"], []).append(p)

@@ -43,6 +43,16 @@ Image: `vllm/vllm-openai`, 80 GB disk, no network volume.
 - **What OpenTrain tells you:** a job that used the pod ends its log with how long it stays up and
   its price per hour.
 
+## Saves and resuming
+
+- **Where:** in the pod's work folder, `/work/adapters/<job>/checkpoints/step-<n>`, every 50 steps or 15
+  minutes (newest 2 kept; `extra.checkpoint_*` changes it). They live as long as the pod does.
+- **The time limit:** a pod ends itself after `OT_MAX_HOURS` (12). Training is told the hours left and
+  saves and stops before then, so the adapter is downloaded rather than lost. A run estimated at over 80%
+  of the limit is refused at launch.
+- **Resuming:** `extra.resume_from=<job>` goes on from that job's newest save on the same pod (a deleted
+  pod takes its saves with it).
+
 ## Billing
 
 From RunPod's [pricing](https://docs.runpod.io/pods/pricing) and [manage pods](https://docs.runpod.io/pods/manage-pods) docs:
