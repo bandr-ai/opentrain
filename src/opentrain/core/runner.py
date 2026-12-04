@@ -417,7 +417,8 @@ class Runner:
         tok = s.get("tokens") or {}
         self.store.update("session", sid, {"cost": round((s.get("cost") or 0.0) + cost, 6),
                                            "tokens": {"input": tok.get("input", 0) + usage.input,
-                                                      "output": tok.get("output", 0) + usage.output}})
+                                                      "output": tok.get("output", 0) + usage.output,
+                                                      "cache_read": tok.get("cache_read", 0) + (usage.cache_read or 0)}})
         for hook in self.on_usage:
             hook(s, mid, usage, cost)
 

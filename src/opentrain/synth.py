@@ -276,9 +276,10 @@ def instruction(fails: list[str], output: str) -> str:
 
 def generate(repo: str | Path, out_dir: Path, *, commit: str = "HEAD", limit: int = 100, per_function: int = 2,
              timeout: float = 120, seed: int = 0, say: Callable[[str], None] = lambda _: None,
-             cancelled: Callable[[], bool] = lambda: False, store: Any = None) -> dict[str, Any]:
+             cancelled: Callable[[], bool] = lambda: False, store: Any = None,
+             progress: Callable[[dict[str, Any]], None] = lambda _: None) -> dict[str, Any]:
     """Write up to ``limit`` checked tasks under ``out_dir`` (and add each to ``store`` when given); return
-    counts and why bugs were dropped."""
+    counts and why bugs were dropped. ``progress`` gets the running counts after every bug tried."""
     from .mine import write_task
     from .workspace import export, prepare_env
 
@@ -289,14 +290,23 @@ def generate(repo: str | Path, out_dir: Path, *, commit: str = "HEAD", limit: in
     kept: list[str] = []
     dropped: dict[str, int] = {}
     clean_ok: dict[str, bool] = {}
+    tried = 0
+
+    def counts() -> dict[str, Any]:
+        return {"kept": len(kept), "tried": tried, "dropped": dict(dropped), "limit": limit}
+
     with tempfile.TemporaryDirectory(prefix="ot-synth-") as tmp:
         ws = Path(tmp) / "repo"
+        say(f"copying {Path(repo).name} at {commit[:10]} to a scratch folder and setting up its environment")
         export(repo, commit, ws)
         prepare_env(Path(repo), ws)
-        tried = 0
+        say("trying bugs one at a time: the tests must pass on clean code, then fail with the bug")
+        progress(counts())
         for bug, tests in bugs(repo, commit, per_function=per_function, seed=seed):
             if len(kept) >= limit or cancelled():
                 break
+            if tried:
+                progress(counts())
             tried += 1
             project = _project(files, bug.file)
             cmd = test_command(project, tests)
@@ -334,6 +344,7 @@ def generate(repo: str | Path, out_dir: Path, *, commit: str = "HEAD", limit: in
                 store.add(folder, Controls(reference=True, noop=False, detail=f"caught by {', '.join(fails[:3])}"))
             kept.append(task.task_id)
             say(f"kept {task.task_id}: {bug.modifier} in {bug.file}:{bug.function}, caught by {len(fails) or 1} test(s)")
+    progress(counts())
     return {"kept": kept, "tried": tried, "dropped": dropped, "commit": commit}
 
 

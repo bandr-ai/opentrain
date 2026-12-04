@@ -4,7 +4,8 @@ import { go } from "../App";
 import { dur, Icon, Markdown, money, pct, Progress, toastError } from "../ui";
 import { Curve } from "./Board";
 import { ArtifactInline, artifactIdOf } from "./Artifacts";
-import { JobLogFold, JobPhaseLine, useJobTail } from "./JobPhase";
+import { JobPhaseLine, useJobTail } from "./JobPhase";
+import { Counters, JobFeed } from "./LoopLive";
 
 // The conversation as it reads: messages, the steps the agent took (folded once done), its jobs.
 
@@ -214,7 +215,8 @@ export function JobCard({ job, lines }: { job: Job; lines?: string[] }) {
           <Curve run={{ ...(job as any), curve: job.reward_curve }} height={56} /></div>
       ) : job.kind === "train" && (job.curve?.length ?? 0) > 1 && <Curve run={{ ...(job as any), curve: job.curve }} height={56} />}
       {job.error && job.state !== "succeeded" && <div className="small err">{job.error}</div>}
-      {(running || job.state === "failed") && lines === undefined && <JobLogFold job={job} lines={shown} full={false} />}
+      {job.counts && <Counters c={job.counts} />}
+      {(running || job.state === "failed") && lines === undefined && <JobFeed job={job} lines={shown} peek={4} />}
     </div>
   );
 }

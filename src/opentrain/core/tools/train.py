@@ -350,8 +350,12 @@ def tasks_generate(ctx: ToolContext, repo: str, limit: int = 100, commit: str = 
     def work(job: JobContext) -> Any:
         job.progress(None, f"generating up to {limit} bugs in {path.name}, keeping the ones its tests catch")
         out = ctx.project.state / "tmp" / "generated"
+        def counts(c: dict[str, Any]) -> None:
+            job.note(counts=c)
+            job.progress(c["kept"] / limit if c["kept"] else None)
+
         r = synth.generate(path, out, commit=commit, limit=limit, say=job.log, cancelled=job.cancel_event.is_set,
-                           store=Store(ctx.project.state))
+                           store=Store(ctx.project.state), progress=counts)
         return {"repo": str(path), "kept": len(r["kept"]), "tried": r["tried"], "dropped": r["dropped"],
                 "commit": r["commit"][:10]}
 

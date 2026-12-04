@@ -106,6 +106,9 @@ export type Session = {
   agent?: string;
   model?: string;
   parent_id?: string;
+  /** What the agent's own model has used in this chat. */
+  cost?: number;
+  tokens?: { input?: number; output?: number; cache_read?: number };
   time?: { created?: number; updated?: number };
   metadata?: Record<string, any>;
 };
@@ -131,6 +134,8 @@ export type Job = {
   reward?: number | null;
   reward_curve?: [number, number][];
   method?: string;
+  /** Running counts some local jobs report (generated bugs: kept, tried, dropped by reason). */
+  counts?: { kept: number; tried: number; dropped: Record<string, number>; limit: number };
   time?: { created?: number; started?: number; ended?: number };
 };
 
