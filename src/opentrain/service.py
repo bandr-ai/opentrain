@@ -373,11 +373,10 @@ class RunService:
                 from .backends import runpod_backend
 
                 ep = runpod_backend.endpoint(base)
-            elif trainer == "tinker":
+            elif trainer == "tinker":  # Tinker serves the base too: no GPU to start, nothing on Modal
                 from .backends import tinker
-                from .plugs import Endpoint
 
-                ep = Endpoint(base_url=tinker.OPENAI_BASE, model=base, api_key_env=tinker.KEY_ENV)
+                ep = tinker.base_endpoint(base, self.state)
             else:
                 raise ToolError(f"scoring the untrained {base} needs it served on modal, runpod or tinker; the trainer is "
                                 f"{trainer}")

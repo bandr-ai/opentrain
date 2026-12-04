@@ -30,46 +30,131 @@ from .tinker import (
 )
 
 
-def _cookbook_datums(rows: list[dict[str, Any]], tokenizer: Any, spec, log) -> list[Any]:
-    """Datums built by tinker-cookbook's renderer for this model family (preferred path)."""
+def renderer_names(renderers: Any) -> set[str]:
+    """The renderer names tinker-cookbook knows: its built-ins (listed in ``get_renderer``'s docstring, which
+    is how the cookbook documents them) and any registered at run time."""
+    import re
+
+    names = set(re.findall(r'``"([a-z0-9_]+)"``', renderers.get_renderer.__doc__ or ""))
+    try:
+        names |= set(renderers.get_registered_renderer_names())
+    except Exception:  # noqa: BLE001 - an older cookbook without the registry
+        pass
+    return names
+
+
+def renderer_name(spec, family: str) -> str:
+    """The tinker-cookbook renderer for this run. An explicit ``extra["renderer"]`` wins. Otherwise a reasoning
+    model is trained the way OpenTrain serves it, with thinking off (``models.request_extra``; Tinker refuses
+    the ``thinking`` option), so it takes the family's no-thinking renderer when the cookbook has one
+    (``qwen3_5_disable_thinking``): training and inference then render the same tokens."""
     from tinker_cookbook import model_info, renderers
+
+    from ..models import family_of
+
+    if spec.extra.get("renderer"):
+        return str(spec.extra["renderer"])
+    name = model_info.get_recommended_renderer_name(family)
+    if spec.extra.get("thinking") or not family_of(family)[1] or "disable_thinking" in name:
+        return name
+    quiet = f"{name}_disable_thinking"
+    return quiet if quiet in renderer_names(renderers) else name
+
+
+def _conversation(row: dict[str, Any], renderer: Any, renderers: Any) -> list[dict[str, Any]]:
+    """An OpenAI chat row as a tinker-cookbook conversation, tool calls and results included."""
+    system, tools, msgs = split_example(row)
+    if tools:
+        conv = list(renderer.create_conversation_prefix_with_tools(tools, system))
+    else:
+        conv = [{"role": "system", "content": system}] if system else []
+    names = tool_names_by_call_id(msgs)
+    for m in msgs:
+        msg: dict[str, Any] = {"role": m["role"], "content": m.get("content") or ""}
+        if m.get("tool_calls"):
+            msg["tool_calls"] = []
+            for c in m["tool_calls"]:
+                args = c["function"].get("arguments") or "{}"
+                body = renderers.ToolCall.FunctionBody(
+                    name=c["function"]["name"], arguments=args if isinstance(args, str) else json.dumps(args))
+                msg["tool_calls"].append(renderers.ToolCall(id=c.get("id"), function=body))
+        if m["role"] == "tool":
+            msg["tool_call_id"] = m.get("tool_call_id", "")
+            if m.get("tool_call_id") in names:
+                msg["name"] = names[m["tool_call_id"]]
+        conv.append(msg)
+    return conv
+
+
+def _ids(datum: Any) -> list[int]:
+    ints = datum.model_input.to_ints()
+    return list(ints.tolist() if hasattr(ints, "tolist") else ints)
+
+
+def _cookbook_datums(rows: list[dict[str, Any]], tokenizer: Any, spec, log) -> list[Any]:
+    """Datums built by tinker-cookbook's renderer for this model family (preferred path).
+
+    A renderer with the extension property renders each conversation once and trains every assistant turn.
+    One without it may write earlier turns differently from how the model saw them (a reasoning template drops
+    their thinking), so each conversation is checked here, locally and for free: when every per-turn render
+    is an exact prefix of the whole render, the whole render already shows each turn as the model saw it, and
+    it trains once. Otherwise it falls back to one datum per assistant turn, which re-reads the whole history
+    for every turn and on long agent traces costs many times the tokens."""
+    from tinker_cookbook import renderers
     from tinker_cookbook.supervised.data import conversation_to_datum
 
     family = spec.base_model.split(":")[0]  # Inkling-2-Mini:peft:65536:free renders as Inkling-2-Mini
-    name = spec.extra.get("renderer") or model_info.get_recommended_renderer_name(family)
+    name = renderer_name(spec, family)
     renderer = renderers.get_renderer(name, tokenizer, model_name=family)
-    log(f"renderer {name} (tinker-cookbook)")
-    out = []
-    for row in rows:
-        system, tools, msgs = split_example(row)
-        if tools:
-            conv = list(renderer.create_conversation_prefix_with_tools(tools, system))
-        else:
-            conv = [{"role": "system", "content": system}] if system else []
-        names = tool_names_by_call_id(msgs)
-        for m in msgs:
-            msg: dict[str, Any] = {"role": m["role"], "content": m.get("content") or ""}
-            if m.get("tool_calls"):
-                msg["tool_calls"] = []
-                for c in m["tool_calls"]:
-                    args = c["function"].get("arguments") or "{}"
-                    body = renderers.ToolCall.FunctionBody(
-                        name=c["function"]["name"], arguments=args if isinstance(args, str) else json.dumps(args))
-                    msg["tool_calls"].append(renderers.ToolCall(id=c.get("id"), function=body))
-            if m["role"] == "tool":
-                msg["tool_call_id"] = m.get("tool_call_id", "")
-                if m.get("tool_call_id") in names:
-                    msg["name"] = names[m["tool_call_id"]]
-            conv.append(msg)
-        if getattr(renderer, "has_extension_property", True):
-            out.append(conversation_to_datum(conv, renderer, max_length=spec.max_tokens,
-                                             train_on_what=renderers.TrainOnWhat.ALL_ASSISTANT_MESSAGES))
-        else:  # the template writes old turns differently (drops their reasoning): one example per turn,
-            # each ending at the turn it trains, rendered as the model saw it when it produced that turn
-            out += [conversation_to_datum(conv[:i + 1], renderer, max_length=spec.max_tokens,
-                                          train_on_what=renderers.TrainOnWhat.LAST_ASSISTANT_MESSAGE)
-                    for i, m in enumerate(conv) if m["role"] == "assistant"]
+    whole, last = renderers.TrainOnWhat.ALL_ASSISTANT_MESSAGES, renderers.TrainOnWhat.LAST_ASSISTANT_MESSAGE
+    extends = getattr(renderer, "has_extension_property", True)
+    out: list[Any] = []
+    once = per_turn = 0
+    import logging
+
+    # The cookbook warns on every whole-conversation render with such a renderer; here each one is only made
+    # after the prefix check below proved it renders every turn as the model saw it, so the warning is noise.
+    quiet = logging.getLogger("tinker_cookbook.renderers.base")
+    level, quiet.level = quiet.level, logging.ERROR
+    try:
+        for row in rows:
+            conv = _conversation(row, renderer, renderers)
+            turns = [i for i, m in enumerate(conv) if m["role"] == "assistant"]
+            if not extends and len(turns) > 1:
+                full = _ids(conversation_to_datum(conv, renderer, max_length=None, train_on_what=whole))
+                parts = [_ids(conversation_to_datum(conv[:i + 1], renderer, max_length=None, train_on_what=last))
+                         for i in turns]
+                if not all(full[:len(p)] == p for p in parts):
+                    # each example ends at the turn it trains, rendered as the model saw it when it wrote that turn
+                    out += [conversation_to_datum(conv[:i + 1], renderer, max_length=spec.max_tokens,
+                                                  train_on_what=last) for i in turns]
+                    per_turn += 1
+                    continue
+            out.append(conversation_to_datum(conv, renderer, max_length=spec.max_tokens, train_on_what=whole))
+            once += 1
+    finally:
+        quiet.setLevel(level)
+    log(f"renderer {name} (tinker-cookbook): {once} conversations rendered once"
+        + (f", {per_turn} per assistant turn (their earlier turns render differently later)" if per_turn else ""))
     return out
+
+
+def rendered_tokens(spec, rows: list[dict[str, Any]], tokenizer: Any = None) -> int | None:
+    """Tokens one epoch of SFT on Tinker processes for ``rows``, from the same rendering the worker uses, or
+    None when they cannot be rendered here (no cookbook or tokenizer, an Inkling model): the estimate then
+    falls back to counting characters."""
+    if tml_model(spec.base_model) or missing_modules("tinker_cookbook", "transformers"):
+        return None
+    try:
+        if tokenizer is None:
+            from transformers import AutoTokenizer
+
+            # a tokenizer already on this machine only: an estimate never waits on a download
+            tokenizer = AutoTokenizer.from_pretrained(spec.base_model.split(":")[0], local_files_only=True)
+        datums = _cookbook_datums(rows, tokenizer, spec, lambda _line: None)
+        return sum(len(_ids(d)) for d in datums)
+    except Exception:  # noqa: BLE001 - an estimate never fails a launch; it falls back to characters
+        return None
 
 
 def tml_model(base_model: str) -> bool:
@@ -137,6 +222,10 @@ def _clients(spec, log):
 
 
 def run(store: JobStore, job: dict[str, Any]) -> None:
+    if spec_from_dict(job["spec"]).extra.get("environment") == "harbor":  # RL with pi on task folders
+        from .harbor_rl import run_harbor
+
+        return run_harbor(store, job)
     if spec_from_dict(job["spec"]).method == "sft":
         return run_sft(store, job)
     return run_loop(store, job)

@@ -168,7 +168,11 @@ def test_local_unavailable_without_torch(tmp_path, monkeypatch):
     assert local.estimate(spec(Path("x"))) == 0.0
 
 
-def test_tinker_estimate_uses_documented_price(tmp_path, data):
+def test_tinker_estimate_uses_documented_price(tmp_path, data, monkeypatch):
+    from opentrain.backends import tinker_worker
+
+    # the character count, as when the rows cannot be rendered here (rendered tokens: test_harbor_rl)
+    monkeypatch.setattr(tinker_worker, "rendered_tokens", lambda spec, rows, tokenizer=None: None)
     t = get_backend("tinker", tmp_path)
     chars = sum(len(line) for line in data.read_text().splitlines())
     est = t.estimate(spec(data, epochs=2))

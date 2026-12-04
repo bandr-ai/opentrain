@@ -71,6 +71,15 @@ def cosine(step: int, total: int, lr: float, warmup: float = 0.05) -> float:
     return lr * 0.5 * (1 + math.cos(math.pi * (step - w) / max(1, total - w)))
 
 
+def shaped(score: float, tokens: int, s: dict[str, Any]) -> float:
+    """The RL reward with ``length_penalty``: a correct answer is worth less the longer it runs (same accuracy,
+    fewer tokens). Every loop that applies the option shapes its reward here, so they agree."""
+    lp = max(0.0, min(1.0, float(s.get("length_penalty") or 0.0)))  # above 1 a correct answer would score below 0
+    if not lp or score <= 0:
+        return score
+    return score * (1.0 - lp * min(1.0, tokens / max(1, int(s.get("max_new_tokens") or 512))))
+
+
 def emit_step(emit, t0, step, total, loss, **kw):
     emit({"event": "step", "step": step, "total": total, "loss": round(loss, 5),
           "seconds": round(time.time() - t0, 1), **kw})
@@ -157,10 +166,7 @@ def rl(pol, items, s, emit, grade, rng, t0):
         groups = pol.sample([x["p"] for x in batch], k, float(s["temperature"]), int(s["max_new_tokens"]))
         seqs, advs, rs = [], [], []
         for x, graded in zip(batch, grade_groups(pol, batch, groups, grade)):
-            lp = max(0.0, min(1.0, float(s.get("length_penalty") or 0.0)))  # above 1 a correct answer would score below 0
-            if lp:  # a correct answer is worth less the longer it runs: same accuracy, fewer tokens
-                cap = max(1, int(s["max_new_tokens"]))
-                graded = [(c, a, g * (1.0 - lp * min(1.0, len(c) / cap)) if g > 0 else g) for c, a, g in graded]
+            graded = [(c, a, shaped(g, len(c), s)) for c, a, g in graded]
             r = [g for _, _, g in graded]
             rs += r
             mean = sum(r) / len(r)

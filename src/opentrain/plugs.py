@@ -56,11 +56,15 @@ class Capabilities:
     """Per method, the ``RECIPE_OPTIONS`` its loop applies. Any other one set is refused."""
     traces: bool = False
     """SFT on multi-turn agent traces (tool calls, many turns), not only prompt-answer pairs."""
+    harbor: tuple[str, ...] = ()
+    """Methods that also learn from Harbor task folders (``extra["environment"] = "harbor"``): the agent works
+    each task over many turns with tools, and the task's verifier is the reward."""
     note: str = ""
 
     def public(self) -> dict[str, Any]:
         return {"framework": self.framework, "trainer": self.trainer, "methods": list(self.methods),
                 "options": {m: list(self.options.get(m, ())) for m in self.methods}, "agent_traces": self.traces,
+                **({"harbor_tasks": list(self.harbor)} if self.harbor else {}),
                 **({"note": self.note} if self.note else {})}
 
 
