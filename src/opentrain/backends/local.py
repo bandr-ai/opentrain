@@ -115,9 +115,13 @@ def run(store: JobStore, job: dict[str, Any]) -> None:
 
     import torch
 
+    from .checkpoints import Cadence, Deadline, kept_note, latest, plan, saved_note, trainer_callback
+
+    every = plan(spec.extra)
     bf16 = dev == "cuda" and torch.cuda.is_bf16_supported()
     config = SFTConfig(
-        output_dir=str(out / "trainer"),
+        output_dir=str(out / "checkpoints"),  # resumable saves next to the adapter; the newest few are kept
+        save_total_limit=every["keep"],
         num_train_epochs=spec.epochs,
         per_device_train_batch_size=1,
         gradient_accumulation_steps=spec.batch_size,
@@ -151,12 +155,24 @@ def run(store: JobStore, job: dict[str, Any]) -> None:
                 control.should_training_stop = True
             return control
 
+    def saved(step: int) -> None:
+        store.log(jid, f"{saved_note(step)} ({out / 'checkpoints' / f'checkpoint-{step}'})")
+        store.update(jid, resume={"step": step, "path": str(out / "checkpoints" / f"checkpoint-{step}")})
+
+    saves = trainer_callback(Cadence(every["every_steps"], every["every_minutes"]), Deadline(None),
+                             on_saved=saved, on_cap=lambda step: None)  # this machine has no hard time limit
     trainer = SFTTrainer(model=spec.base_model, args=config, train_dataset=dataset, peft_config=lora,
-                         callbacks=[Report()])
-    trainer.train()
+                         callbacks=[Report(), saves])
+    resume = latest(str(out.parent / spec.extra["resume_from"] / "checkpoints")) if spec.extra.get("resume_from") \
+        else None
+    if resume:
+        store.log(jid, f"resuming from the save at step {resume[0]}")
+    trainer.train(resume_from_checkpoint=resume[1] if resume else None)
     if Report.cancelled:
+        kept = latest(str(out / "checkpoints"))
         store.log(jid, "cancelled")
-        store.update(jid, state="cancelled", detail="cancelled; no adapter saved")
+        store.update(jid, state="cancelled", detail=f"cancelled; {kept_note(kept[0], jid)}" if kept
+                     else "cancelled; no adapter saved")
         return
     adapter = out / "adapter"
     trainer.save_model(str(adapter))

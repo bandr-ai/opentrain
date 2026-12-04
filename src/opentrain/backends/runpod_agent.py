@@ -62,13 +62,20 @@ def train(body: dict) -> None:
     for name, src in (body.get("files") or {}).items():
         with open(os.path.join(WORK, os.path.basename(name)), "w") as f:
             f.write(src)
+    spec = dict(body["spec"])
+    extra = dict(spec.get("extra") or {})
+    if extra.get("resume_from"):  # an earlier job on this pod: go on from its newest save
+        extra["resume_dir"] = os.path.join(WORK, "adapters", os.path.basename(extra["resume_from"]), "checkpoints")
+    spec["extra"] = extra
     path = os.path.join(WORK, "job.json")
     with open(path, "w") as f:
-        json.dump({"spec": body["spec"], "rows": body["rows"]}, f)
+        json.dump({"spec": spec, "rows": body["rows"]}, f)
     out = os.path.join(WORK, "adapters", body.get("job_id") or job)
+    left = MAX_HOURS * 3600 - (time.time() - STARTED)  # the pod ends itself then: train saves and stops before
     proc = subprocess.Popen([sys.executable, os.path.join(WORK, "gpu_train.py"), path, out], cwd=WORK,
                             stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
-                            env={**os.environ, "VLLM_ENABLE_V1_MULTIPROCESSING": "0"})
+                            env={**os.environ, "VLLM_ENABLE_V1_MULTIPROCESSING": "0",
+                                 "OT_TIME_CAP_S": str(max(60, int(left)))})
     tail: list[str] = []
     for line in proc.stdout:
         line = line.rstrip("\n")

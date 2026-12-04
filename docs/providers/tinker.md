@@ -27,6 +27,16 @@ No machine is reserved for you, so there is nothing to scale down.
 - **SIGTERM to the worker** (`opentrain gpus --stop`): the worker exits through its cleanup.
 - **The worker dying:** nothing keeps billing, because nothing more is sent.
 
+## Saves and resuming
+
+- **Where:** on Tinker, as resumable state (weights and optimizer, `save_state`), every 50 steps or 15
+  minutes (`extra.checkpoint_*` changes it). Checkpoints are billed for storage, so only the newest 2
+  stay; older ones are deleted. The job record's `resume` names the newest.
+- **No time limit:** nothing is held between calls, so there is no cap to stop before.
+- **Resuming:** training again in the same chat, with the same data and recipe, after a failed or
+  cancelled run goes on from its newest save (weights and optimizer); `extra.resume_from=<job>` names a job.
+  SFT skips the steps already trained (the same seed gives the same order); RL and OPD run the steps left.
+
 ## Billing
 
 Per million tokens, by model, split into prefill, sample and train, with a discount on cached

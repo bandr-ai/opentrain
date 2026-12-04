@@ -42,6 +42,22 @@ Neither bills for compute.
 - **What OpenTrain tells you:** a job that used the server ends its log with how long the server
   stays up and its price per hour. `min_containers` is not set, so nothing is kept warm.
 
+## Saves and resuming
+
+- **Where:** on the `opentrain` volume, next to where the adapter lands: `/vol/adapters/<job>/checkpoints/`
+  (`checkpoint-<n>` for SFT, `step-<n>` for the other methods), committed to the volume after each save.
+- **When:** every 50 steps or 15 minutes, whichever comes first; the newest 2 are kept. Change it per run
+  with `extra.checkpoint_every_steps`, `checkpoint_every_minutes`, `checkpoint_keep`.
+- **The time limit:** SFT runs under a 6 h limit, the other methods under 12 h (`OT_TRAIN_TIMEOUT_S`,
+  `OT_LOOP_TIMEOUT_S`; Modal allows up to 24 h). A run saves and stops about 5% (at least 10 minutes)
+  before it, and ends "stopped at the time cap, adapter saved at step N". A run estimated at over 80% of
+  its limit is refused at launch, with how to make it fit.
+- **After a failure:** the error names the last save. Training again in the same chat, with the same
+  data and recipe, goes on from it; `extra.resume_from=<job>` names a job explicitly. Nothing from a
+  failed run becomes a version unless you train on from it.
+- **Images:** every package in the training images is pinned to an exact version (`TRAIN_PACKAGES`,
+  `LOOP_PACKAGES` in `opentrain_modal.py`); the job log's first line shows what loaded.
+
 ## Billing
 
 From Modal's [billing guide](https://modal.com/docs/guide/billing):

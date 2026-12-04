@@ -1,0 +1,199 @@
+"""A trained adapter is never lost: saves along the way, a stop before the time limit, going on from a save,
+and no launch planned to take most of a trainer's limit. No ML stack, no network: fakes throughout."""
+
+from __future__ import annotations
+
+import re
+import types
+from pathlib import Path
+
+import pytest
+
+from opentrain.backends import caps, checkpoints
+
+
+class Clock:
+    def __init__(self, t: float = 1000.0):
+        self.t = t
+
+    def __call__(self) -> float:
+        return self.t
+
+
+def test_a_save_is_due_every_n_steps_or_every_m_minutes():
+    clock = Clock()
+    c = checkpoints.Cadence(every_steps=5, every_minutes=10, now=clock)
+    assert not c.due(4) and c.due(5)
+    c.mark(5)
+    assert not c.due(6)
+    clock.t += 601  # ten minutes on, one step later: due on time
+    assert c.due(6)
+    c.mark(6)
+    assert not c.due(6)  # never twice for the same step
+
+
+def test_the_plan_reads_the_specs_knobs():
+    assert checkpoints.plan({}) == checkpoints.DEFAULTS
+    p = checkpoints.plan({"checkpoint_every_steps": 20, "checkpoint_every_minutes": 5, "checkpoint_keep": 3})
+    assert p == {"every_steps": 20, "every_minutes": 5.0, "keep": 3}
+
+
+def test_only_the_newest_saves_are_kept_and_latest_picks_by_step_number(tmp_path):
+    for n in (9, 10, 2, 100):
+        (tmp_path / f"step-{n}").mkdir()
+    (tmp_path / "notes").mkdir()  # not a save
+    assert checkpoints.latest(str(tmp_path)) == (100, str(tmp_path / "step-100"))
+    gone = checkpoints.prune(str(tmp_path), keep=2)
+    assert sorted(Path(g).name for g in gone) == ["step-2", "step-9"]
+    assert [n for n, _ in checkpoints.saves(str(tmp_path))] == [10, 100]
+    assert checkpoints.latest(str(tmp_path / "step-10")) == (10, str(tmp_path / "step-10"))  # one save itself
+    assert checkpoints.latest(str(tmp_path / "missing")) is None
+    (tmp_path / "hf").mkdir()
+    (tmp_path / "hf" / "checkpoint-7").mkdir()  # the HF trainer's names count too
+    assert checkpoints.latest(str(tmp_path / "hf"))[0] == 7
+
+
+def test_the_deadline_keeps_a_margin_before_the_hard_limit():
+    clock = Clock(0.0)
+    d = checkpoints.Deadline(6 * 3600, started=0.0, now=clock)
+    assert checkpoints.margin(6 * 3600) == pytest.approx(0.05 * 6 * 3600)  # 18 min on a 6 h limit
+    assert checkpoints.margin(3600) == 600  # at least ten minutes
+    clock.t = 6 * 3600 - 0.05 * 6 * 3600 - 1
+    assert not d.reached()
+    clock.t += 2
+    assert d.reached()
+    assert not checkpoints.Deadline(None, now=clock).reached()  # no limit, never reached
+
+
+def test_the_trainer_callback_saves_when_due_and_saves_then_stops_at_the_deadline():
+    clock = Clock(0.0)
+    saved, capped = [], []
+    cb = checkpoints.trainer_callback(checkpoints.Cadence(3, 60, now=clock), checkpoints.Deadline(7200, started=0.0, now=clock),
+                                      on_saved=saved.append, on_cap=capped.append, base=object)
+    state, control = types.SimpleNamespace(global_step=0), types.SimpleNamespace(should_save=False,
+                                                                                 should_training_stop=False)
+    for step in (1, 2, 3):
+        state.global_step = step
+        control.should_save = False
+        cb.on_step_end(None, state, control)
+    assert control.should_save and not control.should_training_stop  # step 3: a save is due
+    cb.on_save(None, state, control)
+    assert saved == [3]
+    clock.t = 7200  # past the deadline
+    state.global_step, control.should_save = 4, False
+    cb.on_step_end(None, state, control)
+    assert control.should_save and control.should_training_stop and capped == [4]
+    control.should_save = control.should_training_stop = False
+    cb.on_step_end(None, state, control)
+    assert capped == [4]  # once
+
+
+def test_a_launch_planned_past_80_percent_of_the_limit_is_refused(monkeypatch):
+    spec = types.SimpleNamespace(method="sft", data="x")
+    monkeypatch.setattr(caps, "wall_seconds", lambda trainer, s: 5.5 * 3600)
+    msg = caps.fits("modal", spec)
+    assert msg and "5.5 h" in msg and "6 h limit" in msg and "OT_TRAIN_TIMEOUT_S" in msg
+    monkeypatch.setattr(caps, "wall_seconds", lambda trainer, s: 4 * 3600)
+    assert caps.fits("modal", spec) is None
+    assert caps.fits("tinker", spec) is None and caps.fits("local", spec) is None  # no limit there
+    monkeypatch.setenv("OT_TRAIN_TIMEOUT_S", str(10 * 3600))
+    monkeypatch.setattr(caps, "wall_seconds", lambda trainer, s: 5.5 * 3600)
+    assert caps.fits("modal", spec) is None  # a raised limit fits it
+
+
+def test_the_limits_match_the_modal_app_and_the_pod_agent():
+    here = Path(caps.__file__).parent
+    app = (here / "opentrain_modal.py").read_text()
+    assert '_cap("OT_TRAIN_TIMEOUT_S", 6)' in app and '_cap("OT_LOOP_TIMEOUT_S", 12)' in app
+    assert "timeout=TRAIN_TIMEOUT_S" in app and "timeout=LOOP_TIMEOUT_S" in app
+    assert caps.cap_seconds("modal", "sft") == 6 * 3600 and caps.cap_seconds("modal", "rl") == 12 * 3600
+    agent = (here / "runpod_agent.py").read_text()
+    assert 'os.environ.get("OT_MAX_HOURS", "12")' in agent and caps.cap_seconds("runpod", "sft") == 12 * 3600
+
+
+def test_every_training_image_package_is_pinned_exactly():
+    app = (Path(caps.__file__).parent / "opentrain_modal.py").read_text()
+    for name in ("TRAIN_PACKAGES", "LOOP_PACKAGES"):
+        body = re.search(rf"{name} = \((.*?)\)\n", app, re.S).group(1)
+        pkgs = re.findall(r'"([^"]+)"', body)
+        assert pkgs and all(re.fullmatch(r"[a-z0-9_-]+==[0-9][0-9a-z.]*", p) for p in pkgs), pkgs
+    train = re.search(r"TRAIN_PACKAGES = \((.*?)\)\n", app, re.S).group(1)
+    for lib in ("torch", "transformers", "peft", "trl", "datasets", "accelerate"):
+        assert f'"{lib}==' in train
+    assert ".uv_pip_install(*TRAIN_PACKAGES)" in app and ".uv_pip_install(*LOOP_PACKAGES)" in app
+    assert '"checkpoints.py"' in app  # shipped next to gpu_train
+
+
+# ---------------------------------------------------------------- Tinker: saves on Tinker, kept to the newest few
+
+
+class FakeTraining:
+    def __init__(self):
+        self.saved = []
+
+    def save_state(self, name):
+        self.saved.append(name)
+        return types.SimpleNamespace(result=lambda: types.SimpleNamespace(path=f"tinker://run/{name}"))
+
+
+class FakeService:
+    def __init__(self):
+        self.deleted = []
+
+    def create_rest_client(self):
+        svc = self
+
+        class Rest:
+            def delete_checkpoint_from_tinker_path(self, path):
+                svc.deleted.append(path)
+                return types.SimpleNamespace(result=lambda: None)
+
+        return Rest()
+
+
+def test_tinker_saves_on_cadence_keeps_two_and_records_where_to_resume(tmp_path):
+    from opentrain.backends import JobStore
+    from opentrain.backends.tinker_worker import StateSaves, resume_point
+    from opentrain.plugs import TrainSpec
+
+    store = JobStore(tmp_path)
+    job = store.new("tinker", TrainSpec(base_model="m", data=tmp_path / "d.jsonl"))
+    training, service = FakeTraining(), FakeService()
+    saves = StateSaves(store, job["job_id"], training, {"checkpoint_every_steps": 2}, service)
+    for step in range(1, 8):
+        saves.maybe(step)
+    assert [n.rsplit("step", 1)[1] for n in training.saved] == ["2", "4", "6"]
+    assert service.deleted == [f"tinker://run/{job['job_id']}-step2"]  # storage is billed: older ones go
+    rec = store.load(job["job_id"])
+    assert rec["resume"] == {"step": 6, "path": f"tinker://run/{job['job_id']}-step6"}
+    assert resume_point(store, {"resume_from": job["job_id"]}) == (6, f"tinker://run/{job['job_id']}-step6")
+    assert resume_point(store, {}) is None and resume_point(store, {"resume_from": "nope"}) is None
+    assert any("saved step 6 · resumable" in line for line in store.logs(job["job_id"]))
+
+
+# ---------------------------------------------------------------- relaunching in the same run goes on from the save
+
+
+def test_a_relaunch_resumes_the_last_unfinished_job_with_the_same_recipe(tmp_path):
+    from opentrain.backends import JobStore
+    from opentrain.plugs import TrainSpec
+    from opentrain.service import RunService
+
+    store = JobStore(tmp_path)
+    spec = TrainSpec(base_model="m", data=tmp_path / "d.jsonl", method="sft", lora_rank=16)
+    job = store.new("modal", spec)
+    snap = {"data_sha256": "abc"}
+    events = [{"kind": "job", "data": {"job_id": job["job_id"], "backend": "modal", "state": "launched",
+                                       "spec": {"base_model": "m", "method": "sft", "lora_rank": "16"},
+                                       "data_snapshot": snap}}]
+    t = RunService.__new__(RunService)
+    t.state, t.tf = tmp_path, types.SimpleNamespace(trainer="modal")
+    t.run = types.SimpleNamespace(events=lambda: events)
+    store.update(job["job_id"], state="failed", resume={"step": 40, "path": "/vol/x"})
+    assert t._resume_from(spec, snap) == job["job_id"]
+    assert t._resume_from(spec, {"data_sha256": "other"}) is None  # other data: a new run
+    store.update(job["job_id"], state="succeeded")
+    assert t._resume_from(spec, snap) is None  # a finished run is never resumed
+    from dataclasses import replace
+
+    assert t._resume_from(replace(spec, extra={"resume_from": "j9"}), snap) == "j9"  # named explicitly
