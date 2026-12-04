@@ -174,6 +174,26 @@ function AddFolder({ onClose }: { onClose: () => void }) {
     }, 120);
     return () => clearTimeout(t);
   }, [path]);
+  // Tab, like a shell: asks for the matches now (not the debounced hints, which may be a keystroke behind);
+  // one match completes to it and a "/", several complete as far as they agree, none leaves the text alone.
+  const complete = async () => {
+    const typed = clean(path);
+    let found: string[];
+    try {
+      found = (await api.get<{ folders: string[] }>(`/api/folders?prefix=${encodeURIComponent(typed)}`)).folders;
+    } catch { return; }
+    setHints(found);
+    if (found.length === 0) {
+      setErr(/[\\/]$/.test(typed) ? `No folders inside ${typed}` : `No folder starts with ${typed}`);
+      return;
+    }
+    if (found.length === 1) { setPath(found[0] + "/"); setErr(null); return; }
+    let common = found[0];
+    for (const f of found) while (!f.toLowerCase().startsWith(common.toLowerCase())) common = common.slice(0, -1);
+    if (common.length > typed.length) setPath(common);
+    setErr(null);
+  };
+
   const open = async (typed: string) => {
     const p = clean(typed);
     if (!p) return;
@@ -190,7 +210,7 @@ function AddFolder({ onClose }: { onClose: () => void }) {
         aria-label="A folder to open" placeholder="~/projects/my-repo"
         onKeyDown={(e) => {
           if (e.key === "Escape") onClose();
-          if (e.key === "Tab" && hints[0] && hints[0] !== path) { e.preventDefault(); setPath(hints[0] + "/"); }
+          if (e.key === "Tab" && !e.shiftKey) { e.preventDefault(); void complete(); }  // Shift+Tab still leaves
         }} />
       {err && <p className="side-err">{err}</p>}
       <datalist id="side-folders">{hints.map((h) => <option key={h} value={h} />)}</datalist>
