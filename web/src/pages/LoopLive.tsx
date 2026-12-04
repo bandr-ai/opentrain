@@ -27,6 +27,8 @@ type Where = "laptop" | "docker" | "gpu" | "cloud";
 type About = { station: StationKey | null; what: string; where: Where; cost: string };
 
 const WHERE: Record<Where, string> = { laptop: "your laptop", docker: "Docker on your laptop", gpu: "a GPU on your trainer", cloud: "the internet" };
+export const whereLabel = (w: Where) => WHERE[w];
+export const stationLabel = (k: StationKey | null) => STATIONS.find((s) => s.key === k)?.label ?? null;
 
 /** What a job is, in plain words: which station of the loop, what it does, where it runs, what it costs. */
 export function aboutJob(job: Job): About {
@@ -106,7 +108,8 @@ const BUG: Record<string, string> = {
 type Feed = { key: string; ok?: boolean; head: string; tail?: string; raw?: boolean };
 
 /** A log line, made readable when we know its shape. */
-function feedLine(line: string, i: number): Feed {
+function feedLine(raw: string, i: number): Feed {
+  const line = unstamp(raw);
   const m = line.match(/^kept (\S+): (\w+) in (\S+):(\S+), caught by (\d+) test/);
   if (m) return { key: `${i}:${m[1]}`, ok: true, head: `${BUG[m[2]] || m[2].replace(/_/g, " ")} in ${m[4]}()`, tail: `${m[3]} · caught by ${m[5]} test${m[5] === "1" ? "" : "s"}` };
   return { key: `${i}:${line}`, head: line, raw: true };
@@ -170,10 +173,11 @@ export function LoopJob({ job, peek = 6 }: { job: Job; peek?: number }) {
       <div className="lj-tags">
         <span>runs on {WHERE[about.where]}</span>
         <span className={about.cost === "free" ? "free" : "paid"}>{about.cost === "free" ? "costs nothing" : cost || about.cost}</span>
-        {running && !counts && <span>{phaseOf(job, lines)}</span>}
+        {running && !counts && !phasesFor(job) && <span>{phaseOf(job, lines)}</span>}
       </div>
+      <PhaseTrack job={job} lines={lines} />
       {counts && <Counters c={counts} />}
-      {running && (
+      {running && !phasesFor(job) && (
         <div className={`lj-bar ${p == null ? "indet" : ""}`} role="progressbar" aria-valuenow={p == null ? undefined : Math.round(p * 100)}>
           <i style={{ width: `${Math.round((p ?? 0) * 100)}%` }} />
           {p != null && <span>{pct(p)}</span>}
@@ -242,4 +246,92 @@ function useBump(v: number) {
     prev.current = v;
   }, [v]);
   return on;
+}
+
+// ------------------------------------------------------------------ phase track
+// A model job goes through the same few phases every time. Each phase is read from the job's own log lines
+// (their HH:MM:SS stamps give when it began), so the track and its timer can't disagree with the log.
+
+type Phase = { key: string; label: string; hint?: string; match: RegExp };
+
+const MODEL_PHASES: Phase[] = [
+  { key: "server", label: "Set up the server", match: /deploy/i,
+    hint: "Deploying the model server on your trainer. The first time builds its image." },
+  { key: "gpu", label: "Start the GPU", match: /waiting for the model|server starts|getting a gpu/i,
+    hint: "A GPU is starting and loading the weights. The first start on an account downloads them, which can take 10 minutes or more; you pay for GPU time while it loads." },
+  { key: "work", label: "Attempts", match: /model ready|\[\d+\s*\/\s*\d+\]|attempts \(|scoring .* on|sealed tasks/i,
+    hint: "The model is working through the tasks; each one is graded by its own tests." },
+];
+const TRAIN_PHASES: Phase[] = [
+  { key: "build", label: "Build the image", match: /build|image|upload/i, hint: "Packing the training set and building the training image." },
+  { key: "gpu", label: "Start the GPU", match: /container up|waiting|loading/i, hint: "A GPU is starting and loading the base model." },
+  { key: "work", label: "Training", match: /\bstep \d+\s*\/\s*\d+/i, hint: "Loss should fall. Only the sealed score says whether it helped." },
+];
+
+const STAMP = /^(\d{2}):(\d{2}):(\d{2})\s+/;
+
+/** A log line's own time (HH:MM:SS, today, UTC: how the server stamps job logs), or null. */
+function stampOf(line: string, now: number): number | null {
+  const m = line.match(STAMP);
+  if (!m) return null;
+  const d = new Date(now * 1000);
+  d.setUTCHours(+m[1], +m[2], +m[3], 0);
+  let t = d.getTime() / 1000;
+  if (t > now + 60) t -= 86400;
+  return t;
+}
+
+export const unstamp = (line: string) => line.replace(STAMP, "");
+
+function phasesFor(job: Job): Phase[] | null {
+  if (job.kind === "sample" || job.kind === "eval") return MODEL_PHASES;
+  if (job.kind === "train") return TRAIN_PHASES;
+  return null;
+}
+
+/** Where a model job is: the index of its current phase and when that phase began. */
+function phaseState(phases: Phase[], lines: string[], now: number) {
+  let cur = -1;
+  let since: number | null = null;
+  for (const line of lines) {
+    const text = unstamp(line);
+    for (let i = phases.length - 1; i > cur; i--) {
+      if (phases[i].match.test(text)) { cur = i; since = stampOf(line, now); break; }
+    }
+  }
+  const work = [...lines].reverse().map((l) => unstamp(l).match(/\[(\d+)\s*\/\s*(\d+)\]|\bstep (\d+)\s*\/\s*(\d+)/i)).find(Boolean);
+  const count = work ? { done: +(work[1] || work[3]), of: +(work[2] || work[4]) } : null;
+  return { cur, since, count };
+}
+
+/** The phases of a model job as a track: done ones checked, the current one with its own timer. */
+export function PhaseTrack({ job, lines }: { job: Job; lines: string[] }) {
+  const running = job.state === "running";
+  const now = useNow(running);
+  const phases = phasesFor(job);
+  if (!phases) return null;
+  const { cur, since, count } = phaseState(phases, lines, now);
+  const ended = job.state !== "running";
+  const end = ended ? (job.state === "succeeded" ? phases.length : Math.max(cur, 0)) : cur;
+  const current = !ended && cur >= 0 ? phases[cur] : null;
+  return (
+    <div className="ptrack">
+      <ol className={`ptrack-steps ${ended ? `pt-${job.state}` : ""}`}>
+        {phases.map((ph, i) => {
+          const st = i < end ? "done" : i === end && !ended ? "now" : i === end && job.state !== "succeeded" ? "stop" : "next";
+          return (
+            <li key={ph.key} className={`pt-${st}`}>
+              <span className="pt-bar" aria-hidden />
+              <span className="pt-l">
+                {ph.label}
+                {st === "now" && ph.key === "work" && count ? <> · {count.done} of {count.of}</> : null}
+                {st === "now" && since ? <span className="pt-t"> {dur(Math.max(0, Math.round(now - since)))}</span> : null}
+              </span>
+            </li>
+          );
+        })}
+      </ol>
+      {current?.hint && job.detail !== "cancelling" && <p className="pt-hint">{current.hint}</p>}
+    </div>
+  );
 }

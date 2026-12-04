@@ -15,6 +15,25 @@ from typing import Any
 
 _listener: contextvars.ContextVar[Callable[[str], None] | None] = contextvars.ContextVar("opentrain_say",
                                                                                          default=None)
+_cancelled: contextvars.ContextVar[Callable[[], bool] | None] = contextvars.ContextVar("opentrain_cancelled",
+                                                                                       default=None)
+_KEEP: Any = object()
+
+
+class Cancelled(Exception):
+    """The job was cancelled while code deep inside it was waiting (``check`` raises it)."""
+
+
+def cancelled() -> bool:
+    """True once the job this code runs in has been asked to stop."""
+    fn = _cancelled.get()
+    return bool(fn and fn())
+
+
+def check() -> None:
+    """Raise ``Cancelled`` if the job was asked to stop: call it in any loop that waits."""
+    if cancelled():
+        raise Cancelled()
 
 
 def say(line: str) -> None:
@@ -28,20 +47,25 @@ def say(line: str) -> None:
 
 
 @contextlib.contextmanager
-def reporting(fn: Callable[[str], None] | None) -> Iterator[None]:
+def reporting(fn: Callable[[str], None] | None, cancelled: Callable[[], bool] | None = _KEEP) -> Iterator[None]:
+    """``say`` goes to ``fn`` inside the block; ``cancelled`` (kept from outside when not given) answers
+    ``check``."""
     token = _listener.set(fn)
+    ctoken = _cancelled.set(cancelled) if cancelled is not _KEEP else None
     try:
         yield
     finally:
         _listener.reset(token)
+        if ctoken is not None:
+            _cancelled.reset(ctoken)
 
 
 def carry(fn: Callable[..., Any]) -> Callable[..., Any]:
     """``fn`` wrapped to run with the current listener, from any thread (for a thread pool)."""
-    listener = _listener.get()
+    listener, stop = _listener.get(), _cancelled.get()
 
     def run(*a: Any, **k: Any) -> Any:
-        with reporting(listener):
+        with reporting(listener, stop):
             return fn(*a, **k)
 
     return run

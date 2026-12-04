@@ -1,11 +1,11 @@
 import { useState } from "react";
 import { api, Job, Message, Part } from "../api";
 import { go } from "../App";
-import { dur, Icon, Markdown, money, pct, Progress, toastError } from "../ui";
+import { dur, Icon, Markdown, money, pct, Progress, toastError, useNow } from "../ui";
 import { Curve } from "./Board";
 import { ArtifactInline, artifactIdOf } from "./Artifacts";
-import { JobPhaseLine, useJobTail } from "./JobPhase";
-import { Counters, JobFeed } from "./LoopLive";
+import { useJobTail } from "./JobPhase";
+import { aboutJob, Counters, JobFeed, PhaseTrack, stationLabel, unstamp, whereLabel } from "./LoopLive";
 
 // The conversation as it reads: messages, the steps the agent took (folded once done), its jobs.
 
@@ -191,35 +191,65 @@ function ToolView({ tool }: { tool: NonNullable<Part["tool"]> }) {
   );
 }
 
-/** A job as a card. A running one says its phase (from its newest log lines), elapsed time and cost, with the raw
- *  lines folded under it; pass `lines` when the caller already has the log (they are then not fetched or shown). */
+/** A job as a card in the conversation: what it is in plain words, where it is (a phase track for model jobs,
+ *  live counts for local ones), what it has cost, and the newest line it wrote. The raw log is one click away. */
 export function JobCard({ job, lines }: { job: Job; lines?: string[] }) {
   const running = job.state === "running";
   const tail = useJobTail(job, (running || job.state === "failed") && lines === undefined);
   const shown = lines ?? tail.lines;
-  const badge = { running: "accent", succeeded: "good", failed: "bad", cancelled: "" }[job.state];
+  const now = useNow(running);
+  const about = aboutJob(job);
+  const station = stationLabel(about.station);
+  const started = job.time?.started || job.time?.created;
+  const elapsed = started ? Math.max(0, Math.round((running ? now : job.time?.ended || now) - started)) : null;
+  const cancelling = running && job.detail === "cancelling";
+  const last = [...shown].reverse().map(unstamp).find((l) => l.trim())
+    ?.replace(/\s*\(\d+s so far\)/, "").replace(/^\[\d+\s*\/\s*\d+\]\s*/, "").replace(/ #\d+:/, ":");
+  const spent = job.cost_usd ? `${job.cost_source === "modal" ? "" : "≈"}${money(job.cost_usd)}` : null;
+  const state = cancelling ? "stopping" : running ? "running" : job.state;
   return (
-    <div className="jobcard">
-      <div className="top">
-        <span className={`badge ${badge}`}>{job.kind}</span>
-        <b className="grow">{job.title}</b>
-        {running && (
-          <button className="btn ghost sm" onClick={() => api.post(`/api/job/${job.id}/cancel`).catch(toastError)}>cancel</button>
-        )}
-        <button className="btn ghost sm" onClick={() => go("jobs", job.id)}>log</button>
-      </div>
-      <JobPhaseLine job={job} lines={shown} />
-      {running && <Progress value={job.progress} />}
+    <section className={`jc jc-${job.state}${cancelling ? " jc-stopping" : ""}`}>
+      <header className="jc-head">
+        <span className="jc-dot" aria-hidden />
+        <div className="jc-name">
+          <b>{job.title}</b>
+          <span>{station ? `${station}, ` : ""}on {whereLabel(about.where)}</span>
+        </div>
+        <div className="jc-meta">
+          <span className="jc-state">{state}{elapsed ? ` ${dur(elapsed)}` : ""}</span>
+          <span className={about.cost === "free" ? "jc-free" : ""}>
+            {about.cost === "free" ? "free" : spent ? `${spent}${job.estimate_usd ? ` of ~${money(job.estimate_usd)}` : " so far"}` : job.estimate_usd ? `~${money(job.estimate_usd)}` : ""}
+          </span>
+        </div>
+      </header>
+      <PhaseTrack job={job} lines={shown} />
+      {job.counts && <Counters c={job.counts} />}
+      {running && !phasesKnown(job) && !job.counts && job.progress != null && <Progress value={job.progress} />}
       {job.kind === "train" && (job.reward_curve?.length ?? 0) > 1 ? (
         <div className="curve-l"><span className="faint small">reward {job.reward != null ? pct(job.reward) : ""}</span>
           <Curve run={{ ...(job as any), curve: job.reward_curve }} height={56} /></div>
       ) : job.kind === "train" && (job.curve?.length ?? 0) > 1 && <Curve run={{ ...(job as any), curve: job.curve }} height={56} />}
-      {job.error && job.state !== "succeeded" && <div className="small err">{job.error}</div>}
-      {job.counts && <Counters c={job.counts} />}
-      {(running || job.state === "failed") && lines === undefined && <JobFeed job={job} lines={shown} peek={4} />}
-    </div>
+      {job.counts ? (running && lines === undefined && <JobFeed job={job} lines={shown} peek={4} />)
+        : running && last && <p className="jc-last">{last}</p>}
+      {job.error && job.state !== "succeeded" && <p className="jc-err">{job.error.slice(0, 400)}</p>}
+      <footer className="jc-foot">
+        {shown.length > 0 && lines === undefined && (
+          <details className="jc-log">
+            <summary>Show the log ({shown.length} line{shown.length === 1 ? "" : "s"})</summary>
+            <pre>{shown.join("\n")}</pre>
+          </details>
+        )}
+        <span className="grow" />
+        <button className="jc-btn" onClick={() => go("jobs", job.id)}>Open job</button>
+        {running && !cancelling && (
+          <button className="jc-btn jc-cancel" onClick={() => api.post(`/api/job/${job.id}/cancel`).catch(toastError)}>Cancel</button>
+        )}
+      </footer>
+    </section>
   );
 }
+
+const phasesKnown = (job: Job) => ["sample", "eval", "train"].includes(job.kind);
 
 
 /** The plan check said no (no plan yet, not approved, or the step was dropped): not a failure, nothing ran. */

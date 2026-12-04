@@ -149,10 +149,13 @@ class Jobs:
         self.contexts[job["id"]] = ctx
 
         def work() -> None:
+            from ..progress import Cancelled, reporting
+
             try:
-                result = fn(ctx)
+                with reporting(None, ctx.cancel_event.is_set):  # deep waits (a GPU starting) can see a cancel
+                    result = fn(ctx)
                 state, err = "succeeded", None
-            except JobCancelled:
+            except (JobCancelled, Cancelled):
                 result, state, err = None, "cancelled", "cancelled"
             except Exception as exc:
                 log.exception("job %s failed", job["id"])

@@ -30,8 +30,6 @@ function phaseOfLine(raw: string): string | null {
   m = line.match(/\[(\d+)\s*\/\s*(\d+)\]/);
   if (m) return `Working: ${m[1]} of ${m[2]}`;
   if (/model ready/i.test(line)) return "Model ready: starting the work";
-  m = line.match(/waiting for the model[^(]*\((\d+)s/i);
-  if (m) return `Getting a GPU and loading the model (${minutes(Number(m[1]))})`;
   if (/waiting for the model/i.test(line)) return "Getting a GPU and loading the model";
   m = line.match(/container up(?: on ([^:]+))?/i);
   if (m) return `Training: container up${m[1] ? ` on ${m[1].trim()}` : ""}, starting`;
@@ -44,10 +42,6 @@ function phaseOfLine(raw: string): string | null {
 /** A log line, not something to show as the headline: a path, a Modal URL, a stack frame. */
 function looksRaw(s: string): boolean {
   return /(^|\s)\/[\w.-]+\/[\w./-]+/.test(s) || /https?:\/\//.test(s) || /upload/i.test(s);
-}
-
-function minutes(s: number): string {
-  return s < 60 ? `${s}s` : `${Math.round(s / 60)}m`;
 }
 
 /** What a job has cost so far, and whether that is an estimate or Modal's bill. */

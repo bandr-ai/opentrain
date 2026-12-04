@@ -577,14 +577,20 @@ def wait_ready(ep: Endpoint, timeout: float = 1500) -> None:
 
 
 def _wait(ep: Endpoint, t_end: float, start: float, say, urllib_request) -> None:
+    from ..progress import cancelled, check
+
     last, said = "", 0.0
     while time.time() < t_end:
+        if cancelled():  # stop asking: every request keeps the GPU starting or awake
+            say(f"cancelled while waiting for the model ({int(time.time() - start)}s); the server scales to zero "
+                "on its own after a few idle minutes")
+            check()
         if time.time() - said >= 30:
             said = time.time()
             say(f"waiting for the model to answer ({int(time.time() - start)}s so far)")
         req = urllib_request.Request(f"{ep.base_url}/models", headers={"Authorization": f"Bearer {serving_key()}"})
         try:
-            with urllib_request.urlopen(req, timeout=120) as r:  # noqa: S310
+            with urllib_request.urlopen(req, timeout=30) as r:  # noqa: S310 - short, so a cancel lands soon
                 names = [m["id"] for m in json.loads(r.read().decode()).get("data", [])]
                 if ep.model in names:
                     _ready[(ep.base_url, ep.model)] = time.time()
@@ -600,7 +606,10 @@ def _wait(ep: Endpoint, t_end: float, start: float, say, urllib_request) -> None
                 _live.pop(next((b for b, d in _deployments().items() if ep.base_url.startswith(d.get("url") or "\0")), ""), None)
                 raise ModalError(f"{ep.base_url} answers HTTP {code} ({last[:120]}): the server there is gone or "
                                  "not this account's. Starting the job again deploys it in the Modal account in use.") from None
-        time.sleep(5)
+        for _ in range(5):  # sleep in small steps so a cancel lands within a second
+            if cancelled():
+                break
+            time.sleep(1)
     raise ModalError(f"{ep.base_url} did not come up: {last}")
 
 
