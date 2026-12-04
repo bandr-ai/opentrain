@@ -8,6 +8,12 @@ Objectives:
     speed  median seconds on tasks both versions pass, with pass rate not lower
     cost   median tokens on tasks both pass, with pass rate not lower
     fix    the flagged tasks now pass, pass rate not lower
+    quality  the held-out pass rate rises by at least ``min_gain`` (absolute), and more tasks were fixed
+           than regressed; coding runs and any ``custom`` goal decide this way
+
+At a handful of sealed tasks one flaky task is a swing of many points, so under ``quality`` a regression
+does not veto on its own: it is allowed only when strictly more tasks were fixed than regressed and the
+gain still clears ``min_gain``. Every regression is still listed.
 """
 
 from __future__ import annotations
@@ -23,6 +29,9 @@ class Score:
     passed: bool
     seconds: float | None = None
     tokens: int | None = None
+    graded: bool = True
+    """False when the attempt never reached a verdict about the model (the endpoint refused it, the box never
+    came up). Ungraded tasks are left out of every comparison, never counted as fails."""
 
 
 @dataclass
@@ -57,6 +66,10 @@ def decide(
     min_gain: float = 0.05,
 ) -> Decision:
     """``current`` None means there is no live version yet; the base model's scores stand in."""
+    ungraded = sorted({s.task_id for s in [*(current or []), *candidate] if not s.graded})
+    if ungraded:  # a task either side could not run says nothing about either: compare the rest
+        candidate = [s for s in candidate if s.task_id not in ungraded]
+        current = [s for s in current if s.task_id not in ungraded] if current is not None else None
     cand = _by_id(candidate)
     if broken_verifiers:
         return Decision(False, [f"{len(broken_verifiers)} verifiers failed their controls"],
@@ -91,10 +104,18 @@ def decide(
     }
     reasons: list[str] = []
     ok = True
+    if ungraded:
+        summary["ungraded"] = len(ungraded)
+        reasons.append(f"{len(ungraded)} held-out tasks left out: they did not run on one side (endpoint or box)")
 
-    if regressions and not allow_regressions:
+    if goal == "custom":  # a goal in the person's own words: judged on the held-out pass rate
+        goal = "quality"
+    outweighed = goal == "quality" and len(fixed) > len(regressions)
+    if regressions and not allow_regressions and not outweighed:
         ok = False
         reasons.append(f"{len(regressions)} held-out tasks regressed")
+    elif regressions and outweighed and not allow_regressions:
+        reasons.append(f"{len(regressions)} held-out tasks regressed, outweighed by {len(fixed)} fixed")
     if cur_rate is not None and cand_rate_shared < cur_rate:
         ok = False
         reasons.append(f"pass rate fell from {cur_rate:.0%} to {cand_rate_shared:.0%}")
@@ -128,6 +149,14 @@ def decide(
         if not gained:
             ok = False
             reasons.append(f"not better on {goal}")
+    elif goal == "quality":
+        gain = cand_rate_shared - (cur_rate or 0.0)
+        summary["gain"] = round(gain, 4)
+        reasons.append(f"pass rate {cur_rate:.0%} -> {cand_rate_shared:.0%} ({gain * 100:+.0f} points, "
+                       f"{len(fixed)} fixed, {len(regressions)} regressed)")
+        if gain < min_gain:
+            ok = False
+            reasons.append(f"gain under {min_gain * 100:.0f} points")
     elif goal == "fix":
         targets = flagged or []
         still = [t for t in targets if t not in cand or not cand[t].passed]  # unscored counts as failing

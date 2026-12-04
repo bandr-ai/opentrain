@@ -227,8 +227,10 @@ def _auth_headers(api_key_env: str | None, anthropic: bool = False) -> dict[str,
 
 
 def _post(url: str, body: dict[str, Any], headers: dict[str, str], timeout: float):
+    from . import USER_AGENT
+
     req = urllib.request.Request(url, data=json.dumps(body).encode(), method="POST",
-                                 headers={"Content-Type": "application/json", **headers})
+                                 headers={"Content-Type": "application/json", "User-Agent": USER_AGENT, **headers})
     try:
         return urllib.request.urlopen(req, timeout=timeout)
     except urllib.error.HTTPError as e:

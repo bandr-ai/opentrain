@@ -103,6 +103,21 @@ def is_own(trace: Trace) -> bool:
     )
 
 
+def prompts_before_work(trace: Trace) -> int:
+    """How many of the person's prompts came before the agent's first file change. Later prompts react to
+    the work in progress ("no, the bug is in X"), so they can carry the answer: a task's instruction is built
+    from these first ones only."""
+    seen = 0
+    for step in trace.steps:
+        if step.sidechain:
+            continue
+        if step.source == "user" and step.text.strip():
+            seen += 1
+        elif step.source == "agent" and any(changes_files(t) for t in step.tools):
+            return max(1, seen)
+    return max(1, seen)
+
+
 def from_trace(trace: Trace, idle_cap: float = IDLE_CAP) -> Session | None:
     """The session a trace records. None when the log has no timestamp to place it in time."""
     if trace.started_at is None:
@@ -196,6 +211,7 @@ def from_trace(trace: Trace, idle_cap: float = IDLE_CAP) -> Session | None:
     started = timeline[0][0] if timeline else trace.started_at
     ended = timeline[-1][0] if timeline else (trace.ended_at or trace.started_at)
     extra = {k: trace.extra[k] for k in ("title",) if k in trace.extra}
+    extra["prompts_before_work"] = prompts_before_work(trace)
     if shell_edits:
         extra["shell_edits"] = True
     return Session(

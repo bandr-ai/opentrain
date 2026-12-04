@@ -499,7 +499,10 @@ def wait_ready(ep: Endpoint, timeout: float = 1500) -> None:
         return
     t_end, last = time.time() + timeout, ""
     while time.time() < t_end:
-        req = urllib.request.Request(f"{ep.base_url}/models", headers={"Authorization": f"Bearer {serving_key()}"})
+        from .. import USER_AGENT
+
+        req = urllib.request.Request(f"{ep.base_url}/models", headers={"Authorization": f"Bearer {serving_key()}",
+                                                                       "User-Agent": USER_AGENT})
         try:
             with urllib.request.urlopen(req, timeout=60) as r:  # noqa: S310
                 names = [m["id"] for m in json.loads(r.read().decode()).get("data", [])]

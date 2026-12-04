@@ -284,12 +284,31 @@ def test_subshell_cd_is_kept_in_the_command():
     assert normalize_command("pnpm test", "/r/web", ["/r"]) == "cd web && pnpm test"
 
 
-def test_instruction_takes_every_prompt_in_order():
+def test_instruction_takes_only_the_prompts_before_the_work_began():
     from opentrain.mine import compose_instruction
 
-    text, src = compose_instruction(["look into the parser", "it should accept tabs", "and add a test"], "x")
-    assert src == "3 prompts" and text.index("parser") < text.index("tabs") < text.index("add a test")
+    asks = ["look into the parser", "it should accept tabs", "no, the bug is in split_line: use \\s+"]
+    text, src = compose_instruction(asks, "x", before_work=2)
+    assert src == "2 prompts before the work began" and text.index("parser") < text.index("tabs")
+    assert "split_line" not in text  # a correction made after the work began can carry the answer
+    assert compose_instruction(asks, "x") == ("look into the parser", "first prompt")  # unknown: the first only
     assert compose_instruction(["only one"], "only one") == ("only one", "first prompt")
+
+
+def test_prompts_before_work_counts_until_the_first_file_change():
+    from datetime import UTC, datetime
+
+    from opentrain.sessions.from_traces import from_trace, prompts_before_work
+    from opentrain.traces import Step, ToolUse, Trace
+
+    at = datetime(2026, 12, 4, tzinfo=UTC)
+    edit = ToolUse("1", "Edit", "edit", {"file_path": "/r/a.py", "old_string": "x", "new_string": "y"})
+    tr = Trace("t", "claude-code", "/p", "/r", at, at, steps=[
+        Step("user", "look into the parser", at=at), Step("user", "it should accept tabs", at=at),
+        Step("agent", "reading", tools=[ToolUse("0", "Read", "read", {"file_path": "/r/a.py"})], at=at),
+        Step("agent", "fixing", tools=[edit], at=at), Step("user", "no, the bug is in split_line", at=at)])
+    assert prompts_before_work(tr) == 2
+    assert from_trace(tr).extra["prompts_before_work"] == 2
 
 
 # ---------------------------------------------------------------- every agent's sessions, not only Claude Code's

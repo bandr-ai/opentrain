@@ -590,7 +590,10 @@ def _wait(ep: Endpoint, t_end: float, start: float, say, urllib_request) -> None
         if time.time() - said >= 30:
             said = time.time()
             say(f"waiting for the model to answer ({int(time.time() - start)}s so far)")
-        req = urllib_request.Request(f"{ep.base_url}/models", headers={"Authorization": f"Bearer {serving_key()}"})
+        from .. import USER_AGENT
+
+        req = urllib_request.Request(f"{ep.base_url}/models", headers={"Authorization": f"Bearer {serving_key()}",
+                                                                       "User-Agent": USER_AGENT})
         try:
             with urllib_request.urlopen(req, timeout=30) as r:  # noqa: S310 - short, so a cancel lands soon
                 names = [m["id"] for m in json.loads(r.read().decode()).get("data", [])]

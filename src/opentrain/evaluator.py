@@ -77,11 +77,14 @@ def eval_workers() -> int:
 
 
 def summarise(scores: list[Score]) -> dict[str, Any]:
-    """Pass rate, and median seconds over passing tasks (a fast failure is not speed)."""
-    passed = [s for s in scores if s.passed]
+    """Pass rate over graded tasks, and median seconds over passing tasks (a fast failure is not speed).
+    Ungraded tasks (the endpoint or the box failed) are counted apart, never as fails."""
+    graded = [s for s in scores if s.graded]
+    passed = [s for s in graded if s.passed]
     secs = [s.seconds for s in passed if s.seconds is not None]
-    return {"tasks": len(scores), "passed": len(passed),
-            "pass_rate": round(len(passed) / len(scores), 4) if scores else None,
+    return {"tasks": len(graded), "passed": len(passed),
+            "pass_rate": round(len(passed) / len(graded), 4) if graded else None,
+            "ungraded": len(scores) - len(graded),
             "median_seconds": round(statistics.median(secs), 3) if secs else None}
 
 
@@ -126,13 +129,15 @@ class Evaluator:
         scores, errors = [], 0
         for t in tasks:
             tr = by.get(t.task_id)
-            if tr is None or tr.error:
+            graded = bool(tr and tr.graded)
+            if not graded:
                 errors += 1
-                if tr is not None:
-                    print(_why(t.task_id, tr.error or ""), file=sys.stderr, flush=True)
-            passed = bool(tr and tr.passed)
+            if tr is not None and tr.error:
+                print(_why(t.task_id, tr.error or ""), file=sys.stderr, flush=True)
+            passed = bool(tr and tr.passed and graded)
             tokens = ((tr.tokens_in or 0) + (tr.tokens_out or 0)) if tr else 0
-            scores.append(Score(t.task_id, passed, round(tr.seconds or 0.0, 3) if tr else 0.0, tokens or None))
+            scores.append(Score(t.task_id, passed, round(tr.seconds or 0.0, 3) if tr else 0.0, tokens or None,
+                                graded=graded))
         if scores and errors > len(scores) // 2:
             raise EvalBroken(f"{errors} of {len(scores)} sealed attempts by {runner.name} did not run in {self.where} "
                              "(see the job log); check the endpoint and the environment, then try again")
@@ -176,10 +181,12 @@ class Evaluator:
         for task, att in zip(tasks, atts):
             if att.error and not att.passed:
                 print(_why(task.task_id, att.error), file=sys.stderr, flush=True)
-            errors += infra_error(att.error) and not att.passed
+            graded = att.graded and not (infra_error(att.error) and not att.passed)
+            errors += not graded
             # The attempt (transcript, patch) is dropped here: only the numbers leave the evaluator.
             tokens = att.tokens_in + att.tokens_out
-            scores.append(Score(task.task_id, att.passed is True, round(att.seconds, 3), tokens or None))
+            scores.append(Score(task.task_id, att.passed is True and graded, round(att.seconds, 3), tokens or None,
+                                graded=graded))
         if scores and errors > len(scores) // 2:
             raise EvalBroken(f"{errors} of {len(scores)} attempts by {runner.name} could not reach or run the model "
                              "(see the job log for each reason); check it is logged in and the endpoint is up, "

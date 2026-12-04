@@ -44,10 +44,33 @@ class Trial:
     tokens_in: int | None = None
     tokens_out: int | None = None
     cost_usd: float | None = None
+    error_type: str | None = None
+    """Harbor's exception class name for the trial (``AgentTimeoutError``, ``ApiRateLimitError``...)."""
 
     @property
     def passed(self) -> bool:
         return self.reward is not None and self.reward >= 1.0
+
+    def end_reason(self) -> str:
+        """How an errored trial ended, in the Attempt vocabulary: the model's own failure (``timed_out``,
+        ``out_of_tokens``), the endpoint's (``model_error``) or the box's (``environment``)."""
+        kind = self.error_type or ""
+        if kind in MODEL_OWN:
+            return MODEL_OWN[kind]
+        if kind in ENDPOINT_FAILED or kind.startswith("Api") or "HTTP 4" in (self.error or "") \
+                or "HTTP 5" in (self.error or ""):
+            return "model_error"
+        if kind in BOX_FAILED:
+            return "environment"
+        return "crashed"
+
+    @property
+    def graded(self) -> bool:
+        """Whether this trial says something about the model. A trial the endpoint refused, or whose box never
+        came up, is ungraded: never a 0 in a pass rate or a reward."""
+        if not self.error:
+            return self.reward is not None
+        return self.end_reason() in MODEL_OWN.values() and self.reward is not None
 
     def example(self, scaffold: str = "pi") -> dict[str, Any] | None:
         """This attempt as a training example in the agent's own format, from Harbor's ATIF trajectory: what
@@ -67,6 +90,16 @@ class Trial:
                 return p
         found = sorted((self.trial_dir / "agent").glob("*")) if (self.trial_dir / "agent").exists() else []
         return found[0] if found else None
+
+
+MODEL_OWN = {"AgentTimeoutError": "timed_out", "ContextLengthExceededError": "out_of_tokens",
+             "ContextWindowExceededError": "out_of_tokens", "AgentSafetyRefusalError": "refused"}
+"""Harbor errors that are the model's own failure: the attempt is graded (and fails)."""
+ENDPOINT_FAILED = {"AgentAuthenticationError", "ApiKeyRejectedError", "AuthenticationError", "ModelNotFoundError",
+                   "NetworkConnectionError", "MissingModelCredentialError"}
+BOX_FAILED = {"EnvironmentStartTimeoutError", "AgentSetupTimeoutError", "SandboxBuildFailedError", "HealthcheckError",
+              "ComposeLoadError", "AddTestsDirError", "DownloadVerifierDirError", "VerifierTimeoutError",
+              "MemoryLimitExceededError", "HostedQuotaExceededError", "HostedNotApprovedError"}
 
 
 @dataclass
@@ -171,19 +204,34 @@ def read_job(job_dir: Path, names: dict[str, str] | None = None) -> list[Trial]:
             reward=float(reward) if reward is not None else None,
             seconds=_seconds(r),
             error=(exc.get("exception_message") or exc.get("exception_type") or str(exc))[:400] if exc else None,
+            error_type=exc.get("exception_type") if exc else None,
             trial_dir=res.parent,
             tokens_in=ar.get("n_input_tokens"), tokens_out=ar.get("n_output_tokens"), cost_usd=ar.get("cost_usd"),
         ))
     return out
 
 
+PER_TRIAL_SECONDS = 1800.0
+"""One trial's worst case: the agent's cap (900 s) plus the verifier's (900 s)."""
+BUILD_SECONDS = 900.0
+"""Images to build and boxes to start before the first trial."""
+
+
+def job_timeout(trials: int, concurrent: int, per_trial: float = PER_TRIAL_SECONDS) -> float:
+    """How long a Harbor job may take: the build, then the trials in waves of ``concurrent``."""
+    waves = -(-max(1, trials) // max(1, concurrent))
+    return BUILD_SECONDS + waves * per_trial
+
+
 def run(folders: list[Path], *, agent: str = "pi", env: str = "docker", work: Path,
         model: str | None = None, base_url: str | None = None, api_key_env: str | None = None,
-        attempts: int = 1, concurrent: int = 4, timeout: float = 3600.0, agent_kwargs: dict[str, str] | None = None,
-        say=None) -> Run:
+        attempts: int = 1, concurrent: int = 4, timeout: float | None = None,
+        agent_kwargs: dict[str, str] | None = None, say=None, per_trial: float = PER_TRIAL_SECONDS) -> Run:
     """Run ``agent`` on every task in ``folders`` in ``env``; ``attempts`` tries per task.
 
     ``work`` holds the materialized tasks and Harbor's job folder; trajectories stay there for training.
+    ``timeout`` defaults to the time the job can take (``job_timeout``). When it runs out, the trials that
+    finished are kept and the rest are missing (ungraded), instead of the whole job failing.
     """
     if env not in ENVIRONMENTS:
         raise HarborError(f"unknown environment {env!r}; one of {', '.join(ENVIRONMENTS)}")
@@ -210,16 +258,25 @@ def run(folders: list[Path], *, agent: str = "pi", env: str = "docker", work: Pa
         from .scaffolds import get
 
         kwargs.setdefault("version", get("pi").profile["version"])
+        kwargs.setdefault("thinking", "off")  # the student is trained without thinking; scored the same way
     for k, v in kwargs.items():
         args += ["--ak", f"{k}={v}"]
     if say:
         say(f"harbor: {agent} on {len(folders)} task(s) x {attempts} in {env}")
-    p = subprocess.run(_harbor(*args), capture_output=True, text=True, timeout=timeout, cwd=str(work))
-    log = _clean(p.stdout + p.stderr)
+    limit = timeout if timeout is not None else job_timeout(len(folders) * attempts, concurrent, per_trial)
+    try:
+        p = subprocess.run(_harbor(*args), capture_output=True, text=True, timeout=limit, cwd=str(work))
+        code, log = p.returncode, _clean(p.stdout + p.stderr)
+    except subprocess.TimeoutExpired as exc:  # keep what finished; the rest stay missing, never scored as fails
+        out = exc.stdout.decode(errors="replace") if isinstance(exc.stdout, bytes) else (exc.stdout or "")
+        code, log = -1, _clean(out) + f"\nharbor: stopped after {int(limit)}s; reading the trials that finished"
+        if say:
+            say(f"harbor: stopped after {int(limit)}s; keeping the trials that finished")
     trials = read_job(work / job / "trials", names)
-    if p.returncode != 0 and not trials:
-        raise HarborError(f"harbor exited {p.returncode}: {log[-800:]}")
+    if code != 0 and not trials:
+        raise HarborError(f"harbor exited {code}: {log[-800:]}")
     return Run(trials=trials, job_dir=work / job / "trials", log=log)
+
 
 
 def _clean(text: str) -> str:
