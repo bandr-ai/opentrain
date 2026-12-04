@@ -553,6 +553,10 @@ def parser() -> argparse.ArgumentParser:
     m.add_argument("rest", nargs=argparse.REMAINDER)
     m.set_defaults(fn=cmd_model)
 
+    from . import evals
+
+    evals.add(sub)
+
     tl = sub.add_parser("telemetry", help="anonymous usage counts: status, on or off")
     tl.add_argument("what", nargs="?", choices=["status", "on", "off"], default="status")
     tl.set_defaults(fn=cmd_telemetry)

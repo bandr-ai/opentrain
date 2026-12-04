@@ -1,0 +1,68 @@
+{
+ "id": "seed-02-job-failed",
+ "kind": "after_failure",
+ "source": "seed",
+ "facts": {
+  "spent_usd": 0.62,
+  "plan_approved": true,
+  "has_eval_result": false,
+  "has_base_score": false,
+  "question_needed": false,
+  "packs": [
+   "coding",
+   "train"
+  ]
+ },
+ "messages": [
+  {
+   "role": "user",
+   "content": [
+    {
+     "type": "text",
+     "text": "Hack Hour: make my own coding model."
+    }
+   ]
+  },
+  {
+   "role": "assistant",
+   "content": [
+    {
+     "type": "text",
+     "text": "Plan approved. Scoring the base on your 31 sealed tasks first."
+    },
+    {
+     "type": "tool_call",
+     "id": "ceval_request0",
+     "name": "eval_request",
+     "input": {
+      "version": "base"
+     }
+    }
+   ]
+  },
+  {
+   "role": "tool",
+   "content": [
+    {
+     "type": "tool_result",
+     "id": "ceval_request0",
+     "output": "Started job job_4 (eval).",
+     "is_error": false
+    }
+   ]
+  },
+  {
+   "role": "user",
+   "content": [
+    {
+     "type": "text",
+     "text": "<system-reminder>\nJob job_4 (eval: Score the base) failed.\nError: 27 of 31 attempts ended model_error: 400 maximum context length is 32768 tokens (requested 41022).\n4 attempts graded: 1 passed.\nCost: $0.62\n</system-reminder>"
+    }
+   ]
+  }
+ ],
+ "recorded": {
+  "text": "",
+  "tool_calls": []
+ }
+}
