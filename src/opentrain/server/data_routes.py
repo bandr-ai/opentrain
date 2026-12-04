@@ -418,3 +418,51 @@ async def make_data_card(request: web.Request):
     from .. import artifacts
 
     return ok(await _run(artifacts.data_card, project_of(request).state))
+
+
+@routes.get("/api/traces/examples")
+async def trace_examples_route(request: web.Request):
+    """Every imported trace example with its quality score and evidence, and whether it trains (the Data tab)."""
+    from .. import views
+
+    ms = request.query.get("min_score")
+    try:
+        floor = float(ms) if ms else None
+    except ValueError:
+        raise ApiError(400, "min_score is a number between 0 and 1") from None
+    return ok(await asyncio.to_thread(views.trace_review, project_of(request), floor))
+
+
+@routes.get("/api/traces/examples/{key}")
+async def trace_example_route(request: web.Request):
+    from .. import views
+
+    try:
+        return ok(await asyncio.to_thread(views.trace_example, project_of(request), request.match_info["key"]))
+    except KeyError as exc:
+        raise ApiError(404, str(exc)) from None
+    except PermissionError as exc:
+        raise ApiError(403, str(exc)) from None
+
+
+@routes.post("/api/traces/override")
+async def trace_override_route(request: web.Request):
+    """The person's choice for one trace example: "in" (train on it whatever its score), "out", or null (go by
+    the score). An example tied to a sealed task cannot be brought in."""
+    from .. import views
+    from ..traces.quality import set_override
+
+    p = project_of(request)
+    b = await body_of(request)
+    k, choice = str(b.get("key") or ""), b.get("choice")
+    if choice not in ("in", "out", None):
+        raise ApiError(400, 'choice is "in", "out" or null')
+    review = await asyncio.to_thread(views.trace_review, p)
+    row = next((r for r in review["rows"] if r["key"] == k), None)
+    if row is None:
+        raise ApiError(404, f"no trace example {k}")
+    if row["sealed"] and choice == "in":
+        raise ApiError(400, "a sealed task came from this work; it cannot be trained on")
+    await asyncio.to_thread(set_override, p.state, k, choice)
+    p.store.publish("traces.updated", {"key": k, "choice": choice}, durable=False)
+    return ok({"key": k, "choice": choice})

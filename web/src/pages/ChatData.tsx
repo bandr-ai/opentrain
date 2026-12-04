@@ -5,6 +5,7 @@ import { useResource } from "../useResource";
 import { BarList, Histogram } from "./charts";
 import { TabPages } from "./Artifacts";
 import { RecipeCard, useRecipes } from "./Recipes";
+import { TraceExamples } from "./TraceExamples";
 
 // A chat's Data tab: everything there is to learn from, before anything is trained. The tasks (and how each
 // model did on them), the sealed tasks as counts only, this chat's training set example by example, and why
@@ -70,15 +71,8 @@ export function ChatData({ sid }: { sid: string }) {
           {ts && <TrainingSet sid={sid} ts={ts} onOpen={setRow} />}
           {!ts && <section className="now-card"><h2 className="label">This chat's training set</h2><p className="faint small">Not built yet. The agent builds it from the examples below once the plan reaches training.</p></section>}
 
-          {tr.imported > 0 && (
-            <section className="now-card">
-              <h2 className="label">Trace examples</h2>
-              <p className="small muted">{tr.imported} requests from your agent sessions; {tr.kept} kept to train on. Held back:</p>
-              <BarList bars={[{ key: "kept", label: "kept", value: tr.kept, text: String(tr.kept), strong: true },
-                ...Object.entries(tr.held_back).sort((a, b) => b[1] - a[1]).map(([why, n]) => ({ key: why, label: why, value: n, text: String(n) }))]} />
-              {tr.error && <p className="err small">{tr.error}</p>}
-            </section>
-          )}
+          {tr.imported > 0 && <TraceExamples />}
+          {tr.error && <p className="err small">{tr.error}</p>}
 
           {(t.training > 0 || t.sealed > 0) && <Tasks data={t} onOpen={setTask} />}
 

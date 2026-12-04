@@ -1,0 +1,187 @@
+import { useMemo, useState } from "react";
+import { api } from "../api";
+import { Modal, toastError, useAsync } from "../ui";
+import { useResource } from "../useResource";
+import "./traceExamples.css";
+
+// The person's own sessions as training data, best first. Every request has a score from 0 to 1 built from
+// evidence the work was good (its lines are still in the repo, checks passed after the last edit, what they said
+// next, no churn or loops); those at or above the line go in. Each row says why, and any one can be flipped in or
+// out. Repaired rows are a corrected request with the path that worked after the correction.
+
+type Row = {
+  key: string; score: number; reasons: string[]; in: boolean; why_out: string | null; choice: "in" | "out" | null;
+  sealed: boolean; agent?: string; repo?: string | null; at?: string | null; repaired: { correction: string } | null;
+  ask: string; turns: number; tool_calls: number;
+};
+type Review = { min_score: number; total: number; kept: number; dropped: Record<string, number>; rows: Row[] };
+type Detail = Row & { messages: { role: string; content: unknown; tool_calls?: { function?: { name?: string; arguments?: string } }[] }[] };
+
+type Show = "all" | "in" | "out" | "repaired" | "picked";
+const PAGE = 40;
+
+/** "+0.25 its lines survived" -> ["up", "its lines survived"]. */
+function reason(r: string): { dir: "up" | "down" | "flat"; text: string; delta: number } {
+  const m = r.match(/^([+−-])(\d+(?:\.\d+)?)\s+(.*)$/);
+  if (!m) return { dir: "flat", text: r.replace(/^±\s*/, ""), delta: 0 };
+  const d = Number(m[2]);
+  return { dir: m[1] === "+" ? "up" : "down", text: m[3], delta: m[1] === "+" ? d : -d };
+}
+
+/** The reason that moved the score most: the one-line "why" for a row. */
+function headline(r: Row): { dir: "up" | "down" | "flat"; text: string } {
+  const rs = r.reasons.map(reason);
+  const top = [...rs].sort((a, b) => Math.abs(b.delta) - Math.abs(a.delta))[0];
+  return top && top.delta !== 0 ? top : { dir: "flat", text: "no evidence either way" };
+}
+
+const when = (at?: string | null) => {
+  if (!at) return "";
+  const d = new Date(at);
+  return Number.isNaN(d.getTime()) ? "" : d.toLocaleDateString(undefined, { month: "short", day: "numeric" });
+};
+
+export function TraceExamples() {
+  const { data, reload } = useResource<Review>("/api/traces/examples", {
+    events: (e) => e.type === "traces.updated" || (e.type === "job.updated" && e.data?.state === "succeeded"),
+  });
+  const [show, setShow] = useState<Show>("all");
+  const [limit, setLimit] = useState(PAGE);
+  const [open, setOpen] = useState<string | null>(null);
+  const [busy, setBusy] = useState<string | null>(null);
+
+  const rows = useMemo(() => (data?.rows || []).filter((r) =>
+    show === "all" ? true : show === "in" ? r.in : show === "out" ? !r.in : show === "repaired" ? !!r.repaired : !!r.choice),
+  [data, show]);
+  if (!data || !data.total) return null;
+
+  const pick = async (r: Row, choice: "in" | "out" | null) => {
+    setBusy(r.key);
+    try { await api.post("/api/traces/override", { key: r.key, choice }); reload(); } catch (e) { toastError(e); } finally { setBusy(null); }
+  };
+  const repaired = data.rows.filter((r) => r.repaired).length;
+  const picked = data.rows.filter((r) => r.choice).length;
+
+  return (
+    <section className="now-card tx">
+      <div className="tx-head">
+        <h2 className="label">Your trace examples, best first</h2>
+        <p className="small muted">
+          <b className="tx-big">{data.kept}</b> of {data.total} go in. Each request is scored on evidence the work was good:
+          its lines are still in your repo, checks passed after the last edit, what you said next, no churn or loops.
+          At or above {data.min_score} goes in; you can flip any one.
+        </p>
+      </div>
+      <ScoreStrip rows={data.rows} line={data.min_score} />
+      <div className="row wrap filters">
+        <div className="seg" role="group" aria-label="Show">
+          {([["all", `all ${data.total}`], ["in", `in ${data.kept}`], ["out", `out ${data.total - data.kept}`],
+            ["repaired", `repaired ${repaired}`], ["picked", `your picks ${picked}`]] as [Show, string][]).map(([k, l]) => (
+            <button key={k} className={show === k ? "on" : ""} onClick={() => { setShow(k); setLimit(PAGE); }}>{l}</button>
+          ))}
+        </div>
+      </div>
+      <ol className="tx-list">
+        {rows.slice(0, limit).map((r) => {
+          const h = headline(r);
+          return (
+            <li key={r.key} className={`tx-row ${r.in ? "is-in" : "is-out"}`}>
+              <button className="tx-score" style={{ ["--s" as string]: r.score }} onClick={() => !r.sealed && setOpen(r.key)}
+                title={r.reasons.join("\n")} aria-label={`score ${r.score.toFixed(2)}, open`} disabled={r.sealed}>
+                {r.score.toFixed(2)}
+              </button>
+              <div className="tx-main">
+                <button className="tx-ask" onClick={() => !r.sealed && setOpen(r.key)} disabled={r.sealed}>
+                  {r.repaired && <span className="tx-tag rep">repaired</span>}
+                  {r.sealed ? <span className="faint">sealed: a sealed task came from this work</span> : r.ask || <span className="faint">no request text</span>}
+                </button>
+                <div className="tx-meta">
+                  <span className={`tx-why ${h.dir}`}>{h.dir === "up" ? "▲" : h.dir === "down" ? "▼" : "·"} {h.text}</span>
+                  <span className="faint">{[r.agent, r.repo, when(r.at), r.turns ? `${r.turns} turns` : ""].filter(Boolean).join(" · ")}</span>
+                </div>
+                {!r.in && r.why_out && <div className="tx-out">out: {r.why_out}</div>}
+              </div>
+              {!r.sealed && (
+                <div className="tx-pick seg" role="group" aria-label="Train on it">
+                  <button className={r.choice === "in" ? "on in" : ""} disabled={busy === r.key} onClick={() => pick(r, r.choice === "in" ? null : "in")}
+                    title="Train on it whatever its score">in</button>
+                  <button className={!r.choice ? "on" : ""} disabled={busy === r.key} onClick={() => pick(r, null)}
+                    title="Go by the score">auto</button>
+                  <button className={r.choice === "out" ? "on out" : ""} disabled={busy === r.key} onClick={() => pick(r, r.choice === "out" ? null : "out")}
+                    title="Leave it out">out</button>
+                </div>
+              )}
+            </li>
+          );
+        })}
+      </ol>
+      {rows.length > limit && (
+        <button className="btn sm tx-more" onClick={() => setLimit(limit + PAGE)}>Show {Math.min(PAGE, rows.length - limit)} more of {rows.length - limit}</button>
+      )}
+      {!rows.length && <p className="faint small">Nothing here.</p>}
+      {open && <ExampleModal k={open} onClose={() => setOpen(null)} />}
+    </section>
+  );
+}
+
+/** Where the scores fall, ten buckets from 0 to 1, with the line that decides what goes in. */
+function ScoreStrip({ rows, line }: { rows: Row[]; line: number }) {
+  const bins = Array.from({ length: 10 }, () => ({ inn: 0, out: 0 }));
+  for (const r of rows) {
+    const b = bins[Math.min(9, Math.floor(r.score * 10))];
+    if (r.in) b.inn += 1; else b.out += 1;
+  }
+  const max = Math.max(1, ...bins.map((b) => b.inn + b.out));
+  return (
+    <figure className="tx-strip" aria-label="How the scores fall">
+      <div className="tx-bins">
+        {bins.map((b, i) => (
+          <div key={i} className="tx-bin" title={`${(i / 10).toFixed(1)}–${((i + 1) / 10).toFixed(1)}: ${b.inn} in, ${b.out} out`}>
+            <i className="out" style={{ height: `${(b.out / max) * 100}%` }} />
+            <i className="in" style={{ height: `${(b.inn / max) * 100}%` }} />
+            {b.inn + b.out > 0 && <span>{b.inn + b.out}</span>}
+          </div>
+        ))}
+        <span className="tx-line" style={{ left: `${line * 100}%` }}><em>goes in from {line}</em></span>
+      </div>
+      <figcaption className="faint small"><span>0 · no sign it was good</span><span>1 · kept, verified, accepted</span></figcaption>
+    </figure>
+  );
+}
+
+function ExampleModal({ k, onClose }: { k: string; onClose: () => void }) {
+  const { data, error } = useAsync(() => api.get<Detail>(`/api/traces/examples/${encodeURIComponent(k)}`), [k]);
+  const text = (c: unknown) => (typeof c === "string" ? c : Array.isArray(c) ? c.map((p) => (p as { text?: string })?.text || "").join(" ") : c == null ? "" : JSON.stringify(c));
+  return (
+    <Modal wide title={data ? `Score ${data.score.toFixed(2)} · ${data.in ? "goes in" : "left out"}` : "Trace example"} onClose={onClose}>
+      {error && <p className="err">{error}</p>}
+      {!data && !error && <p className="faint"><span className="spinner" /> loading…</p>}
+      {data && (
+        <>
+          <ul className="tx-reasons">
+            {data.reasons.map((r, i) => {
+              const x = reason(r);
+              return <li key={i} className={x.dir}><b>{x.delta ? `${x.delta > 0 ? "+" : "−"}${Math.abs(x.delta).toFixed(2)}` : "±0"}</b> {x.text}</li>;
+            })}
+          </ul>
+          {data.repaired && (
+            <p className="small muted">Repaired: your request with the path that worked after you said “{String((data.repaired as { correction?: string }).correction || "")}”. The wrong turn and the correction are cut out.</p>
+          )}
+          <div className="turns">
+            {data.messages.filter((m) => m.role !== "system").map((m, i) => (
+              <div key={i} className={`turn ${m.role}`}>
+                <span className="role label">{m.role}</span>
+                <div className="content">
+                  {text(m.content) && <div className="pre">{text(m.content)}</div>}
+                  {(m.tool_calls || []).map((c, j) => (
+                    <div key={j} className="call mono small"><b>{c.function?.name}</b> {String(c.function?.arguments || "").slice(0, 1200)}</div>
+                  ))}
+                </div>
+              </div>
+            ))}
+          </div>
+        </>
+      )}
+    </Modal>
+  );
+}

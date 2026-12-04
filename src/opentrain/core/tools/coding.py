@@ -90,6 +90,8 @@ def import_traces(state: Path | None, sources: list[str] | None = None, since: s
             ended["ended well" if o.get("ended_well") else "pushed back, stopped or failing" if o else "unknown"] += 1
             if o.get("committed"):
                 ended["committed"] += 1
+            if ex["meta"].get("repaired"):
+                ended["repaired"] += 1
         exs += good
         skipped.update(b["reason"].split(" (")[0] for b in bad)
         ms = [m.public() for m in moments(t)]
@@ -105,6 +107,8 @@ def import_traces(state: Path | None, sources: list[str] | None = None, since: s
         _write_jsonl(d / "index.jsonl", index)
         _write_jsonl(d / "examples.jsonl", exs)
         _write_jsonl(d / "moments.jsonl", moms)
+        progress(None, "scoring each request: did its work survive, did checks pass, what you said next")
+        rescore(state)
     coding = [r for r in index if r["edits"]]
     return {"traces": len(index), "unreadable": len(unreadable), "one_shot_skipped": len(one_shot),
             "opentrain_own_skipped": len(own),
@@ -439,17 +443,28 @@ def _shell_may_edit(ex: dict[str, Any], files: set[str]) -> bool:
     return False
 
 
-def trace_examples(state: Path, *, themes_only: bool = False) -> tuple[list[dict[str, Any]], dict[str, int]]:
-    """Imported trace examples safe to train on. Held back: a session a sealed task came from, and any
-    example in a sealed task's repo that edits that task's files at or after the task's work began (it may
-    be the very answer). Everything else is kept, however recent: a date cut alone held back most of a
-    person's history. With ``themes_only``, only requests a chosen theme points at."""
+def trace_examples(state: Path, *, themes_only: bool = False, min_score: float | None = None,
+                   top: int | None = None, review: list[dict[str, Any]] | None = None
+                   ) -> tuple[list[dict[str, Any]], dict[str, int]]:
+    """Imported trace examples to train on, best first. Held back first, whatever their score: a session a
+    sealed task came from, and any example in a sealed task's repo that edits that task's files at or after the
+    task's work began (it may be the very answer). Then the person's choices (``traces/overrides.json``: "in"
+    keeps an example whatever its score, "out" leaves it out), then the quality score (``traces.quality``):
+    below ``min_score`` (default 0.5) is left out, and ``top`` keeps only that many. Each kept example carries
+    ``meta.key``, ``meta.quality``, ``meta.chosen`` and ``meta.repaired``. With ``themes_only``, only requests a
+    chosen theme points at. ``review``, when given, gets one entry per imported example with the decision and
+    why (what the Data tab lists)."""
     from ...tasks import HeldoutStore, repo_identity
+    from ...traces.quality import DEFAULT_MIN_SCORE, read_overrides
+    from ...traces.quality import key as qkey
 
+    floor = DEFAULT_MIN_SCORE if min_score is None else float(min_score)
     rows = _read_jsonl(state / "traces" / "examples.jsonl")
     held_sessions = {t.source_session for t in HeldoutStore(state) if t.source_session}
     footprints = sealed_footprints(state)
     sealed_repos = {r for r, _, _ in footprints}
+    overrides = read_overrides(state)
+    scores = trace_scores(state, rows)
     keep, dropped = [], Counter()
     chosen: set[str] = set()
     if themes_only:
@@ -470,17 +485,103 @@ def trace_examples(state: Path, *, themes_only: bool = False) -> tuple[list[dict
             ts = when.timestamp() if when else float("inf")
             touches = any(r == repo and ts >= since and (not files or edited & files or _shell_may_edit(ex, files))
                           for r, files, since in footprints)
+        k = qkey(m)
+        q = scores.get(k) or {"score": 0.0}
+        choice = overrides.get(k)
+        why = None
         if m.get("trace") in held_sessions:
-            dropped["same session as a sealed task"] += 1
+            why = "same session as a sealed task"
         elif touches:
-            dropped["edits a sealed task's files after its work began"] += 1
-        elif m.get("outcome") and not m["outcome"].get("ended_well"):
-            dropped["did not end well (pushed back, stopped, or checks failing)"] += 1
+            why = "edits a sealed task's files after its work began"
         elif themes_only and f"{m.get('trace')}:{m.get('request')}" not in chosen and m.get("trace") not in chosen:
-            dropped["not in a chosen theme"] += 1
+            why = "not in a chosen theme"
+        elif choice == "out":
+            why = "you left it out"
+        elif choice != "in" and q["score"] < floor:
+            why = f"scored below {floor:g} (weak evidence it was good work)"
+        if review is not None:
+            review.append({"ex": ex, "key": k, "quality": q, "choice": choice, "out": why,
+                           "sealed": why in ("same session as a sealed task", "edits a sealed task's files after its work began")})
+        if why:
+            dropped[why] += 1
         else:
-            keep.append({k: v for k, v in ex.items() if k != "meta"})
+            row = {kk: v for kk, v in ex.items() if kk != "meta"}
+            row["meta"] = {"key": k, "quality": q["score"], "chosen": choice == "in", "repaired": bool(m.get("repaired"))}
+            keep.append(row)
+    keep.sort(key=lambda r: (not r["meta"]["chosen"], -r["meta"]["quality"]))
+    if top is not None and len(keep) > int(top):
+        cut = {r["meta"]["key"] for r in keep[int(top):]}
+        dropped[f"past the top {int(top)} by score"] += len(cut)
+        keep = keep[: int(top)]
+        for r in review or []:
+            if r["key"] in cut:
+                r["out"] = f"past the top {int(top)} by score"
     return keep, dict(dropped)
+
+
+def trace_scores(state: Path, rows: list[dict[str, Any]] | None = None) -> dict[str, dict[str, Any]]:
+    """Each trace example's quality, by key: the saved scores (``traces/quality.json``, written at import and
+    by ``traces_score``), computed here for any example that has none yet."""
+    from ...traces.quality import Repos, key, moments_by_request, read_verdicts, score
+
+    rows = _read_jsonl(state / "traces" / "examples.jsonl") if rows is None else rows
+    p = state / "traces" / "quality.json"
+    try:
+        saved = json.loads(p.read_text()) if p.exists() else {}
+    except json.JSONDecodeError:
+        saved = {}
+    missing = [ex for ex in rows if key(ex.get("meta") or {}) not in saved]
+    if missing:
+        moms = moments_by_request(_read_jsonl(state / "traces" / "moments.jsonl"))
+        verdicts, repos = read_verdicts(state), Repos()
+        for ex in missing:
+            m = ex.get("meta") or {}
+            k = key(m)
+            # a repaired example's churn and failing checks belonged to the wrong turn, which it leaves out
+            ms = [] if m.get("repaired") else moms.get(f"{m.get('trace')}:{m.get('request')}")
+            saved[k] = score(ex, moments=ms, repos=repos, verdict=verdicts.get(k))
+    return saved
+
+
+def rescore(state: Path, *, judge: bool = False, complete=None) -> dict[str, Any]:
+    """Score every imported trace example again and save the scores; with ``judge``, first ask the judge
+    about each request's next message (``traces.quality.judge_next_turns``) and keep its verdicts."""
+    from ...traces.quality import DEFAULT_MIN_SCORE, judge_next_turns, write_verdicts
+
+    d = state / "traces"
+    rows = _read_jsonl(d / "examples.jsonl")
+    judged = 0
+    if judge and rows:
+        v = judge_next_turns(rows, complete=complete)
+        write_verdicts(state, v)
+        judged = len(v)
+    (d / "quality.json").unlink(missing_ok=True)
+    scores = trace_scores(state, rows)
+    d.mkdir(parents=True, exist_ok=True)
+    tmp = d / ".quality.json.tmp"
+    tmp.write_text(json.dumps(scores, ensure_ascii=False))
+    tmp.replace(d / "quality.json")
+    vals = sorted(q["score"] for q in scores.values())
+    return {"examples": len(vals), "judged": judged, "kept_at_default": sum(1 for x in vals if x >= DEFAULT_MIN_SCORE),
+            "median": vals[len(vals) // 2] if vals else None,
+            "repaired": sum(1 for ex in rows if (ex.get("meta") or {}).get("repaired"))}
+
+
+def traces_score(ctx, judge: bool = False) -> ToolResult:
+    state = ctx.project.state
+
+    def work(job: JobContext) -> Any:
+        job.progress(None, "judging each request's next message, then scoring" if judge else "scoring every request")
+        return rescore(state, judge=judge)
+
+    def summary(r: Any) -> str:
+        return (f"Scored {r['examples']} trace examples (median {r['median']}); {r['kept_at_default']} at or above "
+                f"0.5 would be kept; {r['repaired']} are repaired requests"
+                + (f"; the judge read {r['judged']} next messages" if judge else "") + ". The Data tab lists each "
+                "with its reasons; the person can flip any in or out.")
+
+    return _started(_jobs(ctx).start_local(ctx.session_id, "score", "score trace examples", work, summarize=summary),
+                    "scoring trace examples")
 
 
 PINNED_VLLM = "0.21.0"  # what OpenTrain's Modal and RunPod images serve with
@@ -566,6 +667,14 @@ def tools() -> list[Tool]:
           "model's tool format, and moments where something went wrong. Local; nothing is uploaded.",
           S({"sources": strs, "since": {"type": "string", "description": "ISO date"}}), traces_import,
           permission=lambda a: [("traces.read", ",".join(a.get("sources") or []) or "all agents")]),
+        T("traces_score", "Job: score every imported trace example 0 to 1 with its evidence: did the lines it added "
+          "survive in the repo, did checks pass after the last edit, what the person said next, churn, loops and "
+          "errors. data_build keeps those at or above 0.5 (recipe traces.min_score / traces.top), best first, plus "
+          "any the person chose in the Data tab. judge=true also asks claude-code/sonnet (the person's Claude login) "
+          "whether each next message accepted or corrected the work: it sends requests, file names and next "
+          "messages, so only when the person agreed. Import already scores without the judge.",
+          S({"judge": {"type": "boolean"}}), traces_score,
+          permission=lambda a: [("upload", "claude-code/sonnet: requests and next messages")] if a.get("judge") else []),
         T("traces", "Imported traces (newest first) and the repos they worked in.",
           S({"agent": {"type": "string"}, "repo": {"type": "string"}, "coding_only": {"type": "boolean"},
              "limit": {"type": "integer"}}), traces_list),

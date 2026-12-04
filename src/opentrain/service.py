@@ -207,25 +207,27 @@ class RunService:
 
     def t_data_build(self, task_ids: list[str] | None = None, traces: str = "auto",
                      recipe: dict[str, Any] | None = None) -> Any:
-        """``traces``: "auto" (imported trace examples when there are any), "all", "themes" (only requests
-        a chosen theme points at), or "none". Teacher passes on training tasks always come first."""
+        """``traces``: "auto" (imported trace examples scoring at or above the recipe's ``traces.min_score``,
+        default 0.5, best first), "all" (every one, whatever its score), "themes" (only requests a chosen theme
+        points at), or "none". Teacher passes on training tasks always come first."""
         from .core.tools.coding import public_examples, trace_examples
         from .data.sft import build_sft
-        from .sample import load_attempts, shortest_per_model
-
-        chosen = shortest_per_model(load_attempts(self.state, task_ids))
-        extra, dropped = ([], {}) if traces == "none" else trace_examples(self.state, themes_only=traces == "themes")
-        public = [] if traces == "none" else public_examples(self.state)
-        for ex in extra:
-            ex.setdefault("meta", {})["source"] = "traces"
-        public = [{**ex, "meta": {"source": "public"}} for ex in public]
-        extra = extra + public
         from .data_recipe import DataRecipe
+        from .sample import load_attempts, shortest_per_model
 
         try:
             dr = DataRecipe.parse(recipe)
         except ValueError as exc:
             raise ToolError(str(exc)) from None
+        chosen = shortest_per_model(load_attempts(self.state, task_ids))
+        floor = 0.0 if traces == "all" else dr.traces.get("min_score")
+        extra, dropped = ([], {}) if traces == "none" else trace_examples(
+            self.state, themes_only=traces == "themes", min_score=floor, top=dr.traces.get("top"))
+        public = [] if traces == "none" else public_examples(self.state)
+        for ex in extra:
+            ex.setdefault("meta", {})["source"] = "traces"
+        public = [{**ex, "meta": {"source": "public"}} for ex in public]
+        extra = extra + public
         if not chosen and not extra:
             raise ToolError("no verified passes and no imported trace examples yet; run sample_run, or traces_import")
         from .runspace import training_set
