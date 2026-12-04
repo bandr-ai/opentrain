@@ -123,6 +123,18 @@ def gpu_seconds(spec: TrainSpec, rows: list[dict[str, Any]]) -> float:
     return seconds
 
 
+def finish_options(spec: TrainSpec, smoke: dict[str, Any] | None = None) -> list[dict[str, Any]]:
+    """Minutes and dollars to finish ``spec`` on each GPU this run may use (``opentrain.hardware``). A passed
+    smoke run's seconds per step, measured on its GPU, replaces the throughput estimate."""
+    from .. import hardware
+
+    rows = _rows(spec.data)
+    steps = max(1, -(-len(rows) * spec.epochs // max(1, spec.batch_size))) if spec.method == "sft" else None
+    sps = (smoke or {}).get("seconds_per_step")
+    return hardware.options(spec.base_model, spec.method, gpu_seconds(spec, rows), measured_on=(smoke or {}).get("gpu"),
+                            sec_per_step=sps if steps else None, steps=steps, teacher=spec.extra.get("teacher"))
+
+
 def serve_gpu(model: str) -> list[str]:
     p = params_b(model) or 8
     if p <= 4:

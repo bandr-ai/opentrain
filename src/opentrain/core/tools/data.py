@@ -384,7 +384,7 @@ def build_training_set(ctx: ToolContext, name: str) -> dict[str, Any]:
 
 async def dataset_train(ctx: ToolContext, name: str, epochs: int | None = None, lora_rank: int | None = None,
                         learning_rate: float | None = None, method: str | None = None,
-                        settings: dict[str, Any] | None = None) -> ToolResult:
+                        settings: dict[str, Any] | None = None, smoke: bool = False) -> ToolResult:
     from .train import job_start
 
     manifest = await asyncio.to_thread(build_training_set, ctx, name)
@@ -393,7 +393,7 @@ async def dataset_train(ctx: ToolContext, name: str, epochs: int | None = None, 
     lora_rank = lora_rank or r["lora_rank"]
     learning_rate = learning_rate or r["learning_rate"]
     extra = {**r["extra"], **(settings or {})}
-    res = await job_start(ctx, epochs, lora_rank, learning_rate, r["method"], extra, r["batch_size"])
+    res = await job_start(ctx, epochs, lora_rank, learning_rate, r["method"], extra, r["batch_size"], smoke=smoke)
     jid = res.metadata.get("job_id")
     from ..recipes import used
 
@@ -615,7 +615,9 @@ def tools() -> list[Tool]:
           "held-out contamination, then asks before uploading and spending. Before it: the pre-flight is in the plan step (model, data and split, input length, metric, where it runs, minutes with the cold start, cost) and nothing on it is a guess; one run first, more only after it gets past its first steps.",
           S({"name": {"type": "string"}, "method": {"type": "string", "enum": ["sft", "rejection", "opd", "rl"]},
              "epochs": {"type": "integer"}, "lora_rank": {"type": "integer"}, "learning_rate": {"type": "number"},
-             "settings": obj}, ["name"]), dataset_train, permission=lambda a: []),
+             "settings": obj, "smoke": {"type": "boolean", "description": "about 5 steps on the same GPU, batch "
+                                        "and sequence length first, a few cents; needed after two failed runs"}},
+            ["name"]), dataset_train, permission=lambda a: []),
         T("dataset_promote", "The gate for a version trained on a dataset: it must beat the baseline (what is live, or "
           "the model you name) on the same held-out rows, with no regressions unless the Trainfile allows them.",
           S({"version": {"type": "string"}, "baseline": {"type": "string"}}, ["version"]), dataset_promote,

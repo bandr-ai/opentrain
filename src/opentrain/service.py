@@ -51,6 +51,22 @@ def _freeze_training_data(state: Path, data: Path, manifest: Path, run_id: str) 
     return frozen, snap
 
 
+def _smoke_cut(data: Path, kw: dict[str, Any]) -> tuple[Path, dict[str, Any]]:
+    """A smoke run's training set and settings: only its length shrinks. SFT and rejection keep the longest
+    rows, enough for a few optimizer steps at the real batch size, one epoch (the longest rows are the ones that
+    find an out-of-memory); RL and distillation run a few steps of their own loop."""
+    from .failures import SMOKE_STEPS
+
+    method = kw.get("method") or "sft"
+    if method in ("rl", "opd"):
+        return data, {**kw, "extra": {**(kw.get("extra") or {}), "steps": SMOKE_STEPS}}
+    rows = [ln for ln in data.read_text().splitlines() if ln.strip()]
+    keep = sorted(rows, key=len, reverse=True)[: int(kw.get("batch_size") or TrainSpec.batch_size) * SMOKE_STEPS]
+    out = data.with_name("smoke.jsonl")
+    out.write_text("\n".join(keep) + "\n")
+    return out, {**kw, "epochs": 1}
+
+
 def _edited(att: Any) -> bool:
     """An attempt made in a container keeps its trajectory, not a diff: did it write or edit anything?"""
     return any(c.get("function", {}).get("name") in ("edit", "write", "edit_file", "write_file")
@@ -247,7 +263,8 @@ class RunService:
 
     def t_train_launch(self, epochs: int | None = None, lora_rank: int | None = None,
                        learning_rate: float | None = None, method: str | None = None,
-                       extra: dict[str, Any] | None = None, batch_size: int | None = None) -> Any:
+                       extra: dict[str, Any] | None = None, batch_size: int | None = None,
+                       smoke: bool = False) -> Any:
         from .backends import get_backend
         from .runspace import training_set
 
@@ -266,7 +283,11 @@ class RunService:
                                 "method": method, "extra": extra, "batch_size": batch_size}.items()
               if v is not None}
         data, snapshot = _freeze_training_data(self.state, data, manifest, self.run.run_id)
-        spec = TrainSpec(base_model=self.tf.base_model, data=data, name=f"opentrain-{self.run.run_id}", **kw)
+        name = f"opentrain-{self.run.run_id}"
+        if smoke:  # the real run cut short: same GPU, batch and sequence length, a few steps
+            data, kw = _smoke_cut(data, kw)
+            name += "-smoke"
+        spec = TrainSpec(base_model=self.tf.base_model, data=data, name=name, **kw)
         try:
             est = backend.estimate(spec)
         except (ValueError, RuntimeError) as exc:
@@ -285,7 +306,7 @@ class RunService:
         self.run.add("job", job_id=job_id, backend=self.tf.trainer, framework=framework_of(spec, self.tf.trainer),
                      state="launched", estimate_usd=est,
                      reservation=rid, spec={k: str(v) for k, v in asdict(spec).items()}, data_snapshot=snapshot)
-        return {"job_id": job_id, "estimate_usd": est}
+        return {"job_id": job_id, "estimate_usd": est, **({"smoke": True} if smoke else {})}
 
     def _job_event(self, job_id: str) -> dict[str, Any]:
         for e in self.run.events():

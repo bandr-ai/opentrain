@@ -22,6 +22,31 @@ before reading anything else. Structure after the tinker-cookbook research and d
 | max_steps (budget) | attempts use every step without finishing | read two: looping is a trajectory problem; steady progress means raise the step limit before training |
 | timeouts (infrastructure) | half or more of the attempts time out together | lower concurrency or a faster GPU; check the server's KV cache; re-run the same tasks |
 | job_failed (infrastructure) | the training job failed, was cancelled, or cost over 1.5x its estimate | read `job_logs`; resume or relaunch the same recipe after fixing the cause |
+| failed_oom (setup) | the log says out of memory (CUDA OOM, exit code 137) | the out-of-memory ladder below, one rung per smoke run |
+| failed_import, failed_data, failed_auth, failed_timeout (setup) | the job's failing line names packages, a column or format, a refused key, the time cap | the fix the job's failure note gives; then a smoke run (`smoke=true`) before the full run |
+| failed_cold_start, failed_refused (infrastructure) | the model server never answered; the server refused (budget, plan, sealed) | read the server's own log and retry once warm; a refusal does not change on retry: explain it |
+| needs_smoke_run (setup) | two full training runs failed in a row and no smoke run passed since | `job_start` or `dataset_train` with `smoke=true`; the full run is refused until one passes |
+
+## Out of memory: the ladder
+
+In order, one rung per smoke run (`smoke=true`: a few steps on the same GPU, batch and sequence length),
+and stop at the first that fits:
+1. Halve `device_batch` in the run's settings (4, then 2, then 1). Accumulation keeps the effective batch,
+   so the recipe is unchanged.
+2. Keep gradient checkpointing on (OpenTrain's loops turn it on; a custom `job_command` script must too).
+3. Rejection, OPD and RL: lower the sampler's share of the GPU, `vllm_memory` (0.3, 0.25, 0.2), and
+   `max_model_len` only down to the longest prompt plus the answer cap.
+4. The next GPU up in the trainer's list (`gpu` in the settings: L40S, A100-80GB, H100, H200).
+
+Never shorten the inputs or `max_tokens`, and never switch the method to make it fit: the run that then
+succeeds is a run of something else. If the ladder runs out, say so with the numbers.
+
+## Which GPU: cost to finish
+
+`train_estimate` on modal lists minutes and dollars to finish on each GPU the run may use, from a passed
+smoke run's seconds per step when there is one. A GPU twice the price per hour that trains three times
+faster is cheaper and sooner. For a run over about 30 minutes, put its `preflight` line (cheapest and
+fastest) in the plan step's note, so the person can pick; otherwise take the pick and say which.
 | flaky_tests (verifier) | the same patch, or the reference, both passes and fails a task | `tasks_prove` those task ids; drop what stays flaky before building data or scoring |
 | within_noise (noise) | base vs trained interval includes zero | the eval.md tables: how many sealed tasks the gap needs |
 | regressed (overfit) | the trained version lost sealed tasks the base passed | fewer epochs or a lower rate; decontaminate; check pass-to-pass tests still run (`tasks_lint`) |
