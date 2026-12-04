@@ -98,7 +98,10 @@ async def providers(request: web.Request):
     from ..core.providers import default_model
     from ..core.providers import providers as all_providers
 
-    return ok({"providers": [p.public() for p in all_providers()], "default": default_model()})
+    import asyncio
+
+    provs = await asyncio.to_thread(all_providers)  # listing models may ask a CLI: keep the server responsive
+    return ok({"providers": [p.public() for p in provs], "default": default_model()})
 
 
 @routes.post("/api/session/{sid}/question/{qid}/reply")
@@ -273,8 +276,10 @@ async def models(request: web.Request):
         p = project_of(request)
         s = p.session(request.query["session"])
         session_model = p.services["runner"].resolve_model(s, p.services["agents"].get(s.get("agent")))
+    import asyncio
+
     rows = []
-    for prov in all_providers():
+    for prov in await asyncio.to_thread(all_providers):
         for m in prov.models:
             rows.append({"ref": m.ref, "name": m.name, "provider": prov.id, "provider_name": prov.name,
                          "connected": prov.connected, "context": m.context,

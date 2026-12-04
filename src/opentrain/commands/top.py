@@ -128,7 +128,7 @@ def cmd_run(a: argparse.Namespace) -> int:
             name, _, args = text[1:].partition(" ")
             c.post(f"/api/session/{sid}/command", {"name": name, "arguments": args})
         else:
-            c.post(f"/api/session/{sid}/prompt", {"text": text})
+            c.post(f"/api/session/{sid}/prompt", {"text": text, **({"model": a.model} if a.model else {})})
         while not done.wait(1.0):
             since, now = follow["idle_since"], time.time()
             if since and now - since > FOLLOW_MAX:
