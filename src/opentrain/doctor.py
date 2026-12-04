@@ -69,6 +69,8 @@ class Signals:
     """The training job's record: state, error, detail, curve [[progress, loss]], loss, cost_usd, estimate_usd."""
     failed_jobs: list[dict[str, Any]] = field(default_factory=list)
     """Other jobs of the chat that failed (sampling, scoring): kind, title, error."""
+    train_jobs: list[dict[str, Any]] = field(default_factory=list)
+    """Every training job of the chat, smoke runs included, oldest first."""
     oracle: dict[str, list[bool]] = field(default_factory=dict)
     """Per training task, every verdict its reference answer got (local controls, container proof)."""
 
@@ -443,6 +445,9 @@ def rule_infrastructure(s: Signals) -> Finding | None:
                                 str(j.get("error") or ""))]
     if state not in ("failed", "cancelled") and not runaway and not others:
         return None
+    if state == "failed" and (t.get("failure") or {}).get("kind") not in (None, "infrastructure", "other") \
+            and not runaway and not others:
+        return None  # the failure was read and named: rule_failure says it with its fix
     what = ("the training job " + state if state in ("failed", "cancelled") else
             "training cost far past its estimate" if runaway else f"a {others[0].get('kind')} job failed")
     return Finding(
@@ -488,8 +493,34 @@ def rule_trajectories(s: Signals) -> Finding | None:
         _few(found[worst]), PRIORITY["data"] - 5 + 10 * len(found[worst]) / len(s.attempts))
 
 
-RULES = (rule_setup, rule_format, rule_budget, rule_infrastructure, rule_flaky, rule_noise, rule_overfit, rule_data,
-         rule_trajectories)
+def rule_failure(s: Signals) -> Finding | None:
+    """9. The training job failed and its log names why (out of memory, packages, data, a key, the time cap...):
+    the kind's fixed fix, the out-of-memory ladder among them."""
+    t = s.train or {}
+    f = t.get("failure") or {}
+    if t.get("state") != "failed" or f.get("kind") in (None, "infrastructure", "other"):
+        return None
+    kind = "infrastructure" if f["kind"] in ("cold_start", "refused") else "setup"
+    return Finding(f"failed_{f['kind']}", kind,
+                   f"The training job failed: {f['kind'].replace('_', ' ')}. The run says nothing about the recipe.",
+                   {"evidence": f.get("evidence"), "error": str(t.get("error") or "")[:160]},
+                   f["fix"], [], PRIORITY[kind] + 8)
+
+
+def rule_smoke_gate(s: Signals) -> Finding | None:
+    """10. Two full runs failed in a row and no smoke run has passed since: the next full run is refused."""
+    from .failures import smoke_gate
+
+    why = smoke_gate(s.train_jobs)
+    if not why:
+        return None
+    return Finding("needs_smoke_run", "setup", why, {"training_jobs": len(s.train_jobs)},
+                   "job_start (or dataset_train) with smoke=true and the run's own settings; once it passes, the "
+                   "full run.", [], PRIORITY["setup"] + 4)
+
+
+RULES = (rule_setup, rule_format, rule_budget, rule_failure, rule_smoke_gate, rule_infrastructure, rule_flaky,
+         rule_noise, rule_overfit, rule_data, rule_trajectories)
 
 
 def diagnose(s: Signals) -> list[Finding]:
@@ -563,6 +594,7 @@ def gather(project: Any, session_id: str, version: str | None = None) -> tuple[S
     jobs = sorted((j for sid in sids for j in project.store.find("job", session_id=sid)),
                   key=lambda j: (j.get("time") or {}).get("created") or 0, reverse=True)
     s = Signals()
+    s.train_jobs = [j for j in reversed(jobs) if j.get("kind") == "train"]
     seen: dict[str, Any] = {}
     sample = _latest(jobs, "sample")
     if sample and isinstance(sample.get("result"), dict):
@@ -591,7 +623,8 @@ def gather(project: Any, session_id: str, version: str | None = None) -> tuple[S
             s.base = None
     seen["version"] = s.version
     seen["sealed_tasks_compared"] = len(set(s.base or {}) & set(s.scores or {}))
-    train = _latest(jobs, "train")
+    # the run that says something about the recipe; a smoke run only when it is the last word (it failed)
+    train = _latest([j for j in jobs if not j.get("smoke")], "train") or _latest(jobs, "train")
     if train:
         s.train = train
         seen["train_job"] = train["id"]

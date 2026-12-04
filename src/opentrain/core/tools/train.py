@@ -41,13 +41,13 @@ def tf_run_id(ctx: ToolContext) -> str | None:
     return (root.get("metadata") or {}).get("run_id")
 
 
-def _plan_step(ctx: ToolContext, kind: str) -> str:
+def _plan_step(ctx: ToolContext, kind: str, smoke: bool = False) -> str:
     """The approved plan step this paid or long job is for; refuses (to the agent, never a prompt) when the
     plan is missing, not approved, or the person dropped that step."""
     from ..plan import PlanError, require
 
     try:
-        return require(ctx.project, ctx.session_id, kind)
+        return require(ctx.project, ctx.session_id, kind, smoke=smoke)
     except PlanError as exc:
         raise ToolError(str(exc)) from None
 
@@ -544,8 +544,18 @@ def train_estimate(ctx: ToolContext, epochs: int | None = None, lora_rank: int |
     if examples and ok:
         kw = {k: v for k, v in {"epochs": epochs, "lora_rank": lora_rank, "method": method,
                                 "extra": extra}.items() if v is not None}
-        out["estimate_usd"] = round(backend.estimate(TrainSpec(base_model=tf.base_model, data=data, name="estimate",
-                                                               **kw)), 2)
+        spec = TrainSpec(base_model=tf.base_model, data=data, name="estimate", **kw)
+        out["estimate_usd"] = round(backend.estimate(spec), 2)
+        if tf.trainer == "modal":  # the GPU cheapest to finish, from the last passed smoke run when there is one
+            from ...backends.modal_backend import finish_options
+            from ...failures import smoke_passed
+            from ...hardware import pick, preflight
+
+            smoke = next((j.get("smoke_result") for j in ctx.project.store.find("job", session_id=ctx.session_id,
+                                                                                newest_first=True)
+                          if smoke_passed(j)), None)
+            opts = finish_options(spec, smoke)
+            out["hardware"] = {"options": opts, "pick": pick(opts), "preflight": preflight(opts)}
     if tf.trainer in NATIVE:  # what this trainer's loop runs, so a refused method or setting is no surprise
         out["trainer_runs"] = capabilities(NATIVE[tf.trainer], tf.trainer).public()
     elif not examples:
@@ -556,9 +566,22 @@ def train_estimate(ctx: ToolContext, epochs: int | None = None, lora_rank: int |
 # ---------------------------------------------------------------------- jobs
 
 
+def _smoke_gate(ctx: ToolContext) -> None:
+    """Two failed full runs in this chat and no passing smoke run since: the next full run waits for one."""
+    from ...failures import smoke_gate
+
+    sids = {ctx.session_id, *(x["id"] for x in ctx.project.store.find("session", parent_id=ctx.session_id))}
+    why = smoke_gate([j for j in ctx.project.store.find("job") if j.get("session_id") in sids])
+    if why:
+        raise ToolError(why)
+
+
 async def job_start(ctx: ToolContext, epochs: int | None = None, lora_rank: int | None = None,
                     learning_rate: float | None = None, method: str | None = None,
-                    extra: dict[str, Any] | None = None, batch_size: int | None = None) -> ToolResult:
+                    extra: dict[str, Any] | None = None, batch_size: int | None = None,
+                    smoke: bool = False) -> ToolResult:
+    if not smoke:
+        _smoke_gate(ctx)
     try:
         est = await asyncio.to_thread(train_estimate, ctx, epochs, lora_rank, method, extra)
     except (ValueError, RuntimeError) as exc:  # a backend that cannot run this method says why
@@ -567,7 +590,7 @@ async def job_start(ctx: ToolContext, epochs: int | None = None, lora_rank: int 
         raise ToolError(f"trainer {est['trainer']} is not available here: {est['backend_detail']}")
     if not est.get("examples"):
         raise ToolError("no training set; run sample_run, then data_build")
-    step = _plan_step(ctx, "train")
+    step = _plan_step(ctx, "train", smoke=smoke)
     remote = est["trainer"] not in ("local", "fake")
     if remote:
         await ctx.ask("upload", [est["trainer"]], metadata={"what": est["uploads"], "trainer": est["trainer"]},
@@ -578,9 +601,10 @@ async def job_start(ctx: ToolContext, epochs: int | None = None, lora_rank: int 
     await ctx.ask("job.start", [est["trainer"]], metadata={"base_model": est["base_model"]})
     srv = await asyncio.to_thread(_server, ctx)
     r = await asyncio.to_thread(_refuse(srv.t_train_launch), epochs, lora_rank, learning_rate, method, extra,
-                                batch_size)
-    job = _jobs(ctx).track_backend(ctx.session_id, r["job_id"], est["trainer"],
-                                   f"{est['base_model']} on {est['trainer']}", srv.run.run_id, r.get("estimate_usd"))
+                                batch_size, smoke)
+    title = f"{'smoke run: ' if smoke else ''}{est['base_model']} on {est['trainer']}"
+    job = _jobs(ctx).track_backend(ctx.session_id, r["job_id"], est["trainer"], title, srv.run.run_id,
+                                   r.get("estimate_usd"), smoke=smoke)
     _plan_link(ctx, step, job)
     from ..recipes import used
 
@@ -901,11 +925,18 @@ def tools() -> list[Tool]:
                                                              "min_score": {"type": "number"},
                                                              "top": {"type": "integer"}}}}}}),
           data_build),
-        T("train_estimate", "Estimated cost of training on the current data, what would be uploaded, budget left.",
+        T("train_estimate", "Estimated cost of training on the current data, what would be uploaded, budget left. "
+          "On modal, `hardware`: minutes and dollars to finish on each GPU (from a passed smoke run's speed when "
+          "there is one), the pick that is cheapest to finish, and a `preflight` line with the cheapest and fastest "
+          "options for the plan step's note when the run is long.",
           S({"epochs": {"type": "integer"}, "lora_rank": {"type": "integer"}}), train_estimate),
         T("job_start", "Launch training on the Trainfile's trainer and base model: a `train` step of the approved "
-          "plan (it uploads the built examples, scrubbed). Returns at once; the job reports back. Before it: the pre-flight is in the plan step (model, data and split, input length, metric, where it runs, minutes with the cold start, cost) and nothing on it is a guess; one run first, more only after it gets past its first steps.",
-          S({"epochs": {"type": "integer"}, "lora_rank": {"type": "integer"}, "learning_rate": {"type": "number"}}),
+          "plan (it uploads the built examples, scrubbed). Returns at once; the job reports back. Before it: the pre-flight is in the plan step (model, data and split, input length, metric, where it runs, minutes with the cold start, cost) and nothing on it is a guess; one run first, more only after it gets past its first steps."
+          " smoke=true runs it cut short: about 5 steps on the same GPU, batch and sequence length (only the length "
+          "shrinks), a few cents; it reports seconds per step and the first losses. After two failed runs in this "
+          "chat a full run is refused until a smoke run passes.",
+          S({"epochs": {"type": "integer"}, "lora_rank": {"type": "integer"}, "learning_rate": {"type": "number"},
+             "smoke": {"type": "boolean"}}),
           job_start, permission=lambda a: []),
         T("jobs", "List jobs (mining, sampling, scoring, training).", S({"active_only": {"type": "boolean"}}), jobs_list),
         T("job_status", "One job's state, progress, cost and result.", S({"job_id": {"type": "string"}}, ["job_id"]),
