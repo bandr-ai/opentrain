@@ -927,9 +927,9 @@ body { background: var(--bg); }
 @media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) { --fur: #a8653d; --face: #edcfa9; --eye: #0d0e10; } }
 svg.px { width: 12px; height: 12px; flex: none; }
 .monkey { flex: none; image-rendering: pixelated; }
-.monkey.working { animation: bob 0.7s steps(2) infinite; }
+.monkey.monkey-working { animation: bob 0.7s steps(2) infinite; }
 @keyframes bob { 50% { transform: translateY(-2px); } }
-@media (prefers-reduced-motion: reduce) { .monkey.working { animation: none; } }
+@media (prefers-reduced-motion: reduce) { .monkey.monkey-working { animation: none; } }
 
 /* ---------------------------------------------------------------- the chat's tabs: 01 Live, 02 Data, 03 Metrics, 04 Runs, then pages */
 
@@ -1314,3 +1314,10 @@ body { letter-spacing: -0.005em; }
 .side-addf-row { display: flex; align-items: center; gap: 6px; font-size: var(--fs-xs); }
 .proj-wt { margin-left: 8px; font-size: 11px; color: var(--muted); border: 1px solid var(--line); padding: 0 5px; }
 .side-err { margin: 0; color: var(--bad); font-size: var(--fs-xs); }
+
+/* ---------------------------------------------------------------- top bar: brand / project
+   The project reads as a path after the brand ("opentrain / bandr-platform"), so the two names never look
+   like the same word said twice. The monkey keeps its own size and never takes a container's styles. */
+.brand .monkey { width: 22px; height: auto; padding: 0; border: 0; background: none; }
+.top .proj { display: inline-flex; align-items: baseline; gap: 10px; color: var(--text); font-weight: 500; }
+.top .proj::before { content: "/"; color: var(--line-strong); font-weight: 400; }
