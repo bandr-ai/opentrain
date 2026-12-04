@@ -120,7 +120,7 @@ class Evaluator:
         try:
             res = harbor.run([self.heldout.folder(t.task_id) for t in tasks], agent="pi", env=self.where, work=work,
                              model=ep.model, base_url=container_url(ep.base_url, self.where), api_key_env=key_env,
-                             concurrent=max(1, min(self.workers, 16)))
+                             concurrent=max(1, min(self.workers, 16)), sealed=True)
             by = {t.task_id: t for t in res.trials}
         except harbor.HarborError as exc:
             raise EvalBroken(f"could not run the sealed tasks in {self.where}: {exc}") from None
@@ -147,13 +147,15 @@ class Evaluator:
         if self.where != "local" and getattr(runner, "endpoint", None) is not None:
             return self._score_harbor(runner)
         import threading
+        import time
         from concurrent.futures import ThreadPoolExecutor
 
-        from .progress import carry, say
+        from .progress import carry, event, say
         from .sample import describe
 
         tasks = list(self.heldout)
         say(f"scoring {runner.name} on {len(tasks)} sealed tasks, {max(1, min(self.workers, len(tasks) or 1))} at a time")
+        event({"event": "begin", "tasks": [t.task_id for t in tasks], "n": 1, "sealed": True})
         done, lock = [0], threading.Lock()
         firsts: list[str | None] = []  # how the first attempts to finish ended: an infra error's text, else None
         broken: list[str] = []
@@ -161,8 +163,15 @@ class Evaluator:
         def one(t):
             if broken:  # the first attempts all failed to reach the model: the rest would too
                 return None
-            att = attempt_task(t, runner, timeout=self.timeout, test_timeout=self.test_timeout)
+            def stage(kind):
+                with lock:
+                    event({"event": kind, "id": t.task_id, "task": t.task_id, "at": time.time()})
+            stage("start")
+            att = attempt_task(t, runner, timeout=self.timeout, test_timeout=self.test_timeout, stage=stage)
             with lock:  # how it went, never what the task or the answer said
+                event({"event": "end", "id": t.task_id, "task": t.task_id, "at": time.time(),
+                       "reward": float(att.passed) if att.graded and att.passed is not None and not (infra_error(att.error) and not att.passed) else None,
+                       "error_type": None if att.graded and not (infra_error(att.error) and not att.passed) else "InfrastructureError"})
                 done[0] += 1
                 say(f"[{done[0]}/{len(tasks)}] sealed task {done[0]}: {describe(att).split(': ')[0]}")
                 if len(firsts) < STOP_AFTER:
@@ -174,6 +183,7 @@ class Evaluator:
 
         with ThreadPoolExecutor(max_workers=max(1, min(self.workers, len(tasks) or 1))) as pool:
             atts = list(pool.map(carry(one), tasks))
+        event({"event": "settled"})
         if broken:
             raise EvalBroken(f"stopped after the first {len(firsts)} attempts by {runner.name}: none reached the model. "
                              f"The endpoint said: {_endpoint_said(broken[0])}")

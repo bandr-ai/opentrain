@@ -1,13 +1,15 @@
+import { measured } from "./Experiment";
 import { useEffect, useState } from "react";
 import { api, events, Job, Message, Permission, Proposal, Question } from "../api";
 import { useApp } from "../App";
-import { dur, money, pct, toastError, useNow } from "../ui";
+import { dur, money, toastError, useNow } from "../ui";
 import { useResource } from "../useResource";
 import { LoopJob, LoopRail, UsageStrip } from "./LoopLive";
+import { LiveRun } from "./LiveRun";
 import { Artifact, decideArtifact } from "./Artifacts";
 import { describe } from "./Asks";
-import { Scorecard } from "./Scorecard";
-import { planPending, PlanView } from "./Plan";
+import { groupSteps, planPending, PlanView, stationOf, usePlan } from "./Plan";
+import { SketchBox, SketchDot, SketchRoute, Station, STATION_FILL } from "../sketch";
 import { TabPages } from "./Artifacts";
 import { ThisRun } from "./Recipes";
 
@@ -62,8 +64,8 @@ function useSteps(sid: string) {
 type ChatAsks = { q: Question[]; p: Proposal[]; perms: Permission[] };
 
 /** One chat, live: the panel beside its conversation. */
-export function ChatLive({ sid }: { sid: string }) {
-  const { jobs, busy, board, open, asks: all, reloadAsks, savedArtifact, plans } = useApp();
+export function ChatLive({ sid, onPlan }: { sid: string; onPlan?: () => void }) {
+  const { jobs, busy, open, asks: all, reloadAsks, savedArtifact } = useApp();
   const steps = useSteps(sid);
   const asks: ChatAsks = {
     q: all.questions.filter((q) => q.session_id === sid),
@@ -74,36 +76,74 @@ export function ChatLive({ sid }: { sid: string }) {
   const mine = jobs.filter((j) => j.session_id === sid);
   const running = mine.filter((j) => j.state === "running");
   const done = mine.filter((j) => j.state !== "running").sort((a, b) => (b.time?.ended || 0) - (a.time?.ended || 0)).slice(0, 3);
-  const plan = plans[sid];
+  const { plan } = usePlan(sid);
   const asking = asks.q.length + asks.p.length + asks.perms.length + pages.length;
-  const waiting = asking + (planPending(plan) ? 1 : 0);
   const agent = busy[sid];
+  const firstApproval = planPending(plan) && !plan.steps.some((s) => s.job_id);
+  const groups = plan ? groupSteps(plan.steps) : [];
+  const stations: Station[] = groups.map((g) => ({ id: g.step.id, label: g.step.label, state: stationOf(g.step) }));
+  const cur = Math.max(0, stations.findIndex((x) => x.state === "running") >= 0 ? stations.findIndex((x) => x.state === "running")
+    : stations.findIndex((x) => x.state === "todo" || x.state === "failed"));
+  const next = groups.find((g) => stationOf(g.step) === "todo");
   return (
-    <div className="now">
-      <header className="now-head">
-        <h1>{planPending(plan) && !asking
-          ? `Waiting for you: approve the plan (about ${money(plan.steps.filter((s) => !s.skipped).reduce((a, s) => a + (s.estimate_usd || 0), 0))})`
-          : headline(running, agent, waiting, steps, pages)}</h1>
-        <p className="faint small">Live: this updates by itself while the chat works.</p>
-      </header>
-      <UsageStrip sid={sid} jobs={mine} />
-      {mine.length > 0 && <LoopRail jobs={mine} />}
-      <AgentNow steps={steps} agent={agent} />
-      <PlanView sid={sid} />
-      <ThisRun sid={sid} />
-      {asking > 0 && <Needs asks={asks} pages={pages} sid={sid} onDecided={savedArtifact} onAnswered={reloadAsks} />}
-      {(running.length > 0 || done.length > 0) && (
-        <section className="now-card">
-          <h2>{running.length ? `Running now: ${running.length} job${running.length > 1 ? "s" : ""}` : "Jobs from this chat"}</h2>
-          {[...running, ...done].map((j) => <LoopJob key={j.id} job={j} peek={j.state === "running" ? 6 : 3} />)}
+    <div className="now live-view sk-live">
+      {plan && stations.length > 0 && !firstApproval && (
+        <section className="sk-route-card" aria-label="Where the run is">
+          <SketchRoute stations={stations} current={cur} onPick={onPlan ? () => onPlan() : undefined} />
+          <div className="sk-route-now">
+            <span className="sk-kicker">Step {cur + 1} of {stations.length}</span>
+            <b className="sk-hand">{stations[cur]?.label}</b>
+            <span className={`sk-state st-${stations[cur]?.state}`}>{STATION_WORD[stations[cur]?.state || "todo"]}</span>
+            <button className="btn sm ghost" onClick={onPlan}>Plan ↗</button>
+          </div>
         </section>
       )}
+      {firstApproval ? <PlanView sid={sid} /> : <>
+        {asking > 0 && <Needs asks={asks} pages={pages} sid={sid} onDecided={savedArtifact} onAnswered={reloadAsks} />}
+        <section className="live-experiments" aria-label="Current work">
+          {running.map((j) => <LiveRun key={j.id} job={j} />)}
+          {!running.length && (
+            <SketchBox seed={`${sid}:idle`} dashed className="sk-idle">
+              <h2 className="sk-hand">{agent && agent !== "idle" ? "Getting the next step ready" : "Nothing running"}</h2>
+              {next ? <p>Next up: <b>{next.step.label}</b>{next.step.minutes ? <span className="muted"> · ~{next.step.minutes} min</span> : null}</p>
+                : <p className="muted">{plan ? "Every step in the plan has run." : "A plan with prices shows up here before anything long or paid starts."}</p>}
+              <AgentNow steps={steps} agent={agent} />
+            </SketchBox>
+          )}
+        </section>
+        {done.length > 0 && <section className="sk-results"><h2 className="sk-hand">Latest results</h2>
+          {done.map((j) => <ResultRow key={j.id} job={j} />)}
+        </section>}
+        <details className="live-context"><summary>Usage & context</summary><UsageStrip sid={sid} jobs={mine} />
+          {mine.length > 0 && <LoopRail jobs={mine} />}<ThisRun sid={sid} /></details>
+      </>}
       <TabPages sid={sid} tab="live" />
-      {board && board.scoreboard.length > 0 && (
-        <section className="now-card"><h2>Scores on held-out tasks</h2><Scorecard board={board} /></section>
-      )}
     </div>
   );
+}
+
+const STATION_WORD: Record<Station["state"], string> = { done: "done", failed: "failed", running: "running", todo: "up next", skipped: "dropped" };
+
+/** One finished job: a hand-drawn mark for how it ended, what it measured, and a link to its log. */
+function ResultRow({ job: j }: { job: Job }) {
+  const m = measured(j);
+  const mark = j.state === "failed" ? "failed" : j.state === "cancelled" ? "skipped" : "done";
+  const pct = m && m.graded ? m.passed / m.graded : null;
+  return (
+    <a className="sk-result" href={`#/jobs/${j.id}`}>
+      <SketchDot seed={`${j.id}:r`} size={28} fill={STATION_FILL[mark]} dashed={mark === "skipped"}>{mark === "failed" ? "✕" : mark === "skipped" ? "–" : "✓"}</SketchDot>
+      <div><b>{j.title}</b>
+        <span>{m && m.graded ? `${m.passed} of ${m.graded} passed` : j.state === "failed" ? "failed before measuring anything" : j.state === "cancelled" ? "cancelled" : "finished · nothing measured"}
+          {j.time?.ended ? ` · ${ago(j.time.ended)}` : ""}</span></div>
+      {pct !== null && <span className="sk-meter" aria-hidden="true"><i style={{ width: `${Math.max(pct * 100, 3)}%` }} /></span>}
+      <span aria-hidden="true" className="faint">↗</span>
+    </a>
+  );
+}
+
+function ago(t: number) {
+  const s = Date.now() / 1000 - t;
+  return s < 90 ? "just now" : s < 5400 ? `${Math.round(s / 60)} min ago` : s < 129600 ? `${Math.round(s / 3600)} h ago` : `${Math.round(s / 86400)} d ago`;
 }
 
 /** Jobs running anywhere in the project; nothing at all when nothing runs. */
@@ -133,8 +173,8 @@ function Needs({ asks, pages, sid, onDecided, onAnswered }: {
     finally { setBusy(false); onAnswered(); }
   };
   return (
-    <section className="now-needs">
-      <h2><span className="dot waiting" /> Waiting for you</h2>
+    <section className="now-needs sk-needs">
+      <h2 className="sk-hand">Waiting for you</h2>
       {pages.map((a) => a.decision && (
         <div key={a.id} className="now-need">
           <b>{a.decision.question}</b>
@@ -181,19 +221,6 @@ function toStep(id: string, tool: { name?: string; state?: string; title?: strin
 function deadlineText(deadline: number) {
   const s = Math.round(deadline - Date.now() / 1000);
   return s <= 0 ? "now" : s < 90 ? `in ${s}s` : `in ${Math.round(s / 60)} min`;
-}
-
-function headline(running: Job[], agent: string | undefined, waiting: number, steps: Step[], pages: Artifact[] = []) {
-  if (pages[0]?.decision) return `Waiting for you: ${pages[0].decision.question}`;
-  if (waiting) return "Waiting for you: one answer and the work goes on";
-  const j = running[0];
-  if (j) return `${j.title}${j.progress != null ? `, ${pct(j.progress)}` : ""}${running.length > 1 ? ` (+${running.length - 1} more)` : ""}`;
-  if (agent && agent !== "idle") {
-    const last = steps[steps.length - 1];
-    return last ? `The agent is working: ${last.title}` : "The agent is working";
-  }
-  const last = steps[steps.length - 1];
-  return last ? `Done for now. Last: ${last.title}` : "Ready. Say what to do in the chat.";
 }
 
 /** What the agent is doing this minute: the step running now, for how long, and its output as it comes. */

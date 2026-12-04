@@ -1,3 +1,4 @@
+import { ExperimentCard, experimentCost } from "./Experiment";
 import { Job } from "../api";
 import { useApp } from "../App";
 import { dur, money, Monkey, pct, Progress, useNow } from "../ui";
@@ -10,6 +11,7 @@ import { RecipeCard, useRecipes } from "./Recipes";
 // costs an hour, its settings, how long it took and what it cost, with its live phase and log.
 
 type Run = {
+  experiment?: Job["experiment"]; result?: Job["result"];
   id: string; title: string; kind: string; state: string; progress?: number | null; detail?: string; error?: string | null;
   version?: string | null; cost_usd?: number | null; cost_source?: string | null; estimate_usd?: number | null;
   time: { created?: number; started?: number; ended?: number }; seconds?: number | null;
@@ -44,7 +46,7 @@ export function ChatRuns({ sid }: { sid: string }) {
           <div className="stat"><b>{runs.length}</b><span>jobs</span></div>
           <div className="stat"><b>{running.length}</b><span>running now</span></div>
           <div className="stat"><b>{dur(gpuSeconds) || "0s"}</b><span>on GPUs</span></div>
-          <div className="stat"><b>{money(spent)}</b><span>spent</span></div>
+          <div className="stat"><b>{money(spent)}</b><span>known spend{runs.some((r) => !r.cost_source) ? " · incomplete" : ""}</span></div>
         </div>
       )}
       {runs.map((r) => <RunCard key={r.id} run={r} job={jobs.find((j) => j.id === r.id)} />)}
@@ -53,13 +55,17 @@ export function ChatRuns({ sid }: { sid: string }) {
 }
 
 function RunCard({ run, job }: { run: Run; job?: Job }) {
+  return ["sample", "eval"].includes(run.kind) ? <ExperimentCard job={job || run as Job} compact /> : <OtherRunCard run={run} job={job} />;
+}
+
+function OtherRunCard({ run, job }: { run: Run; job?: Job }) {
   const live = run.state === "running";
   const now = useNow(live);
   const { lines } = useJobTail(job || (run as unknown as Job), !!job);
   const secs = live && run.time.started ? now - run.time.started : run.seconds;
   const gpu = Array.isArray(run.gpu) ? run.gpu.join(" or ") : run.gpu;
   const tone = live ? "busy" : run.state === "succeeded" ? "good" : run.state === "failed" ? "bad" : "";
-  const billed = run.cost_source && run.cost_source !== "estimate";
+
   return (
     <section className="now-card run">
       <div className="row">
@@ -80,7 +86,7 @@ function RunCard({ run, job }: { run: Run; job?: Job }) {
         {run.settings && Object.keys(run.settings).length > 0 && <><dt>Settings</dt><dd className="mono small">
           {Object.entries(run.settings).map(([k, v]) => `${k.replace(/_/g, " ")} ${String(v)}`).join(" · ")}</dd></>}
         <dt>Time</dt><dd>{secs != null ? dur(secs) : "—"}{run.time.started ? <span className="faint"> · started {new Date(run.time.started * 1000).toLocaleTimeString()}</span> : null}</dd>
-        <dt>Cost</dt><dd>{money(run.cost_usd)} <span className="faint">{billed ? `${run.cost_source}'s bill` : "estimate"}{run.estimate_usd ? ` · planned about ${money(run.estimate_usd)}` : ""}</span></dd>
+        <dt>Cost</dt><dd>{experimentCost(run as Job)}</dd>
         {(run.loss != null || run.reward != null) && <><dt>Last step</dt><dd>{run.loss != null ? `loss ${run.loss.toFixed(3)}` : ""}{run.loss != null && run.reward != null ? " · " : ""}{run.reward != null ? `reward ${pct(run.reward)}` : ""}</dd></>}
         {run.version && <><dt>Made</dt><dd className="mono small">{run.version}</dd></>}
       </dl>

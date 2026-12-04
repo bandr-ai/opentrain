@@ -151,7 +151,7 @@ def save(state: Path, *, kind: str, title: str, blocks: list[dict[str, Any]], su
         raise ArtifactError("an artifact needs a title")
     if tab is not None and tab not in TABS:
         raise ArtifactError(f"tab is one of {', '.join(TABS)}")
-    if session_id and not tab and not (id and (latest(state, id) or {}).get("tab")):
+    if kind not in ("canonical_plan", "experiment") and session_id and not tab and not (id and (latest(state, id) or {}).get("tab")):
         tab = tab_for(kind)  # a chat's page always lives in one of its tabs, never as a page of its own
     if tab and not id and session_id and not decision:
         # a page that shows updates in place; one that asks a decision is its own record, never merged

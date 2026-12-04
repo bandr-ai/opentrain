@@ -1,4 +1,4 @@
-import { createContext, useCallback, useContext, useEffect, useMemo, useState } from "react";
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
 import { api, Board, directory, events, Job, ModelRow, Permission, Plan, Proposal, Question, ServerEvent, Session, Status } from "./api";
 import { useResource } from "./useResource";
 import Sidebar from "./pages/Sidebar";
@@ -12,6 +12,7 @@ import Jobs from "./pages/Jobs";
 import Artifacts, { Artifact } from "./pages/Artifacts";
 import Settings from "./pages/Settings";
 import { TraceExamples } from "./pages/TraceExamples";
+import { armAudio, hear, resetSoundWatch } from "./sounds";
 
 // ------------------------------------------------------------------ routing (hash)
 //
@@ -108,6 +109,8 @@ export default function App() {
 
   // the open chat is the one in the link
   const sid = route.page === "c" && route.arg ? route.arg : null;
+  const sidRef = useRef(sid);
+  sidRef.current = sid;
   const setSid = useCallback((s: string | null) => { if (s) go("c", s); else go(""); }, []);
   const setDataset = useCallback((d: string) => { setDatasetState(d); store("ot.dataset", d); }, []);
 
@@ -236,6 +239,22 @@ export default function App() {
       if (e.type === "trainfile.created" || e.type.startsWith("approval.")) { st(); bd(); }
     });
   }, [reloadStatus, reloadBoard, reloadSessions, reloadJobs]);
+
+  // Reply and needs-you sounds. A gesture unlocks audio; a dropped connection forgets the open turn
+  // so a late idle (history, reconnect) does not chime. The chat on screen is read when the event arrives.
+  useEffect(() => {
+    const arm = () => armAudio();
+    window.addEventListener("pointerdown", arm);
+    window.addEventListener("keydown", arm);
+    const off = events.on((e) => hear(e, sidRef.current));
+    const offc = events.onConnection((c) => { if (!c) resetSoundWatch(); });
+    return () => {
+      window.removeEventListener("pointerdown", arm);
+      window.removeEventListener("keydown", arm);
+      off();
+      offc();
+    };
+  }, []);
 
   const open = useMemo(() => openDecisions(artifacts), [artifacts]);
   // Everything that waits on the person, in one place: a chat asking something, a page with a decision.

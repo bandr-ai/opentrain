@@ -12,7 +12,7 @@ from opentrain.core.store import Store
 
 def _project(tmp_path):
     store = Store(tmp_path / ".opentrain")
-    p = SimpleNamespace(store=store, session=lambda sid: store.get("session", sid))
+    p = SimpleNamespace(state=tmp_path / ".opentrain", store=store, session=lambda sid: store.get("session", sid))
     store.create("session", {"id": "ses_a", "title": "a"})
     store.create("session", {"id": "ses_b", "title": "b"})
     return p
@@ -97,3 +97,24 @@ def test_a_sampling_job_that_never_reached_the_model_fails():
     with pytest.raises(RuntimeError, match="no attempt reached the model.*1010"):
         unreached({"attempts": 3, "passed": 0, "ended": {"model_error": 3}, "model_errors": ["HTTP 403: error code: 1010"]})
     unreached({"attempts": 3, "passed": 0, "ended": {"model_error": 2, "finished": 1}})  # one reached it: a result
+
+
+def test_plan_artifact_and_approved_revision_follow_execution(tmp_path):
+    from opentrain import artifacts
+
+    p = _project(tmp_path)
+    first = plan.set_plan(p, "ses_a", "fixture", STEPS, goal="Measure first")
+    assert first["revision"] == 1 and not first["artifact_id"]
+    approved = plan.approve(p, "ses_a", ["s2"])
+    assert artifacts.latest(p.state, approved["artifact_id"])["kind"] == "canonical_plan"
+    job = p.store.create("job", {"session_id": "ses_a", "kind": "eval", "state": "succeeded",
+                                 "result": {"passed": 0, "tasks": 3, "ungraded": 0}})
+    plan.link(p, "ses_a", "s1", job["id"])
+    record = p.store.get("job", job["id"])
+    assert record["plan_revision"] == 1
+    revised = plan.set_plan(p, "ses_a", "fixture", STEPS, change="Try another model")
+    assert not revised["approved"] and revised["revision"] == 2
+    assert revised["approvals"][0]["steps"][1]["skipped"]
+    assert revised["artifact_id"] == approved["artifact_id"]
+    assert "0/3 graded attempts passed" in revised["steps"][0]["result"]
+    assert p.store.get("job", job["id"])["plan_revision"] == 1

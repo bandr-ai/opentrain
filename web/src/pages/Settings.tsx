@@ -1,7 +1,9 @@
+import { applyLettering, lettering, Lettering } from "../sketch";
 import { useEffect, useMemo, useState } from "react";
 import { api } from "../api";
 import { useApp } from "../App";
 import { Modal, toast, toastError, useAsync } from "../ui";
+import { loadSettings, preview, saveSettings, type SoundSettings } from "../sounds";
 
 // Settings, in three parts a person can find their way through: this project's rules (the Trainfile, as a
 // form, each setting with one sentence on what it means), connections grouped by what they are for, and
@@ -15,7 +17,7 @@ type Conn = {
   via?: string | null; hint?: string | null; how?: string | null;
 };
 
-const SECTIONS = [["project", "This project"], ["connections", "Connections"], ["agent", "The agent's model"]] as const;
+const SECTIONS = [["project", "This project"], ["connections", "Connections"], ["agent", "The agent's model"], ["look", "Look"], ["sounds", "Sounds"]] as const;
 
 export default function Settings() {
   const [section, setSection] = useState<string>(() => window.location.hash.split("?s=")[1] || "project");
@@ -31,6 +33,8 @@ export default function Settings() {
         {section === "project" && <Project />}
         {section === "connections" && <Connections />}
         {section === "agent" && <AgentModel />}
+        {section === "look" && <Look />}
+        {section === "sounds" && <Sounds />}
       </div>
     </div></div>
   );
@@ -282,6 +286,72 @@ function AgentModel() {
         </div>
       </div>
       <Telemetry />
+    </section>
+  );
+}
+
+// Sounds stay in this browser. Background is a chat other than the one on screen, a hidden tab, or a window
+// that is not focused. Both sounds are on unless the person picks Off.
+const SOUND_MODES: [SoundSettings["mode"], string][] = [["off", "Off"], ["background", "Background chats"], ["all", "All chats"]];
+
+function Look() {
+  const [v, setV] = useState<Lettering>(() => lettering());
+  return (
+    <section>
+      <header className="set-head"><h2>Look</h2></header>
+      <div className="set-row">
+        <div className="set-l"><b>Lettering on Live and Plan</b><span>The boxes and arrows stay hand-drawn either way.</span></div>
+        <div className="set-r">
+          <div className="choices" role="radiogroup" aria-label="Lettering">
+            {([["normal", "Normal"], ["hand", "Handwritten"]] as [Lettering, string][]).map(([id, label]) => (
+              <button key={id} type="button" role="radio" aria-checked={v === id} className={`choice ${v === id ? "on" : ""}`}
+                style={id === "hand" ? { fontFamily: '"Kalam", cursive' } : undefined}
+                onClick={() => { setV(id); applyLettering(id); }}><b>{label}</b></button>
+            ))}
+          </div>
+        </div>
+      </div>
+    </section>
+  );
+}
+
+function Sounds() {
+  const [s, setS] = useState<SoundSettings>(() => loadSettings());
+  const set = (next: SoundSettings) => { setS(next); saveSettings(next); };
+  return (
+    <section>
+      <header className="set-head">
+        <h2>Sounds</h2>
+        <p className="muted">One sound when a reply finishes, and another when a chat asks a question, proposes a step, or needs permission. Played here only. The browser is not asked for notification permission.</p>
+      </header>
+      <div className="set-row">
+        <div className="set-l">
+          <b>Play sounds</b>
+          <span>Background means a chat other than the one open now, or this tab is hidden, or the window is not focused. With no chat open, every chat counts as background.</span>
+        </div>
+        <div className="set-r">
+          <div className="choices" role="radiogroup" aria-label="When to play sounds">
+            {SOUND_MODES.map(([id, label]) => (
+              <button key={id} type="button" role="radio" aria-checked={s.mode === id} className={`choice ${s.mode === id ? "on" : ""}`}
+                onClick={() => set({ ...s, mode: id })}><b>{label}</b></button>
+            ))}
+          </div>
+        </div>
+      </div>
+      <div className="set-row">
+        <div className="set-l"><b>Volume</b><span>Previews play even when sounds are off, so you can hear them first.</span></div>
+        <div className="set-r">
+          <label className="sound-vol">
+            <input type="range" min={0} max={1} step={0.05} value={s.volume} aria-label="Sound volume"
+              onChange={(e) => set({ ...s, volume: Number(e.target.value) })} />
+            <span>{Math.round(s.volume * 100)}%</span>
+          </label>
+          <div className="sound-actions">
+            <button type="button" className="btn sm" onClick={() => preview("reply-complete")}>Play reply</button>
+            <button type="button" className="btn sm" onClick={() => preview("needs-input")}>Play question</button>
+          </div>
+        </div>
+      </div>
     </section>
   );
 }

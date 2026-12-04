@@ -41,6 +41,19 @@ class JobContext:
     def __init__(self, jobs: Jobs, job_id: str):
         self.jobs, self.job_id = jobs, job_id
         self.cancel_event = threading.Event()
+        from ..experiments import Observer
+
+        self._observed: dict[str, tuple[str, str]] = {}
+        self.observe = Observer(self.record_experiment)
+
+    def record_experiment(self, value: dict[str, Any]) -> None:
+        """Persist evidence and mirror safe milestones into the diagnostic log."""
+        for row in value["attempts"]:
+            state = (row["stage"], row["outcome"])
+            if self._observed.get(row["id"]) != state and row["stage"] != "queued":
+                self.log(f"{row['task']} · attempt {row['attempt']}: {row['stage']} · {row['outcome']}")
+            self._observed[row["id"]] = state
+        self.note(experiment=value)
 
     def progress(self, fraction: float | None = None, detail: str | None = None) -> None:
         patch: dict[str, Any] = {}
@@ -95,6 +108,11 @@ class Jobs:
             elif self._resume(j):
                 continue
             else:
+                if exp := j.get("experiment"):
+                    from ..experiments import finish
+
+                    finish(exp)
+                    self.store.update("job", j["id"], {"experiment": exp})
                 self.store.update("job", j["id"], {"state": "failed", "error": "the server restarted during the job",
                                                    "time": {"ended": _now()}})
 
@@ -153,17 +171,24 @@ class Jobs:
             job = self.store.create("job", {"session_id": session_id, "kind": kind, "title": title,
                                             "state": "running", "progress": None, "detail": "", "run_id": run_id,
                                             "time": {"created": _now(), "started": _now()}})
+        if not job_id and kind in ("sample", "eval", "train"):
+            from .. import artifacts
+
+            artifacts.save(self.project.state, id=f"experiment-{job['id']}".lower(), kind="experiment", title=title,
+                           source=f"job:{job['id']}", session_id=session_id,
+                           blocks=[{"type": "text", "text": "Live execution evidence and measured outcomes."}])
         ctx = JobContext(self, job["id"])
         self.contexts[job["id"]] = ctx
 
         def work() -> None:
-            from ..progress import Cancelled, reporting, serving_notes, working_for
+            from ..progress import Cancelled, observing, reporting, serving_notes, working_for
 
             servers: list[str] = []
             try:
                 # deep waits (a GPU starting) can see a cancel; servers it used are named at the end; what the
                 # job records (attempts, scores) belongs to its chat
-                with reporting(None, ctx.cancel_event.is_set), serving_notes() as servers, working_for(session_id):
+                with (reporting(None, ctx.cancel_event.is_set), serving_notes() as servers,
+                      working_for(session_id), observing(ctx.observe)):
                     result = fn(ctx)
                 state, err = "succeeded", None
             except (JobCancelled, Cancelled):
@@ -177,6 +202,12 @@ class Jobs:
                 result, state, err = None, "failed", f"{type(exc).__name__}: {exc}"
             finally:
                 self.contexts.pop(job["id"], None)
+            ctx.observe({"event": "settled", "cancelled": state == "cancelled"})
+            if ctx.observe.data is None and (exp := self.get(job["id"]).get("experiment")):
+                from ..experiments import finish
+
+                finish(exp, state == "cancelled")
+                ctx.record_experiment(exp)
             for line in servers:  # never end a job silent about a GPU that is still up
                 self.append_log(job["id"], line)
             cost = result.get("cost_usd") if isinstance(result, dict) else None
@@ -201,6 +232,11 @@ class Jobs:
                                         "estimate_usd": estimate, "cost_usd": 0.0, "progress": None, "detail": "",
                                         **({"smoke": True} if smoke else {}),
                                         "time": {"created": _now(), "started": _now()}})
+        from .. import artifacts
+
+        artifacts.save(self.project.state, id=f"experiment-{job['id']}".lower(), kind="experiment", title=title,
+                       source=f"job:{job['id']}", session_id=session_id,
+                       blocks=[{"type": "text", "text": "Training progress and output; improvement requires evaluation."}])
         self._schedule_poll(job["id"])
         return job
 
@@ -329,6 +365,12 @@ class Jobs:
             lines.append(f"Error: {j['error']}")
         if j["state"] == "failed" and (n := failure_note(j.get("failure"))):
             lines.append(n)
+        from ..experiments import outcome
+
+        measured = outcome(j)
+        if measured:
+            lines.append(f"Measured outcome: {measured['passed']}/{measured['graded']} graded attempts passed; "
+                         f"{measured['ungraded']} ungraded. Execution status is not a model pass verdict.")
         if summary:
             lines.append(summary)
         if j.get("cost_usd"):

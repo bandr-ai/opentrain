@@ -20,20 +20,23 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--version", required=True)
     ap.add_argument("--run")
     a = ap.parse_args(argv)
-    from ..progress import reporting
+    from ..experiments import Observer
+    from ..progress import observing, reporting
     from ..service import RunService as Server
     from ..service import ToolError
 
     state = Path(a.state)
+    observer = Observer(lambda exp: print("OPENTRAIN_PROGRESS " + json.dumps(exp), file=sys.stderr, flush=True))
     try:
-        with reporting(lambda line: print(line, file=sys.stderr, flush=True)):  # the job log, line by line
+        with (reporting(None), observing(observer)):  # the job log, line by line
             srv = Server(state, "evaluator", a.run)
             out = srv.t_eval_request(a.version)
     except ToolError as exc:
+        observer({"event": "settled"})
         print(json.dumps({"error": str(exc)}))
         return 2
     keep = {k: out[k] for k in out if k != "per_task"}
-    keep["per_task"] = [{"task_id": t["task_id"], "passed": t["passed"], "seconds": t["seconds"]}
+    keep["per_task"] = [{"task_id": t["task_id"], "passed": t["passed"], "graded": t.get("graded", True), "seconds": t["seconds"]}
                         for t in out.get("per_task", [])]
     print(json.dumps(keep))
     return 0

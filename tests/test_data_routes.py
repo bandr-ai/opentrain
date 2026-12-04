@@ -112,8 +112,13 @@ def test_web_app_is_served(live, monkeypatch):
     asset = html.split('src="')[1].split('"')[0]
     with urllib.request.urlopen(live.url + asset) as r:  # assets need no sign-in; they hold no data
         assert r.status == 200 and "javascript" in r.headers["Content-Type"]
+    with urllib.request.urlopen(live.url + "/sounds/reply-complete.mp3") as r:  # bundled attention sounds, same rule
+        assert r.status == 200 and r.headers["Content-Type"] == "audio/mpeg" and len(r.read()) > 1000
     with pytest.raises(urllib.error.HTTPError) as e:
         urllib.request.urlopen(live.url + "/assets/../../server/app.py")
+    assert e.value.code in (403, 404)
+    with pytest.raises(urllib.error.HTTPError) as e:
+        urllib.request.urlopen(live.url + "/sounds/../app.py")
     assert e.value.code in (403, 404)
     with pytest.raises(urllib.error.HTTPError) as e:
         urllib.request.urlopen(live.url + "/api/dataset")

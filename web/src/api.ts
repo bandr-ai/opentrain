@@ -72,6 +72,7 @@ export type Part = {
   message_id: string;
   session_id: string;
   text?: string;
+  time?: { created?: number; start?: number; end?: number };
   tool?: {
     name: string;
     call_id: string;
@@ -115,13 +116,31 @@ export type Session = {
   metadata?: Record<string, any>;
 };
 
+export type ExperimentAttempt = {
+  id: string; task: string; attempt: number; stage: string; since: number;
+  outcome: string; reason?: string;
+  /** Lifecycle step in words: "starting Docker", "model working", "running the tests". */
+  phase?: string;
+  /** What the model is doing right now, read live from the agent's own stream. No detail on sealed runs. */
+  doing?: { tool: string; detail?: string | null; steps?: number | null; at: number };
+};
+export type Experiment = {
+  version: number; revision: number; sealed: boolean; expected: number;
+  started: number; ended?: number; last_activity: number; heartbeat: number; attempts: ExperimentAttempt[];
+};
 export type Job = {
+  pid?: number;
+  model?: string;
+  provider?: string;
+  workdir?: string;
+  moved_at?: number;
   id: string;
   session_id?: string;
   kind: string;
   title: string;
   state: "running" | "succeeded" | "failed" | "cancelled";
   progress?: number | null;
+  experiment?: Experiment;
   detail?: string;
   cost_usd?: number;
   /** Where cost_usd comes from: "estimate" while it runs, "modal" once Modal's own bill is in. */
@@ -262,6 +281,9 @@ export type PlanStep = {
 };
 
 export type Plan = {
+  artifact_id?: string | null;
+  revision?: number;
+  approvals?: { revision: number; at: number; goal: string; steps: PlanStep[] }[];
   id: string;
   session_id: string;
   recipe?: string | null;

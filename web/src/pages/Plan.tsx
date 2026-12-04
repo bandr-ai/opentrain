@@ -3,6 +3,7 @@ import { api, Plan, PlanStep, ServerEvent } from "../api";
 import { useApp } from "../App";
 import { dur, money, toast, toastError, useNow } from "../ui";
 import { useResource } from "../useResource";
+import { SketchArrow, SketchBox, SketchDot, Station, STATION_FILL } from "../sketch";
 
 // The chat's plan, live: the recipe's steps in order, what each costs (estimated, or as billed), how far it got.
 // Before approval each step can be dropped and one button runs the rest; after it, each step follows its job.
@@ -65,13 +66,13 @@ export function PlanView({ sid }: { sid: string }) {
     return { billed, estimated, keep, keepUsd: keep.reduce((a, s) => a + (s.estimate_usd || 0), 0) };
   }, [plan, dropped]);
 
-  if (loading) return <section className="now-card plan"><p className="faint small">Loading the plan…</p></section>;
+  if (loading) return <section className="sk-plan"><p className="faint small">Loading the plan…</p></section>;
   if (!plan) {
     return (
-      <section className="now-card plan plan-none">
-        <h2>The plan</h2>
-        <p className="faint small">No plan yet. Before anything paid or long runs, the agent sets its steps here for you to approve.</p>
-      </section>
+      <SketchBox seed={`${sid}:noplan`} dashed as="section" className="sk-empty">
+        <h2 className="sk-hand">No plan yet</h2>
+        <p>Before anything paid or long runs, the steps show up here with their price, for you to approve.</p>
+      </SketchBox>
     );
   }
 
@@ -96,86 +97,142 @@ export function PlanView({ sid }: { sid: string }) {
   };
 
   const spent = totals.billed + totals.estimated;
+  const groups = groupSteps(plan.steps);
+  const minutes = plan.steps.filter((s) => !s.skipped && !dropped.has(s.id)).reduce((a, s) => a + (s.minutes || 0), 0);
+  const [headline, ...restGoal] = splitGoal(plan.goal || plan.recipe || "The plan");
+  const done = groups.filter((g) => FINISHED.has(g.step.state) || g.step.state === "skipped").length;
   return (
-    <section className={`now-card plan ${pending ? "plan-pending" : ""}`} aria-label="The plan">
-      <header className="plan-head">
-        <h2>{pending && <span className="dot waiting" />}{pending ? "The plan: waiting for your go-ahead" : "The plan"}
-          {plan.recipe && <span className="plan-recipe">{plan.recipe}</span>}</h2>
-        <dl className="plan-totals">
-          <div><dt>Estimated</dt><dd>{money(pending ? totals.keepUsd : plan.estimate_usd)}</dd></div>
-          <div><dt>Spent so far</dt><dd>{money(spent || plan.spent_usd)}</dd></div>
-          {spent > 0 && (
-            <div className="plan-split small">
-              {totals.billed > 0 && <span>{money(totals.billed)} billed by Modal</span>}
-              {totals.billed > 0 && totals.estimated > 0 && <span> · </span>}
-              {totals.estimated > 0 && <span>≈{money(totals.estimated)} estimated, not billed yet</span>}
-            </div>
-          )}
-        </dl>
+    <section className={`sk-plan ${pending ? "is-pending" : ""}`} aria-label="The plan">
+      <header className="sk-plan-head">
+        <span className="sk-kicker">{pending ? <><span className="dot waiting" />Waiting for your go-ahead</> : plan.approved ? `Approved · ${done} of ${groups.length} steps through` : "Plan"}</span>
+        <h2 className="sk-hand sk-title">{headline}</h2>
+        <div className="sk-figures">
+          <Figure value={money(pending ? totals.keepUsd : plan.estimate_usd)} label="planned" />
+          <Figure value={money(spent || plan.spent_usd)} label={plan.steps.some((s) => s.job_id && !s.cost_source) ? "spent · some unrecorded" : "spent"} />
+          {minutes > 0 && <Figure value={hours(minutes)} label="of work" />}
+          <Figure value={`${groups.length}`} label="steps" />
+        </div>
+        {plan.change && <p className="sk-sticky"><b>Changed</b>{plan.change}</p>}
+        {(restGoal.length > 0 || plan.recipe) && <details className="sk-more"><summary>Full brief</summary>
+          {plan.recipe && <p className="small muted">Recipe: {plan.recipe}</p>}{restGoal.length > 0 && <p>{restGoal.join(" ")}</p>}</details>}
       </header>
-      {plan.goal && <p className="plan-goal">{plan.goal}</p>}
-      {plan.change && <p className="small faint plan-change">Changed: {plan.change}</p>}
 
-      <ol className="plan-steps">
-        {plan.steps.map((s, i) => (
-          <StepRow key={s.id} step={s} n={i + 1} now={now} pending={pending}
-            kept={!dropped.has(s.id)} onToggle={() => toggle(s.id)} disabled={busy} />
+      <div className="sk-legend" aria-hidden="true">
+        {LEGEND.map(([k, l]) => <span key={k}><i style={{ background: KIND_FILL[k] }} />{l}</span>)}
+      </div>
+
+      <ol className="sk-steps">
+        {groups.map((g, i) => (
+          <StepCard key={g.step.id} group={g} n={i + 1} now={now} pending={pending} last={i === groups.length - 1}
+            kept={!dropped.has(g.step.id)} onToggle={() => toggle(g.step.id)} disabled={busy} />
         ))}
       </ol>
 
       {pending && (
-        <div className="plan-go">
-          <button className="btn primary" disabled={busy || totals.keep.length === 0} onClick={approve}>
-            {busy ? "Approving…" : `Run the plan (about ${money(totals.keepUsd)})`}
+        <div className="sk-go">
+          <button className="btn primary sk-go-btn" disabled={busy || totals.keep.length === 0} onClick={approve}>
+            {busy ? "Approving…" : `Run it · about ${money(totals.keepUsd)}`}
           </button>
           <span className="faint small">
-            {totals.keep.length === 0 ? "Keep at least one step." :
-              dropped.size ? `${dropped.size} step${dropped.size > 1 ? "s" : ""} dropped. ` : "Untick a step to drop it. "}
-            Nothing paid runs before this.
+            {totals.keep.length === 0 ? "Keep at least one step." : dropped.size ? `${dropped.size} dropped. ` : "Untick a step to drop it. "}Nothing paid runs before this.
           </span>
         </div>
       )}
+      {(plan.approvals?.length ?? 0) > 0 && <details className="sk-more"><summary>Approval history · revision {plan.revision}</summary>
+        {plan.approvals!.map((a) => <div key={`${a.revision}:${a.at}`} className="small"><b>Revision {a.revision}</b> · {new Date(a.at * 1000).toLocaleString()}
+          <ul>{a.steps.map((s) => <li key={s.id}>{s.label}{s.skipped ? " · dropped" : ""}</li>)}</ul></div>)}
+      </details>}
     </section>
   );
 }
 
-function StepRow({ step: s, n, now, pending, kept, onToggle, disabled }: {
-  step: PlanStep; n: number; now: number; pending: boolean; kept: boolean; onToggle: () => void; disabled: boolean;
+function Figure({ value, label }: { value: string; label: string }) {
+  return <div className="sk-fig"><b className="sk-hand">{value}</b><span>{label}</span></div>;
+}
+
+/** A planned step and the extra runs of the same kind started after it (re-runs, retries), shown as dots on it, not as more steps. */
+export type StepGroup = { step: PlanStep; runs: PlanStep[] };
+
+const isExtraRun = (s: PlanStep) => !s.then?.length && !s.minutes && !s.estimate_usd && !!s.job_id;
+
+export function groupSteps(steps: PlanStep[]): StepGroup[] {
+  const out: StepGroup[] = [];
+  for (const s of steps) {
+    const home = isExtraRun(s) ? out.find((g) => g.step.kind === s.kind) : undefined;
+    if (home) home.runs.push(s); else out.push({ step: s, runs: [] });
+  }
+  return out;
+}
+
+/** Where a step stands, in the four states a picture can show. A finished step with no measured pass is still "done": the result line says what it measured. */
+export function stationOf(s: PlanStep): Station["state"] {
+  if (s.state === "skipped" || s.skipped) return "skipped";
+  if (s.state === "running") return "running";
+  if (s.state === "failed") return "failed";
+  if (s.state === "succeeded") return "done";
+  return "todo";
+}
+
+const KIND_FILL: Record<string, string> = {
+  sample_base: "var(--sk-yellow)", sample_version: "var(--sk-yellow)", eval: "var(--sk-pink)", train: "var(--sk-orange)", other: "var(--sk-blue)",
+};
+const LEGEND: [string, string][] = [["sample_base", "tries"], ["eval", "sealed score"], ["train", "training"], ["other", "other"]];
+const fillOf = (kind: string) => KIND_FILL[kind] || "var(--sk-blue)";
+
+function splitGoal(goal: string): string[] {
+  const m = goal.match(/^(.{12,140}?[.:;!?])\s+(.*)$/s);
+  return m ? [m[1].replace(/[.:;]$/, ""), m[2]] : [goal];
+}
+
+function hours(min: number) {
+  return min < 60 ? `${min}m` : `${Math.floor(min / 60)}h${min % 60 ? ` ${min % 60}m` : ""}`;
+}
+
+function StepCard({ group, n, now, pending, kept, onToggle, disabled, last }: {
+  group: StepGroup; n: number; now: number; pending: boolean; kept: boolean; onToggle: () => void; disabled: boolean; last: boolean;
 }) {
+  const s = group.step;
   const state = pending && !kept ? "skipped" : s.state;
+  const st = state === "skipped" ? "skipped" : stationOf(s);
   const running = ACTIVE.has(state);
   const finished = FINISHED.has(state);
   const elapsed = s.started ? (running ? now - s.started : s.ended ? s.ended - s.started : null) : null;
+  const out = finished && s.error && state !== "succeeded" ? s.error : (finished || running) ? s.result : null;
   return (
-    <li className={`plan-step st-${state}`}>
-      <span className="plan-n" aria-hidden="true">{n}</span>
-      <div className="plan-body">
-        <div className="plan-line">
+    <li className={`sk-step st-${st}`}>
+      <SketchBox seed={s.id} fill={fillOf(s.kind)} dashed={st === "skipped"} className="sk-card">
+        <div className="sk-card-top">
+          <SketchDot seed={`${s.id}:n`} fill={STATION_FILL[st]} dashed={st === "skipped"} title={STATE_LABEL[state] || state}>
+            {st === "done" ? "✓" : st === "failed" ? "✕" : n}
+          </SketchDot>
           {pending ? (
-            <label className="plan-pick">
-              <input type="checkbox" checked={kept} onChange={onToggle} disabled={disabled}
-                aria-label={`${kept ? "Drop" : "Keep"} ${s.label}`} />
-              <b>{s.label}</b>
+            <label className="sk-pick">
+              <input type="checkbox" checked={kept} onChange={onToggle} disabled={disabled} aria-label={`${kept ? "Drop" : "Keep"} ${s.label}`} />
+              <b className="sk-hand">{s.label}</b>
             </label>
-          ) : <b>{s.label}</b>}
-          <span className={`plan-chip st-${state}`}>{STATE_LABEL[state] || state}</span>
+          ) : <b className="sk-hand">{s.label}</b>}
+          <span className={`sk-state st-${st}`}>{running && elapsed !== null ? dur(elapsed) : STATE_LABEL[state] || state}</span>
         </div>
-        {s.note && <div className="small muted">{s.note}</div>}
-        <div className="small faint plan-meta">
-          <span>{costText(s, running, finished)}</span>
-          {running && elapsed !== null && <span>{dur(elapsed)} so far</span>}
-          {finished && elapsed !== null && <span>took {dur(elapsed)}</span>}
-          {!s.started && s.minutes ? <span>about {s.minutes} min</span> : null}
-          {s.job_id && <a href={`#/jobs/${encodeURIComponent(s.job_id)}`}>job log</a>}
+        {s.note && <p className="sk-note">{s.note}</p>}
+        <div className="sk-tags">
+          <span className="sk-tag">{costText(s, running, finished)}</span>
+          {!s.started && s.minutes ? <span className="sk-tag">~{hours(s.minutes)}</span> : null}
+          {finished && elapsed !== null && <span className="sk-tag">took {dur(elapsed)}</span>}
+          {group.runs.length > 0 && <span className="sk-runs" aria-label={`${group.runs.length} more runs`}>
+            {group.runs.map((r) => <a key={r.id} href={r.job_id ? `#/jobs/${encodeURIComponent(r.job_id)}` : undefined}
+              className={`sk-run st-${stationOf(r)}`} title={`${STATE_LABEL[r.state] || r.state}${r.result ? `: ${r.result}` : ""}`} />)}
+            <span>{group.runs.length} more run{group.runs.length > 1 ? "s" : ""}</span>
+          </span>}
+          {s.job_id && <a className="sk-link" href={`#/jobs/${encodeURIComponent(s.job_id)}`}>log ↗</a>}
         </div>
+        {out && <p className={`sk-out ${finished && s.error && state !== "succeeded" ? "err" : ""}`}>{out.slice(0, 220)}</p>}
         {s.then && s.then.length > 0 && (
-          <ul className="plan-then" aria-label="What the result decides">
-            {s.then.map((r) => <li key={r.if}><span className="plan-if">If {r.if}</span><span className="plan-next">{r.next}</span></li>)}
-          </ul>
+          <details className="sk-then"><summary>{s.then.length} possible outcomes</summary>
+            <ul>{s.then.map((r) => <li key={r.if}><span>{r.if}</span><b>→ {r.next}</b></li>)}</ul>
+          </details>
         )}
-        {finished && s.error && state !== "succeeded" && <div className="small err plan-out">{s.error.slice(0, 300)}</div>}
-        {(finished || running) && s.result && !(s.error && state !== "succeeded") && <div className="small plan-out">{s.result}</div>}
-      </div>
+      </SketchBox>
+      {!last && <SketchArrow seed={`${s.id}:a`} dashed={st === "skipped"} />}
     </li>
   );
 }
@@ -185,6 +242,6 @@ function costText(s: PlanStep, running: boolean, finished: boolean): string {
   if (s.cost_usd && s.cost_source === "modal") return `${money(s.cost_usd)} · billed by Modal`;
   if (running) return s.cost_usd ? `≈${money(s.cost_usd)} so far${s.estimate_usd ? ` of ${est}` : ""}` : `${est}, starting`;
   if (finished && s.cost_usd) return `≈${money(s.cost_usd)} (estimate)`;
-  if (finished) return s.estimate_usd ? `${est} planned` : "no charge";
+  if (finished) return s.estimate_usd ? `${est} planned · spend not recorded` : "spend not recorded";
   return est;
 }

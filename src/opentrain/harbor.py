@@ -12,11 +12,19 @@ reference solution) and ``nop`` (does nothing) prove a task; ``pi`` attempts it 
 
 from __future__ import annotations
 
+import hashlib
+import hmac
 import json
 import os
+import os as _os
+import queue
 import re
+import secrets
 import shutil
+import signal
 import subprocess
+import threading
+import time
 import tomllib
 import uuid
 from dataclasses import dataclass, field
@@ -25,6 +33,7 @@ from pathlib import Path
 from typing import Any
 
 from . import envs
+from .experiments import reward_value
 
 HARBOR = os.environ.get("OPENTRAIN_HARBOR", "harbor==0.27.0")
 ENVIRONMENTS = ("docker", "modal", "daytona", "e2b", "runloop", "ssh")
@@ -45,11 +54,12 @@ class Trial:
     tokens_out: int | None = None
     cost_usd: float | None = None
     error_type: str | None = None
+    trial_id: str | None = None
     """Harbor's exception class name for the trial (``AgentTimeoutError``, ``ApiRateLimitError``...)."""
 
     @property
     def passed(self) -> bool:
-        return self.reward is not None and self.reward >= 1.0
+        return self.graded and self.reward == 1.0
 
     def end_reason(self) -> str:
         """How an errored trial ended, in the Attempt vocabulary: the model's own failure (``timed_out``,
@@ -68,9 +78,13 @@ class Trial:
     def graded(self) -> bool:
         """Whether this trial says something about the model. A trial the endpoint refused, or whose box never
         came up, is ungraded: never a 0 in a pass rate or a reward."""
+        from .experiments import reward_value
+
+        if reward_value(self.reward) is None:
+            return False
         if not self.error:
-            return self.reward is not None
-        return self.end_reason() in MODEL_OWN.values() and self.reward is not None
+            return True
+        return self.end_reason() in MODEL_OWN.values() and self.reward == 0.0
 
     def example(self, scaffold: str = "pi") -> dict[str, Any] | None:
         """This attempt as a training example in the agent's own format, from Harbor's ATIF trajectory: what
@@ -193,7 +207,10 @@ def read_job(job_dir: Path, names: dict[str, str] | None = None) -> list[Trial]:
     """One Trial per ``<job>/<trial>/result.json``. ``names`` maps Harbor's task name back to our task id."""
     out = []
     for res in sorted(job_dir.glob("*/result.json")):
-        r = json.loads(res.read_text())
+        try:
+            r = json.loads(res.read_text())
+        except (OSError, ValueError):
+            continue  # a partially written file is not grading evidence
         task = r.get("task_name") or res.parent.name
         rewards = (r.get("verifier_result") or {}).get("rewards") or {}
         reward = rewards.get("reward")
@@ -201,11 +218,11 @@ def read_job(job_dir: Path, names: dict[str, str] | None = None) -> list[Trial]:
         ar = r.get("agent_result") or {}
         out.append(Trial(
             task_id=(names or {}).get(task, task),
-            reward=float(reward) if reward is not None else None,
+            reward=reward_value(reward),
             seconds=_seconds(r),
             error=(exc.get("exception_message") or exc.get("exception_type") or str(exc))[:400] if exc else None,
             error_type=exc.get("exception_type") if exc else None,
-            trial_dir=res.parent,
+            trial_dir=res.parent, trial_id=str(r.get("id") or res.parent.name),
             tokens_in=ar.get("n_input_tokens"), tokens_out=ar.get("n_output_tokens"), cost_usd=ar.get("cost_usd"),
         ))
     return out
@@ -226,7 +243,7 @@ def job_timeout(trials: int, concurrent: int, per_trial: float = PER_TRIAL_SECON
 def run(folders: list[Path], *, agent: str = "pi", env: str = "docker", work: Path,
         model: str | None = None, base_url: str | None = None, api_key_env: str | None = None,
         attempts: int = 1, concurrent: int = 4, timeout: float | None = None,
-        agent_kwargs: dict[str, str] | None = None, say=None, per_trial: float = PER_TRIAL_SECONDS) -> Run:
+        agent_kwargs: dict[str, str] | None = None, say=None, sealed: bool = False, per_trial: float = PER_TRIAL_SECONDS) -> Run:
     """Run ``agent`` on every task in ``folders`` in ``env``; ``attempts`` tries per task.
 
     ``work`` holds the materialized tasks and Harbor's job folder; trajectories stay there for training.
@@ -259,22 +276,39 @@ def run(folders: list[Path], *, agent: str = "pi", env: str = "docker", work: Pa
 
         kwargs.setdefault("version", get("pi").profile["version"])
         kwargs.setdefault("thinking", "off")  # the student is trained without thinking; scored the same way
+        # Tinker encodes the actual context limit in its PEFT model id. Pi's
+        # custom-endpoint default can exceed it, preventing timely compaction.
+        context = re.search(r":peft:(\d+)(?::|$)", model or "")
+        if context:
+            kwargs.setdefault("context_window", context.group(1))
     for k, v in kwargs.items():
         args += ["--ak", f"{k}={v}"]
-    if say:
-        say(f"harbor: {agent} on {len(folders)} task(s) x {attempts} in {env}")
+    from .progress import event
+
+    task_names = list(names)
+    event({"event": "begin", "tasks": task_names, "n": attempts, "sealed": sealed})
     limit = timeout if timeout is not None else job_timeout(len(folders) * attempts, concurrent, per_trial)
     try:
-        p = subprocess.run(_harbor(*args), capture_output=True, text=True, timeout=limit, cwd=str(work))
-        code, log = p.returncode, _clean(p.stdout + p.stderr)
-    except subprocess.TimeoutExpired as exc:  # keep what finished; the rest stay missing, never scored as fails
-        out = exc.stdout.decode(errors="replace") if isinstance(exc.stdout, bytes) else (exc.stdout or "")
-        code, log = -1, _clean(out) + f"\nharbor: stopped after {int(limit)}s; reading the trials that finished"
-        if say:
-            say(f"harbor: stopped after {int(limit)}s; keeping the trials that finished")
+        code, log = _execute(_harbor(*args), work, limit, sealed=sealed, say=say, trials_dir=work / job / "trials",
+                             extra_secret=os.environ.get(api_key_env or "", ""))
+    except BaseException:
+        from .progress import cancelled
+
+        # The last END event may still have been in a pipe when cancellation
+        # arrived. Finalized verifier files preserve those completed outcomes.
+        for trial in read_job(work / job / "trials", names):
+            event({"event": "end", "id": trial.trial_id or trial.task_id, "task": trial.task_id,
+                   "at": time.time(), "reward": trial.reward, "error_type": trial.error_type})
+        event({"event": "settled", "cancelled": cancelled()})
+        raise
     trials = read_job(work / job / "trials", names)
+    # Reconcile from finalized files as well: missed hooks never hide completed evidence.
+    for trial in trials:
+        event({"event": "end", "id": trial.trial_id or trial.task_id, "task": trial.task_id,
+               "at": time.time(), "reward": trial.reward, "error_type": trial.error_type})
+    event({"event": "settled"})
     if code != 0 and not trials:
-        raise HarborError(f"harbor exited {code}: {log[-800:]}")
+        raise HarborError(f"harbor exited {code}: {log[-800:] if not sealed else 'sealed execution failed'}")
     return Run(trials=trials, job_dir=work / job / "trials", log=log)
 
 
@@ -307,3 +341,192 @@ def prove(folders: list[Path], *, env: str = "docker", work: Path, concurrent: i
                          noop=n.passed if n and n.reward is not None else None,
                          detail=re.sub(r"\s+", " ", detail)[:300])
     return out
+
+
+def _execute(command: list[str], work: Path, limit: float, *, sealed: bool = False, say=None, extra_secret: str = "",
+             trials_dir: Path | None = None) -> tuple[int, str]:
+    """Drain both pipes continuously; use lifecycle hooks, never log keywords, for stages."""
+    from .progress import check, event
+    from .progress import say as report
+
+    report = say or report
+    command = _stream_command(command)
+    event_secret = secrets.token_hex(32)
+    proc = subprocess.Popen(command, env={**os.environ, "OPENTRAIN_EVENT_SECRET": event_secret}, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                            errors="replace", cwd=str(work), start_new_session=True)
+    lines: queue.Queue = queue.Queue(maxsize=512)
+    readers = []
+    def pump(pipe):
+        try:
+            for line in iter(pipe.readline, ""):
+                lines.put(line[:16384])
+        finally:
+            pipe.close()
+            lines.put(None)
+    for pipe in (proc.stdout, proc.stderr):
+        reader = threading.Thread(target=pump, args=(pipe,), daemon=True)
+        reader.start()
+        readers.append(reader)
+    tail: list[str] = []
+    start, beat, closed = time.monotonic(), 0.0, 0
+    watch = AgentWatch(trials_dir, sealed=sealed) if trials_dir is not None else None
+    looked = 0.0
+    timed_out = False
+    sensitive_values = [v for k, v in os.environ.items() if any(x in k.upper() for x in ("KEY", "TOKEN", "SECRET", "PASSWORD")) and len(v) > 5]
+    if extra_secret:
+        sensitive_values.append(extra_secret)
+    try:
+        while closed < 2 or proc.poll() is None:
+            check()
+            if time.monotonic() - start > limit:
+                timed_out = True
+                break
+            if time.monotonic() - beat > 5:
+                event({"event": "heartbeat"})
+                beat = time.monotonic()
+            if watch is not None and time.monotonic() - looked > 1.5:
+                looked = time.monotonic()
+                for activity in watch.poll(sensitive_values):
+                    event(activity)
+            try:
+                line = lines.get(timeout=0.1)
+            except queue.Empty:
+                continue
+            if line is None:
+                closed += 1
+                continue
+            if line.startswith("OPENTRAIN_EVENT "):
+                try:
+                    envelope = json.loads(line[len("OPENTRAIN_EVENT "):])
+                    payload = envelope["payload"]
+                    expected = hmac.new(event_secret.encode(), payload.encode(), hashlib.sha256).hexdigest()
+                    if hmac.compare_digest(envelope["signature"], expected):
+                        record = json.loads(payload)
+                        if watch is not None:
+                            watch.track(record)
+                        record.pop("name", None)
+                        event(record)
+                except (KeyError, ValueError, TypeError):
+                    pass
+                continue
+            if sealed:
+                continue  # no arbitrary evaluator output crosses the held-out boundary
+            line = _clean(line).strip()
+            for secret in sensitive_values:
+                line = line.replace(secret, "[redacted]")
+            line = re.sub(r"(?i)(authorization[:=]\s*(?:bearer\s+)?|bearer\s+)\S+", r"\1[redacted]", line)
+            if line:
+                tail.append(line)
+                tail[:] = tail[-200:]
+                report(line)
+    finally:
+        # Kill the session group even if its leader already exited: a cancelled
+        # uvx/Harbor may have left local child processes behind.
+        try:
+            _os.killpg(proc.pid, signal.SIGTERM)
+        except ProcessLookupError:
+            pass
+        try:
+            proc.wait(timeout=3)
+        except subprocess.TimeoutExpired:
+            _os.killpg(proc.pid, signal.SIGKILL)
+            proc.wait()
+        # Continue draining so bounded queues cannot strand reader threads.
+        deadline = time.monotonic() + 2
+        while any(r.is_alive() for r in readers) and time.monotonic() < deadline:
+            try:
+                lines.get(timeout=0.1)
+            except queue.Empty:
+                pass
+        for reader in readers:
+            reader.join(timeout=0.1)
+    if timed_out:
+        note = f"harbor: stopped after {int(limit)}s; keeping completed trials"
+        report(note)
+        tail.append(note)
+    return (-1 if timed_out else proc.returncode), "\n".join(tail)
+
+
+class AgentWatch:
+    """What each running attempt is doing, read live from the agent's own stream.
+
+    Harbor mounts ``trials/<trial>/agent`` into the container and pi tees its JSONL event stream to
+    ``pi.txt`` line by line, so the host can follow it while the attempt runs. Only a short, redacted
+    summary leaves here: the tool, a target (a command's first line, a file path) and a step count.
+    For sealed runs the target is dropped: the tool name and count say nothing about the task.
+    """
+
+    def __init__(self, trials: Path, *, sealed: bool) -> None:
+        self.trials, self.sealed = trials, sealed
+        self.live: dict[str, dict[str, Any]] = {}  # trial dir name -> {id, task, stage, offset, steps, last}
+
+    def track(self, record: dict[str, Any]) -> None:
+        name = record.get("name")
+        if not isinstance(name, str) or "/" in name or name.startswith("."):
+            return
+        state = self.live.setdefault(name, {"id": record.get("id"), "task": record.get("task"), "offset": 0, "steps": 0, "last": None})
+        state["stage"] = record.get("event")
+        if record.get("event") in ("end", "cancel"):
+            self.live.pop(name, None)
+
+    def poll(self, secrets_: list[str] = ()) -> list[dict[str, Any]]:
+        out = []
+        for name, st in list(self.live.items()):
+            summary = self._read(name, st, secrets_)
+            if summary and summary != st["last"]:
+                st["last"] = summary
+                out.append({"event": "activity", "id": st["id"], "task": st["task"], "at": time.time(), **summary})
+        return out
+
+    def _read(self, name: str, st: dict[str, Any], secrets_: list[str]) -> dict[str, Any] | None:
+        agent = self.trials / name / "agent"
+        if st.get("stage") in ("start", "environment-start"):
+            # Between the container starting and the agent's first step Harbor installs the agent.
+            setup = agent / "setup"
+            return {"tool": "setup"} if setup.is_dir() and any(setup.iterdir()) else None
+        path = agent / "pi.txt"
+        try:
+            with path.open("rb") as f:
+                f.seek(st["offset"])
+                chunk = f.read(1 << 20)
+        except OSError:
+            return None
+        end = chunk.rfind(b"\n")
+        if end < 0:
+            return st["last"]
+        st["offset"] += end + 1
+        summary = st["last"]
+        for raw in chunk[:end].splitlines():
+            try:
+                e = json.loads(raw)
+            except ValueError:
+                continue
+            kind = e.get("type")
+            if kind == "tool_execution_start":
+                st["steps"] += 1
+                summary = {"tool": str(e.get("toolName") or "tool")[:32], "detail": None if self.sealed else _target(e, secrets_), "steps": st["steps"]}
+            elif kind == "message_start" and (e.get("message") or {}).get("role") == "assistant":
+                summary = {"tool": "thinking", "detail": None, "steps": st["steps"]}
+            elif kind in ("agent_end", "agent_settled"):
+                summary = {"tool": "done", "detail": None, "steps": st["steps"]}
+        return summary
+
+
+def _target(e: dict[str, Any], secrets_: list[str]) -> str | None:
+    """The one thing a tool call is about, short: a command's first line, or a file path inside /app."""
+    args = e.get("args") if isinstance(e.get("args"), dict) else {}
+    raw = args.get("command") or args.get("path") or args.get("file_path") or args.get("pattern")
+    if not isinstance(raw, str) or not raw.strip():
+        return None
+    text = raw.strip().splitlines()[0].replace("/app/", "").replace(" /app", " .")
+    for secret in secrets_:
+        text = text.replace(secret, "[redacted]")
+    text = re.sub(r"(?i)(authorization[:=]\s*(?:bearer\s+)?|bearer\s+|api[_-]?key[=:]\s*)\S+", r"\1[redacted]", text)
+    return text[:90]
+
+
+def _stream_command(command: list[str]) -> list[str]:
+    # CLI setup stays in Harbor's pinned environment; no Harbor dependency leaks
+    # into OpenTrain's own Python process.
+    at = command.index("harbor")
+    return [*command[:at], "python", str(Path(__file__).with_name("harbor_bridge.py")), *command[at + 1:]]

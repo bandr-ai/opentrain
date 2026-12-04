@@ -10,38 +10,14 @@ const SHOWN = 5;
 
 /** The phase a running job is in, from its newest log lines (newest first wins), else from its detail. */
 export function phaseOf(job: Job, lines: string[]): string {
-  for (let i = lines.length - 1; i >= 0; i--) {
-    const p = phaseOfLine(lines[i]);
-    if (p) return p;
-  }
-  const d = (job.detail || "").trim();
-  if (d && !looksRaw(d)) return d;
-  return job.kind === "train" ? "Starting the training run" : "Starting";
+  void lines; // logs are diagnostics, not lifecycle evidence
+  if (job.detail && !looksRaw(job.detail)) return job.detail;
+  if (job.kind === "train" && job.loss != null) return `Training · loss ${job.loss.toFixed(3)}`;
+  return "Waiting for a progress report";
 }
 
-function phaseOfLine(raw: string): string | null {
-  const line = raw.trim();
-  if (!line) return null;
-  let m = line.match(/\bstep (\d+)\s*\/\s*(\d+)/i);
-  if (m && !/cancelled/i.test(line)) {
-    const loss = line.match(/loss[=\s]+([\d.]+)/i);
-    return `Training: step ${m[1]}/${m[2]}${loss ? `, loss ${Number(loss[1]).toFixed(3)}` : ""}`;
-  }
-  m = line.match(/\[(\d+)\s*\/\s*(\d+)\]/);
-  if (m) return `Working: ${m[1]} of ${m[2]}`;
-  if (/model ready/i.test(line)) return "Model ready: starting the work";
-  if (/waiting for the model/i.test(line)) return "Getting a GPU and loading the model";
-  m = line.match(/container up(?: on ([^:]+))?/i);
-  if (m) return `Training: container up${m[1] ? ` on ${m[1].trim()}` : ""}, starting`;
-  if (/deploying/i.test(line)) return "Deploying the model server";
-  if (/build(ing)? (the )?image|image build/i.test(line)) return "Building the container image";
-  if (/upload/i.test(line)) return "Uploading files to the cluster";
-  return null;
-}
-
-/** A log line, not something to show as the headline: a path, a Modal URL, a stack frame. */
 function looksRaw(s: string): boolean {
-  return /(^|\s)\/[\w.-]+\/[\w./-]+/.test(s) || /https?:\/\//.test(s) || /upload/i.test(s);
+  return /https?:\/\//.test(s) || /waiting for the model to answer/i.test(s);
 }
 
 /** What a job has cost so far, and whether that is an estimate or Modal's bill. */

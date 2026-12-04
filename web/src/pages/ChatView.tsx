@@ -5,10 +5,11 @@ import Artifacts from "./Artifacts";
 import { ChatLive } from "./Live";
 import { ChatData } from "./ChatData";
 import { ChatMetrics } from "./ChatMetrics";
+import { PlanView } from "./Plan";
 import { ChatRuns } from "./ChatRuns";
 
 /** The chat's own tabs, always there; the pages the agent makes follow them. */
-const FIXED = [["live", "Live"], ["data", "Data"], ["metrics", "Metrics"], ["runs", "Runs"]] as const;
+const FIXED = [["live", "Live"], ["plan", "Plan"], ["data", "Data"], ["metrics", "Metrics"], ["runs", "Runs"]] as const;
 const isFixed = (t: string) => FIXED.some(([id]) => id === t);
 
 // One chat, at its own link (#/c/<id>): the conversation on the left, and beside it what the chat is doing
@@ -25,7 +26,7 @@ export default function ChatView({ sid }: { sid: string }) {
     const ids = [...fromChat, ...(artifacts || []).filter((a) => a.session_id === sid).map((a) => a.id)];
     const uniq = Array.from(new Set(ids));
     // a page the agent put in one of the chat's tabs shows inside that tab, not as a tab of its own
-    return uniq.map((id) => (artifacts || []).find((a) => a.id === id)).filter((a): a is NonNullable<typeof a> => !!a && !a.tab);
+    return uniq.map((id) => (artifacts || []).find((a) => a.id === id)).filter((a): a is NonNullable<typeof a> => !!a && !a.tab && a.kind !== "canonical_plan");
   }, [fromChat, artifacts, sid]);
 
   const onPages = useCallback((ids: string[]) => {
@@ -68,8 +69,8 @@ export default function ChatView({ sid }: { sid: string }) {
             </button>
           ))}
         </div>
-        <div className="panel-body">{open === "live" ? <ChatLive sid={sid} /> : open === "data" ? <ChatData sid={sid} />
-          : open === "metrics" ? <ChatMetrics sid={sid} /> : open === "runs" ? <ChatRuns sid={sid} /> : <Artifacts key={open} id={open} />}</div>
+        <div className="panel-body">{open === "live" ? <ChatLive sid={sid} onPlan={() => setTab("plan")} /> : open === "data" ? <ChatData sid={sid} />
+          : open === "plan" ? <PlanView sid={sid} /> : open === "metrics" ? <ChatMetrics sid={sid} /> : open === "runs" ? <ChatRuns sid={sid} /> : <Artifacts key={open} id={open} />}</div>
       </section>
     </div>
   );

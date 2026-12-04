@@ -215,14 +215,14 @@ def test_harbor_times_out_by_task_count_and_keeps_the_trials_that_finished(tmp_p
     monkeypatch.setattr(harbor, "materialize", lambda f, root: root / Path(f).name)
     seen = {}
 
-    def slow(cmd, *, timeout, cwd, **kw):
-        seen["timeout"] = timeout
+    def slow(cmd, work, limit, **kw):
+        seen["timeout"] = limit
         out = Path(cmd[cmd.index("-o") + 1]) / "trials" / "t1__x"
         out.mkdir(parents=True)
         (out / "result.json").write_text(json.dumps({"task_name": "t1", "verifier_result": {"rewards": {"reward": 1.0}}}))
-        raise subprocess.TimeoutExpired(cmd, timeout, output=b"half done")
+        return -1, "harbor: stopped after timeout; keeping completed trials"
 
-    monkeypatch.setattr(harbor.subprocess, "run", slow)
+    monkeypatch.setattr(harbor, "_execute", slow)
     res = harbor.run([tmp_path / "t1", tmp_path / "t2"], env="docker", work=tmp_path / "w", concurrent=1)
     assert seen["timeout"] == harbor.job_timeout(2, 1)
     assert [t.task_id for t in res.trials] == ["t1"] and "stopped after" in res.log  # t2 missing, not failed
@@ -260,3 +260,16 @@ def test_sealed_scoring_leaves_out_tasks_the_endpoint_refused(tmp_path, monkeypa
     cand = [Score("t1", True), Score("t2", True), Score("t3", True)]
     d = decide(scores, cand, "quality")
     assert d.promote and d.summary["ungraded"] == 1 and d.fixed == ["t2"]  # t3 is compared on neither side
+
+
+@pytest.mark.parametrize("override,expected", [({}, "65536"), ({"context_window": "32768"}, "32768")])
+def test_pi_receives_tinker_context_limit(tmp_path, monkeypatch, override, expected):
+    commands = []
+    monkeypatch.setattr(harbor.shutil, "which", lambda _: "/usr/bin/tool")
+    def fake_run(args, *rest, **kwargs):
+        commands.append(args)
+        return 0, ""
+    monkeypatch.setattr(harbor, "_execute", fake_run)
+    harbor.run([], work=tmp_path, model="thinkingmachines/Inkling-2-Mini:peft:65536:free",
+               agent_kwargs=override)
+    assert f"context_window={expected}" in commands[0]

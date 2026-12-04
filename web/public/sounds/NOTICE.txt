@@ -1,0 +1,14 @@
+OpenTrain bundles two attention sounds from the Herdr desktop app.
+
+Origin
+  Project: herdr-app (https://github.com/herdrdev/herdr-app)
+  License: Apache License, Version 2.0 (see LICENSE.Apache-2.0.txt in this directory)
+  Upstream has no separate NOTICE file. src/sound.rs describes these files as
+  "Bundled sounds (Herdr's)": one when an agent needs you, one when it finished.
+
+Files (renamed; the bytes are unchanged)
+  reply-complete.mp3  upstream assets/sounds/done.mp3
+  needs-input.mp3     upstream assets/sounds/request.mp3
+
+The product UI does not use the Herdr name. This notice stays with the files
+so the origin and license are not dropped when the web app is built and shipped.

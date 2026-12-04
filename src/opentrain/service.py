@@ -481,7 +481,7 @@ class RunService:
 
     def t_eval_request(self, version: str) -> Any:
         scores = self._scores(version)
-        return {**summarise(scores), "per_task": [{"task_id": s.task_id, "passed": s.passed, "seconds": s.seconds}
+        return {**summarise(scores), "per_task": [{"task_id": s.task_id, "passed": s.passed, "graded": s.graded, "seconds": s.seconds}
                                                   for s in scores]}
 
     def t_version_propose(self, version: str) -> Any:
