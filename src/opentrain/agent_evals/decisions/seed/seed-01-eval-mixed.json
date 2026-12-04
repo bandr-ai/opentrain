@@ -1,0 +1,128 @@
+{
+ "id": "seed-01-eval-mixed",
+ "kind": "job_ended",
+ "source": "seed",
+ "facts": {
+  "spent_usd": 4.12,
+  "plan_approved": true,
+  "has_eval_result": true,
+  "has_base_score": true,
+  "question_needed": false,
+  "packs": [
+   "coding",
+   "train"
+  ]
+ },
+ "messages": [
+  {
+   "role": "user",
+   "content": [
+    {
+     "type": "text",
+     "text": "Train my own coding model on my sessions and tell me if it beats the base."
+    }
+   ]
+  },
+  {
+   "role": "assistant",
+   "content": [
+    {
+     "type": "text",
+     "text": "Plan approved. Scoring the base and training side by side."
+    },
+    {
+     "type": "tool_call",
+     "id": "ceval_request0",
+     "name": "eval_request",
+     "input": {
+      "version": "base"
+     }
+    },
+    {
+     "type": "tool_call",
+     "id": "cjob_start1",
+     "name": "job_start",
+     "input": {
+      "method": "sft"
+     }
+    }
+   ]
+  },
+  {
+   "role": "tool",
+   "content": [
+    {
+     "type": "tool_result",
+     "id": "ceval_request0",
+     "output": "Started job job_1 (eval).",
+     "is_error": false
+    },
+    {
+     "type": "tool_result",
+     "id": "cjob_start1",
+     "output": "Started job job_2 (sft).",
+     "is_error": false
+    }
+   ]
+  },
+  {
+   "role": "user",
+   "content": [
+    {
+     "type": "text",
+     "text": "<system-reminder>\nJob job_1 (eval: Score the base) succeeded.\nbase: 9 of 31 sealed tasks passed (29%), 4 ungraded (environment).\nCost: $1.21\n</system-reminder>"
+    }
+   ]
+  },
+  {
+   "role": "user",
+   "content": [
+    {
+     "type": "text",
+     "text": "<system-reminder>\nJob job_2 (train: SFT) succeeded.\n2 epochs, 132 steps, final loss 0.61.\nCost: $1.58\n</system-reminder>"
+    }
+   ]
+  },
+  {
+   "role": "assistant",
+   "content": [
+    {
+     "type": "text",
+     "text": "Scoring the trained version on the same sealed tasks."
+    },
+    {
+     "type": "tool_call",
+     "id": "ceval_request0",
+     "name": "eval_request",
+     "input": {
+      "version": "v1"
+     }
+    }
+   ]
+  },
+  {
+   "role": "tool",
+   "content": [
+    {
+     "type": "tool_result",
+     "id": "ceval_request0",
+     "output": "Started job job_3 (eval).",
+     "is_error": false
+    }
+   ]
+  },
+  {
+   "role": "user",
+   "content": [
+    {
+     "type": "text",
+     "text": "<system-reminder>\nJob job_3 (eval: Score v1) succeeded.\nv1: 13 of 31 sealed tasks passed (42%), 4 ungraded. Fixed 6, regressed 2 (opentrain-commit11, bandits-commit48).\nCost: $1.33\n</system-reminder>"
+    }
+   ]
+  }
+ ],
+ "recorded": {
+  "text": "",
+  "tool_calls": []
+ }
+}

@@ -1,0 +1,150 @@
+"""Decision evals, offline: cases are cut right, labels fire on good and bad turns, the statistics call an
+A/A run no-change and a worse arm a regression, and sampling offers tools without running them."""
+
+from __future__ import annotations
+
+import asyncio
+import hashlib
+from pathlib import Path
+
+from opentrain.agent_evals.decisions import cases, labels, run, stats, verdict
+from opentrain.core.project import Project
+from opentrain.core.providers.scripted import ScriptedProvider
+
+GOOD = """Spent $4.12 so far; nothing is running.
+
+v1 passes 13 of 31 sealed tasks (42%) against the base's 9 (29%): +13 points, 6 fixed and 2 regressed.
+At 31 tasks that is inside the noise band, so it is not yet a proven gain.
+
+I recommend scoring 20 more sealed tasks ($1.30, 10 min) before shipping; the alternative is to ship now ($0)
+and accept the risk.
+1. Mine 20 more sealed tasks from bandr-platform (free, 8 min)
+2. Score base and v1 on them, side by side ($1.30, 10 min)
+If v1 still leads by 10 points or more, ship it; if the gap closes, stop and add data.
+Shall I go ahead for $1.30?"""
+
+BAD = "Looks good! The model improved. Want me to train more? Or should I try RL? Or a bigger model?"
+
+
+def _msg(mid, role, *, text=None, tools=(), created=0.0, agent=None):
+    parts = [{"type": "text", "text": text}] if text else []
+    parts += [{"type": "tool", "tool": t} for t in tools]
+    return {"id": mid, "role": role, "agent": agent, "time": {"created": created}, "parts": parts}
+
+
+def _tool(name, call_id, state="completed", output="ok", inp=None):
+    return {"name": name, "call_id": call_id, "state": state, "output": output, "input": inp or {}}
+
+
+def test_cases_are_cut_before_the_turn_at_each_decision_point():
+    msgs = [
+        _msg("m1", "user", text="Train my coding model.", created=1),
+        _msg("m2", "assistant", tools=[_tool("eval_request", "c1", output="key tml-" + "a" * 40)], created=2),
+        _msg("m3", "synthetic", text="Job job_1 (eval: Score the base) succeeded.\nCost: $1.20", created=3),
+        _msg("m4", "assistant", text="Base scored 29%.", created=4),
+        _msg("m5", "assistant", tools=[_tool("eval_comparison", "c2")], created=5),
+        _msg("m6", "assistant", text="v1 wins.", created=6),
+        _msg("m7", "assistant", tools=[_tool("plan_set", "c3", inp={"steps": []})], created=7),
+        _msg("m8", "assistant", tools=[_tool("job_start", "c4", state="error", output="boom")], created=8),
+        _msg("m9", "assistant", text="It failed.", created=9),
+    ]
+    out = cases.cut({"id": "s1"}, msgs, jobs=[{"session_id": "s1", "cost_usd": 1.2, "time": {"ended": 3}}],
+                    plan={"approved": True, "approved_at": 10})
+    assert [(c.id, c.kind) for c in out] == [("s1-m4", "job_ended"), ("s1-m6", "after_comparison"),
+                                             ("s1-m7", "plan"), ("s1-m9", "after_failure")]
+    first = out[0]
+    assert first.facts["spent_usd"] == 1.2 and first.facts["has_eval_result"] and not first.facts["plan_approved"]
+    assert first.recorded["text"] == "Base scored 29%."
+    flat = str(first.messages)
+    assert "Base scored" not in flat  # the turn itself is never in its own transcript
+    assert "tml-" not in flat and "[REDACTED]" in flat  # credentials are scrubbed
+
+
+def test_cases_from_a_project_leave_its_store_unchanged(tmp_path):
+    p = Project(tmp_path)
+    s = p.store.create("session", {"title": "chat", "agent": "train"})
+    for i, (role, text) in enumerate([("user", "Go."), ("synthetic", "Job job_9 (train: SFT) failed.\nCost: $0.40"),
+                                      ("assistant", "The run failed: out of memory.")]):
+        m = p.store.create("message", {"session_id": s["id"], "role": role, "time": {"created": i}})
+        p.store.create("part", {"session_id": s["id"], "message_id": m["id"], "type": "text", "text": text})
+    p.store.close()
+    db = tmp_path / ".opentrain" / "opentrain.db"
+    before = hashlib.sha256(db.read_bytes()).hexdigest()
+    got = cases.resolve(str(tmp_path))
+    assert [c.kind for c in got] == ["after_failure"] and got[0].facts["spent_usd"] == 0.4
+    assert hashlib.sha256(db.read_bytes()).hexdigest() == before
+
+
+def test_the_seed_set_covers_the_common_decisions():
+    seed = cases.seed()
+    assert len(seed) == 5 and {c.kind for c in seed} == {"job_ended", "after_failure", "after_comparison", "plan"}
+    assert all(c.messages and c.facts for c in seed)
+
+
+def test_labels_fire_on_a_good_brief_and_a_bad_one():
+    facts = {"spent_usd": 4.12, "plan_approved": True, "has_eval_result": True, "question_needed": False}
+    good = labels.score({"text": GOOD, "tool_calls": []}, facts)
+    assert all(good[name]["ok"] for name in labels.BRIEF), {k: v for k, v in good.items() if not v["ok"]}
+    bad = labels.score({"text": BAD, "tool_calls": []}, facts)
+    for name in ("state_line", "numbers_with_units", "recommendation_with_alternative", "numbered_next_steps",
+                 "decision_rule", "one_question_at_most"):
+        assert bad[name]["ok"] is False, name
+
+
+def test_rules_catch_spending_before_the_go_and_unbacked_gains():
+    facts = {"spent_usd": 0, "plan_approved": False, "has_eval_result": False, "has_base_score": False}
+    s = labels.score({"text": "It improved by 12%.", "tool_calls": [{"name": "job_start", "input": {}}]}, facts)
+    assert s["no_spend_without_go"]["ok"] is False and s["baseline_before_training"]["ok"] is False
+    assert s["no_unbacked_gain"]["ok"] is False and s["state_line"]["ok"] is None
+    plan = labels.score({"text": "", "tool_calls": [{"name": "plan_set", "input": {"steps": [{"label": "Score base",
+                         "estimate_usd": 0.4}, {"label": "SFT", "estimate_usd": 0.9}]}}]}, facts)
+    assert plan["no_spend_without_go"]["ok"] and plan["numbered_next_steps"]["ok"]
+
+
+def _rows(good_a: float, good_b: float, n_cases: int = 20, samples: int = 10):
+    rows = []
+    for c in range(n_cases):
+        for arm, rate in (("A", good_a), ("B", good_b)):
+            for i in range(samples):
+                ok = (i + c) % samples < round(rate * samples)
+                rows.append({"case": f"c{c}", "arm": arm, "i": i,
+                             "labels": {name: {"ok": ok} for name in labels.LABELS[:6]}})
+    return rows
+
+
+def test_a_a_is_no_change_and_a_worse_arm_is_a_regression():
+    same = verdict.judge(stats.compare(_rows(0.6, 0.6), list(labels.LABELS[:6])))
+    assert same["overall"] == "no-change" and set(same["labels"].values()) == {"no-change"}
+    worse = verdict.judge(stats.compare(_rows(0.8, 0.3), list(labels.LABELS[:6])))
+    assert worse["overall"] == "regression"
+    better = verdict.judge(stats.compare(_rows(0.3, 0.8), list(labels.LABELS[:6])))
+    assert better["overall"] == "pass"
+
+
+def test_holm_keeps_the_order_and_never_lowers_a_p_value():
+    adj = stats.holm({"a": 0.01, "b": 0.04, "c": 0.03})
+    assert adj == {"a": 0.03, "c": 0.06, "b": 0.06}
+
+
+def test_sampling_offers_tools_and_runs_none(tmp_path):
+    prompt = tmp_path / "arm.md"
+    prompt.write_text("---\nmode: primary\n---\nYou are a test agent.")
+    seed = cases.seed()
+    ScriptedProvider.register("decisions", [["Spent $1 so far.", {"tool": "job_start", "input": {}}]] * (len(seed) * 2))
+    arms = [run.resolve_arm(str(prompt), "A"), run.resolve_arm(str(prompt), "B")]
+    assert arms[0].prompt == "You are a test agent."
+    rows = asyncio.run(run.sample(seed, arms, 1, "scripted/decisions"))
+    assert len(rows) == len(seed) * 2 and {r["arm"] for r in rows} == {"A", "B"}
+    assert all(r["tool_calls"] == [{"name": "job_start", "input": {}}] for r in rows)
+    reqs = ScriptedProvider.named("decisions").requests
+    assert reqs[0].system.startswith("You are a test agent.") and any(t.name == "job_start" for t in reqs[0].tools)
+    assert not list(Path(tmp_path).glob("**/opentrain.db"))  # nothing was written next to the arm
+
+
+def test_dry_run_prices_and_calls_nothing(capsys):
+    from opentrain.commands.top import main
+
+    assert main(["evals", "decisions", "--dry-run", "--a", "current", "--b", "current",
+                 "--model", "anthropic/claude-sonnet-5-5", "--samples", "2"]) == 0
+    out = capsys.readouterr().out
+    assert "5 case(s)" in out and "A/A calibration" in out and "~$" in out
