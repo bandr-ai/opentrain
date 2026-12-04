@@ -6,7 +6,7 @@ import { toastError } from "../ui";
 // The sidebar: chats grouped by project (a repository, or any folder). The project this tab is on is open on
 // top, with its chats live; every other project is folded under its name with a chat count and opens in place.
 // A chat started in a worktree carries that worktree's name. Opening another project's chat, or starting a chat
-// there, moves the tab to that project. "Add folder" opens any folder as a project.
+// there, moves the tab to that project. "Add project" opens the system folder dialog (typing a path is the fallback).
 
 type Recent = { id: string; title?: string; directory?: string; updated?: number };
 type Project = { name: string; root: string; opened?: number | null; git: boolean; chats: number; recent: Recent[]; current: boolean };
@@ -55,15 +55,27 @@ export default function Sidebar({ current, onPick }: { current: string; onPick?:
   const others = (projects || []).filter((p) => !p.current);
   const running = jobs.filter((j) => j.state === "running").length;
   const [adding, setAdding] = useState(false);
+  const [pickNote, setPickNote] = useState<string | null>(null);
+
+  // "Add project" opens the system's own folder dialog (Finder, Explorer). Where there is none (a remote or
+  // headless server) it falls back to typing a path.
+  const pick = async () => {
+    try {
+      const r = await api.post<{ path: string | null }>("/api/folders/pick", {});
+      if (!r.path) return;  // cancelled
+      await api.get(`/api/project?directory=${encodeURIComponent(r.path)}`);  // the server says whether it is a folder
+      window.location.href = projectHref(r.path);
+    } catch (e) {
+      setPickNote(e instanceof ApiError ? e.message : "Could not open the folder dialog; type the path instead");
+      setAdding(true);
+    }
+  };
 
   return (
     <aside className="side" aria-label="Chats">
       <a className="side-new" href="#/" onClick={() => { onPick?.(); setTimeout(() => document.getElementById("composer")?.focus(), 50); }}
         title={here ? `A new chat in ${here.name}` : "A new chat"}>
         New chat
-      </a>
-      <a className={`side-link ${current === "home" ? "on" : ""}`} href="#/" onClick={onPick}>
-        Home{running > 0 && <span className="side-badge">{running} running</span>}
       </a>
 
       <div className="side-k">Projects</div>
@@ -74,12 +86,14 @@ export default function Sidebar({ current, onPick }: { current: string; onPick?:
         <Group key={p.root} name={p.name} root={p.root} git={p.git} recent={p.recent} count={p.chats} current={current} />
       ))}
 
-      {adding ? <AddFolder onClose={() => setAdding(false)} /> : (
-        <button className="side-add" onClick={() => setAdding(true)}>+ Add folder…</button>
+      {adding ? <AddFolder note={pickNote} onClose={() => { setAdding(false); setPickNote(null); }} /> : (
+        <button className="side-add" onClick={() => void pick()}>+ Add project</button>
       )}
 
       <div className="side-foot">
-        <a className={current === "jobs" ? "on" : ""} href="#/jobs" onClick={onPick}>Jobs</a>
+        <a className={current === "jobs" ? "on" : ""} href="#/jobs" onClick={onPick}>
+          Jobs{running > 0 && <span className="side-badge">{running} running</span>}
+        </a>
         <a className={current === "a" ? "on" : ""} href="#/a" onClick={onPick}>All pages</a>
         <a className={current === "settings" ? "on" : ""} href="#/settings" onClick={onPick}>Settings</a>
       </div>
@@ -164,10 +178,10 @@ function clean(p: string): string {
   return p.trim().replace(/^~\/+(?=\/)/, "").replace(/^~\/{2,}/, "/");
 }
 
-function AddFolder({ onClose }: { onClose: () => void }) {
+function AddFolder({ onClose, note }: { onClose: () => void; note?: string | null }) {
   const [path, setPath] = useState("~/");
   const [hints, setHints] = useState<string[]>([]);
-  const [err, setErr] = useState<string | null>(null);
+  const [err, setErr] = useState<string | null>(note || null);
   useEffect(() => {
     const t = setTimeout(() => {
       api.get<{ folders: string[] }>(`/api/folders?prefix=${encodeURIComponent(clean(path))}`).then((r) => setHints(r.folders)).catch(() => setHints([]));

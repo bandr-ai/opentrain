@@ -1013,7 +1013,7 @@ svg.px { width: 12px; height: 12px; flex: none; }
 .side-k { font-family: var(--mono); font-size: 10.5px; letter-spacing: 0.08em; text-transform: uppercase; }
 .side-new { font-family: var(--mono); font-size: 12px; letter-spacing: 0.08em; text-transform: uppercase; font-weight: 500; background: var(--accent); border-color: var(--accent); color: var(--accent-ink); justify-content: center; }
 .side-new:hover { background: var(--accent-hover); }
-.side-link.on, .side-chat.on { box-shadow: inset 2px 0 0 var(--accent); }
+.side-link.on, .side-chat.on { box-shadow: none; }  /* no solid bar: the tint says where you are */
 .msg-user { border-left: 2px solid var(--accent); }
 
 /* ---------------------------------------------------------------- bandr pass (wins over the older rules above)

@@ -339,6 +339,19 @@ async def folder_suggestions(request: web.Request):
     return ok({"folders": await asyncio.to_thread(folders, request.query.get("prefix", ""))})
 
 
+@routes.post("/api/folders/pick")
+async def pick_folder(request: web.Request):
+    """Open the system's folder dialog on this machine and return the folder chosen (null: cancelled)."""
+    from ..home import pick_folder as pick
+
+    if request.remote not in ("127.0.0.1", "::1"):
+        raise ApiError(400, "The folder dialog opens on the machine running OpenTrain; type the path instead")
+    chosen = await asyncio.to_thread(pick)
+    if chosen is False:
+        raise ApiError(501, "This machine has no folder dialog; type the path instead")
+    return ok({"path": chosen})
+
+
 @routes.get("/api/event")
 async def events(request: web.Request):
     hub: Hub = request.app[HUB]
