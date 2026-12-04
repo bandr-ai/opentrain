@@ -133,7 +133,8 @@ def test_a_skipped_step_is_not_done_and_ungranted_actions_still_ask(live, asking
 def test_propose_refuses_ungrantable_needs(live):
     c, s = _start(live, "pr1", [[{"tool": "propose", "input": {"title": "x", "needs": ["shell"]}}], ["done"]])
     t = _tools(c, s["id"])[0]
-    assert t["state"] == "error" and "still ask on their own" in t["error"]
+    # refused before it runs, naming the argument and what it may hold
+    assert t["state"] == "error" and "needs[0]" in t["error"] and '"spend"' in t["error"] and '"shell"' in t["error"]
 
 
 def test_unattended_sessions_never_wait(live, asking):

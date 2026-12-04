@@ -22,7 +22,7 @@ STEP_MODEL = "anthropic/claude-sonnet-5-5"
 
 
 def add(sub: Any) -> None:
-    ev = sub.add_parser("evals", help="evaluate OpenTrain itself (decision evals)")
+    ev = sub.add_parser("evals", help="evaluate OpenTrain itself (decision evals, tool errors)")
     evs = ev.add_subparsers(dest="evals_cmd", required=True)
     d = evs.add_parser("decisions", help="compare two versions of the agent's prompt at real decision points")
     d.add_argument("--cases", default="seed", help="'seed', a folder of case files, or a project directory "
@@ -39,6 +39,28 @@ def add(sub: Any) -> None:
     d.add_argument("--dry-run", action="store_true", help="print the plan and its cost; call nothing")
     d.add_argument("--yes", action="store_true", help="run without asking, even when it costs money")
     d.set_defaults(fn=cmd_decisions)
+    t = evs.add_parser("tool-errors", help="which tool calls fail and how: where a tool's description needs work")
+    t.add_argument("--project", default=".", help="the project directory (read-only). Default: here")
+    t.add_argument("--top", type=int, default=20, help="show this many groups (default 20)")
+    t.add_argument("--json", action="store_true", help="print the groups as JSON")
+    t.set_defaults(fn=cmd_tool_errors)
+
+
+def cmd_tool_errors(a: argparse.Namespace) -> int:
+    from dataclasses import asdict
+
+    from ..agent_evals import tool_errors
+
+    db = Path(a.project).expanduser() / ".opentrain" / "opentrain.db"
+    if not db.is_file():
+        print(f"no OpenTrain project at {Path(a.project).expanduser()}", file=sys.stderr)
+        return 2
+    groups = tool_errors.from_project(Path(a.project).expanduser())
+    if a.json:
+        print(json.dumps([{**asdict(g), "prefixes": dict(g.prefixes)} for g in groups[: a.top]], indent=1))
+    else:
+        print(tool_errors.report(groups, a.top))
+    return 0
 
 
 def cmd_decisions(a: argparse.Namespace) -> int:
