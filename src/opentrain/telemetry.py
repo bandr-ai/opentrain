@@ -63,7 +63,7 @@ MAX_QUEUE = 500
 
 VERBS = frozenset({"run", "serve", "web", "mcp", "login", "traces", "report", "pair", "stop", "export", "model",
                    "help", "telemetry", "gpus", "frameworks", "attach", "watch", "debug", "none"})
-PROVIDERS = frozenset({"anthropic", "claude-code", "codex", "openai", "openrouter", "together", "groq", "fireworks",
+PROVIDERS = frozenset({"anthropic", "claude-code", "codex", "cursor", "openai", "openrouter", "together", "groq", "fireworks",
                        "ollama", "lmstudio", "vllm", "scripted", "custom"})
 AGENTS = frozenset({"train", "plan", "data", "monitor", "outside", "system", "other"})
 FINISH = frozenset({"stop", "error", "interrupted", "length", "other"})
