@@ -5,6 +5,7 @@ import { useResource } from "../useResource";
 import { BarList, Histogram } from "./charts";
 import { TabPages } from "./Artifacts";
 import { RecipeCard, useRecipes } from "./Recipes";
+import { TraceExamples } from "./TraceExamples";
 
 // A chat's Data tab: everything there is to learn from, before anything is trained. The tasks (and how each
 // model did on them), the sealed tasks as counts only, this chat's training set example by example, and why
@@ -21,6 +22,8 @@ type ChatData = {
   frozen: { folder: string; examples?: number }[];
   traces: { imported: number; kept: number; held_back: Record<string, number>; error?: string };
   datasets: { name: string; counts?: { train: number; heldout: number } }[];
+  /** Whether this chat has started on data or training; until then the tab shows nothing of other chats. */
+  chat?: { started: boolean };
 };
 type RowShape = { index: number; ask: string; turns: number; tool_calls: number; chars: number; approx_tokens: number; source: string };
 type FullRow = RowShape & { messages: { role: string; content: unknown; tool_calls?: { function?: { name?: string; arguments?: string } }[]; name?: string }[]; tools: string[] };
@@ -46,12 +49,29 @@ export function ChatData({ sid }: { sid: string }) {
   if (!data) return <div className="now"><p className="faint"><span className="spinner" /> reading the data…</p></div>;
   const t = data.tasks, ts = data.training_set, tr = data.traces;
   const nothing = !t.training && !t.sealed && !ts && !tr.imported && !data.datasets.length;
+  if (data.chat && !data.chat.started) {
+    const has = [t.training ? `${t.training} tasks (${t.sealed} sealed)` : "", tr.imported ? `${tr.imported} trace examples` : "",
+      data.datasets.length ? `${data.datasets.length} dataset${data.datasets.length > 1 ? "s" : ""}` : ""].filter(Boolean);
+    return (
+      <div className="now tabpage">
+        <header className="now-head">
+          <h1>What this chat learns from</h1>
+          <p className="faint small">This tab fills in as this chat works: its data recipe, the training set it builds, and the tasks it uses.</p>
+        </header>
+        <TabPages sid={sid} tab="data" />
+        <div className="quiet"><Monkey size={56} mood="sleeping" />
+          <p>Nothing here yet: this chat has not started on data.</p>
+          {has.length > 0 && <p className="faint small">Your project already has {has.join(", ")} for it to use. <a href="#/traces">See your trace examples</a></p>}
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div className="now tabpage">
       <header className="now-head">
-        <h1>What there is to learn from</h1>
-        <p className="faint small">Before training: the tasks, how each model did on them, and every example this chat would train on.</p>
+        <h1>What this chat learns from</h1>
+        <p className="faint small">This chat's data recipe and training set, the tasks it uses and how its models did on them.</p>
       </header>
       <RecipeCard title="This run's data recipe" part={recipes?.data}
         empty="Not chosen yet. The agent writes it when it decides what this run trains on; what data_build actually used shows beside it." />
@@ -70,15 +90,8 @@ export function ChatData({ sid }: { sid: string }) {
           {ts && <TrainingSet sid={sid} ts={ts} onOpen={setRow} />}
           {!ts && <section className="now-card"><h2 className="label">This chat's training set</h2><p className="faint small">Not built yet. The agent builds it from the examples below once the plan reaches training.</p></section>}
 
-          {tr.imported > 0 && (
-            <section className="now-card">
-              <h2 className="label">Trace examples</h2>
-              <p className="small muted">{tr.imported} requests from your agent sessions; {tr.kept} kept to train on. Held back:</p>
-              <BarList bars={[{ key: "kept", label: "kept", value: tr.kept, text: String(tr.kept), strong: true },
-                ...Object.entries(tr.held_back).sort((a, b) => b[1] - a[1]).map(([why, n]) => ({ key: why, label: why, value: n, text: String(n) }))]} />
-              {tr.error && <p className="err small">{tr.error}</p>}
-            </section>
-          )}
+          {tr.imported > 0 && <TraceExamples />}
+          {tr.error && <p className="err small">{tr.error}</p>}
 
           {(t.training > 0 || t.sealed > 0) && <Tasks data={t} onOpen={setTask} />}
 

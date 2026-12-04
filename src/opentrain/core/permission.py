@@ -9,7 +9,7 @@ deny. Rules are read in layers, last match wins:
 4. the session's rules
 
 An ``ask`` that the user once answered with "always" is settled by the saved approval. In an
-unattended session (the watch loop, ``opentrain run --yes`` excluded) nobody can answer, so ask
+unattended session (``opentrain run`` without a terminal; ``--yes`` excluded) nobody can answer, so ask
 becomes deny unless the run was started with ``auto-approve`` for that action.
 
 Actions the harness uses: tool names (``shell``, ``read``, ``edit``, ``write``, ``webfetch``,

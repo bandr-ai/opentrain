@@ -5,6 +5,7 @@ import urllib.request
 from http.cookiejar import CookieJar
 
 from opentrain.core.providers.scripted import ScriptedProvider
+from opentrain.state import state_dir
 
 
 def _run(live, *args, input_text=None):
@@ -48,14 +49,12 @@ def test_web_link_signs_in_and_serves_the_dashboard(live):
     page = opener.open(link).read().decode()
     assert "<html" in page
     home = json.loads(opener.open(live.url + "/api/home").read())
-    assert home["state"] == str(live.proj.resolve() / ".opentrain")
+    assert home["state"] == str(state_dir(live.proj))
 
 
-def test_help_and_debug(live):
+def test_help_lists_the_verbs(live):
     r = subprocess.run([sys.executable, "-m", "opentrain", "--help"], capture_output=True, text=True)
-    assert "run" in r.stdout and "debug" in r.stdout
-    r = subprocess.run([sys.executable, "-m", "opentrain", "debug", "--help"], capture_output=True, text=True)
-    assert "bench" in r.stdout and "mine" in r.stdout
+    assert "run" in r.stdout and "model" in r.stdout and "web" in r.stdout
 
 
 def test_run_follows_a_job_to_the_end(live):
@@ -77,3 +76,13 @@ def test_run_follows_a_job_to_the_end(live):
                                        ["started"]])
     r = _run(live, "run", "--yes", "--detach", "--model", "scripted/cli6", "x")
     assert r.returncode == 0 and "waiting for the job" not in r.stderr
+
+
+def test_hack_hour_writes_a_ready_trainfile_once(tmp_path):
+    from opentrain import trainfile
+    from opentrain.commands.top import HACK_TRAINFILE, hack_checks
+
+    t = trainfile.parse(HACK_TRAINFILE)
+    assert t.trainer == "tinker" and t.base_model == "Qwen/Qwen3.5-4B" and t.budget.describe() == "$30 a day"
+    names = [w for w, _, _ in hack_checks(tmp_path)]
+    assert any("Docker" in n for n in names) and any("Tinker" in n for n in names)

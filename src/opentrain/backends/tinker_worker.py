@@ -30,46 +30,131 @@ from .tinker import (
 )
 
 
-def _cookbook_datums(rows: list[dict[str, Any]], tokenizer: Any, spec, log) -> list[Any]:
-    """Datums built by tinker-cookbook's renderer for this model family (preferred path)."""
+def renderer_names(renderers: Any) -> set[str]:
+    """The renderer names tinker-cookbook knows: its built-ins (listed in ``get_renderer``'s docstring, which
+    is how the cookbook documents them) and any registered at run time."""
+    import re
+
+    names = set(re.findall(r'``"([a-z0-9_]+)"``', renderers.get_renderer.__doc__ or ""))
+    try:
+        names |= set(renderers.get_registered_renderer_names())
+    except Exception:  # noqa: BLE001 - an older cookbook without the registry
+        pass
+    return names
+
+
+def renderer_name(spec, family: str) -> str:
+    """The tinker-cookbook renderer for this run. An explicit ``extra["renderer"]`` wins. Otherwise a reasoning
+    model is trained the way OpenTrain serves it, with thinking off (``models.request_extra``; Tinker refuses
+    the ``thinking`` option), so it takes the family's no-thinking renderer when the cookbook has one
+    (``qwen3_5_disable_thinking``): training and inference then render the same tokens."""
     from tinker_cookbook import model_info, renderers
+
+    from ..models import family_of
+
+    if spec.extra.get("renderer"):
+        return str(spec.extra["renderer"])
+    name = model_info.get_recommended_renderer_name(family)
+    if spec.extra.get("thinking") or not family_of(family)[1] or "disable_thinking" in name:
+        return name
+    quiet = f"{name}_disable_thinking"
+    return quiet if quiet in renderer_names(renderers) else name
+
+
+def _conversation(row: dict[str, Any], renderer: Any, renderers: Any) -> list[dict[str, Any]]:
+    """An OpenAI chat row as a tinker-cookbook conversation, tool calls and results included."""
+    system, tools, msgs = split_example(row)
+    if tools:
+        conv = list(renderer.create_conversation_prefix_with_tools(tools, system))
+    else:
+        conv = [{"role": "system", "content": system}] if system else []
+    names = tool_names_by_call_id(msgs)
+    for m in msgs:
+        msg: dict[str, Any] = {"role": m["role"], "content": m.get("content") or ""}
+        if m.get("tool_calls"):
+            msg["tool_calls"] = []
+            for c in m["tool_calls"]:
+                args = c["function"].get("arguments") or "{}"
+                body = renderers.ToolCall.FunctionBody(
+                    name=c["function"]["name"], arguments=args if isinstance(args, str) else json.dumps(args))
+                msg["tool_calls"].append(renderers.ToolCall(id=c.get("id"), function=body))
+        if m["role"] == "tool":
+            msg["tool_call_id"] = m.get("tool_call_id", "")
+            if m.get("tool_call_id") in names:
+                msg["name"] = names[m["tool_call_id"]]
+        conv.append(msg)
+    return conv
+
+
+def _ids(datum: Any) -> list[int]:
+    ints = datum.model_input.to_ints()
+    return list(ints.tolist() if hasattr(ints, "tolist") else ints)
+
+
+def _cookbook_datums(rows: list[dict[str, Any]], tokenizer: Any, spec, log) -> list[Any]:
+    """Datums built by tinker-cookbook's renderer for this model family (preferred path).
+
+    A renderer with the extension property renders each conversation once and trains every assistant turn.
+    One without it may write earlier turns differently from how the model saw them (a reasoning template drops
+    their thinking), so each conversation is checked here, locally and for free: when every per-turn render
+    is an exact prefix of the whole render, the whole render already shows each turn as the model saw it, and
+    it trains once. Otherwise it falls back to one datum per assistant turn, which re-reads the whole history
+    for every turn and on long agent traces costs many times the tokens."""
+    from tinker_cookbook import renderers
     from tinker_cookbook.supervised.data import conversation_to_datum
 
     family = spec.base_model.split(":")[0]  # Inkling-2-Mini:peft:65536:free renders as Inkling-2-Mini
-    name = spec.extra.get("renderer") or model_info.get_recommended_renderer_name(family)
+    name = renderer_name(spec, family)
     renderer = renderers.get_renderer(name, tokenizer, model_name=family)
-    log(f"renderer {name} (tinker-cookbook)")
-    out = []
-    for row in rows:
-        system, tools, msgs = split_example(row)
-        if tools:
-            conv = list(renderer.create_conversation_prefix_with_tools(tools, system))
-        else:
-            conv = [{"role": "system", "content": system}] if system else []
-        names = tool_names_by_call_id(msgs)
-        for m in msgs:
-            msg: dict[str, Any] = {"role": m["role"], "content": m.get("content") or ""}
-            if m.get("tool_calls"):
-                msg["tool_calls"] = []
-                for c in m["tool_calls"]:
-                    args = c["function"].get("arguments") or "{}"
-                    body = renderers.ToolCall.FunctionBody(
-                        name=c["function"]["name"], arguments=args if isinstance(args, str) else json.dumps(args))
-                    msg["tool_calls"].append(renderers.ToolCall(id=c.get("id"), function=body))
-            if m["role"] == "tool":
-                msg["tool_call_id"] = m.get("tool_call_id", "")
-                if m.get("tool_call_id") in names:
-                    msg["name"] = names[m["tool_call_id"]]
-            conv.append(msg)
-        if getattr(renderer, "has_extension_property", True):
-            out.append(conversation_to_datum(conv, renderer, max_length=spec.max_tokens,
-                                             train_on_what=renderers.TrainOnWhat.ALL_ASSISTANT_MESSAGES))
-        else:  # the template writes old turns differently (drops their reasoning): one example per turn,
-            # each ending at the turn it trains, rendered as the model saw it when it produced that turn
-            out += [conversation_to_datum(conv[:i + 1], renderer, max_length=spec.max_tokens,
-                                          train_on_what=renderers.TrainOnWhat.LAST_ASSISTANT_MESSAGE)
-                    for i, m in enumerate(conv) if m["role"] == "assistant"]
+    whole, last = renderers.TrainOnWhat.ALL_ASSISTANT_MESSAGES, renderers.TrainOnWhat.LAST_ASSISTANT_MESSAGE
+    extends = getattr(renderer, "has_extension_property", True)
+    out: list[Any] = []
+    once = per_turn = 0
+    import logging
+
+    # The cookbook warns on every whole-conversation render with such a renderer; here each one is only made
+    # after the prefix check below proved it renders every turn as the model saw it, so the warning is noise.
+    quiet = logging.getLogger("tinker_cookbook.renderers.base")
+    level, quiet.level = quiet.level, logging.ERROR
+    try:
+        for row in rows:
+            conv = _conversation(row, renderer, renderers)
+            turns = [i for i, m in enumerate(conv) if m["role"] == "assistant"]
+            if not extends and len(turns) > 1:
+                full = _ids(conversation_to_datum(conv, renderer, max_length=None, train_on_what=whole))
+                parts = [_ids(conversation_to_datum(conv[:i + 1], renderer, max_length=None, train_on_what=last))
+                         for i in turns]
+                if not all(full[:len(p)] == p for p in parts):
+                    # each example ends at the turn it trains, rendered as the model saw it when it wrote that turn
+                    out += [conversation_to_datum(conv[:i + 1], renderer, max_length=spec.max_tokens,
+                                                  train_on_what=last) for i in turns]
+                    per_turn += 1
+                    continue
+            out.append(conversation_to_datum(conv, renderer, max_length=spec.max_tokens, train_on_what=whole))
+            once += 1
+    finally:
+        quiet.setLevel(level)
+    log(f"renderer {name} (tinker-cookbook): {once} conversations rendered once"
+        + (f", {per_turn} per assistant turn (their earlier turns render differently later)" if per_turn else ""))
     return out
+
+
+def rendered_tokens(spec, rows: list[dict[str, Any]], tokenizer: Any = None) -> int | None:
+    """Tokens one epoch of SFT on Tinker processes for ``rows``, from the same rendering the worker uses, or
+    None when they cannot be rendered here (no cookbook or tokenizer, an Inkling model): the estimate then
+    falls back to counting characters."""
+    if tml_model(spec.base_model) or missing_modules("tinker_cookbook", "transformers"):
+        return None
+    try:
+        if tokenizer is None:
+            from transformers import AutoTokenizer
+
+            # a tokenizer already on this machine only: an estimate never waits on a download
+            tokenizer = AutoTokenizer.from_pretrained(spec.base_model.split(":")[0], local_files_only=True)
+        datums = _cookbook_datums(rows, tokenizer, spec, lambda _line: None)
+        return sum(len(_ids(d)) for d in datums)
+    except Exception:  # noqa: BLE001 - an estimate never fails a launch; it falls back to characters
+        return None
 
 
 def tml_model(base_model: str) -> bool:
@@ -120,11 +205,66 @@ def lora_layers(extra: dict[str, Any]) -> dict[str, bool]:
     return {}
 
 
-def _clients(spec, log):
+class StateSaves:
+    """Resumable saves on Tinker (weights and optimizer, ``save_state``) every few steps or minutes. Tinker
+    bills stored checkpoints, so only the newest ``keep`` stay; older ones are deleted. The job record's
+    ``resume`` says where the newest is, for ``extra.resume_from`` to go on from."""
+
+    def __init__(self, store: JobStore, jid: str, training: Any, extra: dict[str, Any], service: Any = None):
+        from .checkpoints import Cadence, plan
+
+        every = plan(extra)
+        self.store, self.jid, self.training, self.service = store, jid, training, service
+        self.extra, self.keep, self.paths = extra, every["keep"], []
+        self.cadence = Cadence(every["every_steps"], every["every_minutes"])
+
+    def maybe(self, step: int) -> None:
+        if self.cadence.due(step):
+            self.save(step)
+
+    def save(self, step: int) -> str:
+        from .checkpoints import save_record, saved_note
+
+        path = self.training.save_state(name=f"{self.jid}-step{step}").result().path
+        self.paths.append(path)
+        for old in self.paths[:-self.keep]:
+            self._delete(old)
+        self.paths = self.paths[-self.keep:]
+        self.cadence.mark(step)
+        self.store.log(self.jid, f"{saved_note(step)} ({path})")
+        self.store.update(self.jid, **save_record(step, path, self.extra))
+        return path
+
+    def _delete(self, path: str) -> None:
+        try:
+            rest = (self.service or __import__("tinker").ServiceClient()).create_rest_client()
+            rest.delete_checkpoint_from_tinker_path(path).result()
+        except Exception as exc:  # noqa: BLE001 - an old save left behind costs storage, never the run
+            self.store.log(self.jid, f"could not delete the old save {path} ({type(exc).__name__}); it stays billed "
+                                     "for storage until removed in the Tinker console")
+
+
+def resume_point(store: JobStore, extra: dict[str, Any]) -> tuple[int, str] | None:
+    """The newest save of ``extra.resume_from`` (a job id), as (step, tinker path), if there is one."""
+    job_id = extra.get("resume_from")
+    if not job_id:
+        return None
+    try:
+        r = store.load(job_id).get("resume") or {}
+    except (OSError, ValueError, KeyError):
+        return None
+    return (int(r["step"]), r["path"]) if r.get("path") else None
+
+
+def _clients(spec, log, resume: str | None = None):
     import tinker
 
     service = tinker.ServiceClient()
     layers = lora_layers(spec.extra)
+    if resume:  # go on from a save: its weights and its optimizer
+        training = service.create_training_client_from_state_with_optimizer(resume).result()
+        log(f"training client ready: {spec.base_model}, from the save {resume}")
+        return service, training
     training = service.create_lora_training_client(base_model=spec.base_model, rank=spec.lora_rank,
                                                    **layers).result()
     log(f"training client ready: {spec.base_model}, LoRA rank {spec.lora_rank}"
@@ -137,7 +277,7 @@ def _clients(spec, log):
 
 
 def run(store: JobStore, job: dict[str, Any]) -> None:
-    if spec_from_dict(job["spec"]).extra.get("environment") == "harbor":
+    if spec_from_dict(job["spec"]).extra.get("environment") == "harbor":  # RL with pi on task folders
         from .harbor_rl import run_harbor
 
         return run_harbor(store, job)
@@ -156,7 +296,13 @@ def run_sft(store: JobStore, job: dict[str, Any]) -> None:
     def log(line: str) -> None:
         store.log(jid, line)
 
-    _, training = _clients(spec, log)
+    point = resume_point(store, spec.extra)
+    service, training = _clients(spec, log, point[1] if point else None)
+    saves = StateSaves(store, jid, training, spec.extra, service)
+    start = point[0] if point else 0
+    if point:
+        saves.cadence.mark(start)
+        log(f"resuming from the save at step {start}: those steps are not trained again")
     rows = read_examples(spec.data)
     if tml_model(spec.base_model):  # Tinker has no tokenizer for these: get_tokenizer() raises
         tokenizer, build = None, _tml_datums
@@ -185,6 +331,9 @@ def run_sft(store: JobStore, job: dict[str, Any]) -> None:
         order = list(datums)
         rng.shuffle(order)
         for b in range(steps_per_epoch):
+            if step < start:  # the same seed gives the same order: a resumed run skips what it already trained
+                step += 1
+                continue
             if store.cancel_requested(jid):
                 cost = round(tokens_done * price / 1e6, 4)
                 log(f"cancelled at step {step}/{total}")
@@ -204,6 +353,8 @@ def run_sft(store: JobStore, job: dict[str, Any]) -> None:
             store.update(jid, progress=round(step / total, 4), cost_usd=cost, tokens=tokens_done,
                          loss=loss, detail=f"step {step}/{total}; ~${cost} from {tokens_done} tokens "
                                            f"x ${price}/Mtok (estimate; Tinker billing is authoritative)")
+            if step < total:
+                saves.maybe(step)
 
     cost = round(tokens_done * price / 1e6, 4)
     _finish(store, jid, training, cost, f"done: {total} steps, {tokens_done} tokens, ~${cost} (estimate; Tinker "
@@ -311,6 +462,8 @@ class TinkerPolicy:
         self.teacher: Any = None
         self.teacher_id: str | None = None
         self._lp: dict[tuple, list[float]] = {}
+        self.saves: StateSaves | None = None  # set by run_loop: resumable saves every few steps
+        self.done = 0  # optimizer steps taken (a resumed run starts at its save's step)
         self.sampler = training.save_weights_and_get_sampling_client().result()
 
     # -- sampling
@@ -399,6 +552,9 @@ class TinkerPolicy:
         opt.result()
         self.sampler = self.training.save_weights_and_get_sampling_client().result()  # sample the new weights
         self._lp.clear()
+        self.done += 1
+        if self.saves:
+            self.saves.maybe(self.done)
         return float(loss or 0.0)
 
 
@@ -436,12 +592,20 @@ def run_loop(store: JobStore, job: dict[str, Any]) -> None:
     if grade is None and spec.method in ("rejection", "rl"):
         raise RuntimeError(f"{spec.method} needs a grader that runs in the loop (exact, contains, regex, json, number, "
                            "python)")
-    service, training = _clients(spec, log)
+    point = resume_point(store, spec.extra)
+    service, training = _clients(spec, log, point[1] if point else None)
     tokenizer = None if tml_model(spec.base_model) else training.get_tokenizer()
     prompter = Prompter(spec.base_model, tokenizer, spec, log)
     items = loop_items(read_examples(spec.data), prompter, spec.method)
     log(f"{len(items)} prompts; {spec.method}")
     pol = TinkerPolicy(service, training, spec, prompter, lambda: store.cancel_requested(jid), log)
+    pol.saves = StateSaves(store, jid, training, spec.extra, service)
+    if point:
+        pol.done = point[0]
+        pol.saves.cadence.mark(point[0])
+        if spec.method in ("rl", "opd"):  # the steps already taken are not taken again
+            pol.s["steps"] = max(0, int(pol.s["steps"]) - point[0])
+        log(f"resuming from the save at step {point[0]}")
 
     def cost() -> float:
         u = pol.usage

@@ -22,7 +22,7 @@ import re
 from dataclasses import dataclass, field
 from pathlib import Path
 
-GOALS = ("speed", "fix", "cost")
+GOALS = ("speed", "fix", "cost", "quality")
 """Goals with a built-in recipe for coding-agent work. Any other goal is written in plain words
 (``goal  draft support replies in our tone``) and is measured on the project's datasets."""
 RUNTIMES = {"claude -p": "claude", "claude": "claude", "codex exec": "codex", "codex": "codex", "direct": "direct"}
@@ -35,7 +35,7 @@ NAMES = {"sealed": "heldout", "scores per run": "eval cap"}
 SHOWN = {v: k for k, v in NAMES.items()}
 
 EXPLAIN = {
-    "goal": "Only for `opentrain train` on the command line: speed, fix or cost. In the app each chat has its own goal.",
+    "goal": "What the promotion gate weighs besides the pass rate: speed (time per task), cost (tokens), fix, or plain words. In the app each chat has its own goal.",
     "budget": "The most OpenTrain may spend, GPU time and model calls together. It stops at this line.",
     "base model": "The open model that gets trained.",
     "trainer": "Where training and serving run: modal, runpod, tinker, river or fireworks.",
@@ -121,7 +121,8 @@ class Watch:
 @dataclass(frozen=True)
 class Trainfile:
     goal: str = "custom"
-    """A built-in recipe (``speed``, ``fix``, ``cost``) or ``custom``: see ``objective``."""
+    """A built-in recipe (``speed``, ``fix``, ``cost``, ``quality``) or ``custom``, judged as ``quality`` (the
+    held-out pass rate): see ``objective``."""
     objective: str = ""
     """The goal in the user's words."""
     budget: Budget = field(default_factory=lambda: Budget(20.0, 7, "$20 a week"))

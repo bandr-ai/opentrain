@@ -10,7 +10,7 @@ one proposed step, with its price, to approve, change or skip.
 
 ```
 $ uvx opentrain-cli traces   # what your coding agents left on this machine, and where they went wrong
-$ opentrain web              # the web app (or: opentrain, for the terminal app)
+$ opentrain web              # the web app (plain `opentrain` does the same)
 ```
 
 - **A small model that does your coding.** OpenTrain finds every coding agent's logs on your machine
@@ -99,7 +99,7 @@ and a stop rule. Add your own in `.opentrain/skills/`.
 | `rejection` | the model's own answers that pass the grader | a grader that runs in the loop | Modal, RunPod, Fireworks, Tinker, River |
 | `opd` | a bigger same-family teacher scoring each of the model's tokens | a teacher (picked for you) | Modal, RunPod, Tinker, River; TRL (GKD) on Modal |
 | `rl` | GRPO on the grader's score of the model's own samples | a grader that runs in the loop | Modal, RunPod, Fireworks, Tinker, River; TRL, ART, SkyRL on Modal |
-| `rl` on Harbor tasks | the agent working your task folders over many turns, the verifier's verdict | Harbor tasks (`tasks_mine`, `task_add`) | Tinker |
+| `rl` on Harbor tasks | pi working your task folders over many turns, the verifier's verdict | Harbor tasks (`tasks_mine`, `task_add`) | Tinker |
 
 The math for `rejection`, `opd` and `rl` is one file (`backends/algorithm.py`) on every trainer; what
 each trainer runs, and which recipe settings it applies, is declared in `opentrain/frameworks` and
@@ -111,8 +111,8 @@ Trainfile or `{"framework": "art"}` in a run's settings; `opentrain frameworks` 
 `opentrain frameworks skyrl --method rl --set gpus=2` prints the pinned image, GPUs, runner and settings
 without starting anything. Each runner (`frameworks/runners`) drives the framework's real API, scores with
 the same grader as every other loop, and leaves a LoRA adapter that serves and scores like any other.
-`{"environment": "harbor"}` trains `rl` on Tinker from your Harbor task folders: each step the agent works
-tasks through Tinker's sampling endpoint and the verifier is the reward.
+`{"environment": "harbor"}` trains `rl` on Tinker from your Harbor task folders: each step pi works each task in
+its own container through Tinker's sampling endpoint and the verifier is the reward.
 
 Graders that run in the loop: exact, contains, regex, json, number, and `python`, your own
 environment:
@@ -135,7 +135,7 @@ your trainer, so every proposal carries a real price.
 The same shape as opencode: one server per user, and every front end is a client of it.
 
 ```
-  opentrain (terminal app)   opentrain run "..."   opentrain web   SDK / scripts
+  opentrain web (the app)    opentrain run "..."   opentrain mcp   SDK / scripts
             └──────────────────────┬──────────────────────┘
                      HTTP /api  +  SSE /api/event
             ┌──────────────────────┴──────────────────────┐
@@ -201,6 +201,19 @@ recipes, training, the gate) and none of its own shell over them: every call run
 server, which enforces the Trainfile's budget, keeps held-out rows sealed and refuses a promotion
 the gate rejects. Claude Code's own permission prompts are the approval. Its calls appear live in
 the web app as the "Claude Code (attached)" conversation, and the scorecard fills in as it works.
+
+## GPUs: start, stop, check
+
+Every provider's lifecycle (what OpenTrain starts, what bills while it runs, how it is stopped on
+success, failure, cancel and crash, and how to check nothing is left) is in
+[docs/providers/](https://github.com/bandr-ai/opentrain/blob/main/docs/providers/README.md):
+[Modal](https://github.com/bandr-ai/opentrain/blob/main/docs/providers/modal.md),
+[RunPod](https://github.com/bandr-ai/opentrain/blob/main/docs/providers/runpod.md),
+[Tinker](https://github.com/bandr-ai/opentrain/blob/main/docs/providers/tinker.md),
+[Fireworks](https://github.com/bandr-ai/opentrain/blob/main/docs/providers/fireworks.md),
+[local](https://github.com/bandr-ai/opentrain/blob/main/docs/providers/local.md).
+`opentrain gpus` lists what is up right now, with its price per hour, and `opentrain gpus --stop`
+stops all of it.
 
 ## Training on RunPod
 
@@ -276,24 +289,21 @@ eval cap     8 per run
 
 | | |
 | --- | --- |
-| `opentrain [dir]` | the terminal app |
+| `opentrain [dir]` | the web app for that folder (same as `opentrain web`) |
 | `opentrain run "..."` | one instruction, no interface (`--yes` approves asks, `--json` streams events) |
 | `opentrain serve` | the server in the foreground (`--host`, `--password` for a remote box) |
 | `opentrain web` | the web app in a browser (one-time sign-in link) |
 | `opentrain mcp` | OpenTrain's tools for Claude Code or any MCP client (`--install` adds it to Claude Code) |
 | `opentrain login runpod` | sign in to RunPod in the browser |
-| `opentrain attach URL` | the terminal app against a server elsewhere |
 | `opentrain export` | tasks and training set in open formats, for any trainer |
-| `opentrain model serve` | a trained version as an OpenAI-compatible endpoint |
-| `opentrain debug ...` | every pipeline step on its own (bench, mine, sample, eval, ...) |
+| `opentrain model serve` | a trained version as an OpenAI-compatible endpoint (`model ls`, `model use`, `model connect`) |
+| `opentrain traces` | every coding agent's logs on this machine: what is there, and import it |
+| `opentrain gpus` | everything OpenTrain has running on any GPU provider, with $/hour (`--stop` stops it all) |
 
-In the terminal app: **enter** send · **ctrl+j** new line · **esc** interrupt ·
-**ctrl+p** commands · **ctrl+o** models · **ctrl+l** sessions · **ctrl+b** sidebar. Slash commands:
+In a chat, slash commands:
 `/train` `/status` `/data` `/mine` `/fix <what is wrong>` `/eval <version>` `/export`, and
 `/models` `/connect` `/trainer` `/agents` `/sessions` `/jobs` `/versions` `/help`. Add your own as
 Markdown in `.opentrain/commands/`.
-
-`goal` is plain words. `speed`, `fix` and `cost` are built-in recipes for coding-agent work.
 
 ## Recipes
 
@@ -305,11 +315,11 @@ are in [docs/RECIPES.md](https://github.com/bandr-ai/opentrain/blob/main/docs/RE
 
 ### Coding-agent work: recipes are skills
 
-| Goal | Data recipe | Training recipe | Proved by |
-| --- | --- | --- | --- |
-| `goal/speed` | `data/shortest` | `train/sft` | time per task, at the same pass rate |
-| `goal/fix` | `data/expand`, from flagged failures | `train/sft` | the flagged tasks pass, nothing regresses |
-| `goal/cost` | fewest tokens among verified passes | `train/sft` | tokens per task, at the same pass rate |
+The agent loads a playbook from `skills/` before it runs that recipe. `goal/coding` is the main one:
+mine tasks from your sessions and commits (`data/mine`, `data/history`), score the base model on the
+sealed ones, train (`train/post-train`: SFT, then a keep-what-passes round), score again on the same tasks. When
+a run does not beat the base, `research/after-failure` searches papers and practice for at most three
+ideas, and you pick one.
 
 ## What is real today
 
@@ -321,8 +331,8 @@ are in [docs/RECIPES.md](https://github.com/bandr-ai/opentrain/blob/main/docs/RE
 | Tools, permissions, budget, jobs, sandbox, provenance gate | Tested |
 | Datasets (file, Hugging Face, agent-written), graders, evals, the dataset gate | Tested; evals run live with Claude Code |
 | Web app | Driven end to end in a browser: upload, grading, a live eval, chat with approvals |
-| Terminal app, `run`, `attach` | Tested (Textual pilot and live server) |
-| Mining tasks from Claude Code sessions | Runs on real logs; yield on real sessions is low (see docs/FINDINGS.md) |
+| `run` | Tested (live server) |
+| Mining tasks from every agent's sessions (same readers as traces) | Runs on real Claude Code logs; Codex and opencode tested on synthetic logs; yield on real sessions is low (see docs/FINDINGS.md) |
 | Tasks from repo history | Run on this repo: 3 of 4 candidate commits certified; Claude's rewrite of a commit into a request read well |
 | Trace readers (Claude Code, Codex, opencode, Gemini CLI, Cursor, Cline, Aider, pi, Copilot) | Claude Code and Codex read on real logs; the others tested on synthetic logs written from their documented formats |
 | Public coding trajectories (SWE-smith, SWE-Gym, R2E-Gym) | Converted live from Hugging Face samples: 73 examples from 90 rows |
@@ -348,4 +358,4 @@ uv sync --extra dev
 .venv/bin/pytest -q
 ```
 
-Plan and roadmap: [docs/PLAN.md](https://github.com/bandr-ai/opentrain/blob/main/docs/PLAN.md). Results on real sessions: [docs/FINDINGS.md](https://github.com/bandr-ai/opentrain/blob/main/docs/FINDINGS.md).
+What is wanted next: [docs/FEATURE-REQUESTS.md](https://github.com/bandr-ai/opentrain/blob/main/docs/FEATURE-REQUESTS.md). Results on real sessions: [docs/FINDINGS.md](https://github.com/bandr-ai/opentrain/blob/main/docs/FINDINGS.md).

@@ -2,7 +2,7 @@
 
 ``opentrain web`` opens a one-time pairing link; the browser gets a signed cookie and, with
 ``?directory=``, a cookie naming the project. The page (runs, evals, versions, race, data,
-skills, policy) reads the same state the terminal app and the engine use.
+skills, policy) reads the same state the engine uses.
 """
 
 from __future__ import annotations
@@ -19,13 +19,10 @@ from ..trainfile import TrainfileError
 from ..web import api
 from .app import ApiError, body_of, ok, project_of
 
-STATIC = Path(__file__).resolve().parent.parent / "web" / "static"
 APP = Path(__file__).resolve().parent.parent / "web" / "app"
-"""The web app (built from ``web/`` with ``pnpm build``). The older single-file dashboard in
-``static`` is the fallback when the app was not built."""
+"""The web app, built from ``web/`` with ``pnpm build``."""
 TYPES = {".js": "text/javascript", ".css": "text/css", ".svg": "image/svg+xml", ".png": "image/png",
          ".woff2": "font/woff2", ".json": "application/json", ".ico": "image/x-icon"}
-TOKEN_MARK = "__OPENTRAIN_TOKEN__"
 DIR_COOKIE = "opentrain_dir"
 SECURITY = {"X-Content-Type-Options": "nosniff", "X-Frame-Options": "DENY", "Referrer-Policy": "no-referrer",
             "Content-Security-Policy": ("default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; "
@@ -57,8 +54,7 @@ def _state(request: web.Request) -> Path:
 
 @routes.get("/")
 async def index(request: web.Request):
-    built = APP / "index.html"
-    html = built.read_text() if built.exists() else (STATIC / "index.html").read_text().replace(TOKEN_MARK, "cookie")
+    html = (APP / "index.html").read_text()
     resp = web.Response(text=html, content_type="text/html", headers={**SECURITY, "Cache-Control": "no-cache"})
     if request.query.get("directory"):
         resp.set_cookie(DIR_COOKIE, request.query["directory"], max_age=30 * 24 * 3600, httponly=True, samesite="Strict")
@@ -81,16 +77,6 @@ async def asset(request: web.Request):
         raise web.HTTPNotFound()
     return web.Response(body=p.read_bytes(), content_type=TYPES.get(p.suffix, "application/octet-stream"),
                         headers={**SECURITY, "Cache-Control": "public, max-age=31536000, immutable"})
-
-
-@routes.get("/app.js")
-async def js(request: web.Request):
-    return web.Response(text=(STATIC / "app.js").read_text(), content_type="text/javascript", headers=SECURITY)
-
-
-@routes.get("/app.css")
-async def css(request: web.Request):
-    return web.Response(text=(STATIC / "app.css").read_text(), content_type="text/css", headers=SECURITY)
 
 
 async def _call(fn, *args):

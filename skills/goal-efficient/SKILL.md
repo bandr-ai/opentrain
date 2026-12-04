@@ -1,6 +1,7 @@
 ---
 name: goal/efficient
 description: The same accuracy in fewer tokens. A reasoning model trained to stop over-checking and dead-ending, on prompts with checkable answers. Load it for "think less", "fewer tokens", "faster answers, same quality", "make it cheaper to run", or an efficiency run.
+tools: data, train
 ---
 
 # goal/efficient

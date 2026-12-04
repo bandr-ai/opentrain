@@ -9,8 +9,8 @@ once; the job reports back into the session when it ends.
 from __future__ import annotations
 
 import asyncio
+import json
 import time
-from datetime import UTC
 from pathlib import Path
 from typing import Any
 
@@ -41,13 +41,13 @@ def tf_run_id(ctx: ToolContext) -> str | None:
     return (root.get("metadata") or {}).get("run_id")
 
 
-def _plan_step(ctx: ToolContext, kind: str) -> str:
+def _plan_step(ctx: ToolContext, kind: str, smoke: bool = False) -> str:
     """The approved plan step this paid or long job is for; refuses (to the agent, never a prompt) when the
     plan is missing, not approved, or the person dropped that step."""
     from ..plan import PlanError, require
 
     try:
-        return require(ctx.project, ctx.session_id, kind)
+        return require(ctx.project, ctx.session_id, kind, smoke=smoke)
     except PlanError as exc:
         raise ToolError(str(exc)) from None
 
@@ -71,11 +71,11 @@ def _plan_link(ctx: ToolContext, step: str, job: dict[str, Any]) -> None:
     link(ctx.project, ctx.session_id, step, job["id"])
 
 
-def plan_set(ctx: ToolContext, recipe: str, steps: list[dict[str, Any]]) -> Any:
+def plan_set(ctx: ToolContext, recipe: str, steps: list[dict[str, Any]], goal: str = "", change: str = "") -> Any:
     from ..plan import PlanError, set_plan
 
     try:
-        return set_plan(ctx.project, ctx.session_id, recipe, steps)
+        return set_plan(ctx.project, ctx.session_id, recipe, steps, goal=goal, change=change)
     except PlanError as exc:
         raise ToolError(str(exc)) from None
 
@@ -261,30 +261,6 @@ def record_query(ctx: ToolContext, run_id: str | None = None, last: int = 5) -> 
 # ---------------------------------------------------------------------- data
 
 
-def sessions_scan(ctx: ToolContext, since: str | None = None) -> Any:
-    from datetime import datetime
-
-    from ...bench import timing, yield_
-    from ...cli import known_repos
-    from ...sessions import claude_code
-
-    sessions, unreadable = claude_code.load_all(claude_code.DEFAULT_ROOT)
-    if since:
-        cut = datetime.fromisoformat(since)
-        cut = cut if cut.tzinfo else cut.replace(tzinfo=UTC)
-        sessions = [s for s in sessions if s.started_at >= cut]
-    if not sessions:
-        return {"sessions": 0, "note": f"no Claude Code sessions under {claude_code.DEFAULT_ROOT}"}
-    verdicts = [yield_.judge(s, known_repos(sessions, [])) for s in sessions]
-    y = yield_.summarise(verdicts)
-    t = timing.breakdown(sessions)
-    return {"sessions": len(sessions), "unreadable": len(unreadable),
-            "yield": {k: y[k] for k in ("verified_candidates", "repairable", "coding_sessions", "yield_per_100",
-                                        "yield_with_repair_per_100")},
-            "skipped": {f["label"]: f["dropped"] for f in y["funnel"] if f["dropped"]},
-            "time_hours": t["hours"], "model_share_of_working_time_pct": t["model_share_of_working_time_pct"]}
-
-
 def tasks_mine(ctx: ToolContext, include_repairable: bool = False) -> ToolResult:
     srv = _server(ctx)
 
@@ -347,6 +323,73 @@ def tasks_lint(ctx: ToolContext) -> Any:
                                                    for b in r.get("broken", [])]}
 
 
+def tasks_prove(ctx: ToolContext, task_ids: list[str] | None = None, where: str = "docker", limit: int = 40) -> ToolResult:
+    """Prove training tasks inside their own container (Harbor): the reference must pass, doing nothing must
+    fail. A task that passes on the laptop but not in a container would score differently anywhere else."""
+    from ... import harbor
+    from ...tasks import Store
+
+    store = Store(ctx.project.state)
+    ids = [i for i in (task_ids or store.ids()) if i in store][: max(1, min(int(limit), 200))]
+    if not ids:
+        raise ToolError("no training tasks to prove; mine some first (tasks_mine, tasks_from_history)")
+    if where not in harbor.ENVIRONMENTS:
+        raise ToolError(f"where must be one of {', '.join(harbor.ENVIRONMENTS)}")
+
+    def work(job: JobContext) -> Any:
+        job.progress(None, f"building and proving {len(ids)} task(s) in {where}")
+        work_dir = ctx.project.state / "tmp" / "harbor"
+        work_dir.mkdir(parents=True, exist_ok=True)
+        res = harbor.prove([store.folder(i) for i in ids], env=where, work=work_dir, concurrent=4)
+        rows = []
+        for tid, p in res.items():
+            (store.folder(tid) / "container.json").write_text(json.dumps(
+                {"where": where, "reference": p.reference, "noop": p.noop, "ok": p.ok, "detail": p.detail}))
+            rows.append({"task_id": tid, "ok": p.ok, "reference": p.reference, "noop": p.noop, "detail": p.detail})
+        return {"where": where, "proved": sum(r["ok"] for r in rows), "tasks": rows}
+
+    def summary(r: Any) -> str:
+        bad = [t for t in r["tasks"] if not t["ok"]]
+        why = "; ".join(f"{t['task_id']}: " + ("doing nothing passes" if t["noop"] else "reference fails"
+                        if t["reference"] is False else (t["detail"][:80] or "did not run")) for t in bad[:4])
+        return (f"{r['proved']} of {len(r['tasks'])} tasks proved in {r['where']}." + (f" Not proved: {why}." if bad else "")
+                + " Proved tasks run the same on any Harbor environment (Docker, Modal, Daytona, E2B).")
+
+    job = _jobs(ctx).start_local(ctx.session_id, "prove", f"prove {len(ids)} task(s) in {where}", work, summarize=summary)
+    return _started(job, "proving tasks")
+
+
+def tasks_generate(ctx: ToolContext, repo: str, limit: int = 100, commit: str = "HEAD") -> ToolResult:
+    """Training tasks from bugs generated in one of the person's repos and caught by its own tests."""
+    from ... import synth
+    from ...tasks import Store
+
+    path = Path(repo).expanduser()
+    if not (path / ".git").exists():
+        raise ToolError(f"{repo} is not a git repo on this machine; give the path of a local clone")
+    limit = max(1, min(int(limit), 500))
+
+    def work(job: JobContext) -> Any:
+        job.progress(None, f"generating up to {limit} bugs in {path.name}, keeping the ones its tests catch")
+        out = ctx.project.state / "tmp" / "generated"
+        def counts(c: dict[str, Any]) -> None:
+            job.note(counts=c)
+            job.progress(c["kept"] / limit if c["kept"] else None)
+
+        r = synth.generate(path, out, commit=commit, limit=limit, say=job.log, cancelled=job.cancel_event.is_set,
+                           store=Store(ctx.project.state), progress=counts)
+        return {"repo": str(path), "kept": len(r["kept"]), "tried": r["tried"], "dropped": r["dropped"],
+                "commit": r["commit"][:10]}
+
+    def summary(r: Any) -> str:
+        why = ", ".join(f"{v} {k}" for k, v in r["dropped"].items())
+        return (f"{r['kept']} generated tasks from {Path(r['repo']).name} at {r['commit']} (training only; the sealed "
+                f"set stays real work). Tried {r['tried']} bugs" + (f"; dropped: {why}" if why else "") + ".")
+
+    job = _jobs(ctx).start_local(ctx.session_id, "generate", f"generate tasks in {path.name}", work, summarize=summary)
+    return _started(job, "generating tasks")
+
+
 def unreached(r: dict[str, Any]) -> None:
     """A sampling result where no attempt reached the model is not a result about the model: the job
     fails and says why, instead of "succeeded, 0 of 3"."""
@@ -356,10 +399,25 @@ def unreached(r: dict[str, Any]) -> None:
                            "and run it again; nothing about the model's coding was measured.")
 
 
-def sample_run(ctx: ToolContext, task_ids: list[str] | None = None, n: int = 4, teacher: str = "base") -> ToolResult:
+def _where(where: str, teacher: str) -> str:
+    """auto: pi in each task's container on Docker when this machine has it (and uv), else the local box."""
+    import shutil
+
+    from ...harbor import ENVIRONMENTS
+
+    if where == "auto":
+        return "docker" if teacher != "frontier" and shutil.which("docker") and shutil.which("uvx") else "local"
+    if where != "local" and where not in ENVIRONMENTS:
+        raise ToolError(f"where must be auto, local or one of {', '.join(ENVIRONMENTS)}")
+    return where
+
+
+def sample_run(ctx: ToolContext, task_ids: list[str] | None = None, n: int = 4, teacher: str = "base",
+               where: str = "auto") -> ToolResult:
     srv = _server(ctx)
     if not (1 <= int(n) <= 16):
         raise ToolError("n must be between 1 and 16")
+    where = _where(where, teacher)
     step = _plan_step(ctx, "sample_frontier" if teacher == "frontier" else "sample_base" if teacher == "base"
                       else "sample_version")
 
@@ -370,7 +428,8 @@ def sample_run(ctx: ToolContext, task_ids: list[str] | None = None, n: int = 4, 
         stop = _metered(job, srv.tf, teacher != "frontier")
         try:
             with reporting(job.log):
-                r = _refuse(srv.t_sample_run)(task_ids, int(n), teacher, cancelled=job.cancel_event.is_set)
+                r = _refuse(srv.t_sample_run)(task_ids, int(n), teacher, cancelled=job.cancel_event.is_set,
+                                              where=where)
         finally:
             stop()
         job.check()  # cancelled: stopped before the next attempt, and the job ends as cancelled
@@ -434,15 +493,19 @@ def attempt_show(ctx: ToolContext, task_id: str, index: int | None = None) -> An
             "patch_lines": len(patch.splitlines()), "patch": patch[:3000], "last_steps": steps}
 
 
-def data_build(ctx: ToolContext, task_ids: list[str] | None = None, traces: str = "auto") -> Any:
+def data_build(ctx: ToolContext, task_ids: list[str] | None = None, traces: str = "auto",
+               recipe: dict[str, Any] | None = None) -> Any:
     from ..recipes import used
 
-    r = _refuse(_server(ctx).t_data_build)(task_ids, traces)
+    r = _refuse(_server(ctx).t_data_build)(task_ids, traces, recipe)
     used(ctx.project, ctx.session_id, "data", {
         "examples": r.get("examples"), "from_solved_tasks": r.get("from_teacher"), "from_traces": r.get("from_traces"),
         "from_public": r.get("from_public") or None, "traces": traces, "tasks_chosen": len(task_ids) if task_ids else "all",
         "held_back": r.get("traces_left_out") or None, "skipped": len(r.get("skipped") or []) or None,
-        "sha256": (r.get("sha256") or "")[:12] or None})
+        "sha256": (r.get("sha256") or "")[:12] or None, "recipe_hash": r.get("recipe_hash"),
+        "sources": r.get("sources") or None,
+        "steps": [f"{s['step']}: -{s['dropped']} ({s['why']})" for s in r.get("recipe_steps") or [] if s.get("dropped")]
+        or None})
     return r
 
 
@@ -485,8 +548,18 @@ def train_estimate(ctx: ToolContext, epochs: int | None = None, lora_rank: int |
     if examples and ok:
         kw = {k: v for k, v in {"epochs": epochs, "lora_rank": lora_rank, "method": method,
                                 "extra": settings if extra is not None else None}.items() if v is not None}
-        out["estimate_usd"] = round(backend.estimate(TrainSpec(base_model=tf.base_model, data=data, name="estimate",
-                                                               framework=framework, **kw)), 2)
+        spec = TrainSpec(base_model=tf.base_model, data=data, name="estimate", framework=framework, **kw)
+        out["estimate_usd"] = round(backend.estimate(spec), 2)
+        if tf.trainer == "modal":  # the GPU cheapest to finish, from the last passed smoke run when there is one
+            from ...backends.modal_backend import finish_options
+            from ...failures import smoke_passed
+            from ...hardware import pick, preflight
+
+            smoke = next((j.get("smoke_result") for j in ctx.project.store.find("job", session_id=ctx.session_id,
+                                                                                newest_first=True)
+                          if smoke_passed(j)), None)
+            opts = finish_options(spec, smoke)
+            out["hardware"] = {"options": opts, "pick": pick(opts), "preflight": preflight(opts)}
     if tf.trainer in NATIVE:  # what this trainer's loop runs, so a refused method or setting is no surprise
         cap = capabilities(framework or NATIVE[tf.trainer], tf.trainer)
         if cap is None:
@@ -500,9 +573,22 @@ def train_estimate(ctx: ToolContext, epochs: int | None = None, lora_rank: int |
 # ---------------------------------------------------------------------- jobs
 
 
+def _smoke_gate(ctx: ToolContext) -> None:
+    """Two failed full runs in this chat and no passing smoke run since: the next full run waits for one."""
+    from ...failures import smoke_gate
+
+    sids = {ctx.session_id, *(x["id"] for x in ctx.project.store.find("session", parent_id=ctx.session_id))}
+    why = smoke_gate([j for j in ctx.project.store.find("job") if j.get("session_id") in sids])
+    if why:
+        raise ToolError(why)
+
+
 async def job_start(ctx: ToolContext, epochs: int | None = None, lora_rank: int | None = None,
                     learning_rate: float | None = None, method: str | None = None,
-                    extra: dict[str, Any] | None = None, batch_size: int | None = None) -> ToolResult:
+                    extra: dict[str, Any] | None = None, batch_size: int | None = None,
+                    smoke: bool = False) -> ToolResult:
+    if not smoke:
+        _smoke_gate(ctx)
     try:
         est = await asyncio.to_thread(train_estimate, ctx, epochs, lora_rank, method, extra)
     except (ValueError, RuntimeError) as exc:  # a backend that cannot run this method says why
@@ -511,7 +597,7 @@ async def job_start(ctx: ToolContext, epochs: int | None = None, lora_rank: int 
         raise ToolError(f"trainer {est['trainer']} is not available here: {est['backend_detail']}")
     if not est.get("examples"):
         raise ToolError("no training set; run sample_run, then data_build")
-    step = _plan_step(ctx, "train")
+    step = _plan_step(ctx, "train", smoke=smoke)
     remote = est["trainer"] not in ("local", "fake")
     if remote:
         await ctx.ask("upload", [est["trainer"]], metadata={"what": est["uploads"], "trainer": est["trainer"]},
@@ -522,9 +608,10 @@ async def job_start(ctx: ToolContext, epochs: int | None = None, lora_rank: int 
     await ctx.ask("job.start", [est["trainer"]], metadata={"base_model": est["base_model"]})
     srv = await asyncio.to_thread(_server, ctx)
     r = await asyncio.to_thread(_refuse(srv.t_train_launch), epochs, lora_rank, learning_rate, method, extra,
-                                batch_size)
-    job = _jobs(ctx).track_backend(ctx.session_id, r["job_id"], est["trainer"],
-                                   f"{est['base_model']} on {est['trainer']}", srv.run.run_id, r.get("estimate_usd"))
+                                batch_size, smoke)
+    title = f"{'smoke run: ' if smoke else ''}{est['base_model']} on {est['trainer']}"
+    job = _jobs(ctx).track_backend(ctx.session_id, r["job_id"], est["trainer"], title, srv.run.run_id,
+                                   r.get("estimate_usd"), smoke=smoke)
     _plan_link(ctx, step, job)
     from ..recipes import used
 
@@ -584,7 +671,8 @@ def job_stop(ctx: ToolContext, job_id: str) -> Any:
 # ---------------------------------------------------------------------- evals and versions
 
 
-def evaluate_in_process(state: Path, version: str, run_id: str | None, job: JobContext | None = None) -> Any:
+def evaluate_in_process(state: Path, version: str, run_id: str | None, job: JobContext | None = None,
+                        where: str = "local") -> Any:
     """Run the evaluator as its own process; only scores come back."""
     import json
     import subprocess
@@ -593,9 +681,11 @@ def evaluate_in_process(state: Path, version: str, run_id: str | None, job: JobC
     argv = [sys.executable, "-m", "opentrain.core.evaluate", "--state", str(state), "--version", version]
     if run_id:
         argv += ["--run", run_id]
+    import os
     import threading
 
-    proc = subprocess.Popen(argv, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, start_new_session=True)
+    proc = subprocess.Popen(argv, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, start_new_session=True,
+                            env={**os.environ, "OPENTRAIN_EVAL_WHERE": where})
     tail: list[str] = []
 
     def pump() -> None:  # the evaluator's progress lines reach the job log as they happen
@@ -647,20 +737,30 @@ def _next_after_score(state: Any, version: str, r: dict) -> str:
     pa, pb = sum(1 for t in both if base[t]["passed"]), sum(1 for t in both if mine[t])
     if pb > pa:
         return f"Base {pa}/{len(both)} → {version} {pb}/{len(both)}. Next: eval_comparison, version_propose {version}."
-    return (f"Base {pa}/{len(both)} → {version} {pb}/{len(both)}: not better. Next: eval_comparison, rule out the "
-            "setup (attempt_show on failures), then skill research/after-failure before the next run.")
+    return (f"Base {pa}/{len(both)} → {version} {pb}/{len(both)}: not better. Next: eval_comparison, then run_doctor "
+            f"(version {version}) to rule out the setup, the format, the budget and noise; only when it finds none of "
+            "those, skill research/after-failure before the next run.")
 
 
-def eval_request(ctx: ToolContext, version: str) -> ToolResult:
+def run_doctor(ctx: ToolContext, version: str | None = None) -> Any:
+    """The run doctor on this chat's latest sampling, scoring and training: causes, evidence, one next change."""
+    from ... import doctor
+
+    signals, seen = doctor.gather(ctx.project, ctx.session_id, version)
+    return doctor.report(doctor.diagnose(signals), seen)
+
+
+def eval_request(ctx: ToolContext, version: str, where: str = "auto") -> ToolResult:
     srv = _server(ctx)
     state, run_id = ctx.project.state, srv.run.run_id
+    where = _where(where, "base")
     step = _plan_step(ctx, "eval")
 
     def work(job: JobContext) -> Any:
-        job.progress(None, f"scoring {version} on held-out tasks (evaluator process)")
+        job.progress(None, f"scoring {version} on held-out tasks (evaluator process, {where})")
         stop = _metered(job, srv.tf, True)
         try:
-            return evaluate_in_process(state, version, run_id, job)
+            return evaluate_in_process(state, version, run_id, job, where=where)
         finally:
             stop()
 
@@ -718,7 +818,7 @@ def export(ctx: ToolContext, out: str = "opentrain-export") -> Any:
 
     p = Path(out).expanduser()
     p = p if p.is_absolute() else ctx.project.directory / p
-    m = do_export(ctx.project.state, p, include_heldout=False)
+    m = do_export(ctx.project.state, p, include_heldout=False, run_id=tf_run_id(ctx))
     return {"out": str(p), **{k: m[k] for k in m if k in ("tasks", "examples", "files")}}
 
 
@@ -750,8 +850,6 @@ def tools() -> list[Tool]:
           backends),
         T("record_query", "Past runs: triggers, data, recipes, spend, scores, gate decisions.",
           S({"run_id": {"type": "string"}, "last": {"type": "integer"}}), record_query),
-        T("sessions_scan", "Scan the user's Claude Code sessions: how many can become tasks and where their time goes.",
-          S({"since": {"type": "string", "description": "ISO date"}}), sessions_scan),
         T("tasks_mine", "Job: build verified tasks from the user's sessions (verifiers certified by controls), then "
           "split held-out by date.", S({"include_repairable": {"type": "boolean"}}), tasks_mine),
         T("tasks_list", "Training tasks (never held-out ones).", S({"family": {"type": "string"}}), tasks_list),
@@ -761,13 +859,36 @@ def tools() -> list[Tool]:
           "and refuses it unless the reference passes and doing nothing fails.",
           S({"folder": {"type": "string"}}, ["folder"]), task_add),
         T("tasks_lint", "Re-run every stored verifier's controls; ids and reasons of broken ones.", S(), tasks_lint),
+        T("run_doctor", "Diagnose this chat's latest sampling, eval and training from what was recorded (how attempts "
+          "ended, tool-call errors, loops in the trajectories, sealed scores against the base with a confidence "
+          "interval, flaky verifiers, the job's state and spend): the likely causes in order, each with its evidence "
+          "and kind (setup, format, budget, data, overfit, noise, verifier, infrastructure), and the one change to "
+          "try next. Free: no model call. Run it after a job ends short of its goal, before research or more spend.",
+          S({"version": {"type": "string", "description": "the scored version to compare with the base (default: "
+                                                          "the latest one scored in this chat)"}}), run_doctor),
+        T("tasks_generate", "Job: training tasks from one of the person's repos by breaking functions its tests cover "
+          "(flip a comparison, swap an operator, drop a line, return None ...) and keeping only the bugs its own tests "
+          "catch. Hundreds of checked tasks per repo, in their code and style, with no model and no cost. Python "
+          "repos with pytest today. Training only; the sealed set stays real work.",
+          S({"repo": {"type": "string", "description": "path of a local clone"}, "limit": {"type": "integer"},
+             "commit": {"type": "string"}}, ["repo"]), tasks_generate),
+        T("tasks_prove", "Job: prove training tasks inside their own container through Harbor (the reference passes, "
+          "doing nothing fails), so they run the same on any environment. `where`: docker (this machine, default), "
+          "modal, daytona, e2b, runloop or ssh. Free on docker; a cloud environment bills its own account.",
+          S({"task_ids": {"type": "array", "items": {"type": "string"}}, "where": {"type": "string"},
+             "limit": {"type": "integer"}}), tasks_prove),
         T("plan_set", "Set this chat's plan: one step per paid or long job of the recipe you chose, in order, each "
           "{id?, kind: sample_base|sample_version|eval|train|rewrite|command|sample_frontier, label (a few words), note?, "
-          "estimate_usd, minutes}. The person sees it live beside the chat, can drop steps, and approves it once; "
-          "until then nothing paid runs, and a dropped step cannot run. Setting it again replaces it and needs a "
-          "new approval. Free steps (import, mining, building data) are not part of it.",
-          S({"recipe": {"type": "string"}, "steps": {"type": "array", "items": {"type": "object"}}},
-            ["recipe", "steps"]), plan_set),
+          "estimate_usd, minutes, then?}. `then` is the decision rule, written before the step runs: up to 4 "
+          "{if: a result you could see, next: what follows} (e.g. {if: 'beats base outside noise', next: 'promote'}, "
+          "{if: 'within noise', next: 'mine more sealed tasks'}, {if: 'worse', next: 'stop and run_doctor'}); after "
+          "the step, follow the rule its result matches. `goal`: what the person wants, one paragraph folding in "
+          "every correction so far; `change`: on a revised plan, what changed and why, in a line. The person sees "
+          "it live beside the chat, can drop steps, and approves it once; until then nothing paid runs, and a "
+          "dropped step cannot run. Setting it again replaces it and needs a new approval. Free steps (import, "
+          "mining, building data) are not part of it.",
+          S({"recipe": {"type": "string"}, "goal": {"type": "string"}, "change": {"type": "string"},
+             "steps": {"type": "array", "items": {"type": "object"}}}, ["recipe", "steps"]), plan_set),
         T("plan_show", "This chat's plan as it stands: each step's state (planned, skipped, ready, running, "
           "succeeded, failed, cancelled), its job, estimate, cost so far and result, whether it is approved, and "
           "the totals.", S(), plan_show),
@@ -776,9 +897,11 @@ def tools() -> list[Tool]:
           "version id (v1, v2: a keep-what-passes round on its own passes), or frontier (the user's Claude Code/Codex) ONLY "
           "when the person asked for Claude runs in their own words: it eats their Claude plan's limits. Never for a "
           "reference number: their history is the frontier reference. "
-          "Metered against the budget.",
+          "where: auto (pi in each task's own container on Docker when available, else the local box), local, or a "
+          "cloud Harbor environment (modal, daytona, e2b, ...) for many attempts at once. Metered against the budget.",
           S({"task_ids": ids, "n": {"type": "integer"},
-             "teacher": {"type": "string", "description": "base (default), a version id like v1, or frontier only when the person asked"}}),
+             "teacher": {"type": "string", "description": "base (default), a version id like v1, or frontier only when the person asked"},
+             "where": {"type": "string", "description": "auto (default), local, docker, modal, daytona, e2b, runloop, ssh"}}),
           sample_run, permission=lambda a: [("spend", f"sampling ×{a.get('n', 4)}")]),
         T("attempt_show", "One saved attempt on a training task (the last, or `index`): passed or not, how it ended "
           "(finished, stopped, out_of_tokens, max_steps, timed_out, model_error, crashed), the error, its settings, "
@@ -795,14 +918,34 @@ def tools() -> list[Tool]:
           recipe_set, title=lambda a: "recipes"),
         T("data_build", "Build the training set: per task, the shortest verified pass from each model that passed it "
           "(the teacher's, and a trained version's own from a sampling round), plus "
-          "imported trace examples (traces: auto|all|themes|none). Trace examples from on or after the held-out "
-          "cutoff, or from a held-out task's session, are left out.",
-          S({"task_ids": ids, "traces": {"type": "string", "enum": ["auto", "all", "themes", "none"]}}), data_build),
-        T("train_estimate", "Estimated cost of training on the current data, what would be uploaded, budget left.",
+          "imported trace examples (traces: auto|all|themes|none). Trace examples are scored 0 to 1 on evidence "
+          "the work was good (its lines survived in the repo, checks passed, what the person said next; "
+          "traces_score): auto keeps those at or above recipe traces.min_score (default 0.5), best first, plus any "
+          "the person chose in the Data tab; all keeps every one. Trace examples that touch a sealed task's work, or "
+          "come from its session, are left out. Every example is written in pi's own format. "
+          "recipe: {filters: [dedup, decontaminate, drop_tool_loops, max_turns:N, max_chars:N, edits_only], "
+          "mix: {attempts: w, traces: w, public: w}, traces: {min_score, top}, seed}; default filters dedup, "
+          "decontaminate, drop_tool_loops, max_turns:80. The result says what each step dropped and why, and the "
+          "recipe's hash: change one thing between runs and compare.",
+          S({"task_ids": ids, "traces": {"type": "string", "enum": ["auto", "all", "themes", "none"]},
+             "recipe": {"type": "object", "properties": {"filters": {"type": "array", "items": {"type": "string"}},
+                                                         "mix": {"type": "object"}, "seed": {"type": "integer"},
+                                                         "traces": {"type": "object", "properties": {
+                                                             "min_score": {"type": "number"},
+                                                             "top": {"type": "integer"}}}}}}),
+          data_build),
+        T("train_estimate", "Estimated cost of training on the current data, what would be uploaded, budget left. "
+          "On modal, `hardware`: minutes and dollars to finish on each GPU (from a passed smoke run's speed when "
+          "there is one), the pick that is cheapest to finish, and a `preflight` line with the cheapest and fastest "
+          "options for the plan step's note when the run is long.",
           S({"epochs": {"type": "integer"}, "lora_rank": {"type": "integer"}}), train_estimate),
         T("job_start", "Launch training on the Trainfile's trainer and base model: a `train` step of the approved "
-          "plan (it uploads the built examples, scrubbed). Returns at once; the job reports back.",
-          S({"epochs": {"type": "integer"}, "lora_rank": {"type": "integer"}, "learning_rate": {"type": "number"}}),
+          "plan (it uploads the built examples, scrubbed). Returns at once; the job reports back. Before it: the pre-flight is in the plan step (model, data and split, input length, metric, where it runs, minutes with the cold start, cost) and nothing on it is a guess; one run first, more only after it gets past its first steps."
+          " smoke=true runs it cut short: about 5 steps on the same GPU, batch and sequence length (only the length "
+          "shrinks), a few cents; it reports seconds per step and the first losses. After two failed runs in this "
+          "chat a full run is refused until a smoke run passes.",
+          S({"epochs": {"type": "integer"}, "lora_rank": {"type": "integer"}, "learning_rate": {"type": "number"},
+             "smoke": {"type": "boolean"}}),
           job_start, permission=lambda a: []),
         T("jobs", "List jobs (mining, sampling, scoring, training).", S({"active_only": {"type": "boolean"}}), jobs_list),
         T("job_status", "One job's state, progress, cost and result.", S({"job_id": {"type": "string"}}, ["job_id"]),
@@ -836,7 +979,11 @@ def tools() -> list[Tool]:
           permission=lambda a: [("job.stop", a["job_id"])]),
         T("eval_request", "Job: the evaluator scores a version on held-out tasks (pass/fail and time per task id, "
           "never content). Capped per run. version='base' scores the untrained base model (Trainfile base_model, "
-          "served on the modal or runpod trainer) as the small-model baseline.", S({"version": {"type": "string"}}, ["version"]), eval_request),
+          "served on the modal or runpod trainer) as the small-model baseline. where: auto (pi in each sealed task's own "
+          "container on Docker when available, the same way attempts run, so base and trained are scored alike), local, "
+          "or a cloud Harbor environment."
+          " Score versions on the same tasks with the same settings, or the comparison means nothing; ungraded attempts (infrastructure) are not the model failing, and a surprising win gets the same checks as a loss.", S({"version": {"type": "string"}, "where": {"type": "string"}}, ["version"]),
+          eval_request),
         T("version_propose", "Submit a scored version to the promotion gate. The gate decides and deploys.",
           S({"version": {"type": "string"}}, ["version"]), version_propose,
           permission=lambda a: [("promote", a["version"])]),

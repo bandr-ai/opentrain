@@ -6,7 +6,7 @@ A model is named ``provider/model`` (``anthropic/claude-opus-5-5``, ``openrouter
 - ``anthropic``: the Messages API through the official SDK (``pip install opentrain-cli[anthropic]``).
 - OpenAI-compatible: ``openai``, ``openrouter``, ``together``, ``groq``, ``ollama``, ``lmstudio``,
   ``vllm`` and any ``providers`` entry in ``opentrain.jsonc`` with a ``base_url``.
-- Agent providers: ``claude-code`` and ``codex``. They run the user's own CLI under their
+- Agent providers: ``claude-code``, ``codex`` and ``cursor``. They run the user's own CLI under their
   own login; that CLI runs its own loop and calls OpenTrain's tools back through the MCP bridge,
   so permissions, budget and the event log apply exactly as with a direct provider.
 
@@ -16,7 +16,6 @@ Credentials come from the auth store (``opentrain`` ``/connect``) first, then th
 from __future__ import annotations
 
 import os
-import shutil
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -45,6 +44,7 @@ CATALOGUE: list[Model] = [
     Model("claude-code", "sonnet", "Claude Code · Sonnet (your login)", 1_000_000, 128_000),
     Model("claude-code", "haiku", "Claude Code · Haiku (your login)", 1_000_000, 128_000),
     Model("codex", "default", "Codex (your ChatGPT login, its default model)", 272_000, 128_000),
+    Model("cursor", "default", "Cursor (your login, its default model)", 200_000, 64_000),
     Model("openai", "gpt-6.1", "GPT 6.1", 400_000, 128_000, 2.0, 10.0, True),
     Model("openrouter", "qwen/qwen3-coder", "Qwen3 Coder (OpenRouter)", 262_000, 32_000, 0.3, 1.2),
 ]
@@ -92,16 +92,11 @@ def providers() -> list[ProviderInfo]:
     key, how = _credential("anthropic")
     out.append(ProviderInfo("anthropic", "Anthropic", "anthropic", env="ANTHROPIC_API_KEY", connected=bool(key),
                             how=how, models=[m for m in CATALOGUE if m.provider == "anthropic"]))
-    claude = shutil.which("claude")
-    out.append(ProviderInfo("claude-code", "Claude Code (your own login)", "agent", connected=bool(claude),
-                            how=claude or "install Claude Code", models=[m for m in CATALOGUE if m.provider == "claude-code"]))
-    from .codex import codex_path, signed_in
+    from .agents import AGENTS, models_for
 
-    cx, mode = codex_path(), signed_in()
-    out.append(ProviderInfo("codex", "Codex (your own ChatGPT login)", "agent", connected=bool(cx and mode),
-                            how=(f"{cx} · signed in with {mode}" if cx and mode else
-                                 "run `codex login`" if cx else "install Codex: npm i -g @openai/codex"),
-                            models=[m for m in CATALOGUE if m.provider == "codex"]))
+    for spec in AGENTS.values():
+        ok, how = spec.connected()
+        out.append(ProviderInfo(spec.id, spec.name, "agent", connected=ok, how=how, models=models_for(spec)))
     for pid, (name, env, base) in OPENAI_COMPATIBLE.items():
         key, how = _credential(pid)
         local = env is None
@@ -124,7 +119,9 @@ def model_info(ref: str) -> Model:
     for m in CATALOGUE:
         if m.provider == provider and m.id == mid:
             return m
-    return Model(provider, mid, mid)
+    from .agents import cached_model
+
+    return cached_model(provider, mid) or Model(provider, mid, mid)
 
 
 def default_model() -> str:
@@ -136,12 +133,11 @@ def default_model() -> str:
         return chosen
     if _credential("anthropic")[0]:
         return "anthropic/claude-opus-5-5"
-    if shutil.which("claude"):
-        return "claude-code/default"
-    from .codex import codex_path, signed_in
+    from .agents import AGENTS
 
-    if codex_path() and signed_in():
-        return "codex/default"
+    for spec in sorted(AGENTS.values(), key=lambda x: x.default_rank):
+        if spec.missing() is None:
+            return f"{spec.id}/default"
     for pid in ("openrouter", "openai", "together", "groq"):
         if _credential(pid)[0]:
             return next((m.ref for m in CATALOGUE if m.provider == pid), f"{pid}/default")
@@ -159,20 +155,12 @@ def get(ref: str):
         from .scripted import ScriptedProvider
 
         return ScriptedProvider.named(mid)
-    if provider == "claude-code":
-        from .claude_code import ClaudeCodeProvider
+    from .agents import AGENTS
 
-        if not shutil.which("claude"):
-            raise ProviderMissing("Claude Code is not installed: https://claude.com/claude-code")
-        return ClaudeCodeProvider(mid)
-    if provider == "codex":
-        from .codex import CodexProvider, codex_path, signed_in
-
-        if not codex_path():
-            raise ProviderMissing("Codex is not installed: npm i -g @openai/codex, then codex login")
-        if not signed_in():
-            raise ProviderMissing("Codex is not signed in: run `codex login` (ChatGPT or an API key)")
-        return CodexProvider(mid)
+    if provider in AGENTS:
+        if (why := AGENTS[provider].missing()) is not None:
+            raise ProviderMissing(why)
+        return AGENTS[provider].make(mid)
     if provider == "anthropic":
         key, _ = _credential("anthropic")
         if not key:

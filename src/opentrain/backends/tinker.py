@@ -198,6 +198,37 @@ def preflight(timeout: float = 20) -> None:
         raise RuntimeError(f"could not reach Tinker: {getattr(exc, 'reason', exc)}") from None
 
 
+def _base_file(state: Path, base_model: str) -> Path:
+    return state / "tinker" / f"base-{re.sub(r'[^A-Za-z0-9._-]+', '_', base_model)}.json"
+
+
+def base_endpoint(base_model: str, state: Path | None = None):
+    """The untrained base model on Tinker's OpenAI-compatible endpoint, for pi in a task's container: the
+    ``tinker://`` sampler path saved for it (``save_base_sampler``) when there is one, so base and trained
+    versions are called the same way, else the model name. Tinker, not Modal, serves it: no GPU to start."""
+    from ..plugs import Endpoint
+
+    model = base_model
+    if state is not None and (p := _base_file(state, base_model)).exists():
+        model = json.loads(p.read_text()).get("path") or base_model
+    return Endpoint(base_url=OPENAI_BASE, model=model, api_key_env=KEY_ENV)
+
+
+def save_base_sampler(base_model: str, state: Path, rank: int = 32) -> str:
+    """Save sampler weights for the untrained base (a fresh LoRA, whose update starts at zero) and remember the
+    ``tinker://`` path, for endpoints that take only sampler paths. It creates a training client but trains
+    nothing; whether Tinker bills that is not documented, so it is never called on its own: the smoke test
+    calls it once, and the path is kept."""
+    import tinker
+
+    training = tinker.ServiceClient().create_lora_training_client(base_model=base_model, rank=rank)
+    path = training.save_weights_for_sampler(name=f"base-{re.sub(r'[^A-Za-z0-9]+', '-', base_model)}").result().path
+    p = _base_file(state, base_model)
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_text(json.dumps({"base_model": base_model, "path": path, "rank": rank}))
+    return path
+
+
 def price_per_mtok(spec: TrainSpec) -> float:
     if "usd_per_mtok" in spec.extra:
         return float(spec.extra["usd_per_mtok"])
@@ -331,11 +362,10 @@ class TinkerBackend:
 
     def estimate(self, spec: TrainSpec) -> float:
         check("tinker", spec)
-        if spec.extra.get("environment") == "harbor":  # agent attempts on task folders, not the rows
-            from .harbor_rl import tokens_estimate
+        if spec.extra.get("environment") == "harbor":  # pi's attempts on task folders, not the rows of a file
+            from .harbor_rl import tokens_estimate, usd
 
-            tokens, prices = tokens_estimate(spec.extra), loop_prices(spec)
-            return round(sum(tokens[k] * prices.get(k, 0.0) for k in tokens) / 1e6, 6)
+            return usd(tokens_estimate(spec.extra), loop_prices(spec))
         if spec.method != "sft":
             rows = read_examples(spec.data)
             chars = sum(len(json.dumps(r["messages"][:-1] if r["messages"][-1].get("role") == "assistant"
@@ -344,10 +374,14 @@ class TinkerBackend:
             prices = loop_prices(spec)
             return round(sum(tokens[k] * prices.get(k, 0.0) for k in tokens) / 1e6, 6)
         price = price_per_mtok(spec)
-        tokens = 0
-        for line in Path(spec.data).read_text().splitlines():
-            if line.strip():
-                tokens += min(int(len(line) / CHARS_PER_TOKEN) + 1, spec.max_tokens)
+        from .tinker_worker import rendered_tokens
+
+        tokens = rendered_tokens(spec, read_examples(spec.data))  # what the worker will render, after its choice
+        if tokens is None:  # cannot render here: count characters, one row's tokens capped at max_tokens
+            tokens = 0
+            for line in Path(spec.data).read_text().splitlines():
+                if line.strip():
+                    tokens += min(int(len(line) / CHARS_PER_TOKEN) + 1, spec.max_tokens)
         return round(tokens * spec.epochs * price / 1e6, 6)
 
     def launch(self, spec: TrainSpec) -> str:
@@ -356,7 +390,7 @@ class TinkerBackend:
         if not ok:
             raise RuntimeError(f"tinker backend unavailable: {why}")
         preflight()
-        if not Path(spec.data).is_file():
+        if spec.extra.get("environment") != "harbor" and not Path(spec.data).is_file():  # harbor reads task folders
             raise FileNotFoundError(f"training data {spec.data} does not exist")
         price = price_per_mtok(spec)
         prices = loop_prices(spec) if spec.method != "sft" else None

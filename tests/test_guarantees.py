@@ -95,42 +95,21 @@ def test_a_task_a_model_has_seen_is_never_moved_into_heldout(tmp_path):
     assert "t6" not in HeldoutStore(state).ids() and r["kept_in_training"] == 1
 
 
-def test_mcp_refuses_to_train_on_a_stale_training_set(tmp_path):
-    from opentrain.mcp import Server
+def test_training_refuses_a_stale_training_set(tmp_path):
+    from opentrain.service import RunService, ToolError
     from opentrain.state import ensure
 
     state = ensure(tmp_path)
     HeldoutStore(state).add(_folder(tmp_path, "h1", "2026-11-01T00:00:00+00:00"), Controls(True, False))
     from opentrain.runspace import training_set
 
-    srv = Server(state, "trainer", None, trainfile.parse("trainer  fake"))
+    srv = RunService(state, "trainer", None, trainfile.parse("trainer  fake"))
     data, manifest = training_set(state, srv.run.run_id)  # this chat's own training set
     data.parent.mkdir(parents=True, exist_ok=True)
     data.write_text('{"messages": []}\n')
     manifest.write_text(json.dumps({"tasks": [{"task_id": "h1"}]}))
-    out = srv.call("train_launch", {})
-    assert out["isError"] and "stale" in out["content"][0]["text"]
-
-
-def test_agent_mode_gives_the_trainer_no_shell_and_no_view_of_state(tmp_path, monkeypatch):
-    from opentrain import engine
-    from opentrain.state import ensure
-
-    state = ensure(tmp_path)
-    seen = {}
-    monkeypatch.setattr("shutil.which", lambda _: "/usr/bin/claude")
-    monkeypatch.setattr("opentrain.runtime.headless.run_headless",
-                        lambda argv, cwd, timeout: seen.setdefault("argv", argv) and _Res())
-    engine.agent(state, trainfile.parse("runtime  claude -p"), "go", say=lambda _: None)
-    argv = seen["argv"]
-    tools = argv[argv.index("--tools") + 1]
-    denied = argv[argv.index("--disallowedTools") + 1]
-    assert "Bash" not in tools and "Write" not in tools
-    assert "Bash" in denied and f"Read({state}/**)" in denied
-
-
-class _Res:
-    text, cost_usd, tokens, turns, error = "done", None, 0, 1, None
+    with pytest.raises(ToolError, match="stale"):
+        srv.t_train_launch()
 
 
 # ------------------------------------------------------------------ budget

@@ -6,6 +6,22 @@ says so here.
 
 ## [Unreleased]
 
+### Your data lives in ~/.opentrain, one project per repository
+- **State format change.** Chats, jobs, sealed tasks, traces and models move from `<folder>/.opentrain/`
+  to `~/.opentrain/projects/<repo>-<hash>/` (`OPENTRAIN_HOME` moves it). Every worktree of a repository
+  opens the same project, so a new worktree no longer starts empty. The Trainfile and committed config
+  (`.opentrain/agents`, `skills`, `commands`, `opentrain.json`) stay in the repository. See docs/STORAGE.md.
+- `opentrain migrate` moves old folders in: this repository's checkout and every worktree, merged into
+  one project (chats by id, the event log re-chained and still verifiable, files moved, clashes kept
+  both). `--dry-run` shows the plan. Only this command moves data; a server never does it by itself.
+- One server per person: the server locks `~/.opentrain/server.lock` while it runs, and a second one
+  refuses to start and names the first, instead of both picking up the same running jobs.
+- A chat records the folder it was started in, so a worktree's chats can be told apart.
+- The sidebar groups chats by project: the one you are in open on top, the others folded with a chat
+  count, a worktree's chats tagged with its name, a **+** per project for a new chat there, and
+  **Add folder** to open any folder (git or not) by typing its path. The top bar names the project.
+- A tab that names no folder opens the project used last, never the home folder the service starts in.
+
 ## [0.2.0] - 2026-11-27
 
 The first release on PyPI, for beta users.

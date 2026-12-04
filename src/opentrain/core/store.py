@@ -23,7 +23,7 @@ import json
 import sqlite3
 import threading
 import time
-from collections.abc import Callable, Iterator
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -202,12 +202,6 @@ class Store:
             rows = self._db.execute(sql, args).fetchall()
         return [{"seq": r["seq"], "id": r["id"], "type": r["type"], "aggregate": r["aggregate"], "time": r["time"],
                  "data": json.loads(r["data"]), "hash": r["hash"]} for r in rows]
-
-    def iter_events(self, aggregate: str | None = None) -> Iterator[dict[str, Any]]:
-        after = 0
-        while batch := self.events(after=after, aggregate=aggregate):
-            yield from batch
-            after = batch[-1]["seq"]
 
     def verify(self) -> tuple[bool, str]:
         """Re-walk the hash chain. (True, "") or (False, where it breaks)."""

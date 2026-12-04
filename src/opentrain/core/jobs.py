@@ -16,8 +16,10 @@ import threading
 import time
 import traceback
 from collections.abc import Callable
-from pathlib import Path
 from typing import Any
+
+from ..failures import classify, smoke_note, smoke_result, track_steps, warnings
+from ..failures import note as failure_note
 
 log = logging.getLogger("opentrain.jobs")
 
@@ -127,12 +129,17 @@ class Jobs:
 
     def logs(self, job_id: str, tail: int = 200) -> list[str]:
         j = self.get(job_id)
-        if j.get("backend_job"):
+        p = self.dir / f"{job_id}.log"
+        ours = p.read_text().splitlines() if p.exists() else []
+        if j.get("backend_job"):  # the trainer's own log, then what OpenTrain added (warnings, GPU notes)
             from ..backends import JobStore
 
-            return JobStore(self.project.state).logs(j["backend_job"], tail)
-        p = self.dir / f"{job_id}.log"
-        return p.read_text().splitlines()[-tail:] if p.exists() else []
+            try:
+                theirs = JobStore(self.project.state).logs(j["backend_job"], tail)
+            except (KeyError, OSError):  # the trainer's record is gone: what OpenTrain wrote still shows
+                theirs = []
+            return [*theirs, *ours][-tail:]
+        return ours[-tail:]
 
     # ------------------------------------------------------------------ local jobs
 
@@ -150,21 +157,34 @@ class Jobs:
         self.contexts[job["id"]] = ctx
 
         def work() -> None:
+            from ..progress import Cancelled, reporting, serving_notes, working_for
+
+            servers: list[str] = []
             try:
-                result = fn(ctx)
+                # deep waits (a GPU starting) can see a cancel; servers it used are named at the end; what the
+                # job records (attempts, scores) belongs to its chat
+                with reporting(None, ctx.cancel_event.is_set), serving_notes() as servers, working_for(session_id):
+                    result = fn(ctx)
                 state, err = "succeeded", None
-            except JobCancelled:
+            except (JobCancelled, Cancelled):
                 result, state, err = None, "cancelled", "cancelled"
             except Exception as exc:
                 log.exception("job %s failed", job["id"])
+                from .. import telemetry
+
+                telemetry.exception("job", exc)
                 self.append_log(job["id"], traceback.format_exc())
                 result, state, err = None, "failed", f"{type(exc).__name__}: {exc}"
             finally:
                 self.contexts.pop(job["id"], None)
+            for line in servers:  # never end a job silent about a GPU that is still up
+                self.append_log(job["id"], line)
             cost = result.get("cost_usd") if isinstance(result, dict) else None
+            failure = classify(self.logs(job["id"]), err) if state == "failed" else None
             self.store.update("job", job["id"], {"state": state, "result": _jsonable(result), "error": err,
                                                  "progress": 1.0 if state == "succeeded" else None,
                                                  **({"cost_usd": cost} if isinstance(cost, (int, float)) else {}),
+                                                 **({"failure": failure} if failure else {}),
                                                  "time": {"ended": _now()}})
             summary = summarize(result) if (summarize and state == "succeeded") else None
             self._notify(job["id"], summary)
@@ -175,10 +195,11 @@ class Jobs:
     # ------------------------------------------------------------------ backend jobs
 
     def track_backend(self, session_id: str | None, backend_job: str, backend: str, title: str,
-                      run_id: str | None, estimate: float | None = None) -> dict[str, Any]:
+                      run_id: str | None, estimate: float | None = None, smoke: bool = False) -> dict[str, Any]:
         job = self.store.create("job", {"session_id": session_id, "kind": "train", "title": title, "state": "running",
                                         "backend": backend, "backend_job": backend_job, "run_id": run_id,
                                         "estimate_usd": estimate, "cost_usd": 0.0, "progress": None, "detail": "",
+                                        **({"smoke": True} if smoke else {}),
                                         "time": {"created": _now(), "started": _now()}})
         self._schedule_poll(job["id"])
         return job
@@ -233,6 +254,15 @@ class Jobs:
             if not rc or rc[-1] != point:
                 rc = (rc + [point])[-200:]
             patch.update(reward=st["reward"], reward_curve=rc)
+        now = _now()
+        clock = track_steps(j, st.get("detail") or "", now)
+        if clock:
+            patch["steps_seen"] = clock
+        if (st.get("progress") != j.get("progress") or patch.get("loss") not in (None, j.get("loss"))
+                or (clock or {}).get("last") != (j.get("steps_seen") or {}).get("last")):
+            patch["moved_at"] = now
+        if st["state"] not in TERMINAL:
+            self._warn(job_id, {**j, **patch}, st, now)
         if st["state"] in TERMINAL:
             patch.update(state=st["state"], version=st.get("version"), time={"ended": _now()},
                          error=None if st["state"] == "succeeded" else (st.get("detail") or st["state"]))
@@ -241,9 +271,16 @@ class Jobs:
             if st.get("why"):  # the server ended it (budget): say so, so nobody wonders who did
                 patch["error" if st["state"] != "succeeded" else "detail"] = (
                     f"{st['why']}" + ("" if st["state"] != "succeeded" else f" · {st.get('detail') or ''}"))
+            if st["state"] == "failed":
+                patch["failure"] = classify(self.logs(job_id), patch.get("error"))
+            if j.get("smoke"):
+                patch["smoke_result"] = smoke_result({**j, **patch}, st)
         self.store.update("job", job_id, patch)
         if st["state"] in TERMINAL:
             v = st.get("version")
+            if j.get("smoke"):  # a smoke run is a check, not a version to score
+                self._notify(job_id, smoke_note(patch["smoke_result"]))
+                return True
             if v and j.get("dataset"):
                 from ..registry import Registry
 
@@ -255,6 +292,16 @@ class Jobs:
             self._notify(job_id, note if v else None)
             return True
         return False
+
+    def _warn(self, job_id: str, j: dict[str, Any], status: dict[str, Any], now: float) -> None:
+        """A running job going wrong without failing: once per kind, a ``job.warning`` event and a log line."""
+        said = set(j.get("warned") or [])
+        new = [w for w in warnings(j, status, now) if w["kind"] not in said]
+        for w in new:
+            self.append_log(job_id, f"warning: {w['text']}")
+            self.store.publish("job.warning", {"id": job_id, "session_id": j.get("session_id"), **w})
+        if new:
+            self.store.update("job", job_id, {"warned": sorted(said | {w["kind"] for w in new})})
 
     # ------------------------------------------------------------------ control
 
@@ -280,6 +327,8 @@ class Jobs:
         lines = [f"Job {job_id} ({j['kind']}: {j['title']}) {j['state']}."]
         if j.get("error") and j["state"] != "succeeded":
             lines.append(f"Error: {j['error']}")
+        if j["state"] == "failed" and (n := failure_note(j.get("failure"))):
+            lines.append(n)
         if summary:
             lines.append(summary)
         if j.get("cost_usd"):
@@ -312,6 +361,3 @@ def _jsonable(x: Any) -> Any:
     except (TypeError, ValueError):
         return str(x)
 
-
-def job_dir(state: Path) -> Path:
-    return state / "jobs"

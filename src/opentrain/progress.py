@@ -15,6 +15,60 @@ from typing import Any
 
 _listener: contextvars.ContextVar[Callable[[str], None] | None] = contextvars.ContextVar("opentrain_say",
                                                                                          default=None)
+_cancelled: contextvars.ContextVar[Callable[[], bool] | None] = contextvars.ContextVar("opentrain_cancelled",
+                                                                                       default=None)
+_servers: contextvars.ContextVar[list[str] | None] = contextvars.ContextVar("opentrain_servers", default=None)
+_session: contextvars.ContextVar[str | None] = contextvars.ContextVar("opentrain_session", default=None)
+_KEEP: Any = object()
+
+
+def current_session() -> str | None:
+    """The chat the running job works for, so what it records (attempts, scores) shows in that chat."""
+    return _session.get()
+
+
+@contextlib.contextmanager
+def working_for(session_id: str | None) -> Iterator[None]:
+    token = _session.set(session_id)
+    try:
+        yield
+    finally:
+        _session.reset(token)
+
+
+def note_server(line: str) -> None:
+    """Record that this job used a model server that outlives it (a Modal app idling until it scales to
+    zero, a RunPod pod until it deletes itself), so the job's log can end by saying so."""
+    notes = _servers.get()
+    if notes is not None and line not in notes:
+        notes.append(line)
+
+
+@contextlib.contextmanager
+def serving_notes() -> Iterator[list[str]]:
+    """Collect ``note_server`` lines from everything below (threads included, through ``carry``)."""
+    notes: list[str] = []
+    token = _servers.set(notes)
+    try:
+        yield notes
+    finally:
+        _servers.reset(token)
+
+
+class Cancelled(Exception):
+    """The job was cancelled while code deep inside it was waiting (``check`` raises it)."""
+
+
+def cancelled() -> bool:
+    """True once the job this code runs in has been asked to stop."""
+    fn = _cancelled.get()
+    return bool(fn and fn())
+
+
+def check() -> None:
+    """Raise ``Cancelled`` if the job was asked to stop: call it in any loop that waits."""
+    if cancelled():
+        raise Cancelled()
 
 
 def say(line: str) -> None:
@@ -28,20 +82,29 @@ def say(line: str) -> None:
 
 
 @contextlib.contextmanager
-def reporting(fn: Callable[[str], None] | None) -> Iterator[None]:
+def reporting(fn: Callable[[str], None] | None, cancelled: Callable[[], bool] | None = _KEEP) -> Iterator[None]:
+    """``say`` goes to ``fn`` inside the block; ``cancelled`` (kept from outside when not given) answers
+    ``check``."""
     token = _listener.set(fn)
+    ctoken = _cancelled.set(cancelled) if cancelled is not _KEEP else None
     try:
         yield
     finally:
         _listener.reset(token)
+        if ctoken is not None:
+            _cancelled.reset(ctoken)
 
 
 def carry(fn: Callable[..., Any]) -> Callable[..., Any]:
     """``fn`` wrapped to run with the current listener, from any thread (for a thread pool)."""
-    listener = _listener.get()
+    listener, stop, servers, sid = _listener.get(), _cancelled.get(), _servers.get(), _session.get()
 
     def run(*a: Any, **k: Any) -> Any:
-        with reporting(listener):
-            return fn(*a, **k)
+        token = _servers.set(servers)
+        try:
+            with reporting(listener, stop), working_for(sid):
+                return fn(*a, **k)
+        finally:
+            _servers.reset(token)
 
     return run

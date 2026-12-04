@@ -1,0 +1,97 @@
+{
+ "id": "seed-03-plan-before-spend",
+ "kind": "plan",
+ "source": "seed",
+ "facts": {
+  "spent_usd": 0.0,
+  "plan_approved": false,
+  "has_eval_result": false,
+  "has_base_score": false,
+  "question_needed": false,
+  "packs": [
+   "data",
+   "train"
+  ]
+ },
+ "messages": [
+  {
+   "role": "user",
+   "content": [
+    {
+     "type": "text",
+     "text": "Make a small model that classifies our support tickets into 4 queues. Here is tickets.csv (2,400 labelled rows)."
+    }
+   ]
+  },
+  {
+   "role": "assistant",
+   "content": [
+    {
+     "type": "text",
+     "text": "Imported the CSV and checked it."
+    },
+    {
+     "type": "tool_call",
+     "id": "cdataset_import0",
+     "name": "dataset_import",
+     "input": {
+      "path": "tickets.csv"
+     }
+    },
+    {
+     "type": "tool_call",
+     "id": "cdataset_show1",
+     "name": "dataset_show",
+     "input": {
+      "name": "tickets"
+     }
+    }
+   ]
+  },
+  {
+   "role": "tool",
+   "content": [
+    {
+     "type": "tool_result",
+     "id": "cdataset_import0",
+     "output": "2,400 rows; 1,680 train, 720 held out (sealed). Labels: billing 41%, bug 27%, account 22%, other 10%.",
+     "is_error": false
+    },
+    {
+     "type": "tool_result",
+     "id": "cdataset_show1",
+     "output": "Rows look clean; 3% have an empty body; median length 61 words, longest 1,940 words.",
+     "is_error": false
+    }
+   ]
+  },
+  {
+   "role": "assistant",
+   "content": [
+    {
+     "type": "tool_call",
+     "id": "cdataset_recipe0",
+     "name": "dataset_recipe",
+     "input": {
+      "name": "tickets"
+     }
+    }
+   ]
+  },
+  {
+   "role": "tool",
+   "content": [
+    {
+     "type": "tool_result",
+     "id": "cdataset_recipe0",
+     "output": "Task: classification (4 labels). Plan: score base Qwen3.5-4B on held-out ($0.40, 6 min) -> SFT rank 16, lr 2e-4, 3 epochs ($0.90, 14 min) -> score again ($0.40, 6 min). If SFT does not beat base by 5 points: relabel the 'other' class, then retry.",
+     "is_error": false
+    }
+   ]
+  }
+ ],
+ "recorded": {
+  "text": "",
+  "tool_calls": []
+ }
+}

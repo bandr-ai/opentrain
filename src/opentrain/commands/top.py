@@ -1,16 +1,13 @@
 """The ``opentrain`` command: a handful of verbs, shaped like opencode's.
 
-    opentrain [dir]              the terminal app (starts the background server if needed)
+    opentrain [dir]              the web app for this folder (same as opentrain web)
     opentrain run "..."          one instruction, no interface: prints the answer, exits
     opentrain serve              the server in the foreground (for a remote or headless box)
     opentrain web [dir]          the dashboard in a browser (a one-time sign-in link)
-    opentrain attach URL         the terminal app against a server elsewhere
     opentrain pair               print a one-time link to sign a browser in
     opentrain stop               stop the background server
     opentrain export [--out D]   tasks and training set in open formats, for any trainer
-    opentrain watch              the unattended loop
     opentrain model ...          serve a trained version (OpenAI-compatible), list, switch, connect an agent
-    opentrain debug ...          every pipeline step on its own (bench, mine, sample, eval, ...)
 """
 
 from __future__ import annotations
@@ -26,26 +23,13 @@ from typing import Any
 
 from .. import __version__
 
-VERBS = ("run", "serve", "web", "mcp", "login", "traces", "report", "frameworks", "attach", "pair", "stop", "export", "watch", "model", "debug", "help")
+VERBS = ("run", "serve", "web", "mcp", "login", "traces", "report", "frameworks", "pair", "stop", "export", "model", "telemetry", "help")
 
 
 def _client(directory: Path, url: str | None = None, password: str | None = None):
     from ..client import connect
 
     return connect(directory, url=url, password=password)
-
-
-def _tui(directory: Path, url: str | None, password: str | None, session: str | None, prompt: str | None) -> int:
-    from ..server import service
-    from ..tui import run as run_tui
-
-    if url:
-        return run_tui(directory, url, password or os.environ.get("OPENTRAIN_SERVER_PASSWORD", ""), session, prompt)
-    reg = service.ensure()
-    return run_tui(directory, reg.url, reg.password, session, prompt)
-
-
-# ---------------------------------------------------------------------- run
 
 
 def cmd_run(a: argparse.Namespace) -> int:
@@ -144,7 +128,7 @@ def cmd_run(a: argparse.Namespace) -> int:
             name, _, args = text[1:].partition(" ")
             c.post(f"/api/session/{sid}/command", {"name": name, "arguments": args})
         else:
-            c.post(f"/api/session/{sid}/prompt", {"text": text})
+            c.post(f"/api/session/{sid}/prompt", {"text": text, **({"model": a.model} if a.model else {})})
         while not done.wait(1.0):
             since, now = follow["idle_since"], time.time()
             if since and now - since > FOLLOW_MAX:
@@ -298,12 +282,25 @@ def _show_proposal(c, sid: str, p: dict[str, Any], interactive: bool) -> None:
         print(f"  ({exc})", file=sys.stderr)
 
 
+def _describe_permission(req: dict[str, Any]) -> str:
+    a, res, meta = req.get("action"), req.get("resources") or [], req.get("metadata") or {}
+    who = f"{req.get('agent', 'agent')} wants to "
+    if a == "spend":
+        left = meta.get("budget_remaining_usd")
+        return who + f"spend {res[0] if res else ''}" + (f"   (budget left ${left:.2f})" if left is not None else "")
+    if a == "upload":
+        return who + f"upload {meta.get('what', 'data')} to {res[0] if res else 'the trainer'}"
+    if a == "job.start":
+        return who + f"launch training on {res[0] if res else ''}"
+    if a == "shell":
+        return who + "run\n  $ " + "\n  ".join(res)
+    return who + f"{a} {', '.join(res)}"
+
+
 def _answer_permission(c, sid: str, req: dict[str, Any], interactive: bool) -> None:
     if not interactive:
         return  # unattended: the server denies asks itself
-    from ..tui.app import describe_permission
-
-    print("\n" + describe_permission(req).plain, file=sys.stderr)
+    print("\n" + _describe_permission(req), file=sys.stderr)
     try:
         with open("/dev/tty") as tty:
             sys.stderr.write("allow? [y]es once / [a]lways / [n]o: ")
@@ -330,11 +327,49 @@ def cmd_serve(a: argparse.Namespace) -> int:
     return run(a.host, a.port, register=a.register, default=Path(a.dir).resolve() if a.dir else None)
 
 
+HACK_TRAINFILE = """\
+# Hack Hour: your own coding model in an hour, trained on your sessions, scored on your own tasks.
+# Change anything here or in Settings.
+goal         my own coding model (Hack Hour)
+budget       $30 a day
+base model   Qwen/Qwen3.5-4B
+trainer      tinker
+heldout      30%
+eval cap     4
+"""
+
+
+def hack_checks(directory: Path) -> list[tuple[str, bool, str]]:
+    """What Hack Hour needs on this machine: (thing, ready, how to fix)."""
+    import shutil
+
+    from ..core import credentials
+
+    tinker_ok = bool(os.environ.get("TINKER_API_KEY") or (credentials.get("tinker") or {}).get("key"))
+    return [("Docker (runs every attempt in its own container)", bool(shutil.which("docker")),
+             "install Docker Desktop and start it"),
+            ("uv (runs Harbor and the trainer)", bool(shutil.which("uvx")), "curl -LsSf https://astral.sh/uv/install.sh | sh"),
+            ("Tinker key (serves and trains the model; no GPU to start or stop)", tinker_ok,
+             "add it in Settings, or export TINKER_API_KEY, then restart the server"),
+            ("a git repo with tests in this folder or below", any(directory.glob("*/.git")) or (directory / ".git").exists(),
+             "run this in the folder that holds your repos")]
+
+
 def cmd_web(a: argparse.Namespace) -> int:
     import urllib.parse
     import webbrowser
 
     directory = Path(a.dir).resolve()
+    if getattr(a, "hack", False):
+        tf = directory / "Trainfile"
+        if not tf.exists():
+            tf.write_text(HACK_TRAINFILE)
+            print(f"Hack Hour: wrote {tf} (Qwen3.5-4B on Tinker, $30 cap)")
+        else:
+            print(f"Hack Hour: keeping your Trainfile at {tf}")
+        for what, ready, fix in hack_checks(directory):
+            print(f"  {'ok ' if ready else 'TODO'} {what}" + ("" if ready else f": {fix}"))
+        print('In the app, say: "Hack Hour: make my own coding model"')
     c = _client(directory, a.server, a.password)
     page = f"/?directory={urllib.parse.quote(str(directory))}"
     if c.get("/api/health").get("sign_in", True):  # shared or asked for: a one-time sign-in link
@@ -356,6 +391,20 @@ def cmd_pair(a: argparse.Namespace) -> int:
     c = _client(directory, a.server, a.password)
     print(c.post("/api/pair")["url"] + "?next=" + urllib.parse.quote(f"/?directory={directory}"))
     return 0
+
+
+def cmd_gpus(a: argparse.Namespace) -> int:
+    from ..core.integrations import load_into_env
+    from ..gpus import cmd
+
+    load_into_env()  # the stored provider keys (RunPod) so their listings can be asked
+    return cmd(a)
+
+
+def cmd_migrate(a: argparse.Namespace) -> int:
+    from ..migrate import run
+
+    return run(a.folders, dry_run=a.dry_run, force=a.force)
 
 
 def cmd_stop(a: argparse.Namespace) -> int:
@@ -390,16 +439,14 @@ def cmd_mcp(a: argparse.Namespace) -> int:
     return 0
 
 
-def cmd_attach(a: argparse.Namespace) -> int:
-    return _tui(Path(a.dir).resolve(), a.url, a.password, a.session, None)
-
-
 def cmd_export(a: argparse.Namespace) -> int:
     from ..export import export
 
     directory = Path(a.dir).resolve()
     out = Path(a.out).resolve() if a.out else directory / "opentrain-export"
-    m = export(directory / ".opentrain", out, include_heldout=False)
+    from ..state import state_dir
+
+    m = export(state_dir(directory), out, include_heldout=False)
     print(f"Wrote {out}")
     for k in ("tasks", "examples"):
         if k in m:
@@ -408,10 +455,9 @@ def cmd_export(a: argparse.Namespace) -> int:
 
 
 def cmd_model(a: argparse.Namespace) -> int:
-    from ..cli import debug_main
+    from .model import main
 
-    mapping = {"serve": ["serve"], "connect": ["connect"], "ls": ["model", "ls"], "use": ["model", "use"]}
-    return debug_main(mapping[a.what] + a.rest)
+    return main([a.what] + a.rest)
 
 
 def cmd_login(a: argparse.Namespace) -> int:
@@ -427,15 +473,9 @@ def cmd_login(a: argparse.Namespace) -> int:
     return 0
 
 
-def cmd_watch(a: argparse.Namespace) -> int:
-    from ..cli import debug_main
-
-    return debug_main(["watch"] + a.rest)
-
-
 def parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(prog="opentrain", description="OpenTrain: the open harness for training models. "
-                                "With no command, opens the terminal app in the current directory.")
+                                "With no command, opens the web app for the current directory.")
     p.add_argument("--version", action="version", version=f"opentrain {__version__}")
     sub = p.add_subparsers(dest="verb")
 
@@ -467,6 +507,8 @@ def parser() -> argparse.ArgumentParser:
 
     w = sub.add_parser("web", help="open the dashboard in a browser")
     w.add_argument("--no-open", action="store_true", help="print the link only")
+    w.add_argument("--hack", action="store_true", help="Hack Hour: a ready Trainfile (small Qwen, $30 cap) and a check "
+                   "of what this machine needs")
     server_opts(w)
     w.set_defaults(fn=cmd_web)
 
@@ -505,35 +547,43 @@ def parser() -> argparse.ArgumentParser:
                     help="a setting, e.g. --set steps=20 --set length_penalty=0.2 (JSON values)")
     fw.set_defaults(fn=cmd_frameworks)
 
-    at = sub.add_parser("attach", help="the terminal app against a server elsewhere")
-    at.add_argument("url")
-    at.add_argument("--password", default=None)
-    at.add_argument("--session", default=None)
-    at.add_argument("--dir", default=".", help="project directory on that server")
-    at.set_defaults(fn=cmd_attach)
 
     pa = sub.add_parser("pair", help="print a one-time link that signs a browser in")
     server_opts(pa)
     pa.set_defaults(fn=cmd_pair)
 
+    mg = sub.add_parser("migrate", help="move old .opentrain/ folders (this repo and its worktrees) into ~/.opentrain")
+    mg.add_argument("folders", nargs="*", help="checkouts or .opentrain/ folders (default: this repo and its worktrees)")
+    mg.add_argument("--dry-run", action="store_true", help="say what would move, move nothing")
+    mg.add_argument("--force", action="store_true", help="move even while a server is running")
+    mg.set_defaults(fn=cmd_migrate)
+
     st = sub.add_parser("stop", help="stop the background server (running jobs on remote trainers go on)")
     st.set_defaults(fn=cmd_stop)
+
+    gp = sub.add_parser("gpus", help="everything OpenTrain has running on any GPU provider, with $/hour; "
+                                     "--stop stops it all")
+    gp.add_argument("--stop", action="store_true", help="stop every app, pod and worker listed")
+    gp.add_argument("--json", action="store_true", help="also print the list as JSON")
+    gp.set_defaults(fn=cmd_gpus)
 
     ex = sub.add_parser("export", help="tasks and training set in open formats")
     ex.add_argument("--dir", default=".")
     ex.add_argument("--out", default=None)
     ex.set_defaults(fn=cmd_export)
 
-    wa = sub.add_parser("watch", help="the unattended loop (see opentrain debug watch --help)")
-    wa.add_argument("rest", nargs=argparse.REMAINDER)
-    wa.set_defaults(fn=cmd_watch)
-
     m = sub.add_parser("model", help="serve a trained version, list or switch versions, connect a coding agent")
     m.add_argument("what", choices=["serve", "ls", "use", "connect"])
     m.add_argument("rest", nargs=argparse.REMAINDER)
     m.set_defaults(fn=cmd_model)
 
-    sub.add_parser("debug", help="every pipeline step on its own: opentrain debug --help")
+    from . import evals
+
+    evals.add(sub)
+
+    tl = sub.add_parser("telemetry", help="anonymous usage counts: status, on or off")
+    tl.add_argument("what", nargs="?", choices=["status", "on", "off"], default="status")
+    tl.set_defaults(fn=cmd_telemetry)
     return p
 
 
@@ -574,6 +624,33 @@ def cmd_frameworks(a) -> int:
     return 0
 
 
+def cmd_telemetry(a) -> int:
+    from .. import telemetry
+
+    if a.what in ("on", "off"):
+        telemetry.set_enabled(a.what == "on")
+    s = telemetry.status()
+    print(f"telemetry: {'on' if s['enabled'] else 'off'}" + ("" if s["enabled"] else f" ({s['reason']})"))
+    if a.what == "status":
+        print("what is sent: version, OS, which command and flag names, job kinds, backends and outcomes, "
+              "in ranges. Never prompts, code, traces, paths, names or error messages.")
+        print("turn off: opentrain telemetry off, or OPENTRAIN_TELEMETRY=0, or DO_NOT_TRACK=1")
+    return 0
+
+
+def _flag_names(p: argparse.ArgumentParser, argv: list[str]) -> list[str]:
+    """The flags given, by name only, and only ones this parser defines."""
+    known: set[str] = set()
+    stack = [p]
+    while stack:
+        cur = stack.pop()
+        for act in cur._actions:
+            known.update(act.option_strings)
+            if isinstance(act, argparse._SubParsersAction):
+                stack.extend(act.choices.values())
+    return [t.split("=", 1)[0] for t in argv if t.split("=", 1)[0] in known]
+
+
 def cmd_report(a) -> int:
     import json as _json
 
@@ -602,7 +679,9 @@ def cmd_traces(a) -> int:
         print("No coding-agent logs found on this machine "
               "(looked for Claude Code, Codex, Cursor, opencode, Gemini CLI, Cline, aider, pi, Copilot).")
         return 0
-    state = Path(a.dir).resolve() / ".opentrain" if a.do_import else None
+    from ..state import state_dir
+
+    state = state_dir(Path(a.dir).resolve()) if a.do_import else None
     if sys.stderr.isatty():
         print("reading your coding-agent logs here (nothing leaves this machine)...", file=sys.stderr, flush=True)
     r = import_traces(state, since=a.since)
@@ -645,32 +724,35 @@ def _reader(source: dict) -> str:
 
 def main(argv: list[str] | None = None) -> int:
     argv = list(sys.argv[1:] if argv is None else argv)
-    if argv and argv[0] == "debug":
-        from ..cli import debug_main
-
-        return debug_main(argv[1:])
     if argv and argv[0] == "help":
         parser().print_help()
         return 0
     first = argv[0] if argv else None
-    if first is None or (first not in VERBS and not first.startswith("-") and Path(first).is_dir()) \
-            or (first and first.startswith("--") and first in ("--session", "--prompt", "--server", "--password")):
-        tui = argparse.ArgumentParser(prog="opentrain")
-        tui.add_argument("dir", nargs="?", default=".")
-        tui.add_argument("--session", default=None)
-        tui.add_argument("--prompt", default=None, help="send this as the first message")
-        tui.add_argument("--server", default=None)
-        tui.add_argument("--password", default=None)
-        a = tui.parse_args(argv)
-        if not sys.stdout.isatty():
-            parser().print_help()
-            return 0
-        return _tui(Path(a.dir).resolve(), a.server, a.password, a.session, a.prompt)
-    a = parser().parse_args(argv)
+    if first is None or (first not in VERBS and not first.startswith("-") and Path(first).is_dir()):
+        return main(["web", "--dir", first or ".", *argv[1:]])  # no verb: the web app for this folder
+    p = parser()
+    a = p.parse_args(argv)
     if not getattr(a, "fn", None):
-        parser().print_help()
+        p.print_help()
         return 0
+    from .. import telemetry
+
+    started, code, outcome = time.monotonic(), 1, "error"
     try:
-        return a.fn(a)
+        code = a.fn(a)
+        outcome = "ok" if not code else "error"
+        return code
     except KeyboardInterrupt:
+        code, outcome = 130, "interrupted"
         return 130
+    except SystemExit as exc:
+        code = exc.code if isinstance(exc.code, int) else 1
+        outcome = "ok" if not code else "error"
+        raise
+    except BaseException as exc:
+        telemetry.exception("cli", exc)
+        raise
+    finally:
+        telemetry.track("opentrain_command", verb=a.verb or "none", flags=_flag_names(p, argv),
+                        exit_code=code if isinstance(code, int) else 0, outcome=outcome,
+                        duration=telemetry.duration(time.monotonic() - started))

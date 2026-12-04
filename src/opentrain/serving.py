@@ -205,6 +205,10 @@ def use_version(state: Path, version: str | None, why: str = "manual") -> None:
     tmp = p.with_name(f"{p.name}.{os.getpid()}.{threading.get_ident()}.tmp")
     tmp.write_text(json.dumps({"version": version, "at": _now(), "why": why}))
     tmp.replace(p)
+    from . import telemetry
+
+    telemetry.track("opentrain_version_switched",
+                    why={"manual": "manual", "set by the train agent": "agent", "switch via serve": "serve"}.get(why, "other"))
 
 
 # ---------------------------------------------------------------- the proxy
@@ -231,8 +235,10 @@ def _auth_headers(api_key_env: str | None, anthropic: bool = False) -> dict[str,
 
 
 def _post(url: str, body: dict[str, Any], headers: dict[str, str], timeout: float):
+    from . import USER_AGENT
+
     req = urllib.request.Request(url, data=json.dumps(body).encode(), method="POST",
-                                 headers={"Content-Type": "application/json", **headers})
+                                 headers={"Content-Type": "application/json", "User-Agent": USER_AGENT, **headers})
     try:
         return urllib.request.urlopen(req, timeout=timeout)
     except urllib.error.HTTPError as e:

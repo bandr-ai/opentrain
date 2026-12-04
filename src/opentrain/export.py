@@ -1,7 +1,8 @@
 """``opentrain export``: the task store and training data in open formats, for any other tool.
 
-    <out>/tasks/<id>/      each accepted training task, a Harbor folder copied as stored
-    <out>/train.jsonl      the training data, if it has been built (.opentrain/data/train.jsonl)
+    <out>/tasks/<id>/      each accepted training task as a self-contained Harbor task (runs with `harbor run -p`)
+    <out>/train.jsonl      the training data, if it has been built: the given chat's own set
+                           (.opentrain/data/drafts/<run_id>/), else the project's (.opentrain/data/)
     <out>/evals.jsonl      held-out tasks (id, instruction, test command): only with include_heldout
     <out>/heldout/<id>/    their Harbor folders: only with include_heldout
     <out>/manifest.json    what is in the export, with digests, counts and the opentrain version
@@ -16,6 +17,7 @@ from __future__ import annotations
 import hashlib
 import json
 import shutil
+import subprocess
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -56,20 +58,28 @@ def _prepare(out: Path) -> None:
     out.mkdir(parents=True, exist_ok=True)
 
 
-def export(state: Path, out: Path, include_heldout: bool = False) -> dict[str, Any]:
-    """Write the export under ``out`` and return its manifest. ``state`` is the .opentrain folder."""
+def export(state: Path, out: Path, include_heldout: bool = False, run_id: str | None = None) -> dict[str, Any]:
+    """Write the export under ``out`` and return its manifest. ``state`` is the .opentrain folder; ``run_id``
+    picks the chat whose training set goes out (without one, the project-level set)."""
     out = Path(out)
     _prepare(out)
     train, held = Store(state), HeldoutStore(state)
 
     def copy(store: Store, dest: str) -> list[dict[str, Any]]:
         rows = []
+        from .harbor import HarborError, materialize
+
         for tid in store.ids():
             target = out / dest / tid
-            shutil.copytree(store.folder(tid), target)
+            try:  # a self-contained Harbor task: Dockerfile, manifests and the repo snapshot
+                materialize(store.folder(tid), out / dest)
+                runnable = True
+            except (HarborError, OSError, subprocess.CalledProcessError):
+                shutil.copytree(store.folder(tid), target)  # the repo is gone: the folder as stored
+                runnable = False
             t = store.get(tid)
             rows.append({"task_id": tid, "digest": t.digest(), "folder_sha256": _folder_digest(target),
-                         "family": t.family, "created_at": t.created_at})
+                         "family": t.family, "created_at": t.created_at, "runnable": runnable})
         return rows
 
     manifest: dict[str, Any] = {
@@ -91,8 +101,9 @@ def export(state: Path, out: Path, include_heldout: bool = False) -> dict[str, A
     else:
         counts["heldout_withheld"] = len(held.ids())
 
-    src = state / "data" / "train.jsonl"
-    mpath = state / "data" / "manifest.json"
+    from .runspace import training_set
+
+    src, mpath = training_set(state, run_id)
     built_on = {t["task_id"] for t in json.loads(mpath.read_text()).get("tasks", [])} if mpath.is_file() else None
     # A set built before the split moved, or with no manifest to check, may contain held-out work.
     clean = built_on is not None and not built_on & set(HeldoutStore(state).ids())

@@ -281,6 +281,27 @@ function AgentModel() {
           </select>
         </div>
       </div>
+      <Telemetry />
     </section>
+  );
+}
+
+// Anonymous usage counts (which commands, jobs and pages, never content), on unless turned off here.
+function Telemetry() {
+  const { data, reload } = useAsync(() => api.get<{ enabled: boolean; reason: string }>("/api/telemetry"), []);
+  if (!data) return null;
+  const locked = !data.enabled && data.reason !== "turned off";
+  return (
+    <div className="set-row">
+      <div className="set-l">
+        <b>Anonymous usage counts</b>
+        <span>Which commands, jobs and pages are used, and how they end. Never prompts, code, data, paths or names.{locked ? ` Off: ${data.reason}.` : ""}</span>
+      </div>
+      <div className="set-r">
+        <label><input type="checkbox" checked={data.enabled} disabled={locked} onChange={async (e) => {
+          try { await api.post("/api/telemetry", { enabled: e.target.checked }); reload(); } catch (er) { toastError(er); }
+        }} /> Send</label>
+      </div>
+    </div>
   );
 }

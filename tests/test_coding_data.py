@@ -12,6 +12,7 @@ import pytest
 
 from opentrain import models
 from opentrain.history import candidates, strip_leaks
+from opentrain.state import state_dir
 from opentrain.traces import Step, ToolUse, Trace
 from opentrain.traces.sft import Skip, examples, patch_calls, translate
 from opentrain.traces.signals import moments
@@ -31,7 +32,7 @@ def trace(*steps: Step, cwd: str = "/repo") -> Trace:
 # ---------------------------------------------------------------- traces as examples
 
 
-def test_a_request_becomes_one_example_in_the_runtime_tools():
+def test_a_request_becomes_one_example_in_pis_own_format():
     t = trace(
         Step("user", "fix the pager"),
         Step("agent", "", [tu("read", "Read", "     1\tdef page(n): return range(n+1)", path="/repo/pager.py")]),
@@ -41,16 +42,31 @@ def test_a_request_becomes_one_example_in_the_runtime_tools():
     )
     good, skipped = examples(t)
     assert not skipped and len(good) == 1
-    msgs = good[0]["messages"]
-    assert msgs[1] == {"role": "user", "content": "fix the pager"}
-    calls = [m["tool_calls"][0]["function"] for m in msgs if m["role"] == "assistant"]
-    assert [c["name"] for c in calls] == ["read_file", "edit_file", "bash", "finish"]
-    assert json.loads(calls[0]["arguments"]) == {"path": "pager.py"}  # relative to the repo
-    assert json.loads(calls[1]["arguments"]) == {"path": "pager.py", "old_string": "n+1", "new_string": "n"}
-    assert json.loads(calls[3]["arguments"])["summary"] == "Fixed the off-by-one."
+    ex = good[0]
+    msgs = ex["messages"]
+    assert ex["scaffold"] == "pi" and [x["function"]["name"] for x in ex["tools"]] == ["read", "bash", "edit", "write"]
+    assert "running inside pi" in msgs[0]["content"] and "<cwd>\n/app\n</cwd>" in msgs[0]["content"]
+    assert msgs[1] == {"role": "user", "content": [{"type": "text", "text": "fix the pager"}]}
+    calls = [m["tool_calls"][0]["function"] for m in msgs if m.get("tool_calls")]
+    assert [c["name"] for c in calls] == ["read", "edit", "bash"]
+    assert calls[0]["arguments"] == '{"path":"pager.py"}'  # relative to the repo, pi's compact JSON
+    assert json.loads(calls[1]["arguments"]) == {"path": "pager.py", "edits": [{"oldText": "n+1", "newText": "n"}]}
     tool_out = [m["content"] for m in msgs if m["role"] == "tool"]
-    assert tool_out[2].startswith("exit code 0\n")
-    assert good[0]["meta"]["trace"] == "tr1"
+    assert tool_out[1] == "Successfully replaced 1 block(s) in pager.py." and tool_out[2] == "1 passed\n"
+    assert msgs[-1] == {"role": "assistant", "content": "Fixed the off-by-one."}  # pi ends with a plain reply
+    assert ex["meta"]["trace"] == "tr1"
+
+
+def test_the_direct_runtime_format_is_still_available():
+    t = trace(Step("user", "fix the pager"),
+              Step("agent", "", [tu("edit", "Edit", "ok", path="/repo/pager.py", old="n+1", new="n")]),
+              Step("agent", "", [ToolUse(id="b1", name="Bash", kind="shell", args={"command": "pytest -q"},
+                                         output="boom", exit_code=1)]),
+              Step("agent", "Fixed."))
+    (ex,), _ = examples(t, scaffold="opentrain")
+    calls = [m["tool_calls"][0]["function"] for m in ex["messages"] if m.get("tool_calls")]
+    assert [c["name"] for c in calls] == ["edit_file", "bash", "finish"]
+    assert [m["content"] for m in ex["messages"] if m["role"] == "tool"][1].startswith("exit code 1\n")
 
 
 def test_requests_without_code_changes_or_with_tools_the_model_lacks_are_left_out_with_a_reason():
@@ -154,7 +170,8 @@ def test_commit_text_loses_what_would_leak_the_answer():
 
 def test_serving_flags_turn_tool_calls_on_for_known_families():
     assert models.vllm_tool_args("Qwen/Qwen3.5-4B") == ["--enable-auto-tool-choice", "--tool-call-parser",
-                                                        "qwen3_coder", "--reasoning-parser", "qwen3"]
+                                                        "qwen3_coder", "--reasoning-parser", "qwen3",
+                                                        "--default-chat-template-kwargs", '{"enable_thinking": false}']
     assert models.vllm_tool_args("Qwen/Qwen2.5-7B-Instruct")[:3] == ["--enable-auto-tool-choice",
                                                                     "--tool-call-parser", "hermes"]
     assert models.vllm_tool_args("some/unknown-model") == []
@@ -249,9 +266,10 @@ def test_public_trajectories_in_both_shapes_become_examples():
     assert len(one) == 1  # unresolved trajectories are left out
     (a,), _ = examples(one[0])
     (b,), _ = examples(two[0])
-    names = lambda ex: [c["function"]["name"] for m in ex["messages"] if m["role"] == "assistant" for c in m["tool_calls"]]  # noqa: E731
-    assert names(a) == ["read_file", "edit_file", "finish"]
-    assert names(b) == ["bash", "edit_file", "finish"]
+    names = lambda ex: [c["function"]["name"] for m in ex["messages"] if m["role"] == "assistant"  # noqa: E731
+                        for c in m.get("tool_calls", [])]
+    assert names(a) == ["read", "edit"]
+    assert names(b) == ["bash", "edit"]
     bash = json.loads(b["messages"][2]["tool_calls"][0]["function"]["arguments"])["command"]
     assert bash == "cd . && python r.py"  # the dataset's checkout folder is the repo root
     assert "TypeError in r.py" in b["messages"][3]["content"]
@@ -278,15 +296,15 @@ def test_harness_bookkeeping_calls_are_left_out_not_the_whole_request():
               Step("agent", "", [tu("other", "ToolSearch", "schemas", query="x")]),
               Step("agent", "", [tu("edit", "Edit", "ok", path="/repo/a.py", old="a", new="b")]))
     (ex,), skipped = examples(t)
-    names = [c["function"]["name"] for m in ex["messages"] if m["role"] == "assistant" for c in m["tool_calls"]]
-    assert names == ["edit_file", "finish"] and not skipped
+    names = [c["function"]["name"] for m in ex["messages"] if m["role"] == "assistant" for c in m.get("tool_calls", [])]
+    assert names == ["edit"] and not skipped
 
 
 def test_the_report_holds_counts_not_names(tmp_path, monkeypatch):
     from opentrain import report
 
     monkeypatch.setattr("opentrain.traces.readers.scan", lambda: [{"label": "Claude Code", "count": 3}])
-    d = tmp_path / ".opentrain" / "traces"
+    d = state_dir(tmp_path) / "traces"
     d.mkdir(parents=True)
     (d / "index.jsonl").write_text(json.dumps({"agent": "claude-code", "repo": "/work/acme-secret-repo", "edits": 2,
                                                "examples": 1, "moments": {"corrected": 1}}) + "\n")

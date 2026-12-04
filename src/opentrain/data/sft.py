@@ -36,6 +36,8 @@ def _sha(text: str) -> str:
 def example(attempt: Attempt, instruction: str) -> tuple[dict[str, Any] | None, str | None]:
     """The training example for one attempt, or None and the reason it cannot be one."""
     msgs = attempt.messages
+    if (attempt.settings or {}).get("scaffold") == "pi":  # made by pi itself: already in its own format
+        return _pi_example(msgs, instruction)
     first_user = next((i for i, m in enumerate(msgs) if m.get("role") == "user"), None)
     if first_user is None:
         return None, "transcript has no user turn"
@@ -61,12 +63,33 @@ def example(attempt: Attempt, instruction: str) -> tuple[dict[str, Any] | None, 
     return {"messages": messages, "tools": TOOLS}, None
 
 
+def _pi_example(msgs: list[dict[str, Any]], instruction: str) -> tuple[dict[str, Any] | None, str | None]:
+    from ..scaffolds import get
+
+    sc = get("pi")
+    if not msgs or not any(m.get("tool_calls") for m in msgs):
+        return None, "the attempt made no tool calls"
+    for m in msgs:
+        for c in m.get("tool_calls") or []:
+            if c.get("function", {}).get("name") not in sc.tool_names:
+                return None, f"uses tool {c.get('function', {}).get('name')!r}, which pi does not have"
+    first_user = next((i for i, m in enumerate(msgs) if m.get("role") == "user"), None)
+    rest = msgs[first_user + 1:] if first_user is not None else msgs
+    return {"messages": [{"role": "system", "content": sc.system()}, sc.user(instruction), *rest],
+            "tools": sc.tools, "scaffold": "pi"}, None
+
+
 def build_sft(chosen: dict[str, Attempt] | list[Attempt], state: Path, out: Path | None = None, *,
-              run: Run | None = None, extra: list[dict[str, Any]] | None = None) -> dict[str, Any]:
+              run: Run | None = None, extra: list[dict[str, Any]] | None = None, scaffold: str | None = None,
+              recipe: Any = None) -> dict[str, Any]:
     """Write ``train.jsonl`` (default ``<state>/data/train.jsonl``) and ``manifest.json`` beside it.
     ``chosen``: one attempt per task (``{task_id: attempt}``), or a list of attempts (several per task,
-    e.g. the teacher's and the trained model's). ``extra``: more examples already in the runtime's format
-    (imported traces), appended as they are."""
+    e.g. the teacher's and the trained model's). ``extra``: more examples (imported traces, public data).
+    Every example is written in one ``scaffold``'s format (pi by default), whatever it was made with, so
+    the model trains on exactly what the agent it will run in sends it."""
+    from ..scaffolds import DEFAULT, convert, get
+
+    target = scaffold or DEFAULT
     pairs = sorted(chosen.items()) if isinstance(chosen, dict) else [(a.task_id, a) for a in chosen]
     held = HeldoutStore(state)
     leaked = sorted(t for t in {a.task_id for _, a in pairs} | {k for k, _ in pairs} if t in held)
@@ -75,7 +98,7 @@ def build_sft(chosen: dict[str, Attempt] | list[Attempt], state: Path, out: Path
 
     store = Store(state)
     out = out or state / "data" / "train.jsonl"
-    rows: list[str] = []
+    labelled: list[tuple[str, dict[str, Any]]] = []
     included: list[dict[str, Any]] = []
     skipped: list[dict[str, str]] = []
     for task_id, att in pairs:
@@ -93,20 +116,39 @@ def build_sft(chosen: dict[str, Attempt] | list[Attempt], state: Path, out: Path
         if ex is None:
             skipped.append({"task_id": task_id, "reason": why or "unusable"})
             continue
+        try:
+            ex = convert(ex, target)
+        except ValueError as exc:
+            skipped.append({"task_id": task_id, "reason": str(exc)})
+            continue
         line = json.dumps(ex, sort_keys=True)
-        rows.append(line)
+        labelled.append(("attempts", ex))
         included.append({"task_id": task_id, "task_digest": task.digest(), "example_sha256": _sha(line)[:16],
                          "model": att.model, "steps": att.steps, "tool_calls": att.tool_calls,
                          "seconds": att.seconds})
 
+    converted = 0
     for ex in extra or []:
-        rows.append(json.dumps(ex, sort_keys=True))
+        try:
+            src = (ex.get("meta") or {}).get("source") or "traces"
+            labelled.append((src if src in ("traces", "public") else "traces", convert(ex, target)))
+            converted += 1
+        except ValueError as exc:
+            skipped.append({"task_id": (ex.get("meta") or {}).get("trace", "?"), "reason": str(exc)})
+    report = None
+    if recipe is not None:
+        from ..data_recipe import apply, sealed_texts
+
+        labelled, report = apply(recipe, labelled, {"sealed_texts": sealed_texts(state)})
+    rows = [json.dumps(ex, sort_keys=True) for _, ex in labelled]
     out.parent.mkdir(parents=True, exist_ok=True)
     body = "".join(r + "\n" for r in rows)
     out.write_text(body)
-    manifest = {"format": "openai-chat-tools", "file": str(out), "sha256": _sha(body), "examples": len(rows),
-                "system_prompt_sha256": _sha(SYSTEM_PROMPT)[:16], "tasks": included, "skipped": skipped,
-                "from_traces": len(extra or [])}
+    manifest = {"format": "openai-chat-tools", "scaffold": target, "file": str(out), "sha256": _sha(body),
+                "examples": len(rows), "system_prompt_sha256": _sha(get(target).system())[:16], "tasks": included,
+                "skipped": skipped, "from_traces": converted,
+                **({"recipe": report["recipe"], "recipe_hash": report["recipe_hash"], "recipe_steps": report["steps"],
+                    "sources": report["out"]} if report else {})}
     write_json(out.with_name("manifest.json"), manifest)
     if run:
         run.add("data", **manifest)

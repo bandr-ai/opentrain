@@ -1,6 +1,7 @@
 ---
 name: data/triage
 description: Decide how good a dataset or a pile of traces is before training on it, by reading rows in a loop until the picture is stable, then turn the verdict into a plan (train as is, filter, relabel, or keep only the prompts).
+tools: data
 ---
 
 # data/triage

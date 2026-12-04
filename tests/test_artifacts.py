@@ -100,3 +100,19 @@ def test_themes_keep_their_classification_and_count_sessions_not_moments(tmp_pat
     saved = {t["name"]: t for t in json.loads((tmp_path / "traces" / "themes.json").read_text())}
     assert saved["trailer"]["trainable"] is False and saved["trailer"]["sessions"] == 1
     assert saved["scope"]["trainable"] is True and saved["scope"]["sessions"] == 2
+
+
+def test_a_chats_page_always_lands_in_one_of_its_tabs_and_updates_in_place(tmp_path):
+    from opentrain import artifacts as art
+
+    blocks = [{"type": "text", "text": "hi"}]
+    a = art.save(tmp_path, kind="eval_summary", title="Scores", blocks=blocks, session_id="s1")
+    assert a["tab"] == "metrics"
+    b = art.save(tmp_path, kind="eval_summary", title="Scores again", blocks=blocks, session_id="s1")
+    assert b["id"] == a["id"] and b["version"] == 2  # same kind, same chat: a new version, not a new page
+    assert art.save(tmp_path, kind="data_fix", title="Fix", blocks=blocks, session_id="s1")["tab"] == "data"
+    assert art.save(tmp_path, kind="training_story", title="Run", blocks=blocks, session_id="s1")["tab"] == "runs"
+    assert art.save(tmp_path, kind="next_steps", title="Next", blocks=blocks, session_id="s1")["tab"] == "live"
+    other = art.save(tmp_path, kind="eval_summary", title="Theirs", blocks=blocks, session_id="s2")
+    assert other["id"] != a["id"]  # another chat gets its own page
+    assert "tab" not in art.save(tmp_path, kind="note", title="Project page", blocks=blocks)

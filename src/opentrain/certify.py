@@ -1,4 +1,4 @@
-"""Verifier controls (recipe ``bandits/certify``): prove a task's verifier before anyone trusts it.
+"""Verifier controls (skill ``data/mine``): prove a task's verifier before anyone trusts it.
 
 A verifier is only worth something if it tells right from wrong. Each task is run three ways
 against answers whose outcome is known in advance:

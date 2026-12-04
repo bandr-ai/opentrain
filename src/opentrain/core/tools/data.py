@@ -1,6 +1,6 @@
 """Dataset tools: bring any data, say how answers are checked, evaluate any model, train, gate.
 
-This is the general path. The coding-session pipeline (``sessions_scan``, ``tasks_mine``, ...) is
+This is the general path. The coding-session pipeline (``traces_import``, ``tasks_mine``, ...) is
 one specialised source next to it, used when the user asks for it.
 """
 
@@ -384,7 +384,7 @@ def build_training_set(ctx: ToolContext, name: str) -> dict[str, Any]:
 
 async def dataset_train(ctx: ToolContext, name: str, epochs: int | None = None, lora_rank: int | None = None,
                         learning_rate: float | None = None, method: str | None = None,
-                        settings: dict[str, Any] | None = None) -> ToolResult:
+                        settings: dict[str, Any] | None = None, smoke: bool = False) -> ToolResult:
     from .train import job_start
 
     manifest = await asyncio.to_thread(build_training_set, ctx, name)
@@ -393,7 +393,7 @@ async def dataset_train(ctx: ToolContext, name: str, epochs: int | None = None, 
     lora_rank = lora_rank or r["lora_rank"]
     learning_rate = learning_rate or r["learning_rate"]
     extra = {**r["extra"], **(settings or {})}
-    res = await job_start(ctx, epochs, lora_rank, learning_rate, r["method"], extra, r["batch_size"])
+    res = await job_start(ctx, epochs, lora_rank, learning_rate, r["method"], extra, r["batch_size"], smoke=smoke)
     jid = res.metadata.get("job_id")
     from ..recipes import used
 
@@ -409,8 +409,8 @@ async def dataset_train(ctx: ToolContext, name: str, epochs: int | None = None, 
 
 
 def recipe_for(ctx: ToolContext, name: str, method: str | None = None) -> dict[str, Any]:
+    from ...dataset_recipes import recipe, task_kind
     from ...datasets import reference_of
-    from ...recipes import recipe, task_kind
 
     ds = _ds(ctx)
     rows = _err(ds.rows)(name)
@@ -597,7 +597,7 @@ def tools() -> list[Tool]:
           "baseline before training and for every new version; compare models on full held-out evals (the gate "
           "uses each model's eval covering the most rows). split=train is a quick look you may read: limit "
           "samples across the set, ids picks rows (e.g. a batch you just added), and evals eval_id= shows "
-          "each answer.",
+          "each answer. Score versions on the same tasks with the same settings, or the comparison means nothing; ungraded attempts (infrastructure) are not the model failing, and a surprising win gets the same checks as a loss.",
           S({"name": {"type": "string"}, "model": {"type": "string"}, "limit": {"type": "integer"},
              "split": {"type": "string", "enum": ["heldout", "train"]},
              "ids": {"type": "array", "items": {"type": "string"}}}, ["name", "model"]),
@@ -616,10 +616,12 @@ def tools() -> list[Tool]:
         T("dataset_train", "Train the Trainfile's base model on a dataset's training rows with one method (sft, "
           "rejection, opd, rl; default: the recipe's first) on the Trainfile's trainer, with the recipe's settings. "
           "`settings` overrides the method's own (steps, samples, rounds, teacher, max_new_tokens...). Checks "
-          "held-out contamination, then asks before uploading and spending.",
+          "held-out contamination, then asks before uploading and spending. Before it: the pre-flight is in the plan step (model, data and split, input length, metric, where it runs, minutes with the cold start, cost) and nothing on it is a guess; one run first, more only after it gets past its first steps.",
           S({"name": {"type": "string"}, "method": {"type": "string", "enum": ["sft", "rejection", "opd", "rl"]},
              "epochs": {"type": "integer"}, "lora_rank": {"type": "integer"}, "learning_rate": {"type": "number"},
-             "settings": obj}, ["name"]), dataset_train, permission=lambda a: []),
+             "settings": obj, "smoke": {"type": "boolean", "description": "about 5 steps on the same GPU, batch "
+                                        "and sequence length first, a few cents; needed after two failed runs"}},
+            ["name"]), dataset_train, permission=lambda a: []),
         T("dataset_promote", "The gate for a version trained on a dataset: it must beat the baseline (what is live, or "
           "the model you name) on the same held-out rows, with no regressions unless the Trainfile allows them.",
           S({"version": {"type": "string"}, "baseline": {"type": "string"}}, ["version"]), dataset_promote,

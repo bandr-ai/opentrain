@@ -1,6 +1,8 @@
-"""Mine tasks from sessions (recipe ``cl/mine``): from a judged session to an accepted task.
+"""Mine tasks from sessions (skill ``data/mine``): from a judged session to an accepted task.
 
-A session the yield judge passed (or could repair) becomes a Harbor task folder (layout in
+Sessions come from every coding agent's logs (Claude Code, Codex, Cursor, opencode, Gemini CLI,
+Cline, Aider, pi, Copilot; :mod:`opentrain.sessions.from_traces`). A session the yield judge passed
+(or could repair) becomes a Harbor task folder (layout in
 :mod:`opentrain.tasks`): the person's instruction verbatim, the repo at the base commit as the
 environment, the test files changed by the reference as the verifier, and the rest of the
 reference change as the solution. The folder is then certified (:mod:`opentrain.certify`) and
@@ -33,7 +35,7 @@ from .bench.gitstate import TEST_FILE
 from .bench.yield_ import Verdict as YieldVerdict
 from .certify import run_controls
 from .judge import JUDGE, is_judged
-from .sessions.claude_code import TEST_COMMAND
+from .sessions.from_traces import TEST_COMMAND
 from .tasks import Controls, HeldoutStore, Store, Task, TaskRejected, read_task, task_toml
 from .workspace import reference_patch
 
@@ -317,22 +319,27 @@ def _command(v: YieldVerdict, test_files: tuple[str, ...]) -> tuple[str, str]:
 MAX_PROMPTS = 12
 
 
-def compose_instruction(prompts: list[str], first: str) -> tuple[str, str]:
-    """The task as the person asked for it, over the whole session.
+def compose_instruction(prompts: list[str], first: str, before_work: int | None = None) -> tuple[str, str]:
+    """The task as the person asked for it before the work began.
 
-    A first prompt is often an opening ("look into this, it seems broken"), and the spec arrives in
-    later turns. The verifier checks the finished work, so a model handed only the opening could not
-    know what to build. Every prompt the person typed goes in, in order and verbatim. Nothing comes
-    from the agent's replies or the diff, so the instruction cannot leak the reference answer.
+    Only the prompts typed before the agent's first file change go in (``before_work``; just the first
+    prompt when that is unknown), in order and verbatim. Later prompts react to the work in progress
+    ("no, the bug is in X", "use the other function") and can carry the answer, so they never go in.
+    Nothing comes from the agent's replies or the diff.
     """
     asks = [p for p in prompts if p.strip()] or [first]
+    asks = asks[: max(1, before_work or 1)]
     if len(asks) == 1:
         return asks[0], "first prompt"
     if len(asks) > MAX_PROMPTS:
         asks = asks[: MAX_PROMPTS // 2] + asks[-MAX_PROMPTS // 2:]
     body = "\n\n".join(f"{i}. {a.strip()}" for i, a in enumerate(asks, 1))
-    head = "Over one working session the user asked for the following, in this order. Do all of it.\n\n"
-    return head + body, f"{len(asks)} prompts"
+    head = "The user asked for the following, in this order, before any work began. Do all of it.\n\n"
+    return head + body, f"{len(asks)} prompts before the work began"
+
+
+def _instruction(s) -> tuple[str, str]:
+    return compose_instruction(s.prompts, s.instruction, (s.extra or {}).get("prompts_before_work"))
 
 
 def task_id(v: YieldVerdict) -> str:
@@ -348,27 +355,11 @@ def _family(changed: list[str]) -> str | None:
     return tops.most_common(1)[0][0] if tops else None
 
 
-_DOCKER_BASE = {"python3 -m pytest": "python:3.12-slim", "pytest": "python:3.12-slim",
-                "npm": "node:20-slim", "go test": "golang:1.22", "cargo": "rust:1"}
+def _in_container(task: Task) -> str:
+    """The test command as it runs inside the task's container, where the repo is at /app."""
+    from .envs import container_command
 
-
-def _dockerfile(task: Task) -> str:
-    image = next((img for k, img in _DOCKER_BASE.items() if k in task.test_command), "ubuntu:24.04")
-    return f"""\
-# Environment for Harbor: the repo exactly as it stood at the base commit. Nothing is cloned.
-# Build context: environment/repo/ must hold that snapshot, e.g.
-#   mkdir -p environment/repo && git -C <repo> archive {task.base_commit} | tar -x -C environment/repo
-# Locally OpenTrain does not build this image: the environment is a git worktree of the repo at
-# the base commit (opentrain.workspace.checkout), using the machine's own toolchain.
-FROM {image}
-RUN apt-get update && apt-get install -y --no-install-recommends git ca-certificates \\
-    && rm -rf /var/lib/apt/lists/*
-WORKDIR /app
-COPY repo/ /app/
-RUN if [ -f requirements.txt ]; then pip install -r requirements.txt; fi; \\
-    if [ -f pyproject.toml ]; then pip install -e . pytest; fi; \\
-    if [ -f package.json ]; then npm install; fi
-"""
+    return container_command(task.test_command, task.repo)
 
 
 def _test_sh(task: Task, deleted: list[str]) -> str:
@@ -382,7 +373,7 @@ HERE="$(cd "$(dirname "$0")" && pwd)"
 cd "${{APP_DIR:-/app}}"
 if [ -d "$HERE/files" ]; then cp -R "$HERE/files/." .; fi
 {removes}mkdir -p /logs/verifier
-if ( {task.test_command} ); then echo 1 > /logs/verifier/reward.txt; else echo 0 > /logs/verifier/reward.txt; fi
+if ( {_in_container(task)} ); then echo 1 > /logs/verifier/reward.txt; else echo 0 > /logs/verifier/reward.txt; fi
 """
 
 
@@ -394,6 +385,29 @@ HERE="$(cd "$(dirname "$0")" && pwd)"
 cd "${APP_DIR:-/app}"
 git apply --whitespace=nowarn "$HERE/solution.patch"
 """
+
+
+def write_task(task: Task, out_dir: Path, solution: str) -> Path:
+    """A task folder for a task that brings no test files of its own (it runs the repo's tests as they are):
+    generated tasks. Sessions and commits go through :func:`mine`, which also overlays the reference's tests."""
+    from . import envs
+
+    folder = Path(out_dir) / task.task_id
+    if folder.exists():
+        shutil.rmtree(folder)
+    for d in ("environment", "tests", "solution"):
+        (folder / d).mkdir(parents=True)
+    envs.write(folder / "environment", task.repo, task.base_commit, snapshot=False, test_command=task.test_command,
+               start_patch=task.start_patch)
+    (folder / "task.toml").write_text(task_toml(task))
+    (folder / "instruction.md").write_text(task.instruction)
+    (folder / "tests" / "test.sh").write_text(_test_sh(task, []))
+    (folder / "solution" / "solution.patch").write_text(solution)
+    (folder / "solution" / "solve.sh").write_text(_SOLVE_SH)
+    for sh in (folder / "tests" / "test.sh", folder / "solution" / "solve.sh"):
+        sh.chmod(0o755)
+    (folder / "meta.json").write_text(json.dumps(task.meta, indent=2))
+    return folder
 
 
 def answer_size(repo: str, base: str, ref: str, test_files: tuple[str, ...]) -> dict[str, int]:
@@ -434,7 +448,7 @@ def mine(verdict: YieldVerdict, out_dir: Path, test_command: str | None = None, 
         command, source = (test_command, "narrowed") if test_command else _command(verdict, test_files)
     task = Task(
         task_id=task_id(verdict),
-        instruction=compose_instruction(s.prompts, s.instruction)[0],
+        instruction=_instruction(s)[0],
         repo=rs.root,
         base_commit=rs.base_commit,
         reference_commit=rs.reference_commit,
@@ -461,8 +475,10 @@ def mine(verdict: YieldVerdict, out_dir: Path, test_command: str | None = None, 
     for d in ("environment", "tests/files", "solution"):
         (folder / d).mkdir(parents=True)
     (folder / "task.toml").write_text(task_toml(task))
-    (folder / "instruction.md").write_text(compose_instruction(s.prompts, s.instruction)[0])
-    (folder / "environment" / "Dockerfile").write_text(_dockerfile(task))
+    (folder / "instruction.md").write_text(_instruction(s)[0])
+    from . import envs
+
+    envs.write(folder / "environment", rs.root, rs.base_commit, snapshot=False, test_command=command)
     deleted = []
     for rel in test_files:
         blob = subprocess.run(["git", "-C", rs.root, "show", f"{rs.reference_commit}:{rel}"], capture_output=True)
@@ -477,7 +493,7 @@ def mine(verdict: YieldVerdict, out_dir: Path, test_command: str | None = None, 
     (folder / "solution" / "solve.sh").write_text(_SOLVE_SH)
     for sh in (folder / "tests" / "test.sh", folder / "solution" / "solve.sh"):
         sh.chmod(0o755)
-    meta = {"test_command_source": source, "instruction_source": compose_instruction(s.prompts, s.instruction)[1],
+    meta = {"test_command_source": source, "instruction_source": _instruction(s)[1],
             "session_path": s.path, "agent": s.agent, "verifier": "judge" if source == "judge" else "tests",
             **({"checks": list(checks)} if checks else {}),
             "yield": "verified" if verdict.verified else f"repairable ({verdict.skip})"}

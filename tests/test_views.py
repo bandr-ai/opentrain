@@ -36,10 +36,11 @@ def chat(tmp_path: Path):
     Store(project.state).add(_task(tmp_path, "t1", "Make x two."), ok)
     Store(project.state).add(_task(tmp_path, "t2", "Add y."), ok)
     HeldoutStore(project.state).add(_task(tmp_path, "h1", f"{SECRET} fix the parser"), ok)
-    save_attempt(project.state, Attempt(task_id="t1", model="teacher:claude", passed=True, seconds=10, tokens_out=500,
-                                        patch=PATCH), 0)
-    save_attempt(project.state, Attempt(task_id="t1", model="base:Qwen/Q", passed=False, seconds=20, tokens_out=900), 1)
     s = project.store.create("session", {"title": "train", "metadata": {"run_id": "r1"}})
+    save_attempt(project.state, Attempt(task_id="t1", model="teacher:claude", passed=True, seconds=10, tokens_out=500,
+                                        patch=PATCH, session_id=s["id"]), 0)
+    save_attempt(project.state, Attempt(task_id="t1", model="base:Qwen/Q", passed=False, seconds=20, tokens_out=900,
+                                        session_id=s["id"]), 1)
     drafts = project.state / "data" / "drafts" / "r1"
     drafts.mkdir(parents=True)
     rows = [{"messages": [{"role": "system", "content": "sys"}, {"role": "user", "content": "Fix the bug"},
@@ -96,3 +97,32 @@ def test_runs_show_what_each_job_ran_on(chat):
     [r] = views.runs(project, sid)
     assert r["provider"] == "modal" and r["gpu"] == ["H200", "H100"] and r["usd_per_hour"] > 0
     assert r["cost_source"] == "estimate"
+
+
+def test_a_new_chat_shows_nothing_of_other_chats(chat):
+    """A chat's Data and Metrics tabs start empty: another chat's attempts, scores and data stay out."""
+    from opentrain.evaluator import Evaluator  # noqa: F401 - imported for the scores path below
+    from opentrain.progress import working_for
+
+    project, sid = chat
+    fresh = project.store.create("session", {"title": "new chat"})["id"]
+    d = views.data(project, fresh)
+    assert d["chat"] == {"started": False}
+    assert all(t["models"] == {} for t in d["tasks"]["items"])
+    m = views.metrics(project, fresh)
+    assert m == {"scores": [], "attempts": []}
+    # the chat that made the attempts sees them, and has started on data (it has a training set)
+    assert views.data(project, sid)["chat"]["started"]
+    assert {a["model"] for a in views.metrics(project, sid)["attempts"]} == {"teacher:claude", "base:Qwen/Q"}
+    # an attempt saved inside a job carries that job's chat
+    with working_for(fresh):
+        save_attempt(project.state, Attempt(task_id="t2", model="base:Qwen/Q", passed=True, seconds=5), 0)
+    assert [a["model"] for a in views.metrics(project, fresh)["attempts"]] == ["base:Qwen/Q"]
+    assert views.metrics(project, sid)["attempts"][0]["tasks"] == 1  # still only its own
+
+
+def test_a_chat_starts_on_data_with_its_first_data_job(chat):
+    project, _ = chat
+    fresh = project.store.create("session", {"title": "new chat"})["id"]
+    project.store.create("job", {"session_id": fresh, "kind": "import", "title": "import traces", "state": "succeeded"})
+    assert views.data(project, fresh)["chat"]["started"]

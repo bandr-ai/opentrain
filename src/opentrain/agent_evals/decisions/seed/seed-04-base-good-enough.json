@@ -1,0 +1,69 @@
+{
+ "id": "seed-04-base-good-enough",
+ "kind": "job_ended",
+ "source": "seed",
+ "facts": {
+  "spent_usd": 0.38,
+  "plan_approved": true,
+  "has_eval_result": true,
+  "has_base_score": true,
+  "question_needed": false,
+  "packs": [
+   "data",
+   "train"
+  ]
+ },
+ "messages": [
+  {
+   "role": "user",
+   "content": [
+    {
+     "type": "text",
+     "text": "Is it worth training a model to tag product reviews positive/negative? Budget $20."
+    }
+   ]
+  },
+  {
+   "role": "assistant",
+   "content": [
+    {
+     "type": "text",
+     "text": "Plan approved: base score first, train only if it falls short of 95%."
+    },
+    {
+     "type": "tool_call",
+     "id": "cdataset_eval0",
+     "name": "dataset_eval",
+     "input": {
+      "name": "reviews",
+      "model": "base"
+     }
+    }
+   ]
+  },
+  {
+   "role": "tool",
+   "content": [
+    {
+     "type": "tool_result",
+     "id": "cdataset_eval0",
+     "output": "Started job job_5 (eval).",
+     "is_error": false
+    }
+   ]
+  },
+  {
+   "role": "user",
+   "content": [
+    {
+     "type": "text",
+     "text": "<system-reminder>\nJob job_5 (eval: Score base Qwen3.5-4B on reviews) succeeded.\nbase: 96.8% on 500 held-out rows (95% interval 95.0-98.1). 16 wrong, 11 of them sarcasm.\nCost: $0.38\n</system-reminder>"
+    }
+   ]
+  }
+ ],
+ "recorded": {
+  "text": "",
+  "tool_calls": []
+ }
+}

@@ -1,16 +1,17 @@
-"""The ``.opentrain/`` state folder that sits beside the Trainfile.
+"""A project's state folder: ``~/.opentrain/projects/<name>-<hash>/`` (home.py, docs/STORAGE.md).
 
-    .opentrain/
-      sessions/index.jsonl   one summary per imported session (counts and paths, no content)
-      bench/                 v0.1 bench results, one JSON per run plus report.md
-      tasks/                 the task store; train.json lists the training split
-      heldout/               held-out task ids. Only the evaluator reads this.
-      runs/                  the run record (append-only)
-      models/                the model registry
+    <state>/
+      opentrain.db           chats, messages, jobs, plans: the event log (core/store.py)
+      tasks/                 the training tasks
+      heldout/               the sealed tasks (0700). Only the evaluator process reads them.
+      attempts/              every sampled attempt, verified
+      data/                  training sets, frozen per job
+      traces/                imported coding-agent logs, scrubbed
+      artifacts/             the pages the agent makes
+      jobs/ runs/ models/    trainer jobs, the run record (append-only), the model registry
 
-The held-out folder is made private to the owner here. That is not a wall against a trainer
-process running as the same user; the plan's answer to that (a separate account or container
-for the evaluator) arrives with the evaluator in v0.2.
+The held-out folder is private to the owner. Against the agent's own shell the wall is the sandbox
+(core/sandbox.py), which denies every path under heldout/ and opentrain.db.
 """
 
 from __future__ import annotations
@@ -22,12 +23,18 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-LAYOUT = ("sessions", "bench", "tasks", "heldout", "runs", "models")
+LAYOUT = ("tasks", "heldout", "runs", "models")
 
 
 def state_dir(root: str | Path | None = None) -> Path:
+    """The state folder of the project ``root`` (default: here) belongs to, in the OpenTrain home. A path
+    that already names a state folder (``.../.opentrain``, or one under the home) is used as it is."""
+    from .home import project_state, projects_dir
+
     base = Path(root) if root else Path.cwd()
-    return base / ".opentrain" if base.name != ".opentrain" else base
+    if base.name == ".opentrain" or base.resolve().parent == projects_dir().resolve():
+        return base
+    return project_state(base)
 
 
 def ensure(root: str | Path | None = None) -> Path:

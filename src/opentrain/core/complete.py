@@ -154,7 +154,10 @@ def _openai(ep, label: str, messages, max_tokens, timeout, t0, host: tuple[str, 
         t0 = time.time()  # the answer's time, not the cold start's
         if "qwen3" in host[1].lower() and "instruct" not in host[1].lower():
             body["chat_template_kwargs"] = {"enable_thinking": bool(thinking)}
-    req = urllib.request.Request(f"{ep.base_url}/chat/completions", data=json.dumps(body).encode(), headers=headers)
+    from .. import USER_AGENT
+
+    req = urllib.request.Request(f"{ep.base_url}/chat/completions", data=json.dumps(body).encode(),
+                                 headers={"User-Agent": USER_AGENT, **headers})
     cost_of = None
     try:
         if host:

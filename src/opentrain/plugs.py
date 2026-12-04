@@ -153,6 +153,12 @@ class Step:
     seconds: float = 0.0
 
 
+UNGRADED_ENDS = ("model_error", "crashed", "environment")
+"""How an attempt can end without saying anything about the model: the endpoint refused or dropped it, the
+runner crashed, or the task's box never came up. Such an attempt is ungraded: it is left out of pass rates,
+training data and rewards, and reported on its own. Never a 0."""
+
+
 @dataclass
 class Attempt:
     task_id: str
@@ -177,10 +183,17 @@ class Attempt:
     model_error, crashed. Shown in the job log and to the agent, so a failure says what kind it is."""
     settings: dict[str, Any] = field(default_factory=dict)
     """The inference settings the attempt ran with (max tokens per turn, temperature, request extras)."""
+    session_id: str = ""
+    """The chat whose job made this attempt, so that chat's tabs show it (empty for older attempts)."""
 
     @property
     def steps(self) -> int:
         return sum(1 for m in self.messages if m.get("role") == "assistant")
+
+    @property
+    def graded(self) -> bool:
+        """False when the attempt ended for a reason that is not the model's (see ``UNGRADED_ENDS``)."""
+        return self.end_reason not in UNGRADED_ENDS
 
 
 @runtime_checkable

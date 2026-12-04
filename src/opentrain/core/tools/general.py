@@ -29,7 +29,7 @@ async def _shell(ctx: ToolContext, command: str, timeout: float = 120, descripti
     cwd = resolve(ctx.project, workdir) if workdir else ctx.project.directory
     if not cwd.is_dir():
         raise ToolError(f"no such directory: {workdir}")
-    if any(f"{ctx.project.state.name}/{s}" in command for s in ("heldout", "opentrain.db")):
+    if any(f"{d}/{s}" in command for d in (ctx.project.state.name, ".opentrain") for s in ("heldout", "opentrain.db")):
         raise ToolError("held-out tasks and the run record are sealed; use the train tools")
     timeout = max(1.0, min(float(timeout), 3600.0))
     from ..sandbox import wrap
@@ -297,9 +297,19 @@ async def _question(ctx: ToolContext, questions: list[dict[str, Any]]) -> ToolRe
 
 def _skill(ctx: ToolContext, name: str) -> ToolResult:
     from ..skills import Skills
+    from . import PACKS, add_packs
 
     sk = Skills(ctx.project.directory).get(name)
-    return ToolResult(f"# Skill {sk.name}\n(from {sk.path})\n\n{sk.body}", title=sk.name)
+    note = ""
+    if sk.tools and ctx.session_id:
+        new = add_packs(ctx.project, ctx.session_id, sk.tools)
+        if new:
+            names = sorted(n for p in new for n in PACKS[p])
+            note = f"\n\nTools now available ({', '.join(new)}): {', '.join(names)}."
+    refs = sorted((Path(sk.path).parent / "references").glob("*.md"))
+    if refs:  # reference files beside the SKILL.md: read on demand, by these paths
+        note += "\n\nReference files (read when the skill says): " + ", ".join(str(r) for r in refs) + "."
+    return ToolResult(f"# Skill {sk.name}\n(from {sk.path})\n\n{sk.body}{note}", title=sk.name)
 
 
 async def _subagent(ctx: ToolContext, agent: str, prompt: str, description: str = "",
@@ -309,7 +319,7 @@ async def _subagent(ctx: ToolContext, agent: str, prompt: str, description: str 
     if a is None or not a.subagent:
         names = ", ".join(x.name for x in agents.subagents())
         raise ToolError(f"no subagent {agent!r}; available: {names}")
-    if ctx.agent.name in ("data", "monitor") or ctx.project.session(ctx.session_id).get("parent_id"):
+    if not getattr(ctx.agent, "primary", True) or ctx.project.session(ctx.session_id).get("parent_id"):
         raise ToolError("subagents cannot start subagents")
     runner = ctx.project.services["runner"]
     parent = ctx.project.session(ctx.session_id)
@@ -438,10 +448,13 @@ def tools() -> list[Tool]:
                                                           "ship"]},
                      "dataset": {"type": "string"}}, ["title"]),
              propose_tool, title=lambda a: a["title"]),
-        Tool("skill", "Load a playbook (skill) by name, e.g. goal/coding, goal/efficient, data/diagnose, "
-             "data/tasks, data/find, train/env. Read it before running that playbook.",
+        Tool("skill", "Load a playbook (skill) by name, e.g. goal/coding, data/mine, data/find, data/tasks, "
+             "train/post-train (the method for any training run; its reference files sit beside its SKILL.md) or "
+             "research/after-failure, and read it before running that playbook: loading it also brings the tools it "
+             "needs (coding, training, data or research tools are not visible until a skill brings them).",
              schema({"name": {"type": "string"}}, ["name"]), _skill, title=lambda a: a["name"]),
-        Tool("subagent", "Hand a self-contained job to a subagent (data: mine and repair tasks; monitor: watch jobs). "
+        Tool("subagent", "Hand a self-contained job to a subagent (data: mine and repair tasks; monitor: watch jobs; "
+             "research: recipes from papers, best started with research_recipes, which writes its brief). "
              "It runs in its own session and returns its final report. Pass session_id to follow up.",
              schema({"agent": {"type": "string"}, "prompt": {"type": "string"}, "description": {"type": "string"},
                      "session_id": {"type": "string"}}, ["agent", "prompt"]),

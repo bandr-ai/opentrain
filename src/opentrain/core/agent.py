@@ -1,6 +1,6 @@
 """Agents: who the engine is in a session — instructions, model, step limit, permissions.
 
-Built-ins ship as Markdown in ``opentrain/agents/`` (train, plan, data, monitor, evaluator), and
+Built-ins ship as Markdown in ``opentrain/agents/`` (train, data, monitor, outside), and
 users add or override agents the same way, in ``~/.config/opentrain/agents/*.md`` and
 ``<project>/.opentrain/agents/*.md``, or under ``agents`` in ``opentrain.jsonc``. Later sources
 override earlier ones field by field; ``disabled: true`` removes an agent.
@@ -266,7 +266,7 @@ class Agents:
 
     def list(self) -> list[Agent]:
         self._fresh()
-        order = {"train": 0, "data": 2, "monitor": 3, "evaluator": 9}
+        order = {"train": 0, "data": 2, "monitor": 3}
         return sorted(self.agents.values(), key=lambda a: (order.get(a.name, 5), a.name))
 
     def primaries(self) -> list[Agent]:

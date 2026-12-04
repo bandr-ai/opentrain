@@ -5,6 +5,7 @@ import time
 import pytest
 
 from opentrain.core.providers.scripted import ScriptedProvider
+from opentrain.state import state_dir
 
 
 @pytest.fixture(autouse=True)
@@ -74,10 +75,12 @@ def test_glob_grep_todo_skill(live):
                                                  {"content": "train", "status": "pending"}]})
     assert t["title"] == "1 to do"
     assert live.client(live.proj).get(f"/api/session/{sid}/todo")[1]["content"] == "train"
-    t, _ = call(live, "g4", "skill", {"name": "goal/speed"})
-    assert t["state"] == "completed" and "goal/speed" in t["output"]
+    t, _ = call(live, "g4", "skill", {"name": "goal/coding"})
+    assert t["state"] == "completed" and "goal/coding" in t["output"]
+    t, _ = call(live, "g5", "skill", {"name": "train/post-train"})
+    assert "Reference files" in t["output"] and "post-train/references/debug.md" in t["output"]
     names = [s["name"] for s in live.client(live.proj).get("/api/skill")]
-    assert "data/shortest" in names and "train/sft" in names
+    assert "data/mine" in names and "train/post-train" in names
 
 
 def test_question_waits_for_the_user(live):
@@ -131,7 +134,7 @@ def test_status_init_and_versions(live):
 
 
 def test_task_show_refuses_heldout(live):
-    held = live.proj / ".opentrain" / "heldout" / "secret-task"
+    held = state_dir(live.proj) / "heldout" / "secret-task"
     held.mkdir(parents=True)
     (held / "task.toml").write_text("")
     t, _ = call(live, "ts1", "task_show", {"task_id": "secret-task"})

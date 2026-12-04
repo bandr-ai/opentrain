@@ -6,20 +6,17 @@ so the controls are exercised for what they are: running tests against known ans
 
 from __future__ import annotations
 
-import argparse
 import json
 import shlex
 import sys
 from datetime import timedelta
 
 import pytest
-from conftest import T0, git
+from conftest import T0, git, load_session
 
 from opentrain import certify, mine
 from opentrain.bench import yield_
-from opentrain.commands import data as data_cmd
 from opentrain.export import export
-from opentrain.sessions.claude_code import load_session
 from opentrain.tasks import Controls, HeldoutStore, Store, read_task, split_store
 from opentrain.workspace import Verdict
 
@@ -261,27 +258,23 @@ def test_export_leaves_heldout_out_by_default(tmp_path, writer, repo):
         export(state, stranger)
 
 
-def test_cli_mine_then_task_commands(tmp_path, writer, repo, capsys):
+def test_the_mining_step_builds_verified_tasks_and_seals_part_of_them(tmp_path, writer, repo, monkeypatch):
+    from opentrain import runners, trainfile
+    from opentrain.record import RunRecord
+    from opentrain.state import ensure
+    from opentrain.traces.readers import claude_code
+
+    monkeypatch.setattr(claude_code, "roots", lambda: [tmp_path / "logs"])
+
     _bugfix(repo)
     _session(writer, tmp_path, repo, files=("app.py", "util.py"))
-    parser = argparse.ArgumentParser(prog="opentrain")
-    data_cmd.register(parser.add_subparsers(dest="cmd", required=True))
-    state = str(tmp_path / "state")
-
-    def run(*argv):
-        args = parser.parse_args(list(argv))
-        return args.fn(args)
-
-    assert run("mine", "--sessions", str(tmp_path / "logs"), "--state", state, "--repos", str(repo.parent)) == 0
-    out = capsys.readouterr().out
-    assert "1 verified tasks, 1 held out for the evaluator" in out  # one task: the split holds it out
-    assert run("task", "ls", "--state", state) == 0
-    assert "1 held out" in capsys.readouterr().out
-    held = HeldoutStore(tmp_path / "state" / ".opentrain").ids()[0]
-    assert run("task", "show", held, "--state", state) == 1
-    assert "held out" in capsys.readouterr().err
-    assert run("lint", "--state", state) == 0
-    assert run("export", str(tmp_path / "out"), "--state", state) == 0
+    state = ensure(tmp_path / "state")
+    run = RunRecord(state).open("test", {})
+    lines: list[str] = []
+    out = runners.mine_step(state, trainfile.parse("heldout  40%"), run, lines.append, sources=["claude-code"])
+    assert out["report"]["accepted"] == 1 and len(out["heldout"]) == 1  # one task: the split holds it out
+    assert any("1 verified tasks, 1 held out" in x for x in lines)
+    export(state, tmp_path / "out")
 
 
 def test_subshell_cd_is_kept_in_the_command():
@@ -291,9 +284,163 @@ def test_subshell_cd_is_kept_in_the_command():
     assert normalize_command("pnpm test", "/r/web", ["/r"]) == "cd web && pnpm test"
 
 
-def test_instruction_takes_every_prompt_in_order():
+def test_instruction_takes_only_the_prompts_before_the_work_began():
     from opentrain.mine import compose_instruction
 
-    text, src = compose_instruction(["look into the parser", "it should accept tabs", "and add a test"], "x")
-    assert src == "3 prompts" and text.index("parser") < text.index("tabs") < text.index("add a test")
+    asks = ["look into the parser", "it should accept tabs", "no, the bug is in split_line: use \\s+"]
+    text, src = compose_instruction(asks, "x", before_work=2)
+    assert src == "2 prompts before the work began" and text.index("parser") < text.index("tabs")
+    assert "split_line" not in text  # a correction made after the work began can carry the answer
+    assert compose_instruction(asks, "x") == ("look into the parser", "first prompt")  # unknown: the first only
     assert compose_instruction(["only one"], "only one") == ("only one", "first prompt")
+
+
+def test_prompts_before_work_counts_until_the_first_file_change():
+    from datetime import UTC, datetime
+
+    from opentrain.sessions.from_traces import from_trace, prompts_before_work
+    from opentrain.traces import Step, ToolUse, Trace
+
+    at = datetime(2026, 12, 4, tzinfo=UTC)
+    edit = ToolUse("1", "Edit", "edit", {"file_path": "/r/a.py", "old_string": "x", "new_string": "y"})
+    tr = Trace("t", "claude-code", "/p", "/r", at, at, steps=[
+        Step("user", "look into the parser", at=at), Step("user", "it should accept tabs", at=at),
+        Step("agent", "reading", tools=[ToolUse("0", "Read", "read", {"file_path": "/r/a.py"})], at=at),
+        Step("agent", "fixing", tools=[edit], at=at), Step("user", "no, the bug is in split_line", at=at)])
+    assert prompts_before_work(tr) == 2
+    assert from_trace(tr).extra["prompts_before_work"] == 2
+
+
+# ---------------------------------------------------------------- every agent's sessions, not only Claude Code's
+
+_AGENT_ENV = [
+    "CLAUDE_CONFIG_DIR", "CODEX_HOME", "GEMINI_CLI_HOME", "XDG_DATA_HOME", "XDG_CONFIG_HOME", "OPENCODE_DIR",
+    "PI_CODING_AGENT_DIR", "PI_CODING_AGENT_SESSION_DIR", "CLINE_DIR", "COPILOT_HOME", "CURSOR_CONFIG_DIR",
+    "AIDER_CHAT_HISTORY_FILE",
+]  # fmt: skip
+
+
+@pytest.fixture
+def agent_home(tmp_path, monkeypatch):
+    """An empty home, so the readers find only the logs a test writes."""
+    h = tmp_path / "home"
+    h.mkdir()
+    monkeypatch.setenv("HOME", str(h))
+    for var in _AGENT_ENV:
+        monkeypatch.delenv(var, raising=False)
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(h / ".config"))
+    return h
+
+
+def _patch(rel: str, old: str, new: str) -> str:
+    return f"*** Begin Patch\n*** Update File: {rel}\n@@\n-{old}\n+{new}\n*** End Patch"
+
+
+def test_codex_session_becomes_an_accepted_task(tmp_path, repo, agent_home):
+    """A Codex rollout (relative apply_patch paths, a shell run with its own workdir) is found by the
+    mining step with no source named, judged and built into a task like a Claude Code session."""
+    from conftest import at
+
+    from opentrain import runners, trainfile
+    from opentrain.record import RunRecord
+    from opentrain.state import ensure
+
+    _bugfix(repo)
+
+    def ri(t, payload):
+        return {"timestamp": at(t), "type": "response_item", "payload": payload}
+
+    def call(t, cid, name, args):
+        return ri(t, {"type": "function_call", "name": name, "call_id": cid, "arguments": json.dumps(args)})
+
+    def out(t, cid, text):
+        return ri(t, {"type": "function_call_output", "call_id": cid, "output": text})
+
+    records = [
+        {"timestamp": at(0), "type": "session_meta",
+         "payload": {"id": "0199c0de-codex", "cwd": str(repo), "git": {"branch": "main"}}},
+        {"timestamp": at(0), "type": "turn_context", "payload": {"cwd": str(repo), "model": "gpt-5-codex"}},
+        ri(1, {"type": "message", "role": "user", "content": [{"type": "input_text", "text": "make f return 2"}]}),
+        call(5, "p1", "apply_patch", {"input": _patch("app.py", "    return 1", "    return 2")}),
+        out(6, "p1", "Success. Updated the following files:\nM app.py"),
+        call(7, "p2", "apply_patch", {"input": _patch("util.py", "", "def g():")}),
+        out(8, "p2", "Success."),
+        call(20, "t", "exec_command", {"cmd": PYTEST, "workdir": str(repo)}),
+        out(25, "t", "Process exited with code 0\nOutput:\n3 passed"),
+        ri(30, {"type": "message", "role": "assistant", "content": [{"type": "output_text", "text": "done"}]}),
+    ]  # fmt: skip
+    log = agent_home / ".codex" / "sessions" / "2026" / "11" / "01" / "rollout-2026-11-01T10-00-00-codex.jsonl"
+    log.parent.mkdir(parents=True)
+    log.write_text("".join(json.dumps(r) + "\n" for r in records))
+
+    state = ensure(tmp_path / "state")
+    run = RunRecord(state).open("test", {})
+    lines: list[str] = []
+    result = runners.mine_step(state, trainfile.parse("heldout  40%"), run, lines.append)
+    assert any("1 codex" in x for x in lines), lines
+    row = result["report"]["rows"][0]
+    assert row["outcome"] == "accepted", row
+    assert result["heldout"] == [row["task_id"]]  # the one task is the newest: sealed
+    folder = HeldoutStore(state).folder(row["task_id"])
+    assert (folder / "instruction.md").read_text().strip() == "make f return 2"
+
+
+def test_opencode_session_becomes_an_accepted_task(tmp_path, repo, agent_home):
+    """An opencode session in its SQLite store: folder from the project, tools with their own times."""
+    import sqlite3
+
+    from opentrain.sessions.from_traces import load_all
+
+    _bugfix(repo)
+    ms = lambda s: int((T0 + timedelta(seconds=s)).timestamp() * 1000)  # noqa: E731
+    root = agent_home / ".local" / "share" / "opencode"
+    root.mkdir(parents=True)
+    con = sqlite3.connect(root / "opencode.db")
+    con.executescript("""
+        create table project (id text primary key, worktree text);
+        create table session (id text primary key, project_id text, title text, time_created int, time_updated int);
+        create table message (id text primary key, session_id text, time_created int, time_updated int, data text);
+        create table part (id text primary key, message_id text, session_id text, time_created int, data text);
+    """)
+    con.execute("insert into project values ('p1', ?)", (str(repo),))
+    con.execute("insert into session values ('ses1', 'p1', 'fix f', ?, ?)", (ms(0), ms(30)))
+    for mid, t, data in (("m1", 0, {"role": "user"}), ("m2", 2, {"role": "assistant", "modelID": "glm-x"})):
+        data["time"] = {"created": ms(t)}
+        con.execute("insert into message values (?, 'ses1', ?, ?, ?)", (mid, ms(t), ms(t), json.dumps(data)))
+
+    def tool(cid, name, inp, output, start, end, meta=None):
+        return {"type": "tool", "tool": name, "callID": cid,
+                "state": {"status": "completed", "input": inp, "output": output, "metadata": meta or {},
+                          "time": {"start": ms(start), "end": ms(end)}}}
+
+    parts = [
+        ("a", "m1", {"type": "text", "text": "make f return 2"}),
+        ("b", "m2", tool("e1", "edit", {"filePath": f"{repo}/app.py", "oldString": "1", "newString": "2"}, "", 5, 6)),
+        ("c", "m2", tool("e2", "write", {"filePath": f"{repo}/util.py", "content": "def g():\n"}, "", 7, 8)),
+        ("d", "m2", tool("t", "bash", {"command": PYTEST}, "3 passed", 20, 25, {"exit": 0})),
+        ("e", "m2", {"type": "text", "text": "done"}),
+    ]  # fmt: skip
+    for i, (pid, mid, data) in enumerate(parts):
+        con.execute("insert into part values (?, ?, 'ses1', ?, ?)", (pid, mid, i, json.dumps(data)))
+    con.commit()
+    con.close()
+
+    sessions, _ = load_all(["opencode"])
+    assert [s.agent for s in sessions] == ["opencode"]
+    s = sessions[0]
+    assert s.cwd == str(repo) and s.prompts == ["make f return 2"]
+    assert s.files_edited == [f"{repo}/app.py", f"{repo}/util.py"]
+    assert [t.outcome for t in s.test_runs] == ["pass"]
+    v = yield_.judge(s, yield_.known_repos(sessions, []))
+    assert v.verified, v.row()
+    row = mine.mine_all([v], _state(tmp_path))["rows"][0]
+    assert row["outcome"] == "accepted", row
+
+
+def test_opentrain_own_runs_are_not_mined(tmp_path, writer, agent_home):
+    from opentrain.sessions.from_traces import load_all
+
+    w = writer("/r").prompt(0, "You are grading one answer. ...").say(1, "8/10")
+    w.write(agent_home / ".claude" / "projects" / "p" / "own.jsonl")
+    sessions, skipped = load_all(["claude-code"])
+    assert sessions == [] and [why for _, why in skipped] == ["OpenTrain's own run"]

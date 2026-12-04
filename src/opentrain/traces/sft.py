@@ -15,13 +15,12 @@ them, and timing is dropped, so the example is what the model will see when it i
 
 from __future__ import annotations
 
-import json
 import os
 import re
 import shlex
 from typing import Any
 
-from ..runtime.direct import SYSTEM_PROMPT, TOOLS, clip
+from ..runtime.direct import clip
 from . import Step, ToolUse, Trace
 
 Example = dict[str, Any]
@@ -273,10 +272,27 @@ def requests(trace: Trace) -> list[tuple[str, list[Step]]]:
     return out
 
 
-def example(prompt: str, steps: list[Step], cwd: str | None) -> Example:
-    """One request as a chat example in the runtime's format, or ``Skip`` with the reason."""
-    msgs: list[dict[str, Any]] = [{"role": "system", "content": SYSTEM_PROMPT},
-                                  {"role": "user", "content": _home(prompt)}]
+def _canonical(name: str, args: dict[str, Any], result: str) -> tuple[str, dict[str, Any], str, int | None]:
+    """A runtime-format call back to its kind (shell, read, write, edit), output and exit code."""
+    if name == "bash":
+        m = re.match(r"exit code (-?\d+)\n", result)
+        return "shell", {"command": args["command"]}, result[m.end():] if m else result, int(m.group(1)) if m else None
+    if name == "read_file":
+        return "read", args, result, None
+    if name == "write_file":
+        return "write", {"path": args["path"], "content": args["content"]}, result, None
+    if name == "edit_file":
+        return "edit", {"path": args["path"], "old": args["old_string"], "new": args["new_string"]}, result, None
+    raise Skip(f"uses {name}, which the trained model will not have")
+
+
+def example(prompt: str, steps: list[Step], cwd: str | None, scaffold: str | None = None) -> Example:
+    """One request as a chat example in the format of the agent the model will run in (pi by default:
+    ``opentrain.scaffolds``), or ``Skip`` with the reason."""
+    from ..scaffolds import get
+
+    sc = get(scaffold) if scaffold else get()
+    msgs: list[dict[str, Any]] = [{"role": "system", "content": sc.system()}, sc.user(_home(prompt))]
     n = 0
     last_text = ""
     for s in steps:
@@ -289,11 +305,12 @@ def example(prompt: str, steps: list[Step], cwd: str | None) -> Example:
             if BOOKKEEPING.match(t.name):
                 continue
             for name, args, result in translate(t, cwd):
+                kind, cargs, out, code = _canonical(name, args, result)
+                tool, targs = sc.call(kind, cargs)
+                cid = f"call_{n}" if sc.name == "pi" else f"call_{n + 1}"
                 n += 1
-                cid = f"call_{n}"
-                calls.append({"id": cid, "type": "function",
-                              "function": {"name": name, "arguments": json.dumps(args, ensure_ascii=False)}})
-                results.append({"role": "tool", "tool_call_id": cid, "content": result})
+                calls.append({"id": cid, "type": "function", "function": {"name": tool, "arguments": sc.arguments(targs)}})
+                results.append({"role": "tool", "tool_call_id": cid, "content": sc.result(kind, targs, out, code)})
         if not calls:
             if s.text.strip():
                 last_text = s.text.strip()
@@ -303,13 +320,79 @@ def example(prompt: str, steps: list[Step], cwd: str | None) -> Example:
     if n == 0:
         raise Skip("a reply with no tool use (a question or a chat)")
     summary = _home((last_text.splitlines() or ["done"])[0][:200])
-    msgs.append({"role": "assistant", "content": "", "tool_calls": [{"id": f"call_{n + 1}", "type": "function",
-                 "function": {"name": "finish", "arguments": json.dumps({"summary": summary})}}]})
-    return {"messages": msgs, "tools": TOOLS}
+    msgs.append(sc.finish(summary if sc.name != "pi" else _home(last_text[:2000]) or "Done.", n + 1))
+    return {"messages": msgs, "tools": sc.tools, "scaffold": sc.name}
 
 
-def examples(trace: Trace, *, edits_only: bool = True) -> tuple[list[Example], list[dict[str, str]]]:
-    """Every usable request of a trace as an example, and why each other one was left out."""
+def request_info(trace: Trace) -> list[dict[str, Any]]:
+    """For each request (in ``requests`` order): when the person asked, and their next message (the reply
+    to the agent's work, clipped; empty when the session ended there)."""
+    from .signals import INTERRUPTED
+
+    texts: list[tuple[str, Any]] = [(s.text.strip(), s.at) for s in trace.steps if s.source == "user" and s.text.strip()]
+    out: list[dict[str, Any]] = []
+    for i, (text, at) in enumerate(texts):
+        if INTERRUPTED.search(text):
+            continue
+        nxt = next((t for t, _ in texts[i + 1:] if not INTERRUPTED.search(t)), "")
+        out.append({"at": at.isoformat() if at else "", "next": _home(nxt[:800])})
+    return out
+
+
+def _added(steps: list[Step]) -> set[str]:
+    """The meaningful lines a request's edits added (to tell whether a later edit builds on them)."""
+    out: set[str] = set()
+    for s in steps:
+        for t in s.tools:
+            if t.kind == "edit":
+                new = str(t.args.get("new") or "")
+                old = {x.strip() for x in str(t.args.get("old") or "").splitlines()}
+                out.update(x.strip() for x in new.splitlines() if len(x.strip()) >= 8 and x.strip() not in old)
+            elif t.kind == "write":
+                out.update(x.strip() for x in str(t.args.get("content") or "").splitlines() if len(x.strip()) >= 8)
+            elif t.kind == "patch":
+                out.update(x[1:].strip() for x in str(t.args.get("patch") or "").splitlines()
+                           if x.startswith("+") and not x.startswith("+++") and len(x[1:].strip()) >= 8)
+    return out
+
+
+def _relies_on(steps: list[Step], lines: set[str]) -> bool:
+    """Does any edit in ``steps`` replace text that ``lines`` (another request's additions) put there?"""
+    if not lines:
+        return False
+    for s in steps:
+        for t in s.tools:
+            olds: list[str] = []
+            if t.kind == "edit":
+                olds = str(t.args.get("old") or "").splitlines()
+            elif t.kind == "patch":
+                olds = [x[1:] for x in str(t.args.get("patch") or "").splitlines() if x.startswith("-") and not x.startswith("---")]
+            if any(x.strip() in lines for x in olds):
+                return True
+    return False
+
+
+def repair(trace: Trace, reqs: list[tuple[str, list[Step]]], ends: list[dict[str, Any]], i: int, root: str | None,
+           scaffold: str | None = None) -> Example:
+    """Request ``i`` got a correction and request ``i + 1`` then did it right: one example of the original
+    request with the path that worked, the wrong turn and the correction cut out. ``Skip`` when that would
+    not be a faithful example (the fix rewrites what the wrong turn added, or the fix did not end well)."""
+    if i + 1 >= len(reqs) or i + 1 >= len(ends):
+        raise Skip("no follow-up request")
+    if not (ends[i].get("pushback") and not ends[i].get("interrupted")):
+        raise Skip("not corrected")
+    fix = ends[i + 1]
+    if not fix.get("ended_well"):
+        raise Skip("the follow-up did not end well either")
+    if _relies_on(reqs[i + 1][1], _added(reqs[i][1])):
+        raise Skip("the fix edits what the wrong turn added, so it would not apply to the original code")
+    return example(reqs[i][0], reqs[i + 1][1], root, scaffold)
+
+
+def examples(trace: Trace, *, edits_only: bool = True, scaffold: str | None = None
+             ) -> tuple[list[Example], list[dict[str, str]]]:
+    """Every usable request of a trace as an example, and why each other one was left out. A request the
+    person corrected, whose follow-up then got it right, also gives a repaired example (``meta.repaired``)."""
     good: list[Example] = []
     skipped: list[dict[str, str]] = []
     from . import changes_files
@@ -317,17 +400,32 @@ def examples(trace: Trace, *, edits_only: bool = True) -> tuple[list[Example], l
 
     root = work_root(trace) or trace.cwd
     ends = outcomes(trace)
-    for i, (prompt, steps) in enumerate(requests(trace)):
+    reqs = requests(trace)
+    info = request_info(trace)
+    for i, (prompt, steps) in enumerate(reqs):
         where = {"trace": trace.trace_id, "agent": trace.agent, "request": str(i)}
+        at = info[i] if i < len(info) else {}
+        common = {"cwd": root or "", "at": trace.started_at.isoformat() if trace.started_at else "",
+                  "request_at": at.get("at") or "", "next_prompt": at.get("next") or ""}
         if edits_only and not any(changes_files(t) for s in steps for t in s.tools):
             skipped.append({**where, "reason": "changed no code"})
-            continue
-        try:
-            ex = example(prompt, steps, root)
-        except Skip as exc:
-            skipped.append({**where, "reason": str(exc)})
-            continue
-        ex["meta"] = {**where, "cwd": root or "", "at": trace.started_at.isoformat() if trace.started_at else "",
-                      "outcome": ends[i] if i < len(ends) else {}}
-        good.append(ex)
+        else:
+            try:
+                ex = example(prompt, steps, root, scaffold)
+            except Skip as exc:
+                skipped.append({**where, "reason": str(exc)})
+            else:
+                ex["meta"] = {**where, **common, "outcome": ends[i] if i < len(ends) else {}}
+                good.append(ex)
+        if i < len(ends) and ends[i].get("pushback") and any(changes_files(t) for s in steps for t in s.tools):
+            try:
+                ex = repair(trace, reqs, ends, i, root, scaffold)
+            except Skip as exc:
+                skipped.append({**where, "reason": f"repair: {exc}"})
+                continue
+            nxt = info[i + 1] if i + 1 < len(info) else {}
+            ex["meta"] = {**where, **common, "next_prompt": nxt.get("next") or "",
+                          "outcome": {**ends[i + 1], "pushback": False},
+                          "repaired": {"fix_request": i + 1, "correction": _home((at.get("next") or "")[:300])}}
+            good.append(ex)
     return good, skipped

@@ -143,4 +143,5 @@ def test_compaction_keeps_recent_messages(live):
     assert hist[0]["content"][0]["text"].startswith("Summary of the conversation so far")
     assert "SUMMARY" in hist[0]["content"][0]["text"]
     assert hist[-1]["content"][0]["text"].strip() == "e"
-    assert len(hist) <= runner_mod.KEEP_RECENT + 2
+    assert len(hist) <= runner_mod.KEEP_RECENT + 3  # the summary, the person's first message, the recent ones
+    assert hist[1]["content"][0]["text"] == "msg 0"  # the first message is kept word for word

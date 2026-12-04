@@ -1,6 +1,7 @@
 ---
 name: data/tasks
 description: The user brings their own data (traces, Q&A, documents, tables, tickets, logs). Decide what tasks it should become (SFT traces, QA, MCQ, extraction, labels, RL tasks) and build them in checked batches.
+tools: data
 ---
 
 # data/tasks

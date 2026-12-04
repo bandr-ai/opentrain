@@ -163,7 +163,11 @@ class DirectRunner:
     # ------------------------------------------------------------ the model call
 
     def _headers(self) -> dict[str, str]:
-        headers = {"Content-Type": "application/json"}
+        from .. import USER_AGENT
+
+        # named on every request, not only through the process-wide opener: a process that predates it, or a
+        # library that installs its own, would fall back to Python-urllib, which Cloudflare refuses (1010)
+        headers = {"Content-Type": "application/json", "User-Agent": USER_AGENT}
         key = os.environ.get(self.endpoint.api_key_env) if self.endpoint.api_key_env else None
         if key:
             headers["Authorization"] = f"Bearer {key}"
@@ -190,6 +194,10 @@ class DirectRunner:
             except urllib.error.HTTPError as exc:
                 detail = exc.read().decode(errors="replace")[:500]
                 last = f"HTTP {exc.code}: {detail}"
+                if exc.code == 403 and "1010" in detail:
+                    last += (" (the endpoint's Cloudflare edge refused this client's signature, not the key: the "
+                             "process sent Python's default User-Agent. Restart the OpenTrain server so it runs "
+                             "the current code)")
                 if exc.code not in RETRY_STATUS:
                     raise ModelError(last) from exc
                 after = exc.headers.get("Retry-After") if exc.headers else None

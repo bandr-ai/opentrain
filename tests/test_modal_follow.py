@@ -41,7 +41,7 @@ def _fake(monkeypatch, tmp_path, drop_after: int | None, final=None):
                                 train_loop=types.SimpleNamespace(remote_gen=remote_gen))
     monkeypatch.setitem(sys.modules, "modal", types.SimpleNamespace(Dict=Dict, enable_output=contextlib.nullcontext))
     monkeypatch.setattr(modal_backend, "load_app", lambda **env: mod)
-    monkeypatch.setattr(modal_backend, "stop_app", lambda a: stopped.append(a))
+    monkeypatch.setattr(modal_backend, "stop_app", lambda a: (stopped.append(a), (True, f"Modal app {a} stopped"))[1])
     monkeypatch.setattr(modal_backend.time, "sleep", lambda s: None)
     data = tmp_path / "d.jsonl"
     data.write_text('{"messages": [{"role": "user", "content": "q"}, {"role": "assistant", "content": "a"}]}\n')
@@ -77,12 +77,13 @@ def test_a_clean_run_stops_its_app(monkeypatch, tmp_path):
 def test_over_budget_a_job_ends_early_and_keeps_its_adapter(tmp_path, monkeypatch):
     """Out of budget mid-run: first ask the job to stop at its next step (adapter kept); cancel only if
     it runs on well past the limit."""
-    from opentrain import mcp, trainfile
+    from opentrain import trainfile
     from opentrain.backends import JobStatus
+    from opentrain.service import RunService
 
     state = tmp_path / ".opentrain"
     state.mkdir()
-    srv = mcp.Server(state, "trainer", None, trainfile.parse("trainer  modal\nbudget  $2 a week"))
+    srv = RunService(state, "trainer", None, trainfile.parse("trainer  modal\nbudget  $2 a week"))
     calls = []
     cost = {"usd": 1.3}
 
@@ -123,12 +124,13 @@ def test_the_trainer_stops_when_asked():
 
 
 def test_the_reason_a_job_was_stopped_reaches_the_agent(tmp_path, monkeypatch):
-    from opentrain import mcp, trainfile
+    from opentrain import trainfile
     from opentrain.backends import JobStatus
+    from opentrain.service import RunService
 
     state = tmp_path / ".opentrain"
     state.mkdir()
-    srv = mcp.Server(state, "trainer", None, trainfile.parse("trainer  modal\nbudget  $2 a week"))
+    srv = RunService(state, "trainer", None, trainfile.parse("trainer  modal\nbudget  $2 a week"))
     st = {"state": "running", "cost": 3.0}
 
     class B:

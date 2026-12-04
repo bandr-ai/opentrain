@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import argparse
 import json
 import subprocess
 import sys
@@ -27,6 +26,7 @@ from opentrain.serving import (
     make_server,
     use_version,
 )
+from opentrain.state import state_dir
 
 ROW = {
     "messages": [
@@ -169,7 +169,11 @@ def test_local_unavailable_without_torch(tmp_path, monkeypatch):
     assert local.estimate(spec(Path("x"))) == 0.0
 
 
-def test_tinker_estimate_uses_documented_price(tmp_path, data):
+def test_tinker_estimate_uses_documented_price(tmp_path, data, monkeypatch):
+    from opentrain.backends import tinker_worker
+
+    # the character count, as when the rows cannot be rendered here (rendered tokens: test_harbor_rl)
+    monkeypatch.setattr(tinker_worker, "rendered_tokens", lambda spec, rows, tokenizer=None: None)
     t = get_backend("tinker", tmp_path)
     chars = sum(len(line) for line in data.read_text().splitlines())
     est = t.estimate(spec(data, epochs=2))
@@ -453,11 +457,9 @@ def test_client_configs():
 
 
 def _run(argv, capsys):
-    from opentrain.commands import train
+    from opentrain.commands import model
 
-    p = argparse.ArgumentParser()
-    train.register(p.add_subparsers(dest="cmd", required=True))
-    args = p.parse_args(argv)
+    args = model.parser().parse_args(argv[1:] if argv[0] == "model" else argv)
     code = args.fn(args)
     return code, capsys.readouterr()
 
@@ -465,17 +467,7 @@ def _run(argv, capsys):
 def test_commands(tmp_path, data, monkeypatch, capsys):
     monkeypatch.setenv("OPENTRAIN_FAKE_BACKEND", "1")
     st = ["--state", str(tmp_path)]
-    code, out = _run(["backends", *st], capsys)
-    assert code == 0 and "fireworks" in out.out and "tinker" in out.out
-
-    state = tmp_path / ".opentrain"
-    jid = get_backend("fake", state).launch(spec(data, extra={"hold": True}))
-    code, out = _run(["job", "ps", *st], capsys)
-    assert code == 0 and jid in out.out and "running" in out.out
-    code, out = _run(["job", "cancel", jid, *st], capsys)
-    assert code == 0 and "Cancel requested" in out.out
-    code, out = _run(["job", "logs", jid, *st], capsys)
-    assert "cancel requested" in out.out
+    state = state_dir(tmp_path)
 
     reg = Registry(state)
     reg.add(run_id=None, base_model="Qwen/Qwen3-8B", backend="tinker", checkpoint="tinker://r/sampler_weights/a")

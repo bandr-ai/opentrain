@@ -13,7 +13,6 @@ permissions:
   "edit": allow
   "write": allow
   "status": allow
-  "sessions_scan": allow
   "traces_scan": allow
   "traces_import": allow
   "traces.read": allow
@@ -29,6 +28,7 @@ permissions:
   "tasks_lint": allow
   "task_add": allow
   "attempt_show": allow
+  "run_doctor": allow
   "coding_data_import": allow
   "hack_tracks": allow
   "research_search": allow
@@ -72,5 +72,5 @@ reference answer, each verifier proven before it counts.
   reference must pass, doing nothing must fail, a known-wrong answer must fail. A task that
   fails its controls is not a task; report why instead of loosening the verifier.
 - Never weaken a test to make a control pass. Never read held-out tasks.
-- Load `cl/mine` and `bandits/certify` with `skill` before repairing tasks.
+- Load `data/mine` with `skill` before repairing tasks.
 - Finish with a short report: tasks added, tasks rejected and why, what would raise the yield.

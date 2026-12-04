@@ -31,6 +31,7 @@ KINDS = (
     "job",           # a training job: id, backend, state
     "checkpoint",    # resulting weights
     "eval",          # pass/fail and time per held-out task
+    "attempt",       # one sampled attempt on a training task (sample_harbor)
     "gate",          # promoted or not, and why
     "note",          # anything the engine wants the next run to know
     "closed",
@@ -63,10 +64,6 @@ class Run:
         if not self.events_path.exists():
             return []
         return [json.loads(line) for line in self.events_path.read_text().splitlines() if line.strip()]
-
-    def _last_hash(self) -> str:
-        ev = self.events()
-        return ev[-1]["hash"] if ev else GENESIS
 
     def add(self, kind: str, **data: Any) -> dict[str, Any]:
         if kind not in KINDS:

@@ -9,6 +9,7 @@ import pytest
 
 from opentrain.core.providers.scripted import ScriptedProvider
 from opentrain.datasets import DatasetError, apply_template
+from opentrain.state import state_dir
 
 
 def test_templates_build_multiple_choice():
@@ -74,7 +75,7 @@ def test_a_quick_eval_does_not_replace_a_full_one_at_the_gate(live):
     c = live.client(live.proj)
     _upload(c, "gate", 60)
     c.patch("/api/dataset/gate", {"grader": {"type": "exact"}})
-    state = live.proj / ".opentrain"
+    state = state_dir(live.proj)
     ScriptedProvider.register("gate-m", [])
     full = run(state, live.proj, "gate", "scripted/gate-m")
     run(state, live.proj, "gate", "scripted/gate-m", limit=2)
@@ -204,7 +205,7 @@ def test_the_gate_ignores_evals_under_an_old_grader(live):
     c = live.client(live.proj)
     _upload(c, "gr", 60)
     c.patch("/api/dataset/gr", {"grader": {"type": "exact"}})
-    state = live.proj / ".opentrain"
+    state = state_dir(live.proj)
     ScriptedProvider.register("gr-m", [])
     run(state, live.proj, "gr", "scripted/gr-m")
     c.patch("/api/dataset/gr", {"grader": {"type": "contains"}})

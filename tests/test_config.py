@@ -56,7 +56,7 @@ def test_system_prompt_has_skills_and_instructions(live):
     c.post(f"/api/session/{s['id']}/prompt", {"text": "hi"})
     c.post(f"/api/session/{s['id']}/wait", {"timeout": 20})
     sysp = prov.requests[0].system
-    assert "Always use uv." in sysp and "Prefer Qwen." in sysp and "goal/speed" in sysp
+    assert "Always use uv." in sysp and "Prefer Qwen." in sysp and "goal/coding" in sysp
     assert "You are OpenTrain's train agent" in sysp
 
 

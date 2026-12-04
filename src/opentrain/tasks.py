@@ -133,6 +133,9 @@ class Task:
     meta: dict[str, Any] = field(default_factory=dict)
     timeout: float = 900.0
     """Seconds the verifier (and an attempt) may take, from task.toml."""
+    start_patch: str = ""
+    """A change applied on top of ``base_commit`` to make the starting state (a generated bug); empty for
+    tasks from real work. Kept as ``environment/start.patch``; the answer reverses it."""
 
     def digest(self) -> str:
         body = json.dumps({k: v for k, v in asdict(self).items() if k not in ("meta", "timeout")}, sort_keys=True)
@@ -171,6 +174,8 @@ def task_toml(t: Task, timeout: float | None = None) -> str:
         f"created_at = {_toml_str(t.created_at or '')}",
         f"digest = {_toml_str(t.digest())}",
     ]
+    if t.start_patch:
+        lines.append(f"start_patch = {_toml_str('environment/start.patch')}")
     return "\n".join(lines) + "\n"
 
 
@@ -192,6 +197,7 @@ def read_task(folder: Path) -> Task:
         source_session=data.get("source_session") or None,
         created_at=data.get("created_at") or None,
         meta=json.loads(meta_path.read_text()) if meta_path.exists() else {},
+        start_patch=(folder / data["start_patch"]).read_text() if data.get("start_patch") else "",
     )
 
 
@@ -288,8 +294,8 @@ def _split(state: Path, fraction: float, cutoff: str | None) -> dict[str, Any]:
     train, held = Store(state), HeldoutStore(state)
     by_repo: dict[str, list[tuple[str, datetime]]] = defaultdict(list)
     for t in list(train) + list(held):
-        if is_judged_task(t) and t.task_id in train:
-            continue
+        if (is_judged_task(t) or t.start_patch) and t.task_id in train:
+            continue  # judged and generated tasks train only: the sealed set is real work decided by tests
         when = datetime.fromisoformat(t.created_at) if t.created_at else datetime.min
         when = when if when.tzinfo else when.replace(tzinfo=UTC)
         by_repo[repo_identity(t.repo)].append((t.task_id, when))

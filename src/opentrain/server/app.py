@@ -3,7 +3,8 @@
 HTTP under ``/api``, one SSE stream at ``/api/event`` carrying every event of every project, HTTP
 Basic auth with the service password (``opentrain:<password>``), and one-time pairing links that
 give a browser a signed cookie instead. Requests name their project with ``?directory=`` (or the
-``x-opentrain-directory`` header); the server keeps one :class:`Project` per directory.
+``x-opentrain-directory`` header); the server keeps one :class:`Project` per repository, whichever
+worktree names it (docs/STORAGE.md). One server per OpenTrain home: it holds the home's lock from start.
 
 Route handlers stay thin: each calls a service on the project. Services are attached by
 ``attachers`` when a project is first opened, so the engine, permissions, jobs and so on each
@@ -17,6 +18,7 @@ import base64
 import hashlib
 import hmac
 import json
+import os
 import secrets
 import time
 from collections.abc import Awaitable, Callable
@@ -44,29 +46,57 @@ class ApiError(Exception):
         self.status, self.message, self.kind = status, message, kind
 
 
+def too_broad(folder: str | Path) -> bool:
+    """The home folder or the root: never a project (everything on the machine would be in it)."""
+    f = Path(folder).expanduser().resolve()
+    return f == Path.home().resolve() or f == Path(f.anchor)
+
+
 class Hub:
     """Projects by directory, and the fan-out of their events to SSE subscribers."""
 
     def __init__(self, default: Path | None = None):
         self.default = Path(default or default_directory())
-        self.projects: dict[str, Project] = {}
+        self.projects: dict[str, Project] = {}  # by the folder a client named
+        self.by_state: dict[str, Project] = {}  # by state folder: one per repository
         self.attachers: list[Attacher] = []
         self.loop: asyncio.AbstractEventLoop | None = None
         self.subscribers: set[asyncio.Queue] = set()
         self.url = ""  # set once the server is listening (agent providers call back here)
         self.password = ""
 
+    def fallback(self) -> Path:
+        """The folder a tab that names none opens: the folder the server was started in, unless that is the
+        home folder or the root (a service starts there, and neither is a project), in which case the
+        project opened last, from the folder it was last opened from."""
+        if not too_broad(self.default):
+            return self.default
+        from ..home import projects
+
+        for p in projects():
+            for f in [*p.get("folders", []), p.get("root")]:
+                if f and Path(f).is_dir() and not too_broad(f):
+                    return Path(f)
+        return self.default
+
     def project(self, directory: str | Path | None = None) -> Project:
-        key = str(Path(directory or self.default).expanduser().resolve())
+        key = str(Path(directory or self.fallback()).expanduser().resolve())
         if key not in self.projects:
             if not Path(key).is_dir():
                 raise ApiError(404, f"no such directory: {key}", "not_found")
-            p = Project(key)
-            p.services["hub"] = self
-            p.store.subscribe(self.broadcast)
+            from ..home import project_state, touch
+
+            state = project_state(key)
+            p = self.by_state.get(str(state))
+            if p is None:
+                p = Project(key)
+                p.services["hub"] = self
+                p.store.subscribe(self.broadcast)
+                self.by_state[str(state)] = p
+                for attach in self.attachers:
+                    attach(self, p)
+            touch(state, key)
             self.projects[key] = p
-            for attach in self.attachers:
-                attach(self, p)
         return self.projects[key]
 
     def broadcast(self, event: dict[str, Any]) -> None:
@@ -85,7 +115,7 @@ class Hub:
                 self.subscribers.discard(q)  # its stream notices at the next heartbeat and ends
 
     def close(self) -> None:
-        for p in self.projects.values():
+        for p in self.by_state.values():
             for name, svc in p.services.items():
                 if name != "hub" and hasattr(svc, "close"):
                     try:
@@ -102,7 +132,6 @@ def cookie_key(password: str) -> bytes:
     """The key browser cookies are signed with. Kept on disk (0600) so a browser stays signed in
     across server restarts: the service password is new on every start, so a key derived from it
     signed everyone out each time. Falls back to the password if the file cannot be written."""
-    import os
     from pathlib import Path
 
     from .service import state_home
@@ -169,15 +198,15 @@ def _directory(request: web.Request) -> str | None:
     import urllib.parse
 
     header = request.headers.get("x-opentrain-directory")
-    return (request.query.get("directory") or (urllib.parse.unquote(header) if header else None)
-            or request.cookies.get("opentrain_dir"))
+    named = (request.query.get("directory") or (urllib.parse.unquote(header) if header else None)
+             or request.cookies.get("opentrain_dir"))
+    return None if named and too_broad(named) else named  # the home folder means "no folder": the last project
 
 
 def sign_in_required(app: web.Application) -> bool:
     """Sign-in is needed when the server can be reached from other machines, or when asked for
     (``OPENTRAIN_SIGN_IN=1``, for a shared computer). On this machine alone it is not: what keeps other
     websites out is the host check, the cross-site check and JSON-only writes, not a cookie."""
-    import os
 
     return not app[LOCAL_ONLY] or os.environ.get("OPENTRAIN_SIGN_IN", "") not in ("", "0")
 
@@ -193,6 +222,11 @@ def cross_site(request: web.Request) -> bool:
         return bool(origin)
     host = urllib.parse.urlsplit(origin).hostname or ""
     return host not in {h.strip("[]") for h in LOCAL_HOSTS}
+
+
+def folder_of(request: web.Request) -> str:
+    """The folder this request names, as a full path (``~`` expanded): the project's checkout, or a worktree."""
+    return str(Path(_directory(request) or request.app[HUB].fallback()).expanduser().resolve())
 
 
 def project_of(request: web.Request) -> Project:
@@ -243,6 +277,9 @@ async def guard(request: web.Request, handler: Callable[[web.Request], Awaitable
         raise
     except Exception as exc:  # never a stack trace to the client; the log has it
         app.logger.exception("handler failed")
+        from .. import telemetry
+
+        telemetry.exception("server", exc)
         return ok({"error": {"type": "server_error", "message": f"{type(exc).__name__}: {exc}"}}, 500)
 
 
@@ -263,7 +300,43 @@ async def health(request: web.Request):
 
 @routes.get("/api/project")
 async def project_info(request: web.Request):
-    return ok(project_of(request).info())
+    asked = request.query.get("directory")
+    if asked and too_broad(asked):  # Add folder asks here first; the home folder is no project
+        raise ApiError(400, "Pick a folder inside your home folder, not the home folder itself", "bad_request")
+    return ok({**project_of(request).info(), "folder": folder_of(request)})
+
+
+@routes.get("/api/projects")
+async def projects_list(request: web.Request):
+    """Every project in the OpenTrain home, last opened first, each with its chat count and newest chats
+    (read only: listing a project does not open it). ``current`` is the one this request is for."""
+    from ..home import project_state, projects, recent_chats
+
+    def build() -> dict[str, Any]:
+        here = project_of(request)
+        cur = str(here.state)
+        out = []
+        for pj in projects():
+            n, recent = recent_chats(Path(pj["state"]))
+            if not n and pj["state"] != cur:
+                continue  # a folder that was only looked at, never chatted in
+            out.append({"name": pj.get("name"), "root": pj.get("root"), "opened": pj.get("opened"),
+                        "git": (Path(pj.get("root") or "") / ".git").exists(), "chats": n, "recent": recent,
+                        "current": pj["state"] == cur})
+        if not any(x["current"] for x in out):  # opened just now: project.json may not be listed yet
+            out.insert(0, {"name": here.name, "root": str(here.directory), "opened": None, "chats": 0, "recent": [],
+                           "git": (here.directory / ".git").exists(), "current": True})
+        return {"projects": out, "home": str(project_state(here.directory).parent.parent)}
+
+    return ok(await asyncio.to_thread(build))
+
+
+@routes.get("/api/folders")
+async def folder_suggestions(request: web.Request):
+    """Folders that start with what was typed, so a path can be picked without the system's dialog."""
+    from ..home import folders
+
+    return ok({"folders": await asyncio.to_thread(folders, request.query.get("prefix", ""))})
 
 
 @routes.get("/api/event")
@@ -332,7 +405,7 @@ async def create_session(request: web.Request):
             isinstance(r, dict) and r.get("effect") in ("allow", "ask", "deny") for r in perms)):
         raise ApiError(400, "permissions must be a list of {action, resource, effect} rules")
     s = p.create_session(title=b.get("title"), agent=agent, model=b.get("model"), parent_id=b.get("parent_id"),
-                         metadata=b.get("metadata"))
+                         metadata=b.get("metadata"), folder=_directory(request))
     if perms:
         s = p.store.update("session", s["id"], {"permissions": perms})
     return ok(s, 201)
@@ -425,7 +498,6 @@ code{background:#f2f2ef;padding:6px 10px;display:inline-block;font:14px ui-monos
 
 def make_app(*, password: str, hub: Hub | None = None, local_only: bool = True,
              extra_routes: list[web.RouteTableDef] | None = None) -> web.Application:
-    import os
 
     app = web.Application(middlewares=[guard], client_max_size=32 * 1024 * 1024)
     app[HUB] = hub or Hub()
@@ -440,19 +512,34 @@ def make_app(*, password: str, hub: Hub | None = None, local_only: bool = True,
 
     async def on_startup(app: web.Application) -> None:
         app[HUB].loop = asyncio.get_running_loop()
+        from .. import telemetry
+
+        telemetry.track("opentrain_server_started")
 
         async def bills() -> None:  # every 10 minutes: finished jobs' estimates become what the provider billed
             from ..billing import reconcile
 
             while True:
                 await asyncio.sleep(600)
-                for project in list(app[HUB].projects.values()):
+                for project in list(app[HUB].by_state.values()):
                     try:
                         await asyncio.to_thread(reconcile, project)
                     except Exception:  # noqa: BLE001 - billing is best effort, never the server's problem
                         app.logger.exception("billing reconcile failed")
 
         app[HUB].bills = asyncio.get_running_loop().create_task(bills())
+
+        async def gpus() -> None:  # once at start: a training GPU whose job is over gets stopped, the rest is named
+            if os.environ.get("OPENTRAIN_GPU_RECONCILE", "1") == "0":
+                return
+            from ..gpus import reconcile
+
+            try:
+                await asyncio.to_thread(reconcile, log=lambda line: app.logger.warning("gpus: %s", line))
+            except Exception:  # noqa: BLE001 - never the server's problem
+                app.logger.exception("gpu reconcile failed")
+
+        app[HUB].gpus = asyncio.get_running_loop().create_task(gpus())
 
     async def on_shutdown(app: web.Application) -> None:
         for q in list(app[HUB].subscribers):  # end every open event stream

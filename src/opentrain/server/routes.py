@@ -53,8 +53,9 @@ async def wait(request: web.Request):
 @routes.get("/api/session/{sid}/tools")
 async def session_tools(request: web.Request):
     p = project_of(request)
-    agent = p.services["agents"].get(p.session(request.match_info["sid"]).get("agent"))
-    return ok([t.spec() for t in p.services["runner"].tools_for(agent)])
+    sid = request.match_info["sid"]
+    agent = p.services["agents"].get(p.session(sid).get("agent"))
+    return ok([t.spec() for t in p.services["runner"].tools_for(agent, sid)])
 
 
 @routes.post("/api/session/{sid}/tool-call")
@@ -97,7 +98,10 @@ async def providers(request: web.Request):
     from ..core.providers import default_model
     from ..core.providers import providers as all_providers
 
-    return ok({"providers": [p.public() for p in all_providers()], "default": default_model()})
+    import asyncio
+
+    provs = await asyncio.to_thread(all_providers)  # listing models may ask a CLI: keep the server responsive
+    return ok({"providers": [p.public() for p in provs], "default": default_model()})
 
 
 @routes.post("/api/session/{sid}/question/{qid}/reply")
@@ -272,8 +276,10 @@ async def models(request: web.Request):
         p = project_of(request)
         s = p.session(request.query["session"])
         session_model = p.services["runner"].resolve_model(s, p.services["agents"].get(s.get("agent")))
+    import asyncio
+
     rows = []
-    for prov in all_providers():
+    for prov in await asyncio.to_thread(all_providers):
         for m in prov.models:
             rows.append({"ref": m.ref, "name": m.name, "provider": prov.id, "provider_name": prov.name,
                          "connected": prov.connected, "context": m.context,
@@ -293,6 +299,11 @@ async def set_default_model(request: web.Request):
     except ValueError as exc:
         raise ApiError(400, str(exc)) from None
     config.save_global({"model": ref})
+    from .. import telemetry
+
+    provider, model = parse_ref(ref)
+    telemetry.track("opentrain_engine_model_chosen", provider=provider if provider in telemetry.PROVIDERS else "custom",
+                    model=model)
     return ok({"default": ref})
 
 
@@ -387,7 +398,9 @@ async def project_status(request: web.Request):
 
     p = project_of(request)
     out = await _asyncio.to_thread(status, p)
-    out["project"] = p.info()
+    from .app import folder_of
+
+    out["project"] = {**p.info(), "folder": folder_of(request)}
     return ok(out)
 
 
@@ -480,6 +493,15 @@ async def metrics(request: web.Request):
     return ok(await asyncio.to_thread(views.metrics, project_of(request)))
 
 
+@routes.get("/api/session/{sid}/metrics")
+async def chat_metrics(request: web.Request):
+    from .. import views
+
+    p = project_of(request)
+    p.session(request.match_info["sid"])
+    return ok(await asyncio.to_thread(views.metrics, p, request.match_info["sid"]))
+
+
 @routes.get("/api/session/{sid}/runs")
 async def chat_runs(request: web.Request):
     from .. import views
@@ -528,6 +550,16 @@ async def settings_set(request: web.Request):
         path = trainfile.set_values(p.directory, values)
     except trainfile.TrainfileError as exc:
         raise ApiError(400, str(exc)) from None
+    from .. import telemetry
+
+    for key, value in values.items():  # which setting, and the value only where it is one of a fixed few
+        key = trainfile.NAMES.get(key, key)
+        v = value if isinstance(value, str) else ""
+        telemetry.track("opentrain_setting_changed", setting=key,
+                        **({"trainer": v} if key == "trainer" else {}),
+                        **({"runtime": trainfile.RUNTIMES.get(v, v)} if key == "runtime" else {}),
+                        **({"goal": v if v in trainfile.GOALS else "custom"} if key == "goal" else {}),
+                        **({"base_model": v} if key == "base model" else {}))
     return ok({"trainfile": str(path), "policy": p.info().get("policy")})
 
 
@@ -539,3 +571,32 @@ async def chat_recipes(request: web.Request):
     p = project_of(request)
     p.session(request.match_info["sid"])
     return ok(recipes.get(p, request.match_info["sid"]))
+
+
+@routes.get("/api/telemetry")
+async def telemetry_get(request: web.Request):
+    from .. import telemetry
+
+    return ok(telemetry.status())
+
+
+@routes.post("/api/telemetry")
+async def telemetry_post(request: web.Request):
+    """``{"enabled": bool}`` turns telemetry on or off; ``{"page": ..., "arg": ...}`` is a page view."""
+    from .. import telemetry
+
+    b = await body_of(request)
+    if isinstance(b.get("enabled"), bool):
+        telemetry.set_enabled(b["enabled"])
+        return ok(telemetry.status())
+    if isinstance(b.get("click"), dict):  # a control's label is kept only if it is the web app's own text
+        c = b["click"]
+        label = c.get("label") if isinstance(c.get("label"), str) else ""
+        telemetry.track("opentrain_ui_click", page=telemetry.web_page(c.get("page"), c.get("arg")),
+                        control=label.strip() if telemetry.NAMED_CHECKS["ui"](label.strip()) else "other",
+                        tag=c.get("tag") if c.get("tag") in telemetry.TAGS else "other")
+    elif "page" in b:
+        page = telemetry.web_page(b.get("page"), b.get("arg"))
+        telemetry.track("opentrain_page_viewed", page=page,
+                        chat=telemetry.chat_ref(b.get("arg")) if page == "chat" else None)
+    return ok({}, 202)

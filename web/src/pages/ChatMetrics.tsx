@@ -18,7 +18,7 @@ const name = (m: string) => m.replace(/^teacher:/, "").replace(/^frontier:/, "fr
 
 export function ChatMetrics({ sid }: { sid: string }) {
   const { jobs, plans } = useApp();
-  const { data } = useResource<Metrics>("/api/metrics", {
+  const { data } = useResource<Metrics>(`/api/session/${sid}/metrics`, {
     events: (e) => e.type === "job.updated" && e.data?.state && e.data.state !== "running", poll: 30000,
   });
   const mine = jobs.filter((j) => j.session_id === sid);
@@ -33,11 +33,11 @@ export function ChatMetrics({ sid }: { sid: string }) {
     <div className="now tabpage">
       <header className="now-head">
         <h1>Did it work?</h1>
-        <p className="faint small">Scores on the sealed tasks, how each model did on the training tasks, this chat's curves and its spend.</p>
+        <p className="faint small">What this chat measured: scores on the sealed tasks, how its models did on the training tasks, its curves and its spend.</p>
       </header>
       <TabPages sid={sid} tab="metrics" />
       {!data && <p className="faint"><span className="spinner" /> loading…</p>}
-      {empty && <div className="quiet"><Monkey size={56} mood="sleeping" /><p>Nothing measured yet. The plan's first step, scoring the base model on the sealed tasks, fills this in.</p></div>}
+      {empty && <div className="quiet"><Monkey size={56} mood="sleeping" /><p>Nothing measured in this chat yet. Scoring a model on the sealed tasks fills this in.</p></div>}
 
       {data && data.scores.length > 0 && (
         <section className="now-card">

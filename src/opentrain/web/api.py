@@ -108,8 +108,10 @@ def _scrub(obj: Any) -> Any:
 
 
 def trainfile_path(state: Path) -> Path:
-    """The Trainfile sits beside ``.opentrain/``."""
-    return state.parent / "Trainfile"
+    """The project's Trainfile, in its repository."""
+    from ..home import repo_of
+
+    return repo_of(state) / "Trainfile"
 
 
 def _trainfile(state: Path) -> tuple[trainfile_mod.Trainfile, str | None]:
@@ -761,7 +763,9 @@ def _skill(path: Path, source: str) -> dict[str, Any] | None:
 
 
 def skill_roots(state: Path) -> list[tuple[Path, str]]:
-    roots = [(state.parent / "skills", "repo"), (state / "skills", "installed")]
+    from ..home import repo_of
+
+    roots = [(repo_of(state) / "skills", "repo"), (state / "skills", "installed")]
     bundled = Path(__file__).resolve().parents[3] / "skills"
     if bundled.is_dir():
         roots.append((bundled, "opentrain"))

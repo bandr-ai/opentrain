@@ -1,6 +1,5 @@
 """The training service: what a run does (sample, build data, train, score, promote, charge), for every
-caller alike. The MCP server (``opentrain.mcp``) puts roles and the JSON-RPC protocol on top of it; the
-web app's tools and the evaluator process use it directly. It owns the run's inputs (each chat's
+caller alike: the chat agent's tools and the evaluator process use it directly. It owns the run's inputs (each chat's
 training set, frozen per job), score names (``opentrain.scores``), job launch and status, provenance
 and the budget; coding tasks and datasets keep their own graders.
 """
@@ -19,6 +18,7 @@ from typing import Any
 from . import gate as gate_mod
 from .budget import BudgetExceeded, Ledger
 from .evaluator import EvalCapReached, Evaluator, summarise
+from .home import repo_of
 from .plugs import TrainSpec
 from .record import RunRecord
 from .registry import Registry
@@ -52,10 +52,37 @@ def _freeze_training_data(state: Path, data: Path, manifest: Path, run_id: str) 
     return frozen, snap
 
 
+def _smoke_cut(data: Path, kw: dict[str, Any]) -> tuple[Path, dict[str, Any]]:
+    """A smoke run's training set and settings: only its length shrinks. SFT and rejection keep the longest
+    rows, enough for a few optimizer steps at the real batch size, one epoch (the longest rows are the ones that
+    find an out-of-memory); RL and distillation run a few steps of their own loop."""
+    from .failures import SMOKE_STEPS
+
+    method = kw.get("method") or "sft"
+    if method in ("rl", "opd"):
+        return data, {**kw, "extra": {**(kw.get("extra") or {}), "steps": SMOKE_STEPS}}
+    rows = [ln for ln in data.read_text().splitlines() if ln.strip()]
+    keep = sorted(rows, key=len, reverse=True)[: int(kw.get("batch_size") or TrainSpec.batch_size) * SMOKE_STEPS]
+    out = data.with_name("smoke.jsonl")
+    out.write_text("\n".join(keep) + "\n")
+    return out, {**kw, "epochs": 1}
+
+
+def _same_data(a: Any, b: Any) -> bool:
+    """Two launches trained on the same examples (their frozen training sets hash the same)."""
+    return bool(a and b and a.get("data_sha256") and a.get("data_sha256") == b.get("data_sha256"))
+
+
+def _edited(att: Any) -> bool:
+    """An attempt made in a container keeps its trajectory, not a diff: did it write or edit anything?"""
+    return any(c.get("function", {}).get("name") in ("edit", "write", "edit_file", "write_file")
+               for m in att.messages or [] for c in m.get("tool_calls") or [])
+
+
 class RunService:
     def __init__(self, state: Path, role: str, run_id: str | None, tf: Trainfile | None = None):
         self.state, self.role = state, role
-        self.tf = tf or for_project(state.parent)
+        self.tf = tf or for_project(repo_of(state))
         self.record = RunRecord(state)
         self.run = self.record.get(run_id) if run_id else self.record.open(f"mcp:{role}", {"goal": self.tf.goal})
         self.ledger = Ledger(state, self.tf.budget)
@@ -76,10 +103,6 @@ class RunService:
                         "notes": [e["data"].get("text") for e in ev if e["kind"] == "note"][-5:]})
         return out
 
-    def t_budget_status(self) -> Any:
-        return {"budget": self.tf.budget.describe(), "committed_usd": self.ledger.committed(self.run.run_id),
-                "remaining_usd": self.ledger.remaining(self.run.run_id)}
-
     def t_tasks_list(self, family: str | None = None) -> Any:
         rows = []
         for t in Store(self.state):
@@ -90,21 +113,20 @@ class RunService:
         return {"tasks": rows, "heldout_count": len(HeldoutStore(self.state).ids())}
 
     def t_tasks_mine(self, include_repairable: bool = False) -> Any:
-        from .engine import mine_step
-        from .sessions.claude_code import DEFAULT_ROOT
+        from .runners import mine_step
 
         lines: list[str] = []
-        out = mine_step(self.state, DEFAULT_ROOT, self.tf, self.run, lines.append, include_repairable)
+        out = mine_step(self.state, self.tf, self.run, lines.append, include_repairable)
         return {"log": lines, "train": len(out["train"]), "heldout": len(out["heldout"]),
                 "reasons": out["report"]["reasons"]}
 
     def t_sample_run(self, task_ids: list[str] | None = None, n: int = 4, teacher: str = "base",
-                     cancelled: Any = None) -> Any:
+                     cancelled: Any = None, where: str = "local") -> Any:
         """``teacher``: "frontier" (the user's Claude Code or Codex, headless), "base" (the untrained base
         model: through the Trainfile's provider, else served on its trainer) or a trained version (v1, v2...),
         served the way the evaluator serves it. Attempts on training tasks only."""
-        from .engine import parse_provider, specialist_runner, teacher_runner
         from .evaluator import eval_workers
+        from .runners import parse_provider, specialist_runner, teacher_runner
         from .sample import filter_tasks, sample
 
         store = Store(self.state)
@@ -135,16 +157,32 @@ class RunService:
 
         with self._serving(runner, f"serving {who} for sampling") as charged:
             try:
-                atts = sample([store.get(i) for i in ids], runner, n, self.state, self.ledger, self.run,
-                              workers=eval_workers(), cancelled=cancelled)
+                if where != "local":  # pi in each task's own container, through Harbor
+                    from .harbor import HarborError
+                    from .sample import sample_harbor
+
+                    ep = getattr(runner, "endpoint", None)
+                    if ep is None:
+                        raise ToolError("only a served model (base or a trained version) runs in containers; "
+                                        "frontier attempts run with where=local")
+                    try:
+                        atts = sample_harbor([store.get(i) for i in ids], ep, n, self.state, where=where,
+                                             name=getattr(runner, "name", "") or who, run=self.run)
+                    except HarborError as exc:
+                        raise ToolError(str(exc)) from None
+                else:
+                    atts = sample([store.get(i) for i in ids], runner, n, self.state, self.ledger, self.run,
+                                  workers=eval_workers(), cancelled=cancelled)
             except BudgetExceeded as exc:
                 raise ToolError(str(exc)) from None
         gpu = charged[0]
         fr = filter_tasks(atts)
         return {"teacher": who, "attempts": len(atts), "passed": sum(a.passed is True for a in atts),
+                "ungraded": sum(not a.graded for a in atts),
                 "ended": dict(Counter(a.end_reason or "?" for a in atts)),
                 "model_errors": sorted({(a.error or "")[:200] for a in atts if a.end_reason == "model_error"})[:3],
-                "no_edits": sum(1 for a in atts if not (a.patch or "").strip()),
+                "no_edits": sum(1 for a in atts if not (a.patch or "").strip() and not _edited(a)),
+                "where": where,
                 "gpu_cost_usd": gpu,
                 "never_passed": fr.none_passed, "always_passed": fr.all_passed, "rates": fr.rates}
 
@@ -190,32 +228,49 @@ class RunService:
                     self.run.add("spend", usd=usd, what=what, seconds=round(seconds, 1))
                 out[0] = usd
 
-    def t_data_build(self, task_ids: list[str] | None = None, traces: str = "auto") -> Any:
-        """``traces``: "auto" (imported trace examples when there are any), "all", "themes" (only requests
-        a chosen theme points at), or "none". Teacher passes on training tasks always come first."""
+    def t_data_build(self, task_ids: list[str] | None = None, traces: str = "auto",
+                     recipe: dict[str, Any] | None = None) -> Any:
+        """``traces``: "auto" (imported trace examples scoring at or above the recipe's ``traces.min_score``,
+        default 0.5, best first), "all" (every one, whatever its score), "themes" (only requests a chosen theme
+        points at), or "none". Teacher passes on training tasks always come first."""
         from .core.tools.coding import public_examples, trace_examples
         from .data.sft import build_sft
+        from .data_recipe import DataRecipe
         from .sample import load_attempts, shortest_per_model
 
+        try:
+            dr = DataRecipe.parse(recipe)
+        except ValueError as exc:
+            raise ToolError(str(exc)) from None
         chosen = shortest_per_model(load_attempts(self.state, task_ids))
-        extra, dropped = ([], {}) if traces == "none" else trace_examples(self.state, themes_only=traces == "themes")
+        floor = 0.0 if traces == "all" else dr.traces.get("min_score")
+        extra, dropped = ([], {}) if traces == "none" else trace_examples(
+            self.state, themes_only=traces == "themes", min_score=floor, top=dr.traces.get("top"))
         public = [] if traces == "none" else public_examples(self.state)
+        for ex in extra:
+            ex.setdefault("meta", {})["source"] = "traces"
+        public = [{**ex, "meta": {"source": "public"}} for ex in public]
         extra = extra + public
         if not chosen and not extra:
             raise ToolError("no verified passes and no imported trace examples yet; run sample_run, or traces_import")
         from .runspace import training_set
 
-        m = build_sft(chosen, self.state, training_set(self.state, self.run.run_id)[0], run=self.run, extra=extra)
+        m = build_sft(chosen, self.state, training_set(self.state, self.run.run_id)[0], run=self.run, extra=extra,
+                      recipe=dr)
         out = {k: m[k] for k in ("file", "examples", "sha256", "skipped")}
-        out["from_teacher"], out["from_traces"] = m["examples"] - len(extra), len(extra) - len(public)
-        out["from_public"] = len(public)
+        out["recipe_hash"], out["recipe_steps"], out["sources"] = m["recipe_hash"], m["recipe_steps"], m["sources"]
+        # Count what is in the file, after the recipe's filters and dedup, by where each row came from.
+        kept = m.get("sources") or {}
+        out["from_teacher"], out["from_traces"] = kept.get("attempts", 0), kept.get("traces", 0)
+        out["from_public"] = kept.get("public", 0)
         if dropped:
             out["traces_left_out"] = dropped
         return out
 
     def t_train_launch(self, epochs: int | None = None, lora_rank: int | None = None,
                        learning_rate: float | None = None, method: str | None = None,
-                       extra: dict[str, Any] | None = None, batch_size: int | None = None) -> Any:
+                       extra: dict[str, Any] | None = None, batch_size: int | None = None,
+                       smoke: bool = False) -> Any:
         from .backends import get_backend
         from .runspace import training_set
 
@@ -237,8 +292,21 @@ class RunService:
                                 "method": method, "extra": settings if extra is not None else None,
                                 "batch_size": batch_size}.items() if v is not None}
         data, snapshot = _freeze_training_data(self.state, data, manifest, self.run.run_id)
-        spec = TrainSpec(base_model=self.tf.base_model, data=data, name=f"opentrain-{self.run.run_id}",
-                         framework=framework, **kw)
+        name = f"opentrain-{self.run.run_id}"
+        if smoke:  # the real run cut short: same GPU, batch and sequence length, a few steps
+            data, kw = _smoke_cut(data, kw)
+            name += "-smoke"
+        spec = TrainSpec(base_model=self.tf.base_model, data=data, name=name, framework=framework, **kw)
+        resumed = None if smoke else self._resume_from(spec, snapshot)  # a smoke run always starts fresh
+        if resumed:
+            from dataclasses import replace
+
+            spec = replace(spec, extra={**spec.extra, "resume_from": resumed})
+        from .backends.caps import fits
+
+        too_long = fits(self.tf.trainer, spec)
+        if too_long:
+            raise ToolError(too_long)
         try:
             est = backend.estimate(spec)
         except (ValueError, RuntimeError) as exc:
@@ -257,7 +325,32 @@ class RunService:
         self.run.add("job", job_id=job_id, backend=self.tf.trainer, framework=framework_of(spec, self.tf.trainer),
                      state="launched", estimate_usd=est,
                      reservation=rid, spec={k: str(v) for k, v in asdict(spec).items()}, data_snapshot=snapshot)
-        return {"job_id": job_id, "estimate_usd": est}
+        return {"job_id": job_id, "estimate_usd": est, **({"smoke": True} if smoke else {}),
+                **({"resumes": resumed} if resumed else {})}
+
+    def _resume_from(self, spec: TrainSpec, snapshot: Any) -> str | None:
+        """The job this launch goes on from: one named in ``extra.resume_from``, else this run's latest
+        training job on the same trainer, base model, method and data when it ended without finishing
+        (failed, cancelled) and left a save. A finished run is never resumed: training again is a new run."""
+        if spec.extra.get("resume_from"):
+            return str(spec.extra["resume_from"])
+        from .backends import JobStore
+
+        jobs = [e["data"] for e in self.run.events() if e["kind"] == "job" and e["data"].get("state") == "launched"]
+        for prev in reversed(jobs):
+            if prev.get("backend") != self.tf.trainer:
+                continue
+            p = prev.get("spec") or {}
+            same = (p.get("base_model") == spec.base_model and p.get("method") == spec.method
+                    and str(p.get("lora_rank")) == str(spec.lora_rank) and _same_data(prev.get("data_snapshot"), snapshot))
+            try:
+                rec = JobStore(self.state).load(prev["job_id"])
+            except (OSError, ValueError, KeyError):
+                return None
+            if same and rec.get("state") in ("failed", "cancelled") and rec.get("resume"):
+                return prev["job_id"]
+            return None  # only the latest job of this trainer is a candidate
+        return None
 
     def _job_event(self, job_id: str) -> dict[str, Any]:
         for e in self.run.events():
@@ -330,12 +423,6 @@ class RunService:
         except (OSError, ValueError):
             return None
 
-    def t_train_cancel(self, job_id: str) -> Any:
-        from .backends import get_backend
-
-        get_backend(self._job_event(job_id)["backend"], self.state).cancel(job_id)
-        return {"cancelling": job_id}
-
     def _base_runner(self):
         """The untrained student (the Trainfile's base model) on its trainer's serving, as a coding agent."""
         from .runtime import DirectRunner
@@ -352,12 +439,11 @@ class RunService:
                 from .backends import runpod_backend
 
                 ep = runpod_backend.endpoint(base)
-            elif trainer == "tinker":
+            elif trainer == "tinker":  # Tinker serves the base too: no GPU to start, nothing on Modal
                 from .backends import tinker
-                from .plugs import Endpoint
 
-                ep = Endpoint(base_url=tinker.OPENAI_BASE, model=base, api_key_env=tinker.KEY_ENV)
-            elif trainer == "river":
+                ep = tinker.base_endpoint(base, self.state)
+            elif trainer == "river":  # River serves its base models too
                 from .backends import river
                 from .plugs import Endpoint
 
@@ -374,8 +460,8 @@ class RunService:
         return DirectRunner(ep, max_steps=60, name=f"base:{base}")
 
     def _scores(self, version: str) -> list[gate_mod.Score]:
-        from .engine import baseline_name, specialist_runner
         from .evaluator import EvalBroken
+        from .runners import baseline_name, specialist_runner
 
         reg = Registry(self.state)
         if version == "base":
@@ -416,7 +502,7 @@ class RunService:
         cand = ev.scores_for(version)
         if cand is None:
             raise ToolError(f"{version} has no held-out scores; call eval_request first")
-        from .engine import baseline_name
+        from .runners import baseline_name
 
         name = baseline_name(self.tf, reg)
         if not reg.current() and name.startswith("frontier:"):
@@ -431,12 +517,12 @@ class RunService:
         if cur_scores is None or {s.task_id for s in cur_scores} != set(HeldoutStore(self.state).ids()):
             # The bar is re-measured here, server-side and outside the trainer's eval cap, whenever
             # the held-out set has moved since it was scored.
-            from .engine import _baseline_runner, specialist_runner
             from .evaluator import EvalBroken
+            from .runners import baseline_runner, specialist_runner
 
             cur = reg.current()
             try:
-                cur_scores = ev.baseline(specialist_runner(cur) if cur else _baseline_runner(self.tf), name)
+                cur_scores = ev.baseline(specialist_runner(cur) if cur else baseline_runner(self.tf), name)
             except EvalBroken as exc:
                 raise ToolError(f"could not score the baseline {name}: {exc}") from None
         broken = [r["task_id"] for r in lint(self.state, only_heldout=True)["broken"]]
@@ -448,9 +534,3 @@ class RunService:
         if d.promote:
             reg.promote(version, d.explain())
         return {"promoted": d.promote, "reasons": d.reasons, "regressed": d.regressions, "fixed": d.fixed}
-
-    def t_heldout_lint(self) -> Any:
-        from .certify import lint
-
-        return lint(self.state, only_heldout=True)
-

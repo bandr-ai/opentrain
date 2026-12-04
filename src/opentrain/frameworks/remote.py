@@ -35,6 +35,7 @@ def shipped(runner: str) -> dict[str, Path]:
     recipes and the graders."""
     return {runner: RUNNERS / runner, "common.py": RUNNERS / "common.py",
             "gpu_train.py": BACKENDS / "gpu_train.py", "algorithm.py": BACKENDS / "algorithm.py",
+            "checkpoints.py": BACKENDS / "checkpoints.py",  # gpu_train imports it at the top
             "graders.py": BACKENDS.parent / "graders.py", "skyrl_env.py": RUNNERS / "skyrl_env.py"}
 
 

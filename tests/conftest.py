@@ -54,9 +54,31 @@ class SessionWriter:
         return path
 
 
+@pytest.fixture(autouse=True)
+def _opentrain_home(tmp_path_factory, monkeypatch):
+    """Every test gets its own OpenTrain home: nothing a test does reaches ~/.opentrain."""
+    monkeypatch.setenv("OPENTRAIN_HOME", str(tmp_path_factory.mktemp("opentrain-home")))
+
+
 @pytest.fixture
 def writer():
     return SessionWriter
+
+
+@pytest.fixture(autouse=True)
+def _gpu_registry(tmp_path_factory, monkeypatch):
+    """Tests never touch the real list of running GPUs, and a test server never asks providers what runs."""
+    monkeypatch.setenv("OPENTRAIN_GPUS_FILE", str(tmp_path_factory.mktemp("gpus") / "gpus.json"))
+    monkeypatch.setenv("OPENTRAIN_GPU_RECONCILE", "0")
+
+
+def load_session(path: Path):
+    """A Claude Code log read the way the miner reads it: as a trace, then a session."""
+    from opentrain.sessions.from_traces import from_trace
+    from opentrain.traces.readers import claude_code
+
+    t = claude_code.read(str(path))
+    return from_trace(t) if t else None
 
 
 def git(repo: Path, *args: str, when: datetime | None = None) -> str:

@@ -233,8 +233,8 @@ def test_prices_come_from_rivers_table_and_an_unknown_model_is_refused(tmp_path)
 
 
 def test_river_is_registered_served_and_listed(tmp_path, monkeypatch):
+    from opentrain.dataset_recipes import teacher_for
     from opentrain.frameworks import capabilities, framework_of
-    from opentrain.recipes import teacher_for
     from opentrain.registry import Version
     from opentrain.serving import endpoint_for
 

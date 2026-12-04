@@ -1,5 +1,5 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useState } from "react";
-import { api, Board, events, Job, ModelRow, Permission, Plan, Proposal, Question, ServerEvent, Session, Status } from "./api";
+import { api, Board, directory, events, Job, ModelRow, Permission, Plan, Proposal, Question, ServerEvent, Session, Status } from "./api";
 import { useResource } from "./useResource";
 import Sidebar from "./pages/Sidebar";
 import Home from "./pages/Home";
@@ -11,6 +11,7 @@ import { EvalDetail } from "./pages/Evals";
 import Jobs from "./pages/Jobs";
 import Artifacts, { Artifact } from "./pages/Artifacts";
 import Settings from "./pages/Settings";
+import { TraceExamples } from "./pages/TraceExamples";
 
 // ------------------------------------------------------------------ routing (hash)
 //
@@ -22,7 +23,7 @@ import Settings from "./pages/Settings";
 //   #/grid/<ds>   every held-out row against every model
 //   #/evals/<id>  one eval · #/jobs[/<id>] jobs · #/settings
 //   #/a[/<id>]    artifacts: the pages that lead each step (data card, eval comparison, ...)
-//   #/data/<ds>   the data stage on that dataset · #/chat/<sid> (older links) opens that chat
+//   #/data/<ds>   the data stage on that dataset · #/traces your scored trace examples · #/chat/<sid> (older links) opens that chat
 
 export type Route = { page: string; arg?: string };
 
@@ -254,6 +255,21 @@ export default function App() {
 
   const stale = useStale();
   useEffect(() => { setMenu(false); }, [route.page, route.arg]);
+  // Usage counts. Everything goes to this machine's own server, which keeps only names it knows (a page, a stage,
+  // a button's own label) and turns a chat's id into a stand-in before anything leaves.
+  useEffect(() => {
+    const arg = route.page === "s" || route.page === "c" ? route.arg : route.arg ? "1" : undefined;
+    api.post("/api/telemetry", { page: route.page, arg }).catch(() => {});
+    const onClick = (e: MouseEvent) => {
+      const el = (e.target as Element | null)?.closest?.("button, a, [role=button], [role=tab], input, select, summary, label");
+      if (!el) return;
+      const label = (el as HTMLElement).dataset?.track || el.getAttribute("aria-label") || el.getAttribute("title")
+        || (el.textContent || "").trim().replace(/\s+/g, " ").slice(0, 60);
+      api.post("/api/telemetry", { click: { page: route.page, arg, label, tag: el.tagName.toLowerCase() } }).catch(() => {});
+    };
+    document.addEventListener("click", onClick, true);
+    return () => document.removeEventListener("click", onClick, true);
+  }, [route.page, route.arg]);
   // the tab says which chat it is on
   const chatTitle = sid ? sessions.find((s) => s.id === sid)?.title : null;
   useEffect(() => { document.title = chatTitle || "OpenTrain"; }, [chatTitle]);
@@ -280,6 +296,18 @@ export default function App() {
   else if (route.page === "s") { main = <BoardPage stage={route.arg || undefined} />; selected = "s"; }
   else if (route.page === "a") { main = <Artifacts id={route.arg} />; selected = "a"; }
   else if (route.page === "grid") main = <GridPage dataset={route.arg || board?.dataset || ""} />;
+  else if (route.page === "traces") {
+    main = (
+      <div className="now tabpage">
+        <header className="now-head">
+          <h1>Your trace examples</h1>
+          <p className="faint small">Every request from your coding sessions, scored on evidence it was good work. Any chat that trains on traces picks from these; flip one here and every chat follows.</p>
+        </header>
+        <TraceExamples />
+      </div>
+    );
+    selected = "traces";
+  }
   else if (route.page === "evals" && route.arg) main = <EvalDetail id={route.arg} />;
   else if (route.page === "evals") main = <BoardPage stage="baseline" />;
   else if (route.page === "models") main = <BoardPage stage="ship" />;
@@ -294,7 +322,7 @@ export default function App() {
           <button className="menu-btn" aria-label={shown ? "Hide the chats" : "Show the chats"} aria-expanded={shown}
             title={`${shown ? "Hide" : "Show"} the chats (${mac ? "⌘" : "Ctrl+"}B)`} onClick={toggleSide}><Icon name="sidebar" /></button>
           <a className="brand" href="#/" aria-label="opentrain home"><Monkey size={22} mood={running.length ? "working" : "idle"} />opentrain</a>
-          <span className="proj" title={board?.project.directory}>{board?.project.directory?.replace(/^\/Users\/[^/]+/, "~") || status?.project?.name || "…"}</span>
+          <ProjectName root={board?.project.directory || status?.project?.directory} folder={status?.project?.folder} fallback={status?.project?.name} />
           {board?.dataset && <span className="ds" title="the dataset in focus">{board.dataset}</span>}
           <span className="grow" />
           {running.length > 0 && <a className="busy-t" href="#/jobs"><span className="dot busy" /> {running.length} running</a>}
@@ -404,4 +432,16 @@ function spendOf(sid: string, jobs: Job[], sessions: Session[]) {
     title: `${js.length} job${js.length > 1 ? "s" : ""}: ${js.map((j) => `${j.title} ${money(j.cost_usd)}`).join(", ")}` +
       (estimated.length ? `. ${estimated.length === js.length ? "All" : estimated.length} still an estimate until the provider bills it.` : "."),
   };
+}
+
+/** Where this tab is: the project's name, and the worktree when the tab was opened from one. */
+function ProjectName({ root, folder, fallback }: { root?: string; folder?: string; fallback?: string }) {
+  const name = (p?: string) => (p || "").replace(/[\\/]+$/, "").split(/[\\/]/).pop() || "";
+  const here = folder || directory;  // the server's full path: a tab opened at "~/x" names the same folder
+  const wt = here && root && here.replace(/[\\/]+$/, "") !== root.replace(/[\\/]+$/, "") ? name(here) : null;
+  return (
+    <span className="proj" title={[root, wt && `opened from ${here}`].filter(Boolean).join("\n")}>
+      {name(root) || fallback || "…"}{wt && <span className="proj-wt">{wt}</span>}
+    </span>
+  );
 }

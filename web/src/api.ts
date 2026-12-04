@@ -106,6 +106,11 @@ export type Session = {
   agent?: string;
   model?: string;
   parent_id?: string;
+  /** The folder the chat was started in: the project's main checkout, or one of its worktrees. */
+  directory?: string;
+  /** What the agent's own model has used in this chat. */
+  cost?: number;
+  tokens?: { input?: number; output?: number; cache_read?: number };
   time?: { created?: number; updated?: number };
   metadata?: Record<string, any>;
 };
@@ -131,6 +136,8 @@ export type Job = {
   reward?: number | null;
   reward_curve?: [number, number][];
   method?: string;
+  /** Running counts some local jobs report (generated bugs: kept, tried, dropped by reason). */
+  counts?: { kept: number; tried: number; dropped: Record<string, number>; limit: number };
   time?: { created?: number; started?: number; ended?: number };
 };
 
@@ -227,7 +234,7 @@ export type Status = {
   live: { version: string | null; base_model?: string };
   jobs_running: Job[];
   sandbox: string;
-  project: { name: string; directory: string };
+  project: { name: string; directory: string; folder?: string };
 };
 
 // ------------------------------------------------------------------ a chat's plan
@@ -248,6 +255,8 @@ export type PlanStep = {
   cost_source?: "estimate" | "modal" | null;
   result?: string | null;
   error?: string | null;
+  /** The decision rule written before the step ran: what each kind of result leads to next. */
+  then?: { if: string; next: string }[];
   started?: number | null;
   ended?: number | null;
 };
@@ -261,6 +270,10 @@ export type Plan = {
   estimate_usd: number;
   spent_usd: number;
   steps: PlanStep[];
+  /** What the person wants, folding in every correction so far. */
+  goal?: string;
+  /** On a revised plan: what changed and why. */
+  change?: string;
 };
 
 // ------------------------------------------------------------------ live events

@@ -17,7 +17,7 @@ def _out(a: dict[str, Any]) -> dict[str, Any]:
     return {"id": a["id"], "kind": a["kind"], "version": a["version"], "title": a["title"], "summary": a["summary"],
             "open": f"#/a/{a['id']}", "decision": d.get("question"), "options": d.get("options"),
             "chosen": d.get("chosen"), "approves": d.get("approves"),
-            "shown_in": f"the chat's {a['tab'].capitalize()} tab" if a.get("tab") else "a tab of its own"}
+            "shown_in": f"the chat's {a['tab'].capitalize()} tab" if a.get("tab") else "the project's pages"}
 
 
 def _guard(fn, *a, **kw):
@@ -28,7 +28,7 @@ def _guard(fn, *a, **kw):
 
 
 def data_card(ctx) -> Any:
-    return _out(_guard(art.data_card, _state(ctx)))
+    return _out(_guard(art.data_card, _state(ctx), session_id=ctx.session_id))
 
 
 def eval_comparison(ctx, after: str, before: str = "base", links: list[str] | None = None) -> Any:
@@ -104,8 +104,9 @@ def tools() -> list[Tool]:
           "what was held back, how examples look), `metrics` (scores, comparisons, curves: did it work), `runs` "
           "(compute, settings, cost of the jobs), `live` (the run's story: what was tried, found and decided next). "
           "A page with a tab shows inside that tab, and making the same kind again in this chat updates it in place: "
-          "keep one page per kind and tab current instead of making new ones. Leave `tab` out only for a page that "
-          "fits none of them. Use it at each milestone: recipe_plan (base model, method stages, "
+          "keep one page per kind and tab current instead of making new ones. Every page lives in one of the four "
+          "tabs; left out, the tab follows the kind (data_* in Data, eval_*/score_* in Metrics, run_*/release in "
+          "Runs, the rest in Live). Use it at each milestone: recipe_plan (base model, method stages, "
           "settings, trainer, cost and time, which tests gate it; before spending: the one page that asks to "
           "spend, with approves), "
           "run_page (curves as steps and loss, cost so far), release (scores, limits, download and serving), "

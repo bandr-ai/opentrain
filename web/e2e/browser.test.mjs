@@ -86,7 +86,7 @@ test("a chat's Data, Metrics and Runs tabs open, with no page errors", async () 
   const errors = [];
   p.on("pageerror", (e) => errors.push(String(e)));
   await p.goto(page(A, `#/c/${s.id}`));
-  for (const [tab, heading] of [["Data", "What there is to learn from"], ["Metrics", "Did it work?"], ["Runs", "Runs"]]) {
+  for (const [tab, heading] of [["Data", "What this chat learns from"], ["Metrics", "Did it work?"], ["Runs", "Runs"]]) {
     await p.getByRole("tab", { name: new RegExp(tab) }).click();
     await until(async () => (await p.locator(".panel-body h1").first().textContent())?.includes(heading));
   }

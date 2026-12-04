@@ -206,6 +206,7 @@ def status(iid: str) -> dict[str, Any]:
 PURPOSE = {
     "claude-code": ("agent", "Runs the agent in your chats and solves training tasks, on your Claude plan."),
     "codex": ("agent", "The same, on your ChatGPT plan: pick a codex model in a chat."),
+    "cursor": ("agent", "The same, on your Cursor plan: pick a cursor model in a chat."),
     "modal": ("compute", "GPUs on your Modal account: serves the model, trains it, scores it."),
     "runpod": ("compute", "GPU pods on your RunPod account, for the same jobs."),
     "tinker": ("compute", "Managed training on Thinking Machines' service."),
@@ -225,10 +226,13 @@ PURPOSE = {
 
 def listing() -> list[dict[str, Any]]:
     from .providers.codex import codex_path, signed_in
+    from .providers.cursor import cursor_path
+    from .providers.cursor import signed_in as cursor_login
 
     out = [status(i) for i in INTEGRATIONS]
     claude = shutil.which("claude")
     codex, codex_login = codex_path(), signed_in()
+    cursor, cursor_how = cursor_path(), cursor_login()
     out[:0] = [
         {"id": "claude-code", "name": "Claude Code", "kind": "provider", "env": None,
          "url": "https://claude.com/claude-code", "connected": bool(claude), "via": claude, "hint": None,
@@ -238,6 +242,11 @@ def listing() -> list[dict[str, Any]]:
          else None, "hint": None,
          "how": None if codex and codex_login else "Install Codex, then run `codex login` in a terminal." if not codex
          else "Run `codex login` in a terminal to sign in."},
+        {"id": "cursor", "name": "Cursor", "kind": "provider", "env": None, "url": "https://cursor.com/cli",
+         "connected": bool(cursor and cursor_how), "via": f"signed in with {cursor_how}" if cursor and cursor_how
+         else None, "hint": None,
+         "how": None if cursor and cursor_how else "Install the Cursor CLI (curl https://cursor.com/install -fsS | bash), "
+         "then run `cursor-agent login`." if not cursor else "Run `cursor-agent login` in a terminal to sign in."},
     ]
     for row in out:
         row["group"], row["what"] = PURPOSE.get(row["id"], ("models" if row["kind"] == "provider" else "compute", ""))
@@ -253,19 +262,11 @@ def trainers(state: Path) -> list[dict[str, Any]]:
 
 
 def data_sources() -> list[dict[str, Any]]:
-    from ..sessions import claude_code
+    """Every coding agent whose logs OpenTrain reads (``traces_import``, ``tasks_mine``), and how many it found."""
+    from ..traces.readers import scan
 
-    home = Path.home()
-    out = []
-    root = claude_code.DEFAULT_ROOT
-    n = sum(1 for _ in root.glob("*/*.jsonl")) if root.is_dir() else 0
-    out.append({"id": "claude-code", "name": "Claude Code sessions", "path": str(root), "found": n,
-                "supported": True})
-    for sid, name, path in (("codex", "Codex sessions", home / ".codex" / "sessions"),
-                            ("opencode", "opencode sessions", home / ".local" / "share" / "opencode"),
-                            ("pi", "pi sessions", home / ".pi" / "agent" / "sessions")):
-        out.append({"id": sid, "name": name, "path": str(path), "found": path.exists(), "supported": False})
-    return out
+    return [{"id": s["name"], "name": f"{s['label']} sessions", "path": (s["roots"] or [""])[0],
+             "found": s["count"], "supported": True} for s in scan()]
 
 
 def load_plugins() -> list[str]:

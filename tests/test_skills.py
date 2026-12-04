@@ -12,7 +12,7 @@ DOCS = sorted(ROOT.glob("skills/*/SKILL.md")) + sorted((ROOT / "src/opentrain/ag
 # backticked snake_case words that are not tools or tool parameters: outcomes, page fields, recipe keys
 VOCAB = {"failing_check", "tool_errors", "model_error", "out_of_tokens", "mean_tokens", "ready_on",
          "if_it_does_not_beat_the_baseline", "left_label", "right_label", "x_label", "y_label", "lora_target",
-         "research_ideas", "also_runs"} | set(__import__("opentrain.plugs", fromlist=["RECIPE_OPTIONS"]).RECIPE_OPTIONS)
+         "research_ideas", "drop_tool_loops"} | set(__import__("opentrain.plugs", fromlist=["RECIPE_OPTIONS"]).RECIPE_OPTIONS)
 
 
 def _tools():
@@ -52,21 +52,14 @@ def test_every_backticked_tool_name_in_a_playbook_is_a_real_tool_or_parameter():
 
 
 def test_every_opentrain_command_in_a_playbook_exists():
-    from opentrain.cli import build_parser
     from opentrain.commands.top import parser
 
-    def subs(p):
-        return next(a for a in p._actions if a.__class__.__name__ == "_SubParsersAction").choices
-
-    top, dbg = subs(parser()), subs(build_parser())
+    top = next(a for a in parser()._actions if a.__class__.__name__ == "_SubParsersAction").choices
     bad = []
-    for f in DOCS:
-        for cmd, sub in re.findall(r"`opentrain ([a-z][a-z-]*)(?: ([a-z][a-z-]*))?", f.read_text()):
+    for f in DOCS + [ROOT / "README.md"]:
+        for cmd in re.findall(r"`opentrain ([a-z][a-z-]*)", f.read_text()):
             if cmd not in top:
                 bad.append((f.name if f.name != "SKILL.md" else f.parent.name, cmd))
-            elif cmd == "debug" and sub:
-                if sub not in dbg:
-                    bad.append((f.parent.name, f"debug {sub}"))
     assert not bad, bad
 
 
@@ -76,10 +69,23 @@ def test_every_skill_a_prompt_routes_to_exists():
     names = set(Skills().all())
     bad = []
     for f in DOCS + [ROOT / "src/opentrain/core/tools/general.py", ROOT / "src/opentrain/core/bridge.py"]:
-        for fam, verb in re.findall(r"(?<![\w./])(goal|data|train|eval|cl|bandits|artifact|research)/([a-z-]+)\b(?![./])", f.read_text()):
+        for fam, verb in re.findall(r"(?<![\w./])(goal|data|train|eval|artifact|research)/([a-z-]+)\b(?![./])", f.read_text()):
             if f"{fam}/{verb}" not in names:
                 bad.append((f.name, f"{fam}/{verb}"))
     assert not bad, bad
+
+
+def test_every_reference_file_a_skill_names_exists_beside_it():
+    bad = []
+    for f in sorted(ROOT.glob("skills/*/SKILL.md")):
+        for ref in re.findall(r"references/([a-z0-9-]+\.md)", f.read_text()):
+            beside, method = f.parent / "references" / ref, ROOT / "skills/post-train/references" / ref
+            if not beside.is_file() and not ("train/post-train" in f.read_text() and method.is_file()):
+                bad.append((f.parent.name, ref))
+        for ref in sorted((f.parent / "references").glob("*.md")):
+            assert f"references/{ref.name}" in f.read_text(), (f.parent.name, ref.name, "never pointed to")
+    assert not bad, bad
+    assert (ROOT / "skills/post-train/references/recipes.md").is_file()
 
 
 def test_the_coding_playbook_never_runs_claude_by_default():
@@ -90,3 +96,26 @@ def test_the_coding_playbook_never_runs_claude_by_default():
     assert inspect.signature(RunService.t_sample_run).parameters["teacher"].default == "base"
     body = (ROOT / "skills/goal-coding/SKILL.md").read_text()
     assert "teacher frontier" not in body and "Never run Claude or Codex on the tasks" in body
+
+
+def test_the_main_agent_starts_small_and_a_skill_brings_its_tools():
+    from opentrain.core.skills import Skills
+    from opentrain.core.tool import Registry
+    from opentrain.core.tools import CORE, PACKS
+
+    reg = Registry()
+    reg.add(*_tools())
+
+    class Agent:
+        name = "train"
+
+    start = {t.name for t in reg.for_agent(Agent(), None, set())}
+    assert start == set(CORE) and "tasks_mine" not in start and "dataset_import" not in start
+    coding = Skills().get("goal/coding")
+    assert set(coding.tools) == {"coding", "train"}
+    after = {t.name for t in reg.for_agent(Agent(), None, set(coding.tools))}
+    assert {"tasks_mine", "tasks_generate", "sample_run", "eval_request", "data_build"} <= after
+    assert not after & PACKS["data"]  # the dataset tools wait for a data skill
+    assert len({t.name for t in reg.for_agent(Agent(), None, None)}) == len(_tools())  # no packs: everything
+    for name, sk in Skills().all().items():
+        assert set(sk.tools) <= set(PACKS), (name, sk.tools)

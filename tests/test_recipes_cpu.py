@@ -98,3 +98,35 @@ def test_a_trace_cut_before_its_answers_is_refused():
     tok = AutoTokenizer.from_pretrained(TINY)
     with pytest.raises(ValueError, match="max_tokens"):
         gpu_train.trace_tokens(tok, sft_row(_trace("a")), 20)
+
+
+def test_sft_saves_along_the_way_keeps_the_newest_and_a_resumed_run_goes_on(tmp_path):
+    from opentrain.backends import checkpoints
+
+    spec = {**_spec("sft"), "batch_size": 1, "extra": {"checkpoint_every_steps": 2, "checkpoint_keep": 2}}
+    events = []
+    first = gpu_train.run(spec, _rows(6), str(tmp_path / "a"), events.append)
+    saves = checkpoints.saves(str(tmp_path / "a" / "checkpoints"))
+    assert first["steps"] == 6 and [n for n, _ in saves] == [4, 6]  # every 2 steps, the newest 2 kept
+    assert (tmp_path / "a" / "checkpoints" / "step-4" / "optimizer.pt").exists()
+    assert [e["step"] for e in events if e["event"] == "checkpoint"] == [2, 4, 6]
+    # a second run told to go on from the save at step 4 trains only the 2 steps left
+    resumed = gpu_train.run({**spec, "extra": {**spec["extra"], "resume_dir": saves[0][1]}}, _rows(6),
+                            str(tmp_path / "b"), [].append)
+    assert resumed["resumed_from"] == 4 and (tmp_path / "b" / "adapter_config.json").exists()
+
+
+def test_a_run_stops_and_saves_before_its_time_limit(tmp_path, monkeypatch):
+    from opentrain.backends import checkpoints
+
+    calls = {"n": 0}
+
+    def reached(self):  # the limit is reached after the first step
+        calls["n"] += 1
+        return calls["n"] > 1
+
+    monkeypatch.setattr(checkpoints.Deadline, "reached", reached)
+    summary = gpu_train.run({**_spec("sft"), "batch_size": 1}, _rows(6), str(tmp_path), [].append, time_cap_s=3600)
+    assert summary["stopped_at_cap"] and summary["step"] == 1
+    assert (tmp_path / "adapter_config.json").exists()  # the adapter is there, not lost
+    assert checkpoints.latest(str(tmp_path / "checkpoints"))[0] == 1

@@ -1,10 +1,11 @@
-"""TRL, ART and SkyRL on Modal, and multi-turn RL on Harbor tasks on Tinker: what each runs and refuses,
+"""TRL, ART and SkyRL on Modal, and where multi-turn RL on Harbor tasks runs: what each runs and refuses,
 the dry run, Modal's side of a framework job, and each runner's real code against a faked framework
 (what TRL, ART and SkyRL compute themselves is faked; the inputs OpenTrain hands them are not)."""
 
 from __future__ import annotations
 
 import contextlib
+import importlib.machinery
 import json
 import sys
 import types
@@ -15,7 +16,7 @@ import pytest
 from opentrain import frameworks, trainfile
 from opentrain.backends import JobStore, modal_backend
 from opentrain.frameworks import external
-from opentrain.plugs import Attempt, TrainSpec
+from opentrain.plugs import TrainSpec
 
 ROOT = Path(__file__).parents[1] / "src/opentrain"
 ROWS = [{"messages": [{"role": "user", "content": "1+1"}, {"role": "assistant", "content": "2"}]},
@@ -129,7 +130,7 @@ def test_a_framework_job_on_modal_uses_the_framework_image_and_records_its_steps
 
     monkeypatch.setitem(sys.modules, "modal", types.SimpleNamespace(enable_output=contextlib.nullcontext))
     monkeypatch.setattr(modal_backend, "load_app", load_app)
-    monkeypatch.setattr(modal_backend, "stop_app", lambda a: None)
+    monkeypatch.setattr(modal_backend, "stop_app", lambda a: (True, f"Modal app {a} stopped"))
     data = tmp_path / "d.jsonl"
     data.write_text("\n".join(json.dumps(r) for r in ROWS))
     store = JobStore(tmp_path)
@@ -158,9 +159,18 @@ def test_the_modal_app_defines_the_framework_mode():
 def runners(monkeypatch):
     for d in (ROOT / "frameworks/runners", ROOT / "backends"):
         monkeypatch.syspath_prepend(str(d))
-    names = ("common", "trl_run", "art_run", "skyrl_run", "skyrl_env", "algorithm", "gpu_train", "graders")
+    names = ("common", "trl_run", "art_run", "skyrl_run", "skyrl_env", "algorithm", "gpu_train", "graders",
+             "checkpoints")
     for n in names:
         monkeypatch.delitem(sys.modules, n, raising=False)
+    # Hugging Face datasets is in the GPU image, not in the test env: rows go in and come out as a list
+    datasets = types.ModuleType("datasets")
+    datasets.Dataset = types.SimpleNamespace(from_list=list)
+    monkeypatch.setitem(sys.modules, "datasets", datasets)
+    peft = types.ModuleType("peft")  # the same for peft: a LoRA config is its settings
+    peft.__spec__ = importlib.machinery.ModuleSpec("peft", None)  # transformers asks whether peft is installed
+    peft.LoraConfig = Cfg
+    monkeypatch.setitem(sys.modules, "peft", peft)
     import common
 
     yield common
@@ -419,93 +429,3 @@ def test_harbor_rl_is_priced_from_the_attempts_not_the_rows(tmp_path):
     one = tb.TinkerBackend(tmp_path).estimate(spec)
     more = tb.TinkerBackend(tmp_path).estimate(TrainSpec(**{**spec.__dict__, "extra": {**spec.extra, "steps": 4}}))
     assert 0 < one and more == pytest.approx(4 * one, rel=1e-3)
-
-
-def test_harbor_rl_trains_the_models_turns_on_the_verifiers_verdict(monkeypatch, tmp_path):
-    from opentrain import sample, tasks
-    from opentrain.backends import harbor_rl
-    from opentrain.backends import tinker as tb
-    from opentrain.backends import tinker_worker as tw
-
-    sys.path.insert(0, str(Path(__file__).parent))
-    from test_tinker_loop import Datum, Future, ModelInput, Params
-
-    world = {"steps": [], "saved": [], "scored": [], "samplers": []}
-
-    class Sampler:
-        def compute_logprobs(self, model_input, prompt_logprobs_last_n=None):
-            world["scored"].append(model_input.ids)
-            return Future([None] + [-0.3] * (model_input.length - 1))
-
-    class Training:
-        def get_tokenizer(self):
-            return None
-
-        def get_console_url(self):
-            return "c"
-
-        def save_weights_for_sampler(self, name):
-            world["saved"].append(name)
-            return Future(types.SimpleNamespace(path=f"tinker://run/sampler_weights/{name}"))
-
-        def save_weights_external(self, name):
-            return Future(types.SimpleNamespace(path=f"tinker://run/weights/{name}"))
-
-        def forward_backward(self, data, loss):
-            world["steps"].append((loss, data))
-            return Future(types.SimpleNamespace(metrics={"loss:sum": 0.5}))
-
-        def optim_step(self, params):
-            return Future(None)
-
-    class Service:
-        def create_lora_training_client(self, **kw):
-            return Future(Training())
-
-        def create_sampling_client(self, base_model=None, model_path=None):
-            world["samplers"].append(model_path)
-            return Future(Sampler())
-
-    fake = types.ModuleType("tinker")
-    fake.ServiceClient, fake.ModelInput, fake.Datum = Service, ModelInput, Datum
-    fake.SamplingParams = fake.AdamParams = Params
-    monkeypatch.setitem(sys.modules, "tinker", fake)
-
-    task = lambda i: types.SimpleNamespace(task_id=f"t{i}")  # noqa: E731
-    monkeypatch.setattr(tasks.Store, "__iter__", lambda self: iter([task(1), task(2)]))
-    seen_models = []
-
-    def attempt(t, runner, timeout, test_timeout):
-        seen_models.append(runner.endpoint.model)
-        n = len(seen_models)
-        # t1: one pass, one fail (signal); t2: both fail (no signal, not trained)
-        passed = t.task_id == "t1" and n % 2 == 1
-        return Attempt(task_id=t.task_id, model=runner.name, passed=passed, seconds=1.0, tokens_in=100, tokens_out=10,
-                       messages=[{"role": "user", "content": "fix it"},
-                                 {"role": "assistant", "content": "done" if passed else "nope", "seconds": 1.0}])
-
-    monkeypatch.setattr(sample, "attempt_task", attempt)
-    # the transcript as tokens: the model's own reply is the last two tokens
-    monkeypatch.setattr(harbor_rl, "token_rows", lambda msgs, tok, spec, log: [([1, 2, 3, 4, 5], [0, 0, 1, 1])])
-    monkeypatch.setattr(tw, "_finish", lambda store, jid, training, cost, detail, **f: store.update(
-        jid, state="succeeded", checkpoint="tinker://x", detail=detail, **f))
-
-    data = tmp_path / "d.jsonl"
-    data.write_text(json.dumps(ROWS[0]))
-    spec = TrainSpec(base_model="Qwen/Qwen3.5-4B", data=data, method="rl", learning_rate=1e-5,
-                     extra={"environment": "harbor", "steps": 1, "prompts_per_step": 2, "samples": 2, "workers": 1})
-    store = JobStore(tmp_path / ".opentrain")
-    job = store.new("tinker", spec, usd_per_mtok=tb.price_per_mtok(spec), prices=tb.loop_prices(spec))
-    tw.run(store, store.load(job["job_id"]))
-    got = store.load(job["job_id"])
-    assert got["state"] == "succeeded" and got["summary"]["environment"] == "harbor"
-    assert set(seen_models) == {f"tinker://run/sampler_weights/{job['job_id']}-step0"}  # sampled the current weights
-    (loss, batch), = world["steps"]
-    assert loss == "importance_sampling" and len(batch) == 2  # t1's two attempts; t2 had no signal
-    advs = sorted(d.loss_fn_inputs["advantages"][-1] for d in batch)
-    assert advs == pytest.approx([-0.5 / 4, 0.5 / 4])  # reward minus the task's mean, / trained tokens
-    for d in batch:
-        inp = d.loss_fn_inputs
-        assert inp["advantages"][:2] == [0.0, 0.0]  # instructions and tool output carry no advantage
-        assert inp["logprobs"] == [-0.3] * 4 and inp["target_tokens"] == [2, 3, 4, 5]
-    assert got["reward"] == 0.25 and got["usage"]["sample"] == 40

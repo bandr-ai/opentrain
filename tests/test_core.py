@@ -120,6 +120,26 @@ def test_gate_fix_goal():
     assert not gate.decide(cur, [S("a", True), S("f", False)], "fix", flagged=["f"]).promote
 
 
+def test_gate_custom_goal_decides_on_pass_rate():
+    # Hack Hour writes a goal in the person's words ("custom"): it used to be refused as an unknown goal
+    cur = [S("a", False), S("b", False), S("c", True), S("d", False)]
+    better = [S("a", True), S("b", True), S("c", True), S("d", False)]
+    d = gate.decide(cur, better, "custom")
+    assert d.promote and d.summary["gain"] == pytest.approx(0.5) and "unknown goal" not in d.explain()
+    assert not gate.decide(cur, list(cur), "custom").promote  # no gain, no promotion
+
+
+def test_gate_quality_tolerates_a_regression_only_when_fixes_outweigh_it():
+    cur = [S("a", False), S("b", False), S("c", True), S("d", False), S("e", False)]
+    two_fixed_one_lost = [S("a", True), S("b", True), S("c", False), S("d", False), S("e", False)]
+    d = gate.decide(cur, two_fixed_one_lost, "quality")
+    assert d.promote and d.regressions == ["c"] and "outweighed by 2 fixed" in d.explain()
+    one_fixed_one_lost = [S("a", True), S("b", False), S("c", False), S("d", False), S("e", False)]
+    assert not gate.decide(cur, one_fixed_one_lost, "quality").promote  # a coin flip is not a gain
+    small = [S("a", True), S("b", True), S("c", False), S("d", False), S("e", False)]
+    assert not gate.decide(cur, small, "quality", min_gain=0.3).promote  # +20 points under a 30-point bar
+
+
 def test_gate_first_version():
     assert gate.decide(None, [S("a", True, 5), S("b", False)], "speed").promote
     assert not gate.decide(None, [S("a", False)], "speed").promote

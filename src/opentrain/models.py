@@ -132,11 +132,14 @@ def family_of(model_id: str) -> tuple[str | None, str | None]:
 
 
 def vllm_tool_args(model_id: str) -> list[str]:
-    """The ``vllm serve`` flags that turn the model's tool calls into OpenAI tool calls."""
+    """The ``vllm serve`` flags that turn the model's tool calls into OpenAI tool calls. A reasoning model is
+    served with thinking off by default (``request_extra``'s reason): clients that cannot send
+    ``chat_template_kwargs`` per request, such as pi in a container, otherwise get the template's default,
+    thinking on, and are scored differently from how the student is trained."""
     tool, reason = family_of(model_id)
     out = ["--enable-auto-tool-choice", "--tool-call-parser", tool] if tool else []
     if reason:
-        out += ["--reasoning-parser", reason]
+        out += ["--reasoning-parser", reason, "--default-chat-template-kwargs", '{"enable_thinking": false}']
     return out
 
 
@@ -157,6 +160,3 @@ def trainers_for(model_id: str) -> tuple[str, ...]:
     m = BY_ID.get(model_id)
     return m.trainers if m else ("modal", "runpod")
 
-
-def catalog(tier: str | None = None) -> list[dict[str, Any]]:
-    return [m.public() for m in CATALOG if tier is None or m.tier == tier]

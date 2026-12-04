@@ -92,7 +92,7 @@ class Bridge:
         try:
             if method == "initialize":
                 result: Any = {"protocolVersion": msg.get("params", {}).get("protocolVersion", PROTOCOL),
-                               "capabilities": {"tools": {}}, "serverInfo": {"name": "opentrain", "version": __version__},
+                               "capabilities": {"tools": {"listChanged": True}}, "serverInfo": {"name": "opentrain", "version": __version__},
                                **({"instructions": INSTRUCTIONS} if self.outside else {})}
             elif method == "tools/list":
                 result = {"tools": self.tools()}
@@ -126,7 +126,15 @@ class Bridge:
             except ValueError:
                 continue
             if msg.get("method") == "tools/call":  # calls may wait on a permission prompt: run them side by side
-                threading.Thread(target=reply, args=(msg,), daemon=True).start()
+                def call_then_notify(m: dict[str, Any] = msg) -> None:
+                    reply(m)
+                    if (m.get("params") or {}).get("name") == "skill":  # a skill may bring tools: list again
+                        with lock:
+                            sys.stdout.write(json.dumps({"jsonrpc": "2.0",
+                                                         "method": "notifications/tools/list_changed"}) + "\n")
+                            sys.stdout.flush()
+
+                threading.Thread(target=call_then_notify, daemon=True).start()
             else:
                 reply(msg)
 

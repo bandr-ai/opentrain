@@ -1,12 +1,11 @@
 import { useEffect, useState } from "react";
 import { api, events, Job, Message, Permission, Proposal, Question } from "../api";
 import { useApp } from "../App";
-import { dur, money, pct, Progress, toastError, useNow } from "../ui";
+import { dur, money, pct, toastError, useNow } from "../ui";
 import { useResource } from "../useResource";
-import { JobLogFold, JobPhaseLine, useJobTail } from "./JobPhase";
+import { LoopJob, LoopRail, UsageStrip } from "./LoopLive";
 import { Artifact, decideArtifact } from "./Artifacts";
 import { describe } from "./Asks";
-import { Curve } from "./Board";
 import { Scorecard } from "./Scorecard";
 import { planPending, PlanView } from "./Plan";
 import { TabPages } from "./Artifacts";
@@ -87,14 +86,16 @@ export function ChatLive({ sid }: { sid: string }) {
           : headline(running, agent, waiting, steps, pages)}</h1>
         <p className="faint small">Live: this updates by itself while the chat works.</p>
       </header>
+      <UsageStrip sid={sid} jobs={mine} />
+      {mine.length > 0 && <LoopRail jobs={mine} />}
       <AgentNow steps={steps} agent={agent} />
       <PlanView sid={sid} />
       <ThisRun sid={sid} />
       {asking > 0 && <Needs asks={asks} pages={pages} sid={sid} onDecided={savedArtifact} onAnswered={reloadAsks} />}
       {(running.length > 0 || done.length > 0) && (
         <section className="now-card">
-          <h2>{running.length ? "Running" : "Jobs from this chat"}</h2>
-          {[...running, ...done].map((j) => <JobLive key={j.id} job={j} peek={j.state === "running" ? 8 : 3} />)}
+          <h2>{running.length ? `Running now: ${running.length} job${running.length > 1 ? "s" : ""}` : "Jobs from this chat"}</h2>
+          {[...running, ...done].map((j) => <LoopJob key={j.id} job={j} peek={j.state === "running" ? 6 : 3} />)}
         </section>
       )}
       <TabPages sid={sid} tab="live" />
@@ -113,7 +114,7 @@ export function RunningNow() {
   return (
     <section className="now-card">
       <h2><span className="dot busy" /> Running now</h2>
-      {running.map((j) => <JobLive key={j.id} job={j} />)}
+      {running.map((j) => <LoopJob key={j.id} job={j} />)}
     </section>
   );
 }
@@ -213,34 +214,5 @@ function AgentNow({ steps, agent }: { steps: Step[]; agent?: string }) {
       {out ? <pre className="logs peek">{out}</pre>
         : secs > 20 ? <p className="faint small">No output yet. It is still running; you can write in the chat any time.</p> : null}
     </section>
-  );
-}
-
-function JobLive({ job, peek = 3 }: { job: Job; peek?: number }) {
-  const { lines } = useJobTail(job);
-  const running = job.state === "running";
-  const tone = running ? "busy" : job.state === "succeeded" ? "good" : job.state === "failed" ? "bad" : "";
-  return (
-    <div className="now-job">
-      <div className="row">
-        <span className={`dot ${tone}`} />
-        <a className="grow" href={`#/jobs/${encodeURIComponent(job.id)}`}><b>{job.title}</b></a>
-        <span className="faint small">{running ? (job.progress != null ? pct(job.progress) : "running") : job.state}</span>
-      </div>
-      <JobPhaseLine job={job} lines={lines} />
-      {running && <Progress value={job.progress} />}
-      {(job.loss != null || job.reward != null) && (
-        <div className="faint small">
-          {job.loss != null ? `loss ${job.loss.toFixed(3)}` : ""}{job.loss != null && job.reward != null ? ", " : ""}
-          {job.reward != null ? `reward ${job.reward.toFixed(3)}` : ""}
-        </div>
-      )}
-      {job.error && job.state !== "succeeded" && <pre className="err small">{job.error.slice(0, 300)}</pre>}
-      <div className="now-curves">
-        {job.curve && job.curve.length > 1 && <figure><Curve run={{ id: job.id, title: job.title, state: job.state, curve: job.curve }} height={90} /><figcaption>loss</figcaption></figure>}
-        {job.reward_curve && job.reward_curve.length > 1 && <figure><Curve run={{ id: job.id, title: job.title, state: job.state, curve: job.reward_curve }} height={90} /><figcaption>reward</figcaption></figure>}
-      </div>
-      <JobLogFold job={job} lines={lines} peekLines={peek} />
-    </div>
   );
 }

@@ -1,4 +1,4 @@
-"""Sampling: recipes ``cl/rollout``, ``cl/filter`` and ``data/shortest``.
+"""Sampling: attempts on training tasks, verified, and the keep-what-passes selection.
 
 ``sample`` runs each training task ``n`` times, each in a fresh worktree, then runs the task's
 verifier on that same worktree after the runner has finished. The runner never verifies, so no
@@ -13,8 +13,10 @@ their transcripts must never exist on disk where the trainer can read them.
 from __future__ import annotations
 
 import json
+import re
 import threading
 import time
+import uuid
 from collections import defaultdict
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict, dataclass, field
@@ -38,11 +40,14 @@ def attempt_task(task: Task, runner: AgentRunner, *, timeout: float = 900, test_
     with fresh_checkout(task) as ws:
         try:
             att = runner.attempt(task.instruction, ws, task_id=task.task_id, timeout=timeout)
-        except Exception as exc:  # noqa: BLE001 - a crashing runner is a failed attempt, not a crashed run
-            return Attempt(task_id=task.task_id, model=getattr(runner, "name", "?"), passed=False, seconds=0.0,
+        except Exception as exc:  # noqa: BLE001 - a crashing runner is an ungraded attempt, not a crashed run
+            return Attempt(task_id=task.task_id, model=getattr(runner, "name", "?"), passed=None, seconds=0.0,
                            error=f"runner crashed: {type(exc).__name__}: {exc}", end_reason="crashed")
         if not att.end_reason:
             att.end_reason = "error" if att.error else "finished"
+        if not att.graded:  # the endpoint failed it, not the model: no verdict, never a 0
+            att.passed = None
+            return att
         att.passed = ws_mod.run_tests(task, ws, test_timeout).passed
     return att
 
@@ -66,6 +71,10 @@ def _next_index(folder: Path) -> int:
 
 
 def save_attempt(state: Path, att: Attempt, index: int) -> Path:
+    if not att.session_id:
+        from .progress import current_session
+
+        att.session_id = current_session() or ""
     path = attempts_dir(state) / att.task_id / f"{index}.json"
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(asdict(att), indent=1, default=str))
@@ -88,7 +97,7 @@ def load_attempts(state: Path, task_ids: list[str] | None = None) -> list[Attemp
 def sample(tasks: list[Task], runner: AgentRunner, n: int, state: Path, ledger: Ledger, run: Run | None = None,
            est_usd_per_attempt: float = 0.0, *, workers: int = 1, timeout: float = 900,
            test_timeout: float = 900, cancelled: Any = None) -> list[Attempt]:
-    """Recipe ``cl/rollout``: every task ``n`` times, verified afterwards, budgeted, recorded, saved.
+    """Every task ``n`` times, verified afterwards, budgeted, recorded, saved.
 
     Raises ``BudgetExceeded`` once the budget refuses a reservation; attempts finished before then are
     already saved (``load_attempts``) and in the record.
@@ -174,6 +183,59 @@ def sample(tasks: list[Task], runner: AgentRunner, n: int, state: Path, ledger: 
     return done
 
 
+def container_url(base_url: str, where: str) -> str:
+    """An endpoint as an attempt's container reaches it: this machine's localhost is the host's from Docker."""
+    if where == "docker":
+        return re.sub(r"//(localhost|127\.0\.0\.1)(?=[:/])", "//host.docker.internal", base_url)
+    return base_url
+
+
+def sample_harbor(tasks: list[Task], endpoint: Any, n: int, state: Path, *, where: str = "docker",
+                  name: str = "", run: Run | None = None, concurrent: int = 8) -> list[Attempt]:
+    """Every task ``n`` times by pi in the task's own container (Harbor), scored by the task's tests, each
+    attempt saved with its trajectory in pi's format, ready to train on."""
+    import os
+
+    from . import harbor
+    from .progress import say
+    from .tasks import Store
+
+    held = HeldoutStore(state)
+    leaked = [t.task_id for t in tasks if t.task_id in held]
+    if leaked:
+        raise ValueError(f"refusing to sample held-out tasks: {', '.join(leaked)}")
+    key_env = endpoint.api_key_env
+    if not key_env:  # pi needs a key variable even for an endpoint that takes none
+        key_env = "OPENTRAIN_ENDPOINT_KEY"
+        os.environ.setdefault(key_env, "unused-" + uuid.uuid4().hex[:8])
+    store = Store(state)
+    folders = [store.folder(t.task_id) for t in tasks]
+    say(f"{len(tasks) * n} attempts ({len(tasks)} tasks × {n}) by pi with {name or endpoint.model}, in {where}")
+    work = state / "tmp" / "harbor"
+    work.mkdir(parents=True, exist_ok=True)
+    res = harbor.run(folders, agent="pi", env=where, work=work, model=endpoint.model,
+                     base_url=container_url(endpoint.base_url, where), api_key_env=key_env, attempts=n,
+                     concurrent=concurrent)
+    out: list[Attempt] = []
+    for tr in res.trials:
+        ex = tr.example("pi")
+        end = tr.end_reason() if tr.error else ("finished" if ex else "stopped")
+        att = Attempt(task_id=tr.task_id, model=name or endpoint.model, passed=tr.passed if tr.graded else None,
+                      seconds=tr.seconds or 0.0,
+                      tokens_in=tr.tokens_in or 0, tokens_out=tr.tokens_out or 0, cost_usd=tr.cost_usd or 0.0,
+                      messages=ex["messages"] if ex else [], error=tr.error, end_reason=end,
+                      settings={"scaffold": "pi", "where": where, "trial": str(tr.trial_dir or "")})
+        save_attempt(state, att, _next_index(attempts_dir(state) / tr.task_id))
+        if run:
+            run.add("attempt", task_id=att.task_id, model=att.model, passed=att.passed, seconds=att.seconds,
+                    via="harbor", where=where)
+        out.append(att)
+    ungraded = sum(not a.graded for a in out)
+    say(f"{sum(a.passed is True for a in out)} of {len(out) - ungraded} passed"
+        + (f"; {ungraded} ungraded (the endpoint or the box failed, not the model)" if ungraded else ""))
+    return out
+
+
 def _run_all(one, jobs, workers: int):
     from .progress import carry
 
@@ -184,7 +246,7 @@ def _run_all(one, jobs, workers: int):
 
 
 def shortest(attempts: list[Attempt]) -> dict[str, Attempt]:
-    """Recipe ``data/shortest``: per task, the verified pass with the fewest steps.
+    """Per task, the verified pass with the fewest steps.
 
     Ties go to fewer tool calls, then fewer seconds. Unverified and failed attempts never qualify.
     """
@@ -214,7 +276,7 @@ def shortest_per_model(attempts: list[Attempt]) -> list[Attempt]:
 
 @dataclass
 class FilterReport:
-    """Recipe ``cl/filter``: tasks by how many of their ``n`` attempts passed."""
+    """Tasks by how many of their ``n`` attempts passed."""
 
     none_passed: list[str] = field(default_factory=list)
     all_passed: list[str] = field(default_factory=list)
@@ -233,6 +295,8 @@ def filter_tasks(attempts: list[Attempt]) -> FilterReport:
     """
     tally: dict[str, list[int]] = defaultdict(lambda: [0, 0])
     for a in attempts:
+        if not a.graded:  # an endpoint or box failure says nothing about the task's difficulty
+            continue
         tally[a.task_id][0] += a.passed is True
         tally[a.task_id][1] += 1
     rep = FilterReport(rates={t: (p, n) for t, (p, n) in tally.items()})

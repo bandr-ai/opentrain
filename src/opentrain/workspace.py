@@ -91,6 +91,8 @@ def checkout(task: Task, keep: bool = False) -> Iterator[Path]:
     ws = tmp / "repo"
     try:
         export(task.repo, task.base_commit, ws)
+        if task.start_patch:
+            apply_start(ws, task.start_patch)
         prepare_env(Path(task.repo), ws)
         yield ws
     finally:
@@ -115,6 +117,18 @@ def export(repo: str | Path, commit: str, dest: Path) -> None:
     _git(dest, "init", "-q", "-b", "main")
     _git(dest, "add", "-A", "-f")
     _git(dest, *ident, "commit", "-q", "--no-verify", "--allow-empty", "-m", "start")
+
+
+def apply_start(ws: Path, patch: str) -> None:
+    """Put a generated task's starting change in place and fold it into the one starting commit."""
+    r = subprocess.run(["git", "-C", str(ws), "apply", "--whitespace=nowarn", "-"], input=patch, capture_output=True,
+                       text=True)
+    if r.returncode != 0:
+        raise WorkspaceError(f"the task's start patch does not apply: {r.stderr.strip()[:300]}")
+    ident = ["-c", "user.name=opentrain", "-c", "user.email=opentrain@localhost", "-c", "commit.gpgsign=false",
+             "-c", "core.hooksPath=/dev/null"]
+    _git(ws, "add", "-A", "-f")
+    _git(ws, *ident, "commit", "-q", "--no-verify", "--amend", "-m", "start")
 
 
 def env_dirs(repo: Path, depth: int = 3) -> list[str]:

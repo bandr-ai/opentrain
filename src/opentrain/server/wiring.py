@@ -40,6 +40,9 @@ def _engine(hub: Hub, p: Project) -> None:
     p.services["runner"] = Runner(p, hub.loop)
     p.services["runner"].on_usage.append(BudgetHook(p))
     p.services["jobs"] = Jobs(p, hub.loop)
+    from .. import telemetry
+
+    p.store.subscribe(telemetry.Watcher(tools=list(p.services["tools"].tools)))  # OpenTrain's own tools, before MCP adds any
     from ..core.mcp_client import McpServers
 
     mcp = McpServers(p)

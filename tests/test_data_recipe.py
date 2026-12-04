@@ -1,0 +1,49 @@
+"""Data recipes: each step says what it dropped and why; the mix samples sources to their weights."""
+
+from __future__ import annotations
+
+import json
+
+import pytest
+
+from opentrain.data_recipe import DataRecipe, apply
+
+
+def ex(user: str, calls: list[tuple[str, dict, str]] | None = None, turns: int = 1) -> dict:
+    msgs = [{"role": "system", "content": "s"}, {"role": "user", "content": [{"type": "text", "text": user}]}]
+    for i, (name, args, result) in enumerate(calls or [("edit", {"path": "a.py"}, "ok")]):
+        msgs.append({"role": "assistant", "content": "", "tool_calls": [
+            {"id": f"c{i}", "type": "function", "function": {"name": name, "arguments": json.dumps(args)}}]})
+        msgs.append({"role": "tool", "tool_call_id": f"c{i}", "content": result})
+    msgs += [{"role": "assistant", "content": "done"}] * (turns - 1)
+    return {"messages": msgs}
+
+
+def test_each_filter_drops_what_it_names_and_reports_it():
+    loop = [("bash", {"command": "pytest"}, "1 failed")] * 3
+    rows = [("traces", ex("fix the parser")), ("traces", ex("fix the parser")),  # a duplicate
+            ("attempts", ex("make the retry idempotent in the payments webhook handler today")),  # sealed twin
+            ("traces", ex("speed up the cache", loop)),  # a loop
+            ("public", ex("long one", turns=200)),  # too many turns
+            ("public", ex("read only", [("read", {"path": "a.py"}, "x")]))]
+    recipe = DataRecipe.parse({"filters": ["dedup", "decontaminate", "drop_tool_loops", "max_turns:80", "edits_only"]})
+    kept, report = apply(recipe, rows, {"sealed_texts": [
+        "Please make the retry idempotent in the payments webhook handler today so it stops double charging"]})
+    assert [r[1]["messages"][1]["content"][0]["text"] for r in kept] == ["fix the parser"]
+    dropped = {s["step"]: s["dropped"] for s in report["steps"][1:]}
+    assert dropped == {"dedup": 1, "decontaminate": 1, "drop_tool_loops": 1, "max_turns:80": 1, "edits_only": 1}
+    assert report["out"] == {"traces": 1} and len(report["recipe_hash"]) == 12
+
+
+def test_the_mix_samples_each_source_to_its_weight():
+    rows = [("traces", ex(f"t{i}")) for i in range(40)] + [("public", ex(f"p{i}")) for i in range(100)]
+    kept, report = apply(DataRecipe.parse({"filters": [], "mix": {"traces": 0.8, "public": 0.2}}), rows)
+    assert report["out"] == {"traces": 40, "public": 10}  # traces cap the total: 40 / 0.8 = 50
+
+
+def test_a_bad_recipe_is_refused_with_what_is_allowed():
+    with pytest.raises(ValueError, match="unknown filter"):
+        DataRecipe.parse({"filters": ["shuffle"]})
+    with pytest.raises(ValueError, match="mix weights"):
+        DataRecipe.parse({"mix": {"web": 1}})
+    assert DataRecipe.parse(None).hash() == DataRecipe.parse({}).hash()
