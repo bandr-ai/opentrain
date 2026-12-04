@@ -20,7 +20,7 @@ export async function send(sid: string, text: string, commands: Command[]) {
   if (m && commands.some((c) => c.name === m[1])) {
     await api.post(`/api/session/${sid}/command`, { name: m[1], arguments: m[2] });
   } else {
-    await api.post(`/api/session/${sid}/prompt`, { text });
+    await api.post(`/api/session/${sid}/prompt`, { text, interrupt: true });
   }
 }
 
@@ -35,8 +35,10 @@ export function fillComposer(text: string, submit = false) {
 
 // ------------------------------------------------------------------ composer
 
-export function Composer({ onSend, model, setModel, busy, placeholder, commands }: {
-  onSend: (t: string) => Promise<void> | void; model: string; setModel: (m: string) => void; busy?: boolean;
+export function Composer({ onSend, model, setModel, redirect, waiting, onStop, placeholder, commands }: {
+  onSend: (t: string) => Promise<void> | void; model: string; setModel: (m: string) => void;
+  /** The turn is running and a send will interrupt it. An open question is `waiting` instead: the text answers it. */
+  redirect?: boolean; waiting?: boolean; onStop?: () => void;
   placeholder?: string; commands: Command[];
 }) {
   const { models, defaultModel } = useApp();
@@ -132,9 +134,10 @@ export function Composer({ onSend, model, setModel, busy, placeholder, commands 
             ))}
           </select>
           <span className="grow" />
-          <button className="btn primary sm" onClick={() => submitText(text)} disabled={!text.trim() || sending}
-            title={busy ? "Send now (steers the running turn)" : "Send"}>
-            {sending ? <span className="spinner" /> : null} Send
+          {onStop && <button type="button" className="btn sm ghost" onClick={onStop} title="Stop the current turn">Stop</button>}
+          <button type="button" className="btn primary sm" onClick={() => submitText(text)} disabled={!text.trim() || sending}
+            title={redirect ? "Stop the current turn and send this instead" : waiting ? "Send your answer" : "Send"}>
+            {sending ? <span className="spinner" /> : null} {redirect ? "Send & redirect" : "Send"}
           </button>
         </div>
       </div>

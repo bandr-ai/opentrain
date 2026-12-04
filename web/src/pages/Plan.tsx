@@ -9,7 +9,7 @@ import { useResource } from "../useResource";
 
 const STATE_LABEL: Record<string, string> = {
   planned: "planned", ready: "ready", skipped: "dropped", running: "running",
-  succeeded: "done", failed: "failed", cancelled: "cancelled",
+  succeeded: "execution completed", failed: "failed", cancelled: "cancelled",
 };
 
 const ACTIVE = new Set(["running"]);
@@ -103,7 +103,7 @@ export function PlanView({ sid }: { sid: string }) {
           {plan.recipe && <span className="plan-recipe">{plan.recipe}</span>}</h2>
         <dl className="plan-totals">
           <div><dt>Estimated</dt><dd>{money(pending ? totals.keepUsd : plan.estimate_usd)}</dd></div>
-          <div><dt>Spent so far</dt><dd>{money(spent || plan.spent_usd)}</dd></div>
+          <div><dt>Known spend</dt><dd>{money(spent || plan.spent_usd)}{plan.steps.some((s) => s.job_id && !s.cost_source) && <span className="small muted"> · some costs unrecorded</span>}</dd></div>
           {spent > 0 && (
             <div className="plan-split small">
               {totals.billed > 0 && <span>{money(totals.billed)} billed by Modal</span>}
@@ -113,6 +113,11 @@ export function PlanView({ sid }: { sid: string }) {
           )}
         </dl>
       </header>
+      {plan.revision && <p className="small faint">Revision {plan.revision}{plan.approved ? " · approved" : " · awaiting approval"}</p>}
+      {(plan.approvals?.length ?? 0) > 0 && <details><summary className="small muted">Approval history</summary>
+        {plan.approvals!.map((a) => <div key={`${a.revision}:${a.at}`}><b>Revision {a.revision}</b> · {new Date(a.at * 1000).toLocaleString()}
+          <p>{a.goal}</p><ul>{a.steps.map((s) => <li key={s.id}>{s.label}{s.skipped ? " · dropped" : ""}</li>)}</ul></div>)}
+      </details>}
       {plan.goal && <p className="plan-goal">{plan.goal}</p>}
       {plan.change && <p className="small faint plan-change">Changed: {plan.change}</p>}
 
@@ -185,6 +190,6 @@ function costText(s: PlanStep, running: boolean, finished: boolean): string {
   if (s.cost_usd && s.cost_source === "modal") return `${money(s.cost_usd)} · billed by Modal`;
   if (running) return s.cost_usd ? `≈${money(s.cost_usd)} so far${s.estimate_usd ? ` of ${est}` : ""}` : `${est}, starting`;
   if (finished && s.cost_usd) return `≈${money(s.cost_usd)} (estimate)`;
-  if (finished) return s.estimate_usd ? `${est} planned` : "no charge";
+  if (finished) return s.estimate_usd ? `${est} planned · spend not recorded` : "spend not recorded";
   return est;
 }

@@ -1,9 +1,7 @@
 import { Message, Part } from "../api";
-import { dur, Monkey, useNow } from "../ui";
+import { dur, useNow } from "../ui";
 
-// What the agent is doing this moment, under the conversation while it works: a small working monkey, one
-// plain line (thinking, or the step it is on), how long this turn has run, and the newest line of its
-// reasoning when there is some. It replaces a bare "thinking…" so a long turn never looks stuck.
+// One compact activity indicator; reasoning stays in the transcript.
 
 const DOING: Record<string, string> = {
   read: "Reading a file", grep: "Searching the code", glob: "Looking for files", bash: "Running a command",
@@ -29,18 +27,15 @@ export function Working({ messages }: { messages: Message[] }) {
   const parts = turn?.parts || [];
   const last = parts[parts.length - 1];
   const runningTool = [...parts].reverse().find((p) => p.tool && (p.tool.state === "running" || p.tool.state === "pending"));
-  const thought = [...parts].reverse().find((p) => p.type === "reasoning" && p.text)?.text || "";
   let line = "Thinking";
   if (runningTool?.tool) line = doing(runningTool.tool);
   else if (last?.type === "text" && last.text) line = "Writing";
   const since = lastUser?.time?.created || turn?.time?.created;
-  const latest = thought.trim().split("\n").filter(Boolean).pop() || "";
   return (
     <div className="working" role="status" aria-live="polite">
-      <Monkey size={24} mood="working" />
+      <span className="working-dot" aria-hidden="true" />
       <div className="working-main">
         <div><b>{line}</b>{since ? <span className="faint"> · {dur(Math.max(0, now - since))}</span> : null}</div>
-        {latest && !runningTool && <div className="working-thought">{latest.length > 160 ? `…${latest.slice(-160)}` : latest}</div>}
       </div>
     </div>
   );

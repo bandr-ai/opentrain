@@ -28,7 +28,11 @@ async def prompt(request: web.Request):
         closed = artifacts.answer_in_words(project_of(request).state, sid, text)
         if closed:
             text += f"\n\n(This answers the open decision on {', '.join(closed)}: they wrote it instead of picking an option.)"
-    item = _runner(request).prompt(sid, text, delivery=b.get("delivery", "steer"),
+    runner = _runner(request)
+    # Chat submissions replace the active reply, except when answering an open ask.
+    if b.get("interrupt") and not runner._waiting_on_person(sid):
+        await runner.interrupt(sid)
+    item = runner.prompt(sid, text, delivery=b.get("delivery", "steer"),
                                    agent=b.get("agent"), model=b.get("model"))
     return ok(item, 202)
 

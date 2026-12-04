@@ -145,3 +145,26 @@ def test_compaction_keeps_recent_messages(live):
     assert hist[-1]["content"][0]["text"].strip() == "e"
     assert len(hist) <= runner_mod.KEEP_RECENT + 3  # the summary, the person's first message, the recent ones
     assert hist[1]["content"][0]["text"] == "msg 0"  # the first message is kept word for word
+
+
+def test_chat_message_interrupts_stream_before_replying(live):
+    c = live.client(live.proj)
+    prov = ScriptedProvider.register("chat_interrupt", [["First", "stale ending"], ["New answer"]], delay=0.5)
+    sid = c.post("/api/session", {"model": "scripted/chat_interrupt"})["id"]
+    c.post(f"/api/session/{sid}/prompt", {"text": "start"})
+    deadline = time.monotonic() + 5
+    while time.monotonic() < deadline:
+        msgs = c.get(f"/api/session/{sid}/message")
+        if len(msgs) > 1 and msgs[1]["parts"]:
+            break
+        time.sleep(0.02)
+    else:
+        raise AssertionError("stream did not start")
+    c.post(f"/api/session/{sid}/prompt", {"text": "change direction", "interrupt": True})
+    c.post(f"/api/session/{sid}/wait", {"timeout": 20})
+    msgs = c.get(f"/api/session/{sid}/message")
+    assert [m["role"] for m in msgs] == ["user", "assistant", "user", "assistant"]
+    assert msgs[1]["finish"] == "interrupted"
+    assert "stale ending" not in str(msgs[1]["parts"])
+    assert msgs[3]["parts"][0]["text"].strip() == "New answer"
+    assert prov.requests[1].messages[-1]["content"][0]["text"] == "change direction"

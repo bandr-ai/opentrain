@@ -56,7 +56,8 @@ def test_data_shows_tasks_with_how_models_did_and_the_chats_training_set(chat):
     d = views.data(project, sid)
     assert d["tasks"]["training"] == 2 and d["tasks"]["sealed"] == 1
     t1 = next(t for t in d["tasks"]["items"] if t["id"] == "t1")
-    assert t1["models"] == {"teacher:claude": {"passed": 1, "tries": 1}, "base:Qwen/Q": {"passed": 0, "tries": 1}}
+    assert t1["models"] == {"teacher:claude": {"passed": 1, "tries": 1, "graded": 1, "ungraded": 0},
+                            "base:Qwen/Q": {"passed": 0, "tries": 1, "graded": 1, "ungraded": 0}}
     assert (t1["files"], t1["lines"]) == (1, 3)
     assert d["training_set"]["examples"] == 1 and len(d["training_set"]["sizes"]) == 1
     rows = views.training_rows(project, sid)

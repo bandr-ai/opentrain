@@ -1,3 +1,5 @@
+import { PlanView } from "./Plan";
+import { JobDetail } from "./Jobs";
 import { useEffect, useRef, useState } from "react";
 import { api, withDir } from "../api";
 import { useResource } from "../useResource";
@@ -165,6 +167,9 @@ function ArtifactView({ id }: { id: string }) {
 
   if (err) return <div className="card"><Empty title="Not found">{err}</Empty></div>;
   if (!a) return <div className="faint">Loading…</div>;
+
+  if (a.kind === "canonical_plan" && a.session_id) return <PlanView sid={a.session_id} />;
+  if (a.kind === "experiment" && a.source.startsWith("job:")) return <JobDetail id={a.source.slice(4)} />;
 
   const decide = async (option: string) => {
     try {

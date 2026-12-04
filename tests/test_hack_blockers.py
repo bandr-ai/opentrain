@@ -40,11 +40,11 @@ def test_a_reasoning_model_is_served_and_driven_with_thinking_off(tmp_path, monk
     monkeypatch.setattr(harbor, "materialize", lambda f, root: root / Path(f).name)
     seen = {}
 
-    def capture(cmd, **kw):
+    def capture(cmd, *args, **kw):
         seen["cmd"] = cmd
-        raise harbor.subprocess.TimeoutExpired(cmd, 1)
+        return -1, "timeout"
 
-    monkeypatch.setattr(harbor.subprocess, "run", capture)
+    monkeypatch.setattr(harbor, "_execute", capture)
     with pytest.raises(harbor.HarborError):
         harbor.run([tmp_path / "t1"], agent="pi", env="docker", work=tmp_path / "w", model="m",
                    base_url="http://x/v1", api_key_env="K")

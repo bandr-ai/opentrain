@@ -145,7 +145,6 @@ export function AgentPanel({ onPages, onOpen }: { onPages?: (ids: string[]) => v
       <div className="agent-head">
         <span className={`dot ${isBusy ? (state === "waiting" ? "waiting" : "busy") : ""}`} />
         <span className="agent-title-t">{session?.title || (sid ? "…" : "New chat")}</span>
-        {isBusy && <button className="btn sm ghost" onClick={() => api.post(`/api/session/${sid}/interrupt`).catch(toastError)}>stop</button>}
       </div>
       {<div className="agent-scroll" ref={scroller} onScroll={(e) => {
         const el = e.currentTarget;
@@ -156,15 +155,17 @@ export function AgentPanel({ onPages, onOpen }: { onPages?: (ids: string[]) => v
           {messages.map((m, i) => <MessageView key={m.id} m={m} jobById={jobById}
             live={isBusy && i === messages.length - 1} />)}
           {sessionJobs.filter((j) => !shownJobs.has(j.id)).map((j) => <JobCard key={j.id} job={j} />)}
-          {isBusy && state !== "waiting" && <Working messages={messages} />}
         </div>
       </div>}
       <div className="agent-foot">
         {proposals.map((p) => <ProposalCard key={p.id} p={p} onDone={reloadAsks} />)}
         {perms.map((p) => <PermissionAsk key={p.id} p={p} onDone={reloadAsks} />)}
         {questions.map((q) => <QuestionAsk key={q.id} q={q} onDone={reloadAsks} />)}
-        <Composer key={sid ?? ""} onSend={onSend} model={model} setModel={setModel} busy={isBusy} commands={commands}
-          placeholder={isBusy ? "steer while it works…" : sid ? "reply…" : "what should the model get better at?"} />
+        {isBusy && state !== "waiting" && <Working messages={messages} />}
+        <Composer key={sid ?? ""} onSend={onSend} model={model} setModel={setModel} commands={commands}
+          redirect={isBusy && state !== "waiting"} waiting={state === "waiting"}
+          onStop={sid && isBusy ? () => { api.post(`/api/session/${sid}/interrupt`).catch(toastError); } : undefined}
+          placeholder={state === "waiting" ? "your answer…" : isBusy ? "send to redirect…" : sid ? "reply…" : "what should the model get better at?"} />
       </div>
     </aside>
   );

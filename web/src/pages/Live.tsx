@@ -7,7 +7,7 @@ import { LoopJob, LoopRail, UsageStrip } from "./LoopLive";
 import { Artifact, decideArtifact } from "./Artifacts";
 import { describe } from "./Asks";
 import { Scorecard } from "./Scorecard";
-import { planPending, PlanView } from "./Plan";
+import { planPending, PlanView, usePlan } from "./Plan";
 import { TabPages } from "./Artifacts";
 import { ThisRun } from "./Recipes";
 
@@ -63,7 +63,7 @@ type ChatAsks = { q: Question[]; p: Proposal[]; perms: Permission[] };
 
 /** One chat, live: the panel beside its conversation. */
 export function ChatLive({ sid }: { sid: string }) {
-  const { jobs, busy, board, open, asks: all, reloadAsks, savedArtifact, plans } = useApp();
+  const { jobs, busy, board, open, asks: all, reloadAsks, savedArtifact } = useApp();
   const steps = useSteps(sid);
   const asks: ChatAsks = {
     q: all.questions.filter((q) => q.session_id === sid),
@@ -74,7 +74,7 @@ export function ChatLive({ sid }: { sid: string }) {
   const mine = jobs.filter((j) => j.session_id === sid);
   const running = mine.filter((j) => j.state === "running");
   const done = mine.filter((j) => j.state !== "running").sort((a, b) => (b.time?.ended || 0) - (a.time?.ended || 0)).slice(0, 3);
-  const plan = plans[sid];
+  const { plan } = usePlan(sid);
   const asking = asks.q.length + asks.p.length + asks.perms.length + pages.length;
   const waiting = asking + (planPending(plan) ? 1 : 0);
   const agent = busy[sid];
@@ -86,18 +86,23 @@ export function ChatLive({ sid }: { sid: string }) {
           : headline(running, agent, waiting, steps, pages)}</h1>
         <p className="faint small">Live: this updates by itself while the chat works.</p>
       </header>
-      <UsageStrip sid={sid} jobs={mine} />
-      {mine.length > 0 && <LoopRail jobs={mine} />}
-      <AgentNow steps={steps} agent={agent} />
-      <PlanView sid={sid} />
-      <ThisRun sid={sid} />
-      {asking > 0 && <Needs asks={asks} pages={pages} sid={sid} onDecided={savedArtifact} onAnswered={reloadAsks} />}
-      {(running.length > 0 || done.length > 0) && (
-        <section className="now-card">
-          <h2>{running.length ? `Running now: ${running.length} job${running.length > 1 ? "s" : ""}` : "Jobs from this chat"}</h2>
+      {planPending(plan) && !plan.steps.some((s) => s.job_id) ? <PlanView sid={sid} /> : <>
+        {asking > 0 && <Needs asks={asks} pages={pages} sid={sid} onDecided={savedArtifact} onAnswered={reloadAsks} />}
+        {planPending(plan) && <section className="now-card"><h2>Plan change needs approval</h2><p>{plan.change || "Review the revised scope before more work starts."}</p>
+          {plan.artifact_id ? <a href={`#/a/${plan.artifact_id}`}>Review plan changes →</a> : <PlanView sid={sid} />}</section>}
+        {(running.length > 0 || done.length > 0) && <section className="live-experiments">
+          <h2>{running.length ? "Active experiments" : "Latest outcomes"}</h2>
           {[...running, ...done].map((j) => <LoopJob key={j.id} job={j} peek={j.state === "running" ? 6 : 3} />)}
-        </section>
-      )}
+        </section>}
+        {plan && <div className="live-plan-context">
+          <span>{plan.approved && !mine.length ? "Approved · waiting to start" : `${plan.steps.filter((s) => s.state === "succeeded").length}/${plan.steps.filter((s) => !s.skipped).length} steps completed`}</span>
+          {plan.steps.filter((s) => s.state === "running").map((s) => <span key={s.id}>{s.label}</span>)}
+          {plan.artifact_id ? <a href={`#/a/${plan.artifact_id}`}>View plan →</a> : <details><summary>View plan</summary><PlanView sid={sid} /></details>}
+        </div>}
+        {!plan && !mine.length && <section className="now-card"><h2>Preparing your experiment</h2><p className="muted">The proposed plan will appear here for approval before long or paid work starts.</p><AgentNow steps={steps} agent={agent} /></section>}
+        <details className="live-context"><summary>Usage and experiment context</summary><UsageStrip sid={sid} jobs={mine} />
+          {mine.length > 0 && <LoopRail jobs={mine} />}<ThisRun sid={sid} /><AgentNow steps={steps} agent={agent} /></details>
+      </>}
       <TabPages sid={sid} tab="live" />
       {board && board.scoreboard.length > 0 && (
         <section className="now-card"><h2>Scores on held-out tasks</h2><Scorecard board={board} /></section>

@@ -215,14 +215,14 @@ def test_harbor_times_out_by_task_count_and_keeps_the_trials_that_finished(tmp_p
     monkeypatch.setattr(harbor, "materialize", lambda f, root: root / Path(f).name)
     seen = {}
 
-    def slow(cmd, *, timeout, cwd, **kw):
-        seen["timeout"] = timeout
+    def slow(cmd, work, limit, **kw):
+        seen["timeout"] = limit
         out = Path(cmd[cmd.index("-o") + 1]) / "trials" / "t1__x"
         out.mkdir(parents=True)
         (out / "result.json").write_text(json.dumps({"task_name": "t1", "verifier_result": {"rewards": {"reward": 1.0}}}))
-        raise subprocess.TimeoutExpired(cmd, timeout, output=b"half done")
+        return -1, "harbor: stopped after timeout; keeping completed trials"
 
-    monkeypatch.setattr(harbor.subprocess, "run", slow)
+    monkeypatch.setattr(harbor, "_execute", slow)
     res = harbor.run([tmp_path / "t1", tmp_path / "t2"], env="docker", work=tmp_path / "w", concurrent=1)
     assert seen["timeout"] == harbor.job_timeout(2, 1)
     assert [t.task_id for t in res.trials] == ["t1"] and "stopped after" in res.log  # t2 missing, not failed

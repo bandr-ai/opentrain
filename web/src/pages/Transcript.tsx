@@ -1,3 +1,4 @@
+import { ExperimentCard } from "./Experiment";
 import { useState } from "react";
 import { api, Job, Message, Part } from "../api";
 import { go } from "../App";
@@ -20,10 +21,10 @@ export function MessageView({ m, jobById, live = false }: { m: Message; jobById:
   return (
     <div className="msg-ai">
       {groupSteps(m.parts).map((g) => {
-        if (Array.isArray(g)) return <Steps key={g[0].id} parts={g} live={live} />;
+        if (Array.isArray(g)) return <Steps key={g[0].id} parts={g} />;
         const p = g;
-        if (p.type === "text") return p.text ? <Markdown key={p.id} text={p.text} /> : null;
-        if (p.type === "reasoning") return p.text ? <Reasoning key={p.id} text={p.text} /> : null;
+        if (p.type === "text") return p.text ? <Answer key={p.id} text={p.text} /> : null;
+        if (p.type === "reasoning") return p.text ? <Reasoning key={p.id} text={p.text} time={p.time} live={live && p.time?.end == null} /> : null;
         if (p.type === "tool" && p.tool) {
           if (p.tool.name === "propose") return <ProposalLine key={p.id} tool={p.tool} />;
           const aid = artifactIdOf(p.tool);
@@ -31,8 +32,9 @@ export function MessageView({ m, jobById, live = false }: { m: Message; jobById:
           const jid = p.tool.metadata?.job_id;
           const job = jid ? jobById[jid] : undefined;
           return (
-            <div key={p.id} style={{ display: "grid", gap: 6 }}>
-              <ToolView tool={p.tool} />
+            <div key={p.id} className="job-backed-tool">
+              {job && <JobToolDetails tool={p.tool} />}
+              {!job && <ToolView tool={p.tool} />}
               {job && <JobCard job={job} />}
             </div>
           );
@@ -73,28 +75,44 @@ function groupSteps(parts: Part[]): (Part | Part[])[] {
   return out;
 }
 
-// While the turn runs, every step shows as it happens. Once the turn is done, its routine steps fold into one
-// line that still says, in plain words, everything that was done; a click opens each step.
-function Steps({ parts, live }: { parts: Part[]; live: boolean }) {
-  const [open, setOpen] = useState<boolean | null>(null);
-  const shown = open ?? live;
+// Routine steps fold as soon as they finish, including while the turn is still going. The line is a button
+// that opens each step. A step that is still running is not in this group, so it stays visible on its own.
+function Steps({ parts }: { parts: Part[] }) {
+  const [open, setOpen] = useState(false);
   const names = Array.from(new Set(parts.map((p) => STEP_WORDS[p.tool!.name] || TOOL_LABELS[p.tool!.name] || p.tool!.name.replace(/_/g, " "))));
-  if (shown) {
+  if (open) {
     return (
       <div className="steps">
-        {!live && <button className="steps-line" onClick={() => setOpen(false)} aria-expanded>
-          <span className="steps-caret">▾</span> {parts.length} step{parts.length > 1 ? "s" : ""}</button>}
-        <div className={live ? "steps-list live" : "steps-list"}>{parts.map((p) => <ToolView key={p.id} tool={p.tool!} />)}</div>
+        <button type="button" className="steps-line" onClick={() => setOpen(false)} aria-expanded>
+          <span className="steps-caret">▾</span> {parts.length} step{parts.length > 1 ? "s" : ""}</button>
+        <div className="steps-list">{parts.map((p) => <ToolView key={p.id} tool={p.tool!} />)}</div>
       </div>
     );
   }
   return (
     <div className="steps">
-      <button className="steps-line" onClick={() => setOpen(true)} aria-expanded={false}>
+      <button type="button" className="steps-line" onClick={() => setOpen(true)} aria-expanded={false}>
         <span className="steps-caret">▸</span>
         <span>{names.join(", ")}</span>
         <span className="faint">({parts.length} step{parts.length > 1 ? "s" : ""})</span>
       </button>
+    </div>
+  );
+}
+
+/** The assistant's words, with a small copy control that sits under the text so links in it still work. */
+function Answer({ text }: { text: string }) {
+  const [copied, setCopied] = useState(false);
+  const body = text.trim();
+  if (!body) return null;
+  return (
+    <div className="msg-answer">
+      <Markdown text={text} />
+      <button type="button" className="msg-copy" aria-label="Copy answer" onClick={() => {
+        const done = () => { setCopied(true); window.setTimeout(() => setCopied(false), 1500); };
+        const clip = navigator.clipboard;
+        if (clip?.writeText) clip.writeText(body).then(done).catch(() => {});
+      }}>{copied ? "Copied" : "Copy"}</button>
     </div>
   );
 }
@@ -135,9 +153,22 @@ function ProposalLine({ tool }: { tool: NonNullable<Part["tool"]> }) {
   );
 }
 
-function Reasoning({ text }: { text: string }) {
-  const [open, setOpen] = useState(false);
-  return <div className={`reasoning ${open ? "open" : ""}`} onClick={() => setOpen(!open)}>{text.trim()}</div>;
+/** Seconds the part actually ran. Missing timestamps stay unlabeled: a duration is never invented. */
+function thoughtLabel(time: Part["time"] | undefined, live: boolean): string {
+  const a = time?.created, b = time?.end;
+  if (typeof a !== "number" || typeof b !== "number" || b < a) return live ? "Thinking" : "Thought";
+  const s = b - a;
+  if (s < 60) return `Thought for ${Math.round(s)}s`;
+  return `Thought for ${dur(s)}`;
+}
+
+function Reasoning({ text, time, live }: { text: string; time?: Part["time"]; live: boolean }) {
+  return (
+    <details className="reasoning">
+      <summary>{thoughtLabel(time, live)}</summary>
+      <div className="reasoning-body">{text.trim()}</div>
+    </details>
+  );
 }
 
 const TOOL_LABELS: Record<string, string> = {
@@ -161,20 +192,21 @@ function ToolView({ tool }: { tool: NonNullable<Part["tool"]> }) {
   const took = tool.time?.end && tool.time?.start ? tool.time.end - tool.time.start : null;
   const running = tool.state === "running" || tool.state === "pending";
   const held = tool.state === "error" && heldForPlan(tool.error);
+  const redirected = tool.state === "error" && /^(not run: you wrote first|set aside: you wrote while it ran)$/.test(tool.error || "");
   let out = tool.state === "error" ? tool.error || "error" : tool.output || (tool.metadata?.output as string) || "";
   try {
     if (out && (out.startsWith("{") || out.startsWith("["))) out = JSON.stringify(JSON.parse(out), null, 2);
   } catch { /* not JSON */ }
   return (
     <div className="tool">
-      <div className="tool-head" onClick={() => setOpen(!open)}>
-        <span className={`tool-icon ${tool.state === "completed" ? "ok" : tool.state === "error" && !held ? "bad" : ""}`}>
-          {running ? <span className="spinner" /> : held ? null : <Icon name={tool.state === "error" ? "x" : "check"} />}
+      <button type="button" className="tool-head" aria-expanded={open} onClick={() => setOpen(!open)}>
+        <span className={`tool-icon ${tool.state === "completed" ? "ok" : tool.state === "error" && !held && !redirected ? "bad" : ""}`}>
+          {running ? <span className="spinner" /> : held || redirected ? null : <Icon name={tool.state === "error" ? "x" : "check"} />}
         </span>
         <span className="name">{TOOL_LABELS[tool.name] || tool.name.replace(/_/g, " ")}</span>
         <span className="sum">{summary(tool)}</span>
         {took !== null && <span className="t">{dur(took)}</span>}
-      </div>
+      </button>
       {open && (
         <div className="tool-body">
           <div className="label">input</div>
@@ -183,17 +215,31 @@ function ToolView({ tool }: { tool: NonNullable<Part["tool"]> }) {
             <pre className={tool.state === "error" ? "err" : ""}>{out || "running…"}</pre></>}
         </div>
       )}
+      {!open && redirected && <div className="tool-held small">Set aside for your message</div>}
       {!open && held && <div className="tool-held small">Held until the plan is approved. Nothing ran and nothing was spent.</div>}
-      {!open && tool.state === "error" && tool.error && !held && (
+      {!open && tool.state === "error" && tool.error && !held && !redirected && (
         <div className="tool-body"><pre className="err">{tool.error.slice(0, 300)}</pre></div>
       )}
     </div>
   );
 }
 
+function JobToolDetails({ tool }: { tool: NonNullable<Part["tool"]> }) {
+  return (
+    <details className="job-tool-details">
+      <summary>Tool inputs and output</summary>
+      <ToolView tool={tool} />
+    </details>
+  );
+}
+
 /** A job as a card in the conversation: what it is in plain words, where it is (a phase track for model jobs,
  *  live counts for local ones), what it has cost, and the newest line it wrote. The raw log is one click away. */
 export function JobCard({ job, lines }: { job: Job; lines?: string[] }) {
+  return ["sample", "eval"].includes(job.kind) ? <ExperimentCard job={job} compact /> : <OtherJobCard job={job} lines={lines} />;
+}
+
+function OtherJobCard({ job, lines }: { job: Job; lines?: string[] }) {
   const running = job.state === "running";
   const tail = useJobTail(job, (running || job.state === "failed") && lines === undefined);
   const shown = lines ?? tail.lines;
@@ -206,18 +252,19 @@ export function JobCard({ job, lines }: { job: Job; lines?: string[] }) {
   const last = [...shown].reverse().map(unstamp).find((l) => l.trim())
     ?.replace(/\s*\(\d+s so far\)/, "").replace(/^\[\d+\s*\/\s*\d+\]\s*/, "").replace(/ #\d+:/, ":");
   const spent = job.cost_usd ? `${job.cost_source === "modal" ? "" : "≈"}${money(job.cost_usd)}` : null;
-  const state = cancelling ? "stopping" : running ? "running" : job.state;
+  const state = cancelling ? "Stopping" : running ? "Running" : job.state === "succeeded" ? "Completed" : job.state;
   return (
     <section className={`jc jc-${job.state}${cancelling ? " jc-stopping" : ""}`}>
       <header className="jc-head">
         <span className="jc-dot" aria-hidden />
         <div className="jc-name">
           <b>{job.title}</b>
-          <span>{station ? `${station}, ` : ""}on {whereLabel(about.where)}</span>
+          <span>{station || `Runs on ${whereLabel(about.where)}`}</span>
         </div>
         <div className="jc-meta">
-          <span className="jc-state">{state}{elapsed ? ` ${dur(elapsed)}` : ""}</span>
-          <span className={about.cost === "free" ? "jc-free" : ""}>
+          <span className="jc-state">{state}</span>
+          {elapsed != null && <span>{dur(elapsed)}</span>}
+          <span className={`jc-cost ${about.cost === "free" ? "jc-free" : ""}`}>
             {about.cost === "free" ? "free" : spent ? `${spent}${job.estimate_usd ? ` of ~${money(job.estimate_usd)}` : " so far"}` : job.estimate_usd ? `~${money(job.estimate_usd)}` : ""}
           </span>
         </div>
@@ -230,7 +277,8 @@ export function JobCard({ job, lines }: { job: Job; lines?: string[] }) {
           <Curve run={{ ...(job as any), curve: job.reward_curve }} height={56} /></div>
       ) : job.kind === "train" && (job.curve?.length ?? 0) > 1 && <Curve run={{ ...(job as any), curve: job.curve }} height={56} />}
       {job.counts ? (running && lines === undefined && <JobFeed job={job} lines={shown} peek={4} />)
-        : running && last && <p className="jc-last">{last}</p>}
+        : running && last && !/waiting for the model to answer/i.test(last) && <p className="jc-last">{last}</p>}
+      {job.kind === "train" && job.state === "succeeded" && <p className="small muted">Output generated{job.version ? `: ${job.version}` : ""}. Model improvement requires held-out evaluation.</p>}
       {job.error && job.state !== "succeeded" && <p className="jc-err">{job.error.slice(0, 400)}</p>}
       <footer className="jc-foot">
         {shown.length > 0 && lines === undefined && (

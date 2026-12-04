@@ -1,3 +1,4 @@
+import { ExperimentCard, Outcome } from "./Experiment";
 import { useEffect, useRef } from "react";
 import { api, Job, ServerEvent } from "../api";
 import { useResource } from "../useResource";
@@ -42,6 +43,7 @@ export default function Jobs({ id }: { id?: string }) {
 function result(j: Job) {
   if (j.state === "failed") return <span className="err">{(j.error || "failed").slice(0, 120)}</span>;
   if (j.state === "cancelled") return <span className="muted">cancelled</span>;
+  if (["sample", "eval"].includes(j.kind)) return <Outcome job={j} />;
   const r = j.result || {};
   if (j.kind === "eval" && r.mean_score !== undefined) return <>score <b>{(r.mean_score * 100).toFixed(1)}%</b> · {r.passed}/{r.rows} passed</>;
   if (j.version) return <>→ <a href="#/models">{j.version}</a></>;
@@ -72,8 +74,8 @@ export function JobDetail({ id, job }: { id: string; job?: Job }) {
           {j.state === "running" && <button className="btn danger" onClick={() => api.post(`/api/job/${j.id}/cancel`).catch(toastError)}>Cancel</button>}
         </div>
       </div>
-      <div style={{ marginBottom: 16 }}><JobCard job={j} lines={lines.slice(-20)} /></div>
-      {j.result && <div className="card card-pad" style={{ marginBottom: 16 }}>
+      <div style={{ marginBottom: 16 }}>{["sample", "eval"].includes(j.kind) ? <ExperimentCard job={j} /> : <JobCard job={j} lines={lines.slice(-20)} />}</div>
+      {j.result && !["sample", "eval"].includes(j.kind) && <div className="card card-pad" style={{ marginBottom: 16 }}>
         <h3 style={{ marginBottom: 8 }}>Result</h3>
         {j.result.eval && <p style={{ marginTop: 0 }}><a href={`#/evals/${j.result.eval}`}>Open the eval</a></p>}
         <pre className="logs" style={{ maxHeight: 240 }}>{JSON.stringify(j.result, null, 2)}</pre>

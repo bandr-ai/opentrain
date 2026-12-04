@@ -78,7 +78,7 @@ def set_plan(project: Any, sid: str, recipe: str, steps: list[dict[str, Any]], g
                       **({"job_id": done[sid_]["job_id"]} if sid_ in done else {})})
     if not clean:
         raise PlanError("a plan needs at least one step")
-    body = {"session_id": root, "recipe": str(recipe or "")[:80], "steps": clean, "approved": False,
+    body = {"revision": (old or {}).get("revision", 0) + 1, "session_id": root, "recipe": str(recipe or "")[:80], "steps": clean, "approved": False,
             "updated": time.time(), "goal": str(goal or (old or {}).get("goal") or "")[:1200],
             "change": str(change or "")[:240]}
     if old:
@@ -94,7 +94,19 @@ def approve(project: Any, sid: str, skip: list[str] | None = None) -> dict[str, 
         raise PlanError("this chat has no plan to approve")
     skip = set(skip or [])
     steps = [{**s, "skipped": s["id"] in skip} for s in rec["steps"]]
-    project.store.update("plan", rec["id"], {"steps": steps, "approved": True, "approved_at": time.time()})
+    now = time.time()
+    history = rec.get("approvals", [])
+    if not rec.get("approved"):
+        history = [*history, {"revision": rec.get("revision", 1), "at": now, "steps": steps,
+                              "goal": rec.get("goal", "")}]
+    project.store.update("plan", rec["id"], {"steps": steps, "approved": True, "approved_at": now,
+                                            "approvals": history})
+    from .. import artifacts
+
+    artifact_id = f"plan-{rec['id']}".lower()
+    if not artifacts.latest(project.state, artifact_id):
+        artifacts.save(project.state, id=artifact_id, kind="canonical_plan", title="Plan", session_id=rec["session_id"],
+                       source="system", blocks=[{"type": "text", "text": "Live view of the canonical approved plan."}])
     return show(project, sid)
 
 
@@ -141,6 +153,8 @@ def link(project: Any, sid: str, step_id: str, job_id: str) -> None:
         return
     steps = [{**s, "job_id": job_id} if s["id"] == step_id else s for s in rec["steps"]]
     project.store.update("plan", rec["id"], {"steps": steps})
+    project.store.update("job", job_id, {"plan_id": rec["id"], "plan_revision": rec.get("revision", 1),
+                                         "plan_step_id": step_id})
 
 
 def show(project: Any, sid: str) -> dict[str, Any] | None:
@@ -158,10 +172,21 @@ def show(project: Any, sid: str) -> dict[str, Any] | None:
             estimate += s["estimate_usd"] or 0.0
         spent += float(cost or 0.0)
         t = (job or {}).get("time") or {}
+        from ..experiments import outcome
+
+        measured = outcome(job or {})
+        result = (f"{measured['passed']}/{measured['graded']} graded attempts passed; "
+                  f"{measured['ungraded']} ungraded" if measured else
+                  (job or {}).get("summary") or (job or {}).get("detail"))
         steps.append({**s, "state": state, "cost_usd": cost, "cost_source": (job or {}).get("cost_source") or
-                      ("estimate" if cost else None), "result": (job or {}).get("summary") or (job or {}).get("detail"),
+                      ("estimate" if cost else None), "result": result,
                       "error": (job or {}).get("error"), "started": t.get("started"), "ended": t.get("ended")})
-    return {"id": rec["id"], "session_id": rec["session_id"], "recipe": rec.get("recipe"), "steps": steps,
+    from .. import artifacts
+
+    artifact_id = f"plan-{rec['id']}".lower()
+    return {"revision": rec.get("revision", 1), "approvals": rec.get("approvals", []),
+            "artifact_id": artifact_id if artifacts.latest(project.state, artifact_id) else None,
+            "id": rec["id"], "session_id": rec["session_id"], "recipe": rec.get("recipe"), "steps": steps,
             "goal": rec.get("goal") or "", "change": rec.get("change") or "",
             "approved": bool(rec.get("approved")), "approved_at": rec.get("approved_at"),
             "estimate_usd": round(estimate, 2), "spent_usd": round(spent, 2)}

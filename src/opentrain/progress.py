@@ -19,6 +19,7 @@ _cancelled: contextvars.ContextVar[Callable[[], bool] | None] = contextvars.Cont
                                                                                        default=None)
 _servers: contextvars.ContextVar[list[str] | None] = contextvars.ContextVar("opentrain_servers", default=None)
 _session: contextvars.ContextVar[str | None] = contextvars.ContextVar("opentrain_session", default=None)
+_events: contextvars.ContextVar[Any] = contextvars.ContextVar("opentrain_events", default=None)
 _KEEP: Any = object()
 
 
@@ -95,14 +96,31 @@ def reporting(fn: Callable[[str], None] | None, cancelled: Callable[[], bool] | 
             _cancelled.reset(ctoken)
 
 
+def event(data: dict[str, Any]) -> None:
+    """Content-free lifecycle evidence for the current job."""
+    listener = _events.get()
+    if listener is not None:
+        listener(data)
+
+
+@contextlib.contextmanager
+def observing(listener: Any) -> Iterator[None]:
+    token = _events.set(listener)
+    try:
+        yield
+    finally:
+        _events.reset(token)
+
+
 def carry(fn: Callable[..., Any]) -> Callable[..., Any]:
     """``fn`` wrapped to run with the current listener, from any thread (for a thread pool)."""
     listener, stop, servers, sid = _listener.get(), _cancelled.get(), _servers.get(), _session.get()
+    observer = _events.get()
 
     def run(*a: Any, **k: Any) -> Any:
         token = _servers.set(servers)
         try:
-            with reporting(listener, stop), working_for(sid):
+            with reporting(listener, stop), working_for(sid), observing(observer):
                 return fn(*a, **k)
         finally:
             _servers.reset(token)

@@ -1,0 +1,55 @@
+"""Real browser + real server, entirely local scripted job evidence. Opt in explicitly."""
+import os
+import subprocess
+import threading
+import time
+from pathlib import Path
+
+import pytest
+
+from opentrain.core import plan
+from opentrain.core.providers.scripted import ScriptedProvider
+from opentrain.progress import event
+
+
+@pytest.mark.skipif(not os.environ.get("OT_BROWSER_TESTS"), reason="opt-in browser integration")
+def test_experiment_browser(live, tmp_path):
+    project = live.hub.project(live.proj)
+    client = live.client(live.proj)
+    ScriptedProvider.register("browser-experiment", [["Fixture ready"]])
+    sid = client.post("/api/session", {"title": "Experiment browser", "model": "scripted/browser-experiment"})["id"]
+    plan.set_plan(project, sid, "fixture", [{"kind": "sample_base", "label": "Try two tasks"}])
+    release = tmp_path / "release"
+    stop = threading.Event()
+
+    def work(ctx):
+        event({"event": "begin", "tasks": ["a", "b"], "n": 1})
+        event({"event": "end", "id": "a", "task": "a", "at": time.time(), "reward": 0})
+        event({"event": "agent-start", "id": "b", "task": "b", "at": time.time()})
+        while not release.exists():
+            ctx.check()
+            if stop.wait(.02):
+                return {}
+        event({"event": "end", "id": "b", "task": "b", "at": time.time(), "reward": 0})
+        return {"attempts": 2, "passed": 0, "ungraded": 0}
+
+    def launch():
+        while not plan.show(project, sid)["approved"]:
+            if stop.wait(.02):
+                return
+        job = project.services["jobs"].start_local(sid, "sample", "Two-task experiment", work)
+        plan.link(project, sid, "s1", job["id"])
+
+    thread = threading.Thread(target=launch, daemon=True)
+    thread.start()
+    root = Path(__file__).resolve().parents[1]
+    try:
+        result = subprocess.run(["node", "--test", "e2e/experiment.test.mjs"], cwd=root / "web",
+                                env={**os.environ, "OT_EXPERIMENT_URL": f"{live.url}/#/c/{sid}",
+                                     "OT_EXPERIMENT_RELEASE": str(release)},
+                                capture_output=True, text=True, timeout=60)
+        assert result.returncode == 0, result.stdout + result.stderr
+    finally:
+        stop.set()
+        release.touch()
+        thread.join(3)

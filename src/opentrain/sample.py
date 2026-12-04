@@ -35,9 +35,11 @@ def fresh_checkout(task: Task):
     return ws_mod.checkout(task)
 
 
-def attempt_task(task: Task, runner: AgentRunner, *, timeout: float = 900, test_timeout: float = 900) -> Attempt:
+def attempt_task(task: Task, runner: AgentRunner, *, timeout: float = 900, test_timeout: float = 900, stage=None) -> Attempt:
     """One attempt in a fresh box, then the task's verifier on that box. Sets ``passed`` and ``end_reason``."""
     with fresh_checkout(task) as ws:
+        if stage:
+            stage("agent-start")
         try:
             att = runner.attempt(task.instruction, ws, task_id=task.task_id, timeout=timeout)
         except Exception as exc:  # noqa: BLE001 - a crashing runner is an ungraded attempt, not a crashed run
@@ -48,6 +50,8 @@ def attempt_task(task: Task, runner: AgentRunner, *, timeout: float = 900, test_
         if not att.graded:  # the endpoint failed it, not the model: no verdict, never a 0
             att.passed = None
             return att
+        if stage:
+            stage("verification-start")
         att.passed = ws_mod.run_tests(task, ws, test_timeout).passed
     return att
 
@@ -57,7 +61,7 @@ def describe(att: Attempt) -> str:
     lines = len([x for x in (att.patch or "").splitlines() if x[:1] in "+-" and x[:3] not in ("+++", "---")])
     edits = f"{lines} changed lines" if lines else "no edits"
     why = f": {att.error[:160]}" if att.error and att.end_reason not in ("finished",) else ""
-    return (f"{'passed' if att.passed else 'failed'} · ended {att.end_reason or '?'}{why} · {att.steps} steps · "
+    return (f"{'ungraded' if not att.graded else 'passed' if att.passed else 'failed'} · ended {att.end_reason or '?'}{why} · {att.steps} steps · "
             f"{edits} · {att.seconds:.0f}s")
 
 
@@ -118,8 +122,9 @@ def sample(tasks: list[Task], runner: AgentRunner, n: int, state: Path, ledger: 
         first = _next_index(attempts_dir(state) / task.task_id)
         jobs += [(task, first + i) for i in range(n)]
     run_id = run.run_id if run else None
-    from .progress import say
+    from .progress import event, say
 
+    event({"event": "begin", "tasks": [t.task_id for t in tasks], "n": n})
     say(f"{len(jobs)} attempts ({len(tasks)} tasks × {n}) by {runner.name}, {max(1, workers)} at a time")
     finished = [0]
 
@@ -137,9 +142,13 @@ def sample(tasks: list[Task], runner: AgentRunner, n: int, state: Path, ledger: 
                 stop.set()
                 refused.append(str(exc))
                 return None
+        def stage(kind):
+            with lock:
+                event({"event": kind, "id": f"{task.task_id}:{index}", "task": task.task_id, "at": time.time()})
+        stage("start")
         started = time.monotonic()
         try:
-            att = attempt_task(task, runner, timeout=timeout, test_timeout=test_timeout)
+            att = attempt_task(task, runner, timeout=timeout, test_timeout=test_timeout, stage=stage)
         except BaseException:
             with lock:
                 ledger.release(rid)
@@ -153,6 +162,9 @@ def sample(tasks: list[Task], runner: AgentRunner, n: int, state: Path, ledger: 
                         seconds=round(time.monotonic() - started, 3), passed=att.passed)
         save_attempt(state, att, index)
         with lock:
+            event({"event": "end", "id": f"{task.task_id}:{index}", "task": task.task_id,
+                   "at": time.time(), "reward": float(att.passed) if att.graded and att.passed is not None else None,
+                   "error_type": None if att.graded else "InfrastructureError"})
             finished[0] += 1
             say(f"[{finished[0]}/{len(jobs)}] {task.task_id} #{index}: {describe(att)}")
         return att
@@ -220,6 +232,8 @@ def sample_harbor(tasks: list[Task], endpoint: Any, n: int, state: Path, *, wher
     for tr in res.trials:
         ex = tr.example("pi")
         end = tr.end_reason() if tr.error else ("finished" if ex else "stopped")
+        if not tr.graded and end not in ("model_error", "crashed", "environment"):
+            end = "environment"  # missing/invalid verdict is never a graded model failure
         att = Attempt(task_id=tr.task_id, model=name or endpoint.model, passed=tr.passed if tr.graded else None,
                       seconds=tr.seconds or 0.0,
                       tokens_in=tr.tokens_in or 0, tokens_out=tr.tokens_out or 0, cost_usd=tr.cost_usd or 0.0,

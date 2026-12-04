@@ -95,9 +95,11 @@ def data(project: Any, sid: str) -> dict[str, Any]:
         tries = [a for a in by_task.get(t.task_id, []) if getattr(a, "session_id", "") in sids]
         models: dict[str, dict[str, int]] = {}
         for a in tries:
-            m = models.setdefault(a.model, {"passed": 0, "tries": 0})
+            m = models.setdefault(a.model, {"passed": 0, "tries": 0, "graded": 0, "ungraded": 0})
             m["tries"] += 1
-            m["passed"] += int(bool(a.passed))
+            m["passed"] += int(a.passed is True and a.graded)
+            m["graded"] += int(a.graded and a.passed is not None)
+            m["ungraded"] += int(not a.graded or a.passed is None)
         name = _repo_name(t.repo)
         repos[name]["training"] += 1
         items.append({"id": t.task_id, "repo": name, "family": t.family, "instruction": t.instruction[:400],
@@ -187,7 +189,7 @@ def task(state: Path, task_id: str) -> dict[str, Any]:
             "test_files": list(t.test_files), "created_at": t.created_at, "family": t.family, "meta": t.meta,
             "patch": patch[:PATCH_CAP], "files": files, "lines": lines,
             "controls": None if c is None else {"valid": c.valid, "reason": c.reason(), "seconds": c.seconds},
-            "attempts": [{"model": a.model, "passed": a.passed, "seconds": a.seconds, "tool_calls": a.tool_calls,
+            "attempts": [{"model": a.model, "passed": a.passed if a.graded else None, "seconds": a.seconds, "tool_calls": a.tool_calls,
                           "tokens_in": a.tokens_in, "tokens_out": a.tokens_out, "cost_usd": a.cost_usd,
                           "end_reason": getattr(a, "end_reason", None), "error": a.error,
                           "patch": (a.patch or "")[:PATCH_CAP]} for a in atts]}
@@ -299,7 +301,7 @@ def metrics(project: Any, sid: str | None = None) -> dict[str, Any]:
         rows = d.get("scores") or []
         toks = [s.get("tokens") for s in rows if s.get("tokens")]
         scores.append({"name": d.get("name") or p.stem, "pass_rate": d.get("pass_rate"), "tasks": d.get("tasks"),
-                       "passed": d.get("passed"), "median_seconds": d.get("median_seconds"),
+                       "passed": d.get("passed"), "ungraded": d.get("ungraded", 0), "median_seconds": d.get("median_seconds"),
                        "mean_tokens": round(sum(toks) / len(toks)) if toks else None, "time": p.stat().st_mtime})
     models: dict[str, dict[str, Any]] = {}
     for task_id, atts in _attempts_by_task(state).items():
@@ -307,10 +309,12 @@ def metrics(project: Any, sid: str | None = None) -> dict[str, Any]:
             if sids is not None and getattr(a, "session_id", "") not in sids:
                 continue
             m = models.setdefault(a.model, {"model": a.model, "tries": 0, "passed": 0, "tasks": set(),
-                                            "solved": set(), "tokens_out": 0, "tool_calls": 0, "seconds": 0.0,
+                                            "solved": set(), "graded": 0, "ungraded": 0, "tokens_out": 0, "tool_calls": 0, "seconds": 0.0,
                                             "cost_usd": 0.0, "ends": Counter()})
             m["tries"] += 1
-            m["passed"] += int(bool(a.passed))
+            m["passed"] += int(a.passed is True and a.graded)
+            m["graded"] += int(a.graded and a.passed is not None)
+            m["ungraded"] += int(not a.graded or a.passed is None)
             m["tasks"].add(task_id)
             if a.passed:
                 m["solved"].add(task_id)
@@ -323,11 +327,12 @@ def metrics(project: Any, sid: str | None = None) -> dict[str, Any]:
     for m in models.values():
         n = m["tries"] or 1
         attempts.append({"model": m["model"], "tries": m["tries"], "passed": m["passed"],
-                         "pass_rate": round(m["passed"] / n, 4), "tasks": len(m["tasks"]), "solved": len(m["solved"]),
+                         "graded": m["graded"], "ungraded": m["ungraded"],
+                         "pass_rate": round(m["passed"] / m["graded"], 4) if m["graded"] else None, "tasks": len(m["tasks"]), "solved": len(m["solved"]),
                          "mean_tokens_out": round(m["tokens_out"] / n), "mean_tool_calls": round(m["tool_calls"] / n, 1),
                          "mean_seconds": round(m["seconds"] / n, 1), "cost_usd": round(m["cost_usd"], 4),
                          "ends": dict(m["ends"])})
-    attempts.sort(key=lambda r: -r["pass_rate"])
+    attempts.sort(key=lambda r: -(r["pass_rate"] or 0))
     return {"scores": sorted(scores, key=lambda s: s["time"]), "attempts": attempts}
 
 
@@ -349,6 +354,7 @@ def _compute(project: Any, j: dict[str, Any]) -> dict[str, Any]:
     out: dict[str, Any] = {
         "id": j["id"], "title": j.get("title"), "kind": j.get("kind"), "state": j.get("state"),
         "session_id": j.get("session_id"), "progress": j.get("progress"), "detail": j.get("detail"),
+        "experiment": j.get("experiment"), "result": j.get("result"),
         "error": j.get("error"), "version": j.get("version"), "cost_usd": j.get("cost_usd"),
         "cost_source": j.get("cost_source"), "estimate_usd": j.get("estimate_usd"), "time": t,
         "seconds": round((ended or time.time()) - started, 1) if started else None,

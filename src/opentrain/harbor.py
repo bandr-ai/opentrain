@@ -12,11 +12,19 @@ reference solution) and ``nop`` (does nothing) prove a task; ``pi`` attempts it 
 
 from __future__ import annotations
 
+import hashlib
+import hmac
 import json
 import os
+import os as _os
+import queue
 import re
+import secrets
 import shutil
+import signal
 import subprocess
+import threading
+import time
 import tomllib
 import uuid
 from dataclasses import dataclass, field
@@ -25,6 +33,7 @@ from pathlib import Path
 from typing import Any
 
 from . import envs
+from .experiments import reward_value
 
 HARBOR = os.environ.get("OPENTRAIN_HARBOR", "harbor==0.27.0")
 ENVIRONMENTS = ("docker", "modal", "daytona", "e2b", "runloop", "ssh")
@@ -45,11 +54,12 @@ class Trial:
     tokens_out: int | None = None
     cost_usd: float | None = None
     error_type: str | None = None
+    trial_id: str | None = None
     """Harbor's exception class name for the trial (``AgentTimeoutError``, ``ApiRateLimitError``...)."""
 
     @property
     def passed(self) -> bool:
-        return self.reward is not None and self.reward >= 1.0
+        return self.graded and self.reward == 1.0
 
     def end_reason(self) -> str:
         """How an errored trial ended, in the Attempt vocabulary: the model's own failure (``timed_out``,
@@ -68,9 +78,13 @@ class Trial:
     def graded(self) -> bool:
         """Whether this trial says something about the model. A trial the endpoint refused, or whose box never
         came up, is ungraded: never a 0 in a pass rate or a reward."""
+        from .experiments import reward_value
+
+        if reward_value(self.reward) is None:
+            return False
         if not self.error:
-            return self.reward is not None
-        return self.end_reason() in MODEL_OWN.values() and self.reward is not None
+            return True
+        return self.end_reason() in MODEL_OWN.values() and self.reward == 0.0
 
     def example(self, scaffold: str = "pi") -> dict[str, Any] | None:
         """This attempt as a training example in the agent's own format, from Harbor's ATIF trajectory: what
@@ -193,7 +207,10 @@ def read_job(job_dir: Path, names: dict[str, str] | None = None) -> list[Trial]:
     """One Trial per ``<job>/<trial>/result.json``. ``names`` maps Harbor's task name back to our task id."""
     out = []
     for res in sorted(job_dir.glob("*/result.json")):
-        r = json.loads(res.read_text())
+        try:
+            r = json.loads(res.read_text())
+        except (OSError, ValueError):
+            continue  # a partially written file is not grading evidence
         task = r.get("task_name") or res.parent.name
         rewards = (r.get("verifier_result") or {}).get("rewards") or {}
         reward = rewards.get("reward")
@@ -201,11 +218,11 @@ def read_job(job_dir: Path, names: dict[str, str] | None = None) -> list[Trial]:
         ar = r.get("agent_result") or {}
         out.append(Trial(
             task_id=(names or {}).get(task, task),
-            reward=float(reward) if reward is not None else None,
+            reward=reward_value(reward),
             seconds=_seconds(r),
             error=(exc.get("exception_message") or exc.get("exception_type") or str(exc))[:400] if exc else None,
             error_type=exc.get("exception_type") if exc else None,
-            trial_dir=res.parent,
+            trial_dir=res.parent, trial_id=str(r.get("id") or res.parent.name),
             tokens_in=ar.get("n_input_tokens"), tokens_out=ar.get("n_output_tokens"), cost_usd=ar.get("cost_usd"),
         ))
     return out
@@ -226,7 +243,7 @@ def job_timeout(trials: int, concurrent: int, per_trial: float = PER_TRIAL_SECON
 def run(folders: list[Path], *, agent: str = "pi", env: str = "docker", work: Path,
         model: str | None = None, base_url: str | None = None, api_key_env: str | None = None,
         attempts: int = 1, concurrent: int = 4, timeout: float | None = None,
-        agent_kwargs: dict[str, str] | None = None, say=None, per_trial: float = PER_TRIAL_SECONDS) -> Run:
+        agent_kwargs: dict[str, str] | None = None, say=None, sealed: bool = False, per_trial: float = PER_TRIAL_SECONDS) -> Run:
     """Run ``agent`` on every task in ``folders`` in ``env``; ``attempts`` tries per task.
 
     ``work`` holds the materialized tasks and Harbor's job folder; trajectories stay there for training.
@@ -261,20 +278,32 @@ def run(folders: list[Path], *, agent: str = "pi", env: str = "docker", work: Pa
         kwargs.setdefault("thinking", "off")  # the student is trained without thinking; scored the same way
     for k, v in kwargs.items():
         args += ["--ak", f"{k}={v}"]
-    if say:
-        say(f"harbor: {agent} on {len(folders)} task(s) x {attempts} in {env}")
+    from .progress import event
+
+    task_names = list(names)
+    event({"event": "begin", "tasks": task_names, "n": attempts, "sealed": sealed})
     limit = timeout if timeout is not None else job_timeout(len(folders) * attempts, concurrent, per_trial)
     try:
-        p = subprocess.run(_harbor(*args), capture_output=True, text=True, timeout=limit, cwd=str(work))
-        code, log = p.returncode, _clean(p.stdout + p.stderr)
-    except subprocess.TimeoutExpired as exc:  # keep what finished; the rest stay missing, never scored as fails
-        out = exc.stdout.decode(errors="replace") if isinstance(exc.stdout, bytes) else (exc.stdout or "")
-        code, log = -1, _clean(out) + f"\nharbor: stopped after {int(limit)}s; reading the trials that finished"
-        if say:
-            say(f"harbor: stopped after {int(limit)}s; keeping the trials that finished")
+        code, log = _execute(_harbor(*args), work, limit, sealed=sealed, say=say,
+                             extra_secret=os.environ.get(api_key_env or "", ""))
+    except BaseException:
+        from .progress import cancelled
+
+        # The last END event may still have been in a pipe when cancellation
+        # arrived. Finalized verifier files preserve those completed outcomes.
+        for trial in read_job(work / job / "trials", names):
+            event({"event": "end", "id": trial.trial_id or trial.task_id, "task": trial.task_id,
+                   "at": time.time(), "reward": trial.reward, "error_type": trial.error_type})
+        event({"event": "settled", "cancelled": cancelled()})
+        raise
     trials = read_job(work / job / "trials", names)
+    # Reconcile from finalized files as well: missed hooks never hide completed evidence.
+    for trial in trials:
+        event({"event": "end", "id": trial.trial_id or trial.task_id, "task": trial.task_id,
+               "at": time.time(), "reward": trial.reward, "error_type": trial.error_type})
+    event({"event": "settled"})
     if code != 0 and not trials:
-        raise HarborError(f"harbor exited {code}: {log[-800:]}")
+        raise HarborError(f"harbor exited {code}: {log[-800:] if not sealed else 'sealed execution failed'}")
     return Run(trials=trials, job_dir=work / job / "trials", log=log)
 
 
@@ -307,3 +336,103 @@ def prove(folders: list[Path], *, env: str = "docker", work: Path, concurrent: i
                          noop=n.passed if n and n.reward is not None else None,
                          detail=re.sub(r"\s+", " ", detail)[:300])
     return out
+
+
+def _execute(command: list[str], work: Path, limit: float, *, sealed: bool = False, say=None, extra_secret: str = "") -> tuple[int, str]:
+    """Drain both pipes continuously; use lifecycle hooks, never log keywords, for stages."""
+    from .progress import check, event
+    from .progress import say as report
+
+    report = say or report
+    command = _stream_command(command)
+    event_secret = secrets.token_hex(32)
+    proc = subprocess.Popen(command, env={**os.environ, "OPENTRAIN_EVENT_SECRET": event_secret}, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                            errors="replace", cwd=str(work), start_new_session=True)
+    lines: queue.Queue = queue.Queue(maxsize=512)
+    readers = []
+    def pump(pipe):
+        try:
+            for line in iter(pipe.readline, ""):
+                lines.put(line[:16384])
+        finally:
+            pipe.close()
+            lines.put(None)
+    for pipe in (proc.stdout, proc.stderr):
+        reader = threading.Thread(target=pump, args=(pipe,), daemon=True)
+        reader.start()
+        readers.append(reader)
+    tail: list[str] = []
+    start, beat, closed = time.monotonic(), 0.0, 0
+    timed_out = False
+    sensitive_values = [v for k, v in os.environ.items() if any(x in k.upper() for x in ("KEY", "TOKEN", "SECRET", "PASSWORD")) and len(v) > 5]
+    if extra_secret:
+        sensitive_values.append(extra_secret)
+    try:
+        while closed < 2 or proc.poll() is None:
+            check()
+            if time.monotonic() - start > limit:
+                timed_out = True
+                break
+            if time.monotonic() - beat > 5:
+                event({"event": "heartbeat"})
+                beat = time.monotonic()
+            try:
+                line = lines.get(timeout=0.1)
+            except queue.Empty:
+                continue
+            if line is None:
+                closed += 1
+                continue
+            if line.startswith("OPENTRAIN_EVENT "):
+                try:
+                    envelope = json.loads(line[len("OPENTRAIN_EVENT "):])
+                    payload = envelope["payload"]
+                    expected = hmac.new(event_secret.encode(), payload.encode(), hashlib.sha256).hexdigest()
+                    if hmac.compare_digest(envelope["signature"], expected):
+                        event(json.loads(payload))
+                except (KeyError, ValueError, TypeError):
+                    pass
+                continue
+            if sealed:
+                continue  # no arbitrary evaluator output crosses the held-out boundary
+            line = _clean(line).strip()
+            for secret in sensitive_values:
+                line = line.replace(secret, "[redacted]")
+            line = re.sub(r"(?i)(authorization[:=]\s*|bearer\s+)\S+", r"\1[redacted]", line)
+            if line:
+                tail.append(line)
+                tail[:] = tail[-200:]
+                report(line)
+    finally:
+        # Kill the session group even if its leader already exited: a cancelled
+        # uvx/Harbor may have left local child processes behind.
+        try:
+            _os.killpg(proc.pid, signal.SIGTERM)
+        except ProcessLookupError:
+            pass
+        try:
+            proc.wait(timeout=3)
+        except subprocess.TimeoutExpired:
+            _os.killpg(proc.pid, signal.SIGKILL)
+            proc.wait()
+        # Continue draining so bounded queues cannot strand reader threads.
+        deadline = time.monotonic() + 2
+        while any(r.is_alive() for r in readers) and time.monotonic() < deadline:
+            try:
+                lines.get(timeout=0.1)
+            except queue.Empty:
+                pass
+        for reader in readers:
+            reader.join(timeout=0.1)
+    if timed_out:
+        note = f"harbor: stopped after {int(limit)}s; keeping completed trials"
+        report(note)
+        tail.append(note)
+    return (-1 if timed_out else proc.returncode), "\n".join(tail)
+
+
+def _stream_command(command: list[str]) -> list[str]:
+    # CLI setup stays in Harbor's pinned environment; no Harbor dependency leaks
+    # into OpenTrain's own Python process.
+    at = command.index("harbor")
+    return [*command[:at], "python", str(Path(__file__).with_name("harbor_bridge.py")), *command[at + 1:]]

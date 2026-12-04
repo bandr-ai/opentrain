@@ -684,9 +684,15 @@ def evaluate_in_process(state: Path, version: str, run_id: str | None, job: JobC
     def pump() -> None:  # the evaluator's progress lines reach the job log as they happen
         for line in proc.stderr or []:
             line = line.rstrip()
-            tail.append(line)
-            if job is not None and line:
-                job.log(line)
+            tail.append("evaluator diagnostic" if line and not line.startswith("OPENTRAIN_PROGRESS ") else "")
+            tail[:] = tail[-100:]
+            if job is not None and line.startswith("OPENTRAIN_PROGRESS "):
+                try:
+                    job.record_experiment(json.loads(line[len("OPENTRAIN_PROGRESS "):]))
+                except ValueError:
+                    pass
+            # Arbitrary stderr may include sealed task content. Only reduced,
+            # content-free snapshots cross back into the server's event stream.
 
     reader = threading.Thread(target=pump, daemon=True)
     reader.start()
@@ -694,8 +700,14 @@ def evaluate_in_process(state: Path, version: str, run_id: str | None, job: JobC
 
     while proc.poll() is None:  # the evaluator prints one JSON line at the end, so stdout cannot fill up
         if job is not None and job.cancel_event.is_set():
-            proc.kill()
-            proc.wait()
+            import signal
+
+            os.killpg(proc.pid, signal.SIGTERM)
+            try:
+                proc.wait(timeout=3)
+            except subprocess.TimeoutExpired:
+                os.killpg(proc.pid, signal.SIGKILL)
+                proc.wait()
             job.check()
         _time.sleep(1)
     out = proc.stdout.read() if proc.stdout else ""
@@ -723,8 +735,8 @@ def _next_after_score(state: Any, version: str, r: dict) -> str:
         base = version_scores(state, "base")
     except Exception:  # noqa: BLE001 - no base score is not an error here
         base = {}
-    mine = {t["task_id"]: t["passed"] for t in r.get("per_task", [])}
-    both = [t for t in mine if t in base]
+    mine = {t["task_id"]: t["passed"] for t in r.get("per_task", []) if t.get("graded", True)}
+    both = [t for t in mine if t in base and base[t].get("graded", True)]
     if not both:
         return f"Next: score the base on the same tasks to compare, then eval_comparison {version}."
     pa, pb = sum(1 for t in both if base[t]["passed"]), sum(1 for t in both if mine[t])

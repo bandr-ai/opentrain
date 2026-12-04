@@ -22,12 +22,13 @@ from .app import ApiError, body_of, ok, project_of
 APP = Path(__file__).resolve().parent.parent / "web" / "app"
 """The web app, built from ``web/`` with ``pnpm build``."""
 TYPES = {".js": "text/javascript", ".css": "text/css", ".svg": "image/svg+xml", ".png": "image/png",
-         ".woff2": "font/woff2", ".json": "application/json", ".ico": "image/x-icon"}
+         ".woff2": "font/woff2", ".json": "application/json", ".ico": "image/x-icon",
+         ".mp3": "audio/mpeg", ".txt": "text/plain"}
 DIR_COOKIE = "opentrain_dir"
 SECURITY = {"X-Content-Type-Options": "nosniff", "X-Frame-Options": "DENY", "Referrer-Policy": "no-referrer",
             "Content-Security-Policy": ("default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; "
-                                        "connect-src 'self'; img-src 'self' data:; font-src 'self'; frame-src 'self'; base-uri 'none'; "
-                                        "form-action 'none'; frame-ancestors 'none'")}
+                                        "connect-src 'self'; img-src 'self' data:; font-src 'self'; media-src 'self'; "
+                                        "frame-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'")}
 
 routes = web.RouteTableDef()
 
@@ -69,14 +70,27 @@ async def build(request: web.Request):
     return ok({"restart": stamp > STARTED + 1, "script": script})
 
 
+def _built_file(subdir: str, name: str) -> Path:
+    root = (APP / subdir).resolve()
+    p = (root / name).resolve()
+    if not p.is_file() or p.parent != root:
+        raise web.HTTPNotFound()
+    return p
+
+
 @routes.get("/assets/{name}")
 async def asset(request: web.Request):
-    name = request.match_info["name"]
-    p = (APP / "assets" / name).resolve()
-    if not p.is_file() or p.parent != (APP / "assets").resolve():
-        raise web.HTTPNotFound()
+    p = _built_file("assets", request.match_info["name"])
     return web.Response(body=p.read_bytes(), content_type=TYPES.get(p.suffix, "application/octet-stream"),
                         headers={**SECURITY, "Cache-Control": "public, max-age=31536000, immutable"})
+
+
+@routes.get("/sounds/{name}")
+async def sound(request: web.Request):
+    """Attention sounds built into the page (web/public/sounds). Same-origin, so no notification permission."""
+    p = _built_file("sounds", request.match_info["name"])
+    return web.Response(body=p.read_bytes(), content_type=TYPES.get(p.suffix, "application/octet-stream"),
+                        headers={**SECURITY, "Cache-Control": "public, max-age=86400"})
 
 
 async def _call(fn, *args):

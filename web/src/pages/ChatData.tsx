@@ -1,3 +1,5 @@
+import { useApp } from "../App";
+import { measured } from "./Experiment";
 import { useMemo, useState } from "react";
 import { api } from "../api";
 import { Empty, Markdown, Modal, Monkey, useAsync } from "../ui";
@@ -13,7 +15,7 @@ import { TraceExamples } from "./TraceExamples";
 
 type TaskItem = {
   id: string; repo: string; family?: string | null; instruction: string; test_command: string; created_at?: string | null;
-  files: number; lines: number; rewritten: boolean; models: Record<string, { passed: number; tries: number }>;
+  files: number; lines: number; rewritten: boolean; models: Record<string, { passed: number; tries: number; graded: number; ungraded: number }>;
 };
 type ChatData = {
   tasks: { training: number; sealed: number; items: TaskItem[]; repos: { repo: string; training: number; sealed: number }[] };
@@ -39,6 +41,8 @@ const k = (n: number) => (n >= 10000 ? `${Math.round(n / 1000)}k` : n >= 1000 ? 
 const model = (m: string) => m.replace(/^teacher:/, "").replace(/^base:/, "base · ").replace(/^.*\//, (x) => (m.startsWith("base:") ? "" : x));
 
 export function ChatData({ sid }: { sid: string }) {
+  const { jobs } = useApp();
+  const sampling = jobs.filter((j) => j.session_id === sid && j.kind === "sample" && j.experiment);
   const { data, error } = useResource<ChatData>(`/api/session/${sid}/data`, {
     events: (e) => e.type === "job.updated" && e.data?.state && e.data.state !== "running", poll: 30000,
   });
@@ -59,6 +63,10 @@ export function ChatData({ sid }: { sid: string }) {
           <p className="faint small">This tab fills in as this chat works: its data recipe, the training set it builds, and the tasks it uses.</p>
         </header>
         <TabPages sid={sid} tab="data" />
+      {sampling.slice(0, 3).map((j) => <section className="now-card" key={j.id}><h2>{j.title}</h2>
+        <p>{measured(j)?.passed ?? 0} verified passing attempts · dataset eligibility is applied separately</p>
+        <p className="small muted">These are candidates, not the number of retained training examples. Dataset counts below come from the built training set.</p>
+      </section>)}
         <div className="quiet"><Monkey size={56} mood="sleeping" />
           <p>Nothing here yet: this chat has not started on data.</p>
           {has.length > 0 && <p className="faint small">Your project already has {has.join(", ")} for it to use. <a href="#/traces">See your trace examples</a></p>}
@@ -76,6 +84,10 @@ export function ChatData({ sid }: { sid: string }) {
       <RecipeCard title="This run's data recipe" part={recipes?.data}
         empty="Not chosen yet. The agent writes it when it decides what this run trains on; what data_build actually used shows beside it." />
       <TabPages sid={sid} tab="data" />
+      {sampling.slice(0, 3).map((j) => <section className="now-card" key={j.id}><h2>{j.title}</h2>
+        <p>{measured(j)?.passed ?? 0} verified passing attempts · dataset eligibility is applied separately</p>
+        <p className="small muted">These are candidates, not the number of retained training examples. Dataset counts below come from the built training set.</p>
+      </section>)}
       {nothing ? (
         <div className="quiet"><Monkey size={56} mood="sleeping" /><p>No data yet. Ask the agent to read your coding history and make tasks from it.</p></div>
       ) : (
@@ -187,7 +199,7 @@ function Tasks({ data, onOpen }: { data: ChatData["tasks"]; onOpen: (id: string)
               <td className="num faint">{t.lines}</td>
               {models.map((m) => {
                 const r = t.models[m];
-                return <td key={m} className="num">{r ? <span className={r.passed ? "ok" : "err"}>{r.passed}/{r.tries}</span> : <span className="faint">·</span>}</td>;
+                return <td key={m} className="num">{r ? <span className={!r.graded ? "muted" : r.passed ? "ok" : "err"}>{r.passed}/{r.graded} graded{r.ungraded ? ` · ${r.ungraded} ungraded` : ""}</span> : <span className="faint">·</span>}</td>;
               })}
             </tr>
           ))}
@@ -197,7 +209,7 @@ function Tasks({ data, onOpen }: { data: ChatData["tasks"]; onOpen: (id: string)
   );
 }
 
-function TaskModal({ id, onClose }: { id: string; onClose: () => void }) {
+export function TaskModal({ id, onClose }: { id: string; onClose: () => void }) {
   const { data, error } = useAsync(() => api.get<TaskDetail>(`/api/task/${encodeURIComponent(id)}`), [id]);
   return (
     <Modal wide title={data ? <span className="mono small">{data.repo_name} · {data.id.slice(-12)}</span> : "Task"} onClose={onClose}>
@@ -219,7 +231,7 @@ function TaskModal({ id, onClose }: { id: string; onClose: () => void }) {
           {data.attempts.length === 0 ? <p className="faint small">No model has tried it yet.</p> : data.attempts.map((a, i) => (
             <details key={i} className="attempt">
               <summary>
-                <span className={a.passed ? "ok" : "err"}>{a.passed ? "passed" : "failed"}</span> {model(a.model)}
+                <span className={a.passed == null ? "muted" : a.passed ? "ok" : "err"}>{a.passed == null ? "ungraded" : a.passed ? "passed" : "failed"}</span> {model(a.model)}
                 <span className="faint small"> · {Math.round(a.seconds)}s · {a.tool_calls} tool calls · {k(a.tokens_out)} tokens out{a.end_reason ? ` · ${a.end_reason}` : ""}</span>
               </summary>
               {a.error && <pre className="err small">{a.error}</pre>}
