@@ -324,9 +324,75 @@ def example(prompt: str, steps: list[Step], cwd: str | None, scaffold: str | Non
     return {"messages": msgs, "tools": sc.tools, "scaffold": sc.name}
 
 
+def request_info(trace: Trace) -> list[dict[str, Any]]:
+    """For each request (in ``requests`` order): when the person asked, and their next message (the reply
+    to the agent's work, clipped; empty when the session ended there)."""
+    from .signals import INTERRUPTED
+
+    texts: list[tuple[str, Any]] = [(s.text.strip(), s.at) for s in trace.steps if s.source == "user" and s.text.strip()]
+    out: list[dict[str, Any]] = []
+    for i, (text, at) in enumerate(texts):
+        if INTERRUPTED.search(text):
+            continue
+        nxt = next((t for t, _ in texts[i + 1:] if not INTERRUPTED.search(t)), "")
+        out.append({"at": at.isoformat() if at else "", "next": _home(nxt[:800])})
+    return out
+
+
+def _added(steps: list[Step]) -> set[str]:
+    """The meaningful lines a request's edits added (to tell whether a later edit builds on them)."""
+    out: set[str] = set()
+    for s in steps:
+        for t in s.tools:
+            if t.kind == "edit":
+                new = str(t.args.get("new") or "")
+                old = {x.strip() for x in str(t.args.get("old") or "").splitlines()}
+                out.update(x.strip() for x in new.splitlines() if len(x.strip()) >= 8 and x.strip() not in old)
+            elif t.kind == "write":
+                out.update(x.strip() for x in str(t.args.get("content") or "").splitlines() if len(x.strip()) >= 8)
+            elif t.kind == "patch":
+                out.update(x[1:].strip() for x in str(t.args.get("patch") or "").splitlines()
+                           if x.startswith("+") and not x.startswith("+++") and len(x[1:].strip()) >= 8)
+    return out
+
+
+def _relies_on(steps: list[Step], lines: set[str]) -> bool:
+    """Does any edit in ``steps`` replace text that ``lines`` (another request's additions) put there?"""
+    if not lines:
+        return False
+    for s in steps:
+        for t in s.tools:
+            olds: list[str] = []
+            if t.kind == "edit":
+                olds = str(t.args.get("old") or "").splitlines()
+            elif t.kind == "patch":
+                olds = [x[1:] for x in str(t.args.get("patch") or "").splitlines() if x.startswith("-") and not x.startswith("---")]
+            if any(x.strip() in lines for x in olds):
+                return True
+    return False
+
+
+def repair(trace: Trace, reqs: list[tuple[str, list[Step]]], ends: list[dict[str, Any]], i: int, root: str | None,
+           scaffold: str | None = None) -> Example:
+    """Request ``i`` got a correction and request ``i + 1`` then did it right: one example of the original
+    request with the path that worked, the wrong turn and the correction cut out. ``Skip`` when that would
+    not be a faithful example (the fix rewrites what the wrong turn added, or the fix did not end well)."""
+    if i + 1 >= len(reqs) or i + 1 >= len(ends):
+        raise Skip("no follow-up request")
+    if not (ends[i].get("pushback") and not ends[i].get("interrupted")):
+        raise Skip("not corrected")
+    fix = ends[i + 1]
+    if not fix.get("ended_well"):
+        raise Skip("the follow-up did not end well either")
+    if _relies_on(reqs[i + 1][1], _added(reqs[i][1])):
+        raise Skip("the fix edits what the wrong turn added, so it would not apply to the original code")
+    return example(reqs[i][0], reqs[i + 1][1], root, scaffold)
+
+
 def examples(trace: Trace, *, edits_only: bool = True, scaffold: str | None = None
              ) -> tuple[list[Example], list[dict[str, str]]]:
-    """Every usable request of a trace as an example, and why each other one was left out."""
+    """Every usable request of a trace as an example, and why each other one was left out. A request the
+    person corrected, whose follow-up then got it right, also gives a repaired example (``meta.repaired``)."""
     good: list[Example] = []
     skipped: list[dict[str, str]] = []
     from . import changes_files
@@ -334,17 +400,32 @@ def examples(trace: Trace, *, edits_only: bool = True, scaffold: str | None = No
 
     root = work_root(trace) or trace.cwd
     ends = outcomes(trace)
-    for i, (prompt, steps) in enumerate(requests(trace)):
+    reqs = requests(trace)
+    info = request_info(trace)
+    for i, (prompt, steps) in enumerate(reqs):
         where = {"trace": trace.trace_id, "agent": trace.agent, "request": str(i)}
+        at = info[i] if i < len(info) else {}
+        common = {"cwd": root or "", "at": trace.started_at.isoformat() if trace.started_at else "",
+                  "request_at": at.get("at") or "", "next_prompt": at.get("next") or ""}
         if edits_only and not any(changes_files(t) for s in steps for t in s.tools):
             skipped.append({**where, "reason": "changed no code"})
-            continue
-        try:
-            ex = example(prompt, steps, root, scaffold)
-        except Skip as exc:
-            skipped.append({**where, "reason": str(exc)})
-            continue
-        ex["meta"] = {**where, "cwd": root or "", "at": trace.started_at.isoformat() if trace.started_at else "",
-                      "outcome": ends[i] if i < len(ends) else {}}
-        good.append(ex)
+        else:
+            try:
+                ex = example(prompt, steps, root, scaffold)
+            except Skip as exc:
+                skipped.append({**where, "reason": str(exc)})
+            else:
+                ex["meta"] = {**where, **common, "outcome": ends[i] if i < len(ends) else {}}
+                good.append(ex)
+        if i < len(ends) and ends[i].get("pushback") and any(changes_files(t) for s in steps for t in s.tools):
+            try:
+                ex = repair(trace, reqs, ends, i, root, scaffold)
+            except Skip as exc:
+                skipped.append({**where, "reason": f"repair: {exc}"})
+                continue
+            nxt = info[i + 1] if i + 1 < len(info) else {}
+            ex["meta"] = {**where, **common, "next_prompt": nxt.get("next") or "",
+                          "outcome": {**ends[i + 1], "pushback": False},
+                          "repaired": {"fix_request": i + 1, "correction": _home((at.get("next") or "")[:300])}}
+            good.append(ex)
     return good, skipped

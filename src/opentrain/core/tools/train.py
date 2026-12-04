@@ -856,15 +856,21 @@ def tools() -> list[Tool]:
           recipe_set, title=lambda a: "recipes"),
         T("data_build", "Build the training set: per task, the shortest verified pass from each model that passed it "
           "(the teacher's, and a trained version's own from a sampling round), plus "
-          "imported trace examples (traces: auto|all|themes|none). Trace examples from on or after the held-out "
-          "cutoff, or from a held-out task's session, are left out. Every example is written in pi's own format. "
+          "imported trace examples (traces: auto|all|themes|none). Trace examples are scored 0 to 1 on evidence "
+          "the work was good (its lines survived in the repo, checks passed, what the person said next; "
+          "traces_score): auto keeps those at or above recipe traces.min_score (default 0.5), best first, plus any "
+          "the person chose in the Data tab; all keeps every one. Trace examples that touch a sealed task's work, or "
+          "come from its session, are left out. Every example is written in pi's own format. "
           "recipe: {filters: [dedup, decontaminate, drop_tool_loops, max_turns:N, max_chars:N, edits_only], "
-          "mix: {attempts: w, traces: w, public: w}, seed}; default filters dedup, decontaminate, drop_tool_loops, "
-          "max_turns:80. The result says what each step dropped and why, and the recipe's hash: change one thing "
-          "between runs and compare.",
+          "mix: {attempts: w, traces: w, public: w}, traces: {min_score, top}, seed}; default filters dedup, "
+          "decontaminate, drop_tool_loops, max_turns:80. The result says what each step dropped and why, and the "
+          "recipe's hash: change one thing between runs and compare.",
           S({"task_ids": ids, "traces": {"type": "string", "enum": ["auto", "all", "themes", "none"]},
              "recipe": {"type": "object", "properties": {"filters": {"type": "array", "items": {"type": "string"}},
-                                                         "mix": {"type": "object"}, "seed": {"type": "integer"}}}}),
+                                                         "mix": {"type": "object"}, "seed": {"type": "integer"},
+                                                         "traces": {"type": "object", "properties": {
+                                                             "min_score": {"type": "number"},
+                                                             "top": {"type": "integer"}}}}}}),
           data_build),
         T("train_estimate", "Estimated cost of training on the current data, what would be uploaded, budget left.",
           S({"epochs": {"type": "integer"}, "lora_rank": {"type": "integer"}}), train_estimate),

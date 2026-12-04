@@ -345,3 +345,52 @@ def _compute(project: Any, j: dict[str, Any]) -> dict[str, Any]:
         except Exception:  # noqa: BLE001
             pass
     return out
+
+
+def trace_review(project: Any, min_score: float | None = None) -> dict[str, Any]:
+    """Every imported trace example with its quality score, the evidence behind it, and whether it goes in
+    the training set (and if not, why). Examples tied to a sealed task show no text: they stay sealed here too."""
+    from .core.tools.coding import trace_examples
+    from .traces.quality import DEFAULT_MIN_SCORE
+
+    review: list[dict[str, Any]] = []
+    keep, dropped = trace_examples(project.state, min_score=min_score, review=review)
+    rows = []
+    for r in review:
+        ex, q = r["ex"], r["quality"]
+        m = ex.get("meta") or {}
+        sealed = r["sealed"]
+        repo = m.get("repo") or ""
+        rep = m.get("repaired")
+        shape = {"ask": "", "turns": 0, "tool_calls": 0} if sealed else \
+            {k: v for k, v in _shape(ex).items() if k in ("ask", "turns", "tool_calls")}
+        rows.append({
+            "key": r["key"], "score": q.get("score", 0.0), "reasons": q.get("reasons") or [],
+            "in": not r["out"], "why_out": r["out"], "choice": r["choice"], "sealed": sealed,
+            "agent": m.get("agent"), "repo": _repo_name(repo) if repo else None,
+            "at": m.get("request_at") or m.get("at") or None,
+            "repaired": {"correction": "" if sealed else rep.get("correction", "")} if isinstance(rep, dict) else None,
+            **shape,
+        })
+    rows.sort(key=lambda x: (-x["score"], x["key"]))
+    return {"min_score": DEFAULT_MIN_SCORE if min_score is None else min_score, "total": len(rows),
+            "kept": len(keep), "dropped": dropped, "rows": rows}
+
+
+def trace_example(project: Any, key: str) -> dict[str, Any]:
+    """One trace example in full, with its score and evidence; refused for one tied to a sealed task."""
+    from .core.tools.coding import trace_examples
+
+    review: list[dict[str, Any]] = []
+    trace_examples(project.state, review=review)
+    r = next((x for x in review if x["key"] == key), None)
+    if r is None:
+        raise KeyError(f"no trace example {key}")
+    if r["sealed"]:
+        raise PermissionError("a sealed task came from this work, so it stays sealed")
+    ex = r["ex"]
+    msgs = [{**m, "content": _cap(m.get("content"))} for m in ex.get("messages") or []]
+    return {"key": key, **_shape(ex), "messages": msgs, "score": r["quality"].get("score"),
+            "reasons": r["quality"].get("reasons") or [], "signals": r["quality"].get("signals") or {},
+            "in": not r["out"], "why_out": r["out"], "choice": r["choice"],
+            "repaired": (ex.get("meta") or {}).get("repaired")}

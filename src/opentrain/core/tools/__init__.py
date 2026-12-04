@@ -15,7 +15,7 @@ CORE = frozenset({
 })
 PACKS: dict[str, frozenset[str]] = {
     # the person's coding agents: traces, tasks from sessions, commits and generated bugs, attempts with pi
-    "coding": frozenset({"traces_scan", "traces_import", "traces", "trace_show", "moments", "themes", "themes_set",
+    "coding": frozenset({"traces_scan", "traces_import", "traces_score", "traces", "trace_show", "moments", "themes", "themes_set",
                          "themes_choose", "tasks_mine", "tasks_from_history", "tasks_generate", "tasks_prove",
                          "tasks_list", "task_show", "task_add", "tasks_lint", "tasks_rewrite", "sample_run",
                          "attempt_show", "coding_data_import", "hack_tracks", "students"}),

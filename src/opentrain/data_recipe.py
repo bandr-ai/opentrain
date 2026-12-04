@@ -27,10 +27,26 @@ class DataRecipe:
     filters: list[str] = field(default_factory=lambda: list(DEFAULT_FILTERS))
     mix: dict[str, float] | None = None
     seed: int = 0
+    traces: dict[str, Any] = field(default_factory=dict)
+    """Which of the person's trace examples come in, by quality score (``traces.quality``): ``min_score``
+    (default 0.5) and ``top`` (keep only the best N). Examples the person chose in the Data tab always come in."""
 
     @classmethod
     def parse(cls, d: dict[str, Any] | None) -> DataRecipe:
         d = d or {}
+        tr = d.get("traces") or {}
+        if not isinstance(tr, dict) or set(tr) - {"min_score", "top"}:
+            raise ValueError("traces takes {min_score: 0..1, top: N}")
+        traces: dict[str, Any] = {}
+        if tr.get("min_score") is not None:
+            ms = float(tr["min_score"])
+            if not 0 <= ms <= 1:
+                raise ValueError("traces.min_score is between 0 and 1")
+            traces["min_score"] = ms
+        if tr.get("top") is not None:
+            if int(tr["top"]) < 1:
+                raise ValueError("traces.top is at least 1")
+            traces["top"] = int(tr["top"])
         filters = d.get("filters", list(DEFAULT_FILTERS))
         for f in filters:
             name = str(f).split(":", 1)[0]
@@ -42,10 +58,13 @@ class DataRecipe:
             if bad or any(float(v) < 0 for v in mix.values()) or not any(float(v) > 0 for v in mix.values()):
                 raise ValueError(f"mix weights are non-negative, for {', '.join(SOURCES)}, and not all zero")
             mix = {k: float(v) for k, v in mix.items()}
-        return cls(filters=[str(f) for f in filters], mix=mix, seed=int(d.get("seed", 0)))
+        return cls(filters=[str(f) for f in filters], mix=mix, seed=int(d.get("seed", 0)), traces=traces)
 
     def hash(self) -> str:
-        body = json.dumps({"filters": self.filters, "mix": self.mix, "seed": self.seed}, sort_keys=True)
+        body = {"filters": self.filters, "mix": self.mix, "seed": self.seed}
+        if self.traces:  # only when set, so recipes written before this field keep their hash
+            body["traces"] = self.traces
+        body = json.dumps(body, sort_keys=True)
         return hashlib.sha256(body.encode()).hexdigest()[:12]
 
 
@@ -172,7 +191,8 @@ def apply(recipe: DataRecipe, rows: list[Row], ctx: dict[str, Any] | None = None
         before = len(rows)
         rows = out
         steps.append({"step": "mix", "dropped": before - len(rows), "why": f"weights {recipe.mix}", "kept": count(rows)})
-    return rows, {"recipe": {"filters": recipe.filters, "mix": recipe.mix, "seed": recipe.seed},
+    return rows, {"recipe": {"filters": recipe.filters, "mix": recipe.mix, "seed": recipe.seed,
+                             **({"traces": recipe.traces} if recipe.traces else {})},
                   "recipe_hash": recipe.hash(), "steps": steps, "out": count(rows)}
 
 
