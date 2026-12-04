@@ -22,7 +22,7 @@ from typing import Any
 from .home import CONFIG_ITEMS, project_root, project_state
 
 MARKER = "MIGRATED"
-SKIP = CONFIG_ITEMS | {MARKER, "tmp", "owner.lock", ".tasks.lock", "project.json"}
+SKIP = CONFIG_ITEMS | {MARKER, "tmp", "owner.lock", "server.lock", ".tasks.lock", "project.json"}
 DB_FILES = ("opentrain.db", "opentrain.db-wal", "opentrain.db-shm")
 
 

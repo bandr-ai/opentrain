@@ -60,10 +60,13 @@ class Project:
     # ------------------------------------------------------------------ sessions
 
     def create_session(self, *, title: str | None = None, agent: str = "train", model: dict | None = None,
-                       parent_id: str | None = None, metadata: dict | None = None) -> dict[str, Any]:
+                       parent_id: str | None = None, metadata: dict | None = None,
+                       folder: str | Path | None = None) -> dict[str, Any]:
+        """``folder`` is where the chat was started (a worktree, say); the project's main checkout if not given."""
         now = _now()
+        where = Path(folder).expanduser().resolve() if folder else self.directory
         body = {"title": title or "New session", "agent": agent, "model": model, "parent_id": parent_id,
-                "directory": str(self.directory), "status": "idle", "time": {"created": now, "updated": now},
+                "directory": str(where), "status": "idle", "time": {"created": now, "updated": now},
                 "cost": 0.0, "tokens": {"input": 0, "output": 0}, "metadata": metadata or {}}
         return self.store.create("session", {k: v for k, v in body.items() if v is not None})
 

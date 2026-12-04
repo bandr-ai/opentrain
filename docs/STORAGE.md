@@ -13,10 +13,10 @@ Data lives in one place per person, the OpenTrain home, and a project is a repos
 
 ```
 ~/.opentrain/                          OPENTRAIN_HOME moves it (tests, a second dev server)
+  server.lock                          held by the one server that uses this home
   projects/
     opentrain-3fa91c2e/                one per repository: <folder name>-<8 hex of its key>
       project.json                     the repository's root, its name, the folders it was opened from
-      owner.lock                       held by the one server that has this project open
       opentrain.db                     chats, messages, jobs, plans: the event log
       tasks/ heldout/ attempts/ data/ traces/ artifacts/ jobs/ runs/ models/ ...
 ```
@@ -40,14 +40,20 @@ The Trainfile and project config are meant to be committed, so they do not move:
 `Trainfile`, `opentrain.json[c]`, and `.opentrain/agents`, `.opentrain/skills`,
 `.opentrain/commands`, `.opentrain/opentrain.json[c]`. Only what OpenTrain records moves.
 
-### One server per project
+### One server per person
 
-Two servers on one project would both pick up the same running jobs. The server that opens a
-project takes an exclusive lock on `owner.lock` (`flock` on macOS and Linux, `msvcrt.locking` on
-Windows) and keeps it until it exits; the operating system lets go of it when the process dies, so
-a crash never leaves it stuck. A second server asked for that project answers 409 with the pid and
-address of the one that has it. To run a development server beside the real one, give it its own
-home: `OPENTRAIN_HOME=/tmp/ot-dev opentrain serve`.
+One server serves every project: each request names its folder and the server routes it to that
+folder's project. A second server on the same data would pick up the same running jobs, so the server
+takes an exclusive lock on `~/.opentrain/server.lock` when it starts (`flock` on macOS and Linux,
+`msvcrt.locking` on Windows) and keeps it until it exits; the operating system lets go of it when the
+process dies, so a crash never leaves it stuck. A second server refuses to start and says which one
+has it. A development server beside the real one gets its own home:
+`OPENTRAIN_HOME=/tmp/ot-dev opentrain serve`.
+
+### Each chat knows where it started
+
+A chat records the folder it was started in (`directory`), so chats from a worktree can be told
+apart from the main checkout's in one project's list.
 
 ### Sealed tasks stay sealed
 
@@ -77,16 +83,13 @@ For each old `.opentrain/` that holds data:
   that note is skipped next time.
 
 It refuses while an OpenTrain server is running (`opentrain stop` first), since that server may be
-writing to the folders being moved.
-
-The server also migrates a folder by itself the first time it opens a project whose checkout still
-has an old `.opentrain/opentrain.db`, so most people never run the command.
+writing to the folders being moved. Nothing moves data but this command: a server never moves a
+folder by itself, because an older server may still be writing to it.
 
 ## What this borrows
 
-From T3 Code (pingdotgg/t3code): one home with an override (`T3CODE_HOME`), a single owner of the
-home's database enforced by a lock rather than by convention, and a project identified by its
-repository rather than by the path it was opened at.
+From T3 Code (pingdotgg/t3code): one home with an override (`T3CODE_HOME`), and a single owner of
+the home enforced by a lock rather than by convention.
 
 ## Next: switching projects in the app
 

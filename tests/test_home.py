@@ -14,7 +14,7 @@ import pytest
 from opentrain import home
 from opentrain.core.project import Project
 from opentrain.core.store import Store
-from opentrain.migrate import adopt, move, pending, repo_folders
+from opentrain.migrate import move, pending, repo_folders
 from opentrain.migrate import run as migrate_run
 from opentrain.state import state_dir
 
@@ -94,7 +94,7 @@ def test_projects_are_listed_last_opened_first(tmp_path):
     assert [p["name"] for p in home.projects()] == ["a", "b"]
 
 
-# ---------------------------------------------------------------------- one server per project
+# ---------------------------------------------------------------------- one server per person
 
 
 HOLD = """
@@ -109,38 +109,36 @@ time.sleep(30)
 
 
 def test_a_second_owner_is_refused_until_the_first_one_exits(tmp_path):
-    state = state_dir(tmp_path)
-    p = subprocess.Popen([sys.executable, "-c", HOLD, str(state)], stdout=subprocess.PIPE, text=True)
+    where = tmp_path / "home"
+    p = subprocess.Popen([sys.executable, "-c", HOLD, str(where)], stdout=subprocess.PIPE, text=True)
     try:
         assert p.stdout.readline().strip() == "held"
-        with pytest.raises(home.ProjectBusy) as e:
-            home.OwnerLock(state).acquire()
+        with pytest.raises(home.ServerBusy) as e:
+            home.OwnerLock(where).acquire()
         assert f"pid {p.pid}" in str(e.value) and "127.0.0.1:9" in str(e.value)
     finally:
         p.kill()
         p.wait()
-    lock = home.OwnerLock(state)  # the system let go of it when the holder died
+    lock = home.OwnerLock(where)  # the system let go of it when the holder died
     lock.acquire()
     lock.release()
 
 
-def test_the_server_answers_409_for_a_project_another_server_has(tmp_path):
-    from opentrain.server.app import ApiError, Hub
-
-    folder = tmp_path / "p"
-    folder.mkdir()
-    p = subprocess.Popen([sys.executable, "-c", HOLD, str(state_dir(folder))], stdout=subprocess.PIPE, text=True)
+def test_a_second_server_on_the_same_home_refuses_to_start(tmp_path):
+    p = subprocess.Popen([sys.executable, "-c", HOLD, os.environ["OPENTRAIN_HOME"]], stdout=subprocess.PIPE,
+                         text=True)
     try:
         p.stdout.readline()
-        with pytest.raises(ApiError) as e:
-            Hub(folder).project()
-        assert e.value.status == 409 and "another OpenTrain server" in e.value.message
+        r = subprocess.run([sys.executable, "-m", "opentrain", "serve", "--port", "0", "--dir", str(tmp_path)],
+                           capture_output=True, text=True, timeout=60,
+                           env={**os.environ, "OPENTRAIN_TELEMETRY": "0", "OPENTRAIN_GPU_RECONCILE": "0"})
+        assert r.returncode == 1 and "another OpenTrain server already uses" in r.stderr
     finally:
         p.kill()
         p.wait()
 
 
-def test_the_server_opens_one_project_for_all_worktrees(repo):
+def test_one_server_opens_one_project_for_all_worktrees(repo):
     from opentrain.server.app import Hub
 
     hub = Hub(repo)
@@ -151,6 +149,14 @@ def test_the_server_opens_one_project_for_all_worktrees(repo):
         assert set(home.info(state_dir(repo))["folders"]) == {str(repo.resolve()), str(w.resolve())}
     finally:
         hub.close()
+
+
+def test_a_chat_records_the_folder_it_was_started_in(repo):
+    w = _worktree(repo, "side")
+    p = Project(w)
+    assert p.create_session(folder=w)["directory"] == str(w.resolve())
+    assert p.create_session()["directory"] == str(repo.resolve())
+    p.store.close()
 
 
 # ---------------------------------------------------------------------- moving old folders in
@@ -222,15 +228,14 @@ def test_migrate_twice_moves_nothing_the_second_time(repo, monkeypatch):
     assert out and out[0].startswith("Nothing to move")
 
 
-def test_the_server_moves_an_old_folder_in_the_first_time_it_opens_the_project(repo):
+def test_opening_a_project_never_moves_an_old_folder(repo):
     from opentrain.server.app import Hub
 
     _old_project(repo, "old chat", "t1", '{"id": "a"}', "{}")
     hub = Hub(repo)
     try:
-        p = hub.project()
-        assert [s["title"] for s in p.sessions()] == ["old chat"]
-        assert (repo / ".opentrain" / "MIGRATED").exists()
+        assert hub.project().sessions() == []  # the old chats wait for `opentrain migrate`
+        assert (repo / ".opentrain" / "opentrain.db").exists() and pending(repo / ".opentrain")
     finally:
         hub.close()
 
@@ -250,7 +255,6 @@ def test_migrate_refuses_while_a_server_answers(tmp_path, monkeypatch):
 def test_moving_into_itself_is_refused(tmp_path):
     with pytest.raises(ValueError):
         move(tmp_path / ".opentrain", tmp_path / ".opentrain")
-    assert adopt(tmp_path, tmp_path / ".opentrain") == []
 
 
 # ---------------------------------------------------------------------- sealed at the new path

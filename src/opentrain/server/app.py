@@ -4,7 +4,7 @@ HTTP under ``/api``, one SSE stream at ``/api/event`` carrying every event of ev
 Basic auth with the service password (``opentrain:<password>``), and one-time pairing links that
 give a browser a signed cookie instead. Requests name their project with ``?directory=`` (or the
 ``x-opentrain-directory`` header); the server keeps one :class:`Project` per repository, whichever
-worktree names it, and holds that project's owner lock while it is open (docs/STORAGE.md).
+worktree names it (docs/STORAGE.md). One server per OpenTrain home: it holds the home's lock from start.
 
 Route handlers stay thin: each calls a service on the project. Services are attached by
 ``attachers`` when a project is first opened, so the engine, permissions, jobs and so on each
@@ -18,7 +18,6 @@ import base64
 import hashlib
 import hmac
 import json
-import logging
 import os
 import secrets
 import time
@@ -65,24 +64,12 @@ class Hub:
         if key not in self.projects:
             if not Path(key).is_dir():
                 raise ApiError(404, f"no such directory: {key}", "not_found")
-            from ..home import OwnerLock, ProjectBusy, project_state, touch
+            from ..home import project_state, touch
 
             state = project_state(key)
             p = self.by_state.get(str(state))
             if p is None:
-                lock = OwnerLock(state)
-                try:
-                    lock.acquire(self.url)
-                except ProjectBusy as exc:
-                    raise ApiError(409, str(exc), "project_busy") from None
-                from ..migrate import adopt
-
-                try:
-                    adopt(key, state)  # an old in-repo .opentrain/ moves in the first time
-                except Exception as exc:  # noqa: BLE001 - old data that cannot move stays put, the project opens
-                    logging.getLogger("opentrain").warning("could not move %s/.opentrain: %s", key, exc)
                 p = Project(key)
-                p.services["owner_lock"] = lock
                 p.services["hub"] = self
                 p.store.subscribe(self.broadcast)
                 self.by_state[str(state)] = p
@@ -110,15 +97,12 @@ class Hub:
     def close(self) -> None:
         for p in self.by_state.values():
             for name, svc in p.services.items():
-                if name not in ("hub", "owner_lock") and hasattr(svc, "close"):
+                if name != "hub" and hasattr(svc, "close"):
                     try:
                         svc.close()
                     except Exception:  # noqa: BLE001 - closing a project is best effort
                         pass
             p.store.close()
-            lock = p.services.get("owner_lock")
-            if lock is not None:
-                lock.release()
 
 
 # ---------------------------------------------------------------------- auth
@@ -359,7 +343,7 @@ async def create_session(request: web.Request):
             isinstance(r, dict) and r.get("effect") in ("allow", "ask", "deny") for r in perms)):
         raise ApiError(400, "permissions must be a list of {action, resource, effect} rules")
     s = p.create_session(title=b.get("title"), agent=agent, model=b.get("model"), parent_id=b.get("parent_id"),
-                         metadata=b.get("metadata"))
+                         metadata=b.get("metadata"), folder=_directory(request))
     if perms:
         s = p.store.update("session", s["id"], {"permissions": perms})
     return ok(s, 201)

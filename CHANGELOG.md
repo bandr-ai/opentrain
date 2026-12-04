@@ -13,9 +13,10 @@ says so here.
   (`.opentrain/agents`, `skills`, `commands`, `opentrain.json`) stay in the repository. See docs/STORAGE.md.
 - `opentrain migrate` moves old folders in: this repository's checkout and every worktree, merged into
   one project (chats by id, the event log re-chained and still verifiable, files moved, clashes kept
-  both). `--dry-run` shows the plan. The server also does it the first time it opens a project.
-- One server per project: a second server asked for a project another one has open answers 409 and
-  names it, instead of both picking up the same running jobs.
+  both). `--dry-run` shows the plan. Only this command moves data; a server never does it by itself.
+- One server per person: the server locks `~/.opentrain/server.lock` while it runs, and a second one
+  refuses to start and names the first, instead of both picking up the same running jobs.
+- A chat records the folder it was started in, so a worktree's chats can be told apart.
 
 ## [0.2.0] - 2026-11-27
 

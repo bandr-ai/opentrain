@@ -113,27 +113,28 @@ def projects() -> list[dict[str, Any]]:
     return sorted(out, key=lambda p: -(p.get("opened") or p.get("created") or 0))
 
 
-# ---------------------------------------------------------------------- one server per project
+# ---------------------------------------------------------------------- one server per home
 
 
-class ProjectBusy(Exception):
-    def __init__(self, state: Path, owner: dict[str, Any]):
-        self.state, self.owner = state, owner
-        where = f" at {owner['url']}" if owner.get("url") else ""
-        super().__init__(f"this project is open in another OpenTrain server (pid {owner.get('pid', '?')}{where}). "
-                         "Stop that one (`opentrain stop`), or give this one its own home: "
-                         "OPENTRAIN_HOME=/some/other/folder")
+class ServerBusy(Exception):
+    def __init__(self, where: Path, owner: dict[str, Any]):
+        self.where, self.owner = where, owner
+        url = f" at {owner['url']}" if owner.get("url") else ""
+        super().__init__(f"another OpenTrain server already uses {where} (pid {owner.get('pid', '?')}{url}). "
+                         "Use that one, stop it, or give this one its own home: OPENTRAIN_HOME=/some/other/folder")
 
 
 class OwnerLock:
-    """An exclusive lock on ``<state>/owner.lock`` for as long as this process keeps the file open.
+    """An exclusive lock on ``<home>/server.lock`` for as long as this process keeps the file open.
     The operating system lets go of it when the process ends, so a crash never leaves it held."""
 
-    def __init__(self, state: Path):
-        self.path = Path(state) / "owner.lock"
+    def __init__(self, where: Path):
+        self.where = Path(where)
+        self.path = self.where / "server.lock"
         self._f: Any = None
 
     def acquire(self, url: str = "") -> None:
+        self.where.mkdir(parents=True, exist_ok=True)
         f = open(self.path, "a+")  # noqa: SIM115 - held open for the life of the server
         try:
             _lock(f)
@@ -144,7 +145,7 @@ class OwnerLock:
             except ValueError:
                 owner = {}
             f.close()
-            raise ProjectBusy(self.path.parent, owner) from None
+            raise ServerBusy(self.where, owner) from None
         f.seek(0)
         f.truncate()
         f.write(json.dumps({"pid": os.getpid(), "url": url, "since": time.time()}))

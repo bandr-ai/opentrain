@@ -50,7 +50,6 @@ def cmd_tool_errors(a: argparse.Namespace) -> int:
     from dataclasses import asdict
 
     from ..agent_evals import tool_errors
-
     from ..agent_evals.readonly import ReadOnlyStore
 
     db = ReadOnlyStore.db_of(Path(a.project).expanduser())

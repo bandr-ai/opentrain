@@ -6,11 +6,13 @@ import asyncio
 import logging
 import os
 import signal
+import sys
 from pathlib import Path
 
 from aiohttp import web
 
 from .. import __version__
+from ..home import OwnerLock
 from . import service
 from .app import Hub, make_app
 
@@ -28,7 +30,8 @@ def build_app(password: str, *, default: Path | None = None, local_only: bool = 
     return app
 
 
-async def _serve(host: str, port: int, password: str, register: bool, default: Path | None) -> None:
+async def _serve(host: str, port: int, password: str, register: bool, default: Path | None,
+                 lock: OwnerLock | None = None) -> None:
     app = build_app(password, default=default, local_only=host in ("127.0.0.1", "localhost", "::1"))
     runner = web.AppRunner(app, access_log=None)
     await runner.setup()
@@ -46,8 +49,8 @@ async def _serve(host: str, port: int, password: str, register: bool, default: P
     from .app import HUB
 
     app[HUB].url = url
-    for project in app[HUB].by_state.values():  # opened before the port was known
-        project.services["owner_lock"].note_url(url)
+    if lock is not None:
+        lock.note_url(url)
     if register:
         service.write_registration(service.Registration(url=url, pid=os.getpid(), version=__version__,
                                                         password=password))
@@ -72,5 +75,16 @@ def run(host: str = "127.0.0.1", port: int = service.DEFAULT_PORT, *, password: 
         register: bool = False, default: Path | None = None) -> int:
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s %(levelname)s %(message)s")
     password = password or os.environ.get("OPENTRAIN_SERVER_PASSWORD") or service.new_password()
-    asyncio.run(_serve(host, port, password, register, default))
+    from ..home import OwnerLock, ServerBusy, home
+
+    lock = OwnerLock(home())  # one server per OpenTrain home: two would pick up the same running jobs
+    try:
+        lock.acquire(f"http://{host}:{port}")
+    except ServerBusy as exc:
+        print(f"opentrain: {exc}", file=sys.stderr)
+        return 1
+    try:
+        asyncio.run(_serve(host, port, password, register, default, lock))
+    finally:
+        lock.release()
     return 0
