@@ -41,8 +41,27 @@ def _record(project: Any, sid: str) -> dict[str, Any] | None:
     return next(iter(project.store.find("plan", session_id=root_session(project, sid))), None)
 
 
-def set_plan(project: Any, sid: str, recipe: str, steps: list[dict[str, Any]]) -> dict[str, Any]:
-    """Replace the chat's plan. A changed plan needs approving again; steps already run keep their job."""
+def _rules(i: int, then: Any) -> list[dict[str, str]]:
+    """A step's decision rules, written before it runs: what each kind of result leads to next."""
+    if not then:
+        return []
+    if not isinstance(then, list) or len(then) > 4:
+        raise PlanError(f"step {i + 1}: then is a list of up to 4 {{if, next}} rules")
+    out = []
+    for r in then:
+        if not isinstance(r, dict) or not str(r.get("if") or "").strip() or not str(r.get("next") or "").strip():
+            raise PlanError(f"step {i + 1}: each rule in then is {{if: the result, next: what follows}}")
+        out.append({"if": str(r["if"]).strip()[:160], "next": str(r["next"]).strip()[:160]})
+    return out
+
+
+def set_plan(project: Any, sid: str, recipe: str, steps: list[dict[str, Any]], goal: str = "",
+             change: str = "") -> dict[str, Any]:
+    """Replace the chat's plan. A changed plan needs approving again; steps already run keep their job.
+
+    ``goal``: what the person wants, in one paragraph that folds in every correction so far. ``change``: what
+    this version changed and why. Each step's ``then`` says, before it runs, what each kind of result leads
+    to, so the decision after it is the one agreed in advance."""
     root = root_session(project, sid)
     old = _record(project, sid)
     done = {s["id"]: s for s in (old or {}).get("steps", []) if s.get("job_id")}
@@ -55,12 +74,13 @@ def set_plan(project: Any, sid: str, recipe: str, steps: list[dict[str, Any]]) -
         clean.append({"id": sid_, "kind": kind, "label": str(s.get("label") or KINDS[kind])[:120],
                       "note": str(s.get("note") or "")[:300],
                       "estimate_usd": round(float(s.get("estimate_usd") or 0.0), 2),
-                      "minutes": s.get("minutes"), "skipped": False,
+                      "minutes": s.get("minutes"), "skipped": False, "then": _rules(i, s.get("then")),
                       **({"job_id": done[sid_]["job_id"]} if sid_ in done else {})})
     if not clean:
         raise PlanError("a plan needs at least one step")
     body = {"session_id": root, "recipe": str(recipe or "")[:80], "steps": clean, "approved": False,
-            "updated": time.time()}
+            "updated": time.time(), "goal": str(goal or (old or {}).get("goal") or "")[:1200],
+            "change": str(change or "")[:240]}
     if old:
         project.store.update("plan", old["id"], body)
         return show(project, sid)
@@ -130,5 +150,6 @@ def show(project: Any, sid: str) -> dict[str, Any] | None:
                       ("estimate" if cost else None), "result": (job or {}).get("summary") or (job or {}).get("detail"),
                       "error": (job or {}).get("error"), "started": t.get("started"), "ended": t.get("ended")})
     return {"id": rec["id"], "session_id": rec["session_id"], "recipe": rec.get("recipe"), "steps": steps,
+            "goal": rec.get("goal") or "", "change": rec.get("change") or "",
             "approved": bool(rec.get("approved")), "approved_at": rec.get("approved_at"),
             "estimate_usd": round(estimate, 2), "spent_usd": round(spent, 2)}

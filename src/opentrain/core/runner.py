@@ -36,6 +36,7 @@ from typing import TYPE_CHECKING, Any
 from . import llm
 from .context import system_prompt
 from .tool import ToolContext, ToolError, ToolResult, run
+from .turn_state import turn_state, user_turns, with_turn_state
 
 if TYPE_CHECKING:
     from .project import Project
@@ -338,6 +339,8 @@ class Runner:
         sid = turn.session_id
         model = _model_info(ref)
         steps = 0
+        # once per turn, on the message that started it: the same text in the same place keeps the cache
+        state_line, state_at = turn_state(self.project, sid), user_turns(self.history(sid))
         while True:
             tools = self.tools_for(agent, sid)  # a skill loaded last step brings its tools into this one
             steps += 1
@@ -351,7 +354,8 @@ class Runner:
                 await self.compact(sid, provider, ref)
                 history = self.history(sid)
             extra = [MAX_STEPS_NOTE] if last else []
-            req = llm.Request(model=model.id, system=system_prompt(self.project, agent, extra), messages=history,
+            req = llm.Request(model=model.id, system=system_prompt(self.project, agent, extra),
+                              messages=with_turn_state(history, state_line, state_at),
                               tools=[llm.ToolSpec(t.name, t.description, t.schema) for t in tools],
                               tool_choice="none" if last else "auto", max_tokens=min(model.output, 32_000))
             calls, finish = await self._one_step(turn, provider, req, agent, ref, model)

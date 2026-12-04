@@ -593,7 +593,7 @@ def tools() -> list[Tool]:
           "baseline before training and for every new version; compare models on full held-out evals (the gate "
           "uses each model's eval covering the most rows). split=train is a quick look you may read: limit "
           "samples across the set, ids picks rows (e.g. a batch you just added), and evals eval_id= shows "
-          "each answer.",
+          "each answer. Score versions on the same tasks with the same settings, or the comparison means nothing; ungraded attempts (infrastructure) are not the model failing, and a surprising win gets the same checks as a loss.",
           S({"name": {"type": "string"}, "model": {"type": "string"}, "limit": {"type": "integer"},
              "split": {"type": "string", "enum": ["heldout", "train"]},
              "ids": {"type": "array", "items": {"type": "string"}}}, ["name", "model"]),
@@ -612,7 +612,7 @@ def tools() -> list[Tool]:
         T("dataset_train", "Train the Trainfile's base model on a dataset's training rows with one method (sft, "
           "rejection, opd, rl; default: the recipe's first) on the Trainfile's trainer, with the recipe's settings. "
           "`settings` overrides the method's own (steps, samples, rounds, teacher, max_new_tokens...). Checks "
-          "held-out contamination, then asks before uploading and spending.",
+          "held-out contamination, then asks before uploading and spending. Before it: the pre-flight is in the plan step (model, data and split, input length, metric, where it runs, minutes with the cold start, cost) and nothing on it is a guess; one run first, more only after it gets past its first steps.",
           S({"name": {"type": "string"}, "method": {"type": "string", "enum": ["sft", "rejection", "opd", "rl"]},
              "epochs": {"type": "integer"}, "lora_rank": {"type": "integer"}, "learning_rate": {"type": "number"},
              "settings": obj}, ["name"]), dataset_train, permission=lambda a: []),
