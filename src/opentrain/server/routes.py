@@ -95,10 +95,10 @@ async def agents(request: web.Request):
 
 @routes.get("/api/provider")
 async def providers(request: web.Request):
+    import asyncio
+
     from ..core.providers import default_model
     from ..core.providers import providers as all_providers
-
-    import asyncio
 
     provs = await asyncio.to_thread(all_providers)  # listing models may ask a CLI: keep the server responsive
     return ok({"providers": [p.public() for p in provs], "default": default_model()})
