@@ -50,9 +50,9 @@ student that already does something right. Numbers are the papers' own, on SWE-b
 | 4. Multi-turn GRPO | reward = the task's tests, on whole agent episodes in containers | thousands of container-proven tasks; a policy that passes some; days of GPUs | DeepSWE: 4.5k R2E-Gym tasks, Qwen3-32B from 23% to 42.2%, 64 H100s for 6 days. Golubev et al.: after RFT, DAPO on 7,249 then 2,028 tasks, 65k then 131k context: 20% to 39% |
 
 What this means here:
-- **Rung 1 is the default first run.** `data_build` takes the person's traces, verified passes and a
-  public share (`coding_data_import`: SWE-smith, SWE-Gym or R2E-Gym trajectories, rendered in pi's
-  format); `job_start` trains. Public data fills volume; the person's own data carries their repos and
+- **Rung 1 is the default first run.** `data_build` takes the person's sessions and verified passes.
+  Only with explicit agreement, add a public share (`coding_data_import`: SWE-smith, SWE-Gym or R2E-Gym trajectories, rendered in pi's
+  format). Review source shares and data diagnostics before `job_start`. Public data fills volume; the person's own data carries their repos and
   style. The R2E-Gym curve: a 14B student plateaued near 800 trajectories, 32B kept improving to 3,200.
 - **Rung 2 is the default second run**, and the cheapest rung that learns from the student itself:
   `sample_run` with `teacher` = the SFT version, n 4 on training tasks; `data_build` keeps the shortest

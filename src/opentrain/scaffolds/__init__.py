@@ -128,6 +128,7 @@ def convert(example: dict[str, Any], to: str = DEFAULT) -> dict[str, Any]:
     kinds: dict[str, tuple[str, dict[str, Any]]] = {}
     n = 0
     for m in msgs:
+        before = len(out)
         role = m.get("role")
         if role == "system":
             out.append({"role": "system", "content": sc.system()})
@@ -167,5 +168,8 @@ def convert(example: dict[str, Any], to: str = DEFAULT) -> dict[str, Any]:
                 if mm:
                     text, code = text[mm.end():], int(mm.group(1))
             out.append({"role": "tool", "tool_call_id": cid, "content": sc.result(kind, targs, text, code)})
+        if "train" in m:
+            for converted in out[before:]:
+                converted["train"] = m["train"]
     return {**{k: v for k, v in example.items() if k not in ("messages", "tools")}, "messages": out,
             "tools": sc.tools, "scaffold": to}

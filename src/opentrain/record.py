@@ -30,6 +30,7 @@ KINDS = (
     "spend",         # tokens or compute, dollars
     "job",           # a training job: id, backend, state
     "checkpoint",    # resulting weights
+    "behavior_probe", # five-task comparison before full evaluation
     "eval",          # pass/fail and time per held-out task
     "attempt",       # one sampled attempt on a training task (sample_harbor)
     "gate",          # promoted or not, and why

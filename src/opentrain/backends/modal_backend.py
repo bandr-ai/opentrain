@@ -260,6 +260,8 @@ def is_trace(row: dict[str, Any]) -> bool:
 def sft_row(row: dict[str, Any]) -> dict[str, Any]:
     """What the Modal trainer gets for one example: a prompt-completion pair (loss on the answer),
     or, for an agent trace, the whole conversation (loss on every assistant turn)."""
+    if any(not m.get("train", True) for m in row.get("messages", [])):
+        raise ValueError("masked session training requires trainer tinker; Modal does not support per-message masks")
     if is_trace(row):
         from .tinker import hf_messages
 

@@ -209,7 +209,7 @@ class FakeRenderer:
 
 def _fake_cookbook(monkeypatch, drift):
     renderers = types.ModuleType("tinker_cookbook.renderers")
-    renderers.TrainOnWhat = types.SimpleNamespace(ALL_ASSISTANT_MESSAGES="all", LAST_ASSISTANT_MESSAGE="last")
+    renderers.TrainOnWhat = types.SimpleNamespace(ALL_ASSISTANT_MESSAGES="all", CUSTOMIZED="custom", LAST_ASSISTANT_MESSAGE="last")
     renderers.ToolCall = types.SimpleNamespace(FunctionBody=dict)
     renderers.get_renderer = lambda name, tok, model_name=None: FakeRenderer(drift)
     renderers.get_renderer.__doc__ = '``"qwen3_5"`` ``"qwen3_5_disable_thinking"``'
@@ -217,7 +217,7 @@ def _fake_cookbook(monkeypatch, drift):
     model_info = types.ModuleType("tinker_cookbook.model_info")
     model_info.get_recommended_renderer_name = lambda family: "qwen3_5"
     data = types.ModuleType("tinker_cookbook.supervised.data")
-    data.conversation_to_datum = lambda conv, r, max_length, train_on_what: types.SimpleNamespace(
+    data.conversation_to_datum = lambda conv, r, max_length, train_on_what, reduction="mean": types.SimpleNamespace(
         model_input=ModelInput(r.tokens(conv)), what=train_on_what)
     pkg = types.ModuleType("tinker_cookbook")
     pkg.renderers, pkg.model_info = renderers, model_info
@@ -237,7 +237,7 @@ def test_a_conversation_whose_turns_are_prefixes_trains_once(monkeypatch):
     said = []
     spec = TrainSpec(base_model="Qwen/Qwen3.5-4B", data="x", method="sft")
     out = tw._cookbook_datums([ROW], Tok(), spec, said.append)
-    assert [d.what for d in out] == ["all"]
+    assert [d.what for d in out] == ["custom"]
     assert "qwen3_5_disable_thinking" in said[0] and "1 conversations rendered once" in said[0]
 
 

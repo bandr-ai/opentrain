@@ -237,6 +237,43 @@ def test_codex_reader_legacy_format(home):
     assert t.steps[-1].text == "done"
 
 
+def test_codex_each_model_call_is_its_own_step(home):
+    """A turn is several model calls: each sees the results before it, and the closing message is
+    its own step, so a training example replays the work in order and ends with the real summary."""
+    path = _rollout(home, "rollout-steps.jsonl", [
+        {"timestamp": "2026-11-01T10:00:00Z", "type": "session_meta", "payload": {"id": "steps"}},
+        _ri(1, {"type": "message", "role": "user", "content": [{"type": "input_text", "text": "fix the bug"}]}),
+        _ri(2, {"type": "message", "role": "assistant", "content": [{"type": "output_text", "text": "Looking."}]}),
+        _ri(2, {"type": "function_call", "name": "exec_command", "call_id": "a", "arguments": '{"cmd": "ls"}'}),
+        _ri(2, {"type": "function_call", "name": "exec_command", "call_id": "b", "arguments": '{"cmd": "pwd"}'}),
+        _ri(3, {"type": "function_call_output", "call_id": "a", "output": "x.py"}),
+        _ri(3, {"type": "function_call_output", "call_id": "b", "output": "/w"}),
+        _ri(4, {"type": "message", "role": "assistant", "content": [{"type": "output_text", "text": "Patching."}]}),
+        _ri(4, {"type": "function_call", "name": "apply_patch", "call_id": "c",
+                "arguments": json.dumps({"input": "*** Begin Patch\n*** Update File: x.py\n@@\n-a\n+b\n*** End Patch"})}),
+        _ri(5, {"type": "function_call_output", "call_id": "c", "output": "Success."}),
+        _ri(6, {"type": "function_call", "name": "exec_command", "call_id": "d", "arguments": '{"cmd": "pytest"}'}),
+        _ri(7, {"type": "function_call_output", "call_id": "d", "output": "1 passed"}),
+        _ri(8, {"type": "message", "role": "assistant", "content": [{"type": "output_text", "text": "Fixed; tests pass."}]}),
+        _ri(9, {"type": "message", "role": "user", "content": [{"type": "input_text", "text": "thanks"}]}),
+    ])  # fmt: skip
+    t = codex.read(str(path))
+    agent = [s for s in t.steps if s.source == "agent"]
+    assert [(s.text, [x.id for x in s.tools]) for s in agent] == [
+        ("Looking.", ["a", "b"]),  # called together before any result: one step
+        ("Patching.", ["c"]),
+        ("", ["d"]),
+        ("Fixed; tests pass.", []),  # the closing message, not merged into the first step
+    ]
+
+    from opentrain.traces.sft import example, requests
+
+    (prompt, steps), _ = requests(t)
+    ex = example(prompt, steps, "/w")
+    assert ex["messages"][-1]["content"] == "Fixed; tests pass."
+    assert [len(m.get("tool_calls") or []) for m in ex["messages"] if m["role"] == "assistant"] == [2, 1, 1, 0]
+
+
 def test_codex_event_only_prompts(home):
     path = _rollout(home, "rollout-ev.jsonl", [
         {"timestamp": "2026-11-01T10:00:00Z", "type": "session_meta", "payload": {"id": "ev"}},

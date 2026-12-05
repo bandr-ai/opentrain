@@ -23,13 +23,16 @@ and the top reason, and that they can flip any row in the Data tab.
 
 ## 0:06 Sealed tasks (free)
 `tasks_list`: the sealed tasks they already have. Under ~10: `tasks_from_history` on their busiest repo
-(limit 15) as a job; it is free and local. Say the score will be a rough read under ~15.
+(limit 15) as a job; it is free and local. Freeze the sealed split before building training data. Say the
+score will be a rough read under ~15. Once the split is frozen, container proving and base scoring can
+run alongside SFT; never add newly sealed tasks to a comparison after their sessions were trained on.
 
 ## 0:10 Data and one go-ahead
-`data_build` with traces only (default filters). It reports rows, tokens and what each filter dropped.
+`data_build` with traces only (default filters). Inspect its diagnostics: source shares, request tags,
+turn lengths, masked messages and rendered examples. Public data is excluded unless explicitly agreed.
 `train_estimate` for SFT on Tinker, then `plan_set`, in this order, each with its estimate:
 1. `eval` "Score the base on your sealed tasks" (pi, Docker, Tinker),
-2. `train` "SFT on your sessions" (LoRA rank 32, lr 1e-4, 2 epochs),
+2. `train` "SFT on your sessions" (LoRA rank 32, lr 1e-4, 1 epoch),
 3. `eval` "Score yours on the same tasks".
 
 Wait for the go-ahead. After it, run every step without asking again.
@@ -40,7 +43,9 @@ When the eval ends: base X of N, with how many were ungraded (infrastructure, no
 ends: steps, loss, cost. If more than a third of attempts are ungraded, stop and `run_doctor`: that is setup.
 
 ## 0:40 Score yours
-`eval_request` the new version on the same sealed tasks (same `where`), then `eval_comparison` (before = base).
+`eval_request` the new version on the same sealed tasks (same `where`). The evaluator rechecks container
+controls, runs the five-task behavior check and stops on collapse before spending on the rest. Then
+`eval_comparison` (before = base).
 
 ## 0:50 Result
 One line: base X% → yours Y% on N sealed tasks, cost $C, and whether the gap is bigger than chance at this N

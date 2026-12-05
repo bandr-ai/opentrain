@@ -240,6 +240,62 @@ def job_timeout(trials: int, concurrent: int, per_trial: float = PER_TRIAL_SECON
     return BUILD_SECONDS + waves * per_trial
 
 
+
+def model_context(state: Path, model: str) -> dict[str, str]:
+    from .registry import Registry
+
+    base = next((v.base_model for v in Registry(state).versions()
+                 if model in (v.checkpoint, v.version, v.model_name)), model)
+    match = re.search(r":peft:(\d+)(?::|$)", base)
+    return {"context_window": match.group(1)} if match else {}
+
+
+
+def docker_concurrency(requested: int) -> int:
+    """Use configured address-pool capacity when Docker exposes it; never guess custom subnets."""
+    import ipaddress
+
+    try:
+        info = subprocess.run(["docker", "info", "--format", "{{json .DefaultAddressPools}}"],
+                              capture_output=True, text=True, timeout=5)
+        pools = json.loads(info.stdout) if info.returncode == 0 else []
+        if not pools:
+            return requested
+        networks = subprocess.run(["docker", "network", "ls", "--filter", "driver=bridge", "-q"],
+                                  capture_output=True, text=True, timeout=5)
+        capacity = sum(2 ** (int(p["Size"]) - ipaddress.ip_network(p["Base"]).prefixlen) for p in pools)
+        # Existing bridge networks and two spare slots bound new concurrent trial networks.
+        available = capacity - len(networks.stdout.split()) - 2
+        if available < 1:
+            raise HarborError("Docker address pools are exhausted; remove unused job networks or enlarge the pools")
+        return min(requested, available)
+    except (OSError, ValueError, KeyError, subprocess.TimeoutExpired):
+        return requested
+
+
+def cleanup_job_networks(trials_dir: Path) -> None:
+    """Remove only empty Compose networks belonging to this job's own completed trial names."""
+    projects = set()
+    for trial in trials_dir.iterdir() if trials_dir.exists() else []:
+        name = (trial.name + "__env").lower()
+        if not re.match(r"^[a-z0-9]", name):
+            name = "0" + name
+        projects.add(re.sub(r"[^a-z0-9_-]", "-", name))
+    for project in projects:
+        try:
+            result = subprocess.run(["docker", "network", "ls", "-q", "--filter",
+                                     f"label=com.docker.compose.project={project}"],
+                                    capture_output=True, text=True, timeout=5)
+            for network in result.stdout.split() if result.returncode == 0 else []:
+                inspect = subprocess.run(["docker", "network", "inspect", network],
+                                         capture_output=True, text=True, timeout=5)
+                rows = json.loads(inspect.stdout) if inspect.returncode == 0 else []
+                if rows and not rows[0].get("Containers"):
+                    subprocess.run(["docker", "network", "rm", network], capture_output=True, timeout=5)
+        except (OSError, ValueError, subprocess.TimeoutExpired):
+            continue  # cleanup cannot replace the evaluation's result with an infrastructure error
+
+
 def run(folders: list[Path], *, agent: str = "pi", env: str = "docker", work: Path,
         model: str | None = None, base_url: str | None = None, api_key_env: str | None = None,
         attempts: int = 1, concurrent: int = 4, timeout: float | None = None,
@@ -256,6 +312,8 @@ def run(folders: list[Path], *, agent: str = "pi", env: str = "docker", work: Pa
         raise HarborError("uv is not installed (https://docs.astral.sh/uv/): OpenTrain runs Harbor through uvx")
     if env == "docker" and not shutil.which("docker"):
         raise HarborError("Docker is not installed or not on PATH; install it, or run on Modal (env='modal')")
+    if env == "docker":
+        concurrent = docker_concurrency(concurrent)
     job = f"ot-{uuid.uuid4().hex[:8]}"
     tasks_root = work / job / "tasks"
     tasks_root.mkdir(parents=True, exist_ok=True)
@@ -301,6 +359,9 @@ def run(folders: list[Path], *, agent: str = "pi", env: str = "docker", work: Pa
                    "at": time.time(), "reward": trial.reward, "error_type": trial.error_type})
         event({"event": "settled", "cancelled": cancelled()})
         raise
+    finally:
+        if env == "docker":
+            cleanup_job_networks(work / job / "trials")
     trials = read_job(work / job / "trials", names)
     # Reconcile from finalized files as well: missed hooks never hide completed evidence.
     for trial in trials:
@@ -328,17 +389,18 @@ class Proof:
         return self.reference is True and self.noop is False
 
 
-def prove(folders: list[Path], *, env: str = "docker", work: Path, concurrent: int = 4) -> dict[str, Proof]:
+def prove(folders: list[Path], *, env: str = "docker", work: Path, concurrent: int = 4,
+          sealed: bool = False) -> dict[str, Proof]:
     """In the container: the reference must pass (oracle) and doing nothing must fail (nop)."""
-    ref = run(folders, agent="oracle", env=env, work=work, concurrent=concurrent).by_task()
-    nop = run(folders, agent="nop", env=env, work=work, concurrent=concurrent).by_task()
+    ref = run(folders, agent="oracle", env=env, work=work, concurrent=concurrent, sealed=sealed).by_task()
+    nop = run(folders, agent="nop", env=env, work=work, concurrent=concurrent, sealed=sealed).by_task()
     out = {}
     for f in folders:
         tid = Path(f).name
         r, n = (ref.get(tid) or [None])[0], (nop.get(tid) or [None])[0]
         detail = "; ".join(x for x in ((r and r.error) or "", (n and n.error) or "") if x)
-        out[tid] = Proof(reference=r.passed if r and r.reward is not None else None,
-                         noop=n.passed if n and n.reward is not None else None,
+        out[tid] = Proof(reference=r.passed if r and r.graded else None,
+                         noop=n.passed if n and n.graded else None,
                          detail=re.sub(r"\s+", " ", detail)[:300])
     return out
 

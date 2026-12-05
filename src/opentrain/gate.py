@@ -30,6 +30,14 @@ class Score:
     seconds: float | None = None
     tokens: int | None = None
     graded: bool = True
+    task_digest: str = field(default="", compare=False)
+    protocol_digest: str = field(default="", compare=False)
+    partial_credit: float | None = None
+    end_reason: str = ""
+    tool_calls: int | None = None
+    assistant_turns: int | None = None
+    edited: bool | None = None
+    ended_done: bool | None = None
     """False when the attempt never reached a verdict about the model (the endpoint refused it, the box never
     came up). Ungraded tasks are left out of every comparison, never counted as fails."""
 
@@ -89,6 +97,12 @@ def decide(
                                 "re-score the current version first"], summary={"unscored_in_baseline": unseen})
 
     shared = sorted(set(cur) & set(cand))
+    mismatched = [t for t in shared if
+                  (cur[t].task_digest and cand[t].task_digest and cur[t].task_digest != cand[t].task_digest) or
+                  (cur[t].protocol_digest and cand[t].protocol_digest and cur[t].protocol_digest != cand[t].protocol_digest)]
+    if mismatched:
+        return Decision(False, ["tasks or evaluation settings changed; re-score base"],
+                        summary={"incomparable_tasks": mismatched})
     regressions = [t for t in shared if cur[t].passed and not cand[t].passed]
     fixed = [t for t in shared if not cur[t].passed and cand[t].passed]
     cur_rate = sum(cur[t].passed for t in shared) / len(shared) if shared else None

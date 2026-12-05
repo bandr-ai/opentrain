@@ -35,8 +35,8 @@ class DataRecipe:
     def parse(cls, d: dict[str, Any] | None) -> DataRecipe:
         d = d or {}
         tr = d.get("traces") or {}
-        if not isinstance(tr, dict) or set(tr) - {"min_score", "top"}:
-            raise ValueError("traces takes {min_score: 0..1, top: N}")
+        if not isinstance(tr, dict) or set(tr) - {"min_score", "top", "max_chat_fraction"}:
+            raise ValueError("traces takes {min_score: 0..1, top: N, max_chat_fraction: 0..1}")
         traces: dict[str, Any] = {}
         if tr.get("min_score") is not None:
             ms = float(tr["min_score"])
@@ -47,6 +47,11 @@ class DataRecipe:
             if int(tr["top"]) < 1:
                 raise ValueError("traces.top is at least 1")
             traces["top"] = int(tr["top"])
+        if tr.get("max_chat_fraction") is not None:
+            cap = float(tr["max_chat_fraction"])
+            if not 0 <= cap <= 1:
+                raise ValueError("traces.max_chat_fraction is between 0 and 1")
+            traces["max_chat_fraction"] = cap
         filters = d.get("filters", list(DEFAULT_FILTERS))
         for f in filters:
             name = str(f).split(":", 1)[0]
@@ -110,7 +115,8 @@ def decontaminate(rows: list[Row], arg: str | None, ctx: dict[str, Any]) -> tupl
     sealed = ctx.get("sealed_texts") or []
     if not sealed:
         return rows, "repeats a sealed task"
-    return [(s, ex) for s, ex in rows if not leaks([_user(ex)[:4000]], sealed)], "repeats a sealed task"
+    return [(s, ex) for s, ex in rows if not leaks([_user({"messages": [m]})[:4000] for m in ex.get("messages", [])
+                                         if m.get("role") == "user"], sealed)], "repeats a sealed task"
 
 
 def drop_tool_loops(rows: list[Row], arg: str | None, ctx: dict[str, Any]) -> tuple[list[Row], str]:
@@ -127,7 +133,10 @@ def drop_tool_loops(rows: list[Row], arg: str | None, ctx: dict[str, Any]) -> tu
                 key = f"{fn.get('name')}|{fn.get('arguments')}|{results.get(c.get('id'))}"
                 counts[key] = counts.get(key, 0) + 1
                 if counts[key] >= limit:
-                    return True
+                    if (ex.get("meta") or {}).get("kind") == "session":
+                        m["train"] = False
+                    else:
+                        return True
         return False
 
     return [(s, ex) for s, ex in rows if not loops(ex)], f"a call repeated {limit}+ times with the same result"
@@ -135,19 +144,21 @@ def drop_tool_loops(rows: list[Row], arg: str | None, ctx: dict[str, Any]) -> tu
 
 def max_turns(rows: list[Row], arg: str | None, ctx: dict[str, Any]) -> tuple[list[Row], str]:
     n = int(arg or 80)
-    keep = [(s, ex) for s, ex in rows if sum(m.get("role") == "assistant" for m in ex.get("messages") or []) <= n]
+    keep = [(s, ex) for s, ex in rows if (ex.get("meta") or {}).get("kind") == "session" or
+            sum(m.get("role") == "assistant" for m in ex.get("messages") or []) <= n]
     return keep, f"more than {n} model turns"
 
 
 def max_chars(rows: list[Row], arg: str | None, ctx: dict[str, Any]) -> tuple[list[Row], str]:
     """A rough context cap (about 4 characters a token): examples longer than the model can train on."""
     n = int(arg or 150_000)
-    return [(s, ex) for s, ex in rows if len(json.dumps(ex.get("messages"))) <= n], f"longer than {n} characters"
+    return [(s, ex) for s, ex in rows if (ex.get("meta") or {}).get("kind") == "session" or
+            len(json.dumps(ex.get("messages"))) <= n], f"longer than {n} characters"
 
 
 def edits_only(rows: list[Row], arg: str | None, ctx: dict[str, Any]) -> tuple[list[Row], str]:
     names = {"edit", "write", "edit_file", "write_file"}
-    keep = [(s, ex) for s, ex in rows if any(c.get("function", {}).get("name") in names
+    keep = [(s, ex) for s, ex in rows if (ex.get("meta") or {}).get("edits") or any(c.get("function", {}).get("name") in names
                                               for m in ex.get("messages") or [] for c in m.get("tool_calls") or [])]
     return keep, "changes no file"
 

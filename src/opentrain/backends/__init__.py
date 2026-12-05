@@ -75,6 +75,15 @@ def check(trainer: str, spec: TrainSpec) -> None:
     from ..frameworks import check as framework_check
 
     framework_check(spec, trainer)
+    if trainer not in ("tinker", "fake") and spec.method == "sft" and Path(spec.data).is_file():
+        for line in Path(spec.data).read_text().splitlines():
+            if not line.strip():
+                continue
+            row = json.loads(line)
+            if (row.get("meta") or {}).get("kind") == "session" or any(
+                    not m.get("train", True) for m in row.get("messages", [])):
+                raise ValueError("whole-session SFT with masking and lossless windows currently requires trainer tinker; "
+                                 f"{trainer} cannot honor those semantics")
 
 
 def spec_to_dict(spec: TrainSpec) -> dict[str, Any]:

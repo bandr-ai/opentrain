@@ -225,6 +225,72 @@ def rewrite_tasks(state: Path, task_ids: list[str] | None = None, model: str = "
     return {"rewritten": len(done), "failed": failed, "ids": done}
 
 
+
+def link_session_instruction(state: Path, task_id: str) -> dict[str, Any]:
+    """Match committed added lines to imported request edits; retain verbatim user wording.
+
+    Conservative evidence threshold: at least three meaningful lines, at least half of the
+    request's additions present in the commit, in the same repository and before the commit.
+    Ambiguous/unmatched commits keep their commit-message instruction and interface hints.
+    """
+    import json
+
+    from .core.tools.coding import _read_jsonl
+    from .data.interfaces import required_interfaces
+    from .tasks import HeldoutStore, Store, repo_identity
+    from .traces.quality import added_lines
+
+    store = next((s for s in (Store(state), HeldoutStore(state)) if task_id in s), None)
+    if store is None:
+        return {}
+    task = store.get(task_id)
+    patch = _git(task.repo, "diff", "--unified=0", task.base_commit, task.reference_commit)
+    lines = {ln[1:].strip() for ln in patch.splitlines() if ln.startswith("+") and not ln.startswith("+++")
+             and len(ln[1:].strip()) >= 8}
+    when = _git(task.repo, "show", "-s", "--format=%aI", task.reference_commit).strip()
+    cutoff = datetime.fromisoformat(when) if when else None
+    matched = []
+    for row in _read_jsonl(state / "traces" / "sessions.jsonl"):
+        meta = row.get("meta") or {}
+        if not meta.get("repo") or repo_identity(meta["repo"]) != repo_identity(task.repo):
+            continue
+        for req in meta.get("requests", []):
+            if req.get("at") and cutoff:
+                at = datetime.fromisoformat(req["at"])
+                if not at.tzinfo:
+                    at = at.replace(tzinfo=UTC)
+                if at > cutoff:
+                    continue
+            chunk = row["messages"][req["start"]:req["end"]]
+            additions = {ln.strip() for values in added_lines({"messages": chunk}).values() for ln in values}
+            overlap = additions & lines
+            if len(overlap) < 3 or len(overlap) / max(1, len(additions)) < .5:
+                continue
+            prompt = chunk[0].get("content", "")
+            if isinstance(prompt, list):
+                prompt = "".join(p.get("text", "") for p in prompt)
+            if prompt.strip():
+                matched.append((req.get("at", ""), meta["trace"], req["key"], prompt.strip()))
+    if not matched:
+        return {}
+    matched = sorted(set(matched))
+    prompts = list(dict.fromkeys(m[3] for m in matched))
+    text = "\n\n".join(prompts) + required_interfaces(task.repo, task.base_commit,
+                                                       task.reference_commit, task.test_files)
+    folder = store.folder(task_id)
+    original = folder / "instruction.original.md"
+    if not original.exists():
+        original.write_text((folder / "instruction.md").read_text())
+    (folder / "instruction.md").write_text(text)
+    meta_path = folder / "meta.json"
+    metadata = json.loads(meta_path.read_text()) if meta_path.exists() else {}
+    result = {"instruction_source": "linked coding sessions", "linked_sessions": sorted({m[1] for m in matched}),
+              "linked_requests": [m[2] for m in matched]}
+    metadata.update(result)
+    meta_path.write_text(json.dumps(metadata, indent=2))
+    return result
+
+
 def mine_history(state: Path, repos: list[str], *, author: str | None = None, since: str | None = None,
                  limit: int = 60, timeout: float = 600, rewrite_with: str | None = None,
                  verifier: str = "tests", checks: list[str] | None = None, max_lines: int = MAX_LINES,
@@ -270,7 +336,9 @@ def mine_history(state: Path, repos: list[str], *, author: str | None = None, si
             return {**base, "outcome": "rejected", "reason": exc.reason, "detail": exc.detail}
         except Exception as exc:  # noqa: BLE001 - one odd commit must not cost the batch
             return {**base, "outcome": "rejected", "reason": "error", "detail": f"{type(exc).__name__}: {exc}"[:400]}
-        if r["outcome"] == "accepted" and rewrite_with:
+        if r["outcome"] == "accepted":
+            r.update(link_session_instruction(state, r["task_id"]))
+        if r["outcome"] == "accepted" and rewrite_with and not r.get("linked_sessions"):
             try:
                 _set_instruction(state, r["task_id"], rewrite(c, rewrite_with))
             except Exception as exc:  # noqa: BLE001 - keep the stripped message, and say so

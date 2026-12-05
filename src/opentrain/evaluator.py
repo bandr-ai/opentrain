@@ -18,6 +18,7 @@ import json
 import re
 import statistics
 import sys
+from collections import Counter
 from dataclasses import asdict
 from pathlib import Path
 from typing import Any
@@ -82,7 +83,12 @@ def summarise(scores: list[Score]) -> dict[str, Any]:
     graded = [s for s in scores if s.graded]
     passed = [s for s in graded if s.passed]
     secs = [s.seconds for s in passed if s.seconds is not None]
-    return {"tasks": len(graded), "passed": len(passed),
+    from .data.behavior import summary
+
+    credit = [s.partial_credit for s in graded if s.partial_credit is not None]
+    return {"behavior": summary(scores), "endings": dict(Counter(
+                s.end_reason or "unknown" for s in scores)),
+            "partial_credit": statistics.mean(credit) if credit else None, "tasks": len(graded), "passed": len(passed),
             "pass_rate": round(len(passed) / len(graded), 4) if graded else None,
             "ungraded": len(scores) - len(graded),
             "median_seconds": round(statistics.median(secs), 3) if secs else None}
@@ -99,12 +105,22 @@ class Evaluator:
         self.cap = cap
         self.heldout = HeldoutStore(state)
         self.timeout, self.test_timeout = timeout, test_timeout
+        self._proved: set[str] = set()
 
-    def _score_harbor(self, runner: AgentRunner) -> list[Score]:
+    def _fingerprint(self, tasks, scores):
+        import hashlib
+        from dataclasses import replace
+
+        protocol = {"where": self.where, "timeout": self.timeout, "test_timeout": self.test_timeout,
+                    "scaffold": "pi" if self.where != "local" else "direct", "thinking": "off"}
+        digest = hashlib.sha256(json.dumps(protocol, sort_keys=True).encode()).hexdigest()[:16]
+        tasks_by_id = {t.task_id: t for t in tasks}
+        return [replace(s, task_digest=tasks_by_id[s.task_id].digest(), protocol_digest=digest) for s in scores]
+
+    def _score_harbor(self, runner: AgentRunner, task_ids: set[str] | None = None) -> list[Score]:
         """pi in each sealed task's own container (Harbor), scored by the task's tests. The trial folders hold
-        transcripts of sealed tasks, so they live under heldout/ and are deleted as soon as the scores are read."""
+        transcripts of sealed tasks, so they remain private under heldout/ for inspection."""
         import os
-        import shutil
         import uuid
 
         from . import harbor
@@ -114,18 +130,27 @@ class Evaluator:
         ep = runner.endpoint
         key_env = ep.api_key_env or "OPENTRAIN_ENDPOINT_KEY"
         os.environ.setdefault(key_env, "unused-" + uuid.uuid4().hex[:8])
-        tasks = list(self.heldout)
+        tasks = [t for t in self.heldout if task_ids is None or t.task_id in task_ids]
         say(f"scoring {runner.name} on {len(tasks)} sealed tasks with pi, in {self.where}")
         work = self.heldout.root / f".harbor-{uuid.uuid4().hex[:8]}"
+        work.mkdir(mode=0o700)
         try:
+            unchecked = [t for t in tasks if t.digest() not in self._proved]
+            if unchecked:
+                proofs = harbor.prove([self.heldout.folder(t.task_id) for t in unchecked], env=self.where,
+                                      work=work, concurrent=max(1, min(self.workers, 16)), sealed=True)
+                bad = [t.task_id for t in unchecked if t.task_id not in proofs or not proofs[t.task_id].ok]
+                if bad:
+                    raise EvalBroken(f"{len(bad)} sealed task environments failed reference/noop controls in "
+                                     f"{self.where}; repair or rebuild them before scoring")
+                self._proved.update(t.digest() for t in unchecked)
             res = harbor.run([self.heldout.folder(t.task_id) for t in tasks], agent="pi", env=self.where, work=work,
                              model=ep.model, base_url=container_url(ep.base_url, self.where), api_key_env=key_env,
-                             concurrent=max(1, min(self.workers, 16)), sealed=True)
+                             concurrent=max(1, min(self.workers, 16)), sealed=True,
+                             agent_kwargs=harbor.model_context(self.state, ep.model))
             by = {t.task_id: t for t in res.trials}
         except harbor.HarborError as exc:
             raise EvalBroken(f"could not run the sealed tasks in {self.where}: {exc}") from None
-        finally:
-            shutil.rmtree(work, ignore_errors=True)  # transcripts of sealed tasks never outlive the scoring
         scores, errors = [], 0
         for t in tasks:
             tr = by.get(t.task_id)
@@ -136,16 +161,24 @@ class Evaluator:
                 print(_why(t.task_id, tr.error or ""), file=sys.stderr, flush=True)
             passed = bool(tr and tr.passed and graded)
             tokens = ((tr.tokens_in or 0) + (tr.tokens_out or 0)) if tr else 0
+            from .data.behavior import metrics, pytest_credit
+
+            ex = tr.example() if tr else None
+            behavior = metrics(ex["messages"]) if ex else {}
+            verifier = tr.trial_dir / "verifier" / "test-stdout.txt" if tr and tr.trial_dir else None
+            credit = pytest_credit(verifier.read_text(errors="replace")) if verifier and verifier.exists() else None
             scores.append(Score(t.task_id, passed, round(tr.seconds or 0.0, 3) if tr else 0.0, tokens or None,
-                                graded=graded))
+                                graded=graded, partial_credit=credit,
+                                end_reason=(tr.end_reason() if tr.error else "finished") if tr else "never_started",
+                                **behavior))
         if scores and errors > len(scores) // 2:
             raise EvalBroken(f"{errors} of {len(scores)} sealed attempts by {runner.name} did not run in {self.where} "
                              "(see the job log); check the endpoint and the environment, then try again")
-        return scores
+        return self._fingerprint(tasks, scores)
 
-    def _score_all(self, runner: AgentRunner) -> list[Score]:
+    def _score_all(self, runner: AgentRunner, task_ids: set[str] | None = None) -> list[Score]:
         if self.where != "local" and getattr(runner, "endpoint", None) is not None:
-            return self._score_harbor(runner)
+            return self._score_harbor(runner, task_ids)
         import threading
         import time
         from concurrent.futures import ThreadPoolExecutor
@@ -153,7 +186,7 @@ class Evaluator:
         from .progress import carry, event, say
         from .sample import describe
 
-        tasks = list(self.heldout)
+        tasks = [t for t in self.heldout if task_ids is None or t.task_id in task_ids]
         say(f"scoring {runner.name} on {len(tasks)} sealed tasks, {max(1, min(self.workers, len(tasks) or 1))} at a time")
         event({"event": "begin", "tasks": [t.task_id for t in tasks], "n": 1, "sealed": True})
         done, lock = [0], threading.Lock()
@@ -193,27 +226,56 @@ class Evaluator:
                 print(_why(task.task_id, att.error), file=sys.stderr, flush=True)
             graded = att.graded and not (infra_error(att.error) and not att.passed)
             errors += not graded
-            # The attempt (transcript, patch) is dropped here: only the numbers leave the evaluator.
+            import uuid
+            private = self.heldout.root / "attempts" / uuid.uuid4().hex
+            private.mkdir(parents=True, mode=0o700)
+            write_json(private / "attempt.json", asdict(att))
+            (private / "attempt.json").chmod(0o600)
             tokens = att.tokens_in + att.tokens_out
+            from .data.behavior import metrics
+
             scores.append(Score(task.task_id, att.passed is True and graded, round(att.seconds, 3), tokens or None,
-                                graded=graded))
+                                graded=graded, partial_credit=att.settings.get("partial_credit"),
+                                end_reason=att.end_reason, **metrics(att.messages, att.patch)))
         if scores and errors > len(scores) // 2:
             raise EvalBroken(f"{errors} of {len(scores)} attempts by {runner.name} could not reach or run the model "
                              "(see the job log for each reason); check it is logged in and the endpoint is up, "
                              "then try again")
-        return scores
+        return self._fingerprint(tasks, scores)
 
     def requests_used(self, run: Run) -> int:
         return sum(1 for e in run.events() if e["kind"] == "eval")
 
-    def request(self, runner: AgentRunner, model_name: str, run: Run) -> list[Score]:
+    def request(self, runner: AgentRunner, model_name: str, run: Run, *,
+                behavior_baseline: list[Score] | None = None) -> list[Score]:
         """Score ``runner`` on every held-out task. Counts against this run's eval cap."""
         used = self.requests_used(run)
         if used >= self.cap:
             raise EvalCapReached(f"run {run.run_id} has used its {self.cap} eval requests (eval cap in the Trainfile)")
         if not self.heldout.ids():
             raise ValueError("there are no held-out tasks; run the split first")
-        scores = self._score_all(runner)
+        probe = None
+        if behavior_baseline is not None:
+            from .data.behavior import compare
+
+            usable = {s.task_id for s in behavior_baseline if s.graded and s.tool_calls is not None}
+            ids = set(sorted(usable & set(self.heldout.ids()))[:5])
+            if len(ids) < min(5, len(self.heldout.ids())):
+                raise EvalBroken("re-score base first: the behavior check needs five comparable tasks with transcripts")
+            scores = self._score_all(runner, ids)
+            probe = compare([s for s in behavior_baseline if s.task_id in ids], scores)
+            run.add("behavior_probe", model=model_name, **probe)
+            if not probe["continue"] or probe["shared_tasks"] != len(ids):
+                run.add("eval", model=model_name, runner=runner.name, request=used + 1, cap=self.cap,
+                        scores=[asdict(s) for s in scores], stopped_after_probe=True, **summarise(scores))
+                self.save_scores(model_name, scores)
+                raise EvalBroken("stopped before full evaluation: behavior collapsed or probe attempts did not run; "
+                                 + ", ".join(probe["collapsed"]))
+            rest = set(self.heldout.ids()) - ids
+            if rest:
+                scores += self._score_all(runner, rest)
+        else:
+            scores = self._score_all(runner)
         run.add("eval", model=model_name, runner=runner.name, request=used + 1, cap=self.cap,
                 scores=[asdict(s) for s in scores], **summarise(scores))
         return scores

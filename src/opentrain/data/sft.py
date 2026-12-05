@@ -124,7 +124,7 @@ def build_sft(chosen: dict[str, Attempt] | list[Attempt], state: Path, out: Path
         line = json.dumps(ex, sort_keys=True)
         labelled.append(("attempts", ex))
         included.append({"task_id": task_id, "task_digest": task.digest(), "example_sha256": _sha(line)[:16],
-                         "model": att.model, "steps": att.steps, "tool_calls": att.tool_calls,
+                         "model": att.model, "steps": att.steps, "tool_calls": sum(len(m.get("tool_calls") or []) for m in att.messages),
                          "seconds": att.seconds})
 
     converted = 0
@@ -140,12 +140,17 @@ def build_sft(chosen: dict[str, Attempt] | list[Attempt], state: Path, out: Path
         from ..data_recipe import apply, sealed_texts
 
         labelled, report = apply(recipe, labelled, {"sealed_texts": sealed_texts(state)})
+    from .diagnostics import report as data_report
+
+    diagnostics = data_report([ex for _, ex in labelled])
+    if labelled and diagnostics["invented_endings"] / len(labelled) > .05:
+        raise ValueError("more than 5% of training examples have invented endings; re-import traces")
     rows = [json.dumps(ex, sort_keys=True) for _, ex in labelled]
     out.parent.mkdir(parents=True, exist_ok=True)
     body = "".join(r + "\n" for r in rows)
     out.write_text(body)
     manifest = {"format": "openai-chat-tools", "scaffold": target, "file": str(out), "sha256": _sha(body),
-                "examples": len(rows), "system_prompt_sha256": _sha(get(target).system())[:16], "tasks": included,
+                "examples": len(rows), "diagnostics": diagnostics, "system_prompt_sha256": _sha(get(target).system())[:16], "tasks": included,
                 "skipped": skipped, "from_traces": converted,
                 **({"recipe": report["recipe"], "recipe_hash": report["recipe_hash"], "recipe_steps": report["steps"],
                     "sources": report["out"]} if report else {})}

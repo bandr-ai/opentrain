@@ -444,3 +444,51 @@ def test_opentrain_own_runs_are_not_mined(tmp_path, writer, agent_home):
     w.write(agent_home / ".claude" / "projects" / "p" / "own.jsonl")
     sessions, skipped = load_all(["claude-code"])
     assert sessions == [] and [why for _, why in skipped] == ["OpenTrain's own run"]
+
+
+def test_interface_hints_include_new_imported_signatures_without_bodies(repo):
+    from opentrain.data.interfaces import required_interfaces
+
+    base = git(repo, 'rev-parse', 'HEAD').strip()
+    _commit(repo, {
+        'util.py': 'def sanitize(value: str, *, strict: bool = False) -> str:\n    return value.replace("secret", "")\n',
+        'tests/test_new.py': 'from util import sanitize\ndef test_new():\n    assert sanitize("hi") == "hi"\n',
+    })
+    reference = git(repo, 'rev-parse', 'HEAD').strip()
+    hints = required_interfaces(str(repo), base, reference, ['tests/test_new.py'])
+    assert 'util.sanitize(value: str, *, strict: bool=False)' in hints
+    assert 'replace' not in hints and 'secret' not in hints
+
+
+def test_commit_instruction_links_real_request_and_seals_its_session(tmp_path, repo):
+    from opentrain.core.tools import coding
+    from opentrain.history import link_session_instruction
+    from opentrain.tasks import Task, task_toml
+
+    base = git(repo, 'rev-parse', 'HEAD').strip()
+    body = 'def greet_user(name):\n    cleaned = name.strip()\n    greeting = "Hello " + cleaned\n    return greeting\n'
+    _commit(repo, {'greetings.py': body, 'tests/test_greetings.py': 'from greetings import greet_user\n'})
+    reference = git(repo, 'rev-parse', 'HEAD').strip()
+    state = _state(tmp_path)
+    task = Task('linked', 'commit message fallback', str(repo), base, reference, 'pytest',
+                test_files=('tests/test_greetings.py',), source_session='commit-' + reference[:12])
+    folder = state / 'source'
+    folder.mkdir()
+    (folder / 'task.toml').write_text(task_toml(task))
+    (folder / 'instruction.md').write_text(task.instruction)
+    (folder / 'meta.json').write_text('{}')
+    HeldoutStore(state).add(folder, Controls(True, False))
+    traces = state / 'traces'
+    traces.mkdir()
+    row = {'messages': [{'role': 'system', 'content': 's'},
+                        {'role': 'user', 'content': 'Please add a greeting that trims the name.'},
+                        {'role': 'assistant', 'content': '', 'tool_calls': [{'function': {'name': 'write',
+                            'arguments': json.dumps({'path': 'greetings.py', 'content': body})}}]}],
+           'meta': {'kind': 'session', 'trace': 'real-session', 'repo': str(repo),
+                    'requests': [{'start': 1, 'end': 3, 'key': 'real-session:0', 'request': 0}]}}
+    (traces / 'sessions.jsonl').write_text(json.dumps(row) + '\n')
+    result = link_session_instruction(state, 'linked')
+    assert result['linked_sessions'] == ['real-session']
+    assert HeldoutStore(state).get('linked').instruction.startswith('Please add a greeting')
+    ctx = type('Ctx', (), {'project': type('Project', (), {'state': state})()})()
+    assert 'real-session' in coding._sealed_sessions(ctx)

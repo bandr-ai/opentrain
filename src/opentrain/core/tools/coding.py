@@ -64,7 +64,7 @@ def import_traces(state: Path | None, sources: list[str] | None = None, since: s
     from ...traces import changes_files
     from ...traces.readers import read_all
     from ...traces.scrub import scrub_trace
-    from ...traces.sft import examples, work_root
+    from ...traces.sft import examples, session_examples, work_root
     from ...traces.signals import moments
 
     progress(None, "reading every agent's logs on this machine")
@@ -76,12 +76,19 @@ def import_traces(state: Path | None, sources: list[str] | None = None, since: s
     one_shot = [t for t in traces if t.one_shot]
     traces = [t for t in traces if not t.one_shot]  # scripts' `claude -p` calls and quick questions: not work
     index, exs, skipped, moms = [], [], Counter(), []
+    sessions = []
+    seen = set()
     ended = Counter()
     for i, t in enumerate(traces):
         if i % 50 == 0:
             progress(i / max(1, len(traces)), f"{i} of {len(traces)} traces")
         check()
         t = scrub_trace(t)
+        identity = (t.agent, t.trace_id)
+        if identity in seen:
+            continue
+        seen.add(identity)
+        sessions.extend(session_examples(t))
         repo = work_root(t)
         good, bad = examples(t)
         for ex in good:
@@ -106,6 +113,7 @@ def import_traces(state: Path | None, sources: list[str] | None = None, since: s
         d.mkdir(parents=True, exist_ok=True)
         _write_jsonl(d / "index.jsonl", index)
         _write_jsonl(d / "examples.jsonl", exs)
+        _write_jsonl(d / "sessions.jsonl", sessions)
         _write_jsonl(d / "moments.jsonl", moms)
         progress(None, "scoring each request: did its work survive, did checks pass, what you said next")
         rescore(state)
@@ -143,7 +151,8 @@ def _sealed_sessions(ctx) -> set[str]:
     from ...tasks import HeldoutStore
 
     try:
-        return {t.source_session for t in HeldoutStore(ctx.project.state) if t.source_session}
+        return {sid for t in HeldoutStore(ctx.project.state)
+                for sid in [t.source_session, *(t.meta.get("linked_sessions") or [])] if sid}
     except Exception:  # noqa: BLE001 - no sealed tasks yet
         return set()
 
@@ -460,7 +469,8 @@ def trace_examples(state: Path, *, themes_only: bool = False, min_score: float |
 
     floor = DEFAULT_MIN_SCORE if min_score is None else float(min_score)
     rows = _read_jsonl(state / "traces" / "examples.jsonl")
-    held_sessions = {t.source_session for t in HeldoutStore(state) if t.source_session}
+    held_sessions = {sid for t in HeldoutStore(state)
+                     for sid in [t.source_session, *(t.meta.get("linked_sessions") or [])] if sid}
     footprints = sealed_footprints(state)
     sealed_repos = {r for r, _, _ in footprints}
     overrides = read_overrides(state)
@@ -722,3 +732,85 @@ def tools() -> list[Tool]:
           tasks_from_history,
           permission=lambda a: [("upload", "claude-code/sonnet: commit diffs")] if a.get("rewrite") else []),
     ]
+
+
+
+def session_training_examples(state: Path, **kwargs) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+    """Apply request decisions to sessions. Sealed material is removed; weak work is context only."""
+    import copy
+
+    from ...tasks import HeldoutStore, repo_identity
+
+    chat_cap = kwargs.pop("max_chat_fraction", None)
+    path = state / "traces" / "sessions.jsonl"
+    if not path.exists():
+        kept, dropped = trace_examples(state, **kwargs)
+        return kept, {**dropped, "warning": "re-import traces for whole-session training"}
+    review: list[dict[str, Any]] = []
+    _, dropped = trace_examples(state, review=review, **kwargs)
+    decisions = {r["key"]: r for r in review if not r["ex"].get("meta", {}).get("repaired")}
+    held = {sid for t in HeldoutStore(state)
+            for sid in [t.source_session, *(t.meta.get("linked_sessions") or [])] if sid}
+    footprints = sealed_footprints(state)
+    out = []
+    for original in _read_jsonl(path):
+        row = copy.deepcopy(original)
+        meta = row["meta"]
+        if meta["trace"] in held:
+            continue
+        messages = row["messages"]
+        repo = repo_identity(meta["repo"]) if meta.get("repo") else None
+        part, spans = [messages[0]], []
+
+        def flush(row=row, meta=meta, messages=messages):
+            nonlocal part, spans
+            if any(m.get("role") == "assistant" and m.get("train", True) for m in part):
+                out.append({**row, "messages": part, "meta": {**meta, "requests": spans, "edits": any(s.get("edits") for s in spans)}})
+            part, spans = [messages[0]], []
+
+        for request in meta["requests"]:
+            chunk = messages[request["start"]:request["end"]]
+            decision = decisions.get(request["key"])
+            at = request.get("at")
+            when = datetime.fromisoformat(at) if at else None
+            if when and not when.tzinfo:
+                when = when.replace(tzinfo=UTC)
+            ts = when.timestamp() if when else float("inf")
+            ex = {"messages": chunk}
+            edited = _edited_paths(ex)
+            sealed = any(r == repo and ts >= since and
+                         (not files or edited & files or _shell_may_edit(ex, files))
+                         for r, files, since in footprints)
+            if sealed or (decision and decision["sealed"]):
+                flush()
+                continue
+            if decision and decision["out"]:
+                for m in chunk:
+                    if m["role"] == "assistant":
+                        m["train"] = False
+            start = len(part)
+            part.extend(chunk)
+            spans.append({**request, "start": start, "end": len(part)})
+        flush()
+    if chat_cap is not None:
+        if not 0 <= float(chat_cap) <= 1:
+            raise ValueError("max_chat_fraction must be between 0 and 1")
+        chat, other = [], 0
+        for row in out:
+            for request in row["meta"]["requests"]:
+                chunk = row["messages"][request["start"]:request["end"]]
+                if not any(m["role"] == "assistant" and m.get("train", True) for m in chunk):
+                    continue
+                if request.get("tag") == "chat":
+                    chat.append(chunk)
+                else:
+                    other += 1
+        limit = len(chat) if chat_cap == 1 else int(other * chat_cap / (1 - chat_cap))
+        for chunk in chat[limit:]:
+            for message in chunk:
+                if message["role"] == "assistant":
+                    message["train"] = False
+        dropped["chat requests masked by cap"] = max(0, len(chat) - limit)
+        out = [row for row in out if any(m["role"] == "assistant" and m.get("train", True)
+                                        for m in row["messages"])]
+    return out, dropped
