@@ -59,8 +59,15 @@ TINKER_TEACHERS = [
 ]
 
 
+# On River, the hosted teachers River lists for the same family (River's own Qwen3.5 checkpoints are FP8).
+RIVER_TEACHERS = [
+    (r"^Qwen/Qwen3\.5-9B$", "Qwen/Qwen3.5-397B-A17B-FP8"),
+    (r"^Qwen/Qwen3\.5-122B-A10B-FP8$", "Qwen/Qwen3.5-397B-A17B-FP8"),
+]
+
+
 def teacher_for(base_model: str, trainer: str | None = None) -> str | None:
-    table = TINKER_TEACHERS if trainer == "tinker" else TEACHERS
+    table = {"tinker": TINKER_TEACHERS, "river": RIVER_TEACHERS}.get(trainer or "", TEACHERS)
     return next((t for pat, t in table if re.match(pat, base_model)), None)
 
 

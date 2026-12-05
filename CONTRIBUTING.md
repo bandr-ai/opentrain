@@ -30,6 +30,24 @@ npx pnpm@10.12.1 run build       # writes src/opentrain/web/app/; commit the res
 The built bundle is committed so the Python package needs no Node. CI rebuilds it and fails if the
 committed files differ from the source, so always commit the output of `pnpm run build`.
 
+## Framework integrations
+
+Tinker, River, TRL, ART and SkyRL are written against one version each, listed in
+`src/opentrain/frameworks/tracked.py`. To add one or move one to a new version:
+
+1. **Read the docs first.** Read that version's docs and changelog, and the parts of its source OpenTrain
+   calls. The docs often describe a newer version than the one on PyPI, so check names against the source
+   of the exact version you pin.
+2. Write down what changed: renamed settings, removed calls, new defaults.
+3. Update the integration and its version in `tracked.py` (and the image pin or module docstring that names
+   it, with the date you read the docs).
+4. Run the tests, then one tiny real run (a couple of steps) before merging.
+
+A weekly workflow (`.github/workflows/framework-versions.yml`) opens a `framework-update` issue when one of
+these has a newer release. It changes no code. Upgrade when a user needs something only the new version
+has (most often a new model), not just because a release exists. Run the check locally with
+`python -m opentrain.frameworks.tracked`.
+
 ## Commits and PRs
 
 Small PRs, one concern each, with a description that matches the code and names any behaviour change.

@@ -1,0 +1,30 @@
+name: framework versions
+
+# Once a week, ask PyPI whether a library an integration was written against (Tinker, River, TRL, ART,
+# SkyRL) has a newer release, and open or update one issue per library that has. It changes no code:
+# someone reads the new version's docs first (CONTRIBUTING.md, "Framework integrations"), then updates it.
+
+on:
+  schedule:
+    - cron: "0 9 * * 1" # Mondays 09:00 UTC
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@v5
+      - run: uv sync
+      - name: Report and open issues
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+        run: uv run python -m opentrain.frameworks.tracked --open-issues
