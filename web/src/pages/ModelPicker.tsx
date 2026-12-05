@@ -23,7 +23,7 @@ function providerLabel(id: string, name: string) {
 function shortModel(who: string, name: string) {
   let n = name.replace(/\s*\([^)]*\)/g, "").trim();
   if (who) n = n.replace(new RegExp("^" + who.replace(/[.*+?^${}()|[\]\\]/g, "\\$&") + "\\s*", "i"), "");
-  return n.replace(/^Code\s*(?:·|-)?\s*/i, "").replace(/^[·\-]\s*/, "").trim();
+  return n.replace(/^Code\s*(?:·|-)?\s*/i, "").replace(/^[·-]\s*/, "").trim();
 }
 
 export function modelGroups(models: ModelRow[], keep: string[], extra: ModelGroup[] = []): ModelGroup[] {
