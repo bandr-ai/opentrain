@@ -1,6 +1,12 @@
 # OpenTrain
 
-**The open harness for training models.** What opencode is for coding, OpenTrain is for training.
+**Train your own coding model, made easy.** What opencode is for coding, OpenTrain is for training.
+
+Post-training is how the labs turn a base model into a product. It takes the right data, an environment
+that scores answers, SFT, distillation or RL, and evals that prove the result, and today that takes a
+research team. OpenTrain does it in a conversation. It trains a model on your repos, your sessions and
+your tests, so it gets great at the work you actually do. It does not try to beat a frontier model at
+everything. The weights are open, they run on your compute, and they are yours.
 
 You tell an agent what a model should get better at, in your own words. It gets the data, decides
 how answers are graded, measures a baseline, trains, and ships a new version only when it beats the
@@ -310,6 +316,19 @@ mine tasks from your sessions and commits (`data/mine`, `data/history`), score t
 sealed ones, train (`train/post-train`: SFT, then a keep-what-passes round), score again on the same tasks. When
 a run does not beat the base, `research/after-failure` searches papers and practice for at most three
 ideas, and you pick one.
+
+## Where this is going
+
+The first goal is one proven coding model: a model trained on one real repo, checked on its sealed tasks,
+that beats what you use today on cost per solved task with nothing regressing. To get there:
+
+1. **More and better tasks from your work.** Split long sessions into one task per commit, and mine the
+   repos' history, so every task asks for exactly what its reference did.
+2. **Find the environments, not only the data.** For RL, the agent finds coding environments and task
+   collections (Harbor-format tasks, public RL environment hubs), wraps the best fit as a `reward()`, and
+   checks it on controls before any run uses it. Today it asks you for an environment.
+3. **The recipe that works for coding agents.** Measured runs of SFT on Claude's verified runs, then
+   rejection sampling and RL on your tasks, published in docs/RECIPES.md.
 
 ## What is real today
 
