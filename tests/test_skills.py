@@ -119,3 +119,24 @@ def test_the_main_agent_starts_small_and_a_skill_brings_its_tools():
     assert len({t.name for t in reg.for_agent(Agent(), None, None)}) == len(_tools())  # no packs: everything
     for name, sk in Skills().all().items():
         assert set(sk.tools) <= set(PACKS), (name, sk.tools)
+
+
+def test_sketch_style_is_shared_context_and_honors_project_override(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    from opentrain.core.context import artifact_style, system_prompt
+
+    monkeypatch.setattr('opentrain.core.context.environment', lambda _: 'test environment')
+    project = SimpleNamespace(directory=tmp_path)
+    agent = SimpleNamespace(name='train', prompt='Help with training')
+    text = system_prompt(project, agent)
+    assert '# Shared artifact style (excalidraw-diagram)' in text
+    assert 'native sketch renderer' in text
+    assert 'An overview is not spending approval' in text
+    # Personal style overrides apply to both first and resumed provider turns.
+    folder = tmp_path / '.opentrain/skills/excalidraw-diagram'
+    folder.mkdir(parents=True)
+    (folder / 'SKILL.md').write_text('---\nname: excalidraw-diagram\n---\nUse my project sketch preference.')
+    assert 'Use my project sketch preference.' in artifact_style(project, agent)
+    assert 'Use my project sketch preference.' in system_prompt(project, agent)
+    assert artifact_style(project, SimpleNamespace(name='data')) == ''

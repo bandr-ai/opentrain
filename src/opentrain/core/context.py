@@ -75,11 +75,28 @@ def configured_instructions(directory: Path) -> list[tuple[str, str]]:
     return out
 
 
+def artifact_style(project: Any, agent: Any) -> str:
+    """Shared visual preferences, including for resumed provider CLI conversations."""
+    from .skills import Skills
+    from .tool import ToolError
+
+    if getattr(agent, "name", "") != "train":
+        return ""
+    try:
+        style = Skills(project.directory).get("excalidraw-diagram")
+    except ToolError:
+        return ""
+    return f"# Shared artifact style ({style.name})\n{style.body.strip()}"
+
+
 def system_prompt(project: Any, agent: Any, extra: list[str] | None = None) -> str:
     from .skills import Skills
 
     parts = [agent.prompt.strip(), "# Environment\n" + environment(project)]
     index = Skills(project.directory).index()
+    style = artifact_style(project, agent)
+    if style:
+        parts.append(style)
     if index:
         parts.append("# Skills (load one with the skill tool before running that recipe)\n" + index)
     for path, text in instructions(project.directory) + configured_instructions(project.directory):

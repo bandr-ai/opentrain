@@ -24,7 +24,12 @@ def _server(ctx: ToolContext, role: str = "trainer"):
     from ...service import RunService as Server
 
     s = ctx.project.session(ctx.session_id)
-    root = ctx.project.session(s["parent_id"]) if s.get("parent_id") else s  # subagents share the parent's run
+    root = s
+    if s.get("parent_id"):
+        try:
+            root = ctx.project.session(s["parent_id"])  # subagents share the parent's run
+        except KeyError:
+            root = s  # parent session was deleted; continue under this chat
     run_id = (root.get("metadata") or {}).get("run_id")
     tf = trainfile.for_project(ctx.project.directory)
     ctx.project.state.mkdir(parents=True, exist_ok=True)
@@ -37,7 +42,12 @@ def _server(ctx: ToolContext, role: str = "trainer"):
 def tf_run_id(ctx: ToolContext) -> str | None:
     """This chat's run (a subagent shares its parent's)."""
     s = ctx.project.session(ctx.session_id)
-    root = ctx.project.session(s["parent_id"]) if s.get("parent_id") else s
+    root = s
+    if s.get("parent_id"):
+        try:
+            root = ctx.project.session(s["parent_id"])
+        except KeyError:
+            root = s
     return (root.get("metadata") or {}).get("run_id")
 
 
@@ -140,6 +150,15 @@ def project_status(project: Any) -> dict[str, Any]:
         "budget": {"committed_usd": round(ledger.committed(), 4), "reserved_usd": round(ledger.reserved(), 4),
                    "remaining_usd": round(ledger.remaining(), 4)},
         "datasets": [summarize(state, n) for n in Datasets(state).names()],
+        "training_readiness": {
+            "sft_requires_mined_tasks": False,
+            "sft_traces_imported": any((state / "traces" / n).exists() and (state / "traces" / n).stat().st_size
+                                       for n in ("sessions.jsonl", "examples.jsonl")),
+            "task_sampling_ready": bool(Store(state).ids()),
+            "sealed_evaluation_ready": bool(HeldoutStore(state).ids()),
+            "note": "Trace SFT and task mining are independent jobs; task-based RFT/RL and evaluation need tasks. "
+                    "OPD needs prompts and a teacher; it needs tasks only when collecting coding episodes.",
+        },
         "coding_tasks": {"training": len(Store(state).ids()), "heldout": len(HeldoutStore(state).ids())},
         "live": {"version": cur.version if cur else None, "pinned": live_version(state),
                  "base_model": cur.base_model if cur else tf.base_model},
@@ -497,7 +516,7 @@ def data_build(ctx: ToolContext, task_ids: list[str] | None = None, traces: str 
     r = _refuse(_server(ctx).t_data_build)(task_ids, traces, recipe)
     used(ctx.project, ctx.session_id, "data", {
         "examples": r.get("examples"), "from_solved_tasks": r.get("from_teacher"), "from_traces": r.get("from_traces"),
-        "from_public": r.get("from_public") or None, "traces": traces, "tasks_chosen": len(task_ids) if task_ids else "all",
+        "from_public": r.get("from_public") or None, "traces": traces, "tasks_chosen": len(task_ids) if task_ids is not None else "all",
         "held_back": r.get("traces_left_out") or None, "skipped": len(r.get("skipped") or []) or None,
         "sha256": (r.get("sha256") or "")[:12] or None, "recipe_hash": r.get("recipe_hash"),
         "sources": r.get("sources") or None,
@@ -559,7 +578,7 @@ def train_estimate(ctx: ToolContext, epochs: int | None = None, lora_rank: int |
     if tf.trainer in NATIVE:  # what this trainer's loop runs, so a refused method or setting is no surprise
         out["trainer_runs"] = capabilities(NATIVE[tf.trainer], tf.trainer).public()
     elif not examples:
-        out["note"] = "no training set yet: sample_run, then data_build"
+        out["note"] = "no training set yet: data_build from imported traces (no tasks required), or sample_run then data_build"
     return out
 
 
@@ -589,7 +608,7 @@ async def job_start(ctx: ToolContext, epochs: int | None = None, lora_rank: int 
     if not est.get("backend_available"):
         raise ToolError(f"trainer {est['trainer']} is not available here: {est['backend_detail']}")
     if not est.get("examples"):
-        raise ToolError("no training set; run sample_run, then data_build")
+        raise ToolError("no training set; run data_build from imported traces (no tasks required), or sample_run then data_build")
     step = _plan_step(ctx, "train", smoke=smoke)
     remote = est["trainer"] not in ("local", "fake")
     if remote:
@@ -919,7 +938,8 @@ def tools() -> list[Tool]:
           S({"data": {"type": "object", "description": "e.g. {name, why, sources, leave_out, aim}"},
              "training": {"type": "object", "description": "e.g. {name, why, method, base_model, settings}"}}),
           recipe_set, title=lambda a: "recipes"),
-        T("data_build", "Build the training set: per task, the shortest verified pass from each model that passed it "
+        T("data_build", "SFT can use imported sessions without mined tasks: task_ids=[] selects traces only. "
+          "Task mining may run independently. Build the training set: per task, the shortest verified pass from each model that passed it "
           "(the teacher's, and a trained version's own from a sampling round), plus "
           "imported trace examples (traces: auto|all|themes|none). Trace examples are scored 0 to 1 on evidence "
           "the work was good (its lines survived in the repo, checks passed, what the person said next; "

@@ -1,0 +1,93 @@
+from __future__ import annotations
+
+import json
+import threading
+from pathlib import Path
+
+import pytest
+
+
+def test_jsonl_preserves_unicode_separators_and_rejects_truncated_records(tmp_path):
+    from opentrain.core.tools.coding import _read_jsonl, _write_jsonl
+
+    p = tmp_path / 'sessions.jsonl'
+    rows = [{'messages': [{'content': 'code\u2028next\u2029line\x85end\nnewline'}]}, {'id': 2}]
+    _write_jsonl(p, rows)
+    assert _read_jsonl(p) == rows
+    p.write_text('{"id": "unfinished\n')
+    with pytest.raises(ValueError, match='sessions.jsonl at line 1'):
+        _read_jsonl(p)
+
+
+@pytest.mark.asyncio
+async def test_trace_only_sft_launches_with_no_tasks_while_mining_runs(tmp_path, monkeypatch):
+    import asyncio
+
+    from opentrain.core.jobs import Jobs
+    from opentrain.core.project import Project
+    from opentrain.service import RunService
+    from opentrain.trainfile import Trainfile
+
+    monkeypatch.setenv('OPENTRAIN_FAKE_BACKEND', '1')
+    project = Project(tmp_path, state=tmp_path / 'state')
+    session = project.create_session()
+    jobs = Jobs(project, loop=asyncio.get_running_loop())
+    project.services['jobs'] = jobs
+    started, release = threading.Event(), threading.Event()
+    def mine(ctx):
+        started.set()
+        release.wait(5)
+        return {'accepted': 0}
+    job = jobs.start_local(session['id'], 'mine', 'mining independently', mine)
+    try:
+        assert await asyncio.to_thread(started.wait, 2)
+        traces = project.state / 'traces'
+        traces.mkdir()
+        row = {'messages': [{'role': 'user', 'content': 'fix the return value'},
+                            {'role': 'assistant', 'content': 'def f(): return 2'}],
+               'meta': {'kind': 'session', 'trace': 's', 'repo': str(tmp_path),
+                        'requests': [{'request': 0, 'key': 's:0', 'start': 0, 'end': 2,
+                                      'at': '2026-01-01T00:00:00+00:00'}]}}
+        # Include the ordinary system turn expected by session replay metadata.
+        row['messages'].insert(0, {'role': 'system', 'content': 'coding assistant'})
+        row['meta']['requests'][0].update(start=1, end=3)
+        (traces / 'sessions.jsonl').write_text(json.dumps(row) + '\n')
+        srv = RunService(project.state, 'trainer', None, tf=Trainfile(trainer='fake'))
+        built = await asyncio.to_thread(srv.t_data_build, [])
+        assert built['examples'] == 1 and built['from_teacher'] == 0
+        launched = await asyncio.to_thread(srv.t_train_launch, 1)
+        assert launched['job_id']
+        assert jobs.get(job['id'])['state'] == 'running'
+        assert not list((project.state / 'tasks').glob('*/task.toml'))
+        assert not list((project.state / 'heldout').glob('*/task.toml'))
+        assert Path(built['file']).is_file()
+    finally:
+        release.set()
+        jobs.close()
+        await asyncio.sleep(.05)
+        project.store.close()
+
+
+def test_later_mined_historical_tasks_cannot_become_sealed_after_trace_sft(tmp_path):
+    from opentrain.tasks import Controls, Store, Task, split_store, task_toml
+
+    state = tmp_path / 'state'
+    data = state / 'data'
+    data.mkdir(parents=True)
+    (data / 'manifest.json').write_text(json.dumps({'tasks': [], 'trace_sources': [
+        {'trace': 'trained-session', 'repo': str(tmp_path), 'latest_at': '2026-01-02T00:00:00+00:00'}]}))
+    store = Store(state)
+    for i, day in enumerate((1, 2, 3, 4)):
+        task = Task(f't{i}', 'task', str(tmp_path), 'a', 'b', 'pytest',
+                    created_at=f'2026-01-0{day}T00:00:00+00:00')
+        folder = tmp_path / f'source-{i}'
+        folder.mkdir()
+        (folder / 'task.toml').write_text(task_toml(task))
+        (folder / 'instruction.md').write_text(task.instruction)
+        store.add(folder, Controls(True, False))
+    # With an explicit old cutoff all tasks are candidates for sealing. Only genuinely later
+    # tasks may move: the historical ones have already been exposed through trace training.
+    split = split_store(state, .5, cutoff='2025-12-31T00:00:00+00:00')
+    assert 't0' in store and 't1' in store
+    assert split['kept_in_training'] >= 2
+    assert split['heldout'] == 2

@@ -8,6 +8,10 @@ description: How to make an artifact page that someone can decide from in a minu
 An artifact is a page the person decides from. They open it, read the top, glance at the
 evidence and click one option. Make every page for that minute.
 
+For the user's sketch style, follow `excalidraw-diagram`. The native page blocks already render
+with rough outlines and hand-drawn headings. Show an early Live overview while setup is running;
+unknown task counts or prices are not a reason to leave Live blank. Keep approval in `plan_set`.
+
 ## Where a page goes
 
 A chat is one run, and its panel has four tabs that are always there. Put each page in the one it

@@ -29,9 +29,18 @@ def _dir(ctx) -> Path:
 
 
 def _read_jsonl(path: Path) -> list[dict[str, Any]]:
+    """Read physical JSONL records; Unicode line separators inside JSON strings are data."""
     if not path.exists():
         return []
-    return [json.loads(ln) for ln in path.read_text().splitlines() if ln.strip()]
+    rows = []
+    for number, line in enumerate(path.read_text().split("\n"), 1):
+        if not line.strip():
+            continue
+        try:
+            rows.append(json.loads(line))
+        except json.JSONDecodeError as exc:
+            raise ValueError(f"invalid JSONL in {path.name} at line {number}: {exc.msg}") from exc
+    return rows
 
 
 def _write_jsonl(path: Path, rows: list[dict[str, Any]]) -> None:

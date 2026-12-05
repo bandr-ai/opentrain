@@ -34,7 +34,14 @@ class PlanError(ValueError):
 
 def root_session(project: Any, sid: str) -> str:
     s = project.session(sid) or {}
-    return s.get("parent_id") or sid  # a subagent works under its parent's plan
+    parent = s.get("parent_id")
+    if not parent:
+        return sid
+    try:
+        project.session(parent)  # subagents share the parent's plan when it still exists
+    except KeyError:
+        return sid
+    return parent
 
 
 def _record(project: Any, sid: str) -> dict[str, Any] | None:
