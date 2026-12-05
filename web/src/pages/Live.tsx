@@ -4,7 +4,8 @@ import { api, events, Job, Message, Permission, Proposal, Question } from "../ap
 import { useApp } from "../App";
 import { dur, money, toastError, useNow } from "../ui";
 import { useResource } from "../useResource";
-import { LoopJob, LoopRail, UsageStrip } from "./LoopLive";
+import { LoopJob, UsageStrip } from "./LoopLive";
+import { LiveLog } from "./LiveLog";
 import { LiveRun } from "./LiveRun";
 import { Artifact, decideArtifact } from "./Artifacts";
 import { describe } from "./Asks";
@@ -87,6 +88,7 @@ export function ChatLive({ sid, onPlan }: { sid: string; onPlan?: () => void }) 
   const next = groups.find((g) => stationOf(g.step) === "todo");
   return (
     <div className="now live-view sk-live">
+      <UsageStrip sid={sid} jobs={mine} />
       {plan && stations.length > 0 && !firstApproval && (
         <section className="sk-route-card" aria-label="Where the run is">
           <SketchRoute stations={stations} current={cur} onPick={onPlan ? () => onPlan() : undefined} />
@@ -111,11 +113,11 @@ export function ChatLive({ sid, onPlan }: { sid: string; onPlan?: () => void }) 
             </SketchBox>
           )}
         </section>
+        {mine.length > 0 && <LiveLog jobs={mine} />}
         {done.length > 0 && <section className="sk-results"><h2 className="sk-hand">Latest results</h2>
           {done.map((j) => <ResultRow key={j.id} job={j} />)}
         </section>}
-        <details className="live-context"><summary>Usage & context</summary><UsageStrip sid={sid} jobs={mine} />
-          {mine.length > 0 && <LoopRail jobs={mine} />}<ThisRun sid={sid} /></details>
+        <ThisRun sid={sid} />
       </>}
       <TabPages sid={sid} tab="live" />
     </div>
