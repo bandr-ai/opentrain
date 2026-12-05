@@ -47,7 +47,18 @@ CATALOGUE: list[Model] = [
     Model("cursor", "default", "Cursor (your login, its default model)", 200_000, 64_000),
     Model("openai", "gpt-6.1", "GPT 6.1", 400_000, 128_000, 2.0, 10.0, True),
     Model("openrouter", "qwen/qwen3-coder", "Qwen3 Coder (OpenRouter)", 262_000, 32_000, 0.3, 1.2),
+    # Fireworks serverless chat models that accept tool calls, so one API key can run the agent loop.
+    # Ids are what the inference API expects. Prices are USD per million tokens (models.dev, 2026-12).
+    Model("fireworks", "accounts/fireworks/models/deepseek-v4p1-flash", "DeepSeek V4.1 Flash", 1_048_576, 32_000, 0.30, 1.20, True),
+    Model("fireworks", "accounts/fireworks/models/glm-5p3-flash", "GLM 5.3 Flash", 1_048_573, 32_000, 0.15, 0.50, True),
+    Model("fireworks", "accounts/fireworks/models/minimax-m3", "MiniMax M3", 512_000, 32_000, 0.30, 1.20, True),
+    Model("fireworks", "accounts/fireworks/models/glm-5p3", "GLM 5.3", 1_048_573, 32_000, 1.40, 4.40, True),
+    Model("fireworks", "accounts/fireworks/models/kimi-k3p1-pro", "Kimi K3.1 Pro", 1_048_576, 32_000, 2.0, 10.0, True),
+    Model("fireworks", "accounts/fireworks/models/kimi-k3", "Kimi K3", 1_048_576, 32_000, 3.0, 15.0, True),
 ]
+
+# Cheap tool-calling model: the one a Fireworks key uses when nothing else is connected.
+FIREWORKS_AGENT = "fireworks/accounts/fireworks/models/deepseek-v4p1-flash"
 
 
 @dataclass
@@ -138,8 +149,10 @@ def default_model() -> str:
     for spec in sorted(AGENTS.values(), key=lambda x: x.default_rank):
         if spec.missing() is None:
             return f"{spec.id}/default"
-    for pid in ("openrouter", "openai", "together", "groq"):
+    for pid in ("openrouter", "openai", "together", "groq", "fireworks"):
         if _credential(pid)[0]:
+            if pid == "fireworks":
+                return FIREWORKS_AGENT
             return next((m.ref for m in CATALOGUE if m.provider == pid), f"{pid}/default")
     return "claude-code/default"
 

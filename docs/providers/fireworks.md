@@ -6,8 +6,12 @@ and `fireworks_sampler.py`.
 
 ## Auth
 
-`FIREWORKS_API_KEY`, or `/connect fireworks`. The SDK runs under `uv run --python 3.12 --with
-fireworks-ai[training]`. Nothing is installed into OpenTrain's own environment.
+`FIREWORKS_API_KEY`, or `/connect fireworks`. That one key does two jobs. The model menu lists
+Fireworks models that accept tool calls, and a chat on one of them runs the agent loop through the
+inference API. The training SDK runs under `uv run --python 3.12 --with fireworks-ai[training]`.
+Nothing is installed into OpenTrain's own environment. Coding traces (rows with tool calls) are
+still refused before training: a Fireworks snapshot is sampled as text, so those traces train on
+Modal, RunPod, or Tinker.
 
 ## What OpenTrain starts
 

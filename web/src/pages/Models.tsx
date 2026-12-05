@@ -2,6 +2,7 @@ import { useState } from "react";
 import { api, EvalSummary, Version } from "../api";
 import { useApp } from "../App";
 import { dur, Modal, money, pct, toast, toastError, useAsync } from "../ui";
+import { ModelPicker } from "./ModelPicker";
 
 
 export function PromoteModal({ v, current, onClose, onDone }: { v: Version; current: string | null; onClose: () => void; onDone: () => void }) {
@@ -67,10 +68,7 @@ export function Playground({ versions }: { versions: Version[] }) {
   const [prompt, setPrompt] = useState("");
   const [system, setSystem] = useState("");
   const [answers, setAnswers] = useState<Answer[]>([]);
-  const options = [
-    ...versions.map((v) => ({ ref: v.version, label: `${v.version} · ${v.base_model}` })),
-    ...models.filter((m) => m.connected).map((m) => ({ ref: m.ref, label: m.name.includes(m.provider_name.split(" (")[0]) ? m.name : `${m.provider_name} · ${m.name}` })),
-  ];
+  const yours = versions.map((v) => ({ value: v.version, label: `${v.version} · ${v.base_model}` }));
   const run = async () => {
     const chosen = picks.map((p) => p || defaultModel).filter(Boolean);
     setAnswers(chosen.map((m) => ({ model: m, busy: true })));
@@ -89,10 +87,10 @@ export function Playground({ versions }: { versions: Version[] }) {
       <div className="card-pad" style={{ display: "grid", gap: 10 }}>
         <div className="row" style={{ flexWrap: "wrap" }}>
           {picks.map((p, i) => (
-            <select key={i} className="select" style={{ width: 260 }} value={p} onChange={(e) => setPicks(picks.map((x, j) => (j === i ? e.target.value : x)))}>
-              <option value="">{defaultModel ? `default (${defaultModel})` : "default"}</option>
-              {options.map((o) => <option key={o.ref} value={o.ref}>{o.label}</option>)}
-            </select>
+            <div key={i} style={{ width: 260 }}>
+              <ModelPicker value={p} onChange={(ref) => setPicks(picks.map((x, j) => (j === i ? ref : x)))} models={models} fallback={defaultModel}
+                extra={yours.length ? [{ id: "yours", label: "Yours", options: yours }] : []} />
+            </div>
           ))}
           {picks.length < 4 && <button className="btn sm" onClick={() => setPicks([...picks, ""])}>model</button>}
           {picks.length > 1 && <button className="btn sm ghost" onClick={() => setPicks(picks.slice(0, -1))}>remove</button>}

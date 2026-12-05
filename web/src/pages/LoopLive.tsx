@@ -70,36 +70,6 @@ export function aboutJob(job: Job): About {
   }
 }
 
-type StationState = "idle" | "running" | "done" | "failed" | "cancelled";
-
-/** The loop as a rail: each station lit by the jobs of this chat that belong to it. */
-export function LoopRail({ jobs }: { jobs: Job[] }) {
-  const state = (k: StationKey): { s: StationState; n: number } => {
-    const mine = jobs.filter((j) => aboutJob(j).station === k);
-    if (mine.some((j) => j.state === "running")) return { s: "running", n: mine.filter((j) => j.state === "running").length };
-    const last = [...mine].sort((a, b) => (b.time?.ended || 0) - (a.time?.ended || 0))[0];
-    if (!last) return { s: "idle", n: 0 };
-    return { s: last.state === "cancelled" ? "cancelled" : last.state === "failed" ? "failed" : "done", n: 0 };
-  };
-  const shown = STATIONS.filter((st) => st.key !== "public" || jobs.some((j) => aboutJob(j).station === "public"));
-  return (
-    <ol className="rail" aria-label="Where this chat is in the loop">
-      {shown.map((st, i) => {
-        const { s, n } = state(st.key);
-        const next = shown[i + 1] ? state(shown[i + 1].key).s : "idle";
-        return (
-          <li key={st.key} className={`rail-st rs-${s}`}>
-            <span className="rail-node" aria-hidden>{s === "done" ? "·" : s === "failed" ? "!" : s === "cancelled" ? "−" : ""}</span>
-            {i < shown.length - 1 && <span className={`rail-track ${s === "done" && next !== "idle" ? "on" : ""} ${next === "running" ? "flow" : ""}`} aria-hidden />}
-            <span className="rail-l">{st.label}{n > 1 ? <b> ×{n}</b> : null}</span>
-            <span className="sr-only">{s}</span>
-          </li>
-        );
-      })}
-    </ol>
-  );
-}
-
 const BUG: Record<string, string> = {
   return_none: "returns None", off_by_one: "off by one", invert_if: "flipped an if", swap_arith: "swapped + / −",
   flip_compare: "flipped a < / >", flip_bool: "flipped True / False", drop_statement: "deleted a line",
