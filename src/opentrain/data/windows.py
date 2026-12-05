@@ -7,11 +7,13 @@ from typing import Any
 
 
 def split_windows(row: dict[str, Any], max_tokens: int,
-                  count: Callable[[dict[str, Any]], int]) -> list[dict[str, Any]]:
+                  count: Callable[[dict[str, Any]], int],
+                  skipped: list[dict[str, Any]] | None = None) -> list[dict[str, Any]]:
     """Keep every assistant turn once, together with its results and latest user context.
 
-    An indivisible oversized unit is refused so the caller can fix it explicitly. It must never
-    be handed to a renderer that would silently cut off its ending.
+    An indivisible oversized unit (one turn and its results that cannot fit even alone) is never
+    handed to a renderer that would cut off its ending. Without ``skipped`` it is refused; with it,
+    the unit is left out whole and recorded there, so the caller can report it and train the rest.
     """
     messages = row["messages"]
     system = [m for m in messages if m["role"] == "system"]
@@ -47,8 +49,16 @@ def split_windows(row: dict[str, Any], max_tokens: int,
             else:
                 high = mid - 1
         if low == start:
-            raise ValueError(f"one message/tool unit exceeds max_tokens={max_tokens}; "
-                             "raise max_tokens or explicitly shorten the source; no tokens were truncated")
+            if skipped is None:
+                raise ValueError(f"one message/tool unit exceeds max_tokens={max_tokens}; "
+                                 "raise max_tokens or explicitly shorten the source; no tokens were truncated")
+            unit = units[start]
+            if unit[0]["role"] == "user":
+                latest_user = unit[0]
+            skipped.append({"trace": (row.get("meta") or {}).get("trace"), "role": unit[0]["role"],
+                            "tokens": count(window(start + 1))})
+            start += 1
+            continue
         result = window(low)
         if any(m["role"] == "assistant" and m.get("train", True) for m in result["messages"]):
             out.append(result)

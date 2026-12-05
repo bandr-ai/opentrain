@@ -541,7 +541,8 @@ def recipe_set(ctx: ToolContext, data: dict[str, Any] | None = None, training: d
 
 
 def train_estimate(ctx: ToolContext, epochs: int | None = None, lora_rank: int | None = None,
-                   method: str | None = None, extra: dict[str, Any] | None = None) -> Any:
+                   method: str | None = None, extra: dict[str, Any] | None = None,
+                   max_tokens: int | None = None) -> Any:
     from ...backends import get_backend
     from ...budget import Ledger
     from ...frameworks import NATIVE, capabilities
@@ -549,6 +550,9 @@ def train_estimate(ctx: ToolContext, epochs: int | None = None, lora_rank: int |
 
     srv = _server(ctx)
     tf = srv.tf
+    from ...service import training_token_cap
+
+    cap = training_token_cap(tf.base_model, tf.trainer, max_tokens)
     from ...runspace import training_set
 
     data = training_set(ctx.project.state, tf_run_id(ctx))[0]
@@ -556,14 +560,14 @@ def train_estimate(ctx: ToolContext, epochs: int | None = None, lora_rank: int |
     backend = get_backend(tf.trainer, ctx.project.state)
     ok, why = backend.available()
     out: dict[str, Any] = {"trainer": tf.trainer, "base_model": tf.base_model, "examples": examples,
-                           "backend_available": ok, "backend_detail": why,
+                           "max_tokens": cap, "backend_available": ok, "backend_detail": why,
                            "budget_remaining_usd": round(Ledger(ctx.project.state, tf.budget).remaining(), 2),
                            "uploads": f"{examples} redacted training examples" if tf.trainer not in ("local", "fake")
                            else "nothing (trains on this machine)"}
     if examples and ok:
         kw = {k: v for k, v in {"epochs": epochs, "lora_rank": lora_rank, "method": method,
                                 "extra": extra}.items() if v is not None}
-        spec = TrainSpec(base_model=tf.base_model, data=data, name="estimate", **kw)
+        spec = TrainSpec(base_model=tf.base_model, data=data, name="estimate", max_tokens=cap, **kw)
         out["estimate_usd"] = round(backend.estimate(spec), 2)
         if tf.trainer == "modal":  # the GPU cheapest to finish, from the last passed smoke run when there is one
             from ...backends.modal_backend import finish_options
@@ -598,11 +602,11 @@ def _smoke_gate(ctx: ToolContext) -> None:
 async def job_start(ctx: ToolContext, epochs: int | None = None, lora_rank: int | None = None,
                     learning_rate: float | None = None, method: str | None = None,
                     extra: dict[str, Any] | None = None, batch_size: int | None = None,
-                    smoke: bool = False) -> ToolResult:
+                    smoke: bool = False, max_tokens: int | None = None) -> ToolResult:
     if not smoke:
         _smoke_gate(ctx)
     try:
-        est = await asyncio.to_thread(train_estimate, ctx, epochs, lora_rank, method, extra)
+        est = await asyncio.to_thread(train_estimate, ctx, epochs, lora_rank, method, extra, max_tokens)
     except (ValueError, RuntimeError) as exc:  # a backend that cannot run this method says why
         raise ToolError(str(exc)) from None
     if not est.get("backend_available"):
@@ -620,7 +624,7 @@ async def job_start(ctx: ToolContext, epochs: int | None = None, lora_rank: int 
     await ctx.ask("job.start", [est["trainer"]], metadata={"base_model": est["base_model"]})
     srv = await asyncio.to_thread(_server, ctx)
     r = await asyncio.to_thread(_refuse(srv.t_train_launch), epochs, lora_rank, learning_rate, method, extra,
-                                batch_size, smoke)
+                                batch_size, smoke, max_tokens)
     title = f"{'smoke run: ' if smoke else ''}{est['base_model']} on {est['trainer']}"
     job = _jobs(ctx).track_backend(ctx.session_id, r["job_id"], est["trainer"], title, srv.run.run_id,
                                    r.get("estimate_usd"), smoke=smoke)
@@ -631,6 +635,7 @@ async def job_start(ctx: ToolContext, epochs: int | None = None, lora_rank: int 
         "method": method or "sft", "base_model": est["base_model"], "trainer": est["trainer"],
         "framework": (est.get("trainer_runs") or {}).get("framework"), "epochs": epochs,
         "lora_rank": lora_rank, "learning_rate": learning_rate, "batch_size": batch_size,
+        "max_tokens": est["max_tokens"],
         "settings": extra or None, "examples": est.get("examples"), "estimate_usd": r.get("estimate_usd"),
         "job_id": job["id"]})
     return ToolResult(f"Training job {job['id']} launched on {est['trainer']} (backend id {r['job_id']}, estimated "
@@ -961,14 +966,16 @@ def tools() -> list[Tool]:
           "On modal, `hardware`: minutes and dollars to finish on each GPU (from a passed smoke run's speed when "
           "there is one), the pick that is cheapest to finish, and a `preflight` line with the cheapest and fastest "
           "options for the plan step's note when the run is long.",
-          S({"epochs": {"type": "integer"}, "lora_rank": {"type": "integer"}}), train_estimate),
+          S({"epochs": {"type": "integer"}, "lora_rank": {"type": "integer"},
+             "max_tokens": {"type": "integer", "minimum": 2, "description": "Training window budget; Inkling defaults to its model context limit."}}), train_estimate),
         T("job_start", "Launch training on the Trainfile's trainer and base model: a `train` step of the approved "
           "plan (it uploads the built examples, scrubbed). Returns at once; the job reports back. Before it: the pre-flight is in the plan step (model, data and split, input length, metric, where it runs, minutes with the cold start, cost) and nothing on it is a guess; one run first, more only after it gets past its first steps."
           " smoke=true runs it cut short: about 5 steps on the same GPU, batch and sequence length (only the length "
           "shrinks), a few cents; it reports seconds per step and the first losses. After two failed runs in this "
           "chat a full run is refused until a smoke run passes.",
           S({"epochs": {"type": "integer"}, "lora_rank": {"type": "integer"}, "learning_rate": {"type": "number"},
-             "smoke": {"type": "boolean"}}),
+             "smoke": {"type": "boolean"},
+             "max_tokens": {"type": "integer", "minimum": 2, "description": "Same token budget as train_estimate; Inkling defaults to its model context limit."}}),
           job_start, permission=lambda a: []),
         T("jobs", "List jobs (mining, sampling, scoring, training).", S({"active_only": {"type": "boolean"}}), jobs_list),
         T("job_status", "One job's state, progress, cost and result.", S({"job_id": {"type": "string"}}, ["job_id"]),

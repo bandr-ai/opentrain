@@ -30,6 +30,25 @@ class ToolError(Exception):
     """A refusal or failure the model should read (budget, sealed data, a stale training set)."""
 
 
+
+def training_token_cap(base_model: str, trainer: str, requested: int | None = None) -> int:
+    """Use Inkling's actual training context by default; keep other backends' established default."""
+    import re
+
+    from .models import get
+
+    peft = re.search(r":peft:(\d+)(?::|$)", base_model)
+    model = get(base_model.split(":")[0])
+    limit = int(peft.group(1)) if peft else (model.context if model else None)
+    default = limit if trainer == "tinker" and base_model.startswith("thinkingmachines/") and limit else TrainSpec.max_tokens
+    value = default if requested is None else requested
+    if not isinstance(value, int) or isinstance(value, bool) or value < 2:
+        raise ValueError("max_tokens must be an integer of at least 2")
+    if limit and value > limit:
+        raise ValueError(f"max_tokens={value} exceeds {base_model}'s context limit of {limit}")
+    return value
+
+
 def _freeze_training_data(state: Path, data: Path, manifest: Path, run_id: str) -> tuple[Path, dict[str, Any]]:
     """A copy of the training set and its manifest for this job alone, with the hashes of the data and of
     the held-out set at launch. A later data_build replaces data/train.jsonl; the job, the version it
@@ -278,15 +297,15 @@ class RunService:
     def t_train_launch(self, epochs: int | None = None, lora_rank: int | None = None,
                        learning_rate: float | None = None, method: str | None = None,
                        extra: dict[str, Any] | None = None, batch_size: int | None = None,
-                       smoke: bool = False) -> Any:
+                       smoke: bool = False, max_tokens: int | None = None) -> Any:
         from .tasks import store_lock
 
         with store_lock(self.state):
-            return self._train_launch(epochs, lora_rank, learning_rate, method, extra, batch_size, smoke)
+            return self._train_launch(epochs, lora_rank, learning_rate, method, extra, batch_size, smoke, max_tokens)
 
     def _train_launch(self, epochs: int | None, lora_rank: int | None, learning_rate: float | None,
                       method: str | None, extra: dict[str, Any] | None, batch_size: int | None,
-                      smoke: bool) -> Any:
+                      smoke: bool, max_tokens: int | None) -> Any:
         from .backends import get_backend
         from .runspace import training_set
 
@@ -309,7 +328,8 @@ class RunService:
         if smoke:  # the real run cut short: same GPU, batch and sequence length, a few steps
             data, kw = _smoke_cut(data, kw)
             name += "-smoke"
-        spec = TrainSpec(base_model=self.tf.base_model, data=data, name=name, **kw)
+        spec = TrainSpec(base_model=self.tf.base_model, data=data, name=name,
+                         max_tokens=training_token_cap(self.tf.base_model, self.tf.trainer, max_tokens), **kw)
         resumed = None if smoke else self._resume_from(spec, snapshot)  # a smoke run always starts fresh
         if resumed:
             from dataclasses import replace
