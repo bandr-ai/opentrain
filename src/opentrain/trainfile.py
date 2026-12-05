@@ -141,7 +141,8 @@ class Trainfile:
 
     @property
     def uploads_need_approval(self) -> bool:
-        return "until i approve" in self.data.lower() or "local" in self.data.lower()
+        low = self.data.lower().strip()
+        return low not in {"may leave", "may leave this machine"}
 
     @property
     def allow_regressions(self) -> bool:

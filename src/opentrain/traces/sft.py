@@ -321,7 +321,7 @@ def example(prompt: str, steps: list[Step], cwd: str | None, scaffold: str | Non
         raise Skip("a reply with no tool use (a question or a chat)")
     summary = _home((last_text.splitlines() or ["done"])[0][:200])
     msgs.append(sc.finish(summary if sc.name != "pi" else _home(last_text[:2000]) or "Done.", n + 1))
-    return {"messages": msgs, "tools": sc.tools, "scaffold": sc.name}
+    return {"messages": msgs, "tools": sc.tools, "scaffold": sc.name, "invented_ending": not bool(last_text)}
 
 
 def request_info(trace: Trace) -> list[dict[str, Any]]:
@@ -429,3 +429,104 @@ def examples(trace: Trace, *, edits_only: bool = True, scaffold: str | None = No
                           "repaired": {"fix_request": i + 1, "correction": _home((at.get("next") or "")[:300])}}
             good.append(ex)
     return good, skipped
+
+
+_BOILERPLATE = re.compile(
+    r"<(runtime_info|pull_request_linking|system-reminder)\b[^>]*>.*?</\1>", re.DOTALL)
+
+
+def clean_prompt(text: str) -> str:
+    return _BOILERPLATE.sub("", text).strip()
+
+
+
+def request_tag(prompt: str, steps: list[Step]) -> str:
+    from . import changes_files
+
+    tools = [t for step in steps for t in step.tools if not BOOKKEEPING.match(t.name)]
+    edits = [i for i, t in enumerate(tools) if changes_files(t)]
+    if edits and any(t.kind == "shell" and t.exit_code == 0 and
+                     re.search(r"pytest|npm test|cargo test|go test|ruff|mypy", str(t.args.get("command", "")))
+                     for t in tools[edits[-1] + 1:]):
+        return "fix"
+    if not edits and re.search(r"monitor|keep checking|watch|progress|status", prompt, re.I):
+        return "monitor"
+    return "investigate" if tools else "chat"
+
+
+def session_examples(trace: Trace, scaffold: str | None = None) -> list[Example]:
+    """Replay consecutive supported requests, without manufacturing an ending.
+
+    Unsupported requests are hard boundaries: subsequent work must not train against a history
+    with missing actions. Request offsets are exclusive and include the user's message.
+    """
+    from ..scaffolds import get
+    from . import changes_files
+
+    sc = get(scaffold) if scaffold else get()
+    root = work_root(trace) or trace.cwd
+    info = request_info(trace)
+    rows: list[Example] = []
+    messages: list[dict[str, Any]] = []
+    spans: list[dict[str, Any]] = []
+
+    def flush() -> None:
+        nonlocal messages, spans
+        if any(m.get("role") == "assistant" for m in messages):
+            rows.append({"messages": [{"role": "system", "content": sc.system()}, *messages],
+                         "tools": sc.tools, "scaffold": sc.name,
+                         "meta": {"kind": "session", "trace": trace.trace_id, "agent": trace.agent,
+                                  "repo": root or "", "edits": any(r["edits"] for r in spans),
+                                  "requests": spans}})
+        messages, spans = [], []
+
+    for i, (prompt, steps) in enumerate(requests(trace)):
+        prompt = clean_prompt(prompt)
+        if not prompt:
+            flush()
+            continue
+        part = [sc.user(_home(prompt))]
+        pending: list[str] = []
+        try:
+            for step in steps:
+                text = step.text.strip()
+                # Cursor may log a vendor's reasoning summary as an ordinary message.
+                if trace.agent == "cursor" and re.match(r"^\*\*[^*]+\*\*\s+I['’]m (?:focused|thinking)", text):
+                    text = ""
+                if text:
+                    pending.append(_home(text))
+                calls, results = [], []
+                for tool in step.tools:
+                    if BOOKKEEPING.match(tool.name):
+                        continue
+                    for name, args, result in translate(tool, root):
+                        kind, cargs, output, code = _canonical(name, args, result)
+                        name, args = sc.call(kind, cargs)
+                        cid = f"request_{i}_call_{len(part)}_{len(calls)}"
+                        calls.append({"id": cid, "type": "function", "function": {
+                            "name": name, "arguments": sc.arguments(args)}})
+                        results.append({"role": "tool", "tool_call_id": cid,
+                                        "content": sc.result(kind, args, output, code)})
+                if calls:
+                    part.append({"role": "assistant", "content": "\n\n".join(pending), "tool_calls": calls})
+                    part.extend(results)
+                    pending = []
+            if pending:
+                part.append({"role": "assistant", "content": "\n\n".join(pending)})
+        except Skip:
+            flush()
+            continue
+        tools = [t for step in steps for t in step.tools if not BOOKKEEPING.match(t.name)]
+        empty = bool(tools) and all(not (t.output or "").strip() or (t.output or "").strip() == "(no output)"
+                                    for t in tools)
+        if empty:
+            for m in part:
+                if m["role"] == "assistant":
+                    m["train"] = False
+        start = len(messages) + 1
+        messages.extend(part)
+        spans.append({"request": i, "key": f"{trace.trace_id}:{i}", "start": start,
+                      "end": len(messages) + 1, "at": info[i].get("at", "") if i < len(info) else "",
+                      "edits": any(changes_files(t) for t in tools), "tag": request_tag(prompt, steps)})
+    flush()
+    return rows

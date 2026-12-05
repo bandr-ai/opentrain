@@ -141,6 +141,13 @@ def finished(t: Trace) -> Trace:
         return text.replace(root + "/", "").replace(root, ".") if root else text
 
     for s in t.steps:
+        finishes = [u for u in s.tools if u.args.get("finish")]
+        if finishes:
+            summary = next((u.args.get("summary") or u.args.get("message") for u in finishes
+                            if u.args.get("summary") or u.args.get("message")), None)
+            s.text = str(summary) if summary else ""
+        elif not s.tools and re.search(r"(?:now |let.s )?(?:submit|finish)\s*:?$", s.text.strip(), re.I):
+            s.text = ""
         s.tools = [u for u in s.tools if not u.args.get("finish")]
         for u in s.tools:
             if u.kind == "read" and (u.output or "").lstrip().startswith("Here's the files and directories"):

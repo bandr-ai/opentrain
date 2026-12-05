@@ -294,7 +294,7 @@ def hf_supervised_tokens(tokenizer: Any, messages: list[dict[str, Any]],
     full = tokenizer.apply_chat_template(messages, tokenize=False, **kw)
     spans = []
     for i, m in enumerate(messages):
-        if m.get("role") != "assistant":
+        if m.get("role") != "assistant" or not m.get("train", True):
             continue
         before = tokenizer.apply_chat_template(messages[:i], tokenize=False, add_generation_prompt=True, **kw)
         through = tokenizer.apply_chat_template(messages[: i + 1], tokenize=False, **kw)

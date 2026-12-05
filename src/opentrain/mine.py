@@ -446,9 +446,11 @@ def mine(verdict: YieldVerdict, out_dir: Path, test_command: str | None = None, 
         command, source = test_command, "judge"
     else:
         command, source = (test_command, "narrowed") if test_command else _command(verdict, test_files)
+    from .data.interfaces import required_interfaces
+
     task = Task(
         task_id=task_id(verdict),
-        instruction=_instruction(s)[0],
+        instruction=_instruction(s)[0] + required_interfaces(rs.root, rs.base_commit, rs.reference_commit, test_files),
         repo=rs.root,
         base_commit=rs.base_commit,
         reference_commit=rs.reference_commit,
@@ -493,7 +495,7 @@ def mine(verdict: YieldVerdict, out_dir: Path, test_command: str | None = None, 
     (folder / "solution" / "solve.sh").write_text(_SOLVE_SH)
     for sh in (folder / "tests" / "test.sh", folder / "solution" / "solve.sh"):
         sh.chmod(0o755)
-    meta = {"test_command_source": source, "instruction_source": _instruction(s)[1],
+    meta = {"test_command_source": source, "instruction_source": "commit message" if s.agent == "git" else _instruction(s)[1],
             "session_path": s.path, "agent": s.agent, "verifier": "judge" if source == "judge" else "tests",
             **({"checks": list(checks)} if checks else {}),
             "yield": "verified" if verdict.verified else f"repairable ({verdict.skip})"}

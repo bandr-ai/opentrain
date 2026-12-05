@@ -52,7 +52,12 @@ def attempt_task(task: Task, runner: AgentRunner, *, timeout: float = 900, test_
             return att
         if stage:
             stage("verification-start")
-        att.passed = ws_mod.run_tests(task, ws, test_timeout).passed
+        verdict = ws_mod.run_tests(task, ws, test_timeout)
+        att.passed = verdict.passed
+        from .data.behavior import pytest_credit
+
+        att.settings["partial_credit"] = pytest_credit(verdict.output)
+        att.settings["verifier_output"] = verdict.output
     return att
 
 
@@ -227,7 +232,7 @@ def sample_harbor(tasks: list[Task], endpoint: Any, n: int, state: Path, *, wher
     work.mkdir(parents=True, exist_ok=True)
     res = harbor.run(folders, agent="pi", env=where, work=work, model=endpoint.model,
                      base_url=container_url(endpoint.base_url, where), api_key_env=key_env, attempts=n,
-                     concurrent=concurrent)
+                     concurrent=concurrent, agent_kwargs=harbor.model_context(state, endpoint.model))
     out: list[Attempt] = []
     for tr in res.trials:
         ex = tr.example("pi")

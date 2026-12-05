@@ -21,7 +21,6 @@ from typing import Any
 
 from . import JobStore, missing_modules, spec_from_dict, worker_main
 from .tinker import (
-    datum_parts,
     hf_messages,
     hf_supervised_tokens,
     read_examples,
@@ -82,6 +81,7 @@ def _conversation(row: dict[str, Any], renderer: Any, renderers: Any) -> list[di
             msg["tool_call_id"] = m.get("tool_call_id", "")
             if m.get("tool_call_id") in names:
                 msg["name"] = names[m["tool_call_id"]]
+        msg["trainable"] = m.get("train", True)
         conv.append(msg)
     return conv
 
@@ -106,7 +106,7 @@ def _cookbook_datums(rows: list[dict[str, Any]], tokenizer: Any, spec, log) -> l
     family = spec.base_model.split(":")[0]  # Inkling-2-Mini:peft:65536:free renders as Inkling-2-Mini
     name = renderer_name(spec, family)
     renderer = renderers.get_renderer(name, tokenizer, model_name=family)
-    whole, last = renderers.TrainOnWhat.ALL_ASSISTANT_MESSAGES, renderers.TrainOnWhat.LAST_ASSISTANT_MESSAGE
+    whole, last = renderers.TrainOnWhat.CUSTOMIZED, renderers.TrainOnWhat.LAST_ASSISTANT_MESSAGE
     extends = getattr(renderer, "has_extension_property", True)
     out: list[Any] = []
     once = per_turn = 0
@@ -117,20 +117,27 @@ def _cookbook_datums(rows: list[dict[str, Any]], tokenizer: Any, spec, log) -> l
     quiet = logging.getLogger("tinker_cookbook.renderers.base")
     level, quiet.level = quiet.level, logging.ERROR
     try:
-        for row in rows:
+        from ..data.windows import split_windows
+
+        def count(row):
             conv = _conversation(row, renderer, renderers)
-            turns = [i for i, m in enumerate(conv) if m["role"] == "assistant"]
+            return len(_ids(conversation_to_datum(conv, renderer, max_length=None, train_on_what=whole))) + 1
+
+        windows = [w for row in rows for w in split_windows(row, spec.max_tokens, count)]
+        for row in windows:
+            conv = _conversation(row, renderer, renderers)
+            turns = [i for i, m in enumerate(conv) if m["role"] == "assistant" and m.get("trainable", True)]
             if not extends and len(turns) > 1:
                 full = _ids(conversation_to_datum(conv, renderer, max_length=None, train_on_what=whole))
                 parts = [_ids(conversation_to_datum(conv[:i + 1], renderer, max_length=None, train_on_what=last))
                          for i in turns]
                 if not all(full[:len(p)] == p for p in parts):
                     # each example ends at the turn it trains, rendered as the model saw it when it wrote that turn
-                    out += [conversation_to_datum(conv[:i + 1], renderer, max_length=spec.max_tokens,
-                                                  train_on_what=last) for i in turns]
+                    out += [conversation_to_datum(conv[:i + 1], renderer, max_length=None,
+                                                  train_on_what=last, reduction="none") for i in turns]
                     per_turn += 1
                     continue
-            out.append(conversation_to_datum(conv, renderer, max_length=spec.max_tokens, train_on_what=whole))
+            out.append(conversation_to_datum(conv, renderer, max_length=None, train_on_what=whole, reduction="none"))
             once += 1
     finally:
         quiet.setLevel(level)
@@ -172,13 +179,29 @@ def _tml_datums(rows: list[dict[str, Any]], tokenizer: Any, spec, log) -> list[A
     family = spec.base_model.split(":")[0].split("/")[-1]
     renderer = renderers.Inkling2() if family.startswith("Inkling-2") else renderers.Inkling()
     log(f"renderer {type(renderer).__name__} (tml-renderers)")
+    from ..data.windows import split_windows
+
+    def render(row):
+        msgs = chat.MessageList.from_openai_chat_dicts(row["messages"], tools=row.get("tools") or None)
+        offset = 1 if row.get("tools") else 0
+        masked = {i + offset for i, m in enumerate(row["messages"]) if not m.get("train", True)}
+        converted = list(msgs.messages)
+        for message in converted:
+            if message.message_metadata.product_metadata.turn_id in masked:
+                metadata = message.message_metadata
+                metadata.training_metadata = chat.TrainingMetadata(weight=0.0, is_synthetic=False)
+                message.message_metadata = metadata
+        return [training_example_to_tinker_model_input_and_weights(ex) for ex in renderer.render_for_sft(chat.MessageList(converted))]
+
     out = []
     for row in rows:
-        msgs = chat.OpenAIMessage.from_openai_chat_dicts(row["messages"], tools=row.get("tools") or None)
-        for ex in renderer.render_for_sft(msgs):
-            model_input, weights = training_example_to_tinker_model_input_and_weights(ex)
-            out.append(datum_from_model_input_weights(model_input, torch.tensor(weights),
-                                                      max_length=spec.max_tokens, reduction="mean"))
+        for window in split_windows(row, spec.max_tokens, lambda r: max(
+                (mi.length for mi, _ in render(r)), default=0)):
+            for model_input, weights in render(window):
+                if any(weights):
+                    out.append(datum_from_model_input_weights(model_input, torch.tensor(weights),
+                                                              max_length=None, reduction="none"))
+    log(f"{len(rows)} conversations -> {len(out)} windows; no truncation; token-weighted loss")
     return out
 
 
@@ -187,14 +210,36 @@ def _hf_datums(rows: list[dict[str, Any]], tokenizer: Any, spec, log) -> list[An
     import tinker
 
     log("renderer: HF tokenizer chat template (tinker-cookbook not installed)")
+    from ..data.windows import split_windows
+
+    def render(row):
+        return hf_supervised_tokens(tokenizer, hf_messages(row["messages"]), row.get("tools"))
+
     out = []
     for row in rows:
-        msgs = hf_messages(row["messages"])
-        tokens, weights = hf_supervised_tokens(tokenizer, msgs, row.get("tools"))
-        inp, target, w = datum_parts(tokens, weights, spec.max_tokens)
-        out.append(tinker.Datum(model_input=tinker.ModelInput.from_ints(inp),
-                                loss_fn_inputs={"target_tokens": target, "weights": w}))
+        for window in split_windows(row, spec.max_tokens, lambda r: len(render(r)[0])):
+            tokens, weights = render(window)
+            if not any(weights[1:]):
+                continue
+            out.append(tinker.Datum(model_input=tinker.ModelInput.from_ints(tokens[:-1]),
+                                    loss_fn_inputs={"target_tokens": tokens[1:], "weights": weights[1:]}))
     return out
+
+
+
+def normalize_batch(batch):
+    """Normalize once across all supervised tokens, so short rows do not get extra weight."""
+    import tinker
+
+    def weights(d):
+        w = d.loss_fn_inputs["weights"]
+        return list(getattr(w, "data", w))
+
+    total = sum(sum(weights(d)) for d in batch)
+    if total <= 0:
+        raise ValueError("batch has no supervised tokens")
+    return [tinker.Datum(model_input=d.model_input, loss_fn_inputs={
+        **d.loss_fn_inputs, "weights": [float(w) / total for w in weights(d)]}) for d in batch]
 
 
 def lora_layers(extra: dict[str, Any]) -> dict[str, bool]:
@@ -303,13 +348,19 @@ def run_sft(store: JobStore, job: dict[str, Any]) -> None:
     if point:
         saves.cadence.mark(start)
         log(f"resuming from the save at step {start}: those steps are not trained again")
-    rows = read_examples(spec.data)
+    from ..data.diagnostics import validation_split
+
+    rows, validation = validation_split(read_examples(spec.data),
+                                        float(spec.extra.get("validation_fraction", .05)),
+                                        int(spec.extra.get("seed", 0)))
     if tml_model(spec.base_model):  # Tinker has no tokenizer for these: get_tokenizer() raises
         tokenizer, build = None, _tml_datums
     else:
         tokenizer = training.get_tokenizer()
         build = _hf_datums if missing_modules("tinker_cookbook") else _cookbook_datums
     datums = build(rows, tokenizer, spec, log)
+    validation_datums = build(validation, tokenizer, spec, log) if validation else []
+    log(f"validation: {len(validation)} conversations, {len(validation_datums)} windows; split before windowing")
     def trains(d) -> bool:
         w = d.loss_fn_inputs["weights"]
         return any(float(x) for x in getattr(w, "data", w))
@@ -327,6 +378,7 @@ def run_sft(store: JobStore, job: dict[str, Any]) -> None:
     steps_per_epoch = math.ceil(len(datums) / spec.batch_size)
     total = steps_per_epoch * spec.epochs
     tokens_done, step = 0, 0
+    recent_losses = []
     for epoch in range(spec.epochs):
         order = list(datums)
         rng.shuffle(order)
@@ -341,6 +393,7 @@ def run_sft(store: JobStore, job: dict[str, Any]) -> None:
                              detail=f"cancelled at step {step}/{total}; ~${cost} accrued (estimate)")
                 return
             batch = order[b * spec.batch_size:(b + 1) * spec.batch_size]
+            batch = normalize_batch(batch)
             fwd = training.forward_backward(batch, "cross_entropy")
             opt = training.optim_step(tinker.AdamParams(learning_rate=spec.learning_rate))
             result = fwd.result()
@@ -349,9 +402,25 @@ def run_sft(store: JobStore, job: dict[str, Any]) -> None:
             tokens_done += sum(d.model_input.length for d in batch)
             cost = round(tokens_done * price / 1e6, 4)
             loss = result.metrics.get("loss:sum")
+            if loss is not None:
+                recent_losses.append(float(loss))
+                recent_losses = recent_losses[-20:]
+            smoothed = sum(recent_losses) / len(recent_losses) if recent_losses else None
+            every = max(1, int(spec.extra.get("validation_every", 20)))
+            if validation_datums and (step % every == 0 or step == total):
+                losses = []
+                counts = []
+                for v in range(0, len(validation_datums), spec.batch_size):
+                    vb = validation_datums[v:v + spec.batch_size]
+                    counts.append(sum(sum(d.loss_fn_inputs["weights"].data) for d in vb))
+                    vr = training.forward(normalize_batch(vb), "cross_entropy").result()
+                    losses.append(float(vr.metrics["loss:sum"]))
+                val_loss = sum(a * b for a, b in zip(losses, counts)) / sum(counts)
+                log(f"validation step {step}: per-token loss={val_loss}")
+                store.update(jid, validation_loss=val_loss)
             log(f"epoch {epoch + 1} step {step}/{total} loss:sum={loss} tokens={tokens_done} ~${cost}")
             store.update(jid, progress=round(step / total, 4), cost_usd=cost, tokens=tokens_done,
-                         loss=loss, detail=f"step {step}/{total}; ~${cost} from {tokens_done} tokens "
+                         loss=smoothed, detail=f"step {step}/{total}; ~${cost} from {tokens_done} tokens "
                                            f"x ${price}/Mtok (estimate; Tinker billing is authoritative)")
             if step < total:
                 saves.maybe(step)

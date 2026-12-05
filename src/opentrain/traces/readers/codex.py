@@ -554,16 +554,21 @@ def read(loc: str) -> Trace | None:
     unexited: list[ToolUse] = []
     model: str | None = None
     agent_step: Step | None = None
+    # A Codex turn is many model calls: text and tool calls, their results, then the next call. Once a
+    # result has come back, whatever the model writes next is a new step, so each step is one model
+    # call that saw the results before it. Calls made together before any result (parallel) share one.
+    answered = False
 
     def agent(at) -> Step:
-        nonlocal agent_step
-        if agent_step is None:
+        nonlocal agent_step, answered
+        if agent_step is None or answered:
             agent_step = Step("agent", at=at, model=model)
             trace.steps.append(agent_step)
+            answered = False
         return agent_step
 
     def add_user(text: str, at, system: bool, split: bool = True) -> None:
-        nonlocal agent_step
+        nonlocal agent_step, answered
         instructions, rest = split_instructions(text) if split else ("", text)
         if instructions:
             add_user(instructions, at, True, split=False)
@@ -578,7 +583,7 @@ def read(loc: str) -> Trace | None:
             if s.source == source and s.text.strip() == text.strip():
                 return
         trace.steps.append(Step(source, text, at=at))
-        agent_step = None
+        agent_step, answered = None, False
 
     for at, kind, p in items:
         if kind == "session_meta":
@@ -670,6 +675,8 @@ def read(loc: str) -> Trace | None:
             tools = pending.pop(str(p.get("call_id") or ""), None)
             if tools:
                 _apply_output(tools, p.get("output"), at)
+                if agent_step is not None and any(t in agent_step.tools for t in tools):
+                    answered = True
                 for t in tools:
                     if t.exit_code is not None and t in unexited:
                         unexited.remove(t)

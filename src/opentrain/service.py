@@ -233,7 +233,7 @@ class RunService:
         """``traces``: "auto" (imported trace examples scoring at or above the recipe's ``traces.min_score``,
         default 0.5, best first), "all" (every one, whatever its score), "themes" (only requests a chosen theme
         points at), or "none". Teacher passes on training tasks always come first."""
-        from .core.tools.coding import public_examples, trace_examples
+        from .core.tools.coding import public_examples, session_training_examples
         from .data.sft import build_sft
         from .data_recipe import DataRecipe
         from .sample import load_attempts, shortest_per_model
@@ -244,9 +244,10 @@ class RunService:
             raise ToolError(str(exc)) from None
         chosen = shortest_per_model(load_attempts(self.state, task_ids))
         floor = 0.0 if traces == "all" else dr.traces.get("min_score")
-        extra, dropped = ([], {}) if traces == "none" else trace_examples(
-            self.state, themes_only=traces == "themes", min_score=floor, top=dr.traces.get("top"))
-        public = [] if traces == "none" else public_examples(self.state)
+        extra, dropped = ([], {}) if traces == "none" else session_training_examples(
+            self.state, themes_only=traces == "themes", min_score=floor, top=dr.traces.get("top"),
+            max_chat_fraction=dr.traces.get("max_chat_fraction"))
+        public = public_examples(self.state) if traces != "none" and (dr.mix or {}).get("public", 0) > 0 else []
         for ex in extra:
             ex.setdefault("meta", {})["source"] = "traces"
         public = [{**ex, "meta": {"source": "public"}} for ex in public]
@@ -257,7 +258,7 @@ class RunService:
 
         m = build_sft(chosen, self.state, training_set(self.state, self.run.run_id)[0], run=self.run, extra=extra,
                       recipe=dr)
-        out = {k: m[k] for k in ("file", "examples", "sha256", "skipped")}
+        out = {k: m[k] for k in ("file", "examples", "sha256", "skipped", "diagnostics")}
         out["recipe_hash"], out["recipe_steps"], out["sources"] = m["recipe_hash"], m["recipe_steps"], m["sources"]
         # Count what is in the file, after the recipe's filters and dedup, by where each row came from.
         kept = m.get("sources") or {}
@@ -473,7 +474,10 @@ class RunService:
         try:
             runner = specialist_runner(reg.get(version))
             with self._serving(runner, f"serving {version} for its held-out score"):
-                scores = ev.request(runner, f"opentrain/{version}", self.run)
+                baseline = ev.scores_for(f"base:{self.tf.base_model}")
+                if baseline is None:
+                    raise ToolError("score base first so the five-task behavior check can compare the same tasks")
+                scores = ev.request(runner, f"opentrain/{version}", self.run, behavior_baseline=baseline)
         except (EvalCapReached, EvalBroken) as exc:
             raise ToolError(str(exc)) from None
         ev.save_scores(version, scores)
@@ -481,8 +485,7 @@ class RunService:
 
     def t_eval_request(self, version: str) -> Any:
         scores = self._scores(version)
-        return {**summarise(scores), "per_task": [{"task_id": s.task_id, "passed": s.passed, "graded": s.graded, "seconds": s.seconds}
-                                                  for s in scores]}
+        return {**summarise(scores), "per_task": [asdict(s) for s in scores]}
 
     def t_version_propose(self, version: str) -> Any:
         from .certify import lint

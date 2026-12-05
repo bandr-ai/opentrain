@@ -167,7 +167,7 @@ def test_pi_attempts_are_saved_and_train_in_pis_format(tmp_path, monkeypatch):
     assert why is None and ex["scaffold"] == "pi" and ex["messages"][1]["content"][0]["text"] == "fix it"
 
 
-def test_sealed_scoring_in_containers_keeps_numbers_and_deletes_transcripts(tmp_path, monkeypatch):
+def test_sealed_scoring_in_containers_keeps_numbers_and_private_transcripts(tmp_path, monkeypatch):
     from opentrain.evaluator import Evaluator
     from opentrain.plugs import Endpoint
     from opentrain.tasks import Controls, HeldoutStore
@@ -187,6 +187,7 @@ def test_sealed_scoring_in_containers_keeps_numbers_and_deletes_transcripts(tmp_
         return harbor.Run(trials=[harbor.Trial("t1", 1.0, 7.5, tokens_in=3, tokens_out=2)])
 
     monkeypatch.setattr(harbor, "run", fake_run)
+    monkeypatch.setattr(harbor, "prove", lambda folders, **kw: {f.name: harbor.Proof(True, False) for f in folders})
 
     class Runner:
         name = "base"
@@ -194,7 +195,8 @@ def test_sealed_scoring_in_containers_keeps_numbers_and_deletes_transcripts(tmp_
 
     scores = Evaluator(state, 4, where="docker")._score_all(Runner())
     assert [(s.task_id, s.passed, s.seconds, s.tokens) for s in scores] == [("t1", True, 7.5, 5)]
-    assert seen["work"].parent == HeldoutStore(state).root and not seen["work"].exists()
+    assert seen["work"].parent == HeldoutStore(state).root and seen["work"].exists()
+    assert seen["work"].stat().st_mode & 0o077 == 0
 
 
 def test_a_trial_the_endpoint_or_box_failed_is_ungraded_never_a_zero():
@@ -247,6 +249,7 @@ def test_sealed_scoring_leaves_out_tasks_the_endpoint_refused(tmp_path, monkeypa
                                   harbor.Trial("t3", 0.0, 1.0, error="HTTP 403", error_type="ApiError")])
 
     monkeypatch.setattr(harbor, "run", fake_run)
+    monkeypatch.setattr(harbor, "prove", lambda folders, **kw: {f.name: harbor.Proof(True, False) for f in folders})
 
     class Runner:
         name = "base"

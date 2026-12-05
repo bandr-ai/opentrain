@@ -58,7 +58,7 @@ Ask only what to connect when none is.
 
 `recipe_set` both recipes, with the idea under test:
 - **data**: their sessions that ended well, verified passes, generated tasks' passes, the chosen
-  themes; a public share (`coding_data_import`) when their own passes number under a few hundred;
+  themes; a public share (`coding_data_import`) only if the person explicitly agrees, with source names and shares shown;
   what is left out (sealed tasks' sessions, sessions that did not end well, loops) and why.
 - **training**: rung 1 then rung 2 of the ladder (SFT, then a keep-what-passes round); the student;
   rank 32, lr 1e-4, 2 epochs unless the data says otherwise (references/recipes.md), and why.
@@ -82,7 +82,7 @@ After they approve, run every step without asking again. A fixed re-run joins th
   with real edits is fine for an untrained base.
 - **Base score**: `eval_request` `version` "base". Pass rate with its interval, minutes and dollars per
   task, next to the history reference. If the base is already good enough, say so and stop.
-- **SFT**: `data_build` (it says what each filter dropped), `job_start`. Check the first log lines
+- **SFT**: `data_build` (review diagnostics, source shares and example renders), `job_start`. Check the first log lines
   (`job_status`): the example count and settings you meant. One line when it ends: steps, loss, cost.
 - **Keep-what-passes**: `sample_run` with `teacher` the SFT version (v1), n 4, on training tasks;
   `data_build` keeps the shortest pass per task; `job_start`. Call it "a reinforcement round (keep what

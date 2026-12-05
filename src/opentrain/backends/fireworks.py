@@ -70,6 +70,8 @@ def refuse_tool_calls(spec: TrainSpec) -> None:
         if not line.strip():
             continue
         row = json.loads(line)
+        if any(not m.get("train", True) for m in row.get("messages", [])):
+            raise ValueError("masked session training requires trainer tinker")
         if row.get("tools") or any(m.get("tool_calls") for m in row.get("messages") or []):
             raise ValueError("trainer fireworks cannot train coding agents yet (its snapshots are sampled without "
                              "tools, so the result could not be scored); use trainer modal, runpod or tinker")

@@ -110,8 +110,8 @@ def detect(repo: str | Path, commit: str, test_command: str | None = None) -> To
         if pre + "uv.lock" in files:
             sync = f"UV_PROJECT_ENVIRONMENT={venv} uv sync"
             return Toolchain("python", "uv", f"python:{ver}-slim-bookworm", py,
-                             [at(f"{sync} --frozen --no-install-project || {sync} --no-install-project")],
-                             [at(f"{sync} --frozen || {sync}"), f"{pip} pytest"], subdir=sub)
+                             [at(f"{sync} --frozen --no-install-project")],
+                             [at(f"{sync} --frozen"), f"{pip} pytest"], subdir=sub)
         reqs = [f for f in py if f.rsplit("/", 1)[-1].startswith("requirements")]
         deps = [f"uv venv {venv} --python {ver} -q"] + [f"{pip} -r {APP}/{r} || true" for r in reqs]
         proj = []
