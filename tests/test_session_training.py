@@ -60,6 +60,37 @@ def test_windows_keep_every_action_once_with_atomic_results():
         split_windows({'messages': messages}, 3, lambda r: len(r['messages']))
 
 
+def test_an_oversized_turn_is_left_out_whole_and_reported_not_fatal():
+    """One turn too long for any window (a whole file written in one call) is skipped with its results and
+    reported; every other turn still trains, in order, and nothing is cut short."""
+    messages = [{'role': 'system', 'content': 's'}, {'role': 'user', 'content': 'request'}]
+    for i in range(4):
+        body = 'x' * (50 if i == 2 else 1)
+        messages += [{'role': 'assistant', 'content': f'{i}{body}', 'tool_calls': [{'id': str(i)}]},
+                     {'role': 'tool', 'tool_call_id': str(i), 'content': 'ok'}]
+
+    def count(row):
+        return sum(len(str(m.get('content'))) for m in row['messages'])
+
+    skipped = []
+    windows = split_windows({'messages': messages, 'meta': {'trace': 't'}}, 30, count, skipped)
+    kept = [m['content'] for w in windows for m in w['messages'] if m['role'] == 'assistant']
+    assert kept == ['0x', '1x', '3x']
+    assert [s['trace'] for s in skipped] == ['t'] and skipped[0]['tokens'] > 30
+    assert all(count(w) <= 30 for w in windows)
+
+
+def test_inkling_trains_at_its_context_by_default():
+    from opentrain.service import training_token_cap
+
+    inkling = 'thinkingmachines/Inkling-2-Mini:peft:65536:free'
+    assert training_token_cap(inkling, 'tinker') == 65536
+    assert training_token_cap(inkling, 'tinker', 32768) == 32768
+    with pytest.raises(ValueError, match='context limit'):
+        training_token_cap(inkling, 'tinker', 70000)
+    assert training_token_cap('Qwen/Qwen3-8B', 'modal') == 16384
+
+
 def test_session_validation_split_never_leaks_parts():
     from opentrain.data.diagnostics import validation_split
 

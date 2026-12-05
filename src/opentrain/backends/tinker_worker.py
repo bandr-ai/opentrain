@@ -123,7 +123,9 @@ def _cookbook_datums(rows: list[dict[str, Any]], tokenizer: Any, spec, log) -> l
             conv = _conversation(row, renderer, renderers)
             return len(_ids(conversation_to_datum(conv, renderer, max_length=None, train_on_what=whole))) + 1
 
-        windows = [w for row in rows for w in split_windows(row, spec.max_tokens, count)]
+        too_big: list[dict[str, Any]] = []
+        windows = [w for row in rows for w in split_windows(row, spec.max_tokens, count, too_big)]
+        _report_too_big(too_big, spec.max_tokens, log)
         for row in windows:
             conv = _conversation(row, renderer, renderers)
             turns = [i for i, m in enumerate(conv) if m["role"] == "assistant" and m.get("trainable", True)]
@@ -194,15 +196,29 @@ def _tml_datums(rows: list[dict[str, Any]], tokenizer: Any, spec, log) -> list[A
         return [training_example_to_tinker_model_input_and_weights(ex) for ex in renderer.render_for_sft(chat.MessageList(converted))]
 
     out = []
+    too_big: list[dict[str, Any]] = []
     for row in rows:
         for window in split_windows(row, spec.max_tokens, lambda r: max(
-                (mi.length for mi, _ in render(r)), default=0)):
+                (mi.length for mi, _ in render(r)), default=0), too_big):
             for model_input, weights in render(window):
                 if any(weights):
                     out.append(datum_from_model_input_weights(model_input, torch.tensor(weights),
                                                               max_length=None, reduction="none"))
+    _report_too_big(too_big, spec.max_tokens, log)
     log(f"{len(rows)} conversations -> {len(out)} windows; no truncation; token-weighted loss")
     return out
+
+
+
+def _report_too_big(too_big: list[dict[str, Any]], max_tokens: int, log) -> None:
+    """Say which single turns were left out because even alone they exceed the window: a turn is never cut
+    short, and one oversized turn no longer fails the whole run."""
+    if not too_big:
+        return
+    biggest = max(t["tokens"] for t in too_big)
+    log(f"left out {len(too_big)} turn(s) too long for any {max_tokens}-token window, each with its results "
+        f"(largest {biggest} tokens, in {len({t['trace'] for t in too_big})} session(s)); nothing was truncated. "
+        "Raise max_tokens to train them.")
 
 
 def _hf_datums(rows: list[dict[str, Any]], tokenizer: Any, spec, log) -> list[Any]:
@@ -216,13 +232,15 @@ def _hf_datums(rows: list[dict[str, Any]], tokenizer: Any, spec, log) -> list[An
         return hf_supervised_tokens(tokenizer, hf_messages(row["messages"]), row.get("tools"))
 
     out = []
+    too_big: list[dict[str, Any]] = []
     for row in rows:
-        for window in split_windows(row, spec.max_tokens, lambda r: len(render(r)[0])):
+        for window in split_windows(row, spec.max_tokens, lambda r: len(render(r)[0]), too_big):
             tokens, weights = render(window)
             if not any(weights[1:]):
                 continue
             out.append(tinker.Datum(model_input=tinker.ModelInput.from_ints(tokens[:-1]),
                                     loss_fn_inputs={"target_tokens": tokens[1:], "weights": weights[1:]}))
+    _report_too_big(too_big, spec.max_tokens, log)
     return out
 
 
