@@ -1,7 +1,8 @@
-import { KeyboardEvent, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { KeyboardEvent, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { api } from "../api";
 import { useApp } from "../App";
 import { toastError } from "../ui";
+import { ModelPicker } from "./ModelPicker";
 
 // The box you type into, slash commands, and a way for any page to fill it (starters, buttons).
 
@@ -102,12 +103,6 @@ export function Composer({ onSend, model, setModel, redirect, waiting, onStop, p
     }
   };
 
-  const groups = useMemo(() => {
-    const g: Record<string, typeof models> = {};
-    for (const m of models) if (m.connected || m.ref === model) (g[m.provider_name] ||= []).push(m);
-    return g;
-  }, [models, model]);
-
   return (
     <div style={{ position: "relative" }}>
       {slash.length > 0 && (
@@ -125,14 +120,7 @@ export function Composer({ onSend, model, setModel, redirect, waiting, onStop, p
         <textarea id="composer" ref={ta} value={text} rows={1} placeholder={placeholder}
           onChange={(e) => { setText(e.target.value); setPick(0); }} onKeyDown={onKey} />
         <div className="composer-bar">
-          <select className="select" value={model} onChange={(e) => setModel(e.target.value)} title="The model the agent runs on">
-            <option value="">{defaultModel ? `${defaultModel}` : "default model"}</option>
-            {Object.entries(groups).map(([g, ms]) => (
-              <optgroup key={g} label={g}>
-                {ms.map((m) => <option key={m.ref} value={m.ref}>{m.name}</option>)}
-              </optgroup>
-            ))}
-          </select>
+          <ModelPicker variant="quiet" value={model} onChange={setModel} models={models} fallback={defaultModel} title="The model the agent runs on" />
           <span className="grow" />
           {onStop && <button type="button" className="btn sm ghost" onClick={onStop} title="Stop the current turn">Stop</button>}
           <button type="button" className="btn primary sm" onClick={() => submitText(text)} disabled={!text.trim() || sending}

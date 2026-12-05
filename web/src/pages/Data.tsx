@@ -4,6 +4,7 @@ import { api, DatasetSummary, EvalSummary, Row } from "../api";
 import { go, useApp } from "../App";
 import { ago, Empty, Icon, Modal, pct, toast, toastError, useAsync } from "../ui";
 import { RunEvalModal } from "./Evals";
+import { ModelPicker } from "./ModelPicker";
 
 const NAME_RE = /^[a-z0-9][a-z0-9._-]{0,63}$/;
 
@@ -307,7 +308,7 @@ export function GraderModal({ name, spec, system, description, onClose, onSaved 
   const [sys, setSys] = useState(system);
   const [desc, setDesc] = useState(description);
   const [busy, setBusy] = useState(false);
-  const { models } = useApp();
+  const { models, defaultModel } = useApp();
   const g = GRADERS.find((x) => x.type === s.type) || GRADERS[0];
   useEffect(() => setS(spec || { type: "judge" }), [spec]);
   const save = async () => {
@@ -340,10 +341,7 @@ export function GraderModal({ name, spec, system, description, onClose, onSaved 
               placeholder="Score 10 when the reply solves the customer's problem, follows our refund policy and is under 120 words…" />
           </label>
           <label className="field"><span>Judge model</span>
-            <select className="select" value={s.model || ""} onChange={(e) => setS({ ...s, model: e.target.value })}>
-              <option value="">default engine model</option>
-              {models.filter((m) => m.connected).map((m) => <option key={m.ref} value={m.ref}>{m.name.includes(m.provider_name.split(" (")[0]) ? m.name : `${m.provider_name} · ${m.name}`}</option>)}
-            </select>
+            <ModelPicker value={s.model || ""} onChange={(ref) => setS({ ...s, model: ref })} models={models} fallback={defaultModel} />
           </label>
         </>
       )}

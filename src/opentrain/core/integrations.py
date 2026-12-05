@@ -205,7 +205,7 @@ PURPOSE = {
     "modal": ("compute", "GPUs on your Modal account: serves the model, trains it, scores it."),
     "runpod": ("compute", "GPU pods on your RunPod account, for the same jobs."),
     "tinker": ("compute", "Managed training on Thinking Machines' service."),
-    "fireworks": ("compute", "Managed fine-tuning and serving on Fireworks; also its hosted models."),
+    "fireworks": ("compute", "One API key. Chats run on Fireworks models, and text fine-tunes run on its serverless trainer."),
     "prime": ("compute", "GPUs on Prime Intellect."),
     "anthropic": ("models", "Claude by API key: the agent or a judge, billed per token."),
     "openai": ("models", "OpenAI by API key, billed per token."),

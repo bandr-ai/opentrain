@@ -2,6 +2,7 @@ import { useMemo, useState } from "react";
 import { api, DatasetSummary, EvalRow, EvalSummary, Version } from "../api";
 import { go, useApp } from "../App";
 import { ago, dur, Empty, Modal, money, pct, toast, toastError, useAsync } from "../ui";
+import { ModelPicker } from "./ModelPicker";
 
 export default function Evals({ id }: { id?: string }) {
   return id ? <EvalDetail key={id} id={id} /> : <EvalList />;
@@ -126,16 +127,8 @@ export function RunEvalModal({ dataset, onClose, model: initialModel }: { datase
         {datasets && !datasets.length && <small className="err">Create a dataset first.</small>}
       </label>
       <label className="field"><span>Model</span>
-        <select className="select" value={model} onChange={(e) => setModel(e.target.value)}>
-          <option value="">{defaultModel ? `default (${defaultModel})` : "default"}</option>
-          {versions?.versions?.length ? <optgroup label="Your trained versions">
-            {versions.versions.map((v) => <option key={v.version} value={v.version}>{v.version} · {v.base_model}{v.dataset ? ` · ${v.dataset}` : ""}</option>)}
-          </optgroup> : null}
-          {Object.entries(models.filter((m) => m.connected).reduce<Record<string, typeof models>>((g, m) => ((g[m.provider_name] ||= []).push(m), g), {})).map(([g, ms]) => (
-            <optgroup key={g} label={g}>{ms.map((m) => <option key={m.ref} value={m.ref}>{m.name}</option>)}</optgroup>
-          ))}
-          <option value="__custom">Another model…</option>
-        </select>
+        <ModelPicker value={model} onChange={setModel} models={models} fallback={defaultModel} customLabel="Another model…"
+          extra={versions?.versions?.length ? [{ id: "yours", label: "Yours", options: versions.versions.map((v) => ({ value: v.version, label: `${v.version} · ${v.base_model}${v.dataset ? ` · ${v.dataset}` : ""}` })) }] : []} />
         {model === "__custom" && <input className="input mono" value={custom} onChange={(e) => setCustom(e.target.value)} placeholder="openrouter/qwen/qwen3-8b" style={{ marginTop: 6 }} />}
       </label>
       <div className="grid2">

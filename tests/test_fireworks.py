@@ -10,6 +10,7 @@ import types
 import pytest
 
 from opentrain.backends import JobStore, fireworks, fireworks_worker
+from opentrain.core.llm import parse_ref
 from opentrain.plugs import TrainSpec
 
 ROWS = [
@@ -232,3 +233,22 @@ def test_rl_samples_grades_and_trains_with_importance_sampling(sdk, data, tmp_pa
 def test_opd_is_refused_on_fireworks(data):
     with pytest.raises(ValueError, match="opd runs on: modal, runpod"):
         fireworks.FireworksBackend.estimate(None, TrainSpec(base_model="qwen3p6-35b-a3b", data=data, method="opd"))
+
+
+def test_a_fireworks_key_is_enough_to_run_the_agent(monkeypatch):
+    """The same key the trainer uses also runs chats: tool-calling models, no CLI login."""
+    from opentrain.core import config, providers
+    from opentrain.core.providers import agents
+
+    monkeypatch.setattr(config, "load_global", lambda: {})
+    monkeypatch.setattr(providers, "_credential", lambda pid: ("fw-test-key", "connected") if pid == "fireworks" else (None, ""))
+    monkeypatch.setattr(agents, "AGENTS", {})
+    refs = [m.ref for m in providers.CATALOGUE if m.provider == "fireworks"]
+    assert providers.FIREWORKS_AGENT in refs
+    assert "kimi-k3" in "".join(refs)
+    assert providers.default_model() == providers.FIREWORKS_AGENT
+    provider, model = parse_ref(providers.FIREWORKS_AGENT)
+    assert provider == "fireworks" and model.startswith("accounts/fireworks/models/")
+    got = providers.get(providers.FIREWORKS_AGENT)
+    assert got.id == "fireworks" and got.api_key == "fw-test-key"
+    assert got.base_url == "https://api.fireworks.ai/inference/v1"

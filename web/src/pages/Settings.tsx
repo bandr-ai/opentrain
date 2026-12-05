@@ -1,3 +1,4 @@
+import { ModelPicker } from "./ModelPicker";
 import { applyLettering, lettering, Lettering } from "../sketch";
 import { useEffect, useMemo, useState } from "react";
 import { api } from "../api";
@@ -246,6 +247,7 @@ function Connections() {
         </>}>
           <label className="field"><span>API key</span>
             <input className="input mono" type="password" autoFocus value={key} onChange={(e) => setKey(e.target.value)} onKeyDown={(e) => e.key === "Enter" && key.trim() && connect()} />
+            {connecting.id === "fireworks" && <small>Chats can run on Fireworks models with this key, and text fine-tunes bill to it too. Coding traces, the ones with tool calls, still train on Modal, RunPod, or Tinker.</small>}
             {connecting.env && <small>Or set {connecting.env} where the server runs.{connecting.url && <> <a href={connecting.url} target="_blank" rel="noreferrer">Get a key</a>.</>}</small>}
           </label>
         </Modal>
@@ -267,7 +269,6 @@ function viaText(c: Conn) {
 
 function AgentModel() {
   const { models, defaultModel, reloadModels } = useApp();
-  const groups = Object.entries(models.filter((m) => m.connected).reduce<Record<string, typeof models>>((g, m) => ((g[m.provider_name] ||= []).push(m), g), {}));
   return (
     <section>
       <header className="set-head">
@@ -275,14 +276,11 @@ function AgentModel() {
         <p className="muted">What new chats run on, and the default judge when answers are graded by a model. A chat can pick another in its composer.</p>
       </header>
       <div className="set-row">
-        <div className="set-l"><b>New chats use</b><span>Only connected models are listed; add more under Connections.</span></div>
+        <div className="set-l"><b>New chats use</b><span>Only connected models are listed; add more under Connections. Click a provider to see its models.</span></div>
         <div className="set-r">
-          <select className="select" value={defaultModel} onChange={async (e) => {
-            try { await api.post("/api/model/default", { ref: e.target.value }); reloadModels(); toast("Saved"); } catch (er) { toastError(er); }
-          }}>
-            {!models.some((m) => m.ref === defaultModel) && <option value={defaultModel}>{defaultModel}</option>}
-            {groups.map(([g, ms]) => <optgroup key={g} label={g}>{ms.map((m) => <option key={m.ref} value={m.ref}>{m.name}</option>)}</optgroup>)}
-          </select>
+          <ModelPicker value={defaultModel} models={models} onChange={async (ref) => {
+            try { await api.post("/api/model/default", { ref }); reloadModels(); toast("Saved"); } catch (er) { toastError(er); }
+          }} />
         </div>
       </div>
       <Telemetry />
