@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -148,9 +149,22 @@ def build_sft(chosen: dict[str, Attempt] | list[Attempt], state: Path, out: Path
     rows = [json.dumps(ex, sort_keys=True) for _, ex in labelled]
     out.parent.mkdir(parents=True, exist_ok=True)
     body = "".join(r + "\n" for r in rows)
+    # All session material shown as context matters for evaluation exclusion, including masked work.
+    trace_sources = []
+    for _, ex in labelled:
+        meta = ex.get("meta") or {}
+        if not meta.get("trace"):
+            continue
+        times = [r.get("at") for r in meta.get("requests", [])]
+        times = times or [meta.get("request_at") or meta.get("at")]
+        parsed = [datetime.fromisoformat(at) for at in times if at]
+        latest = (max(at.replace(tzinfo=UTC) if not at.tzinfo else at.astimezone(UTC) for at in parsed)
+                  if parsed and all(times) else None)
+        trace_sources.append({"trace": meta["trace"], "repo": meta.get("repo") or "",
+                              "latest_at": latest.isoformat() if latest else None})
     out.write_text(body)
     manifest = {"format": "openai-chat-tools", "scaffold": target, "file": str(out), "sha256": _sha(body),
-                "examples": len(rows), "diagnostics": diagnostics, "system_prompt_sha256": _sha(get(target).system())[:16], "tasks": included,
+                "examples": len(rows), "trace_sources": trace_sources, "diagnostics": diagnostics, "system_prompt_sha256": _sha(get(target).system())[:16], "tasks": included,
                 "skipped": skipped, "from_traces": converted,
                 **({"recipe": report["recipe"], "recipe_hash": report["recipe_hash"], "recipe_steps": report["steps"],
                     "sources": report["out"]} if report else {})}

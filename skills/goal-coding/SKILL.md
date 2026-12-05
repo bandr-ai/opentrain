@@ -34,6 +34,21 @@ machine). One line: sessions, how many changed code, in how many repos. Its resu
 agent did on this work, from their history**: the frontier reference for every later comparison; call
 it exactly that, never a measured score.
 
+## SFT does not depend on task mining
+
+For SFT on the person's recorded sessions, examples come directly from `traces_import` and
+`data_build`. No model-generated task attempts or mined tasks are required to train. Do not make
+all task mining, bug generation or container proving prerequisites for standalone SFT.
+
+If before/after task evaluation is requested, freeze its sealed split and exclude its source sessions
+before building the training data. After that boundary is fixed, train while remaining environment
+proving and base scoring run. If they request SFT without waiting for an eval set, explain that later
+evaluation must use genuinely unseen work; do not later mine evaluation tasks from the trained sessions.
+
+Publish a sketch-style Live overview at the start, then update it while these jobs run. Import and
+mining status belong on that page even before a paid approval plan can be estimated. Follow
+`excalidraw-diagram` and `artifact/design`. An overview never authorizes training.
+
 ## 2. Tasks: real ones to seal, generated ones for volume (free, local)
 
 - `tasks_from_history` and `tasks_mine` (`include_repairable` true), as jobs, one after the other. The
@@ -64,6 +79,14 @@ Ask only what to connect when none is.
   rank 32, lr 1e-4, 2 epochs unless the data says otherwise (references/recipes.md), and why.
 
 ## 4. One plan, one go-ahead
+
+Match the requested scope. When they ask for SFT only, build data directly from imported sessions
+(`data_build` with `task_ids: []` for traces only), estimate it and propose the SFT training step.
+Do not require a task smoke test, mining, generated bugs, RFT or RL before that step. Add evaluation
+only when requested and there is an uncontaminated sealed set. A mining job does not block a
+separately approved SFT job; the server tracks and snapshots both independently.
+
+For the full base → SFT → RFT → evaluation loop, use the plan below:
 
 `plan_set`, one step per paid or long job with its estimate (`train_estimate`), in order:
 1. `sample_base` "Smoke test: base on 3 tasks" (cents: the model serves, boxes build, tests grade),

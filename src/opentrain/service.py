@@ -230,6 +230,13 @@ class RunService:
 
     def t_data_build(self, task_ids: list[str] | None = None, traces: str = "auto",
                      recipe: dict[str, Any] | None = None) -> Any:
+        """Build trace SFT data independently; serialize only the data/split boundary with miners."""
+        from .tasks import store_lock
+
+        with store_lock(self.state):
+            return self._data_build(task_ids, traces, recipe)
+
+    def _data_build(self, task_ids: list[str] | None, traces: str, recipe: dict[str, Any] | None) -> Any:
         """``traces``: "auto" (imported trace examples scoring at or above the recipe's ``traces.min_score``,
         default 0.5, best first), "all" (every one, whatever its score), "themes" (only requests a chosen theme
         points at), or "none". Teacher passes on training tasks always come first."""
@@ -272,6 +279,14 @@ class RunService:
                        learning_rate: float | None = None, method: str | None = None,
                        extra: dict[str, Any] | None = None, batch_size: int | None = None,
                        smoke: bool = False) -> Any:
+        from .tasks import store_lock
+
+        with store_lock(self.state):
+            return self._train_launch(epochs, lora_rank, learning_rate, method, extra, batch_size, smoke)
+
+    def _train_launch(self, epochs: int | None, lora_rank: int | None, learning_rate: float | None,
+                      method: str | None, extra: dict[str, Any] | None, batch_size: int | None,
+                      smoke: bool) -> Any:
         from .backends import get_backend
         from .runspace import training_set
 

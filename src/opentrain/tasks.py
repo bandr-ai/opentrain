@@ -340,4 +340,42 @@ def used_for_training(state: Path) -> set[str]:
             used |= {t["task_id"] for t in json.loads(manifest.read_text()).get("tasks", [])}
         except (OSError, ValueError):
             continue
+    # SFT can precede task mining. Historical tasks overlapping the imported training sessions
+    # must not become future evaluation tasks merely because no task id existed at build time.
+    sources = []
+    for manifest in manifests(state):
+        if manifest.exists():
+            sources.extend(json.loads(manifest.read_text()).get("trace_sources", []))
+    if sources:
+        from datetime import datetime
+
+        by_repo = {}
+        sessions = {s["trace"] for s in sources}
+        for source in sources:
+            if not source.get("repo"):
+                continue
+            repo = repo_identity(source["repo"])
+            value = source.get("latest_at")
+            at = datetime.fromisoformat(value) if value else None
+            if at and not at.tzinfo:
+                at = at.replace(tzinfo=UTC)
+            if repo not in by_repo:
+                by_repo[repo] = at
+            elif at is None or by_repo[repo] is None:
+                by_repo[repo] = None
+            else:
+                by_repo[repo] = max(by_repo[repo], at)
+        for task in Store(state):
+            links = {task.source_session, *(task.meta.get("linked_sessions") or [])}
+            if links & sessions:
+                used.add(task.task_id)
+                continue
+            repo = repo_identity(task.repo)
+            if repo not in by_repo:
+                continue
+            at = datetime.fromisoformat(task.created_at) if task.created_at else None
+            if at and not at.tzinfo:
+                at = at.replace(tzinfo=UTC)
+            if at is None or by_repo[repo] is None or at <= by_repo[repo]:
+                used.add(task.task_id)
     return used
