@@ -51,9 +51,10 @@ student that already does something right. Numbers are the papers' own, on SWE-b
 
 What this means here:
 - **Rung 1 is the default first run.** `data_build` takes the person's sessions and verified passes.
-  Only with explicit agreement, add a public share (`coding_data_import`: SWE-smith, SWE-Gym or R2E-Gym trajectories, rendered in pi's
-  format). Review source shares and data diagnostics before `job_start`. Public data fills volume; the person's own data carries their repos and
-  style. The R2E-Gym curve: a 14B student plateaued near 800 trajectories, 32B kept improving to 3,200.
+  A public share (`coding_data_import`, weighted by the recipe's mix.public) is your decision per person: more when their own
+  good examples are few or the personal eval gap is large, settled by an ablation on the sealed personal eval. Review source
+  shares and data diagnostics before `job_start`; the data card names each source, share, license and provider terms. Public
+  data fills volume; the person's own data carries their repos and style. The R2E-Gym curve: a 14B student plateaued near 800 trajectories, 32B kept improving to 3,200.
 - **Rung 2 is the default second run**, and the cheapest rung that learns from the student itself:
   `sample_run` with `teacher` = the SFT version, n 4 on training tasks; `data_build` keeps the shortest
   pass per task; `job_start`. Call it "a reinforcement round (keep what passes)", not GRPO. SWE-Gym's

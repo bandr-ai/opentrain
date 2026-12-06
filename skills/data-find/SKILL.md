@@ -17,19 +17,21 @@ Record this chat's goal with `goal_set`.
 
 ## 2. Search until you have real candidates
 
-`dataset_search` with several phrasings: the task ("math word problems"), the domain ("grade school
-math"), known benchmark names ("gsm8k"), data-type words ("instruct", "sft", "reasoning traces",
-"mcq", "qa pairs"), other languages when the task is not English. Shortlist a few by:
+`dataset_search` with several phrasings in one call (`queries`): the task ("math word problems"), the
+domain ("grade school math"), benchmark names ("gsm8k"), data-type words ("sft", "reasoning traces",
+"qa pairs"), other languages. Narrow by `task`, `license`, `language` or `size` when the use case
+fixes them. Shortlist a few by:
 
 - **fit**: the same kind of input and output as the use case;
-- **license**: flag non-commercial (`nc`) and "other" to the user;
+- **license**: flag non-commercial (`nc`), "other" and "none declared" to the user;
 - **size**: enough rows for the method (hundreds for SFT on a narrow task, more for broad ones;
   RL needs a few hundred prompts);
 - **answers**: present, or checkable;
 - **health**: downloads, likes or Kaggle usability; not gated.
 
-`dataset_peek` each Hugging Face candidate: which config and split, which columns hold the prompt
-and the answer, whether they need reshaping. Nothing fits: rephrase (narrower, the benchmark's name,
+`dataset_peek` each Hugging Face candidate: its card and license, which config and split, which
+columns hold the prompt and the answer, whether they need reshaping; `query` or `where` to count the
+rows that fit. Nothing fits: rephrase (narrower, the benchmark's name,
 another language) and search again; after a few rounds with nothing, say so and offer to build data
 with the user instead (`data/tasks`).
 

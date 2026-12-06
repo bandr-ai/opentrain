@@ -22,6 +22,31 @@ says so here.
   **Add folder** to open any folder (git or not) by typing its path. The top bar names the project.
 - A tab that names no folder opens the project used last, never the home folder the service starts in.
 
+### Finding datasets, and public coding trajectories the agent can choose to mix in
+- `dataset_search` searches dataset cards, not only names: Hugging Face's full-text search merged with
+  its name search, for up to four phrasings at once (`queries`), filtered by `task`, `license`,
+  `language`, `size` or `author`. Results are ranked by relevance, then downloads and likes, and say
+  the license ("none declared" when there is none), whether the dataset is gated, when it last
+  changed and how its card starts. Requests are bounded and time out; one source failing leaves the
+  others' results.
+- `dataset_peek` shows the license and the start of the card, row counts, whether the rows can be
+  searched or filtered, and the common values of small categorical columns. `query` searches inside
+  the rows and `where` filters them (`"resolved"=1`), each with a count and a few rows.
+- `coding_data_import` reads SWE-rebench leaderboard runs (including real Claude Code, Codex and
+  Cursor runs; `scaffold` and `model` narrow them), SWE-rebench OpenHands, Longtail-SWE and
+  mini-coder trajectories, next to SWE-smith, SWE-Gym and R2E-Gym. Only solved rows are downloaded.
+  Any other Hugging Face trajectory dataset goes through a generic converter (tool-call messages,
+  ShareGPT conversations, bash blocks). The import reports how many rows converted and why the
+  others did not, and fails rather than import nothing. Called with no dataset, it lists the known
+  ones.
+- Every public dataset shows its license, the agents and models that produced it, and, for a
+  commercial model's outputs, a note that the provider's terms may apply. The note never blocks an
+  import. `data_build` reports each source's share and the public sources' licenses, and the data
+  card lists them.
+- How much public data to use is the agent's decision for each person, set by the recipe's
+  `mix.public` weight and checked with a with/without ablation on the sealed personal eval. The
+  playbooks no longer wait for the person to agree first.
+
 ## [0.2.0] - 2026-11-27
 
 The first release on PyPI, for beta users.

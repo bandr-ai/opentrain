@@ -350,40 +350,142 @@ def tasks_rewrite(ctx, task_ids: list[str] | None = None) -> ToolResult:
 # ---------------------------------------------------------------------- public coding trajectories
 
 
-def coding_data_import(ctx, dataset: str, limit: int = 500) -> ToolResult:
-    """Job: a public trajectory dataset as training examples in the trained model's tool format."""
-    from ...traces.public import KNOWN
+def coding_data_import(ctx, dataset: str | None = None, limit: int = 500, config: str | None = None,
+                       split: str | None = None, scaffold: str | None = None, model: str | None = None,
+                       where: str | None = None, include_unresolved: bool = False) -> Any:
+    """Job: a public trajectory dataset as training examples in the trained model's tool format. A known
+    dataset uses its spec (split, solved-rows filter, converter); any other id is tried with the generic
+    converter. Without a dataset: the known ones, each with its license and who produced it."""
+    from ...traces.public import SPECS, catalog, where_clause
 
-    if dataset not in KNOWN:
-        raise ToolError(f"{dataset} is not a trajectory dataset OpenTrain converts; known: {', '.join(KNOWN)}")
+    if not dataset:
+        return {"known": catalog(), "next": "coding_data_import with a dataset id (a known one, or any Hugging Face "
+                                            "trajectory dataset: the generic converter is tried)"}
+    dataset = dataset.strip().strip("/")
+    spec = dict(SPECS.get(dataset) or {})
+    try:
+        clause = where_clause(spec, resolved_only=not include_unresolved, scaffold=scaffold, model=model,
+                              where=where) if spec else where
+    except ValueError as exc:
+        raise ToolError(str(exc)) from None
+    if not spec and (scaffold or model):
+        raise ToolError("scaffold and model filter known datasets; for this one name the columns in where")
+    if spec and config and config not in (spec.get("configs") or [spec["config"]]):
+        raise ToolError(f"{dataset} has configs {', '.join(spec.get('configs') or [spec['config']])}")
     d = _dir(ctx)
-    spec = KNOWN[dataset]
+    n = max(1, min(int(limit), 20000))
 
     def work(job: JobContext) -> Any:
-        from ...datasets import read_hf
-        from ...traces.public import rows_to_traces
-        from ...traces.sft import examples
-
-        job.progress(None, f"downloading {dataset} ({spec['split']})")
-        rows, _ = read_hf(dataset, config=spec["config"], split=spec["split"], limit=max(1, min(int(limit), 20000)))
-        exs, skipped = [], Counter()
-        for t in rows_to_traces(dataset, rows):
-            good, bad = examples(t)
-            for ex in good:
-                ex["meta"]["public"] = dataset
-            exs += good
-            skipped.update(b["reason"].split(" (")[0] for b in bad)
-        slug = dataset.replace("/", "__")
-        _write_jsonl(d / f"public-{slug}.jsonl", exs)
-        return {"dataset": dataset, "license": spec["license"], "rows": len(rows), "examples": len(exs),
-                "skipped": dict(skipped.most_common(6))}
+        return import_public(d, dataset, spec, n, config=config, split=split, where=where, clause=clause,
+                             include_unresolved=include_unresolved, say=job.log)
 
     def summary(r: Any) -> str:
-        return (f"{r['examples']} training examples from {r['rows']} trajectories of {r['dataset']} "
-                f"(license {r['license']}). data_build includes them.")
+        terms = f" Note: {r['model_output_terms']}." if r.get("model_output_terms") else ""
+        return (f"{r['examples']} training examples from {r['converted']} of {r['rows']} trajectories of "
+                f"{r['dataset']} (license {r['license']}).{terms} data_build includes them when the recipe's "
+                f"mix gives public a weight.")
 
     return _started(_jobs(ctx).start_local(ctx.session_id, "import", f"import {dataset}", work, summarize=summary),
                     f"importing {dataset}")
+
+
+def _generic_spec(dataset: str, config: str | None, split: str | None, fetch) -> tuple[dict[str, Any], str | None]:
+    """An unknown dataset: its split, the solved-rows column if it has one, and its declared license."""
+    import urllib.parse
+
+    from ...datasets import HF_API, HF_ROWS, DatasetError
+
+    q = urllib.parse.quote
+    splits = (fetch(f"{HF_ROWS}/splits?dataset={q(dataset)}") or {}).get("splits") or []
+    pick = [x for x in splits if (not config or x["config"] == config) and (not split or x["split"] == split)]
+    if not pick:
+        raise DatasetError(f"no viewable split {config or '*'}/{split or '*'} in {dataset}")
+    first = next((x for x in pick if x["split"] == "train"), pick[0])
+    s: dict[str, Any] = {"config": first["config"], "split": first["split"], "format": "auto"}
+    lic = None
+    try:
+        hub = fetch(f"{HF_API}/datasets/{dataset}?expand[]=cardData&expand[]=tags") or {}
+        card = hub.get("cardData") if isinstance(hub.get("cardData"), dict) else {}
+        lic = next((t.split(":", 1)[1] for t in hub.get("tags") or [] if t.startswith("license:")), None) \
+            or card.get("license")
+    except DatasetError:
+        pass
+    try:
+        info = fetch(f"{HF_ROWS}/info?dataset={q(dataset)}&config={q(s['config'])}") or {}
+        feats = (info.get("dataset_info") or {}).get("features") or {}
+        for col in ("resolved", "verified", "is_resolved", "success", "passed"):
+            dtype = str((feats.get(col) or {}).get("dtype") or "") if isinstance(feats.get(col), dict) else ""
+            if dtype.startswith(("int", "bool")):
+                s["resolved"] = col
+                s["where"] = f'"{col}"=' + ("true" if dtype == "bool" else "1")
+                break
+    except DatasetError:
+        pass
+    return s, lic
+
+
+def import_public(d: Path, dataset: str, spec: dict[str, Any], limit: int, *, config: str | None = None,
+                  split: str | None = None, where: str | None = None, clause: str | None = None,
+                  include_unresolved: bool = False, fetch=None, say=None) -> dict[str, Any]:
+    """Read, convert and write one public trajectory dataset (``traces/public-<slug>.jsonl`` and its
+    provenance beside it, ``.json``). Raises when nothing converts, saying why: never a silent empty import."""
+    from ...datasets import DatasetError, _get_json
+    from ...traces.public import convert_rows, provenance, read_rows
+    from ...traces.sft import examples
+
+    say = say or (lambda m: None)
+    s = dict(spec)
+    lic = s.get("license")
+    flt = clause
+    if not s:
+        s, lic = _generic_spec(dataset, config, split, fetch or (lambda u: _get_json(u, timeout=60)))
+        solved = None if include_unresolved else s.get("where")
+        flt = " AND ".join(x for x in (solved, f"({where})" if where else None) if x) or None
+    cfg, spl = config or s["config"], split or s["split"]
+    say(f"downloading {dataset} ({cfg}/{spl}" + (f", where {flt}" if flt else "") + ")")
+    try:
+        rows, got = read_rows(dataset, config=cfg, split=spl, limit=limit, where=flt, fetch=fetch, say=say)
+    except DatasetError as exc:
+        if not flt or where or not s.get("resolved") or flt != (s.get("where") or ""):
+            raise
+        say(f"the viewer could not filter ({exc}); reading rows and keeping the solved ones here")
+        rows, got = read_rows(dataset, config=cfg, split=spl, limit=limit, fetch=fetch, say=say)
+    traces, why, agents, models = convert_rows(dataset, rows, s, resolved_only=not include_unresolved)
+    exs, skipped = [], Counter()
+    for t in traces:
+        good, bad = examples(t)
+        for ex in good:
+            ex["meta"]["public"] = dataset
+        exs += good
+        skipped.update(b["reason"].split(" (")[0] for b in bad)
+    result = {"dataset": dataset, "config": cfg, "split": spl, "filter": flt, "matching_rows": got.get("matching"),
+              "rows": len(rows), "converted": len(traces), "not_converted": dict(why.most_common(6)),
+              "examples": len(exs), "skipped": dict(skipped.most_common(6)),
+              **provenance(dataset, s, license=lic, agents=agents, models=models)}
+    if not exs:
+        reasons = "; ".join(f"{k}: {v}" for k, v in [*why.most_common(3), *skipped.most_common(3)]) or "no rows"
+        raise DatasetError(f"nothing to train on from {dataset}: {len(rows)} rows read, {len(traces)} converted, "
+                           f"0 examples ({reasons})")
+    slug = dataset.replace("/", "__")
+    _write_jsonl(d / f"public-{slug}.jsonl", exs)
+    (d / f"public-{slug}.json").write_text(json.dumps(result, indent=2))
+    return result
+
+
+def public_sources(state: Path) -> list[dict[str, Any]]:
+    """What each imported public dataset is: license, agents, models and the provider-terms note."""
+    out = []
+    for p in sorted((state / "traces").glob("public-*.jsonl")):
+        side = p.with_suffix(".json")
+        try:
+            r = json.loads(side.read_text()) if side.exists() else {}
+        except ValueError:
+            r = {}
+        name = r.get("dataset") or p.stem.removeprefix("public-").replace("__", "/")
+        out.append({"dataset": name, "license": r.get("license") or "unknown (imported before licenses were kept)",
+                    **{k: r[k] for k in ("agents", "models", "model_output_terms", "license_note", "filter")
+                       if r.get(k)}})
+    return out
 
 
 def public_examples(state: Path) -> list[dict[str, Any]]:
@@ -713,11 +815,20 @@ def tools() -> list[Tool]:
         T("themes_choose", "Train against these themes: the trainable ones seen in 5+ sessions you read as real "
           "(data/diagnose), or ones the person named. Decide and say so in a line; never offer a menu of themes.",
           S({"names": strs}, ["names"]), themes_choose),
-        T("coding_data_import", "Job: a public coding-agent trajectory dataset from Hugging Face (SWE-bench/SWE-smith-"
-          "trajectories, SWE-Gym/OpenHands-SFT-Trajectories, R2E-Gym/R2EGym-SFT-Trajectories) as training examples in "
-          "the trained model's tool format. Fills in when the user's own traces are few; data_build includes them.",
-          S({"dataset": {"type": "string"}, "limit": {"type": "integer"}}, ["dataset"]), coding_data_import,
-          permission=lambda a: [("download", a.get("dataset") or "")]),
+        T("coding_data_import", "Job: public coding-agent trajectories from Hugging Face as training examples in "
+          "the trained model's tool format. No dataset: the known ones (SWE-rebench leaderboard runs incl. real "
+          "Claude Code, SWE-rebench OpenHands, Longtail-SWE, mini-coder, SWE-smith, SWE-Gym, R2E-Gym) with license "
+          "and producer. Known ones fetch only solved rows (scaffold/model narrow them, e.g. scaffold='claude-code'); "
+          "any other id goes through the generic converter (messages + tool calls, conversations, bash blocks). "
+          "Returns license, agents, models, model_output_terms for commercial models' outputs, and why rows did "
+          "not convert. data_build includes them when the recipe's mix gives public a weight.",
+          S({"dataset": {"type": "string"}, "limit": {"type": "integer", "description": "rows to read (default 500)"},
+             "config": {"type": "string"}, "split": {"type": "string"},
+             "scaffold": {"type": "string"}, "model": {"type": "string"},
+             "where": {"type": "string", "description": "an extra dataset-viewer row filter, e.g. "
+                       "\"programming_language\"='python'"},
+             "include_unresolved": {"type": "boolean"}}), coding_data_import,
+          permission=lambda a: [("download", a["dataset"])] if a.get("dataset") else []),
         T("tasks_rewrite", "Job: rewrite the instructions of tasks made from commits into the request a person "
           "would have typed, with claude-code/sonnet (the person's Claude login). Commit messages alone are often "
           "too vague for any model. Sends each commit's diff to Claude, so it needs an approved 'rewrite' step in "
