@@ -240,7 +240,11 @@ class Evaluator:
         from .sample import describe
 
         tasks = [t for t in self.heldout if task_ids is None or t.task_id in task_ids]
-        say(f"scoring {runner.name} on {len(tasks)} sealed tasks, {max(1, min(self.workers, len(tasks) or 1))} at a time")
+        from .machine import containers
+
+        at_once, why = containers(max(1, min(self.workers, len(tasks) or 1)), docker=False)
+        say(why)
+        say(f"scoring {runner.name} on {len(tasks)} sealed tasks, {at_once} at a time")
         event({"event": "begin", "tasks": [t.task_id for t in tasks], "n": 1, "sealed": True})
         done, lock = [0], threading.Lock()
         firsts: list[str | None] = []  # how the first attempts to finish ended: an infra error's text, else None
@@ -267,7 +271,7 @@ class Evaluator:
                         say(f"stopping: the first {len(firsts)} attempts could not reach or run the model")
             return att
 
-        with ThreadPoolExecutor(max_workers=max(1, min(self.workers, len(tasks) or 1))) as pool:
+        with ThreadPoolExecutor(max_workers=at_once) as pool:
             atts = list(pool.map(carry(one), tasks))
         event({"event": "settled"})
         if broken:

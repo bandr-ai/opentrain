@@ -70,6 +70,17 @@ def _docker_daemon(monkeypatch):
                         else "Docker is not installed or not on PATH")
 
 
+@pytest.fixture(autouse=True)
+def _roomy_machine(monkeypatch):
+    """Tests never read the real machine's load or memory: they get one with room for any container count
+    (tests of the real reading import ``machine.read`` before this patch)."""
+    from opentrain import machine
+
+    monkeypatch.setattr(machine, "read", lambda docker=True: machine.Machine(
+        cores=64, load=0.0, total_gb=256.0, free_gb=200.0, docker_cpus=64, docker_gb=200.0))
+    monkeypatch.delenv("OPENTRAIN_MAX_CONTAINERS", raising=False)
+
+
 @pytest.fixture
 def writer():
     return SessionWriter
