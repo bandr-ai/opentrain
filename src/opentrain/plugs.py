@@ -39,6 +39,16 @@ class TrainSpec:
     modal, runpod and local; Tinker's on tinker; Fireworks' on fireworks)."""
 
 
+def trainer_defaults(trainer: str, method: str | None) -> dict[str, Any]:
+    """Settings a trainer runs better with than ``TrainSpec``'s defaults, used when the call leaves them out.
+
+    Tinker SFT: a step costs about the same wall time whatever its size (the round trip dominates), so 16
+    examples a step halves the run against 8 with the same passes over the data."""
+    if trainer == "tinker" and (method or "sft") == "sft":
+        return {"batch_size": 16}
+    return {}
+
+
 RECIPE_OPTIONS = ("thinking", "prefer", "length_penalty", "lora_target")
 """Recipe settings (``TrainSpec.extra`` keys) that change what is learned. A loop that does not apply one
 refuses it up front instead of dropping it, so a run never claims a recipe it did not run."""

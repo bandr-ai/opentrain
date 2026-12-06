@@ -136,6 +136,29 @@ class Jobs:
             raise KeyError(f"no job {job_id}")
         return j
 
+    REPEAT_FAILURES = 2
+    """The same job (kind and title) failing with the same error this many times running is not started again
+    until the person has said something: the same input fails the same way, across turns too."""
+
+    def _refuse_repeat(self, session_id: str, kind: str, title: str) -> None:
+        from .tool import ToolError
+
+        same = [j for j in self.store.find("job", session_id=session_id, newest_first=True)
+                if j.get("kind") == kind and j.get("title") == title][:self.REPEAT_FAILURES]
+        if len(same) < self.REPEAT_FAILURES or any(j.get("state") != "failed" for j in same):
+            return
+        if len({(j.get("error") or "")[:300] for j in same}) != 1:
+            return  # it failed differently each time: something changed, so another try can tell something
+        since = (same[0].get("time") or {}).get("created") or 0
+        spoke = any(not i.get("synthetic") and ((i.get("time") or {}).get("created") or 0) > since
+                    for i in self.store.find("inbox", session_id=session_id))
+        if spoke:
+            return  # the person has spoken since: their decision, not a loop
+        raise ToolError(f"Not started: \"{title}\" failed {self.REPEAT_FAILURES} times in a row with the same "
+                        f"error ({(same[0].get('error') or '')[:200]}). A third run fails the same way. Tell the "
+                        "person in plain words what failed and what it blocks, and ask for the one decision you "
+                        "need; do not start other jobs to work around it.")
+
     def list(self, session_id: str | None = None, active: bool = False) -> list[dict[str, Any]]:
         out = self.store.find("job", session_id=session_id, newest_first=True)
         return [j for j in out if not active or j["state"] not in TERMINAL]
@@ -165,6 +188,8 @@ class Jobs:
                     run_id: str | None = None, summarize: Callable[[Any], str] | None = None,
                     job_id: str | None = None) -> dict[str, Any]:
         """Run ``fn`` in a thread as a job. ``job_id`` carries on an existing job's record (after a restart)."""
+        if not job_id and session_id:
+            self._refuse_repeat(session_id, kind, title)
         if job_id:
             job = self.store.update("job", job_id, {"state": "running"}) or self.get(job_id)
         else:

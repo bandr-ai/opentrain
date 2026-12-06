@@ -346,7 +346,9 @@ def hack_checks(directory: Path) -> list[tuple[str, bool, str]]:
     from ..core import credentials
 
     tinker_ok = bool(os.environ.get("TINKER_API_KEY") or (credentials.get("tinker") or {}).get("key"))
-    return [("Docker (runs every attempt in its own container)", bool(shutil.which("docker")),
+    from ..harbor import docker_ready
+
+    return [("Docker (runs every attempt in its own container)", docker_ready(),
              "install Docker Desktop and start it"),
             ("uv (runs Harbor and the trainer)", bool(shutil.which("uvx")), "curl -LsSf https://astral.sh/uv/install.sh | sh"),
             ("Tinker key (serves and trains the model; no GPU to start or stop)", tinker_ok,

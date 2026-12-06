@@ -60,6 +60,27 @@ def _opentrain_home(tmp_path_factory, monkeypatch):
     monkeypatch.setenv("OPENTRAIN_HOME", str(tmp_path_factory.mktemp("opentrain-home")))
 
 
+@pytest.fixture(autouse=True)
+def _docker_daemon(monkeypatch):
+    """Tests never ask the real Docker daemon whether it runs: Docker counts as running whenever the test's
+    ``shutil.which`` finds it (tests of the real check import ``docker_problem`` before this patch)."""
+    from opentrain import harbor
+
+    monkeypatch.setattr(harbor, "docker_problem", lambda: None if harbor.shutil.which("docker")
+                        else "Docker is not installed or not on PATH")
+
+
+@pytest.fixture(autouse=True)
+def _roomy_machine(monkeypatch):
+    """Tests never read the real machine's load or memory: they get one with room for any container count
+    (tests of the real reading import ``machine.read`` before this patch)."""
+    from opentrain import machine
+
+    monkeypatch.setattr(machine, "read", lambda docker=True: machine.Machine(
+        cores=64, load=0.0, total_gb=256.0, free_gb=200.0, docker_cpus=64, docker_gb=200.0))
+    monkeypatch.delenv("OPENTRAIN_MAX_CONTAINERS", raising=False)
+
+
 @pytest.fixture
 def writer():
     return SessionWriter

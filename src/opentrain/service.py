@@ -320,9 +320,12 @@ class RunService:
         ok, why = backend.available()
         if not ok:
             raise ToolError(f"backend {self.tf.trainer} unavailable: {why}")
-        kw = {k: v for k, v in {"epochs": epochs, "lora_rank": lora_rank, "learning_rate": learning_rate,
-                                "method": method, "extra": extra, "batch_size": batch_size}.items()
-              if v is not None}
+        from .plugs import trainer_defaults
+
+        kw = {**trainer_defaults(self.tf.trainer, method),
+              **{k: v for k, v in {"epochs": epochs, "lora_rank": lora_rank, "learning_rate": learning_rate,
+                                   "method": method, "extra": extra, "batch_size": batch_size}.items()
+                 if v is not None}}
         data, snapshot = _freeze_training_data(self.state, data, manifest, self.run.run_id)
         name = f"opentrain-{self.run.run_id}"
         if smoke:  # the real run cut short: same GPU, batch and sequence length, a few steps

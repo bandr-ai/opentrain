@@ -46,6 +46,21 @@ attempt is a fail, and says nothing about whether the model was reachable."""
 
 
 STOP_AFTER = 3  # attempts that all fail to reach the model before a scoring run stops
+MAX_SET_ASIDE = 0.25  # at most this share of sealed tasks may be set aside for broken environments
+MIN_SCORED = 5  # fewer sealed tasks than this left to score says nothing
+
+
+def control_failure(proof: Any) -> str:
+    """Why a sealed task's environment failed its controls, in words that name no part of the task."""
+    if proof is None or proof.reference is None:
+        return "did not run"
+    if proof.reference is False:
+        return "reference fails"
+    if proof.noop is True:
+        return "doing nothing passes"
+    if proof.noop is None:
+        return "noop did not run"
+    return ""
 
 
 def infra_error(error: str | None) -> bool:
@@ -105,7 +120,8 @@ class Evaluator:
         self.cap = cap
         self.heldout = HeldoutStore(state)
         self.timeout, self.test_timeout = timeout, test_timeout
-        self._proved: set[str] = set()
+        self.excluded: dict[str, int] = {}
+        """Why sealed tasks were set aside in the last scoring run, by reason (counts only, never task ids)."""
 
     def _fingerprint(self, tasks, scores):
         import hashlib
@@ -135,15 +151,16 @@ class Evaluator:
         work = self.heldout.root / f".harbor-{uuid.uuid4().hex[:8]}"
         work.mkdir(mode=0o700)
         try:
-            unchecked = [t for t in tasks if t.digest() not in self._proved]
+            known = self._proofs()
+            unchecked = [t for t in tasks if t.digest() not in known]
             if unchecked:
                 proofs = harbor.prove([self.heldout.folder(t.task_id) for t in unchecked], env=self.where,
                                       work=work, concurrent=max(1, min(self.workers, 16)), sealed=True)
-                bad = [t.task_id for t in unchecked if t.task_id not in proofs or not proofs[t.task_id].ok]
-                if bad:
-                    raise EvalBroken(f"{len(bad)} sealed task environments failed reference/noop controls in "
-                                     f"{self.where}; repair or rebuild them before scoring")
-                self._proved.update(t.digest() for t in unchecked)
+                for t in unchecked:
+                    p = proofs.get(t.task_id)
+                    known[t.digest()] = {"task": t.task_id, "ok": bool(p and p.ok), "why": control_failure(p)}
+                self._save_proofs(known)
+            tasks = self._set_aside(tasks, known, say)
             res = harbor.run([self.heldout.folder(t.task_id) for t in tasks], agent="pi", env=self.where, work=work,
                              model=ep.model, base_url=container_url(ep.base_url, self.where), api_key_env=key_env,
                              concurrent=max(1, min(self.workers, 16)), sealed=True,
@@ -176,6 +193,42 @@ class Evaluator:
                              "(see the job log); check the endpoint and the environment, then try again")
         return self._fingerprint(tasks, scores)
 
+    def _proofs_path(self) -> Path:
+        return self.heldout.root / f"proofs-{self.where}.json"
+
+    def _proofs(self) -> dict[str, dict[str, Any]]:
+        """Container controls already run, by task digest: a sealed task is proved once per content, not
+        before every score (a changed task has a new digest and is proved again)."""
+        try:
+            return json.loads(self._proofs_path().read_text())
+        except (OSError, ValueError):
+            return {}
+
+    def _save_proofs(self, known: dict[str, dict[str, Any]]) -> None:
+        path = self._proofs_path()
+        path.write_text(json.dumps(known, indent=1))
+        path.chmod(0o600)
+
+    def _set_aside(self, tasks: list, known: dict[str, dict[str, Any]], say) -> list:
+        """Score the sealed tasks whose environment passed its controls; set the rest aside, by reason.
+
+        A few broken environments must not block the score of every other task, and must not count as the
+        model's failures either. Too many broken ones and the score would describe the environments, not
+        the model: then refuse, naming the reasons (never the tasks, which stay sealed)."""
+        bad = [t for t in tasks if not known.get(t.digest(), {}).get("ok")]
+        self.excluded = dict(Counter(known.get(t.digest(), {}).get("why") or "did not run" for t in bad))
+        if not bad:
+            return tasks
+        why = ", ".join(f"{n} {reason}" for reason, n in sorted(self.excluded.items()))
+        good = len(tasks) - len(bad)
+        if len(bad) > len(tasks) * MAX_SET_ASIDE or good < MIN_SCORED:
+            raise EvalBroken(f"{len(bad)} of {len(tasks)} sealed task environments failed reference/noop controls in "
+                             f"{self.where} ({why}): too many to set aside and still trust the score. Rebuild the "
+                             "sealed set (mine again with Docker running) before scoring")
+        say(f"set aside {len(bad)} of {len(tasks)} sealed tasks whose environment fails its controls in {self.where} "
+            f"({why}); scoring the other {good}. Every version is scored on these same {good}")
+        return [t for t in tasks if t not in bad]
+
     def _score_all(self, runner: AgentRunner, task_ids: set[str] | None = None) -> list[Score]:
         if self.where != "local" and getattr(runner, "endpoint", None) is not None:
             return self._score_harbor(runner, task_ids)
@@ -187,7 +240,11 @@ class Evaluator:
         from .sample import describe
 
         tasks = [t for t in self.heldout if task_ids is None or t.task_id in task_ids]
-        say(f"scoring {runner.name} on {len(tasks)} sealed tasks, {max(1, min(self.workers, len(tasks) or 1))} at a time")
+        from .machine import containers
+
+        at_once, why = containers(max(1, min(self.workers, len(tasks) or 1)), docker=False)
+        say(why)
+        say(f"scoring {runner.name} on {len(tasks)} sealed tasks, {at_once} at a time")
         event({"event": "begin", "tasks": [t.task_id for t in tasks], "n": 1, "sealed": True})
         done, lock = [0], threading.Lock()
         firsts: list[str | None] = []  # how the first attempts to finish ended: an infra error's text, else None
@@ -214,7 +271,7 @@ class Evaluator:
                         say(f"stopping: the first {len(firsts)} attempts could not reach or run the model")
             return att
 
-        with ThreadPoolExecutor(max_workers=max(1, min(self.workers, len(tasks) or 1))) as pool:
+        with ThreadPoolExecutor(max_workers=at_once) as pool:
             atts = list(pool.map(carry(one), tasks))
         event({"event": "settled"})
         if broken:
@@ -276,8 +333,9 @@ class Evaluator:
                 scores += self._score_all(runner, rest)
         else:
             scores = self._score_all(runner)
+        extra = {"set_aside": self.excluded} if self.excluded else {}
         run.add("eval", model=model_name, runner=runner.name, request=used + 1, cap=self.cap,
-                scores=[asdict(s) for s in scores], **summarise(scores))
+                scores=[asdict(s) for s in scores], **summarise(scores), **extra)
         return scores
 
     # ------------------------------------------------------------ baselines

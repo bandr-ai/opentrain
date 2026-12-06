@@ -170,12 +170,19 @@ class Runner:
             jobs = self.project.services.get("jobs")
             if jobs is not None and jobs.list(sid, active=True):
                 return False
+            if jobs is not None and self._last_job_failed(jobs.list(sid)):
+                return False  # after a failure the person decides what changes; a push to carry on makes loops
             from .. import artifacts
 
             return not any(a.get("session_id") == sid and (a.get("decision") or {}) and not a["decision"].get("chosen")
                            for a in artifacts.list_all(self.project.state))
         except Exception:  # noqa: BLE001 - a reminder is a help, never a reason to fail a turn
             return False
+
+    @staticmethod
+    def _last_job_failed(jobs: list[dict[str, Any]]) -> bool:
+        """The chat's newest job ended in failure (``jobs`` newest first)."""
+        return bool(jobs) and jobs[0].get("state") == "failed"
 
     def _waiting_on_person(self, sid: str) -> bool:
         s = self.project.services
