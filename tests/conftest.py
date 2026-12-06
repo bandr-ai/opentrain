@@ -60,6 +60,16 @@ def _opentrain_home(tmp_path_factory, monkeypatch):
     monkeypatch.setenv("OPENTRAIN_HOME", str(tmp_path_factory.mktemp("opentrain-home")))
 
 
+@pytest.fixture(autouse=True)
+def _docker_daemon(monkeypatch):
+    """Tests never ask the real Docker daemon whether it runs: Docker counts as running whenever the test's
+    ``shutil.which`` finds it (tests of the real check import ``docker_problem`` before this patch)."""
+    from opentrain import harbor
+
+    monkeypatch.setattr(harbor, "docker_problem", lambda: None if harbor.shutil.which("docker")
+                        else "Docker is not installed or not on PATH")
+
+
 @pytest.fixture
 def writer():
     return SessionWriter

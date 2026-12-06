@@ -249,6 +249,26 @@ def model_context(state: Path, model: str) -> dict[str, str]:
     match = re.search(r":peft:(\d+)(?::|$)", base)
     return {"context_window": match.group(1)} if match else {}
 
+def docker_problem() -> str | None:
+    """Why Docker cannot run a container right now, or None when it can. ``which docker`` is not enough:
+    on a Mac the command exists while Docker Desktop is closed, and every container would fail later."""
+    if not shutil.which("docker"):
+        return "Docker is not installed or not on PATH; install it, or run on Modal (env='modal')"
+    try:
+        info = subprocess.run(["docker", "info", "--format", "{{.ServerVersion}}"],
+                              capture_output=True, text=True, timeout=15)
+    except subprocess.TimeoutExpired:
+        return "Docker did not answer within 15 s; it may still be starting. Wait for it, then run this again"
+    except OSError as exc:
+        return f"Docker could not be called: {exc}"
+    if info.returncode != 0 or not info.stdout.strip():
+        return ("Docker is installed but not running (Docker Desktop closed?). Start Docker, then run this again: "
+                + (info.stderr.strip().splitlines() or ["no answer from the daemon"])[-1][:200])
+    return None
+
+
+def docker_ready() -> bool:
+    return docker_problem() is None  # looked up at call time, so a test's stand-in applies here too
 
 
 def docker_concurrency(requested: int) -> int:
@@ -310,8 +330,8 @@ def run(folders: list[Path], *, agent: str = "pi", env: str = "docker", work: Pa
         raise HarborError(f"unknown environment {env!r}; one of {', '.join(ENVIRONMENTS)}")
     if not shutil.which("uvx"):
         raise HarborError("uv is not installed (https://docs.astral.sh/uv/): OpenTrain runs Harbor through uvx")
-    if env == "docker" and not shutil.which("docker"):
-        raise HarborError("Docker is not installed or not on PATH; install it, or run on Modal (env='modal')")
+    if env == "docker" and (problem := docker_problem()):
+        raise HarborError(problem)
     if env == "docker":
         concurrent = docker_concurrency(concurrent)
     job = f"ot-{uuid.uuid4().hex[:8]}"

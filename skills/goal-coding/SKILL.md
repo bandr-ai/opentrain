@@ -88,25 +88,34 @@ separately approved SFT job; the server tracks and snapshots both independently.
 
 For the full base → SFT → RFT → evaluation loop, use the plan below:
 
-`plan_set`, one step per paid or long job with its estimate (`train_estimate`), in order:
-1. `sample_base` "Smoke test: base on 3 tasks" (cents: the model serves, boxes build, tests grade),
-2. `eval` "Score the base" (the number to beat),
-3. `train` "SFT",
+`plan_set`, one step per paid or long job with its estimate (`train_estimate`), in this order:
+1. `train` "SFT" (the person's own sessions; needs no tasks and no score),
+2. `sample_base` "Smoke test: base on 3 tasks" (cents: the model serves, boxes build, tests grade),
+3. `eval` "Score the base" (the number to beat),
 4. `sample_version` + `train` "Keep-what-passes round",
 5. `eval` "Score again".
+
+**In the turn the plan is approved, start SFT and the smoke test together**: SFT runs on the trainer,
+the smoke test and scores in Docker here, so neither waits for the other. The sealed split is frozen
+before `data_build`, so a base score that runs after SFT starts is still a fair "before". Mining that
+is still running does not hold SFT back either.
 
 Add `rewrite` only if they agreed to it; no `sample_frontier` step unless they asked for Claude runs.
 After they approve, run every step without asking again. A fixed re-run joins the plan, marked.
 
 ## 5. Run it
 
-- **Smoke test**: `sample_run`, n 1, 3 training tasks from different repos. If no attempt edited a
-  file, or all ended out_of_tokens or model_error, it is setup: `run_doctor`, fix, smoke again. 0 of 3
-  with real edits is fine for an untrained base.
-- **Base score**: `eval_request` `version` "base". Pass rate with its interval, minutes and dollars per
-  task, next to the history reference. If the base is already good enough, say so and stop.
-- **SFT**: `data_build` (review diagnostics, source shares and example renders), `job_start`. Check the first log lines
-  (`job_status`): the example count and settings you meant. One line when it ends: steps, loss, cost.
+- **SFT, first**: `data_build` (review diagnostics, source shares and example renders), `job_start`.
+  The data keeps coding requests only: a question or status check inside a coding session stays as
+  context, never as a turn to learn. Check the first log lines (`job_status`): the example count and
+  settings you meant. One line when it ends: steps, loss, cost.
+- **Smoke test, alongside SFT**: `sample_run`, n 1, 3 training tasks from different repos. If no attempt
+  edited a file, or all ended out_of_tokens or model_error, it is setup: `run_doctor`, fix, smoke again.
+  0 of 3 with real edits is fine for an untrained base.
+- **Base score**: `eval_request` `version` "base", while SFT may still run. Pass rate with its interval,
+  minutes and dollars per task, next to the history reference. If the base is already good enough, say
+  so. A score that sets broken sealed environments aside says how many and why: report it, and score
+  every later version on the same tasks.
 - **Keep-what-passes**: `sample_run` with `teacher` the SFT version (v1), n 4, on training tasks;
   `data_build` keeps the shortest pass per task; `job_start`. Call it "a reinforcement round (keep what
   passes)", never GRPO. Tasks passed sometimes are the best data; never-passed ones teach nothing:
@@ -124,9 +133,24 @@ Short of the goal: `run_doctor` first (broken, noise or weak: references/debug.m
 re-run. Noise: more sealed tasks. Weak: one change (more generated tasks, n 8 in the round, the
 themes-only data, a bigger student), or research/after-failure when those are used up.
 
+## When the person asks something
+
+Answer it first, in plain words, from what you know now: what is running, what finished, what is next.
+Then carry on with the plan. A question is not a stop: running jobs keep running.
+
+## When a job fails or is refused
+
+Stop that line of work; jobs that do not depend on it (SFT while a score is refused) keep running. Tell
+the person in plain words what failed, what it means for their goal, and the one decision you need from
+them, then wait for it. A refusal does not change on retry, and a different job is not a fix: do not
+re-mine, re-prove, rebuild data or retry to have something running. Fix and re-run only what the error
+names, and only when the fix is yours to make (a setting, a step order), not theirs (Docker closed, a
+key, their budget). Docker not running is theirs: say "start Docker", nothing else.
+
 ## Never
 
 - Train on sealed tasks or read them; seal generated tasks; claim a gain the sealed tasks did not show.
 - Run Claude or Codex on the tasks for a reference number.
 - Score base and trained differently (scaffold, `where`, caps, thinking).
 - Ask anything the steps above already decide.
+- Keep a job running only to look busy after a failure.
