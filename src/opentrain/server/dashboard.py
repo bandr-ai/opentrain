@@ -59,6 +59,8 @@ async def index(request: web.Request):
     resp = web.Response(text=html, content_type="text/html", headers={**SECURITY, "Cache-Control": "no-cache"})
     if request.query.get("directory"):
         resp.set_cookie(DIR_COOKIE, request.query["directory"], max_age=30 * 24 * 3600, httponly=True, samesite="Strict")
+    elif (stale := request.cookies.get(DIR_COOKIE)) and not Path(stale).expanduser().is_dir():
+        resp.del_cookie(DIR_COOKIE)  # a remembered folder that no longer exists is forgotten
     return resp
 
 
