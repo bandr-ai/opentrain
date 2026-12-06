@@ -135,9 +135,13 @@ class RunService:
         from .runners import mine_step
 
         lines: list[str] = []
+        from .mine import REJECTIONS, report
+        from .tasks import eval_health
+
         out = mine_step(self.state, self.tf, self.run, lines.append, include_repairable)
         return {"log": lines, "train": len(out["train"]), "heldout": len(out["heldout"]),
-                "reasons": out["report"]["reasons"]}
+                "reasons": out["report"]["reasons"], "rejections": report(out["report"]["rows"]),
+                "rejections_log": str(self.state / REJECTIONS), "personal_eval": eval_health(self.state)}
 
     def t_sample_run(self, task_ids: list[str] | None = None, n: int = 4, teacher: str = "base",
                      cancelled: Any = None, where: str = "local") -> Any:
