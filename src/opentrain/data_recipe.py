@@ -18,7 +18,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Any
 
-DEFAULT_FILTERS = ["dedup", "decontaminate", "drop_tool_loops", "max_turns:80"]
+DEFAULT_FILTERS = ["dedup", "decontaminate", "drop_tool_loops", "max_turns:80", "edits_only"]
 SOURCES = ("attempts", "traces", "public")
 
 
@@ -157,9 +157,31 @@ def max_chars(rows: list[Row], arg: str | None, ctx: dict[str, Any]) -> tuple[li
 
 
 def edits_only(rows: list[Row], arg: str | None, ctx: dict[str, Any]) -> tuple[list[Row], str]:
+    """Coding work only. A request-level example is kept when it changes a file. A whole session is kept
+    when any of its requests changes a file, and then only those requests are trained on: the others (a
+    question, a status check, "what's my wifi password") stay in as context the model reads, never as
+    turns it learns to produce."""
     names = {"edit", "write", "edit_file", "write_file"}
-    keep = [(s, ex) for s, ex in rows if (ex.get("meta") or {}).get("edits") or any(c.get("function", {}).get("name") in names
-                                              for m in ex.get("messages") or [] for c in m.get("tool_calls") or [])]
+    keep: list[Row] = []
+    for s, ex in rows:
+        meta = ex.get("meta") or {}
+        spans = meta.get("requests") or []
+        if meta.get("kind") == "session" and spans:
+            if not all("edits" in r for r in spans):
+                keep.append((s, ex))  # a session recorded without per-request edits: nothing to decide on
+                continue
+            if not any(r["edits"] for r in spans):
+                continue
+            msgs = ex.get("messages") or []
+            for r in spans:
+                if not r["edits"]:
+                    for m in msgs[r.get("start", 0):r.get("end", 0)]:
+                        if m.get("role") == "assistant":
+                            m["train"] = False
+            keep.append((s, ex))
+        elif meta.get("edits") or any(c.get("function", {}).get("name") in names
+                                      for m in ex.get("messages") or [] for c in m.get("tool_calls") or []):
+            keep.append((s, ex))
     return keep, "changes no file"
 
 

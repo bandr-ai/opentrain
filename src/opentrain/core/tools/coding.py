@@ -312,7 +312,7 @@ def tasks_from_history(ctx, repos: list[str] | None = None, limit: int = 60, aut
         from ..plan import link
 
         link(ctx.project, ctx.session_id, step, job["id"])
-    return _started(job, "mining repo history")
+    return _started(job, "mining repo history", ctx)
 
 
 def _rewrite_step(ctx) -> str:
