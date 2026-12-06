@@ -127,3 +127,19 @@ def test_registration_file_roundtrip(tmp_path, monkeypatch):
     assert oct(path.stat().st_mode & 0o777) == "0o600"
     assert service.read_registration() == reg
     assert service.discover() is None  # nothing answers
+
+
+def test_a_remembered_folder_that_is_gone_falls_back_instead_of_failing(live, tmp_path):
+    gone = tmp_path / "moved-away"
+    stale = {"Cookie": f"opentrain_dir={gone}"}
+    # every API call works, on the server's own folder, as if no folder were named
+    board = json.loads(urllib.request.urlopen(urllib.request.Request(live.url + "/api/board", headers=stale)).read())
+    assert board["project"]["directory"] == str((tmp_path / "proj").resolve())
+    # the page forgets the stale cookie
+    page = urllib.request.urlopen(urllib.request.Request(live.url + "/", headers=stale))
+    assert "opentrain_dir=" in page.headers.get("Set-Cookie", "") and "Max-Age=0" in page.headers["Set-Cookie"]
+    # a folder the tab names itself is still checked: a typo is reported, not hidden
+    named = urllib.request.Request(live.url + "/api/board", headers={"X-OpenTrain-Directory": str(gone)})
+    with pytest.raises(urllib.error.HTTPError) as e:
+        urllib.request.urlopen(named)
+    assert e.value.code == 404
