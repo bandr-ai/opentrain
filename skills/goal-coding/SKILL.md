@@ -73,7 +73,9 @@ Ask only what to connect when none is.
 
 `recipe_set` both recipes, with the idea under test:
 - **data**: their sessions that ended well, verified passes, generated tasks' passes, the chosen
-  themes; a public share (`coding_data_import`) only if the person explicitly agrees, with source names and shares shown;
+  themes; whether and how much public data (`coding_data_import`, the recipe's mix.public weight) is your call
+  from evidence: few good examples of their own or a large personal eval gap argue for it, and an ablation
+  on the sealed personal eval (with vs without the share) settles it; state sources, shares and licenses;
   what is left out (sealed tasks' sessions, sessions that did not end well, loops) and why.
 - **training**: rung 1 then rung 2 of the ladder (SFT, then a keep-what-passes round); the student;
   rank 32, lr 1e-4, 2 epochs unless the data says otherwise (references/recipes.md), and why.

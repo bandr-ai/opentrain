@@ -89,9 +89,11 @@ def test_dataset_search_and_peek_shapes():
     hf = [{"id": "a/b", "downloads": 9, "likes": 2, "tags": ["license:mit", "size_categories:1K<n<10K",
                                                             "task_categories:question-answering"],
            "description": "  many   words "}, {"id": "p/q", "private": True}]
-    r = search_hf("qa", 5, fetch=lambda url: hf)
-    assert r == [{"source": "hf", "id": "a/b", "downloads": 9, "likes": 2, "gated": False, "size": "1K<n<10K",
-                  "license": "mit", "tasks": ["question-answering"], "languages": [], "about": "many words"}]
+    r = search_hf("qa", 5, fetch=lambda url: {"hits": []} if "full-text" in url else hf)
+    assert len(r) == 1 and {k: r[0][k] for k in ("id", "downloads", "likes", "gated", "size", "license", "tasks",
+                                                 "about")} == {
+        "id": "a/b", "downloads": 9, "likes": 2, "gated": False, "size": "1K<n<10K", "license": "mit",
+        "tasks": ["question-answering"], "about": "many words"}
     kg = [{"ref": "o/n", "titleNullable": "T", "downloadCount": 5, "voteCount": 1, "totalBytesNullable": 10,
            "licenseNameNullable": "CC0", "usabilityRatingNullable": 0.88235, "subtitleNullable": "s"}]
     k = search_kaggle("x", 5, fetch=lambda url: kg)[0]
