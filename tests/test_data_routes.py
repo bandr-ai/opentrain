@@ -160,7 +160,7 @@ def test_an_outside_agent_gets_the_tools_and_the_rules(live):
     content = "".join(json.dumps({"question": f"q{i}", "answer": "yes"}) + "\n" for i in range(30))
     c.post("/api/dataset/oa/upload", {"filename": "oa.jsonl", "content": content})
     r = c.post("/api/outside/call", {"name": "dataset_recipe", "input": {"name": "oa"}})
-    assert not r["is_error"] and "epochs" in r["output"]
+    assert not r["is_error"] and "\"plan\"" in r["output"]
     r = c.post("/api/outside/call", {"name": "goal_set", "input": {"goal": "answer yes reliably"}})
     assert not r["is_error"]
     s = [s for s in c.get("/api/session") if (s.get("metadata") or {}).get("outside")]

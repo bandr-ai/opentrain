@@ -164,7 +164,8 @@ class Evaluator:
             res = harbor.run([self.heldout.folder(t.task_id) for t in tasks], agent="pi", env=self.where, work=work,
                              model=ep.model, base_url=container_url(ep.base_url, self.where), api_key_env=key_env,
                              concurrent=max(1, min(self.workers, 16)), sealed=True,
-                             agent_kwargs=harbor.model_context(self.state, ep.model))
+                             agent_kwargs=harbor.model_context(self.state, ep.model),
+                             instructions=getattr(runner, "instructions", None))
             by = {t.task_id: t for t in res.trials}
         except harbor.HarborError as exc:
             raise EvalBroken(f"could not run the sealed tasks in {self.where}: {exc}") from None

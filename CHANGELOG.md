@@ -6,6 +6,24 @@ says so here.
 
 ## [Unreleased]
 
+### Step 0 of every recipe: a better prompt before any training
+- New recipe method `prompt`: GEPA rewrites the base model's system prompt from its graded answers on
+  training rows (its own train/validation split, never the held-out rows; the metric is the dataset's
+  grader; the reflection model is your engine model or `settings.reflection_model`). It is first in
+  `dataset_recipe`'s plan whenever the base model can be called (`modal/`, `runpod/` or `tinker/<base>`),
+  with its budget in metric calls, minibatch and a cost estimate. `pip install 'opentrain-cli[prompt]'`.
+- The result is a **prompt version**: the base model plus a system prompt, scored with `dataset_eval` on
+  the held-out rows, gated by `dataset_promote` and served by `opentrain serve` with the prompt in front
+  of every request. `prompt_version` makes one from a hand-written prompt or a file such as the repo's
+  CLAUDE.md: the cheap baseline. Coding versions carry it too (the direct runtime's system prompt, and
+  before each task's instruction for pi in containers).
+- A trained version must now also beat the best prompt version on its dataset to be promoted.
+- **Recipe ledger**: every gate writes one row (dataset or goal, task kind, method, base model, baseline,
+  held-out score difference with its paired 95% bootstrap interval, dollars, minutes). `status` shows a
+  scoreboard per dataset: the best recipe by gain per dollar and each run's regret, within noise or not.
+- Decision evals: a `cheap_recipe_first` label (no paid training proposed before the prompt step is tried
+  or ruled out) and two seed cases where the right move is a better prompt first.
+
 ### Your data lives in ~/.opentrain, one project per repository
 - **State format change.** Chats, jobs, sealed tasks, traces and models move from `<folder>/.opentrain/`
   to `~/.opentrain/projects/<repo>-<hash>/` (`OPENTRAIN_HOME` moves it). Every worktree of a repository

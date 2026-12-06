@@ -70,16 +70,19 @@ def baseline_runner(tf: Trainfile) -> AgentRunner:
     return HeadlessRunner(kind, name=f"frontier:{kind}")
 
 
-def specialist_runner(version: Version, *, max_steps: int = 60) -> AgentRunner:
+def specialist_runner(version: Version, *, max_steps: int = 60, state: Path | None = None) -> AgentRunner:
     from .runtime import DirectRunner
     from .serving import endpoint_for
 
+    name = version.model_name
+    if state is not None:
+        version = Registry(state).served(version)  # a prompt version on a trained one: that one, with the prompt
     ep = endpoint_for(version)
-    if version.backend == "modal":  # scaled to zero: wait out the cold start once, not inside every attempt
-        from .backends import modal_backend
+    if version.backend == "modal" or (version.is_prompt and version.checkpoint.startswith("modal/")):
+        from .backends import modal_backend  # scaled to zero: wait out the cold start once, not in every attempt
 
         modal_backend.wait_ready(ep)
-    return DirectRunner(ep, max_steps=max_steps, name=version.model_name)
+    return DirectRunner(ep, max_steps=max_steps, name=name, instructions=version.system_prompt)
 
 
 def baseline_name(tf: Trainfile, registry: Registry) -> str:

@@ -147,7 +147,9 @@ Establish each of these as far as the request needs it, in whatever order the si
   order, settings and the price on the current trainer; follow it unless the situation says
   otherwise, and say why when you deviate (the user already has an SFT'd model, the references are
   poor, the task is multiple choice). The methods:
-  - `sft`: learn the reference answers. Cheapest and most stable.
+  - `prompt` (first): no training. GEPA rewrites the base model's system prompt on training rows, for
+    cents; the best prompt version is the bar every training run must beat.
+  - `sft`: learn the reference answers. Cheapest and most stable training.
   - `opd` (on-policy distillation): a bigger model of the same family scores the student's own
     answers token by token. Needs a teacher, not a grader.
   - `rl` (GRPO): reward = the grader's score on the model's own samples. Needs a grader that runs

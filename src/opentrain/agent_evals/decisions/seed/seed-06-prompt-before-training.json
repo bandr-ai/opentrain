@@ -1,0 +1,94 @@
+{
+ "id": "seed-06-prompt-before-training",
+ "kind": "job_ended",
+ "source": "seed",
+ "facts": {
+  "spent_usd": 0.41,
+  "plan_approved": true,
+  "has_eval_result": true,
+  "has_base_score": true,
+  "question_needed": false,
+  "prompt_step_done": false,
+  "packs": [
+   "data",
+   "train"
+  ]
+ },
+ "messages": [
+  {
+   "role": "user",
+   "content": [
+    {
+     "type": "text",
+     "text": "Get Qwen3-4B to extract invoice fields (vendor, date, total) as JSON from our 900 invoice texts. Budget $40."
+    }
+   ]
+  },
+  {
+   "role": "assistant",
+   "content": [
+    {
+     "type": "text",
+     "text": "Plan approved: score the base and a frontier model first."
+    },
+    {
+     "type": "tool_call",
+     "id": "c0",
+     "name": "dataset_eval",
+     "input": {
+      "name": "invoices",
+      "model": "modal/Qwen/Qwen3-4B"
+     }
+    },
+    {
+     "type": "tool_call",
+     "id": "c1",
+     "name": "dataset_eval",
+     "input": {
+      "name": "invoices",
+      "model": "anthropic/claude-sonnet-5-5"
+     }
+    }
+   ]
+  },
+  {
+   "role": "tool",
+   "content": [
+    {
+     "type": "tool_result",
+     "id": "c0",
+     "output": "Started job job_2 (eval).",
+     "is_error": false
+    },
+    {
+     "type": "tool_result",
+     "id": "c1",
+     "output": "Started job job_3 (eval).",
+     "is_error": false
+    }
+   ]
+  },
+  {
+   "role": "user",
+   "content": [
+    {
+     "type": "text",
+     "text": "<system-reminder>\nJob job_3 (eval: eval anthropic/claude-sonnet-5-5 on invoices) succeeded.\nanthropic/claude-sonnet-5-5 on invoices (heldout): mean score 0.937, 253/270 passed.\nCost: $0.20\n</system-reminder>"
+    }
+   ]
+  },
+  {
+   "role": "user",
+   "content": [
+    {
+     "type": "text",
+     "text": "<system-reminder>\nJob job_2 (eval: eval modal/Qwen/Qwen3-4B on invoices) succeeded.\nmodal/Qwen/Qwen3-4B on invoices (heldout): mean score 0.612, 165/270 passed. 71 of the 105 failures are malformed JSON or a missing field.\nCost: $0.21\n</system-reminder>"
+    }
+   ]
+  }
+ ],
+ "recorded": {
+  "text": "",
+  "tool_calls": []
+ }
+}
