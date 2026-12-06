@@ -5,6 +5,7 @@ job is not followed by a push to carry on, and Tinker SFT takes fewer, larger st
 from __future__ import annotations
 
 import subprocess
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -213,3 +214,50 @@ def test_starting_a_score_says_sft_is_ready_alongside(tmp_path):
     assert '"SFT"' in hint and "does not wait for this job" in hint
     _job(project, sid, "running", kind="train", title="sft")
     assert _sft_ready_alongside(ctx) == ""  # training already runs
+
+
+def test_a_busy_laptop_gets_few_containers_and_says_why():
+    from opentrain.machine import Machine, fit
+
+    # this Mac during the RFT run: 15 cores at load 9.3, 4 GB free, Docker Desktop given 8.3 GB
+    busy = Machine(cores=15, load=9.25, total_gb=24.0, free_gb=4.0, docker_cpus=15, docker_gb=8.3)
+    n, why = fit(8, busy)
+    assert n == 2 and "held to 2 by free memory" in why and "load 9.2" in why
+
+
+def test_an_idle_machine_runs_what_was_asked_within_dockers_limits():
+    from opentrain.machine import Machine, fit
+
+    idle = Machine(cores=15, load=1.0, total_gb=24.0, free_gb=16.0, docker_cpus=15, docker_gb=8.3)
+    assert fit(4, idle)[0] == 4
+    assert fit(16, idle)[0] == 4  # Docker's 8.3 GB holds (8.3 - 1) / 1.5 = 4 containers
+    swapping = Machine(cores=15, load=2.0, total_gb=24.0, free_gb=1.2)
+    assert fit(8, swapping)[0] == 1
+
+
+def test_the_person_can_override_the_guess(monkeypatch):
+    from opentrain.machine import Machine, fit
+
+    monkeypatch.setenv("OPENTRAIN_MAX_CONTAINERS", "3")
+    n, why = fit(8, Machine(cores=2, load=2.0, total_gb=8.0, free_gb=1.0))
+    assert n == 3 and "OPENTRAIN_MAX_CONTAINERS" in why
+
+
+def test_harbor_runs_no_more_containers_than_the_machine_fits(tmp_path, monkeypatch):
+    from opentrain import machine
+
+    monkeypatch.setattr(harbor.shutil, "which", lambda name: "/usr/bin/" + name)
+    monkeypatch.setattr(harbor, "docker_concurrency", lambda n: n)
+    monkeypatch.setattr(machine, "read", lambda docker=True: machine.Machine(
+        cores=8, load=6.0, total_gb=16.0, free_gb=8.0, docker_cpus=8, docker_gb=8.0))
+    monkeypatch.setattr(harbor, "materialize", lambda f, root: root / Path(f).name)
+    seen = {}
+
+    def capture(cmd, *args, **kw):
+        seen["n"] = cmd[cmd.index("-n") + 1]
+        return -1, "timeout"
+
+    monkeypatch.setattr(harbor, "_execute", capture)
+    with pytest.raises(harbor.HarborError):  # the stand-in run produces no trials
+        harbor.run([tmp_path / f"t{i}" for i in range(10)], work=tmp_path, env="docker", concurrent=8)
+    assert seen["n"] == "1"  # 2 idle cores, a quarter kept for the person

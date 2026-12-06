@@ -333,6 +333,11 @@ def run(folders: list[Path], *, agent: str = "pi", env: str = "docker", work: Pa
     if env == "docker" and (problem := docker_problem()):
         raise HarborError(problem)
     if env == "docker":
+        from .machine import containers
+        from .progress import say as tell
+
+        concurrent, why = containers(max(1, min(concurrent, len(folders) * attempts or 1)))
+        tell(why)
         concurrent = docker_concurrency(concurrent)
     job = f"ot-{uuid.uuid4().hex[:8]}"
     tasks_root = work / job / "tasks"
