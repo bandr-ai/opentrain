@@ -112,10 +112,34 @@ def _jobs(ctx: ToolContext):
     return ctx.project.services["jobs"]
 
 
-def _started(job: dict[str, Any], what: str) -> ToolResult:
+def _started(job: dict[str, Any], what: str, ctx: ToolContext | None = None) -> ToolResult:
+    also = _sft_ready_alongside(ctx) if ctx is not None else ""
     return ToolResult(f"Started job {job['id']} ({what}). It runs on the server; you will get a system reminder "
-                      "when it ends. Do not poll; continue with other work or end your turn.",
+                      "when it ends. Do not poll; continue with other work or end your turn." + also,
                       title=what, metadata={"job_id": job["id"]})
+
+
+def _sft_ready_alongside(ctx: ToolContext) -> str:
+    """When the approved plan's first SFT step has not started and no training runs, say so: SFT on imported
+    sessions needs no tasks or scores, so it starts now instead of waiting behind mining, proving or scoring."""
+    try:
+        from ..plan import show
+
+        plan = show(ctx.project, ctx.session_id)
+        if not plan or not plan.get("approved"):
+            return ""
+        jobs = ctx.project.store.find("job", session_id=ctx.session_id)
+        if any(j.get("kind") == "train" for j in jobs):
+            return ""  # the first SFT already ran or runs; later training rounds wait for their samples
+        step = next((s for s in plan["steps"] if s.get("kind") == "train" and not s.get("skipped")
+                     and not s.get("job_id")), None)
+        if step is None:
+            return ""
+        return (f"\n\nAlso ready now, and it does not wait for this job: the plan step \"{step.get('label')}\". SFT "
+                "on the person's imported sessions needs no tasks and no score. Start it in this same turn "
+                "(data_build if the training set is not built, then job_start), then end your turn.")
+    except Exception:  # noqa: BLE001 - a hint, never a reason to fail the call that started a job
+        return ""
 
 
 # ---------------------------------------------------------------------- status
@@ -289,7 +313,7 @@ def tasks_mine(ctx: ToolContext, include_repairable: bool = False) -> ToolResult
         return f"{r['train']} training tasks, {r['heldout']} held out. Skipped: {top or 'none'}."
 
     return _started(_jobs(ctx).start_local(ctx.session_id, "mine", "mine sessions into tasks", work,
-                                           run_id=srv.run.run_id, summarize=summary), "mining tasks")
+                                           run_id=srv.run.run_id, summarize=summary), "mining tasks", ctx)
 
 
 def tasks_list(ctx: ToolContext, family: str | None = None) -> Any:
@@ -331,12 +355,26 @@ def task_add(ctx: ToolContext, folder: str) -> Any:
     return {"added": task.task_id, "controls": controls.detail}
 
 
-def tasks_lint(ctx: ToolContext) -> Any:
+def tasks_lint(ctx: ToolContext) -> ToolResult:
+    """A job, never a wait inside the turn: it re-runs every stored task's tests one by one on this machine
+    (tens of minutes for a hundred tasks), and the person's questions must not queue behind it."""
     from ...certify import lint
 
-    r = lint(ctx.project.state)
-    return {"checked": r.get("checked"), "broken": [{"task_id": b["task_id"], "reason": b.get("reason")}
-                                                   for b in r.get("broken", [])]}
+    def work(job: JobContext) -> Any:
+        job.progress(None, "re-running every stored task's controls on this machine")
+        r = lint(ctx.project.state)
+        return {"checked": r.get("checked"), "broken": [{"task_id": b["task_id"], "reason": b.get("reason")}
+                                                       for b in r.get("broken", [])]}
+
+    def summary(r: Any) -> str:
+        broken = r.get("broken") or []
+        names = "; ".join(f"{b['task_id']}: {b['reason']}" for b in broken[:6])
+        return (f"{len(broken)} of {r.get('checked')} stored tasks fail their controls on this machine"
+                + (f": {names}" if names else "") + ". This checks on this machine, not in containers: "
+                "tasks_prove checks training tasks in Docker; scoring checks sealed ones there.")
+
+    job = _jobs(ctx).start_local(ctx.session_id, "lint", "re-check stored tasks", work, summarize=summary)
+    return _started(job, "re-checking stored tasks")
 
 
 def tasks_prove(ctx: ToolContext, task_ids: list[str] | None = None, where: str = "docker", limit: int = 40) -> ToolResult:
@@ -372,7 +410,7 @@ def tasks_prove(ctx: ToolContext, task_ids: list[str] | None = None, where: str 
                 + " Proved tasks run the same on any Harbor environment (Docker, Modal, Daytona, E2B).")
 
     job = _jobs(ctx).start_local(ctx.session_id, "prove", f"prove {len(ids)} task(s) in {where}", work, summarize=summary)
-    return _started(job, "proving tasks")
+    return _started(job, "proving tasks", ctx)
 
 
 def tasks_generate(ctx: ToolContext, repo: str, limit: int = 100, commit: str = "HEAD") -> ToolResult:
@@ -403,7 +441,7 @@ def tasks_generate(ctx: ToolContext, repo: str, limit: int = 100, commit: str = 
                 f"set stays real work). Tried {r['tried']} bugs" + (f"; dropped: {why}" if why else "") + ".")
 
     job = _jobs(ctx).start_local(ctx.session_id, "generate", f"generate tasks in {path.name}", work, summarize=summary)
-    return _started(job, "generating tasks")
+    return _started(job, "generating tasks", ctx)
 
 
 def unreached(r: dict[str, Any]) -> None:
@@ -422,7 +460,14 @@ def _where(where: str, teacher: str) -> str:
     from ...harbor import ENVIRONMENTS
 
     if where == "auto":
-        return "docker" if teacher != "frontier" and shutil.which("docker") and shutil.which("uvx") else "local"
+        from ...harbor import docker_ready
+
+        return "docker" if teacher != "frontier" and shutil.which("uvx") and docker_ready() else "local"
+    if where == "docker":
+        from ...harbor import docker_problem
+
+        if problem := docker_problem():
+            raise ToolError(problem)
     if where != "local" and where not in ENVIRONMENTS:
         raise ToolError(f"where must be auto, local or one of {', '.join(ENVIRONMENTS)}")
     return where
@@ -469,7 +514,7 @@ def sample_run(ctx: ToolContext, task_ids: list[str] | None = None, n: int = 4, 
     job = _jobs(ctx).start_local(ctx.session_id, "sample", f"sample {teacher} ×{n}", work,
                                  run_id=srv.run.run_id, summarize=summary)
     _plan_link(ctx, step, job)
-    return _started(job, "sampling")
+    return _started(job, "sampling", ctx)
 
 
 def attempt_show(ctx: ToolContext, task_id: str, index: int | None = None) -> Any:
@@ -802,7 +847,7 @@ def eval_request(ctx: ToolContext, version: str, where: str = "auto") -> ToolRes
     job = _jobs(ctx).start_local(ctx.session_id, "eval", f"score {version} on held-out", work,
                                  run_id=srv.run.run_id, summarize=summary)
     _plan_link(ctx, step, job)
-    return _started(job, f"scoring {version}")
+    return _started(job, f"scoring {version}", ctx)
 
 
 def version_propose(ctx: ToolContext, version: str) -> Any:
@@ -885,7 +930,8 @@ def tools() -> list[Tool]:
         T("task_add", "Register a task folder you built or repaired (Harbor layout). The server runs its controls "
           "and refuses it unless the reference passes and doing nothing fails.",
           S({"folder": {"type": "string"}}, ["folder"]), task_add),
-        T("tasks_lint", "Re-run every stored verifier's controls; ids and reasons of broken ones.", S(), tasks_lint),
+        T("tasks_lint", "A job: re-run every stored verifier's controls on this machine (slow: minutes per ten "
+          "tasks); ids and reasons of broken ones when it ends.", S(), tasks_lint),
         T("run_doctor", "Diagnose this chat's latest sampling, eval and training from what was recorded (how attempts "
           "ended, tool-call errors, loops in the trajectories, sealed scores against the base with a confidence "
           "interval, flaky verifiers, the job's state and spend): the likely causes in order, each with its evidence "
