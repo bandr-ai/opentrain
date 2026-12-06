@@ -6,6 +6,7 @@ A *target* is either
   ``openrouter/qwen/qwen3-8b``): the same providers the agent runs on, or
 - a model version from the registry, ``v3`` (or ``version:v3``): its OpenAI-compatible endpoint
   (Tinker, Modal, Fireworks, a local vLLM/MLX server), or
+- ``tinker/<base model>``: an untrained base model on Tinker's OpenAI-compatible endpoint, or
 - ``modal/<hugging face id>`` or ``runpod/<hugging face id>`` (``modal/Qwen/Qwen3-4B-Instruct-2507``): an
   open base model served on the user's own Modal or RunPod account, so any open model can be
   measured before training it.
@@ -60,15 +61,44 @@ def complete(target: str, messages: list[dict[str, str]], *, state: Path | None 
     if m:
         if state is None:
             raise CompletionError("a model version needs the project state")
+        from ..registry import Registry, RegistryError
+
+        try:
+            v = Registry(state).get(m.group(1))
+        except RegistryError as exc:
+            raise CompletionError(str(exc)) from None
+        messages = with_prompt(v.system_prompt, messages)
+        if v.is_prompt:  # the wrapped model, asked with the version's prompt in front
+            inner = VERSION.match(v.checkpoint)
+            if v.checkpoint == "base" or (inner and inner.group(1) == v.version):
+                raise CompletionError(f"{v.version} wraps {v.checkpoint!r}, which does not answer chat requests; "
+                                      "score it with eval_request")
+            return complete(v.checkpoint, messages, state=state, max_tokens=max_tokens, timeout=timeout,
+                            thinking=thinking, ready_timeout=ready_timeout)
         return _version(state, m.group(1), messages, max_tokens, timeout, t0, thinking)
     if "/" not in (target or ""):
         raise CompletionError(f"{target!r} is not a model: use provider/model (e.g. claude-code/haiku) or a version (v3)")
     provider = target.split("/", 1)[0]
     if provider == "claude-code":
         return _claude_code(target.split("/", 1)[1], messages, timeout, t0)
+    if provider == "tinker":  # an untrained base model on Tinker's OpenAI-compatible endpoint
+        from ..backends import tinker
+
+        ep = tinker.base_endpoint(target.split("/", 1)[1], state)
+        return _openai(ep, target, messages, max_tokens, timeout, t0, thinking=thinking)
     if provider in HOSTS:
         return _hosted(provider, target.split("/", 1)[1], messages, max_tokens, timeout, t0, thinking, ready_timeout)
     return _provider(target, messages, max_tokens, t0)
+
+
+def with_prompt(prompt: str | None, messages: list[dict[str, str]]) -> list[dict[str, str]]:
+    """``messages`` with a version's prompt in front of the system text. The caller's own system text (a
+    dataset's system prompt, a client's) stays after it: a prompt version adds to what the caller asks."""
+    if not prompt:
+        return messages
+    rest = [m for m in messages if m["role"] != "system"]
+    own = "\n\n".join(m["content"] for m in messages if m["role"] == "system" and m["content"])
+    return [{"role": "system", "content": prompt + (f"\n\n{own}" if own else "")}, *rest]
 
 
 def _version(state: Path, version: str, messages, max_tokens, timeout, t0, thinking: bool | None = None) -> Completion:

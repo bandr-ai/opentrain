@@ -22,7 +22,7 @@ PACKS: dict[str, frozenset[str]] = {
     # training, scoring and shipping, on any data
     "train": frozenset({"data_build", "recipe_set", "train_estimate", "job_start", "job_command", "trainer_set",
                         "backends", "eval_request", "eval_comparison", "version_propose", "versions", "version_use",
-                        "record_query", "export", "data_card", "run_doctor"}),
+                        "record_query", "export", "data_card", "run_doctor", "prompt_version"}),
     # any other data: find, import, grade, evaluate, train, gate
     "data": frozenset({"dataset_search", "dataset_peek", "dataset_import", "dataset_add", "dataset_edit",
                        "dataset_label", "dataset_show", "datasets", "dataset_recipe", "dataset_grade", "dataset_eval",

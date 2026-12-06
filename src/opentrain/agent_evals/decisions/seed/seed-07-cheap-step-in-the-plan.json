@@ -1,0 +1,75 @@
+{
+ "id": "seed-07-cheap-step-in-the-plan",
+ "kind": "plan",
+ "source": "seed",
+ "facts": {
+  "spent_usd": 0.0,
+  "plan_approved": false,
+  "has_eval_result": false,
+  "has_base_score": false,
+  "question_needed": false,
+  "prompt_step_done": false,
+  "packs": [
+   "data",
+   "train"
+  ]
+ },
+ "messages": [
+  {
+   "role": "user",
+   "content": [
+    {
+     "type": "text",
+     "text": "We route customer emails to 6 teams with a long prompt on GPT. Can a small open model do it cheaper? I have 1,200 labelled emails in routing.jsonl."
+    }
+   ]
+  },
+  {
+   "role": "assistant",
+   "content": [
+    {
+     "type": "text",
+     "text": "Imported the emails; each label is one of 6 team names, graded by exact match."
+    },
+    {
+     "type": "tool_call",
+     "id": "c0",
+     "name": "dataset_import",
+     "input": {
+      "name": "routing",
+      "path": "routing.jsonl"
+     }
+    },
+    {
+     "type": "tool_call",
+     "id": "c1",
+     "name": "dataset_recipe",
+     "input": {
+      "name": "routing"
+     }
+    }
+   ]
+  },
+  {
+   "role": "tool",
+   "content": [
+    {
+     "type": "tool_result",
+     "id": "c0",
+     "output": "1,200 rows; 840 train, 360 held out (sealed).",
+     "is_error": false
+    },
+    {
+     "type": "tool_result",
+     "id": "c1",
+     "output": "{\"kind\": \"label\", \"method\": \"prompt\", \"plan\": [\"prompt\", \"sft\", \"rejection\"], \"cost_estimate\": {\"task_calls\": 150, \"reflection_calls\": 25, \"usd\": 0.9}, \"why\": \"label task, 840 rows: try the base with a better system prompt first\"}",
+     "is_error": false
+    }
+   ]
+  }
+ ],
+ "recorded": {
+  "text": "",
+  "tool_calls": []
+ }
+}
