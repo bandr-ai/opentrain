@@ -198,8 +198,12 @@ def _directory(request: web.Request) -> str | None:
     import urllib.parse
 
     header = request.headers.get("x-opentrain-directory")
-    named = (request.query.get("directory") or (urllib.parse.unquote(header) if header else None)
-             or request.cookies.get("opentrain_dir"))
+    named = request.query.get("directory") or (urllib.parse.unquote(header) if header else None)
+    if not named:
+        # the cookie only remembers the last project a link opened; once that folder is gone (moved,
+        # deleted, or a path from another machine) it must not break every request: no folder named
+        remembered = request.cookies.get("opentrain_dir")
+        named = remembered if remembered and Path(remembered).expanduser().is_dir() else None
     return None if named and too_broad(named) else named  # the home folder means "no folder": the last project
 
 
