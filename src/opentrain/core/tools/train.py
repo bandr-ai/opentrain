@@ -52,13 +52,13 @@ def tf_run_id(ctx: ToolContext) -> str | None:
     return (root.get("metadata") or {}).get("run_id")
 
 
-def _plan_step(ctx: ToolContext, kind: str, smoke: bool = False) -> str:
+def _plan_step(ctx: ToolContext, kind: str, smoke: bool = False, about: str | None = None) -> str:
     """The approved plan step this paid or long job is for; refuses (to the agent, never a prompt) when the
     plan is missing, not approved, or the person dropped that step."""
     from ..plan import PlanError, require
 
     try:
-        return require(ctx.project, ctx.session_id, kind, smoke=smoke)
+        return require(ctx.project, ctx.session_id, kind, smoke=smoke, about=about)
     except PlanError as exc:
         raise ToolError(str(exc)) from None
 
@@ -885,7 +885,7 @@ def eval_request(ctx: ToolContext, version: str, where: str = "auto") -> ToolRes
     srv = _server(ctx)
     state, run_id = ctx.project.state, srv.run.run_id
     where = _where(where, "base")
-    step = _plan_step(ctx, "eval")
+    step = _plan_step(ctx, "eval", about="base" if version == "base" else "version")
 
     def work(job: JobContext) -> Any:
         job.progress(None, f"scoring {version} on held-out tasks (evaluator process, {where})")
