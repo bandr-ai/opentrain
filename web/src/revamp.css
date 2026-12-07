@@ -101,6 +101,12 @@
 
 /* tasks and recipes */
 .rv-taskset .rv-big { margin: 0; font-size: 30px; }
+.rv-running { display: flex; align-items: center; gap: 10px; padding: 10px 14px; border: 1px solid var(--line); border-radius: 10px;
+  background: var(--raised); color: var(--text); text-decoration: none; font-size: 14px; }
+.rv-running:hover { border-color: var(--line-strong); background: var(--hover); }
+.rv-sealed { margin-top: 14px; overflow-x: auto; }
+.rv-sealed .mono { font-family: var(--mono); font-size: 12px; }
+.rv-sealed tfoot td { border-top: 1px solid var(--line-strong); border-bottom: 0; }
 .rv-filters { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 .rv-recipe-name { font-size: 16px; font-weight: 600; letter-spacing: -0.015em; }
 

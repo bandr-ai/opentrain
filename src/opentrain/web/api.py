@@ -876,8 +876,9 @@ def _count(passed: dict[str, bool | None]) -> dict[str, int]:
     return {"passed": sum(1 for v in graded if v), "tasks": len(graded)}
 
 
-def _coding_model(state: Path, vs: list[Version], cur: str | None) -> dict[str, Any] | None:
-    sealed = _count_tasks(state / "heldout")
+def _coding_scores(state: Path, vs: list[Version], cur: str | None) -> tuple[bool, list[dict[str, Any]], dict[str, dict[str, bool | None]]]:
+    """Whether the base model was scored, every trained coding version that was (oldest first), and each one's
+    pass or fail per sealed task id."""
     mined = [v for v in vs if not v.dataset]
     passed: dict[str, dict[str, bool | None]] = {}
     base = version_scores(state, "base", vs)
@@ -893,6 +894,12 @@ def _coding_model(state: Path, vs: list[Version], cur: str | None) -> dict[str, 
         attempts.append({"name": v.version, "time": v.created_at, "base_model": v.base_model,
                          "method": recipe.get("method") or recipe.get("name"), "live": v.version == cur,
                          **_count(passed[v.version])})
+    return bool(base), attempts, passed
+
+
+def _coding_model(state: Path, vs: list[Version], cur: str | None) -> dict[str, Any] | None:
+    sealed = _count_tasks(state / "heldout")
+    base, attempts, passed = _coding_scores(state, vs, cur)
     if not sealed and not passed:
         return None
     best = _climb("base" if base else None, attempts, passed)
@@ -947,6 +954,34 @@ def models(state: Path) -> dict[str, Any]:
         except (DatasetError, OSError, KeyError, ValueError):
             continue
     return {"models": out}
+
+
+_MINED_ID = re.compile(r"^(?P<repo>.+)-[A-Za-z0-9]{1,12}-[0-9a-f]{6}$")
+
+
+def _sealed_ids(state: Path) -> list[str]:
+    """The sealed coding task ids: folder names only, nothing inside a task folder is opened."""
+    try:
+        return sorted(p.name for p in (state / "heldout").iterdir() if (p / "task.toml").is_file())
+    except OSError:
+        return []
+
+
+def sealed_tasks(state: Path, model: str) -> dict[str, Any]:
+    """One model's sealed tasks, task by task: each id, the repo it was mined from (part of the id), and pass or
+    fail for the base model and every trained version. What a task asks and how it is tested never leaves."""
+    if model != "coding":
+        raise NotFound(model)
+    vs = _versions(state)
+    base, attempts, passed = _coding_scores(state, vs, _current_name(state))
+    columns = (["base"] if base else []) + [a["name"] for a in attempts]
+    ids = sorted(set(_sealed_ids(state)) | {t for col in passed.values() for t in col})
+    rows = []
+    for tid in ids:
+        m = _MINED_ID.match(tid)
+        rows.append({"id": tid, "repo": m.group("repo") if m else None,
+                     "results": {c: passed.get(c, {}).get(tid) for c in columns}})
+    return {"model": model, "columns": columns, "tasks": rows}
 
 
 def recipes(state: Path) -> dict[str, Any]:

@@ -179,6 +179,22 @@ def test_models_climb(state):
     assert "instruction" not in str(m) and SECRET not in str(m)
 
 
+def test_sealed_tasks_names_and_results_only(state):
+    got = api.sealed_tasks(state, "coding")
+    assert got["columns"] == ["v1", "v2"]
+    assert {t["id"] for t in got["tasks"]} == {"h1", "h2"}
+    h2 = next(t for t in got["tasks"] if t["id"] == "h2")
+    assert h2["results"] == {"v1": False, "v2": True}
+    assert "instruction" not in str(got) and SECRET not in str(got)
+    with pytest.raises(api.NotFound):
+        api.sealed_tasks(state, "some-dataset")
+
+
+def test_sealed_task_repo_comes_from_the_id():
+    assert api._MINED_ID.match("bandr-platform-commit02-7156bb").group("repo") == "bandr-platform"
+    assert api._MINED_ID.match("h1") is None
+
+
 def test_models_empty(tmp_path):
     assert api.models(tmp_path / ".opentrain") == {"models": []}
 
