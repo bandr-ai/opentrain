@@ -1,7 +1,7 @@
 """Sessions for the bench and the miner, from every coding agent's logs.
 
 The readers in :mod:`opentrain.traces.readers` turn each agent's logs (Claude Code, Codex, Cursor,
-opencode, Gemini CLI, Cline, Aider, pi, Copilot) into one :class:`~opentrain.traces.Trace` shape.
+opencode, Gemini CLI, Cline, Aider, pi, Copilot, Grok) into one :class:`~opentrain.traces.Trace` shape.
 :func:`from_trace` derives what the yield judge and the miner need from a trace: the folder and
 branch, start and end, the person's prompts in order, the files edited, every test command run and
 what it reported, and a time split.
@@ -52,7 +52,7 @@ _ZERO_FAIL = re.compile(r"\b0 (failed|failing|errors?)\b")
 
 PERSISTENT_SHELL = {"claude-code", "cursor", "cline", "copilot"}
 """Agents whose shell keeps its folder between commands (a bare ``cd web`` moves the next command).
-The others (Codex, opencode, Gemini CLI, pi) start each command afresh in the session's folder or
+The others (Codex, opencode, Gemini CLI, pi, Grok) start each command afresh in the session's folder or
 the folder the call names."""
 
 _WORKDIR_KEYS = ("workdir", "cwd", "directory", "dir_path", "working_directory")
