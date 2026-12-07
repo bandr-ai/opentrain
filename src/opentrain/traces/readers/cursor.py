@@ -1,8 +1,10 @@
 """Cursor: the ``cursor-agent`` CLI and the Cursor IDE. Best effort; formats change often.
 
 - CLI transcripts: ``~/.cursor/projects/<encoded path>/agent-transcripts/**/<id>.jsonl`` (lines
-  ``{"role", "message": {"content": [...]}}`` with Anthropic-style blocks, no timestamps; the
-  person's words sit in ``<user_query>``) or the older ``.txt`` (``user:`` / ``assistant:`` blocks,
+  ``{"role", "message": {"content": [...]}}`` with Anthropic-style blocks and no tool results, so command results
+  come from T3 Code's database for the chats it ran (:mod:`._t3`); the
+  person's words sit in ``<user_query>``, and the only times are the ``<timestamp>`` tags beside
+  them) or the older ``.txt`` (``user:`` / ``assistant:`` blocks,
   ``[Tool call] Name`` with indented ``key=value`` lines, ``[Tool result]``). Logs under
   ``subagents/`` are read as their own traces, flagged ``extra["subagent"]``.
 - CLI chat stores: ``~/.cursor/chats/<workspace>/<agent>/store.db``. These hold protobuf blobs;
@@ -21,10 +23,13 @@ from __future__ import annotations
 import json
 import re
 import sqlite3
+from datetime import datetime, timedelta, timezone
+from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
 from .. import Step, ToolUse, Trace
+from ._t3 import fill_results
 from ._util import (
     Source,
     Unreadable,
@@ -147,6 +152,61 @@ def _result_text(result: Any) -> tuple[str | None, int | None]:
 # ---------------------------------------------------------------- CLI transcripts
 
 _QUERY = re.compile(r"<user_query>(.*?)</user_query>", re.S)
+# "Monday, Nov 30, 2026, 10:57 PM (UTC+5:30)", and "(UTC)" for no offset
+_STAMP = re.compile(r"\A\s*<timestamp>\w+, (\w{3})\w* (\d{1,2}), (\d{4}), (\d{1,2}):(\d{2}) ([AP]M) "
+                    r"\(UTC(?:([+-])(\d{1,2})(?::(\d{2}))?)?\)</timestamp>")
+_MONTHS = {m: i for i, m in enumerate("Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec".split(), 1)}
+
+
+# T3 Code sends its own rules around the person's message, all inside <user_query>
+_T3 = re.compile(r"\A\s*<t3_code_orchestration_instructions>.*?</t3_code_orchestration_instructions>\s*"
+                 r"<user_request>(.*)</user_request>", re.S)
+
+
+def _words(queries: list[str]) -> str:
+    """What the person typed, without a wrapper app's instructions around it."""
+    return "\n".join((m.group(1) if (m := _T3.match(q)) else q).strip() for q in queries)
+
+
+def _stamp(text: str) -> datetime | None:
+    """When the person sent this message: the ``<timestamp>`` Cursor puts at its start. Only at the start,
+    so a tag quoted or pasted inside the message is not taken for the time."""
+    m = _STAMP.match(text)
+    if not m:
+        return None
+    month, day, year, hour, minute, half, sign, off_h, off_m = m.groups()
+    offset = timedelta(hours=int(off_h or 0), minutes=int(off_m or 0)) * (-1 if sign == "-" else 1)
+    try:
+        return datetime(int(year), _MONTHS[month], int(day), int(hour) % 12 + (12 if half == "PM" else 0),
+                        int(minute), tzinfo=timezone(offset))
+    except (KeyError, ValueError):
+        return None
+
+
+def _encode(path: str) -> str:
+    return re.sub(r"[^A-Za-z0-9]+", "-", path).strip("-")
+
+
+@lru_cache(maxsize=512)
+def _folder(name: str) -> str | None:
+    """The folder a ``projects/<name>`` directory stands for. The name has every run of punctuation as
+    "-", so it is matched against the folders that exist; None when the folder is gone."""
+    def walk(here: Path) -> str | None:
+        try:
+            children = sorted(c for c in here.iterdir() if c.is_dir())
+        except OSError:
+            return None
+        for child in children:
+            enc = _encode(str(child))
+            if enc == name:
+                return str(child)
+            if name.startswith(enc + "-"):
+                found = walk(child)
+                if found:
+                    return found
+        return None
+
+    return walk(Path(Path.home().anchor))
 
 
 def _read_jsonl(path: Path, trace: Trace) -> None:
@@ -179,11 +239,11 @@ def _read_jsonl(path: Path, trace: Trace) -> None:
         if role == "user":
             if not text:
                 continue
-            q = _QUERY.findall(text)
+            q, at = _QUERY.findall(text), _stamp(text)
             if q:
-                trace.steps.append(Step("user", "\n".join(x.strip() for x in q)))
+                trace.steps.append(Step("user", _words(q), at=at))
             else:
-                trace.steps.append(Step("system", text))
+                trace.steps.append(Step("system", text, at=at))
         elif role == "assistant" and (text or tools):
             trace.steps.append(Step("agent", text, tools=tools))
 
@@ -205,9 +265,9 @@ def _read_txt(path: Path, trace: Trace) -> None:
     for role, body in blocks:
         if role == "user":
             q = _QUERY.findall(body)
-            text = "\n".join(x.strip() for x in q) if q else body.strip()
+            text = _words(q) if q else body.strip()
             if text:
-                trace.steps.append(Step("user", text))
+                trace.steps.append(Step("user", text, at=_stamp(body)))
             continue
         texts: list[str] = []
         tools: list[ToolUse] = []
@@ -352,7 +412,7 @@ def _read_store(path: Path) -> Trace | None:
         text = text_of(msg.get("content"))
         if msg["role"] == "user":
             q = _QUERY.findall(text)
-            trace.steps.append(Step("user" if q else "system", "\n".join(q) if q else text))
+            trace.steps.append(Step("user" if q else "system", _words(q) if q else text))
         elif text:
             trace.steps.append(Step("agent", text))
     if not trace.steps:
@@ -376,9 +436,11 @@ def read(loc: str) -> Trace | None:
         trace.extra["subagent"] = True
     proj = next((p for p in path.parents if p.parent.name == "projects"), None)
     if proj is not None:
-        trace.extra["project"] = proj.name  # "/" and "." replaced by "-": not reversible
+        trace.extra["project"] = proj.name
+        trace.cwd = _folder(proj.name)
     if path.suffix == ".jsonl":
         _read_jsonl(path, trace)
+        fill_results(trace, NAME)  # these transcripts record no results; T3 Code does, for chats it ran
     else:
         _read_txt(path, trace)
     return finish(trace)

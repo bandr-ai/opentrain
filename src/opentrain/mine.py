@@ -511,7 +511,7 @@ def mine(verdict: YieldVerdict, out_dir: Path, test_command: str | None = None, 
     for d in ("environment", "tests/files", "solution"):
         (folder / d).mkdir(parents=True)
     (folder / "task.toml").write_text(task_toml(task))
-    (folder / "instruction.md").write_text(_instruction(s)[0])
+    (folder / "instruction.md").write_text(task.instruction)
     from . import envs
 
     envs.write(folder / "environment", rs.root, rs.base_commit, snapshot=False, test_command=command)
