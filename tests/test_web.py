@@ -190,6 +190,26 @@ def test_sealed_tasks_names_and_results_only(state):
         api.sealed_tasks(state, "some-dataset")
 
 
+def test_training_task_files_in_full_sealed_never(state):
+    got = api.task_files(state, "t-train-1")
+    paths = {f["path"] for f in got["files"]}
+    assert "instruction.md" in paths and "task.toml" in paths
+    assert next(f for f in got["files"] if f["path"] == "instruction.md")["text"].startswith("Make f return 2")
+    for tid in ("h1", "../heldout/h1", "heldout"):
+        with pytest.raises(api.NotFound):
+            api.task_files(state, tid)
+
+
+def test_method_comes_from_the_training_job_when_no_recipe_says(tmp_path):
+    from opentrain.record import RunRecord
+
+    state = tmp_path / ".opentrain"
+    r = RunRecord(state).open("test", {})
+    r.add("job", spec={"method": "rejection", "name": "x-smoke"})
+    r.add("job", spec={"method": "sft", "name": "x"})
+    assert api._method(state, r.run_id) == "sft"  # the full run, not its smoke run
+
+
 def test_sealed_task_repo_comes_from_the_id():
     assert api._MINED_ID.match("bandr-platform-commit02-7156bb").group("repo") == "bandr-platform"
     assert api._MINED_ID.match("h1") is None
