@@ -1175,7 +1175,15 @@ body { letter-spacing: -0.005em; }
 
 /* ---------------------------------------------------------------- the agent at work, under the conversation */
 .working { display: flex; gap: 10px; align-items: center; padding: 2px 2px 0; color: var(--muted); }
-.msg-answer { display: grid; justify-items: start; gap: 2px; }
+.msg-answer { display: grid; grid-template-columns: minmax(0, 1fr); justify-items: start; gap: 2px; }
+/* A grid item is never narrower than its longest unbreakable line unless told so: without this, one long
+   command in a code block widened the whole answer past the chat column, and the column hid the rest of
+   every paragraph. Code blocks scroll sideways instead; prose wraps at the column. */
+.msg-answer > * { min-width: 0; max-width: 100%; }
+.md pre { max-width: 100%; }
+/* Table cells keep whole words (the prose's break-anywhere would split them letter by letter in a narrow
+   column); a table wider than the column scrolls sideways, like a code block. */
+.md th, .md td { overflow-wrap: break-word; min-width: 6em; }
 .msg-copy { border: 0; background: none; padding: 0; color: var(--faint); font: inherit; font-size: var(--fs-xs); cursor: pointer; }
 .msg-copy:hover { color: var(--text); }
 .sound-vol { display: flex; align-items: center; gap: 10px; }
