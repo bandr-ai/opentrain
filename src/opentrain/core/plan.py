@@ -63,11 +63,14 @@ def _rules(i: int, then: Any) -> list[dict[str, str]]:
 
 
 def set_plan(project: Any, sid: str, recipe: str, steps: list[dict[str, Any]], goal: str = "",
-             change: str = "") -> dict[str, Any]:
+             change: str = "", brief: dict[str, Any] | None = None, assumes: list[str] | None = None) -> dict[str, Any]:
     """Replace the chat's plan. A changed plan needs approving again; steps already run keep their job.
 
     ``goal``: what the person wants, in one paragraph that folds in every correction so far. ``change``: what
-    this version changed and why. Each step's ``then`` says, before it runs, what each kind of result leads
+    this version changed and why. ``brief``: the spec in four short lines the page lays out as rows (``for``:
+    what will call the model, ``data``: what it learns from, ``limits``: what it must fit and why, ``done``: good
+    enough, checkable by hand). ``assumes``: what the agent took for granted that the person can correct with
+    one click. Each step's ``then`` says, before it runs, what each kind of result leads
     to, so the decision after it is the one agreed in advance."""
     root = root_session(project, sid)
     old = _record(project, sid)
@@ -90,12 +93,32 @@ def set_plan(project: Any, sid: str, recipe: str, steps: list[dict[str, Any]], g
 
     body = {"revision": (old or {}).get("revision", 0) + 1, "session_id": root, "recipe": str(recipe or "")[:80], "steps": clean, "approved": False,
             "updated": time.time(), "goal": str(goal or (old or {}).get("goal") or "")[:1200],
-            "change": str(change or "")[:240], "readiness": assess(project, clean)}
+            "change": str(change or "")[:240], "brief": _brief(brief, (old or {}).get("brief")),
+            "assumes": _assumes(assumes) if assumes is not None else (old or {}).get("assumes") or [],
+            "readiness": assess(project, clean)}
     if old:
         project.store.update("plan", old["id"], body)
         return show(project, sid)
     project.store.create("plan", body)
     return show(project, sid)
+
+
+BRIEF_KEYS = ("for", "data", "limits", "done")
+
+
+def _brief(brief: Any, old: Any) -> dict[str, str]:
+    """The spec as four short rows; a missing row is left out, and a plan set again without one keeps the last."""
+    if not brief:
+        return old or {}
+    if not isinstance(brief, dict):
+        raise PlanError("brief is {for, data, limits, done}: one short line each")
+    return {k: " ".join(str(brief[k]).split())[:200] for k in BRIEF_KEYS if str(brief.get(k) or "").strip()}
+
+
+def _assumes(assumes: Any) -> list[str]:
+    if not isinstance(assumes, list) or len(assumes) > 5:
+        raise PlanError("assumes is a list of up to 5 short lines")
+    return [" ".join(str(a).split())[:120] for a in assumes if str(a).strip()]
 
 
 def _needs(i: int, needs: Any) -> list[str]:
@@ -211,6 +234,7 @@ def show(project: Any, sid: str) -> dict[str, Any] | None:
             "artifact_id": artifact_id if artifacts.latest(project.state, artifact_id) else None,
             "id": rec["id"], "session_id": rec["session_id"], "recipe": rec.get("recipe"), "steps": steps,
             "goal": rec.get("goal") or "", "change": rec.get("change") or "",
+            "brief": rec.get("brief") or {}, "assumes": rec.get("assumes") or [],
             "approved": bool(rec.get("approved")), "approved_at": rec.get("approved_at"),
             "estimate_usd": round(estimate, 2), "spent_usd": round(spent, 2),
             "readiness": _setup(rec.get("readiness"), bool(rec.get("approved")))}

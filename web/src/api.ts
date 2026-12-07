@@ -298,6 +298,10 @@ export type Plan = {
   goal?: string;
   /** On a revised plan: what changed and why. */
   change?: string;
+  /** The spec as short rows: what calls the model, what it learns from, what it must fit, what good enough is. */
+  brief?: { for?: string; data?: string; limits?: string; done?: string };
+  /** What the agent took for granted; each one a click for the person to correct. */
+  assumes?: string[];
   /** What the steps need (a trainer, Docker, room for containers), checked when the plan was set and again on approval. */
   readiness?: Readiness | null;
 };

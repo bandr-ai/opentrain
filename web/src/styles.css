@@ -1805,3 +1805,61 @@ body { letter-spacing: -0.005em; }
 .sk-changed { margin: 2px 0 0; font-size: 13.5px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .sk-changed b { color: var(--text); font-weight: 600; }
 .sk-detail { margin: 6px 0 4px; font-size: 13px; line-height: 1.5; color: var(--muted); }
+
+/* the plan's head: the Live card's shape (one line, numbers right in mono), the brief below it in mono rows */
+.plan-card { border: 1px solid var(--line); border-radius: 10px; background: var(--raised); }
+.plan-top { display: flex; align-items: baseline; gap: 14px; padding: 11px 14px; }
+.plan-card .plan-title { flex: 1; min-width: 0; margin: 0; color: var(--text); font: 600 14.5px/1.35 var(--sans); letter-spacing: 0; text-transform: none; display: block; }
+.plan-nums { flex: none; font: 12px var(--mono); color: var(--muted); font-variant-numeric: tabular-nums; }
+.plan-body { border-top: 1px solid var(--line); padding: 9px 14px 11px; display: grid; gap: 4px; font: 12px/1.55 var(--mono); }
+.plan-row { display: grid; grid-template-columns: 9ch 1fr; gap: 10px; }
+.plan-row > span { color: var(--faint); }
+.plan-row p { margin: 0; }
+.plan-assumes { margin-top: 6px; }
+.plan-assume { display: flex; width: 100%; gap: 10px; justify-content: space-between; padding: 0; border: 0; background: none;
+  font: inherit; color: inherit; text-align: left; cursor: pointer; }
+.plan-assume + .plan-assume { margin-top: 2px; }
+.plan-assume span::before { content: "? "; color: var(--accent); }
+.plan-assume em { font-style: normal; color: var(--faint); opacity: 0; flex: none; }
+.plan-assume:hover span, .plan-assume:focus-visible span { text-decoration: underline dotted var(--faint); text-underline-offset: 3px; }
+.plan-assume:hover em, .plan-assume:focus-visible em { opacity: 1; color: var(--accent); }
+.plan-changed { margin-top: 6px; color: var(--muted); }
+.plan-more { margin-top: 6px; }
+.plan-more > summary { cursor: pointer; color: var(--faint); list-style: none; }
+.plan-more > summary::-webkit-details-marker { display: none; }
+.plan-more > summary::before { content: "+ "; }
+.plan-more[open] > summary::before { content: "− "; }
+.plan-more p { margin: 6px 0 0; font-family: var(--sans, inherit); font-size: 13px; line-height: 1.55; color: var(--muted); }
+@media (hover: none) { .plan-assume em { opacity: 1; } }
+@media (max-width: 520px) { .plan-row { grid-template-columns: 1fr; gap: 0; } .plan-row > span { font-size: 11px; } }
+
+/* the plan's steps: one card, one line per step, numbers right in mono */
+.plan-steps { list-style: none; margin: 0; padding: 4px 0; }
+.pstep { padding: 8px 14px; }
+.pstep + .pstep { border-top: 1px solid var(--line); }
+.pstep-top { display: flex; align-items: center; gap: 10px; font-size: 13.5px; }
+.pstep-top input { margin: 0; accent-color: var(--accent); }
+.pstep-mark { flex: none; width: 1.4ch; text-align: center; font: 12px var(--mono); color: var(--faint); }
+.st-done .pstep-mark { color: var(--good, var(--accent)); }
+.st-failed .pstep-mark { color: var(--bad); }
+.st-running .pstep-mark { color: var(--accent); }
+.pstep-n { flex: none; font: 12px var(--mono); color: var(--faint); }
+.pstep-mark + .pstep-n { display: none; }
+.pstep-label { flex: 1; min-width: 0; font-weight: 500; }
+.st-skipped .pstep-label { color: var(--faint); text-decoration: line-through; text-decoration-color: var(--faint); }
+.pstep-nums { flex: none; font: 12px var(--mono); color: var(--muted); font-variant-numeric: tabular-nums; }
+.st-skipped .pstep-nums { color: var(--faint); }
+.pstep-sub { margin: 3px 0 0 calc(13px + 10px + 1ch + 10px); font: 12px/1.5 var(--mono); color: var(--muted); }
+.pstep-sub p { margin: 0 0 3px; }
+.pstep-sub p.err { color: var(--bad); }
+.pstep-links { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 14px; }
+.pstep-links a { color: var(--faint); }
+.pstep-links a:hover { color: var(--accent); }
+.pstep-more[open] { flex-basis: 100%; }
+.pstep-more > summary { cursor: pointer; color: var(--faint); list-style: none; width: max-content; }
+.pstep-more > summary::-webkit-details-marker { display: none; }
+.pstep-more > summary::before { content: "+ "; }
+.pstep-more[open] > summary::before { content: "− "; }
+.pstep-more p, .pstep-more ul { margin: 4px 0 0; padding: 0; list-style: none; }
+.pstep-more b { font-weight: 500; color: var(--text); }
+.sk-plan > .plan-card + .plan-card { margin-top: 0; }
