@@ -453,25 +453,46 @@ def recipe_for(ctx: ToolContext, name: str, method: str | None = None,
         raise ToolError(str(exc)) from None
 
 
-async def dataset_search(ctx: ToolContext, query: str, source: str = "both", limit: int = 8) -> Any:
+async def dataset_search(ctx: ToolContext, query: str | None = None, queries: list[str] | None = None,
+                         source: str = "both", limit: int = 8, task: str | None = None, license: str | None = None,
+                         language: str | None = None, size: str | None = None, author: str | None = None) -> Any:
     from ...datasets import search_hf, search_kaggle
 
+    qs = [x for x in [query, *(queries or [])] if isinstance(x, str) and x.strip()]
+    if not qs:
+        raise ToolError("give a query (or several in queries)")
     limit = max(1, min(int(limit), 20))
-    out: dict[str, Any] = {"query": query}
-    for name, fn in (("hf", search_hf), ("kaggle", search_kaggle)):
+    out: dict[str, Any] = {"queries": qs[:4]}
+    filters = {"task": task, "license": license, "language": language, "size": size, "author": author}
+    if any(filters.values()):
+        out["filters"] = {k: v for k, v in filters.items() if v}
+
+    def hf() -> Any:
+        errors: list[str] = []
+        found = search_hf(qs, limit, **filters, errors=errors)
+        return {"results": found, "partial": errors} if errors else found
+
+    jobs = {"hf": hf, "kaggle": lambda: search_kaggle(qs, limit)}
+    for name in ("hf", "kaggle"):
         if source in (name, "both"):
+            if name == "kaggle" and any(filters.values()):
+                out[name] = {"skipped": "Kaggle has no such filters; search it without them"}
+                continue
             try:
-                out[name] = await asyncio.to_thread(fn, query, limit)
+                out[name] = await asyncio.to_thread(jobs[name])
             except Exception as exc:  # noqa: BLE001 - one source down must not hide the other
                 out[name] = {"error": f"{type(exc).__name__}: {exc}"}
-    out["next"] = "dataset_peek the promising ones (hf), then dataset_import a small slice (limit 200) to look at"
+    out["next"] = ("dataset_peek the promising ones (hf; query/where look inside the rows), then dataset_import a "
+                   "small slice (limit 200) to look at")
     return out
 
 
-async def dataset_peek(ctx: ToolContext, hf: str) -> Any:
+async def dataset_peek(ctx: ToolContext, hf: str, config: str | None = None, split: str | None = None,
+                       query: str | None = None, where: str | None = None, stats: bool = True) -> Any:
     from ...datasets import peek_hf
 
-    return await asyncio.to_thread(_err(peek_hf), hf)
+    return await asyncio.to_thread(_err(peek_hf), hf, config=config, split=split, query=query, where=where,
+                                   stats=stats)
 
 
 def dataset_recipe(ctx: ToolContext, name: str, method: str | None = None, epochs: int | None = None,
@@ -709,12 +730,28 @@ def tools() -> list[Tool]:
     T = lambda *a, **k: Tool(*a, group="data", **k)  # noqa: E731
     obj = {"type": "object"}
     return [
-        T("dataset_search", "Find public datasets for a use case on Hugging Face and Kaggle: id, downloads, size, "
-          "license, tasks. Search several phrasings (the task, the domain, benchmark names).",
-          S({"query": {"type": "string"}, "source": {"type": "string", "enum": ["both", "hf", "kaggle"]},
-             "limit": {"type": "integer"}}, ["query"]), dataset_search, title=lambda a: a["query"]),
-        T("dataset_peek", "A Hugging Face dataset before importing it: configs, splits with row counts, columns "
-          "and three example rows.", S({"hf": {"type": "string"}}, ["hf"]), dataset_peek, title=lambda a: a["hf"]),
+        T("dataset_search", "Find public datasets for a use case on Hugging Face (dataset cards searched in full, "
+          "and names) and Kaggle: id, relevance, downloads, likes, license ('none declared' when the card names "
+          "none), size, tasks, gated, last change and the start of the card. Several phrasings in one call "
+          "(queries: the task, the domain, benchmark names); filters narrow Hugging Face results by tag.",
+          S({"query": {"type": "string"}, "queries": {"type": "array", "items": {"type": "string"},
+                                                       "description": "up to 4 phrasings searched together"},
+             "source": {"type": "string", "enum": ["both", "hf", "kaggle"]}, "limit": {"type": "integer"},
+             "task": {"type": "string", "description": "a Hugging Face task category, e.g. text-generation, "
+                      "question-answering, text-classification, summarization, translation"},
+             "license": {"type": "string", "description": "e.g. mit, apache-2.0, cc-by-4.0"},
+             "language": {"type": "string", "description": "e.g. en, fr"},
+             "size": {"type": "string", "description": "a size category, e.g. 1K<n<10K, 10K<n<100K"},
+             "author": {"type": "string", "description": "the owner, e.g. nebius"}}),
+          dataset_search, title=lambda a: a.get("query") or ", ".join(a.get("queries") or [])),
+        T("dataset_peek", "A Hugging Face dataset before importing it: license, gated, the start of its card, "
+          "configs and splits with row counts, columns, whether rows can be searched and filtered, three example "
+          "rows and the common values of small categorical columns. query: search the rows' text; where: a filter "
+          "such as \"resolved\"=1 AND \"lang\"='en' (column names in double quotes); each returns how many rows "
+          "match and a few of them.",
+          S({"hf": {"type": "string"}, "config": {"type": "string"}, "split": {"type": "string"},
+             "query": {"type": "string"}, "where": {"type": "string"}, "stats": {"type": "boolean"}}, ["hf"]),
+          dataset_peek, title=lambda a: a["hf"]),
         T("dataset_recipe", "The tested training recipe for a dataset, with its cost on the Trainfile's trainer: task kind, the plan (which methods suit it, in "
           "order: prompt = GEPA on the base model's system prompt, no training; sft, opd = on-policy distillation, "
           "rl = GRPO, rejection = rejection sampling), the settings for "

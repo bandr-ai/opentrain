@@ -29,7 +29,7 @@ run alongside SFT; never add newly sealed tasks to a comparison after their sess
 
 ## 0:10 Data and one go-ahead
 `data_build` with traces only (default filters). Inspect its diagnostics: source shares, request tags,
-turn lengths, masked messages and rendered examples. Public data is excluded unless explicitly agreed.
+turn lengths, masked messages and rendered examples. Leave public data out of this hour: no time to ablate it.
 `train_estimate` for SFT on Tinker, then `plan_set`, in this order, each with its estimate:
 1. `eval` "Score the base on your sealed tasks" (pi, Docker, Tinker),
 2. `train` "SFT on your sessions" (LoRA rank 32, lr 1e-4, 1 epoch),

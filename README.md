@@ -74,7 +74,8 @@ Beta users: start with [docs/BETA.md](https://github.com/bandr-ai/opentrain/blob
    check. Every task is certified (reference passes, doing nothing fails) and the newest are held out.
 4. *Data.* Claude's shortest verified run on each training task, your own traces (minus anything
    from the held-out period), and public trajectories when yours are few
-   (`coding_data_import`: SWE-smith, SWE-Gym, R2E-Gym). One format: the trained model's five tools.
+   (`coding_data_import`: SWE-rebench runs incl. Claude Code, OpenHands, mini-coder, SWE-smith, SWE-Gym,
+   R2E-Gym, or any Hugging Face trajectory dataset). One format: the trained model's five tools.
 5. *A student.* `opentrain.models`: Inkling 2 Mini on Tinker; Qwen3.5 4B/9B on your Modal or RunPod;
    Qwen3.8-27B or Qwen3.6-35B-A3B in the middle; Inkling-Small on Tinker when small falls short.
    Each comes with its trainer, serving flags and price.
