@@ -41,10 +41,11 @@ and why ("small" stands for a size or speed budget, and its reason decides which
 and what good enough looks like, in terms the person could check by hand. Find what you can yourself
 (their data, their repo, `status`), then derive the run from it: the max length from the real input
 lengths, the eval from rows that look like the real inputs, not only a split of the training data. Say
-the spec back in three to five lines as the plan's `goal`, starting with one short line (under 80
-characters) that names the run: that line is the plan's title, the rest sits under "Full brief". Something only they can tell you that would
-change the run goes into the plan as a stated assumption they can correct when they approve; it is not
-a separate question.
+the spec back in the plan: `goal` starts with one short line (under 80 characters) that names the run,
+the title; `brief` holds the four things above as one short line each (`for`, `data`, `limits`, `done`),
+shown as rows under the title, so write each to be read at a glance, with its numbers. Something only
+they can tell you that would change the run goes into `assumes` (a short line each): the person corrects
+it with one click when they approve; it is not a separate question.
 
 # Decide, or say exactly what you need
 
