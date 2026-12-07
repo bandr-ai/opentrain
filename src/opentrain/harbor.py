@@ -319,7 +319,8 @@ def cleanup_job_networks(trials_dir: Path) -> None:
 def run(folders: list[Path], *, agent: str = "pi", env: str = "docker", work: Path,
         model: str | None = None, base_url: str | None = None, api_key_env: str | None = None,
         attempts: int = 1, concurrent: int = 4, timeout: float | None = None,
-        agent_kwargs: dict[str, str] | None = None, say=None, sealed: bool = False, per_trial: float = PER_TRIAL_SECONDS) -> Run:
+        agent_kwargs: dict[str, str] | None = None, say=None, sealed: bool = False, per_trial: float = PER_TRIAL_SECONDS,
+        instructions: str | None = None) -> Run:
     """Run ``agent`` on every task in ``folders`` in ``env``; ``attempts`` tries per task.
 
     ``work`` holds the materialized tasks and Harbor's job folder; trajectories stay there for training.
@@ -354,6 +355,8 @@ def run(folders: list[Path], *, agent: str = "pi", env: str = "docker", work: Pa
     if api_key_env:
         args += ["--api-key-name", api_key_env]
     kwargs = dict(agent_kwargs or {})
+    if instructions:  # a prompt version's text: Harbor renders it in front of each task's instruction
+        kwargs["prompt_template_path"] = str(prompt_template(instructions, work / job))
     if agent == "pi":  # the pi the training format was recorded from, so attempts and training match
         from .scaffolds import get
 
@@ -397,6 +400,16 @@ def run(folders: list[Path], *, agent: str = "pi", env: str = "docker", work: Pa
         raise HarborError(f"harbor exited {code}: {log[-800:] if not sealed else 'sealed execution failed'}")
     return Run(trials=trials, job_dir=work / job / "trials", log=log)
 
+
+
+def prompt_template(instructions: str, folder: Path) -> Path:
+    """A Harbor prompt template (Jinja) that puts ``instructions`` before the task. pi has no system-prompt
+    option through Harbor, so a prompt version's text reaches it in the first user turn instead."""
+    safe = instructions.replace("{% endraw %}", "{ % endraw % }")
+    path = folder / "prompt.j2"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("{% raw %}" + safe.strip() + "{% endraw %}\n\n{{ instruction }}\n")
+    return path
 
 
 def _clean(text: str) -> str:

@@ -135,9 +135,13 @@ class RunService:
         from .runners import mine_step
 
         lines: list[str] = []
+        from .mine import REJECTIONS, report
+        from .tasks import eval_health
+
         out = mine_step(self.state, self.tf, self.run, lines.append, include_repairable)
         return {"log": lines, "train": len(out["train"]), "heldout": len(out["heldout"]),
-                "reasons": out["report"]["reasons"]}
+                "reasons": out["report"]["reasons"], "rejections": report(out["report"]["rows"]),
+                "rejections_log": str(self.state / REJECTIONS), "personal_eval": eval_health(self.state)}
 
     def t_sample_run(self, task_ids: list[str] | None = None, n: int = 4, teacher: str = "base",
                      cancelled: Any = None, where: str = "local") -> Any:
@@ -145,7 +149,7 @@ class RunService:
         model: through the Trainfile's provider, else served on its trainer) or a trained version (v1, v2...),
         served the way the evaluator serves it. Attempts on training tasks only."""
         from .evaluator import eval_workers
-        from .runners import parse_provider, specialist_runner, teacher_runner
+        from .runners import parse_provider, teacher_runner
         from .sample import filter_tasks, sample
 
         store = Store(self.state)
@@ -169,7 +173,7 @@ class RunService:
             except RegistryError:
                 raise ToolError(f"teacher must be frontier, base or a trained version; there is no version {teacher}") from None
             try:
-                runner, who = specialist_runner(version), f"trained {teacher}"
+                runner, who = self._runner_for(version), f"trained {teacher}"
             except Exception as exc:  # noqa: BLE001 - a version that cannot be served says why
                 raise ToolError(f"could not serve {teacher}: {exc}") from None
         from collections import Counter
@@ -186,7 +190,8 @@ class RunService:
                                         "frontier attempts run with where=local")
                     try:
                         atts = sample_harbor([store.get(i) for i in ids], ep, n, self.state, where=where,
-                                             name=getattr(runner, "name", "") or who, run=self.run)
+                                             name=getattr(runner, "name", "") or who, run=self.run,
+                                             instructions=getattr(runner, "instructions", None))
                     except HarborError as exc:
                         raise ToolError(str(exc)) from None
                 else:
@@ -469,6 +474,17 @@ class RunService:
         except (OSError, ValueError):
             return None
 
+    def _runner_for(self, version):
+        """Who attempts tasks as ``version``: a trained one served, or a prompt version (the base or a trained
+        version, with the prompt's instructions after the agent's own system prompt)."""
+        from .runners import specialist_runner
+
+        if version.is_prompt and version.checkpoint == "base":
+            runner = self._base_runner()
+            runner.instructions, runner.name = version.system_prompt, version.model_name
+            return runner
+        return specialist_runner(version, state=self.state)
+
     def _base_runner(self):
         """The untrained student (the Trainfile's base model) on its trainer's serving, as a coding agent."""
         from .runtime import DirectRunner
@@ -502,7 +518,7 @@ class RunService:
 
     def _scores(self, version: str) -> list[gate_mod.Score]:
         from .evaluator import EvalBroken
-        from .runners import baseline_name, specialist_runner
+        from .runners import baseline_name
 
         reg = Registry(self.state)
         if version == "base":
@@ -520,7 +536,7 @@ class RunService:
             raise ToolError(f"{version} is the live version; its scores are the baseline and are not re-requested here")
         ev = Evaluator(self.state, self.tf.eval_cap)
         try:
-            runner = specialist_runner(reg.get(version))
+            runner = self._runner_for(reg.get(version))
             with self._serving(runner, f"serving {version} for its held-out score"):
                 baseline = ev.scores_for(f"base:{self.tf.base_model}")
                 if baseline is None:
@@ -561,11 +577,11 @@ class RunService:
             # The bar is re-measured here, server-side and outside the trainer's eval cap, whenever
             # the held-out set has moved since it was scored.
             from .evaluator import EvalBroken
-            from .runners import baseline_runner, specialist_runner
+            from .runners import baseline_runner
 
             cur = reg.current()
             try:
-                cur_scores = ev.baseline(specialist_runner(cur) if cur else baseline_runner(self.tf), name)
+                cur_scores = ev.baseline(self._runner_for(cur) if cur else baseline_runner(self.tf), name)
             except EvalBroken as exc:
                 raise ToolError(f"could not score the baseline {name}: {exc}") from None
         broken = [r["task_id"] for r in lint(self.state, only_heldout=True)["broken"]]
@@ -576,4 +592,22 @@ class RunService:
                      regressions=d.regressions, fixed=d.fixed, summary=d.summary)
         if d.promote:
             reg.promote(version, d.explain())
+        self._ledger(reg.get(version), name, cand, cur_scores)
         return {"promoted": d.promote, "reasons": d.reasons, "regressed": d.regressions, "fixed": d.fixed}
+
+    def _ledger(self, v, baseline: str, cand: list, base: list) -> None:
+        """One recipe-ledger row for a coding version gated against its baseline (graded tasks both had)."""
+        from .recipe_ledger import paired, record
+
+        try:
+            p = paired({s.task_id: float(s.passed) for s in cand if s.graded},
+                       {s.task_id: float(s.passed) for s in base if s.graded})
+            spend = [e["data"] for e in self.run.events() if e["kind"] == "spend"]
+            record(self.state, {"version": v.version, "goal": self.tf.goal or "coding", "task_kind": "coding",
+                                "method": "prompt:" + str((v.serving or {}).get("how")) if v.is_prompt else "train",
+                                "base_model": v.base_model, "baseline": baseline, **p,
+                                "cost_usd": (v.serving or {}).get("cost_usd", round(sum(float(s.get("usd") or 0)
+                                                                                        for s in spend), 4)),
+                                "minutes": (v.serving or {}).get("minutes")})
+        except (OSError, ValueError, KeyError, TypeError):
+            pass  # the gate's decision stands without its ledger row

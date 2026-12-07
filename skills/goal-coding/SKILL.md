@@ -54,13 +54,16 @@ mining status belong on that page even before a paid approval plan can be estima
 - `tasks_from_history` and `tasks_mine` (`include_repairable` true), as jobs, one after the other. The
   tests decide every task (reference passes, doing nothing fails; skip reasons: skill data/mine). Do not
   pass `rewrite` unless they agreed to send commit diffs to Claude.
-- One line: tasks per repo, how many sealed. Under ~15 sealed tasks no result can be told from luck:
-  raise `limit` and `max_lines` (150) and mine again before going on.
+- One line: the result's personal eval verdict (sealed tasks per repo, the interval a score carries).
+  The target is 50 sealed tasks; under 15 no result can be told from luck. Short of it, read the
+  `rejections` first: environment and reference failures are usually the machine (a missing tool, the
+  wrong runner), fixed per repo with `repo_env` and then mined again; only then raise `limit` (mining
+  again reaches older commits) or `max_lines`.
 - `tasks_generate` on each repo with tests (Python, pytest today), `limit` 100 to start: bugs its own
   tests catch, in their code. This is the volume the ladder needs (hundreds of verified training
   tasks); SWE-smith and R2E-Gym found such synthetic tasks train about as well as real ones.
-- `tasks_prove` (`where` docker, or their cloud): every task builds and proves in its own container.
-  Drop what does not; it depended on the laptop.
+- `tasks_prove` is optional: mining already certified every task on this machine. Use it before
+  scoring in Docker or a cloud environment, so tasks that only pass on the laptop are dropped.
 - While jobs run, read `moments` (skill data/diagnose). A trainable theme seen in 5+ sessions goes in
   (`themes_choose`, one line). A rule (commit trailers, a setting) gets a one-line fix, not training.
 
@@ -93,7 +96,8 @@ For the full base → SFT → RFT → evaluation loop, use the plan below:
 `plan_set`, one step per paid or long job with its estimate (`train_estimate`), in this order:
 1. `train` "SFT" (the person's own sessions; needs no tasks and no score),
 2. `sample_base` "Smoke test: base on 3 tasks" (cents: the model serves, boxes build, tests grade),
-3. `eval` "Score the base" (the number to beat),
+3. `eval` "Score the base, bare and with a good prompt" (`prompt_version` `model` "base", `path` the repo's
+   CLAUDE.md or AGENTS.md, then `eval_request` it): the better of the two is the number SFT must beat,
 4. `sample_version` + `train` "Keep-what-passes round",
 5. `eval` "Score again".
 

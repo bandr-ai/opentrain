@@ -39,12 +39,16 @@ SECRET_PREFIX = ("AWS_", "GH_", "GITHUB_", "ANTHROPIC", "OPENAI", "RUNPOD", "FIR
                  "OPENTRAIN_SERVE", "CLAUDE_CODE_OAUTH")
 
 
+_HOST_PYTHON = {"VIRTUAL_ENV", "UV_PROJECT_ENVIRONMENT", "PYTHONHOME", "CONDA_PREFIX", "CONDA_DEFAULT_ENV"}
+"""OpenTrain's own Python environment: a box's tests must use the repo's, never the one OpenTrain runs in."""
+
+
 def box_env(extra: dict[str, str] | None = None) -> dict[str, str]:
     """The environment code in a box runs with (the agent's shell, the verifier): the person's own, minus
     anything that looks like a credential (keys, tokens, cloud logins). Tests and builds get PATH, HOME,
     language and tool settings; they never get the keys to the person's accounts."""
     env = {k: v for k, v in os.environ.items()
-           if not SECRET_NAME.search(k) and not k.upper().startswith(SECRET_PREFIX)}
+           if not SECRET_NAME.search(k) and not k.upper().startswith(SECRET_PREFIX) and k not in _HOST_PYTHON}
     env.update(extra or {})
     return env
 
@@ -93,7 +97,7 @@ def checkout(task: Task, keep: bool = False) -> Iterator[Path]:
         export(task.repo, task.base_commit, ws)
         if task.start_patch:
             apply_start(ws, task.start_patch)
-        prepare_env(Path(task.repo), ws)
+        prepare_env(Path(task.repo), ws, python="venv/bin/python" in (task.test_command or ""))
         yield ws
     finally:
         if not keep:
@@ -189,7 +193,7 @@ def _project_dirs(ws: Path, marker: str, depth: int = 3) -> list[str]:
     return list(dict.fromkeys(out))
 
 
-def prepare_env(repo: Path, ws: Path, timeout: float = 900) -> dict[str, str]:
+def prepare_env(repo: Path, ws: Path, timeout: float = 900, python: bool = False) -> dict[str, str]:
     """Make the box able to run its tests, the way a per-repo image would (built once, reused).
 
     - A uv project (``uv.lock``) gets its own ``.venv`` in the box from ``uv sync`` with every extra and
@@ -197,6 +201,11 @@ def prepare_env(repo: Path, ws: Path, timeout: float = 900) -> dict[str, str]:
       without the test tools.
     - A JavaScript project with a lockfile and no ``node_modules`` in the person's clone gets one
       installed once per lockfile into OpenTrain's cache and cloned into each box.
+    - A Python project with no venv of its own (no ``.venv``/``venv`` in the person's clone and no
+      ``uv.lock``) gets one, when ``python`` asks for it (the test command runs ``.venv/bin/python``):
+      built once per set of manifests from the project's own declared dependencies plus pytest, kept in
+      OpenTrain's cache and cloned into each box. Never the machine's bare ``python3``, which has none of
+      the project's dependencies.
     - Everything else links the main clone's dependency folders, as before.
     """
     done: dict[str, str] = {}
@@ -221,6 +230,17 @@ def prepare_env(repo: Path, ws: Path, timeout: float = 900) -> dict[str, str]:
             shutil.rmtree(ws / d / ".venv", ignore_errors=True)
             _box_copy(own, ws / d / ".venv")
             done[d or "."] += "; using a copy of the repo's own .venv"
+    if python:
+        for d in _python_projects(ws):
+            if d in uv_dirs or any((ws / d / v).exists() for v in (".venv", "venv")):
+                continue
+            built, why = python_cache(ws / d, timeout)
+            if built is None:
+                done[d or "."] = f"python env failed: {why}"
+                continue
+            _box_copy(built, ws / d / ".venv")
+            _add_source_paths(ws / d)
+            done[d or "."] = "python env from the project's manifests"
     for lock, cmd in LOCKS.items():
         for d in _project_dirs(ws, lock):
             dest = ws / d / "node_modules"
@@ -233,6 +253,150 @@ def prepare_env(repo: Path, ws: Path, timeout: float = 900) -> dict[str, str]:
             else:
                 done[d or "."] = f"{cmd[0]} install failed"
     return done
+
+
+PY_MANIFESTS = ("pyproject.toml", "setup.py", "setup.cfg", "requirements.txt")
+_TEST_GROUPS = ("dev", "test", "tests", "testing")
+
+
+def _python_projects(ws: Path) -> list[str]:
+    out: list[str] = []
+    for m in PY_MANIFESTS:
+        out += _project_dirs(ws, m)
+    return sorted(dict.fromkeys(out), key=lambda d: (d.count("/"), d))
+
+
+def python_requirements(project: Path) -> tuple[list[str], list[Path], str | None]:
+    """(requirement specs, requirement files, python version) a project declares for running its tests:
+    its dependencies, the extras and dependency groups that hold its test tools, Poetry's main and dev
+    dependencies, ``install_requires`` from setup.py/setup.cfg, and ``requirements*.txt`` files.
+    The project itself is not installed: the box's own source is put on the path instead."""
+    import ast
+    import configparser
+    import tomllib
+
+    specs: list[str] = []
+    version: str | None = None
+    pp = project / "pyproject.toml"
+    if pp.is_file():
+        try:
+            doc = tomllib.loads(pp.read_text())
+        except (ValueError, OSError):
+            doc = {}
+        proj = doc.get("project") or {}
+        specs += [str(d) for d in proj.get("dependencies") or []]
+        version = proj.get("requires-python")
+        for name, deps in (proj.get("optional-dependencies") or {}).items():
+            if name in _TEST_GROUPS or any(str(d).lower().startswith("pytest") for d in deps):
+                specs += [str(d) for d in deps]
+        for name, deps in (doc.get("dependency-groups") or {}).items():
+            if name in _TEST_GROUPS:
+                specs += [str(d) for d in deps if isinstance(d, str)]
+        poetry = (doc.get("tool") or {}).get("poetry") or {}
+        groups = [poetry.get("dependencies") or {}, poetry.get("dev-dependencies") or {}]
+        groups += [((poetry.get("group") or {}).get(g) or {}).get("dependencies") or {} for g in _TEST_GROUPS]
+        for deps in groups:
+            for name, spec in deps.items():
+                if name.lower() == "python":
+                    version = version or (spec if isinstance(spec, str) else None)
+                elif not (isinstance(spec, dict) and ("path" in spec or "git" in spec)):
+                    specs.append(name)
+    cfg = project / "setup.cfg"
+    if cfg.is_file():
+        cp = configparser.ConfigParser()
+        try:
+            cp.read_string(cfg.read_text())
+            specs += [x.strip() for x in cp.get("options", "install_requires", fallback="").splitlines() if x.strip()]
+        except (configparser.Error, OSError):
+            pass
+    setup = project / "setup.py"
+    if setup.is_file():
+        try:
+            for node in ast.walk(ast.parse(setup.read_text())):
+                if isinstance(node, ast.keyword) and node.arg in ("install_requires", "tests_require"):
+                    if isinstance(node.value, (ast.List, ast.Tuple)):
+                        specs += [e.value for e in node.value.elts if isinstance(e, ast.Constant)
+                                  and isinstance(e.value, str)]
+        except (SyntaxError, OSError, ValueError):
+            pass
+    files = sorted(p for p in project.glob("requirements*.txt") if p.is_file())
+    pv = project / ".python-version"
+    if pv.is_file() and pv.read_text().strip():
+        version = pv.read_text().strip().splitlines()[0]
+    specs = [x for x in dict.fromkeys(specs) if x and not x.startswith(("-e", "file:", "."))]
+    return specs, files, version
+
+
+def _py_request(version: str | None) -> str | None:
+    """A uv --python request from requires-python or .python-version (">=3.10,<4" -> ">=3.10")."""
+    if not version:
+        return None
+    v = version.split(",")[0].strip().lstrip("^~=")
+    m = re.match(r"(>=|>)?\s*(\d+\.\d+)", v)
+    if not m:
+        return None
+    return f">={m.group(2)}" if m.group(1) or version.strip().startswith(("^", "~")) else m.group(2)
+
+
+def python_cache(project: Path, timeout: float) -> tuple[Path | None, str]:
+    """A venv with the project's declared dependencies and pytest, built once per set of manifests and
+    kept in OpenTrain's cache; (its path, "") or (None, why it could not be built)."""
+    import fcntl
+
+    specs, files, version = python_requirements(project)
+    blob = "\n".join(sorted(specs)).encode() + b"|" + (version or "").encode()
+    for f in files:
+        blob += f.read_bytes()
+    key = hashlib.sha256(blob).hexdigest()[:16]
+    home = ENV_CACHE / f"py-{key}"
+    ENV_CACHE.mkdir(parents=True, exist_ok=True)
+    with _env_locks.setdefault(f"py-{key}", threading.Lock()), open(ENV_CACHE / f"py-{key}.lock", "w") as lk:
+        fcntl.flock(lk, fcntl.LOCK_EX)
+        if (home / ".ok").exists():
+            return home / ".venv", ""
+        failed = home / ".failed"
+        if failed.exists() and time.time() - failed.stat().st_mtime < 3600:
+            return None, failed.read_text()[-300:]
+        shutil.rmtree(home, ignore_errors=True)
+        home.mkdir(parents=True)
+        venv = home / ".venv"
+        uv = shutil.which("uv")
+        steps: list[list[str]] = []
+        if uv:
+            req = _py_request(version)
+            steps.append([uv, "venv", "--quiet", *(["--python", req] if req else []), str(venv)])
+            pip = [uv, "pip", "install", "--quiet", "--python", str(venv / "bin" / "python")]
+        else:
+            steps.append([shutil.which("python3") or "python3", "-m", "venv", str(venv)])
+            pip = [str(venv / "bin" / "python"), "-m", "pip", "install", "--quiet", "--disable-pip-version-check"]
+        steps.append([*pip, "pytest", *specs, *[x for f in files for x in ("-r", str(f))]])
+        log = ""
+        for cmd in steps:
+            try:
+                r = subprocess.run(cmd, cwd=project, capture_output=True, text=True, timeout=timeout,
+                                   env={**os.environ, "CI": "1"})
+            except (subprocess.TimeoutExpired, OSError) as exc:
+                r = subprocess.CompletedProcess(cmd, 1, "", f"{type(exc).__name__}: {exc}")
+            log += f"$ {' '.join(cmd[:4])} ...\n{r.stdout}{r.stderr}"
+            if r.returncode != 0:
+                if cmd is steps[-1] and len(specs) + len(files):  # pytest alone still runs dependency-free tests
+                    r2 = subprocess.run([*pip, "pytest"], cwd=project, capture_output=True, text=True,
+                                        timeout=timeout)
+                    if r2.returncode == 0:
+                        (home / "partial").write_text(log[-4000:])
+                        break
+                failed.write_text(log[-4000:])
+                return None, log[-300:]
+        (home / ".ok").write_text("")
+        return venv, ""
+
+
+def _add_source_paths(project: Path) -> None:
+    """Put the box's own source on the copied venv's path (``src/`` layouts, monorepo subfolders): the
+    project is never installed into the cached venv, so the code under test is always the box's."""
+    for sp in (project / ".venv" / "lib").glob("python*/site-packages"):
+        paths = [str(p) for p in (project / "src", project) if p.is_dir()]
+        (sp / "_opentrain_box.pth").write_text("\n".join(paths) + "\n")
 
 
 def pytest_extras(pyproject_text: str) -> list[str]:

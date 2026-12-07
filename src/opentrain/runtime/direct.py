@@ -147,8 +147,10 @@ class DirectRunner:
     def __init__(self, endpoint: Endpoint, max_steps: int = 60, *, name: str | None = None,
                  temperature: float | None = 0.0, max_tokens: int | None = None, bash_timeout: float = 120,
                  request_timeout: float = 300, retries: int = 5, backoff: float = 1.0,
-                 usd_per_mtok_in: float = 0.0, usd_per_mtok_out: float = 0.0):
+                 usd_per_mtok_in: float = 0.0, usd_per_mtok_out: float = 0.0, instructions: str | None = None):
         self.endpoint = endpoint
+        self.instructions = instructions
+        """A prompt version's text, after ``SYSTEM_PROMPT`` (in a container: before pi's task, see ``harbor.run``)."""
         self.max_steps = max_steps
         self.name = name or f"direct:{endpoint.model}"
         self.temperature = temperature
@@ -277,7 +279,8 @@ class DirectRunner:
     def attempt(self, instruction: str, workspace: Path, *, task_id: str, timeout: float) -> Attempt:
         start = time.monotonic()
         deadline = start + timeout
-        messages: list[dict[str, Any]] = [{"role": "system", "content": SYSTEM_PROMPT},
+        system = SYSTEM_PROMPT + (f"\n\n{self.instructions}" if self.instructions else "")
+        messages: list[dict[str, Any]] = [{"role": "system", "content": system},
                                           {"role": "user", "content": instruction}]
         out = Attempt(task_id=task_id, model=self.name, passed=None, seconds=0.0, messages=messages,
                       settings={"max_tokens": self.max_tokens, "temperature": self.temperature,

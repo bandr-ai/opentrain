@@ -28,6 +28,8 @@ KINDS = {
 }
 
 METHODS = {
+    "prompt": "no training: GEPA rewrites the base model's system prompt from its graded answers on training "
+              "rows; cents, and the bar every training run must beat",
     "sft": "learn the reference answers (cross-entropy on the answer tokens)",
     "rejection": "sample several answers per prompt, keep the ones the grader passes, train on those",
     "opd": "on-policy distillation: a bigger model of the same family scores the student's own answers, token "
@@ -87,9 +89,16 @@ def _params_b(model: str) -> float:
 
 
 def recipe(kind: str, rows: int, base_model: str, *, labelled: int | None = None, method: str | None = None,
-           grader: dict[str, Any] | None = None, trainer: str | None = None) -> dict[str, Any]:
-    """The settings for one training run, and why. ``method`` defaults to the plan's first step."""
+           grader: dict[str, Any] | None = None, trainer: str | None = None, prompt_model: str | None = None,
+           reflection_model: str | None = None) -> dict[str, Any]:
+    """The settings for one run, and why. ``method`` defaults to the plan's first step. ``prompt_model`` is
+    how the base model is called for inference (``modal/<base>``): with one, the plan starts with ``prompt``."""
     p = _params_b(base_model)
+    graded_here = (grader or {}).get("type") in GRADED_HERE
+    teacher = teacher_for(base_model, trainer)
+    plan = _plan(kind, graded_here, teacher, prompt_ok=bool(prompt_model))
+    if (method or plan[0]) == "prompt":
+        return _prompt_recipe(kind, rows, base_model, plan, prompt_model, reflection_model)
     epochs = 4 if rows < 100 else 3 if rows < 500 else 2 if rows < 5000 else 1
     if kind == "label":
         rank, lr = 16, 2e-4
@@ -99,9 +108,6 @@ def recipe(kind: str, rows: int, base_model: str, *, labelled: int | None = None
         rank, lr = 32, 1e-4
     if p > 10:
         lr /= 2
-    graded_here = (grader or {}).get("type") in GRADED_HERE
-    teacher = teacher_for(base_model, trainer)
-    plan = _plan(kind, graded_here, teacher)
     method = method or plan[0]
     if method not in METHODS:
         raise ValueError(f"unknown method {method!r}; one of {', '.join(METHODS)}")
@@ -135,7 +141,10 @@ def recipe(kind: str, rows: int, base_model: str, *, labelled: int | None = None
     if_not = ["more and more varied rows beat more epochs",
               "try a larger base model before tuning settings",
               f"one sweep: learning rate {lr / 2:g} and {lr * 2:g}, keep the best held-out score"]
-    nxt = [m for m in plan if m != method]
+    nxt = [m for m in plan if m not in (method, "prompt")]
+    if "prompt" in plan:
+        if_not.insert(0, "the bar is the best prompt version, not the bare base: a run that only beats the base "
+                         "is not worth its cost")
     if nxt:
         if_not.insert(0, f"next method: {nxt[0]} ({METHODS[nxt[0]]})")
     if kind == "answer":
@@ -149,10 +158,40 @@ def recipe(kind: str, rows: int, base_model: str, *, labelled: int | None = None
                    + (f", {epochs} epochs" if method == "sft" else f", {shown}")}
 
 
-def _plan(kind: str, graded_here: bool, teacher: str | None) -> list[str]:
-    """Methods worth trying, in order. SFT first wherever there are references (cheapest, most
-    stable); RL and rejection sampling only with a grader that runs in the loop; distillation when a
-    same-family teacher exists."""
+def _prompt_recipe(kind: str, rows: int, base_model: str, plan: list[str], prompt_model: str | None,
+                   reflection_model: str | None) -> dict[str, Any]:
+    from .prompt_opt import DEFAULTS, estimate
+
+    if not prompt_model:
+        raise ValueError(f"prompt needs the base model callable for inference (e.g. modal/{base_model}); pass "
+                         "settings.model")
+    reflection_model = reflection_model or "anthropic/claude-opus-5-5"
+    val = max(3, min(DEFAULTS["val_rows"], rows // 3))
+    budget = max(val * 3, min(400, DEFAULTS["budget"] + 2 * val))
+    extra = {"model": prompt_model, "reflection_model": reflection_model, "budget": budget,
+             "minibatch": DEFAULTS["minibatch"], "val_rows": val}
+    before = [f"only {rows} training rows: GEPA needs at least 6, and a validation split under ~15 rows is noisy"] \
+        if rows < 30 else []
+    return {"kind": kind, "about": KINDS.get(kind, kind), "method": "prompt", "method_about": METHODS["prompt"],
+            "plan": plan, "extra": extra, "before": before,
+            "cost_estimate": estimate(budget, extra["minibatch"], prompt_model, reflection_model),
+            "if_it_does_not_beat_the_baseline": [
+                "hand-write the prompt you would give a careful contractor (prompt_version) and score that",
+                f"train: next method {next((m for m in plan if m != 'prompt'), 'sft')}, gated against the best "
+                "prompt version"],
+            "why": f"{kind} task, {rows} rows: try the base with a better system prompt first ({budget} metric calls "
+                   f"on training rows, {val} of them for validation; reflection by {reflection_model})"}
+
+
+def _plan(kind: str, graded_here: bool, teacher: str | None, prompt_ok: bool = False) -> list[str]:
+    """Methods worth trying, in order. ``prompt`` first whenever the base model can be called (no training,
+    the bar to beat); then SFT wherever there are references (cheapest, most stable); RL and rejection
+    sampling only with a grader that runs in the loop; distillation when a same-family teacher exists."""
+    plan = _train_plan(kind, graded_here, teacher)
+    return ["prompt", *plan] if prompt_ok else plan
+
+
+def _train_plan(kind: str, graded_here: bool, teacher: str | None) -> list[str]:
     if kind == "reason":
         plan = ["sft", "rl", "rejection"] if graded_here else ["sft"]
     elif kind == "answer":

@@ -80,6 +80,8 @@ def endpoint_for(version: Version) -> Endpoint:
     """The OpenAI-compatible endpoint that answers for this version. Raises ``ServingError`` with
     what to do when the version cannot be served as it stands."""
     s = version.serving or {}
+    if version.is_prompt and not s.get("base_url"):
+        return _wrapped_endpoint(version)
     if s.get("base_url"):
         return Endpoint(base_url=s["base_url"].rstrip("/"), model=s.get("model") or version.checkpoint,
                         api_key_env=s.get("api_key_env"))
@@ -117,6 +119,56 @@ def endpoint_for(version: Version) -> Endpoint:
         model = s.get("model") or f"opentrain-{version.version}"
         return Endpoint(base_url=f"http://127.0.0.1:{port}/v1", model=model, api_key_env=None)
     raise ServingError(f"don't know how to serve backend {version.backend!r}; set serving.base_url on {version.version}")
+
+
+def _wrapped_endpoint(version: Version) -> Endpoint:
+    """Where a prompt version's wrapped model answers; its prompt is added per request (``with_system``)."""
+    import re
+
+    ck = version.checkpoint
+    m = re.match(r"^(?:version:)?(v\d+)$", ck)
+    if m and m.group(1) != version.version:
+        raise ServingError(f"{version.version} wraps {m.group(1)}; resolve it through the registry")
+    host, _, base = ck.partition("/")
+    try:
+        if host == "modal":
+            from .backends import modal_backend
+
+            return modal_backend.endpoint(base)
+        if host == "runpod":
+            from .backends import runpod_backend
+
+            return runpod_backend.endpoint(base)
+        if host == "tinker":
+            from .backends import tinker
+
+            return tinker.base_endpoint(base)
+    except RuntimeError as exc:
+        raise ServingError(str(exc)) from None
+    raise ServingError(f"{version.version} is {ck} with a system prompt; OpenTrain evals call it, but serving it to "
+                       "other apps needs a model OpenTrain hosts (modal/<id>, runpod/<id> or a trained version), or "
+                       f"serving.base_url on {version.version}")
+
+
+def with_system(version: Version, body: dict[str, Any], anthropic: bool = False) -> dict[str, Any]:
+    """A request body with the version's system prompt in front: what was measured is what is served."""
+    p = version.system_prompt
+    if not p:
+        return body
+    if anthropic:
+        own = body.get("system")
+        if isinstance(own, list):
+            return {**body, "system": [{"type": "text", "text": p}, *own]}
+        return {**body, "system": p + (f"\n\n{own}" if own else "")}
+    if not isinstance(body.get("messages"), list):
+        return body
+    from .core.complete import with_prompt
+
+    msgs = body["messages"]
+    plain = all(isinstance(m.get("content"), str) for m in msgs if m.get("role") == "system")
+    if plain:
+        return {**body, "messages": with_prompt(p, msgs)}
+    return {**body, "messages": [{"role": "system", "content": p}, *msgs]}
 
 
 def anthropic_base_for(version: Version) -> str | None:
@@ -381,6 +433,11 @@ class _Handler(BaseHTTPRequestHandler):
         entry.update(version=version.version, backend=version.backend)
 
         try:
+            try:
+                version = Registry(self.proxy.state).served(version)  # a prompt version: what it wraps
+            except RegistryError as e:
+                raise ServingError(str(e)) from None
+            body = with_system(version, body, anthropic)  # the version's prompt goes with every request
             if anthropic:
                 base = anthropic_base_for(version)
                 if not base:

@@ -70,16 +70,19 @@ def baseline_runner(tf: Trainfile) -> AgentRunner:
     return HeadlessRunner(kind, name=f"frontier:{kind}")
 
 
-def specialist_runner(version: Version, *, max_steps: int = 60) -> AgentRunner:
+def specialist_runner(version: Version, *, max_steps: int = 60, state: Path | None = None) -> AgentRunner:
     from .runtime import DirectRunner
     from .serving import endpoint_for
 
+    name = version.model_name
+    if state is not None:
+        version = Registry(state).served(version)  # a prompt version on a trained one: that one, with the prompt
     ep = endpoint_for(version)
-    if version.backend == "modal":  # scaled to zero: wait out the cold start once, not inside every attempt
-        from .backends import modal_backend
+    if version.backend == "modal" or (version.is_prompt and version.checkpoint.startswith("modal/")):
+        from .backends import modal_backend  # scaled to zero: wait out the cold start once, not in every attempt
 
         modal_backend.wait_ready(ep)
-    return DirectRunner(ep, max_steps=max_steps, name=version.model_name)
+    return DirectRunner(ep, max_steps=max_steps, name=name, instructions=version.system_prompt)
 
 
 def baseline_name(tf: Trainfile, registry: Registry) -> str:
@@ -110,12 +113,20 @@ def mine_step(state: Path, tf: Trainfile, run: Run, say: Say, include_repairable
         cut = datetime.fromisoformat(since)
         cut = cut if cut.tzinfo else cut.replace(tzinfo=UTC)
     sessions, _ = load_all(sources, since=cut)
+    from . import repo_env
+    from .mine import record_rejections
+
+    try:
+        repo_env.learn(state, sessions)  # how each repo runs its tests, for sessions that never ran them
+    except Exception as exc:  # noqa: BLE001 - inferred commands still work
+        say(f"could not read test runners from sessions: {type(exc).__name__}: {exc}")
     repos = {s.cwd for s in sessions if s.cwd}
     agents = ", ".join(f"{n} {a}" for a, n in Counter(s.agent for s in sessions).most_common()) or "none"
     say(f"Found       {len(sessions)} sessions ({agents}) in {len(repos)} folders")
     say("Trainer is building tasks...")
     verdicts = [yield_.judge(s, yield_.known_repos(sessions, [])) for s in sessions]
     report = mine_all(verdicts, state, include_repairable=include_repairable)
+    record_rejections(state, report["rows"], "sessions")
     split = split_store(state, tf.heldout_fraction)
     train_ids, held_ids = Store(state).ids(), HeldoutStore(state).ids()
     skipped = {k: v for k, v in report["reasons"].items()}

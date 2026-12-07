@@ -44,12 +44,14 @@ student that already does something right. Numbers are the papers' own, on SWE-b
 
 | Rung | Learns from | Needs | Evidence |
 | --- | --- | --- | --- |
+| 0. A better prompt, no training | the base model's graded answers (GEPA on training rows), or a hand-written prompt such as the repo's CLAUDE.md (`prompt_version`) | a callable base model; tens of rows or tasks | Often closes much of the gap for cents; training is gated against it, so it must beat the prompt, not just the bare base |
 | 1. SFT on good traces + public warm start | passing trajectories: the person's sessions that ended well, attempts that passed, public agent trajectories | hundreds of passing trajectories | SWE-Gym: 491 trajectories took Qwen2.5-Coder-32B from 7.0% to 20.6% (7B: 1.8% to 10.6%). R2E-Gym: 3,321 trajectories, 32B to 34.4%. SWE-smith: 5,016 trajectories from 128 repos, 32B to 40.2% |
 | 2. Keep-what-passes (rejection sampling, RFT) | the trained model's own passes on training tasks | training tasks it passes sometimes (not never, not always) | Golubev et al.: 10 attempts per task on 7,249 tasks, 6,548 passes kept; Qwen2.5-72B from 11% to 20%. SWE-Gym: on-policy passes added to 491 off-policy ones *hurt* (15.3% to 8.7% on Lite); iterating gave +0 to +3 points |
 | 3. On-policy distillation | a bigger same-family teacher grading each token of the student's own attempts | a teacher with the student's tokenizer; prompts, not verifiers | Thinking Machines (2025): 70% AIME'24 from a 60% SFT start at 9 to 30x less compute than more SFT; also restored instruction following lost to narrow training (IF-eval 45% to 83%). Not yet measured on multi-turn coding agents |
 | 4. Multi-turn GRPO | reward = the task's tests, on whole agent episodes in containers | thousands of container-proven tasks; a policy that passes some; days of GPUs | DeepSWE: 4.5k R2E-Gym tasks, Qwen3-32B from 23% to 42.2%, 64 H100s for 6 days. Golubev et al.: after RFT, DAPO on 7,249 then 2,028 tasks, 65k then 131k context: 20% to 39% |
 
 What this means here:
+- **Rung 0 comes before any paid run**: score the base with a good prompt first; skip it only with a reason.
 - **Rung 1 is the default first run.** `data_build` takes the person's sessions and verified passes.
   A public share (`coding_data_import`, weighted by the recipe's mix.public) is your decision per person: more when their own
   good examples are few or the personal eval gap is large, settled by an ablation on the sealed personal eval. Review source
