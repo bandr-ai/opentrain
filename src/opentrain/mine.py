@@ -1,7 +1,7 @@
 """Mine tasks from sessions (skill ``data/mine``): from a judged session to an accepted task.
 
 Sessions come from every coding agent's logs (Claude Code, Codex, Cursor, opencode, Gemini CLI,
-Cline, Aider, pi, Copilot; :mod:`opentrain.sessions.from_traces`). A session the yield judge passed
+Cline, Aider, pi, Copilot, Grok; :mod:`opentrain.sessions.from_traces`). A session the yield judge passed
 (or could repair) becomes a Harbor task folder (layout in
 :mod:`opentrain.tasks`): the person's instruction verbatim, the repo at the base commit as the
 environment, the test files changed by the reference as the verifier, and the rest of the
