@@ -3,7 +3,7 @@ import { ExperimentCard } from "./Experiment";
 import { useEffect, useRef, useState } from "react";
 import { Job } from "../api";
 import { useApp } from "../App";
-import { dur, money, pct } from "../ui";
+import { money, pct } from "../ui";
 
 // The chat's work as one loop you can read at a glance: a rail of stations (where in the loop each job sits),
 // one card per job saying in plain words what it is doing, where it runs and whether it costs anything, live
@@ -144,60 +144,27 @@ function Bar({ frac, hot, n = 20 }: { frac: number; hot?: boolean; n?: number })
   );
 }
 
-const SPIN = "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏";
-
-/** A terminal spinner while `on`: a braille frame that turns every 90ms. */
-function Spinner({ on }: { on: boolean }) {
-  const [i, setI] = useState(0);
-  useEffect(() => {
-    if (!on || window.matchMedia?.("(prefers-reduced-motion: reduce)").matches) return;
-    const t = setInterval(() => setI((x) => (x + 1) % SPIN.length), 90);
-    return () => clearInterval(t);
-  }, [on]);
-  return <span className="usage-spin" aria-hidden="true">{on ? SPIN[i] : "·"}</span>;
-}
-
-/** The chat at a glance, cell by cell: what the agent is doing, how full its context is, what its jobs spent and
- *  ran, and the budget left. Numbers in the mono face, meters drawn as text. */
-export function UsageStrip({ sid, jobs }: { sid: string; jobs: Job[] }) {
-  const { sessions, board, busy, needsYou, asks } = useApp();
+/** The chat's two meters: how full the agent's context is, and how much of the budget is left. */
+export function UsageStrip({ sid }: { sid: string; jobs?: Job[] }) {
+  const { sessions, board } = useApp();
   const s = sessions.find((x) => x.id === sid);
-  const jobUsd = jobs.reduce((a, j) => a + (j.cost_usd || 0), 0);
   const b = board?.budget;
   const ctx = s?.context;
   const full = ctx?.window ? Math.min(1, ctx.used / ctx.window) : null;
   const pulse = useBump(ctx?.used || 0);
   const spent = b ? b.spent_usd + (b.reserved_usd || 0) : 0;
-  const now = Date.now() / 1000;
-  const compute = jobs.reduce((a, j) => a + (j.time?.started ? (j.time.ended || now) - j.time.started : 0), 0);
-  const running = jobs.filter((j) => j.state === "running").length;
-  const state = busy[sid] === "waiting" || needsYou.has(sid) ? "waiting" : busy[sid] && busy[sid] !== "idle" ? "working"
-    : running ? "running" : "idle";
-  const ask = asks.questions.find((q) => q.session_id === sid)?.questions.map((x) => x.question).join(" ")
-    || asks.proposals.find((p) => p.session_id === sid)?.title;
-  const STATUS = { waiting: ["Waiting on you", ask || "answer in the chat"], working: ["Working", "the agent is on it"],
-    running: ["Running", `${running} job${running > 1 ? "s" : ""} in flight`], idle: ["Idle", "nothing happening"] }[state];
   return (
-    <div className="usage" aria-label="What this chat is doing and has used">
-      <div className={`usage-c usage-status st-${state}`}>
-        <b><Spinner on={state === "working" || state === "running"} /> {STATUS[0]}</b>
-        <span className="usage-line" title={STATUS[1]}>{STATUS[1]}</span>
-      </div>
-      <div className={`usage-c usage-wide ${pulse ? "bump" : ""}`}>
+    <div className="usage" aria-label="Context and budget">
+      <div className={`usage-c ${pulse ? "bump" : ""}`}>
         <b>{full != null ? `${Math.round(full * 100)}%` : ctx ? k(ctx.used) : "0%"}</b>
         <Bar frac={full ?? 0} hot={full != null && full > 0.8} />
         <span>context{ctx ? (ctx.window ? ` · ${k(ctx.used)} / ${k(ctx.window)}` : " tokens") : " · nothing read yet"}
           {full != null && full > 0.8 ? " · older messages get summarised soon" : ""}</span>
       </div>
-      <div className="usage-c">
-        <b>{money(jobUsd)}</b>
-        <span>{jobs.length ? `${jobs.length} job${jobs.length > 1 ? "s" : ""} · ${dur(Math.round(compute)) || "under a minute"}` : "no jobs yet"}
-          {jobs.some((j) => !j.cost_source) ? " · some unrecorded" : ""}</span>
-      </div>
       {b && (
-        <div className="usage-c usage-wide">
+        <div className="usage-c">
           <b>{money(b.remaining_usd)}</b>
-          {b.limit_usd ? <Bar frac={spent / b.limit_usd} /> : null}
+          <Bar frac={b.limit_usd ? spent / b.limit_usd : 0} />
           <span>left of {money(b.limit_usd)} budget</span>
         </div>
       )}
