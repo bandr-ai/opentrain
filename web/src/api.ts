@@ -296,6 +296,16 @@ export type Plan = {
   goal?: string;
   /** On a revised plan: what changed and why. */
   change?: string;
+  /** What the steps need (a trainer, Docker, room for containers), checked when the plan was set and again on approval. */
+  readiness?: Readiness | null;
+};
+
+export type Need = { name: string; state: "ready" | "later" | "you" | "unknown"; detail: string; fix?: string; containers?: number };
+export type Readiness = {
+  checked_at: number;
+  steps: { step: string; needs: Need[] }[];
+  set_up_later: Need[]; needs_you: Need[]; unknown: Need[];
+  room?: Need | null;
 };
 
 // ------------------------------------------------------------------ live events

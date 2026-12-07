@@ -1007,7 +1007,12 @@ def tools() -> list[Tool]:
              "limit": {"type": "integer"}}), tasks_prove),
         T("plan_set", "Set this chat's plan: one step per paid or long job of the recipe you chose, in order, each "
           "{id?, kind: sample_base|sample_version|eval|train|rewrite|command|sample_frontier, label (a few words), note?, "
-          "estimate_usd, minutes, then?}. `then` is the decision rule, written before the step runs: up to 4 "
+          "estimate_usd, minutes, then?, needs?}. `needs`: what the step needs that OpenTrain cannot infer, by name "
+          "(docker, modal, runpod, an ssh box, anything); a train step's trainer and where tasks run are added for "
+          "you. Every need is checked when the plan is set (`readiness` in the result): ready, later (you set it "
+          "up yourself after approval, not the person), you (only the person can give it: a key, a sign-in) or "
+          "unknown (check it before its step). Build the plan from what is ready or can be set up; never put "
+          "setup chores in front of the person before they approve. `then` is the decision rule, written before the step runs: up to 4 "
           "{if: a result you could see, next: what follows} (e.g. {if: 'beats base outside noise', next: 'promote'}, "
           "{if: 'within noise', next: 'mine more sealed tasks'}, {if: 'worse', next: 'stop and run_doctor'}); after "
           "the step, follow the rule its result matches. `goal`: what the person wants, one paragraph folding in "
