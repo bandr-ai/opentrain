@@ -20,7 +20,7 @@ $ opentrain web              # the web app (plain `opentrain` does the same)
 ```
 
 - **A small model that does your coding.** OpenTrain finds every coding agent's logs on your machine
-  (Claude Code, Codex, Cursor, opencode, Gemini CLI, Cline, Aider, pi, Copilot), imports them locally,
+  (Claude Code, Codex, Cursor, opencode, Gemini CLI, Cline, Aider, pi, Copilot, Grok), imports them locally,
   shows you where they went wrong so you pick what to fix, builds tasks your repos' tests decide, and
   trains a small model (Inkling 2 Mini, Qwen3.5, Qwen3.8-27B, ...) that has to prove itself on tasks
   it never saw.
@@ -344,7 +344,7 @@ that beats what you use today on cost per solved task with nothing regressing. T
 | `run` | Tested (live server) |
 | Mining tasks from every agent's sessions (same readers as traces) | Runs on real Claude Code logs; Codex and opencode tested on synthetic logs; yield on real sessions is low (see docs/FINDINGS.md) |
 | Tasks from repo history | Run on this repo: 3 of 4 candidate commits certified; Claude's rewrite of a commit into a request read well |
-| Trace readers (Claude Code, Codex, opencode, Gemini CLI, Cursor, Cline, Aider, pi, Copilot) | Claude Code and Codex read on real logs; the others tested on synthetic logs written from their documented formats |
+| Trace readers (Claude Code, Codex, opencode, Gemini CLI, Cursor, Cline, Aider, pi, Copilot, Grok) | Claude Code, Codex and Grok read on real logs; the others tested on synthetic logs written from their documented formats |
 | Public coding trajectories (SWE-smith, SWE-Gym, R2E-Gym) | Converted live from Hugging Face samples: 73 examples from 90 rows |
 | A trained coding model, served with tool calls, scored on held-out tasks | Written; **no live run yet** |
 | Modal training and serving | **Run live**: Qwen2.5-0.5B on 54 rows, 28 steps on an L40S in 30 s for $0.02; held-out 42% → 100% (docs/RECIPES.md) |
