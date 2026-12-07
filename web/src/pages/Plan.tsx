@@ -177,7 +177,7 @@ const isExtraRun = (s: PlanStep) => !s.then?.length && !s.minutes && !s.estimate
 export function groupSteps(steps: PlanStep[]): StepGroup[] {
   const out: StepGroup[] = [];
   for (const s of steps) {
-    const home = isExtraRun(s) ? out.find((g) => g.step.kind === s.kind) : undefined;
+    const home = s.of ? out.find((g) => g.step.id === s.of) : isExtraRun(s) ? out.find((g) => g.step.kind === s.kind) : undefined;
     if (home) home.runs.push(s); else out.push({ step: s, runs: [] });
   }
   return out;
