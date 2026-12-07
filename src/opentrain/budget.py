@@ -5,8 +5,9 @@ the real figure. A reservation that would take the period's total over the budge
 before anything is launched. The ledger is an append-only file, so it survives restarts and a
 crashed run's open reservations still count until they are settled or released.
 
-Model tokens under a subscription have no dollar figure. They are recorded as turns and tokens
-with ``usd=0`` and the vendor's own limits apply (plan: "How the limits are enforced").
+The budget covers what the work spends: training, GPU compute, and the API calls jobs make (sampling,
+evals, judges). The agent's own model (the one you chat with) is not on it: its tokens and dollars are
+shown on the chat and never drawn from here.
 """
 
 from __future__ import annotations

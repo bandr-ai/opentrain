@@ -153,7 +153,9 @@ def test_interrupt_cancels_a_pending_ask(live, asking):
     assert _tools(c, s["id"])[0]["state"] == "error"
 
 
-def test_engine_tokens_count_against_the_budget(live):
+def test_the_agents_own_tokens_never_touch_the_budget(live):
+    """The budget is for training, compute and the jobs' API calls. The agent's model is the person's own
+    spend: shown on the chat, never drawn from the budget, and it never stops a turn."""
     (live.proj / "Trainfile").write_text("goal speed\nbudget $1 a week\n")
     c = live.client(live.proj)
     ScriptedProvider.register("p5", [["a"], ["b"], ["c"]], cost=0.6)
@@ -162,8 +164,9 @@ def test_engine_tokens_count_against_the_budget(live):
         c.post(f"/api/session/{s['id']}/prompt", {"text": text})
         c.post(f"/api/session/{s['id']}/wait", {"timeout": 20})
     msgs = c.get(f"/api/session/{s['id']}/message")
-    assert "budget is used up" in (msgs[-1].get("error") or "")
+    assert not any("budget" in (m.get("error") or "") for m in msgs)
     assert c.get(f"/api/session/{s['id']}")["cost"] == pytest.approx(1.2)
+    assert c.get("/api/board")["budget"]["spent_usd"] == 0
 
 
 def test_unattended_proposals_never_wait(live):
