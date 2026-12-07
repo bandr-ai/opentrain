@@ -472,6 +472,20 @@ def evals(state: Path, a: str | None = None, b: str | None = None) -> dict[str, 
 # ---------------------------------------------------------------- versions
 
 
+def _data_used(manifest: dict[str, Any]) -> dict[str, Any]:
+    """A training set in a few numbers: examples per source, what each step took out and why, and which
+    proven data recipe it followed (``None`` for the agent's own mix). Never the examples themselves."""
+    from ..data_recipe import preset_of
+
+    src = manifest.get("sources") if isinstance(manifest.get("sources"), dict) else {}
+    steps = [s for s in manifest.get("recipe_steps") or [] if isinstance(s, dict) and s.get("dropped")]
+    return {"examples": _num(manifest.get("examples")),
+            "sources": {k: int(v) for k, v in src.items() if isinstance(v, int)},
+            "recipe": preset_of(manifest.get("recipe_hash")),
+            "steps": [{"step": str(s.get("step")), "dropped": int(s["dropped"]), "why": str(s.get("why") or "")[:160]}
+                      for s in steps]}
+
+
 def _run_training_data(state: Path, run_id: str | None) -> dict[str, Any]:
     if not run_id:
         return {}
@@ -483,6 +497,8 @@ def _run_training_data(state: Path, run_id: str | None) -> dict[str, Any]:
     for e in _safe_events(r):
         d = e.get("data") if isinstance(e.get("data"), dict) else {}
         if e.get("kind") == "data":
+            if "examples" in d and "sources" in d:  # a built training set's manifest: what the data actually was
+                out["data_used"] = _data_used(d)
             ids = d.get("task_ids") or d.get("ids") or d.get("tasks")
             out["tasks"] = len(ids) if isinstance(ids, (list, dict)) else _num(d.get("count"))
             out["data_hash"] = d.get("sha256") or d.get("hash") or d.get("digest")
@@ -939,7 +955,7 @@ def _coding_scores(state: Path, vs: list[Version], cur: str | None) -> tuple[boo
             continue
         passed[v.version] = {t: r["passed"] for t, r in got.items()}
         attempts.append({"name": v.version, "time": v.created_at, "base_model": v.base_model,
-                         "method": _method(state, v.run_id), "live": v.version == cur,
+                         "method": _method(state, v.run_id), "data": _run_training_data(state, v.run_id).get("data_used"), "live": v.version == cur,
                          **_count(passed[v.version])})
     return bool(base), attempts, passed
 
@@ -970,7 +986,7 @@ def _dataset_model(state: Path, name: str, vs: list[Version], cur: str | None, b
     base = next((c["target"] for c in models if c["target"] == wanted), None)
     if base is None and models:
         base = min(models, key=lambda c: c["score"])["target"]
-    attempts = [{"name": v.version, "time": v.created_at, "base_model": v.base_model, "method": _method(state, v.run_id),
+    attempts = [{"name": v.version, "time": v.created_at, "base_model": v.base_model, "method": _method(state, v.run_id), "data": _run_training_data(state, v.run_id).get("data_used"),
                  "live": v.version == cur, **_count(passed[v.version])} for v in mine]
     best = _climb(base, attempts, passed)
     grader = summary.get("grader")
@@ -1036,8 +1052,11 @@ def sealed_tasks(state: Path, model: str) -> dict[str, Any]:
 
 
 def recipes(state: Path) -> dict[str, Any]:
-    """The training methods OpenTrain can run. What each did on the person's own models comes from ``models``,
-    and recipes from papers are the research pages the agent made."""
-    from ..dataset_recipes import METHODS
+    """Proven recipes, in two kinds: data (what the training set is made of) and training (how the model learns
+    from it), each with where it is proven. What each did on the person's own models comes from ``models``
+    (every trained version names its method and its data); recipes from papers are the agent's research pages."""
+    from ..data_recipe import PRESETS
+    from ..dataset_recipes import METHODS, PROVEN
 
-    return {"methods": [{"id": k, "what": v} for k, v in METHODS.items()]}
+    return {"data": [{"id": k, "name": p["name"], "what": p["what"], "proven": p["proven"]} for k, p in PRESETS.items()],
+            "methods": [{"id": k, "what": v, "proven": PROVEN.get(k)} for k, v in METHODS.items()]}

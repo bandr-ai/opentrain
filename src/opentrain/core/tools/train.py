@@ -14,6 +14,7 @@ import time
 from pathlib import Path
 from typing import Any
 
+from ...data_recipe import PRESETS
 from ..jobs import JobContext
 from ..tool import Tool, ToolContext, ToolError, ToolResult, schema
 
@@ -1057,12 +1058,15 @@ def tools() -> list[Tool]:
           "traces_score): auto keeps those at or above recipe traces.min_score (default 0.5), best first, plus any "
           "the person chose in the Data tab; all keeps every one. Trace examples that touch a sealed task's work, or "
           "come from its session, are left out. Every example is written in pi's own format. "
-          "recipe: {filters: [dedup, decontaminate, drop_tool_loops, max_turns:N, max_chars:N, edits_only], "
+          f"recipe: {{preset}} names a proven data recipe ({', '.join(PRESETS)}; the "
+          "Recipes page lists them), and any other key given changes that part of it; or spell one out: "
+          "{filters: [dedup, decontaminate, drop_tool_loops, max_turns:N, max_chars:N, edits_only], "
           "mix: {attempts: w, traces: w, public: w}, traces: {min_score, top}, seed}; default filters dedup, "
           "decontaminate, drop_tool_loops, max_turns:80. The result says what each step dropped and why, and the "
           "recipe's hash: change one thing between runs and compare.",
           S({"task_ids": ids, "traces": {"type": "string", "enum": ["auto", "all", "themes", "none"]},
-             "recipe": {"type": "object", "properties": {"filters": {"type": "array", "items": {"type": "string"}},
+             "recipe": {"type": "object", "properties": {"preset": {"type": "string", "enum": list(PRESETS)},
+                                                         "filters": {"type": "array", "items": {"type": "string"}},
                                                          "mix": {"type": "object"}, "seed": {"type": "integer"},
                                                          "traces": {"type": "object", "properties": {
                                                              "min_score": {"type": "number"},

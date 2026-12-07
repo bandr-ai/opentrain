@@ -34,6 +34,11 @@ class DataRecipe:
     @classmethod
     def parse(cls, d: dict[str, Any] | None) -> DataRecipe:
         d = d or {}
+        if d.get("preset") is not None:  # a proven recipe by name; any other key given changes that part of it
+            name = str(d["preset"])
+            if name not in PRESETS:
+                raise ValueError(f"unknown data recipe {name!r}; proven ones: {', '.join(PRESETS)}")
+            d = {**PRESETS[name]["recipe"], **{k: v for k, v in d.items() if k != "preset"}}
         tr = d.get("traces") or {}
         if not isinstance(tr, dict) or set(tr) - {"min_score", "top", "max_chat_fraction"}:
             raise ValueError("traces takes {min_score: 0..1, top: N, max_chat_fraction: 0..1}")
@@ -71,6 +76,43 @@ class DataRecipe:
             body["traces"] = self.traces
         body = json.dumps(body, sort_keys=True)
         return hashlib.sha256(body.encode()).hexdigest()[:12]
+
+
+PRESETS: dict[str, dict[str, Any]] = {
+    "cleaned": {
+        "name": "Your sessions, cleaned",
+        "what": "Your own coding sessions and verified passes, with duplicates, anything close to a sealed task, "
+                "tool loops and turns that change no file taken out.",
+        "proven": "Deduplication and decontamination are standard practice (Lee et al., 2022).",
+        "recipe": {"filters": list(DEFAULT_FILTERS)},
+    },
+    "passes_only": {
+        "name": "Verified passes only",
+        "what": "Only answers that passed their task's tests: nothing unverified is trained on.",
+        "proven": "Training on a model's own checked answers: STaR (Zelikman et al., 2022), RFT (Yuan et al., 2023).",
+        "recipe": {"filters": list(DEFAULT_FILTERS), "mix": {"attempts": 1, "traces": 0, "public": 0}},
+    },
+    "best_sessions": {
+        "name": "Fewer, better sessions",
+        "what": "Only your 200 best sessions by quality score, cleaned the same way.",
+        "proven": "A small set of high-quality examples can beat a large noisy one: LIMA (Zhou et al., 2023).",
+        "recipe": {"filters": list(DEFAULT_FILTERS), "traces": {"top": 200}},
+    },
+    "with_public": {
+        "name": "Yours, plus public coding runs",
+        "what": "Half verified passes, 40% your sessions, 10% public coding-agent runs, cleaned the same way.",
+        "proven": "Public agent trajectories improve coding agents: SWE-Gym (Pan et al., 2024).",
+        "recipe": {"filters": list(DEFAULT_FILTERS), "mix": {"attempts": 0.5, "traces": 0.4, "public": 0.1}},
+    },
+}
+"""Proven data recipes, each built only from the filters, sources and mix above, with where it is proven."""
+
+
+def preset_of(recipe_hash: str | None) -> str | None:
+    """Which preset a built training set followed, by the recipe hash its manifest recorded."""
+    if not recipe_hash:
+        return None
+    return next((k for k, p in PRESETS.items() if DataRecipe.parse(p["recipe"]).hash() == recipe_hash), None)
 
 
 # ---------------------------------------------------------------- filters: (rows, arg, ctx) -> (kept, why)
