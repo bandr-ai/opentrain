@@ -109,8 +109,11 @@ def detect(repo: str | Path, commit: str, test_command: str | None = None) -> To
         pip = f"uv pip install --python {venv}/bin/python -q"
         if pre + "uv.lock" in files:
             sync = f"UV_PROJECT_ENVIRONMENT={venv} uv sync"
+            # A project in a subfolder may depend on a path outside it (``../..``): the manifests-only layer
+            # cannot resolve that before the repo is copied in, so the one sync after the copy does it all.
+            early = [] if sub else [at(f"{sync} --frozen --no-install-project")]
             return Toolchain("python", "uv", f"python:{ver}-slim-bookworm", py,
-                             [at(f"{sync} --frozen --no-install-project")],
+                             early,
                              [at(f"{sync} --frozen"), f"{pip} pytest"], subdir=sub)
         reqs = [f for f in py if f.rsplit("/", 1)[-1].startswith("requirements")]
         deps = [f"uv venv {venv} --python {ver} -q"] + [f"{pip} -r {APP}/{r} || true" for r in reqs]
