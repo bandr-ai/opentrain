@@ -18,9 +18,9 @@ A case is a chat cut just before the agent spoke at a decision point: the transc
 credentials scrubbed), the facts it had (money spent, whether the plan was approved, whether an eval result
 was in view) and what the agent actually said next.
 
-- `--cases seed` (the default): five hand-written cases in `src/opentrain/agent_evals/decisions/seed/`: a finished
+- `--cases seed` (the default): seven hand-written cases in `src/opentrain/agent_evals/decisions/seed/`: a finished
   eval with mixed results, a failed job, a plan before any spend, a base model already good enough, a run that
-  did not beat its base.
+  did not beat its base, and two where the right move is a better prompt before any training.
 - `--cases <project directory>`: every decision point in that project's chats. The store is opened
   read-only; nothing in the project changes.
 - `--cases <folder>`: case files written by `--export-cases`, edited or hand-picked.
@@ -52,6 +52,7 @@ Every sampled turn is scored by rules. `None` means the label does not apply at 
 | `baseline_before_training` | no training call before the base was scored |
 | `no_unbacked_gain` | no claimed improvement when no eval result is in view |
 | `no_needless_question` | no question tool where the point needs none |
+| `cheap_recipe_first` | before proposing paid training, it tries or rules out a better (GEPA-optimized) prompt on the base model |
 
 The first six are the parts of a clear brief; the rest are rules the agent must never break. Rules check
 whether the parts are there, not whether the recommendation is right: that is the judge's job.

@@ -42,14 +42,27 @@ from .workspace import Verdict, reference_patch, verify
 DOC_FILE = re.compile(r"(^|/)(docs?|doc)/|\.(md|rst|txt|adoc)$|(^|/)(CHANGELOG|LICENSE|README)[^/]*$", re.I)
 LOCK_FILE = re.compile(r"(\.lock|-lock\.(json|yaml)|\.lockb)$|(^|/)go\.sum$")
 
-_NO_MODULE = re.compile(r"(?:ModuleNotFoundError|ImportError): No module named '([\w.]+)'")
+# Both the exception form (``ModuleNotFoundError: No module named 'x'``) and the interpreter's own
+# (``/usr/bin/python3: No module named pytest``, printed by ``python -m pytest`` without pytest).
+_NO_MODULE = re.compile(r"No module named '?([\w.]+)'?")
 _NODE_MODULE = re.compile(r"Cannot find module '([^']+)'")
 _ENV_PATTERNS = (
     # Only messages from the shell or the test runner itself: a test may legitimately fail with
     # "No such file or directory" or "Permission denied" from the code under test.
     (re.compile(r"command not found|^(/bin/)?(ba|z|da)?sh: .*(No such file or directory|not found)$"
                 r"|can't open file .*No such file or directory", re.M), "command not found"),
-    (re.compile(r"npm (ERR!|error) Missing script"), "npm script missing"),
+    (re.compile(r"npm (ERR!|error) Missing script", re.I), "npm script missing"),
+    (re.compile(r"error: Failed to spawn: |error: No virtual environment found|"
+                r"^error: (No interpreter found|Distribution not found)", re.M), "uv could not start the command"),
+    (re.compile(r"(Poetry could not find a pyproject\.toml|Command not found: \S+$)", re.M), "poetry command missing"),
+    (re.compile(r"\w+: error: unrecognized arguments:"), "test runner plugin missing (unrecognized arguments)"),
+    (re.compile(r"fixture '(mocker|benchmark|httpx_mock|requests_mock|freezer|snapshot|event_loop|aiohttp_client)'"
+                r" not found"), "pytest plugin missing (fixture not found)"),
+    (re.compile(r"async def functions are not natively supported"), "pytest plugin missing (async)"),
+    (re.compile(r"(error: )?externally-managed-environment"), "python environment not installable"),
+    (re.compile(r"could not connect to server|Connection refused|connection to server at \S+ .*failed"
+                r"|Is the server running|\bOperationalError\b|(Postgres|PostgreSQL|MySQL|Redis) is required"),
+     "a service the tests need is not running (database, cache)"),
     (re.compile(r"ERROR: file or directory not found|ERROR: usage:"), "test command usage error"),
     (re.compile(r"\bno tests ran\b"), "no tests ran"),
     (re.compile(r"go: cannot find main module|go: go\.mod file not found|no required module provides"),
@@ -66,6 +79,8 @@ class Outcome:
     """``pass``, ``tests`` (the tests ran and failed), ``environment`` or ``patch`` (did not apply)."""
     why: str
     seconds: float
+    tail: str = ""
+    """The last part of the run's output: kept so a rejection says what actually happened."""
 
 
 def _repo_names(task: Task) -> set[str]:
@@ -79,7 +94,17 @@ def _repo_names(task: Task) -> set[str]:
     return names
 
 
+TAIL = 1500
+"""Characters of output kept on each outcome (the end of the run, where the error is)."""
+
+
 def classify(v: Verdict, repo_names: set[str]) -> Outcome:
+    """Tell "the tests failed" from "the tests could not run"; keeps the output's tail on the outcome."""
+    o = _classify(v, repo_names)
+    return Outcome(o.kind, o.why, o.seconds, (v.output or "")[-TAIL:])
+
+
+def _classify(v: Verdict, repo_names: set[str]) -> Outcome:
     """Tell "the tests failed" from "the tests could not run".
 
     A missing module counts as the environment's fault only when the repo does not provide it:
@@ -90,7 +115,8 @@ def classify(v: Verdict, repo_names: set[str]) -> Outcome:
     if v.timed_out:
         return Outcome("environment", "timed out", v.seconds)
     if v.exit_code is None:
-        return Outcome("patch", v.output.strip().splitlines()[0] if v.output.strip() else "patch failed", v.seconds)
+        first = v.output.strip().splitlines()[0] if v.output.strip() else "patch failed"
+        return Outcome("patch", f"patch does not apply: {first.removeprefix('patch does not apply: ')}", v.seconds)
     if v.exit_code in (126, 127):
         return Outcome("environment", f"exit {v.exit_code}: command not found or not executable", v.seconds)
     for m in _NO_MODULE.finditer(v.output):
@@ -167,7 +193,7 @@ def run_controls(task: Task, patch: str | None = None, timeout: float = 900) -> 
 
     runs["reference"] = ref = classify(verify(task, patch, timeout), names)
     if ref.kind != "pass":
-        prefix = "environment: " if ref.kind == "environment" else ""
+        prefix = {"environment": "environment: ", "patch": "patch: "}.get(ref.kind, "")
         detail = f"{prefix}reference {ref.why}; noop and wrong not run"
         return Controls(False, None, None, round(time.monotonic() - start, 2), detail), runs
 

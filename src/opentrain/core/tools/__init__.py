@@ -17,12 +17,12 @@ PACKS: dict[str, frozenset[str]] = {
     # the person's coding agents: traces, tasks from sessions, commits and generated bugs, attempts with pi
     "coding": frozenset({"traces_scan", "traces_import", "traces_score", "traces", "trace_show", "moments", "themes", "themes_set",
                          "themes_choose", "tasks_mine", "tasks_from_history", "tasks_generate", "tasks_prove",
-                         "tasks_list", "task_show", "task_add", "tasks_lint", "tasks_rewrite", "sample_run",
+                         "tasks_list", "task_show", "task_add", "tasks_lint", "tasks_rewrite", "sample_run", "repo_env",
                          "attempt_show", "coding_data_import", "hack_tracks", "students"}),
     # training, scoring and shipping, on any data
     "train": frozenset({"data_build", "recipe_set", "train_estimate", "job_start", "job_command", "trainer_set",
                         "backends", "eval_request", "eval_comparison", "version_propose", "versions", "version_use",
-                        "record_query", "export", "data_card", "run_doctor"}),
+                        "record_query", "export", "data_card", "run_doctor", "prompt_version"}),
     # any other data: find, import, grade, evaluate, train, gate
     "data": frozenset({"dataset_search", "dataset_peek", "dataset_import", "dataset_add", "dataset_edit",
                        "dataset_label", "dataset_show", "datasets", "dataset_recipe", "dataset_grade", "dataset_eval",

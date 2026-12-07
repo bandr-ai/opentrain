@@ -284,7 +284,11 @@ def generate(repo: str | Path, out_dir: Path, *, commit: str = "HEAD", limit: in
     from .workspace import export, prepare_env
 
     repo = str(Path(repo).expanduser().resolve())
-    commit = _git(repo, "rev-parse", commit).strip()
+    try:
+        commit = _git(repo, "rev-parse", "--verify", f"{commit}^{{commit}}").strip()
+    except subprocess.CalledProcessError:
+        raise ValueError(f"{Path(repo).name} has no commit {commit!r} (a repo with no commits yet has no "
+                         "tests to catch bugs)") from None
     when = _git(repo, "show", "-s", "--format=%cI", commit).strip() or datetime.now(UTC).isoformat()
     files = _files(repo, commit)
     kept: list[str] = []
@@ -299,7 +303,7 @@ def generate(repo: str | Path, out_dir: Path, *, commit: str = "HEAD", limit: in
         ws = Path(tmp) / "repo"
         say(f"copying {Path(repo).name} at {commit[:10]} to a scratch folder and setting up its environment")
         export(repo, commit, ws)
-        prepare_env(Path(repo), ws)
+        prepare_env(Path(repo), ws, python=True)
         say("trying bugs one at a time: the tests must pass on clean code, then fail with the bug")
         progress(counts())
         for bug, tests in bugs(repo, commit, per_function=per_function, seed=seed):

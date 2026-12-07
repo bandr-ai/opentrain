@@ -159,3 +159,30 @@ def test_empty_state_views(tmp_path):
     assert api.data(s)["bench"] is None
     assert api.race(s)["race"] is None
     assert not s.exists(), "reading views must not create the state folder"
+
+
+def test_verdict_is_a_sign_test():
+    assert api.verdict(0, 0) == "same"
+    assert api.verdict(12, 9) == "close"  # a gap chance could explain is not a win
+    assert api.verdict(56, 6) == "better" and api.verdict(3, 20) == "worse"
+
+
+def test_models_climb(state):
+    m = api.models(state)["models"]
+    coding = m[0]
+    assert coding["id"] == "coding" and coding["tasks"] == 2 and coding["base"] is None
+    v1, v2 = coding["attempts"]
+    # the first scored version starts the climb; v2 learned h2 and lost h1 against it: too close to call
+    assert (v1["name"], v1["vs"]) == ("v1", None)
+    assert (v2["vs"], v2["learned"], v2["lost"], v2["verdict"]) == ("v1", 1, 1, "close")
+    assert coding["best"] == "v1" and coding["in_use"] == "v2" and v2["live"]
+    assert "instruction" not in str(m) and SECRET not in str(m)
+
+
+def test_models_empty(tmp_path):
+    assert api.models(tmp_path / ".opentrain") == {"models": []}
+
+
+def test_recipes_lists_methods(tmp_path):
+    ids = [m["id"] for m in api.recipes(tmp_path)["methods"]]
+    assert ids[:3] == ["prompt", "sft", "rejection"] and "rl" in ids  # the cheap prompt step comes first
