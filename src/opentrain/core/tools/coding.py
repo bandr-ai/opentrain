@@ -60,7 +60,7 @@ def import_traces(state: Path | None, sources: list[str] | None = None, since: s
 
     progress(None, "reading every agent's logs on this machine")
     traces, unreadable = read_all(sources, since=since)
-    from ...hack import is_opentrain
+    from ...eval_tracks import is_opentrain
 
     own = [t for t in traces if is_opentrain(t)]  # OpenTrain's own claude -p calls and chats: not the person's work
     traces = [t for t in traces if not is_opentrain(t)]
