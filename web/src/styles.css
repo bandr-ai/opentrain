@@ -1218,25 +1218,18 @@ body { letter-spacing: -0.005em; }
 .usage-c.bump { background: var(--accent-soft); transition: none; }
 /* meters drawn as text, like a terminal progress bar */
 .usage-c b small { font-size: 12px; font-weight: 400; color: var(--muted); }
-.usage-wide { flex-basis: 150px; }
 .usage-c .usage-bar { display: block; margin: 4px 0 2px; font: 10px/1 var(--mono); letter-spacing: 1.5px; color: var(--line-strong); white-space: nowrap; overflow: hidden; }
 .usage-c .usage-bar b { font: inherit; color: var(--accent); }
 .usage-c .usage-bar.hot b { color: var(--warn); }
-.usage-status { flex-basis: 160px; }
-.usage-status b { display: flex; align-items: baseline; gap: 8px; font-size: 16px; white-space: nowrap; }
-.usage-spin { display: inline-block; width: 1ch; color: var(--faint); }
-.usage-status.st-working .usage-spin, .usage-status.st-running .usage-spin { color: var(--accent); }
-.usage-status.st-waiting b { color: var(--accent); }
-.usage-c .usage-line { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.usage-status { flex-grow: 2; }
 
-/* what waits on a click here (a decision, a permission): one quiet row each, the buttons at its end */
-.needs-rows { display: grid; border: 1px solid color-mix(in srgb, var(--accent) 45%, var(--line)); border-radius: 10px;
-  background: color-mix(in srgb, var(--accent) 5%, var(--raised)); }
-.needs-row { display: flex; align-items: center; gap: 12px; padding: 9px 12px; min-width: 0; }
-.needs-row + .needs-row { border-top: 1px solid var(--line); }
-.needs-q { flex: 1; min-width: 0; font-size: 13.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.needs-acts { display: flex; gap: 6px; flex: none; }
+/* the chat waits on you: one line, and a jump to where you answer */
+.waiting-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; width: 100%; padding: 10px 14px;
+  border: 1px solid color-mix(in srgb, var(--accent) 45%, var(--line)); border-radius: 10px; background: color-mix(in srgb, var(--accent) 6%, var(--raised));
+  color: var(--text); font: inherit; font-size: 13.5px; text-align: left; cursor: pointer; text-decoration: none; }
+.waiting-row b { color: var(--accent); font-weight: 600; }
+.waiting-row span { color: var(--muted); transition: color .15s, transform .15s; }
+.waiting-row:hover { text-decoration: none; border-color: var(--accent); }
+.waiting-row:hover span { color: var(--accent); transform: translateX(2px); }
 
 .lj { display: grid; gap: 8px; padding: 14px 0 16px; border-bottom: 1px solid var(--line); min-width: 0; }
 .lj:last-child { border-bottom: 0; }

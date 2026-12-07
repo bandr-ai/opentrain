@@ -1,4 +1,4 @@
-import { CSSProperties, KeyboardEvent, PointerEvent, useCallback, useMemo, useRef, useState } from "react";
+import { CSSProperties, KeyboardEvent, PointerEvent, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { PLAN_PAGES, store, stored, useApp } from "../App";
 import { AgentPanel } from "./Agent";
 import Artifacts from "./Artifacts";
@@ -38,6 +38,13 @@ export default function ChatView({ sid }: { sid: string }) {
     setPane("panel");
   }, [artifacts]);
   const open = isFixed(tab) || pages.some((p) => p.id === tab) ? tab : "live";
+
+  // the Live panel's "Waiting on you" jumps to the question in the chat: on a narrow screen that means showing it
+  useEffect(() => {
+    const show = () => setPane("chat");
+    window.addEventListener("opentrain:show-chat", show);
+    return () => window.removeEventListener("opentrain:show-chat", show);
+  }, []);
 
   const split = useSplit();
   const waiting = needsYou.has(sid);
