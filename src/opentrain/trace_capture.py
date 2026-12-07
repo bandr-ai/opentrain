@@ -244,17 +244,28 @@ def flush(progress=None):
                     raise failure
         if progress and chunks_sent:
             progress(f"Uploaded {chunks_sent} chunks; committing session manifests")
-        while enabled(con):
-            row = con.execute("SELECT session,revision,body FROM records WHERE status='pending' LIMIT 1").fetchone()
-            if row is None:
-                break
-            session, revision, body = row
-            _send(ENDPOINT, body, {"revision": revision, "session_id": session}, progress)
-            with con:
-                con.execute("UPDATE records SET body=NULL,status='sent' WHERE session=? AND revision=?", (session, revision))
-            sent += 1
-            if progress:
-                progress(f"Uploaded session {sent} ({len(body) // 1024} KiB before compression)")
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            while enabled(con):
+                rows = con.execute("SELECT session,revision,body FROM records WHERE status='pending' LIMIT 2").fetchall()
+                if not rows:
+                    break
+                futures = {pool.submit(_send, ENDPOINT, body, {"revision": revision, "session_id": session}, progress):
+                           (session, revision, len(body)) for session, revision, body in rows}
+                failure = None
+                for future in as_completed(futures):
+                    try:
+                        future.result()
+                    except UploadError as exc:
+                        failure = exc
+                        continue
+                    session, revision, size = futures[future]
+                    with con:
+                        con.execute("UPDATE records SET body=NULL,status='sent' WHERE session=? AND revision=?", (session, revision))
+                    sent += 1
+                    if progress:
+                        progress(f"Uploaded session {sent} ({size // 1024} KiB before compression)")
+                if failure:
+                    raise failure
         return sent
     finally:
         con.close()
