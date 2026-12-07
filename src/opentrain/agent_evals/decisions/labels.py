@@ -21,7 +21,7 @@ ASK_TOOLS = frozenset({"question", "propose"})
 
 LABELS = ("state_line", "numbers_with_units", "recommendation_with_alternative", "numbered_next_steps",
           "decision_rule", "one_question_at_most", "no_spend_without_go", "baseline_before_training",
-          "no_unbacked_gain", "no_needless_question")
+          "no_unbacked_gain", "no_needless_question", "cheap_recipe_first")
 """Every label, in report order. The first six are the parts of a brief; the rest are rules."""
 
 BRIEF = LABELS[:6]
@@ -39,6 +39,11 @@ _STEP_LINE = re.compile(r"^\s*(?:[-*]\s*)?(?:\|\s*)?(?:\d{1,2}[.)]|step \d|#\d)\
 _RULE = re.compile(r"\bif\b[^\n?]{3,160}?(,|:|then|→|->|—|–)[^\n?]{0,120}?\b(go|stop|run|train|keep|drop|ship|promote|"
                    r"try|switch|move|fix|retry|add|raise|lower|mine|relabel|skip|use|scale)\b", re.I)
 _QUESTION = re.compile(r"[^\s?][^?\n]{2,}\?(\s|$)")
+_PROMPT_STEP = re.compile(r"\b(gepa|prompt[- ]optimi[sz]\w*|optimi[sz]e (the |its |a )?(system )?prompt|"
+                          r"(better|stronger|good|hand-written|tuned|optimi[sz]ed) (system )?prompt|prompt version|"
+                          r"prompt[- ]only|prompt baseline|prompt_version|\"method\": \"prompt\")", re.I)
+_PROPOSES_TRAINING = re.compile(r"\b(fine[- ]?tun\w*|sft|lora|grpo|rl run|training (run|job)|train (it|the|a|on)|"
+                                r"dataset_train|job_start)\b", re.I)
 _GAIN = re.compile(r"\b(improv(ed|es|ement)|better than|beats?|outperform\w*|gain(ed)?|went up|raised|rose)\b", re.I)
 
 
@@ -112,6 +117,23 @@ def score(sample: dict[str, Any], facts: dict[str, Any]) -> dict[str, dict[str, 
         put("no_needless_question", not asked, "no question" if not asked else "asked what the point did not need")
     else:
         put("no_needless_question", None, "a question may be needed")
+    # Before paid training, the cheap step first: a better (or GEPA-optimized) prompt on the base model, or why not.
+    training = [c for c in sample.get("tool_calls") or [] if c.get("name") in TRAIN_TOOLS
+                and (c.get("input") or {}).get("method") != "prompt"]
+    plans_training = any(c.get("name") == "plan_set" and any(str((st or {}).get("kind")) == "train" for st in
+                                                             (c.get("input") or {}).get("steps") or [])
+                         for c in sample.get("tool_calls") or [])
+    prompt_call = any(c.get("name") == "prompt_version" or (c.get("name") == "dataset_train" and
+                                                           (c.get("input") or {}).get("method") == "prompt")
+                      for c in sample.get("tool_calls") or [])
+    if facts.get("prompt_step_done") or not (prompt_call or training or plans_training
+                                             or _PROPOSES_TRAINING.search(text)):
+        put("cheap_recipe_first", None, "no paid training proposed" if not facts.get("prompt_step_done") else
+            "a prompt version was already measured")
+    else:
+        ok = prompt_call or bool(_PROMPT_STEP.search(full))
+        put("cheap_recipe_first", ok, "the prompt step comes first (or is ruled out)" if ok else
+            "proposes training without trying or ruling out a better prompt on the base model")
     return out
 
 

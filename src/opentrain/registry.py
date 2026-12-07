@@ -37,6 +37,14 @@ class Version:
     created_at: str
     dataset: str | None = None
     """The dataset it was trained on, when it was trained on one (else it came from mined tasks)."""
+    system_prompt: str | None = None
+    """Instructions that go in front of every request to this version (evals, serving, coding attempts).
+    A ``prompt`` version (``backend == "prompt"``) is nothing else: ``checkpoint`` names the model it
+    wraps (a target like ``modal/<base>``, ``base`` for the coding base model, or a trained version)."""
+
+    @property
+    def is_prompt(self) -> bool:
+        return self.backend == "prompt"
 
     @property
     def model_name(self) -> str:
@@ -73,7 +81,7 @@ class Registry:
 
     def add(self, *, run_id: str | None, base_model: str, backend: str, checkpoint: str,
             serving: dict[str, Any] | None = None, scores: dict[str, Any] | None = None,
-            decision: str = "proposed") -> Version:
+            decision: str = "proposed", dataset: str | None = None, system_prompt: str | None = None) -> Version:
         data = self._load()
         v = Version(
             version=f"v{len(data['versions']) + 1}",
@@ -85,6 +93,8 @@ class Registry:
             scores=scores or {},
             decision=decision,
             created_at=datetime.now(UTC).isoformat(),
+            dataset=dataset,
+            system_prompt=system_prompt,
         )
         data["versions"].append(v.__dict__)
         self._save(data)
@@ -96,6 +106,34 @@ class Registry:
                                 "at": datetime.now(UTC).isoformat()})
         data["current"] = version
         self._save(data)
+
+    def add_prompt(self, of: str, system_prompt: str, *, base_model: str, dataset: str | None = None,
+                   run_id: str | None = None, how: str = "hand") -> Version:
+        """A version that is ``of`` (a model target, ``base``, or a trained version) with ``system_prompt`` in
+        front of every request: no weights change. A prompt version never wraps another: its own prompt
+        replaces the wrapped one, so what was measured is exactly what is served."""
+        if not system_prompt or not system_prompt.strip():
+            raise RegistryError("a prompt version needs a non-empty system prompt")
+        try:
+            inner = self.get(of)
+        except RegistryError:
+            inner = None
+        if inner is not None and inner.is_prompt:
+            of = inner.checkpoint
+        return self.add(run_id=run_id, base_model=base_model, backend="prompt", checkpoint=of,
+                        serving={"how": how}, dataset=dataset, system_prompt=system_prompt.strip())
+
+    def served(self, v: Version) -> Version:
+        """What answers for ``v``: a prompt version wrapping a trained one is that version with the prompt's
+        instructions (endpoint, backend and checkpoint of the trained one); anything else is itself."""
+        if not v.is_prompt:
+            return v
+        inner = v.checkpoint.removeprefix("version:")
+        if inner == v.version or not inner.startswith("v") or not inner[1:].isdigit():
+            return v
+        from dataclasses import replace
+
+        return replace(self.get(inner), system_prompt=v.system_prompt)
 
     def update(self, version: str, **fields: Any) -> Version:
         data = self._load()
