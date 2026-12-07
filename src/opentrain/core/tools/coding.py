@@ -269,9 +269,10 @@ def themes_choose(ctx, names: list[str]) -> Any:
 # ---------------------------------------------------------------------- tasks from repo history
 
 
-def tasks_from_history(ctx, repos: list[str] | None = None, limit: int = 60, author: str | None = None,
+def tasks_from_history(ctx, repos: list[str] | None = None, limit: int = 200, author: str | None = None,
                        since: str | None = None, rewrite: bool = False, verifier: str = "tests",
-                       checks: list[str] | None = None, max_lines: int | None = None) -> ToolResult:
+                       checks: list[str] | None = None, max_lines: int | None = None,
+                       retry: bool = False) -> ToolResult:
     from ...history import MAX_LINES, main_repos
 
     srv = _server(ctx)
@@ -288,23 +289,28 @@ def tasks_from_history(ctx, repos: list[str] | None = None, limit: int = 60, aut
 
     def work(job: JobContext) -> Any:
         from ...history import mine_history
-        from ...tasks import HeldoutStore, Store, split_store
+        from ...mine import REJECTIONS, report
+        from ...tasks import HeldoutStore, Store, eval_health, split_store
 
-        r = mine_history(state, list(repos), author=author, since=since, limit=max(1, min(int(limit), 500)),
+        learned = learn_runners(state, job.log)
+        r = mine_history(state, list(repos), author=author, since=since, limit=max(1, min(int(limit), 1000)),
                          rewrite_with="claude-code/sonnet" if rewrite else None, verifier=verifier,
-                         checks=checks, max_lines=int(max_lines or MAX_LINES), say=job.log)
+                         checks=checks, max_lines=int(max_lines or MAX_LINES), retry=retry, say=job.log)
         split = split_store(state, tf.heldout_fraction)
         run.add("data", source="history", repos=list(repos), accepted=r["accepted"], rejected=r["rejected"],
                 reasons=r["reasons"], split=split)
         by_verifier = dict(Counter(x.get("verifier", "tests") for x in r["rows"] if x.get("outcome") == "accepted"))
-        return {**{k: v for k, v in r.items() if k != "rows"}, "rows": r["rows"][:60], "accepted_by_verifier": by_verifier,
-                "repos": [Path(x).name for x in repos], "split": split,
-                "train": len(Store(state).ids()), "heldout": len(HeldoutStore(state).ids())}
+        return {**{k: v for k, v in r.items() if k != "rows"}, "accepted_by_verifier": by_verifier,
+                "repos": [Path(x).name for x in repos], "split": split, "runners_learned": learned,
+                "rejections": report(r["rows"]), "rejections_log": str(state / REJECTIONS),
+                "train": len(Store(state).ids()), "heldout": len(HeldoutStore(state).ids()),
+                "personal_eval": eval_health(state)}
 
     def summary(r: Any) -> str:
         top = ", ".join(f"{v} {k}" for k, v in list(r["reasons"].items())[:3])
         return (f"{r['accepted']} new short tasks from {r['tried']} commits in {', '.join(r['repos'])} "
-                f"(rejected: {top or 'none'}). Store: {r['train']} training, {r['heldout']} sealed.")
+                f"(rejected: {top or 'none'}). Store: {r['train']} training, {r['heldout']} sealed. "
+                f"{r['personal_eval']['verdict']}")
 
     job = _jobs(ctx).start_local(ctx.session_id, "mine", f"tasks from {len(repos)} repos' history", work,
                                  run_id=run.run_id, summarize=summary)
@@ -313,6 +319,57 @@ def tasks_from_history(ctx, repos: list[str] | None = None, limit: int = 60, aut
 
         link(ctx.project, ctx.session_id, step, job["id"])
     return _started(job, "mining repo history", ctx)
+
+
+def learn_runners(state: Path, say=None) -> dict[str, Any]:
+    """Read how each repo runs its tests from the person's own sessions (opentrain.repo_env)."""
+    from ... import repo_env
+    from ...sessions.from_traces import load_all
+
+    try:
+        sessions, _ = load_all()
+        learned = repo_env.learn(state, sessions)
+    except Exception as exc:  # noqa: BLE001 - mining still works with inferred commands
+        if say:
+            say(f"could not read test runners from sessions: {type(exc).__name__}: {exc}")
+        return {}
+    if say and learned:
+        say("test runners from your sessions: " + "; ".join(
+            f"{repo} {', '.join(f'{k} {v!r}' for k, v in rs.items())}" for repo, rs in learned.items()))
+    return learned
+
+
+def repo_env(ctx, repo: str, kind: str | None = None, runner: str | None = None, folder: str = "",
+             test_command: str | None = None, note: str | None = None) -> Any:
+    from ... import repo_env as renv
+    from ...history import main_repos
+    from ...mine import rejections
+
+    path = str(Path(repo).expanduser())
+    roots = main_repos([path])
+    if not roots:
+        raise ToolError(f"{repo} is not a git repo with commits on this machine")
+    root = roots[0]
+    if kind is not None or test_command is not None or note is not None:
+        try:
+            renv.set_runner(ctx.project.state, root, kind=kind, runner=runner, sub=folder,
+                            test_command=test_command, note=note)
+        except ValueError as exc:
+            raise ToolError(str(exc)) from None
+    name = Path(root).name
+    latest: dict[str, dict[str, Any]] = {}
+    for r in rejections(ctx.project.state):
+        if r.get("repo") and Path(r["repo"]).name == name and r.get("commit"):
+            latest[r["commit"]] = r
+    env_rows = [r for r in latest.values() if r.get("reason") in ("environment", "controls failed: reference fails")]
+    from collections import Counter as _C
+
+    return {"repo": root, "settings": renv.describe(ctx.project.state, root),
+            "open_rejections": dict(_C(r["reason"] for r in env_rows)),
+            "examples": [{"commit": r["commit"], "command": r.get("command"), "detail": r.get("detail", "")[:200],
+                          "output": (r.get("output") or "")[-800:]} for r in env_rows[:3]],
+            "next": "Fix what the output shows (install the repo's dependencies in its clone, or set the runner "
+                    "it really uses), then tasks_from_history again: rejected commits are tried again."}
 
 
 def _rewrite_step(ctx) -> str:
@@ -725,21 +782,36 @@ def tools() -> list[Tool]:
           "goes only to that call, never to you); task_ids to limit it. Tests are unchanged.",
           S({"task_ids": strs}), tasks_rewrite),
         T("tasks_from_history", "Job: short verified tasks from the repos' own commits: each commit that changed "
-          "code and its tests, with an answer of at most max_lines (default 100) code lines in at most 4 files. The "
+          "code and its tests, with an answer of at most max_lines (default 150) code lines in at most 5 files. The "
           "repo at the parent commit is the task; the commit's tests decide (reference passes, doing nothing fails). "
           "Local by default: the instruction is the commit message with leaks stripped. rewrite=true sends each "
           "accepted commit's diff to claude-code/sonnet (the person's Claude login) to turn it into the request a "
           "person would have typed: code leaves the machine, so only when the person agreed to that. Then the "
           "sealed split is refreshed (newest ~30% of each "
           "repo). Default repos: every repo the imported traces worked in, each once (worktrees and extra clones "
-          "folded into the main clone). limit is per repo (default 60). author: an email to keep one person's "
-          "commits (default every author). verifier: tests (default), auto (also code-only commits checked by a "
-          "judge; training only, never sealed) or judge.",
+          "folded into the main clone). limit is per repo (default 200) and counts only commits not decided before, "
+          "so mining again reaches older history. Each repo's test runner is read from the person's own sessions "
+          "first. The result groups rejections by repo and reason with each one's command and output; "
+          "environment and reference failures are retried on every run (retry=true retries all). author: an "
+          "email to keep one person's commits (default every author). verifier: tests (default), auto (also "
+          "code-only commits checked by a judge; training only, never sealed) or judge.",
           S({"repos": strs, "limit": {"type": "integer"}, "author": {"type": "string"},
              "since": {"type": "string"}, "rewrite": {"type": "boolean"}, "max_lines": {"type": "integer"},
-             "verifier": {"type": "string", "enum": ["tests", "auto", "judge"]}, "checks": strs}),
+             "verifier": {"type": "string", "enum": ["tests", "auto", "judge"]}, "checks": strs,
+             "retry": {"type": "boolean"}}),
           tasks_from_history,
           permission=lambda a: [("upload", "claude-code/sonnet: commit diffs")] if a.get("rewrite") else []),
+        T("repo_env", "How one repo runs its tests here, and why its commits were rejected for the environment: "
+          "the test runner per folder (read from the person's sessions, or set by you), and the latest "
+          "environment and reference-fails rejections with their command and output. When the output shows a "
+          "missing tool or dependency, fix the repo's environment in its clone with the shell, or set the runner it "
+          "really uses: kind (python, js, go, rust) + runner (the command up to the test selection, e.g. "
+          "'uv run pytest', 'poetry run pytest', 'pnpm vitest run'), folder for a monorepo subfolder; or "
+          "test_command to run one command for every task from the repo; an empty string clears it. Then "
+          "tasks_from_history again. Certification still decides every task.",
+          S({"repo": {"type": "string"}, "kind": {"type": "string", "enum": ["python", "js", "go", "rust"]},
+             "runner": {"type": "string"}, "folder": {"type": "string"}, "test_command": {"type": "string"},
+             "note": {"type": "string"}}, ["repo"]), repo_env),
     ]
 
 

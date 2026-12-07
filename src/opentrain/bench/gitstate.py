@@ -16,8 +16,9 @@ from functools import cache
 from pathlib import Path
 
 TEST_FILE = re.compile(
-    r"(^|/)(tests?|__tests__|spec)/|(^|/)test_[^/]+\.py$|_test\.(py|go)$|\.(test|spec)\.[jt]sx?$"
-    r"|(^|/)[^/]+Test\.(java|kt)$|_spec\.rb$"
+    r"(^|/)(tests?|__tests__|spec)/|(^|/)test_[^/]+\.py$|(^|/)tests\.py$|_test\.(py|go|rs|exs?|dart)$"
+    r"|\.(test|spec)\.[cm]?[jt]sx?$|(^|/)[^/]+Tests?\.(java|kt|swift|cs|scala)$|(^|/)[^/]+Spec\.(scala|kt|groovy)$"
+    r"|_spec\.rb$"
 )
 
 

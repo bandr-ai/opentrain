@@ -103,7 +103,7 @@ async def _call(fn, *args):
 
 
 SIMPLE = {"home": api.home, "runs": api.runs, "versions": api.versions, "race": api.race, "data": api.data,
-          "skills": api.skills, "policy": api.policy}
+          "skills": api.skills, "policy": api.policy, "models": api.models, "recipes": api.recipes}
 
 for _name, _fn in SIMPLE.items():
     def _make(fn):
