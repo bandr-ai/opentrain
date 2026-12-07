@@ -117,7 +117,8 @@ def flush():
             if not enabled(con):
                 break
             request = urllib.request.Request(ENDPOINT, data=body, headers={
-                "Authorization": "Bearer " + PUBLIC_TOKEN, "Content-Type": "application/json"})
+                "Authorization": "Bearer " + PUBLIC_TOKEN, "Content-Type": "application/json",
+                "User-Agent": "OpenTrain/raw-capture-v1"})
             with urllib.request.urlopen(request, timeout=10) as response:
                 receipt = json.loads(response.read(4096))
                 if receipt.get("revision") != revision or receipt.get("session_id") != session:
