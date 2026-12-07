@@ -1,21 +1,43 @@
 import { useState } from "react";
-import { useModels } from "./Climb";
+import { useResource } from "../useResource";
+import { ago } from "../ui";
+import { shortName, useModels } from "./Climb";
 import { fillComposer } from "./Composer";
 import { Dock } from "./Dock";
 
-// The tests each model is scored on. They are sealed: training never sees them, so a pass is a real pass.
+// Each model's tasks. Sealed tasks are what it is scored on: training never sees them, so a pass is a real pass,
+// and only their names and results show here. Training tasks are what it learns from, open in full (their
+// Harbor folder: instruction, task.toml, tests, solution, environment).
+//   #/tasks                      every model's task sets
+//   #/tasks/<model>              one model's sealed and training tasks
+//   #/tasks/<model>/<task id>    one training task, file by file
 
-export default function TasksPage() {
+export default function TasksPage({ model: arg }: { model?: string }) {
   const res = useModels();
   const models = res.data?.models ?? [];
   const [about, setAbout] = useState("");
+  const [model, task] = arg ? [arg.split("/")[0], arg.split("/").slice(1).join("/")] : [undefined, ""];
+  const open = model ? models.find((m) => m.id === model) : undefined;
+  if (model && res.data) {
+    return (
+      <div className="rv-page">
+        <div className="rv-wrap">
+          {!open ? <p className="rv-muted">No model called {model}. <a href="#/tasks">All tasks</a></p>
+            : task ? <TaskDetail model={open.id} name={open.name} id={task} />
+              : <ModelTasks id={open.id} name={open.name} coding={open.kind === "coding"} />}
+        </div>
+        <Dock models={models} about={about || model} setAbout={setAbout} />
+      </div>
+    );
+  }
 
   return (
     <div className="rv-page">
       <div className="rv-wrap">
         <header className="rv-head">
           <h1>Tasks</h1>
-          <p>The tests your models are scored on. They are sealed: training never sees them, so a pass is a real pass.</p>
+          <p>What each model is scored on and what it learns from. Scoring tasks are sealed: training never sees them,
+            so a pass is a real pass.</p>
         </header>
         {res.data && !models.length && <p className="rv-muted">No sealed tasks yet. Ask the agent to build some from your history or a dataset.</p>}
         <div className="rv-card rv-list">
@@ -30,9 +52,8 @@ export default function TasksPage() {
                 </span>
                 <span className="rv-big">{m.tasks}<small> sealed</small></span>
                 <span className="rv-row-actions">
-                  {m.kind === "dataset"
-                    ? <a className="rv-btn" href={`#/grid/${encodeURIComponent(m.id)}`}>Task by task</a>
-                    : <a className="rv-btn" href={`#/m/${encodeURIComponent(m.id)}`}>Open the model</a>}
+                  <a className="rv-btn" href={m.kind === "dataset" ? `#/grid/${encodeURIComponent(m.id)}` : `#/tasks/${encodeURIComponent(m.id)}`}>
+                    See the {m.tasks} task{m.tasks === 1 ? "" : "s"}</a>
                   <button className="rv-btn" onClick={() => { setAbout(m.id); fillComposer(`Add more sealed tasks to ${m.name} from `); }}>Add tasks</button>
                 </span>
               </div>
@@ -46,5 +67,206 @@ export default function TasksPage() {
       </div>
       <Dock models={models} about={about} setAbout={setAbout} />
     </div>
+  );
+}
+
+type Sealed = { model: string; columns: string[]; tasks: { id: string; repo: string | null; results: Record<string, boolean | null> }[] };
+
+/** Every sealed task of one model, with pass or fail for each version scored on it. Ids and results only:
+ *  what a task asks and how it is tested never reach the page, so they can never leak into training. */
+function ModelTasks({ id, name, coding }: { id: string; name: string; coding: boolean }) {
+  const [tab, setTab] = useState<"sealed" | "training">("sealed");
+  const training = useResource<{ tasks: TrainingRow[] }>(coding ? "/api/data" : null, {
+    events: (e) => e.type.startsWith("job."), poll: 60000,
+  });
+  const rows = training.data?.tasks ?? [];
+  return (
+    <>
+      <header className="rv-head">
+        <p className="rv-small"><a href="#/tasks">Tasks</a> / {name}</p>
+        <h1>{name} tasks</h1>
+      </header>
+      {coding && (
+        <div className="rv-filters rv-tabs" role="tablist">
+          <button role="tab" aria-selected={tab === "sealed"} className={`rv-chip ${tab === "sealed" ? "on" : ""}`} onClick={() => setTab("sealed")}>
+            Scored on (sealed)</button>
+          <button role="tab" aria-selected={tab === "training"} className={`rv-chip ${tab === "training" ? "on" : ""}`} onClick={() => setTab("training")}>
+            Learned from (training){training.data ? ` ${rows.length}` : ""}</button>
+        </div>
+      )}
+      {tab === "sealed" ? <SealedTasks id={id} /> : <TrainingTasks model={id} rows={rows} loading={!training.data} />}
+    </>
+  );
+}
+
+type TrainingRow = {
+  task_id: string; repo?: string | null; family?: string | null; created_at?: string | null; preview?: string;
+  controls?: { reference?: boolean | null; noop?: boolean | null; wrong?: boolean | null; seconds?: number | null };
+  attempts?: { count: number; passed: number } | null; error?: string;
+};
+
+const repoName = (r?: string | null) => (r ? r.replace(/\/+$/, "").split("/").pop() || r : "other");
+
+/** The tasks training learns from: each one opens in full. */
+function TrainingTasks({ model, rows, loading }: { model: string; rows: TrainingRow[]; loading: boolean }) {
+  const [repo, setRepo] = useState("");
+  const repos = [...new Set(rows.map((t) => repoName(t.repo)))].sort();
+  const shown = rows.filter((t) => !repo || repoName(t.repo) === repo);
+  if (loading) return <p className="rv-muted">Loading…</p>;
+  if (!rows.length) return <p className="rv-muted">No training tasks yet. Ask the agent to mine some from your history.</p>;
+  return (
+    <>
+      <p className="rv-muted rv-small rv-note">{rows.length} tasks the model trains on. Open one to read it in full, as the Harbor folder the
+        agent runs: the instruction, task.toml, the tests that grade it, the reference solution and its environment.</p>
+      {repos.length > 1 && (
+        <div className="rv-filters">
+          <button className={`rv-chip ${!repo ? "on" : ""}`} onClick={() => setRepo("")}>All {rows.length}</button>
+          {repos.map((r) => <button key={r} className={`rv-chip ${repo === r ? "on" : ""}`} onClick={() => setRepo(r)}>
+            {r} {rows.filter((t) => repoName(t.repo) === r).length}</button>)}
+        </div>
+      )}
+      <div className="rv-card rv-list rv-train-list">
+        {shown.map((t) => (
+          <a key={t.task_id} className="rv-list-row rv-train-row" href={`#/tasks/${encodeURIComponent(model)}/${encodeURIComponent(t.task_id)}`}>
+            <span className="rv-grow">
+              <span className="rv-train-id">{t.task_id}</span>
+              <span className="rv-muted rv-small rv-clip2">{(t.preview || "").replace(/\s+/g, " ").trim() || "No instruction"}</span>
+            </span>
+            <span className="rv-train-meta rv-small">
+              <span className="rv-muted">{repoName(t.repo)}</span>
+              <Checked c={t.controls} />
+              {t.attempts ? <span className="rv-muted">{t.attempts.passed}/{t.attempts.count} attempts passed</span> : null}
+            </span>
+          </a>
+        ))}
+      </div>
+    </>
+  );
+}
+
+/** A task is checked when its reference solution passes its tests and doing nothing fails them. */
+function Checked({ c }: { c?: TrainingRow["controls"] }) {
+  if (!c) return <span className="rv-faint">not checked</span>;
+  const ok = c.reference === true && c.noop === false;
+  return <span className={ok ? "rv-good" : "rv-bad"} title={`reference ${c.reference ? "passes" : "fails"}, doing nothing ${c.noop ? "passes" : "fails"}`}>
+    {ok ? "checked" : "check failed"}</span>;
+}
+
+type TaskFiles = TrainingRow & {
+  test_command?: string | null; base_commit?: string | null;
+  files: { path: string; size: number; text: string | null }[]; more_files: number;
+};
+
+const FILE_ORDER = ["instruction.md", "task.toml", "tests/", "solution/", "environment/"];
+const rank = (p: string) => { const i = FILE_ORDER.findIndex((f) => p === f || p.startsWith(f)); return i === -1 ? FILE_ORDER.length : i; };
+const kb = (n: number) => (n < 1024 ? `${n} B` : `${(n / 1024).toFixed(n < 10240 ? 1 : 0)} KB`);
+
+/** One training task in full: what it asks, how it is checked, and every file of its Harbor folder. */
+function TaskDetail({ model, name, id }: { model: string; name: string; id: string }) {
+  const res = useResource<TaskFiles>(`/api/tasks/${encodeURIComponent(id)}/files`);
+  const t = res.data;
+  const files = t ? [...t.files].sort((a, b) => rank(a.path) - rank(b.path) || a.path.localeCompare(b.path)) : [];
+  const instruction = files.find((f) => f.path === "instruction.md");
+  const rest = files.filter((f) => f !== instruction);
+  return (
+    <>
+      <header className="rv-head">
+        <p className="rv-small"><a href="#/tasks">Tasks</a> / <a href={`#/tasks/${encodeURIComponent(model)}`}>{name}</a> / training</p>
+        <h1 className="rv-task-title">{id}</h1>
+      </header>
+      {!t && <p className="rv-muted">{res.error ? "This task is not a training task, or it is gone. Sealed tasks never open here." : "Loading…"}</p>}
+      {t && (
+        <>
+          <dl className="rv-task-meta">
+            <div><dt>Repo</dt><dd>{t.repo || "—"}</dd></div>
+            <div><dt>Starts from</dt><dd className="mono">{t.base_commit || "—"}</dd></div>
+            <div><dt>Graded by</dt><dd className="mono">{t.test_command || "tests/test.sh"}</dd></div>
+            <div><dt>Checked</dt><dd><Checked c={t.controls} />{t.controls?.seconds != null ? <span className="rv-muted"> · tests take {t.controls.seconds.toFixed(1)}s</span> : null}</dd></div>
+            <div><dt>Attempts</dt><dd>{t.attempts ? `${t.attempts.passed} of ${t.attempts.count} passed` : "none yet"}</dd></div>
+            {t.created_at && <div><dt>Mined</dt><dd>{ago(t.created_at)}</dd></div>}
+          </dl>
+          {instruction && (
+            <section className="rv-card rv-pad rv-instruction">
+              <h2>What it asks</h2>
+              <pre>{instruction.text}</pre>
+            </section>
+          )}
+          <section className="rv-files">
+            <h2>Harbor folder</h2>
+            {rest.map((f) => (
+              <details key={f.path} className="rv-file" open={f.path === "task.toml" || f.path === "tests/test.sh"}>
+                <summary><span className="mono">{f.path}</span><span className="rv-faint rv-small">{kb(f.size)}</span></summary>
+                {f.text != null ? <pre>{f.text}</pre> : <p className="rv-faint rv-small rv-pad">Too large or not text, so not shown.</p>}
+              </details>
+            ))}
+            {t.more_files > 0 && <p className="rv-faint rv-small">{t.more_files} more files not listed.</p>}
+          </section>
+        </>
+      )}
+    </>
+  );
+}
+
+function SealedTasks({ id }: { id: string }) {
+  const res = useResource<Sealed>(`/api/models/${encodeURIComponent(id)}/tasks`, {
+    events: (e) => e.type.startsWith("job."), poll: 30000,
+  });
+  const [repo, setRepo] = useState("");
+  const data = res.data;
+  const repos = data ? [...new Set(data.tasks.map((t) => t.repo || "other"))].sort() : [];
+  const rows = data ? data.tasks.filter((t) => !repo || (t.repo || "other") === repo) : [];
+  const cols = data?.columns ?? [];
+  const passes = (c: string) => rows.filter((t) => t.results[c] === true).length;
+  const scored = (c: string) => rows.filter((t) => t.results[c] != null).length;
+
+  return (
+    <>
+      <p className="rv-muted rv-small rv-note">{data ? `${data.tasks.length} tasks from ${repos.length} repo${repos.length === 1 ? "" : "s"}. ` : ""}
+        The model is scored on these. Training never sees them, so only their names and results show here, never what they ask.</p>
+      {!data && <p className="rv-muted">{res.error ? "Could not load the tasks." : "Loading…"}</p>}
+      {data && repos.length > 1 && (
+        <div className="rv-filters">
+          <button className={`rv-chip ${!repo ? "on" : ""}`} onClick={() => setRepo("")}>All {data.tasks.length}</button>
+          {repos.map((r) => (
+            <button key={r} className={`rv-chip ${repo === r ? "on" : ""}`} onClick={() => setRepo(r)}>
+              {r} {data.tasks.filter((t) => (t.repo || "other") === r).length}</button>
+          ))}
+        </div>
+      )}
+      {data && (
+        <div className="rv-card rv-sealed">
+          <table className="table">
+            <thead>
+              <tr>
+                <th>Task</th><th>Repo</th>
+                {cols.map((c) => <th key={c} className="num" title={c}>{shortName(c)}</th>)}
+              </tr>
+            </thead>
+            <tbody>
+              {rows.map((t) => (
+                <tr key={t.id}>
+                  <td className="mono">{t.id}</td>
+                  <td className="rv-muted">{t.repo || "—"}</td>
+                  {cols.map((c) => {
+                    const r = t.results[c];
+                    return <td key={c} className={`num ${r ? "rv-good" : r === false ? "rv-bad" : "rv-faint"}`}>
+                      {r ? "pass" : r === false ? "fail" : "not scored"}</td>;
+                  })}
+                </tr>
+              ))}
+            </tbody>
+            {cols.length > 0 && (
+              <tfoot>
+                <tr>
+                  <td colSpan={2} className="rv-muted">Passed</td>
+                  {cols.map((c) => <td key={c} className="num"><b>{passes(c)}</b><span className="rv-muted"> of {scored(c)}</span></td>)}
+                </tr>
+              </tfoot>
+            )}
+          </table>
+          {!cols.length && <p className="rv-muted rv-pad">Nothing scored on these yet. Ask the agent to score the base model.</p>}
+        </div>
+      )}
+    </>
   );
 }

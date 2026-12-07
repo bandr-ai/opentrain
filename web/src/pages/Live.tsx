@@ -16,7 +16,7 @@ import { ThisRun } from "./Recipes";
 
 // Live views, so nobody has to ask the agent "how is it going". Everything here updates from server events.
 //   ChatLive       one chat: what it is doing this minute, its jobs with live curves, what waits for you
-//   RunningNow     jobs running anywhere in the project (shown on Home only while something runs)
+//   RunningNow     jobs running anywhere in the project, live
 
 type Step = { id: string; name: string; title: string; state: string; at: number; output?: string };
 
