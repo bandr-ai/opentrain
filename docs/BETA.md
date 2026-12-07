@@ -1,7 +1,7 @@
 # OpenTrain beta: getting started
 
-OpenTrain makes a small model that does your work, and proves it on tasks it never saw before it
-ships. This page is for beta users: what you need, what to try, where your data goes, and how to
+OpenTrain trains a coding agent on your own repos and sessions, and ships it only when it beats the
+one you use today on tasks it never saw. This page is for beta users: what you need, what to try, where your data goes, and how to
 send feedback.
 
 ## What you need
@@ -44,7 +44,7 @@ opentrain traces --import     # keep that in this project; credentials scrubbed;
 opentrain web                 # opens the app
 ```
 
-In the app, click **a small model that does my coding**. The agent:
+In the app, click **build my own coding agent**. The agent:
 
 1. shows what it found, and where your agent went wrong; you tick what to fix;
 2. builds tasks from your sessions and your repos' commits, certified by your tests, and holds the

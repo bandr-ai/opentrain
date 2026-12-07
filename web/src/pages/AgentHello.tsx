@@ -6,7 +6,7 @@ import { fillComposer } from "./Composer";
 // What a new chat shows before anything is said: what to ask for, and the coding traces on this machine.
 
 const STARTERS: [string, string][] = [
-  ["a small model that does my coding", "Make me a small model that does my coding work, from my coding-agent traces on this machine and the repos they touched. Show me what you find first."],
+  ["build my own coding agent", "Build me a coding agent trained on my work, from my coding-agent traces on this machine and the repos they touched. Show me what you find first."],
   ["fix what my coding agent keeps getting wrong", "Look through my coding-agent traces, tell me what keeps going wrong, and train a small model that gets it right."],
   ["improve a model for my use case", "Find the best public data on Hugging Face and Kaggle and make this model better at it. Model: Qwen/Qwen3.5-4B. Use case: "],
   ["train on my data", "I have data for this (I'll drop the file in or point to it). Check how good it is, turn it into the right tasks, then train: "],
