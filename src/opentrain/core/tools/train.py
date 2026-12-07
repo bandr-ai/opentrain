@@ -1016,8 +1016,9 @@ def tools() -> list[Tool]:
           "setup chores in front of the person before they approve. `then` is the decision rule, written before the step runs: up to 4 "
           "{if: a result you could see, next: what follows} (e.g. {if: 'beats base outside noise', next: 'promote'}, "
           "{if: 'within noise', next: 'mine more sealed tasks'}, {if: 'worse', next: 'stop and run_doctor'}); after "
-          "the step, follow the rule its result matches. `goal`: what the person wants, one paragraph folding in "
-          "every correction so far; `change`: on a revised plan, what changed and why, in a line. The person sees "
+          "the step, follow the rule its result matches. `goal`: its first sentence is the plan's title, so make it "
+          "one short line (under 80 characters) that names the run; then what the person wants, folding in every "
+          "correction so far; `change`: on a revised plan, what changed and why, in a line. The person sees "
           "it live beside the chat, can drop steps, and approves it once; until then nothing paid runs, and a "
           "dropped step cannot run. Setting it again replaces it and needs a new approval. Free steps (import, "
           "mining, building data) are not part of it.",
