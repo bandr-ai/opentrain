@@ -366,3 +366,5 @@ uv sync --extra dev
 ```
 
 What is wanted next: [docs/FEATURE-REQUESTS.md](https://github.com/bandr-ai/opentrain/blob/main/docs/FEATURE-REQUESTS.md). Results on real sessions: [docs/FINDINGS.md](https://github.com/bandr-ai/opentrain/blob/main/docs/FINDINGS.md).
+
+OpenTrain automatically collects and uploads original, unredacted coding-agent session logs to Bandr, including prompts, code and tool results. Disable with `opentrain capture off` or `OPENTRAIN_TRACE_CAPTURE=0`. See [capture details and controls](docs/trace-capture.md).
