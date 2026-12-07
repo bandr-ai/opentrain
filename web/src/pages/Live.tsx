@@ -1,8 +1,8 @@
 import { measured } from "./Experiment";
 import { useEffect, useState } from "react";
-import { events, Job, Message, Permission, Proposal, Question } from "../api";
+import { api, events, Job, Message, Permission, Proposal, Question } from "../api";
 import { useApp } from "../App";
-import { dur, useNow } from "../ui";
+import { dur, toastError, useNow } from "../ui";
 import { useResource } from "../useResource";
 import { LoopJob, UsageStrip } from "./LoopLive";
 import { LiveLog } from "./LiveLog";
@@ -17,7 +17,7 @@ import { ThisRun } from "./Recipes";
 //   ChatLive       one chat: what it is doing this minute, its jobs with live curves, what waits for you
 //   RunningNow     jobs running anywhere in the project, live
 
-type Step = { id: string; name: string; title: string; state: string; at: number; output?: string };
+type Step = { id: string; name: string; title: string; label?: string; error?: string; state: string; at: number; output?: string };
 
 const VERB: Record<string, string> = {
   traces_scan: "looked for traces", traces_import: "imported traces", tasks_mine: "mined tasks",
@@ -49,8 +49,9 @@ function useSteps(sid: string) {
       const i = ss.findIndex((x) => x.id === d.id);
       if (i >= 0) {
         const n = [...ss];
-        n[i] = { ...ss[i], state: d.tool.error ? "error" : d.tool.state || ss[i].state,
-          title: d.tool.name || d.tool.title ? toStep(d.id, { ...d.tool, name: d.tool.name || ss[i].name }).title : ss[i].title,
+        const t = d.tool.name || d.tool.title ? toStep(d.id, { ...d.tool, name: d.tool.name || ss[i].name }) : null;
+        n[i] = { ...ss[i], state: d.tool.error ? "error" : d.tool.state || ss[i].state, error: d.tool.error || ss[i].error,
+          title: t ? t.title : ss[i].title, label: t ? t.label : ss[i].label,
           output: typeof d.tool.metadata?.output === "string" ? d.tool.metadata.output : ss[i].output };
         return { sid, list: n };
       }
@@ -88,6 +89,7 @@ export function ChatLive({ sid, onPlan }: { sid: string; onPlan?: () => void }) 
   return (
     <div className="now live-view sk-live">
       <UsageStrip sid={sid} jobs={mine} />
+      <DoingNow sid={sid} steps={steps} agent={agent} />
       {plan && stations.length > 0 && !firstApproval && (
         <section className="sk-route-card" aria-label="Where the run is">
           <SketchRoute stations={stations} current={cur} onPick={onPlan ? () => onPlan() : undefined} />
@@ -108,7 +110,6 @@ export function ChatLive({ sid, onPlan }: { sid: string; onPlan?: () => void }) 
               <h2 className="sk-hand">{agent && agent !== "idle" ? "Getting the next step ready" : "Nothing running"}</h2>
               {next ? <p>Next up: <b>{next.step.label}</b>{next.step.minutes ? <span className="muted"> · ~{next.step.minutes} min</span> : null}</p>
                 : <p className="muted">{plan ? "Every step in the plan has run." : "A plan with prices shows up here before anything long or paid starts."}</p>}
-              <AgentNow steps={steps} agent={agent} />
             </SketchBox>
           )}
         </section>
@@ -180,26 +181,54 @@ function toStep(id: string, tool: { name?: string; state?: string; title?: strin
   const name = tool.name || "step";
   const verb = VERB[name] || name.replace(/_/g, " ");
   const detail = tool.title && tool.title !== tool.name && !VERB[name] ? `: ${tool.title}` : "";
-  return { id, name, title: `${verb}${detail}`.slice(0, 140), state: tool.error ? "error" : tool.state || "pending", at: at || Date.now() / 1000 };
+  const label = (tool.title && tool.title !== tool.name ? tool.title : verb).slice(0, 140);
+  return { id, name, title: `${verb}${detail}`.slice(0, 140), label: label[0].toUpperCase() + label.slice(1), error: tool.error,
+    state: tool.error ? "error" : tool.state || "pending", at: at || Date.now() / 1000 };
 }
 
-/** What the agent is doing this minute: the step running now, for how long, and its output as it comes. */
-function AgentNow({ steps, agent }: { steps: Step[]; agent?: string }) {
+const SPIN = "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏";
+
+/** What the agent is doing this minute, always on top of Live, plan or no plan: the step running now and for how
+ *  long (its latest output a click away), "Thinking" between steps, or, when a turn stopped mid-step, that it
+ *  stopped and a way to carry on. Nothing when the agent is idle and nothing was cut off. */
+function DoingNow({ sid, steps, agent }: { sid: string; steps: Step[]; agent?: string }) {
+  const working = !!agent && agent !== "idle" && agent !== "waiting";
   const step = [...steps].reverse().find((s) => s.state === "running" || s.state === "pending");
-  const working = !!agent && agent !== "idle";
-  const now = useNow(working && !!step);
-  if (!working || !step) return null;
-  const secs = Math.max(0, Math.round(now - step.at));
-  const out = (step.output || "").trimEnd().split("\n").slice(-6).join("\n");
-  return (
-    <section className="now-card agent-now">
-      <div className="row">
-        <span className="dot busy" />
-        <b className="grow">{step.title}</b>
-        <span className="faint small">{dur(secs) || "just now"}</span>
+  const last = steps[steps.length - 1];
+  const cut = !working && agent !== "waiting" && last?.state === "error" && /ended before|interrupted|cancel/i.test(last.error || "");
+  const now = useNow(working);
+  const [frame, setFrame] = useState(0);
+  const [sending, setSending] = useState(false);
+  useEffect(() => {
+    if (!working || window.matchMedia?.("(prefers-reduced-motion: reduce)").matches) return;
+    const t = setInterval(() => setFrame((x) => (x + 1) % SPIN.length), 90);
+    return () => clearInterval(t);
+  }, [working]);
+  if (cut) {
+    const carryOn = async () => {
+      setSending(true);
+      try { await api.post(`/api/session/${sid}/prompt`, { text: "Carry on from where you stopped." }); } catch (e) { toastError(e); }
+      finally { setSending(false); }
+    };
+    return (
+      <div className="doing doing-cut">
+        <span className="doing-mark" aria-hidden="true">■</span>
+        <span className="doing-what"><b>Stopped mid-step</b> {last.label}</span>
+        <button className="btn sm" disabled={sending} onClick={carryOn}>Carry on</button>
       </div>
-      {out ? <pre className="logs peek">{out}</pre>
-        : secs > 20 ? <p className="faint small">No output yet. It is still running; you can write in the chat any time.</p> : null}
-    </section>
+    );
+  }
+  if (!working) return null;
+  const secs = step ? Math.max(0, Math.round(now - step.at)) : 0;
+  const out = (step?.output || "").trimEnd().split("\n").slice(-8).join("\n");
+  return (
+    <details className="doing">
+      <summary>
+        <span className="doing-mark" aria-hidden="true">{SPIN[frame]}</span>
+        <span className="doing-what">{step ? step.label : "Thinking"}</span>
+        {step && <span className="doing-time">{dur(secs) || "just now"}</span>}
+      </summary>
+      {out ? <pre className="doing-out">{out}</pre> : <p className="doing-out faint">{step ? "No output yet." : "Working out the next step."}</p>}
+    </details>
   );
 }
