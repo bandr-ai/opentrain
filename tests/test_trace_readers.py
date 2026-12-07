@@ -20,6 +20,7 @@ from opentrain.traces.readers import (
     copilot,
     cursor,
     gemini_cli,
+    grok,
     opencode,
     pi,
     read_all,
@@ -29,6 +30,7 @@ from opentrain.traces.readers.codex import js_tool_calls
 from opentrain.traces.scrub import REDACTED, scrub, scrub_trace
 
 ENV = [
+    "GROK_HOME",
     "CLAUDE_CONFIG_DIR", "CODEX_HOME", "GEMINI_CLI_HOME", "XDG_DATA_HOME", "XDG_CONFIG_HOME", "OPENCODE_DIR",
     "PI_CODING_AGENT_DIR", "PI_CODING_AGENT_SESSION_DIR", "CLINE_DIR", "COPILOT_HOME", "CURSOR_CONFIG_DIR",
     "AIDER_CHAT_HISTORY_FILE",
@@ -514,6 +516,79 @@ def test_cursor_prompts_drop_the_instructions_t3_code_wraps_around_them(home):
             "\n\n<runtime_info>you run in T3 Code</runtime_info>\n</user_query>")
     jsonl(tr, [{"role": "user", "message": {"content": [{"type": "text", "text": text}]}}])
     assert cursor.read(str(tr)).prompts == ["fix the </user_request> parser"]
+
+
+# ---------------------------------------------------------------- Grok
+
+
+def test_grok_keeps_the_persons_words_and_each_commands_result(home):
+    folder = home / ".grok" / "sessions" / "%2Fwork%2Frepo" / "s1"
+    folder.mkdir(parents=True)
+    (folder / "summary.json").write_text(json.dumps({
+        "info": {"id": "s1", "cwd": "/work/repo"}, "head_branch": "main", "head_commit": "abc123",
+        "current_model_id": "grok-4"}))
+
+    def line(kind, seconds, meta=None, **update):
+        if meta is not None:
+            update["_meta"] = meta
+        return {"timestamp": 1_790_000_000 + seconds, "method": "session/update",
+                "params": {"sessionId": "s1", "update": {"sessionUpdate": kind, **update}}}
+
+    def said(text, seconds, **meta):
+        return line("user_message_chunk", seconds, meta, content={"type": "text", "text": text})
+
+    jsonl(folder / "updates.jsonl", [
+        said("<t3_code_instructions>\nrules\n</t3_code_instructions>\n<user_request>\nfix the test\n</user_request>",
+             0, promptIndex=0),
+        said("<runtime_info>you run in T3 Code</runtime_info>\n<pull_request_linking>link</pull_request_linking>",
+             0, promptIndex=0),
+        line("agent_thought_chunk", 1, content={"type": "text", "text": "hmm"}),
+        line("agent_message_chunk", 2, content={"type": "text", "text": "Running "}),
+        line("agent_message_chunk", 2, content={"type": "text", "text": "the tests."}),
+        line("tool_call", 3, {"x.ai/tool": {"name": "run_terminal_command"}}, toolCallId="c1",
+             rawInput={"command": "pytest -q"}),
+        line("tool_call_update", 4, toolCallId="c1", status="completed",
+             rawOutput={"type": "Bash", "output": list(b"1 failed\n"), "exit_code": 1, "current_dir": "/work/repo/api"}),
+        line("tool_call", 5, {"x.ai/tool": {"name": "search_replace"}}, toolCallId="c2",
+             rawInput={"file_path": "/work/repo/api/app.py", "old_string": "1", "new_string": "2"}),
+        line("tool_call_update", 5, toolCallId="c2", status="completed",
+             content=[{"type": "content", "content": {"type": "text", "text": "edited"}}]),
+        line("tool_call", 5, {"x.ai/tool": {"name": "list_dir"}}, toolCallId="c3",
+             rawInput={"target_directory": "/work/repo/api"}),
+        line("agent_message_chunk", 6, content={"type": "text", "text": "Done."}),
+        line("turn_completed", 7),
+        said("[T3 Code: the agent in T3 thread \"x\" sent this message, not the user.]\nreport", 8, promptIndex=1),
+        said("<system-reminder>\nMonitor ended\n</system-reminder>", 9, promptIndex=2, syntheticPrompt=True),
+        said("The user sent a message while you were working:\n<user_query>\nalso docs\n</user_query>\nAnswer.",
+             10, interjection=True),
+    ])
+    assert grok.discover() == [str(folder / "updates.jsonl")]
+    t = grok.read(str(folder / "updates.jsonl"))
+    assert (t.trace_id, t.cwd, t.git_branch, t.extra["commit"]) == ("s1", "/work/repo", "main", "abc123")
+    assert t.prompts == ["fix the test", "also docs"]
+    assert [s.source for s in t.steps] == ["user", "agent", "agent", "system", "system", "user"]
+    assert t.steps[1].text == "Running the tests." and t.models == ["grok-4"]
+    run, edit, listed = t.tool_uses()
+    assert (listed.kind, listed.args["path"]) == ("search", "/work/repo/api")
+    assert (run.kind, run.args["command"], run.args["cwd"]) == ("shell", "pytest -q", "/work/repo/api")
+    assert (run.output, run.exit_code, run.is_error) == ("1 failed\n", 1, True)
+    assert (edit.kind, edit.args["old"], edit.args["new"], edit.output) == ("edit", "1", "2", "edited")
+    assert t.edited_files == ["/work/repo/api/app.py"]
+    assert t.started_at.timestamp() == 1_790_000_000 and t.ended_at.timestamp() == 1_790_000_010
+
+
+def test_import_traces_reads_a_grok_session_into_the_project(home, tmp_path):
+    from opentrain.core.tools.coding import import_traces
+
+    folder = home / ".grok" / "sessions" / "%2Fwork%2Frepo" / "s1"
+    folder.mkdir(parents=True)
+    (folder / "summary.json").write_text(json.dumps({"info": {"id": "s1", "cwd": "/work/repo"}}))
+    update = {"sessionUpdate": "user_message_chunk", "content": {"type": "text", "text": "fix the test"}}
+    ran = {"sessionUpdate": "tool_call", "toolCallId": "c1", "title": "run_terminal_command",
+           "rawInput": {"command": "pytest -q"}}
+    jsonl(folder / "updates.jsonl", [{"timestamp": 1_790_000_000, "params": {"update": u}} for u in (update, ran)])
+    summary = import_traces(tmp_path / "state", ["grok"])
+    assert summary["traces"] == 1
 
 
 # ---------------------------------------------------------------- Cline / Roo

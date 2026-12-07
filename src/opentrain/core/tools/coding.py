@@ -60,7 +60,7 @@ def import_traces(state: Path | None, sources: list[str] | None = None, since: s
 
     progress(None, "reading every agent's logs on this machine")
     traces, unreadable = read_all(sources, since=since)
-    from ...hack import is_opentrain
+    from ...eval_tracks import is_opentrain
 
     own = [t for t in traces if is_opentrain(t)]  # OpenTrain's own claude -p calls and chats: not the person's work
     traces = [t for t in traces if not is_opentrain(t)]
@@ -930,7 +930,7 @@ def tools() -> list[Tool]:
           "runpod) and which of those are connected here, context, license, vendor coding scores, notes.",
           S({"tier": {"type": "string", "enum": ["small", "mid", "large"]}}), students),
         T("traces_scan", "Find every coding agent's logs on this machine (Claude Code, Codex, Cursor, opencode, Gemini "
-          "CLI, Cline, Aider, pi, Copilot): where they are and how many. Free, local, reads nothing yet.", S(),
+          "CLI, Cline, Aider, pi, Copilot, Grok): where they are and how many. Free, local, reads nothing yet.", S(),
           traces_scan),
         T("personal_eval", "The person's own eval: what their coding model is judged on. Tracks: tasks (their "
           "commits and sessions, decided by their tests), files (which files a request edits), command (the next "
