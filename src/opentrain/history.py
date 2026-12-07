@@ -181,12 +181,20 @@ def _mined_commits(state: Path) -> set[str]:
             if (t.source_session or "").startswith("commit-")}
 
 
+def _interfaces(task) -> str:
+    """The names the task's tests call that did not exist yet: a rewritten request keeps them, or nothing
+    tells the solver what to call its new function."""
+    from .data.interfaces import required_interfaces
+
+    return required_interfaces(task.repo, task.base_commit, task.reference_commit, task.test_files)
+
+
 def _set_instruction(state: Path, task_id: str, text: str) -> None:
     from .tasks import HeldoutStore, Store
 
     for store in (Store(state), HeldoutStore(state)):
         if task_id in store:
-            (store.folder(task_id) / "instruction.md").write_text(text)
+            (store.folder(task_id) / "instruction.md").write_text(text + _interfaces(store.get(task_id)))
 
 
 def rewrite_tasks(state: Path, task_ids: list[str] | None = None, model: str = "claude-code/sonnet",
@@ -219,7 +227,7 @@ def rewrite_tasks(state: Path, task_ids: list[str] | None = None, model: str = "
                 continue
             old = folder / "instruction.md"
             (folder / "instruction.original.md").write_text(old.read_text())
-            old.write_text(text)
+            old.write_text(text + _interfaces(t))
             meta_p = folder / "meta.json"
             meta = _json.loads(meta_p.read_text()) if meta_p.exists() else {}
             meta["instruction_source"] = f"rewritten by {model}"

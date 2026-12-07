@@ -73,7 +73,7 @@ def test_bugfix_session_becomes_an_accepted_task(tmp_path, writer, repo):
     task = store.get(row["task_id"])
     assert task.test_command == PYTEST
     assert task.test_files == ("tests/test_app.py",)
-    assert task.instruction == "make f return 2"
+    assert task.instruction == "make f return 2\n\nThe tests will call these interfaces:\n- `util.g()`"
     assert task.created_at == T0.isoformat()
     c = store.controls(task.task_id)
     assert c.reference and not c.noop and c.wrong is False, c
@@ -382,7 +382,7 @@ def test_codex_session_becomes_an_accepted_task(tmp_path, repo, agent_home):
     assert row["outcome"] == "accepted", row
     assert result["heldout"] == [row["task_id"]]  # the one task is the newest: sealed
     folder = HeldoutStore(state).folder(row["task_id"])
-    assert (folder / "instruction.md").read_text().strip() == "make f return 2"
+    assert (folder / "instruction.md").read_text().startswith("make f return 2\n\nThe tests will call these interfaces:")
 
 
 def test_opencode_session_becomes_an_accepted_task(tmp_path, repo, agent_home):
@@ -492,3 +492,13 @@ def test_commit_instruction_links_real_request_and_seals_its_session(tmp_path, r
     assert HeldoutStore(state).get('linked').instruction.startswith('Please add a greeting')
     ctx = type('Ctx', (), {'project': type('Project', (), {'state': state})()})()
     assert 'real-session' in coding._sealed_sessions(ctx)
+
+
+def test_stored_instruction_names_the_new_interfaces_the_tests_call(tmp_path, writer, repo):
+    _bugfix(repo)  # the tests import g from a module that did not exist when the work began
+    v = yield_.judge(_session(writer, tmp_path, repo, files=("app.py", "util.py")))
+    state = _state(tmp_path)
+    row = mine.mine_all([v], state)["rows"][0]
+    assert row["outcome"] == "accepted", row
+    text = Store(state).get(row["task_id"]).instruction
+    assert text.startswith("make f return 2") and "`util.g()`" in text
