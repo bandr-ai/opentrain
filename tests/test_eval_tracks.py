@@ -3,7 +3,7 @@
 import subprocess
 from datetime import UTC, datetime, timedelta
 
-from opentrain import hack
+from opentrain import eval_tracks as hack
 from opentrain.datasets import Datasets
 from opentrain.graders import load_reward
 from opentrain.traces import Step, ToolUse, Trace
@@ -39,7 +39,7 @@ def test_opentrain_logs_are_not_the_persons_work(tmp_path):
 def test_tracks_are_built_and_the_newest_sessions_are_sealed(tmp_path):
     repo = _repo(tmp_path)
     traces = [_trace(i, repo) for i in range(8)] + [_trace(9, repo, own=True)]
-    b = hack.build(traces, test_share=0.25)
+    b = hack.build(traces, sealed=lambda t: t.trace_id in {"t6", "t7"})
     assert b["sessions"] == 8 and b["opentrain_own_skipped"] == 1
     files, cmd = b["tracks"]["files"], b["tracks"]["command"]
     assert files["train"] and files["test"] and files["train"][0]["answer"] == "src/a.py"
@@ -47,10 +47,10 @@ def test_tracks_are_built_and_the_newest_sessions_are_sealed(tmp_path):
     newest = {r["session"] for r in files["test"]}
     assert newest == {"t7", "t6"}  # the two newest of eight sessions
     assert not newest & {r["session"] for r in files["train"]}
-    saved = hack.save(tmp_path / "state", b)
+    saved = hack.save(tmp_path / "state", b, {"files": "personal-files", "command": "personal-command"})
     ds = Datasets(tmp_path / "state")
-    assert saved["files"]["test"] == 2 and len(ds.heldout_rows("hack-files")) == 2
-    assert ds.meta("hack-files")["grader"]["type"] == "python"
+    assert saved["files"]["test"] == 2 and len(ds.heldout_rows("personal-files")) == 2
+    assert ds.meta("personal-files")["grader"]["type"] == "python"
 
 
 def test_rewards_score_what_matters(tmp_path):

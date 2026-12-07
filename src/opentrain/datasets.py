@@ -458,27 +458,75 @@ def search_hf(query: str | list[str], limit: int = 8, fetch=None, *, task: str |
     return out
 
 
-def search_kaggle(query: str | list[str], limit: int = 8, fetch=None) -> list[dict[str, Any]]:
-    """Public Kaggle datasets matching one or more queries, most voted first (no key needed to search)."""
+KAGGLE_LICENSES = {"cc": "cc", "cc0": "cc", "cc-by": "cc", "cc-by-4.0": "cc", "cc-by-sa": "cc", "gpl": "gpl",
+                   "odbl": "odb", "odb": "odb", "other": "other"}
+"""Kaggle filters licenses by family only (cc, gpl, odb, other); MIT or Apache cannot be asked for."""
+KAGGLE_FILETYPES = ("csv", "json", "sqlite", "parquet", "bigQuery")
+
+
+def kaggle_license(license: str | None) -> str | None:
+    """The Kaggle license family for a license filter, or None when Kaggle cannot filter on it."""
+    return KAGGLE_LICENSES.get((license or "").lower().strip())
+
+
+def search_kaggle(query: str | list[str], limit: int = 8, fetch=None, *, filetype: str | None = None,
+                  license: str | None = None, sort: str = "hottest") -> list[dict[str, Any]]:
+    """Public Kaggle datasets matching one or more queries (no key needed to search). Kaggle ranks by its
+    own relevance-weighted "hottest" order by default; several queries are interleaved by rank, so each
+    query's best matches come first. ``filetype`` (csv, json, sqlite, parquet, bigQuery) and ``license`` (a
+    license family: cc, gpl, odb, other) narrow it on Kaggle's side."""
     fetch = fetch or (lambda url: _get_json(url, timeout=SEARCH_TIMEOUT))
     queries = [x for x in ([query] if isinstance(query, str) else list(query or [])) if x and x.strip()][:4]
-    got, failed = _parallel({x: f"{KAGGLE}/datasets/list?search={urllib.parse.quote(x)}&sortBy=votes"
-                             for x in queries}, fetch, SEARCH_TIMEOUT * 1.5)
+    extra = "".join(f"&{k}={urllib.parse.quote(v)}" for k, v in
+                    (("filetype", filetype), ("license", kaggle_license(license)), ("sortBy", sort)) if v)
+    got, failed = _parallel({x: f"{KAGGLE}/datasets/list?search={urllib.parse.quote(x)}{extra}" for x in queries},
+                            fetch, SEARCH_TIMEOUT * 1.5)
     if failed and not got:
         raise DatasetError("Kaggle search failed: " + "; ".join(failed.values()))
     merged: dict[str, dict[str, Any]] = {}
-    for x in queries:
-        for d in got.get(x) or []:
-            merged.setdefault(d.get("ref"), d)
-    found = sorted(merged.values(), key=lambda d: -(d.get("voteCount") or 0)) if len(queries) > 1 else list(merged.values())
-    out = []
-    for d in found[: int(limit)]:
-        out.append({"source": "kaggle", "id": d.get("ref"), "title": d.get("title") or d.get("titleNullable"),
-                    "downloads": d.get("downloadCount", 0), "votes": d.get("voteCount", 0),
-                    "bytes": d.get("totalBytes") or d.get("totalBytesNullable"),
-                    "license": d.get("licenseName") or d.get("licenseNameNullable") or "",
-                    "usability": round(float(d.get("usabilityRating") or d.get("usabilityRatingNullable") or 0), 2),
-                    "about": " ".join((d.get("subtitle") or d.get("subtitleNullable") or "").split())[:240]})
+    for rank in range(max((len(got.get(x) or []) for x in queries), default=0)):
+        for x in queries:  # round robin: every query's first hit before any query's second
+            hits = got.get(x) or []
+            if rank < len(hits):
+                merged.setdefault(hits[rank].get("ref"), hits[rank])
+    return [_kaggle_row(d) for d in list(merged.values())[: int(limit)]]
+
+
+def _nn(d: dict[str, Any], k: str) -> Any:
+    """A Kaggle field, from ``k`` or its ``kNullable`` twin (the API fills one or the other)."""
+    return d.get(k) if d.get(k) not in (None, "") else d.get(f"{k}Nullable")
+
+
+def _kaggle_row(d: dict[str, Any]) -> dict[str, Any]:
+    def f(k: str) -> Any:
+        return _nn(d, k)
+
+    return {"source": "kaggle", "id": d.get("ref"), "title": f("title"), "downloads": d.get("downloadCount", 0),
+            "votes": d.get("voteCount", 0), "bytes": f("totalBytes"), "license": f("licenseName") or "none declared",
+            "updated": str(d.get("lastUpdated") or "")[:10],
+            "usability": round(float(f("usabilityRating") or 0), 2),
+            "about": " ".join((f("subtitle") or "").split())[:240]}
+
+
+def peek_kaggle(dataset: str, fetch=None) -> dict[str, Any]:
+    """Before importing a Kaggle dataset: license, size, description, tags and its files (no key needed)."""
+    if not re.fullmatch(r"[\w.-]+/[\w.-]+", dataset or ""):
+        raise DatasetError(f"{dataset!r} is not a Kaggle dataset id (owner/name)")
+    fetch = fetch or (lambda url: _get_json(url, timeout=SEARCH_TIMEOUT * 2))
+    view = fetch(f"{KAGGLE}/datasets/view/{dataset}") or {}
+    if not view:
+        raise DatasetError(f"Kaggle shows nothing for {dataset!r} (private, removed or misspelled)")
+    out = {**_kaggle_row(view), "id": dataset, "url": view.get("url"),
+           "tags": [t.get("name") for t in view.get("tags") or [] if t.get("name")][:8],
+           "description": " ".join(str(_nn(view, "description") or "").split())[:1500]}
+    try:
+        files = (fetch(f"{KAGGLE}/datasets/list/{dataset}") or {}).get("datasetFiles") or []
+        out["files"] = [{"name": _nn(x, "name"), "bytes": x.get("totalBytes")}
+                        for x in files[:20]]
+    except DatasetError as exc:
+        out["unavailable"] = {"files": str(exc)[:160]}
+    out["next"] = ("dataset_import kaggle=<id> (file= one of the files) to read rows; coding_data_import kaggle=<id> "
+                   "for agent trajectories. Downloading needs a Kaggle key.")
     return out
 
 

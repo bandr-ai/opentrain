@@ -22,7 +22,7 @@ import subprocess
 import tempfile
 import threading
 import time
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -341,24 +341,13 @@ def _py_request(version: str | None) -> str | None:
 def python_cache(project: Path, timeout: float) -> tuple[Path | None, str]:
     """A venv with the project's declared dependencies and pytest, built once per set of manifests and
     kept in OpenTrain's cache; (its path, "") or (None, why it could not be built)."""
-    import fcntl
-
     specs, files, version = python_requirements(project)
     blob = "\n".join(sorted(specs)).encode() + b"|" + (version or "").encode()
     for f in files:
         blob += f.read_bytes()
     key = hashlib.sha256(blob).hexdigest()[:16]
-    home = ENV_CACHE / f"py-{key}"
-    ENV_CACHE.mkdir(parents=True, exist_ok=True)
-    with _env_locks.setdefault(f"py-{key}", threading.Lock()), open(ENV_CACHE / f"py-{key}.lock", "w") as lk:
-        fcntl.flock(lk, fcntl.LOCK_EX)
-        if (home / ".ok").exists():
-            return home / ".venv", ""
-        failed = home / ".failed"
-        if failed.exists() and time.time() - failed.stat().st_mtime < 3600:
-            return None, failed.read_text()[-300:]
-        shutil.rmtree(home, ignore_errors=True)
-        home.mkdir(parents=True)
+
+    def build(home: Path) -> str | None:
         venv = home / ".venv"
         uv = shutil.which("uv")
         steps: list[list[str]] = []
@@ -385,10 +374,11 @@ def python_cache(project: Path, timeout: float) -> tuple[Path | None, str]:
                     if r2.returncode == 0:
                         (home / "partial").write_text(log[-4000:])
                         break
-                failed.write_text(log[-4000:])
-                return None, log[-300:]
-        (home / ".ok").write_text("")
-        return venv, ""
+                return log
+        return None
+
+    built, why = _cached_build(f"py-{key}", ".venv", build)
+    return built, why[-300:]
 
 
 def _add_source_paths(project: Path) -> None:
@@ -422,21 +412,8 @@ def _pytest_extras(pyproject: Path) -> list[str]:
 def node_cache(project: Path, lock: str, cmd: list[str], timeout: float) -> Path | None:
     """``node_modules`` installed once for this package.json + lockfile, kept in OpenTrain's cache."""
     key = hashlib.sha256((project / "package.json").read_bytes() + (project / lock).read_bytes()).hexdigest()[:16]
-    home = ENV_CACHE / f"node-{key}"
-    import fcntl
 
-    ENV_CACHE.mkdir(parents=True, exist_ok=True)
-    # one install per lockfile, across threads and processes; a failed one is remembered for an hour so
-    # each new box does not repeat a long failing install
-    with _env_locks.setdefault(key, threading.Lock()), open(ENV_CACHE / f"node-{key}.lock", "w") as lk:
-        fcntl.flock(lk, fcntl.LOCK_EX)
-        if (home / ".ok").exists():
-            return home / "node_modules"
-        failed = home / ".failed"
-        if failed.exists() and time.time() - failed.stat().st_mtime < 3600:
-            return None
-        shutil.rmtree(home, ignore_errors=True)
-        home.mkdir(parents=True)
+    def build(home: Path) -> str | None:
         for f in ("package.json", lock, ".npmrc"):
             if (project / f).is_file():
                 shutil.copy2(project / f, home / f)
@@ -444,12 +421,37 @@ def node_cache(project: Path, lock: str, cmd: list[str], timeout: float) -> Path
             r = subprocess.run(cmd, cwd=home, capture_output=True, text=True, timeout=timeout,
                                env={**os.environ, "CI": "1"})
         except subprocess.TimeoutExpired:
-            return None
+            return f"{cmd[0]} install timed out after {timeout:g}s"
         if r.returncode != 0 or not (home / "node_modules").is_dir():
-            (home / ".failed").write_text((r.stdout + r.stderr)[-4000:])
-            return None
+            return r.stdout + r.stderr or f"{cmd[0]} install made no node_modules"
+        return None
+
+    return _cached_build(f"node-{key}", "node_modules", build)[0]
+
+
+def _cached_build(name: str, product: str, build: Callable[[Path], str | None]) -> tuple[Path | None, str]:
+    """``<cache>/<name>/<product>``, built once by ``build(home)`` (None on success, else its log) across
+    threads and processes. A failed build is remembered for an hour, so each new box does not repeat a long
+    failing install; ``(path, "")`` or ``(None, why)``."""
+    import fcntl
+
+    home = ENV_CACHE / name
+    ENV_CACHE.mkdir(parents=True, exist_ok=True)
+    with _env_locks.setdefault(name, threading.Lock()), open(ENV_CACHE / f"{name}.lock", "w") as lk:
+        fcntl.flock(lk, fcntl.LOCK_EX)
+        if (home / ".ok").exists():
+            return home / product, ""
+        failed = home / ".failed"
+        if failed.exists() and time.time() - failed.stat().st_mtime < 3600:
+            return None, failed.read_text()
+        shutil.rmtree(home, ignore_errors=True)
+        home.mkdir(parents=True)
+        err = build(home)
+        if err is not None:
+            failed.write_text(err[-4000:])
+            return None, err
         (home / ".ok").write_text("")
-        return home / "node_modules"
+        return home / product, ""
 
 
 def _box_copy(src: Path, dest: Path) -> None:

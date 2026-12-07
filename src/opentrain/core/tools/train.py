@@ -152,9 +152,10 @@ def status(ctx: ToolContext) -> Any:
 def project_status(project: Any) -> dict[str, Any]:
     from ... import trainfile
     from ...budget import Ledger
+    from ...personal_eval import report as personal_report
     from ...registry import Registry
     from ...serving import live_version
-    from ...tasks import HeldoutStore, Store, eval_health
+    from ...tasks import HeldoutStore, Store
 
     state, d = project.state, project.directory
     tf_path = trainfile.find(d)
@@ -184,7 +185,7 @@ def project_status(project: Any) -> dict[str, Any]:
                     "OPD needs prompts and a teacher; it needs tasks only when collecting coding episodes.",
         },
         "coding_tasks": {"training": len(Store(state).ids()), "heldout": len(HeldoutStore(state).ids())},
-        "personal_eval": eval_health(state),
+        "personal_eval": personal_report(state),
         "live": {"version": cur.version if cur else None, "pinned": live_version(state),
                  "base_model": cur.base_model if cur else tf.base_model},
         "versions": [{"version": v.version, "decision": v.decision, "base_model": v.base_model}
