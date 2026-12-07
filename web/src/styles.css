@@ -1806,17 +1806,29 @@ body { letter-spacing: -0.005em; }
 .sk-changed b { color: var(--text); font-weight: 600; }
 .sk-detail { margin: 6px 0 4px; font-size: 13px; line-height: 1.5; color: var(--muted); }
 
-/* the plan's brief: label column in small caps mono, the line beside it; assumptions as correctable chips */
-.sk-brief { margin: 4px 0 0; display: grid; gap: 7px; padding-top: 12px; border-top: 1px dashed var(--line); }
-.sk-brief > div { display: grid; grid-template-columns: 96px 1fr; gap: 12px; align-items: baseline; }
-.sk-brief dt { font-family: var(--mono); font-size: 10.5px; letter-spacing: .08em; text-transform: uppercase; color: var(--faint, var(--muted)); }
-.sk-brief dd { margin: 0; font-size: 13.5px; line-height: 1.45; max-width: 68ch; }
-.sk-brief > details { grid-column: 1 / -1; }
-.sk-assumes { display: flex; flex-wrap: wrap; gap: 6px; }
-.sk-assume { display: inline-flex; align-items: center; gap: 6px; font: inherit; font-size: 12.5px; padding: 2px 9px; border-radius: 999px;
-  border: 1px dashed var(--line); background: transparent; color: var(--text); }
-button.sk-assume { cursor: pointer; }
-.sk-assume span { color: var(--muted); font-size: 11px; opacity: .55; }
-button.sk-assume:hover { border-style: solid; border-color: var(--accent); }
-button.sk-assume:hover span { opacity: 1; color: var(--accent); }
-@media (max-width: 560px) { .sk-brief > div { grid-template-columns: 1fr; gap: 2px; } }
+/* the plan's head: the Live card's shape (one line, numbers right in mono), the brief below it in mono rows */
+.plan-card { border: 1px solid var(--line); border-radius: 10px; background: var(--raised); }
+.plan-top { display: flex; align-items: baseline; gap: 14px; padding: 11px 14px; }
+.plan-title { flex: 1; min-width: 0; margin: 0; color: var(--text); font-size: 14.5px; font-weight: 600; line-height: 1.35; }
+.plan-nums { flex: none; font: 12px var(--mono); color: var(--muted); font-variant-numeric: tabular-nums; }
+.plan-body { border-top: 1px solid var(--line); padding: 9px 14px 11px; display: grid; gap: 4px; font: 12px/1.55 var(--mono); }
+.plan-row { display: grid; grid-template-columns: 9ch 1fr; gap: 10px; }
+.plan-row > span { color: var(--faint); }
+.plan-row p { margin: 0; }
+.plan-assumes { margin-top: 6px; }
+.plan-assume { display: flex; width: 100%; gap: 10px; justify-content: space-between; padding: 0; border: 0; background: none;
+  font: inherit; color: inherit; text-align: left; cursor: pointer; }
+.plan-assume + .plan-assume { margin-top: 2px; }
+.plan-assume span::before { content: "? "; color: var(--accent); }
+.plan-assume em { font-style: normal; color: var(--faint); opacity: 0; flex: none; }
+.plan-assume:hover span, .plan-assume:focus-visible span { text-decoration: underline dotted var(--faint); text-underline-offset: 3px; }
+.plan-assume:hover em, .plan-assume:focus-visible em { opacity: 1; color: var(--accent); }
+.plan-changed { margin-top: 6px; color: var(--muted); }
+.plan-more { margin-top: 6px; }
+.plan-more > summary { cursor: pointer; color: var(--faint); list-style: none; }
+.plan-more > summary::-webkit-details-marker { display: none; }
+.plan-more > summary::before { content: "+ "; }
+.plan-more[open] > summary::before { content: "− "; }
+.plan-more p { margin: 6px 0 0; font-family: var(--sans, inherit); font-size: 13px; line-height: 1.55; color: var(--muted); }
+@media (hover: none) { .plan-assume em { opacity: 1; } }
+@media (max-width: 520px) { .plan-row { grid-template-columns: 1fr; gap: 0; } .plan-row > span { font-size: 11px; } }
