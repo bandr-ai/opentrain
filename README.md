@@ -260,8 +260,9 @@ keeps the parts that must be trusted out of the training agent's hands:
 - **The gate decides, not the agent**: better on the goal, no held-out task regresses, and a
   provenance check from the checkpoint back (enough held-out tasks, records intact, the Trainfile's
   base model, no held-out task or its text in the training data).
-- **The budget is enforced by the server** across engine tokens, sampling and training: reserve
-  first, settle to actual.
+- **The budget is enforced by the server** across training, compute and the API calls jobs make
+  (sampling, evals, judges): reserve first, settle to actual. The agent's own model is your own spend,
+  shown on each chat, and never drawn from the budget.
 - **Nothing leaves your machine without an approval** that says what would be uploaded.
 
 ## The Trainfile

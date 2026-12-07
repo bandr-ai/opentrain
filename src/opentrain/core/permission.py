@@ -194,30 +194,3 @@ def _relative(project: Any, path: str) -> str:
         return str(p.resolve().relative_to(project.directory))
     except ValueError:
         return str(p)
-
-
-class BudgetHook:
-    """Engine tokens paid by the provider key count against the Trainfile budget like any spend.
-
-    Plan logins (Claude Code under a subscription) report cost 0 here: their tokens are tracked on
-    the session, but no dollars are drawn from the budget.
-    """
-
-    def __init__(self, project: Any):
-        self.project = project
-
-    def __call__(self, session: dict[str, Any], mid: str, usage: Any, cost: float) -> None:
-        from .. import trainfile
-        from ..budget import BudgetExceeded, Ledger
-        from .runner import BudgetStop
-
-        if not cost or cost <= 0:
-            return
-        tf = trainfile.for_project(self.project.directory)
-        ledger = Ledger(self.project.state, tf.budget)
-        run_id = (session.get("metadata") or {}).get("run_id")
-        try:
-            rid = ledger.reserve(cost, f"engine tokens ({session.get('agent')})", run_id)
-        except BudgetExceeded as exc:
-            raise BudgetStop(f"the Trainfile budget is used up ({exc}); the turn was stopped") from None
-        ledger.settle(rid, cost)
