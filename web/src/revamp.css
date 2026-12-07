@@ -207,6 +207,9 @@
 
 
 .rv-new { align-items: flex-start; }
+/* a model is a start card too: same box, hover and glow, but its climb spans the card */
+.rv-start.rv-model { align-items: stretch; text-decoration: none; }
+.rv-start.rv-model > * { position: relative; z-index: 1; }
 .rv-new-ico { margin-bottom: 6px; }
 .rv-new:hover { border-color: color-mix(in srgb, var(--accent) 55%, var(--line-strong)); }
 
