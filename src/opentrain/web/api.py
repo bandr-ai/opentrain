@@ -952,7 +952,8 @@ def _coding_model(state: Path, vs: list[Version], cur: str | None) -> dict[str, 
     best = _climb("base" if base else None, attempts, passed)
     return {"id": "coding", "kind": "coding", "name": "Coding", "about": "sealed tasks from your coding history",
             "tasks": sealed, "base": {"name": "base", **_count(passed["base"])} if base else None,
-            "attempts": attempts, "best": best, "in_use": cur if any(a["live"] for a in attempts) else None}
+            "attempts": attempts, "best": best, "in_use": cur if any(a["live"] for a in attempts) else None,
+            "scored": bool(base or attempts)}
 
 
 def _dataset_model(state: Path, name: str, vs: list[Version], cur: str | None, base_model: str | None) -> dict[str, Any]:
@@ -977,11 +978,14 @@ def _dataset_model(state: Path, name: str, vs: list[Version], cur: str | None, b
             "about": summary.get("description") or (f"held-out rows, graded by {grader}" if grader else "held-out rows"),
             "tasks": (summary.get("counts") or {}).get("heldout", 0),
             "base": {"name": base, **_count(passed[base])} if base else None,
-            "attempts": attempts, "best": best, "in_use": cur if any(a["live"] for a in attempts) else None}
+            "attempts": attempts, "best": best, "in_use": cur if any(a["live"] for a in attempts) else None,
+            "scored": bool(base or attempts)}
 
 
 def models(state: Path) -> dict[str, Any]:
-    """Every model the project is building, each with its sealed tasks and its climb from the base model."""
+    """Every set of sealed tasks the project has, each with its climb from the base model. ``scored`` is false
+    until the base model or a trained version has been scored on it: sealed tasks alone are not yet a model,
+    and the home page offers to start one instead of listing it."""
     from ..datasets import DatasetError, Datasets
 
     vs = _versions(state)

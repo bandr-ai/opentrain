@@ -16,11 +16,17 @@ const TEMPLATES: [string, string, string][] = [
   ["Describe it", "Say what it should get better at. The agent works out the rest.", "Make a new model that "],
 ];
 
+const start = (kind: string, name: string, n: number) => kind === "coding"
+  ? `Start my coding model: score the base model on the ${n} sealed coding tasks, then plan a first post-training run on my coding history.`
+  : `Start a model from ${name}: score the base model on its ${n} held-out rows, then plan a first post-training run.`;
+
 export default function ModelsHome() {
   const { sessions, needsYou, plans, jobs } = useApp();
   const running = jobs.filter((j) => j.state === "running");
   const res = useModels();
-  const models = res.data?.models ?? [];
+  const all = res.data?.models ?? [];
+  // sealed tasks with nothing scored on them yet are not a model: home offers to start one from them instead
+  const models = all.filter((m) => m.scored), ready = all.filter((m) => !m.scored);
   const [about, setAbout] = useState("");
   const waiting = sessions.filter((s) => !s.parent_id && needsYou.has(s.id)).slice(0, 4);
   const climbed = models.filter((m) => m.base && m.best && m.best !== m.base.name).length;
@@ -32,8 +38,22 @@ export default function ModelsHome() {
           <h1>Your models</h1>
           <p>{!res.data ? "Loading…" : models.length
             ? `${models.length} model${models.length === 1 ? "" : "s"}. ${climbed} ${climbed === 1 ? "has" : "have"} climbed past ${climbed === 1 ? "its" : "their"} base model. Each line is the score on that model's own sealed tasks.`
-            : "Nothing yet. Start one below: say what it should get better at."}</p>
+            : "No models yet. Start one below: say what it should get better at."}</p>
         </header>
+
+        {ready.length > 0 && (
+          <section className="rv-card rv-list">
+            {ready.map((m) => (
+              <div key={m.id} className="rv-list-row">
+                <span className="rv-grow"><b>{m.tasks} sealed tasks{m.kind === "coding" ? " from your coding history" : ` from ${m.name}`}</b>
+                  <span className="rv-muted">Ready to score on. Nothing is trained on them yet, so there is no model.</span></span>
+                <button className="rv-btn" onClick={() => { setAbout(m.id); fillComposer(start(m.kind, m.name, m.tasks)); }}>
+                  Start your {m.kind === "coding" ? "coding" : m.name} model
+                </button>
+              </div>
+            ))}
+          </section>
+        )}
 
         {waiting.length > 0 && (
           <section className="rv-card rv-list">
@@ -83,7 +103,7 @@ export default function ModelsHome() {
 
         {!models.length && res.data && (
           <section className="rv-templates">
-            {TEMPLATES.map(([t, line, text]) => (
+            {TEMPLATES.filter(([t]) => !(t.startsWith("Coding") && ready.some((m) => m.kind === "coding"))).map(([t, line, text]) => (
               <button key={t} className="rv-card rv-template" onClick={() => fillComposer(text)}>
                 <b>{t}</b><span className="rv-muted rv-small">{line}</span>
               </button>
@@ -91,7 +111,7 @@ export default function ModelsHome() {
           </section>
         )}
       </div>
-      <Dock models={models} about={about} setAbout={setAbout}
+      <Dock models={all} about={about} setAbout={setAbout}
         suggestions={models.length ? ["Where do things stand?", "What should I try next?"] : undefined} />
     </div>
   );
