@@ -7,7 +7,7 @@ build-backend = "hatchling.build"
 # belong to unrelated projects (as `opencode` ships as `opencode-ai`).
 name = "opentrain-cli"
 dynamic = ["version"]
-description = "The open post-training harness: a small model that does your work, from your coding-agent traces or your data, proved before it ships."
+description = "Train the best coding agent for your code: an open model trained on your repos and agent sessions, shipped only when it beats the one you use today."
 readme = "README.md"
 requires-python = ">=3.11"
 dependencies = [
