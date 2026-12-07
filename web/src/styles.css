@@ -1218,10 +1218,15 @@ body { letter-spacing: -0.005em; }
 .usage-c.bump { background: var(--accent-soft); transition: none; }
 /* meters drawn as text, like a terminal progress bar */
 .usage-c b small { font-size: 12px; font-weight: 400; color: var(--muted); }
-.usage-wide { flex-basis: 200px; }
+.usage-wide { flex-basis: 150px; }
 .usage-c .usage-bar { display: block; margin: 4px 0 2px; font: 10px/1 var(--mono); letter-spacing: 1.5px; color: var(--line-strong); white-space: nowrap; overflow: hidden; }
 .usage-c .usage-bar b { font: inherit; color: var(--accent); }
 .usage-c .usage-bar.hot b { color: var(--warn); }
+.usage-status { flex-basis: 160px; }
+.usage-status b { display: flex; align-items: baseline; gap: 8px; font-size: 16px; white-space: nowrap; }
+.usage-spin { display: inline-block; width: 1ch; color: var(--faint); }
+.usage-status.st-working .usage-spin, .usage-status.st-running .usage-spin { color: var(--accent); }
+.usage-status.st-waiting b { color: var(--accent); }
 
 .lj { display: grid; gap: 8px; padding: 14px 0 16px; border-bottom: 1px solid var(--line); min-width: 0; }
 .lj:last-child { border-bottom: 0; }

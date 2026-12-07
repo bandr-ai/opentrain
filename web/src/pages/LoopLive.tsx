@@ -144,33 +144,48 @@ function Bar({ frac, hot, n = 20 }: { frac: number; hot?: boolean; n?: number })
   );
 }
 
-/** What this chat has used, cell by cell: how full the agent's context is, the tokens it read and wrote, what its
- *  jobs spent and ran, and the budget left. Numbers in the mono face, meters drawn as text. */
+const SPIN = "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏";
+
+/** A terminal spinner while `on`: a braille frame that turns every 90ms. */
+function Spinner({ on }: { on: boolean }) {
+  const [i, setI] = useState(0);
+  useEffect(() => {
+    if (!on || window.matchMedia?.("(prefers-reduced-motion: reduce)").matches) return;
+    const t = setInterval(() => setI((x) => (x + 1) % SPIN.length), 90);
+    return () => clearInterval(t);
+  }, [on]);
+  return <span className="usage-spin" aria-hidden="true">{on ? SPIN[i] : "·"}</span>;
+}
+
+/** The chat at a glance, cell by cell: what the agent is doing, how full its context is, what its jobs spent and
+ *  ran, and the budget left. Numbers in the mono face, meters drawn as text. */
 export function UsageStrip({ sid, jobs }: { sid: string; jobs: Job[] }) {
-  const { sessions, board } = useApp();
+  const { sessions, board, busy, needsYou } = useApp();
   const s = sessions.find((x) => x.id === sid);
-  const tok = s?.tokens || {};
   const jobUsd = jobs.reduce((a, j) => a + (j.cost_usd || 0), 0);
   const b = board?.budget;
   const ctx = s?.context;
   const full = ctx?.window ? Math.min(1, ctx.used / ctx.window) : null;
   const pulse = useBump(ctx?.used || 0);
-  const out = useBump(tok.output || 0);
   const spent = b ? b.spent_usd + (b.reserved_usd || 0) : 0;
   const now = Date.now() / 1000;
   const compute = jobs.reduce((a, j) => a + (j.time?.started ? (j.time.ended || now) - j.time.started : 0), 0);
-  const read = (tok.input || 0) + (tok.cache_read || 0);
+  const running = jobs.filter((j) => j.state === "running").length;
+  const state = busy[sid] === "waiting" || needsYou.has(sid) ? "waiting" : busy[sid] && busy[sid] !== "idle" ? "working"
+    : running ? "running" : "idle";
+  const STATUS = { waiting: ["Waiting on you", "answer in the chat"], working: ["Working", "the agent is on it"],
+    running: ["Running", `${running} job${running > 1 ? "s" : ""} in flight`], idle: ["Idle", "nothing happening"] }[state];
   return (
-    <div className="usage" aria-label="What this chat has used">
+    <div className="usage" aria-label="What this chat is doing and has used">
+      <div className={`usage-c usage-status st-${state}`}>
+        <b><Spinner on={state === "working" || state === "running"} /> {STATUS[0]}</b>
+        <span>{STATUS[1]}</span>
+      </div>
       <div className={`usage-c usage-wide ${pulse ? "bump" : ""}`}>
         <b>{full != null ? `${Math.round(full * 100)}%` : ctx ? k(ctx.used) : "0%"}</b>
         <Bar frac={full ?? 0} hot={full != null && full > 0.8} />
         <span>context{ctx ? (ctx.window ? ` · ${k(ctx.used)} / ${k(ctx.window)}` : " tokens") : " · nothing read yet"}
           {full != null && full > 0.8 ? " · older messages get summarised soon" : ""}</span>
-      </div>
-      <div className={`usage-c ${out ? "bump" : ""}`}>
-        <b>{k(read)}<small> / {k(tok.output)}</small></b>
-        <span>tokens in / out{tok.cache_read && read ? ` · ${pct(tok.cache_read / read)} cached` : ""}</span>
       </div>
       <div className="usage-c">
         <b>{money(jobUsd)}</b>
