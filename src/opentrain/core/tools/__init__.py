@@ -18,7 +18,7 @@ PACKS: dict[str, frozenset[str]] = {
     "coding": frozenset({"traces_scan", "traces_import", "traces_score", "traces", "trace_show", "moments", "themes", "themes_set",
                          "themes_choose", "tasks_mine", "tasks_from_history", "tasks_generate", "tasks_prove",
                          "tasks_list", "task_show", "task_add", "tasks_lint", "tasks_rewrite", "sample_run", "repo_env",
-                         "attempt_show", "coding_data_import", "hack_tracks", "students"}),
+                         "attempt_show", "coding_data_import", "personal_eval", "students"}),
     # training, scoring and shipping, on any data
     "train": frozenset({"data_build", "recipe_set", "train_estimate", "job_start", "job_command", "trainer_set",
                         "backends", "eval_request", "eval_comparison", "version_propose", "versions", "version_use",

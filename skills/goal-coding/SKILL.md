@@ -6,8 +6,8 @@ tools: coding, train
 
 # goal/coding
 
-The arc is the product: **tasks from their own work → the base student on the sealed tasks → train →
-the same sealed tasks again**, every number from their own tests. This is the coding playbook on top of
+The arc is the product: **their personal eval → the base student on it → train → the same eval again**.
+The eval is theirs: what *they* care about, from their own work, sealed once. This is the coding playbook on top of
 skill train/post-train (the method: the ladder, settings, how to read a result). Load that too and
 `read` its references when a step below needs them.
 
@@ -24,13 +24,19 @@ their Claude plan's limits, and it is not needed. Their history already is the f
 - **Each task is a container** (Harbor): the repo at the task's start, its toolchain and dependencies,
   its tests as the verifier. `sample_run` and `eval_request` take `where`: auto (Docker here when
   available), or a cloud environment (modal, daytona, e2b, runloop) for many attempts at once.
-- **The sealed set is real work only**: the newest ~30% of each repo's tasks mined from sessions and
-  commits. Generated and judged tasks are training only. You never read sealed tasks.
+- **The personal eval** (`personal_eval`) has tracks: tasks (their commits and sessions, decided by
+  their tests), files and command (from their sessions, nothing to run), custom (items they write).
+  One seal per repo for all of them: the newest ~30% of each repo's work is test in every track and
+  never trained on. Generated and judged tasks are training only. You never read sealed items.
 
-## 1. Read the history (free, local)
+## 1. Their eval, then their history (free, local)
 
-`status` (no Trainfile → `init`). `traces_scan`, then `traces_import` (every coding agent on the
-machine). One line: sessions, how many changed code, in how many repos. Its result gives **how their
+`status` (no Trainfile → `init`). `personal_eval` (show). With no focus set, ask one question, since
+only they know it: what should their model be better at (repos or folders, kinds of work), and how do
+they want it done? Their CLAUDE.md is a good start for the rules (show lists the rules files it found). Save it with
+`personal_eval` (focus: `about`, `repos`, `folders`, `rules`); items they want checked go in with
+`items`. Then `traces_scan`, `traces_import`, and `personal_eval` (build). One line: sessions, repos,
+each track's sealed items. Its result gives **how their
 agent did on this work, from their history**: the frontier reference for every later comparison; call
 it exactly that, never a measured score.
 
@@ -54,8 +60,8 @@ mining status belong on that page even before a paid approval plan can be estima
 - `tasks_from_history` and `tasks_mine` (`include_repairable` true), as jobs, one after the other. The
   tests decide every task (reference passes, doing nothing fails; skip reasons: skill data/mine). Do not
   pass `rewrite` unless they agreed to send commit diffs to Claude.
-- One line: the result's personal eval verdict (sealed tasks per repo, the interval a score carries).
-  The target is 50 sealed tasks; under 15 no result can be told from luck. Short of it, read the
+- One line: the personal eval's verdict (sealed items per track, the interval a score carries). A
+  track is trustworthy at 50 sealed items; under 15 a difference on it can be luck. Short of it, read the
   `rejections` first: environment and reference failures are usually the machine (a missing tool, the
   wrong runner), fixed per repo with `repo_env` and then mined again; only then raise `limit` (mining
   again reaches older commits) or `max_lines`.
@@ -122,6 +128,8 @@ After they approve, run every step without asking again. A fixed re-run joins th
   minutes and dollars per task, next to the history reference. If the base is already good enough, say
   so. A score that sets broken sealed environments aside says how many and why: report it, and score
   every later version on the same tasks.
+  The session tracks score the same way, cheaply: `dataset_eval` each personal-* dataset with the same
+  model (no container, cents).
 - **Keep-what-passes**: `sample_run` with `teacher` the SFT version (v1), n 4, on training tasks;
   `data_build` keeps the shortest pass per task; `job_start`. Call it "a reinforcement round (keep what
   passes)", never GRPO. Tasks passed sometimes are the best data; never-passed ones teach nothing:
@@ -129,8 +137,9 @@ After they approve, run every step without asking again. A fixed re-run joins th
 
 ## 6. Prove and report
 
-`eval_request` the trained version on the same sealed tasks (same `where`), then `eval_comparison`
-(before = base). End with one line: base X% → yours Y% on N sealed tasks (your agent's record on this
+`eval_request` the trained version on the same sealed tasks (same `where`) and `dataset_eval` it on each
+session track, then `eval_comparison` (before = base). End with one line per track that has a score:
+base X% → yours Y% on N sealed items (your agent's record on this
 work: Z%), cost $C, minutes per task, and whether the gap is outside noise at this N (post-train
 references/eval.md). Regressed tasks next to fixed ones. `version_propose` if they want it live; the
 gate decides.

@@ -12,6 +12,7 @@ import re
 from pathlib import Path
 from typing import Any
 
+from ...datasets import KAGGLE_FILETYPES
 from ..jobs import JobContext
 from ..tool import Tool, ToolContext, ToolError, ToolResult, schema
 
@@ -455,8 +456,9 @@ def recipe_for(ctx: ToolContext, name: str, method: str | None = None,
 
 async def dataset_search(ctx: ToolContext, query: str | None = None, queries: list[str] | None = None,
                          source: str = "both", limit: int = 8, task: str | None = None, license: str | None = None,
-                         language: str | None = None, size: str | None = None, author: str | None = None) -> Any:
-    from ...datasets import search_hf, search_kaggle
+                         language: str | None = None, size: str | None = None, author: str | None = None,
+                         filetype: str | None = None) -> Any:
+    from ...datasets import kaggle_license, search_hf, search_kaggle
 
     qs = [x for x in [query, *(queries or [])] if isinstance(x, str) and x.strip()]
     if not qs:
@@ -472,24 +474,34 @@ async def dataset_search(ctx: ToolContext, query: str | None = None, queries: li
         found = search_hf(qs, limit, **filters, errors=errors)
         return {"results": found, "partial": errors} if errors else found
 
-    jobs = {"hf": hf, "kaggle": lambda: search_kaggle(qs, limit)}
+    jobs = {"hf": hf, "kaggle": lambda: search_kaggle(qs, limit, filetype=filetype, license=license)}
+    # Kaggle filters by file type and license family only; a filter it cannot apply is said, not dropped
+    unsupported = [k for k in ("task", "language", "size", "author") if filters.get(k)]
+    if license and not kaggle_license(license):
+        unsupported.append(f"license {license} (Kaggle knows cc, gpl, odb, other)")
     for name in ("hf", "kaggle"):
         if source in (name, "both"):
-            if name == "kaggle" and any(filters.values()):
-                out[name] = {"skipped": "Kaggle has no such filters; search it without them"}
+            if name == "kaggle" and unsupported:
+                out[name] = {"skipped": f"Kaggle cannot filter on {', '.join(unsupported)}; search it without them"}
                 continue
             try:
                 out[name] = await asyncio.to_thread(jobs[name])
             except Exception as exc:  # noqa: BLE001 - one source down must not hide the other
                 out[name] = {"error": f"{type(exc).__name__}: {exc}"}
-    out["next"] = ("dataset_peek the promising ones (hf; query/where look inside the rows), then dataset_import a "
-                   "small slice (limit 200) to look at")
+    out["next"] = ("dataset_peek the promising ones (hf=, where query/where look inside the rows; or kaggle=), then "
+                   "dataset_import a small slice (limit 200) to look at")
     return out
 
 
-async def dataset_peek(ctx: ToolContext, hf: str, config: str | None = None, split: str | None = None,
-                       query: str | None = None, where: str | None = None, stats: bool = True) -> Any:
-    from ...datasets import peek_hf
+async def dataset_peek(ctx: ToolContext, hf: str | None = None, config: str | None = None, split: str | None = None,
+                       query: str | None = None, where: str | None = None, stats: bool = True,
+                       kaggle: str | None = None) -> Any:
+    from ...datasets import peek_hf, peek_kaggle
+
+    if bool(hf) == bool(kaggle):
+        raise ToolError("give one dataset: hf=<owner/name> or kaggle=<owner/name>")
+    if kaggle:
+        return await asyncio.to_thread(_err(peek_kaggle), kaggle)
 
     return await asyncio.to_thread(_err(peek_hf), hf, config=config, split=split, query=query, where=where,
                                    stats=stats)
@@ -742,16 +754,20 @@ def tools() -> list[Tool]:
              "license": {"type": "string", "description": "e.g. mit, apache-2.0, cc-by-4.0"},
              "language": {"type": "string", "description": "e.g. en, fr"},
              "size": {"type": "string", "description": "a size category, e.g. 1K<n<10K, 10K<n<100K"},
-             "author": {"type": "string", "description": "the owner, e.g. nebius"}}),
+             "author": {"type": "string", "description": "the owner, e.g. nebius"},
+             "filetype": {"type": "string", "enum": list(KAGGLE_FILETYPES),
+                          "description": "Kaggle only"}}),
           dataset_search, title=lambda a: a.get("query") or ", ".join(a.get("queries") or [])),
-        T("dataset_peek", "A Hugging Face dataset before importing it: license, gated, the start of its card, "
+        T("dataset_peek", "A dataset before importing it. kaggle=: license, size, description, tags and files. hf=: "
+          "license, gated, the start of its card, "
           "configs and splits with row counts, columns, whether rows can be searched and filtered, three example "
           "rows and the common values of small categorical columns. query: search the rows' text; where: a filter "
           "such as \"resolved\"=1 AND \"lang\"='en' (column names in double quotes); each returns how many rows "
           "match and a few of them.",
           S({"hf": {"type": "string"}, "config": {"type": "string"}, "split": {"type": "string"},
-             "query": {"type": "string"}, "where": {"type": "string"}, "stats": {"type": "boolean"}}, ["hf"]),
-          dataset_peek, title=lambda a: a["hf"]),
+             "query": {"type": "string"}, "where": {"type": "string"}, "stats": {"type": "boolean"},
+             "kaggle": {"type": "string"}}),
+          dataset_peek, title=lambda a: a.get("hf") or a.get("kaggle") or ""),
         T("dataset_recipe", "The tested training recipe for a dataset, with its cost on the Trainfile's trainer: task kind, the plan (which methods suit it, in "
           "order: prompt = GEPA on the base model's system prompt, no training; sft, opd = on-policy distillation, "
           "rl = GRPO, rejection = rejection sampling), the settings for "

@@ -52,6 +52,39 @@ def stamp() -> str:
     return datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ")
 
 
+def read_json(path: Path, default: Any = None) -> Any:
+    """A JSON file's contents, or ``default`` when it is missing or unreadable."""
+    try:
+        return json.loads(path.read_text()) if path.exists() else default
+    except (OSError, ValueError):
+        return default
+
+
+def read_jsonl(path: Path, *, tolerant: bool = False) -> list[dict[str, Any]]:
+    """Physical JSONL records. Only ``\n`` ends a record: Unicode line separators inside JSON strings (in
+    command output, say) are data. A bad line raises, or with ``tolerant`` is skipped."""
+    if not path.exists():
+        return []
+    rows = []
+    for number, line in enumerate(path.read_text().split("\n"), 1):
+        if not line.strip():
+            continue
+        try:
+            rows.append(json.loads(line))
+        except json.JSONDecodeError as exc:
+            if tolerant:
+                continue
+            raise ValueError(f"invalid JSONL in {path.name} at line {number}: {exc.msg}") from exc
+    return rows
+
+
+def write_jsonl(path: Path, rows: list[dict[str, Any]]) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(f".{path.name}.{os.getpid()}.{threading.get_ident()}.tmp")
+    tmp.write_text("".join(json.dumps(r, ensure_ascii=False, default=str) + "\n" for r in rows))
+    tmp.replace(path)
+
+
 def write_json(path: Path, data: Any) -> Path:
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_name(f"{path.name}.{os.getpid()}.{threading.get_ident()}.tmp")

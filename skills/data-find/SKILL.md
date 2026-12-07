@@ -29,9 +29,9 @@ fixes them. Shortlist a few by:
 - **answers**: present, or checkable;
 - **health**: downloads, likes or Kaggle usability; not gated.
 
-`dataset_peek` each Hugging Face candidate: its card and license, which config and split, which
+`dataset_peek` each candidate: on Hugging Face (`hf`) its card and license, which config and split, which
 columns hold the prompt and the answer, whether they need reshaping; `query` or `where` to count the
-rows that fit. Nothing fits: rephrase (narrower, the benchmark's name,
+rows that fit. On Kaggle (`kaggle`) its license, description and files (pick one with `file` on import). Nothing fits: rephrase (narrower, the benchmark's name,
 another language) and search again; after a few rounds with nothing, say so and offer to build data
 with the user instead (`data/tasks`).
 

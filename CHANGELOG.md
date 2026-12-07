@@ -6,6 +6,24 @@ says so here.
 
 ## [Unreleased]
 
+### Your personal eval: what your model is judged on, aimed by you, sealed once
+- **One seal for every track.** Each repo has one cutoff date; its work from then on is test in every track
+  (sealed tasks, the session tracks) and is never trained on in any form. Before, the task store, the
+  session tracks and datasets each split on their own, so a session could be test in one track and trained
+  on through another. The cutoff is set once, may move earlier while nothing has been trained, and never
+  after. Training data built from your sessions now leaves out each repo's whole sealed period.
+- **What you care about.** `personal_eval` (replaces `hack_tracks`) shows, aims and builds your eval: focus
+  (what you care about in your words, the repos and folders that count, your rules for how work is done),
+  your own items (each sealed, judged against its reference and your rules), and a report per track
+  (tasks, files, command, custom): sealed items, the interval a score carries, the latest score of each
+  model, and which tracks are trustworthy. `status` and every mining result show it.
+- The session tracks are built under the seal and your focus, as `personal-files` and `personal-command`.
+- **Kaggle**: search takes file type and license filters and keeps Kaggle's relevance order across several
+  queries; `dataset_peek kaggle=` shows license, size, description, tags and files without a key;
+  `coding_data_import kaggle=` imports agent trajectories from a Kaggle file through the generic converter.
+- Cleanups: one rule decides what is never trained on (`HeldBack`), shared JSON/JSONL helpers, one cache
+  for built environments (venvs and node_modules), repo settings read once per change.
+
 ### Step 0 of every recipe: a better prompt before any training
 - New recipe method `prompt`: GEPA rewrites the base model's system prompt from its graded answers on
   training rows (its own train/validation split, never the held-out rows; the metric is the dataset's
