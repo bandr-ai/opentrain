@@ -2,7 +2,10 @@ import { createContext, useCallback, useContext, useEffect, useMemo, useRef, use
 import { api, Board, directory, events, Job, ModelRow, Permission, Plan, Proposal, Question, ServerEvent, Session, Status } from "./api";
 import { useResource } from "./useResource";
 import Sidebar from "./pages/Sidebar";
-import Home from "./pages/Home";
+import ModelsHome from "./pages/ModelsHome";
+import ModelPage from "./pages/ModelPage";
+import TasksPage from "./pages/TasksPage";
+import RecipesPage from "./pages/RecipesPage";
 import ChatView from "./pages/ChatView";
 import { Boundary, Icon, Monkey, money, throttle, Toasts, useMedia } from "./ui";
 import BoardPage, { DropZone } from "./pages/Board";
@@ -18,7 +21,9 @@ import { armAudio, hear, resetSoundWatch } from "./sounds";
 //
 // Like a chat app: chats on the left, each at its own link; Home is where the app opens.
 //
-//   #/            home: start a new chat, go back to one, the project live
+//   #/            home: every model, its climb on its sealed tasks, what waits on you, the chat bar
+//   #/m/<id>      one model: its climb, its trained versions, the chats about it
+//   #/tasks       the sealed tasks each model is scored on · #/recipes ways to make a model better
 //   #/c/<sid>     one chat: its conversation, and beside it what it is doing live and every page it made
 //   #/s/<stage>   one stage page (goal data grade baseline train prove ship)
 //   #/grid/<ds>   every held-out row against every model
@@ -332,7 +337,10 @@ export default function App() {
   else if (route.page === "models") main = <BoardPage stage="ship" />;
   else if (route.page === "jobs") { main = <Jobs id={route.arg} />; selected = "jobs"; }
   else if (route.page === "settings") { main = <Settings />; selected = "settings"; }
-  else main = <Home />;
+  else if (route.page === "m" && route.arg) { main = <ModelPage id={route.arg} />; selected = "home"; }
+  else if (route.page === "tasks") { main = <TasksPage />; selected = "tasks"; }
+  else if (route.page === "recipes") { main = <RecipesPage />; selected = "recipes"; }
+  else main = <ModelsHome />;
 
   return (
     <Ctx.Provider value={state}>
@@ -348,7 +356,7 @@ export default function App() {
           {needs.length > 0 && <a className="needs-t" href={needsHref} title={[
             ...Object.values(plans).filter((p) => p && !p.approved && needsYou.has(p.session_id)).map((p) => `a plan to approve (${sessions.find((x) => x.id === p!.session_id)?.title || "a chat"})`),
             ...open.map((a) => a.decision?.question || a.title),
-          ].join(" · ")}>{needs.length > 1 ? `${needs.length} chats need you` : sid && needs[0] === sid ? "Waiting for you" : "A chat needs you"}</a>}
+          ].join(" · ")}>{needs.length > 1 ? `${needs.length} chats are waiting on you` : sid && needs[0] === sid ? "Waiting on your answer" : "A chat is waiting on you"}</a>}
           {chatSpend && (
             <a className="chat-spend" href={`#/c/${encodeURIComponent(sid!)}`} title={chatSpend.title}>
               {money(chatSpend.usd)} <span className="faint">compute in this chat{chatSpend.running ? `, ${chatSpend.running} running` : ""}</span>
