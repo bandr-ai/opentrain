@@ -93,9 +93,7 @@ export default function ModelPage({ id }: { id: string }) {
           </aside>
         </div>
       </div>
-      <Dock models={models} about={m.id} placeholder={`Ask about ${m.name}, or tell the agent what to try`}
-        suggestions={m.attempts.length ? ["What should I try next?", "Why did the last version do what it did?"]
-          : ["Score the base model on these tasks", "What should I try first?"]} />
+      <Dock models={models} about={m.id} placeholder={`Ask about ${m.name}, or tell the agent what to try`} />
     </div>
   );
 }
