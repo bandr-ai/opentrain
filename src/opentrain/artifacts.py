@@ -334,7 +334,8 @@ def _jsonl(path: Path) -> list[dict[str, Any]]:
 
 
 AGENTS = {"claude-code": "Claude Code", "codex": "Codex", "opencode": "opencode", "gemini-cli": "Gemini CLI",
-          "cursor": "Cursor", "cline": "Cline", "aider": "aider", "pi": "pi", "copilot": "GitHub Copilot"}
+          "cursor": "Cursor", "cline": "Cline", "aider": "aider", "pi": "pi", "copilot": "GitHub Copilot",
+          "grok": "Grok"}
 MOMENTS = {"pushback": "pushback, to review", "interrupted": "stopped by you", "failing_check": "a check kept failing",
            "churn": "same file, again", "tool_errors": "tool errors"}
 

@@ -632,7 +632,7 @@ def cmd_traces(a) -> int:
     found = [r for r in rows if r.get("count")]
     if not found:
         print("No coding-agent logs found on this machine "
-              "(looked for Claude Code, Codex, Cursor, opencode, Gemini CLI, Cline, aider, pi, Copilot).")
+              "(looked for Claude Code, Codex, Cursor, opencode, Gemini CLI, Cline, aider, pi, Copilot, Grok).")
         return 0
     from ..state import state_dir
 

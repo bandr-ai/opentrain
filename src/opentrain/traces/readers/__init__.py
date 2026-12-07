@@ -14,7 +14,7 @@ import os
 from datetime import UTC, datetime
 
 from .. import Trace
-from . import aider, claude_code, cline, codex, copilot, cursor, gemini_cli, opencode, pi
+from . import aider, claude_code, cline, codex, copilot, cursor, gemini_cli, grok, opencode, pi
 from ._util import Source, Unreadable
 
 SOURCES: list[Source] = [
@@ -27,6 +27,7 @@ SOURCES: list[Source] = [
     aider.SOURCE,
     pi.SOURCE,
     copilot.SOURCE,
+    grok.SOURCE,
 ]
 
 
