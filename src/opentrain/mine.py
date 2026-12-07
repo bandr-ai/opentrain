@@ -37,7 +37,7 @@ from .certify import run_controls
 from .judge import JUDGE, is_judged
 from .sessions.from_traces import TEST_COMMAND
 from .tasks import Controls, HeldoutStore, Store, Task, TaskRejected, read_task, task_toml
-from .workspace import reference_patch
+from .workspace import PY_MANIFESTS, reference_patch
 
 
 class MineError(ValueError):
@@ -187,9 +187,14 @@ def _test_extras(repo: str, commit: str, pyproject: str) -> list[str]:
         return []
 
 
+PY_MARKERS = PY_MANIFESTS
+"""Python projects the box builds a venv for when they have none of their own (workspace.prepare_env)."""
+
+
 def _python_for(repo: str, sub: str, files: set[str], commit: str = "HEAD") -> str:
     """How this repo (or its subfolder ``sub``) runs Python: its own venv, else uv (with the extras that
-    hold pytest), else python3."""
+    hold pytest), else the venv the box builds from the project's own manifests (``workspace.prepare_env``),
+    and only with no Python project at all the machine's python3."""
     pre = f"{sub}/" if sub else ""
     if Path(repo, sub, ".venv", "bin", "python").exists():
         return ".venv/bin/python"
@@ -198,6 +203,8 @@ def _python_for(repo: str, sub: str, files: set[str], commit: str = "HEAD") -> s
     if f"{pre}uv.lock" in files:
         extras = _test_extras(repo, commit, f"{pre}pyproject.toml") if f"{pre}pyproject.toml" in files else []
         return "uv run " + "".join(f"--extra {shlex.quote(e)} " for e in extras) + "python"
+    if any(f"{pre}{m}" in files for m in PY_MARKERS):
+        return ".venv/bin/python"
     return "python3"
 
 
@@ -212,11 +219,29 @@ def _project_dir(test_file: str, files: set[str], markers: tuple[str, ...], repo
     return ""
 
 
-def infer_command(repo: str, commit: str, test_files: tuple[str, ...] = ()) -> str | None:
+def infer_command(repo: str, commit: str, test_files: tuple[str, ...] = (), state: Path | None = None) -> str | None:
     """A test command for a commit or session that never ran one, by the repo's own conventions: run from
-    the project folder that holds the tests (``cd api && ...`` in a monorepo), with the repo's own venv or
-    uv when it has one, and aimed at the changed test files when there are any."""
+    the project folder that holds the tests (``cd api && ...`` in a monorepo), with the runner the person's
+    own sessions used in that folder (:mod:`opentrain.repo_env`), else the repo's own venv or uv, and aimed
+    at the changed test files when there are any."""
+    from . import repo_env
+
+    override = repo_env.command_override(state, repo)
+    if override:
+        return override
     files = set(_git(repo, "ls-tree", "-r", "--name-only", commit).splitlines())
+
+    def py(sub: str) -> str:
+        """Who decides how Python tests run, strongest first: the agent's setting; the repo's own venv or
+        uv project (exact for this machine); the runner the person's sessions used; the box's venv."""
+        chosen = repo_env.runner(state, repo, sub, "python", source="agent")
+        if chosen:
+            return chosen
+        own = _python_for(repo, sub, files, commit)
+        if own.startswith("uv run") or Path(repo, sub, own).exists():
+            return f"{own} -m pytest"
+        return repo_env.runner(state, repo, sub, "python") or f"{own} -m pytest"
+
     tests = [f for f in files if TEST_FILE.search(f)]
     exts = Counter(Path(f).suffix for f in (list(test_files) or tests))
     py_markers = ("pyproject.toml", "setup.py", "setup.cfg", "pytest.ini", "uv.lock", "requirements.txt")
@@ -234,15 +259,22 @@ def infer_command(repo: str, commit: str, test_files: tuple[str, ...] = ()) -> s
             parts = []
             for sub, fs in sorted(groups.items()):
                 rel = " ".join(shlex.quote(os.path.relpath(f, sub or ".")) for f in fs)
-                parts.append(wrap(sub, f"{_python_for(repo, sub, files, commit)} -m pytest -q {rel}"))
+                parts.append(wrap(sub, f"{py(sub)} -q {rel}"))
             return parts[0] if len(parts) == 1 else " && ".join(f"( {p} )" for p in parts)
         subs = Counter(_project_dir(f, files, py_markers, repo) for f in tests)
         sub = subs.most_common(1)[0][0] if subs else ""
-        return wrap(sub, f"{_python_for(repo, sub, files, commit)} -m pytest -q")
+        return wrap(sub, f"{py(sub)} -q")
     js = [f for f in (list(test_files) or tests) if re.search(r"\.(c|m)?[jt]sx?$", f)]
     if js:
         sub = Counter(_project_dir(f, files, ("package.json",), repo) for f in js).most_common(1)[0][0]
         pkg_path = f"{sub}/package.json" if sub else "package.json"
+        js_runner = repo_env.runner(state, repo, sub, "js")
+        if js_runner:
+            rel = [os.path.relpath(f, sub or ".") for f in test_files if re.search(r"\.(c|m)?[jt]sx?$", f)]
+            sel = " ".join(shlex.quote(f) for f in rel)
+            if not sel:
+                return wrap(sub, js_runner)
+            return wrap(sub, f"{js_runner} -- {sel}" if re.search(r"\btest$", js_runner) else f"{js_runner} {sel}")
         if pkg_path in files:
             pkg = json.loads(_git(repo, "show", f"{commit}:{pkg_path}") or "{}")
             if (pkg.get("scripts") or {}).get("test"):
@@ -254,9 +286,9 @@ def infer_command(repo: str, commit: str, test_files: tuple[str, ...] = ()) -> s
     if "go.mod" in files:
         return "go test ./..."
     if "Cargo.toml" in files:
-        return "cargo test"
+        return repo_env.runner(state, repo, "", "rust") or "cargo test"
     if exts[".py"]:
-        return f"{_python_for(repo, '', files, commit)} -m pytest -q"
+        return f"{py('')} -q"
     return None
 
 
@@ -303,16 +335,20 @@ def _bases(v: YieldVerdict) -> list[str]:
     return list(dict.fromkeys(b for b in bases if b))
 
 
-def _command(v: YieldVerdict, test_files: tuple[str, ...]) -> tuple[str, str]:
+def _command(v: YieldVerdict, test_files: tuple[str, ...], state: Path | None = None) -> tuple[str, str]:
     """(command, where it came from): the last passing run, else the last run, else inferred."""
     runs = sorted(v.session.test_runs, key=lambda r: r.at)
     for r in [x for x in runs if x.outcome == "pass"][::-1] + runs[::-1]:
         cmd = normalize_command(r.command, r.cwd or v.session.cwd, _bases(v))
         if cmd:
             return cmd, "session" if r.outcome == "pass" else f"session ({r.outcome} run)"
-    cmd = infer_command(v.repo.root or "", v.repo.base_commit or "", test_files)
+    cmd = infer_command(v.repo.root or "", v.repo.base_commit or "", test_files, state)
     if cmd is None:
         raise MineError("no test command", "the session ran none and none can be inferred from the repo")
+    from . import repo_env
+
+    if repo_env.command_override(state, v.repo.root or ""):
+        return cmd, "set for the repo"
     return cmd, "inferred"
 
 
@@ -425,7 +461,7 @@ def answer_size(repo: str, base: str, ref: str, test_files: tuple[str, ...]) -> 
 
 
 def mine(verdict: YieldVerdict, out_dir: Path, test_command: str | None = None, *,
-         checks: list[str] | None = None) -> Path:
+         checks: list[str] | None = None, state: Path | None = None) -> Path:
     """Build the task folder for one judged session under ``out_dir``; return the folder.
 
     Raises :class:`MineError` when the session cannot become a task. ``test_command`` overrides
@@ -445,7 +481,7 @@ def mine(verdict: YieldVerdict, out_dir: Path, test_command: str | None = None, 
     if test_command and is_judged(test_command):
         command, source = test_command, "judge"
     else:
-        command, source = (test_command, "narrowed") if test_command else _command(verdict, test_files)
+        command, source = (test_command, "narrowed") if test_command else _command(verdict, test_files, state)
     from .data.interfaces import required_interfaces
 
     task = Task(
@@ -511,11 +547,22 @@ def _patch(folder: Path) -> str:
 def _rejection(c: Controls) -> tuple[str, str]:
     if c.detail.startswith("environment"):
         return "environment", c.detail
+    if c.detail.startswith("patch"):
+        return "reference patch does not apply", c.detail
     if not c.reference:
         return "controls failed: reference fails", c.detail
     if c.noop:
         return "controls failed: noop passes", c.detail
     return "controls failed: wrong passes", c.detail
+
+
+def _evidence(c: Controls, runs: dict[str, Any]) -> str:
+    """The end of the output of the run that decided the rejection: the reference when it failed, else
+    the control that passed when it should not have. Rejected tasks are never stored, so this is the only
+    place the real cause survives (a missing module, a wrong command, an assertion)."""
+    key = "reference" if not c.reference else "noop" if c.noop is not False else "wrong"
+    o = runs.get(key)
+    return f"[{key}] {o.tail}" if o is not None and getattr(o, "tail", "") else ""
 
 
 def mine_one(v: YieldVerdict, state: Path, timeout: float = 900, *, judged: bool = False,
@@ -532,8 +579,9 @@ def mine_one(v: YieldVerdict, state: Path, timeout: float = 900, *, judged: bool
             if existing.source_session == sid:
                 return {"outcome": "kept", "task_id": existing.task_id, "reason": "session already mined"}
     with tempfile.TemporaryDirectory(prefix="ot-mine-") as tmp:
-        folder = mine(v, Path(tmp), JUDGE if judged else None, checks=checks)
+        folder = mine(v, Path(tmp), JUDGE if judged else None, checks=checks, state=state)
         task = read_task(folder)
+        command = task.test_command
         controls, runs = run_controls(task, _patch(folder), timeout)
         narrowed_from = None
         noop_passed = controls.reference and runs.get("noop") and runs["noop"].kind == "pass"
@@ -543,11 +591,12 @@ def mine_one(v: YieldVerdict, state: Path, timeout: float = 900, *, judged: bool
         if (noop_passed or ref_failed) and not judged:
             narrowed = narrow_command(task.test_command, task.test_files)
             if narrowed and narrowed != task.test_command:
-                folder = mine(v, Path(tmp), test_command=narrowed)
+                folder = mine(v, Path(tmp), test_command=narrowed, state=state)
                 meta = json.loads((folder / "meta.json").read_text())
                 meta["narrowed_from"] = narrowed_from = task.test_command
                 (folder / "meta.json").write_text(json.dumps(meta, indent=2))
-                controls = run_controls(read_task(folder), _patch(folder), timeout)[0]
+                controls, runs = run_controls(read_task(folder), _patch(folder), timeout)
+                command = narrowed
         row: dict[str, Any] = {"task_id": tid, "controls": controls.detail, "seconds": controls.seconds}
         if narrowed_from:
             row["narrowed_from"] = narrowed_from
@@ -555,7 +604,8 @@ def mine_one(v: YieldVerdict, state: Path, timeout: float = 900, *, judged: bool
             Store(state).add(folder, controls)
         except TaskRejected:
             reason, detail = _rejection(controls)
-            return {**row, "outcome": "rejected", "reason": reason, "detail": detail}
+            return {**row, "outcome": "rejected", "reason": reason, "detail": detail, "command": command,
+                    "output": _evidence(controls, runs)}
         return {**row, "outcome": "accepted", "reason": "controls passed"}
 
 
@@ -568,7 +618,7 @@ def mine_all(verdicts: list[YieldVerdict], state: Path, include_repairable: bool
     """
     rows: list[dict[str, Any]] = []
     for v in verdicts:
-        base = {"session_id": v.session.session_id}
+        base = {"session_id": v.session.session_id, **({"repo": v.repo.root} if v.repo.root else {})}
         if not (v.verified or (include_repairable and v.repairable)):
             rows.append({**base, "outcome": "skipped", "reason": v.skip, "detail": v.detail})
             continue
@@ -589,3 +639,68 @@ def mine_all(verdicts: list[YieldVerdict], state: Path, include_repairable: bool
         "reasons": dict(Counter(r["reason"] for r in rows if r["outcome"] in ("rejected", "skipped")).most_common()),
         "rows": rows,
     }
+
+
+REJECTIONS = "mining/rejections.jsonl"
+"""Every rejected session or commit, with its command and the end of its output, one JSON row each."""
+SETTLED = frozenset({"patch empty", "too big for a short task", "controls failed: noop passes",
+                     "controls failed: wrong passes"})
+"""Rejections that a better environment cannot change: a commit rejected for one of these is not tried
+again (``retry`` tries it anyway). Environment and reference failures are always tried again."""
+
+
+def record_rejections(state: Path, rows: list[dict[str, Any]], source: str) -> Path:
+    """Append this run's rejections to ``<state>/mining/rejections.jsonl`` and return its path."""
+    from datetime import UTC, datetime
+
+    path = Path(state) / REJECTIONS
+    path.parent.mkdir(parents=True, exist_ok=True)
+    now = datetime.now(UTC).isoformat(timespec="seconds")
+    with path.open("a") as f:
+        for r in rows:
+            if r.get("outcome") == "rejected":
+                f.write(json.dumps({"at": now, "source": source, **r}) + "\n")
+    return path
+
+
+def rejections(state: Path) -> list[dict[str, Any]]:
+    path = Path(state) / REJECTIONS
+    if not path.exists():
+        return []
+    out = []
+    for line in path.read_text().splitlines():
+        try:
+            out.append(json.loads(line))
+        except ValueError:
+            continue
+    return out
+
+
+def settled_commits(state: Path) -> set[str]:
+    """Commits (first 12 characters) whose latest rejection was one an environment fix cannot change."""
+    latest: dict[str, str] = {}
+    for r in rejections(state):
+        if r.get("commit"):
+            latest[r["commit"][:12]] = r.get("reason", "")
+    return {c for c, why in latest.items() if why in SETTLED}
+
+
+def report(rows: list[dict[str, Any]], samples: int = 2, tail: int = 600) -> dict[str, Any]:
+    """Rejections grouped by repo and reason, each reason with a few examples and the end of their output:
+    what the agent reads to decide what to fix first (a missing tool, a wrong command, a flaky test)."""
+    groups: dict[str, dict[str, list[dict[str, Any]]]] = {}
+    for r in rows:
+        if r.get("outcome") != "rejected":
+            continue
+        repo = Path(r.get("repo") or "sessions").name
+        groups.setdefault(repo, {}).setdefault(r.get("reason", "?"), []).append(r)
+    out: dict[str, Any] = {}
+    for repo, reasons in groups.items():
+        out[repo] = {}
+        for why, rs in sorted(reasons.items(), key=lambda kv: -len(kv[1])):
+            out[repo][why] = {"count": len(rs), "examples": [
+                {k: v for k, v in {"commit": x.get("commit"), "session_id": x.get("session_id"),
+                                   "command": x.get("command"), "detail": (x.get("detail") or "")[:200],
+                                   "output": (x.get("output") or "")[-tail:]}.items() if v}
+                for x in rs[:samples]]}
+    return out

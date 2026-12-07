@@ -6,6 +6,27 @@ says so here.
 
 ## [Unreleased]
 
+### More sealed tasks from your history, and every rejection says why
+- A test run that could not start is no longer counted as "the reference fails": `python -m pytest` with
+  no pytest (`No module named pytest`), uv's `Failed to spawn`, npm's missing script, unrecognised
+  pytest arguments and missing pytest plugins are environment failures. A patch that does not apply has
+  its own reason.
+- Every rejection keeps the command that ran and the end of its output, in the mining result (grouped by
+  repo and reason) and in `mining/rejections.jsonl` in the project's state.
+- Commits use the test runner your own sessions used in that repo or folder (`uv run pytest`,
+  `pnpm vitest run`), learned from your agents' logs. A Python project with no venv of its own gets one
+  built once from its declared dependencies (cached), instead of the machine's bare `python3`.
+- New `repo_env` tool: a repo's test runners and its open environment rejections with their output; the
+  agent can set the runner or a whole test command after fixing the repo's environment.
+- Mining reaches older history: commits already made into tasks, or rejected for a reason no
+  environment fix can change, no longer use up the per-repo `limit` (now 200). Short tasks may change up
+  to 150 lines in 5 files. More test file names are recognised (`tests.py`, `*_test.rs`, `*.test.mjs`,
+  `*Tests.swift`, `*Spec.scala`, ...).
+- `status` and every mining result report the personal eval's health: sealed tasks per repo and source,
+  the 95% interval a score on them carries, and how far it is from the 50 a trustworthy result needs.
+- `tasks_prove` no longer fails without Docker: `where=auto` (the default) proves in a fresh local box when
+  Docker is missing. `tasks_generate` on a repo with no commits says so instead of crashing.
+
 ### Your data lives in ~/.opentrain, one project per repository
 - **State format change.** Chats, jobs, sealed tasks, traces and models move from `<folder>/.opentrain/`
   to `~/.opentrain/projects/<repo>-<hash>/` (`OPENTRAIN_HOME` moves it). Every worktree of a repository
