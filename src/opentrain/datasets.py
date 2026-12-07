@@ -239,7 +239,8 @@ def _get_json(url: str, timeout: float = 30) -> Any:
     site = "Hugging Face" if hf else "Kaggle"
     try:
         with urllib.request.urlopen(urllib.request.Request(url, headers=headers), timeout=timeout) as r:  # noqa: S310
-            return json.loads(r.read().decode())
+            body = r.read().decode()
+            return body if url.endswith(".md") else json.loads(body)
     except urllib.error.HTTPError as exc:
         if exc.code in (401, 403, 404) and hf:
             hint = ("connect Hugging Face (/connect huggingface) and accept the dataset's terms on its page"
@@ -279,34 +280,199 @@ def read_hf(dataset: str, *, split: str | None = None, config: str | None = None
 
 
 HF_API = "https://huggingface.co/api"
+SEARCH_TIMEOUT = 10.0  # seconds per request; the whole search waits at most twice that
+_STOP = {"a", "an", "and", "the", "of", "for", "to", "in", "on", "with", "by", "or", "from", "at", "as", "is",
+         "are", "be", "dataset", "datasets", "data", "set", "my", "our", "that", "this", "which", "into", "about"}
+_FILTERS = (("task", "task_categories"), ("license", "license"), ("language", "language"),
+            ("size", "size_categories"))
 
 
 def _tag(tags: list[str], prefix: str) -> list[str]:
     return [t.split(":", 1)[1] for t in tags if t.startswith(prefix + ":")]
 
 
-def search_hf(query: str, limit: int = 8, fetch=_get_json) -> list[dict[str, Any]]:
-    """Public Hugging Face datasets matching ``query``, most downloaded first."""
+def _stem(w: str) -> str:
+    """A word cut to a rough stem: replies, reply -> reply; answering, answers -> answe; coding, code -> cod."""
+    w = re.sub(r"ies$", "y", w)
+    w = re.sub(r"(ing|ed|es|s|e)$", "", w) if len(w) > 3 else w
+    return w[:5]
+
+
+def _terms(query: str) -> list[str]:
+    """The words of a query that carry meaning, as stems."""
+    words = [w for w in re.findall(r"[a-z0-9]+", query.lower()) if w not in _STOP and len(w) > 1]
+    return list(dict.fromkeys(_stem(w) for w in words))
+
+
+def _stems(text: str) -> set[str]:
+    return {_stem(w) for w in re.findall(r"[a-z0-9]+", re.sub(r"([a-z])([A-Z])", r"\1 \2", text or "").lower())}
+
+
+def _parallel(calls: dict[str, str], fetch, timeout: float) -> tuple[dict[str, Any], dict[str, str]]:
+    """GET every url at once; what answered, and why each other one did not (a slow one is given up on)."""
+    from concurrent.futures import ThreadPoolExecutor, wait
+
+    if not calls:
+        return {}, {}
+    pool = ThreadPoolExecutor(max_workers=min(8, len(calls)))
+    futs = {pool.submit(fetch, url): name for name, url in calls.items()}
+    done, late = wait(futs, timeout=timeout)
+    pool.shutdown(wait=False, cancel_futures=True)
+    got, errors = {}, {}
+    for f in done:
+        try:
+            got[futs[f]] = f.result()
+        except Exception as exc:  # noqa: BLE001 - one source failing must not hide the others
+            errors[futs[f]] = str(exc) or type(exc).__name__
+    for f in late:
+        errors[futs[f]] = f"no answer within {timeout:g}s"
+    return got, errors
+
+
+def _hf_card(d: dict[str, Any]) -> dict[str, Any]:
+    """One dataset of the Hub's listing (or full-text hit) as a search result."""
+    tags = d.get("tags") or []
+    if isinstance(tags, str):  # full-text hits carry tags as one comma-separated string
+        tags = [t.strip() for t in tags.split(",") if t.strip()]
+    card = d.get("cardData") if isinstance(d.get("cardData"), dict) else {}
+    lic = (_tag(tags, "license") or [""])[0] or (card.get("license") if isinstance(card.get("license"), str) else "")
+    gated = d.get("gated")
+    return {"source": "hf", "id": d.get("id") or d.get("name"), "downloads": d.get("downloads"),
+            "downloads_all_time": d.get("downloadsAllTime"), "likes": d.get("likes", 0),
+            "gated": gated if isinstance(gated, str) else bool(gated),
+            "license": lic or "none declared", "size": (_tag(tags, "size_categories") or [""])[0],
+            "tasks": _tag(tags, "task_categories")[:4], "languages": _tag(tags, "language")[:4],
+            "modified": (d.get("lastModified") or "")[:10], "_tags": tags,
+            "about": " ".join((d.get("description") or "").split())[:300]}
+
+
+def _snippet(hit: dict[str, Any]) -> str:
+    parts = ((hit.get("formatted") or {}).get("fileContent") or [])
+    return " ".join("".join(p.get("text", "") for p in parts if isinstance(p, dict)).split())[:300]
+
+
+def _passes(r: dict[str, Any], want: list[str], author: str | None) -> bool:
+    return all(t in r["_tags"] for t in want) and (not author or str(r["id"]).startswith(author + "/"))
+
+
+def _relevance(r: dict[str, Any], terms: list[str]) -> float:
+    """How much of the query a dataset speaks to: the share of its words found in the id, tags or card, and
+    a little more for those in the name itself."""
+    if not terms:
+        return 0.0
+    in_id = _stems(str(r["id"]).split("/")[-1])
+    anywhere = in_id | _stems(str(r["id"])) | _stems(" ".join(r["_tags"])) | _stems(r.get("about") or "")
+    cover = sum(t in anywhere for t in terms) / len(terms)
+    cover_id = sum(t in in_id for t in terms) / len(terms)
+    return round(0.75 * cover + 0.25 * cover_id, 3)
+
+
+def _usage(r: dict[str, Any]) -> float:
+    import math
+
+    return math.log10((r.get("downloads") or 0) + 1) + math.log10((r.get("likes") or 0) + 1)
+
+
+def search_hf(query: str | list[str], limit: int = 8, fetch=None, *, task: str | None = None,
+              license: str | None = None, language: str | None = None, size: str | None = None,
+              author: str | None = None, errors: list[str] | None = None) -> list[dict[str, Any]]:
+    """Public Hugging Face datasets for one or more queries: the Hub's full-text search over dataset cards
+    merged with its id search (the whole query and its word pairs), filtered by task, license, language,
+    size and author, the best candidates looked up for downloads, license and card text, then ranked by
+    relevance first (in quarter steps) and usage (downloads, likes) within it. Bounded: at most four
+    queries, a few requests each, all at once with a timeout; a source that fails is named in ``errors``
+    and the rest still answers."""
+    fetch = fetch or (lambda url: _get_json(url, timeout=SEARCH_TIMEOUT))
     q = urllib.parse.quote
-    found = fetch(f"{HF_API}/datasets?search={q(query)}&sort=downloads&direction=-1&limit={int(limit) * 2}")
+    queries = [x.strip() for x in ([query] if isinstance(query, str) else list(query or [])) if x and x.strip()][:4]
+    if not queries:
+        raise DatasetError("give a query")
+    limit = max(1, min(int(limit), 20))
+    want = [f"{tag}:{v}" for key, tag in _FILTERS for v in [{"task": task, "license": license, "language": language,
+                                                               "size": size}[key]] if v]
+    filt = "".join(f"&filter={q(t)}" for t in want) + (f"&author={q(author)}" if author else "")
+    expand = "".join(f"&expand[]={k}" for k in ("downloads", "downloadsAllTime", "likes", "gated", "tags",
+                                                 "description", "lastModified", "cardData"))
+    calls: dict[str, str] = {}
+    for i, text in enumerate(queries):
+        calls[f"fulltext:{i}"] = f"{HF_API}/search/full-text?q={q(text)}&type=dataset&limit=30&skip=0"
+        words = [w for w in re.findall(r"[A-Za-z0-9]+", text) if w.lower() not in _STOP]
+        pairs = [" ".join(words[j:j + 2]) for j in range(len(words) - 1)][:2]
+        phrases = [text, *pairs, *sorted(words, key=len, reverse=True)[:1 if len(words) > 1 else 0]]
+        for j, p in enumerate(dict.fromkeys(phrases)):
+            calls[f"id:{i}:{j}"] = (f"{HF_API}/datasets?search={q(p)}&sort=downloads&direction=-1&limit=20"
+                                    f"{filt}{expand}")
+    got, failed = _parallel(calls, fetch, SEARCH_TIMEOUT * 1.5)
+    found: dict[str, dict[str, Any]] = {}
+    terms_of = [_terms(t) for t in queries]
+    for name, res in got.items():
+        i = int(name.split(":")[1])
+        if name.startswith("fulltext"):
+            items = res.get("hits") if isinstance(res, dict) else None
+        else:
+            items = res if isinstance(res, list) else None
+        for d in items or []:
+            if not isinstance(d, dict) or d.get("private") or d.get("isPrivate") or d.get("disabled"):
+                continue
+            r = _hf_card(d)
+            if not r["id"] or not _passes(r, want, author):
+                continue
+            have = found.setdefault(r["id"], r)
+            if have is not r:  # the listing knows more than a full-text hit: keep what each one has
+                for k, v in r.items():
+                    if v not in (None, "", [], "none declared") and have.get(k) in (None, "", [], "none declared"):
+                        have[k] = v
+            if name.startswith("fulltext"):
+                have["_fulltext"] = True
+                have["about"] = have["about"] or _snippet(d)
+            have.setdefault("_queries", set()).add(i)
+    # relevance first, in quarter steps (0.8 and 0.9 are equally relevant), then how much the dataset is used
+    rank = lambda r: (max(int(_relevance(r, terms_of[i]) * 4 + 0.5) / 4 for i in r["_queries"]), _usage(r))  # noqa: E731
+    # look up the most promising ones the full-text search alone found (it knows no downloads or license)
+    todo = [r for r in sorted(found.values(), key=rank, reverse=True) if r["downloads"] is None][: limit + 4]
+    more, late = _parallel({r["id"]: f"{HF_API}/datasets/{r['id']}?{expand[1:]}" for r in todo}, fetch,
+                           SEARCH_TIMEOUT * 1.5)
+    for rid, d in more.items():
+        if isinstance(d, dict):
+            fresh = _hf_card({**d, "id": rid})
+            for k, v in fresh.items():
+                if v not in (None, "", []) and not (k == "license" and v == "none declared"):
+                    found[rid][k] = v
+            found[rid]["about"] = fresh["about"] or found[rid]["about"]
+            if not _passes(found[rid], want, author):
+                del found[rid]
+    failed.update({f"details:{k}": v for k, v in late.items()})
     out = []
-    for d in found or []:
-        if d.get("private") or d.get("disabled"):
-            continue
-        tags = d.get("tags") or []
-        out.append({"source": "hf", "id": d["id"], "downloads": d.get("downloads", 0), "likes": d.get("likes", 0),
-                    "gated": bool(d.get("gated")), "size": (_tag(tags, "size_categories") or [""])[0],
-                    "license": (_tag(tags, "license") or [""])[0], "tasks": _tag(tags, "task_categories")[:4],
-                    "languages": _tag(tags, "language")[:4],
-                    "about": " ".join((d.get("description") or "").split())[:240]})
-    return out[: int(limit)]
+    for r in sorted(found.values(), key=rank, reverse=True)[:limit]:
+        rel = max(_relevance(r, terms_of[i]) for i in r["_queries"])
+        r["relevance"] = int(rel * 4 + 0.5) / 4
+        r["matched"] = [queries[i] for i in sorted(r["_queries"])] if len(queries) > 1 else None
+        r["found_by"] = "card text" if r.get("_fulltext") else "name"
+        out.append({k: v for k, v in r.items() if not k.startswith("_") and v is not None})
+    if failed:
+        msg = [f"{k}: {v}" for k, v in sorted(failed.items())]
+        if errors is not None:
+            errors.extend(msg)
+        if not got:
+            raise DatasetError("Hugging Face search failed: " + "; ".join(msg[:3]))
+    return out
 
 
-def search_kaggle(query: str, limit: int = 8, fetch=_get_json) -> list[dict[str, Any]]:
-    """Public Kaggle datasets matching ``query``, most voted first (no key needed to search)."""
-    found = fetch(f"{KAGGLE}/datasets/list?search={urllib.parse.quote(query)}&sortBy=votes")
+def search_kaggle(query: str | list[str], limit: int = 8, fetch=None) -> list[dict[str, Any]]:
+    """Public Kaggle datasets matching one or more queries, most voted first (no key needed to search)."""
+    fetch = fetch or (lambda url: _get_json(url, timeout=SEARCH_TIMEOUT))
+    queries = [x for x in ([query] if isinstance(query, str) else list(query or [])) if x and x.strip()][:4]
+    got, failed = _parallel({x: f"{KAGGLE}/datasets/list?search={urllib.parse.quote(x)}&sortBy=votes"
+                             for x in queries}, fetch, SEARCH_TIMEOUT * 1.5)
+    if failed and not got:
+        raise DatasetError("Kaggle search failed: " + "; ".join(failed.values()))
+    merged: dict[str, dict[str, Any]] = {}
+    for x in queries:
+        for d in got.get(x) or []:
+            merged.setdefault(d.get("ref"), d)
+    found = sorted(merged.values(), key=lambda d: -(d.get("voteCount") or 0)) if len(queries) > 1 else list(merged.values())
     out = []
-    for d in (found or [])[: int(limit)]:
+    for d in found[: int(limit)]:
         out.append({"source": "kaggle", "id": d.get("ref"), "title": d.get("title") or d.get("titleNullable"),
                     "downloads": d.get("downloadCount", 0), "votes": d.get("voteCount", 0),
                     "bytes": d.get("totalBytes") or d.get("totalBytesNullable"),
@@ -328,21 +494,112 @@ def _dtype(feature: Any) -> str:
     return str(feature)
 
 
-def peek_hf(dataset: str, fetch=_get_json) -> dict[str, Any]:
-    """Before importing: configs and splits with row counts, the columns, and three example rows."""
+def card_excerpt(text: Any, n: int = 1500) -> str:
+    """The start of a dataset card (its README) without the YAML frontmatter, HTML or blank runs."""
+    if not isinstance(text, str):
+        return ""
+    body = re.sub(r"\A\s*---\n.*?\n---\s*\n", "", text, flags=re.DOTALL)
+    body = re.sub(r"<[^>]+>", "", body)
+    body = re.sub(r"\n\s*\n+", "\n\n", body).strip()
+    return body[:n] + ("…" if len(body) > n else "")
+
+
+def _cells(row: dict[str, Any], n: int = 400) -> dict[str, Any]:
+    return {k: (v if isinstance(v, (int, float, bool)) or v is None else str(v)[:n]) for k, v in row.items()}
+
+
+def _stats(res: Any, max_columns: int = 12) -> dict[str, Any]:
+    """The viewer's statistics, cut to what helps choose a filter: small categorical columns with their most
+    common values, booleans, and the range of small numbers."""
+    out: dict[str, Any] = {}
+    for c in (res or {}).get("statistics") or []:
+        st, kind = c.get("column_statistics") or {}, c.get("column_type")
+        if kind in ("string_label", "class_label", "bool") and (st.get("n_unique") or 99) <= 40:
+            freq = sorted((st.get("frequencies") or {}).items(), key=lambda kv: -kv[1])
+            out[c["column_name"]] = {"values": dict(freq[:8]), **({"more": len(freq) - 8} if len(freq) > 8 else {}),
+                                     **({"missing": st["nan_count"]} if st.get("nan_count") else {})}
+        elif kind in ("int", "float") and st.get("max") is not None:
+            out[c["column_name"]] = {k: st.get(k) for k in ("min", "max", "mean") if st.get(k) is not None}
+        if len(out) >= max_columns:
+            break
+    return out
+
+
+def peek_hf(dataset: str, fetch=_get_json, *, config: str | None = None, split: str | None = None,
+            query: str | None = None, where: str | None = None, stats: bool = True) -> dict[str, Any]:
+    """Before importing: license and the start of the card, configs and splits with row counts and columns,
+    whether the viewer can search and filter rows, and three example rows. ``query`` searches the rows'
+    text, ``where`` filters them (SQL-like: ``"resolved"=1 AND "lang"='en'``); each gives the count that
+    match and a few of them. ``stats`` adds the common values of small categorical columns. Every part
+    but the schema is optional: one that fails says so and the rest still shows."""
     q = urllib.parse.quote
-    info = (fetch(f"{HF_ROWS}/info?dataset={q(dataset)}") or {}).get("dataset_info") or {}
+    dataset = dataset.strip().strip("/")
+    d = q(dataset)
+    meta, failed = _parallel({
+        "info": f"{HF_ROWS}/info?dataset={d}", "valid": f"{HF_ROWS}/is-valid?dataset={d}",
+        "size": f"{HF_ROWS}/size?dataset={d}",
+        "hub": f"{HF_API}/datasets/{dataset}?expand[]=cardData&expand[]=gated&expand[]=downloads&expand[]=likes"
+               f"&expand[]=tags&expand[]=lastModified",
+        "card": f"https://huggingface.co/datasets/{dataset}/raw/main/README.md"}, fetch, 30)
+    info = (meta.get("info") or {}).get("dataset_info") or {}
     if not info:
-        raise DatasetError(f"Hugging Face shows nothing for {dataset!r} (private, gated or not converted)")
-    configs = {name: {"splits": {k: v.get("num_examples") for k, v in (c.get("splits") or {}).items()},
+        why = failed.get("info") or "private, gated or not converted"
+        raise DatasetError(f"Hugging Face shows nothing for {dataset!r} ({why})")
+    sizes = {(s.get("config"), s.get("split")): s.get("num_rows")
+             for s in ((meta.get("size") or {}).get("size") or {}).get("splits") or []}
+    configs = {name: {"splits": {k: sizes.get((name, k), v.get("num_examples")) for k, v in (c.get("splits") or {}).items()},
                       "columns": {k: _dtype(v) for k, v in (c.get("features") or {}).items()}}
                for name, c in list(info.items())[:8]}
-    first = next(iter(configs))
-    split = "train" if "train" in configs[first]["splits"] else next(iter(configs[first]["splits"]), "train")
-    rows = fetch(f"{HF_ROWS}/first-rows?dataset={q(dataset)}&config={q(first)}&split={q(split)}") or {}
-    sample = [{k: (str(v)[:400] if not isinstance(v, (int, float, bool)) else v) for k, v in r["row"].items()}
-              for r in (rows.get("rows") or [])[:3]]
-    return {"dataset": dataset, "configs": configs, "sample": {"config": first, "split": split, "rows": sample}}
+    if len(info) > 8:
+        configs["…"] = {"more_configs": len(info) - 8}
+    first = config if config in info else next(iter(info))
+    splits = configs.get(first, {}).get("splits") or {}
+    split = split if split in splits else ("train" if "train" in splits else next(iter(splits), "train"))
+    valid = meta.get("valid") or {}
+    hub = meta.get("hub") or {}
+    tags = hub.get("tags") or []
+    card = hub.get("cardData") if isinstance(hub.get("cardData"), dict) else {}
+    lic = (_tag(tags, "license") or [None])[0] or card.get("license") or (info[first].get("license") or None)
+    out: dict[str, Any] = {
+        "dataset": dataset, "license": lic or "none declared (ask the owner before training on it)",
+        "gated": hub.get("gated") or False, "downloads": hub.get("downloads"), "likes": hub.get("likes"),
+        "modified": (hub.get("lastModified") or "")[:10],
+        "viewer": {k: bool(valid.get(k)) for k in ("preview", "search", "filter", "statistics")} if valid else None,
+        "configs": configs, "card": card_excerpt(meta.get("card"))}
+    base = f"dataset={d}&config={q(first)}&split={q(split)}"
+    calls = {"rows": f"{HF_ROWS}/first-rows?{base}"}
+    if query:
+        calls["search"] = f"{HF_ROWS}/search?{base}&query={q(query)}&offset=0&length=3"
+    if where:
+        calls["filter"] = f"{HF_ROWS}/filter?{base}&where={q(where)}&offset=0&length=3"
+    if stats and valid.get("statistics"):
+        calls["stats"] = f"{HF_ROWS}/statistics?{base}"
+    # searching or filtering a large dataset can take the viewer a minute (it reads whole rows)
+    slow = (lambda url: _get_json(url, timeout=90)) if fetch is _get_json else fetch
+    rows, late = _parallel(calls, slow, 95)
+    failed.update(late)
+    sample = [_cells(r["row"]) for r in ((rows.get("rows") or {}).get("rows") or [])[:3]]
+    if not sample and "rows" in late:  # some datasets have no preview; the rows endpoint may still read them
+        try:
+            page = fetch(f"{HF_ROWS}/rows?{base}&offset=0&length=3")
+            sample = [_cells(r["row"]) for r in (page.get("rows") or [])[:3]]
+            failed.pop("rows", None)
+        except DatasetError as exc:
+            failed["rows"] = str(exc)
+    out["sample"] = {"config": first, "split": split, "rows": sample}
+    for key in ("search", "filter"):
+        if key in rows:
+            res = rows[key] or {}
+            out[key] = {("query" if key == "search" else "where"): query if key == "search" else where,
+                        "matching_rows": res.get("num_rows_total"),
+                        "rows": [_cells(r["row"], 200) for r in (res.get("rows") or [])[:3]]}
+            if res.get("error"):
+                out[key]["error"] = str(res["error"])[:200]
+    if "stats" in rows:
+        out["columns_summary"] = _stats(rows["stats"])
+    if failed:
+        out["unavailable"] = {k: v[:200] for k, v in failed.items()}
+    return out
 
 
 KAGGLE = "https://www.kaggle.com/api/v1"

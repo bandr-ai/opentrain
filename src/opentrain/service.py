@@ -295,6 +295,16 @@ class RunService:
         kept = m.get("sources") or {}
         out["from_teacher"], out["from_traces"] = kept.get("attempts", 0), kept.get("traces", 0)
         out["from_public"] = kept.get("public", 0)
+        total = sum(kept.values())
+        if total:  # what share of the file each source is: say it in the data card
+            out["shares"] = {k: round(v / total, 3) for k, v in kept.items() if v}
+        if public_examples(self.state) and traces != "none":
+            from .core.tools.coding import public_sources
+
+            out["public_sources"] = public_sources(self.state)
+            if not public:
+                out["public_note"] = ("public trajectories are imported but not in this build: the recipe's mix "
+                                      "gives public no weight (set mix.public to include them)")
         if dropped:
             out["traces_left_out"] = dropped
         return out
