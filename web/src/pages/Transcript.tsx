@@ -43,7 +43,6 @@ export function MessageView({ m, jobById, live = false }: { m: Message; jobById:
       {(m.finish || m.error) && (
         <div className="msg-meta">
           {took !== null && <span>{dur(took)}</span>}
-          {m.cost ? <span>{money(m.cost)}{m.billing === "subscription" ? " (plan)" : ""}</span> : null}
           {m.finish === "interrupted" && <span className="badge warn">interrupted</span>}
           {m.error && m.finish !== "interrupted" && <span className="err">{m.error}</span>}
           {words && <CopyButton text={words} />}
