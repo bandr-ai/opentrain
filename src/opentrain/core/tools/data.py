@@ -458,7 +458,7 @@ async def dataset_search(ctx: ToolContext, query: str | None = None, queries: li
                          source: str = "both", limit: int = 8, task: str | None = None, license: str | None = None,
                          language: str | None = None, size: str | None = None, author: str | None = None,
                          filetype: str | None = None) -> Any:
-    from ...datasets import kaggle_license, search_hf, search_kaggle
+    from ...datasets import kaggle_license, search_github, search_hf, search_kaggle
 
     qs = [x for x in [query, *(queries or [])] if isinstance(x, str) and x.strip()]
     if not qs:
@@ -474,13 +474,17 @@ async def dataset_search(ctx: ToolContext, query: str | None = None, queries: li
         found = search_hf(qs, limit, **filters, errors=errors)
         return {"results": found, "partial": errors} if errors else found
 
-    jobs = {"hf": hf, "kaggle": lambda: search_kaggle(qs, limit, filetype=filetype, license=license)}
+    jobs = {"hf": hf, "kaggle": lambda: search_kaggle(qs, limit, filetype=filetype, license=license),
+            "github": lambda: search_github(qs, limit)}
     # Kaggle filters by file type and license family only; a filter it cannot apply is said, not dropped
     unsupported = [k for k in ("task", "language", "size", "author") if filters.get(k)]
     if license and not kaggle_license(license):
         unsupported.append(f"license {license} (Kaggle knows cc, gpl, odb, other)")
-    for name in ("hf", "kaggle"):
-        if source in (name, "both"):
+    wanted = {"both": ("hf", "kaggle"), "all": ("hf", "kaggle", "github")}.get(source, (source,))
+    if not set(wanted) <= set(jobs):
+        raise ToolError(f"source is one of hf, kaggle, github, both (hf and kaggle) or all, not {source!r}")
+    for name in ("hf", "kaggle", "github"):
+        if name in wanted:
             if name == "kaggle" and unsupported:
                 out[name] = {"skipped": f"Kaggle cannot filter on {', '.join(unsupported)}; search it without them"}
                 continue
@@ -490,6 +494,9 @@ async def dataset_search(ctx: ToolContext, query: str | None = None, queries: li
                 out[name] = {"error": f"{type(exc).__name__}: {exc}"}
     out["next"] = ("dataset_peek the promising ones (hf=, where query/where look inside the rows; or kaggle=), then "
                    "dataset_import a small slice (limit 200) to look at")
+    if "github" in out:
+        out["next"] += ("; for a GitHub repo, webfetch its README to find the data files, download one into the "
+                        "project and dataset_import path=")
     return out
 
 
@@ -745,10 +752,12 @@ def tools() -> list[Tool]:
         T("dataset_search", "Find public datasets for a use case on Hugging Face (dataset cards searched in full, "
           "and names) and Kaggle: id, relevance, downloads, likes, license ('none declared' when the card names "
           "none), size, tasks, gated, last change and the start of the card. Several phrasings in one call "
-          "(queries: the task, the domain, benchmark names); filters narrow Hugging Face results by tag.",
+          "(queries: the task, the domain, benchmark names); filters narrow Hugging Face results by tag. "
+          "source github (or all) also searches GitHub repositories that hold datasets: for data that lives with "
+          "a paper's code or is on neither hub.",
           S({"query": {"type": "string"}, "queries": {"type": "array", "items": {"type": "string"},
                                                        "description": "up to 4 phrasings searched together"},
-             "source": {"type": "string", "enum": ["both", "hf", "kaggle"]}, "limit": {"type": "integer"},
+             "source": {"type": "string", "enum": ["both", "hf", "kaggle", "github", "all"]}, "limit": {"type": "integer"},
              "task": {"type": "string", "description": "a Hugging Face task category, e.g. text-generation, "
                       "question-answering, text-classification, summarization, translation"},
              "license": {"type": "string", "description": "e.g. mit, apache-2.0, cc-by-4.0"},
