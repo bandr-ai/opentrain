@@ -43,8 +43,8 @@ Bandr receives at `/api/collect/opentrain` (the API router path is
 `/collect/opentrain`). Set `OPENTRAIN_CAPTURE_PUBLIC_TOKEN=opentrain-public-v1` and
 `OPENTRAIN_CAPTURE_WORKSPACE_ID=<private workspace UUID>` on the API to enable it.
 Both are empty by default. The public token grants only submission. It is not
-proof of identity. Configure ingress rate limits and storage budgets before public
-rollout; the endpoint currently enforces request size and schema/hash validation.
+proof of identity. The endpoint enforces request size, schema/hash validation and a shared 1 GiB/day
+storage reservation budget. Configure ingress rate limits for request-volume abuse.
 
 Receipts are returned only after private object storage acknowledges an immutable
 conditional write under:
