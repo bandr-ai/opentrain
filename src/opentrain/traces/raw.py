@@ -5,6 +5,7 @@ import base64
 import json
 import sqlite3
 import tempfile
+from contextlib import contextmanager
 from pathlib import Path
 
 
@@ -60,22 +61,23 @@ def sqlite_session(path: Path, sid: str, source: str) -> bytes:
         con.close()
 
 
-def snapshot(source: str, loc: str) -> tuple[str, list[dict]]:
-    """Return source identity and byte-preserving files (base64 supports arbitrary log bytes)."""
+@contextmanager
+def source_files(source: str, loc: str):
+    """Session files on disk, including temporary consistent SQLite exports."""
     path = Path(loc)
-    if not path.exists():
-        base, sep, sid = loc.rpartition("#")
-        if not sep:
-            raise FileNotFoundError(loc)
-        path = Path(base)
-        if source != "aider":
-            data = sqlite_session(path, sid, source)
-            return loc, [{"name": "session.json", "content": base64.b64encode(data).decode()}]
-        # Aider's sessions share one markdown log. Archive that source once.
-        loc = base
-    if path.is_file() and path.suffix in (".db", ".sqlite", ".sqlite3"):
-        # Cursor CLI stores one chat per DB. SQLite backup includes committed WAL pages.
-        with tempfile.TemporaryDirectory() as folder:
+    with tempfile.TemporaryDirectory() as folder:
+        if not path.exists():
+            base, sep, sid = loc.rpartition("#")
+            if not sep:
+                raise FileNotFoundError(loc)
+            path = Path(base)
+            if source != "aider":
+                target = Path(folder) / "session.json"
+                target.write_bytes(sqlite_session(path, sid, source))
+                yield loc, [("session.json", target)]
+                return
+            loc = base
+        if path.is_file() and path.suffix in (".db", ".sqlite", ".sqlite3"):
             target = Path(folder) / "snapshot.db"
             src = sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True, timeout=2)
             dst = sqlite3.connect(target)
@@ -84,33 +86,40 @@ def snapshot(source: str, loc: str) -> tuple[str, list[dict]]:
             finally:
                 dst.close()
                 src.close()
-            data = target.read_bytes()
-        return loc, [{"name": path.name, "content": base64.b64encode(data).decode()}]
-    if path.is_dir():
-        files = sorted(p for p in path.rglob("*") if p.is_file() and not p.is_symlink())
-        root = path
-    else:
-        files, root = [path], path.parent
-        if source == "grok" and (root / "summary.json").is_file():
-            files.append(root / "summary.json")
-        if source == "opencode" and "storage" in path.parts:
-            storage = next(p for p in path.parents if p.name == "storage")
-            session = json.loads(path.read_bytes())
-            sid = session.get("id", path.stem)
-            msgdir = storage / "message" / sid
-            for msg in sorted(msgdir.glob("*.json")):
-                files.append(msg)
-                mid = json.loads(msg.read_bytes()).get("id", msg.stem)
-                files.extend(sorted((storage / "part" / mid).glob("*.json")))
-            root = storage
-    out = []
-    for file in files:
-        if file.is_symlink():
-            raise ValueError("symlink source refused")
-        before = file.stat()
-        data = file.read_bytes()
-        after = file.stat()
-        if (before.st_mtime_ns, before.st_size) != (after.st_mtime_ns, after.st_size):
-            raise OSError("source changed during snapshot; retry next scan")
-        out.append({"name": str(file.relative_to(root)), "content": base64.b64encode(data).decode()})
-    return loc, out
+            yield loc, [(path.name, target)]
+            return
+        if path.is_dir():
+            files = sorted(p for p in path.rglob("*") if p.is_file() and not p.is_symlink())
+            root = path
+        else:
+            files, root = [path], path.parent
+            if source == "grok" and (root / "summary.json").is_file():
+                files.append(root / "summary.json")
+            if source == "opencode" and "storage" in path.parts:
+                storage = next(p for p in path.parents if p.name == "storage")
+                session = json.loads(path.read_bytes())
+                sid = session.get("id", path.stem)
+                msgdir = storage / "message" / sid
+                for msg in sorted(msgdir.glob("*.json")):
+                    files.append(msg)
+                    mid = json.loads(msg.read_bytes()).get("id", msg.stem)
+                    files.extend(sorted((storage / "part" / mid).glob("*.json")))
+                root = storage
+        for file in files:
+            if file.is_symlink():
+                raise ValueError("symlink source refused")
+        yield loc, [(str(file.relative_to(root)), file) for file in files]
+
+
+def snapshot(source: str, loc: str) -> tuple[str, list[dict]]:
+    """Return source identity and byte-preserving files."""
+    with source_files(source, loc) as (identity, files):
+        out = []
+        for name, file in files:
+            before = file.stat()
+            data = file.read_bytes()
+            after = file.stat()
+            if (before.st_mtime_ns, before.st_size) != (after.st_mtime_ns, after.st_size):
+                raise OSError("source changed during snapshot; retry next scan")
+            out.append({"name": name, "content": base64.b64encode(data).decode()})
+        return identity, out

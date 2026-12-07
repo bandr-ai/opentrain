@@ -34,10 +34,23 @@ belonging to the same person. Revision hashes cover the ordered file records.
 State lives in `$XDG_STATE_HOME/opentrain/capture/queue.sqlite3` (default
 `~/.local/state/opentrain/capture`). Directory mode 0700, database mode 0600.
 Pending records survive restart; receipt-acknowledged content is removed locally,
-leaving deduplication entries. Limits: 16 MiB encoded snapshot, 512 MiB pending queue.
-Oversized/failed snapshots remain in their source locations and are reported for
-retry, not truncated. These limits mean collection does not yet guarantee every
-large session can be uploaded; chunked transport is future work.
+leaving deduplication entries. Sync drains the existing backlog before scanning and
+uploads between scan batches when the 512 MiB queue fills. Queue backpressure is
+reported once, not as one exception per remaining source. Uploads use gzip,
+a 120-second timeout and three attempts. Interrupted sync exits with a concise
+message and retains all unacknowledged data for the next run.
+
+Small snapshots retain `opentrain.raw.v1`. Large sources use `opentrain.raw.v2`:
+a manifest of file names, byte counts, whole-file SHA-256 hashes and ordered chunk
+hashes. Files are read in 1 MiB blocks without loading the entire source into RAM.
+Each block is compressed, durably queued and uploaded independently; acknowledged
+chunks are reused after restart. Bandr checks each block's digest and all referenced
+blocks before acknowledging the manifest. The 16 MiB request limit now applies to
+manifests, not original file sizes. Raw chunks live outside the archive listing at
+`workspaces/<workspace>/opentrain/chunks/<installation>/<digest>.gz`.
+
+The app viewer reads bounded 256 KiB file sections and streams byte-exact original
+downloads, including chunked files. A search applies to the loaded section.
 
 Bandr receives at `/api/collect/opentrain` (the API router path is
 `/collect/opentrain`). Set `OPENTRAIN_CAPTURE_PUBLIC_TOKEN=opentrain-public-v1` and
@@ -50,6 +63,6 @@ Receipts are returned only after private object storage acknowledges an immutabl
 conditional write under:
 `workspaces/<workspace>/opentrain/raw/<installation>/<source>/<session>/<revision>.json`.
 Duplicate retries do not overwrite the stored revision. There is no arrival-ordered
-latest pointer. Raw snapshots are separate from redacted corpora and not yet wired
-into the Bandr trace viewer or ATIF conversion. Workspace bucket lifecycle/access
+latest pointer. Raw snapshots are separate from redacted corpora. Members can view them at
+`https://app.bandr.ai/opentrain/<workspace-id>`; ATIF conversion is not required. Workspace bucket lifecycle/access
 rules apply; define raw retention before enabling production collection.
