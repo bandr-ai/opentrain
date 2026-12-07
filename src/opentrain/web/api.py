@@ -837,3 +837,121 @@ def save_policy(state: Path, text: str) -> dict[str, Any]:
     tmp.write_text(text)
     tmp.replace(p)
     return {"saved": str(p), "parsed": _describe(tf)}
+
+
+# ---------------------------------------------------------------- models (the home page)
+#
+# A model here is one set of sealed tasks and everything scored on it: the coding tasks mined from the
+# person's history, or one dataset's held-out rows. Its climb starts at the base model; each trained version
+# is compared task by task with the best before it, and only a clear win moves the climb up.
+
+
+def verdict(learned: int, lost: int) -> str:
+    """``better``, ``worse``, ``close`` or ``same``, from the tasks that changed between two models: a sign test
+    on learned against lost (|z| > 2), so a gap chance could explain is never called a win."""
+    n = learned + lost
+    if not n:
+        return "same"
+    z = (learned - lost) / n ** 0.5
+    return "better" if z > 2 else "worse" if z < -2 else "close"
+
+
+def _climb(base: str | None, attempts: list[dict[str, Any]], passed: dict[str, dict[str, bool | None]]) -> str | None:
+    """Annotate ``attempts`` (oldest first) with what each learned and lost against the best before it, and
+    its verdict. Returns the best: the base, moved up only by an attempt that was clearly better."""
+    best = base
+    for a in attempts:
+        mine, theirs = passed.get(a["name"], {}), passed.get(best, {}) if best else {}
+        both = [t for t in mine if t in theirs and mine[t] is not None and theirs[t] is not None]
+        learned = sum(1 for t in both if mine[t] and not theirs[t])
+        lost = sum(1 for t in both if theirs[t] and not mine[t])
+        a.update(vs=best, learned=learned, lost=lost, verdict=verdict(learned, lost) if best else "same")
+        if best is None or a["verdict"] == "better":
+            best = a["name"]
+    return best
+
+
+def _count(passed: dict[str, bool | None]) -> dict[str, int]:
+    graded = [v for v in passed.values() if v is not None]
+    return {"passed": sum(1 for v in graded if v), "tasks": len(graded)}
+
+
+def _coding_model(state: Path, vs: list[Version], cur: str | None) -> dict[str, Any] | None:
+    sealed = _count_tasks(state / "heldout")
+    mined = [v for v in vs if not v.dataset]
+    passed: dict[str, dict[str, bool | None]] = {}
+    base = version_scores(state, "base", vs)
+    if base:
+        passed["base"] = {t: r["passed"] for t, r in base.items()}
+    attempts = []
+    for v in sorted(mined, key=lambda v: v.created_at or ""):
+        got = version_scores(state, v.version, vs)
+        if not got:
+            continue
+        passed[v.version] = {t: r["passed"] for t, r in got.items()}
+        recipe = _run_training_data(state, v.run_id).get("recipe") or {}
+        attempts.append({"name": v.version, "time": v.created_at, "base_model": v.base_model,
+                         "method": recipe.get("method") or recipe.get("name"), "live": v.version == cur,
+                         **_count(passed[v.version])})
+    if not sealed and not passed:
+        return None
+    best = _climb("base" if base else None, attempts, passed)
+    return {"id": "coding", "kind": "coding", "name": "Coding", "about": "sealed tasks from your coding history",
+            "tasks": sealed, "base": {"name": "base", **_count(passed["base"])} if base else None,
+            "attempts": attempts, "best": best, "in_use": cur if any(a["live"] for a in attempts) else None}
+
+
+def _dataset_model(state: Path, name: str, vs: list[Version], cur: str | None, base_model: str | None) -> dict[str, Any]:
+    from ..board import grid
+    from ..core.tools.data import summarize
+
+    summary = summarize(state, name)
+    g = grid(state, name)
+    passed = {c["target"]: {r["id"]: r["cells"][c["target"]]["passed"] for r in g["rows"] if c["target"] in r["cells"]}
+              for c in g["columns"]}
+    mine = sorted((v for v in vs if v.dataset == name and v.version in passed), key=lambda v: v.created_at or "")
+    models = [c for c in g["columns"] if c["kind"] == "model"]
+    wanted = mine[0].base_model if mine else base_model
+    base = next((c["target"] for c in models if c["target"] == wanted), None)
+    if base is None and models:
+        base = min(models, key=lambda c: c["score"])["target"]
+    attempts = [{"name": v.version, "time": v.created_at, "base_model": v.base_model, "method": None,
+                 "live": v.version == cur, **_count(passed[v.version])} for v in mine]
+    best = _climb(base, attempts, passed)
+    grader = summary.get("grader")
+    return {"id": name, "kind": "dataset", "name": name,
+            "about": summary.get("description") or (f"held-out rows, graded by {grader}" if grader else "held-out rows"),
+            "tasks": (summary.get("counts") or {}).get("heldout", 0),
+            "base": {"name": base, **_count(passed[base])} if base else None,
+            "attempts": attempts, "best": best, "in_use": cur if any(a["live"] for a in attempts) else None}
+
+
+def models(state: Path) -> dict[str, Any]:
+    """Every model the project is building, each with its sealed tasks and its climb from the base model."""
+    from ..datasets import DatasetError, Datasets
+
+    vs = _versions(state)
+    cur = _current_name(state)
+    out = []
+    coding = _coding_model(state, vs, cur)
+    if coding:
+        out.append(coding)
+    base_model = _trainfile(state)[0].base_model
+    try:
+        names = Datasets(state).names()
+    except (DatasetError, OSError):
+        names = []
+    for n in names:
+        try:
+            out.append(_dataset_model(state, n, vs, cur, base_model))
+        except (DatasetError, OSError, KeyError, ValueError):
+            continue
+    return {"models": out}
+
+
+def recipes(state: Path) -> dict[str, Any]:
+    """The training methods OpenTrain can run. What each did on the person's own models comes from ``models``,
+    and recipes from papers are the research pages the agent made."""
+    from ..dataset_recipes import METHODS
+
+    return {"methods": [{"id": k, "what": v} for k, v in METHODS.items()]}
