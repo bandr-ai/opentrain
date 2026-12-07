@@ -68,7 +68,8 @@ export function ModelPicker({ value, onChange, models, fallback = "", extra, var
   const [query, setQuery] = useState("");
   const [active, setActive] = useState("");
   const [hi, setHi] = useState(0);
-  const [box, setBox] = useState<{ left: number; top: number; width: number; height: number } | null>(null);
+  // Opening upward pins the bottom edge to the trigger: the menu is fit-content, often shorter than its max height.
+  const [box, setBox] = useState<{ left: number; top?: number; bottom?: number; width: number; height: number } | null>(null);
   const shown = value || fallback;
   const groups = useMemo(() => modelGroups(models, [value, fallback].filter(Boolean), extra), [models, value, fallback, extra]);
 
@@ -82,8 +83,8 @@ export function ModelPicker({ value, onChange, models, fallback = "", extra, var
     const above = r.top - 8;
     const up = below < 220 && above > below;
     const height = Math.max(160, Math.min(340, (up ? above : below) - 6));
-    const top = Math.max(8, Math.min(up ? r.top - height - 6 : r.bottom + 6, window.innerHeight - height - 8));
-    setBox({ left, top, width, height });
+    if (up) setBox({ left, bottom: Math.max(8, window.innerHeight - r.top + 6), width, height });
+    else setBox({ left, top: Math.max(8, Math.min(r.bottom + 6, window.innerHeight - height - 8)), width, height });
   };
 
   useLayoutEffect(() => {
@@ -182,7 +183,7 @@ export function ModelPicker({ value, onChange, models, fallback = "", extra, var
         <span className="mp-caret" aria-hidden="true">▾</span>
       </button>
       {open && box && createPortal(
-        <div ref={pop} className="mp-pop" role="dialog" aria-label="Models" style={{ left: box.left, top: box.top, width: box.width, maxHeight: box.height }}>
+        <div ref={pop} className="mp-pop" role="dialog" aria-label="Models" style={{ left: box.left, top: box.top, bottom: box.bottom, width: box.width, maxHeight: box.height }}>
           {groups.length > 0 && (
             <div className="mp-rail" role="tablist" aria-label="Providers">
               {groups.map((g) => (
