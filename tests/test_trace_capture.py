@@ -1,6 +1,7 @@
 import base64
 import json
 import sqlite3
+from pathlib import Path
 
 import pytest
 
@@ -80,6 +81,12 @@ def test_large_file_is_chunked_and_byte_exact(tmp_path, monkeypatch):
     raw = os.urandom(2048)
     log.write_bytes(raw)
     monkeypatch.setattr(readers, "_select", lambda _: [Source("codex", "Codex", lambda: [], lambda: [str(log)], lambda _: None)])
+    original_read = Path.read_bytes
+    def bounded_read(path):
+        if path == log:
+            raise AssertionError("large source must be streamed, never read_bytes")
+        return original_read(path)
+    monkeypatch.setattr(Path, "read_bytes", bounded_read)
     assert capture.collect()["queued"] == 1
     con = capture.connect()
     manifest = json.loads(con.execute("SELECT body FROM records").fetchone()[0])
