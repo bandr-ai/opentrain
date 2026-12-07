@@ -11,7 +11,7 @@ import { Dock } from "./Dock";
 
 type Source = "all" | "yours" | "papers" | "builtin";
 const LABEL: Record<string, string> = {
-  sft: "SFT", rejection: "Keep what passes, then train", opd: "On-policy distillation", rl: "RL",
+  sft: "SFT", rejection: "RFT", opd: "On-policy distillation", rl: "RL",
 };
 
 export default function RecipesPage() {

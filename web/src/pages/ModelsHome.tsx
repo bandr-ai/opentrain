@@ -4,11 +4,10 @@ import { ago, money } from "../ui";
 import { caption, Climb, current, useModels } from "./Climb";
 import { fillComposer } from "./Composer";
 import { Dock } from "./Dock";
-import { RunningNow } from "./Live";
 import { planPending } from "./Plan";
 
 // Home: every model the project is building, each as its climb on its own sealed tasks, what is waiting on the
-// person, what is running, and the chat bar. Starting a new model is a chat.
+// person, one line saying what is running (the live view is on Jobs), and the chat bar. Starting a new model is a chat.
 
 const TEMPLATES: [string, string, string][] = [
   ["Coding, from my history", "Reads your coding sessions and seals tasks from them.",
@@ -18,7 +17,8 @@ const TEMPLATES: [string, string, string][] = [
 ];
 
 export default function ModelsHome() {
-  const { sessions, needsYou, plans } = useApp();
+  const { sessions, needsYou, plans, jobs } = useApp();
+  const running = jobs.filter((j) => j.state === "running");
   const res = useModels();
   const models = res.data?.models ?? [];
   const [about, setAbout] = useState("");
@@ -52,7 +52,13 @@ export default function ModelsHome() {
           </section>
         )}
 
-        <RunningNow />
+        {running.length > 0 && (
+          <a className="rv-running" href={running.length === 1 ? `#/jobs/${encodeURIComponent(running[0].id)}` : "#/jobs"}>
+            <span className="dot busy" aria-hidden="true" />
+            <span className="rv-grow">{running.length === 1 ? running[0].title || "1 job running" : `${running.length} jobs running`}</span>
+            <span className="rv-muted rv-small">Watch it in Jobs →</span>
+          </a>
+        )}
 
         <div className="rv-grid">
           {models.map((m) => {

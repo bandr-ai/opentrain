@@ -338,7 +338,7 @@ export default function App() {
   else if (route.page === "jobs") { main = <Jobs id={route.arg} />; selected = "jobs"; }
   else if (route.page === "settings") { main = <Settings />; selected = "settings"; }
   else if (route.page === "m" && route.arg) { main = <ModelPage id={route.arg} />; selected = "home"; }
-  else if (route.page === "tasks") { main = <TasksPage />; selected = "tasks"; }
+  else if (route.page === "tasks") { main = <TasksPage key={route.arg || ""} model={route.arg} />; selected = "tasks"; }
   else if (route.page === "recipes") { main = <RecipesPage />; selected = "recipes"; }
   else main = <ModelsHome />;
 

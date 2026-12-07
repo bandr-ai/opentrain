@@ -123,6 +123,11 @@ async def run(request: web.Request):
     return await _call(api.run, _state(request), request.match_info["rid"])
 
 
+@routes.get("/api/models/{model}/tasks")
+async def sealed_tasks(request: web.Request):
+    return await _call(api.sealed_tasks, _state(request), request.match_info["model"])
+
+
 @routes.get("/api/tasks/{tid}")
 async def task(request: web.Request):
     return await _call(api.task, _state(request), request.match_info["tid"])

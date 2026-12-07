@@ -42,7 +42,7 @@ export default function ModelPage({ id }: { id: string }) {
             <a className="rv-back" href="#/">&larr; Models</a>
             <h1>{m.name}</h1>
             <p className="rv-muted">Scored on {m.tasks} {m.about}.{" "}
-              <a href={m.kind === "dataset" ? `#/grid/${encodeURIComponent(m.id)}` : "#/tasks"}>See the tasks</a></p>
+              <a href={m.kind === "dataset" ? `#/grid/${encodeURIComponent(m.id)}` : `#/tasks/${encodeURIComponent(m.id)}`}>See the tasks</a></p>
           </div>
           <div className="rv-card rv-standing">
             <div className="rv-standing-top">
