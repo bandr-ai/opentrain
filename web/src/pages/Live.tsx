@@ -176,7 +176,7 @@ function Needs({ asks, pages, sid, onDecided, onAnswered }: {
     finally { setBusy(false); onAnswered(); }
   };
   return (
-    <section className="now-needs sk-waiting">
+    <SketchBox as="section" seed={`${sid}:waiting`} fill="color-mix(in srgb, var(--accent) 7%, var(--raised))" className="now-needs sk-waiting">
       <h2 className="sk-hand">Waiting for you</h2>
       {pages.map((a) => a.decision && (
         <div key={a.id} className="now-need">
@@ -210,7 +210,7 @@ function Needs({ asks, pages, sid, onDecided, onAnswered }: {
         <div key={p.id} className="now-need"><b>{p.title}</b><span className="faint small"> {money(p.cost_usd)}{p.minutes ? `, about ${p.minutes} min` : ""}</span></div>
       ))}
       {(asks.q.length > 0 || asks.p.length > 0) && <p className="faint small">Answer it in the chat.</p>}
-    </section>
+    </SketchBox>
   );
 }
 
