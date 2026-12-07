@@ -94,7 +94,8 @@ For the full base → SFT → RFT → evaluation loop, use the plan below:
 `plan_set`, one step per paid or long job with its estimate (`train_estimate`), in this order:
 1. `train` "SFT" (the person's own sessions; needs no tasks and no score),
 2. `sample_base` "Smoke test: base on 3 tasks" (cents: the model serves, boxes build, tests grade),
-3. `eval` "Score the base" (the number to beat),
+3. `eval` "Score the base, bare and with a good prompt" (`prompt_version` `model` "base", `path` the repo's
+   CLAUDE.md or AGENTS.md, then `eval_request` it): the better of the two is the number SFT must beat,
 4. `sample_version` + `train` "Keep-what-passes round",
 5. `eval` "Score again".
 

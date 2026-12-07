@@ -185,4 +185,4 @@ def test_models_empty(tmp_path):
 
 def test_recipes_lists_methods(tmp_path):
     ids = [m["id"] for m in api.recipes(tmp_path)["methods"]]
-    assert ids[:2] == ["sft", "rejection"] and "rl" in ids
+    assert ids[:3] == ["prompt", "sft", "rejection"] and "rl" in ids  # the cheap prompt step comes first

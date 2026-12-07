@@ -190,9 +190,20 @@ def project_status(project: Any) -> dict[str, Any]:
         "versions": [{"version": v.version, "decision": v.decision, "base_model": v.base_model}
                      for v in reg.versions()[-5:]],
         "sandbox": _sandbox(),
+        **({"recipe_scoreboard": board} if (board := _scoreboard(state)) else {}),
         "jobs_running": [{"id": j["id"], "kind": j["kind"], "title": j["title"], "progress": j.get("progress"),
                           "detail": j.get("detail")} for j in jobs],
     }
+
+
+def _scoreboard(state: Path) -> dict[str, Any]:
+    """Per dataset or goal: the best measured recipe by gain per dollar, and each run's regret."""
+    from ...recipe_ledger import scoreboard
+
+    try:
+        return scoreboard(state)
+    except (OSError, ValueError, KeyError):
+        return {}
 
 
 def _sandbox() -> str:

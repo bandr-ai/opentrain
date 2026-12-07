@@ -387,6 +387,8 @@ async def dataset_train(ctx: ToolContext, name: str, epochs: int | None = None, 
                         settings: dict[str, Any] | None = None, smoke: bool = False) -> ToolResult:
     from .train import job_start
 
+    if (method or recipe_for(ctx, name, None, settings)["method"]) == "prompt":
+        return await prompt_optimize(ctx, name, settings or {})
     manifest = await asyncio.to_thread(build_training_set, ctx, name)
     r = recipe_for(ctx, name, method)
     epochs = epochs or r["epochs"]
@@ -408,7 +410,15 @@ async def dataset_train(ctx: ToolContext, name: str, epochs: int | None = None, 
     return res
 
 
-def recipe_for(ctx: ToolContext, name: str, method: str | None = None) -> dict[str, Any]:
+def prompt_model(tf: Any) -> str | None:
+    """How the Trainfile's base model is called for inference, when it can be: the ``prompt`` step needs it."""
+    if tf.trainer in ("modal", "runpod", "tinker"):
+        return f"{tf.trainer}/{tf.base_model}"
+    return None
+
+
+def recipe_for(ctx: ToolContext, name: str, method: str | None = None,
+               settings: dict[str, Any] | None = None) -> dict[str, Any]:
     from ...dataset_recipes import recipe, task_kind
     from ...datasets import reference_of
 
@@ -426,8 +436,19 @@ def recipe_for(ctx: ToolContext, name: str, method: str | None = None) -> dict[s
     kind = task_kind(grader, [x for x in refs if x])
     try:
         tf = _tf(ctx)
-        return recipe(kind, len(rows), tf.base_model, labelled=sum(1 for x in refs if x), method=method,
-                      grader=grader, trainer=tf.trainer)
+        s = settings or {}
+
+        pm = s.get("model") or prompt_model(tf)
+
+        def make(m: str | None) -> dict[str, Any]:
+            reflect = s.get("reflection_model") or (_engine_model(ctx) if pm and m in (None, "prompt") else None)
+            return recipe(kind, len(rows), tf.base_model, labelled=sum(1 for x in refs if x), method=m,
+                          grader=grader, trainer=tf.trainer, prompt_model=pm, reflection_model=reflect)
+
+        r = make(method)
+        if method is None and r["method"] == "prompt" and len(r["plan"]) > 1 and prompt_done(ctx.project.state, name):
+            r = {**make(r["plan"][1]), "prompt_step": "done: a prompt version exists for this dataset; it is the bar"}
+        return r
     except ValueError as exc:
         raise ToolError(str(exc)) from None
 
@@ -457,7 +478,13 @@ def dataset_recipe(ctx: ToolContext, name: str, method: str | None = None, epoch
                    lora_rank: int | None = None, learning_rate: float | None = None,
                    settings: dict[str, Any] | None = None) -> Any:
     """The recipe, with any overrides you plan to pass to dataset_train applied, priced as it would run."""
-    r = recipe_for(ctx, name, method)
+    r = recipe_for(ctx, name, method, settings)
+    if r["method"] == "prompt":
+        from ...prompt_opt import estimate
+
+        x = {**r["extra"], **(settings or {})}
+        return {**r, "extra": x, "cost": estimate(int(x["budget"]), int(x["minibatch"]), x["model"],
+                                                  x["reflection_model"])}
     if isinstance((r.get("extra") or {}).get("grader"), dict):  # the reward's code is sent with the job, not shown
         r = {**r, "extra": {**r["extra"], "grader": {k: v for k, v in r["extra"]["grader"].items() if k != "source"}}}
     over = {k: v for k, v in (("epochs", epochs), ("lora_rank", lora_rank), ("learning_rate", learning_rate))
@@ -499,6 +526,110 @@ def recipe_cost(ctx: ToolContext, name: str, r: dict[str, Any]) -> dict[str, Any
     return out
 
 
+def prompt_done(state: Path, dataset: str) -> bool:
+    from ...registry import Registry
+
+    return any(v.is_prompt and v.dataset == dataset for v in Registry(state).versions())
+
+
+async def prompt_optimize(ctx: ToolContext, name: str, settings: dict[str, Any]) -> ToolResult:
+    """The ``prompt`` method: GEPA on training rows, the result registered as a prompt version."""
+    import time
+
+    from ...prompt_opt import PromptOptError, estimate, optimize
+    from ...registry import Registry
+
+    r = recipe_for(ctx, name, "prompt", settings)
+    x = {**r["extra"], **settings}
+    if int(x["budget"]) == 0:  # a hand-written prompt: the cheap baseline, no GEPA, nothing spent
+        if not x.get("system"):
+            raise ToolError("budget 0 means no optimization: give settings.system, the prompt to measure")
+        out = prompt_version(ctx, x["model"], system=x["system"], dataset=name)
+        return ToolResult(json.dumps(out), title=f"prompt on {name}")
+    est = estimate(int(x["budget"]), int(x["minibatch"]), x["model"], x["reflection_model"])
+    _, left = _budget_guard(ctx)
+    if est["usd"] > left:
+        raise ToolError(f"prompt optimization is estimated at ${est['usd']:.2f}; the budget has ${left:.2f} left")
+    await ctx.ask("spend", [f"~${est['usd']:.2f} optimizing a prompt on {name}"], metadata={"dataset": name, **est})
+    state, directory, judge, tf = ctx.project.state, ctx.project.directory, _engine_model(ctx), _tf(ctx)
+
+    def work(job: JobContext) -> Any:
+        t0 = time.time()
+        job.progress(0.0, f"GEPA on {name}: {x['budget']} metric calls with {x['model']}")
+        try:
+            res = optimize(state, directory, name, task_model=x["model"], reflection_model=x["reflection_model"],
+                           seed_prompt=x.get("system"), budget=int(x["budget"]), minibatch=int(x["minibatch"]),
+                           val_rows=int(x["val_rows"]), judge_model=judge, max_usd=left,
+                           cancelled=job.cancel_event.is_set, log=job.log)
+        except PromptOptError as exc:
+            raise ToolError(str(exc)) from None
+        _charge(ctx, res["cost_usd"], f"prompt optimization on {name}")
+        reg = Registry(state)
+        v = reg.add_prompt(x["model"], res["prompt"], base_model=tf.base_model, dataset=name, how="gepa")
+        reg.update(v.version, serving={"how": "gepa", "minutes": round((time.time() - t0) / 60, 1),
+                                       "cost_usd": res["cost_usd"]})
+        job.note(version=v.version, method="prompt", dataset=name)
+        job.cost(res["cost_usd"], "measured")
+        return {**res, "version": v.version, "dataset": name}
+
+    def summary(res: Any) -> str:
+        return (f"Prompt version {res['version']} ({res['candidates']} candidates, validation on training rows "
+                f"{res['seed_val_score']} -> {res['val_score']}, ${res['cost_usd']:.2f}). Next: dataset_eval {name} "
+                f"with model {res['version']} on the held-out rows, then dataset_promote {res['version']}; "
+                "any training run is then gated against it.")
+
+    job = ctx.project.services["jobs"].start_local(ctx.session_id, "train", f"prompt on {name}", work,
+                                                   summarize=summary)
+    ctx.project.store.update("job", job["id"], {"dataset": name, "method": "prompt", "recipe": {**r, "extra": x}})
+    return ToolResult(f"Started job {job['id']} (GEPA prompt optimization on {name}'s training rows, ~"
+                      f"${est['usd']:.2f}). You will get a system reminder when it ends. Do not poll.",
+                      title=f"prompt on {name}", metadata={"job_id": job["id"]})
+
+
+def prompt_version(ctx: ToolContext, model: str, system: str | None = None, path: str | None = None,
+                   dataset: str | None = None) -> Any:
+    """A version that is ``model`` with a hand-written system prompt (or a file such as the repo's CLAUDE.md):
+    the cheap baseline every training run must beat. No GEPA, nothing spent."""
+    from ...registry import Registry, RegistryError
+
+    if bool(system) == bool(path):
+        raise ToolError("give exactly one of system (the prompt text) or path (a file in the project, e.g. CLAUDE.md)")
+    if path:
+        from .paths import guard
+
+        p = Path(path).expanduser()
+        p = p if p.is_absolute() else ctx.project.directory / p
+        guard(ctx.project, p)
+        if not p.is_file():
+            raise ToolError(f"{path}: no such file")
+        system = p.read_text(errors="replace")[:20000]
+    if dataset:
+        _err(_ds(ctx).meta)(dataset)
+    try:
+        v = Registry(ctx.project.state).add_prompt(model, system or "", base_model=_tf(ctx).base_model,
+                                                   dataset=dataset, how="file" if path else "hand")
+    except RegistryError as exc:
+        raise ToolError(str(exc)) from None
+    nxt = (f"dataset_eval {dataset} with model {v.version}" if dataset else f"eval_request {v.version}")
+    return {"version": v.version, "wraps": v.checkpoint, "prompt_chars": len(v.system_prompt or ""),
+            "next": f"{nxt}: it is scored, gated and served like any version"}
+
+
+def best_prompt_version(state: Path, dataset: str, exclude: str | None = None) -> str | None:
+    """The prompt version with the best held-out score on ``dataset``: the bar for training runs."""
+    from ...evals import latest
+    from ...registry import Registry
+
+    best, score = None, None
+    for v in Registry(state).versions():
+        if not v.is_prompt or v.dataset != dataset or v.version == exclude:
+            continue
+        ev = latest(state, dataset, v.version)
+        if ev and (score is None or ev["summary"]["mean_score"] > score):
+            best, score = v.version, ev["summary"]["mean_score"]
+    return best
+
+
 def dataset_promote(ctx: ToolContext, version: str, baseline: str | None = None) -> Any:
     from ...evals import decide
     from ...registry import Registry, RegistryError
@@ -511,16 +642,66 @@ def dataset_promote(ctx: ToolContext, version: str, baseline: str | None = None)
     if not v.dataset:
         raise ToolError(f"{version} was not trained on a dataset; use version_propose")
     cur = reg.current()
-    base = baseline or (cur.version if cur and cur.version != version else None)
+    bar = None if v.is_prompt else best_prompt_version(ctx.project.state, v.dataset, exclude=version)
+    base = baseline or (cur.version if cur and cur.version != version else None) or bar
     if not base:
         raise ToolError("nothing is live to compare with: name a baseline model you evaluated on the same dataset "
                         "(for example the base model's endpoint or the engine model)")
     tf = _tf(ctx)
-    d = decide(ctx.project.state, v.dataset, version, base, allow_regressions=tf.allow_regressions)
+    state = ctx.project.state
+    d = decide(state, v.dataset, version, base, allow_regressions=tf.allow_regressions)
+    if bar and bar != base:  # training must beat the best prompt-only version too, not just the bare base
+        b2 = decide(state, v.dataset, version, bar, allow_regressions=True)
+        d["prompt_bar"] = {"version": bar, "score": b2.get("baseline_score"), "beaten": b2["promote"]}
+        if not b2["promote"]:
+            d["promote"] = False
+            d["reasons"] = [*d["reasons"], f"does not beat the prompt-only {bar}: " + "; ".join(b2["reasons"])]
     reg.record_gate(version, "promoted" if d["promote"] else "rejected: " + "; ".join(d["reasons"]), d)
     if d["promote"]:
         reg.promote(version, f"beat {base} on {v.dataset}: {d['candidate_score']} vs {d['baseline_score']}")
+    try:
+        d["ledger"] = ledger_row(ctx, v, base, bar if bar and bar != base else None)
+    except Exception as exc:  # noqa: BLE001 - the gate's decision stands even if the ledger cannot be written
+        d["ledger"] = f"not recorded: {exc}"
     return d
+
+
+def ledger_row(ctx: ToolContext, v: Any, baseline: str, bar: str | None = None) -> dict[str, Any] | None:
+    """Record how this version's recipe did: against the baseline it was gated on (and against the prompt bar)."""
+    from ...dataset_recipes import task_kind
+    from ...datasets import reference_of
+    from ...evals import latest
+    from ...recipe_ledger import paired, record
+    from .train import _chat_goal
+
+    state = ctx.project.state
+    cand = latest(state, v.dataset, v.version)
+    if cand is None:
+        return None
+    jobs = [j for j in ctx.project.store.find("job") if j.get("version") == v.version]
+    job = jobs[-1] if jobs else {}
+    t = job.get("time") or {}
+    minutes = (v.serving or {}).get("minutes")
+    if minutes is None and t.get("started") and t.get("ended"):
+        minutes = round((t["ended"] - t["started"]) / 60, 1)
+    cost = (v.serving or {}).get("cost_usd", job.get("cost_usd"))
+    meta = _ds(ctx).meta(v.dataset)
+    kind = task_kind(meta.get("grader"), [x for x in (reference_of(r) for r in _ds(ctx).rows(v.dataset)) if x])
+    method = "prompt" if v.is_prompt else (job.get("method") or "sft")
+    out = None
+    for b in [baseline, bar] if bar else [baseline]:
+        base = latest(state, v.dataset, b)
+        if base is None:
+            continue
+        p = paired({r["id"]: r["score"] for r in cand["rows"]}, {r["id"]: r["score"] for r in base["rows"]})
+        row = record(state, {"version": v.version, "dataset": v.dataset, "goal": _chat_goal(ctx), "task_kind": kind,
+                             "method": method + (f":{(v.serving or {}).get('how')}" if v.is_prompt else ""),
+                             "base_model": v.base_model, "baseline": b, **p,
+                             "candidate_score": cand["summary"]["mean_score"],
+                             "baseline_score": base["summary"]["mean_score"],
+                             "cost_usd": cost, "minutes": minutes})
+        out = out or row
+    return out
 
 
 def tools() -> list[Tool]:
@@ -535,10 +716,11 @@ def tools() -> list[Tool]:
         T("dataset_peek", "A Hugging Face dataset before importing it: configs, splits with row counts, columns "
           "and three example rows.", S({"hf": {"type": "string"}}, ["hf"]), dataset_peek, title=lambda a: a["hf"]),
         T("dataset_recipe", "The tested training recipe for a dataset, with its cost on the Trainfile's trainer: task kind, the plan (which methods suit it, in "
-          "order: sft, opd = on-policy distillation, rl = GRPO, rejection = rejection sampling), the settings for "
+          "order: prompt = GEPA on the base model's system prompt, no training; sft, opd = on-policy distillation, "
+          "rl = GRPO, rejection = rejection sampling), the settings for "
           "one method (default: the plan's first), what to do first and what to try if the run does not beat the "
           "baseline. dataset_train applies it; read it before proposing a training run.",
-          S({"name": {"type": "string"}, "method": {"type": "string", "enum": ["sft", "rejection", "opd", "rl"]},
+          S({"name": {"type": "string"}, "method": {"type": "string", "enum": ["prompt", "sft", "rejection", "opd", "rl"]},
              "epochs": {"type": "integer"}, "lora_rank": {"type": "integer"}, "learning_rate": {"type": "number"},
              "settings": {"type": "object", "description": "the same overrides you will pass to dataset_train, "
                           "so the price matches the run"}},
@@ -609,17 +791,27 @@ def tools() -> list[Tool]:
         T("model_try", "Ask one model one prompt and see its answer (a version like v3, or provider/model).",
           S({"model": {"type": "string"}, "prompt": {"type": "string"}, "system": {"type": "string"}},
             ["model", "prompt"]), model_try),
-        T("dataset_train", "Train the Trainfile's base model on a dataset's training rows with one method (sft, "
+        T("dataset_train", "Train the Trainfile's base model on a dataset's training rows with one method (prompt, sft, "
           "rejection, opd, rl; default: the recipe's first) on the Trainfile's trainer, with the recipe's settings. "
+          "prompt trains nothing: GEPA rewrites the system prompt on training rows (settings: model, "
+          "reflection_model, budget in metric calls (0: no GEPA, measure settings.system as written), minibatch, system = "
+          "the seed) and registers a prompt version. "
           "`settings` overrides the method's own (steps, samples, rounds, teacher, max_new_tokens...). Checks "
           "held-out contamination, then asks before uploading and spending. Before it: the pre-flight is in the plan step (model, data and split, input length, metric, where it runs, minutes with the cold start, cost) and nothing on it is a guess; one run first, more only after it gets past its first steps.",
-          S({"name": {"type": "string"}, "method": {"type": "string", "enum": ["sft", "rejection", "opd", "rl"]},
+          S({"name": {"type": "string"}, "method": {"type": "string", "enum": ["prompt", "sft", "rejection", "opd", "rl"]},
              "epochs": {"type": "integer"}, "lora_rank": {"type": "integer"}, "learning_rate": {"type": "number"},
              "settings": obj, "smoke": {"type": "boolean", "description": "about 5 steps on the same GPU, batch "
                                         "and sequence length first, a few cents; needed after two failed runs"}},
             ["name"]), dataset_train, permission=lambda a: []),
+        T("prompt_version", "A version that is a model with a hand-written system prompt (system), or a file such as "
+          "the repo's CLAUDE.md (path): the cheap baseline training must beat. model: a target (modal/<base>), "
+          "'base' (the coding base model) or a version. Scored, gated and served like any version; spends nothing.",
+          S({"model": {"type": "string"}, "system": {"type": "string"}, "path": {"type": "string"},
+             "dataset": {"type": "string"}}, ["model"]), prompt_version,
+          permission=lambda a: [("read", a["path"])] if a.get("path") else []),
         T("dataset_promote", "The gate for a version trained on a dataset: it must beat the baseline (what is live, or "
-          "the model you name) on the same held-out rows, with no regressions unless the Trainfile allows them.",
+          "the model you name) on the same held-out rows, with no regressions unless the Trainfile allows them; a "
+          "trained version must also beat the best prompt version. Records the run in the recipe ledger.",
           S({"version": {"type": "string"}, "baseline": {"type": "string"}}, ["version"]), dataset_promote,
           permission=lambda a: [("promote", a["version"])]),
     ]

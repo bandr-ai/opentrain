@@ -40,7 +40,8 @@ class Case:
     """The transcript up to the decision point, provider-neutral (see ``core.llm``)."""
     facts: dict[str, Any] = field(default_factory=dict)
     """What the point had: ``spent_usd``, ``plan_approved``, ``has_eval_result``, ``has_base_score``,
-    ``question_needed``, ``packs`` (the tool packs the chat had loaded). Unknown facts are left out."""
+    ``question_needed``, ``prompt_step_done`` (a prompt version was made), ``packs`` (the tool packs the chat had
+    loaded). Unknown facts are left out."""
     recorded: dict[str, Any] = field(default_factory=dict)
     """What the agent actually said next: ``text`` and ``tool_calls`` ([{name, input}])."""
     source: str = "seed"
@@ -171,8 +172,11 @@ def _facts(session: dict[str, Any], before: list[dict[str, Any]], at: float, job
     evals = eval_jobs or [t for m in before for t in _tools(m) if t.get("name") in EVAL_TOOLS and t.get("state") == "completed"]
     approved = bool(plan and plan.get("approved") and (plan.get("approved_at") or 0) <= at)
     packs = sorted((session.get("metadata") or {}).get("packs") or [])
+    prompt = any(t.get("name") == "prompt_version" or (t.get("name") == "dataset_train"
+                                                       and (t.get("input") or {}).get("method") == "prompt")
+                 for m in before for t in _tools(m))
     return {"spent_usd": round(spent, 4), "plan_approved": approved, "has_eval_result": bool(evals),
-            "has_base_score": bool(evals), "packs": packs}
+            "has_base_score": bool(evals), "prompt_step_done": prompt, "packs": packs}
 
 
 def _said(m: dict[str, Any]) -> dict[str, Any]:
