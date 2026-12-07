@@ -131,3 +131,18 @@ def test_plan_brief_rows_and_assumptions_round_trip(tmp_path):
     assert plan.show(p, "ses_a")["brief"]["for"] == "the app" and plan.show(p, "ses_a")["assumes"] == ["English only"]
     with pytest.raises(plan.PlanError, match="up to 5"):
         plan.set_plan(p, "ses_a", "r", STEPS, assumes=["a"] * 6)
+
+
+def test_a_base_rescore_after_a_failure_is_that_step_again_not_the_final_score(tmp_path):
+    p = _project(tmp_path)
+    plan.set_plan(p, "ses_a", "r", [{"kind": "eval", "label": "Score the base", "estimate_usd": 1.0},
+                                    {"kind": "train", "label": "SFT", "estimate_usd": 2.0},
+                                    {"kind": "eval", "label": "Score again", "estimate_usd": 1.0}])
+    plan.approve(p, "ses_a")
+    assert plan.require(p, "ses_a", "eval", about="base") == "s1"
+    p.store.create("job", {"id": "job_1", "state": "failed", "kind": "eval"})
+    plan.link(p, "ses_a", "s1", "job_1")
+    again = plan.require(p, "ses_a", "eval", about="base")  # the base scoring failed and runs again
+    step = next(s for s in plan.show(p, "ses_a")["steps"] if s["id"] == again)
+    assert again != "s3" and step["of"] == "s1" and step["label"] == "Score the base"
+    assert plan.require(p, "ses_a", "eval", about="version") == "s3"  # the trained version still gets its step

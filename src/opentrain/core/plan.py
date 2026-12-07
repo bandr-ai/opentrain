@@ -13,6 +13,7 @@ A step's state, cost and result are read from its job as it runs; nobody hand-up
 
 from __future__ import annotations
 
+import re
 import time
 from typing import Any
 
@@ -156,7 +157,7 @@ def approve(project: Any, sid: str, skip: list[str] | None = None) -> dict[str, 
     return show(project, sid)
 
 
-def require(project: Any, sid: str, kind: str, smoke: bool = False) -> str:
+def require(project: Any, sid: str, kind: str, smoke: bool = False, about: str | None = None) -> str:
     """The plan step this job is for. Before the person approves the plan nothing paid runs (PlanError,
     shown to the agent). After it, the work may need more than was planned (a step run again after a
     fix, a step nobody foresaw): such a job runs and is added to the plan, marked, so the person sees
@@ -171,6 +172,19 @@ def require(project: Any, sid: str, kind: str, smoke: bool = False) -> str:
     keep = [s for s in of_kind if not s.get("skipped") and not s.get("job_id")]
     # a smoke run takes a step planned as one ("Smoke run: ..."), never the real run's step, and the other way round
     keep = [s for s in keep if _is_smoke(s) == smoke]
+    if about is not None:  # which of the planned steps of this kind: base or a trained version
+        fits = [s for s in keep if _is_base(s) == (about == "base")]
+        if fits:
+            return fits[0]["id"]
+        # every step that fits already has its job: this is that step again (a retry after a failure, a rerun),
+        # not the next planned step of the kind, which is for something else ("Score again" is not the base)
+        ran = [s for s in of_kind if not s.get("skipped") and s.get("job_id") and _is_base(s) == (about == "base")]
+        if ran:
+            step = {"id": f"a{len(rec['steps']) + 1}", "kind": kind, "label": ran[0]["label"], "of": ran[0]["id"],
+                    "note": "run again after approval", "estimate_usd": 0.0, "minutes": None, "skipped": False,
+                    "added": True, "then": []}
+            project.store.update("plan", rec["id"], {"steps": [*rec["steps"], step]})
+            return step["id"]
     if keep:
         return keep[0]["id"]
     if smoke:  # a check before the real run, not planned: it joins the plan, marked, with its cost
@@ -187,6 +201,11 @@ def require(project: Any, sid: str, kind: str, smoke: bool = False) -> str:
             "minutes": None, "skipped": False, "added": True}
     project.store.update("plan", rec["id"], {"steps": [*rec["steps"], step]})
     return step["id"]
+
+
+def _is_base(step: dict[str, Any]) -> bool:
+    """A step about the untrained base model, by its label (a later step's note often compares with the base)."""
+    return bool(re.search(r"\b(base|untrained|baseline)\b", str(step.get("label") or ""), re.I))
 
 
 def _is_smoke(step: dict[str, Any]) -> bool:

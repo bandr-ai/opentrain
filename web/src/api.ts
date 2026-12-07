@@ -264,6 +264,8 @@ export type PlanStepState = "planned" | "ready" | "skipped" | "running" | "succe
 
 export type PlanStep = {
   id: string;
+  /** A rerun added after approval: the planned step it runs again. */
+  of?: string;
   kind: string;
   label: string;
   note?: string;
