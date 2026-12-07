@@ -60,6 +60,20 @@ def test_system_prompt_has_skills_and_instructions(live):
     assert "You are OpenTrain's train agent" in sysp
 
 
+def test_agent_kind_picked_on_home_reaches_the_system_prompt(live):
+    c = live.client(live.proj)
+    prov = ScriptedProvider.register("kind", [["ok"], ["ok"]])
+    s = c.post("/api/session", {"model": "scripted/kind", "metadata": {"kind": "research"}})
+    c.post(f"/api/session/{s['id']}/prompt", {"text": "hi"})
+    c.post(f"/api/session/{s['id']}/wait", {"timeout": 20})
+    plain = c.post("/api/session", {"model": "scripted/kind"})
+    c.post(f"/api/session/{plain['id']}/prompt", {"text": "hi"})
+    c.post(f"/api/session/{plain['id']}/wait", {"timeout": 20})
+    picked, unpicked = prov.requests[0].system, prov.requests[1].system
+    assert "# What this chat is training" in picked and "deep research agent" in picked
+    assert "# What this chat is training" not in unpicked
+
+
 def test_first_prompt_writes_a_default_trainfile(live):
     subprocess.run(["git", "init", "-q", str(live.proj)], check=True)
     c = live.client(live.proj)

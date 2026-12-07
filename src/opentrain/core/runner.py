@@ -409,7 +409,7 @@ class Runner:
                                     "summarised. The agent goes on with what fits; for a clean slate, start a new "
                                     "chat (the project's data, tasks and models stay).")
             extra = [MAX_STEPS_NOTE] if last else []
-            req = llm.Request(model=model.id, system=system_prompt(self.project, agent, extra),
+            req = llm.Request(model=model.id, system=system_prompt(self.project, agent, extra, sid),
                               messages=with_turn_state(history, state_line, state_at),
                               tools=[llm.ToolSpec(t.name, t.description, t.schema) for t in tools],
                               tool_choice="none" if last else "auto", max_tokens=min(model.output, 32_000))
@@ -471,9 +471,17 @@ class Runner:
                        "cache_write": usage.cache_write},
             "time": {"completed": _now()}})
         self._account(sid, msg["id"], usage, cost)
+        self.context_used(sid, usage.input + usage.cache_read + usage.cache_write, model.context)
         if error and not calls:
             log.info("step ended with error: %s", error)
         return calls, finish
+
+    def context_used(self, sid: str, used: int, window: int | None) -> None:
+        """How full the agent's context is after its latest model call (what that call read), out of the
+        model's window: the chat's context meter. A call that reports nothing leaves the last reading."""
+        if used <= 0:
+            return
+        self.store.update("session", sid, {"context": {"used": int(used), "window": int(window or 0) or None}})
 
     def _account(self, sid: str, mid: str, usage: llm.Usage, cost: float) -> None:
         s = self.project.session(sid)

@@ -81,7 +81,7 @@ class ClaudeCodeProvider:
         argv = [shutil.which("claude") or "claude", "-p", prompt, "--output-format", "stream-json", "--verbose",
                 "--include-partial-messages", "--tools", "", "--mcp-config", self._mcp_config(runner, sid, agent),
                 "--strict-mcp-config", "--setting-sources", "",
-                "--system-prompt", system_prompt(runner.project, agent, [INIT_NOTE])]
+                "--system-prompt", system_prompt(runner.project, agent, [INIT_NOTE], sid)]
         if allowed:
             argv += ["--allowedTools", allowed]
         if self.model not in ("default", ""):
@@ -102,6 +102,7 @@ class ClaudeCodeProvider:
                                                     limit=64 * 1024 * 1024)
         turn.process = proc
         usage, cost, billing, finish, error = llm.Usage(), 0.0, "api", "stop", None
+        context, window = 0, None  # what the latest model call read, and the model's window
         try:
             assert proc.stdout is not None
             async for raw in proc.stdout:
@@ -122,14 +123,20 @@ class ClaudeCodeProvider:
                             runner._text(turn, d.get("text", ""))
                         elif d.get("type") == "thinking_delta" and d.get("thinking"):
                             runner._reason(turn, d["thinking"])
-                    elif e.get("type") == "message_start" and turn.text_part:
-                        runner._flush(turn)  # a new model message starts a new text part
+                    elif e.get("type") == "message_start":
+                        if turn.text_part:
+                            runner._flush(turn)  # a new model message starts a new text part
+                        u = (e.get("message") or {}).get("usage") or {}
+                        context = sum(int(u.get(k) or 0) for k in
+                                      ("input_tokens", "cache_read_input_tokens", "cache_creation_input_tokens"))
                 elif t == "result":
                     u = ev.get("usage") or {}
                     usage = llm.Usage(input=u.get("input_tokens", 0) or 0, output=u.get("output_tokens", 0) or 0,
                                       cache_read=u.get("cache_read_input_tokens", 0) or 0,
                                       cache_write=u.get("cache_creation_input_tokens", 0) or 0)
                     cost = float(ev.get("total_cost_usd") or 0.0)
+                    window = max((int((m or {}).get("contextWindow") or 0) for m in
+                                  (ev.get("modelUsage") or {}).values()), default=0) or window
                     if ev.get("is_error") or ev.get("subtype") not in (None, "success"):
                         finish, error = "error", ev.get("result") or ev.get("subtype")
             await proc.wait()
@@ -151,6 +158,7 @@ class ClaudeCodeProvider:
                                             "time": {"completed": runner_now()}})
         usage.cost = cost
         runner._account(sid, msg["id"], usage, cost if billing == "api" else 0.0)
+        runner.context_used(sid, context, window)
 
 
 def runner_now() -> float:

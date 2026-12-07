@@ -89,7 +89,47 @@ def artifact_style(project: Any, agent: Any) -> str:
     return f"# Shared artifact style ({style.name})\n{style.body.strip()}"
 
 
-def system_prompt(project: Any, agent: Any, extra: list[str] | None = None) -> str:
+# What kind of agent a chat is training, as picked on home ("What you're training"). The ids match the web's
+# AGENT_KINDS (web/src/pages/Dock.tsx). Each says what suits that kind, so the agent picks its tasks, data
+# recipes and grader along those lines. It is a hint, never a filter: every recipe and method stays open.
+AGENT_KINDS: dict[str, str] = {
+    "coding": (
+        "a coding agent: it works in a repository with tools (read, edit, run commands and tests). Often suits it: "
+        "tasks sealed from the person's own coding sessions and checked by tests; data recipes built from their "
+        "sessions and verified passes (cleaned, passes only, fewer better sessions, plus public coding-agent runs); "
+        "graders that run the tests."
+    ),
+    "research": (
+        "a deep research agent: it takes a question, searches the web over many steps, reads and cross-checks "
+        "sources, and writes a cited answer or report. Often suits it: tasks that are research questions with a "
+        "reference answer or a rubric, held out before any training, graded by a judge that also checks each "
+        "citation supports its claim; data recipes built from research trajectories (the searches, the pages "
+        "read, the final report), keeping only those that grade well; rewards for a correct, well-supported "
+        "answer, with fewer wasted searches as the tie-break."
+    ),
+}
+
+
+def kind_note(project: Any, session_id: str | None) -> str:
+    """The chat's agent kind as a system-prompt section, or "" when none was picked."""
+    if not session_id:
+        return ""
+    try:
+        from .plan import root_session
+
+        meta = (project.session(root_session(project, session_id)) or {}).get("metadata") or {}
+    except (KeyError, AttributeError):
+        return ""
+    what = AGENT_KINDS.get(str(meta.get("kind") or ""))
+    if not what:
+        return ""
+    return ("# What this chat is training\nThe person said they are training " + what
+            + " Take it as a starting idea, not a rule: lean toward what fits that kind when you suggest tasks, data "
+              "recipes, methods and a grader, but keep every recipe and method open, and follow the person when "
+              "they ask for something else.")
+
+
+def system_prompt(project: Any, agent: Any, extra: list[str] | None = None, session_id: str | None = None) -> str:
     from .skills import Skills
 
     parts = [agent.prompt.strip(), "# Environment\n" + environment(project)]
@@ -101,5 +141,6 @@ def system_prompt(project: Any, agent: Any, extra: list[str] | None = None) -> s
         parts.append("# Skills (load one with the skill tool before running that recipe)\n" + index)
     for path, text in instructions(project.directory) + configured_instructions(project.directory):
         parts.append(f"# Instructions from {path}\n{text.strip()}")
+    parts.append(kind_note(project, session_id))
     parts.extend(extra or [])
     return "\n\n".join(p for p in parts if p)

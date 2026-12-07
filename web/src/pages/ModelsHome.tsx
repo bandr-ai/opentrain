@@ -4,16 +4,17 @@ import { ago, money } from "../ui";
 import { caption, Climb, current, useModels } from "./Climb";
 import { fillComposer } from "./Composer";
 import { Dock } from "./Dock";
+import { ClimbHero, GlyphCaret, GlyphClimb, GlyphTable, GlyphTerminal } from "./Glyphs";
 import { planPending } from "./Plan";
 
 // Home: every model the project is building, each as its climb on its own sealed tasks, what is waiting on the
 // person, one line saying what is running (the live view is on Jobs), and the chat bar. Starting a new model is a chat.
 
-const TEMPLATES: [string, string, string][] = [
-  ["Coding, from my history", "Reads your coding sessions and seals tasks from them.",
-    "Build my own coding model from my coding history: seal tasks from it, score the base model, post-train it, and score it again on the same tasks."],
-  ["From a dataset", "Bring examples and a way to check answers.", "Make a new model from this dataset: "],
-  ["Describe it", "Say what it should get better at. The agent works out the rest.", "Make a new model that "],
+const TEMPLATES = [
+  { key: "coding", title: "Coding, from my history", line: "Reads your coding sessions and seals tasks from them.", Glyph: GlyphTerminal,
+    text: "Build my own coding model from my coding history: seal tasks from it, score the base model, post-train it, and score it again on the same tasks." },
+  { key: "dataset", title: "From a dataset", line: "Bring examples and a way to check answers.", Glyph: GlyphTable, text: "Make a new model from this dataset: " },
+  { key: "describe", title: "Describe it", line: "Say what it should get better at. The agent works out the rest.", Glyph: GlyphCaret, text: "Make a new model that " },
 ];
 
 const start = (kind: string, name: string, n: number) => kind === "coding"
@@ -28,22 +29,28 @@ export default function ModelsHome() {
   // sealed tasks with nothing scored on them yet are not a model: home offers to start one from them instead
   const models = all.filter((m) => m.scored), ready = all.filter((m) => !m.scored);
   const [about, setAbout] = useState("");
+  // on a home with no model yet, sealed coding tasks are the "Coding" starter itself (ready to score), not a banner above it
+  const codingReady = !models.length ? ready.find((m) => m.kind === "coding") : undefined;
+  const readyRows = ready.filter((m) => m !== codingReady);
   const waiting = sessions.filter((s) => !s.parent_id && needsYou.has(s.id)).slice(0, 4);
   const climbed = models.filter((m) => m.base && m.best && m.best !== m.base.name).length;
 
   return (
-    <div className="rv-page">
+    <div className="rv-page rv-home">
       <div className="rv-wrap">
-        <header className="rv-head">
-          <h1>Your models</h1>
-          <p>{!res.data ? "Loading…" : models.length
-            ? `${models.length} model${models.length === 1 ? "" : "s"}. ${climbed} ${climbed === 1 ? "has" : "have"} climbed past ${climbed === 1 ? "its" : "their"} base model. Each line is the score on that model's own sealed tasks.`
-            : "No models yet. Start one below: say what it should get better at."}</p>
+        <header className="rv-head rv-hero">
+          <div className="rv-hero-text">
+            <h1>Your models</h1>
+            <p>{!res.data ? "Loading…" : models.length
+              ? `${models.length} model${models.length === 1 ? "" : "s"}. ${climbed} ${climbed === 1 ? "has" : "have"} climbed past ${climbed === 1 ? "its" : "their"} base model. Each line is the score on that model's own sealed tasks.`
+              : "No models yet. Pick a start below, or just tell the agent what it should get better at."}</p>
+          </div>
+          {res.data && !models.length && <ClimbHero />}
         </header>
 
-        {ready.length > 0 && (
+        {readyRows.length > 0 && (
           <section className="rv-card rv-list">
-            {ready.map((m) => (
+            {readyRows.map((m) => (
               <div key={m.id} className="rv-list-row">
                 <span className="rv-grow"><b>{m.tasks} sealed tasks{m.kind === "coding" ? " from your coding history" : ` from ${m.name}`}</b>
                   <span className="rv-muted">Ready to score on. Nothing is trained on them yet, so there is no model.</span></span>
@@ -80,7 +87,7 @@ export default function ModelsHome() {
           </a>
         )}
 
-        <div className="rv-grid">
+        {models.length > 0 && <div className="rv-grid">
           {models.map((m) => {
             const now = current(m);
             const recent = sessions.find((s) => !s.parent_id && s.metadata?.about === m.id);
@@ -96,23 +103,33 @@ export default function ModelsHome() {
             );
           })}
           <button className="rv-card rv-model rv-new" onClick={() => fillComposer("Make a new model that ")}>
+            <span className="rv-new-ico"><GlyphClimb size={26} /></span>
             <span className="rv-model-name">New model</span>
             <span className="rv-muted rv-small">Say what it should get better at. Coding from your own history is ready-made.</span>
           </button>
-        </div>
+        </div>}
 
         {!models.length && res.data && (
-          <section className="rv-templates">
-            {TEMPLATES.filter(([t]) => !(t.startsWith("Coding") && ready.some((m) => m.kind === "coding"))).map(([t, line, text]) => (
-              <button key={t} className="rv-card rv-template" onClick={() => fillComposer(text)}>
-                <b>{t}</b><span className="rv-muted rv-small">{line}</span>
-              </button>
-            ))}
+          <section className="rv-starts" aria-label="Start a model">
+            {TEMPLATES.map(({ key, title, line, Glyph, text }) => {
+              const sealed = key === "coding" ? codingReady : undefined;
+              return (
+                <button key={key} className="rv-start"
+                  onClick={() => sealed ? (setAbout(sealed.id), fillComposer(start(sealed.kind, sealed.name, sealed.tasks))) : fillComposer(text)}>
+                  <span className="rv-start-ico"><Glyph size={26} /></span>
+                  <span className="rv-start-title">{title}</span>
+                  <span className="rv-muted rv-small">{line}</span>
+                  <span className="rv-start-go">Start <span aria-hidden="true">→</span></span>
+                </button>
+              );
+            })}
           </section>
         )}
+
       </div>
-      <Dock models={all} about={about} setAbout={setAbout}
+      <Dock models={all} about={about} kinds
         suggestions={models.length ? ["Where do things stand?", "What should I try next?"] : undefined} />
     </div>
   );
 }
+
