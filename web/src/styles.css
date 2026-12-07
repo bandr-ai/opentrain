@@ -1227,6 +1227,16 @@ body { letter-spacing: -0.005em; }
 .usage-spin { display: inline-block; width: 1ch; color: var(--faint); }
 .usage-status.st-working .usage-spin, .usage-status.st-running .usage-spin { color: var(--accent); }
 .usage-status.st-waiting b { color: var(--accent); }
+.usage-c .usage-line { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.usage-status { flex-grow: 2; }
+
+/* what waits on a click here (a decision, a permission): one quiet row each, the buttons at its end */
+.needs-rows { display: grid; border: 1px solid color-mix(in srgb, var(--accent) 45%, var(--line)); border-radius: 10px;
+  background: color-mix(in srgb, var(--accent) 5%, var(--raised)); }
+.needs-row { display: flex; align-items: center; gap: 12px; padding: 9px 12px; min-width: 0; }
+.needs-row + .needs-row { border-top: 1px solid var(--line); }
+.needs-q { flex: 1; min-width: 0; font-size: 13.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.needs-acts { display: flex; gap: 6px; flex: none; }
 
 .lj { display: grid; gap: 8px; padding: 14px 0 16px; border-bottom: 1px solid var(--line); min-width: 0; }
 .lj:last-child { border-bottom: 0; }
@@ -1633,8 +1643,6 @@ body { letter-spacing: -0.005em; }
 .sk-route-now b { font-size: 20px; line-height: 1.2; min-width: 0; }
 .sk-route-now .btn { margin-left: auto; }
 .sk-idle { padding: 18px 20px; display: grid; gap: 8px; }
-/* what waits on the person: the same hand-drawn box as the rest of Live, drawn in the accent, not a sticky note */
-.sk-waiting { color: var(--accent); background: none; border: 0; padding: 16px 20px; }
 .sk-waiting h2 { font-size: 20px; margin: 0 0 4px; }
 .sk-results { display: grid; gap: 4px; }
 .sk-results h2 { font-size: 20px; margin: 0 0 4px; }

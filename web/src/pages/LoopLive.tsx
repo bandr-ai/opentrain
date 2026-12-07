@@ -160,7 +160,7 @@ function Spinner({ on }: { on: boolean }) {
 /** The chat at a glance, cell by cell: what the agent is doing, how full its context is, what its jobs spent and
  *  ran, and the budget left. Numbers in the mono face, meters drawn as text. */
 export function UsageStrip({ sid, jobs }: { sid: string; jobs: Job[] }) {
-  const { sessions, board, busy, needsYou } = useApp();
+  const { sessions, board, busy, needsYou, asks } = useApp();
   const s = sessions.find((x) => x.id === sid);
   const jobUsd = jobs.reduce((a, j) => a + (j.cost_usd || 0), 0);
   const b = board?.budget;
@@ -173,13 +173,15 @@ export function UsageStrip({ sid, jobs }: { sid: string; jobs: Job[] }) {
   const running = jobs.filter((j) => j.state === "running").length;
   const state = busy[sid] === "waiting" || needsYou.has(sid) ? "waiting" : busy[sid] && busy[sid] !== "idle" ? "working"
     : running ? "running" : "idle";
-  const STATUS = { waiting: ["Waiting on you", "answer in the chat"], working: ["Working", "the agent is on it"],
+  const ask = asks.questions.find((q) => q.session_id === sid)?.questions.map((x) => x.question).join(" ")
+    || asks.proposals.find((p) => p.session_id === sid)?.title;
+  const STATUS = { waiting: ["Waiting on you", ask || "answer in the chat"], working: ["Working", "the agent is on it"],
     running: ["Running", `${running} job${running > 1 ? "s" : ""} in flight`], idle: ["Idle", "nothing happening"] }[state];
   return (
     <div className="usage" aria-label="What this chat is doing and has used">
       <div className={`usage-c usage-status st-${state}`}>
         <b><Spinner on={state === "working" || state === "running"} /> {STATUS[0]}</b>
-        <span>{STATUS[1]}</span>
+        <span className="usage-line" title={STATUS[1]}>{STATUS[1]}</span>
       </div>
       <div className={`usage-c usage-wide ${pulse ? "bump" : ""}`}>
         <b>{full != null ? `${Math.round(full * 100)}%` : ctx ? k(ctx.used) : "0%"}</b>
