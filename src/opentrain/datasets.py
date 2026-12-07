@@ -232,11 +232,16 @@ def _get_json(url: str, timeout: float = 30) -> Any:
     """GET from the Hugging Face Hub, signed with the person's token when they connected one (gated
     and private datasets need it); errors become a DatasetError that says what to do."""
     headers = {"User-Agent": "opentrain"}
-    hf = (urllib.parse.urlparse(url).hostname or "").endswith("huggingface.co")
+    host = urllib.parse.urlparse(url).hostname or ""
+    hf = host.endswith("huggingface.co")
+    gh = host == "api.github.com"
     token = (os.environ.get("HF_TOKEN") or os.environ.get("HUGGING_FACE_HUB_TOKEN")) if hf else None
+    if gh:  # unsigned, GitHub allows 10 searches a minute; a token raises that to 30
+        token = os.environ.get("GITHUB_TOKEN") or os.environ.get("GH_TOKEN")
+        headers["Accept"] = "application/vnd.github+json"
     if token:
         headers["Authorization"] = f"Bearer {token}"
-    site = "Hugging Face" if hf else "Kaggle"
+    site = "Hugging Face" if hf else "GitHub" if gh else "Kaggle"
     try:
         with urllib.request.urlopen(urllib.request.Request(url, headers=headers), timeout=timeout) as r:  # noqa: S310
             body = r.read().decode()
@@ -506,6 +511,39 @@ def _kaggle_row(d: dict[str, Any]) -> dict[str, Any]:
             "updated": str(d.get("lastUpdated") or "")[:10],
             "usability": round(float(f("usabilityRating") or 0), 2),
             "about": " ".join((f("subtitle") or "").split())[:240]}
+
+
+GITHUB_API = "https://api.github.com"
+
+
+def search_github(query: str | list[str], limit: int = 8, fetch=None) -> list[dict[str, Any]]:
+    """Public GitHub repositories that hold datasets for one or more queries: for data that lives with a
+    paper's code, or nowhere on Hugging Face or Kaggle. Each query asks for repositories that say
+    "dataset" in their name, description or topics, GitHub's best match first; several queries are
+    interleaved by rank. ``GITHUB_TOKEN`` (or ``GH_TOKEN``) raises GitHub's search rate limit."""
+    fetch = fetch or (lambda url: _get_json(url, timeout=SEARCH_TIMEOUT))
+    queries = [x.strip() for x in ([query] if isinstance(query, str) else list(query or [])) if x and x.strip()][:4]
+    if not queries:
+        raise DatasetError("give a query")
+    # best match on name, description and topics: matching READMEs, or sorting by stars, puts huge
+    # "awesome" lists first; stars are shown so the agent can judge health itself
+    calls = {x: (f"{GITHUB_API}/search/repositories?q={urllib.parse.quote(x + ' dataset in:name,description,topics')}"
+                 f"&per_page={max(1, min(int(limit), 20))}") for x in queries}
+    got, failed = _parallel(calls, fetch, SEARCH_TIMEOUT * 1.5)
+    if failed and not got:
+        raise DatasetError("GitHub search failed: " + "; ".join(failed.values()))
+    merged: dict[str, dict[str, Any]] = {}
+    for rank in range(max((len((got.get(x) or {}).get("items") or []) for x in queries), default=0)):
+        for x in queries:
+            hits = (got.get(x) or {}).get("items") or []
+            if rank < len(hits) and hits[rank].get("full_name") and not hits[rank].get("archived"):
+                merged.setdefault(hits[rank]["full_name"], hits[rank])
+    return [{"source": "github", "id": r["full_name"], "url": r.get("html_url"),
+             "stars": r.get("stargazers_count", 0),
+             "license": ((r.get("license") or {}).get("spdx_id") or "none declared"),
+             "updated": str(r.get("pushed_at") or "")[:10], "topics": (r.get("topics") or [])[:6],
+             "about": " ".join((r.get("description") or "").split())[:240]}
+            for r in list(merged.values())[: int(limit)]]
 
 
 def peek_kaggle(dataset: str, fetch=None) -> dict[str, Any]:

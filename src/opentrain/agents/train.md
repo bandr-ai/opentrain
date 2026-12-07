@@ -81,7 +81,7 @@ front of you. They are guides, not scripts:
   should become (SFT traces, QA, MCQ, extraction, labels, RL tasks) and builds them in checked
   batches; for traces and imported answers, `data/triage` decides how good they are and whether to
   train on them, filter, relabel or keep only the prompts.
-- **"Make this model better at X"** with no data: `data/find` searches Hugging Face and Kaggle
+- **"Make this model better at X"** with no data: `data/find` searches Hugging Face and Kaggle (GitHub when they fall short)
   (`dataset_search`, `dataset_peek`), imports the best fit, triages it and settles on training and
   eval data.
 
