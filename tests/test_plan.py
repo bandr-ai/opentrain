@@ -118,3 +118,16 @@ def test_plan_artifact_and_approved_revision_follow_execution(tmp_path):
     assert revised["artifact_id"] == approved["artifact_id"]
     assert "0/3 graded attempts passed" in revised["steps"][0]["result"]
     assert p.store.get("job", job["id"])["plan_revision"] == 1
+
+
+
+def test_plan_brief_rows_and_assumptions_round_trip(tmp_path):
+    p = _project(tmp_path)
+    shown = plan.set_plan(p, "ses_a", "r", STEPS, goal="Title. Rest.",
+                          brief={"for": "the app", "data": "  1k   rows ", "nope": "x"}, assumes=["English only"])
+    assert shown["brief"] == {"for": "the app", "data": "1k rows"} and shown["assumes"] == ["English only"]
+    # set again without them: the last brief and assumptions stay
+    plan.set_plan(p, "ses_a", "r", STEPS, goal="Title.")
+    assert plan.show(p, "ses_a")["brief"]["for"] == "the app" and plan.show(p, "ses_a")["assumes"] == ["English only"]
+    with pytest.raises(plan.PlanError, match="up to 5"):
+        plan.set_plan(p, "ses_a", "r", STEPS, assumes=["a"] * 6)

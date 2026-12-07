@@ -1805,3 +1805,18 @@ body { letter-spacing: -0.005em; }
 .sk-changed { margin: 2px 0 0; font-size: 13.5px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .sk-changed b { color: var(--text); font-weight: 600; }
 .sk-detail { margin: 6px 0 4px; font-size: 13px; line-height: 1.5; color: var(--muted); }
+
+/* the plan's brief: label column in small caps mono, the line beside it; assumptions as correctable chips */
+.sk-brief { margin: 4px 0 0; display: grid; gap: 7px; padding-top: 12px; border-top: 1px dashed var(--line); }
+.sk-brief > div { display: grid; grid-template-columns: 96px 1fr; gap: 12px; align-items: baseline; }
+.sk-brief dt { font-family: var(--mono); font-size: 10.5px; letter-spacing: .08em; text-transform: uppercase; color: var(--faint, var(--muted)); }
+.sk-brief dd { margin: 0; font-size: 13.5px; line-height: 1.45; max-width: 68ch; }
+.sk-brief > details { grid-column: 1 / -1; }
+.sk-assumes { display: flex; flex-wrap: wrap; gap: 6px; }
+.sk-assume { display: inline-flex; align-items: center; gap: 6px; font: inherit; font-size: 12.5px; padding: 2px 9px; border-radius: 999px;
+  border: 1px dashed var(--line); background: transparent; color: var(--text); }
+button.sk-assume { cursor: pointer; }
+.sk-assume span { color: var(--muted); font-size: 11px; opacity: .55; }
+button.sk-assume:hover { border-style: solid; border-color: var(--accent); }
+button.sk-assume:hover span { opacity: 1; color: var(--accent); }
+@media (max-width: 560px) { .sk-brief > div { grid-template-columns: 1fr; gap: 2px; } }

@@ -82,11 +82,13 @@ def _plan_link(ctx: ToolContext, step: str, job: dict[str, Any]) -> None:
     link(ctx.project, ctx.session_id, step, job["id"])
 
 
-def plan_set(ctx: ToolContext, recipe: str, steps: list[dict[str, Any]], goal: str = "", change: str = "") -> Any:
+def plan_set(ctx: ToolContext, recipe: str, steps: list[dict[str, Any]], goal: str = "", change: str = "",
+             brief: dict[str, Any] | None = None, assumes: list[str] | None = None) -> Any:
     from ..plan import PlanError, set_plan
 
     try:
-        return set_plan(ctx.project, ctx.session_id, recipe, steps, goal=goal, change=change)
+        return set_plan(ctx.project, ctx.session_id, recipe, steps, goal=goal, change=change, brief=brief,
+                        assumes=assumes)
     except PlanError as exc:
         raise ToolError(str(exc)) from None
 
@@ -1018,11 +1020,16 @@ def tools() -> list[Tool]:
           "{if: 'within noise', next: 'mine more sealed tasks'}, {if: 'worse', next: 'stop and run_doctor'}); after "
           "the step, follow the rule its result matches. `goal`: its first sentence is the plan's title, so make it "
           "one short line (under 80 characters) that names the run; then what the person wants, folding in every "
-          "correction so far; `change`: on a revised plan, what changed and why, in a line. The person sees "
+          "correction so far; `brief`: the spec as four short lines the page shows as rows under the title: "
+          "{for: what will call the model and on what, data: what it learns from (source, typical and longest "
+          "length), limits: what it must fit and why, done: good enough, in terms they could check by hand}; "
+          "`assumes`: up to 5 short lines you took for granted (each one a click for the person to correct); `change`: on a revised plan, what changed and why, in a line. The person sees "
           "it live beside the chat, can drop steps, and approves it once; until then nothing paid runs, and a "
           "dropped step cannot run. Setting it again replaces it and needs a new approval. Free steps (import, "
           "mining, building data) are not part of it.",
           S({"recipe": {"type": "string"}, "goal": {"type": "string"}, "change": {"type": "string"},
+             "brief": {"type": "object", "properties": {k: {"type": "string"} for k in ("for", "data", "limits", "done")}},
+             "assumes": {"type": "array", "items": {"type": "string"}},
              "steps": {"type": "array", "items": {"type": "object"}}}, ["recipe", "steps"]), plan_set),
         T("plan_show", "This chat's plan as it stands: each step's state (planned, skipped, ready, running, "
           "succeeded, failed, cancelled), its job, estimate, cost so far and result, whether it is approved, and "
