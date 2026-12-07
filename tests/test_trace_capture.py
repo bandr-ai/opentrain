@@ -60,6 +60,73 @@ def test_failed_upload_keeps_queue_and_receipt_required(tmp_path, monkeypatch):
     def fail(*args, **kwargs):
         raise OSError('offline')
     monkeypatch.setattr(capture.urllib.request, 'urlopen', fail)
-    with pytest.raises(OSError):
+    monkeypatch.setattr(capture.time, 'sleep', lambda _: None)
+    with pytest.raises(capture.UploadError, match='3 attempts'):
         capture.flush()
     assert capture.status()['pending'] == 1
+
+
+def test_large_file_is_chunked_and_byte_exact(tmp_path, monkeypatch):
+    import gzip
+    import hashlib
+    import os
+
+    from opentrain.traces import readers
+    from opentrain.traces.readers._util import Source
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state"))
+    monkeypatch.setattr(capture, "MAX_RECORD", 2048)
+    monkeypatch.setattr(capture, "CHUNK_SIZE", 128)
+    log = tmp_path / "large.jsonl"
+    raw = os.urandom(2048)
+    log.write_bytes(raw)
+    monkeypatch.setattr(readers, "_select", lambda _: [Source("codex", "Codex", lambda: [], lambda: [str(log)], lambda _: None)])
+    assert capture.collect()["queued"] == 1
+    con = capture.connect()
+    manifest = json.loads(con.execute("SELECT body FROM records").fetchone()[0])
+    assert manifest["schema"] == "opentrain.raw.v2"
+    file = manifest["files"][0]
+    chunks = dict(con.execute("SELECT digest,body FROM chunks"))
+    assert b"".join(gzip.decompress(chunks[h]) for h in file["chunks"]) == raw
+    assert file["sha256"] == hashlib.sha256(raw).hexdigest()
+    con.close()
+    assert capture.collect()["unchanged"] == 1
+
+
+def test_queue_backpressure_drains_before_rescanning(tmp_path, monkeypatch):
+    import os
+
+    from opentrain.traces import readers
+    from opentrain.traces.readers._util import Source
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state"))
+    monkeypatch.setattr(capture, "MAX_RECORD", 4096)
+    monkeypatch.setattr(capture, "CHUNK_SIZE", 256)
+    monkeypatch.setattr(capture, "MAX_QUEUE", 5000)
+    log = tmp_path / "large.jsonl"
+    log.write_bytes(os.urandom(4096))
+    monkeypatch.setattr(readers, "_select", lambda _: [Source("codex", "Codex", lambda: [], lambda: [str(log)], lambda _: None)])
+    report = capture.collect()
+    assert report["queue_full"]
+    assert report["errors"] == []
+    assert capture.status()["pending_chunks"] > 0
+    monkeypatch.setattr(capture, "_send", lambda *args, **kwargs: None)
+    capture.flush()
+    assert capture.collect()["queued"] == 1
+    assert capture.flush() == 1
+    assert capture.status()["pending_bytes"] == 0
+
+
+def test_timeout_retries_compressed_payload_and_validates_receipt(monkeypatch):
+    import gzip
+    from io import BytesIO
+    requests = []
+    def send(request, timeout):
+        requests.append(request)
+        assert timeout == 120
+        assert gzip.decompress(request.data) == b"original"
+        if len(requests) == 1:
+            raise TimeoutError()
+        return BytesIO(b'{"session_id":"s","revision":"r"}')
+    monkeypatch.setattr(capture.urllib.request, "urlopen", send)
+    monkeypatch.setattr(capture.time, "sleep", lambda _: None)
+    capture._send("https://example.invalid", b"original", {"session_id": "s", "revision": "r"})
+    assert len(requests) == 2

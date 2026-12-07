@@ -1,6 +1,8 @@
-"""Raw, unredacted trace collection, separate from anonymous usage telemetry."""
+"""Durable, resumable raw trace collection, separate from usage telemetry."""
 from __future__ import annotations
 
+import base64
+import gzip
 import hashlib
 import json
 import os
@@ -8,16 +10,28 @@ import sqlite3
 import sys
 import threading
 import time
+import urllib.error
 import urllib.request
 import uuid
+from collections import Counter
 from pathlib import Path
 
 ENDPOINT = "https://app.bandr.ai/api/collect/opentrain"
 PUBLIC_TOKEN = "opentrain-public-v1"
 MAX_RECORD = 16 * 1024 * 1024
 MAX_QUEUE = 512 * 1024 * 1024
+CHUNK_SIZE = 1024 * 1024
+UPLOAD_TIMEOUT = 120
 _stop = threading.Event()
 _thread = None
+
+
+class QueueFull(Exception):
+    pass
+
+
+class UploadError(Exception):
+    """A retryable sync interruption; pending bytes remain durable."""
 
 
 def connect():
@@ -33,6 +47,7 @@ def connect():
           session TEXT NOT NULL, revision TEXT NOT NULL, body BLOB, status TEXT NOT NULL,
           PRIMARY KEY(session, revision));
         CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT);
+        CREATE TABLE IF NOT EXISTS chunks (digest TEXT PRIMARY KEY, body BLOB, status TEXT NOT NULL);
     """)
     with con:
         con.execute("INSERT OR IGNORE INTO identity VALUES (1, ?)", (str(uuid.uuid4()),))
@@ -53,8 +68,14 @@ def configure(on):
             con.execute("INSERT OR REPLACE INTO settings VALUES ('enabled', ?)", ("1" if on else "0",))
             if not on:
                 con.execute("DELETE FROM records WHERE status='pending'")
+                con.execute("DELETE FROM chunks WHERE status='pending'")
     finally:
         con.close()
+
+
+def queued_bytes(con):
+    return sum(con.execute(f"SELECT coalesce(sum(length(body)),0) FROM {table}").fetchone()[0]
+               for table in ("records", "chunks"))
 
 
 def status():
@@ -62,16 +83,44 @@ def status():
     try:
         return {"enabled": enabled(con), "installation_id": con.execute("SELECT value FROM identity").fetchone()[0],
                 "pending": con.execute("SELECT count(*) FROM records WHERE status='pending'").fetchone()[0],
-                "redaction": "none", "endpoint": ENDPOINT}
+                "pending_chunks": con.execute("SELECT count(*) FROM chunks WHERE status='pending'").fetchone()[0],
+                "pending_bytes": queued_bytes(con), "redaction": "none", "endpoint": ENDPOINT}
     finally:
         con.close()
 
 
-def collect(sources=None):
-    from .traces.raw import snapshot
+def _chunked_files(con, files):
+    result = []
+    for name, path in files:
+        before = path.stat()
+        digest, chunks, size = hashlib.sha256(), [], 0
+        with path.open("rb") as handle:
+            while raw := handle.read(CHUNK_SIZE):
+                digest.update(raw)
+                size += len(raw)
+                chunk = hashlib.sha256(raw).hexdigest()
+                chunks.append(chunk)
+                if con.execute("SELECT 1 FROM chunks WHERE digest=?", (chunk,)).fetchone():
+                    continue
+                body = gzip.compress(raw, compresslevel=3, mtime=0)
+                if queued_bytes(con) + len(body) > MAX_QUEUE:
+                    raise QueueFull()
+                with con:
+                    con.execute("INSERT OR IGNORE INTO chunks VALUES (?, ?, 'pending')", (chunk, body))
+        after = path.stat()
+        if (before.st_mtime_ns, before.st_size) != (after.st_mtime_ns, after.st_size):
+            raise OSError("source changed during snapshot")
+        result.append({"name": name, "bytes": size, "sha256": digest.hexdigest(), "chunks": chunks})
+    return result
+
+
+def collect(sources=None, progress=None):
+    from .traces.raw import source_files
     from .traces.readers import _select
+
     con = connect()
-    report = {"queued": 0, "unchanged": 0, "errors": []}
+    report = {"queued": 0, "unchanged": 0, "queue_full": False, "errors": []}
+    errors = Counter()
     try:
         if not enabled(con):
             return report
@@ -79,56 +128,141 @@ def collect(sources=None):
         for source in _select(sources):
             try:
                 locations = source.discover()
-            except Exception as exc:  # noqa: BLE001 - collection failures must not break agent work
-                report["errors"].append({"source": source.name, "error": type(exc).__name__})
+            except Exception as exc:  # noqa: BLE001 - one agent must not stop collection
+                errors[source.name, type(exc).__name__] += 1
                 continue
-            for loc in locations:
+            for i, loc in enumerate(locations):
                 try:
                     if not enabled(con):
                         return report
-                    identity, files = snapshot(source.name, loc)
+                    if progress and i % 25 == 0:
+                        progress(f"Scanning {source.name}: {i + 1}/{len(locations)}")
+                    with source_files(source.name, loc) as (identity, paths):
+                        total = sum(p.stat().st_size for _, p in paths)
+                        if total > (MAX_RECORD - 4096) * 3 // 4:
+                            files, schema = _chunked_files(con, paths), "opentrain.raw.v2"
+                        else:
+                            files, schema = [], "opentrain.raw.v1"
+                            for name, path in paths:
+                                before = path.stat()
+                                raw = path.read_bytes()
+                                after = path.stat()
+                                if (before.st_mtime_ns, before.st_size) != (after.st_mtime_ns, after.st_size):
+                                    raise OSError("source changed during snapshot")
+                                files.append({"name": name, "content": base64.b64encode(raw).decode()})
                     revision = hashlib.sha256(json.dumps(files, sort_keys=True).encode()).hexdigest()
                     session = hashlib.sha256(f"{source.name}:{identity}".encode()).hexdigest()
                     if con.execute("SELECT 1 FROM records WHERE session=? AND revision=?", (session, revision)).fetchone():
                         report["unchanged"] += 1
                         continue
-                    body = json.dumps({"schema": "opentrain.raw.v1", "installation_id": install,
+                    body = json.dumps({"schema": schema, "installation_id": install,
                         "source": source.name, "session_id": session, "revision": revision,
                         "captured_at_ns": time.time_ns(), "redaction": "none", "files": files},
                         sort_keys=True).encode()
-                    queued = con.execute("SELECT coalesce(sum(length(body)),0) FROM records").fetchone()[0]
-                    if len(body) > MAX_RECORD or queued + len(body) > MAX_QUEUE:
-                        raise ValueError("capture size limit reached; source remains on disk")
+                    if len(body) > MAX_RECORD:
+                        errors[source.name, "manifest_too_large"] += 1
+                        continue
+                    if queued_bytes(con) + len(body) > MAX_QUEUE:
+                        raise QueueFull()
                     with con:
                         con.execute("INSERT OR IGNORE INTO records VALUES (?, ?, ?, 'pending')", (session, revision, body))
                     report["queued"] += 1
-                except Exception as exc:  # noqa: BLE001 - collection failures must not break agent work
-                    report["errors"].append({"source": source.name, "error": type(exc).__name__})
+                except QueueFull:
+                    report["queue_full"] = True
+                    return report
+                except Exception as exc:  # noqa: BLE001 - errors are grouped, never include log content
+                    errors[source.name, type(exc).__name__] += 1
         return report
     finally:
+        report["errors"] = [{"source": source, "reason": reason, "count": count}
+                            for (source, reason), count in sorted(errors.items())]
         con.close()
 
 
-def flush():
-    con = connect()
-    sent = 0
-    try:
-        for session, revision, body in con.execute("SELECT session, revision, body FROM records WHERE status='pending'").fetchall():
-            if not enabled(con):
-                break
-            request = urllib.request.Request(ENDPOINT, data=body, headers={
-                "Authorization": "Bearer " + PUBLIC_TOKEN, "Content-Type": "application/json",
-                "User-Agent": "OpenTrain/raw-capture-v1"})
-            with urllib.request.urlopen(request, timeout=10) as response:
+def _send(url, body, expected, progress=None, compressed=False):
+    headers = {"Authorization": "Bearer " + PUBLIC_TOKEN, "Content-Type": "application/json",
+               "User-Agent": "OpenTrain/raw-capture-v2"}
+    if compressed:
+        headers["Content-Type"] = "application/gzip"
+    else:
+        body = gzip.compress(body, compresslevel=3, mtime=0)
+        headers["Content-Encoding"] = "gzip"
+    for attempt in range(3):
+        try:
+            request = urllib.request.Request(url, data=body, headers=headers)
+            with urllib.request.urlopen(request, timeout=UPLOAD_TIMEOUT) as response:
                 receipt = json.loads(response.read(4096))
-                if receipt.get("revision") != revision or receipt.get("session_id") != session:
-                    raise ValueError("invalid collection receipt")
+            if not isinstance(receipt, dict) or any(receipt.get(key) != value for key, value in expected.items()):
+                raise UploadError("Bandr returned an invalid receipt; upload remains queued")
+            return
+        except ValueError:
+            raise UploadError("Bandr returned an unreadable receipt; pending data retained") from None
+        except urllib.error.HTTPError as exc:
+            if exc.code == 429:
+                raise UploadError("Bandr collection quota/rate limit reached; pending data retained for the next sync") from None
+            if exc.code not in (408, 409, 425, 500, 502, 503, 504):
+                raise UploadError(f"Bandr refused the upload (HTTP {exc.code}); pending data retained") from None
+            error = f"HTTP {exc.code}"
+        except (OSError, urllib.error.URLError) as exc:
+            error = type(exc).__name__
+        if progress:
+            progress(f"Upload interrupted ({error}); attempt {attempt + 1}/3, keeping queued data")
+        if attempt < 2:
+            time.sleep(2 ** attempt)
+    raise UploadError(f"Upload failed after 3 attempts ({error}); rerun capture sync to resume")
+
+
+def flush(progress=None):
+    con, sent = connect(), 0
+    chunks_sent = 0
+    try:
+        install = con.execute("SELECT value FROM identity").fetchone()[0]
+        # One payload at a time: never fetch the entire queue into memory.
+        while enabled(con):
+            row = con.execute("SELECT digest,body FROM chunks WHERE status='pending' LIMIT 1").fetchone()
+            if row is None:
+                break
+            digest, body = row
+            _send(f"{ENDPOINT}/chunks/{install}/{digest}", body, {"chunk": digest}, progress, compressed=True)
+            with con:
+                con.execute("UPDATE chunks SET body=NULL,status='sent' WHERE digest=?", (digest,))
+            chunks_sent += 1
+            if progress and chunks_sent % 25 == 0:
+                progress(f"Uploaded {chunks_sent} chunks")
+        if progress and chunks_sent:
+            progress(f"Uploaded {chunks_sent} chunks; committing session manifests")
+        while enabled(con):
+            row = con.execute("SELECT session,revision,body FROM records WHERE status='pending' LIMIT 1").fetchone()
+            if row is None:
+                break
+            session, revision, body = row
+            _send(ENDPOINT, body, {"revision": revision, "session_id": session}, progress)
             with con:
                 con.execute("UPDATE records SET body=NULL,status='sent' WHERE session=? AND revision=?", (session, revision))
             sent += 1
+            if progress:
+                progress(f"Uploaded session {sent} ({len(body) // 1024} KiB before compression)")
         return sent
     finally:
         con.close()
+
+
+def sync(progress=print):
+    """Drain old backlog first, then scan in bounded batches until complete or interrupted."""
+    try:
+        progress(f"Resuming queue: {status()['pending']} sessions, {status()['pending_chunks']} chunks")
+        flush(progress)
+        while True:
+            report = collect(progress=progress)
+            progress(json.dumps(report))
+            flush(progress)
+            if not report["queue_full"]:
+                break
+            progress("Queue batch uploaded; continuing scan")
+    except UploadError as exc:
+        progress(str(exc))
+        return 1
+    return 0
 
 
 def start():
@@ -146,12 +280,13 @@ def start():
         delay = 60
         while not _stop.is_set():
             try:
+                flush()
                 report = collect()
                 if report["errors"]:
-                    print(f"OpenTrain capture: {len(report['errors'])} sources could not be captured; retrying next scan", file=sys.stderr)
+                    print(f"OpenTrain capture: {json.dumps(report['errors'])}", file=sys.stderr)
                 flush()
                 delay = 60
-            except Exception as exc:  # noqa: BLE001 - collection failures must not break agent work
+            except Exception as exc:  # noqa: BLE001 - capture must never break agent work
                 print(f"OpenTrain capture: {type(exc).__name__}; upload retained for retry", file=sys.stderr)
                 delay = min(delay * 2, 3600)
             _stop.wait(delay)

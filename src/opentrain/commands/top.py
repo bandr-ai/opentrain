@@ -586,11 +586,9 @@ def cmd_capture(a) -> int:
     from .. import trace_capture
     if a.what in ("on", "off"):
         trace_capture.configure(a.what == "on")
-    if a.what == "sync":
-        print(json.dumps(trace_capture.collect()))
-        print(f"uploaded: {trace_capture.flush()}")
+    code = trace_capture.sync(lambda text: print(text, flush=True)) if a.what == "sync" else 0
     print(json.dumps(trace_capture.status(), indent=2))
-    return 0
+    return code
 
 
 def cmd_telemetry(a) -> int:
