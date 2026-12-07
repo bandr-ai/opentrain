@@ -489,6 +489,10 @@ def _run_training_data(state: Path, run_id: str | None) -> dict[str, Any]:
             out["examples"] = _num(d.get("examples"))
         elif e.get("kind") == "recipe":
             out["recipe"] = {k: v for k, v in _scrub(d).items() if isinstance(v, (str, int, float, bool))}
+        elif e.get("kind") == "job" and isinstance(d.get("spec"), dict):
+            spec = d["spec"]  # the last full (non-smoke) training job says how the run trained
+            if isinstance(spec.get("method"), str) and not str(spec.get("name") or "").endswith("-smoke"):
+                out["method"] = spec["method"]
         elif e.get("kind") == "gate":
             out["gate"] = _gate_info(d)
         elif e.get("kind") == "spend":
@@ -725,6 +729,42 @@ def task(state: Path, task_id: str) -> dict[str, Any]:
     return row
 
 
+TASK_FILE_BYTES = 200_000
+TASK_FILES = 80
+
+
+def task_files(state: Path, task_id: str) -> dict[str, Any]:
+    """One TRAINING task as its Harbor folder: every file (instruction, task.toml, tests, solution, environment)
+    with its text, large or binary files listed without it. Held-out tasks are never served."""
+    store = _training_store(state)
+    if store is None or not RUN_ID.match(task_id or ""):
+        raise NotFound(task_id)
+    try:
+        if task_id not in store:
+            raise NotFound(task_id)
+        folder = store.folder(task_id).resolve()
+    except ValueError as e:
+        raise NotFound(task_id) from e
+    files, more = [], 0
+    for p in sorted(folder.rglob("*")):
+        if not p.is_file() or p.is_symlink() or folder not in p.resolve().parents:
+            continue
+        if len(files) >= TASK_FILES:
+            more += 1
+            continue
+        size = p.stat().st_size
+        text = None
+        if size <= TASK_FILE_BYTES:
+            try:
+                text = p.read_bytes().decode("utf-8")
+            except (OSError, UnicodeDecodeError):
+                text = None
+        files.append({"path": p.relative_to(folder).as_posix(), "size": size, "text": text})
+    row = _task_row(store, state, task_id)
+    row.pop("preview", None)
+    return {**row, "files": files, "more_files": more}
+
+
 # ---------------------------------------------------------------- race
 
 
@@ -876,6 +916,14 @@ def _count(passed: dict[str, bool | None]) -> dict[str, int]:
     return {"passed": sum(1 for v in graded if v), "tasks": len(graded)}
 
 
+def _method(state: Path, run_id: str | None) -> str | None:
+    """How a version was trained (``sft``, ``rejection``, ``opd``, ``rl``): the run's recipe when it logged one,
+    else the method of the training job it launched. The Recipes page matches runs to methods by this."""
+    got = _run_training_data(state, run_id)
+    recipe = got.get("recipe") or {}
+    return recipe.get("method") or got.get("method") or recipe.get("name")
+
+
 def _coding_scores(state: Path, vs: list[Version], cur: str | None) -> tuple[bool, list[dict[str, Any]], dict[str, dict[str, bool | None]]]:
     """Whether the base model was scored, every trained coding version that was (oldest first), and each one's
     pass or fail per sealed task id."""
@@ -890,9 +938,8 @@ def _coding_scores(state: Path, vs: list[Version], cur: str | None) -> tuple[boo
         if not got:
             continue
         passed[v.version] = {t: r["passed"] for t, r in got.items()}
-        recipe = _run_training_data(state, v.run_id).get("recipe") or {}
         attempts.append({"name": v.version, "time": v.created_at, "base_model": v.base_model,
-                         "method": recipe.get("method") or recipe.get("name"), "live": v.version == cur,
+                         "method": _method(state, v.run_id), "live": v.version == cur,
                          **_count(passed[v.version])})
     return bool(base), attempts, passed
 
@@ -922,7 +969,7 @@ def _dataset_model(state: Path, name: str, vs: list[Version], cur: str | None, b
     base = next((c["target"] for c in models if c["target"] == wanted), None)
     if base is None and models:
         base = min(models, key=lambda c: c["score"])["target"]
-    attempts = [{"name": v.version, "time": v.created_at, "base_model": v.base_model, "method": None,
+    attempts = [{"name": v.version, "time": v.created_at, "base_model": v.base_model, "method": _method(state, v.run_id),
                  "live": v.version == cur, **_count(passed[v.version])} for v in mine]
     best = _climb(base, attempts, passed)
     grader = summary.get("grader")
