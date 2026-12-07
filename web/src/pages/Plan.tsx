@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { api, Plan, PlanStep, ServerEvent } from "../api";
+import { api, Need, Plan, PlanStep, Readiness, ServerEvent } from "../api";
 import { useApp } from "../App";
 import { dur, money, toast, toastError, useNow } from "../ui";
 import { useResource } from "../useResource";
@@ -121,10 +121,13 @@ export function PlanView({ sid }: { sid: string }) {
         {LEGEND.map(([k, l]) => <span key={k}><i style={{ background: KIND_FILL[k] }} />{l}</span>)}
       </div>
 
+      {plan.readiness && <Setup r={plan.readiness} approved={plan.approved} />}
+
       <ol className="sk-steps">
         {groups.map((g, i) => (
           <StepCard key={g.step.id} group={g} n={i + 1} now={now} pending={pending} last={i === groups.length - 1}
-            kept={!dropped.has(g.step.id)} onToggle={() => toggle(g.step.id)} disabled={busy} />
+            kept={!dropped.has(g.step.id)} onToggle={() => toggle(g.step.id)} disabled={busy}
+            needs={plan.readiness?.steps.find((x) => x.step === g.step.id)?.needs} />
         ))}
       </ol>
 
@@ -188,8 +191,27 @@ function hours(min: number) {
   return min < 60 ? `${min}m` : `${Math.floor(min / 60)}h${min % 60 ? ` ${min % 60}m` : ""}`;
 }
 
-function StepCard({ group, n, now, pending, kept, onToggle, disabled, last }: {
+const NEED_LABEL: Record<Need["state"], string> = {
+  ready: "ready", later: "set up after you approve", you: "needs you", unknown: "checked before the step",
+};
+
+/** What the plan needs, in one place: what is there, what the agent sets up itself after the go-ahead, and the
+ *  few things only the person can give. Checked when the plan was made; nothing is installed before approval. */
+function Setup({ r, approved }: { r: Readiness; approved: boolean }) {
+  const later = r.set_up_later, you = r.needs_you;
+  return (
+    <div className="sk-setup">
+      {you.length > 0 && <p><b>Needs you</b>{you.map((n) => <span key={n.name}> · {n.name}: {n.fix || n.detail}</span>)}</p>}
+      {later.length > 0 && <p><b>{approved ? "Setting up" : "Sets up after you approve"}</b> {later.map((n) => n.fix || n.name).join(", ")}. No need to do it yourself.</p>}
+      {!you.length && !later.length && <p><b>Ready</b> Everything these steps need is here.</p>}
+      {r.room?.state === "ready" && r.room.containers ? <p className="faint small">{r.room.detail}</p> : null}
+    </div>
+  );
+}
+
+function StepCard({ group, n, now, pending, kept, onToggle, disabled, last, needs }: {
   group: StepGroup; n: number; now: number; pending: boolean; kept: boolean; onToggle: () => void; disabled: boolean; last: boolean;
+  needs?: Need[];
 }) {
   const s = group.step;
   const state = pending && !kept ? "skipped" : s.state;
@@ -225,6 +247,11 @@ function StepCard({ group, n, now, pending, kept, onToggle, disabled, last }: {
           </span>}
           {s.job_id && <a className="sk-link" href={`#/jobs/${encodeURIComponent(s.job_id)}`}>log ↗</a>}
         </div>
+        {!finished && needs && needs.some((x) => x.name !== "room") && (
+          <div className="sk-needs">{needs.filter((x) => x.name !== "room").map((x) => (
+            <span key={x.name} className={`sk-need need-${x.state}`} title={x.detail}>{x.name}: {NEED_LABEL[x.state]}</span>
+          ))}</div>
+        )}
         {out && <p className={`sk-out ${finished && s.error && state !== "succeeded" ? "err" : ""}`}>{out.slice(0, 220)}</p>}
         {s.then && s.then.length > 0 && (
           <details className="sk-then"><summary>{s.then.length} possible outcomes</summary>
