@@ -127,8 +127,7 @@ export default function ModelsHome() {
         )}
 
       </div>
-      <Dock models={all} about={about} kinds
-        suggestions={models.length ? ["Where do things stand?", "What should I try next?"] : undefined} />
+      <Dock models={all} about={about} kinds />
     </div>
   );
 }
