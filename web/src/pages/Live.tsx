@@ -80,6 +80,7 @@ export function ChatLive({ sid, onPlan }: { sid: string; onPlan?: () => void }) 
   const { plan } = usePlan(sid);
   const asking = asks.q.length + asks.p.length + asks.perms.length + pages.length;
   const agent = busy[sid];
+  const blocked = asks.q.length + asks.perms.length > 0; // the agent waits on the person: nothing else is happening
   const firstApproval = planPending(plan) && !plan.steps.some((s) => s.job_id);
   const groups = plan ? groupSteps(plan.steps) : [];
   const stations: Station[] = groups.map((g) => ({ id: g.step.id, label: g.step.label, state: stationOf(g.step) }));
@@ -104,7 +105,7 @@ export function ChatLive({ sid, onPlan }: { sid: string; onPlan?: () => void }) 
         {asking > 0 && <Needs asks={asks} pages={pages} sid={sid} onDecided={savedArtifact} onAnswered={reloadAsks} />}
         <section className="live-experiments" aria-label="Current work">
           {running.map((j) => <LiveRun key={j.id} job={j} />)}
-          {!running.length && (
+          {!running.length && !blocked && (
             <SketchBox seed={`${sid}:idle`} dashed className="sk-idle">
               <h2 className="sk-hand">{agent && agent !== "idle" ? "Getting the next step ready" : "Nothing running"}</h2>
               {next ? <p>Next up: <b>{next.step.label}</b>{next.step.minutes ? <span className="muted"> · ~{next.step.minutes} min</span> : null}</p>
@@ -175,7 +176,7 @@ function Needs({ asks, pages, sid, onDecided, onAnswered }: {
     finally { setBusy(false); onAnswered(); }
   };
   return (
-    <section className="now-needs sk-needs">
+    <section className="now-needs sk-waiting">
       <h2 className="sk-hand">Waiting for you</h2>
       {pages.map((a) => a.decision && (
         <div key={a.id} className="now-need">

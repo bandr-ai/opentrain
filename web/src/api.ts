@@ -112,6 +112,8 @@ export type Session = {
   /** What the agent's own model has used in this chat. */
   cost?: number;
   tokens?: { input?: number; output?: number; cache_read?: number };
+  /** How full the agent's context is: what its latest model call read, out of the model's window. */
+  context?: { used: number; window?: number | null };
   time?: { created?: number; updated?: number };
   metadata?: Record<string, any>;
 };

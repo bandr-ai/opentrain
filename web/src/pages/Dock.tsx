@@ -2,11 +2,13 @@ import { useEffect, useRef, useState } from "react";
 import { api, type ModelCard, type Session } from "../api";
 import { go, useApp } from "../App";
 import { Composer, fillComposer, send, useCommands } from "./Composer";
+import { toastError } from "../ui";
 
 // The chat bar, pinned to the bottom of the Models, Tasks and Recipes pages. A chat started here can be about
 // one model: the chat remembers it (in its metadata), so the model's page lists it. On home it says instead what
 // kind of agent is being trained (coding, deep research): the training agent reads that and picks the tasks, data
-// recipes and grader that suit it.
+// recipes and grader that suit it. Until the project has its first chat, home also asks for the budget: the most
+// its jobs may spend (the Trainfile's budget line, also in Settings).
 
 /** The kinds of agent home offers. The ids match the server's guidance (``core/context.py``, AGENT_KINDS). */
 export const AGENT_KINDS = [
@@ -16,6 +18,9 @@ export const AGENT_KINDS = [
 
 const KIND_KEY = "opentrain.agent-kind";
 
+/** The budgets home offers before the first chat; any other amount is set in Settings. */
+const BUDGETS = ["$5 a week", "$20 a week", "$50 a week"];
+
 function savedKind(): string {
   try { return localStorage.getItem(KIND_KEY) || ""; } catch { return ""; }
 }
@@ -24,7 +29,13 @@ export function Dock({ models, about, setAbout, kinds, suggestions, placeholder 
   models: ModelCard[]; about: string; setAbout?: (id: string) => void; kinds?: boolean;
   suggestions?: string[]; placeholder?: string;
 }) {
-  const { reloadSessions } = useApp();
+  const { reloadSessions, sessions, board, reloadBoard } = useApp();
+  const firstTime = !!kinds && board !== null && !sessions.some((x) => !x.parent_id);
+  const budgetNow = board?.budget.text.split(",")[0].trim() || "";
+  const budgets = [...new Set([...BUDGETS, ...(budgetNow ? [budgetNow] : [])])].map((b) => ({ id: b, name: `${b} budget` }));
+  const setBudget = async (b: string) => {
+    try { await api.post("/api/settings", { values: { budget: b } }); reloadBoard(); } catch (e) { toastError(e); }
+  };
   const commands = useCommands();
   const [model, setModel] = useState("");
   const [kind, setKindState] = useState(() => (kinds ? savedKind() : ""));
@@ -53,8 +64,14 @@ export function Dock({ models, about, setAbout, kinds, suggestions, placeholder 
           <div className="rv-dock-row">
             {suggestions?.map((q) => <button key={q} className="rv-chip" onClick={() => fillComposer(q, true)}>{q}</button>)}
             {kinds ? (
-              <PillMenu label="What you're training" options={[{ id: "", name: "Any agent" }, ...AGENT_KINDS]} value={kind}
-                onChange={setKind} extra={{ name: "+ Something else", run: () => fillComposer("Train an agent that ") }} />
+              <>
+                <PillMenu label="What you're training" options={[{ id: "", name: "Any agent" }, ...AGENT_KINDS]} value={kind}
+                  onChange={setKind} extra={{ name: "+ Something else", run: () => fillComposer("Train an agent that ") }} />
+                {firstTime && budgetNow && (
+                  <PillMenu label="The most training jobs may spend" options={budgets} value={budgetNow} onChange={setBudget}
+                    extra={{ name: "+ Another amount", run: () => go("settings") }} />
+                )}
+              </>
             ) : setAbout && (
               <PillMenu label="This chat is about" options={modelOptions} value={about} onChange={setAbout}
                 extra={{ name: "+ A new model", run: () => fillComposer("Make a new model that ") }} />
