@@ -104,15 +104,13 @@ export function PlanView({ sid }: { sid: string }) {
   const done = groups.filter((g) => FINISHED.has(g.step.state) || g.step.state === "skipped").length;
   return (
     <section className={`sk-plan ${pending ? "is-pending" : ""}`} aria-label="The plan">
-      <header className="sk-plan-head">
-        <span className="sk-kicker">{pending ? <><span className="dot waiting" />Waiting for your go-ahead</> : plan.approved ? `Approved · ${done} of ${groups.length} steps through` : "Plan"}</span>
-        <h2 className="sk-hand sk-title">{headline}</h2>
-        <div className="sk-figures">
-          <Figure value={money(pending ? totals.keepUsd : plan.estimate_usd)} label="planned" />
-          {!pending && <Figure value={money(spent || plan.spent_usd)} label={plan.steps.some((s) => s.job_id && !s.cost_source) ? "spent · some unrecorded" : "spent"} />}
-          {minutes > 0 && <Figure value={hours(minutes)} label="of work" />}
+      <header className="plan-card">
+        <div className="plan-top">
+          <h2 className="plan-title">{headline}</h2>
+          <span className="plan-nums">{pending
+            ? <>{money(totals.keepUsd)}{minutes > 0 && <> · {hours(minutes)}</>}</>
+            : <>{done}/{groups.length} · {money(spent || plan.spent_usd)} of {money(plan.estimate_usd)}</>}</span>
         </div>
-        {plan.change && <p className="sk-changed" title={plan.change}><b>Changed</b> {plan.change}</p>}
         <Brief plan={plan} rest={restGoal.join(" ")} pending={pending} />
       </header>
 
@@ -145,34 +143,30 @@ export function PlanView({ sid }: { sid: string }) {
   );
 }
 
-const BRIEF_ROWS = [["for", "Used by"], ["data", "Learns from"], ["limits", "Must fit"], ["done", "Good enough"]] as const;
+// outcome first: the person is agreeing to a result, and the rest says what it rests on
+const BRIEF_ROWS = [["done", "done when"], ["for", "for"], ["data", "from"], ["limits", "within"]] as const;
 
-/** The spec under the title, as rows to read at a glance, and what the agent assumed: while the plan waits, each
- *  assumption is a click that starts the correction in the chat. A plan without rows shows its brief as text. */
+/** Inside the plan's card, in the Live card's mono: what it is for, as short rows, then what the agent took for
+ *  granted, each a click (while it waits) that starts the correction in the chat, then what changed. */
 function Brief({ plan, rest, pending }: { plan: Plan; rest: string; pending: boolean }) {
   const rows = BRIEF_ROWS.filter(([k]) => plan.brief?.[k]);
   const assumes = plan.assumes || [];
-  if (!rows.length && !assumes.length) {
-    return rest || plan.recipe ? <details className="sk-more"><summary>Full brief</summary>
-      {plan.recipe && <p className="small muted">Recipe: {plan.recipe}</p>}{rest && <p>{rest}</p>}</details> : null;
-  }
+  const more = rest || plan.recipe;
+  if (!rows.length && !assumes.length && !plan.change && !more) return null;
   return (
-    <dl className="sk-brief">
-      {rows.map(([k, label]) => <div key={k}><dt>{label}</dt><dd>{plan.brief![k]}</dd></div>)}
-      {assumes.length > 0 && <div><dt>Assuming</dt><dd className="sk-assumes">
+    <div className="plan-body">
+      {rows.map(([k, label]) => <div key={k} className="plan-row"><span>{label}</span><p>{plan.brief![k]}</p></div>)}
+      {assumes.length > 0 && <div className="plan-row plan-assumes"><span>{pending ? "check" : "assumed"}</span><div>
         {assumes.map((a) => pending
-          ? <button key={a} type="button" className="sk-assume" title="Not right? Correct it in the chat"
-              onClick={() => fillComposer(`Not quite: "${a}". Actually, `)}>{a}<span aria-hidden="true">✎</span></button>
-          : <span key={a} className="sk-assume">{a}</span>)}
-      </dd></div>}
-      {(rest || plan.recipe) && <details className="sk-more"><summary>Full brief</summary>
-        {plan.recipe && <p className="small muted">Recipe: {plan.recipe}</p>}{rest && <p>{rest}</p>}</details>}
-    </dl>
+          ? <button key={a} type="button" className="plan-assume" onClick={() => fillComposer(`Not quite: "${a}". Actually, `)}>
+              <span>{a}</span><em>not right?</em></button>
+          : <p key={a}>{a}</p>)}
+      </div></div>}
+      {plan.change && <div className="plan-row plan-changed"><span>changed</span><p>{plan.change}</p></div>}
+      {more && <details className="plan-more"><summary>full brief</summary>
+        {plan.recipe && <p>recipe: {plan.recipe}</p>}{rest && <p>{rest}</p>}</details>}
+    </div>
   );
-}
-
-function Figure({ value, label }: { value: string; label: string }) {
-  return <div className="sk-fig"><b className="sk-hand">{value}</b><span>{label}</span></div>;
 }
 
 /** A planned step and the extra runs of the same kind started after it (re-runs, retries), shown as dots on it, not as more steps. */
