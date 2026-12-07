@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 import sqlite3
 from datetime import UTC, datetime
 from pathlib import Path
@@ -485,6 +486,34 @@ def test_cursor_cli_transcript_and_ide(home):
     assert ide.cwd == "/ws" and ide.extra["title"] == "Chat" and ide.prompts == ["make it faster"]
     (run,) = tools_of(ide)
     assert run.kind == "shell" and run.args["command"] == "make" and run.output == "ok" and run.exit_code == 0
+
+
+def test_cursor_cli_times_come_from_the_message_tags_and_the_folder_from_the_project_name(home, tmp_path):
+    repo = tmp_path / "work_dir" / ".hidden" / "my-repo"
+    repo.mkdir(parents=True)
+    name = re.sub(r"[^A-Za-z0-9]+", "-", str(repo)).strip("-")
+    tr = home / ".cursor" / "projects" / name / "agent-transcripts" / "t1.jsonl"
+
+    def asked(stamp, words):
+        text = f"<timestamp>{stamp}</timestamp>\n<user_query>\n{words}\n</user_query>"
+        return {"role": "user", "message": {"content": [{"type": "text", "text": text}]}}
+
+    jsonl(tr, [asked("Monday, Nov 30, 2026, 12:05 AM (UTC+5:30)", "rename foo"),
+               {"role": "assistant", "message": {"content": [{"type": "text", "text": "ok"}]}},
+               asked("Tuesday, Dec 1, 2026, 4:06 PM (UTC)", "and the tests")])
+    t = cursor.read(str(tr))
+    assert t.cwd == str(repo)
+    assert t.started_at.isoformat() == "2026-11-30T00:05:00+05:30"
+    assert t.ended_at.isoformat() == "2026-12-01T16:06:00+00:00"
+
+
+def test_cursor_prompts_drop_the_instructions_t3_code_wraps_around_them(home):
+    tr = home / ".cursor" / "projects" / "Users-me-repo" / "agent-transcripts" / "t1.jsonl"
+    text = ("<user_query>\n<t3_code_orchestration_instructions>rules about <user_request> tags"
+            "</t3_code_orchestration_instructions>\n\n<user_request>\nfix the </user_request> parser\n</user_request>"
+            "\n\n<runtime_info>you run in T3 Code</runtime_info>\n</user_query>")
+    jsonl(tr, [{"role": "user", "message": {"content": [{"type": "text", "text": text}]}}])
+    assert cursor.read(str(tr)).prompts == ["fix the </user_request> parser"]
 
 
 # ---------------------------------------------------------------- Cline / Roo
