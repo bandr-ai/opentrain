@@ -134,35 +134,56 @@ function k(n?: number) {
   return n >= 1e6 ? `${short(n / 1e6, n >= 1e7 ? 0 : 1)}M` : n >= 1e3 ? `${short(n / 1e3, n >= 1e4 ? 0 : 1)}K` : `${n}`;
 }
 
-/** What this chat has used, as two meters: how full the agent's context is, and how much of the budget its jobs
- *  have spent (with their count and compute time). The agent's own model is not money here: its meter is context. */
+/** A bar drawn in text, like a terminal progress bar: filled blocks, then light shade for the rest. */
+function Bar({ frac, hot, n = 20 }: { frac: number; hot?: boolean; n?: number }) {
+  const on = Math.max(frac > 0 ? 1 : 0, Math.round(Math.min(1, frac) * n));
+  return (
+    <span className={`usage-bar${hot ? " hot" : ""}`} aria-hidden="true">
+      <b>{"█".repeat(on)}</b>{"░".repeat(n - on)}
+    </span>
+  );
+}
+
+/** What this chat has used, cell by cell: how full the agent's context is, the tokens it read and wrote, what its
+ *  jobs spent and ran, and the budget left. Numbers in the mono face, meters drawn as text. */
 export function UsageStrip({ sid, jobs }: { sid: string; jobs: Job[] }) {
   const { sessions, board } = useApp();
   const s = sessions.find((x) => x.id === sid);
+  const tok = s?.tokens || {};
   const jobUsd = jobs.reduce((a, j) => a + (j.cost_usd || 0), 0);
   const b = board?.budget;
   const ctx = s?.context;
   const full = ctx?.window ? Math.min(1, ctx.used / ctx.window) : null;
   const pulse = useBump(ctx?.used || 0);
-  const spent = b ? b.spent_usd + (b.reserved_usd || 0) : null;
+  const out = useBump(tok.output || 0);
+  const spent = b ? b.spent_usd + (b.reserved_usd || 0) : 0;
   const now = Date.now() / 1000;
   const compute = jobs.reduce((a, j) => a + (j.time?.started ? (j.time.ended || now) - j.time.started : 0), 0);
+  const read = (tok.input || 0) + (tok.cache_read || 0);
   return (
     <div className="usage" aria-label="What this chat has used">
-      {ctx && (
-        <div className={`usage-c ${pulse ? "bump" : ""}`}>
-          <div className="usage-row"><b>{full != null ? `${Math.round(full * 100)}% used` : `${k(ctx.used)} tokens`}</b>
-            {ctx.window ? <span className="usage-of">{k(ctx.used)} / {k(ctx.window)}</span> : null}</div>
-          {full != null && <i className={`usage-meter ${full > 0.8 ? "hot" : ""}`}><i style={{ width: `${Math.max(1, Math.round(full * 100))}%` }} /></i>}
-          <span>context{full != null && full > 0.8 ? ": older messages get summarised soon" : ""}</span>
+      <div className={`usage-c usage-wide ${pulse ? "bump" : ""}`}>
+        <b>{full != null ? `${Math.round(full * 100)}%` : ctx ? k(ctx.used) : "0%"}</b>
+        <Bar frac={full ?? 0} hot={full != null && full > 0.8} />
+        <span>context{ctx ? (ctx.window ? ` · ${k(ctx.used)} / ${k(ctx.window)}` : " tokens") : " · nothing read yet"}
+          {full != null && full > 0.8 ? " · older messages get summarised soon" : ""}</span>
+      </div>
+      <div className={`usage-c ${out ? "bump" : ""}`}>
+        <b>{k(read)}<small> / {k(tok.output)}</small></b>
+        <span>tokens in / out{tok.cache_read && read ? ` · ${pct(tok.cache_read / read)} cached` : ""}</span>
+      </div>
+      <div className="usage-c">
+        <b>{money(jobUsd)}</b>
+        <span>{jobs.length ? `${jobs.length} job${jobs.length > 1 ? "s" : ""} · ${dur(Math.round(compute)) || "under a minute"}` : "no jobs yet"}
+          {jobs.some((j) => !j.cost_source) ? " · some unrecorded" : ""}</span>
+      </div>
+      {b && (
+        <div className="usage-c usage-wide">
+          <b>{money(b.remaining_usd)}</b>
+          {b.limit_usd ? <Bar frac={spent / b.limit_usd} /> : null}
+          <span>left of {money(b.limit_usd)} budget</span>
         </div>
       )}
-      <div className="usage-c">
-        <div className="usage-row"><b>{b ? `${money(b.remaining_usd)} left` : money(jobUsd)}</b>
-          {b && <span className="usage-of">{money(spent!)} / {money(b.limit_usd)}</span>}</div>
-        {b && b.limit_usd ? <i className="usage-meter"><i style={{ width: `${Math.max(1, Math.round(Math.min(1, spent! / b.limit_usd) * 100))}%` }} /></i> : null}
-        <span>{b ? "budget · " : ""}{jobs.length ? `${jobs.length} job${jobs.length > 1 ? "s" : ""} · ${dur(Math.round(compute)) || "under a minute"} of compute` : "nothing run yet"}</span>
-      </div>
     </div>
   );
 }
