@@ -25,9 +25,9 @@ function savedKind(): string {
   try { return localStorage.getItem(KIND_KEY) || ""; } catch { return ""; }
 }
 
-export function Dock({ models, about, setAbout, kinds, suggestions, placeholder }: {
+export function Dock({ models, about, setAbout, kinds, placeholder }: {
   models: ModelCard[]; about: string; setAbout?: (id: string) => void; kinds?: boolean;
-  suggestions?: string[]; placeholder?: string;
+  placeholder?: string;
 }) {
   const { reloadSessions, sessions, board, reloadBoard } = useApp();
   const firstTime = !!kinds && board !== null && !sessions.some((x) => !x.parent_id);
@@ -60,9 +60,8 @@ export function Dock({ models, about, setAbout, kinds, suggestions, placeholder 
   return (
     <div className="rv-dock">
       <div className="rv-dock-in">
-        {(suggestions?.length || setAbout || kinds) ? (
+        {(setAbout || kinds) ? (
           <div className="rv-dock-row">
-            {suggestions?.map((q) => <button key={q} className="rv-chip" onClick={() => fillComposer(q, true)}>{q}</button>)}
             {kinds ? (
               <>
                 <PillMenu label="What you're training" options={[{ id: "", name: "Any agent" }, ...AGENT_KINDS]} value={kind}
