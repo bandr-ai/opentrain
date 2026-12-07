@@ -78,7 +78,6 @@ export function ChatLive({ sid, onPlan }: { sid: string; onPlan?: () => void }) 
   const running = mine.filter((j) => j.state === "running");
   const done = mine.filter((j) => j.state !== "running").sort((a, b) => (b.time?.ended || 0) - (a.time?.ended || 0)).slice(0, 3);
   const { plan } = usePlan(sid);
-  const asking = asks.q.length + asks.p.length + asks.perms.length + pages.length;
   const agent = busy[sid];
   const blocked = asks.q.length + asks.perms.length > 0; // the agent waits on the person: nothing else is happening
   const firstApproval = planPending(plan) && !plan.steps.some((s) => s.job_id);
@@ -102,7 +101,7 @@ export function ChatLive({ sid, onPlan }: { sid: string; onPlan?: () => void }) 
         </section>
       )}
       {firstApproval ? <PlanView sid={sid} /> : <>
-        {asking > 0 && <Needs asks={asks} pages={pages} sid={sid} onDecided={savedArtifact} onAnswered={reloadAsks} />}
+        {pages.some((a) => a.decision) || asks.perms.length ? <Needs asks={asks} pages={pages} sid={sid} onDecided={savedArtifact} onAnswered={reloadAsks} /> : null}
         <section className="live-experiments" aria-label="Current work">
           {running.map((j) => <LiveRun key={j.id} job={j} />)}
           {!running.length && !blocked && (
@@ -176,41 +175,29 @@ function Needs({ asks, pages, sid, onDecided, onAnswered }: {
     finally { setBusy(false); onAnswered(); }
   };
   return (
-    <SketchBox as="section" seed={`${sid}:waiting`} fill="color-mix(in srgb, var(--accent) 7%, var(--raised))" className="now-needs sk-waiting">
-      <h2 className="sk-hand">Waiting for you</h2>
+    <section className="needs-rows" aria-label="Waiting for you">
       {pages.map((a) => a.decision && (
-        <div key={a.id} className="now-need">
-          <b>{a.decision.question}</b>
-          <span className="faint small"> on <a href={`#/a/${encodeURIComponent(a.id)}`}>{a.title}</a></span>
-          <div className="row wrap" style={{ gap: 6, marginTop: 8 }}>
+        <div key={a.id} className="needs-row">
+          <span className="needs-q" title={a.decision.question}>{a.decision.question}</span>
+          <span className="needs-acts">
             {a.decision.options.map((o, i) => (
               <button key={o} disabled={busy} className={`btn sm ${i === 0 ? "primary" : ""}`} onClick={() => pick(a, o)}>
-                {i === 0 && a.decision?.approves?.cost_usd ? `${o} (about ${money(a.decision.approves.cost_usd)})` : o}
+                {i === 0 && a.decision?.approves?.cost_usd ? `${o} · ${money(a.decision.approves.cost_usd)}` : o}
               </button>
             ))}
-          </div>
+          </span>
         </div>
       ))}
       {asks.perms.map((p) => (
-        <div key={p.id} className="now-need">
-          <b>Wants to {describe(p)}</b>
-          <div className="row wrap" style={{ gap: 6, marginTop: 8 }}>
+        <div key={p.id} className="needs-row">
+          <span className="needs-q">Wants to {describe(p)}</span>
+          <span className="needs-acts">
             <button disabled={busy} className="btn sm primary" onClick={() => allow(p, "once")}>Allow</button>
             <button disabled={busy} className="btn sm" onClick={() => allow(p, "reject")}>Deny</button>
-          </div>
+          </span>
         </div>
       ))}
-      {asks.q.map((q) => (
-        <div key={q.id} className="now-need">
-          <b>{q.questions.map((x) => x.question).join(" ")}</b>
-          {q.time?.deadline && <span className="faint small"> If you don't answer, the agent goes with “{q.questions[0].recommended || q.questions[0].options[0]}” {deadlineText(q.time.deadline)}.</span>}
-        </div>
-      ))}
-      {asks.p.map((p) => (
-        <div key={p.id} className="now-need"><b>{p.title}</b><span className="faint small"> {money(p.cost_usd)}{p.minutes ? `, about ${p.minutes} min` : ""}</span></div>
-      ))}
-      {(asks.q.length > 0 || asks.p.length > 0) && <p className="faint small">Answer it in the chat.</p>}
-    </SketchBox>
+    </section>
   );
 }
 
@@ -219,11 +206,6 @@ function toStep(id: string, tool: { name?: string; state?: string; title?: strin
   const verb = VERB[name] || name.replace(/_/g, " ");
   const detail = tool.title && tool.title !== tool.name && !VERB[name] ? `: ${tool.title}` : "";
   return { id, name, title: `${verb}${detail}`.slice(0, 140), state: tool.error ? "error" : tool.state || "pending", at: at || Date.now() / 1000 };
-}
-
-function deadlineText(deadline: number) {
-  const s = Math.round(deadline - Date.now() / 1000);
-  return s <= 0 ? "now" : s < 90 ? `in ${s}s` : `in ${Math.round(s / 60)} min`;
 }
 
 /** What the agent is doing this minute: the step running now, for how long, and its output as it comes. */
