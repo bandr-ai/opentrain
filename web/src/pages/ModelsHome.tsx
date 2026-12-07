@@ -45,7 +45,7 @@ export default function ModelsHome() {
               ? `${models.length} model${models.length === 1 ? "" : "s"}. ${climbed} ${climbed === 1 ? "has" : "have"} climbed past ${climbed === 1 ? "its" : "their"} base model. Each line is the score on that model's own sealed tasks.`
               : "No models yet. Pick a start below, or just tell the agent what it should get better at."}</p>
           </div>
-          {res.data && !models.length && <ClimbHero />}
+          {res.data && <ClimbHero />}
         </header>
 
         {readyRows.length > 0 && (
@@ -87,12 +87,12 @@ export default function ModelsHome() {
           </a>
         )}
 
-        {models.length > 0 && <div className="rv-grid">
+        {models.length > 0 && <div className="rv-starts">
           {models.map((m) => {
             const now = current(m);
             const recent = sessions.find((s) => !s.parent_id && s.metadata?.about === m.id);
             return (
-              <a key={m.id} className="rv-card rv-model" href={`#/m/${encodeURIComponent(m.id)}`}>
+              <a key={m.id} className="rv-start rv-model" href={`#/m/${encodeURIComponent(m.id)}`}>
                 <span className="rv-model-name">{m.name}</span>
                 <span className="rv-muted rv-small">{m.tasks} {m.about}</span>
                 <span className="rv-big">{now ? <>{now.passed}<small> of {now.tasks} pass</small></> : <small>Not scored yet</small>}</span>
@@ -102,10 +102,11 @@ export default function ModelsHome() {
               </a>
             );
           })}
-          <button className="rv-card rv-model rv-new" onClick={() => fillComposer("Make a new model that ")}>
-            <span className="rv-new-ico"><GlyphClimb size={26} /></span>
-            <span className="rv-model-name">New model</span>
-            <span className="rv-muted rv-small">Say what it should get better at. Coding from your own history is ready-made.</span>
+          <button className="rv-start" onClick={() => fillComposer("Make a new model that ")}>
+            <span className="rv-start-ico"><GlyphClimb size={26} /></span>
+            <span className="rv-start-title">New model</span>
+            <span className="rv-muted rv-small">Say what it should get better at. The agent works out the rest.</span>
+            <span className="rv-start-go">Start <span aria-hidden="true">→</span></span>
           </button>
         </div>}
 
