@@ -704,9 +704,7 @@ def main(argv: list[str] | None = None) -> int:
     if not getattr(a, "fn", None):
         p.print_help()
         return 0
-    from .. import telemetry
-
-    from .. import trace_capture
+    from .. import telemetry, trace_capture
 
     if a.verb != "capture":
         try:
