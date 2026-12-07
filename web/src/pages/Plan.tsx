@@ -3,6 +3,7 @@ import { api, Need, Plan, PlanStep, Readiness, ServerEvent } from "../api";
 import { useApp } from "../App";
 import { dur, money, toast, toastError, useNow } from "../ui";
 import { useResource } from "../useResource";
+import { fillComposer } from "./Composer";
 import { SketchArrow, SketchBox, SketchDot, Station, STATION_FILL } from "../sketch";
 
 // The chat's plan, live: the recipe's steps in order, what each costs (estimated, or as billed), how far it got.
@@ -112,8 +113,7 @@ export function PlanView({ sid }: { sid: string }) {
           {minutes > 0 && <Figure value={hours(minutes)} label="of work" />}
         </div>
         {plan.change && <p className="sk-changed" title={plan.change}><b>Changed</b> {plan.change}</p>}
-        {(restGoal.length > 0 || plan.recipe) && <details className="sk-more"><summary>Full brief</summary>
-          {plan.recipe && <p className="small muted">Recipe: {plan.recipe}</p>}{restGoal.length > 0 && <p>{restGoal.join(" ")}</p>}</details>}
+        <Brief plan={plan} rest={restGoal.join(" ")} pending={pending} />
       </header>
 
       {plan.readiness && (plan.readiness.needs_you.length > 0 || plan.readiness.set_up_later.length > 0)
@@ -142,6 +142,32 @@ export function PlanView({ sid }: { sid: string }) {
           <ul>{a.steps.map((s) => <li key={s.id}>{s.label}{s.skipped ? " · dropped" : ""}</li>)}</ul></div>)}
       </details>}
     </section>
+  );
+}
+
+const BRIEF_ROWS = [["for", "Used by"], ["data", "Learns from"], ["limits", "Must fit"], ["done", "Good enough"]] as const;
+
+/** The spec under the title, as rows to read at a glance, and what the agent assumed: while the plan waits, each
+ *  assumption is a click that starts the correction in the chat. A plan without rows shows its brief as text. */
+function Brief({ plan, rest, pending }: { plan: Plan; rest: string; pending: boolean }) {
+  const rows = BRIEF_ROWS.filter(([k]) => plan.brief?.[k]);
+  const assumes = plan.assumes || [];
+  if (!rows.length && !assumes.length) {
+    return rest || plan.recipe ? <details className="sk-more"><summary>Full brief</summary>
+      {plan.recipe && <p className="small muted">Recipe: {plan.recipe}</p>}{rest && <p>{rest}</p>}</details> : null;
+  }
+  return (
+    <dl className="sk-brief">
+      {rows.map(([k, label]) => <div key={k}><dt>{label}</dt><dd>{plan.brief![k]}</dd></div>)}
+      {assumes.length > 0 && <div><dt>Assuming</dt><dd className="sk-assumes">
+        {assumes.map((a) => pending
+          ? <button key={a} type="button" className="sk-assume" title="Not right? Correct it in the chat"
+              onClick={() => fillComposer(`Not quite: "${a}". Actually, `)}>{a}<span aria-hidden="true">✎</span></button>
+          : <span key={a} className="sk-assume">{a}</span>)}
+      </dd></div>}
+      {(rest || plan.recipe) && <details className="sk-more"><summary>Full brief</summary>
+        {plan.recipe && <p className="small muted">Recipe: {plan.recipe}</p>}{rest && <p>{rest}</p>}</details>}
+    </dl>
   );
 }
 
