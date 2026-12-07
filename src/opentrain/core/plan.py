@@ -82,17 +82,29 @@ def set_plan(project: Any, sid: str, recipe: str, steps: list[dict[str, Any]], g
                       "note": str(s.get("note") or "")[:300],
                       "estimate_usd": round(float(s.get("estimate_usd") or 0.0), 2),
                       "minutes": s.get("minutes"), "skipped": False, "then": _rules(i, s.get("then")),
+                      "needs": _needs(i, s.get("needs")),
                       **({"job_id": done[sid_]["job_id"]} if sid_ in done else {})})
     if not clean:
         raise PlanError("a plan needs at least one step")
+    from ..readiness import assess
+
     body = {"revision": (old or {}).get("revision", 0) + 1, "session_id": root, "recipe": str(recipe or "")[:80], "steps": clean, "approved": False,
             "updated": time.time(), "goal": str(goal or (old or {}).get("goal") or "")[:1200],
-            "change": str(change or "")[:240]}
+            "change": str(change or "")[:240], "readiness": assess(project, clean)}
     if old:
         project.store.update("plan", old["id"], body)
         return show(project, sid)
     project.store.create("plan", body)
     return show(project, sid)
+
+
+def _needs(i: int, needs: Any) -> list[str]:
+    """What a step needs, as the agent names it (docker, modal, tinker, anything): checked when the plan is set."""
+    if not needs:
+        return []
+    if not isinstance(needs, list) or len(needs) > 8:
+        raise PlanError(f"step {i + 1}: needs is a list of up to 8 names (docker, modal, tinker, ...)")
+    return [str(n).strip()[:60] for n in needs if str(n).strip()]
 
 
 def approve(project: Any, sid: str, skip: list[str] | None = None) -> dict[str, Any]:
@@ -106,8 +118,12 @@ def approve(project: Any, sid: str, skip: list[str] | None = None) -> dict[str, 
     if not rec.get("approved"):
         history = [*history, {"revision": rec.get("revision", 1), "at": now, "steps": steps,
                               "goal": rec.get("goal", "")}]
+    from ..readiness import assess
+
+    # checked again: the machine may have changed since the plan was made (Docker closed, a key added)
+    readiness = assess(project, [s for s in steps if not s.get("skipped")])
     project.store.update("plan", rec["id"], {"steps": steps, "approved": True, "approved_at": now,
-                                            "approvals": history})
+                                            "approvals": history, "readiness": readiness})
     from .. import artifacts
 
     artifact_id = f"plan-{rec['id']}".lower()
@@ -196,4 +212,22 @@ def show(project: Any, sid: str) -> dict[str, Any] | None:
             "id": rec["id"], "session_id": rec["session_id"], "recipe": rec.get("recipe"), "steps": steps,
             "goal": rec.get("goal") or "", "change": rec.get("change") or "",
             "approved": bool(rec.get("approved")), "approved_at": rec.get("approved_at"),
-            "estimate_usd": round(estimate, 2), "spent_usd": round(spent, 2)}
+            "estimate_usd": round(estimate, 2), "spent_usd": round(spent, 2),
+            "readiness": _setup(rec.get("readiness"), bool(rec.get("approved")))}
+
+
+def _setup(readiness: dict[str, Any] | None, approved: bool) -> dict[str, Any] | None:
+    """The plan's needs with what to do about them now: before approval nothing is touched; after it the agent
+    sets up what it can, and asks the person only for what only they can give."""
+    if not readiness:
+        return None
+    later, you, unknown = readiness.get("set_up_later") or [], readiness.get("needs_you") or [], readiness.get("unknown") or []
+    if approved:
+        todo = (["set these up yourself before their step, without asking: "
+                 + "; ".join(f"{n['name']} ({n.get('fix') or n['detail']})" for n in later)] if later else []) + \
+               (["ask the person for these, once, saying which step needs them: "
+                 + "; ".join(f"{n['name']} ({n['detail']})" for n in you)] if you else []) + \
+               (["check these yourself before their step: " + ", ".join(n["name"] for n in unknown)] if unknown else [])
+    else:
+        todo = ["nothing to do until the person approves; the plan card shows these needs"] if later or you else []
+    return {**readiness, "todo": todo}
