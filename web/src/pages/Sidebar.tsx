@@ -78,6 +78,12 @@ export default function Sidebar({ current, onPick }: { current: string; onPick?:
         New chat
       </a>
 
+      <nav className="side-nav" aria-label="Pages">
+        <a className={current === "home" ? "on" : ""} href="#/" onClick={onPick}>Models</a>
+        <a className={current === "tasks" ? "on" : ""} href="#/tasks" onClick={onPick}>Tasks</a>
+        <a className={current === "recipes" ? "on" : ""} href="#/recipes" onClick={onPick}>Recipes</a>
+      </nav>
+
       <div className="side-k">Projects</div>
       <Group name={here?.name || base(directory || "") || "this project"} root={here?.root || directory || ""} git={here?.git}
         here open chats={chats} count={chats.length} current={current} onPick={onPick} busy={busy} needsYou={needsYou}
@@ -149,7 +155,7 @@ function Group(props: {
                 <a href={href} onClick={here ? props.onPick : undefined} title={s.title || "new chat"}>
                   <span className="side-t">{s.title || "New chat"}</span>
                   {wt && <span className="side-tag" title={`started in ${s.directory}`}>{wt}</span>}
-                  {st === "waiting" || props.needsYou?.has(s.id) ? <span className="side-state waiting">needs you</span>
+                  {st === "waiting" || props.needsYou?.has(s.id) ? <span className="side-state waiting">waiting on you</span>
                     : st && st !== "idle" ? <span className="side-state busy">working</span>
                     : <span className="side-when">{ago(s.updated)}</span>}
                 </a>

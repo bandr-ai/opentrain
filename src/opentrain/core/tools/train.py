@@ -154,7 +154,7 @@ def project_status(project: Any) -> dict[str, Any]:
     from ...budget import Ledger
     from ...registry import Registry
     from ...serving import live_version
-    from ...tasks import HeldoutStore, Store
+    from ...tasks import HeldoutStore, Store, eval_health
 
     state, d = project.state, project.directory
     tf_path = trainfile.find(d)
@@ -184,6 +184,7 @@ def project_status(project: Any) -> dict[str, Any]:
                     "OPD needs prompts and a teacher; it needs tasks only when collecting coding episodes.",
         },
         "coding_tasks": {"training": len(Store(state).ids()), "heldout": len(HeldoutStore(state).ids())},
+        "personal_eval": eval_health(state),
         "live": {"version": cur.version if cur else None, "pinned": live_version(state),
                  "base_model": cur.base_model if cur else tf.base_model},
         "versions": [{"version": v.version, "decision": v.decision, "base_model": v.base_model}
@@ -388,24 +389,39 @@ def tasks_lint(ctx: ToolContext) -> ToolResult:
     return _started(job, "re-checking stored tasks")
 
 
-def tasks_prove(ctx: ToolContext, task_ids: list[str] | None = None, where: str = "docker", limit: int = 40) -> ToolResult:
-    """Prove training tasks inside their own container (Harbor): the reference must pass, doing nothing must
-    fail. A task that passes on the laptop but not in a container would score differently anywhere else."""
+def tasks_prove(ctx: ToolContext, task_ids: list[str] | None = None, where: str = "auto", limit: int = 40) -> ToolResult:
+    """Prove training tasks: the reference must pass, doing nothing must fail. In their own container
+    (Harbor: docker, modal, ...) when one is available or named, else again in a fresh local box. ``auto``
+    uses Docker when this machine has it (and uvx), else the local box: never a crash for lack of Docker."""
+    import shutil
+
     from ... import harbor
     from ...tasks import Store
+
+    if where == "auto":
+        where = "docker" if shutil.which("docker") and shutil.which("uvx") else "local"
 
     store = Store(ctx.project.state)
     ids = [i for i in (task_ids or store.ids()) if i in store][: max(1, min(int(limit), 200))]
     if not ids:
         raise ToolError("no training tasks to prove; mine some first (tasks_mine, tasks_from_history)")
-    if where not in harbor.ENVIRONMENTS:
-        raise ToolError(f"where must be one of {', '.join(harbor.ENVIRONMENTS)}")
+    if where != "local" and where not in harbor.ENVIRONMENTS:
+        raise ToolError(f"where must be auto, local or one of {', '.join(harbor.ENVIRONMENTS)}")
+    if where == "docker" and not shutil.which("docker"):
+        raise ToolError("Docker is not installed here: use where=local (a fresh box on this machine) or a cloud "
+                        "environment you have connected (modal, daytona, e2b, runloop)")
 
     def work(job: JobContext) -> Any:
         job.progress(None, f"building and proving {len(ids)} task(s) in {where}")
+        if where == "local":
+            return _prove_local(store, ids, job)
         work_dir = ctx.project.state / "tmp" / "harbor"
         work_dir.mkdir(parents=True, exist_ok=True)
-        res = harbor.prove([store.folder(i) for i in ids], env=where, work=work_dir, concurrent=4)
+        try:
+            res = harbor.prove([store.folder(i) for i in ids], env=where, work=work_dir, concurrent=4)
+        except harbor.HarborError as exc:
+            raise RuntimeError(f"could not prove in {where}: {exc}. where=local proves them in a fresh box on "
+                               "this machine instead.") from None
         rows = []
         for tid, p in res.items():
             (store.folder(tid) / "container.json").write_text(json.dumps(
@@ -424,6 +440,26 @@ def tasks_prove(ctx: ToolContext, task_ids: list[str] | None = None, where: str 
     return _started(job, "proving tasks", ctx)
 
 
+def _prove_local(store: Any, ids: list[str], job: JobContext) -> dict[str, Any]:
+    """The controls again, each in a fresh local box built from the task folder (what certify ran at
+    mining time, repeated: catches flaky tests and environments that drifted)."""
+    from ...certify import certify
+
+    rows = []
+    for k, tid in enumerate(ids):
+        if job.cancel_event.is_set():
+            break
+        job.progress(k / len(ids), f"proving {tid} locally")
+        try:
+            c = certify(store.folder(tid))
+            p = {"ok": c.valid, "reference": c.reference, "noop": c.noop, "detail": c.detail}
+        except Exception as exc:  # noqa: BLE001 - one broken task must not stop the rest
+            p = {"ok": False, "reference": None, "noop": None, "detail": f"{type(exc).__name__}: {exc}"[:300]}
+        (store.folder(tid) / "container.json").write_text(json.dumps({"where": "local", **p}))
+        rows.append({"task_id": tid, **p})
+    return {"where": "local", "proved": sum(r["ok"] for r in rows), "tasks": rows}
+
+
 def tasks_generate(ctx: ToolContext, repo: str, limit: int = 100, commit: str = "HEAD") -> ToolResult:
     """Training tasks from bugs generated in one of the person's repos and caught by its own tests."""
     from ... import synth
@@ -432,6 +468,12 @@ def tasks_generate(ctx: ToolContext, repo: str, limit: int = 100, commit: str = 
     path = Path(repo).expanduser()
     if not (path / ".git").exists():
         raise ToolError(f"{repo} is not a git repo on this machine; give the path of a local clone")
+    import subprocess
+
+    if subprocess.run(["git", "-C", str(path), "rev-parse", "--verify", "--quiet", f"{commit}^{{commit}}"],
+                      capture_output=True).returncode != 0:
+        raise ToolError(f"{path.name} has no commit {commit!r} yet (a repo with no commits has no tests to catch "
+                        "bugs); commit the code first, or name another repo")
     limit = max(1, min(int(limit), 500))
 
     def work(job: JobContext) -> Any:
@@ -956,9 +998,10 @@ def tools() -> list[Tool]:
           "repos with pytest today. Training only; the sealed set stays real work.",
           S({"repo": {"type": "string", "description": "path of a local clone"}, "limit": {"type": "integer"},
              "commit": {"type": "string"}}, ["repo"]), tasks_generate),
-        T("tasks_prove", "Job: prove training tasks inside their own container through Harbor (the reference passes, "
-          "doing nothing fails), so they run the same on any environment. `where`: docker (this machine, default), "
-          "modal, daytona, e2b, runloop or ssh. Free on docker; a cloud environment bills its own account.",
+        T("tasks_prove", "Job: prove training tasks again (the reference passes, doing nothing fails). `where`: auto "
+          "(default: Docker when installed, else a fresh local box), local, docker, modal, daytona, e2b, runloop or ssh. "
+          "Optional: mining already certified every task on this machine. Free locally and on docker; a cloud "
+          "environment bills its own account.",
           S({"task_ids": {"type": "array", "items": {"type": "string"}}, "where": {"type": "string"},
              "limit": {"type": "integer"}}), tasks_prove),
         T("plan_set", "Set this chat's plan: one step per paid or long job of the recipe you chose, in order, each "

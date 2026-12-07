@@ -23,8 +23,10 @@ it lacked.
 - Environment: the repo at the last commit before the session. Reference: the first commit after it
   that touches an edited file. The test files changed between them are the verifier; the rest is the
   solution patch.
-- Test command: the session's last passing run, cleaned to run from the repo root, or inferred
-  (pytest, `npm test`, `go test ./...`, `cargo test`).
+- Test command: the session's last passing run, cleaned to run from the repo root. Commits (and
+  sessions that never ran tests) use the runner the person's own sessions used in that repo or folder
+  (`uv run pytest`, `pnpm vitest run`; see `repo_env`), else one inferred from the repo (its venv, uv,
+  a venv the box builds from the project's manifests, `npm test`, `go test ./...`, `cargo test`).
 - `include_repairable=true` also takes sessions whose tests never went green: the miner runs them.
 - Re-mining is cheap: a task already stored is kept, not rebuilt.
 
@@ -53,13 +55,15 @@ sealed tasks; you see only their ids and pass/fail.
 - `tasks_generate` (a repo path): bugs generated in the repo's own functions, kept only when its tests
   fail with the bug and pass without it. The instruction is the failing tests, the answer the reverse of
   the bug. Training only: the sealed set stays real work.
-- `tasks_prove`: builds each task's container (the repo's toolchain detected, dependencies installed, the
-  tests' folder for a monorepo) and proves it there through Harbor. A task that passes on the laptop but
-  not in a clean container depended on the laptop; drop it.
+- `tasks_prove` (optional): proves each task again, in its own container when Docker or a cloud
+  environment is available, else in a fresh local box. Not needed before training or scoring on this
+  machine: mining already certified every task here.
 
 ## Read the report
 
-Group the skips by reason and fix the biggest group first. Then `task_show` two or three new tasks:
+The result groups rejections by repo and reason, each with examples carrying the command that ran and
+the end of its output; every rejection is also logged (the result names the file). Read the output before
+deciding anything: it says whether the machine or the task is at fault. Fix the biggest group first. Then `task_show` two or three new tasks:
 does the instruction ask for what the patch does, and is the test command sane?
 
 | Reason | Do |
@@ -68,9 +72,10 @@ does the instruction ask for what the patch does, and is the test command sane?
 | `no repo state` | the folder is gone or not git; `tasks_from_history` on the clone instead |
 | `no reference` | nothing: uncommitted work cannot be replayed |
 | `no test command` | nothing, or note the repo's command for later |
-| `environment` | fix the machine (install deps), lint again; never accept |
+| `environment` | `repo_env` shows the output: install what is missing in the repo's clone, or set the runner it really uses; then mine again (these are retried). Never accept |
 | `controls failed: noop passes` / `wrong passes` | nothing: the tests do not check the change |
-| `controls failed: reference fails` | lint twice; a task that flips is flaky, drop it; never edit the tests |
+| `controls failed: reference fails` | read the output: a wrong command or a missing service is the environment (fix it as above); an assertion that flips between runs is flaky, drop it; never edit the tests |
+| `reference patch does not apply` | nothing: the recorded change does not fit its own base (a rebase, binary files) |
 | `error` | a miner bug: report it with the session id |
 
 Local runs execute the repo's code as the person; say so if they ask how isolated it is.

@@ -469,3 +469,17 @@ const KNOWN_TYPES = [
 ];
 
 export const events = new EventHub();
+
+// ------------------------------------------------------------------ models (the home page)
+
+/** better: a clear win on the tasks that changed; close: within what chance explains; same: nothing changed. */
+export type Verdict = "better" | "worse" | "close" | "same";
+export type Attempt = {
+  name: string; time?: string; base_model?: string; method?: string | null; live: boolean;
+  passed: number; tasks: number; vs?: string | null; learned?: number; lost?: number; verdict?: Verdict;
+};
+export type ModelCard = {
+  id: string; kind: "coding" | "dataset"; name: string; about: string; tasks: number;
+  base: { name: string; passed: number; tasks: number } | null;
+  attempts: Attempt[]; best: string | null; in_use: string | null;
+};

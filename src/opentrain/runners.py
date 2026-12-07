@@ -113,12 +113,20 @@ def mine_step(state: Path, tf: Trainfile, run: Run, say: Say, include_repairable
         cut = datetime.fromisoformat(since)
         cut = cut if cut.tzinfo else cut.replace(tzinfo=UTC)
     sessions, _ = load_all(sources, since=cut)
+    from . import repo_env
+    from .mine import record_rejections
+
+    try:
+        repo_env.learn(state, sessions)  # how each repo runs its tests, for sessions that never ran them
+    except Exception as exc:  # noqa: BLE001 - inferred commands still work
+        say(f"could not read test runners from sessions: {type(exc).__name__}: {exc}")
     repos = {s.cwd for s in sessions if s.cwd}
     agents = ", ".join(f"{n} {a}" for a, n in Counter(s.agent for s in sessions).most_common()) or "none"
     say(f"Found       {len(sessions)} sessions ({agents}) in {len(repos)} folders")
     say("Trainer is building tasks...")
     verdicts = [yield_.judge(s, yield_.known_repos(sessions, [])) for s in sessions]
     report = mine_all(verdicts, state, include_repairable=include_repairable)
+    record_rejections(state, report["rows"], "sessions")
     split = split_store(state, tf.heldout_fraction)
     train_ids, held_ids = Store(state).ids(), HeldoutStore(state).ids()
     skipped = {k: v for k, v in report["reasons"].items()}

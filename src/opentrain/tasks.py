@@ -379,3 +379,34 @@ def used_for_training(state: Path) -> set[str]:
             if at is None or by_repo[repo] is None or at <= by_repo[repo]:
                 used.add(task.task_id)
     return used
+
+
+EVAL_READY = 50
+"""Sealed tasks a personal eval needs before a before/after can be told from luck at a useful size: at 50,
+a 95% interval on a pass rate near 50% is about +/-14 points; at 15 it is +/-25."""
+EVAL_ROUGH = 15
+
+
+def eval_health(state: Path) -> dict[str, Any]:
+    """How trustworthy the personal eval is right now: sealed tasks (real work, decided by tests), per repo
+    and by source, the interval a score on them would carry, and a one-line verdict. Ids and counts only:
+    nothing of a sealed task's content."""
+    import math
+    from collections import Counter
+
+    held = [t for t in HeldoutStore(state) if not is_judged_task(t) and not t.start_patch]
+    n = len(held)
+    by_repo = Counter(Path(t.repo).name for t in held)
+    by_source = Counter("commit" if (t.source_session or "").startswith("commit-") else "session" for t in held)
+    half = round(100 * 1.96 * math.sqrt(0.25 / n), 1) if n else None
+    if n >= EVAL_READY:
+        verdict = f"Personal eval ready: {n} sealed tasks (a score carries about +/-{half} points)."
+    elif n >= EVAL_ROUGH:
+        verdict = (f"Personal eval is a rough read: {n} sealed tasks (+/-{half} points); "
+                   f"{EVAL_READY - n} more make it trustworthy.")
+    else:
+        verdict = (f"Personal eval too small: {n} sealed tasks"
+                   + (f" (+/-{half} points)" if n else "") + f"; need {EVAL_READY}. A result now would be noise.")
+    return {"sealed": n, "target": EVAL_READY, "ready": n >= EVAL_READY, "ci95_points": half,
+            "by_repo": dict(by_repo.most_common()), "by_source": dict(by_source), "training": len(Store(state).ids()),
+            "verdict": verdict}
