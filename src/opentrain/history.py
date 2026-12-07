@@ -32,10 +32,10 @@ from .sessions.model import Session
 
 DOCS = re.compile(r"(\.(md|mdx|rst|txt|png|jpe?g|gif|svg|lock)$|(^|/)(docs?|LICENSE|CHANGELOG)\b)", re.IGNORECASE)
 MIN_WORDS = 4
-MAX_LINES = 100
+MAX_LINES = 150
 """A short task: the answer (code, tests and docs left out) changes at most this many lines. Short tasks
 are the ones a model can finish in one sitting, so a before/after score on them can move."""
-MAX_FILES = 4
+MAX_FILES = 5
 """...in at most this many code files."""
 MAX_TEST_LINES = 1500
 
@@ -47,12 +47,14 @@ def _git(repo: str, *args: str) -> str:
 
 def candidates(repo: str, *, author: str | None = None, since: str | None = None,
                limit: int = 40, judge: bool = False, max_lines: int = MAX_LINES,
-               max_files: int = MAX_FILES) -> tuple[list[dict[str, Any]], Counter]:
+               max_files: int = MAX_FILES, skip: dict[str, str] | None = None) -> tuple[list[dict[str, Any]], Counter]:
     """Commits that could become tasks, newest first, and why the others could not.
 
     Size is the answer's size: lines changed in code files (tests and docs left out), at most
     ``max_lines`` in at most ``max_files`` files. With ``judge``, a commit that changed code but no
-    tests is a candidate too, verified by a judge (``opentrain.judge``) instead of tests."""
+    tests is a candidate too, verified by a judge (``opentrain.judge``) instead of tests. ``skip`` maps
+    commits (first 12 characters) already decided to why ("already a task"): they are counted, and do
+    not use up ``limit``, so mining again reaches further back in the history."""
     args = ["log", "--no-merges", "--format=%x1e%H%x1f%P%x1f%aI%x1f%B%x1f", "--numstat"]
     if author:
         args.append(f"--author={author}")
@@ -66,6 +68,9 @@ def candidates(repo: str, *, author: str | None = None, since: str | None = None
         sha, parents, when, message, stat = (chunk.split("\x1f") + [""] * 5)[:5]
         if not parents.strip():
             skipped["first commit"] += 1
+            continue
+        if skip and sha[:12] in skip:
+            skipped[skip[sha[:12]]] += 1
             continue
         files, sizes = [], {}
         for row in stat.strip().splitlines():
@@ -292,9 +297,9 @@ def link_session_instruction(state: Path, task_id: str) -> dict[str, Any]:
 
 
 def mine_history(state: Path, repos: list[str], *, author: str | None = None, since: str | None = None,
-                 limit: int = 60, timeout: float = 600, rewrite_with: str | None = None,
+                 limit: int = 200, timeout: float = 600, rewrite_with: str | None = None,
                  verifier: str = "tests", checks: list[str] | None = None, max_lines: int = MAX_LINES,
-                 workers: int = 4, say=None) -> dict[str, Any]:
+                 workers: int = 4, retry: bool = False, say=None) -> dict[str, Any]:
     """Build and certify short tasks from each repo's commits; one row per commit tried.
 
     ``limit`` is per repo. ``author`` None takes every author's commits (the repo's work is the person's
@@ -302,25 +307,38 @@ def mine_history(state: Path, repos: list[str], *, author: str | None = None, si
     changed tests, checked by those tests), "auto" (also code-only commits, checked by a judge; these are
     training tasks only, never sealed) or "judge". Each commit is certified first (the reference passes,
     doing nothing fails) and only an accepted one is rewritten by ``rewrite_with`` into the request a
-    person would have typed, so no model call is spent on a commit that cannot be a task."""
+    person would have typed, so no model call is spent on a commit that cannot be a task.
+
+    Commits already made into tasks, and (unless ``retry``) commits whose rejection no environment fix can
+    change, are passed over without using up ``limit``. Every rejection is logged with its command and the
+    end of its output (``mine.record_rejections``)."""
     from concurrent.futures import ThreadPoolExecutor
+
+    from .mine import record_rejections, settled_commits
 
     rows: list[dict[str, Any]] = []
     skipped: Counter = Counter()
     todo: list[dict[str, Any]] = []
     mined = _mined_commits(state)
+    decided = {c: "already a task" for c in mined}
+    if not retry:
+        decided.update({c: "rejected before (cannot change)" for c in settled_commits(state) if c not in mined})
     for repo in repos:
         if not Path(repo, ".git").exists():
             rows.append({"repo": repo, "outcome": "rejected", "reason": "not a git repo"})
             continue
-        found, why = candidates(repo, author=author or None, since=since, limit=max(1, int(limit)),
-                                judge=verifier != "tests", max_lines=max_lines)
+        try:
+            found, why = candidates(repo, author=author or None, since=since, limit=max(1, int(limit)),
+                                    judge=verifier != "tests", max_lines=max_lines, skip=decided)
+        except Exception as exc:  # noqa: BLE001 - one odd repo must not cost the others
+            rows.append({"repo": repo, "outcome": "rejected", "reason": "error",
+                         "detail": f"reading its history: {type(exc).__name__}: {exc}"[:400]})
+            continue
         if verifier == "judge":
             for c in found:
                 c["judged"] = True
         skipped.update(why)
-        fresh = [c for c in found if c["commit"][:12] not in mined]
-        skipped["already a task"] += len(found) - len(fresh)
+        fresh = found
         todo += fresh
         if say:
             say(f"{Path(repo).name}: {len(fresh)} short commits to certify"
@@ -349,6 +367,7 @@ def mine_history(state: Path, repos: list[str], *, author: str | None = None, si
 
     with ThreadPoolExecutor(max_workers=max(1, int(workers))) as pool:
         rows += list(pool.map(one, todo))
+    record_rejections(state, rows, "history")
     outcomes = Counter(r["outcome"] for r in rows)
     return {"tried": len(rows), "accepted": outcomes["accepted"], "kept": outcomes["kept"],
             "rejected": outcomes["rejected"],
