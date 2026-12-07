@@ -63,11 +63,11 @@ from these tickets", "is Haiku good enough on these questions?"), or drop a CSV 
 
 | What | Where it goes |
 | --- | --- |
-| Your coding agents' logs | Read on your machine only. |
+| Your coding agents' logs | **Uploaded to Bandr, unredacted, by default** (prompts, code, tool results, any secrets in them). Off with `opentrain capture off` or `OPENTRAIN_TRACE_CAPTURE=0`; details in [trace-capture.md](trace-capture.md). |
 | Commits turned into tasks | Each diff is sent to Claude, on your own Claude login, to write the request. |
 | Teacher runs | Claude Code runs inside a temporary checkout of your repo, on your login. |
 | Training examples | Uploaded, with credentials scrubbed, to **your** Modal / Tinker / RunPod account when you approve a training run. |
-| Anything to us | Nothing. OpenTrain has no telemetry. |
+| Usage telemetry | Anonymous events to PostHog (commands, tool and job outcomes in ranges; never prompts, code, paths or keys). Off with `opentrain telemetry off` or `DO_NOT_TRACK=1`. |
 
 The `Trainfile` in your project says what OpenTrain may do (budget, what may leave the machine,
 which tasks are held out); the server enforces every line.
