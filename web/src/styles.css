@@ -1809,7 +1809,7 @@ body { letter-spacing: -0.005em; }
 /* the plan's head: the Live card's shape (one line, numbers right in mono), the brief below it in mono rows */
 .plan-card { border: 1px solid var(--line); border-radius: 10px; background: var(--raised); }
 .plan-top { display: flex; align-items: baseline; gap: 14px; padding: 11px 14px; }
-.plan-title { flex: 1; min-width: 0; margin: 0; color: var(--text); font-size: 14.5px; font-weight: 600; line-height: 1.35; }
+.plan-card .plan-title { flex: 1; min-width: 0; margin: 0; color: var(--text); font: 600 14.5px/1.35 var(--sans); letter-spacing: 0; text-transform: none; display: block; }
 .plan-nums { flex: none; font: 12px var(--mono); color: var(--muted); font-variant-numeric: tabular-nums; }
 .plan-body { border-top: 1px solid var(--line); padding: 9px 14px 11px; display: grid; gap: 4px; font: 12px/1.55 var(--mono); }
 .plan-row { display: grid; grid-template-columns: 9ch 1fr; gap: 10px; }
