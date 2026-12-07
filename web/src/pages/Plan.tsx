@@ -108,20 +108,16 @@ export function PlanView({ sid }: { sid: string }) {
         <h2 className="sk-hand sk-title">{headline}</h2>
         <div className="sk-figures">
           <Figure value={money(pending ? totals.keepUsd : plan.estimate_usd)} label="planned" />
-          <Figure value={money(spent || plan.spent_usd)} label={plan.steps.some((s) => s.job_id && !s.cost_source) ? "spent · some unrecorded" : "spent"} />
+          {!pending && <Figure value={money(spent || plan.spent_usd)} label={plan.steps.some((s) => s.job_id && !s.cost_source) ? "spent · some unrecorded" : "spent"} />}
           {minutes > 0 && <Figure value={hours(minutes)} label="of work" />}
-          <Figure value={`${groups.length}`} label="steps" />
         </div>
-        {plan.change && <p className="sk-sticky"><b>Changed</b>{plan.change}</p>}
+        {plan.change && <p className="sk-changed" title={plan.change}><b>Changed</b> {plan.change}</p>}
         {(restGoal.length > 0 || plan.recipe) && <details className="sk-more"><summary>Full brief</summary>
           {plan.recipe && <p className="small muted">Recipe: {plan.recipe}</p>}{restGoal.length > 0 && <p>{restGoal.join(" ")}</p>}</details>}
       </header>
 
-      <div className="sk-legend" aria-hidden="true">
-        {LEGEND.map(([k, l]) => <span key={k}><i style={{ background: KIND_FILL[k] }} />{l}</span>)}
-      </div>
-
-      {plan.readiness && <Setup r={plan.readiness} approved={plan.approved} />}
+      {plan.readiness && (plan.readiness.needs_you.length > 0 || plan.readiness.set_up_later.length > 0)
+        && <Setup r={plan.readiness} approved={plan.approved} />}
 
       <ol className="sk-steps">
         {groups.map((g, i) => (
@@ -179,12 +175,18 @@ export function stationOf(s: PlanStep): Station["state"] {
 const KIND_FILL: Record<string, string> = {
   sample_base: "var(--sk-yellow)", sample_version: "var(--sk-yellow)", eval: "var(--sk-pink)", train: "var(--sk-orange)", other: "var(--sk-blue)",
 };
-const LEGEND: [string, string][] = [["sample_base", "tries"], ["eval", "sealed score"], ["train", "training"], ["other", "other"]];
 const fillOf = (kind: string) => KIND_FILL[kind] || "var(--sk-blue)";
 
+/** The plan's title and the rest of its brief. The title is the goal's first sentence when that is short; a
+ *  long one is cut at its first clause, or at a word near 80 characters, and the whole goal goes under the brief. */
 function splitGoal(goal: string): string[] {
-  const m = goal.match(/^(.{12,140}?[.:;!?])\s+(.*)$/s);
-  return m ? [m[1].replace(/[.:;]$/, ""), m[2]] : [goal];
+  const g = goal.trim();
+  const m = g.match(/^(.{8,100}?[.:;!?])\s+(.*)$/s);
+  if (m) return [m[1].replace(/[.:;]$/, ""), m[2]];
+  if (g.length <= 100) return [g.replace(/[.:;]$/, "")];
+  const clause = g.slice(0, 90).match(/^(.{20,}?)\s*[,(—–-]\s/);
+  const head = clause ? clause[1] : g.slice(0, 80).replace(/\s+\S*$/, "") + "…";
+  return [head, g];
 }
 
 function hours(min: number) {
@@ -203,8 +205,7 @@ function Setup({ r, approved }: { r: Readiness; approved: boolean }) {
     <div className="sk-setup">
       {you.length > 0 && <p><b>Needs you</b>{you.map((n) => <span key={n.name}> · {n.name}: {n.fix || n.detail}</span>)}</p>}
       {later.length > 0 && <p><b>{approved ? "Setting up" : "Sets up after you approve"}</b> {later.map((n) => n.fix || n.name).join(", ")}. No need to do it yourself.</p>}
-      {!you.length && !later.length && <p><b>Ready</b> Everything these steps need is here.</p>}
-      {r.room?.state === "ready" && r.room.containers ? <p className="faint small">{r.room.detail}</p> : null}
+
     </div>
   );
 }
@@ -235,7 +236,6 @@ function StepCard({ group, n, now, pending, kept, onToggle, disabled, last, need
           ) : <b className="sk-hand">{s.label}</b>}
           <span className={`sk-state st-${st}`}>{running && elapsed !== null ? dur(elapsed) : STATE_LABEL[state] || state}</span>
         </div>
-        {s.note && <p className="sk-note">{s.note}</p>}
         <div className="sk-tags">
           <span className="sk-tag">{costText(s, running, finished)}</span>
           {!s.started && s.minutes ? <span className="sk-tag">~{hours(s.minutes)}</span> : null}
@@ -253,9 +253,10 @@ function StepCard({ group, n, now, pending, kept, onToggle, disabled, last, need
           ))}</div>
         )}
         {out && <p className={`sk-out ${finished && s.error && state !== "succeeded" ? "err" : ""}`}>{out.slice(0, 220)}</p>}
-        {s.then && s.then.length > 0 && (
-          <details className="sk-then"><summary>{s.then.length} possible outcomes</summary>
-            <ul>{s.then.map((r) => <li key={r.if}><span>{r.if}</span><b>→ {r.next}</b></li>)}</ul>
+        {(s.note || (s.then && s.then.length > 0)) && (
+          <details className="sk-then"><summary>Details</summary>
+            {s.note && <p className="sk-detail">{s.note}</p>}
+            {s.then && s.then.length > 0 && <ul>{s.then.map((r) => <li key={r.if}><span>{r.if}</span><b>→ {r.next}</b></li>)}</ul>}
           </details>
         )}
       </SketchBox>
