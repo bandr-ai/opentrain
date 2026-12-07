@@ -132,7 +132,7 @@ class CursorProvider(ClaudeCodeProvider):
         prompt = f"{prompt}\n\n<system-reminder>{turn_state(runner.project, sid)}</system-reminder>"
         if not chat:  # Cursor has no system-prompt flag: the agent's instructions open the first turn
             note = f"The project is at {runner.project.directory}."
-            prompt = f"{system_prompt(runner.project, agent, [INIT_NOTE, note])}\n\n---\n\n{prompt}"
+            prompt = f"{system_prompt(runner.project, agent, [INIT_NOTE, note], sid)}\n\n---\n\n{prompt}"
         if chat:
             style = artifact_style(runner.project, agent)
             if style:

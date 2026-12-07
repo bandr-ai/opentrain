@@ -82,7 +82,7 @@ class CodexProvider(ClaudeCodeProvider):
         prompt, ids = self._prompt(runner, sid, seen)
         prompt = f"{prompt}\n\n<system-reminder>{turn_state(runner.project, sid)}</system-reminder>"
         if not thread:  # Codex has no system-prompt flag: the agent's instructions open the first turn
-            prompt = f"{system_prompt(runner.project, agent, [INIT_NOTE])}\n\n---\n\n{prompt}"
+            prompt = f"{system_prompt(runner.project, agent, [INIT_NOTE], sid)}\n\n---\n\n{prompt}"
         if thread:
             style = artifact_style(runner.project, agent)
             if style:

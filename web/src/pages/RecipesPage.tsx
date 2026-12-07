@@ -37,8 +37,7 @@ export default function RecipesPage() {
       <div className="rv-wrap">
         <header className="rv-head">
           <h1>Recipes</h1>
-          <p>Proven ways to make a model better. Every trained version uses two: a data recipe, what it learns from,
-            and a training recipe, how it learns. Each one says where it is proven and what it did on your models.</p>
+          <p>What a model learns from, and how it learns.</p>
         </header>
         <div className="rv-filters">
           {([["all", "All"], ["data", "Data"], ["training", "Training"], ["yours", "Worked for you"]] as [Show, string][]).map(([k, l]) => (
