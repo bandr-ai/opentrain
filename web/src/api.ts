@@ -492,4 +492,6 @@ export type ModelCard = {
   id: string; kind: "coding" | "dataset"; name: string; about: string; tasks: number;
   base: { name: string; passed: number; tasks: number } | null;
   attempts: Attempt[]; best: string | null; in_use: string | null;
+  /** false until the base model or a trained version is scored on these tasks: then it is only tasks, not a model yet */
+  scored: boolean;
 };

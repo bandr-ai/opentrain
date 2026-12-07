@@ -176,7 +176,23 @@ def test_models_climb(state):
     assert (v1["name"], v1["vs"]) == ("v1", None)
     assert (v2["vs"], v2["learned"], v2["lost"], v2["verdict"]) == ("v1", 1, 1, "close")
     assert coding["best"] == "v1" and coding["in_use"] == "v2" and v2["live"]
+    assert coding["scored"]  # trained versions were scored, so this is a model even without a base score
     assert "instruction" not in str(m) and SECRET not in str(m)
+
+
+def test_sealed_tasks_alone_are_not_a_model(tmp_path):
+    # tasks sealed from coding history, but nothing scored on them: listed (Tasks needs them), not scored
+    s = ensure(tmp_path)
+    HeldoutStore(s).add(_task_folder(tmp_path, "h1", "fix the parser"), Controls(reference=True, noop=False, wrong=False, seconds=1.0))
+    (coding,) = api.models(s)["models"]
+    assert coding["tasks"] == 1 and not coding["scored"]
+    assert coding["base"] is None and coding["attempts"] == [] and coding["best"] is None
+    # scoring the base model makes it one
+    from opentrain.scores import path as score_path
+
+    write_json(score_path(s, "base"), [{"task_id": "h1", "passed": False, "seconds": 9.0}])
+    (coding,) = api.models(s)["models"]
+    assert coding["scored"] and coding["base"] == {"name": "base", "passed": 0, "tasks": 1}
 
 
 def test_sealed_tasks_names_and_results_only(state):
