@@ -16,7 +16,8 @@ from conftest import T0, git
 
 from opentrain import certify, history, mine, repo_env
 from opentrain.bench.gitstate import TEST_FILE
-from opentrain.tasks import Controls, eval_health
+from opentrain.personal_eval import report
+from opentrain.tasks import Controls
 from opentrain.workspace import Verdict, python_requirements
 
 PY = shlex.quote(sys.executable)
@@ -189,9 +190,9 @@ def test_generating_bugs_in_a_repo_with_no_commits_says_so(tmp_path):
 # ------------------------------------------------------------------ the personal eval's health
 
 
-def test_eval_health_says_how_far_the_sealed_set_is_from_trustworthy(tmp_path):
-    h = eval_health(_state(tmp_path))
-    assert h["sealed"] == 0 and not h["ready"] and "too small" in h["verdict"]
+def test_an_empty_personal_eval_says_so(tmp_path):
+    r = report(_state(tmp_path))
+    assert r["sealed_total"] == 0 and r["tracks"]["tasks"]["trust"] == "too small" and "No personal eval" in r["verdict"]
 
 
 @pytest.mark.parametrize("cmd", ["pgrep -fl pytest", "/tmp/pr154-review-venv/bin/pytest -q", "grep -r pytest .",

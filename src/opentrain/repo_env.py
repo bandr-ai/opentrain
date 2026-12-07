@@ -17,12 +17,14 @@ a project shares one entry::
 
 from __future__ import annotations
 
-import json
+import functools
 import re
 import shlex
 from collections import Counter, defaultdict
 from pathlib import Path
 from typing import Any
+
+from .state import read_json, write_json
 
 FILE = "repos.json"
 
@@ -57,19 +59,25 @@ def _path(state: Path) -> Path:
 
 
 def load(state: Path) -> dict[str, Any]:
+    """The stored settings (a fresh copy; read from disk only when the file changed: the miner asks for
+    them several times per commit)."""
+    import copy
+
     p = _path(state)
     try:
-        return json.loads(p.read_text()) if p.exists() else {}
-    except (OSError, ValueError):
+        stamp = p.stat().st_mtime_ns
+    except OSError:
         return {}
+    return copy.deepcopy(_read(str(p), stamp))
+
+
+@functools.lru_cache(maxsize=32)
+def _read(path: str, stamp: int) -> dict[str, Any]:
+    return read_json(Path(path), {}) or {}
 
 
 def _save(state: Path, data: dict[str, Any]) -> None:
-    p = _path(state)
-    p.parent.mkdir(parents=True, exist_ok=True)
-    tmp = p.with_suffix(".tmp")
-    tmp.write_text(json.dumps(data, indent=1, sort_keys=True))
-    tmp.replace(p)
+    write_json(_path(state), data)
 
 
 def split_cd(command: str) -> tuple[str, str]:

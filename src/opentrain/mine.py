@@ -187,8 +187,6 @@ def _test_extras(repo: str, commit: str, pyproject: str) -> list[str]:
         return []
 
 
-PY_MARKERS = PY_MANIFESTS
-"""Python projects the box builds a venv for when they have none of their own (workspace.prepare_env)."""
 
 
 def _python_for(repo: str, sub: str, files: set[str], commit: str = "HEAD") -> str:
@@ -203,7 +201,7 @@ def _python_for(repo: str, sub: str, files: set[str], commit: str = "HEAD") -> s
     if f"{pre}uv.lock" in files:
         extras = _test_extras(repo, commit, f"{pre}pyproject.toml") if f"{pre}pyproject.toml" in files else []
         return "uv run " + "".join(f"--extra {shlex.quote(e)} " for e in extras) + "python"
-    if any(f"{pre}{m}" in files for m in PY_MARKERS):
+    if any(f"{pre}{m}" in files for m in PY_MANIFESTS):
         return ".venv/bin/python"
     return "python3"
 
@@ -664,16 +662,9 @@ def record_rejections(state: Path, rows: list[dict[str, Any]], source: str) -> P
 
 
 def rejections(state: Path) -> list[dict[str, Any]]:
-    path = Path(state) / REJECTIONS
-    if not path.exists():
-        return []
-    out = []
-    for line in path.read_text().splitlines():
-        try:
-            out.append(json.loads(line))
-        except ValueError:
-            continue
-    return out
+    from .state import read_jsonl
+
+    return read_jsonl(Path(state) / REJECTIONS, tolerant=True)
 
 
 def settled_commits(state: Path) -> set[str]:

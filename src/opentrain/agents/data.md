@@ -30,7 +30,7 @@ permissions:
   "attempt_show": allow
   "run_doctor": allow
   "coding_data_import": allow
-  "hack_tracks": allow
+  "personal_eval": allow
   "research_search": allow
   "paper_read": allow
   "skill": allow

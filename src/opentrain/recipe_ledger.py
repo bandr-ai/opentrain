@@ -13,10 +13,11 @@ best gain minus its gain), with whether that regret is within noise (its interva
 
 from __future__ import annotations
 
-import json
 import time
 from pathlib import Path
 from typing import Any
+
+from .state import read_jsonl, write_jsonl
 
 MIN_USD = 0.01
 """Gain per dollar treats anything cheaper as a cent, so a free run does not divide by zero."""
@@ -41,25 +42,12 @@ def record(state: Path, row: dict[str, Any]) -> dict[str, Any]:
     row = {"at": time.time(), **row}
     rows = [r for r in rows_of(state) if (r.get("version"), r.get("baseline")) != (row.get("version"), row.get("baseline"))]
     rows.append(row)
-    p = _path(state)
-    p.parent.mkdir(parents=True, exist_ok=True)
-    tmp = p.with_suffix(".tmp")
-    tmp.write_text("".join(json.dumps(r, default=str) + "\n" for r in rows))
-    tmp.replace(p)
+    write_jsonl(_path(state), rows)
     return row
 
 
 def rows_of(state: Path) -> list[dict[str, Any]]:
-    p = _path(state)
-    if not p.exists():
-        return []
-    out = []
-    for ln in p.read_text().splitlines():
-        try:
-            out.append(json.loads(ln))
-        except ValueError:
-            continue
-    return out
+    return read_jsonl(_path(state), tolerant=True)
 
 
 def scoreboard(state: Path) -> dict[str, Any]:

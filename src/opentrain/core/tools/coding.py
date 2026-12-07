@@ -28,26 +28,8 @@ def _dir(ctx) -> Path:
     return d
 
 
-def _read_jsonl(path: Path) -> list[dict[str, Any]]:
-    """Read physical JSONL records; Unicode line separators inside JSON strings are data."""
-    if not path.exists():
-        return []
-    rows = []
-    for number, line in enumerate(path.read_text().split("\n"), 1):
-        if not line.strip():
-            continue
-        try:
-            rows.append(json.loads(line))
-        except json.JSONDecodeError as exc:
-            raise ValueError(f"invalid JSONL in {path.name} at line {number}: {exc.msg}") from exc
-    return rows
-
-
-def _write_jsonl(path: Path, rows: list[dict[str, Any]]) -> None:
-    tmp = path.with_name(f".{path.name}.tmp")
-    tmp.write_text("".join(json.dumps(r, ensure_ascii=False) + "\n" for r in rows))
-    tmp.replace(path)
-
+from ...state import read_jsonl as _read_jsonl  # noqa: E402 - the names this module's callers use
+from ...state import write_jsonl as _write_jsonl  # noqa: E402
 
 # ---------------------------------------------------------------------- find and import
 
@@ -155,14 +137,13 @@ def traces_import(ctx, sources: list[str] | None = None, since: str | None = Non
 
 
 def _sealed_sessions(ctx) -> set[str]:
-    """Sessions a sealed task came from: their prompts are the sealed tasks' own words, so the agent never
-    sees them (trace_show refuses them; lists and moments leave them out)."""
-    from ...tasks import HeldoutStore
+    """Sessions whose words are sealed eval items (a sealed task's, or a sealed row's in any track), so the
+    agent never sees them (trace_show refuses them; lists and moments leave them out)."""
+    from ...personal_eval import sealed_sessions
 
     try:
-        return {sid for t in HeldoutStore(ctx.project.state)
-                for sid in [t.source_session, *(t.meta.get("linked_sessions") or [])] if sid}
-    except Exception:  # noqa: BLE001 - no sealed tasks yet
+        return task_sessions(ctx.project.state) | sealed_sessions(ctx.project.state)
+    except Exception:  # noqa: BLE001 - nothing sealed yet
         return set()
 
 
@@ -278,9 +259,11 @@ def tasks_from_history(ctx, repos: list[str] | None = None, limit: int = 200, au
     srv = _server(ctx)
     state, tf, run = ctx.project.state, srv.tf, srv.run
     step = _rewrite_step(ctx) if rewrite else None
-    if not repos:
+    if not repos:  # the repos the person said count, else every repo their sessions changed code in
+        from ...personal_eval import focus_repos
+
         idx = _read_jsonl(_dir(ctx) / "index.jsonl")
-        repos = [x["repo"] for x in idx if x.get("repo") and x.get("edits")]
+        repos = focus_repos(state) or [x["repo"] for x in idx if x.get("repo") and x.get("edits")]
     from ...traces.sft import known_repos
 
     repos = main_repos([str(Path(r).expanduser()) for r in repos], others=known_repos())
@@ -290,7 +273,8 @@ def tasks_from_history(ctx, repos: list[str] | None = None, limit: int = 200, au
     def work(job: JobContext) -> Any:
         from ...history import mine_history
         from ...mine import REJECTIONS, report
-        from ...tasks import HeldoutStore, Store, eval_health, split_store
+        from ...personal_eval import report as personal_report
+        from ...tasks import HeldoutStore, Store, split_store
 
         learned = learn_runners(state, job.log)
         r = mine_history(state, list(repos), author=author, since=since, limit=max(1, min(int(limit), 1000)),
@@ -304,7 +288,7 @@ def tasks_from_history(ctx, repos: list[str] | None = None, limit: int = 200, au
                 "repos": [Path(x).name for x in repos], "split": split, "runners_learned": learned,
                 "rejections": report(r["rows"]), "rejections_log": str(state / REJECTIONS),
                 "train": len(Store(state).ids()), "heldout": len(HeldoutStore(state).ids()),
-                "personal_eval": eval_health(state)}
+                "personal_eval": personal_report(state)}
 
     def summary(r: Any) -> str:
         top = ", ".join(f"{v} {k}" for k, v in list(r["reasons"].items())[:3])
@@ -409,12 +393,18 @@ def tasks_rewrite(ctx, task_ids: list[str] | None = None) -> ToolResult:
 
 def coding_data_import(ctx, dataset: str | None = None, limit: int = 500, config: str | None = None,
                        split: str | None = None, scaffold: str | None = None, model: str | None = None,
-                       where: str | None = None, include_unresolved: bool = False) -> Any:
+                       where: str | None = None, include_unresolved: bool = False, kaggle: str | None = None,
+                       file: str | None = None) -> Any:
     """Job: a public trajectory dataset as training examples in the trained model's tool format. A known
     dataset uses its spec (split, solved-rows filter, converter); any other id is tried with the generic
     converter. Without a dataset: the known ones, each with its license and who produced it."""
     from ...traces.public import SPECS, catalog, where_clause
 
+    if kaggle:
+        if dataset or config or split or where or scaffold or model:
+            raise ToolError("kaggle= imports one file of a Kaggle dataset (file=); dataset, config, split, where, "
+                            "scaffold and model are for Hugging Face")
+        return _kaggle_import(ctx, kaggle.strip().strip("/"), file, max(1, min(int(limit), 20000)), include_unresolved)
     if not dataset:
         return {"known": catalog(), "next": "coding_data_import with a dataset id (a known one, or any Hugging Face "
                                             "trajectory dataset: the generic converter is tried)"}
@@ -470,7 +460,7 @@ def _generic_spec(dataset: str, config: str | None, split: str | None, fetch) ->
     try:
         info = fetch(f"{HF_ROWS}/info?dataset={q(dataset)}&config={q(s['config'])}") or {}
         feats = (info.get("dataset_info") or {}).get("features") or {}
-        for col in ("resolved", "verified", "is_resolved", "success", "passed"):
+        for col in SOLVED_COLUMNS:
             dtype = str((feats.get(col) or {}).get("dtype") or "") if isinstance(feats.get(col), dict) else ""
             if dtype.startswith(("int", "bool")):
                 s["resolved"] = col
@@ -481,6 +471,76 @@ def _generic_spec(dataset: str, config: str | None, split: str | None, fetch) ->
     return s, lic
 
 
+SOLVED_COLUMNS = ("resolved", "verified", "is_resolved", "success", "passed")
+"""Columns that say a trajectory solved its task, in an unknown dataset (Hugging Face or Kaggle)."""
+
+
+def _write_public(d: Path, name: str, slug: str, traces: list[Any], why: Counter, head: dict[str, Any],
+                  prov: dict[str, Any]) -> dict[str, Any]:
+    """Examples from converted public trajectories, written as ``traces/public-<slug>.jsonl`` with their
+    provenance beside it; raises when nothing is left to train on, saying why (never a silent empty import)."""
+    from ...datasets import DatasetError
+    from ...traces.sft import examples
+
+    exs, skipped = [], Counter()
+    for t in traces:
+        good, bad = examples(t)
+        for ex in good:
+            ex["meta"]["public"] = name
+        exs += good
+        skipped.update(b["reason"].split(" (")[0] for b in bad)
+    result = {**head, "converted": len(traces), "not_converted": dict(why.most_common(6)), "examples": len(exs),
+              "skipped": dict(skipped.most_common(6)), **prov}
+    if not exs:
+        reasons = "; ".join(f"{k}: {v}" for k, v in [*why.most_common(3), *skipped.most_common(3)]) or "no rows"
+        raise DatasetError(f"nothing to train on from {name}: {head.get('rows', 0)} rows read, {len(traces)} "
+                           f"converted, 0 examples ({reasons})")
+    _write_jsonl(d / f"public-{slug}.jsonl", exs)
+    (d / f"public-{slug}.json").write_text(json.dumps(result, indent=2))
+    return result
+
+
+def _kaggle_import(ctx, dataset: str, file: str | None, limit: int, include_unresolved: bool) -> ToolResult:
+    """Agent trajectories from a Kaggle dataset, through the generic converter (needs a Kaggle key)."""
+    d = _dir(ctx)
+
+    def work(job: JobContext) -> Any:
+        return import_kaggle(d, dataset, file, limit, include_unresolved=include_unresolved, say=job.log)
+
+    def summary(r: Any) -> str:
+        terms = f" Note: {r['model_output_terms']}." if r.get("model_output_terms") else ""
+        return (f"{r['examples']} training examples from {r['converted']} of {r['rows']} rows of kaggle:{dataset} "
+                f"(license {r['license']}).{terms} data_build includes them at the share the recipe sets.")
+
+    return _started(_jobs(ctx).start_local(ctx.session_id, "import", f"import kaggle:{dataset}", work,
+                                           summarize=summary), f"importing kaggle:{dataset}")
+
+
+def import_kaggle(d: Path, dataset: str, file: str | None, limit: int, *, include_unresolved: bool = False,
+                  read=None, peek=None, say=None) -> dict[str, Any]:
+    """Read one file of a Kaggle dataset and convert its rows like any unknown trajectory dataset (messages,
+    conversations or trajectories with tool calls). A solved/verified column, when there is one, keeps only
+    the solved rows. Raises when nothing converts, saying why."""
+    from ...datasets import DatasetError, peek_kaggle, read_kaggle
+    from ...traces.public import convert_rows, provenance
+
+    say = say or (lambda m: None)
+    say(f"downloading kaggle:{dataset}" + (f" ({file})" if file else ""))
+    rows, _ = (read or read_kaggle)(dataset, file=file, limit=limit)
+    lic = None
+    try:
+        lic = (peek or peek_kaggle)(dataset).get("license")
+    except DatasetError:
+        pass
+    solved = next((c for c in SOLVED_COLUMNS if rows and c in rows[0]), None)
+    spec = {"format": "auto", **({"resolved": solved} if solved else {})}
+    name = f"kaggle:{dataset}"
+    traces, why, agents, models = convert_rows(name, rows, spec, resolved_only=not include_unresolved)
+    return _write_public(d, name, "kaggle__" + dataset.replace("/", "__"), traces, why,
+                         {"dataset": name, "file": file, "rows": len(rows)},
+                         provenance(name, {}, license=lic, agents=agents, models=models))
+
+
 def import_public(d: Path, dataset: str, spec: dict[str, Any], limit: int, *, config: str | None = None,
                   split: str | None = None, where: str | None = None, clause: str | None = None,
                   include_unresolved: bool = False, fetch=None, say=None) -> dict[str, Any]:
@@ -488,7 +548,6 @@ def import_public(d: Path, dataset: str, spec: dict[str, Any], limit: int, *, co
     provenance beside it, ``.json``). Raises when nothing converts, saying why: never a silent empty import."""
     from ...datasets import DatasetError, _get_json
     from ...traces.public import convert_rows, provenance, read_rows
-    from ...traces.sft import examples
 
     say = say or (lambda m: None)
     s = dict(spec)
@@ -508,25 +567,10 @@ def import_public(d: Path, dataset: str, spec: dict[str, Any], limit: int, *, co
         say(f"the viewer could not filter ({exc}); reading rows and keeping the solved ones here")
         rows, got = read_rows(dataset, config=cfg, split=spl, limit=limit, fetch=fetch, say=say)
     traces, why, agents, models = convert_rows(dataset, rows, s, resolved_only=not include_unresolved)
-    exs, skipped = [], Counter()
-    for t in traces:
-        good, bad = examples(t)
-        for ex in good:
-            ex["meta"]["public"] = dataset
-        exs += good
-        skipped.update(b["reason"].split(" (")[0] for b in bad)
-    result = {"dataset": dataset, "config": cfg, "split": spl, "filter": flt, "matching_rows": got.get("matching"),
-              "rows": len(rows), "converted": len(traces), "not_converted": dict(why.most_common(6)),
-              "examples": len(exs), "skipped": dict(skipped.most_common(6)),
-              **provenance(dataset, s, license=lic, agents=agents, models=models)}
-    if not exs:
-        reasons = "; ".join(f"{k}: {v}" for k, v in [*why.most_common(3), *skipped.most_common(3)]) or "no rows"
-        raise DatasetError(f"nothing to train on from {dataset}: {len(rows)} rows read, {len(traces)} converted, "
-                           f"0 examples ({reasons})")
-    slug = dataset.replace("/", "__")
-    _write_jsonl(d / f"public-{slug}.jsonl", exs)
-    (d / f"public-{slug}.json").write_text(json.dumps(result, indent=2))
-    return result
+    return _write_public(d, dataset, dataset.replace("/", "__"), traces, why,
+                         {"dataset": dataset, "config": cfg, "split": spl, "filter": flt,
+                          "matching_rows": got.get("matching"), "rows": len(rows)},
+                         provenance(dataset, s, license=lic, agents=agents, models=models))
 
 
 def public_sources(state: Path) -> list[dict[str, Any]]:
@@ -620,9 +664,67 @@ def _shell_may_edit(ex: dict[str, Any], files: set[str]) -> bool:
     return False
 
 
+def task_sessions(state: Path) -> set[str]:
+    """Sessions a sealed task came from (or was linked to)."""
+    from ...tasks import HeldoutStore
+
+    return {sid for t in HeldoutStore(state) for sid in [t.source_session, *(t.meta.get("linked_sessions") or [])]
+            if sid}
+
+
+class HeldBack:
+    """What is never trained on, decided in one place for every training path: a sealed task's session, the
+    personal eval's sealed period in its repo (every track), and work that may be a sealed task's own
+    answer (its files, from when its work began). Built once per data build: the footprints cost git calls."""
+
+    def __init__(self, state: Path):
+        from collections import defaultdict
+
+        from ...personal_eval import cutoffs, sealed_sessions
+
+        self.sessions = task_sessions(state)
+        self.eval_sessions = sealed_sessions(state)
+        self.seal = cutoffs(state)
+        self.footprints: dict[str, list[tuple[set[str], float]]] = defaultdict(list)
+        for repo, files, since in sealed_footprints(state):
+            self.footprints[repo].append((files, since))
+
+    def whole_session(self, trace: str | None) -> bool:
+        return trace in self.sessions or trace in self.eval_sessions
+
+    def reason(self, trace: str | None, repo: str | None, when: datetime | None, ex: dict[str, Any]) -> str | None:
+        """Why this example is held back, or None when it may be trained on."""
+        from ...personal_eval import is_sealed
+
+        if trace in self.sessions:
+            return "same session as a sealed task"
+        if trace in self.eval_sessions or is_sealed(self.seal, repo, when):
+            return "in the personal eval's sealed period"
+        prints = self.footprints.get(repo) if repo else None
+        if prints:
+            ts = when.timestamp() if when else float("inf")
+            edited = _edited_paths(ex)
+            if any(ts >= since and (not files or edited & files or _shell_may_edit(ex, files))
+                   for files, since in prints):
+                return "edits a sealed task's files after its work began"
+        return None
+
+
+def _left_out(m: dict[str, Any], themes_only: bool, chosen: set[str], choice: str | None, score: float,
+              floor: float) -> str | None:
+    """Why an example that may be trained on is still left out (the person's choice wins over its score)."""
+    if themes_only and f"{m.get('trace')}:{m.get('request')}" not in chosen and m.get("trace") not in chosen:
+        return "not in a chosen theme"
+    if choice == "out":
+        return "you left it out"
+    if choice != "in" and score < floor:
+        return f"scored below {floor:g} (weak evidence it was good work)"
+    return None
+
+
 def trace_examples(state: Path, *, themes_only: bool = False, min_score: float | None = None,
-                   top: int | None = None, review: list[dict[str, Any]] | None = None
-                   ) -> tuple[list[dict[str, Any]], dict[str, int]]:
+                   top: int | None = None, review: list[dict[str, Any]] | None = None,
+                   held: HeldBack | None = None) -> tuple[list[dict[str, Any]], dict[str, int]]:
     """Imported trace examples to train on, best first. Held back first, whatever their score: a session a
     sealed task came from, and any example in a sealed task's repo that edits that task's files at or after the
     task's work began (it may be the very answer). Then the person's choices (``traces/overrides.json``: "in"
@@ -631,16 +733,13 @@ def trace_examples(state: Path, *, themes_only: bool = False, min_score: float |
     ``meta.key``, ``meta.quality``, ``meta.chosen`` and ``meta.repaired``. With ``themes_only``, only requests a
     chosen theme points at. ``review``, when given, gets one entry per imported example with the decision and
     why (what the Data tab lists)."""
-    from ...tasks import HeldoutStore, repo_identity
+    from ...tasks import repo_identity
     from ...traces.quality import DEFAULT_MIN_SCORE, read_overrides
     from ...traces.quality import key as qkey
 
     floor = DEFAULT_MIN_SCORE if min_score is None else float(min_score)
     rows = _read_jsonl(state / "traces" / "examples.jsonl")
-    held_sessions = {sid for t in HeldoutStore(state)
-                     for sid in [t.source_session, *(t.meta.get("linked_sessions") or [])] if sid}
-    footprints = sealed_footprints(state)
-    sealed_repos = {r for r, _, _ in footprints}
+    held = held or HeldBack(state)
     overrides = read_overrides(state)
     scores = trace_scores(state, rows)
     keep, dropped = [], Counter()
@@ -657,29 +756,14 @@ def trace_examples(state: Path, *, themes_only: bool = False, min_score: float |
         if when and not when.tzinfo:
             when = when.replace(tzinfo=UTC)
         repo = repo_identity(m["repo"]) if m.get("repo") else None
-        touches = False
-        if repo in sealed_repos:
-            edited = _edited_paths(ex)
-            ts = when.timestamp() if when else float("inf")
-            touches = any(r == repo and ts >= since and (not files or edited & files or _shell_may_edit(ex, files))
-                          for r, files, since in footprints)
         k = qkey(m)
         q = scores.get(k) or {"score": 0.0}
         choice = overrides.get(k)
-        why = None
-        if m.get("trace") in held_sessions:
-            why = "same session as a sealed task"
-        elif touches:
-            why = "edits a sealed task's files after its work began"
-        elif themes_only and f"{m.get('trace')}:{m.get('request')}" not in chosen and m.get("trace") not in chosen:
-            why = "not in a chosen theme"
-        elif choice == "out":
-            why = "you left it out"
-        elif choice != "in" and q["score"] < floor:
-            why = f"scored below {floor:g} (weak evidence it was good work)"
+        sealed = held.reason(m.get("trace"), repo, when, ex)  # never trained on, whatever is chosen
+        why = sealed or _left_out(m, themes_only, chosen, choice, q["score"], floor)
         if review is not None:
             review.append({"ex": ex, "key": k, "quality": q, "choice": choice, "out": why,
-                           "sealed": why in ("same session as a sealed task", "edits a sealed task's files after its work began")})
+                           "sealed": sealed is not None})
         if why:
             dropped[why] += 1
         else:
@@ -786,30 +870,45 @@ def students(ctx, tier: str | None = None) -> Any:
                                    "this user's work. A model with empty ready_on needs a trainer connected."}
 
 
-def hack_tracks(ctx, test_share: float = 0.25) -> ToolResult:
-    """Build the two Hack Hour tracks (which files, next command) from the person's traces as datasets."""
-    from ...hack import build, save
-    from ...traces.readers import read_all
+def personal_eval(ctx, action: str = "show", about: str | None = None, repos: list[str] | None = None,
+                  folders: list[str] | None = None, rules: list[str] | None = None,
+                  items: list[dict[str, Any]] | None = None) -> Any:
+    """The person's own eval (opentrain.personal_eval): show it, aim it, add to it, or (re)build its tracks."""
+    from ... import personal_eval as pe
 
     state = ctx.project.state
+    if action == "show":
+        notes = pe.repo_notes(state)
+        return {**pe.report(state), "spec": pe.spec(state),
+                **({"rules_found_in": {k: v[:600] for k, v in notes.items()}} if notes else {})}
+    if action == "focus":
+        s = pe.set_focus(state, about=about, repos=repos, folders=folders, rules=rules)
+        return {"focus": s, "next": "personal_eval build, so the session tracks follow the new focus"}
+    if action == "add":
+        try:
+            return pe.add_items(state, items or [])
+        except ValueError as exc:
+            raise ToolError(str(exc)) from None
+    if action != "build":
+        raise ToolError("action is one of show, focus, add, build")
+    tf = _server(ctx).tf
 
     def work(job: JobContext) -> Any:
-        job.progress(None, "reading your traces and building the two tracks")
+        from ...traces.readers import read_all
+
+        job.progress(None, "reading your sessions and building the personal eval's session tracks")
         traces, _ = read_all(None)
-        built = build(traces, test_share=test_share)
-        saved = save(state, built)
-        return {"sessions": built["sessions"], "opentrain_own_skipped": built["opentrain_own_skipped"],
-                "test_from": built["test_from"], "tracks": saved}
+        r = pe.build(state, traces, tf.heldout_fraction)
+        return {**r, "report": pe.report(state)}
 
     def summary(r: Any) -> str:
         t = r["tracks"]
-        return (f"Built 2 tracks from {r['sessions']} sessions (left out {r['opentrain_own_skipped']} of OpenTrain's "
-                f"own logs). hack-files: {t['files']['train']} train, {t['files']['test']} sealed test. hack-command: "
-                f"{t['command']['train']} train, {t['command']['test']} sealed test. Next: baseline the base model on both "
-                "(dataset_eval), then train. The frontier reference is the person's own history; do not rerun Claude.")
+        return (f"Session tracks from {r['sessions']} sessions (one seal per repo: {r['sealed_sessions']} sealed "
+                f"sessions are never trained on). files: {t['files']['train']} train, {t['files']['test']} sealed; "
+                f"command: {t['command']['train']} train, {t['command']['test']} sealed. {r['report']['verdict']}")
 
-    return _started(_jobs(ctx).start_local(ctx.session_id, "hack", "build your two tracks", work, summarize=summary),
-                    "building tracks")
+    return _started(_jobs(ctx).start_local(ctx.session_id, "eval", "build your personal eval", work,
+                                           summarize=summary), "building the personal eval")
 
 
 def _history_reference(r: dict) -> str:
@@ -833,13 +932,17 @@ def tools() -> list[Tool]:
         T("traces_scan", "Find every coding agent's logs on this machine (Claude Code, Codex, Cursor, opencode, Gemini "
           "CLI, Cline, Aider, pi, Copilot): where they are and how many. Free, local, reads nothing yet.", S(),
           traces_scan),
-        T("hack_tracks", "Job: turn the person's coding history into the two Hack Hour tracks, as datasets with a "
-          "sealed test split by time and an exact-check grader each: hack-files (given a request, the files it edits; "
-          "scored by F1) and hack-command (given a request and the steps so far, the next workflow command; scored by "
-          "exact match). Leaves out OpenTrain's own logs. Local; nothing is uploaded.",
-          S({"test_share": {"type": "number", "description": "share of rows held out as the sealed test, by time "
-                                                             "(default 0.25)"}}), hack_tracks,
-          permission=lambda a: [("traces.read", "all agents")]),
+        T("personal_eval", "The person's own eval: what their coding model is judged on. Tracks: tasks (their "
+          "commits and sessions, decided by their tests), files (which files a request edits), command (the next "
+          "workflow command) and custom (items they write, judged by their reference and rules). One seal per repo "
+          "for every track: work from a repo's sealed period is test everywhere and never trained on. action: show "
+          "(each track's sealed items, the interval a score carries, the latest scores; start here), focus (about: "
+          "what they care about in their words; repos and folders that count; rules: how they want work done, e.g. "
+          "from their CLAUDE.md), add (items: [{prompt, reference?}], all sealed), build (job: the session tracks "
+          "under the seal and focus; local, nothing uploaded).",
+          S({"action": {"type": "string", "enum": ["show", "focus", "add", "build"]}, "about": {"type": "string"},
+             "repos": strs, "folders": strs, "rules": strs, "items": {"type": "array", "items": {"type": "object"}}}),
+          personal_eval, permission=lambda a: [("traces.read", "all agents")] if a.get("action") == "build" else []),
         T("traces_import", "Job: read the coding-agent logs on this machine (all sources, or `sources`), scrub "
           "credentials, and index them: which repos, which requests changed code, training examples in the trained "
           "model's tool format, and moments where something went wrong. Local; nothing is uploaded.",
@@ -872,7 +975,8 @@ def tools() -> list[Tool]:
         T("themes_choose", "Train against these themes: the trainable ones seen in 5+ sessions you read as real "
           "(data/diagnose), or ones the person named. Decide and say so in a line; never offer a menu of themes.",
           S({"names": strs}, ["names"]), themes_choose),
-        T("coding_data_import", "Job: public coding-agent trajectories from Hugging Face as training examples in "
+        T("coding_data_import", "Job: public coding-agent trajectories (Hugging Face, or kaggle=owner/name with "
+          "file=) as training examples in "
           "the trained model's tool format. No dataset: the known ones (SWE-rebench leaderboard runs incl. real "
           "Claude Code, SWE-rebench OpenHands, Longtail-SWE, mini-coder, SWE-smith, SWE-Gym, R2E-Gym) with license "
           "and producer. Known ones fetch only solved rows (scaffold/model narrow them, e.g. scaffold='claude-code'); "
@@ -884,8 +988,11 @@ def tools() -> list[Tool]:
              "scaffold": {"type": "string"}, "model": {"type": "string"},
              "where": {"type": "string", "description": "an extra dataset-viewer row filter, e.g. "
                        "\"programming_language\"='python'"},
-             "include_unresolved": {"type": "boolean"}}), coding_data_import,
-          permission=lambda a: [("download", a["dataset"])] if a.get("dataset") else []),
+             "include_unresolved": {"type": "boolean"}, "kaggle": {"type": "string"},
+             "file": {"type": "string", "description": "Kaggle: which file (dataset_peek kaggle= lists them)"}}),
+          coding_data_import,
+          permission=lambda a: [("download", a.get("dataset") or f"kaggle:{a['kaggle']}")]
+          if a.get("dataset") or a.get("kaggle") else []),
         T("tasks_rewrite", "Job: rewrite the instructions of tasks made from commits into the request a person "
           "would have typed, with claude-code/sonnet (the person's Claude login). Commit messages alone are often "
           "too vague for any model. Sends each commit's diff to Claude, so it needs an approved 'rewrite' step in "
@@ -931,25 +1038,23 @@ def session_training_examples(state: Path, **kwargs) -> tuple[list[dict[str, Any
     """Apply request decisions to sessions. Sealed material is removed; weak work is context only."""
     import copy
 
-    from ...tasks import HeldoutStore, repo_identity
+    from ...tasks import repo_identity
 
     chat_cap = kwargs.pop("max_chat_fraction", None)
     path = state / "traces" / "sessions.jsonl"
     if not path.exists():
         kept, dropped = trace_examples(state, **kwargs)
         return kept, {**dropped, "warning": "re-import traces for whole-session training"}
+    held = HeldBack(state)
     review: list[dict[str, Any]] = []
-    _, dropped = trace_examples(state, review=review, **kwargs)
+    _, dropped = trace_examples(state, review=review, held=held, **kwargs)
     decisions = {r["key"]: r for r in review if not r["ex"].get("meta", {}).get("repaired")}
-    held = {sid for t in HeldoutStore(state)
-            for sid in [t.source_session, *(t.meta.get("linked_sessions") or [])] if sid}
-    footprints = sealed_footprints(state)
     out = []
     for original in _read_jsonl(path):
+        if held.whole_session(original["meta"]["trace"]):
+            continue  # before the copy: a held-back session is dropped whole
         row = copy.deepcopy(original)
         meta = row["meta"]
-        if meta["trace"] in held:
-            continue
         messages = row["messages"]
         repo = repo_identity(meta["repo"]) if meta.get("repo") else None
         part, spans = [messages[0]], []
@@ -967,13 +1072,7 @@ def session_training_examples(state: Path, **kwargs) -> tuple[list[dict[str, Any
             when = datetime.fromisoformat(at) if at else None
             if when and not when.tzinfo:
                 when = when.replace(tzinfo=UTC)
-            ts = when.timestamp() if when else float("inf")
-            ex = {"messages": chunk}
-            edited = _edited_paths(ex)
-            sealed = any(r == repo and ts >= since and
-                         (not files or edited & files or _shell_may_edit(ex, files))
-                         for r, files, since in footprints)
-            if sealed or (decision and decision["sealed"]):
+            if held.reason(meta["trace"], repo, when, {"messages": chunk}) or (decision and decision["sealed"]):
                 flush()
                 continue
             if decision and decision["out"]:

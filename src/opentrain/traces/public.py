@@ -77,7 +77,6 @@ SPECS: dict[str, dict[str, Any]] = {
         "format": "bash", "license": "MIT", "agent": "mini-swe-agent", "model": "Qwen3-Coder-30B-A3B-Instruct",
         "model_field": "model", "commercial": False, "note": "bash-only trajectories on SWE-smith tasks"},
 }
-KNOWN = SPECS  # the name older callers use
 
 _FN = re.compile(r"<function=([\w.-]+)>(.*?)(?:</function>|$)", re.DOTALL)
 _PARAM = re.compile(r"<parameter=([\w.-]+)>(.*?)</parameter>", re.DOTALL)
