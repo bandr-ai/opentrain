@@ -484,8 +484,14 @@ export const events = new EventHub();
 
 /** better: a clear win on the tasks that changed; close: within what chance explains; same: nothing changed. */
 export type Verdict = "better" | "worse" | "close" | "same";
+/** What a version's training set was: examples per source, what each step took out, the proven recipe it followed. */
+export type DataUsed = {
+  examples: number | null; sources: Record<string, number>; recipe: string | null;
+  steps: { step: string; dropped: number; why: string }[];
+};
+export type Recipe = { id: string; name?: string; what: string; proven?: string | null };
 export type Attempt = {
-  name: string; time?: string; base_model?: string; method?: string | null; live: boolean;
+  name: string; time?: string; base_model?: string; method?: string | null; data?: DataUsed | null; live: boolean;
   passed: number; tasks: number; vs?: string | null; learned?: number; lost?: number; verdict?: Verdict;
 };
 export type ModelCard = {

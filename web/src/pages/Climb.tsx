@@ -1,5 +1,5 @@
 import { useResource } from "../useResource";
-import type { Attempt, ModelCard, Verdict } from "../api";
+import type { Attempt, DataUsed, ModelCard, Recipe, Verdict } from "../api";
 
 // A model's climb: its score on its own sealed tasks, from the base model through every trained version. The
 // line steps up only where a version was clearly better than the best before it; every version is a dot.
@@ -85,4 +85,21 @@ export function caption(m: ModelCard): string {
     return `Up ${best.passed - m.base.passed} from the base model in ${tries}.`;
   }
   return `${tries}, none clearly better than the ${m.base ? "base model" : "first"} yet.`;
+}
+
+export function useRecipes() {
+  return useResource<{ data: Recipe[]; methods: Recipe[] }>("/api/recipes");
+}
+
+export const METHOD: Record<string, string> = {
+  prompt: "Prompt tuning", sft: "SFT", rejection: "RFT", opd: "On-policy distillation", rl: "RL",
+};
+const SOURCE: Record<string, string> = { attempts: "verified passes", traces: "your sessions", public: "public runs" };
+
+/** "1,240 examples: 900 your sessions, 340 verified passes" */
+export function dataLine(d: DataUsed): string {
+  const parts = Object.entries(d.sources).filter(([, n]) => n > 0).map(([k, n]) => `${n.toLocaleString()} ${SOURCE[k] || k}`);
+  const n = d.examples ?? Object.values(d.sources).reduce((a, b) => a + b, 0);
+  if (parts.length === 1) return `${n.toLocaleString()} examples, all ${parts[0].replace(/^[\d,]+ /, "")}`;
+  return `${n.toLocaleString()} examples${parts.length ? `: ${parts.join(", ")}` : ""}`;
 }

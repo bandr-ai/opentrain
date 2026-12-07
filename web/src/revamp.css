@@ -157,3 +157,11 @@
 .btn, .side-new, .composer { border-radius: 10px; }
 .side-new { min-height: 40px; }
 .rv-main p { margin: 0; }
+
+/* how a version was made: its data, what each data step took out, how it trained */
+.rv-trained { display: flex; flex-direction: column; gap: 8px; }
+.rv-trained h2 { margin: 0; }
+.rv-steps { margin: 0; padding: 0 0 0 2px; list-style: none; display: flex; flex-direction: column; gap: 3px; font-size: 13px; color: var(--muted); }
+.rv-num-s { display: inline-block; min-width: 46px; font-variant-numeric: tabular-nums; color: var(--text); }
+.rv-recipe .rv-faint.rv-small { line-height: 1.4; }
+.rv-recipe, .rv-attempt { flex-wrap: nowrap; }

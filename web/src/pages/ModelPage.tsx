@@ -1,9 +1,9 @@
 import { useState } from "react";
-import type { Attempt, ModelCard } from "../api";
+import type { Attempt, ModelCard, Recipe } from "../api";
 import { useApp } from "../App";
 import { useResource } from "../useResource";
 import { ago } from "../ui";
-import { Climb, current, shortName, useModels, VERDICT, verdictClass } from "./Climb";
+import { Climb, current, dataLine, METHOD, shortName, useModels, useRecipes, VERDICT, verdictClass } from "./Climb";
 import { Dock } from "./Dock";
 
 // One model: where it stands, its climb, every trained version with what it learned and lost against the best
@@ -17,6 +17,7 @@ export default function ModelPage({ id }: { id: string }) {
   const models = res.data?.models ?? [];
   const m = models.find((x) => x.id === id);
   const [sel, setSel] = useState<string | null>(null);
+  const dataRecipes = useRecipes().data?.data ?? [];
 
   if (!res.data) return <div className="rv-page"><div className="rv-wrap"><p className="rv-muted">Loading…</p></div></div>;
   if (!m) {
@@ -68,6 +69,7 @@ export default function ModelPage({ id }: { id: string }) {
             ) : (
               <p className="rv-muted">No chats about {m.name} yet. Ask anything below, and the chat stays listed here.</p>
             )}
+            {picked && <TrainedOn a={picked} recipes={dataRecipes} />}
             {picked && m.kind === "coding" && picked.vs && <Changes a={picked.vs} b={picked.name} />}
             {m.kind === "dataset" && m.attempts.length > 0 && (
               <p><a className="rv-btn" href={`#/grid/${encodeURIComponent(m.id)}`}>Every task against every model</a></p>
@@ -102,13 +104,35 @@ function AttemptRow({ a, on, inUse, onPick }: { a: Attempt; on: boolean; inUse: 
   return (
     <button className={`rv-list-row rv-attempt ${on ? "on" : ""}`} onClick={onPick}>
       <span className="rv-grow">
-        <span>{a.name}{a.method ? <span className="rv-muted"> · {a.method}</span> : null}{inUse ? <span className="rv-good"> · in use</span> : null}</span>
+        <span>{a.name}{a.method ? <span className="rv-muted"> · {METHOD[a.method] || a.method}</span> : null}{inUse ? <span className="rv-good"> · in use</span> : null}</span>
+        {a.data && <span className="rv-small rv-muted">Trained on {dataLine(a.data)}</span>}
         <span className={`rv-small ${verdictClass(a.verdict)}`}>
           {a.vs ? `${VERDICT[a.verdict || "same"]}: learned ${a.learned}, lost ${a.lost} against ${shortName(a.vs)}` : "The first scored version"}
         </span>
       </span>
       <span className="rv-num">{a.passed}<small>/{a.tasks}</small></span>
     </button>
+  );
+}
+
+/** How one version was made, in plain words: its data recipe and what each step took out, then how it trained. */
+function TrainedOn({ a, recipes }: { a: Attempt; recipes: Recipe[] }) {
+  const named = recipes.find((r) => r.id === a.data?.recipe);
+  if (!a.data && !a.method) return null;
+  return (
+    <div className="rv-card rv-pad rv-trained">
+      <h2>How {shortName(a.name)} was made</h2>
+      <p><b>Data.</b> {a.data
+        ? <>{named ? named.name : "The agent's own mix"}. {dataLine(a.data).replace(/^./, (c) => c.toUpperCase())}.</>
+        : <span className="rv-muted">Not recorded for this version.</span>}</p>
+      {a.data && a.data.steps.length > 0 && (
+        <ul className="rv-steps">
+          {a.data.steps.map((s) => <li key={s.step}><span className="rv-num-s">−{s.dropped.toLocaleString()}</span> {s.why || s.step}</li>)}
+        </ul>
+      )}
+      <p><b>Training.</b> {a.method ? <>{METHOD[a.method] || a.method}{a.base_model ? <> on {a.base_model}</> : null}.</>
+        : <span className="rv-muted">Not recorded for this version.</span>}</p>
+    </div>
   );
 }
 

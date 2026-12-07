@@ -235,6 +235,41 @@ def test_models_empty(tmp_path):
     assert api.models(tmp_path / ".opentrain") == {"models": []}
 
 
+def test_data_presets_are_real_recipes():
+    from opentrain.data_recipe import FILTERS, PRESETS, DataRecipe, preset_of
+
+    hashes = set()
+    for k, p in PRESETS.items():
+        r = DataRecipe.parse(p["recipe"])  # only real filters, sources and mix
+        assert all(f.split(":")[0] in FILTERS for f in r.filters) and p["proven"]
+        assert preset_of(r.hash()) == k
+        hashes.add(r.hash())
+    assert len(hashes) == len(PRESETS) and preset_of("not-a-hash") is None and preset_of(None) is None
+    # the agent asks for one by name; changing any part makes it its own mix
+    assert preset_of(DataRecipe.parse({"preset": "passes_only"}).hash()) == "passes_only"
+    assert preset_of(DataRecipe.parse({"preset": "passes_only", "seed": 7}).hash()) is None
+    with pytest.raises(ValueError):
+        DataRecipe.parse({"preset": "magic"})
+
+
+def test_a_version_says_what_its_data_was(state):
+    from opentrain.data_recipe import PRESETS, DataRecipe
+
+    run_id = Registry(state).get("v2").run_id
+    RunRecord(state).get(run_id).add("data", examples=40, sources={"attempts": 30, "traces": 10},
+                                     recipe_hash=DataRecipe.parse(PRESETS["cleaned"]["recipe"]).hash(),
+                                     recipe_steps=[{"step": "in", "kept": {}}, {"step": "dedup", "dropped": 5, "why": "same request twice"},
+                                                   {"step": "edits_only", "dropped": 0, "why": "x"}],
+                                     tasks=[{"task_id": "t-train-1", "example_sha256": "x"}])
+    v2 = next(a for a in api.models(state)["models"][0]["attempts"] if a["name"] == "v2")
+    assert v2["data"] == {"examples": 40, "sources": {"attempts": 30, "traces": 10}, "recipe": "cleaned",
+                          "steps": [{"step": "dedup", "dropped": 5, "why": "same request twice"}]}
+    assert "t-train-1" not in str(v2)  # counts only, never what was trained on
+
+
 def test_recipes_lists_methods(tmp_path):
     ids = [m["id"] for m in api.recipes(tmp_path)["methods"]]
     assert ids[:3] == ["prompt", "sft", "rejection"] and "rl" in ids  # the cheap prompt step comes first
+    got = api.recipes(tmp_path)
+    assert all(m["proven"] for m in got["methods"])
+    assert [d["id"] for d in got["data"]] == ["cleaned", "passes_only", "best_sessions", "with_public"]
