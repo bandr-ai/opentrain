@@ -1,14 +1,13 @@
 import { measured } from "./Experiment";
 import { useEffect, useState } from "react";
-import { api, events, Job, Message, Permission, Proposal, Question } from "../api";
+import { events, Job, Message, Permission, Proposal, Question } from "../api";
 import { useApp } from "../App";
-import { dur, money, toastError, useNow } from "../ui";
+import { dur, useNow } from "../ui";
 import { useResource } from "../useResource";
 import { LoopJob, UsageStrip } from "./LoopLive";
 import { LiveLog } from "./LiveLog";
 import { LiveRun } from "./LiveRun";
-import { Artifact, decideArtifact } from "./Artifacts";
-import { describe } from "./Asks";
+import { Artifact } from "./Artifacts";
 import { groupSteps, planPending, PlanView, stationOf, usePlan } from "./Plan";
 import { SketchBox, SketchDot, SketchRoute, Station, STATION_FILL } from "../sketch";
 import { TabPages } from "./Artifacts";
@@ -66,7 +65,7 @@ type ChatAsks = { q: Question[]; p: Proposal[]; perms: Permission[] };
 
 /** One chat, live: the panel beside its conversation. */
 export function ChatLive({ sid, onPlan }: { sid: string; onPlan?: () => void }) {
-  const { jobs, busy, open, asks: all, reloadAsks, savedArtifact } = useApp();
+  const { jobs, busy, open, asks: all } = useApp();
   const steps = useSteps(sid);
   const asks: ChatAsks = {
     q: all.questions.filter((q) => q.session_id === sid),
@@ -101,7 +100,7 @@ export function ChatLive({ sid, onPlan }: { sid: string; onPlan?: () => void }) 
         </section>
       )}
       {firstApproval ? <PlanView sid={sid} /> : <>
-        {pages.some((a) => a.decision) || asks.perms.length ? <Needs asks={asks} pages={pages} sid={sid} onDecided={savedArtifact} onAnswered={reloadAsks} /> : null}
+        {asks.q.length + asks.p.length + asks.perms.length + pages.length > 0 && <Waiting page={asks.q.length + asks.p.length + asks.perms.length ? undefined : pages[0]} />}
         <section className="live-experiments" aria-label="Current work">
           {running.map((j) => <LiveRun key={j.id} job={j} />)}
           {!running.length && !blocked && (
@@ -161,44 +160,20 @@ export function RunningNow() {
   );
 }
 
-function Needs({ asks, pages, sid, onDecided, onAnswered }: {
-  asks: ChatAsks; pages: Artifact[]; sid: string; onDecided: (a: Artifact) => void; onAnswered: () => void;
-}) {
-  const [busy, setBusy] = useState(false);
-  const pick = async (a: Artifact, o: string) => {
-    setBusy(true);
-    try { onDecided(await decideArtifact(a.id, o, "", sid)); } catch (e) { toastError(e); } finally { setBusy(false); }
+/** One line saying the chat waits on you, and a jump to where you answer: the question in the chat, or the page
+ *  that asks a decision. Nothing of the question itself is repeated here. */
+function Waiting({ page }: { page?: Artifact }) {
+  const go = () => {
+    window.dispatchEvent(new CustomEvent("opentrain:show-chat"));
+    setTimeout(() => {
+      const ask = document.querySelector(".chat-col .ask");
+      ask?.scrollIntoView({ behavior: "smooth", block: "center" });
+      (ask?.querySelector("button, input, textarea") as HTMLElement | null)?.focus({ preventScroll: true });
+    }, 60);
   };
-  const allow = async (p: Permission, reply: "once" | "reject") => {
-    setBusy(true);
-    try { await api.post(`/api/session/${p.session_id}/permission/${p.id}/reply`, { reply }); } catch (e) { toastError(e); }
-    finally { setBusy(false); onAnswered(); }
-  };
-  return (
-    <section className="needs-rows" aria-label="Waiting for you">
-      {pages.map((a) => a.decision && (
-        <div key={a.id} className="needs-row">
-          <span className="needs-q" title={a.decision.question}>{a.decision.question}</span>
-          <span className="needs-acts">
-            {a.decision.options.map((o, i) => (
-              <button key={o} disabled={busy} className={`btn sm ${i === 0 ? "primary" : ""}`} onClick={() => pick(a, o)}>
-                {i === 0 && a.decision?.approves?.cost_usd ? `${o} · ${money(a.decision.approves.cost_usd)}` : o}
-              </button>
-            ))}
-          </span>
-        </div>
-      ))}
-      {asks.perms.map((p) => (
-        <div key={p.id} className="needs-row">
-          <span className="needs-q">Wants to {describe(p)}</span>
-          <span className="needs-acts">
-            <button disabled={busy} className="btn sm primary" onClick={() => allow(p, "once")}>Allow</button>
-            <button disabled={busy} className="btn sm" onClick={() => allow(p, "reject")}>Deny</button>
-          </span>
-        </div>
-      ))}
-    </section>
-  );
+  return page
+    ? <a className="waiting-row" href={`#/a/${encodeURIComponent(page.id)}`}><b>Waiting on you</b><span>Open it →</span></a>
+    : <button className="waiting-row" onClick={go}><b>Waiting on you</b><span>Answer it →</span></button>;
 }
 
 function toStep(id: string, tool: { name?: string; state?: string; title?: string; error?: string }, at?: number): Step {
