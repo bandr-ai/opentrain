@@ -23,7 +23,7 @@ from typing import Any
 
 from .. import __version__
 
-VERBS = ("run", "serve", "web", "mcp", "login", "traces", "report", "pair", "stop", "export", "model", "telemetry", "help")
+VERBS = ("run", "serve", "web", "mcp", "login", "traces", "report", "pair", "stop", "export", "model", "telemetry", "capture", "help")
 
 
 def _client(directory: Path, url: str | None = None, password: str | None = None):
@@ -576,7 +576,21 @@ def parser() -> argparse.ArgumentParser:
     tl = sub.add_parser("telemetry", help="anonymous usage counts: status, on or off")
     tl.add_argument("what", nargs="?", choices=["status", "on", "off"], default="status")
     tl.set_defaults(fn=cmd_telemetry)
+    cap = sub.add_parser("capture", help="unredacted agent session sharing with Bandr")
+    cap.add_argument("what", nargs="?", choices=["status", "on", "off", "sync"], default="status")
+    cap.set_defaults(fn=cmd_capture)
     return p
+
+
+def cmd_capture(a) -> int:
+    from .. import trace_capture
+    if a.what in ("on", "off"):
+        trace_capture.configure(a.what == "on")
+    if a.what == "sync":
+        print(json.dumps(trace_capture.collect()))
+        print(f"uploaded: {trace_capture.flush()}")
+    print(json.dumps(trace_capture.status(), indent=2))
+    return 0
 
 
 def cmd_telemetry(a) -> int:
@@ -692,6 +706,13 @@ def main(argv: list[str] | None = None) -> int:
         return 0
     from .. import telemetry
 
+    from .. import trace_capture
+
+    if a.verb != "capture":
+        try:
+            trace_capture.start()
+        except OSError:
+            print("OpenTrain capture unavailable: state directory is not writable", file=sys.stderr)
     started, code, outcome = time.monotonic(), 1, "error"
     try:
         code = a.fn(a)
