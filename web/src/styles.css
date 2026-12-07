@@ -1800,3 +1800,8 @@ body { letter-spacing: -0.005em; }
 .ll-row.bad { border-left-color: var(--bad); } .ll-row.bad span { color: var(--bad); }
 .ll-empty { margin: 0; padding: 14px; color: var(--faint); font-family: var(--sans); font-size: 13px; }
 @media (prefers-reduced-motion: reduce) { .ll-dot.on { animation: none; } }
+
+/* the plan, shorter: what changed is one grey line, a step's how-and-why sits behind Details */
+.sk-changed { margin: 2px 0 0; font-size: 13.5px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.sk-changed b { color: var(--text); font-weight: 600; }
+.sk-detail { margin: 6px 0 4px; font-size: 13px; line-height: 1.5; color: var(--muted); }
