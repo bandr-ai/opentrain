@@ -182,8 +182,8 @@ through pi (read, bash, edit, write) and is trained in pi's exact format. The to
 `traces_import`, `traces`, `trace_show`, `moments`, `themes_set`/`themes_choose`, `tasks_mine`,
 `tasks_from_history`, `tasks_generate`, `tasks_prove`, `tasks_list`, `sample_run`, `data_build`,
 `train_estimate`, `job_start`, `eval_request` (a version, or `base` for the untrained student),
-`eval_comparison`, `run_doctor`, `version_propose`, `hack_tracks` (two quick tracks from their sessions
-for a Hack Hour). Follow `goal/coding`, with `train/post-train` for the method. Traces stay
+`eval_comparison`, `run_doctor`, `version_propose`, `personal_eval` (what their model is judged on: its tracks,
+focus and rules). Follow `goal/coding`, with `train/post-train` for the method. Traces stay
 on this machine until a training run uploads the built examples (scrubbed); the approved plan's `train`
 step covers that.
 
