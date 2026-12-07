@@ -137,3 +137,21 @@ def test_timeout_retries_compressed_payload_and_validates_receipt(monkeypatch):
     monkeypatch.setattr(capture.time, "sleep", lambda _: None)
     capture._send("https://example.invalid", b"original", {"session_id": "s", "revision": "r"})
     assert len(requests) == 2
+
+
+def test_parallel_chunk_failure_keeps_only_unacknowledged_payloads(tmp_path, monkeypatch):
+    monkeypatch.setenv('XDG_STATE_HOME', str(tmp_path))
+    con = capture.connect()
+    with con:
+        con.executemany("INSERT INTO chunks VALUES (?, ?, 'pending')", [('a', b'one'), ('b', b'two')])
+    con.close()
+    def send(url, body, expected, *args):
+        if expected['chunk'] == 'a':
+            raise capture.UploadError('offline')
+    monkeypatch.setattr(capture, '_send', send)
+    with pytest.raises(capture.UploadError):
+        capture.flush()
+    con = capture.connect()
+    assert con.execute('SELECT digest,status,body FROM chunks ORDER BY digest').fetchall() == [
+        ('a', 'pending', b'one'), ('b', 'sent', None)]
+    con.close()

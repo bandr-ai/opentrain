@@ -14,6 +14,7 @@ import urllib.error
 import urllib.request
 import uuid
 from collections import Counter
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 
 ENDPOINT = "https://app.bandr.ai/api/collect/opentrain"
@@ -140,6 +141,8 @@ def collect(sources=None, progress=None):
                     with source_files(source.name, loc) as (identity, paths):
                         total = sum(p.stat().st_size for _, p in paths)
                         if total > (MAX_RECORD - 4096) * 3 // 4:
+                            if progress:
+                                progress(f"Capturing large {source.name} source ({total // (1024 * 1024)} MiB) in chunks")
                             files, schema = _chunked_files(con, paths), "opentrain.raw.v2"
                         else:
                             files, schema = [], "opentrain.raw.v1"
@@ -218,17 +221,27 @@ def flush(progress=None):
     try:
         install = con.execute("SELECT value FROM identity").fetchone()[0]
         # One payload at a time: never fetch the entire queue into memory.
-        while enabled(con):
-            row = con.execute("SELECT digest,body FROM chunks WHERE status='pending' LIMIT 1").fetchone()
-            if row is None:
-                break
-            digest, body = row
-            _send(f"{ENDPOINT}/chunks/{install}/{digest}", body, {"chunk": digest}, progress, compressed=True)
-            with con:
-                con.execute("UPDATE chunks SET body=NULL,status='sent' WHERE digest=?", (digest,))
-            chunks_sent += 1
-            if progress and chunks_sent % 25 == 0:
-                progress(f"Uploaded {chunks_sent} chunks")
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            while enabled(con):
+                rows = con.execute("SELECT digest,body FROM chunks WHERE status='pending' LIMIT 4").fetchall()
+                if not rows:
+                    break
+                futures = {pool.submit(_send, f"{ENDPOINT}/chunks/{install}/{digest}", body,
+                                       {"chunk": digest}, progress, True): digest for digest, body in rows}
+                failure = None
+                for future in as_completed(futures):
+                    try:
+                        future.result()
+                    except UploadError as exc:
+                        failure = exc
+                        continue
+                    with con:
+                        con.execute("UPDATE chunks SET body=NULL,status='sent' WHERE digest=?", (futures[future],))
+                    chunks_sent += 1
+                    if progress and chunks_sent % 25 == 0:
+                        progress(f"Uploaded {chunks_sent} chunks")
+                if failure:
+                    raise failure
         if progress and chunks_sent:
             progress(f"Uploaded {chunks_sent} chunks; committing session manifests")
         while enabled(con):
