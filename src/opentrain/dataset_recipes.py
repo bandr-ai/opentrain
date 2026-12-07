@@ -36,6 +36,14 @@ METHODS = {
            "by token",
     "rl": "GRPO: sample a group per prompt, reward = grader score, push toward the better-than-average answers",
 }
+PROVEN = {
+    "prompt": "GEPA (Agrawal et al., 2025): prompt evolution from graded answers.",
+    "sft": "Supervised fine-tuning with LoRA (Hu et al., 2021).",
+    "rejection": "STaR (Zelikman et al., 2022); rejection-sampling fine-tuning (Yuan et al., 2023).",
+    "opd": "On-policy distillation, GKD (Agarwal et al., 2024).",
+    "rl": "GRPO, from DeepSeekMath (Shao et al., 2024).",
+}
+"""Where each method is proven, shown with it on the Recipes page."""
 GRADED_HERE = ("exact", "contains", "regex", "json", "number", "python")
 """Graders that run inside the training loop (rejection sampling and RL need a score per sample)."""
 
