@@ -518,6 +518,42 @@ def test_cursor_prompts_drop_the_instructions_t3_code_wraps_around_them(home):
     assert cursor.read(str(tr)).prompts == ["fix the </user_request> parser"]
 
 
+def test_cursor_command_results_come_from_t3_code_only_when_each_run_is_certain(home):
+    tr = home / ".cursor" / "projects" / "Users-me-repo" / "agent-transcripts" / "agent-1.jsonl"
+
+    def ran(command):
+        return {"type": "tool_use", "name": "Shell", "input": {"command": command}}
+
+    jsonl(tr, [
+        {"role": "user", "message": {"content": [{"type": "text", "text": "<user_query>fix it</user_query>"}]}},
+        {"role": "assistant", "message": {"content": [ran("pytest -q"), ran("pytest -q"), ran("ruff check")]}},
+    ])
+    assert [t.output for t in cursor.read(str(tr)).tool_uses()] == [None, None, None]  # no T3 here
+
+    db = home / ".t3" / "userdata" / "statev2.sqlite"
+    db.parent.mkdir(parents=True)
+    con = sqlite3.connect(db)
+    con.execute("create table orchestration_v2_projection_provider_threads (provider_thread_id, driver, payload_json)")
+    con.execute("create table orchestration_v2_projection_turn_items (provider_thread_id, type, ordinal, payload_json)")
+    con.execute("insert into orchestration_v2_projection_provider_threads values (?, ?, ?)",
+                ("pt", "cursor", json.dumps({"nativeThreadRef": {"nativeId": "agent-1"}})))
+    saved = [("pytest -q", 1, "1 failed"), ("pytest -q", 0, "1 passed"), ("ruff check", 0, "ok"), ("ruff check", 1, "no")]
+    for i, (command, code, output) in enumerate(saved):
+        record = {"providerTurnId": "t", "input": command, "output": output, "exitCode": code,
+                  "startedAt": f"2026-12-01T10:0{i}:00Z", "completedAt": f"2026-12-01T10:0{i}:30Z"}
+        con.execute("insert into orchestration_v2_projection_turn_items values (?, ?, ?, ?)",
+                    ("pt", "command_execution", i, json.dumps(record)))
+    con.commit()
+    con.close()
+
+    t = cursor.read(str(tr))
+    first, second, lint = t.tool_uses()
+    assert (first.output, first.exit_code, first.is_error) == ("1 failed", 1, True)
+    assert (second.output, second.exit_code, second.is_error) == ("1 passed", 0, False)
+    assert lint.output is None  # T3 saw it run twice, the log once: which result is it?
+    assert t.started_at.isoformat() == "2026-12-01T10:00:00+00:00" and t.extra["results_from"] == "t3"
+
+
 # ---------------------------------------------------------------- Grok
 
 

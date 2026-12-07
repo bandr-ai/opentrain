@@ -1,7 +1,8 @@
 """Cursor: the ``cursor-agent`` CLI and the Cursor IDE. Best effort; formats change often.
 
 - CLI transcripts: ``~/.cursor/projects/<encoded path>/agent-transcripts/**/<id>.jsonl`` (lines
-  ``{"role", "message": {"content": [...]}}`` with Anthropic-style blocks and no tool results; the
+  ``{"role", "message": {"content": [...]}}`` with Anthropic-style blocks and no tool results, so command results
+  come from T3 Code's database for the chats it ran (:mod:`._t3`); the
   person's words sit in ``<user_query>``, and the only times are the ``<timestamp>`` tags beside
   them) or the older ``.txt`` (``user:`` / ``assistant:`` blocks,
   ``[Tool call] Name`` with indented ``key=value`` lines, ``[Tool result]``). Logs under
@@ -28,6 +29,7 @@ from pathlib import Path
 from typing import Any
 
 from .. import Step, ToolUse, Trace
+from ._t3 import fill_results
 from ._util import (
     Source,
     Unreadable,
@@ -438,6 +440,7 @@ def read(loc: str) -> Trace | None:
         trace.cwd = _folder(proj.name)
     if path.suffix == ".jsonl":
         _read_jsonl(path, trace)
+        fill_results(trace, NAME)  # these transcripts record no results; T3 Code does, for chats it ran
     else:
         _read_txt(path, trace)
     return finish(trace)
