@@ -226,3 +226,28 @@ def test_skill_front_matter_reads_the_agent_skills_format(tmp_path):
     assert any("broken" in path for path in sk.broken())
     assert "unreadable skill" in sk.index()
     assert sk.get("post-train").name == "train/post-train"  # a skill is found by its folder name too
+
+
+def test_every_verb_schema_lists_exactly_its_own_actions():
+    """`eval`'s schema once listed `personal`'s own sub-steps (show, focus, add, build) as its actions: models
+    that follow the schema strictly could not make one valid eval call (2026-12-08)."""
+    from opentrain import ot
+    from opentrain.kernel.tool import Registry
+
+    reg = Registry()
+    reg.add(*_tools())
+    ot.register(reg)
+    for verb, (_, actions) in ot.VERBS.items():
+        if verb in reg.tools:
+            assert reg.tools[verb].schema["properties"]["action"]["enum"] == list(actions), verb
+
+
+def test_an_operation_with_its_own_sub_steps_reaches_them_through_its_verb():
+    from opentrain import ot
+    from opentrain.kernel.tool import Registry
+
+    reg = Registry()
+    reg.add(*_tools())
+    ot.register(reg)
+    ev = reg.tools["eval"]
+    assert ot.resolve("eval", {"action": "personal", "step": "build"}, ev.actions) == ("personal_eval", {"step": "build"})

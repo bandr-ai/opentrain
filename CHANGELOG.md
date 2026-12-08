@@ -7,6 +7,10 @@ says so here.
 ## [Unreleased]
 
 ### Fixes from the bench rerun and an audit of the package
+- `eval`'s tool schema listed `eval personal`'s own sub-steps (show, focus, add, build) as its actions, so a
+  model that follows the schema strictly could not make one valid eval call: every open-weight bench run on
+  2026-12-08 failed this way. Each verb's schema now lists exactly its own actions; `eval personal` takes
+  `step` for its sub-step (it never reached the tool before).
 - A verb call with an action the verb does not have (`eval show`, `eval build`) now counts toward stopping a
   turn that repeats it: those calls failed before the loop guard saw them, and open-weight models repeated
   one 448 to 707 times per run until the spend cap. The error names the verb that has that action, or the

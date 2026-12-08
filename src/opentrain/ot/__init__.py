@@ -114,6 +114,8 @@ def _merge(inner: dict[str, Tool]) -> dict[str, Any]:
     keeps the first one's shape and description; each action still checks its own arguments)."""
     props: dict[str, Any] = {}
     for t in inner.values():
+        if "action" in t.schema.get("properties", {}):  # it would replace the verb's own list of actions
+            raise ValueError(f"{t.name} takes `action`: rename it, a verb's `action` names the operation")
         for k, v in t.schema.get("properties", {}).items():
             if k not in props:
                 props[k] = v
