@@ -6,6 +6,26 @@ says so here.
 
 ## [Unreleased]
 
+### Scores count only what the model did
+- The coding gate refuses a candidate that could not be run on held-out tasks the baseline was scored on,
+  instead of quietly dropping those tasks from both sides.
+- Dataset evals: a row whose completion, server or judge failed is ungraded. It has no score, is left out
+  of the mean score and pass rate, and is counted as an error on its own. A cancelled eval is no longer
+  saved as a result, and an old cancelled one never speaks for a model at the gate.
+- The dataset gate compares only the rows both sides graded, needs enough of them, and promotes only on a
+  gain of at least 0.05 in mean score (the coding gate's margin). When it refuses it says why, including
+  how many rows errored.
+- The `contains` grader refuses a blank reference, and a reference of 3 characters or fewer ("B", "42")
+  must stand alone: "Because" no longer passes for "B", nor "4.5" for "4".
+- A `command` grader that exits non-zero gives no credit, whatever number it printed last.
+- A judged coding task whose judge could not be reached is ungraded ("environment"), not a fail; a check
+  that hangs fails the task instead of crashing the attempt.
+- A pass with no transcript is never picked as the shortest pass to train on.
+- `opentrain evals decisions` leaves samples that errored out of the labels and statistics and says how
+  many.
+- Promoting a version from the web app now also requires beating the best prompt-only version, the same
+  rule the agent's `dataset_promote` applies: both use one function.
+
 ### Fixes from bench task 07
 - The agent's shell refuses `modal run` (without `--detach`), `vllm serve`, `torchrun`, `accelerate launch`
   and the like, and points to `run command`: the shell's timeout killed a `modal run`, which cancelled the

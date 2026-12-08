@@ -61,7 +61,10 @@ def verdict(task, workspace: Path, timeout: float = 900):
 
     start = time.monotonic()
     for cmd in (task.meta or {}).get("checks") or []:
-        p = subprocess.run(cmd, shell=True, cwd=workspace, capture_output=True, text=True, timeout=timeout)
+        try:
+            p = subprocess.run(cmd, shell=True, cwd=workspace, capture_output=True, text=True, timeout=timeout)
+        except subprocess.TimeoutExpired:
+            return Verdict(False, None, round(time.monotonic() - start, 2), f"check timed out: {cmd}", True)
         if p.returncode != 0:
             return Verdict(False, p.returncode, round(time.monotonic() - start, 2),
                            f"check failed: {cmd}\n{(p.stdout + p.stderr)[-2000:]}")
