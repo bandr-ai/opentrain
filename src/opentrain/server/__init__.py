@@ -105,8 +105,16 @@ def run(host: str = "127.0.0.1", port: int = service.DEFAULT_PORT, *, password: 
         trace_capture.start()
     except OSError:
         print("OpenTrain capture unavailable: state directory is not writable", file=sys.stderr)
+    import faulthandler
+
+    faulthandler.enable()  # a native crash prints its stack to the server log instead of vanishing
+    log = logging.getLogger("opentrain")
     try:
         asyncio.run(_serve(host, port, password, register, default, lock))
+    except BaseException as exc:  # SystemExit from a callback ends the loop without a word: say what and where
+        log.error("server stopped by %s: %s", type(exc).__name__, exc, exc_info=True)
+        raise
     finally:
+        log.info("server process exiting")
         lock.release()
     return 0
