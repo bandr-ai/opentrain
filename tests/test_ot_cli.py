@@ -38,8 +38,8 @@ def test_every_command_a_person_types_stays_theirs():
     """`opentrain gpus --stop` (stop everything that bills, in the docs and in billing errors) was taken by the
     agent's `gpus` verb: every subcommand of the human CLI is listed, so a verb only wins when an action follows."""
     from opentrain.app.commands import top
-    from opentrain.ot import cli as ot_cli
     from opentrain.ot import VERBS
+    from opentrain.ot import cli as ot_cli
 
     subs = next(a for a in top.parser()._actions if a.__class__.__name__ == "_SubParsersAction").choices
     assert set(subs) <= set(top.VERBS), sorted(set(subs) - set(top.VERBS))
