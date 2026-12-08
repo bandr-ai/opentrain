@@ -214,6 +214,10 @@ def dataset_edit(ctx: ToolContext, name: str, description: str | None = None, sy
     ds = _ds(ctx)
     out: dict[str, Any] = {}
     if grader is not None:
+        if _evaluated(ctx, name):
+            raise ToolError(f"{name} already has a held-out eval on record, so its grader is fixed: a grader is "
+                            "never changed once held-out rows have been scored. Ask the person to change it in the "
+                            "OpenTrain app, or make a new dataset with the grader you want.")
         grader = {k: v for k, v in grader.items() if k != "source"}  # a python grader's code lives in its file
         _err(check)(grader, ctx.project.directory)
         _err(ds.update_meta)(name, grader=grader)

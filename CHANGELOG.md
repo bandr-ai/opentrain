@@ -9,8 +9,10 @@ says so here.
 ### The held-out seal holds
 - A command or python grader scoring held-out rows runs in a tighter sandbox (macOS `sandbox-exec`, Linux
   `bwrap`): no network and no writes outside a scratch folder of its own, so it cannot copy the prompts and
-  references it is handed. With no OS sandbox, the grader is frozen at the dataset's first held-out eval;
-  a different script grader after that is refused until the person sets it in the app.
+  references it is handed.
+- A dataset's grader is fixed once its held-out rows have been scored, sandbox or not: `dataset_edit`
+  refuses any grader change after the first held-out eval, and an eval refuses a script grader other than
+  the one recorded then (a `meta.json` edited by hand). The person can still change it in the app.
 - `dataset_edit remove_ids` removes training rows only; held-out rows are never removed. Once a dataset has
   a held-out eval, the agent's `dataset_add`/`dataset_import` put new rows in training and refuse
   `heldout>0` (a new dataset is the way). Each held-out eval records a hash of the held-out rows, and the

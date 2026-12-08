@@ -73,6 +73,27 @@ def test_without_a_sandbox_a_script_grader_changed_after_the_first_held_out_eval
     evals.run(state, tmp_path, "d", "scripted/ans")
 
 
+def test_with_a_sandbox_the_grader_is_still_fixed_after_a_held_out_eval(tmp_path, monkeypatch):
+    from opentrain.kernel.tools.data import dataset_edit
+
+    monkeypatch.setattr(sandbox, "kind", lambda: "seatbelt")
+    state = tmp_path / "state"
+    ctx = _ctx(tmp_path, state)
+    ds = dsm.Datasets(state)
+    ds.add("d", _rows(10), heldout=1.0)
+    dataset_edit(ctx, "d", grader={"type": "exact"})  # before any held-out eval: the agent may set it
+    ScriptedProvider.register("ans", [])
+    evals.run(state, tmp_path, "d", "scripted/ans")
+    for spec in ({"type": "command", "command": "echo 1"}, {"type": "contains"}):
+        with pytest.raises(ToolError, match="grader is fixed"):
+            dataset_edit(ctx, "d", grader=spec)
+    assert ds.meta("d")["grader"] == {"type": "exact"}
+    ds.update_meta("d", grader={"type": "command", "command": "echo 1"})  # meta.json edited by hand
+    with pytest.raises(graders.GraderError, match="Ask the person"):
+        evals.run(state, tmp_path, "d", "scripted/ans")
+    dataset_edit(ctx, "d", description="still editable")  # only the grader is fixed
+
+
 # ---------------------------------------------------------------------- 2. which held-out rows count
 
 

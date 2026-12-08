@@ -16,8 +16,7 @@ needs enough rows to mean anything, and its training data must not contain held-
 
 Each held-out eval records a hash of the held-out rows; evals over different rows never compare. The
 first held-out eval also seals the dataset (``<state>/heldout/datasets/<name>.seal.json``): from then on
-its held-out rows are fixed for the agent, and, where no OS sandbox confines a script grader, so is the
-grader script (changing it takes the person, in the app).
+its held-out rows and its grader are fixed for the agent (changing the grader takes the person, in the app).
 """
 
 from __future__ import annotations
@@ -66,21 +65,19 @@ def approve_grader(state: Path, dataset: str, spec: dict[str, Any], directory: P
 
 
 def _seal(state: Path, directory: Path, dataset: str, spec: dict[str, Any]) -> None:
-    """Record the grader at the first held-out eval; after that, without an OS sandbox to confine it, a
-    script grader must be the one recorded: a script handed every held-out answer could copy them out."""
-    from opentrain.kernel.sandbox import kind
-
+    """Record the grader at the first held-out eval; after that a script grader must be the one recorded,
+    sandbox or not: a script swapped in between evals could read held-out answers and leak them in its
+    scores. (The agent's tools refuse any grader change by then; this also catches a meta.json edited by hand.)"""
     p = _seal_file(state, dataset)
     now = fingerprint(spec, directory)
     if not p.exists():
         p.parent.mkdir(parents=True, exist_ok=True)
         p.write_text(json.dumps({"since": time.time(), "grader": now}))
         return
-    if is_script(spec) and kind() in ("none", "off") and json.loads(p.read_text()).get("grader") != now:
-        raise GraderError(f"the grader of {dataset} changed after its first held-out eval, and with no OS sandbox "
-                          "here a script grader would see every held-out answer unconfined. Ask the person to set "
-                          "or approve this grader in the OpenTrain app, or use a built-in grader "
-                          "(exact, contains, regex, json, number, judge).")
+    if is_script(spec) and json.loads(p.read_text()).get("grader") != now:
+        raise GraderError(f"the grader of {dataset} changed after its first held-out eval; a grader is fixed once "
+                          "held-out rows have been scored. Ask the person to set or approve this grader in the "
+                          "OpenTrain app.")
 
 
 def run(state: Path, directory: Path, dataset: str, target: str, *, split: str = "heldout", limit: int | None = None,

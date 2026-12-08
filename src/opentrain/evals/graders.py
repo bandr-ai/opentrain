@@ -24,8 +24,7 @@ A dataset names its grader in ``meta.json``::
 
 A script (command or python) grading held-out rows is handed their prompts and references, so it runs
 in a tighter sandbox: no network, no writes outside a scratch folder of its own (``sandbox.confine``).
-Where there is no OS sandbox, the eval freezes the script at the first held-out eval instead
-(``evals.datasets``).
+And whatever the sandbox, the grader is frozen at the dataset's first held-out eval (``evals.datasets``).
 """
 
 from __future__ import annotations
