@@ -184,14 +184,31 @@ class Meter:
 
     def __init__(self, ledger: Ledger, what: str, run_id: str | None = None, estimate: float = 0.0):
         self.ledger, self.what, self.run_id = ledger, what, run_id
-        self.estimate, self.observed, self.lock = estimate, 0.0, threading.Lock()
+        self.estimate, self.observed = estimate, 0.0
+        self.measured = estimate > 0  # what a step costs is known: steps run side by side
+        self.in_flight = 0
+        self.lock = threading.Condition()
 
     def hold(self) -> str:
-        """Reserve the next step; raises ``BudgetExceeded`` when the budget cannot cover it."""
+        """Reserve the next step; raises ``BudgetExceeded`` when the budget cannot cover it. Until one step
+        has settled, what a step costs is unknown: steps go one at a time (so concurrent first steps cannot
+        each reserve nothing), and none starts when nothing is left of the budget."""
         with self.lock:
-            return self.ledger.reserve(max(self.estimate, 1.5 * self.observed), self.what, self.run_id)
+            while not self.measured and self.in_flight:
+                self.lock.wait()
+            amount = max(self.estimate, 1.5 * self.observed)
+            if not self.measured and self.ledger.remaining(self.run_id) <= 0:
+                raise BudgetExceeded(f"{self.what}: nothing is left of {self.ledger.budget.describe()}, and what a "
+                                     "step costs is not known yet. Raise the budget in the Trainfile to allow it.")
+            rid = self.ledger.reserve(amount, self.what, self.run_id)
+            self.in_flight += 1
+            return rid
 
     def settle(self, rid: str, usd: float) -> None:
         with self.lock:
-            self.observed = max(self.observed, float(usd or 0.0))
-            self.ledger.settle(rid, round(float(usd or 0.0), 6))
+            cost = float(usd or 0.0)
+            self.observed = max(self.observed, cost)
+            self.measured = True  # one step's real cost is known (a free model's is 0): the rest run side by side
+            self.ledger.settle(rid, round(cost, 6))
+            self.in_flight = max(0, self.in_flight - 1)
+            self.lock.notify_all()

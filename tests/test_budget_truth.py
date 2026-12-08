@@ -243,3 +243,35 @@ def test_the_providers_bill_corrects_the_ledger(tmp_path):
              "cost": "2.51"}]
     assert billing.reconcile(project, now=h13 + 7200, report=lambda **kw: rows) == 1
     assert _ledger(project).committed() == 2.51  # the estimate it charged, corrected to the bill
+
+
+def test_a_paid_row_never_starts_with_nothing_left_and_unknown_cost(tmp_path):
+    """Four workers could each reserve $0 before the first row's cost was known, with no budget at all."""
+    from opentrain.kernel.budget import Budget, BudgetExceeded, Ledger, Meter
+
+    led = Ledger(tmp_path, Budget(dollars=0, period_days=None, text="$0 a run"))
+    with pytest.raises(BudgetExceeded, match="nothing is left"):
+        Meter(led, "eval").hold()
+
+
+def test_until_one_row_settles_rows_go_one_at_a_time_then_hold_what_a_row_costs(tmp_path):
+    import threading
+    import time
+
+    from opentrain.kernel.budget import Budget, Ledger, Meter
+
+    led = Ledger(tmp_path, Budget(dollars=0.25, period_days=None, text="$0.25 a run"))
+    m = Meter(led, "eval")
+    first = m.hold()
+    started = []
+    t = threading.Thread(target=lambda: started.append(m.hold()))
+    t.start()
+    time.sleep(0.2)
+    assert not started  # the second row waits for the first row's real cost
+    m.settle(first, 0.10)
+    t.join(2)
+    assert started and led.reserved() == pytest.approx(0.15)  # 1.5x what a row cost
+    from opentrain.kernel.budget import BudgetExceeded
+
+    with pytest.raises(BudgetExceeded):  # $0.10 spent + $0.15 held: another $0.15 does not fit in $0.25
+        m.hold()
