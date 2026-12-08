@@ -153,7 +153,6 @@ def test_systemd_env_values_are_taken_literally():
 
 def test_detached_start_falls_back_to_a_child_when_the_service_manager_declines(tmp_path, monkeypatch):
     import subprocess
-    import sys
 
     from opentrain.server import service
 
