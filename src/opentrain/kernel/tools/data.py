@@ -107,6 +107,7 @@ async def dataset_import(ctx: ToolContext, name: str, path: str | None = None, h
     remote_limit = max(1, min(int(limit or 2000), 50_000))
     if heldout is not None and not 0 <= float(heldout) <= 1:
         raise ToolError("heldout is a fraction from 0 to 1 (1: every row is for evaluation only)")
+    heldout = _heldout_side(ctx, name, heldout)
     if path:
         p = Path(path).expanduser()
         p = p if p.is_absolute() else ctx.project.directory / p
@@ -136,6 +137,9 @@ async def dataset_import(ctx: ToolContext, name: str, path: str | None = None, h
     r = await asyncio.to_thread(_err(_ds(ctx).add), name, raws, description=description, source=source,
                                 input_key=input_key, output_key=output_key, system=system,
                                 heldout=tf.heldout_fraction if heldout is None else float(heldout))
+    if heldout == 0.0 and _evaluated(ctx, name):
+        r = {**r, "note_heldout": "every new row went to training: this dataset's held-out rows are fixed since its "
+                                  "first held-out eval"}
     sample_cols = sorted(raws[0].keys())[:20] if raws and isinstance(raws[0], dict) else []
     out = {**r, "columns_seen": sample_cols}
     if (hf or kaggle) and total >= remote_limit:
@@ -150,6 +154,24 @@ async def dataset_import(ctx: ToolContext, name: str, path: str | None = None, h
     out["next"] = ("dataset_show to check the rows, dataset_edit with a grader to say how answers are checked "
                    "(see suggested_grader), then dataset_eval for a baseline")
     return out
+
+
+def _evaluated(ctx: ToolContext, name: str) -> bool:
+    from opentrain.evals.datasets import heldout_evaluated
+
+    return _ds(ctx).exists(name) and heldout_evaluated(ctx.project.state, name)
+
+
+def _heldout_side(ctx: ToolContext, name: str, heldout: float | None) -> float | None:
+    """Once a dataset has a held-out eval, its held-out rows are fixed: new rows go to training, and asking
+    for held-out rows is refused (adding them would change what every score on it measures)."""
+    if not _evaluated(ctx, name):
+        return heldout
+    if heldout is not None and float(heldout) > 0:
+        raise ToolError(f"{name} already has a held-out eval on record, so its held-out rows are fixed: adding some "
+                        "would change what its scores measure. Put new evaluation rows in a new dataset (a new "
+                        "name, heldout=1) and evaluate every model there; heldout=0 adds training rows here.")
+    return 0.0
 
 
 def suggest_grader(rows: list[dict[str, Any]]) -> dict[str, Any] | None:
@@ -178,6 +200,7 @@ def dataset_add(ctx: ToolContext, name: str, rows: list[dict[str, Any]], descrip
         raise ToolError("rows is empty")
     if heldout is not None and not 0 <= float(heldout) <= 1:
         raise ToolError("heldout is a fraction from 0 to 1 (1: evaluation rows; 0: training rows)")
+    heldout = _heldout_side(ctx, name, heldout)
     return _err(_ds(ctx).add)(name, rows, description=description, source={"agent": ctx.agent.name},
                               system=system, heldout=_tf(ctx).heldout_fraction if heldout is None else float(heldout))
 

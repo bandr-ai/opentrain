@@ -17,7 +17,7 @@ An agent file::
     permissions:                 # "<action> [resource]": allow | ask | deny, in order, last match wins
       "*": allow
       shell: ask
-      "read .opentrain/heldout/**": deny
+      "edit src/**": deny
     ---
     The system prompt.
 """
@@ -207,7 +207,7 @@ def _override(base: Agent, meta: dict[str, Any], body: str | None, source: str) 
 
 
 OUTSIDE_DENIED = ("read", "glob", "grep", "shell", "edit", "write", "webfetch", "propose", "question", "subagent",
-                  "todo", "heldout.read")
+                  "todo")
 """What a coding agent outside OpenTrain (Claude Code, Codex, any MCP client through ``opentrain mcp``) does not
 get: it has its own files, shell, questions and plans; it gets OpenTrain's verbs. Its own permission prompts are
 the approval, and the Trainfile still binds every call."""

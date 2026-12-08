@@ -13,6 +13,11 @@ quick look at a model's outputs, which may be shown.
 The gate (``decide``) compares a candidate with the baseline on the same held-out rows: it must
 score higher, must not lose rows the baseline passed (unless the Trainfile allows regressions),
 needs enough rows to mean anything, and its training data must not contain held-out text.
+
+Each held-out eval records a hash of the held-out rows; evals over different rows never compare. The
+first held-out eval also seals the dataset (``<state>/heldout/datasets/<name>.seal.json``): from then on
+its held-out rows are fixed for the agent, and, where no OS sandbox confines a script grader, so is the
+grader script (changing it takes the person, in the app).
 """
 
 from __future__ import annotations
@@ -26,8 +31,8 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any
 
-from opentrain.data.datasets import DatasetError, Datasets, prompt_of, prompt_text, reference_of, with_system
-from opentrain.evals.graders import Grade, GraderError, grade
+from opentrain.data.datasets import DatasetError, Datasets, norm_text, prompt_of, prompt_text, reference_of, with_system
+from opentrain.evals.graders import Grade, GraderError, fingerprint, grade, is_script
 from opentrain.kernel.complete import Completion, CompletionError, ServerDown, complete
 
 WORKERS = 4
@@ -39,6 +44,43 @@ def _dir(state: Path) -> Path:
 
 def _sealed(state: Path) -> Path:
     return state / "heldout" / "evals"
+
+
+def _seal_file(state: Path, dataset: str) -> Path:
+    return Datasets(state).sealed / f"{dataset}.seal.json"
+
+
+def heldout_evaluated(state: Path, dataset: str) -> bool:
+    """Whether ``dataset`` has a held-out eval on record: its held-out rows are then fixed."""
+    return _seal_file(state, dataset).exists() or any(
+        e["split"] == "heldout" for e in list_evals(state, dataset))
+
+
+def approve_grader(state: Path, dataset: str, spec: dict[str, Any], directory: Path | None) -> None:
+    """The person set ``spec``: it is the frozen grader from now on (the agent cannot call this)."""
+    p = _seal_file(state, dataset)
+    if p.exists():
+        rec = json.loads(p.read_text())
+        rec["grader"] = fingerprint(spec, directory)
+        p.write_text(json.dumps(rec))
+
+
+def _seal(state: Path, directory: Path, dataset: str, spec: dict[str, Any]) -> None:
+    """Record the grader at the first held-out eval; after that, without an OS sandbox to confine it, a
+    script grader must be the one recorded: a script handed every held-out answer could copy them out."""
+    from opentrain.kernel.sandbox import kind
+
+    p = _seal_file(state, dataset)
+    now = fingerprint(spec, directory)
+    if not p.exists():
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text(json.dumps({"since": time.time(), "grader": now}))
+        return
+    if is_script(spec) and kind() in ("none", "off") and json.loads(p.read_text()).get("grader") != now:
+        raise GraderError(f"the grader of {dataset} changed after its first held-out eval, and with no OS sandbox "
+                          "here a script grader would see every held-out answer unconfined. Ask the person to set "
+                          "or approve this grader in the OpenTrain app, or use a built-in grader "
+                          "(exact, contains, regex, json, number, judge).")
 
 
 def run(state: Path, directory: Path, dataset: str, target: str, *, split: str = "heldout", limit: int | None = None,
@@ -59,6 +101,10 @@ def run(state: Path, directory: Path, dataset: str, target: str, *, split: str =
     if not rows:
         raise DatasetError(f"{dataset} has no {split} rows to evaluate")
     spec = meta.get("grader") or {"type": "judge"}
+    held_sha = None
+    if split == "heldout":
+        _seal(state, directory, dataset, spec)
+        held_sha = ds.heldout_hash(dataset)
     # How every model answers this dataset, recorded with each eval: the base and a trained version get
     # the same settings, so a change in score or tokens is the model's, not the settings'.
     inference = dict(meta.get("inference") or {})
@@ -82,7 +128,7 @@ def run(state: Path, directory: Path, dataset: str, target: str, *, split: str =
                                      thinking=inference.get("thinking"))
             out.update(seconds=round(c.seconds, 3), tokens=c.output_tokens, cost=c.cost, answer=c.text)
             g: Grade = grade(spec, prompt_text(row), c.text, reference_of(row), directory=directory,
-                             default_model=judge_model)
+                             default_model=judge_model, heldout_state=state if split == "heldout" else None)
             out.update(score=round(g.score, 4), passed=g.passed, reason=g.reason, cost=c.cost + g.cost)
         except ServerDown as exc:
             down.append(str(exc))
@@ -118,7 +164,7 @@ def run(state: Path, directory: Path, dataset: str, target: str, *, split: str =
     record = {"id": eid, "dataset": dataset, "target": target, "split": split, "grader": spec, "time": time.time(),
               "inference": {"max_tokens": int(inference.get("max_tokens") or 2048),
                             "thinking": bool(inference.get("thinking"))},
-              "summary": summary,
+              "summary": summary, **({"heldout_sha": held_sha} if held_sha else {}),
               "rows": [{k: r.get(k) for k in ("id", "score", "passed", "seconds", "tokens", "error")}
                        | ({"reason": r.get("reason")} if split != "heldout" else {}) for r in results]}
     _dir(state).mkdir(parents=True, exist_ok=True)
@@ -166,11 +212,14 @@ def latest(state: Path, dataset: str, target: str) -> dict[str, Any] | None:
     quick eval on a few rows never replaces a full one at the gate."""
     try:
         grader = Datasets(state).meta(dataset).get("grader") or {"type": "judge"}
+        rows_now = Datasets(state).heldout_hash(dataset)
     except DatasetError:
-        grader = None
+        grader = rows_now = None
     recs = [get(state, e["id"]) for e in list_evals(state, dataset, target) if e["split"] == "heldout"]
-    # only evals graded the way the dataset grades now: a changed grader makes older scores incomparable
-    held = [r for r in recs if grader is None or _same_grader(r.get("grader"), grader)]
+    # only evals graded the way the dataset grades now, on the held-out rows it has now (older evals carry
+    # no hash): a changed grader or changed rows make older scores incomparable
+    held = [r for r in recs if (grader is None or _same_grader(r.get("grader"), grader))
+            and r.get("heldout_sha") in (None, rows_now)]
     if not held:
         return None
     most = max(r["summary"]["rows"] for r in held)
@@ -183,19 +232,29 @@ def _same_grader(a: dict[str, Any] | None, b: dict[str, Any]) -> bool:
 
 
 def contamination(state: Path, dataset: str, training_file: Path) -> list[dict[str, Any]]:
-    """Held-out rows whose prompt or reference appears (13-gram overlap >= 50%) in the training file."""
+    """Held-out rows whose prompt or reference appears (13-gram overlap >= 50%) in the training file, and
+    short held-out prompts (too few words for 13-grams) that some training prompt equals, normalized."""
     from opentrain.kernel.integrity import OVERLAP, ngrams
 
     if not training_file.exists():
         return []
-    train = ngrams(training_file.read_text(errors="replace"))
-    if not train:
-        return []
+    text = training_file.read_text(errors="replace")
+    train = ngrams(text)
+    prompts = set()
+    for line in text.splitlines():
+        try:
+            msgs = json.loads(line).get("messages") or []
+        except (ValueError, AttributeError):
+            continue
+        prompts.add(norm_text(prompt_text({"messages": msgs})))
+        prompts.update(norm_text(m.get("content") or "") for m in msgs if m.get("role") == "user")
     out = []
     for r in Datasets(state).heldout_rows(dataset):
         for label, text in (("prompt", prompt_text(r)), ("reference", reference_of(r) or "")):
             g = ngrams(text)
-            if len(g) >= 3 and len(g & train) / len(g) >= OVERLAP:
+            if len(g) >= 3 and train and len(g & train) / len(g) >= OVERLAP:
+                out.append({"id": r["id"], "what": label})
+            elif label == "prompt" and len(g) < 3 and norm_text(text) and norm_text(text) in prompts:
                 out.append({"id": r["id"], "what": label})
     return out
 
@@ -213,6 +272,9 @@ def decide(state: Path, dataset: str, candidate: str, baseline: str, *, allow_re
     if base is None:
         return {"promote": False, "reasons": [f"the baseline {baseline} has no held-out eval on {dataset} under its "
                                               "current grader yet (re-evaluate it after a grader change)"]}
+    if cand.get("heldout_sha") != base.get("heldout_sha"):
+        return {"promote": False, "reasons": [f"{candidate} and {baseline} were evaluated on different held-out rows "
+                                              f"of {dataset}; re-evaluate both on the rows it has now"]}
     c_rows = {r["id"]: r for r in cand["rows"]}
     b_rows = {r["id"]: r for r in base["rows"]}
     common = sorted(set(c_rows) & set(b_rows))

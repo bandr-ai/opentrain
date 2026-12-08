@@ -6,6 +6,27 @@ says so here.
 
 ## [Unreleased]
 
+### The held-out seal holds
+- A command or python grader scoring held-out rows runs in a tighter sandbox (macOS `sandbox-exec`, Linux
+  `bwrap`): no network and no writes outside a scratch folder of its own, so it cannot copy the prompts and
+  references it is handed. With no OS sandbox, the grader is frozen at the dataset's first held-out eval;
+  a different script grader after that is refused until the person sets it in the app.
+- `dataset_edit remove_ids` removes training rows only; held-out rows are never removed. Once a dataset has
+  a held-out eval, the agent's `dataset_add`/`dataset_import` put new rows in training and refuse
+  `heldout>0` (a new dataset is the way). Each held-out eval records a hash of the held-out rows, and the
+  gate never compares evals made on different rows.
+- A training row added again with `heldout=1` (a cutoff that moved, a re-added benchmark) moves to the
+  held-out side instead of staying in training.
+- Rows are split and de-duplicated by their normalized prompt (lowercase, spacing collapsed), not their id,
+  so one prompt under two ids cannot land on both sides. The contamination check also catches short
+  held-out prompts that a training prompt equals.
+- The same commit is mined once: a session task and a history task with the same project, base and
+  reference commit no longer both become tasks (and land on opposite sides of the cutoff).
+- The shell also refuses commands that start in, or point into, a sealed path through the project's state
+  folder (`cd <state> && cat heldout/...`). Permission rules that matched nothing (`read
+  .opentrain/heldout/**`, `heldout.read`, `traces.read`) are gone; the tools' path checks and the sandbox
+  are the protection, and tests cover them at the state folder.
+
 ### Fixes from bench task 07
 - The agent's shell refuses `modal run` (without `--detach`), `vllm serve`, `torchrun`, `accelerate launch`
   and the like, and points to `run command`: the shell's timeout killed a `modal run`, which cancelled the

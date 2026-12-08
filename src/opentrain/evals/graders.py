@@ -21,14 +21,23 @@ A dataset names its grader in ``meta.json``::
                                                its source travels with the job to the GPU.
 
 ``passed`` is ``score >= threshold`` (default 1.0 for exact kinds, 0.7 for the judge and scripts).
+
+A script (command or python) grading held-out rows is handed their prompts and references, so it runs
+in a tighter sandbox: no network, no writes outside a scratch folder of its own (``sandbox.confine``).
+Where there is no OS sandbox, the eval freezes the script at the first held-out eval instead
+(``evals.datasets``).
 """
 
 from __future__ import annotations
 
 import json
+import os
 import re
 import shlex
+import shutil
 import subprocess
+import uuid
+from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -115,7 +124,9 @@ def _last_number(s: str) -> float | None:
 
 
 def grade(spec: dict[str, Any], prompt: str, answer: str, reference: str | None, *,
-          directory: Path | None = None, default_model: str | None = None) -> Grade:
+          directory: Path | None = None, default_model: str | None = None,
+          heldout_state: Path | None = None) -> Grade:
+    """``heldout_state``: the project's state when the row is held out; a script grader then runs confined."""
     kind = spec.get("type")
     thr = float(spec.get("threshold", 0.7 if kind in ("judge", "command", "python") else 1.0))
     if needs_reference(spec) and reference is None:
@@ -158,9 +169,9 @@ def grade(spec: dict[str, Any], prompt: str, answer: str, reference: str | None,
     if kind == "judge":
         return _judge(spec, prompt, answer, reference, thr, default_model)
     if kind == "command":
-        return _command(spec, prompt, answer, reference, thr, directory)
+        return _command(spec, prompt, answer, reference, thr, directory, heldout_state)
     if kind == "python":
-        return _python(spec, prompt, answer, reference, thr, directory)
+        return _python(spec, prompt, answer, reference, thr, directory, heldout_state)
     raise GraderError(f"unknown grader {kind!r}")
 
 
@@ -183,14 +194,33 @@ def _judge(spec, prompt, answer, reference, thr, default_model) -> Grade:
     return Grade(s, s >= thr, m.group(2).strip()[:200], c.cost)
 
 
-def _command(spec, prompt, answer, reference, thr, directory) -> Grade:
-    from opentrain.kernel.sandbox import wrap
+@contextmanager
+def _walled(argv: list[str], heldout_state: Path | None):
+    """(argv, env) for a grader script: the usual sandbox, or for held-out rows the confined one, with a
+    scratch folder under the sealed evaluator space that is removed afterwards."""
+    from opentrain.kernel.sandbox import confine, wrap
 
-    argv = wrap(["/bin/sh", "-c", spec["command"]] if isinstance(spec["command"], str) else list(spec["command"]))
+    if heldout_state is None:
+        yield wrap(argv), None
+        return
+    scratch = Path(heldout_state) / "evaluator" / f"grader-{uuid.uuid4().hex[:8]}"
+    scratch.mkdir(parents=True, exist_ok=True)
     try:
-        p = subprocess.run(argv, input=json.dumps({"prompt": prompt, "answer": answer, "reference": reference}),
-                           capture_output=True, text=True, timeout=float(spec.get("timeout", 60)),
-                           cwd=str(directory) if directory else None)
+        walled = confine(argv, scratch)
+        # macOS: the scratch folder; Linux: bwrap's own empty /tmp
+        env = {**os.environ, "TMPDIR": str(scratch) if walled[0] == "sandbox-exec" else "/tmp"} if walled else None
+        yield (walled or wrap(argv)), env
+    finally:
+        shutil.rmtree(scratch, ignore_errors=True)
+
+
+def _command(spec, prompt, answer, reference, thr, directory, heldout_state=None) -> Grade:
+    argv = ["/bin/sh", "-c", spec["command"]] if isinstance(spec["command"], str) else list(spec["command"])
+    try:
+        with _walled(argv, heldout_state) as (argv, env):
+            p = subprocess.run(argv, input=json.dumps({"prompt": prompt, "answer": answer, "reference": reference}),
+                               capture_output=True, text=True, timeout=float(spec.get("timeout", 60)),
+                               cwd=str(directory) if directory else None, env=env)
     except subprocess.TimeoutExpired:
         return Grade(0.0, False, "grader timed out")
     last = (p.stdout.strip().splitlines() or [""])[-1]
@@ -250,21 +280,19 @@ print(json.dumps({"score": score, "reason": reason}))
 """
 
 
-def _python(spec, prompt, answer, reference, thr, directory) -> Grade:
+def _python(spec, prompt, answer, reference, thr, directory, heldout_state=None) -> Grade:
     """Here (evals), in a child process so a bad reward cannot take the server down; on the GPU,
     ``gpu_train`` calls ``load_reward`` in process."""
     import sys
 
-    from opentrain.kernel.sandbox import wrap
-
     src = reward_source(spec, directory)
     pkg = str(Path(__file__).resolve().parents[2])
     try:
-        p = subprocess.run(wrap([sys.executable, "-c", _RUNNER % pkg]),
-                           input=json.dumps({"source": src, "function": spec.get("function", "reward"),
-                                             "prompt": prompt, "answer": answer, "reference": reference}),
-                           capture_output=True, text=True, timeout=float(spec.get("timeout", 60)),
-                           cwd=str(directory) if directory else None)
+        with _walled([sys.executable, "-c", _RUNNER % pkg], heldout_state) as (argv, env):
+            p = subprocess.run(argv, input=json.dumps({"source": src, "function": spec.get("function", "reward"),
+                                                       "prompt": prompt, "answer": answer, "reference": reference}),
+                               capture_output=True, text=True, timeout=float(spec.get("timeout", 60)),
+                               cwd=str(directory) if directory else None, env=env)
     except subprocess.TimeoutExpired:
         return Grade(0.0, False, "reward timed out")
     if p.returncode != 0:
@@ -272,6 +300,23 @@ def _python(spec, prompt, answer, reference, thr, directory) -> Grade:
     out = json.loads(p.stdout.strip().splitlines()[-1])
     s = float(out["score"])
     return Grade(s, s >= thr, out.get("reason", "")[:200] if s < thr else "")
+
+
+def fingerprint(spec: dict[str, Any], directory: Path | None = None) -> str:
+    """What a grader is, as a hash: its spec, and for a python grader the code in its file now."""
+    import hashlib
+
+    body = {"spec": {k: v for k, v in spec.items() if k != "source"}}
+    if spec.get("type") == "python":
+        try:
+            body["source"] = reward_source(spec, directory)
+        except GraderError:
+            body["source"] = None
+    return hashlib.sha256(json.dumps(body, sort_keys=True).encode()).hexdigest()[:16]
+
+
+def is_script(spec: dict[str, Any] | None) -> bool:
+    return (spec or {}).get("type") in ("command", "python")
 
 
 def describe(spec: dict[str, Any]) -> str:
