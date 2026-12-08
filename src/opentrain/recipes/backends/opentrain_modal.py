@@ -18,11 +18,12 @@ for serving, bakes into the image so the container defines the same function):
   the same events as above, plus ``out`` lines (the framework's own output, not kept in ``EventLog``).
 * serving (``OT_MODAL_MODE=serve``): one app per base model, ``opentrain-serve-<base>``, serving
   the base model as ``base`` and every adapter in ``OT_SERVE_ADAPTERS`` (``{name: rank}``) under its
-  name, behind ``--api-key`` (the key comes in a secret). It scales to zero after
-  ``OT_SERVE_SCALEDOWN`` idle seconds.
+  name, behind ``--api-key`` (the key comes in a secret). The command is ``models.serve_command``'s, built by
+  ``modal_backend.deploy`` (``OT_SERVE_CMD_B64``), the same one RunPod and this machine run. It scales to zero
+  after ``OT_SERVE_SCALEDOWN`` idle seconds.
 
-Docs relied on (read 2026-11-26): Modal's vLLM example (vllm 0.21.0, transformers 5.8.1, CUDA
-12.9 devel base image, HF cache volume), https://modal.com/docs/examples/vllm_inference;
+Docs relied on (read 2026-11-26, pins re-read 2026-12-08): Modal's vLLM example (CUDA 12.9 devel base image,
+HF cache volume, a volume on /root/.cache/vllm for vLLM's compile cache), https://modal.com/docs/examples/vllm_inference;
 ``Function.remote_gen`` and ``App.run``, https://modal.com/docs/reference/modal.Function; TRL's
 prompt-completion format, where the loss is on the completion only,
 https://huggingface.co/docs/trl/dataset_formats.
@@ -42,16 +43,31 @@ VOLUME = "opentrain"
 HF_CACHE = "opentrain-hf-cache"
 ADAPTERS = "/vol/adapters"
 
+VLLM_CACHE = "opentrain-vllm-cache"
+
 vol = modal.Volume.from_name(VOLUME, create_if_missing=True)
 hf = modal.Volume.from_name(HF_CACHE, create_if_missing=True)
 mounts = {"/vol": vol, "/root/.cache/huggingface": hf}
+# vLLM's torch.compile and CUDA-graph caches: kept across cold starts, as Modal's vLLM example does, so a server
+# or sampler does not compile the model again every time a container starts
+vllm_mounts = {**mounts, "/root/.cache/vllm": modal.Volume.from_name(VLLM_CACHE, create_if_missing=True)}
 
-# Exact versions for the training images, resolved together for Linux and Python 3.12 against the
-# transformers (and, for the RL image, vLLM) that serving uses. Unpinned packages drift between a smoke run
-# and the real one; bump these on purpose, all at once. The "started" event reports what actually loaded.
-TRAIN_PACKAGES = ("torch==2.15.0", "torchvision==0.29.2", "pillow==13.0.0", "transformers==5.8.1", "peft==0.22.0",
-                  "trl==1.19.0", "datasets==5.2.0", "accelerate==1.16.0")
-LOOP_PACKAGES = ("vllm==0.21.0", "transformers==5.8.1", "peft==0.22.0")
+# The vLLM version is ``opentrain.recipes.models.SERVE_VLLM`` (the one source for Modal, RunPod and the TRL image):
+# ``modal_backend`` sets OT_VLLM before importing this file, and every image carries it, so the container
+# defines the same images. The rest are exact versions resolved together for Linux and Python 3.12 against that
+# vLLM (vllm 0.34.0 pins torch 2.14.0, torchvision 0.29.0, transformers >=5.16.1,<5.23). Unpinned packages drift
+# between a smoke run and the real one; bump these on purpose, all at once. "started" reports what loaded.
+VLLM = os.environ.get("OT_VLLM", "")
+if MODE in ("train", "serve") and not VLLM:
+    raise RuntimeError("OT_VLLM is not set: deploy and run this app through OpenTrain (modal_backend sets it)")
+TORCH, TRANSFORMERS = "2.14.0", "5.22.2"
+TRAIN_PACKAGES = (f"torch=={TORCH}", "torchvision==0.29.0", "pillow==13.0.0", f"transformers=={TRANSFORMERS}",
+                  "peft==0.22.0", "trl==1.19.0", "datasets==5.2.0", "accelerate==1.16.0")
+LOOP_PACKAGES = (f"vllm=={VLLM}", f"transformers=={TRANSFORMERS}", "peft==0.22.0")
+SERVE_PACKAGES = (f"vllm=={VLLM}", f"transformers=={TRANSFORMERS}")
+
+# The CPU cores and memory (MiB) each function asks for next to its GPU: what ``modal_backend.CPU_RATE`` prices.
+CPU, MEMORY = 2.0, 16384
 
 
 def _cap(env: str, default_h: float) -> int:
@@ -123,7 +139,7 @@ def slug(base: str) -> str:
 # - transformers fetches "hub kernels" from Hugging Face at model load: rate-limited (429) or refused as untrusted,
 #   and never needed for LoRA training or vLLM serving.
 SAFE_ENV = {"HF_XET_HIGH_PERFORMANCE": "1", "VLLM_USE_FLASHINFER_SAMPLER": "0", "USE_HUB_KERNELS": "0",
-            "HF_HUB_DISABLE_KERNELS": "1"}
+            "HF_HUB_DISABLE_KERNELS": "1", "OT_VLLM": VLLM}
 
 
 if MODE == "train":
@@ -141,8 +157,8 @@ if MODE == "train":
                         "/root/checkpoints.py")
     )
 
-    @app.function(image=train_image, gpu=gpus("OT_TRAIN_GPU", "L40S"), timeout=TRAIN_TIMEOUT_S,
-                  volumes=mounts, secrets=_secrets())
+    @app.function(image=train_image, gpu=gpus("OT_TRAIN_GPU", "L40S"), timeout=TRAIN_TIMEOUT_S, cpu=CPU,
+                  memory=MEMORY, volumes=mounts, secrets=_secrets())
     def train(job_id: str, spec: dict, rows: list[dict]):
         import queue
         import sys
@@ -265,8 +281,8 @@ if MODE == "train":
         .add_local_file(os.path.join(os.path.dirname(os.path.dirname(HERE)), "evals", "graders.py"), "/root/graders.py")
     )
 
-    @app.function(image=loop_image, gpu=gpus("OT_LOOP_GPU", "L40S"), timeout=LOOP_TIMEOUT_S,
-                  volumes=mounts, secrets=_secrets())
+    @app.function(image=loop_image, gpu=gpus("OT_LOOP_GPU", "L40S"), timeout=LOOP_TIMEOUT_S, cpu=CPU,
+                  memory=MEMORY, volumes=vllm_mounts, secrets=_secrets())
     def train_loop(job_id: str, spec: dict, rows: list[dict]):
         import queue
         import sys
@@ -321,8 +337,9 @@ if MODE == "framework":
     for _name, _path in FW["files"].items():
         fw_image = fw_image.add_local_file(_path, f"/root/{_name}")
 
-    @app.function(image=fw_image, gpu=gpus("OT_FW_GPU", "H100"), timeout=12 * 3600, volumes=mounts,
-                  secrets=_secrets())
+    # the framework loops (RL, OPD, SFT) run as long as OpenTrain's own: the same limit and knob (``caps``)
+    @app.function(image=fw_image, gpu=gpus("OT_FW_GPU", "H100"), timeout=LOOP_TIMEOUT_S, cpu=CPU, memory=MEMORY,
+                  volumes=vllm_mounts, secrets=_secrets())
     def train(job_id: str, spec: dict, rows: list[dict]):
         import subprocess
         import threading
@@ -402,34 +419,26 @@ if MODE == "serve":
     serve_image = (
         modal.Image.from_registry("nvidia/cuda:12.9.0-devel-ubuntu22.04", add_python="3.12")
         .entrypoint([])
-        .uv_pip_install("vllm==0.21.0", "transformers==5.8.1")
+        .uv_pip_install(*SERVE_PACKAGES)
         .env({**SAFE_ENV, "OT_MODAL_MODE": "serve", "OT_SERVE_BASE": BASE,
               "OT_SERVE_GPU": os.environ.get("OT_SERVE_GPU", "L4"),
               "OT_SERVE_ADAPTERS": json.dumps(ADAPTER_RANKS),
-              # base64: Modal writes image env into a Dockerfile ENV line, which strips the backslashes in nested JSON
-              "OT_SERVE_ARGS_B64": os.environ.get("OT_SERVE_ARGS_B64", ""),
-              "OT_SERVE_MAX_LEN": os.environ.get("OT_SERVE_MAX_LEN", "8192"),
-              "OT_SERVE_EAGER": os.environ.get("OT_SERVE_EAGER", "0")})
+              # the whole ``vllm serve`` command, from ``models.serve_command``; base64: Modal writes image env
+              # into a Dockerfile ENV line, which strips the backslashes in nested JSON
+              "OT_SERVE_CMD_B64": os.environ.get("OT_SERVE_CMD_B64", "")})
     )
 
-    @app.function(image=serve_image, gpu=gpus("OT_SERVE_GPU", "L4"), timeout=24 * 3600,
-                  scaledown_window=int(os.environ.get("OT_SERVE_SCALEDOWN", "180")), volumes=mounts,
+    @app.function(image=serve_image, gpu=gpus("OT_SERVE_GPU", "L4"), timeout=24 * 3600, cpu=CPU, memory=MEMORY,
+                  scaledown_window=int(os.environ.get("OT_SERVE_SCALEDOWN", "180")), volumes=vllm_mounts,
                   secrets=_secrets())
     @modal.concurrent(max_inputs=64)
     @modal.web_server(port=8000, startup_timeout=20 * 60)
     def serve():
         import subprocess
 
-        cmd = ["vllm", "serve", BASE, "--served-model-name", "base", "--host", "0.0.0.0", "--port", "8000",
-               "--max-model-len", os.environ.get("OT_SERVE_MAX_LEN", "8192"), "--generation-config", "vllm"]
-        if os.environ.get("OT_SERVE_EAGER") == "1":  # skips CUDA graphs: starts faster, generates far slower
-            cmd.append("--enforce-eager")
+        cmd = json.loads(base64.b64decode(os.environ.get("OT_SERVE_CMD_B64") or "W10=").decode())
+        if not cmd:
+            raise RuntimeError("OT_SERVE_CMD_B64 is empty: deploy the server through OpenTrain")
         if os.environ.get("OPENTRAIN_SERVE_KEY"):
             cmd += ["--api-key", os.environ["OPENTRAIN_SERVE_KEY"]]
-        cmd += json.loads(base64.b64decode(os.environ.get("OT_SERVE_ARGS_B64") or "W10=").decode())  # tool-call and reasoning parsers
-        if ADAPTER_RANKS:
-            rank = next(r for r in (8, 16, 32, 64, 128, 256, 512) if r >= max(ADAPTER_RANKS.values()))
-            cmd += ["--enable-lora", "--max-loras", str(min(8, len(ADAPTER_RANKS))),
-                    "--max-lora-rank", str(rank), "--lora-modules"]
-            cmd += [f"{name}={ADAPTERS}/{name}" for name in ADAPTER_RANKS]
         subprocess.Popen(cmd)

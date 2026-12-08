@@ -20,10 +20,17 @@ SHARE = 0.8
 MODAL_MAX_S = 24 * 3600
 
 
-def cap_seconds(trainer: str, method: str) -> float | None:
+def _modal_knob(method: str, framework: str = "") -> tuple[str, float]:
+    """The Modal function's limit knob: SFT on OpenTrain's own loop is ``train``; the sampling loops and every
+    other framework's loop (TRL, ART, SkyRL) run under the loop's limit."""
+    own = framework in ("", "own")
+    return ("OT_TRAIN_TIMEOUT_S", 6) if method == "sft" and own else ("OT_LOOP_TIMEOUT_S", 12)
+
+
+def cap_seconds(trainer: str, method: str, framework: str = "") -> float | None:
     """The hard limit, in seconds, of a run of ``method`` on ``trainer``; None when there is none."""
     if trainer == "modal":
-        env, default_h = ("OT_TRAIN_TIMEOUT_S", 6) if method == "sft" else ("OT_LOOP_TIMEOUT_S", 12)
+        env, default_h = _modal_knob(method, framework)
         return float(min(MODAL_MAX_S, float(os.environ.get(env) or default_h * 3600)))
     if trainer == "runpod":
         return float(os.environ.get("OT_MAX_HOURS") or 12) * 3600
@@ -42,7 +49,8 @@ def wall_seconds(trainer: str, spec: Any) -> float | None:
 
 def fits(trainer: str, spec: Any) -> str | None:
     """None when the run fits its trainer's limit; otherwise what to do about it, in a sentence or two."""
-    cap = cap_seconds(trainer, spec.method)
+    framework = getattr(spec, "framework", "") or str((getattr(spec, "extra", None) or {}).get("framework") or "")
+    cap = cap_seconds(trainer, spec.method, framework)
     if not cap:
         return None
     try:
@@ -51,8 +59,7 @@ def fits(trainer: str, spec: Any) -> str | None:
         return None
     if wall is None or wall <= SHARE * cap:
         return None
-    knob = {"modal": "OT_TRAIN_TIMEOUT_S" if spec.method == "sft" else "OT_LOOP_TIMEOUT_S",
-            "runpod": "OT_MAX_HOURS"}[trainer]
+    knob = {"modal": _modal_knob(spec.method, framework)[0], "runpod": "OT_MAX_HOURS"}[trainer]
     return (f"this run would take about {wall / 3600:.1f} h on {trainer}, over {SHARE:.0%} of its "
             f"{cap / 3600:.0f} h limit. A run that reaches the limit saves and stops, so make it fit instead: "
             f"fewer epochs, fewer rows or fewer steps; or raise the limit with {knob} "

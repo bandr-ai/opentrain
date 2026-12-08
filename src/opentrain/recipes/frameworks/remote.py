@@ -54,12 +54,14 @@ class External:
     """Python for the image; None for a base image that brings its own."""
     env: dict[str, str] = field(default_factory=dict)
     gpus_per_job: int = 1
+    traces: bool = False
+    """Its SFT keeps agent traces whole (tool calls, tool results, every assistant turn)."""
     note: str = ""
 
     def capabilities(self, trainer: str) -> Capabilities | None:
         if trainer != "modal":
             return None
-        return Capabilities(self.name, "modal", self.methods, self.options, note=self.note)
+        return Capabilities(self.name, "modal", self.methods, self.options, traces=self.traces, note=self.note)
 
     def gpus(self, spec: TrainSpec) -> list[str]:
         """GPUs to ask Modal for, in order: one GPU sized like OpenTrain's own loop, or ``extra["gpus"]`` of
