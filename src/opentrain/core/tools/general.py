@@ -279,10 +279,15 @@ async def _question(ctx: ToolContext, questions: list[dict[str, Any]]) -> ToolRe
         answers = [[q["default"]] if q.get("default") else next(it, []) for q in questions]
         lines = [f"Q: {q.get('question')}\nA: {', '.join(a)}" for q, a in zip(questions, answers)]
         mins = round(answer_window() / 60) or 1
-        lines.append(f"Nobody answered within {mins} minute{'s' * (mins != 1)}, so your recommended answer was "
-                     "taken. Go on with it, say in one line that you did, and change course if the person later "
-                     "says otherwise. Do not ask the same thing again.")
-        return ToolResult("\n\n".join(lines), title="went with the recommendation",
+        if t.autonomous:
+            lines.append("Autonomous mode is on, so your recommended answer was taken at once: nobody will answer "
+                         "questions in this chat. Go on with it, say in one line what you chose, and make calls "
+                         "like this yourself from now on instead of asking.")
+        else:
+            lines.append(f"Nobody answered within {mins} minute{'s' * (mins != 1)}, so your recommended answer was "
+                         "taken. Go on with it, say in one line that you did, and change course if the person later "
+                         "says otherwise. Do not ask the same thing again.")
+        return ToolResult("\n\n".join(lines), title="decided (autonomous)" if t.autonomous else "went with the recommendation",
                           metadata={"answers": answers, "timed_out": True})
     lines = []
     for q, a, d in zip(questions, answers, decided):

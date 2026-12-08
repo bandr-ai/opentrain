@@ -131,7 +131,8 @@ def _needs(i: int, needs: Any) -> list[str]:
     return [str(n).strip()[:60] for n in needs if str(n).strip()]
 
 
-def approve(project: Any, sid: str, skip: list[str] | None = None) -> dict[str, Any]:
+def approve(project: Any, sid: str, skip: list[str] | None = None, by: str = "person") -> dict[str, Any]:
+    """Approve the chat's plan minus ``skip``. ``by``: the person, or ``autonomous`` (autonomous mode)."""
     rec = _record(project, sid)
     if rec is None:
         raise PlanError("this chat has no plan to approve")
@@ -146,7 +147,7 @@ def approve(project: Any, sid: str, skip: list[str] | None = None) -> dict[str, 
 
     # checked again: the machine may have changed since the plan was made (Docker closed, a key added)
     readiness = assess(project, [s for s in steps if not s.get("skipped")])
-    project.store.update("plan", rec["id"], {"steps": steps, "approved": True, "approved_at": now,
+    project.store.update("plan", rec["id"], {"steps": steps, "approved": True, "approved_at": now, "approved_by": by,
                                             "approvals": history, "readiness": readiness})
     from .. import artifacts
 
@@ -255,6 +256,7 @@ def show(project: Any, sid: str) -> dict[str, Any] | None:
             "goal": rec.get("goal") or "", "change": rec.get("change") or "",
             "brief": rec.get("brief") or {}, "assumes": rec.get("assumes") or [],
             "approved": bool(rec.get("approved")), "approved_at": rec.get("approved_at"),
+            "approved_by": rec.get("approved_by") if rec.get("approved") else None,
             "estimate_usd": round(estimate, 2), "spent_usd": round(spent, 2),
             "readiness": _setup(rec.get("readiness"), bool(rec.get("approved")))}
 

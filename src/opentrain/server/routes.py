@@ -434,6 +434,25 @@ async def plan_approve(request: web.Request):
         raise ApiError(409, str(exc)) from None
 
 
+@routes.post("/api/session/{sid}/autonomous")
+async def session_autonomous(request: web.Request):
+    """Turn autonomous mode on or off for a chat ({on: bool}). On settles what already waits on the person and,
+    when the chat is idle with work left, tells the agent to carry on."""
+    from ..core import autonomy
+
+    b = await body_of(request)
+    p = project_of(request)
+    sid = request.match_info["sid"]
+    p.session(sid)
+    on = bool(b.get("on", True))
+    out = autonomy.set_mode(p, sid, on)
+    runner = _runner(request)
+    if on and not runner.busy(sid) and (any(out["settled"].values()) or runner._plan_unfinished(sid, after_failure=True)):
+        runner.prompt(sid, autonomy.TURNED_ON, delivery="steer")
+        out["resumed"] = True
+    return ok(out)
+
+
 @routes.get("/api/plan")
 async def plans(request: web.Request):
     """Every chat's plan, live, keyed by chat: what waits on the person shows wherever they are."""
