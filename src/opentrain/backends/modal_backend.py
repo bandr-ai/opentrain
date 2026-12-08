@@ -40,6 +40,7 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
 
+from ..frameworks import external, framework_of
 from ..models import serve_context, vllm_tool_args
 from ..plugs import Endpoint, JobStatus, TrainSpec
 from . import JobStore, check, missing_modules, spec_from_dict, spec_to_dict, worker_main
@@ -211,7 +212,7 @@ class ModalBackend:
         check("modal", spec)
         rows = _rows(spec.data)
         # Modal may run it on any GPU in the list: price the dearest, so the budget's hold covers the run
-        gpu = spec.extra.get("gpu") or loop_gpu(spec.base_model, spec.method, spec.extra.get("teacher"))
+        gpu = job_gpus(spec)
         pad = 1.2 if spec.method == "sft" else 1.3
         return round(gpu_seconds(spec, rows) * rate(gpu) * pad, 4)
 
@@ -222,9 +223,10 @@ class ModalBackend:
             raise RuntimeError(f"modal backend unavailable: {why}")
         if not Path(spec.data).is_file():
             raise FileNotFoundError(f"training data {spec.data} does not exist")
-        gpus = ([spec.extra["gpu"]] if spec.extra.get("gpu")
-                else loop_gpu(spec.base_model, spec.method, spec.extra.get("teacher")))
-        job = self.store.new(self.name, spec, detail=f"starting on Modal ({gpus[0]})", gpu=gpus)
+        gpus = job_gpus(spec)
+        fw = framework_of(spec, "modal")
+        job = self.store.new(self.name, spec, detail=f"starting {'' if fw == 'own' else fw + ' '}on Modal ({gpus[0]})",
+                             gpu=gpus, framework=fw)
         self.store.spawn("opentrain.backends.modal_backend", job["job_id"])
         return job["job_id"]
 
@@ -247,6 +249,16 @@ class ModalBackend:
     def stop_early(self, job_id: str) -> bool:
         """End at the next step and keep the adapter (the budget ran out); False if it could not ask."""
         return request_stop(job_id)
+
+
+def job_gpus(spec: TrainSpec) -> list[str]:
+    """The GPUs a job asks Modal for, in order: the framework's choice, or one sized for OpenTrain's loop."""
+    fw = external(framework_of(spec, "modal"))
+    if fw:
+        return fw.gpus(spec)
+    if spec.extra.get("gpu"):
+        return [spec.extra["gpu"]]
+    return loop_gpu(spec.base_model, spec.method, spec.extra.get("teacher"))
 
 
 def _rows(path: Path) -> list[dict[str, Any]]:
@@ -295,17 +307,28 @@ def run(store: JobStore, job: dict[str, Any]) -> None:
 
     jid = job["job_id"]
     spec = spec_from_dict(job["spec"])
-    gpus = job.get("gpu") or loop_gpu(spec.base_model, spec.method, spec.extra.get("teacher"))
+    gpus = job.get("gpu") or job_gpus(spec)
     gpus = [gpus] if isinstance(gpus, str) else gpus
-    rows = [sft_row(r) if spec.method == "sft" else prompt_completion(r) for r in _rows(spec.data)]
-    store.log(jid, f"{len(rows)} examples; {spec.method} on {spec.base_model}; LoRA rank {spec.lora_rank}; "
-                   f"GPU {' or '.join(gpus)}")
-    mod = load_app(OT_MODAL_MODE="train", OT_TRAIN_GPU=json.dumps(gpus), OT_LOOP_GPU=json.dumps(gpus))
-    fn = mod.train if spec.method == "sft" else mod.train_loop
+    fw = external(framework_of(spec, "modal"))
+    if fw:  # another framework's loop: its runner reads the rows as they are
+        rows = _rows(spec.data)
+        mod = load_app(OT_MODAL_MODE="framework", OT_FW=json.dumps(fw.image()), OT_FW_GPU=json.dumps(gpus))
+        fn = mod.train
+    else:
+        rows = [sft_row(r) if spec.method == "sft" else prompt_completion(r) for r in _rows(spec.data)]
+        mod = load_app(OT_MODAL_MODE="train", OT_TRAIN_GPU=json.dumps(gpus), OT_LOOP_GPU=json.dumps(gpus))
+        fn = mod.train if spec.method == "sft" else mod.train_loop
+    store.log(jid, f"{len(rows)} examples; {spec.method} on {spec.base_model}"
+                   f"{f' with {fw.name}' if fw else ''}; LoRA rank {spec.lora_rank}; GPU {' or '.join(gpus)}")
     st: dict[str, Any] = {"gpu": gpus[0], "per_s": rate(gpus), "started": None, "seen": 0, "app": None}
 
     def handle(ev: dict[str, Any]) -> bool:
         """Record one event; True when the job is over (done). An error event raises."""
+        if ev["event"] == "out":  # a framework's own output line: not in the event log, so not counted
+            said = fw.parse(ev["line"]) if fw else None
+            if said and said.get("event") == "log":
+                store.log(jid, said["note"])
+            return False
         st["seen"] += 1
         now = time.time()
         if ev["event"] == "started":
