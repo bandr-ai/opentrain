@@ -144,10 +144,18 @@ class Runner:
                   "run the next approved step now, or, if something blocks it, say what blocks it and the one thing "
                   "you need. (Ignore this if you are waiting on the person for an answer.)")
 
+    AUTO_NUDGES = 6  # in autonomous mode: reminders per turn to make the call and carry on
+
     def _nudge(self, turn: Turn) -> bool:
         """When the agent replied in text only while an approved plan has steps left, nothing runs and nobody
-        is waiting on the person: add one reminder to carry on (at most ``PLAN_NUDGES`` a turn)."""
+        is waiting on the person: add one reminder to carry on (at most ``PLAN_NUDGES`` a turn). In autonomous
+        mode the agent is also pushed on when it ends by asking the person or after a failed job, since nobody
+        will answer (at most ``AUTO_NUDGES`` a turn)."""
         sid = turn.session_id
+        from . import autonomy
+
+        if autonomy.is_on(self.project, sid):
+            return self._auto_nudge(turn)
         if turn.nudges >= self.PLAN_NUDGES or not self._plan_unfinished(sid) or self._waiting_on_person(sid):
             return False
         if self._stopped_this_turn(turn) or self._asked_person(turn):
@@ -158,9 +166,25 @@ class Runner:
                                    "text": self.PLAN_NUDGE, "time": {"created": _now()}})
         return True
 
-    def _plan_unfinished(self, sid: str) -> bool:
+    def _auto_nudge(self, turn: Turn) -> bool:
+        from . import autonomy
+
+        sid = turn.session_id
+        if turn.nudges >= self.AUTO_NUDGES or self._stopped_this_turn(turn):
+            return False  # it stopped something on purpose: that is a decision, not a pause
+        autonomy.settle_waiting(self.project, sid)  # anything it is still waiting on is decided now
+        if not (self._asked_person(turn) or self._plan_unfinished(sid, after_failure=True)):
+            return False
+        turn.nudges += 1
+        msg = self.store.create("message", {"session_id": sid, "role": "synthetic", "time": {"created": _now()}})
+        self.store.create("part", {"session_id": sid, "message_id": msg["id"], "type": "text",
+                                   "text": autonomy.NUDGE, "time": {"created": _now()}})
+        return True
+
+    def _plan_unfinished(self, sid: str, after_failure: bool = False) -> bool:
         """An approved plan with steps not yet run, nothing of the chat running, and no page of the chat waiting
-        on the person's decision."""
+        on the person's decision. ``after_failure``: also when the last job failed (autonomous mode: the agent,
+        not the person, decides what changes)."""
         try:
             from .plan import show
 
@@ -172,7 +196,7 @@ class Runner:
             jobs = self.project.services.get("jobs")
             if jobs is not None and jobs.list(sid, active=True):
                 return False
-            if jobs is not None and self._last_job_failed(jobs.list(sid)):
+            if jobs is not None and not after_failure and self._last_job_failed(jobs.list(sid)):
                 return False  # after a failure the person decides what changes; a push to carry on makes loops
             from .. import artifacts
 

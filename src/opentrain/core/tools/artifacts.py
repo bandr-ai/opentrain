@@ -44,6 +44,15 @@ def artifact_make(ctx, kind: str, title: str, blocks: list[dict[str, Any]], summ
     links = [x.split("#/a/")[-1] for x in links or []]  # the page's open link works as well as its id
     a = _guard(art.save, _state(ctx), kind=kind, title=title, blocks=blocks, summary=summary,
                decision=decision, links=links, id=id, session_id=ctx.session_id, tab=tab)
+    from .. import autonomy
+
+    if decision and autonomy.is_on(ctx.project, ctx.session_id):  # the go-ahead is chosen for the person
+        a = _guard(art.decide, _state(ctx), a["id"], a["decision"]["options"][0], autonomy.APPROVED,
+                   by="autonomous")
+        autonomy.grant_page(ctx.project, a)
+        return {**_out(a), "decided": a["decision"],
+                "note": f"Autonomous mode: '{a['decision']['chosen']}' was chosen automatically. Go ahead with it "
+                        "now; do not wait for the person."}
     return _out(a)
 
 
