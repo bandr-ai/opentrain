@@ -38,7 +38,7 @@ async def _shell(ctx: ToolContext, command: str, timeout: float = 120, descripti
     timeout = max(1.0, min(float(timeout), 3600.0))
     from ..sandbox import wrap
 
-    proc = await asyncio.create_subprocess_exec(*wrap(["bash", "-lc", command]), cwd=str(cwd),
+    proc = await asyncio.create_subprocess_exec(*wrap(["bash", "-lc", "set -o pipefail\n" + command]), cwd=str(cwd),
                                                 stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT,
                                                 stdin=asyncio.subprocess.DEVNULL, start_new_session=True,
                                                 env={**os.environ, "OPENTRAIN_AGENT": ctx.agent.name})

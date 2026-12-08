@@ -118,13 +118,21 @@ def slug(base: str) -> str:
     return re.sub(r"[^a-z0-9]+", "-", base.lower()).strip("-")[:40]
 
 
+# Every image runs with these: known crashes on Modal GPUs, turned off once here instead of fixed per run.
+# - FlashInfer's sampler JIT-compiles on first use and crashed vLLM at start in every bench run (2026-12-08).
+# - transformers fetches "hub kernels" from Hugging Face at model load: rate-limited (429) or refused as untrusted,
+#   and never needed for LoRA training or vLLM serving.
+SAFE_ENV = {"HF_XET_HIGH_PERFORMANCE": "1", "VLLM_USE_FLASHINFER_SAMPLER": "0", "USE_HUB_KERNELS": "0",
+            "HF_HUB_DISABLE_KERNELS": "1"}
+
+
 if MODE == "train":
     app = modal.App("opentrain-train")
     train_image = (
         modal.Image.debian_slim(python_version="3.12")
         # torchvision and pillow: vision-language bases (Qwen3.5, Gemma 3) load an image processor
         .uv_pip_install(*TRAIN_PACKAGES)
-        .env({"HF_XET_HIGH_PERFORMANCE": "1"})
+        .env(SAFE_ENV)
         .add_local_file(os.path.join(os.path.dirname(os.path.abspath(__file__)), "gpu_train.py"),
                         "/root/gpu_train.py")
         .add_local_file(os.path.join(os.path.dirname(os.path.abspath(__file__)), "algorithm.py"),
@@ -250,7 +258,7 @@ if MODE == "train":
         modal.Image.from_registry("nvidia/cuda:12.9.0-devel-ubuntu22.04", add_python="3.12")
         .entrypoint([])
         .uv_pip_install(*LOOP_PACKAGES)
-        .env({"HF_XET_HIGH_PERFORMANCE": "1", "VLLM_ENABLE_V1_MULTIPROCESSING": "0"})
+        .env({**SAFE_ENV, "VLLM_ENABLE_V1_MULTIPROCESSING": "0"})
         .add_local_file(os.path.join(HERE, "gpu_train.py"), "/root/gpu_train.py")
         .add_local_file(os.path.join(HERE, "algorithm.py"), "/root/algorithm.py")
         .add_local_file(os.path.join(HERE, "checkpoints.py"), "/root/checkpoints.py")
@@ -309,7 +317,7 @@ if MODE == "framework":
     app = modal.App(f"opentrain-{FW['name']}")
     fw_image = (modal.Image.from_registry(FW["base"], add_python=FW["python"]) if FW.get("python")
                 else modal.Image.from_registry(FW["base"]))
-    fw_image = fw_image.entrypoint([]).uv_pip_install(*FW["pip"]).env(FW["env"])
+    fw_image = fw_image.entrypoint([]).uv_pip_install(*FW["pip"]).env({**SAFE_ENV, **FW["env"]})
     for _name, _path in FW["files"].items():
         fw_image = fw_image.add_local_file(_path, f"/root/{_name}")
 
@@ -395,7 +403,7 @@ if MODE == "serve":
         modal.Image.from_registry("nvidia/cuda:12.9.0-devel-ubuntu22.04", add_python="3.12")
         .entrypoint([])
         .uv_pip_install("vllm==0.21.0", "transformers==5.8.1")
-        .env({"HF_XET_HIGH_PERFORMANCE": "1", "OT_MODAL_MODE": "serve", "OT_SERVE_BASE": BASE,
+        .env({**SAFE_ENV, "OT_MODAL_MODE": "serve", "OT_SERVE_BASE": BASE,
               "OT_SERVE_GPU": os.environ.get("OT_SERVE_GPU", "L4"),
               "OT_SERVE_ADAPTERS": json.dumps(ADAPTER_RANKS),
               # base64: Modal writes image env into a Dockerfile ENV line, which strips the backslashes in nested JSON

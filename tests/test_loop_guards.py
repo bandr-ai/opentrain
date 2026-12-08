@@ -75,7 +75,9 @@ def test_a_cycle_reminder_rides_on_the_result(live):
 # ------------------------------------------------------------------ carrying on with an approved plan
 
 
-def test_a_text_reply_with_an_approved_plan_left_gets_at_most_two_reminders(live):
+def test_a_text_reply_with_an_approved_plan_left_gets_one_reminder(live):
+    """Answered in words, a reminder is not repeated: on 2026-12-08 the repeats bought only "the work is
+    finished" again, at about $0.03 each."""
     from opentrain.core.plan import approve, set_plan
 
     c = live.client(live.proj)
@@ -87,8 +89,8 @@ def test_a_text_reply_with_an_approved_plan_left_gets_at_most_two_reminders(live
     _run(c, s["id"], "go")
     msgs = c.get(f"/api/session/{s['id']}/message")
     reminders = [m for m in msgs if m["role"] == "synthetic"]
-    assert len(reminders) == 2 and "approved and has steps left" in reminders[0]["parts"][0]["text"]
-    assert len(ScriptedProvider.named("n1").requests) == 3
+    assert len(reminders) == 1 and "approved and has steps left" in reminders[0]["parts"][0]["text"]
+    assert len(ScriptedProvider.named("n1").requests) == 2
 
 
 def test_no_reminder_when_the_reply_asks_the_person(live):
@@ -213,7 +215,8 @@ def test_tool_errors_command_reads_a_project(tmp_path, capsys):
 
 def test_an_engine_with_its_own_loop_is_resumed_when_it_stops_mid_plan(live, monkeypatch):
     """Claude Code and Codex run a whole turn themselves: when that turn ends with an approved plan left and
-    nothing running, the reminder is added and the engine's session resumes, at most twice."""
+    nothing running, the reminder is added and the engine's session resumes; a resume that only answers in
+    words ends it."""
     from opentrain.core import providers
     from opentrain.core.plan import approve, set_plan
 
@@ -235,6 +238,6 @@ def test_an_engine_with_its_own_loop_is_resumed_when_it_stops_mid_plan(live, mon
     set_plan(p, s["id"], "sft", [{"kind": "train", "label": "SFT", "estimate_usd": 1}])
     approve(p, s["id"])
     _run(c, s["id"], "go")
-    assert runs == [0, 1, 2]  # the first run, then two resumes, each seeing one more reminder
+    assert runs == [0, 1]  # the first run, then one resume that sees the reminder
     msgs = c.get(f"/api/session/{s['id']}/message")
-    assert len([m for m in msgs if m["role"] == "synthetic"]) == 2
+    assert len([m for m in msgs if m["role"] == "synthetic"]) == 1

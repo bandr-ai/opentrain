@@ -1,7 +1,7 @@
 ---
 name: goal/coding
 description: The playbook for "make my own coding model", "train on my coding", "build my own Claude Code", "Hack Hour", "my agent keeps doing X". Verified tasks from the person's sessions, commits and generated bugs; the base student scored by pi in each task's container on the sealed ones; trained on their history; scored again on the same tasks; reported with an interval.
-tools: coding, train
+tools: coding, train, data
 ---
 
 # goal/coding

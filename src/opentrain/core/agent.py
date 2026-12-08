@@ -83,7 +83,10 @@ def _key(k: str) -> str:
 
 
 def parse_markdown(text: str, source: str = "") -> tuple[dict[str, Any], str]:
-    """Front matter (a small YAML subset: scalars and one level of mapping) and the body."""
+    """Front matter and the body. The front matter is the YAML that agent and skill files use (the Agent Skills
+    format): ``key: value`` scalars, flow lists (``tools: [data, train]``), block lists (``- item``), block
+    scalars (``description: >`` or ``|`` with indented lines) and one level of mapping (``permissions:`` with
+    indented ``key: value`` lines). Anything else is an error that names the line, never a silent skip."""
     if not text.startswith("---"):
         return {}, text.strip()
     end = text.find("\n---", 3)
@@ -91,11 +94,22 @@ def parse_markdown(text: str, source: str = "") -> tuple[dict[str, Any], str]:
         raise AgentError(f"{source}: front matter is not closed with ---")
     head, body = text[3:end], text[end + 4:]
     meta: dict[str, Any] = {}
-    current: str | None = None
-    for raw in head.splitlines():
+    current: str | None = None  # a key whose value is the indented lines below it
+    block: tuple[str, str] | None = None  # (key, style) of an open block scalar
+    lines = head.splitlines()
+    for raw in lines:
+        if block is not None:
+            if raw[:1] in (" ", "\t") or not raw.strip():
+                meta[block[0]].append(raw.strip())
+                continue
+            meta[block[0]] = _fold(meta[block[0]], block[1])
+            block = None
         if not raw.strip() or raw.strip().startswith("#"):
             continue
         indented = raw[:1] in (" ", "\t")
+        if indented and current is not None and raw.strip().startswith("- "):
+            meta[current].append(_scalar(raw.strip()[2:]))
+            continue
         k, sep, v = _split_key(raw.strip())
         if not sep:
             raise AgentError(f"{source}: cannot read front matter line {raw!r}")
@@ -104,10 +118,38 @@ def parse_markdown(text: str, source: str = "") -> tuple[dict[str, Any], str]:
         elif v.strip() == "":
             current = _key(k)
             meta[current] = []
+        elif v.strip() in (">", ">-", ">+", "|", "|-", "|+"):
+            current, block = None, (_key(k), v.strip()[0])
+            meta[block[0]] = []
         else:
             current = None
-            meta[_key(k)] = _scalar(v)
+            meta[_key(k)] = _flow(v) if v.strip().startswith("[") else _scalar(v)
+    if block is not None:
+        meta[block[0]] = _fold(meta[block[0]], block[1])
     return meta, body.strip()
+
+
+def _fold(lines: list[str], style: str) -> str:
+    """A block scalar's lines: ``>`` folds them into one line (a blank line keeps a break), ``|`` keeps them."""
+    if style == "|":
+        return "\n".join(lines).strip()
+    out, para = [], []
+    for ln in lines:
+        if ln:
+            para.append(ln)
+        else:
+            out.append(" ".join(para))
+            para = []
+    out.append(" ".join(para))
+    return "\n".join(p for p in out if p).strip()
+
+
+def _flow(v: str) -> list[Any]:
+    """``[a, "b", 3]``: a flow list of scalars."""
+    inner = v.strip()
+    if not inner.endswith("]"):
+        raise AgentError(f"cannot read the list {v!r}: it is not closed with ]")
+    return [_scalar(x) for x in inner[1:-1].split(",") if x.strip()]
 
 
 def _split_key(line: str) -> tuple[str, str, str]:

@@ -45,6 +45,7 @@ log = logging.getLogger("opentrain.runner")
 
 MAX_RETRIES = 4
 COMPACT_AT = 0.75  # of the model's context window
+COMPACT_TOKENS = 150_000  # and never later than this: a 1M window re-sent whole on every call costs more than it helps
 KEEP_RECENT = 6  # messages kept verbatim after a compaction
 MAX_STEPS_NOTE = ("You have reached the step limit for this turn. Do not call tools. Summarise what you did, "
                   "what is left, and what the user should decide next.")
@@ -58,6 +59,10 @@ class BudgetStop(Exception):
     pass
 
 
+def _compact_limit(model: llm.Model) -> float:
+    return min(model.context * COMPACT_AT, COMPACT_TOKENS)
+
+
 @dataclass
 class Turn:
     session_id: str
@@ -68,6 +73,7 @@ class Turn:
     reasoning: str = ""
     guard: LoopGuard = field(default_factory=LoopGuard)  # keeps the turn from going round in circles
     nudges: int = 0  # reminders given this turn to carry on with an approved plan
+    nudge_part: str | None = None  # the newest reminder's part: a reply to it with no tool call ends the nudging
     too_long: bool = False  # compaction could not bring the history under the limit this turn
     process: Any = None  # an agent provider's subprocess
     calls: set = field(default_factory=set)  # tool calls from an agent provider, still running
@@ -142,7 +148,8 @@ class Runner:
     PLAN_NUDGES = 2  # reminders per turn to carry on with an approved plan
     PLAN_NUDGE = ("The plan was approved and has steps left, and nothing of this chat is running. Do not stop here: "
                   "run the next approved step now, or, if something blocks it, say what blocks it and the one thing "
-                  "you need. (Ignore this if you are waiting on the person for an answer.)")
+                  "you need. If the steps left are not needed, say so in one line: this reminder is not repeated. "
+                  "(Ignore this if you are waiting on the person for an answer.)")
 
     AUTO_NUDGES = 6  # in autonomous mode: reminders per turn to make the call and carry on
 
@@ -160,11 +167,9 @@ class Runner:
             return False
         if self._stopped_this_turn(turn) or self._asked_person(turn):
             return False  # the person is deciding: a push to carry on would start paid work they did not ask for
-        turn.nudges += 1
-        msg = self.store.create("message", {"session_id": sid, "role": "synthetic", "time": {"created": _now()}})
-        self.store.create("part", {"session_id": sid, "message_id": msg["id"], "type": "text",
-                                   "text": self.PLAN_NUDGE, "time": {"created": _now()}})
-        return True
+        if self._declined(turn):
+            return False
+        return self._remind(turn, self.PLAN_NUDGE)
 
     def _auto_nudge(self, turn: Turn) -> bool:
         from . import autonomy
@@ -173,13 +178,33 @@ class Runner:
         if turn.nudges >= self.AUTO_NUDGES or self._stopped_this_turn(turn):
             return False  # it stopped something on purpose: that is a decision, not a pause
         autonomy.settle_waiting(self.project, sid)  # anything it is still waiting on is decided now
-        if not (self._asked_person(turn) or self._plan_unfinished(sid, after_failure=True)):
+        asked = self._asked_person(turn)
+        if not (asked or self._plan_unfinished(sid, after_failure=True)):
             return False
+        if self._declined(turn) and not asked:  # still asking nobody is not a decision; anything else is
+            return False
+        return self._remind(turn, autonomy.NUDGE)
+
+    def _remind(self, turn: Turn, text: str) -> bool:
+        sid = turn.session_id
         turn.nudges += 1
         msg = self.store.create("message", {"session_id": sid, "role": "synthetic", "time": {"created": _now()}})
-        self.store.create("part", {"session_id": sid, "message_id": msg["id"], "type": "text",
-                                   "text": autonomy.NUDGE, "time": {"created": _now()}})
+        part = self.store.create("part", {"session_id": sid, "message_id": msg["id"], "type": "text",
+                                          "text": text, "time": {"created": _now()}})
+        turn.nudge_part = part["id"]
         return True
+
+    def _declined(self, turn: Turn) -> bool:
+        """The agent answered the last reminder in words only: it read it and judged the work finished or blocked.
+        A second reminder then only buys another "the work is finished" (six in a row on 2026-12-08)."""
+        if not turn.nudge_part:
+            return False
+        for p in self.store.find("part", session_id=turn.session_id, newest_first=True, limit=400):
+            if p["id"] == turn.nudge_part:
+                return True  # reached the reminder without meeting a tool call after it
+            if p.get("type") == "tool":
+                return False
+        return False
 
     def _plan_unfinished(self, sid: str, after_failure: bool = False) -> bool:
         """An approved plan with steps not yet run, nothing of the chat running, and no page of the chat waiting
@@ -451,10 +476,10 @@ class Runner:
                     self._deliver(steer)
             last = steps >= agent.steps
             history = self.history(sid)
-            if _estimate(history) > model.context * COMPACT_AT and not turn.too_long:
+            if _estimate(history) > _compact_limit(model) and not turn.too_long:
                 await self.compact(sid, provider, ref)
                 history = self.history(sid)
-                if _estimate(history) > model.context * COMPACT_AT:  # one compaction was not enough: say so once
+                if _estimate(history) > _compact_limit(model):  # one compaction was not enough: say so once
                     turn.too_long = True
                     self._note(sid, "This chat is now longer than the model can hold, even with older messages "
                                     "summarised. The agent goes on with what fits; for a clean slate, start a new "
