@@ -6,6 +6,28 @@ says so here.
 
 ## [Unreleased]
 
+### Training and serving paths on one current set of versions
+- One vLLM version, `SERVE_VLLM` in `recipes/models.py` (now 0.34.0), drives Modal's serve and loop images,
+  the RunPod image tag, the TRL framework image and the `students` tool. The rest are pinned to match it:
+  torch 2.14.0, transformers 5.22.2, peft 0.22.0, trl 1.19.0, datasets 5.2.0, accelerate 1.16.0. RunPod pins
+  peft and transformers at boot; the TRL image pins datasets.
+- A trainer refuses a catalog model it does not tune (the catalog's `trainers`), and Modal and RunPod refuse
+  one whose `min_vllm` is above `SERVE_VLLM`, before anything is priced.
+- Modal, RunPod and a local server run one `vllm serve` command (`models.serve_command`): the model's own
+  tool-call and reasoning parsers, thinking off by default, its context, and LoRA ranks rounded up to a size
+  vLLM accepts. The local server no longer uses the hermes parser for every model.
+- Modal keeps vLLM's compile cache on a volume (`opentrain-vllm-cache`) for the serve, loop and framework
+  functions, so a cold start does not compile again. Every function asks for 2 CPU cores and 16 GiB, what
+  the cost estimate prices. A framework job's time limit is the loop's (`OT_LOOP_TIMEOUT_S`), not a fixed
+  12 hours.
+- TRL SFT trains on agent traces: tool specs, tool calls and tool results go through the model's chat
+  template, with the loss on every assistant turn, as OpenTrain's own SFT does. Before, tool calls were
+  dropped. A framework without trace support now refuses them before launch.
+- RunPod no longer records saves as resumable: they are on the pod, which is deleted when a job fails or is
+  cancelled. `extra.resume_from` on RunPod is refused.
+- The sampler of OpenTrain's own RL, OPD and rejection loops sizes its context from the job's `max_tokens`
+  (it was 4096). Prompts too long to sample are left out, and the log says how many, before the model loads.
+
 ### Fixes from bench task 07
 - The agent's shell refuses `modal run` (without `--detach`), `vllm serve`, `torchrun`, `accelerate launch`
   and the like, and points to `run command`: the shell's timeout killed a `modal run`, which cancelled the

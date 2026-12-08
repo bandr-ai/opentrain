@@ -1,4 +1,4 @@
-"""TRL on the GPU (trl 1.18.2): SFT with ``SFTTrainer``, RL with ``GRPOTrainer`` (vLLM colocated), OPD with
+"""TRL on the GPU (trl 1.19.0): SFT with ``SFTTrainer``, RL with ``GRPOTrainer`` (vLLM colocated), OPD with
 ``GKDTrainer`` (``lmbda=1``: every batch is the student's own samples; ``beta=1``: reverse KL to the teacher,
 token by token, which is what on-policy distillation minimises). See ``frameworks/trl.py``."""
 
@@ -44,16 +44,32 @@ def common_args(spec: dict[str, Any], s: dict[str, Any]) -> dict[str, Any]:
             "gradient_checkpointing": True}
 
 
+def sft_examples(spec: dict[str, Any], rows: list[dict[str, Any]], tokenizer=None) -> list[dict[str, Any]]:
+    """What ``SFTTrainer`` trains on. Prompt-answer rows: TRL's conversational prompt-completion pairs (loss on
+    the answer). With any agent trace in the set: every row rendered by the model's chat template with its tool
+    specs, tool calls and tool results, as ``input_ids`` + ``labels`` (-100 except on assistant tokens), the
+    pre-tokenized rows TRL trains on as they are. The tokens are ``gpu_train.trace_tokens``': the masking
+    OpenTrain's own SFT uses, so the two loops learn the same thing from a trace, on any chat template (TRL's
+    ``assistant_only_loss`` needs ``{% generation %}`` markers that many templates lack)."""
+    data = [common.sft_row(r) for r in rows]
+    if not any("messages" in x for x in data):
+        return data
+    import gpu_train
+
+    if tokenizer is None:
+        from transformers import AutoTokenizer
+
+        tokenizer = AutoTokenizer.from_pretrained(spec["base_model"])
+    out = [ex for x in data for ex in gpu_train.trace_tokens(tokenizer, x, int(spec["max_tokens"]))]
+    common.log(f"agent traces: {len(data)} rows as {len(out)} tokenized examples, loss on every assistant turn")
+    return out
+
+
 def sft(spec, rows, s):
     from datasets import Dataset
     from trl import SFTConfig, SFTTrainer
 
-    data = []
-    for r in rows:
-        msgs = common.chat(r.get("messages") or [])
-        if not msgs or msgs[-1]["role"] != "assistant":
-            raise ValueError("an SFT row must end with the assistant's answer")
-        data.append({"prompt": msgs[:-1], "completion": msgs[-1:]})  # loss on the answer only
+    data = sft_examples(spec, rows)
     device = int((spec.get("extra") or {}).get("device_batch", 4))
     cfg = SFTConfig(num_train_epochs=spec["epochs"], per_device_train_batch_size=device,
                     gradient_accumulation_steps=max(1, int(spec["batch_size"]) // device),
