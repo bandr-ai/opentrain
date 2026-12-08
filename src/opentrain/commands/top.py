@@ -23,7 +23,7 @@ from typing import Any
 
 from .. import __version__
 
-VERBS = ("run", "serve", "web", "mcp", "login", "traces", "report", "frameworks", "pair", "stop", "export", "model", "telemetry", "capture", "help")
+VERBS = ("run", "serve", "web", "mcp", "login", "traces", "report", "frameworks", "pair", "stop", "restart", "export", "model", "telemetry", "capture", "help")
 
 
 def _client(directory: Path, url: str | None = None, password: str | None = None):
@@ -416,6 +416,16 @@ def cmd_stop(a: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_restart(a: argparse.Namespace) -> int:
+    """Stop the background server, wait until it has let go, and start it again from this install."""
+    from ..server import service
+
+    was = service.stop()
+    reg = service.ensure(timeout=90)
+    print(f"{'restarted' if was else 'started'}: {reg.url}")
+    return 0
+
+
 def cmd_mcp(a: argparse.Namespace) -> int:
     """OpenTrain's tools for Claude Code (or any MCP client), against this project's server."""
     import os
@@ -562,6 +572,8 @@ def parser() -> argparse.ArgumentParser:
 
     st = sub.add_parser("stop", help="stop the background server (running jobs on remote trainers go on)")
     st.set_defaults(fn=cmd_stop)
+    rs = sub.add_parser("restart", help="stop the background server and start it again from this install")
+    rs.set_defaults(fn=cmd_restart)
 
     gp = sub.add_parser("gpus", help="everything OpenTrain has running on any GPU provider, with $/hour; "
                                      "--stop stops it all")
