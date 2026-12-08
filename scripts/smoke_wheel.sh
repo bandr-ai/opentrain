@@ -24,7 +24,7 @@ import importlib.metadata
 from pathlib import Path
 
 import opentrain
-from opentrain.core.skills import bundled_dir
+from opentrain.kernel.skills import bundled_dir
 
 assert opentrain.__version__ == importlib.metadata.version("opentrain-cli"), opentrain.__version__
 web = Path(opentrain.__file__).parent / "web" / "app" / "index.html"
@@ -32,7 +32,7 @@ assert web.is_file(), "the web app is missing from the wheel"
 skills = {p.parent.name for p in bundled_dir().glob("*/SKILL.md")}
 for name in ("goal-coding", "data-diagnose", "data-history", "data-find", "data-tasks", "data-triage"):
     assert name in skills, f"skill {name} is missing from the wheel"
-from opentrain.traces.readers import scan
+from opentrain.data.traces.readers import scan
 assert all(r["count"] == 0 for r in scan()), "a clean home has no agent logs"
 print(f"wheel smoke test passed: opentrain {opentrain.__version__}, {len(skills)} skills, web app present")
 PY
