@@ -110,17 +110,22 @@ AGENT_KINDS: dict[str, str] = {
 }
 
 
-def kind_note(project: Any, session_id: str | None) -> str:
-    """The chat's agent kind as a system-prompt section, or "" when none was picked."""
+def chat_kind(project: Any, session_id: str | None) -> str | None:
+    """The kind of agent this chat trains, as picked on home (``coding``, ``research``), or None."""
     if not session_id:
-        return ""
+        return None
     try:
         from opentrain.kernel.plan import root_session
 
         meta = (project.session(root_session(project, session_id)) or {}).get("metadata") or {}
     except (KeyError, AttributeError):
-        return ""
-    what = AGENT_KINDS.get(str(meta.get("kind") or ""))
+        return None
+    return str(meta.get("kind") or "") or None
+
+
+def kind_note(project: Any, session_id: str | None) -> str:
+    """The chat's agent kind as a system-prompt section, or "" when none was picked."""
+    what = AGENT_KINDS.get(chat_kind(project, session_id) or "")
     if not what:
         return ""
     return ("# What this chat is training\nThe person said they are training " + what
@@ -130,10 +135,14 @@ def kind_note(project: Any, session_id: str | None) -> str:
 
 
 def system_prompt(project: Any, agent: Any, extra: list[str] | None = None, session_id: str | None = None) -> str:
+    from opentrain.kernel import prompt as built_in
     from opentrain.kernel.skills import Skills
     from opentrain.ot import speak
 
-    parts = [speak(agent.prompt.strip()), "# Environment\n" + environment(project)]
+    text = agent.prompt
+    if getattr(agent, "name", "") == "train" and text == built_in.DEFAULT:  # not replaced by the person: per chat
+        text = built_in.build(project, chat_kind(project, session_id))
+    parts = [speak(text.strip()), "# Environment\n" + environment(project)]
     index = Skills(project.directory).index()
     style = artifact_style(project, agent)
     if style:
