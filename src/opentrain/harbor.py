@@ -241,13 +241,23 @@ def job_timeout(trials: int, concurrent: int, per_trial: float = PER_TRIAL_SECON
 
 
 
-def model_context(state: Path, model: str) -> dict[str, str]:
+def model_context(state: Path, model: str, base_model: str | None = None) -> dict[str, str]:
+    """pi's context settings for the model behind an endpoint. ``base_model``: the Hugging Face id when the
+    endpoint's own name does not say it (the untrained base is served as ``base``)."""
+    from .models import BY_ID, serve_context
     from .registry import Registry
 
     base = next((v.base_model for v in Registry(state).versions()
-                 if model in (v.checkpoint, v.version, v.model_name)), model)
+                 if model in (v.checkpoint, v.version, v.model_name)), None) or base_model or model
     match = re.search(r":peft:(\d+)(?::|$)", base)
-    return {"context_window": match.group(1)} if match else {}
+    if match:
+        return {"context_window": match.group(1)}
+    if base in BY_ID:
+        # Served on modal/runpod with --max-model-len serve_context(base). Without these pi asks a custom
+        # endpoint for 16384 output tokens and never compacts, so a 32K server rejects every turn past ~16K input.
+        window = serve_context(base)
+        return {"context_window": str(window), "max_output_tokens": str(min(8192, window // 4))}
+    return {}
 
 def docker_problem() -> str | None:
     """Why Docker cannot run a container right now, or None when it can. ``which docker`` is not enough:
