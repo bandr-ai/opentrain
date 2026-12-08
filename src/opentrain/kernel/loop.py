@@ -647,7 +647,11 @@ class Runner:
                        part: dict[str, Any], error: str | None = None) -> ToolResult:
         ctx = ToolContext(self.project, turn.session_id, turn.message_id or "", call_id, agent, part_id=part["id"],
                           loop=asyncio.get_running_loop())
-        refused = error or turn.guard.refusal(name, args)
+        refused = turn.guard.refusal(name, args)
+        if error and not refused:  # a call the verb layer could not resolve failed all the same: the guard
+            refused = error  # counts it, or a model that repeats it is never stopped (707 times on 2026-12-08)
+            if note := turn.guard.record(name, args, error, failed=True):
+                refused = f"{error}\n\n{note}"
         if refused:
             self.store.update("part", part["id"], {"tool": {"state": "error", "error": refused, "time": {"end": _now()}}})
             return ToolResult(refused, metadata={"error": True})

@@ -146,6 +146,26 @@ def test_a_verb_call_that_mixes_up_actions_says_how_to_fix_itself():
         ot.resolve("jobs", {"action": "tail"}, jobs.actions)
     with pytest.raises(ToolError, match="jobs list does not take job_id"):
         ot.resolve("jobs", {"action": "list", "job_id": "j1"}, jobs.actions)
+    ev = reg.tools["eval"]  # a made-up action is pointed at the one its arguments fit, with its arguments
+    with pytest.raises(ToolError, match=r'Closest: \{"action": "dataset", \.\.\.\} with .*name\*'):
+        ot.resolve("eval", {"action": "show", "name": "d", "model": "m"}, ev.actions)
+    with pytest.raises(ToolError, match="`build` is an action of run: call that verb with action build"):
+        ot.resolve("eval", {"action": "build", "about": "x"}, ev.actions)
+    with pytest.raises(ToolError, match=r'Closest: \{"action": "results"'):
+        ot.resolve("eval", {"action": "resuls"}, ev.actions)
+
+
+def test_a_verb_call_that_cannot_resolve_still_counts_toward_stopping_the_turn():
+    """On 2026-12-08 a model sent the same unknown action 707 times: resolution errors bypassed the guard."""
+    from opentrain.kernel.loop_guard import LoopGuard
+
+    guard, stopped = LoopGuard(), 0
+    for _ in range(10):
+        if guard.refusal("eval", {"action": "show"}):
+            stopped += 1
+            continue
+        guard.record("eval", {"action": "show"}, "eval: `show` is not one of its actions", failed=True)
+    assert guard.stop and stopped
 
 
 def test_sketch_style_is_shared_context_and_honors_project_override(tmp_path, monkeypatch):

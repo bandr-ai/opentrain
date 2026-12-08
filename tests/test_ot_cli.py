@@ -32,3 +32,16 @@ def test_help_names_every_verb_and_a_verbs_arguments(capsys):
     assert cli.main(["help", "jobs"]) == 0
     out = capsys.readouterr().out
     assert "- logs:" in out and "job_id" in out
+
+
+def test_every_command_a_person_types_stays_theirs():
+    """`opentrain gpus --stop` (stop everything that bills, in the docs and in billing errors) was taken by the
+    agent's `gpus` verb: every subcommand of the human CLI is listed, so a verb only wins when an action follows."""
+    from opentrain.app.commands import top
+    from opentrain.ot import cli as ot_cli
+    from opentrain.ot import VERBS
+
+    subs = next(a for a in top.parser()._actions if a.__class__.__name__ == "_SubParsersAction").choices
+    assert set(subs) <= set(top.VERBS), sorted(set(subs) - set(top.VERBS))
+    assert not ot_cli.wants(["gpus", "--stop"], top.VERBS) and not ot_cli.wants(["gpus"], top.VERBS)
+    assert ot_cli.wants(["gpus", "stop", "id=x"], top.VERBS) and "gpus" in VERBS
