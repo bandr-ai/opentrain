@@ -2,7 +2,7 @@
 
 An arm is a version of the main agent's prompt:
 
-- ``current``: the prompt in this checkout (``src/opentrain/agents/train.md``),
+- ``current``: the prompt this checkout builds (``src/opentrain/kernel/prompt.py``),
 - a file path: an agent file (front matter is dropped) or a plain prompt,
 - ``git:<ref>`` (or ``git:<ref>:<path>``): that file as it was at a commit, branch or tag.
 
@@ -27,6 +27,7 @@ from typing import Any
 from opentrain.evals.harness.decisions.cases import Case
 
 AGENT_FILE = "src/opentrain/agents/train.md"
+PROMPT_FILE = "src/opentrain/kernel/prompt.py"
 OUT_TOKENS = 700
 """Assumed output tokens per sampled turn, for estimates (a brief runs 300 to 900)."""
 
@@ -58,19 +59,34 @@ def _repo_root() -> Path:
 def resolve_arm(spec: str, name: str) -> Arm:
     spec = (spec or "current").strip()
     if spec == "current":
-        path = Path(__file__).resolve().parents[3] / "agents" / "train.md"
-        return Arm(name, _body(path.read_text()), f"current ({path.name})")
+        from opentrain.kernel import prompt
+
+        return Arm(name, prompt.DEFAULT, "current (kernel/prompt.py)")
     if spec.startswith("git:"):
         ref, _, rel = spec[4:].partition(":")
         r = subprocess.run(["git", "-C", str(_repo_root()), "show", f"{ref}:{rel or AGENT_FILE}"],
                            capture_output=True, text=True)
         if r.returncode:
             raise ValueError(f"{spec}: {r.stderr.strip() or 'not found'}")
-        return Arm(name, _body(r.stdout), spec)
+        body = _body(r.stdout)
+        if not body.strip() and not rel:  # from this change on, the prompt is built in code at that ref
+            body = _prompt_at(ref)
+        return Arm(name, body, spec)
     p = Path(spec).expanduser()
     if not p.is_file():
         raise ValueError(f"{spec}: not 'current', 'git:<ref>' or a prompt file")
     return Arm(name, _body(p.read_text()), str(p))
+
+
+def _prompt_at(ref: str) -> str:
+    """The train agent's full prompt as ``kernel/prompt.py`` builds it at a git ref (OpenTrain's own code)."""
+    r = subprocess.run(["git", "-C", str(_repo_root()), "show", f"{ref}:{PROMPT_FILE}"], capture_output=True,
+                       text=True)
+    if r.returncode:
+        raise ValueError(f"git:{ref}: no prompt in {AGENT_FILE} or {PROMPT_FILE}")
+    scope: dict[str, Any] = {"__name__": "opentrain_prompt_at_ref"}
+    exec(compile(r.stdout, f"{ref}:{PROMPT_FILE}", "exec"), scope)  # noqa: S102 - this repository's own file
+    return scope["build"]()
 
 
 class Harness:

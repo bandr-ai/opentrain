@@ -17,6 +17,24 @@ says so here.
 - An attempt that left no record of what it did (no diff, no messages) no longer counts as "made no edits";
   the summary says how many left no record, and no longer tells an eval-only run to build data.
 
+### The train agent's prompt is built per chat
+- The prompt lives in `kernel/prompt.py` as named sections (identity, never, tools, what they want, decide,
+  steps, result, coding, failures, recipes, artifacts, rules, how you talk), not as one 379-line file.
+- Each chat gets only what applies to it: the coding section when the chat or the project is about coding,
+  GPU-account and Modal notes when Modal or RunPod is set up, Claude Code notes when it is installed. About
+  5.5k tokens instead of 7k, the same every turn so the prompt cache holds.
+- The guarantees (sealed rows, no spending before the go-ahead, the gate, measured numbers only) open the
+  prompt as named rules and are restated where they can be broken; `tests/test_prompt.py` checks every
+  assembly carries them.
+- A `train.md` with a body in your own or the project's agents folder still replaces the whole prompt.
+  `opentrain evals decisions --a git:<ref> --b current` compares the prompt at any commit with this one.
+- New rules for code the agent writes itself (`run command` scripts): check the library's current API before
+  writing imports and trainer arguments, save weights where they outlive the job, never compile
+  flash-attention, no placeholders, fail-fast checks, and an out-of-memory ladder that never shrinks the task.
+- Data is checked against the person's real inputs, not only the method's format.
+- The `[Now: ...]` line on each turn names its jobs by id, and the agent is told to trust it instead of calling
+  `status`; the prompt states how the budget holds and settles, so a refusal is never a surprise.
+
 ### The built-in path stops being a trap
 - **A dead model server ends the eval at once.** A server whose engine crashed while starting made every
   request wait out its own 25-minute cold start, four rows at a time (4 of 95 rows in 35 minutes on
