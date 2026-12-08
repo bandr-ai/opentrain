@@ -8,10 +8,10 @@ sweep it". Sources are listed at the end and cited inline as [n].
 
 | What | Default | Where |
 | --- | --- | --- |
-| Coding training job (`job_start`) | SFT, LoRA rank 32, 2 epochs, lr 1e-4, batch 8, max 16,384 tokens per example | `TrainSpec` in src/opentrain/plugs.py |
-| Dataset recipes (`dataset_recipe`) | rank 16 (labels) or 32, lr 2e-4 (1e-4 for judged answers), halved above 10B; epochs 4 / 3 / 2 / 1 under 100 / 500 / 5,000 / above rows | src/opentrain/dataset_recipes.py, docs/RECIPES.md |
-| Training-set filters (`data_build`) | dedup, decontaminate, drop_tool_loops, max_turns:80 | src/opentrain/data_recipe.py |
-| GPU per student on Modal | up to 8B: L40S; up to 16B: H100; up to 40B: H200 | `train_gpu` in src/opentrain/backends/modal_backend.py |
+| Coding training job (`job_start`) | SFT, LoRA rank 32, 2 epochs, lr 1e-4, batch 8, max 16,384 tokens per example | `TrainSpec` in src/opentrain/kernel/plugs.py |
+| Dataset recipes (`dataset_recipe`) | rank 16 (labels) or 32, lr 2e-4 (1e-4 for judged answers), halved above 10B; epochs 4 / 3 / 2 / 1 under 100 / 500 / 5,000 / above rows | src/opentrain/recipes/defaults.py, docs/RECIPES.md |
+| Training-set filters (`data_build`) | dedup, decontaminate, drop_tool_loops, max_turns:80 | src/opentrain/recipes/data/recipe.py |
+| GPU per student on Modal | up to 8B: L40S; up to 16B: H100; up to 40B: H200 | `train_gpu` in src/opentrain/recipes/backends/modal_backend.py |
 
 `job_start` takes `epochs`, `lora_rank` and `learning_rate`; the coding path trains SFT only. The data
 recipe (`data_build` with `recipe`: filters and a mix of attempts, traces and public) is the other half.

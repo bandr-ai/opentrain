@@ -7,12 +7,12 @@ from __future__ import annotations
 
 from aiohttp import web
 
-from ..core.project import Project
-from .app import Hub
+from opentrain.kernel.project import Project
+from opentrain.server.app import Hub
 
 
 def attach_all(hub: Hub) -> None:
-    from ..core.integrations import load_into_env, load_plugins
+    from opentrain.kernel.integrations import load_into_env, load_plugins
 
     load_into_env()
     load_plugins()
@@ -20,29 +20,29 @@ def attach_all(hub: Hub) -> None:
 
 
 def _engine(hub: Hub, p: Project) -> None:
-    from ..core.agent import Agents
-    from ..core.jobs import Jobs
-    from ..core.questions import Questions
-    from ..core.runner import Runner
-    from ..core.tool import Registry
-    from ..core.tools import register_all
+    from opentrain.kernel.agent import Agents
+    from opentrain.kernel.jobs import Jobs
+    from opentrain.kernel.loop import Runner
+    from opentrain.kernel.questions import Questions
+    from opentrain.kernel.tool import Registry
+    from opentrain.kernel.tools import register_all
 
     p.services["agents"] = Agents(p)
     p.services["tools"] = Registry()
     register_all(p)
-    from ..core.permission import Permissions
+    from opentrain.kernel.permission import Permissions
 
     p.services["questions"] = Questions(p)
-    from ..core.proposals import Proposals
+    from opentrain.kernel.proposals import Proposals
 
     p.services["proposals"] = Proposals(p)
     p.services["permissions"] = Permissions(p)
     p.services["runner"] = Runner(p, hub.loop)
     p.services["jobs"] = Jobs(p, hub.loop)
-    from .. import telemetry
+    from opentrain.app import telemetry
 
     p.store.subscribe(telemetry.Watcher(tools=list(p.services["tools"].tools)))  # OpenTrain's own tools, before MCP adds any
-    from ..core.mcp_client import McpServers
+    from opentrain.kernel.mcp_client import McpServers
 
     mcp = McpServers(p)
     p.services["mcp"] = mcp
@@ -52,14 +52,14 @@ def _engine(hub: Hub, p: Project) -> None:
 
 
 def extra_routes() -> list[web.RouteTableDef]:
-    from .dashboard import routes as web_routes
-    from .data_routes import routes as data_routes
-    from .routes import routes
+    from opentrain.server.dashboard import routes as web_routes
+    from opentrain.server.data_routes import routes as data_routes
+    from opentrain.server.routes import routes
 
     return [routes, data_routes, web_routes]
 
 
 def configure_app(app: web.Application) -> None:
-    from .app import DEFAULT_AGENT
+    from opentrain.server.app import DEFAULT_AGENT
 
     app[DEFAULT_AGENT] = lambda p: p.services["agents"].default()

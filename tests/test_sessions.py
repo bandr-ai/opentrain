@@ -2,8 +2,8 @@ from __future__ import annotations
 
 from conftest import load_session
 
-from opentrain.sessions.from_traces import classify_test_result
-from opentrain.traces.readers.claude_code import clean_prompt
+from opentrain.data.sessions.from_traces import classify_test_result
+from opentrain.data.traces.readers.claude_code import clean_prompt
 
 
 def test_time_split_model_tool_human(tmp_path, writer):
@@ -106,7 +106,7 @@ def test_empty_log_is_none(tmp_path):
 
 
 def test_shell_cd_follows_top_level_cd_only():
-    from opentrain.sessions.from_traces import shell_cd
+    from opentrain.data.sessions.from_traces import shell_cd
 
     assert shell_cd("cd web && npm test", "/r") == "/r/web"
     assert shell_cd("(cd web && npm test)", "/r") == "/r"

@@ -2,9 +2,9 @@
 
 import pytest
 
-from opentrain import artifact_page as ap
-from opentrain import artifacts as art
-from opentrain.state import state_dir
+from opentrain.app import artifact_page as ap
+from opentrain.app import artifacts as art
+from opentrain.kernel.state import state_dir
 
 TEXT = [{"type": "text", "text": "x"}, {"type": "stats", "items": [{"label": "tasks", "value": 6}]}]
 

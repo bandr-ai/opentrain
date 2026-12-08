@@ -8,7 +8,7 @@ import urllib.error
 
 import pytest
 
-from opentrain import datasets as d
+from opentrain.data import datasets as d
 
 
 def test_alpaca_rows_keep_the_instruction():
@@ -61,14 +61,14 @@ def test_a_connected_token_signs_hub_reads_only(monkeypatch):
 
 
 def test_fireworks_lists_its_base_models():
-    from opentrain.core.integrations import BASE_MODELS
+    from opentrain.kernel.integrations import BASE_MODELS
 
     assert any(m["id"] == "Qwen/Qwen3.6-35B-A3B" for m in BASE_MODELS["fireworks"])
 
 
 def test_fireworks_refuses_coding_data_before_billing(tmp_path):
-    from opentrain.backends.fireworks import FireworksBackend
-    from opentrain.plugs import TrainSpec
+    from opentrain.kernel.plugs import TrainSpec
+    from opentrain.recipes.backends.fireworks import FireworksBackend
 
     data = tmp_path / "train.jsonl"
     data.write_text(json.dumps({"messages": [
@@ -90,7 +90,7 @@ def test_preference_rows_are_told_apart_from_prompt_answer_rows():
 
 
 def test_a_conversation_folded_into_the_prompt_counts_as_a_trace():
-    from opentrain.backends.gpu_train import multi_turn
+    from opentrain.recipes.backends.gpu_train import multi_turn
 
     plain = {"prompt": [{"role": "system", "content": "s"}, {"role": "user", "content": "u"}],
              "completion": [{"role": "assistant", "content": "a"}]}
@@ -100,7 +100,7 @@ def test_a_conversation_folded_into_the_prompt_counts_as_a_trace():
 
 
 def test_tinker_says_why_it_refuses_instead_of_hanging(monkeypatch):
-    from opentrain.backends import tinker as tk
+    from opentrain.recipes.backends import tinker as tk
 
     body = b'{"detail": "Access is blocked due to billing status. (organization: \\"someone - default org\\" tml:x)"}'
 
@@ -114,14 +114,14 @@ def test_tinker_says_why_it_refuses_instead_of_hanging(monkeypatch):
 
 
 def test_inkling_trains_through_tml_renderers():
-    from opentrain.backends.tinker_worker import tml_model
+    from opentrain.recipes.backends.tinker_worker import tml_model
 
     assert tml_model("thinkingmachines/Inkling-2-Mini:peft:65536:free")
     assert not tml_model("Qwen/Qwen3.5-4B")
 
 
 def test_shell_commands_train_from_the_repo_not_this_machine(monkeypatch):
-    from opentrain.traces import sft
+    from opentrain.recipes.data import traces_sft as sft
 
     monkeypatch.setattr(sft, "HOME", "/Users/me")
     root = "/Users/me/code/app"
@@ -134,7 +134,7 @@ def test_shell_commands_train_from_the_repo_not_this_machine(monkeypatch):
 
 
 def test_tinker_preflight_asks_the_deployment_the_sdk_will_use(monkeypatch):
-    from opentrain.backends import tinker as tk
+    from opentrain.recipes.backends import tinker as tk
 
     monkeypatch.delenv("TINKER_BASE_URL", raising=False)
     assert tk.api_base() == "https://tinker.thinkingmachines.dev/services/tinker-prod/api/v1"
@@ -145,10 +145,10 @@ def test_tinker_preflight_asks_the_deployment_the_sdk_will_use(monkeypatch):
 def test_a_launch_that_fails_gives_the_budget_back(tmp_path, monkeypatch):
     import types
 
-    from opentrain import backends
-    from opentrain.budget import Ledger
-    from opentrain.service import RunService, ToolError
-    from opentrain.trainfile import Budget
+    from opentrain.kernel.budget import Ledger
+    from opentrain.kernel.trainfile import Budget
+    from opentrain.recipes import backends
+    from opentrain.recipes.service import RunService, ToolError
 
     drafts = tmp_path / "data" / "drafts" / "r1"  # run r1's own training set
     drafts.mkdir(parents=True)

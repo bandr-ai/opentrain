@@ -27,8 +27,8 @@ from typing import Any
 
 from aiohttp import web
 
-from .. import __version__
-from ..core.project import Project, default_directory
+from opentrain import __version__
+from opentrain.kernel.project import Project, default_directory
 
 Attacher = Callable[["Hub", Project], None]
 QUEUE_SIZE = 4096
@@ -74,7 +74,7 @@ class Hub:
         project opened last, from the folder it was last opened from."""
         if not too_broad(self.default):
             return self.default
-        from ..home import projects
+        from opentrain.kernel.home import projects
 
         for p in projects():
             for f in [*p.get("folders", []), p.get("root")]:
@@ -87,7 +87,7 @@ class Hub:
         if key not in self.projects:
             if not Path(key).is_dir():
                 raise ApiError(404, f"no such directory: {key}", "not_found")
-            from ..home import project_state, touch
+            from opentrain.kernel.home import project_state, touch
 
             state = project_state(key)
             p = self.by_state.get(str(state))
@@ -177,7 +177,7 @@ def cookie_key(password: str) -> bytes:
     signed everyone out each time. Falls back to the password if the file cannot be written."""
     from pathlib import Path
 
-    from .service import state_home
+    from opentrain.server.service import state_home
 
     path = Path(os.environ.get("OPENTRAIN_COOKIE_KEY_FILE") or state_home() / "cookie.key")
     try:
@@ -324,7 +324,7 @@ async def guard(request: web.Request, handler: Callable[[web.Request], Awaitable
         raise
     except Exception as exc:  # never a stack trace to the client; the log has it
         app.logger.exception("handler failed")
-        from .. import telemetry
+        from opentrain.app import telemetry
 
         telemetry.exception("server", exc)
         return ok({"error": {"type": "server_error", "message": f"{type(exc).__name__}: {exc}"}}, 500)
@@ -357,7 +357,7 @@ async def project_info(request: web.Request):
 async def projects_list(request: web.Request):
     """Every project in the OpenTrain home, last opened first, each with its chat count and newest chats
     (read only: listing a project does not open it). ``current`` is the one this request is for."""
-    from ..home import project_state, projects, recent_chats
+    from opentrain.kernel.home import project_state, projects, recent_chats
 
     def build() -> dict[str, Any]:
         here = project_of(request)
@@ -381,7 +381,7 @@ async def projects_list(request: web.Request):
 @routes.get("/api/folders")
 async def folder_suggestions(request: web.Request):
     """Folders that start with what was typed, so a path can be picked without the system's dialog."""
-    from ..home import folders
+    from opentrain.kernel.home import folders
 
     return ok({"folders": await asyncio.to_thread(folders, request.query.get("prefix", ""))})
 
@@ -389,7 +389,7 @@ async def folder_suggestions(request: web.Request):
 @routes.post("/api/folders/pick")
 async def pick_folder(request: web.Request):
     """Open the system's folder dialog on this machine and return the folder chosen (null: cancelled)."""
-    from ..home import pick_folder as pick
+    from opentrain.kernel.home import pick_folder as pick
 
     if request.remote not in ("127.0.0.1", "::1"):
         raise ApiError(400, "The folder dialog opens on the machine running OpenTrain; type the path instead")
@@ -487,7 +487,7 @@ async def patch_session(request: web.Request):
 
 @routes.delete("/api/session/{sid}")
 async def delete_session(request: web.Request):
-    from ..runspace import forget_run
+    from opentrain.kernel.runspace import forget_run
 
     p = project_of(request)
     sid = request.match_info["sid"]
@@ -572,12 +572,12 @@ def make_app(*, password: str, hub: Hub | None = None, local_only: bool = True,
 
     async def on_startup(app: web.Application) -> None:
         app[HUB].loop = asyncio.get_running_loop()
-        from .. import telemetry
+        from opentrain.app import telemetry
 
         telemetry.track("opentrain_server_started")
 
         async def bills() -> None:  # every 10 minutes: finished jobs' estimates become what the provider billed
-            from ..billing import reconcile
+            from opentrain.kernel.billing import reconcile
 
             while True:
                 await asyncio.sleep(600)
@@ -592,7 +592,7 @@ def make_app(*, password: str, hub: Hub | None = None, local_only: bool = True,
         async def gpus() -> None:  # once at start: a training GPU whose job is over gets stopped, the rest is named
             if os.environ.get("OPENTRAIN_GPU_RECONCILE", "1") == "0":
                 return
-            from ..gpus import reconcile
+            from opentrain.serve.gpus import reconcile
 
             try:
                 await asyncio.to_thread(reconcile, log=lambda line: app.logger.warning("gpus: %s", line))

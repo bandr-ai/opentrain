@@ -12,11 +12,11 @@ DOCS = sorted(ROOT.glob("skills/*/SKILL.md")) + sorted((ROOT / "src/opentrain/ag
 # backticked snake_case words that are not tools or tool parameters: outcomes, page fields, recipe keys
 VOCAB = {"failing_check", "tool_errors", "model_error", "out_of_tokens", "mean_tokens", "ready_on",
          "if_it_does_not_beat_the_baseline", "left_label", "right_label", "x_label", "y_label", "lora_target",
-         "research_ideas", "drop_tool_loops", "max_containers", "restart_needed"} | set(__import__("opentrain.plugs", fromlist=["RECIPE_OPTIONS"]).RECIPE_OPTIONS)
+         "research_ideas", "drop_tool_loops", "max_containers", "restart_needed"} | set(__import__("opentrain.kernel.plugs", fromlist=["RECIPE_OPTIONS"]).RECIPE_OPTIONS)
 
 
 def _tools():
-    from opentrain.core.tools import artifacts, coding, data, general, ops, research, train
+    from opentrain.kernel.tools import artifacts, coding, data, general, ops, research, train
 
     return [t for m in (general, ops, data, train, coding, artifacts, research) for t in m.tools()]
 
@@ -39,7 +39,7 @@ def _params(tools) -> set[str]:
 
 
 def test_every_backticked_tool_name_in_a_playbook_is_a_real_tool_or_parameter():
-    from opentrain.core import plan
+    from opentrain.kernel import plan
 
     tools = _tools()
     known = {t.name for t in tools} | _params(tools) | set(plan.KINDS) | VOCAB
@@ -52,7 +52,7 @@ def test_every_backticked_tool_name_in_a_playbook_is_a_real_tool_or_parameter():
 
 
 def test_every_opentrain_command_in_a_playbook_exists():
-    from opentrain.commands.top import parser
+    from opentrain.app.commands.top import parser
 
     top = next(a for a in parser()._actions if a.__class__.__name__ == "_SubParsersAction").choices
     bad = []
@@ -64,11 +64,11 @@ def test_every_opentrain_command_in_a_playbook_exists():
 
 
 def test_every_skill_a_prompt_routes_to_exists():
-    from opentrain.core.skills import Skills
+    from opentrain.kernel.skills import Skills
 
     names = set(Skills().all())
     bad = []
-    for f in DOCS + [ROOT / "src/opentrain/core/tools/general.py", ROOT / "src/opentrain/core/bridge.py"]:
+    for f in DOCS + [ROOT / "src/opentrain/kernel/tools/general.py", ROOT / "src/opentrain/kernel/bridge.py"]:
         for fam, verb in re.findall(r"(?<![\w./])(goal|data|train|eval|artifact|research)/([a-z-]+)\b(?![./])", f.read_text()):
             if f"{fam}/{verb}" not in names:
                 bad.append((f.name, f"{fam}/{verb}"))
@@ -89,8 +89,8 @@ def test_every_reference_file_a_skill_names_exists_beside_it():
 
 
 def test_the_coding_playbook_never_runs_claude_by_default():
-    from opentrain.core.tools.train import sample_run
-    from opentrain.service import RunService
+    from opentrain.kernel.tools.train import sample_run
+    from opentrain.recipes.service import RunService
 
     assert inspect.signature(sample_run).parameters["teacher"].default == "base"
     assert inspect.signature(RunService.t_sample_run).parameters["teacher"].default == "base"
@@ -99,9 +99,9 @@ def test_the_coding_playbook_never_runs_claude_by_default():
 
 
 def test_the_main_agent_starts_small_and_a_skill_brings_its_tools():
-    from opentrain.core.skills import Skills
-    from opentrain.core.tool import Registry
-    from opentrain.core.tools import CORE, PACKS
+    from opentrain.kernel.skills import Skills
+    from opentrain.kernel.tool import Registry
+    from opentrain.kernel.tools import CORE, PACKS
 
     reg = Registry()
     reg.add(*_tools())
@@ -124,9 +124,9 @@ def test_the_main_agent_starts_small_and_a_skill_brings_its_tools():
 def test_sketch_style_is_shared_context_and_honors_project_override(tmp_path, monkeypatch):
     from types import SimpleNamespace
 
-    from opentrain.core.context import artifact_style, system_prompt
+    from opentrain.kernel.context import artifact_style, system_prompt
 
-    monkeypatch.setattr('opentrain.core.context.environment', lambda _: 'test environment')
+    monkeypatch.setattr('opentrain.kernel.context.environment', lambda _: 'test environment')
     project = SimpleNamespace(directory=tmp_path)
     agent = SimpleNamespace(name='train', prompt='Help with training')
     text = system_prompt(project, agent)
@@ -145,8 +145,8 @@ def test_sketch_style_is_shared_context_and_honors_project_override(tmp_path, mo
 def test_a_loaded_skill_can_call_every_tool_it_names():
     """A playbook that names a tool its own ``tools:`` packs never bring sends the agent to a tool it cannot see
     (goal/coding named dataset_eval, train/post-train dataset_train, both in the data pack it did not load)."""
-    from opentrain.core.skills import Skills
-    from opentrain.core.tools import CORE, PACKS
+    from opentrain.kernel.skills import Skills
+    from opentrain.kernel.tools import CORE, PACKS
 
     names = {t.name for t in _tools()}
     for sk in Skills(ROOT).all().values():
@@ -158,7 +158,7 @@ def test_a_loaded_skill_can_call_every_tool_it_names():
 
 def test_skill_front_matter_reads_the_agent_skills_format(tmp_path):
     """Folded descriptions and list-valued fields load; a file that cannot be read is reported, not dropped."""
-    from opentrain.core.skills import Skills
+    from opentrain.kernel.skills import Skills
 
     d = tmp_path / ".opentrain" / "skills"
     (d / "fold-me").mkdir(parents=True)

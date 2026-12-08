@@ -10,12 +10,14 @@ from datetime import timedelta
 import pytest
 from conftest import T0, git
 
-from opentrain import gate, trainfile, workspace
-from opentrain.budget import BudgetExceeded, Ledger
-from opentrain.evaluator import EvalBroken, Evaluator
-from opentrain.plugs import Attempt
-from opentrain.registry import Registry
-from opentrain.tasks import Controls, HeldoutStore, Store, Task, split_store, task_toml
+from opentrain.data import workspace
+from opentrain.data.tasks import Controls, HeldoutStore, Store, Task, split_store, task_toml
+from opentrain.evals import gate
+from opentrain.evals.evaluator import EvalBroken, Evaluator
+from opentrain.evals.registry import Registry
+from opentrain.kernel import trainfile
+from opentrain.kernel.budget import BudgetExceeded, Ledger
+from opentrain.kernel.plugs import Attempt
 
 S = gate.Score
 
@@ -59,7 +61,7 @@ def test_regating_a_promoted_version_keeps_its_history(tmp_path):
 
 
 def test_promote_and_revert_clear_a_serving_pin(tmp_path):
-    from opentrain.serving import live_version, use_version
+    from opentrain.serve.serving import live_version, use_version
 
     reg = Registry(tmp_path)
     for _ in range(3):
@@ -96,12 +98,12 @@ def test_a_task_a_model_has_seen_is_never_moved_into_heldout(tmp_path):
 
 
 def test_training_refuses_a_stale_training_set(tmp_path):
-    from opentrain.service import RunService, ToolError
-    from opentrain.state import ensure
+    from opentrain.kernel.state import ensure
+    from opentrain.recipes.service import RunService, ToolError
 
     state = ensure(tmp_path)
     HeldoutStore(state).add(_folder(tmp_path, "h1", "2026-11-01T00:00:00+00:00"), Controls(True, False))
-    from opentrain.runspace import training_set
+    from opentrain.kernel.runspace import training_set
 
     srv = RunService(state, "trainer", None, trainfile.parse("trainer  fake"))
     data, manifest = training_set(state, srv.run.run_id)  # this chat's own training set
@@ -116,7 +118,7 @@ def test_training_refuses_a_stale_training_set(tmp_path):
 
 
 def test_sampling_cannot_spend_past_the_budget(tmp_path):
-    from opentrain.sample import sample
+    from opentrain.evals.sample import sample
 
     class Pricey:
         name = "pricey"
@@ -239,7 +241,7 @@ def test_an_attempt_cannot_delete_the_users_dependencies(tmp_path, repo, monkeyp
 
 
 def test_the_same_session_is_never_mined_twice(tmp_path):
-    from opentrain import mine as mine_mod
+    from opentrain.data import mine as mine_mod
 
     state = tmp_path / "s"
     HeldoutStore(state).add(_folder(tmp_path, "old-id", "2026-11-01T00:00:00+00:00", session="sess-1"),
@@ -299,7 +301,7 @@ def test_scoring_stops_after_the_first_attempts_all_fail_to_reach_the_model(tmp_
 
 
 def test_scoring_the_base_without_the_trainers_key_says_so_before_any_attempt(tmp_path, monkeypatch):
-    from opentrain.service import RunService, ToolError
+    from opentrain.recipes.service import RunService, ToolError
 
     monkeypatch.delenv("TINKER_API_KEY", raising=False)
     tf = dataclasses.replace(trainfile.parse(trainfile.default_text()), trainer="tinker", base_model="Qwen/Qwen3.8-27B")

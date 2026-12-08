@@ -7,7 +7,7 @@ import urllib.parse
 
 import pytest
 
-from opentrain.datasets import DatasetError, search_github
+from opentrain.data.datasets import DatasetError, search_github
 
 
 def _repo(name, stars=0, **kw):
@@ -41,8 +41,8 @@ def test_search_github_says_when_it_fails():
 
 
 def test_dataset_search_sources(monkeypatch):
-    from opentrain import datasets
-    from opentrain.core.tools import data
+    from opentrain.data import datasets
+    from opentrain.kernel.tools import data
 
     monkeypatch.setattr(datasets, "search_hf", lambda *a, **k: [{"id": "h/x"}])
     monkeypatch.setattr(datasets, "search_kaggle", lambda *a, **k: [{"id": "k/x"}])

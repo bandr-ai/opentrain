@@ -1,7 +1,7 @@
 import time
 
-from opentrain.core.providers.scripted import ScriptedProvider
-from opentrain.core.tool import Tool, ToolError, schema
+from opentrain.kernel.engines.scripted import ScriptedProvider
+from opentrain.kernel.tool import Tool, ToolError, schema
 
 
 def _tools(live, proj):
@@ -124,7 +124,7 @@ def test_step_limit_forces_an_answer(live):
 
 
 def test_compaction_keeps_recent_messages(live):
-    from opentrain.core import runner as runner_mod
+    from opentrain.kernel import loop as runner_mod
 
     c = live.client(live.proj)
     p, _ = _tools(live, live.proj)

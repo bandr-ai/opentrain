@@ -19,7 +19,7 @@ import urllib.request
 from dataclasses import dataclass
 from pathlib import Path
 
-from .. import __version__
+from opentrain import __version__
 
 DEFAULT_PORT = 7477  # "OT" on a phone pad, near opencode's 0xC0DE neighbourhood but not on it
 

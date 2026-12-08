@@ -1,6 +1,6 @@
 # Modal
 
-OpenTrain trains and serves on your own Modal account. Code: `src/opentrain/backends/modal_backend.py`
+OpenTrain trains and serves on your own Modal account. Code: `src/opentrain/recipes/backends/modal_backend.py`
 (the worker and the client) and `opentrain_modal.py` (the app that runs on Modal).
 
 ## Auth

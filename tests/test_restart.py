@@ -13,9 +13,9 @@ from types import SimpleNamespace
 
 import pytest
 
-from opentrain.core.tool import ToolError
-from opentrain.core.tools import ops
-from opentrain.home import OwnerLock, ServerBusy
+from opentrain.kernel.home import OwnerLock, ServerBusy
+from opentrain.kernel.tool import ToolError
+from opentrain.kernel.tools import ops
 from opentrain.server import service
 from opentrain.server.app import Hub
 
@@ -137,7 +137,7 @@ def test_server_restart_refuses_what_it_cannot_do_cleanly():
 
 def test_status_says_which_code_runs_and_when_it_is_stale(monkeypatch):
     """Dec 8: the agent said "it's running the new code" twice when it was not."""
-    from opentrain.core.tools import train
+    from opentrain.kernel.tools import train
 
     out = train.server_code()
     assert out["code"].endswith("opentrain") and "python" in out and "restart_needed" not in out

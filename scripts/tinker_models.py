@@ -13,7 +13,7 @@ import sys
 
 def main(argv: list[str]) -> int:
     if not os.environ.get("TINKER_API_KEY"):
-        from opentrain.core import credentials
+        from opentrain.kernel import credentials
 
         stored = credentials.get("tinker") or {}
         if not stored.get("key"):

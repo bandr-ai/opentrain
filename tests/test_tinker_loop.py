@@ -10,10 +10,10 @@ from pathlib import Path
 
 import pytest
 
-from opentrain.backends import JobStore
-from opentrain.backends import tinker as tb
-from opentrain.backends import tinker_worker as tw
-from opentrain.plugs import TrainSpec
+from opentrain.kernel.plugs import TrainSpec
+from opentrain.recipes.backends import JobStore
+from opentrain.recipes.backends import tinker as tb
+from opentrain.recipes.backends import tinker_worker as tw
 
 
 class Future:

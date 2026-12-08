@@ -9,7 +9,8 @@ from pathlib import Path
 
 import pytest
 
-from opentrain import envs, harbor
+from opentrain.data import envs
+from opentrain.evals import harbor
 
 
 def _repo(tmp_path: Path, files: dict[str, str]) -> tuple[Path, str]:
@@ -136,10 +137,10 @@ def test_a_pi_trajectory_becomes_an_example_in_pis_own_format():
 
 
 def test_pi_attempts_are_saved_and_train_in_pis_format(tmp_path, monkeypatch):
-    from opentrain.data.sft import example
-    from opentrain.plugs import Endpoint
-    from opentrain.sample import container_url, load_attempts, sample_harbor
-    from opentrain.tasks import Controls, Store
+    from opentrain.data.tasks import Controls, Store
+    from opentrain.evals.sample import container_url, load_attempts, sample_harbor
+    from opentrain.kernel.plugs import Endpoint
+    from opentrain.recipes.data.sft import example
 
     assert container_url("http://localhost:8000/v1", "docker") == "http://host.docker.internal:8000/v1"
     assert container_url("http://127.0.0.1:8000/v1", "modal") == "http://127.0.0.1:8000/v1"
@@ -168,9 +169,9 @@ def test_pi_attempts_are_saved_and_train_in_pis_format(tmp_path, monkeypatch):
 
 
 def test_sealed_scoring_in_containers_keeps_numbers_and_private_transcripts(tmp_path, monkeypatch):
-    from opentrain.evaluator import Evaluator
-    from opentrain.plugs import Endpoint
-    from opentrain.tasks import Controls, HeldoutStore
+    from opentrain.data.tasks import Controls, HeldoutStore
+    from opentrain.evals.evaluator import Evaluator
+    from opentrain.kernel.plugs import Endpoint
 
     r, c = _repo(tmp_path, {"m.py": ""})
     state = tmp_path / ".opentrain"
@@ -231,10 +232,10 @@ def test_harbor_times_out_by_task_count_and_keeps_the_trials_that_finished(tmp_p
 
 
 def test_sealed_scoring_leaves_out_tasks_the_endpoint_refused(tmp_path, monkeypatch):
-    from opentrain.evaluator import Evaluator, summarise
-    from opentrain.gate import Score, decide
-    from opentrain.plugs import Endpoint
-    from opentrain.tasks import Controls, HeldoutStore
+    from opentrain.data.tasks import Controls, HeldoutStore
+    from opentrain.evals.evaluator import Evaluator, summarise
+    from opentrain.evals.gate import Score, decide
+    from opentrain.kernel.plugs import Endpoint
 
     r, c = _repo(tmp_path, {"m.py": ""})
     state = tmp_path / ".opentrain"
@@ -293,7 +294,7 @@ def _pi_trial(job, name, reward, last_stop):
 def test_an_endpoint_refusal_is_never_a_model_failure(tmp_path):
     """Dec 8: vLLM refused pi's turns (context length); pi exited normally, the verifier scored 0 and the
     attempt counted as the model failing the task."""
-    from opentrain import harbor
+    from opentrain.evals import harbor
 
     _pi_trial(tmp_path, "refused", 0.0, "error")
     _pi_trial(tmp_path, "solved", 1.0, "error")  # it passed before the refusal: a pass is a pass

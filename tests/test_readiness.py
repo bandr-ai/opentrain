@@ -6,15 +6,14 @@ from types import SimpleNamespace
 
 import pytest
 
-from opentrain import readiness
-from opentrain.core import plan
-from opentrain.core.store import Store
+from opentrain.kernel import plan, readiness
+from opentrain.kernel.store import Store
 
 
 @pytest.fixture
 def checks(monkeypatch):
     """Stand-ins for the machine: Docker installed but closed, uv there, the trainer missing its key."""
-    monkeypatch.setattr("opentrain.harbor.docker_problem", lambda: "Docker is installed but not running")
+    monkeypatch.setattr("opentrain.evals.harbor.docker_problem", lambda: "Docker is installed but not running")
     monkeypatch.setattr(readiness.shutil, "which", lambda name: f"/usr/bin/{name}")
     monkeypatch.setattr(readiness, "_trainer", lambda name, state: readiness._need(
         name, "you" if readiness.YOU.search("set TINKER_API_KEY (create a key)") else "later", "set TINKER_API_KEY (create a key)"))
@@ -50,7 +49,7 @@ def test_a_missing_key_is_the_persons(tmp_path, checks):
 
 def test_each_need_is_checked_once(tmp_path, monkeypatch, checks):
     calls = []
-    monkeypatch.setattr("opentrain.harbor.docker_problem", lambda: calls.append(1))
+    monkeypatch.setattr("opentrain.evals.harbor.docker_problem", lambda: calls.append(1))
     readiness.assess(_project(tmp_path), [{"id": f"s{i}", "kind": "command", "needs": ["docker"]} for i in range(3)])
     assert len(calls) == 1
 

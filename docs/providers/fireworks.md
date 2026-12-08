@@ -1,7 +1,7 @@
 # Fireworks
 
 OpenTrain trains LoRA adapters through Fireworks' serverless Training API. It is a client-driven loop
-like Tinker's, billed per token. Code: `src/opentrain/backends/fireworks.py`, `fireworks_worker.py`
+like Tinker's, billed per token. Code: `src/opentrain/recipes/backends/fireworks.py`, `fireworks_worker.py`
 and `fireworks_sampler.py`.
 
 ## Auth

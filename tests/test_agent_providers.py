@@ -2,9 +2,9 @@
 
 from __future__ import annotations
 
-from opentrain.core import providers
-from opentrain.core.llm import Model
-from opentrain.core.providers import agents
+from opentrain.kernel import engines as providers
+from opentrain.kernel.engines import agents
+from opentrain.kernel.llm import Model
 
 CATALOG = {"models": [
     {"slug": "gpt-a", "display_name": "GPT-A", "context_window": 500000, "visibility": "list"},
@@ -78,7 +78,7 @@ claude-opus-5-thinking-high - Claude Opus 5 1M Thinking
 
 
 def test_cursor_models_are_read_from_the_cli_listing():
-    from opentrain.core.providers import cursor
+    from opentrain.kernel.engines import cursor
 
     got = cursor.parse_models(CURSOR_MODELS)
     assert [m.id for m in got] == ["auto", "gpt-5.2", "claude-opus-5-thinking-high"]
@@ -97,10 +97,10 @@ def test_cursor_runs_in_a_private_workspace_inside_the_sandbox_and_never_asks(tm
     import json
     from types import SimpleNamespace
 
-    from opentrain.core.providers import cursor
+    from opentrain.kernel.engines import cursor
 
     monkeypatch.setattr(cursor, "cursor_path", lambda: "/bin/cursor-agent")
-    monkeypatch.setattr("opentrain.core.sandbox.kind", lambda: "seatbelt")
+    monkeypatch.setattr("opentrain.kernel.sandbox.kind", lambda: "seatbelt")
     r = _cursor_runner(tmp_path)
     argv = cursor.CursorProvider("default").argv(r, "ses_1", SimpleNamespace(name="train"), "hi", None)
     assert argv[:2] == ["sandbox-exec", "-p"]
@@ -116,17 +116,17 @@ def test_cursor_runs_in_a_private_workspace_inside_the_sandbox_and_never_asks(tm
 def test_cursor_resumes_the_chat_and_passes_the_model(tmp_path, monkeypatch):
     from types import SimpleNamespace
 
-    from opentrain.core.providers import cursor
+    from opentrain.kernel.engines import cursor
 
     monkeypatch.setattr(cursor, "cursor_path", lambda: "/bin/cursor-agent")
-    monkeypatch.setattr("opentrain.core.sandbox.kind", lambda: "none")
+    monkeypatch.setattr("opentrain.kernel.sandbox.kind", lambda: "none")
     argv = cursor.CursorProvider("gpt-5.2").argv(_cursor_runner(tmp_path), "ses_1", SimpleNamespace(name="t"), "-go", "c9")
     assert argv[argv.index("--resume") + 1] == "c9" and argv[argv.index("--model") + 1] == "gpt-5.2"
     assert argv[-1] == " -go"
 
 
 def test_cursor_sign_in_uses_the_api_key_or_asks_the_cli(monkeypatch):
-    from opentrain.core.providers import cursor
+    from opentrain.kernel.engines import cursor
 
     monkeypatch.setenv("CURSOR_API_KEY", "k")
     assert cursor.signed_in() == "api key"

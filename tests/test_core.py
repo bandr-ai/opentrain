@@ -4,11 +4,12 @@ import json
 
 import pytest
 
-from opentrain import gate, trainfile
-from opentrain.budget import BudgetExceeded, Ledger
-from opentrain.record import RunRecord
-from opentrain.registry import Registry
-from opentrain.tasks import Controls, HeldoutStore, Store, Task, TaskRejected, split_store, task_toml
+from opentrain.data.tasks import Controls, HeldoutStore, Store, Task, TaskRejected, split_store, task_toml
+from opentrain.evals import gate
+from opentrain.evals.registry import Registry
+from opentrain.kernel import trainfile
+from opentrain.kernel.budget import BudgetExceeded, Ledger
+from opentrain.kernel.record import RunRecord
 
 PLAN_TRAINFILE = """\
 # Trainfile
@@ -57,7 +58,7 @@ def test_run_record_is_append_only_and_chained(tmp_path):
     run.add("gate", promote=False, why="regressed")
     run.add("closed")
     assert run.verify() and run.spent() == 1.25
-    from opentrain.record import RecordError
+    from opentrain.kernel.record import RecordError
 
     with pytest.raises(RecordError, match="closed"):
         run.add("note", text="after close")
@@ -199,7 +200,7 @@ def test_verify_reference_passes_and_noop_fails(tmp_path, repo):
 
     from conftest import T0, git
 
-    from opentrain import workspace
+    from opentrain.data import workspace
 
     base = git(repo, "rev-parse", "HEAD")
     (repo / "app.py").write_text("def f():\n    return 2\n")

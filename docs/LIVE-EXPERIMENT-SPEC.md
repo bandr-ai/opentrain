@@ -15,9 +15,9 @@ The first visible plan belongs in Live because that is where the user first eval
 - `web/src/pages/ChatView.tsx` defines the existing four fixed tabs and dynamically generated artifact tabs. Live is already the default panel.
 - `web/src/pages/Live.tsx` currently renders usage, a loop rail, recent agent actions, the full PlanView, recipe information, decisions, job cards, and scores. Live updates, but its hierarchy competes with the current experiment.
 - `web/src/pages/Plan.tsx` has an approval flow with optional dropped steps. Preserve these capabilities.
-- `src/opentrain/core/plan.py::show` derives step state from job execution state. Execution success is not itself evidence of experiment success.
-- `src/opentrain/harbor.py::run` currently calls `subprocess.run(capture_output=True, ...)`, then reads trials after the process returns. Intermediate stdout/stderr are not forwarded to the OpenTrain job log. A Full log link cannot display events that were never collected.
-- `src/opentrain/sample.py` saves Harbor attempts after that call returns. The other sampling path emits per-completed-attempt text, so different execution paths have different visibility.
+- `src/opentrain/kernel/plan.py::show` derives step state from job execution state. Execution success is not itself evidence of experiment success.
+- `src/opentrain/evals/harbor.py::run` currently calls `subprocess.run(capture_output=True, ...)`, then reads trials after the process returns. Intermediate stdout/stderr are not forwarded to the OpenTrain job log. A Full log link cannot display events that were never collected.
+- `src/opentrain/evals/sample.py` saves Harbor attempts after that call returns. The other sampling path emits per-completed-attempt text, so different execution paths have different visibility.
 - `web/src/pages/LoopLive.tsx` infers phases from log regular expressions. The launch announcement containing `attempts (` matches the work phase before individual trial activity is known.
 - `ChatRuns.tsx` emphasizes configuration and time; `Jobs.tsx` renders arbitrary result JSON; `ChatMetrics.tsx` primarily refreshes aggregates on terminal job events or a timer.
 
