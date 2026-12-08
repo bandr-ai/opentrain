@@ -229,6 +229,7 @@ def test_inventory_lists_only_opentrain_and_prices_it(monkeypatch, tmp_path):
 
 
 def test_reconcile_stops_a_training_gpu_whose_job_is_over_and_never_a_server(monkeypatch, tmp_path):
+    monkeypatch.setattr(gpus, "modal_gone", lambda app_id, timeout=30.0: True)  # Modal confirms the stop
     store = JobStore(tmp_path)
     data = tmp_path / "d.jsonl"
     data.write_text("{}\n")
@@ -270,6 +271,7 @@ def test_reconcile_forgets_what_the_provider_no_longer_has(monkeypatch):
 
 
 def test_the_command_stops_everything_listed(monkeypatch, capsys):
+    monkeypatch.setattr(gpus, "modal_gone", lambda app_id, timeout=30.0: True)  # Modal confirms the stop
     monkeypatch.setattr(gpus, "_modal_apps", lambda: [{**APPS[1], "tasks": "1"}])
     monkeypatch.setattr(gpus, "_runpod_pods", lambda: [{"id": "pod1", "name": "opentrain-x", "status": "RUNNING", "cost": 1.0}])
     monkeypatch.setattr(gpus, "_processes", lambda: [])
@@ -347,3 +349,46 @@ def test_a_job_that_used_a_server_says_it_is_still_up(tmp_path):
 def test_the_registry_file_is_json(tmp_path):
     gpus.remember("runpod", "serving", "p", base="b")
     assert json.loads(open(os.environ["OPENTRAIN_GPUS_FILE"]).read())["p"]["base"] == "b"
+
+
+# ---------------------------------------------------------------- stopping a Modal app is checked, and sticks
+
+
+def test_a_modal_app_still_listed_after_stop_is_not_reported_stopped(monkeypatch):
+    monkeypatch.setattr(gpus, "modal_stop", lambda a, **k: (True, f"Modal app {a} stopped"))
+    monkeypatch.setattr(gpus, "modal_gone", lambda app_id, timeout=30.0: False)
+    item = gpus.Running("modal", "training", "ap-1", "opentrain-train-x", "running")
+    ok, msg = gpus.stop(item)
+    assert not ok and "still listed as running" in msg
+
+
+def test_modal_gone_reads_the_app_state(monkeypatch):
+    listings = iter([[{"app_id": "ap-1", "description": "x", "state": "deployed"}],
+                     [{"app_id": "ap-1", "description": "x", "state": "stopped"}]])
+    monkeypatch.setattr(gpus, "_modal_apps", lambda: next(listings))
+    monkeypatch.setattr(gpus.time, "sleep", lambda s: None)
+    assert gpus.modal_gone("ap-1") is True
+    monkeypatch.setattr(gpus, "_modal_apps", lambda: None)
+    assert gpus.modal_gone("ap-1") is None  # could not ask: never claimed either way
+
+
+def test_a_stopped_serving_app_is_never_redeployed_until_asked(monkeypatch, tmp_path):
+    import json
+
+    from opentrain.backends import modal_backend as mb
+
+    state = tmp_path / "modal.json"
+    state.write_text(json.dumps({"Qwen/Q": {"url": "https://ws--opentrain-serve-qwen-q.modal.run", "adapters": {}}}))
+    monkeypatch.setenv("OPENTRAIN_MODAL_STATE", str(state))
+    monkeypatch.setattr(mb, "serving_key", lambda: "k")
+    monkeypatch.setattr(gpus, "modal_stop", lambda a, **k: (True, f"Modal app {a} stopped"))
+    monkeypatch.setattr(gpus, "modal_gone", lambda app_id, timeout=30.0: True)
+    deployed = []
+    monkeypatch.setattr(mb, "deploy", lambda base, adapters=None: deployed.append(base) or "https://new--x.modal.run")
+    ok, _ = gpus.stop(gpus.Running("modal", "serving", "ap-s", "opentrain-serve-qwen-q", "running"), how="test")
+    assert ok and json.loads(state.read_text())["Qwen/Q"]["stopped"]
+    with pytest.raises(mb.ServerStopped, match="serving_start"):
+        mb.endpoint("Qwen/Q")  # a job that needs it fails, it does not bring it back
+    assert deployed == []
+    assert mb.serving_start("Qwen/Q").base_url == "https://new--x.modal.run/v1"  # only on request
+    assert deployed == ["Qwen/Q"] and "stopped" not in json.loads(state.read_text())["Qwen/Q"]

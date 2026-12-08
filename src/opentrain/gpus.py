@@ -171,9 +171,36 @@ def kill_group(pid: int, *, grace: float = 10.0) -> tuple[bool, str]:
     return (not pid_alive(pid)), f"process {pid} {'stopped' if not pid_alive(pid) else 'did not stop'}"
 
 
-def stop(item: Running) -> tuple[bool, str]:
+def modal_gone(app_id: str, timeout: float = 30.0) -> bool | None:
+    """True once Modal lists the app as stopped (or no longer lists it); False if it is still up after
+    ``timeout``; None when Modal could not be asked. Stopping one container is not this: the app stays
+    deployed and Modal starts another."""
+    deadline = time.time() + timeout
+    while True:
+        apps = _modal_apps()
+        if apps is None:
+            return None
+        app = next((a for a in apps if a.get("app_id") == app_id or a.get("description") == app_id), None)
+        if app is None or app.get("state") in ("stopped", "stopping"):
+            return True
+        if time.time() >= deadline:
+            return False
+        time.sleep(3)
+
+
+def stop(item: Running, *, how: str = "stopped on request") -> tuple[bool, str]:
     if item.provider == "modal":
         ok, msg = modal_stop(item.id)
+        if ok:
+            gone = modal_gone(item.id)
+            if gone is False:
+                ok, msg = False, f"asked Modal to stop app {item.id}, but it is still listed as running"
+            elif gone is None:
+                msg += " (Modal could not be asked to confirm)"
+        if ok and item.kind == "serving":
+            from .backends.modal_backend import serving_stopped
+
+            serving_stopped(item.name, how)  # no job deploys it again unless the person asks
     elif item.provider == "runpod":
         ok, msg = runpod_terminate(item.id)
     elif item.id.startswith("pid:"):
@@ -438,7 +465,7 @@ def cmd(args: Any) -> int:
     for it in targets:
         if it.kind == "worker":
             continue  # its machine is listed on its own line and stopped there
-        ok, msg = stop(it)
+        ok, msg = stop(it, how="stopped with `opentrain gpus --stop`")
         failed += not ok
         print(("  ok    " if ok else "  FAILED ") + msg)
     if failed:

@@ -494,6 +494,47 @@ def _deployments() -> dict[str, Any]:
         return {}
 
 
+def _save_deployments(d: dict[str, Any]) -> None:
+    path = _deployments_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(d, indent=1))
+
+
+class ServerStopped(ModalError):
+    """The serving app for a base was stopped (by the person, or on their behalf) or is gone from the Modal
+    account. Nothing redeploys it on its own: a server someone stopped must not come back billing."""
+
+
+def serving_stopped(app_name: str, how: str) -> str | None:
+    """Record that the serving app ``app_name`` was stopped on purpose, so no job redeploys it unasked.
+    Returns its base model (None when the app is not one OpenTrain deployed here)."""
+    with _lock:
+        d = _deployments()
+        base = next((b for b in d if f"opentrain-serve-{_slug(b)}" == app_name), None)
+        if base is None:
+            return None
+        d[base] = {"stopped": time.time(), "stopped_how": how}
+        _live.pop(base, None)
+        _ready_drop(base)
+        _save_deployments(d)
+        return base
+
+
+def serving_start(base: str) -> Endpoint:
+    """Deploy the serving app for ``base`` again after it was stopped (it bills while a container is up)."""
+    with _lock:
+        d = _deployments()
+        if d.pop(base, None) is not None:
+            _save_deployments(d)
+        _live.pop(base, None)
+    return endpoint(base)
+
+
+def _ready_drop(base: str) -> None:
+    for key in [k for k in _ready if f"opentrain-serve-{_slug(base)}" in k[0]]:
+        _ready.pop(key, None)
+
+
 def serving_key() -> str:
     """The key every OpenTrain endpoint on Modal requires; generated once, kept in the auth store."""
     from ..core import credentials
@@ -563,13 +604,19 @@ def endpoint(base: str, adapter: str | None = None, rank: int = 32) -> Endpoint:
     with _lock:
         d = _deployments()
         cur = d.get(base) or {}
+        if cur.get("stopped"):
+            when = time.strftime("%H:%M", time.localtime(cur["stopped"]))
+            raise ServerStopped(
+                f"the {base} server on Modal was stopped at {when} ({cur.get('stopped_how') or 'on request'}). "
+                "Nothing deploys it again on its own, so it cannot start billing behind the person's back. To use "
+                "it, ask the person first, then call serving_start (it bills while a container is up).")
         if cur.get("url") and _live_url(base) not in (cur["url"], "unknown"):
-            # the remembered server is gone from the Modal account in use (stopped, or another workspace
-            # or profile since): deploy it here instead of calling an address that no longer answers
-            from ..progress import say
-
-            say(f"the {base} server is not deployed in this Modal account; deploying it")
-            cur = {}
+            # the remembered server is gone from the Modal account in use: someone stopped it (the dashboard,
+            # `modal app stop`), or the account changed. Either way, never bring it back silently.
+            raise ServerStopped(
+                f"the {base} server is no longer deployed in this Modal account (stopped from the Modal dashboard "
+                "or CLI, or another Modal account is in use now). Nothing deploys it again on its own. To use it, "
+                "ask the person first, then call serving_start (it bills while a container is up).")
         want = dict(cur.get("adapters") or {})
         if adapter:
             want[adapter] = rank
@@ -577,9 +624,7 @@ def endpoint(base: str, adapter: str | None = None, rank: int = 32) -> Endpoint:
             url = deploy(base, want)
             _live[base] = (time.time(), url)
             d[base] = {"url": url, "adapters": want, "gpu": serve_gpu(base), "deployed": time.time()}
-            path = _deployments_path()
-            path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_text(json.dumps(d, indent=1))
+            _save_deployments(d)
             cur = d[base]
     from ..models import request_extra
     from ..progress import note_server
@@ -607,6 +652,33 @@ def answering(base: str):
 
 
 _ready: dict[tuple[str, str], float] = {}
+_waiters: dict[str, int] = {}  # jobs in this process waiting for each base's server to come up
+
+
+def _stop_after_cancel(base: str, say) -> None:
+    """A job was cancelled while its server was still starting. Asking again would only keep a container
+    starting, and Modal may still be holding the request that woke it, so stop the app unless something
+    else in this process is waiting for it or getting answers from it. Its record is dropped (not marked
+    stopped): OpenTrain stopped it, so the next approved job may deploy it again."""
+    with _lock:
+        shared = _waiters.get(base, 0) > 1 or _inflight["n"] > 0
+    if shared:
+        say(f"cancelled while waiting for the {base} server; other work here still uses it, so it is left to scale "
+            "to zero on its own")
+        return
+    from ..gpus import modal_stop
+
+    ok, msg = modal_stop(f"opentrain-serve-{_slug(base)}")
+    if ok:
+        with _lock:
+            d = _deployments()
+            if d.pop(base, None) is not None:
+                _save_deployments(d)
+            _live.pop(base, None)
+            _ready_drop(base)
+    say(f"cancelled while the {base} server was starting: {msg}" if ok else
+        f"cancelled while the {base} server was starting, and stopping it failed ({msg}); `opentrain gpus --stop` "
+        "stops it")
 
 
 STARTUP_CRASH = ("failed during startup", "Runner failed with exception")
@@ -686,21 +758,29 @@ def wait_ready(ep: Endpoint, timeout: float = 1500) -> None:
     t_end = start + timeout
     base = next((b for b, d in _deployments().items() if ep.base_url.startswith(d.get("url") or "\0")), None)
     log = ServerLog(f"opentrain-serve-{_slug(base)}", say).start() if base else None
+    if base:
+        with _lock:
+            _waiters[base] = _waiters.get(base, 0) + 1
     try:
-        return _wait(ep, t_end, start, say, urllib.request, log)
+        return _wait(ep, t_end, start, say, urllib.request, log, base=base)
     finally:
         if log:
             log.stop()
+        if base:
+            with _lock:
+                _waiters[base] = max(0, _waiters.get(base, 1) - 1)
 
 
-def _wait(ep: Endpoint, t_end: float, start: float, say, urllib_request, log: ServerLog | None = None) -> None:
+def _wait(ep: Endpoint, t_end: float, start: float, say, urllib_request, log: ServerLog | None = None, *,
+          base: str | None = None) -> None:
     from ..progress import cancelled, check
 
     last, said = "", 0.0
     while time.time() < t_end:
         if cancelled():  # stop asking: every request keeps the GPU starting or awake
-            say(f"cancelled while waiting for the model ({int(time.time() - start)}s); the server scales to zero "
-                "on its own after a few idle minutes")
+            say(f"cancelled while waiting for the model ({int(time.time() - start)}s)")
+            if base:
+                _stop_after_cancel(base, say)
             check()
         if log and log.crash:  # asking again only starts another container that runs the same code
             raise ModalError(f"{ep.base_url}: the server's last lines:\n{log.evidence()}\n"

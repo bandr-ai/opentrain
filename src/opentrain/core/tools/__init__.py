@@ -12,6 +12,8 @@ CORE = frozenset({
     "shell", "read", "write", "edit", "glob", "grep", "todo", "question", "key_request", "propose", "skill",
     "subagent", "webfetch", "status", "init", "goal_set", "plan_set", "plan_show", "jobs", "job_status",
     "job_wait", "job_logs", "job_stop", "artifact_make", "artifacts", "artifact_show",
+    # what is running on a GPU and stopping it, and restarting the server: needed in any chat, skill or not
+    "gpus", "gpu_stop", "serving_start", "server_restart",
 })
 PACKS: dict[str, frozenset[str]] = {
     # the person's coding agents: traces, tasks from sessions, commits and generated bugs, attempts with pi
@@ -67,10 +69,11 @@ def pack_of(tool: str) -> str | None:
 
 
 def register_all(project: Any) -> None:
-    from . import artifacts, coding, data, general, research, train
+    from . import artifacts, coding, data, general, ops, research, train
 
     reg = project.services["tools"]
     reg.add(*general.tools())
+    reg.add(*ops.tools())
     reg.add(*data.tools())
     reg.add(*train.tools())
     reg.add(*coding.tools())

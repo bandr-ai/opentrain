@@ -304,7 +304,11 @@ class Runner:
                     self._deliver(items)
                 await self._turn(sid)
         except asyncio.CancelledError:
-            self._close_turn(sid, "interrupted", "interrupted by the user")
+            hub = self.project.services.get("hub")
+            stopping = getattr(hub, "stop_event", None)
+            self._close_turn(sid, "interrupted", ("interrupted: the server restarted" if getattr(hub, "restart_requested", "")
+                                                  else "interrupted: the server stopped") if (stopping and stopping.is_set())
+                             else "interrupted by the user")
         except BudgetStop as exc:
             self._close_turn(sid, "error", str(exc))
             for it in self._pending(sid):
