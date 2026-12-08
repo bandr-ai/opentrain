@@ -143,3 +143,25 @@ def test_a_remembered_folder_that_is_gone_falls_back_instead_of_failing(live, tm
     with pytest.raises(urllib.error.HTTPError) as e:
         urllib.request.urlopen(named)
     assert e.value.code == 404
+
+
+def test_systemd_env_values_are_taken_literally():
+    from opentrain.server.service import _systemd_quote
+
+    assert _systemd_quote('a\\b"c`d$e%f') == 'a\\\\b\\"c\\`d\\$e%f'
+
+
+def test_detached_start_falls_back_to_a_child_when_the_service_manager_declines(tmp_path, monkeypatch):
+    import subprocess
+    import sys
+
+    from opentrain.server import service
+
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path))
+    monkeypatch.setattr(service, "_start_with_launchd", lambda argv, log: False)
+    monkeypatch.setattr(service, "_start_with_systemd", lambda argv, log: False)
+    started = []
+    monkeypatch.setattr(subprocess, "Popen", lambda argv, **kw: started.append((argv, kw)))
+    service.start_detached(lock_wait=5)
+    assert started and started[0][0][-3:] == ["--service", "--lock-wait", "5"]
+    assert started[0][1]["start_new_session"] is True

@@ -149,6 +149,8 @@ def start_detached(lock_wait: float = 90.0) -> None:
     argv = [sys.executable, "-m", "opentrain.server", "--service", "--lock-wait", str(lock_wait)]
     if sys.platform == "darwin" and _start_with_launchd(argv, log):
         return
+    if sys.platform.startswith("linux") and _start_with_systemd(argv, log):
+        return
     with open(log, "ab") as out:
         subprocess.Popen(argv, stdout=out, stderr=out, stdin=subprocess.DEVNULL, start_new_session=True,
                          cwd=str(Path.home()))
@@ -183,6 +185,57 @@ def _start_with_launchd(argv: list[str], log: Path) -> bool:
         return False
     finally:
         plist.unlink(missing_ok=True)  # launchd has read it
+
+
+def _start_with_systemd(argv: list[str], log: Path) -> bool:
+    """Linux's launchd: a transient ``systemd --user`` service, outside the caller's process tree.
+
+    Used only where the user's systemd outlives the login: with lingering on, or in a desktop session.
+    Without lingering, an SSH logout stops the user's systemd and every service in it, where a plain
+    detached child would have lived on, so there the caller starts the server itself.
+    False when systemd could not take it (no systemd, no user bus, a container).
+    """
+    import shutil
+
+    if not shutil.which("systemd-run") or not _systemd_user_outlives_login():
+        return False
+    unit = f"opentrain-server-{time.time_ns()}"
+    envfile = state_home() / f"{unit}.env"
+    try:
+        fd = os.open(envfile, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)  # it carries the environment
+        with os.fdopen(fd, "w") as f:
+            for key, value in os.environ.items():
+                if "\n" not in value and key.replace("_", "").isalnum():
+                    f.write(f'{key}="{_systemd_quote(value)}"\n')
+        r = subprocess.run(["systemd-run", "--user", "--quiet", "--collect", f"--unit={unit}",
+                            "--property=Type=exec",  # returns once the server is running: the file is read
+                            "--property=KillMode=process",  # its jobs' processes outlive it, as with launchd
+                            f"--property=EnvironmentFile={envfile}",
+                            f"--property=WorkingDirectory={Path.home()}",
+                            f"--property=StandardOutput=append:{log}", f"--property=StandardError=append:{log}",
+                            *argv], capture_output=True, timeout=30)
+        return r.returncode == 0
+    except (OSError, subprocess.SubprocessError):
+        return False
+    finally:
+        envfile.unlink(missing_ok=True)
+
+
+def _systemd_user_outlives_login() -> bool:
+    if os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY"):
+        return True
+    try:
+        r = subprocess.run(["loginctl", "show-user", str(os.getuid()), "--property=Linger", "--value"],
+                           capture_output=True, text=True, timeout=10)
+    except (OSError, subprocess.SubprocessError):
+        return False
+    return r.returncode == 0 and r.stdout.strip() == "yes"
+
+
+def _systemd_quote(value: str) -> str:
+    """A value for a double-quoted EnvironmentFile entry, taken literally: backslash the four
+    characters systemd treats specially there (backslash, double quote, backtick, dollar)."""
+    return "".join("\\" + c if c in '\\"`$' else c for c in value)
 
 
 def _bootout_finished_jobs(domain: str) -> None:
