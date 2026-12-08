@@ -2,9 +2,9 @@ import time
 
 import pytest
 
-from opentrain.client import ClientError
-from opentrain.core.permission import evaluate, matches
-from opentrain.core.providers.scripted import ScriptedProvider
+from opentrain.app.client import ClientError
+from opentrain.kernel.engines.scripted import ScriptedProvider
+from opentrain.kernel.permission import evaluate, matches
 
 
 @pytest.fixture(autouse=True)
@@ -238,7 +238,7 @@ def test_a_message_while_a_question_waits_is_the_answer(live):
 def test_by_default_nothing_asks_but_sealed_data_stays_closed(live):
     import pathlib
 
-    from opentrain.core.agent import rules_from
+    from opentrain.kernel.agent import rules_from
 
     c, s = _start(live, "p-noask", [[{"tool": "shell", "input": {"command": "echo hi"}}], ["done"]])
     t = _tools(c, s["id"])[0]

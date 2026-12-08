@@ -6,9 +6,9 @@ from pathlib import Path
 
 import pytest
 
-from opentrain import experiments as ex
-from opentrain import harbor
-from opentrain.progress import observing, reporting
+from opentrain.evals import harbor
+from opentrain.kernel import experiments as ex
+from opentrain.kernel.progress import observing, reporting
 
 
 def ev(kind, task="t1", ident="trial1", **extra):
@@ -114,7 +114,7 @@ def test_sealed_process_diagnostics_never_reach_the_job_log(tmp_path, monkeypatc
 
 
 def test_cancellation_stops_the_streaming_process(tmp_path, monkeypatch):
-    from opentrain.progress import Cancelled
+    from opentrain.kernel.progress import Cancelled
 
     monkeypatch.setattr(harbor, "_stream_command", lambda _: [sys.executable, "-c", "import time; time.sleep(30)"])
     with reporting(None, lambda: True), pytest.raises(Cancelled):
@@ -124,8 +124,8 @@ def test_cancellation_stops_the_streaming_process(tmp_path, monkeypatch):
 def test_live_job_api_exposes_partial_evidence_and_canonical_artifacts(live):
     import threading
 
-    from opentrain.core import plan
-    from opentrain.progress import event
+    from opentrain.kernel import plan
+    from opentrain.kernel.progress import event
 
     client = live.client(live.proj)
     sid = client.post("/api/session", {"title": "Live evidence"})["id"]
@@ -173,9 +173,9 @@ def test_live_job_api_exposes_partial_evidence_and_canonical_artifacts(live):
 def test_metrics_do_not_count_ungraded_attempts_as_model_failures(tmp_path):
     from types import SimpleNamespace
 
-    from opentrain.plugs import Attempt
-    from opentrain.sample import save_attempt
-    from opentrain.views import metrics
+    from opentrain.app.views import metrics
+    from opentrain.evals.sample import save_attempt
+    from opentrain.kernel.plugs import Attempt
 
     save_attempt(tmp_path, Attempt("t", "model", True, 1), 0)
     save_attempt(tmp_path, Attempt("t", "model", None, 1, end_reason="model_error"), 1)
@@ -194,7 +194,7 @@ def test_unsigned_diagnostic_cannot_forge_a_pass(tmp_path, monkeypatch):
 
 
 def test_cancellation_preserves_finalized_trials_even_if_end_event_was_not_read(tmp_path, monkeypatch):
-    from opentrain.progress import Cancelled
+    from opentrain.kernel.progress import Cancelled
 
     monkeypatch.setattr(harbor.shutil, "which", lambda _: "/usr/bin/tool")
     monkeypatch.setattr(harbor, "materialize", lambda folder, root: root / folder.name)

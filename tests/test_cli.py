@@ -4,8 +4,8 @@ import sys
 import urllib.request
 from http.cookiejar import CookieJar
 
-from opentrain.core.providers.scripted import ScriptedProvider
-from opentrain.state import state_dir
+from opentrain.kernel.engines.scripted import ScriptedProvider
+from opentrain.kernel.state import state_dir
 
 
 def _run(live, *args, input_text=None):
@@ -79,8 +79,8 @@ def test_run_follows_a_job_to_the_end(live):
 
 
 def test_hack_hour_writes_a_ready_trainfile_once(tmp_path):
-    from opentrain import trainfile
-    from opentrain.commands.top import HACK_TRAINFILE, hack_checks
+    from opentrain.app.commands.top import HACK_TRAINFILE, hack_checks
+    from opentrain.kernel import trainfile
 
     t = trainfile.parse(HACK_TRAINFILE)
     assert t.trainer == "tinker" and t.base_model == "Qwen/Qwen3.5-4B" and t.budget.describe() == "$30 a day"

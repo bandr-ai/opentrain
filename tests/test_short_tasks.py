@@ -8,11 +8,11 @@ from pathlib import Path
 
 from conftest import T0, git
 
-from opentrain.history import candidates, main_repos, mine_history
-from opentrain.plugs import Attempt
-from opentrain.sample import shortest_per_model
-from opentrain.tasks import HeldoutStore, Store, Task, split_store, task_toml
-from opentrain.workspace import checkout
+from opentrain.data.history import candidates, main_repos, mine_history
+from opentrain.data.tasks import HeldoutStore, Store, Task, split_store, task_toml
+from opentrain.data.workspace import checkout
+from opentrain.evals.sample import shortest_per_model
+from opentrain.kernel.plugs import Attempt
 
 
 def _commit(repo: Path, files: dict[str, str], msg: str, hours: int = 0) -> str:
@@ -61,7 +61,7 @@ def _task(state: Path, store: Store, tid: str, repo: str, day: int, judged: bool
              test_command="opentrain-judge" if judged else "pytest", created_at=f"2026-11-{day:02d}T00:00:00+00:00")
     (folder / "task.toml").write_text(task_toml(t))
     (folder / "instruction.md").write_text("do it")
-    from opentrain.tasks import Controls
+    from opentrain.data.tasks import Controls
 
     store.add(folder, Controls(reference=True, noop=False))
 
@@ -81,7 +81,7 @@ def test_split_seals_newest_of_each_repo_and_never_a_judged_task(tmp_path):
 
 
 def test_inferred_command_uses_the_project_folder_and_its_venv(repo):
-    from opentrain.mine import infer_command
+    from opentrain.data.mine import infer_command
 
     _commit(repo, {"api/pyproject.toml": "[project]\nname='api'\n", "api/tests/test_x.py": "def test_x():\n    pass\n"},
             "add an api", 1)
@@ -132,7 +132,7 @@ def test_keep_what_passes_keeps_each_models_shortest_pass():
 
 
 def test_uv_projects_run_pytest_with_the_extra_that_holds_it(repo):
-    from opentrain.mine import infer_command
+    from opentrain.data.mine import infer_command
 
     _commit(repo, {"pyproject.toml": "[project]\nname='w'\n[project.optional-dependencies]\ndev = ['pytest>=8']\n",
                    "uv.lock": "version = 1\n"}, "use uv", 1)
@@ -177,7 +177,7 @@ def test_box_keeps_files_marked_export_ignore(repo):
 
 
 def test_two_unrelated_repos_with_the_same_name_get_their_own_split(tmp_path):
-    from opentrain.tasks import repo_identity
+    from opentrain.data.tasks import repo_identity
 
     state = tmp_path / ".opentrain"
     store = Store(state)
@@ -202,7 +202,7 @@ def test_two_unrelated_repos_with_the_same_name_get_their_own_split(tmp_path):
 def test_a_training_run_keeps_its_own_copy_of_the_data(tmp_path):
     import json
 
-    from opentrain.service import _freeze_training_data
+    from opentrain.recipes.service import _freeze_training_data
 
     state = tmp_path / ".opentrain"
     (state / "data").mkdir(parents=True)
@@ -216,7 +216,7 @@ def test_a_training_run_keeps_its_own_copy_of_the_data(tmp_path):
 
 
 def test_a_change_to_two_python_projects_runs_both_test_groups(repo):
-    from opentrain.mine import infer_command
+    from opentrain.data.mine import infer_command
 
     _commit(repo, {"api/pyproject.toml": "[project]\nname='api'\n", "api/tests/test_a.py": "def test_a():\n    pass\n",
                    "web/pyproject.toml": "[project]\nname='web'\n", "web/tests/test_b.py": "def test_b():\n    pass\n"},
@@ -227,7 +227,7 @@ def test_a_change_to_two_python_projects_runs_both_test_groups(repo):
 
 
 def test_box_code_never_sees_credentials(monkeypatch):
-    from opentrain.workspace import box_env
+    from opentrain.data.workspace import box_env
 
     monkeypatch.setenv("OPENAI_API_KEY", "sk-x")
     monkeypatch.setenv("GH_TOKEN", "ghp")
@@ -251,7 +251,7 @@ def _with_venv(repo):
 
 
 def test_rewriting_changes_only_the_instruction_and_keeps_the_original(repo, tmp_path, monkeypatch):
-    import opentrain.history as history
+    import opentrain.data.history as history
 
     _with_venv(repo)
     _commit(repo, {"app.py": "def f():\n    return 2\n",

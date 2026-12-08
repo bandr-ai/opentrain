@@ -3,10 +3,10 @@
 import subprocess
 from datetime import UTC, datetime, timedelta
 
-from opentrain import eval_tracks as hack
-from opentrain.datasets import Datasets
-from opentrain.graders import load_reward
-from opentrain.traces import Step, ToolUse, Trace
+from opentrain.data.datasets import Datasets
+from opentrain.data.traces import Step, ToolUse, Trace
+from opentrain.evals import tracks as hack
+from opentrain.evals.graders import load_reward
 
 
 def _repo(tmp_path):
@@ -63,7 +63,7 @@ def test_rewards_score_what_matters(tmp_path):
 
 
 def test_a_repo_edited_through_the_shell_is_found(tmp_path):
-    from opentrain.traces.sft import work_root
+    from opentrain.recipes.data.traces_sft import work_root
 
     repo = _repo(tmp_path)
     scratch = tmp_path / "scratch"

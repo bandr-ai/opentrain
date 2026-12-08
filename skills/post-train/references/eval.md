@@ -1,7 +1,7 @@
 # Eval: what a sealed score can and cannot say
 
 Read from skill train/post-train before claiming a gain, a loss or a tie. The statistics are the ones
-`run_doctor` computes (src/opentrain/doctor.py: `wilson`, `diff_ci`, `tasks_needed`), so what you
+`run_doctor` computes (src/opentrain/recipes/doctor.py: `wilson`, `diff_ci`, `tasks_needed`), so what you
 say matches what it finds.
 
 ## Sealed split rules
@@ -106,4 +106,4 @@ person should see both numbers.
 
 1. Lu et al., "On-Policy Distillation", Thinking Machines (2025): the personalization experiment.
 2. Wilson (1927) score interval; Newcombe (1998), "Interval estimation for the difference between
-   independent proportions", method 10. Both as implemented in src/opentrain/doctor.py.
+   independent proportions", method 10. Both as implemented in src/opentrain/recipes/doctor.py.

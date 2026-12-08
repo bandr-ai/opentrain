@@ -6,8 +6,8 @@ import json
 
 import pytest
 
-from opentrain.core.tools.coding import import_kaggle
-from opentrain.datasets import DatasetError, kaggle_license, peek_kaggle, search_kaggle
+from opentrain.data.datasets import DatasetError, kaggle_license, peek_kaggle, search_kaggle
+from opentrain.kernel.tools.coding import import_kaggle
 
 
 def _hit(ref, votes=0):

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import pytest
 
-from opentrain import research as R
+from opentrain.recipes import research as R
 
 
 def _src(rows):
@@ -57,8 +57,8 @@ def test_a_paper_is_read_outline_first_then_only_the_sections_asked_for():
 
 
 def test_paper_read_refuses_what_it_cannot_read():
-    from opentrain.core.tool import ToolError
-    from opentrain.core.tools.research import paper_read, research_search
+    from opentrain.kernel.tool import ToolError
+    from opentrain.kernel.tools.research import paper_read, research_search
 
     with pytest.raises(ToolError):
         paper_read(None, "a blog post")
@@ -67,7 +67,7 @@ def test_paper_read_refuses_what_it_cannot_read():
 
 
 def test_a_trained_version_that_does_not_beat_the_base_points_to_research(monkeypatch):
-    from opentrain.core.tools import train
+    from opentrain.kernel.tools import train
     from opentrain.web import api
 
     base = {"t1": {"passed": True}, "t2": {"passed": False}, "t3": {"passed": False}}
@@ -82,7 +82,7 @@ def test_a_trained_version_that_does_not_beat_the_base_points_to_research(monkey
 
 
 def test_a_query_that_repeats_a_sealed_task_is_caught_and_an_endpoint_error_keeps_only_its_head():
-    from opentrain.evaluator import _endpoint_said
+    from opentrain.evals.evaluator import _endpoint_said
 
     sealed = ["Please fix the flaky retry in the payments webhook handler so it stops double charging"]
     assert R.leaks(["fix the flaky retry in the payments webhook handler"], sealed)

@@ -5,7 +5,7 @@ from __future__ import annotations
 
 import random
 
-from opentrain.backends import gpu_train
+from opentrain.recipes.backends import gpu_train
 
 
 def test_lora_targets_attention_or_everything():
@@ -94,8 +94,8 @@ def test_length_penalty_never_makes_a_correct_answer_score_below_zero():
 def test_fireworks_refuses_settings_its_loop_does_not_apply():
     import pytest
 
-    from opentrain.backends.fireworks import FireworksBackend
-    from opentrain.plugs import TrainSpec
+    from opentrain.kernel.plugs import TrainSpec
+    from opentrain.recipes.backends.fireworks import FireworksBackend
 
     with pytest.raises(ValueError, match="thinking"):
         FireworksBackend._check(
@@ -103,9 +103,9 @@ def test_fireworks_refuses_settings_its_loop_does_not_apply():
 
 
 def test_evals_answer_with_the_datasets_recorded_settings(tmp_path, monkeypatch):
-    from opentrain import evals
-    from opentrain.core.complete import Completion
-    from opentrain.datasets import Datasets
+    from opentrain.data.datasets import Datasets
+    from opentrain.evals import datasets as evals
+    from opentrain.kernel.complete import Completion
 
     seen = []
 

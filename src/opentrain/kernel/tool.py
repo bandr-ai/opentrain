@@ -1,0 +1,230 @@
+"""Tools: what the engine's model can call, and how a call is run.
+
+A tool is a name, a description, a JSON schema and an ``execute`` function (sync functions run in
+a worker thread). ``permission`` maps an input to the (action, resource) pairs the call needs; the
+permission service decides allow / ask / deny for each before ``execute`` runs. Outputs are
+clipped, head and tail kept, so one noisy command cannot flood the context.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import inspect
+import json
+from collections.abc import Callable
+from dataclasses import dataclass, field
+from typing import TYPE_CHECKING, Any
+
+if TYPE_CHECKING:
+    from opentrain.kernel.project import Project
+
+MAX_OUTPUT = 30_000
+
+
+class ToolError(Exception):
+    """A refusal or failure the model should read and adapt to."""
+
+
+@dataclass
+class ToolResult:
+    output: str
+    title: str | None = None
+    metadata: dict[str, Any] = field(default_factory=dict)
+
+
+@dataclass
+class ToolContext:
+    project: Project
+    session_id: str
+    message_id: str
+    call_id: str
+    agent: Any  # agent.Agent
+    part_id: str = ""
+    abort: asyncio.Event = field(default_factory=asyncio.Event)
+    loop: asyncio.AbstractEventLoop | None = None
+
+    def progress(self, **metadata: Any) -> None:
+        """Update this call's live metadata (shown by clients while it runs)."""
+        if self.part_id:
+            self.project.store.update("part", self.part_id, {"tool": {"metadata": metadata}})
+
+    async def ask(self, action: str, resources: list[str], *, metadata: dict | None = None,
+                  always: list[str] | None = None) -> None:
+        """Check permission; raises PermissionRejected. Pauses for the user when the answer is ask."""
+        perms = self.project.services.get("permissions")
+        if perms is not None:
+            await perms.assert_allowed(self, action, resources, metadata=metadata or {}, always=always)
+
+Execute = Callable[..., Any]
+
+
+@dataclass
+class Tool:
+    name: str
+    description: str
+    schema: dict[str, Any]
+    execute: Execute  # (ctx, **input) -> ToolResult | str | dict
+    permission: Callable[[dict[str, Any]], list[tuple[str, str]]] | None = None
+    title: Callable[[dict[str, Any]], str] | None = None
+    group: str = "general"  # "general" | "train" | "mcp"
+
+    def spec(self) -> dict[str, Any]:
+        return {"name": self.name, "description": self.description, "schema": self.schema, "group": self.group}
+
+
+def schema(props: dict[str, Any] | None = None, required: list[str] | None = None) -> dict[str, Any]:
+    return {"type": "object", "properties": props or {}, "required": required or [], "additionalProperties": False}
+
+
+def clip(text: str, limit: int = MAX_OUTPUT) -> str:
+    if len(text) <= limit:
+        return text
+    head, tail = text[: limit * 2 // 3], text[-limit // 3:]
+    return f"{head}\n\n... [{len(text) - len(head) - len(tail)} characters cut] ...\n\n{tail}"
+
+
+def _normalize(result: Any) -> ToolResult:
+    if isinstance(result, ToolResult):
+        return ToolResult(clip(result.output), result.title, result.metadata)
+    if isinstance(result, str):
+        return ToolResult(clip(result))
+    return ToolResult(clip(json.dumps(result, indent=1, default=str)))
+
+
+def validate(tool: Tool, args: dict[str, Any]) -> dict[str, Any]:
+    """Check a call's arguments against the tool's schema before anything runs: types, allowed values,
+    required and unknown keys, nested objects and lists. A mismatch is a ToolError naming the argument and
+    the shape it needs. Optional arguments sent as null count as left out."""
+    if not isinstance(args, dict):
+        raise ToolError("arguments must be a JSON object")
+    if "_invalid_json" in args:
+        raise ToolError("the arguments were not valid JSON; send them again")
+    args = {k: v for k, v in args.items() if v is not None or k in tool.schema.get("required", [])}
+    props = tool.schema.get("properties", {})
+    missing = [k for k in tool.schema.get("required", []) if k not in args]
+    if missing:
+        raise ToolError(f"missing required argument(s): {', '.join(missing)}")
+    if tool.schema.get("additionalProperties") is False:
+        extra = [k for k in args if k not in props]
+        if extra:
+            raise ToolError(f"unknown argument(s): {', '.join(extra)}; expected {', '.join(props) or 'none'}")
+    for k, v in args.items():
+        if k in props:
+            problem = _mismatch(v, props[k], k)
+            if problem:
+                raise ToolError(problem)
+    return args
+
+
+_TYPES: dict[str, tuple[type, ...]] = {"string": (str,), "boolean": (bool,), "object": (dict,), "array": (list,),
+                                       "number": (int, float), "integer": (int,), "null": (type(None),)}
+
+
+def _shape(schema: dict[str, Any]) -> str:
+    """The shape a schema asks for, in words: "a string", "one of a, b", "a list of objects"."""
+    if schema.get("enum"):
+        return "one of " + ", ".join(json.dumps(e) for e in schema["enum"])
+    t = schema.get("type")
+    if isinstance(t, list):
+        return " or ".join(_shape({**schema, "type": x}) for x in t)
+    if t == "array":
+        inner = schema.get("items")
+        return f"a list of {_shape(inner)[2:]}s" if isinstance(inner, dict) and inner.get("type") else "a list"
+    if t == "object":
+        keys = ", ".join(schema.get("properties", {}))
+        return f"an object ({keys})" if keys else "an object"
+    return {"integer": "a whole number", "number": "a number", "string": "a string", "boolean": "true or false",
+            "null": "null"}.get(str(t), "a value of the right kind")
+
+
+def _is(value: Any, t: str) -> bool:
+    if t == "integer":
+        return (isinstance(value, int) and not isinstance(value, bool)) or (
+            isinstance(value, float) and value.is_integer())
+    if t == "number":
+        return isinstance(value, (int, float)) and not isinstance(value, bool)
+    return isinstance(value, _TYPES.get(t, (object,)))
+
+
+def _mismatch(value: Any, schema: Any, where: str) -> str | None:
+    """Why ``value`` does not fit ``schema`` (naming the argument at ``where``), or None. Keywords it does
+    not know (anyOf, patterns, ...) are left to the tool itself."""
+    if not isinstance(schema, dict):
+        return None
+    t = schema.get("type")
+    if t is not None:
+        kinds = t if isinstance(t, list) else [t]
+        if not any(_is(value, k) for k in kinds if isinstance(k, str)):
+            got = "a list" if isinstance(value, list) else "an object" if isinstance(value, dict) else \
+                f"{type(value).__name__} {json.dumps(value, default=str)[:60]}"
+            return f"argument `{where}` must be {_shape(schema)}; got {got}"
+    if "enum" in schema and value not in schema["enum"]:
+        return f"argument `{where}` must be {_shape(schema)}; got {json.dumps(value, default=str)[:60]}"
+    if isinstance(value, dict):
+        props = schema.get("properties", {})
+        missing = [k for k in schema.get("required", []) if k not in value]
+        if missing:
+            return f"argument `{where}` is missing {', '.join(missing)}; it must be {_shape(schema)}"
+        if schema.get("additionalProperties") is False:
+            extra = [k for k in value if k not in props]
+            if extra:
+                return f"argument `{where}` has unknown key(s) {', '.join(extra)}; it must be {_shape(schema)}"
+        for k, v in value.items():
+            if k in props and v is not None:
+                problem = _mismatch(v, props[k], f"{where}.{k}")
+                if problem:
+                    return problem
+    if isinstance(value, list) and isinstance(schema.get("items"), dict):
+        for n, item in enumerate(value):
+            problem = _mismatch(item, schema["items"], f"{where}[{n}]")
+            if problem:
+                return problem
+    return None
+
+
+async def run(tool: Tool, ctx: ToolContext, args: dict[str, Any]) -> ToolResult:
+    args = validate(tool, args)
+    for action, resource in (tool.permission(args) if tool.permission else [(tool.name, "*")]):
+        await ctx.ask(action, [resource], metadata={"tool": tool.name, "input": args})
+    if inspect.iscoroutinefunction(tool.execute):
+        result = await tool.execute(ctx, **args)
+    else:
+        ctx.loop = asyncio.get_running_loop()
+        result = await asyncio.to_thread(tool.execute, ctx, **args)
+    return _normalize(result)
+
+
+class Registry:
+    """The tools available in one project: built-ins, train tools, and MCP servers' tools."""
+
+    def __init__(self) -> None:
+        self.tools: dict[str, Tool] = {}
+
+    def add(self, *tools: Tool) -> None:
+        for t in tools:
+            self.tools[t.name] = t
+
+    def remove(self, name: str) -> None:
+        self.tools.pop(name, None)
+
+    def get(self, name: str) -> Tool:
+        if name not in self.tools:
+            raise ToolError(f"unknown tool {name!r}")
+        return self.tools[name]
+
+    def for_agent(self, agent: Any, perms: Any = None, packs: set[str] | None = None) -> list[Tool]:
+        """Tools this agent may see: any whose whole action is denied to it is hidden. With ``packs`` (the main
+        agent's chat), only the core tools and the loaded packs' tools; tools from MCP servers always show."""
+        from opentrain.kernel.tools import CORE, PACKS, pack_of
+
+        visible = None
+        if packs is not None:
+            visible = set(CORE).union(*(PACKS[p] for p in packs if p in PACKS))
+        out = []
+        for t in self.tools.values():
+            if perms is not None and perms.hidden(agent, t.name):
+                continue
+            if visible is not None and t.name not in visible and pack_of(t.name) not in (None, "other"):
+                continue  # a pack's tool whose skill this chat has not loaded (custom and MCP tools always show)
+            out.append(t)
+        return sorted(out, key=lambda t: (t.group != "general", t.name))

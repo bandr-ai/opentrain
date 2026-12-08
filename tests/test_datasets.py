@@ -7,10 +7,11 @@ import time
 
 import pytest
 
-from opentrain import datasets as dsm
-from opentrain import evals, graders
-from opentrain.core.providers.scripted import ScriptedProvider
-from opentrain.registry import Registry
+from opentrain.data import datasets as dsm
+from opentrain.evals import datasets as evals
+from opentrain.evals import graders
+from opentrain.evals.registry import Registry
+from opentrain.kernel.engines.scripted import ScriptedProvider
 
 
 def test_normalize_shapes():

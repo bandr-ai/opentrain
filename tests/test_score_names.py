@@ -2,10 +2,10 @@
 
 from __future__ import annotations
 
-from opentrain.artifacts import eval_comparison
-from opentrain.evaluator import Evaluator
-from opentrain.gate import Score
-from opentrain.scores import full_name, path
+from opentrain.app.artifacts import eval_comparison
+from opentrain.evals.evaluator import Evaluator
+from opentrain.evals.gate import Score
+from opentrain.evals.scores import full_name, path
 
 
 def test_comparison_reads_the_base_scores_the_evaluator_saved(tmp_path):

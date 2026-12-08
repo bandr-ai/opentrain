@@ -7,9 +7,9 @@ import json
 
 import pytest
 
-from opentrain import research as R
-from opentrain import research_recipes as RR
-from opentrain.core.providers.scripted import ScriptedProvider
+from opentrain.kernel.engines.scripted import ScriptedProvider
+from opentrain.recipes import research as R
+from opentrain.recipes import research_recipes as RR
 
 
 def _row(**over):
@@ -168,7 +168,7 @@ def test_only_the_research_subagent_files_reports_and_the_main_agent_does_not_se
 
 
 def test_the_research_agent_can_only_read():
-    from opentrain.core.agent import Agents
+    from opentrain.kernel.agent import Agents
 
     class P:
         def __init__(self, d):

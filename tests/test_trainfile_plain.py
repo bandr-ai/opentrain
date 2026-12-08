@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from opentrain import trainfile
+from opentrain.kernel import trainfile
 
 OLD = """\
 # Trainfile: what OpenTrain may do on your behalf. The server enforces every line.

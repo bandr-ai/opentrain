@@ -10,8 +10,8 @@ import types
 
 import pytest
 
-from opentrain.backends import JobStore, modal_backend
-from opentrain.plugs import TrainSpec
+from opentrain.kernel.plugs import TrainSpec
+from opentrain.recipes.backends import JobStore, modal_backend
 
 EVENTS = [{"event": "started", "gpu": "NVIDIA L40S", "versions": {}},
           {"event": "step", "step": 1, "total": 3, "loss": 0.5, "seconds": 1},
@@ -77,9 +77,9 @@ def test_a_clean_run_stops_its_app(monkeypatch, tmp_path):
 def test_over_budget_a_job_ends_early_and_keeps_its_adapter(tmp_path, monkeypatch):
     """Out of budget mid-run: first ask the job to stop at its next step (adapter kept); cancel only if
     it runs on well past the limit."""
-    from opentrain import trainfile
-    from opentrain.backends import JobStatus
-    from opentrain.service import RunService
+    from opentrain.kernel import trainfile
+    from opentrain.recipes.backends import JobStatus
+    from opentrain.recipes.service import RunService
 
     state = tmp_path / ".opentrain"
     state.mkdir()
@@ -99,7 +99,7 @@ def test_over_budget_a_job_ends_early_and_keeps_its_adapter(tmp_path, monkeypatc
             calls.append("cancel")
 
     monkeypatch.setattr(srv, "_job_event", lambda jid: {"backend": "modal", "estimate_usd": 1.0, "reservation": "r"})
-    monkeypatch.setattr("opentrain.backends.get_backend", lambda name, st: B())
+    monkeypatch.setattr("opentrain.recipes.backends.get_backend", lambda name, st: B())
     monkeypatch.setattr(srv.ledger, "remaining", lambda run_id=None: 0.1)
     out = srv.t_train_status("j")
     assert calls == ["stop"] and "keeping the adapter" in out["stopping"]
@@ -111,7 +111,7 @@ def test_over_budget_a_job_ends_early_and_keeps_its_adapter(tmp_path, monkeypatc
 
 
 def test_the_trainer_stops_when_asked():
-    from opentrain.backends.gpu_train import _stopper
+    from opentrain.recipes.backends.gpu_train import _stopper
 
     said, flag = [], {"v": False}
     stop = _stopper(lambda: flag["v"], said.append)
@@ -124,9 +124,9 @@ def test_the_trainer_stops_when_asked():
 
 
 def test_the_reason_a_job_was_stopped_reaches_the_agent(tmp_path, monkeypatch):
-    from opentrain import trainfile
-    from opentrain.backends import JobStatus
-    from opentrain.service import RunService
+    from opentrain.kernel import trainfile
+    from opentrain.recipes.backends import JobStatus
+    from opentrain.recipes.service import RunService
 
     state = tmp_path / ".opentrain"
     state.mkdir()
@@ -141,7 +141,7 @@ def test_the_reason_a_job_was_stopped_reaches_the_agent(tmp_path, monkeypatch):
             pass
 
     monkeypatch.setattr(srv, "_job_event", lambda jid: {"backend": "x", "estimate_usd": 1.0, "reservation": "r"})
-    monkeypatch.setattr("opentrain.backends.get_backend", lambda name, s: B())
+    monkeypatch.setattr("opentrain.recipes.backends.get_backend", lambda name, s: B())
     monkeypatch.setattr(srv.ledger, "remaining", lambda run_id=None: 0.0)
     monkeypatch.setattr(srv.ledger, "settle", lambda rid, usd: None)
     assert srv.t_train_status("j")["cancelled"] == "over budget"

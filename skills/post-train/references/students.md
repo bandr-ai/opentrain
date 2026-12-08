@@ -1,6 +1,6 @@
 # Students: which model to train
 
-Read from skill train/post-train. The catalog is src/opentrain/models.py; the `students` tool prints
+Read from skill train/post-train. The catalog is src/opentrain/recipes/models.py; the `students` tool prints
 it live, with which trainers are connected here (`ready_on`). Vendor coding scores are the vendors' own,
 on their own harnesses: they say what is worth trying, not what wins on the person's repos.
 
@@ -18,7 +18,7 @@ on their own harnesses: they say what is worth trying, not what wins on the pers
 | thinkingmachines/Inkling-Small | 276B total, 12B active | tinker | 65,536 | $1.73 | vendor: Verified 80.2% (bash only) |
 | thinkingmachines/Inkling-2-Small | 594B total, 17B active | tinker | 65,536 | $1.50 | Tinker only |
 
-Prices are from TRAIN_USD_PER_MTOK in src/opentrain/backends/tinker.py (as of 2026-11-27); longer
+Prices are from TRAIN_USD_PER_MTOK in src/opentrain/recipes/backends/tinker.py (as of 2026-11-27); longer
 context variants cost more (Qwen3.5-4B at 262K: $1.34; Qwen3.8-27B at 262K: $7.46). Modal and RunPod
 bill GPU time: see `train_estimate`, never a guess.
 
@@ -46,7 +46,7 @@ bill GPU time: see `train_estimate`, never a guess.
   for Qwen3.5+, gemma4, inkling). A model outside the catalog serves through its family's parser, or
   without tool calling; then every attempt edits nothing (`run_doctor`: setup_broken).
 - **Same family for distillation.** On-policy distillation needs the teacher's tokenizer to match.
-  Known pairs are `TEACHERS` in src/opentrain/dataset_recipes.py (Qwen3.5 0.8/2/4B → Qwen3.5-9B).
+  Known pairs are `TEACHERS` in src/opentrain/recipes/defaults.py (Qwen3.5 0.8/2/4B → Qwen3.5-9B).
   Qwen3.5-9B → Qwen3.8-27B is unverified: check the tokenizers match first (starting point, sweep it).
 - **One GPU on Modal.** LoRA there goes up to about 40B (H200); loops that hold a policy, a sampler
   and a teacher on one GPU go up to about 30B combined (`loop_gpu`).
@@ -54,6 +54,6 @@ bill GPU time: see `train_estimate`, never a guess.
 
 ## Sources
 
-- src/opentrain/models.py: each entry's `source` (model cards and vLLM recipes, read 2026-11-27).
+- src/opentrain/recipes/models.py: each entry's `source` (model cards and vLLM recipes, read 2026-11-27).
 - Tinker models and pricing: tinker-docs.thinkingmachines.ai/tinker/models/models_and_pricing/
 - Jain et al., R2E-Gym (2025), arXiv:2504.07164: the data-scaling curve by model size.

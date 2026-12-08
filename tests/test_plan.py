@@ -6,8 +6,8 @@ from types import SimpleNamespace
 
 import pytest
 
-from opentrain.core import plan
-from opentrain.core.store import Store
+from opentrain.kernel import plan
+from opentrain.kernel.store import Store
 
 
 def _project(tmp_path):
@@ -92,7 +92,7 @@ def test_the_plan_routes_list_and_approve(live):
 
 
 def test_a_sampling_job_that_never_reached_the_model_fails():
-    from opentrain.core.tools.train import unreached
+    from opentrain.kernel.tools.train import unreached
 
     with pytest.raises(RuntimeError, match="no attempt reached the model.*1010"):
         unreached({"attempts": 3, "passed": 0, "ended": {"model_error": 3}, "model_errors": ["HTTP 403: error code: 1010"]})
@@ -100,7 +100,7 @@ def test_a_sampling_job_that_never_reached_the_model_fails():
 
 
 def test_plan_artifact_and_approved_revision_follow_execution(tmp_path):
-    from opentrain import artifacts
+    from opentrain.app import artifacts
 
     p = _project(tmp_path)
     first = plan.set_plan(p, "ses_a", "fixture", STEPS, goal="Measure first")

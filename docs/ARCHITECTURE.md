@@ -51,7 +51,7 @@ gate, nothing spends past an approved step and the budget.
 **C. The job (the server).** Anything long or paid is a job: the tool returns at once with its id. The job
 owns its log (cleaned of terminal decoration), its exit status (`pipefail`; a log that ends in a crash is a
 failure even at exit 0), its cost meter and its cap. A failure is matched against the known failures
-(`failures.py`) and the agent gets the cause and the fix with the result.
+(`kernel/failures.py`) and the agent gets the cause and the fix with the result.
 
 ## The target layout
 
@@ -112,8 +112,8 @@ and a file that cannot be read is shown as broken, never skipped in silence.
 
 | PR | What | Status |
 |---|---|---|
-| 1 | Kernel truth: honest job status (pipefail, crash at exit 0), clean logs led by the known fix, FlashInfer and hub kernels off on every GPU image, one reminder at most, a proposal's approval is its step's go-ahead, compaction by tokens on 1M windows, Claude Code cost per turn, cached tokens on API engines, skill front matter read properly and packs that match their playbooks | this PR |
-| 2 | The move: modules into `kernel/ data/ recipes/ evals/ serve/`, small ones merged; no behaviour change | next |
+| 1 | Kernel truth (#88): honest job status (pipefail, crash at exit 0), clean logs led by the known fix, FlashInfer and hub kernels off on every GPU image, one reminder at most, a proposal's approval is its step's go-ahead, compaction by tokens on 1M windows, Claude Code cost per turn, cached tokens on API engines, skill front matter read properly and packs that match their playbooks | open |
+| 2 | The move: every module into `kernel/ data/ recipes/ evals/ serve/ app/` (62 top-level modules and 10 packages become 6 packages beside `server/` and `web/`); no behaviour change | this PR |
 | 3 | The tools: 91 tools into the fixed set above, defined once for engine, MCP and `ot`; the prompt cut to a map; skills rewritten to the verbs | |
 | 4 | One rows store for datasets and coding tasks, one scoring path, batched offline eval, the weights' location on every version | |
 | 5 | Engines: prompt caching on every API engine, a runaway guard, a per-chat engine spend cap | |

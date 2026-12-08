@@ -5,7 +5,7 @@ import urllib.request
 
 import pytest
 
-from opentrain.client import Client, ClientError
+from opentrain.app.client import Client, ClientError
 from opentrain.server import service
 
 

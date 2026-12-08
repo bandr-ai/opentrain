@@ -4,7 +4,7 @@ from __future__ import annotations
 
 
 def main(argv: list[str] | None = None) -> int:
-    from .commands.top import main as top_main
+    from opentrain.app.commands.top import main as top_main
 
     return top_main(argv)
 
