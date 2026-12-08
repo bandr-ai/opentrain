@@ -403,6 +403,8 @@ class Jobs:
                          f"{measured['ungraded']} ungraded. Execution status is not a model pass verdict.")
         if summary:
             lines.append(summary)
+        if j["state"] == "succeeded" and (where := weights_line(self.project.state, j.get("result"), j.get("version"))):
+            lines.append(where)
         if j.get("cost_usd"):
             lines.append(f"Cost: ${j['cost_usd']:.2f}")
         if (self.store.get("session", sid).get("metadata") or {}).get("outside"):
@@ -434,4 +436,20 @@ def _jsonable(x: Any) -> Any:
         return json.loads(json.dumps(x, default=str))
     except (TypeError, ValueError):
         return str(x)
+
+
+def weights_line(state: Any, result: Any, version: str | None = None) -> str | None:
+    """Where a trained version's weights are, so it can be shipped: a finished run that says only "succeeded"
+    left agents on 2026-12-08 searching Modal volumes by hand."""
+    version = version or (result.get("version") if isinstance(result, dict) else None)
+    if not version:
+        return None
+    from opentrain.evals.registry import Registry
+
+    try:
+        v = Registry(state).get(version)
+    except Exception:  # noqa: BLE001 - a missing record only loses this line
+        return None
+    return (f"Weights: version {v.version} ({v.backend}, base {v.base_model}) at {v.checkpoint}. Score it with "
+            "`eval dataset`, ship it through `ship promote`, or `ship export` for open formats.")
 

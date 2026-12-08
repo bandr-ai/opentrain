@@ -176,11 +176,16 @@ def _openai(ep, label: str, messages, max_tokens, timeout, t0, host: tuple[str, 
     body = {"model": ep.model, "messages": messages, "max_tokens": max_tokens, "temperature": 0}
     mod = _host(host[0]) if host else None
     if host:
+        down = _down.get(ep.base_url)
+        if down and time.time() - down[0] < DOWN_SECONDS:  # it just failed to start: do not wait again
+            raise ServerDown(down[1])
         try:
             # a scaled-to-zero endpoint starts on the first request
             mod.wait_ready(ep, **({"timeout": ready_timeout} if ready_timeout else {}))
         except RuntimeError as exc:
-            raise CompletionError(str(exc)) from None
+            _down[ep.base_url] = (time.time(), f"{label}'s server did not start: {exc}")
+            raise ServerDown(_down[ep.base_url][1]) from None
+        _down.pop(ep.base_url, None)
         t0 = time.time()  # the answer's time, not the cold start's
         if "qwen3" in host[1].lower() and "instruct" not in host[1].lower():
             body["chat_template_kwargs"] = {"enable_thinking": bool(thinking)}
@@ -207,6 +212,16 @@ def _openai(ep, label: str, messages, max_tokens, timeout, t0, host: tuple[str, 
 
 
 ROLLOUT_SECONDS = 240
+
+DOWN_SECONDS = 600
+_down: dict[str, tuple[float, str]] = {}
+"""Endpoints that just failed to start -> (when, why). Every other request to one fails at once with the same
+reason for ten minutes, instead of each waiting out its own cold-start timeout (on 2026-12-08 an eval of 95
+rows took 25 minutes per 4 rows this way, against a server that had crashed)."""
+
+
+class ServerDown(CompletionError):
+    """The model's server is not running and did not start: no row can be answered."""
 
 
 _rollout_until: dict[str, float] = {}  # endpoint -> when its current rollout window ends

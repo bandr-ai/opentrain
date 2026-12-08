@@ -6,6 +6,7 @@ import json
 import os
 import subprocess
 import time
+from pathlib import Path
 
 
 def _call(c, tool, **inp):
@@ -211,3 +212,47 @@ def test_job_logs_are_readable_and_lead_with_the_known_fix(live):
     assert "\x1b[" not in out and "╭" not in out and "╰" not in out
     assert "wait_for_engine_startup(" in out and "red" in out
     assert out.startswith("Crash in this log") and "VLLM_USE_FLASHINFER_SAMPLER=0" in out
+
+
+def test_the_agent_is_sent_to_the_verbs_not_into_opentrains_source(tmp_path):
+    """2026-12-08: open-weight engines spent half their shell and read calls reading OpenTrain's code."""
+    import types
+
+    import opentrain
+    from opentrain.kernel.tools.paths import reads_own_source
+
+    src = str(Path(opentrain.__file__).resolve().parent)
+    user = types.SimpleNamespace(directory=tmp_path)
+    assert reads_own_source(user, f"sed -n 1,180p {src}/recipes/backends/gpu_train.py")
+    assert reads_own_source(user, "cat .venv/lib/python3.12/site-packages/opentrain/evals/datasets.py")
+    assert not reads_own_source(user, "python train.py && cat out.log")
+    from opentrain.kernel.skills import bundled_dir
+
+    assert not reads_own_source(user, f"{bundled_dir().resolve()}/post-train/references/debug.md")
+    assert not reads_own_source(types.SimpleNamespace(directory=Path(src).parent.parent), f"cat {src}/cli.py")
+
+
+def test_a_finished_training_run_says_where_its_weights_are(tmp_path):
+    from opentrain.evals.registry import Registry
+    from opentrain.kernel.jobs import weights_line
+
+    v = Registry(tmp_path).add(run_id="r1", base_model="Qwen/Qwen3-4B", backend="modal",
+                               checkpoint="modal-volume://opentrain/adapters/job_1/final")
+    line = weights_line(tmp_path, {"version": v.version})
+    assert "modal-volume://opentrain/adapters/job_1/final" in line and "ship promote" in line
+    assert weights_line(tmp_path, {}) is None and weights_line(tmp_path, None, "v99") is None
+
+
+def test_modal_servers_are_remembered_per_account_and_environment(tmp_path, monkeypatch):
+    from opentrain.recipes.backends import modal_backend as mb
+
+    monkeypatch.delenv("OPENTRAIN_MODAL_STATE", raising=False)
+    monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path))
+    monkeypatch.setenv("MODAL_TOKEN_ID", "ak-one")
+    monkeypatch.setenv("MODAL_ENVIRONMENT", "main")
+    a = mb._deployments_path()
+    monkeypatch.setenv("MODAL_ENVIRONMENT", "bench")
+    b = mb._deployments_path()
+    monkeypatch.setenv("MODAL_TOKEN_ID", "ak-two")
+    c = mb._deployments_path()
+    assert len({a, b, c}) == 3 and "ak-" not in str(a)

@@ -28,7 +28,7 @@ from typing import Any
 
 from opentrain.data.datasets import DatasetError, Datasets, prompt_of, prompt_text, reference_of, with_system
 from opentrain.evals.graders import Grade, GraderError, grade
-from opentrain.kernel.complete import Completion, CompletionError, complete
+from opentrain.kernel.complete import Completion, CompletionError, ServerDown, complete
 
 WORKERS = 4
 
@@ -66,9 +66,13 @@ def run(state: Path, directory: Path, dataset: str, target: str, *, split: str =
     done = [0]
     spent = [0.0]
 
+    down: list[str] = []  # the model's server did not start: every row stops, none waits on its own
+
     def one(row: dict[str, Any]) -> dict[str, Any]:
         if cancelled and cancelled():
             return {"id": row["id"], "score": 0.0, "passed": False, "error": "cancelled"}
+        if down:
+            return {"id": row["id"], "score": 0.0, "passed": False, "error": "not run: the server is down"}
         if budget_check:
             budget_check(spent[0])
         out: dict[str, Any] = {"id": row["id"]}
@@ -80,6 +84,9 @@ def run(state: Path, directory: Path, dataset: str, target: str, *, split: str =
             g: Grade = grade(spec, prompt_text(row), c.text, reference_of(row), directory=directory,
                              default_model=judge_model)
             out.update(score=round(g.score, 4), passed=g.passed, reason=g.reason, cost=c.cost + g.cost)
+        except ServerDown as exc:
+            down.append(str(exc))
+            out.update(score=0.0, passed=False, error=str(exc)[:300])
         except (CompletionError, GraderError) as exc:
             out.update(score=0.0, passed=False, error=str(exc)[:300])
         spent[0] += out.get("cost", 0.0)
@@ -91,6 +98,9 @@ def run(state: Path, directory: Path, dataset: str, target: str, *, split: str =
     t0 = time.time()
     with ThreadPoolExecutor(max_workers=WORKERS) as pool:
         results = list(pool.map(one, rows))
+    if down:
+        raise CompletionError(f"{down[0][:600]}. The eval stopped instead of waiting on every row; read the "
+                              "server's log lines above, fix the cause and run it again.")
     errors = [r for r in results if r.get("error")]
     if errors and len(errors) == len(results):
         raise CompletionError(f"every row failed; first error: {errors[0]['error']}")

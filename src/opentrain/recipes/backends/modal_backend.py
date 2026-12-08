@@ -481,10 +481,36 @@ _lock = threading.Lock()
 _inflight = {"n": 0}
 
 
+def _account() -> str:
+    """Which Modal account and environment calls go to: the token in use (the environment's, or the active or
+    named profile's in ~/.modal.toml) and ``MODAL_ENVIRONMENT``. Never the secret itself."""
+    token = os.environ.get("MODAL_TOKEN_ID") or ""
+    if not token:
+        cfg = Path(os.environ.get("MODAL_CONFIG_PATH") or Path.home() / ".modal.toml")
+        try:
+            text = cfg.read_text()
+        except OSError:
+            text = ""
+        want = os.environ.get("MODAL_PROFILE")
+        for m in re.finditer(r"^\[(.+?)\]\s*$((?:\n(?!\[).*)*)", text, re.M):
+            if (want and m.group(1) == want) or (not want and re.search(r"^active\s*=\s*true", m.group(2), re.M)):
+                tid = re.search(r'^token_id\s*=\s*"?([^"\s]+)', m.group(2), re.M)
+                token = tid.group(1) if tid else m.group(1)
+                break
+    return f"{token}|{os.environ.get('MODAL_ENVIRONMENT', '')}"
+
+
 def _deployments_path() -> Path:
+    """The servers deployed in this Modal account and environment: one file each. One shared file keyed by
+    model name sent a run to another environment's server on 2026-12-08 (and could reach another account's)."""
+    import hashlib
+
     from opentrain.server.service import data_home
 
-    return Path(os.environ.get("OPENTRAIN_MODAL_STATE") or data_home() / "modal.json")
+    if os.environ.get("OPENTRAIN_MODAL_STATE"):
+        return Path(os.environ["OPENTRAIN_MODAL_STATE"])
+    scope = hashlib.sha256(_account().encode()).hexdigest()[:12]
+    return data_home() / "modal" / f"{scope}.json"
 
 
 def _deployments() -> dict[str, Any]:
@@ -681,8 +707,12 @@ def _stop_after_cancel(base: str, say) -> None:
         "stops it")
 
 
-STARTUP_CRASH = ("failed during startup", "Runner failed with exception")
-"""What Modal itself prints when the server function dies before it serves: the code crashed, it is not slow."""
+STARTUP_CRASH = ("failed during startup", "Runner failed with exception", "Engine core initialization failed",
+                 "EngineCore failed", "EngineCore encountered a fatal error", "RuntimeError: Engine core",
+                 "CUDA error:", "Fatal Python error", "torch.OutOfMemoryError", "CUDA out of memory")
+"""What a server prints when it dies before it serves: Modal's own words when the function dies, and vLLM's when
+its engine dies inside a function that stays up (the 2026-12-08 FlashInfer crash looked like a slow cold start
+for 25 minutes a request)."""
 
 
 class ServerLog:

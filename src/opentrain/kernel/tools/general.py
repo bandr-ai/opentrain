@@ -35,6 +35,10 @@ async def _shell(ctx: ToolContext, command: str, timeout: float = 120, descripti
 
     if why := refused(command):
         raise ToolError(why)
+    from opentrain.kernel.tools.paths import OWN_SOURCE, reads_own_source
+
+    if reads_own_source(ctx.project, f"{cwd.resolve()} {command}"):
+        raise ToolError(OWN_SOURCE)
     timeout = max(1.0, min(float(timeout), 3600.0))
     from opentrain.kernel.sandbox import wrap
 
