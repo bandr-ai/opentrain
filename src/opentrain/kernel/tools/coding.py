@@ -846,25 +846,18 @@ def traces_score(ctx, judge: bool = False) -> ToolResult:
                     "scoring trace examples")
 
 
-PINNED_VLLM = "0.21.0"  # what OpenTrain's Modal and RunPod images serve with
-
-
-def _ver(v: str) -> tuple[int, ...]:
-    return tuple(int(x) for x in re.findall(r"\d+", v)[:3])
-
-
 def students(ctx, tier: str | None = None) -> Any:
     """The student models OpenTrain trains for coding, with where each trains and whether that trainer is
     connected here."""
     from opentrain.recipes.backends import list_backends
-    from opentrain.recipes.models import CATALOG
+    from opentrain.recipes.models import CATALOG, refusal
 
     ready = {n: ok for n, ok, _ in list_backends(ctx.project.state)}
     out = []
     for m in CATALOG:
         if tier and m.tier != tier:
             continue
-        ok = [t for t in m.trainers if ready.get(t) and (t == "tinker" or _ver(m.min_vllm) <= _ver(PINNED_VLLM))]
+        ok = [t for t in m.trainers if ready.get(t) and not refusal(m.id, t)]
         out.append({**m.public(), "ready_on": ok})
     return {"models": out, "note": "Coding scores are the vendors' own; only the held-out eval says which wins on "
                                    "this user's work. A model with empty ready_on needs a trainer connected."}

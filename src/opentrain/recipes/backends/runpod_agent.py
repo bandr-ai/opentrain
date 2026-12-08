@@ -11,7 +11,7 @@ exposes at ``https://<pod id>-8000.proxy.runpod.net``. Every request needs
   ``python gpu_train.py job.json /work/adapters/<job>``; events go to ``GET /events?after=N``.
 * ``GET  /adapter?name=X``            the adapter as a .tar.gz (OpenTrain keeps a copy)
 * ``POST /adapter?name=X``            upload an adapter (.tar.gz) to serve
-* ``POST /serve`` ``{base, adapters: {name: rank}}``  (re)start vLLM on 127.0.0.1:8001
+* ``POST /serve`` ``{base, adapters: {name: rank}, cmd}``  (re)start vLLM on 127.0.0.1:8001 with ``cmd``
 * ``/v1/...``                         proxied to vLLM (requests that take over 100 s hit RunPod's
   proxy limit; answers are short)
 
@@ -46,8 +46,8 @@ lock = threading.Lock()
 
 
 def boot() -> None:
-    """Add what the image lacks (peft; the transformers OpenTrain trains with)."""
-    pkgs = os.environ.get("OT_PIP", "peft transformers==5.8.1").split()
+    """Add what the image lacks (peft; the transformers OpenTrain trains with), pinned like the Modal images."""
+    pkgs = os.environ.get("OT_PIP", "peft==0.22.0 transformers==5.22.2").split()
     if not pkgs:
         state["ready"] = True
         return
@@ -62,11 +62,7 @@ def train(body: dict) -> None:
     for name, src in (body.get("files") or {}).items():
         with open(os.path.join(WORK, os.path.basename(name)), "w") as f:
             f.write(src)
-    spec = dict(body["spec"])
-    extra = dict(spec.get("extra") or {})
-    if extra.get("resume_from"):  # an earlier job on this pod: go on from its newest save
-        extra["resume_dir"] = os.path.join(WORK, "adapters", os.path.basename(extra["resume_from"]), "checkpoints")
-    spec["extra"] = extra
+    spec = dict(body["spec"])  # no resume here: a job's saves go with its pod, which is deleted when it ends
     path = os.path.join(WORK, "job.json")
     with open(path, "w") as f:
         json.dump({"spec": spec, "rows": body["rows"]}, f)
@@ -99,7 +95,11 @@ def train(body: dict) -> None:
         state["last"] = time.time()
 
 
-def serve(base: str, adapters: dict[str, int], args: list[str] | None = None, max_len: int | None = None) -> None:
+def serve(base: str, adapters: dict[str, int], cmd: list[str]) -> None:
+    """(Re)start vLLM with ``cmd``: ``models.serve_command``'s, built by OpenTrain (127.0.0.1:8001, adapters
+    under ``/work/adapters``), the same command Modal and a local server run."""
+    if not cmd or cmd[:2] != ["vllm", "serve"]:
+        raise ValueError("/serve needs cmd: the vllm serve command")
     old = state.get("vllm")
     if old and old.poll() is None:
         old.terminate()
@@ -107,13 +107,6 @@ def serve(base: str, adapters: dict[str, int], args: list[str] | None = None, ma
             old.wait(60)
         except subprocess.TimeoutExpired:
             old.kill()
-    cmd = ["vllm", "serve", base, "--served-model-name", "base", "--host", "127.0.0.1", "--port", "8001",
-           "--max-model-len", str(max_len or os.environ.get("OT_SERVE_MAX_LEN", "8192")), "--enforce-eager",
-           "--generation-config", "vllm", *(args or [])]
-    if adapters:
-        rank = next(r for r in (8, 16, 32, 64, 128, 256, 512) if r >= max(adapters.values()))
-        cmd += ["--enable-lora", "--max-loras", str(min(8, len(adapters))), "--max-lora-rank", str(rank),
-                "--lora-modules", *[f"{n}={WORK}/adapters/{n}" for n in adapters]]
     log = open(os.path.join(WORK, "vllm.log"), "a")
     state["vllm"] = subprocess.Popen(cmd, stdout=log, stderr=subprocess.STDOUT)
     state["base"], state["serving"] = base, dict(adapters)
@@ -233,7 +226,10 @@ class Handler(BaseHTTPRequestHandler):
             return self._json(200, {"saved": name})
         if u.path == "/serve":
             body = json.loads(self._body())
-            serve(body["base"], body.get("adapters") or {}, body.get("args"), body.get("max_len"))
+            try:
+                serve(body["base"], body.get("adapters") or {}, body.get("cmd") or [])
+            except ValueError as e:
+                return self._json(400, {"error": str(e)})
             return self._json(200, {"starting": True})
         if u.path.startswith("/v1/"):
             return self._proxy(self._body())
