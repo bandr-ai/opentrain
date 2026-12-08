@@ -1,6 +1,6 @@
 import { KeyboardEvent, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { api } from "../api";
-import { useApp } from "../App";
+import { store, stored, useApp } from "../App";
 import { toastError } from "../ui";
 import { ModelPicker } from "./ModelPicker";
 
@@ -34,10 +34,38 @@ export function fillComposer(text: string, submit = false) {
   fillTarget?.(text, submit);
 }
 
+// ------------------------------------------------------------------ autonomous mode
+
+const AUTO_KEY = "opentrain.autonomous";
+
+/** Whether a new chat starts in autonomous mode: the last choice made on a new chat, remembered. */
+export function useAutonomousDefault(): [boolean, (on: boolean) => void] {
+  const [on, setOn] = useState(() => stored(AUTO_KEY) === "1");
+  return [on, (v: boolean) => { setOn(v); store(AUTO_KEY, v ? "1" : null); }];
+}
+
+const AUTO_ON = "Autonomous: OpenTrain approves its own plan and steps, takes its recommended answers, and runs the "
+  + "work to the end without stopping for you. The budget still caps what it spends. Click to have it ask you again.";
+const AUTO_OFF = "Turn on autonomous mode: OpenTrain approves its own plan and steps, makes the calls itself, and "
+  + "runs the work to the end, within the budget.";
+
+function AutonomousSwitch({ on, set }: { on: boolean; set: (on: boolean) => void }) {
+  return (
+    <button type="button" role="switch" aria-checked={on} className={`auto-switch${on ? " on" : ""}`}
+      onClick={() => set(!on)} title={on ? AUTO_ON : AUTO_OFF}>
+      <span className="auto-track"><span className="auto-knob" /></span>
+      Autonomous
+    </button>
+  );
+}
+
 // ------------------------------------------------------------------ composer
 
-export function Composer({ onSend, model, setModel, redirect, waiting, onStop, placeholder, commands }: {
+export function Composer({ onSend, model, setModel, redirect, waiting, onStop, placeholder, commands, autonomous,
+  setAutonomous }: {
   onSend: (t: string) => Promise<void> | void; model: string; setModel: (m: string) => void;
+  /** Autonomous mode for this chat (or the next one): shown as a switch when `setAutonomous` is given. */
+  autonomous?: boolean; setAutonomous?: (on: boolean) => void;
   /** The turn is running and a send will interrupt it. An open question is `waiting` instead: the text answers it. */
   redirect?: boolean; waiting?: boolean; onStop?: () => void;
   placeholder?: string; commands: Command[];
@@ -121,6 +149,7 @@ export function Composer({ onSend, model, setModel, redirect, waiting, onStop, p
           onChange={(e) => { setText(e.target.value); setPick(0); }} onKeyDown={onKey} />
         <div className="composer-bar">
           <ModelPicker variant="quiet" value={model} onChange={setModel} models={models} fallback={defaultModel} title="The model the agent runs on" />
+          {setAutonomous && <AutonomousSwitch on={!!autonomous} set={setAutonomous} />}
           <span className="grow" />
           {onStop && <button type="button" className="btn sm ghost" onClick={onStop} title="Stop the current turn">Stop</button>}
           <button type="button" className="btn primary sm" onClick={() => submitText(text)} disabled={!text.trim() || sending}

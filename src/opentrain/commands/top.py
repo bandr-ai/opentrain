@@ -41,9 +41,11 @@ def cmd_run(a: argparse.Namespace) -> int:
     if not text:
         print("opentrain run: nothing to do (give a message or pipe one in)", file=sys.stderr)
         return 2
-    interactive = sys.stdin.isatty() and not a.yes
+    interactive = sys.stdin.isatty() and not a.yes and not a.autonomous
     meta: dict[str, Any] = {}
-    if a.yes:
+    if a.autonomous:  # OpenTrain makes every call itself, the plan's approval included, and carries on to the end
+        meta = {"autonomous": True, "unattended": True, "auto_approve": ["*"]}
+    elif a.yes:
         meta = {"unattended": True, "auto_approve": ["*"]}
     elif not sys.stdin.isatty():
         meta = {"unattended": True}
@@ -503,6 +505,9 @@ def parser() -> argparse.ArgumentParser:
     r.add_argument("--model", help="provider/model for the engine")
     r.add_argument("--session", help="continue this session")
     r.add_argument("--yes", action="store_true", help="approve every ask (spend, upload, run) without prompting")
+    r.add_argument("--autonomous", action="store_true",
+                   help="autonomous mode: OpenTrain approves its own plan and steps, takes its recommended answers "
+                        "and carries the work to the end, within the Trainfile budget")
     r.add_argument("--json", action="store_true", help="print events as JSON lines")
     r.add_argument("--detach", action="store_true",
                    help="return when the agent's turn ends, even if a job it started is still running")

@@ -18,6 +18,7 @@ import fnmatch
 import time
 from typing import Any
 
+from . import autonomy
 from .questions import _after_wait
 from .tool import ToolContext, ToolError
 
@@ -53,7 +54,8 @@ class Proposals:
         loop = asyncio.get_running_loop()
         fut = loop.create_future()
         self.waiting[p["id"]] = fut
-        auto = self._unattended(ctx.session_id, needs)
+        auto = (("approved", autonomy.APPROVED, "approve") if autonomy.is_on(self.project, ctx.session_id)
+                else self._unattended(ctx.session_id, needs))
         if auto is None and self.harmless(p):  # nothing for the person to decide: never shown as a question
             auto = ("approved", FREE, "approve")
         if auto is not None:

@@ -10,7 +10,8 @@ deny. Rules are read in layers, last match wins:
 
 An ``ask`` that the user once answered with "always" is settled by the saved approval. In an
 unattended session (``opentrain run`` without a terminal; ``--yes`` excluded) nobody can answer, so ask
-becomes deny unless the run was started with ``auto-approve`` for that action.
+becomes deny unless the run was started with ``auto-approve`` for that action. In autonomous mode
+(``core.autonomy``) ask becomes allow.
 
 Actions the harness uses: tool names (``shell``, ``read``, ``edit``, ``write``, ``webfetch``,
 ...) plus ``spend`` (any cost: sampling, training), ``download`` (a public dataset from Hugging Face or Kaggle), ``upload`` (data leaving the machine, the
@@ -26,6 +27,7 @@ import fnmatch
 import time
 from typing import Any
 
+from . import autonomy
 from .questions import _after_wait
 from .tool import ToolContext, ToolError
 
@@ -93,6 +95,8 @@ class Permissions:
         e = evaluate(self.rules(agent, session), action, resource)
         if e == "ask" and any(matches(a, action, resource) for a in self.approvals()):
             return "allow"
+        if e == "ask" and session and autonomy.is_on(self.project, session.get("id")):
+            return "allow"  # autonomous mode: the person's ask is answered yes; a deny rule still denies
         if e == "ask" and session and (session.get("metadata") or {}).get("unattended"):
             auto = (session.get("metadata") or {}).get("auto_approve") or []
             return "allow" if any(fnmatch.fnmatchcase(action, a) for a in auto) else "deny"

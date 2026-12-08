@@ -23,11 +23,13 @@ class InTheirWords(Exception):
 
 
 class TimedOut(Exception):
-    """Nobody answered in the window; ``answers`` are the recommended ones, taken instead."""
+    """Nobody answered in the window; ``answers`` are the recommended ones, taken instead. ``autonomous``: taken
+    at once, because the chat is in autonomous mode."""
 
-    def __init__(self, answers: list[list[str]]):
+    def __init__(self, answers: list[list[str]], autonomous: bool = False):
         super().__init__("no answer in time")
         self.answers = answers
+        self.autonomous = autonomous
 
 
 def _after_wait(project: Any, sid: str) -> None:
@@ -76,6 +78,15 @@ class Questions:
                  for q in questions if not q.get("default")]
         if not open_:
             return [[q["default"]] for q in questions], decided
+        from . import autonomy
+
+        if autonomy.is_on(self.project, ctx.session_id):  # the person handed their calls over: take the recommendation
+            answers = [[o["recommended"]] for o in open_]
+            self.project.store.create("question", {
+                "session_id": ctx.session_id, "message_id": ctx.message_id, "call_id": ctx.call_id,
+                "questions": open_, "status": "defaulted", "answers": answers, "by": "autonomous",
+                "time": {"created": time.time()}})
+            raise TimedOut(answers, autonomous=True)
         meta = (self.project.session(ctx.session_id) or {}).get("metadata") or {}
         if meta.get("unattended"):  # nobody can answer: say so at once instead of waiting forever
             raise ToolError("unattended run: nobody can answer questions. If one option is clearly safe and "
@@ -110,7 +121,8 @@ class Questions:
         it = iter(answers)
         return [[q["default"]] if d else next(it, []) for q, d in zip(questions, decided)], decided
 
-    def reply(self, qid: str, answers: list[list[str]] | None, rejected: bool = False) -> dict[str, Any]:
+    def reply(self, qid: str, answers: list[list[str]] | None, rejected: bool = False,
+              by: str | None = None) -> dict[str, Any]:
         q = self.project.store.get("question", qid)
         if q is None or q.get("status") != "pending" or qid not in self.waiting:
             raise KeyError(f"no pending question {qid}")
@@ -120,7 +132,8 @@ class Questions:
                                                       "in your reply"))
         else:
             answers = [list(map(str, a)) for a in (answers or [])]
-            self.project.store.update("question", qid, {"status": "answered", "answers": answers})
+            self.project.store.update("question", qid, {"status": "answered", "answers": answers,
+                                                        **({"by": by} if by else {})})
             self.waiting[qid].set_result(answers)
         return self.project.store.get("question", qid)
 
