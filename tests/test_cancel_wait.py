@@ -6,9 +6,9 @@ import time
 
 import pytest
 
-from opentrain import progress
-from opentrain.backends import modal_backend
-from opentrain.serving import Endpoint
+from opentrain.kernel import progress
+from opentrain.recipes.backends import modal_backend
+from opentrain.serve.serving import Endpoint
 
 
 class _Never:
@@ -65,7 +65,7 @@ def _cancel_soon(stop: threading.Event) -> None:
 def test_a_cancel_while_its_server_starts_stops_the_app(monkeypatch, tmp_path):
     import json
 
-    from opentrain import gpus
+    from opentrain.serve import gpus
 
     state = tmp_path / "modal.json"
     state.write_text(json.dumps({"Qwen/Q": {"url": "https://x.modal.run", "adapters": {}}}))
@@ -83,7 +83,7 @@ def test_a_cancel_while_its_server_starts_stops_the_app(monkeypatch, tmp_path):
 
 
 def test_a_cancel_leaves_a_server_others_are_waiting_for(monkeypatch):
-    from opentrain import gpus
+    from opentrain.serve import gpus
 
     monkeypatch.setattr(modal_backend, "serving_key", lambda: "k")
     monkeypatch.setattr(gpus, "modal_stop", lambda a, **k: pytest.fail("stopped a server another job waits for"))

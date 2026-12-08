@@ -10,7 +10,7 @@ opentrain stop; opentrain web       # restart the local server after changing Py
 ```
 
 Tests run without GPUs, keys or network: training backends have fakes, model calls use scripted
-providers (`core/providers/scripted.py`), and servers run in-process (the `live` fixture in
+providers (`kernel/engines/scripted.py`), and servers run in-process (the `live` fixture in
 `tests/conftest.py`). Recipes that need torch are skipped unless it is installed
 (`uv run --with torch --with transformers --with peft pytest tests/test_recipes_cpu.py`).
 
@@ -33,7 +33,7 @@ committed files differ from the source, so always commit the output of `pnpm run
 ## Framework integrations
 
 Tinker, River, TRL, ART and SkyRL are written against one version each, listed in
-`src/opentrain/frameworks/tracked.py`. To add one or move one to a new version:
+`src/opentrain/recipes/frameworks/tracked.py`. To add one or move one to a new version:
 
 1. **Read the docs first.** Read that version's docs and changelog, and the parts of its source OpenTrain
    calls. The docs often describe a newer version than the one on PyPI, so check names against the source
@@ -46,7 +46,7 @@ Tinker, River, TRL, ART and SkyRL are written against one version each, listed i
 A weekly workflow (`.github/workflows/framework-versions.yml`) opens a `framework-update` issue when one of
 these has a newer release. It changes no code. Upgrade when a user needs something only the new version
 has (most often a new model), not just because a release exists. Run the check locally with
-`python -m opentrain.frameworks.tracked`.
+`python -m opentrain.recipes.frameworks.tracked`.
 
 ## Commits and PRs
 

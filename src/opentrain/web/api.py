@@ -22,12 +22,12 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-from .. import __version__
-from .. import trainfile as trainfile_mod
-from ..budget import Ledger
-from ..record import Run, RunRecord
-from ..registry import Registry, Version
-from ..tasks import Store
+from opentrain import __version__
+from opentrain.data.tasks import Store
+from opentrain.evals.registry import Registry, Version
+from opentrain.kernel import trainfile as trainfile_mod
+from opentrain.kernel.budget import Ledger
+from opentrain.kernel.record import Run, RunRecord
 
 RUN_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
 SCORE_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._@+-]{0,127}$")
@@ -109,7 +109,7 @@ def _scrub(obj: Any) -> Any:
 
 def trainfile_path(state: Path) -> Path:
     """The project's Trainfile, in its repository."""
-    from ..home import repo_of
+    from opentrain.kernel.home import repo_of
 
     return repo_of(state) / "Trainfile"
 
@@ -362,7 +362,7 @@ def _score_file_names(state: Path) -> list[str]:
 def version_scores(state: Path, name: str, versions: list[Version] | None = None) -> dict[str, dict[str, Any]]:
     """Held-out scores for a version (or ``base``): the evaluator's score file first, then the
     registry entry, then the eval events of the run that made it."""
-    from ..scores import ALIASES, path
+    from opentrain.evals.scores import ALIASES, path
 
     if not (SCORE_NAME.match(name or "") or name in ALIASES):
         return {}
@@ -475,7 +475,7 @@ def evals(state: Path, a: str | None = None, b: str | None = None) -> dict[str, 
 def _data_used(manifest: dict[str, Any]) -> dict[str, Any]:
     """A training set in a few numbers: examples per source, what each step took out and why, and which
     proven data recipe it followed (``None`` for the agent's own mix). Never the examples themselves."""
-    from ..data_recipe import preset_of
+    from opentrain.recipes.data.recipe import preset_of
 
     src = manifest.get("sources") if isinstance(manifest.get("sources"), dict) else {}
     steps = [s for s in manifest.get("recipe_steps") or [] if isinstance(s, dict) and s.get("dropped")]
@@ -819,7 +819,7 @@ def _skill(path: Path, source: str) -> dict[str, Any] | None:
 
 
 def skill_roots(state: Path) -> list[tuple[Path, str]]:
-    from ..home import repo_of
+    from opentrain.kernel.home import repo_of
 
     roots = [(repo_of(state) / "skills", "repo"), (state / "skills", "installed")]
     bundled = Path(__file__).resolve().parents[3] / "skills"
@@ -973,8 +973,8 @@ def _coding_model(state: Path, vs: list[Version], cur: str | None) -> dict[str, 
 
 
 def _dataset_model(state: Path, name: str, vs: list[Version], cur: str | None, base_model: str | None) -> dict[str, Any]:
-    from ..board import grid
-    from ..core.tools.data import summarize
+    from opentrain.app.board import grid
+    from opentrain.kernel.tools.data import summarize
 
     summary = summarize(state, name)
     g = grid(state, name)
@@ -1002,7 +1002,7 @@ def models(state: Path) -> dict[str, Any]:
     """Every set of sealed tasks the project has, each with its climb from the base model. ``scored`` is false
     until the base model or a trained version has been scored on it: sealed tasks alone are not yet a model,
     and the home page offers to start one instead of listing it."""
-    from ..datasets import DatasetError, Datasets
+    from opentrain.data.datasets import DatasetError, Datasets
 
     vs = _versions(state)
     cur = _current_name(state)
@@ -1055,8 +1055,8 @@ def recipes(state: Path) -> dict[str, Any]:
     """Proven recipes, in two kinds: data (what the training set is made of) and training (how the model learns
     from it), each with where it is proven. What each did on the person's own models comes from ``models``
     (every trained version names its method and its data); recipes from papers are the agent's research pages."""
-    from ..data_recipe import PRESETS
-    from ..dataset_recipes import METHODS, PROVEN
+    from opentrain.recipes.data.recipe import PRESETS
+    from opentrain.recipes.defaults import METHODS, PROVEN
 
     return {"data": [{"id": k, "name": p["name"], "what": p["what"], "proven": p["proven"]} for k, p in PRESETS.items()],
             "methods": [{"id": k, "what": v, "proven": PROVEN.get(k)} for k, v in METHODS.items()]}

@@ -15,9 +15,9 @@ torch = pytest.importorskip("torch")
 pytest.importorskip("transformers")
 pytest.importorskip("peft")
 
-from opentrain.backends import gpu_train  # noqa: E402
-from opentrain.backends.modal_backend import sft_row  # noqa: E402
-from opentrain.runtime.direct import SYSTEM_PROMPT, TOOLS  # noqa: E402
+from opentrain.evals.runtime.direct import SYSTEM_PROMPT, TOOLS  # noqa: E402
+from opentrain.recipes.backends import gpu_train  # noqa: E402
+from opentrain.recipes.backends.modal_backend import sft_row  # noqa: E402
 
 TINY = "trl-internal-testing/tiny-Qwen2ForCausalLM-2.5"
 
@@ -101,7 +101,7 @@ def test_a_trace_cut_before_its_answers_is_refused():
 
 
 def test_sft_saves_along_the_way_keeps_the_newest_and_a_resumed_run_goes_on(tmp_path):
-    from opentrain.backends import checkpoints
+    from opentrain.recipes.backends import checkpoints
 
     spec = {**_spec("sft"), "batch_size": 1, "extra": {"checkpoint_every_steps": 2, "checkpoint_keep": 2}}
     events = []
@@ -117,7 +117,7 @@ def test_sft_saves_along_the_way_keeps_the_newest_and_a_resumed_run_goes_on(tmp_
 
 
 def test_a_run_stops_and_saves_before_its_time_limit(tmp_path, monkeypatch):
-    from opentrain.backends import checkpoints
+    from opentrain.recipes.backends import checkpoints
 
     calls = {"n": 0}
 

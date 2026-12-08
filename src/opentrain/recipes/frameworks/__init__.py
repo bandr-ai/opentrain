@@ -1,0 +1,124 @@
+"""Training frameworks: whose loop trains the model, as opposed to where it runs.
+
+A trainer (``opentrain.recipes.backends``) is compute: Modal, RunPod, Tinker, Fireworks, this machine. A framework
+is the training loop on it: OpenTrain's own (``gpu_train`` + ``algorithm``), Tinker's, Fireworks', and
+outside ones (TRL, ART, SkyRL) that run on a Modal GPU. The two vary separately, so one framework can run
+on several trainers and a trainer can host more than one framework. A job names its framework with
+``TrainSpec.framework`` (or ``extra["framework"]``, or the Trainfile's ``framework`` line); left empty, the
+trainer's own loop runs.
+
+Each framework module declares ``capabilities(trainer) -> Capabilities | None``: which methods its loop
+runs there and which recipe options it applies. Everything that offers, checks or refuses training
+reads them: ``check`` before a job is priced or launched, ``menu`` for what a model can do and where.
+
+A framework whose loop runs outside OpenTrain's own workers (``remote.External``) also gives
+``build(spec)`` (the pinned image, GPU, runner and settings: printed by a dry run), ``parse(line)`` (its
+own log lines as OpenTrain events) and a runner script (``frameworks/runners``) that drives the
+framework's real Python API on the GPU and leaves a PEFT LoRA adapter the evaluator and vLLM serve.
+"""
+
+from __future__ import annotations
+
+from importlib import import_module
+from typing import Any
+
+from opentrain.kernel.plugs import RECIPE_OPTIONS, Capabilities, TrainSpec
+
+FRAMEWORKS = ("own", "tinker", "river", "fireworks", "trl", "art", "skyrl")
+"""Registered frameworks, each a module here with ``capabilities(trainer)``."""
+
+NATIVE = {"modal": "own", "runpod": "own", "local": "own", "tinker": "tinker", "river": "river",
+          "fireworks": "fireworks"}
+"""The framework a trainer runs when a job names none."""
+
+TRAINERS = tuple(NATIVE)
+
+HARBOR_OPTIONS = ("lora_target",)
+"""What RL on Harbor tasks applies: the reward is the task's verifier, so the sampling options do not apply."""
+
+
+def framework_of(spec: TrainSpec, trainer: str) -> str:
+    return spec.framework or str((spec.extra or {}).get("framework") or "") or NATIVE.get(trainer, "own")
+
+
+def external(name: str):
+    """The ``External`` description of a framework that runs its own loop on a GPU, or None for the loops
+    that run inside OpenTrain's workers."""
+    if name not in FRAMEWORKS:
+        raise ValueError(f"no training framework {name!r}; known: {', '.join(FRAMEWORKS)}")
+    return getattr(import_module(f"{__name__}.{name}"), "FRAMEWORK", None)
+
+
+def split_choice(extra: dict[str, Any] | None, default: str = "") -> tuple[str, dict[str, Any]]:
+    """``(framework, extra without it)``: a tool call may name the framework among its settings."""
+    extra = dict(extra or {})
+    return str(extra.pop("framework", "") or default or ""), extra
+
+
+def capabilities(framework: str, trainer: str) -> Capabilities | None:
+    """What ``framework`` runs on ``trainer``; None when it does not run there at all."""
+    if framework not in FRAMEWORKS:
+        raise ValueError(f"no training framework {framework!r}; known: {', '.join(FRAMEWORKS)}")
+    return import_module(f"{__name__}.{framework}").capabilities(trainer)
+
+
+def everywhere() -> list[Capabilities]:
+    """Every framework on every trainer it runs on."""
+    return [c for f in FRAMEWORKS for t in TRAINERS if (c := capabilities(f, t)) is not None]
+
+
+def _set(value: Any) -> bool:
+    """A recipe option counts as asked for unless it is left at its off value."""
+    return value not in (None, False, "", 0, "all")
+
+
+def where(method: str) -> list[str]:
+    """``framework@trainer`` pairs that run ``method``, for refusals that say where to go instead."""
+    return [f"{c.framework}@{c.trainer}" if c.framework != NATIVE.get(c.trainer) else c.trainer
+            for c in everywhere() if method in c.methods]
+
+
+def check(spec: TrainSpec, trainer: str) -> Capabilities:
+    """Refuse a job the framework's loop would not run as asked, before anything is priced or billed:
+    a method it does not have, or a recipe option it would not apply."""
+    name = framework_of(spec, trainer)
+    cap = capabilities(name, trainer)
+    who = f"trainer {trainer}" if name == NATIVE.get(trainer) else f"framework {name} on trainer {trainer}"
+    if cap is None:
+        raise ValueError(f"framework {name} does not run on trainer {trainer}")
+    if spec.method not in cap.methods:
+        raise ValueError(f"{who} runs {', '.join(cap.methods)}, not {spec.method}; "
+                         f"{spec.method} runs on: {', '.join(where(spec.method)) or 'none yet'}")
+    env = (spec.extra or {}).get("environment")
+    if env not in (None, "", "prompts", "harbor"):
+        raise ValueError(f"environment {env!r}: use prompts (graded prompts) or harbor (task folders)")
+    if env == "harbor" and spec.method not in cap.harbor:
+        there = [f"{c.framework}@{c.trainer}" if c.framework != NATIVE.get(c.trainer) else c.trainer
+                 for c in everywhere() if spec.method in c.harbor]
+        raise ValueError(f"{who} does not run {spec.method} on Harbor tasks; it runs there on: "
+                         f"{', '.join(there) or 'none yet'}")
+    applied = HARBOR_OPTIONS if env == "harbor" else cap.options.get(spec.method, ())
+    bad = [k for k in RECIPE_OPTIONS if _set((spec.extra or {}).get(k)) and k not in applied]
+    if bad:
+        elsewhere = [w for w in where(spec.method) if _applies(w, spec.method, bad)]
+        raise ValueError(f"{who} does not apply {', '.join(bad)} for {spec.method}"
+                         + (f" (it applies {', '.join(applied)})" if applied else "")
+                         + ("; leave it out, or train where it applies: " + ", ".join(elsewhere) if elsewhere else
+                            f"; leave it out (no trainer applies it for {spec.method})"))
+    return cap
+
+
+def _applies(pair: str, method: str, keys: list[str]) -> bool:
+    framework, _, trainer = pair.partition("@") if "@" in pair else (NATIVE.get(pair, "own"), "@", pair)
+    cap = capabilities(framework, trainer)
+    return bool(cap) and all(k in cap.options.get(method, ()) for k in keys)
+
+
+def menu(base_model: str | None = None) -> list[dict[str, Any]]:
+    """What can train ``base_model`` and how: one entry per framework and trainer, limited to the trainers
+    the model catalog lists for it (any trainer for a model the catalog does not know)."""
+    from opentrain.recipes.models import get as model
+
+    m = model(base_model) if base_model else None
+    allowed = set(m.trainers) if m else set(TRAINERS)
+    return [c.public() for c in everywhere() if c.trainer in allowed]

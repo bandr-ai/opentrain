@@ -8,7 +8,7 @@ from pathlib import Path
 
 from aiohttp import web
 
-from opentrain.client import Client
+from opentrain.app.client import Client
 from opentrain.server.app import HUB
 
 

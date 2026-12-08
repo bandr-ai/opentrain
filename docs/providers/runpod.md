@@ -1,7 +1,7 @@
 # RunPod
 
 OpenTrain trains and serves on GPU pods in your RunPod account. Code:
-`src/opentrain/backends/runpod_backend.py` (the worker and the client) and `runpod_agent.py` (runs
+`src/opentrain/recipes/backends/runpod_backend.py` (the worker and the client) and `runpod_agent.py` (runs
 inside the pod).
 
 ## Auth

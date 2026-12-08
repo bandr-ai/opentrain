@@ -7,15 +7,15 @@ import re
 
 import pytest
 
-from opentrain.backends import JobStore, worker_main
-from opentrain.plugs import TrainSpec
+from opentrain.kernel.plugs import TrainSpec
+from opentrain.recipes.backends import JobStore, worker_main
 
 WORKERS = ("modal_backend", "runpod_backend", "tinker_worker", "fireworks_worker", "local")
 
 
 @pytest.mark.parametrize("module", WORKERS)
 def test_every_provider_runs_through_the_shared_worker(module):
-    src = (pathlib.Path(__file__).parents[1] / "src/opentrain/backends" / f"{module}.py").read_text()
+    src = (pathlib.Path(__file__).parents[1] / "src/opentrain/recipes/backends" / f"{module}.py").read_text()
     if module == "local":  # trains in-process: logs through the same JobStore
         assert "store.log(" in src
         return

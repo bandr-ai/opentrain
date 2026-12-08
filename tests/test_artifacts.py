@@ -6,7 +6,7 @@ import json
 
 import pytest
 
-from opentrain import artifacts as A
+from opentrain.app import artifacts as A
 
 
 def test_an_artifact_is_versioned_and_decided(tmp_path):
@@ -64,7 +64,7 @@ def test_a_plan_draws_as_a_flow(tmp_path):
     flow = {"type": "flow", "steps": [{"label": "Score the base", "cost": "~$0.40", "state": "done"},
                                       {"label": "Train", "time": "20 min"}]}
     a = A.save(tmp_path, kind="plan", title="Plan", blocks=[flow])
-    from opentrain.artifact_page import page
+    from opentrain.app.artifact_page import page
     html = page(a)
     assert 'class="flow"' in html and "Score the base" in html and "~$0.40" in html
     # words are the agent's call: a text-only page is still a page
@@ -72,7 +72,7 @@ def test_a_plan_draws_as_a_flow(tmp_path):
 
 
 def test_the_agent_has_the_artifact_tools():
-    from opentrain.core.tools import artifacts
+    from opentrain.kernel.tools import artifacts
 
     names = {t.name for t in artifacts.tools()}
     assert names == {"data_card", "eval_comparison", "artifact_make", "artifacts", "artifact_show"}
@@ -92,7 +92,7 @@ def test_the_data_card_sorts_themes_into_training_and_rules(tmp_path):
 def test_themes_keep_their_classification_and_count_sessions_not_moments(tmp_path):
     import types
 
-    from opentrain.core.tools import coding
+    from opentrain.kernel.tools import coding
 
     ctx = types.SimpleNamespace(project=types.SimpleNamespace(state=tmp_path))
     coding.themes_set(ctx, [{"name": "trailer", "trainable": False, "evidence": ["t1:0", "t1:2", "t1:5"]},
@@ -103,7 +103,7 @@ def test_themes_keep_their_classification_and_count_sessions_not_moments(tmp_pat
 
 
 def test_a_chats_page_always_lands_in_one_of_its_tabs_and_updates_in_place(tmp_path):
-    from opentrain import artifacts as art
+    from opentrain.app import artifacts as art
 
     blocks = [{"type": "text", "text": "hi"}]
     a = art.save(tmp_path, kind="eval_summary", title="Scores", blocks=blocks, session_id="s1")

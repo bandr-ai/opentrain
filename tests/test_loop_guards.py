@@ -8,11 +8,11 @@ import json
 import pytest
 from test_engine_loop import _run, _tools
 
-from opentrain.agent_evals import tool_errors
-from opentrain.core.loop_guard import LoopGuard
-from opentrain.core.providers.scripted import ScriptedProvider
-from opentrain.core.runner import _middle_cut, _pinned
-from opentrain.core.tool import Tool, ToolError, schema, validate
+from opentrain.evals.harness import tool_errors
+from opentrain.kernel.engines.scripted import ScriptedProvider
+from opentrain.kernel.loop import _middle_cut, _pinned
+from opentrain.kernel.loop_guard import LoopGuard
+from opentrain.kernel.tool import Tool, ToolError, schema, validate
 
 # ------------------------------------------------------------------ the guard on its own
 
@@ -78,7 +78,7 @@ def test_a_cycle_reminder_rides_on_the_result(live):
 def test_a_text_reply_with_an_approved_plan_left_gets_one_reminder(live):
     """Answered in words, a reminder is not repeated: on 2026-12-08 the repeats bought only "the work is
     finished" again, at about $0.03 each."""
-    from opentrain.core.plan import approve, set_plan
+    from opentrain.kernel.plan import approve, set_plan
 
     c = live.client(live.proj)
     p, _ = _tools(live, live.proj)
@@ -96,7 +96,7 @@ def test_a_text_reply_with_an_approved_plan_left_gets_one_reminder(live):
 def test_no_reminder_when_the_reply_asks_the_person(live):
     """Dec 8: the agent asked "OK to use 8-minute timeouts?", a reminder came 7 s later, and it started a paid
     36-task run without the answer."""
-    from opentrain.core.plan import approve, set_plan
+    from opentrain.kernel.plan import approve, set_plan
 
     c = live.client(live.proj)
     p, _ = _tools(live, live.proj)
@@ -134,7 +134,7 @@ def test_answers_are_pinned_and_a_long_transcript_loses_its_middle():
 
 
 def test_compaction_that_cannot_fit_says_so_once(live):
-    from opentrain.core import runner as runner_mod
+    from opentrain.kernel import loop as runner_mod
 
     c = live.client(live.proj)
     _tools(live, live.proj)
@@ -200,8 +200,8 @@ def test_failed_calls_group_by_tool_and_kind():
 def test_tool_errors_command_reads_a_project(tmp_path, capsys):
     import argparse
 
-    from opentrain.commands.evals import cmd_tool_errors
-    from opentrain.core.project import Project
+    from opentrain.app.commands.evals import cmd_tool_errors
+    from opentrain.kernel.project import Project
 
     p = Project(tmp_path)
     s = p.store.create("session", {"title": "t"})
@@ -217,8 +217,8 @@ def test_an_engine_with_its_own_loop_is_resumed_when_it_stops_mid_plan(live, mon
     """Claude Code and Codex run a whole turn themselves: when that turn ends with an approved plan left and
     nothing running, the reminder is added and the engine's session resumes; a resume that only answers in
     words ends it."""
-    from opentrain.core import providers
-    from opentrain.core.plan import approve, set_plan
+    from opentrain.kernel import engines as providers
+    from opentrain.kernel.plan import approve, set_plan
 
     runs = []
 

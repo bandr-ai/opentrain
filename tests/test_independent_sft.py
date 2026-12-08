@@ -8,7 +8,7 @@ import pytest
 
 
 def test_jsonl_preserves_unicode_separators_and_rejects_truncated_records(tmp_path):
-    from opentrain.core.tools.coding import _read_jsonl, _write_jsonl
+    from opentrain.kernel.tools.coding import _read_jsonl, _write_jsonl
 
     p = tmp_path / 'sessions.jsonl'
     rows = [{'messages': [{'content': 'code\u2028next\u2029line\x85end\nnewline'}]}, {'id': 2}]
@@ -23,10 +23,10 @@ def test_jsonl_preserves_unicode_separators_and_rejects_truncated_records(tmp_pa
 async def test_trace_only_sft_launches_with_no_tasks_while_mining_runs(tmp_path, monkeypatch):
     import asyncio
 
-    from opentrain.core.jobs import Jobs
-    from opentrain.core.project import Project
-    from opentrain.service import RunService
-    from opentrain.trainfile import Trainfile
+    from opentrain.kernel.jobs import Jobs
+    from opentrain.kernel.project import Project
+    from opentrain.kernel.trainfile import Trainfile
+    from opentrain.recipes.service import RunService
 
     monkeypatch.setenv('OPENTRAIN_FAKE_BACKEND', '1')
     project = Project(tmp_path, state=tmp_path / 'state')
@@ -69,7 +69,7 @@ async def test_trace_only_sft_launches_with_no_tasks_while_mining_runs(tmp_path,
 
 
 def test_later_mined_historical_tasks_cannot_become_sealed_after_trace_sft(tmp_path):
-    from opentrain.tasks import Controls, Store, Task, split_store, task_toml
+    from opentrain.data.tasks import Controls, Store, Task, split_store, task_toml
 
     state = tmp_path / 'state'
     data = state / 'data'

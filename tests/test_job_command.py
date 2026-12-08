@@ -82,8 +82,8 @@ def test_what_shell_leaves_running_becomes_a_job(tmp_path):
     import threading
     from types import SimpleNamespace
 
-    from opentrain.core.jobs import JobContext
-    from opentrain.core.tools.general import _shell
+    from opentrain.kernel.jobs import JobContext
+    from opentrain.kernel.tools.general import _shell
 
     class Jobs:
         def __init__(self):
@@ -137,8 +137,8 @@ def test_a_command_still_running_after_a_server_restart_is_followed_again(tmp_pa
     import threading
     from types import SimpleNamespace
 
-    from opentrain.core.jobs import JobContext
-    from opentrain.core.tools.command import resume
+    from opentrain.kernel.jobs import JobContext
+    from opentrain.kernel.tools.command import resume
 
     class Jobs:
         def __init__(self):

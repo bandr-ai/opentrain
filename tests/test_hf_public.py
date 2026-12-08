@@ -8,9 +8,17 @@ import urllib.parse
 
 import pytest
 
-from opentrain.datasets import DatasetError, card_excerpt, peek_hf, search_hf
-from opentrain.traces.public import SPECS, TERMS_NOTE, convert_row, convert_rows, provenance, read_rows, where_clause
-from opentrain.traces.sft import examples
+from opentrain.data.datasets import DatasetError, card_excerpt, peek_hf, search_hf
+from opentrain.data.traces.public import (
+    SPECS,
+    TERMS_NOTE,
+    convert_row,
+    convert_rows,
+    provenance,
+    read_rows,
+    where_clause,
+)
+from opentrain.recipes.data.traces_sft import examples
 
 
 def _q(url: str) -> dict[str, list[str]]:
@@ -333,7 +341,7 @@ def test_where_clause_and_filtered_paging():
 
 
 def test_import_writes_examples_and_provenance_and_never_imports_zero(tmp_path):
-    from opentrain.core.tools.coding import import_public, public_sources
+    from opentrain.kernel.tools.coding import import_public, public_sources
 
     good = _events_row("claude-code", "claude-opus-4-7", [
         _call(2, "Edit", "t", file_path="/vera/a.py", old_string="1", new_string="2"), _result(3, "t", "ok")])
@@ -360,7 +368,7 @@ def test_import_writes_examples_and_provenance_and_never_imports_zero(tmp_path):
 
 
 def test_an_unknown_dataset_is_tried_with_the_generic_converter_and_its_solved_column(tmp_path):
-    from opentrain.core.tools.coding import import_public
+    from opentrain.kernel.tools.coding import import_public
 
     msgs = [{"role": "user", "content": "fix /testbed/a.py"},
             {"role": "assistant", "content": "", "tool_calls": [{"id": "1", "function": {

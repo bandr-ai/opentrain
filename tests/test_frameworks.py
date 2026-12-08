@@ -1,4 +1,4 @@
-"""What each training loop runs is declared once (``opentrain.frameworks``) and every trainer refuses, before
+"""What each training loop runs is declared once (``opentrain.recipes.frameworks``) and every trainer refuses, before
 anything is priced, a method or recipe setting its loop would not run as asked."""
 
 from __future__ import annotations
@@ -11,11 +11,11 @@ from pathlib import Path
 
 import pytest
 
-from opentrain import frameworks
-from opentrain.backends import algorithm, check
-from opentrain.plugs import RECIPE_OPTIONS, TrainSpec
+from opentrain.kernel.plugs import RECIPE_OPTIONS, TrainSpec
+from opentrain.recipes import frameworks
+from opentrain.recipes.backends import algorithm, check
 
-ROOT = Path(__file__).parents[1] / "src/opentrain"
+ROOT = Path(__file__).parents[1] / "src/opentrain/recipes"
 ON = {"thinking": True, "prefer": "shortest", "length_penalty": 0.3, "lora_target": "attention"}
 
 
@@ -91,7 +91,7 @@ def test_algorithm_imports_only_the_standard_library():
 
 
 def test_gpu_train_keeps_the_names_other_modules_import():
-    from opentrain.backends import gpu_train
+    from opentrain.recipes.backends import gpu_train
 
     for name in ("settings", "DEFAULTS", "METHODS", "final_answer", "cosine", "completion_ids", "text_of",
                  "grader_fn", "lora_targets", "trace_tokens", "run"):

@@ -9,7 +9,7 @@ from pathlib import Path
 
 import pytest
 
-from opentrain.backends import caps, checkpoints
+from opentrain.recipes.backends import caps, checkpoints
 
 
 class Clock:
@@ -152,9 +152,9 @@ class FakeService:
 
 
 def test_tinker_saves_on_cadence_keeps_two_and_records_where_to_resume(tmp_path):
-    from opentrain.backends import JobStore
-    from opentrain.backends.tinker_worker import StateSaves, resume_point
-    from opentrain.plugs import TrainSpec
+    from opentrain.kernel.plugs import TrainSpec
+    from opentrain.recipes.backends import JobStore
+    from opentrain.recipes.backends.tinker_worker import StateSaves, resume_point
 
     store = JobStore(tmp_path)
     job = store.new("tinker", TrainSpec(base_model="m", data=tmp_path / "d.jsonl"))
@@ -175,9 +175,9 @@ def test_tinker_saves_on_cadence_keeps_two_and_records_where_to_resume(tmp_path)
 
 
 def test_a_relaunch_resumes_the_last_unfinished_job_with_the_same_recipe(tmp_path):
-    from opentrain.backends import JobStore
-    from opentrain.plugs import TrainSpec
-    from opentrain.service import RunService
+    from opentrain.kernel.plugs import TrainSpec
+    from opentrain.recipes.backends import JobStore
+    from opentrain.recipes.service import RunService
 
     store = JobStore(tmp_path)
     spec = TrainSpec(base_model="m", data=tmp_path / "d.jsonl", method="sft", lora_rank=16)
@@ -204,8 +204,8 @@ def test_a_save_records_when_it_landed_so_quiet_saves_are_noticed():
     reads to warn when saves stop landing."""
     import time
 
-    from opentrain.backends.checkpoints import save_record
-    from opentrain.failures import warnings
+    from opentrain.kernel.failures import warnings
+    from opentrain.recipes.backends.checkpoints import save_record
 
     rec = save_record(120, "/vol/adapters/j/checkpoints/checkpoint-120", {"checkpoint_every_minutes": 10})
     assert rec["resume"] == {"step": 120, "path": "/vol/adapters/j/checkpoints/checkpoint-120"}

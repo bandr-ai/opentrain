@@ -3,11 +3,11 @@ import sys
 
 import pytest
 
-from opentrain.core import integrity, sandbox
-from opentrain.core.providers.scripted import ScriptedProvider
-from opentrain.registry import Registry
-from opentrain.state import state_dir
-from opentrain.tasks import Task, task_toml
+from opentrain.data.tasks import Task, task_toml
+from opentrain.evals.registry import Registry
+from opentrain.kernel import integrity, sandbox
+from opentrain.kernel.engines.scripted import ScriptedProvider
+from opentrain.kernel.state import state_dir
 
 INSTR = ("Rename the fetch_user helper to load_account across the billing service and update every caller so "
          "that the invoices page and the nightly reconciliation job keep working after the change lands")
@@ -95,8 +95,8 @@ def test_the_shell_cannot_read_heldout_even_indirectly(live):
 
 
 def test_the_evaluator_process_reports_refusals(tmp_path):
-    from opentrain.core.tool import ToolError
-    from opentrain.core.tools.train import evaluate_in_process
+    from opentrain.kernel.tool import ToolError
+    from opentrain.kernel.tools.train import evaluate_in_process
 
     state = tmp_path / ".opentrain"
     state.mkdir()

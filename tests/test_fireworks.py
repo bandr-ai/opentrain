@@ -9,9 +9,9 @@ import types
 
 import pytest
 
-from opentrain.backends import JobStore, fireworks, fireworks_worker
-from opentrain.core.llm import parse_ref
-from opentrain.plugs import TrainSpec
+from opentrain.kernel.llm import parse_ref
+from opentrain.kernel.plugs import TrainSpec
+from opentrain.recipes.backends import JobStore, fireworks, fireworks_worker
 
 ROWS = [
     {"messages": [{"role": "system", "content": "Label it."}, {"role": "user", "content": f"ticket {i}"},
@@ -177,7 +177,7 @@ def test_sampler_protocol_round_trip(tmp_path, monkeypatch):
 
 
 def test_a_fireworks_version_is_answered_by_the_sampler(tmp_path, monkeypatch):
-    from opentrain.core import complete as cm
+    from opentrain.kernel import complete as cm
 
     v = types.SimpleNamespace(checkpoint="fireworks-sampler://acct/run-1/ot-x", base_model="qwen3p6-35b-a3b",
                               backend="fireworks")
@@ -237,8 +237,9 @@ def test_opd_is_refused_on_fireworks(data):
 
 def test_a_fireworks_key_is_enough_to_run_the_agent(monkeypatch):
     """The same key the trainer uses also runs chats: tool-calling models, no CLI login."""
-    from opentrain.core import config, providers
-    from opentrain.core.providers import agents
+    from opentrain.kernel import config
+    from opentrain.kernel import engines as providers
+    from opentrain.kernel.engines import agents
 
     monkeypatch.setattr(config, "load_global", lambda: {})
     monkeypatch.setattr(providers, "_credential", lambda pid: ("fw-test-key", "connected") if pid == "fireworks" else (None, ""))

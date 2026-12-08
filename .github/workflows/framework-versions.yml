@@ -27,4 +27,4 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GH_REPO: ${{ github.repository }}
-        run: uv run python -m opentrain.frameworks.tracked --open-issues
+        run: uv run python -m opentrain.recipes.frameworks.tracked --open-issues

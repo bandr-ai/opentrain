@@ -12,20 +12,20 @@ from pathlib import Path
 
 from aiohttp import web
 
-from .. import __version__
-from ..home import OwnerLock
-from . import service
-from .app import Hub, make_app
+from opentrain import __version__
+from opentrain.kernel.home import OwnerLock
+from opentrain.server import service
+from opentrain.server.app import Hub, make_app
 
 
 def build_app(password: str, *, default: Path | None = None, local_only: bool = True) -> web.Application:
     """The app with every service attached. Kept separate so tests can run it in-process."""
-    from .wiring import attach_all, extra_routes
+    from opentrain.server.wiring import attach_all, extra_routes
 
     hub = Hub(default)
     attach_all(hub)
     app = make_app(password=password, hub=hub, local_only=local_only, extra_routes=extra_routes())
-    from .wiring import configure_app
+    from opentrain.server.wiring import configure_app
 
     configure_app(app)
     return app
@@ -47,7 +47,7 @@ async def _serve(host: str, port: int, password: str, register: bool, default: P
     sock = site._server.sockets[0]  # type: ignore[union-attr]
     real_port = sock.getsockname()[1]
     url = f"http://{'127.0.0.1' if host in ('0.0.0.0', '::') else host}:{real_port}"
-    from .app import HUB
+    from opentrain.server.app import HUB
 
     hub = app[HUB]
     hub.url = url
@@ -82,7 +82,7 @@ def run(host: str = "127.0.0.1", port: int = service.DEFAULT_PORT, *, password: 
         register: bool = False, default: Path | None = None, lock_wait: float = 0.0) -> int:
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s %(levelname)s %(message)s")
     password = password or os.environ.get("OPENTRAIN_SERVER_PASSWORD") or service.new_password()
-    from ..home import OwnerLock, ServerBusy, home
+    from opentrain.kernel.home import OwnerLock, ServerBusy, home
 
     lock = OwnerLock(home())  # one server per OpenTrain home: two would pick up the same running jobs
     deadline = time.time() + max(0.0, lock_wait)

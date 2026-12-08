@@ -11,7 +11,8 @@ from pathlib import Path
 
 import pytest
 
-from opentrain import harbor, progress
+from opentrain.evals import harbor
+from opentrain.kernel import progress
 
 
 class _Docker:

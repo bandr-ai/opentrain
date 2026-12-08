@@ -5,13 +5,13 @@ from pathlib import Path
 
 import pytest
 
-from opentrain.data.windows import split_windows
-from opentrain.traces import Step, ToolUse, Trace
-from opentrain.traces.sft import session_examples
+from opentrain.data.traces import Step, ToolUse, Trace
+from opentrain.recipes.data.traces_sft import session_examples
+from opentrain.recipes.data.windows import split_windows
 
 
 def test_session_keeps_followups_and_interrupted_tool_work(monkeypatch):
-    monkeypatch.setattr('opentrain.traces.sft.work_root', lambda _: '/repo')
+    monkeypatch.setattr('opentrain.recipes.data.traces_sft.work_root', lambda _: '/repo')
     trace = Trace('s', 'codex', '/log', '/repo', None, None, steps=[
         Step('user', 'fix it'), Step('agent', 'Checking'),
         Step('agent', '', [ToolUse('a', 'exec_command', 'shell', {'command': 'pytest'}, '1 failed')]),
@@ -30,7 +30,7 @@ def test_session_keeps_followups_and_interrupted_tool_work(monkeypatch):
 
 
 def test_unsupported_request_splits_session_without_fabricating_done(monkeypatch):
-    monkeypatch.setattr('opentrain.traces.sft.work_root', lambda _: '/repo')
+    monkeypatch.setattr('opentrain.recipes.data.traces_sft.work_root', lambda _: '/repo')
     trace = Trace('s', 'codex', '/log', '/repo', None, None, steps=[
         Step('user', 'check'), Step('agent', '', [ToolUse('a', 'bash', 'shell', {'command': 'ls'}, 'x')]),
         Step('user', 'search web'), Step('agent', '', [ToolUse('b', 'web', 'other', {}, 'result')]),
@@ -81,7 +81,7 @@ def test_an_oversized_turn_is_left_out_whole_and_reported_not_fatal():
 
 
 def test_inkling_trains_at_its_context_by_default():
-    from opentrain.service import training_token_cap
+    from opentrain.recipes.service import training_token_cap
 
     inkling = 'thinkingmachines/Inkling-2-Mini:peft:65536:free'
     assert training_token_cap(inkling, 'tinker') == 65536
@@ -92,7 +92,7 @@ def test_inkling_trains_at_its_context_by_default():
 
 
 def test_session_validation_split_never_leaks_parts():
-    from opentrain.data.diagnostics import validation_split
+    from opentrain.recipes.data.diagnostics import validation_split
 
     rows = [{'messages': [], 'meta': {'trace': str(i)}} for i in range(30) for _ in range(2)]
     train, val = validation_split(rows)
@@ -105,9 +105,9 @@ def test_session_validation_split_never_leaks_parts():
 def test_real_inkling_renderer_masks_exact_answer_tokens(tools):
     pytest.importorskip('tml_renderers')
     pytest.importorskip('tinker_cookbook')
-    from opentrain.backends.tinker_worker import _tml_datums
-    from opentrain.plugs import TrainSpec
-    from opentrain.scaffolds import get
+    from opentrain.kernel.plugs import TrainSpec
+    from opentrain.recipes.backends.tinker_worker import _tml_datums
+    from opentrain.recipes.scaffolds import get
 
     row = {'messages': [{'role': 'user', 'content': 'hello'},
                         {'role': 'assistant', 'content': 'first answer'},
@@ -127,8 +127,8 @@ def test_real_inkling_renderer_masks_exact_answer_tokens(tools):
 
 
 def test_request_override_masks_context_and_sealed_request_is_cut(tmp_path, monkeypatch):
-    from opentrain.core.tools import coding
-    from opentrain.tasks import HeldoutStore
+    from opentrain.data.tasks import HeldoutStore
+    from opentrain.kernel.tools import coding
 
     HeldoutStore(tmp_path)
     messages = [{'role': 'system', 'content': 's'}]
@@ -153,7 +153,7 @@ def test_request_override_masks_context_and_sealed_request_is_cut(tmp_path, monk
 
 
 def test_trainfile_unknown_data_rule_fails_closed():
-    from opentrain.trainfile import Trainfile
+    from opentrain.kernel.trainfile import Trainfile
 
     for rule in ('NOPE NOT ON MY WATCH', 'no uploads', 'unknown', 'may leave after I approve'):
         assert Trainfile(data=rule).uploads_need_approval
@@ -161,7 +161,7 @@ def test_trainfile_unknown_data_rule_fails_closed():
 
 
 def test_partial_credit_uses_final_summary_not_traceback():
-    from opentrain.data.behavior import pytest_credit
+    from opentrain.recipes.data.behavior import pytest_credit
 
     assert pytest_credit('assert "24 passed"\n===== 1 failed, 24 passed in 2.0s =====') == 24 / 25
     assert pytest_credit('environment failed to start') is None
@@ -169,9 +169,9 @@ def test_partial_credit_uses_final_summary_not_traceback():
 
 
 def test_behavior_collapse_stops_before_remaining_tasks(tmp_path, monkeypatch):
-    from opentrain.evaluator import EvalBroken, Evaluator
-    from opentrain.gate import Score
-    from opentrain.record import RunRecord
+    from opentrain.evals.evaluator import EvalBroken, Evaluator
+    from opentrain.evals.gate import Score
+    from opentrain.kernel.record import RunRecord
 
     ev = Evaluator(tmp_path, cap=2)
     monkeypatch.setattr(ev.heldout, 'ids', lambda: [str(i) for i in range(8)])
@@ -191,8 +191,8 @@ def test_behavior_collapse_stops_before_remaining_tasks(tmp_path, monkeypatch):
 
 
 def test_unsupported_backend_refuses_session_before_launch(tmp_path):
-    from opentrain.backends import check
-    from opentrain.plugs import TrainSpec
+    from opentrain.kernel.plugs import TrainSpec
+    from opentrain.recipes.backends import check
 
     data = tmp_path / 'session.jsonl'
     data.write_text(json.dumps({'meta': {'kind': 'session'}, 'messages': [

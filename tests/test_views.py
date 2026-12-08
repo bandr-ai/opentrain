@@ -7,12 +7,12 @@ from pathlib import Path
 
 import pytest
 
-from opentrain import views
-from opentrain.core.project import Project
-from opentrain.plugs import Attempt
-from opentrain.sample import save_attempt
-from opentrain.state import write_json
-from opentrain.tasks import Controls, HeldoutStore, Store, Task, task_toml
+from opentrain.app import views
+from opentrain.data.tasks import Controls, HeldoutStore, Store, Task, task_toml
+from opentrain.evals.sample import save_attempt
+from opentrain.kernel.plugs import Attempt
+from opentrain.kernel.project import Project
+from opentrain.kernel.state import write_json
 
 SECRET = "SENTINEL-sealed-instruction-41c2"
 PATCH = "diff --git a/f.py b/f.py\n--- a/f.py\n+++ b/f.py\n@@ -1 +1,2 @@\n-x = 1\n+x = 2\n+y = 3\n"
@@ -102,8 +102,7 @@ def test_runs_show_what_each_job_ran_on(chat):
 
 def test_a_new_chat_shows_nothing_of_other_chats(chat):
     """A chat's Data and Metrics tabs start empty: another chat's attempts, scores and data stay out."""
-    from opentrain.evaluator import Evaluator  # noqa: F401 - imported for the scores path below
-    from opentrain.progress import working_for
+    from opentrain.kernel.progress import working_for
 
     project, sid = chat
     fresh = project.store.create("session", {"title": "new chat"})["id"]

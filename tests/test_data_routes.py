@@ -8,10 +8,10 @@ import urllib.request
 
 import pytest
 
-from opentrain.client import ClientError
-from opentrain.core.providers.scripted import ScriptedProvider
-from opentrain.registry import Registry
-from opentrain.state import state_dir
+from opentrain.app.client import ClientError
+from opentrain.evals.registry import Registry
+from opentrain.kernel.engines.scripted import ScriptedProvider
+from opentrain.kernel.state import state_dir
 
 
 def _wait_job(c, kind="eval", timeout=15.0):
@@ -90,7 +90,7 @@ def test_try_and_versions_and_gate(live):
         c.post(f"/api/version/{v.version}/promote", {})
 
     # a candidate that answers right and a baseline that does not, on the same held-out rows
-    from opentrain import evals
+    from opentrain.evals import datasets as evals
 
     n = c.get("/api/dataset/g")["counts"]["heldout"]
     ScriptedProvider.register("cand", [])
@@ -193,7 +193,7 @@ def test_a_job_an_outside_agent_starts_wakes_no_model(live):
 
 def test_an_outside_agent_imports_a_hugging_face_dataset(live, monkeypatch):
     """Claude Code over MCP can pull GSM8K: a dataset download is not the general webfetch tool."""
-    import opentrain.datasets as ds
+    import opentrain.data.datasets as ds
 
     rows = [{"question": f"What is {i} + {i}?", "answer": f"{i} plus {i} is {2 * i}.\n#### {2 * i}"} for i in range(40)]
     monkeypatch.setattr(ds, "read_hf", lambda *a, **k: (rows, {"hf": "openai/gsm8k", "rows": len(rows)}))

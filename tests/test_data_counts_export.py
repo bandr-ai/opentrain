@@ -4,10 +4,10 @@ from __future__ import annotations
 
 import json
 
-from opentrain import trainfile
-from opentrain.export import export
-from opentrain.runspace import training_set
-from opentrain.service import RunService
+from opentrain.data.export import export
+from opentrain.kernel import trainfile
+from opentrain.kernel.runspace import training_set
+from opentrain.recipes.service import RunService
 
 
 def _ex(user: str) -> dict:

@@ -14,12 +14,13 @@ from pathlib import Path
 
 import pytest
 
-from opentrain import frameworks, trainfile
-from opentrain.backends import JobStore, modal_backend
-from opentrain.frameworks import external
-from opentrain.plugs import TrainSpec
+from opentrain.kernel import trainfile
+from opentrain.kernel.plugs import TrainSpec
+from opentrain.recipes import frameworks
+from opentrain.recipes.backends import JobStore, modal_backend
+from opentrain.recipes.frameworks import external
 
-ROOT = Path(__file__).parents[1] / "src/opentrain"
+ROOT = Path(__file__).parents[1] / "src/opentrain/recipes"
 ROWS = [{"messages": [{"role": "user", "content": "1+1"}, {"role": "assistant", "content": "2"}]},
         {"messages": [{"role": "user", "content": "2+2"}, {"role": "assistant", "content": "4"}]}]
 GRADER = {"type": "exact"}
@@ -82,7 +83,7 @@ def test_every_pin_is_a_version():
         fw = external(name)
         pinned = [p for p in fw.pins if p not in ("peft", "datasets", "accelerate")]
         assert all("==" in p for p in pinned), (name, fw.pins)
-        from opentrain.frameworks.remote import shipped
+        from opentrain.recipes.frameworks.remote import shipped
 
         for f in shipped(fw.runner).values():
             assert f.is_file(), f
@@ -97,7 +98,7 @@ def test_runner_lines_become_events_and_chatter_stays_out():
 
 
 def test_the_cli_dry_run(capsys):
-    from opentrain.commands.top import cmd_frameworks
+    from opentrain.app.commands.top import cmd_frameworks
 
     a = types.SimpleNamespace(name="art", trainer=None, method="rl", base_model="Qwen/Qwen3.5-4B", data="d.jsonl",
                               set=["steps=3"])
@@ -425,7 +426,7 @@ def test_harbor_rl_runs_on_tinker_only_and_applies_only_lora_target():
 
 
 def test_harbor_rl_is_priced_from_the_attempts_not_the_rows(tmp_path):
-    from opentrain.backends import tinker as tb
+    from opentrain.recipes.backends import tinker as tb
 
     data = tmp_path / "d.jsonl"
     data.write_text(json.dumps(ROWS[0]))

@@ -6,7 +6,7 @@ import json
 
 import pytest
 
-from opentrain.data_recipe import DataRecipe, apply
+from opentrain.recipes.data.recipe import DataRecipe, apply
 
 
 def ex(user: str, calls: list[tuple[str, dict, str]] | None = None, turns: int = 1) -> dict:

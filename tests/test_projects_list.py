@@ -5,8 +5,8 @@ from __future__ import annotations
 import os
 from pathlib import Path
 
-from opentrain import home
-from opentrain.core.project import Project
+from opentrain.kernel import home
+from opentrain.kernel.project import Project
 
 
 def _project_with_chats(folder: Path, *titles: str) -> Project:

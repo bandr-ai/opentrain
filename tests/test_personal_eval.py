@@ -5,10 +5,10 @@ from __future__ import annotations
 import subprocess
 from datetime import UTC, datetime, timedelta
 
-from opentrain import personal_eval as pe
-from opentrain.datasets import Datasets
-from opentrain.tasks import repo_identity
-from opentrain.traces import Step, ToolUse, Trace
+from opentrain.data.datasets import Datasets
+from opentrain.data.tasks import repo_identity
+from opentrain.data.traces import Step, ToolUse, Trace
+from opentrain.evals import personal as pe
 
 T0 = datetime(2026, 11, 1, tzinfo=UTC)
 
@@ -91,7 +91,7 @@ def test_sealed_period_is_never_trained_on(tmp_path):
     """A trace example from a repo's sealed period is left out of training, whatever track sealed it."""
     import json
 
-    from opentrain.core.tools.coding import trace_examples
+    from opentrain.kernel.tools.coding import trace_examples
 
     repo, state = _repo(tmp_path), _state(tmp_path)
     pe.ensure_cutoffs(state, {repo_identity(str(repo)): [T0 + timedelta(days=i) for i in range(10)]}, 0.3)

@@ -5,7 +5,7 @@ from __future__ import annotations
 
 import json
 
-from opentrain.backends import modal_backend as mb
+from opentrain.recipes.backends import modal_backend as mb
 
 
 def test_a_server_gone_from_this_account_comes_back_only_when_asked(tmp_path, monkeypatch):

@@ -5,8 +5,8 @@ from __future__ import annotations
 import datetime as dt
 from types import SimpleNamespace
 
-from opentrain import billing
-from opentrain.core.store import Store
+from opentrain.kernel import billing
+from opentrain.kernel.store import Store
 
 H13 = dt.datetime(2026, 12, 1, 13, tzinfo=dt.UTC).timestamp()
 

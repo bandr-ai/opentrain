@@ -7,7 +7,7 @@ import time
 
 import pytest
 
-from opentrain import telemetry
+from opentrain.app import telemetry
 
 
 @pytest.fixture
@@ -55,7 +55,7 @@ def test_error_type_drops_the_message():
 
 
 def test_frames_are_opentrain_only(tmp_path):
-    from opentrain.core import config
+    from opentrain.kernel import config
 
     bad = tmp_path / "opentrain.json"
     bad.write_text("{")
@@ -63,7 +63,7 @@ def test_frames_are_opentrain_only(tmp_path):
         config.read(bad)  # fails inside the json module, called from ours
     except ValueError as exc:
         fr = telemetry.frames(exc)
-    assert fr == ["opentrain.core.config:read"]
+    assert fr == ["opentrain.kernel.config:read"]
 
 
 def test_event_is_anonymous(sent):
@@ -90,7 +90,7 @@ def test_env_switches_turn_it_off(sent, monkeypatch, env):
 
 
 def test_command_turns_it_off_and_on(sent, capsys):
-    from opentrain.commands.top import main
+    from opentrain.app.commands.top import main
 
     main(["telemetry", "off"])
     assert "off" in capsys.readouterr().out
@@ -108,7 +108,7 @@ def test_global_config_turns_it_off(sent, tmp_path):
 
 
 def test_cli_command_event_has_flag_names_only(sent, tmp_path):
-    from opentrain.commands.top import main
+    from opentrain.app.commands.top import main
 
     main(["report", "--dir", str(tmp_path), "--json"])
     cmd = next(e for e in events(sent) if e["event"] == "opentrain_command")
@@ -196,7 +196,7 @@ def test_decisions(sent):
 def test_named_checks():
     assert telemetry.clean("opentrain_setting_changed", {"setting": "base model", "base_model": "acme/secret-ft"}) \
         == {"setting": "base model"}
-    from opentrain.models import CATALOG
+    from opentrain.recipes.models import CATALOG
 
     public = CATALOG[0].id
     assert telemetry.clean("opentrain_setting_changed", {"base_model": public}) == {"base_model": public}

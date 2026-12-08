@@ -5,9 +5,9 @@ from __future__ import annotations
 
 import pytest
 
-from opentrain.core.plan import PlanError, set_plan, show
-from opentrain.core.project import Project
-from opentrain.core.turn_state import MARK, turn_state, user_turns, with_turn_state
+from opentrain.kernel.plan import PlanError, set_plan, show
+from opentrain.kernel.project import Project
+from opentrain.kernel.turn_state import MARK, turn_state, user_turns, with_turn_state
 
 
 def _user(text):
