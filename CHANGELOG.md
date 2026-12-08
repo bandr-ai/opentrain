@@ -6,6 +6,18 @@ says so here.
 
 ## [Unreleased]
 
+### Autonomous mode: OpenTrain makes the calls and runs the work to the end
+- **A switch in the chat bar**, beside the model, per chat (a new chat starts the way the last one was set).
+  With it on, OpenTrain approves its own plan the moment it is set, approves its proposed steps, chooses a
+  page's go-ahead, allows what a permission rule would ask about, and takes its recommended answer to its
+  own questions. When it stops with approved steps left, ends by asking you something, or a job fails, it
+  is told to decide and carry on (up to 6 times a turn). Turning it on mid-chat settles whatever is already
+  waiting on you and sets the agent going again.
+- **What it never changes:** the Trainfile budget is still enforced by the ledger, a `deny` rule still
+  denies, and every call made for you is recorded as such (the plan shows "approved automatically").
+- `opentrain run --autonomous` does the same from the command line, the plan's approval included (`--yes`
+  approves steps and asks but leaves the plan waiting). `POST /api/session/{sid}/autonomous {on}` toggles it.
+
 ### Your personal eval: what your model is judged on, aimed by you, sealed once
 - **One seal for every track.** Each repo has one cutoff date; its work from then on is test in every track
   (sealed tasks, the session tracks) and is never trained on in any form. Before, the task store, the

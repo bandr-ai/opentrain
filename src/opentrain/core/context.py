@@ -142,5 +142,9 @@ def system_prompt(project: Any, agent: Any, extra: list[str] | None = None, sess
     for path, text in instructions(project.directory) + configured_instructions(project.directory):
         parts.append(f"# Instructions from {path}\n{text.strip()}")
     parts.append(kind_note(project, session_id))
+    from . import autonomy
+
+    if autonomy.is_on(project, session_id):
+        parts.append(autonomy.SYSTEM)
     parts.extend(extra or [])
     return "\n\n".join(p for p in parts if p)

@@ -293,6 +293,8 @@ export type Plan = {
   recipe?: string | null;
   approved: boolean;
   approved_at?: number | null;
+  /** Who approved it: the person, or OpenTrain itself in autonomous mode. */
+  approved_by?: "person" | "autonomous" | null;
   estimate_usd: number;
   spent_usd: number;
   steps: PlanStep[];

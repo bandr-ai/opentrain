@@ -84,13 +84,21 @@ def _plan_link(ctx: ToolContext, step: str, job: dict[str, Any]) -> None:
 
 def plan_set(ctx: ToolContext, recipe: str, steps: list[dict[str, Any]], goal: str = "", change: str = "",
              brief: dict[str, Any] | None = None, assumes: list[str] | None = None) -> Any:
+    from .. import autonomy
     from ..plan import PlanError, set_plan
 
     try:
-        return set_plan(ctx.project, ctx.session_id, recipe, steps, goal=goal, change=change, brief=brief,
-                        assumes=assumes)
+        out = set_plan(ctx.project, ctx.session_id, recipe, steps, goal=goal, change=change, brief=brief,
+                       assumes=assumes)
     except PlanError as exc:
         raise ToolError(str(exc)) from None
+    if autonomy.is_on(ctx.project, ctx.session_id) and autonomy.approve_plan(ctx.project, ctx.session_id):
+        from ..plan import show
+
+        out = {**(show(ctx.project, ctx.session_id) or out),
+               "note": "Autonomous mode: this plan was approved automatically. Do not wait for the person; run "
+                       "its first step now and carry on to the end."}
+    return out
 
 
 def plan_show(ctx: ToolContext) -> Any:
