@@ -133,3 +133,14 @@ def test_server_restart_refuses_what_it_cannot_do_cleanly():
     ctx, asked = _ctx(Hub(None))
     out = ops._server_restart(ctx, "edited harbor.py")
     assert asked == ["edited harbor.py"] and "end" in out.output.lower()
+
+
+def test_status_says_which_code_runs_and_when_it_is_stale(monkeypatch):
+    """Dec 8: the agent said "it's running the new code" twice when it was not."""
+    from opentrain.core.tools import train
+
+    out = train.server_code()
+    assert out["code"].endswith("opentrain") and "python" in out and "restart_needed" not in out
+    monkeypatch.setattr(train, "_LOADED", 0.0)  # every file is newer than the code that runs
+    out = train.server_code()
+    assert out["restart_needed"] and out["edited_since_start"]

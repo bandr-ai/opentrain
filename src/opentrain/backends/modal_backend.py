@@ -692,10 +692,11 @@ class ServerLog:
     Without ``-f``, ``modal app logs`` prints what is already there and exits: right after a deploy that
     is nothing, so this restarts the stream if it ends while the wait still runs."""
 
-    def __init__(self, app: str, say) -> None:
+    def __init__(self, app: str, say, since: float | None = None) -> None:
         from collections import deque
 
         self.app, self.say = app, say
+        self.since = since  # lines stamped earlier are the app's history (``logs -f`` replays it), not this start
         self.tail: deque[str] = deque(maxlen=40)
         self._said: deque[str] = deque(maxlen=80)
         self.crash: str | None = None
@@ -714,9 +715,15 @@ class ServerLog:
             self._proc.kill()
 
     def _run(self) -> None:
+        if not _modal_installed():
+            self.say(f"cannot show the server's log: the Python OpenTrain runs on ({sys.executable}) has no `modal` "
+                     "package, so Modal's own state and bills cannot be read either. Install it there "
+                     "(pip install modal) and restart the server.")
+            return
         while not self._stop.is_set():
             try:
-                self._proc = subprocess.Popen([sys.executable, "-u", "-m", "modal", "app", "logs", "-f", self.app],
+                self._proc = subprocess.Popen([sys.executable, "-u", "-m", "modal", "app", "logs", "-f", "--timestamps",
+                                               self.app],
                                               stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
                                               env={**os.environ, "PYTHONUNBUFFERED": "1"})
             except OSError as exc:
@@ -731,6 +738,11 @@ class ServerLog:
         line = raw.rstrip()
         if not line.strip() or "%|" in line:  # blank, or a download/loading progress bar
             return
+        stamp, line = _stamped(line)
+        if stamp is not None and self.since is not None and stamp < self.since - 5:
+            return  # an earlier start's line, replayed: shown as news it says the server is up when it is not
+        if not line.strip():
+            return
         self.tail.append(line)
         if self.crash is None and any(sign in line for sign in STARTUP_CRASH):
             self.crash = line.strip()
@@ -741,6 +753,25 @@ class ServerLog:
 
     def evidence(self, n: int = 25) -> str:
         return "\n".join(list(self.tail)[-n:])
+
+
+def _modal_installed() -> bool:
+    import importlib.util
+
+    return importlib.util.find_spec("modal") is not None
+
+
+def _stamped(line: str) -> tuple[float | None, str]:
+    """``modal app logs --timestamps`` puts an ISO time in front of each line: (that time, the rest)."""
+    from datetime import datetime
+
+    m = re.match(r"(\d{4}-\d\d-\d\d[ T]\d\d:\d\d:\d\d(?:\.\d+)?(?:[+-]\d\d:?\d\d|Z)?)\s?(.*)$", line)
+    if not m:
+        return None, line
+    try:
+        return datetime.fromisoformat(m.group(1).replace("Z", "+00:00")).timestamp(), m.group(2)
+    except ValueError:
+        return None, line
 
 
 def wait_ready(ep: Endpoint, timeout: float = 1500) -> None:
@@ -757,7 +788,7 @@ def wait_ready(ep: Endpoint, timeout: float = 1500) -> None:
     start = time.time()
     t_end = start + timeout
     base = next((b for b, d in _deployments().items() if ep.base_url.startswith(d.get("url") or "\0")), None)
-    log = ServerLog(f"opentrain-serve-{_slug(base)}", say).start() if base else None
+    log = ServerLog(f"opentrain-serve-{_slug(base)}", say, since=start).start() if base else None
     if base:
         with _lock:
             _waiters[base] = _waiters.get(base, 0) + 1

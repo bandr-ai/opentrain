@@ -150,6 +150,8 @@ class Runner:
         sid = turn.session_id
         if turn.nudges >= self.PLAN_NUDGES or not self._plan_unfinished(sid) or self._waiting_on_person(sid):
             return False
+        if self._stopped_this_turn(turn) or self._asked_person(turn):
+            return False  # the person is deciding: a push to carry on would start paid work they did not ask for
         turn.nudges += 1
         msg = self.store.create("message", {"session_id": sid, "role": "synthetic", "time": {"created": _now()}})
         self.store.create("part", {"session_id": sid, "message_id": msg["id"], "type": "text",
@@ -181,8 +183,29 @@ class Runner:
 
     @staticmethod
     def _last_job_failed(jobs: list[dict[str, Any]]) -> bool:
-        """The chat's newest job ended in failure (``jobs`` newest first)."""
-        return bool(jobs) and jobs[0].get("state") == "failed"
+        """The chat's newest job failed or was cancelled (``jobs`` newest first): either way the person decides
+        what happens next. On Dec 8 a reminder seconds after a cancel started a new paid run."""
+        return bool(jobs) and jobs[0].get("state") in ("failed", "cancelled")
+
+    STOPPING_TOOLS = frozenset({"job_stop", "gpu_stop", "server_restart"})
+
+    def _stopped_this_turn(self, turn: Turn) -> bool:
+        """This turn stopped something (a job, a GPU) or asked for a restart: nothing should start again unasked."""
+        if not turn.message_id:
+            return False
+        return any(p.get("type") == "tool" and (p.get("tool") or {}).get("name", "").split("__")[-1] in self.STOPPING_TOOLS
+                   for p in self.store.find("part", session_id=turn.session_id)
+                   if p.get("message_id") == turn.message_id)
+
+    def _asked_person(self, turn: Turn) -> bool:
+        """The reply ends by asking the person something in plain text (not a question card)."""
+        text = turn.text
+        if not text.strip() and turn.message_id:
+            parts = [p for p in self.store.find("part", session_id=turn.session_id)
+                     if p.get("message_id") == turn.message_id and p.get("type") == "text"]
+            text = parts[-1].get("text", "") if parts else ""
+        tail = text.strip().splitlines()[-1].strip() if text.strip() else ""
+        return tail.rstrip("*_` )").endswith("?")
 
     def _waiting_on_person(self, sid: str) -> bool:
         s = self.project.services

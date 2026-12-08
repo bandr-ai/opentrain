@@ -148,8 +148,37 @@ def _sft_ready_alongside(ctx: ToolContext) -> str:
 # ---------------------------------------------------------------------- status
 
 
+def server_code() -> dict[str, Any]:
+    """Which OpenTrain this server runs: its folder and git commit. Code edited elsewhere, or after the
+    server started, is not running until a restart (server_restart)."""
+    import subprocess
+    import sys
+    from pathlib import Path
+
+    import opentrain
+
+    code = Path(opentrain.__file__).resolve().parent
+    out: dict[str, Any] = {"code": str(code), "python": sys.executable, "version": opentrain.__version__}
+    try:
+        git = lambda *a: subprocess.run(["git", "-C", str(code), *a], capture_output=True, text=True,  # noqa: E731
+                                        timeout=5).stdout.strip()
+        if commit := git("rev-parse", "--short", "HEAD"):
+            out["commit"], out["branch"] = commit, git("rev-parse", "--abbrev-ref", "HEAD")
+            out["uncommitted_changes"] = bool(git("status", "--porcelain", "--untracked-files=no", "--", "."))
+    except (OSError, subprocess.TimeoutExpired):
+        pass
+    edited = sorted(str(f.relative_to(code)) for f in code.rglob("*.py") if f.stat().st_mtime > _LOADED)
+    if edited:  # the files changed on disk after this server loaded them: what runs is the old code
+        out["edited_since_start"] = edited[:10]
+        out["restart_needed"] = True
+    return out
+
+
+_LOADED = __import__("time").time()  # when the server loaded OpenTrain's code
+
+
 def status(ctx: ToolContext) -> Any:
-    return {"chat_goal": _chat_goal(ctx), **project_status(ctx.project)}
+    return {"chat_goal": _chat_goal(ctx), **project_status(ctx.project), "server": server_code()}
 
 
 def project_status(project: Any) -> dict[str, Any]:
