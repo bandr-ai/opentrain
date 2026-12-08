@@ -207,3 +207,46 @@ def test_dataset_tools_end_to_end(live, monkeypatch):
     assert jobs[0]["result"]["passed"] == jobs[0]["result"]["rows"]
     t, _ = _tool_call(live, "dt5", "read", {"path": ".opentrain/heldout/datasets/qa.jsonl"})
     assert t["state"] == "error" and "sealed" in t["error"]
+
+
+def test_an_eval_stops_at_once_when_the_models_server_never_starts(tmp_path, monkeypatch):
+    """2026-12-08: a crashed vLLM server made every request wait out its own 25-minute cold start, 4 rows at a
+    time. The first failure to start now ends the eval, and other requests to that server fail at once."""
+    import types
+
+    from opentrain.kernel import complete as cm
+
+    starts = []
+
+    def wait_ready(ep, **_):
+        starts.append(ep.base_url)
+        raise RuntimeError("the server's last lines: EngineCore failed")
+
+    fake = types.SimpleNamespace(endpoint=lambda base: types.SimpleNamespace(base_url="https://x", model=base,
+                                                                            api_key_env=None),
+                                 wait_ready=wait_ready)
+    monkeypatch.setattr(cm, "_host", lambda name: fake)
+    monkeypatch.setattr(cm, "_down", {})
+    ds = dsm.Datasets(tmp_path)
+    ds.add("d", _rows(60), heldout=0.5)
+    t0 = time.time()
+    with pytest.raises(cm.CompletionError, match="did not start.*stopped instead of waiting on every row"):
+        evals.run(tmp_path, tmp_path, "d", "modal/org/base")
+    assert len(starts) <= evals.WORKERS and time.time() - t0 < 5
+    with pytest.raises(cm.ServerDown):  # the next eval does not wait again either
+        cm.complete("modal/org/base", [{"role": "user", "content": "hi"}])
+    assert len(starts) <= evals.WORKERS
+
+
+def test_bench_bugs_dates_grade_exactly_max_tokens_is_kept_and_a_dataset_has_a_card(tmp_path):
+    from opentrain.app import artifacts as art
+    from opentrain.kernel.tools.data import suggest_grader
+
+    dates = [{"prompt": f"meet on {i}/03", "answer": f"2026-03-{i:02d}"} for i in range(1, 9)]
+    assert suggest_grader([dsm.normalize(r) for r in dates])["type"] == "exact"  # it said "number"
+    assert suggest_grader([dsm.normalize({"prompt": "2+2", "answer": f"#### {i}"}) for i in range(9)])["type"] == "number"
+    ds = dsm.Datasets(tmp_path)
+    ds.add("dates", dates * 4, heldout=0.25)
+    card = art.data_card(tmp_path)  # no traces: the one dataset's card, not "no traces imported yet"
+    assert card["kind"] == "data_card" and "dates" in card["title"]
+    assert any(b["type"] == "samples" for b in card["blocks"])

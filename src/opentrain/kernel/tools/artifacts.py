@@ -27,8 +27,8 @@ def _guard(fn, *a, **kw):
         raise ToolError(str(exc)) from None
 
 
-def data_card(ctx) -> Any:
-    return _out(_guard(art.data_card, _state(ctx), session_id=ctx.session_id))
+def data_card(ctx, dataset: str | None = None) -> Any:
+    return _out(_guard(art.data_card, _state(ctx), session_id=ctx.session_id, dataset=dataset))
 
 
 def eval_comparison(ctx, after: str, before: str = "base", links: list[str] | None = None) -> Any:
@@ -100,8 +100,9 @@ def tools() -> list[Tool]:
     return [
         T("data_card", "Make (or refresh) the data card: the artifact that shows what the model will learn from "
           "(imported traces: sources, repos, requests that ended well and are trained, what was left out and why, "
-          "tool mix, moments, one example). It asks nothing: make it after traces_import, say the one fact that "
-          "matters in a line, and carry on to data_build.", S(), data_card),
+          "tool mix, moments, one example), or for a dataset with `dataset` (rows, references, grader, lengths, one "
+          "example). It asks nothing: make it after traces_import or a dataset import, say the one fact that "
+          "matters in a line, and carry on.", S({"dataset": {"type": "string"}}), data_card),
         T("eval_comparison", "Make the eval comparison: the artifact that shows whether a version got better than "
           "`before` (default the untrained base) on the held-out tasks, task by task, regressions first, and asks "
           "ship / improve the data / roll back. Make it after eval_request for both; link the data card and the "

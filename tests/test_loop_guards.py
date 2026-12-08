@@ -241,3 +241,18 @@ def test_an_engine_with_its_own_loop_is_resumed_when_it_stops_mid_plan(live, mon
     assert runs == [0, 1]  # the first run, then one resume that sees the reminder
     msgs = c.get(f"/api/session/{s['id']}/message")
     assert len([m for m in msgs if m["role"] == "synthetic"]) == 1
+
+
+def test_watching_a_running_job_is_reminded_once_then_stopped():
+    from opentrain.kernel.loop_guard import WATCH_NOTE, LoopGuard
+
+    g = LoopGuard()
+    notes = [g.record("job_status", {"job_id": "j"}, f'{{"status": "running", "progress": {i / 10}}}', False)
+             for i in range(5)]
+    assert notes.count(WATCH_NOTE) == 1 and not g.stop
+    g.record("shell", {"command": "sleep 60 && tail log"}, "step 40", False)
+    assert g.stop and "running job" in g.reason
+    done = LoopGuard()
+    for i in range(8):  # a finished job read many times, or plain work, is not watching
+        done.record("job_logs", {"job_id": "j", "tail": i}, '{"status": "succeeded"}', False)
+    assert not done.stop
