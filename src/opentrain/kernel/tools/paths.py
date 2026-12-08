@@ -40,7 +40,41 @@ def sealed(project: Any, p: Path) -> bool:
     return False
 
 
+OWN_SOURCE = ("OpenTrain's own code is not your input: on 2026-12-08 agents spent half their calls reading it. "
+              "Each verb's description lists its actions and their arguments, `ot help <verb>` prints them, and a "
+              "refused call says what it needs. If a verb truly cannot do the job, say what is missing in one line "
+              "and use `run command` with your own script.")
+
+
+def own_source() -> list[str]:
+    """Where OpenTrain's code is: the installed package, and its checkout when installed from one."""
+    import opentrain
+
+    pkg = Path(opentrain.__file__).resolve().parent
+    roots = [str(pkg)]
+    repo = pkg.parent.parent
+    if pkg.parent.name == "src" and (repo / "pyproject.toml").is_file():  # a checkout: its docs and tests too,
+        roots += [str(repo / "docs"), str(repo / "tests")]  # not its .venv (the shell runs that Python)
+    return roots
+
+
+def reads_own_source(project: Any, text: str) -> bool:
+    """Whether a path or command reaches into OpenTrain's code. Never when the project is OpenTrain itself."""
+    directory = str(Path(project.directory).resolve())
+    roots = own_source()
+    home = str(Path(roots[0]).parent.parent) if Path(roots[0]).parent.name == "src" else roots[0]
+    if directory == home or directory.startswith(home + "/"):  # the project is OpenTrain itself
+        return False
+    from opentrain.kernel.skills import bundled_dir
+
+    skills = str(bundled_dir().resolve())
+    text = text.replace(skills, "")  # the playbooks and their references are meant to be read
+    return any(r in text for r in roots) or "site-packages/opentrain" in text
+
+
 def guard(project: Any, p: Path) -> None:
     if sealed(project, p):
         raise ToolError(f"{rel(project, p)} is sealed: held-out tasks and the run record are only reachable "
                         "through the server's tools")
+    if reads_own_source(project, str(Path(p).resolve())):
+        raise ToolError(OWN_SOURCE)

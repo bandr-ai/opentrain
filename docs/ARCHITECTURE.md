@@ -125,7 +125,8 @@ and a file that cannot be read is shown as broken, never skipped in silence.
 |---|---|---|
 | 1 | Kernel truth (#88): honest job status (pipefail, crash at exit 0), clean logs led by the known fix, FlashInfer and hub kernels off on every GPU image, one reminder at most, a proposal's approval is its step's go-ahead, compaction by tokens on 1M windows, Claude Code cost per turn, cached tokens on API engines, skill front matter read properly and packs that match their playbooks | open |
 | 2 | The move: every module into `kernel/ data/ recipes/ evals/ serve/ app/` (62 top-level modules and 10 packages become 6 packages beside `server/` and `web/`); no behaviour change | #89 |
-| 3 | The tools: 91 tools into the fixed set above, defined once for engine, MCP and `ot`; skills and prompts in the verbs; tool packs gone | this PR |
+| 3 | The tools: 91 tools into the fixed set above, defined once for engine, MCP and `ot`; skills and prompts in the verbs; tool packs gone | #90 |
+| 4 | The built-in path stops being a trap: dead servers end evals at once, no reading OpenTrain's source, no watching running jobs, weights location, Modal state per account, bench bugs | this PR |
 | 4 | One rows store for datasets and coding tasks, one scoring path, batched offline eval, the weights' location on every version | |
 | 5 | Engines: prompt caching on every API engine, a runaway guard, a per-chat engine spend cap | |
 | 6 | Live, not static: serving state and model facts asked of the provider and Hugging Face, tables only a cache | |

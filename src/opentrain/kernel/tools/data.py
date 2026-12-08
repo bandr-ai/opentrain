@@ -162,6 +162,9 @@ def suggest_grader(rows: list[dict[str, Any]]) -> dict[str, Any] | None:
         return {"type": "regex", "pattern": r"\b(?P<answer>[A-H])\b(?!.*\b[A-H]\b)", "ignore_case": False,
                 "why": "every reference is an option letter: the last capital option letter in the answer must "
                        "match it (ask for the letter only in the system prompt)"}
+    if len(refs) >= 5 and all(re.fullmatch(r"\s*\d{4}-\d\d-\d\d(?:[T ][\d:.]+Z?)?\s*", x) for x in refs):
+        return {"type": "exact", "why": "every reference is a date (YYYY-MM-DD): the answer must be that exact "
+                                        "string; a number grader would compare only the day"}
     if len(refs) >= 5 and sum(_last_number(x) is not None for x in refs) >= 0.95 * len(refs):
         tail = sum(bool(re.search(r"(####|\\boxed\{|answer is)\s*-?[\d$]", x, re.I)) for x in refs)
         if tail >= 0.8 * len(refs) or max(map(len, refs)) <= 20:
@@ -193,8 +196,10 @@ def dataset_edit(ctx: ToolContext, name: str, description: str | None = None, sy
         _err(ds.update_meta)(name, grader=grader)
         out["grader"] = describe(grader)
     if inference is not None:  # how every model answers this dataset in evals: {thinking, max_tokens}
-        clean = {"thinking": bool(inference.get("thinking", False)),
-                 "max_tokens": max(64, min(int(inference.get("max_tokens") or 2048), 32768))}
+        asked = int(inference.get("max_tokens") or 2048)
+        if not 1 <= asked <= 32768:
+            raise ToolError(f"inference.max_tokens must be from 1 to 32768; got {asked}")
+        clean = {"thinking": bool(inference.get("thinking", False)), "max_tokens": asked}
         _err(ds.update_meta)(name, inference=clean)
         out["inference"] = clean
     if description is not None or system is not None:
