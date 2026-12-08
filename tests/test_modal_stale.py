@@ -1,4 +1,5 @@
-"""A remembered Modal server that is gone from the account in use is deployed again, not called."""
+"""A remembered Modal server that is gone from the account in use is neither called nor silently deployed
+again: someone stopped it, so it comes back only when asked (serving_start)."""
 
 from __future__ import annotations
 
@@ -7,7 +8,9 @@ import json
 from opentrain.backends import modal_backend as mb
 
 
-def test_a_server_gone_from_this_account_is_redeployed(tmp_path, monkeypatch):
+def test_a_server_gone_from_this_account_comes_back_only_when_asked(tmp_path, monkeypatch):
+    import pytest
+
     state = tmp_path / "modal.json"
     state.write_text(json.dumps({"Qwen/Q": {"url": "https://old-workspace--opentrain-serve-qwen-q.modal.run", "adapters": {}}}))
     monkeypatch.setenv("OPENTRAIN_MODAL_STATE", str(state))
@@ -16,7 +19,10 @@ def test_a_server_gone_from_this_account_is_redeployed(tmp_path, monkeypatch):
     monkeypatch.setattr(mb, "deploy", lambda base, adapters=None: deployed.append(base) or "https://new--opentrain-serve-qwen-q.modal.run")
     mb._live.clear()
     monkeypatch.setattr(mb, "_live_url", lambda base: None)  # not deployed in the account in use
-    ep = mb.endpoint("Qwen/Q")
+    with pytest.raises(mb.ServerStopped, match="no longer deployed"):
+        mb.endpoint("Qwen/Q")
+    assert deployed == []
+    ep = mb.serving_start("Qwen/Q")
     assert deployed == ["Qwen/Q"] and ep.base_url == "https://new--opentrain-serve-qwen-q.modal.run/v1"
 
 

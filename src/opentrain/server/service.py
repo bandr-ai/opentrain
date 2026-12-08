@@ -103,7 +103,9 @@ def discover() -> Registration | None:
     return reg
 
 
-def stop(reg: Registration | None = None) -> bool:
+def stop(reg: Registration | None = None, wait: float = 45.0) -> bool:
+    """Ask the server to stop and wait (up to ``wait`` seconds) until its process is gone: it holds the
+    home's lock until it has finished shutting down, so a server started before then could not take it."""
     reg = reg or read_registration()
     if reg is None:
         return False
@@ -112,7 +114,39 @@ def stop(reg: Registration | None = None) -> bool:
     except OSError:
         pass
     registration_path().unlink(missing_ok=True)
+    wait_gone(reg.pid, wait)
     return True
+
+
+def wait_gone(pid: int, timeout: float) -> bool:
+    """True once process ``pid`` has exited (or ``timeout`` passed: False)."""
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        try:
+            os.kill(pid, 0)
+        except ProcessLookupError:
+            return True
+        except PermissionError:  # alive, someone else's
+            pass
+        else:
+            try:  # our own child that exited stays a zombie until reaped
+                if os.waitpid(pid, os.WNOHANG)[0] == pid:
+                    return True
+            except ChildProcessError:
+                pass
+        time.sleep(0.2)
+    return False
+
+
+def start_detached(lock_wait: float = 90.0) -> None:
+    """Start the background server (``--service``) in its own session. It waits up to ``lock_wait``
+    seconds for the home's lock, so it can be started while the server it replaces is still shutting down."""
+    log = state_home() / "server.log"
+    log.parent.mkdir(parents=True, exist_ok=True)
+    with open(log, "ab") as out:
+        subprocess.Popen([sys.executable, "-m", "opentrain.server", "--service", "--lock-wait", str(lock_wait)],
+                         stdout=out, stderr=out, stdin=subprocess.DEVNULL, start_new_session=True,
+                         cwd=str(Path.home()))
 
 
 def ensure(timeout: float = 15.0) -> Registration:
@@ -124,10 +158,7 @@ def ensure(timeout: float = 15.0) -> Registration:
     if old and probe(old):  # a server of another version: replace it
         stop(old)
     log = state_home() / "server.log"
-    log.parent.mkdir(parents=True, exist_ok=True)
-    with open(log, "ab") as out:
-        subprocess.Popen([sys.executable, "-m", "opentrain.server", "--service"], stdout=out, stderr=out,
-                         stdin=subprocess.DEVNULL, start_new_session=True, cwd=str(Path.home()))
+    start_detached(lock_wait=timeout)
     deadline = time.time() + timeout
     while time.time() < deadline:
         reg = discover()

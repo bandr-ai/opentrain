@@ -53,12 +53,13 @@ def test_the_server_log_is_streamed_with_follow(monkeypatch):
 
     monkeypatch.setattr(modal_backend.subprocess, "Popen", popen)
     lines: list[str] = []
+    monkeypatch.setattr(modal_backend, "_modal_installed", lambda: True)
     log = modal_backend.ServerLog("opentrain-serve-x", lines.append).start()
     deadline = time.time() + 2
     while not lines and time.time() < deadline:
         time.sleep(0.01)
     log.stop()
-    assert seen and seen[0][-3:] == ["logs", "-f", "opentrain-serve-x"]
+    assert seen and seen[0][-4:] == ["logs", "-f", "--timestamps", "opentrain-serve-x"]
     assert lines == ["server: INFO Downloading weights"]
 
 
@@ -114,3 +115,27 @@ def test_a_wait_that_runs_out_carries_the_servers_last_lines(monkeypatch):
     assert "Downloading model weights" in text and text.rstrip().endswith("503 Service Unavailable")
     f = failures.classify([], text)
     assert f["kind"] == "cold_start" and "traceback" in f["fix"]
+
+
+def test_lines_from_an_earlier_start_are_not_shown_as_news():
+    """`modal app logs -f` replays the app's last lines: on Dec 8 an hour-old "Application startup complete"
+    showed up while the server was still cold for 8 more minutes."""
+    from datetime import datetime
+
+    lines: list[str] = []
+    since = datetime.fromisoformat("2026-12-08 04:29:00+00:00").timestamp()
+    log = modal_backend.ServerLog("app", lines.append, since=since)
+    log.line("2026-12-08 09:18:00+05:30 (APIServer pid=4) INFO: Application startup complete.")  # 03:48 UTC
+    log.line("2026-12-08 10:00:10+05:30 (APIServer pid=4) INFO: Starting vLLM API server")  # 04:30 UTC
+    log.line("no stamp at all")
+    assert lines == ["server: (APIServer pid=4) INFO: Starting vLLM API server", "server: no stamp at all"]
+
+
+def test_a_python_without_modal_says_so_instead_of_waiting_blind(monkeypatch):
+    """Dec 8: the server ran from a checkout without `modal`; the job printed "No module named modal" as a
+    server line and went on waiting 4 minutes, and every bill stayed an estimate."""
+    monkeypatch.setattr(modal_backend, "_modal_installed", lambda: False)
+    monkeypatch.setattr(modal_backend.subprocess, "Popen", lambda *a, **k: pytest.fail("ran modal without it"))
+    lines: list[str] = []
+    modal_backend.ServerLog("app", lines.append)._run()
+    assert len(lines) == 1 and "no `modal` package" in lines[0] and "pip install modal" in lines[0]

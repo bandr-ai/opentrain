@@ -64,6 +64,9 @@ class Hub:
         self.subscribers: set[asyncio.Queue] = set()
         self.url = ""  # set once the server is listening (agent providers call back here)
         self.password = ""
+        self.service_mode = False  # the registered background server (``--service``): only it can restart itself
+        self.stop_event: asyncio.Event | None = None  # set: the server shuts down
+        self.restart_requested = ""  # why, once a restart is asked for: a successor starts after shutdown
 
     def fallback(self) -> Path:
         """The folder a tab that names none opens: the folder the server was started in, unless that is the
@@ -113,6 +116,46 @@ class Hub:
                 q.put_nowait(event)
             except asyncio.QueueFull:  # a stalled client is dropped, never the server
                 self.subscribers.discard(q)  # its stream notices at the next heartbeat and ends
+
+    def local_jobs(self) -> list[dict[str, Any]]:
+        """Jobs running inside this process. They end with it: a restart marks them failed (backend jobs and
+        command jobs whose processes outlive the server are followed again by the next one)."""
+        out = []
+        for p in self.by_state.values():
+            jobs = p.services.get("jobs")
+            for jid in list(getattr(jobs, "contexts", {}) or {}):
+                j = p.store.get("job", jid) or {}
+                if j.get("backend_job") or (j.get("kind") == "command" and j.get("pid")):
+                    continue
+                out.append({"id": jid, "kind": j.get("kind"), "title": j.get("title"), "project": str(p.directory)})
+        return out
+
+    def request_restart(self, why: str, *, after: asyncio.Task | None = None) -> None:
+        """Restart this server: once ``after`` (the chat turn that asked) has ended, or two minutes have
+        passed, shut down cleanly and start a successor from the same Python and code. Other chats' turns
+        still running end as at any shutdown. Called from any thread."""
+        if self.loop is None or self.stop_event is None:
+            raise RuntimeError("the server is not running")
+        loop = self.loop
+
+        async def when_idle() -> None:
+            if after is not None and not after.done():
+                await asyncio.wait([after], timeout=120)
+            self.restart_requested = why
+            assert self.stop_event is not None
+            self.stop_event.set()
+
+        loop.call_soon_threadsafe(lambda: loop.create_task(when_idle(), name="restart"))
+
+    async def end_turns(self, timeout: float = 15.0) -> None:
+        """Cancel every chat turn still running and wait for each to record how it ended: done before the
+        project stores close, or a turn ending during shutdown writes to a closed database."""
+        tasks = [t for p in self.by_state.values()
+                 for t in getattr(p.services.get("runner"), "tasks", {}).values() if not t.done()]
+        for t in tasks:
+            t.cancel()
+        if tasks:
+            await asyncio.wait(tasks, timeout=timeout)
 
     def close(self) -> None:
         for p in self.by_state.values():
@@ -564,6 +607,7 @@ def make_app(*, password: str, hub: Hub | None = None, local_only: bool = True,
                 q.put_nowait(None)
             except asyncio.QueueFull:
                 pass
+        await app[HUB].end_turns()  # before on_cleanup closes the stores the turns write to
 
     async def on_cleanup(app: web.Application) -> None:
         app[HUB].close()
