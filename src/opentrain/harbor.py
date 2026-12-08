@@ -316,6 +316,31 @@ def cleanup_job_networks(trials_dir: Path) -> None:
             continue  # cleanup cannot replace the evaluation's result with an infrastructure error
 
 
+def stop_job_containers(job_dir: Path) -> list[str]:
+    """Remove every container Harbor started for this job: those whose Compose folder is inside ``job_dir``
+    (``<job>/tasks/<task>/environment``). Docker runs them, not Harbor's process, so killing Harbor on a
+    cancel or a timeout leaves them running, and the agent inside keeps calling the model (a GPU kept awake
+    and billed for a job that says it is cancelled). Returns the names removed."""
+    root = str(job_dir.resolve()) + os.sep
+    try:
+        listed = subprocess.run(["docker", "ps", "-a", "--format",
+                                 '{{.ID}}\t{{.Names}}\t{{.Label "com.docker.compose.project.working_dir"}}'],
+                                capture_output=True, text=True, timeout=10)
+    except (OSError, subprocess.TimeoutExpired):
+        return []
+    mine = []
+    for line in listed.stdout.splitlines() if listed.returncode == 0 else []:
+        cid, name, wd = (line.split("\t") + ["", ""])[:3]
+        if wd and str(Path(wd).resolve()).startswith(root):
+            mine.append((cid, name))
+    if mine:
+        try:
+            subprocess.run(["docker", "rm", "-f", *[cid for cid, _ in mine]], capture_output=True, timeout=60)
+        except (OSError, subprocess.TimeoutExpired):
+            pass
+    return [name for _, name in mine]
+
+
 def run(folders: list[Path], *, agent: str = "pi", env: str = "docker", work: Path,
         model: str | None = None, base_url: str | None = None, api_key_env: str | None = None,
         attempts: int = 1, concurrent: int = 4, timeout: float | None = None,
@@ -540,6 +565,10 @@ def _execute(command: list[str], work: Path, limit: float, *, sealed: bool = Fal
                 pass
         for reader in readers:
             reader.join(timeout=0.1)
+        if trials_dir is not None:  # what Harbor did not get to tear down (a cancel, the time cap) goes now
+            left = stop_job_containers(trials_dir.parent)
+            if left:
+                report(f"harbor: removed {len(left)} task container(s) still running after it stopped")
     if timed_out:
         note = f"harbor: stopped after {int(limit)}s; keeping completed trials"
         report(note)
