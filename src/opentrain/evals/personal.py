@@ -295,14 +295,14 @@ def report(state: Path) -> dict[str, Any]:
     ready = [k for k, t in tracks.items() if t["trust"] == "ready"]
     total = sum(t["sealed"] for t in tracks.values())
     if not total:
-        verdict = "No personal eval yet: build it (personal_eval build) and mine tasks from their history."
+        verdict = "No personal eval yet: build it (personal_eval with step build) and mine tasks from their history."
     else:
         parts = ", ".join(f"{k} {t['sealed']} ({t['trust']})" for k, t in tracks.items())
         verdict = (f"Personal eval: {parts}. "
                    + (f"Trustworthy on {', '.join(ready)}." if ready
                       else f"No track has {READY} sealed items yet: a difference on it may be luck."))
     if not (s.get("about") or s.get("repos") or s.get("rules")):
-        verdict += " Focus not set: it measures all their work equally (personal_eval focus)."
+        verdict += " Focus not set: it measures all their work equally (personal_eval with step focus)."
     return {"focus": {k: s.get(k) for k in ("about", "repos", "folders")}, "rules": len(s.get("rules") or []),
             "tracks": tracks, "sealed_total": total, "ready_tracks": ready, "verdict": verdict,
             "cutoffs": {v.get("name", k): v["since"][:10] for k, v in _seal(state).items()}}

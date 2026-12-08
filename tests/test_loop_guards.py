@@ -61,6 +61,17 @@ def test_a_third_identical_failing_call_never_runs(live):
     assert tools[2]["error"].startswith("Not run: this exact boom call already failed 2 times")
 
 
+def test_an_unknown_verb_action_repeated_stops_the_turn(live):
+    """A model sent `eval show` (no such action) 707 times on 2026-12-08: the guard never saw those calls."""
+    c = live.client(live.proj)
+    ScriptedProvider.register("g3", [[{"tool": "eval", "input": {"action": "show"}}]] * 12 + [["stopped"]])
+    s = c.post("/api/session", {"model": "scripted/g3"})
+    _run(c, s["id"], "go")
+    tools = [p["tool"] for m in c.get(f"/api/session/{s['id']}/message") for p in m["parts"] if p["type"] == "tool"]
+    assert "not one of its actions" in tools[0]["error"]
+    assert any("Not run" in (t.get("error") or "") for t in tools) and len(tools) < 8
+
+
 def test_a_cycle_reminder_rides_on_the_result(live):
     c = live.client(live.proj)
     _tools(live, live.proj)

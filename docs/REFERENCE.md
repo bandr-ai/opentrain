@@ -200,8 +200,7 @@ the GPU while it ran; at real traffic, with many requests batched, it is far low
 | --- | --- |
 | `train` (the one you talk to) | starts from what you ask; data, grading, evals, training and the gate. Proposes each costly or risky step (`propose`) and asks before shell commands and edits |
 | `data` (subagent) | import, write and clean dataset rows, propose graders; mine and repair coding tasks |
-| `monitor` (subagent) | look at jobs, read-only |
-| `evaluator` (hidden) | the only reader of held-out tasks; runs in its own process |
+| `research` (subagent) | reads papers and cards for one training question and returns ranked recipes; started by `research recipes` |
 
 Agents are Markdown files with front matter (description, mode, model, steps, permissions). Add
 or override them in `~/.config/opentrain/agents/` or `.opentrain/agents/`.
@@ -230,7 +229,7 @@ keeps the parts that must be trusted out of the training agent's hands:
 ## The Trainfile
 
 The policy, enforced by the server. Written with defaults the first time you use OpenTrain in a
-repo; edit it any time (or use `/trainer`).
+repo; edit it any time (or ask the agent: `cook trainer`).
 
 ```
 goal         draft our support replies as well as the current model, much cheaper
@@ -261,8 +260,7 @@ eval cap     8 per run
 | `opentrain gpus` | everything OpenTrain has running on any GPU provider, with $/hour (`--stop` stops it all) |
 
 In a chat, slash commands:
-`/train` `/status` `/data` `/mine` `/fix <what is wrong>` `/eval <version>` `/export`, and
-`/models` `/connect` `/trainer` `/agents` `/sessions` `/jobs` `/versions` `/help`. Add your own as
+`/train` `/status` `/data` `/mine` `/fix <what is wrong>` `/eval <version>` `/export`. Add your own as
 Markdown in `.opentrain/commands/`.
 
 ## Recipes
