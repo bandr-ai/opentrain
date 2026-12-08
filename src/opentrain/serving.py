@@ -92,6 +92,10 @@ def endpoint_for(version: Version) -> Endpoint:
         from .backends import tinker
 
         return Endpoint(base_url=tinker.OPENAI_BASE, model=ck, api_key_env=tinker.KEY_ENV)
+    if version.backend == "river" or ck.startswith("river://"):
+        from .backends import river
+
+        return Endpoint(base_url=river.OPENAI_BASE, model=ck, api_key_env=river.KEY_ENV)
     if version.backend == "modal" or ck.startswith("modal://"):
         from .backends import modal_backend
 

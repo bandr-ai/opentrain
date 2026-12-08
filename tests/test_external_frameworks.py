@@ -1,0 +1,436 @@
+"""TRL, ART and SkyRL on Modal, and where multi-turn RL on Harbor tasks runs: what each runs and refuses,
+the dry run, Modal's side of a framework job, and each runner's real code against a faked framework
+(what TRL, ART and SkyRL compute themselves is faked; the inputs OpenTrain hands them are not)."""
+
+from __future__ import annotations
+
+import contextlib
+import importlib.machinery
+import importlib.util
+import json
+import sys
+import types
+from pathlib import Path
+
+import pytest
+
+from opentrain import frameworks, trainfile
+from opentrain.backends import JobStore, modal_backend
+from opentrain.frameworks import external
+from opentrain.plugs import TrainSpec
+
+ROOT = Path(__file__).parents[1] / "src/opentrain"
+ROWS = [{"messages": [{"role": "user", "content": "1+1"}, {"role": "assistant", "content": "2"}]},
+        {"messages": [{"role": "user", "content": "2+2"}, {"role": "assistant", "content": "4"}]}]
+GRADER = {"type": "exact"}
+
+
+def _spec(method="rl", framework="trl", **extra):
+    return TrainSpec(base_model="Qwen/Qwen3.5-4B", data=Path("d.jsonl"), method=method, framework=framework,
+                     extra={"grader": GRADER, **extra})
+
+
+# ------------------------------------------------------------------ what runs where
+
+
+@pytest.mark.parametrize("name", ["trl", "art", "skyrl"])
+def test_outside_frameworks_run_on_modal_only(name):
+    assert frameworks.capabilities(name, "modal") is not None
+    for trainer in ("runpod", "tinker", "fireworks", "local"):
+        assert frameworks.capabilities(name, trainer) is None
+        with pytest.raises(ValueError, match=f"framework {name} does not run on trainer {trainer}"):
+            frameworks.check(_spec(framework=name), trainer)
+
+
+def test_methods_each_framework_lacks_are_refused_with_where_they_run():
+    with pytest.raises(ValueError, match=r"framework art on trainer modal runs rl, not sft; sft runs on: .*trl@modal"):
+        frameworks.check(_spec("sft", "art"), "modal")
+    assert {"trl@modal", "art@modal", "skyrl@modal"} <= set(frameworks.where("rl"))
+    assert "trl@modal" in frameworks.where("opd") and "art@modal" not in frameworks.where("opd")
+
+
+def test_a_setting_a_runner_does_not_apply_is_refused():
+    frameworks.check(_spec(length_penalty=0.2, lora_target="attention"), "modal")  # TRL applies both for rl
+    with pytest.raises(ValueError, match="does not apply lora_target"):
+        frameworks.check(_spec(framework="art", lora_target="attention"), "modal")
+    with pytest.raises(ValueError, match="does not apply prefer"):
+        frameworks.check(_spec(framework="skyrl", prefer="shortest"), "modal")
+
+
+def test_the_framework_can_come_in_the_settings_or_the_trainfile(tmp_path):
+    spec = TrainSpec(base_model="x", data=Path("d"), method="rl", extra={"framework": "skyrl"})
+    assert frameworks.framework_of(spec, "modal") == "skyrl"
+    assert frameworks.split_choice({"framework": "art", "steps": 3}) == ("art", {"steps": 3})
+    assert frameworks.split_choice({"steps": 3}, "trl") == ("trl", {"steps": 3})
+    tf = trainfile.parse("goal speed\ntrainer modal\nframework trl\n")
+    assert tf.framework == "trl"
+    with pytest.raises(trainfile.TrainfileError, match="framework must be one of"):
+        trainfile.parse("trainer modal\nframework verl\n")
+
+
+def test_the_dry_run_says_what_would_run_and_starts_nothing():
+    plan = external("trl").build(_spec(steps=5, length_penalty=0.1))
+    assert plan["framework"] == "trl" and plan["runner"] == "frameworks/runners/trl_run.py"
+    assert "trl[vllm,peft]==1.18.2" in plan["image"]["pip"] and "vllm==0.33.0" in plan["image"]["pip"] and plan["settings"]["steps"] == 5
+    assert "grader" not in plan["settings"]
+    assert external("skyrl").gpus(_spec(framework="skyrl", gpus=2)) == ["H100:2", "H200:2", "B200:2"]
+    assert external("own") is None and external("tinker") is None
+
+
+def test_every_pin_is_a_version():
+    for name in ("trl", "art", "skyrl"):
+        fw = external(name)
+        pinned = [p for p in fw.pins if p not in ("peft", "datasets", "accelerate")]
+        assert all("==" in p for p in pinned), (name, fw.pins)
+        from opentrain.frameworks.remote import shipped
+
+        for f in shipped(fw.runner).values():
+            assert f.is_file(), f
+
+
+def test_runner_lines_become_events_and_chatter_stays_out():
+    fw = external("skyrl")
+    ev = fw.parse('(entry pid=12) OT_EVENT {"event": "step", "step": 1, "total": 4, "loss": 0.2}')
+    assert ev == {"event": "step", "step": 1, "total": 4, "loss": 0.2}
+    assert fw.parse("Traceback (most recent call last):")["event"] == "log"
+    assert fw.parse("INFO vllm: loading weights 37%") is None
+
+
+def test_the_cli_dry_run(capsys):
+    from opentrain.commands.top import cmd_frameworks
+
+    a = types.SimpleNamespace(name="art", trainer=None, method="rl", base_model="Qwen/Qwen3.5-4B", data="d.jsonl",
+                              set=["steps=3"])
+    assert cmd_frameworks(a) == 0
+    assert json.loads(capsys.readouterr().out)["settings"]["steps"] == 3
+    a.method = "sft"
+    assert cmd_frameworks(a) == 1 and "refused" in capsys.readouterr().out
+
+
+# ------------------------------------------------------------------ Modal's side
+
+
+def test_a_framework_job_on_modal_uses_the_framework_image_and_records_its_steps(monkeypatch, tmp_path):
+    seen = {}
+    events = [{"event": "started", "gpu": "NVIDIA H100 80GB HBM3", "versions": {"framework": "trl"}},
+              {"event": "out", "line": "INFO some vllm chatter"},
+              {"event": "out", "line": "RuntimeError: CUDA out of memory (retrying smaller)"},
+              {"event": "step", "step": 1, "total": 2, "loss": 0.3, "reward": 0.5, "seconds": 1},
+              {"event": "step", "step": 2, "total": 2, "loss": 0.2, "reward": 0.75, "seconds": 2},
+              {"event": "done", "adapter": "/vol/adapters/j", "steps": 2, "seconds": 3}]
+
+    def load_app(**env):
+        seen.update(env)
+        app = types.SimpleNamespace(app_id="ap-fw", run=lambda detach=False: contextlib.nullcontext())
+
+        def remote_gen(jid, spec, rows):
+            seen["rows"] = rows
+            yield from events
+
+        return types.SimpleNamespace(app=app, train=types.SimpleNamespace(remote_gen=remote_gen))
+
+    monkeypatch.setitem(sys.modules, "modal", types.SimpleNamespace(enable_output=contextlib.nullcontext))
+    monkeypatch.setattr(modal_backend, "load_app", load_app)
+    monkeypatch.setattr(modal_backend, "stop_app", lambda a: (True, f"Modal app {a} stopped"))
+    data = tmp_path / "d.jsonl"
+    data.write_text("\n".join(json.dumps(r) for r in ROWS))
+    store = JobStore(tmp_path)
+    spec = TrainSpec(base_model="Qwen/Qwen3.5-4B", data=data, method="rl", framework="trl",
+                     extra={"grader": GRADER, "steps": 2})
+    job = store.new("modal", spec, gpu=["H100"])
+    modal_backend.run(store, job)
+    got = store.load(job["job_id"])
+    assert seen["OT_MODAL_MODE"] == "framework" and json.loads(seen["OT_FW"])["runner"] == "trl_run.py"
+    assert seen["rows"] == ROWS  # the runner gets the rows as they are
+    assert got["state"] == "succeeded" and got["checkpoint"] == f"modal://{job['job_id']}" and got["reward"] == 0.75
+    log = store.log_path(job["job_id"]).read_text()
+    assert "CUDA out of memory" in log and "vllm chatter" not in log and "with trl" in log
+
+
+def test_the_modal_app_defines_the_framework_mode():
+    src = (ROOT / "backends/opentrain_modal.py").read_text()
+    assert 'if MODE == "framework":' in src and "OT_STOP_FILE" in src and "adapter_config.json" in src
+    compile(src, "opentrain_modal.py", "exec")
+
+
+# ------------------------------------------------------------------ the runners, on faked frameworks
+
+
+@pytest.fixture
+def runners(monkeypatch):
+    for d in (ROOT / "frameworks/runners", ROOT / "backends"):
+        monkeypatch.syspath_prepend(str(d))
+    names = ("common", "trl_run", "art_run", "skyrl_run", "skyrl_env", "algorithm", "gpu_train", "graders",
+             "checkpoints")
+    for n in names:
+        monkeypatch.delitem(sys.modules, n, raising=False)
+    # Hugging Face datasets is in the GPU image, not in the test env: rows go in and come out as a list
+    datasets = types.ModuleType("datasets")
+    datasets.Dataset = types.SimpleNamespace(from_list=list)
+    monkeypatch.setitem(sys.modules, "datasets", datasets)
+    peft = types.ModuleType("peft")  # the same for peft: a LoRA config is its settings
+    peft.__spec__ = importlib.machinery.ModuleSpec("peft", None)  # transformers asks whether peft is installed
+    peft.LoraConfig = Cfg
+    monkeypatch.setitem(sys.modules, "peft", peft)
+    if importlib.util.find_spec("transformers") is None:  # and transformers, for TRL's callback base class
+        tf = types.ModuleType("transformers")
+        tf.TrainerCallback = type("TrainerCallback", (), {})
+        monkeypatch.setitem(sys.modules, "transformers", tf)
+    import common
+
+    yield common
+    for n in names:
+        sys.modules.pop(n, None)
+
+
+def _events(capsys):
+    return [json.loads(line[len("OT_EVENT "):]) for line in capsys.readouterr().out.splitlines()
+            if line.startswith("OT_EVENT ")]
+
+
+def test_the_shared_reward_is_the_grader_on_the_final_answer_with_the_length_penalty(runners):
+    spec = {"method": "rl", "extra": {"grader": GRADER, "length_penalty": 0.5, "max_new_tokens": 100}}
+    score = runners.reward(spec)
+    assert score("1+1", "<think>hmm</think>2", "2", 0) == 1.0
+    assert score("1+1", "2", "2", 50) == pytest.approx(0.75)
+    assert score("1+1", "3", "2", 50) == 0.0
+    with pytest.raises(ValueError, match="grader that runs on the GPU"):
+        runners.reward({"method": "rl", "extra": {"grader": {"type": "judge"}}})
+    with pytest.raises(ValueError, match="single-turn"):
+        runners.prompts([{"messages": [{"role": "user", "content": "x"},
+                                       {"role": "assistant", "content": "", "tool_calls": [{}]}]}])
+
+
+class Cfg:
+    def __init__(self, **kw):
+        self.__dict__.update(kw)
+
+
+def test_trl_rl_is_grpo_with_dr_grpo_advantages_and_opentrains_reward(runners, monkeypatch, tmp_path, capsys):
+    made = {}
+
+    class GRPOTrainer:
+        def __init__(self, model, reward_funcs, args, train_dataset, peft_config, callbacks):
+            made.update(model=model, args=args, data=train_dataset, lora=peft_config)
+            self.reward, self.cb = reward_funcs, callbacks[0]
+            self.state = types.SimpleNamespace(global_step=0, max_steps=args.max_steps)
+
+        def train(self):
+            rows = list(made["data"])
+            scores = self.reward([r["prompt"] for r in rows], [[{"role": "assistant", "content": "2"}]] * len(rows),
+                                 completion_ids=[[1, 2]] * len(rows), reference=[r["reference"] for r in rows],
+                                 text=[r["text"] for r in rows])
+            made["scores"] = scores
+            self.state.global_step = 1
+            self.cb.on_log(None, self.state, types.SimpleNamespace(), logs={"loss": 0.1, "reward": 0.5})
+
+        def save_model(self, out):
+            Path(out).mkdir(parents=True, exist_ok=True)
+            Path(out, "adapter_config.json").write_text("{}")
+
+    monkeypatch.setitem(sys.modules, "trl", types.SimpleNamespace(GRPOConfig=Cfg, GRPOTrainer=GRPOTrainer))
+    import trl_run
+
+    spec = {"method": "rl", "base_model": "Qwen/Qwen3.5-4B", "lora_rank": 8, "learning_rate": 1e-5,
+            "extra": {"grader": GRADER, "steps": 3, "samples": 4, "prompts_per_step": 2, "lora_target": "attention"}}
+    trl_run.run(spec, ROWS, str(tmp_path / "out"))
+    a = made["args"]
+    assert (a.num_generations, a.per_device_train_batch_size, a.gradient_accumulation_steps) == (4, 4, 2)
+    assert a.scale_rewards == "none" and a.loss_type == "dapo" and a.use_vllm and a.vllm_mode == "colocate"
+    assert made["scores"] == [1.0, 0.0]  # "2" is right for 1+1, wrong for 2+2
+    assert "q_proj" in made["lora"].target_modules and "gate_proj" not in made["lora"].target_modules
+    evs = _events(capsys)
+    assert {"step": 1, "reward": 0.5} .items() <= next(e for e in evs if e["event"] == "step").items()
+    assert evs[-1]["event"] == "summary" and evs[-1]["method"] == "rl"
+
+
+def test_trl_opd_is_gkd_fully_on_policy_with_reverse_kl(runners, monkeypatch, tmp_path):
+    made = {}
+
+    class GKDTrainer:
+        def __init__(self, model, teacher_model, args, train_dataset, peft_config, callbacks):
+            made.update(teacher=teacher_model, args=args, data=list(train_dataset))
+            self.state = types.SimpleNamespace(global_step=2)
+
+        def train(self):
+            pass
+
+        def save_model(self, out):
+            Path(out).mkdir(parents=True, exist_ok=True)
+            Path(out, "adapter_config.json").write_text("{}")
+
+    gkd = types.ModuleType("trl.experimental.gkd")
+    gkd.GKDConfig, gkd.GKDTrainer = Cfg, GKDTrainer
+    monkeypatch.setitem(sys.modules, "trl", types.ModuleType("trl"))
+    monkeypatch.setitem(sys.modules, "trl.experimental", types.ModuleType("trl.experimental"))
+    monkeypatch.setitem(sys.modules, "trl.experimental.gkd", gkd)
+    import trl_run
+
+    spec = {"method": "opd", "base_model": "Qwen/Qwen3.5-4B", "lora_rank": 8, "learning_rate": 1e-5, "max_tokens": 512,
+            "extra": {"teacher": "Qwen/Qwen3.5-27B", "steps": 2}}
+    trl_run.run(spec, ROWS, str(tmp_path / "out"))
+    assert made["teacher"] == "Qwen/Qwen3.5-27B" and made["args"].lmbda == 1.0 and made["args"].beta == 1.0
+    assert made["data"][0]["messages"][-1] == {"role": "assistant", "content": "2"}
+
+
+def test_a_runner_that_leaves_no_adapter_fails(runners, monkeypatch, tmp_path, capsys):
+    class T:
+        def __init__(self, **kw):
+            self.state = types.SimpleNamespace(global_step=0)
+
+        def train(self):
+            pass
+
+        def save_model(self, out):
+            pass
+
+    monkeypatch.setitem(sys.modules, "trl", types.SimpleNamespace(GRPOConfig=Cfg, GRPOTrainer=T))
+    import trl_run
+
+    spec_file, rows_file = tmp_path / "s.json", tmp_path / "r.jsonl"
+    spec_file.write_text(json.dumps({"method": "rl", "base_model": "m", "lora_rank": 8, "learning_rate": 1e-5,
+                                     "extra": {"grader": GRADER}}))
+    rows_file.write_text("\n".join(json.dumps(r) for r in ROWS))
+    with pytest.raises(SystemExit):
+        runners.main(trl_run.run, ["x", str(spec_file), str(rows_file), str(tmp_path / "out")])
+    assert "without a PEFT adapter" in _events(capsys)[-1]["error"]
+
+
+def test_art_rolls_out_scores_and_trains_groups_then_keeps_the_last_checkpoint(runners, monkeypatch, tmp_path, capsys):
+    calls = {"train": []}
+
+    class Choice:
+        def __init__(self, text):
+            self.message = types.SimpleNamespace(content=text)
+            self.logprobs = types.SimpleNamespace(content=[0] * 3)
+
+    class Client:
+        class chat:  # noqa: N801 - the OpenAI client's shape
+            class completions:  # noqa: N801
+                @staticmethod
+                async def create(model, messages, n, **kw):
+                    return types.SimpleNamespace(choices=[Choice("2"), Choice("5")][:n])
+
+    class Model:
+        def __init__(self, **kw):
+            self.kw, self.step = kw, 0
+
+        async def register(self, backend):
+            pass
+
+        def openai_client(self):
+            return Client()
+
+        def get_inference_name(self):
+            return "m"
+
+        async def get_step(self):
+            return self.step
+
+    class Backend:
+        def __init__(self, path):
+            self.path = path
+
+        async def train(self, model, groups, learning_rate):
+            calls["train"].append([[t.reward for t in g.trajectories] for g in groups])
+            model.step += 1
+            ck = Path(tmp_path / "art" / f"{model.step:04d}")
+            ck.mkdir(parents=True)
+            (ck / "adapter_config.json").write_text("{}")
+            return types.SimpleNamespace(metrics={"loss": 0.4})
+
+    art = types.ModuleType("art")
+    art.TrainableModel = Model
+    art.Trajectory = lambda messages_and_choices, reward: types.SimpleNamespace(reward=reward)
+    art.TrajectoryGroup = lambda trajs: types.SimpleNamespace(trajectories=trajs)
+    local = types.ModuleType("art.local")
+    local.LocalBackend = Backend
+    dirs = types.ModuleType("art.utils.output_dirs")
+    dirs.get_model_dir = lambda model, path: str(tmp_path / "art")
+    dirs.get_step_checkpoint_dir = lambda d, step: f"{d}/{step:04d}"
+    for name, mod in (("art", art), ("art.local", local), ("art.utils", types.ModuleType("art.utils")),
+                      ("art.utils.output_dirs", dirs)):
+        monkeypatch.setitem(sys.modules, name, mod)
+    import art_run
+
+    spec = {"method": "rl", "base_model": "Qwen/Qwen3.5-4B", "lora_rank": 8, "learning_rate": 1e-5,
+            "extra": {"grader": GRADER, "steps": 2, "prompts_per_step": 1, "samples": 2}}
+    art_run.run(spec, ROWS, str(tmp_path / "out"))
+    assert len(calls["train"]) == 2 and all(len(g[0]) == 2 for g in calls["train"])
+    assert sorted(calls["train"][0][0] + calls["train"][1][0]) in ([0.0, 0.0, 0.0, 1.0], [0.0, 0.0, 1.0, 1.0])
+    assert Path(tmp_path / "out/adapter_config.json").is_file()
+    assert _events(capsys)[-1] == {"event": "summary", "method": "rl", "steps": 2, "art_step": 2,
+                                   "stopped_early": False}
+
+
+def test_skyrl_gets_opentrains_settings_as_config_overrides_and_reports_steps(runners, tmp_path, capsys):
+    import skyrl_run
+
+    spec = {"method": "rl", "base_model": "Qwen/Qwen3.5-4B", "lora_rank": 16, "learning_rate": 2e-6, "name": "j",
+            "extra": {"grader": GRADER, "steps": 4, "prompts_per_step": 2, "samples": 6, "gpus": 2,
+                      "lora_target": "attention"}}
+    s = runners.settings(spec)
+    o = skyrl_run.overrides(spec, s, n_items=2, data=Path("/tmp/skyrl/train.jsonl"))
+    assert "trainer.policy.model.lora.rank=16" in o and "generator.n_samples_per_prompt=6" in o
+    assert "trainer.epochs=4" in o and "trainer.placement.policy_num_gpus_per_node=2" in o
+    assert any(x.startswith("trainer.policy.model.lora.target_modules=[") and "q_proj" in x for x in o)
+    assert "environment.env_class=opentrain" in o and "trainer.policy.optimizer_config.lr=2e-06" in o
+    skyrl_run.Reporter(8).log({"policy/policy_loss": 0.3, "reward/avg_raw_reward": 0.25, "x": 1}, 3)
+    skyrl_run.Reporter(8).log({"timing/step": 1.0}, 4)  # not a training step: nothing reported
+    evs = _events(capsys)
+    assert len(evs) == 1 and evs[0]["step"] == 3 and evs[0]["loss"] == 0.3 and evs[0]["reward"] == 0.25
+    data = tmp_path / "train.jsonl"
+    skyrl_run.dataset(runners.prompts(ROWS), data)
+    first = json.loads(data.read_text().splitlines()[0])
+    assert first["env_class"] == "opentrain" and first["reward_spec"]["ground_truth"] == "2"
+
+
+def test_skyrl_env_scores_with_the_shared_reward(runners, monkeypatch, tmp_path):
+    base = types.ModuleType("skyrl_gym.envs.base_text_env")
+
+    class BaseTextEnv:
+        def __init__(self):
+            pass
+
+    base.BaseTextEnv = BaseTextEnv
+    base.BaseTextEnvStepOutput = lambda **kw: kw
+    for name in ("skyrl_gym", "skyrl_gym.envs"):
+        monkeypatch.setitem(sys.modules, name, types.ModuleType(name))
+    monkeypatch.setitem(sys.modules, "skyrl_gym.envs.base_text_env", base)
+    spec_file = tmp_path / "spec.json"
+    spec_file.write_text(json.dumps({"method": "rl", "extra": {"grader": GRADER}}))
+    monkeypatch.setenv("OT_SPEC", str(spec_file))
+    import skyrl_env
+
+    env = skyrl_env.Env(extras={"reward_spec": {"ground_truth": "4"}, "extra_info": {"text": "2+2"}})
+    assert env.step("4")["reward"] == 1.0 and env.step("5")["reward"] == 0.0 and env.step("4")["done"]
+
+
+# ------------------------------------------------------------------ Harbor tasks, multi-turn, on Tinker
+
+
+def test_harbor_rl_runs_on_tinker_only_and_applies_only_lora_target():
+    spec = TrainSpec(base_model="Qwen/Qwen3.5-4B", data=Path("d"), method="rl", extra={"environment": "harbor"})
+    frameworks.check(spec, "tinker")
+    frameworks.check(TrainSpec(**{**spec.__dict__, "extra": {"environment": "harbor", "lora_target": "attention"}}),
+                     "tinker")
+    with pytest.raises(ValueError, match="does not run rl on Harbor tasks; it runs there on: tinker"):
+        frameworks.check(spec, "modal")
+    with pytest.raises(ValueError, match="does not apply length_penalty"):
+        frameworks.check(TrainSpec(**{**spec.__dict__, "extra": {"environment": "harbor", "length_penalty": 0.2}}),
+                         "tinker")
+    with pytest.raises(ValueError, match="does not run sft on Harbor"):
+        frameworks.check(TrainSpec(**{**spec.__dict__, "method": "sft"}), "tinker")
+    assert frameworks.capabilities("tinker", "tinker").public()["harbor_tasks"] == ["rl"]
+
+
+def test_harbor_rl_is_priced_from_the_attempts_not_the_rows(tmp_path):
+    from opentrain.backends import tinker as tb
+
+    data = tmp_path / "d.jsonl"
+    data.write_text(json.dumps(ROWS[0]))
+    spec = TrainSpec(base_model="Qwen/Qwen3.5-4B", data=data, method="rl",
+                     extra={"environment": "harbor", "steps": 1, "prompts_per_step": 1, "samples": 2})
+    one = tb.TinkerBackend(tmp_path).estimate(spec)
+    more = tb.TinkerBackend(tmp_path).estimate(TrainSpec(**{**spec.__dict__, "extra": {**spec.extra, "steps": 4}}))
+    assert 0 < one and more == pytest.approx(4 * one, rel=1e-3)
