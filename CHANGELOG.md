@@ -6,6 +6,102 @@ says so here.
 
 ## [Unreleased]
 
+### Fixes from bench task 07
+- The agent's shell refuses `modal run` (without `--detach`), `vllm serve`, `torchrun`, `accelerate launch`
+  and the like, and points to `run command`: the shell's timeout killed a `modal run`, which cancelled the
+  remote GPU job and set off a chain of misdiagnoses.
+- A warning on a running job (no progress for 15 minutes, a NaN or rising loss, cost past its estimate,
+  saves that stopped) now wakes the agent once, with a pointer to the log. Before, only the UI saw it.
+- Keys and tokens are hidden from what `shell` and `read` return, including the values of the server's own
+  secret environment variables: an agent printed a serving key and Modal credentials into its chat.
+- An attempt that left no record of what it did (no diff, no messages) no longer counts as "made no edits";
+  the summary says how many left no record, and no longer tells an eval-only run to build data.
+
+### The train agent's prompt is built per chat
+- The prompt lives in `kernel/prompt.py` as named sections (identity, never, tools, what they want, decide,
+  steps, result, coding, failures, recipes, artifacts, rules, how you talk), not as one 379-line file.
+- Each chat gets only what applies to it: the coding section when the chat or the project is about coding,
+  GPU-account and Modal notes when Modal or RunPod is set up, Claude Code notes when it is installed. About
+  5.5k tokens instead of 7k, the same every turn so the prompt cache holds.
+- The guarantees (sealed rows, no spending before the go-ahead, the gate, measured numbers only) open the
+  prompt as named rules and are restated where they can be broken; `tests/test_prompt.py` checks every
+  assembly carries them.
+- A `train.md` with a body in your own or the project's agents folder still replaces the whole prompt.
+  `opentrain evals decisions --a git:<ref> --b current` compares the prompt at any commit with this one.
+- New rules for code the agent writes itself (`run command` scripts): check the library's current API before
+  writing imports and trainer arguments, save weights where they outlive the job, never compile
+  flash-attention, no placeholders, fail-fast checks, and an out-of-memory ladder that never shrinks the task.
+- Data is checked against the person's real inputs, not only the method's format.
+- The `[Now: ...]` line on each turn names its jobs by id, and the agent is told to trust it instead of calling
+  `status`; the prompt states how the budget holds and settles, so a refusal is never a surprise.
+
+### The built-in path stops being a trap
+- **A dead model server ends the eval at once.** A server whose engine crashed while starting made every
+  request wait out its own 25-minute cold start, four rows at a time (4 of 95 rows in 35 minutes on
+  2026-12-08). vLLM's engine crashes now count as a startup crash, the first failure to start stops the
+  eval with the server's last lines, and other requests to that server fail at once for ten minutes.
+- **The agent works through the verbs, not OpenTrain's source.** Both open-weight engines on the bench
+  spent about half their shell and read calls reading OpenTrain's code (9.4M tokens in one run). `shell`,
+  `read`, `grep` and `glob` refuse OpenTrain's package, docs and tests (not its skills, and not when the
+  project is OpenTrain itself) and say where the help is.
+- **No watching a running job.** Checking a job that is still running gets one reminder at the third check
+  and ends the turn at the sixth; the job wakes the agent when it ends.
+- **A finished training run says where its weights are**: version, trainer, checkpoint, and how to score,
+  ship or export it.
+- **Modal servers are remembered per account and environment**, so a run can no longer reach a server in
+  another environment or account. Servers deployed before this are deployed again on first use.
+- **Bench bugs.** `data card` works for a dataset (it failed with "no traces imported yet" in every API-engine
+  run); a dataset of dates gets an `exact` grader suggested, not `number`; `inference.max_tokens` out of range
+  is refused instead of silently changed (16 was stored as 64).
+
+### Fourteen post-training verbs instead of 91 tools
+- **One fixed tool list.** The agent sees 24 tools from its first turn: the harness tools and 14 verbs
+  (`status`, `research`, `data`, `traces`, `tasks`, `cook`, `run`, `jobs`, `eval`, `ship`, `gpus`, `ask`,
+  `plan`, `artifact`), each with an `action`. About 8k tokens instead of 14.5k. Loading a skill no longer
+  changes the list, so the prompt cache holds and a playbook never names a tool the agent cannot see. Each
+  action runs the same operation as before, with its checks and budget, and is recorded under its old
+  name, so the app and older chats read the same.
+- **Same verbs everywhere.** Claude Code over `opentrain mcp` gets the verbs too, and an agent with only a
+  shell runs `ot data search query=...`; `ot help <verb>` lists the actions and their arguments.
+- **One vocabulary.** Skills, agent prompts, tool results and job wake-ups say `cook recipe`, not
+  `dataset_recipe`. A call that mixes up actions is refused with the arguments the action takes.
+
+### Jobs tell the truth, the harness stops pushing, skills load what they name
+- **A crash is a failure.** Commands run with `pipefail`, so `train.py | tee log` no longer turns a crash
+  into exit 0, and a job whose log ends in a traceback or an engine crash fails even when its process
+  exited 0. On 2026-12-08 three bench runs reported a vLLM crash as `succeeded`.
+- **Logs you can read.** Colour codes, redrawn progress bars and Rich's boxes are stripped from job logs;
+  `job_logs` leads with the crash and its known fix when the log holds one.
+- **Known crashes off at the source.** Every Modal and RunPod image sets `VLLM_USE_FLASHINFER_SAMPLER=0`,
+  `USE_HUB_KERNELS=0` and `HF_HUB_DISABLE_KERNELS=1`; both crashes are known failures with their fix for
+  custom scripts.
+- **One reminder, not six.** When the agent answers a reminder ("the plan has steps left", "autonomous mode
+  is on") in words only, it is not reminded again that turn. In autonomous mode it is still pushed on while
+  it keeps asking a question nobody will answer.
+- **One approval per step.** Approving a proposed paid step is its go-ahead: the job runs and joins the
+  plan, marked "approved through a proposal", instead of being refused because the plan page was unapproved.
+- **Engine cost and context.** Claude Code as the engine records what each turn added, not the resumed
+  session's running total (a chat was counted about 3x). API engines price cached prompt tokens as cache
+  reads. Compaction starts at 150k tokens at the latest, so a 1M-window engine no longer re-sends 100k+
+  tokens on every call.
+- **Skills.** Front matter in the Agent Skills format loads (folded descriptions, lists); a skill file that
+  cannot be read is listed as broken instead of vanishing; a skill is found by its folder name too; and
+  goal/coding, train/post-train, train/trajectory-audit and excalidraw-diagram bring the tool packs their
+  playbooks call (a test now checks every skill).
+- `docs/ARCHITECTURE.md`: the invariants, the three loops and the target layout the next refactor PRs follow.
+
+### Autonomous mode: OpenTrain makes the calls and runs the work to the end
+- **A switch in the chat bar**, beside the model, per chat (a new chat starts the way the last one was set).
+  With it on, OpenTrain approves its own plan the moment it is set, approves its proposed steps, chooses a
+  page's go-ahead, allows what a permission rule would ask about, and takes its recommended answer to its
+  own questions. When it stops with approved steps left, ends by asking you something, or a job fails, it
+  is told to decide and carry on (once; again only while it keeps asking, at most 6 times a turn). Turning it on mid-chat settles whatever is already
+  waiting on you and sets the agent going again.
+- **What it never changes:** the Trainfile budget is still enforced by the ledger, a `deny` rule still
+  denies, and every call made for you is recorded as such (the plan shows "approved automatically").
+- `opentrain run --autonomous` does the same from the command line, the plan's approval included (`--yes`
+  approves steps and asks but leaves the plan waiting). `POST /api/session/{sid}/autonomous {on}` toggles it.
+
 ### Your personal eval: what your model is judged on, aimed by you, sealed once
 - **One seal for every track.** Each repo has one cutoff date; its work from then on is test in every track
   (sealed tasks, the session tracks) and is never trained on in any form. Before, the task store, the

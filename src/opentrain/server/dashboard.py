@@ -14,10 +14,10 @@ from pathlib import Path
 
 from aiohttp import web
 
-from ..registry import RegistryError
-from ..trainfile import TrainfileError
-from ..web import api
-from .app import ApiError, body_of, ok, project_of
+from opentrain.evals.registry import RegistryError
+from opentrain.kernel.trainfile import TrainfileError
+from opentrain.server.app import ApiError, body_of, ok, project_of
+from opentrain.web import api
 
 APP = Path(__file__).resolve().parent.parent / "web" / "app"
 """The web app, built from ``web/`` with ``pnpm build``."""

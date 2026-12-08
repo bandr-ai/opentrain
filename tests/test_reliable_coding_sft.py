@@ -10,8 +10,8 @@ from types import SimpleNamespace
 
 import pytest
 
-from opentrain import harbor
-from opentrain.harbor import docker_problem  # the real check, imported before conftest stands in for it
+from opentrain.evals import harbor
+from opentrain.evals.harbor import docker_problem  # the real check, imported before conftest stands in for it
 
 
 def _docker(monkeypatch, *, installed=True, returncode=0, stdout="27.3.1\n", stderr="", raises=None):
@@ -49,7 +49,7 @@ def test_harbor_refuses_to_start_when_docker_is_down(tmp_path, monkeypatch):
 
 
 def test_auto_placement_falls_back_when_docker_is_down(monkeypatch):
-    from opentrain.core.tools import train
+    from opentrain.kernel.tools import train
 
     monkeypatch.setattr("shutil.which", lambda name: "/usr/bin/" + name)
     monkeypatch.setattr(harbor, "docker_problem", lambda: "Docker is installed but not running")
@@ -66,7 +66,7 @@ class _Task(SimpleNamespace):
 
 
 def _evaluator(tmp_path):
-    from opentrain.evaluator import Evaluator
+    from opentrain.evals.evaluator import Evaluator
 
     ev = Evaluator.__new__(Evaluator)
     ev.where, ev.excluded = "docker", {}
@@ -88,7 +88,7 @@ def test_a_few_broken_sealed_environments_are_set_aside_not_blocking(tmp_path):
 
 
 def test_too_many_broken_sealed_environments_still_refuse(tmp_path):
-    from opentrain.evaluator import EvalBroken
+    from opentrain.evals.evaluator import EvalBroken
 
     ev = _evaluator(tmp_path)
     tasks = [_Task(task_id=f"t{i}") for i in range(8)]
@@ -98,7 +98,7 @@ def test_too_many_broken_sealed_environments_still_refuse(tmp_path):
 
 
 def test_container_proofs_are_kept_between_scores(tmp_path):
-    from opentrain.evaluator import control_failure
+    from opentrain.evals.evaluator import control_failure
 
     ev = _evaluator(tmp_path)
     ev.heldout = SimpleNamespace(root=tmp_path)
@@ -121,7 +121,7 @@ def _session(*spans):
 
 
 def test_only_coding_requests_are_trained_and_chat_sessions_are_dropped():
-    from opentrain.data_recipe import edits_only
+    from opentrain.recipes.data.recipe import edits_only
 
     coding = _session(False, True, False)
     chat = _session(False, False)
@@ -132,28 +132,29 @@ def test_only_coding_requests_are_trained_and_chat_sessions_are_dropped():
 
 
 def test_coding_only_is_the_default_recipe():
-    from opentrain.data_recipe import DataRecipe
+    from opentrain.recipes.data.recipe import DataRecipe
 
     assert "edits_only" in DataRecipe.parse(None).filters
 
 
 def test_no_push_to_carry_on_after_a_failed_job():
-    from opentrain.core.runner import Runner
+    from opentrain.kernel.loop import Runner
 
     assert Runner._last_job_failed([{"state": "failed"}, {"state": "succeeded"}])
     assert not Runner._last_job_failed([{"state": "succeeded"}, {"state": "failed"}])
     assert not Runner._last_job_failed([])
+    assert Runner._last_job_failed([{"state": "cancelled"}])  # a cancel is the person deciding too
 
 
 def test_tinker_sft_takes_larger_steps_unless_asked():
-    from opentrain.plugs import trainer_defaults
+    from opentrain.kernel.plugs import trainer_defaults
 
     assert trainer_defaults("tinker", None) == {"batch_size": 16}
     assert trainer_defaults("tinker", "rl") == {} and trainer_defaults("modal", "sft") == {}
 
 
 def test_sessions_without_per_request_edit_info_are_left_alone():
-    from opentrain.data_recipe import edits_only
+    from opentrain.recipes.data.recipe import edits_only
 
     row = _session(False)
     del row["meta"]["requests"][0]["edits"]
@@ -162,7 +163,7 @@ def test_sessions_without_per_request_edit_info_are_left_alone():
 
 
 def _project(tmp_path):
-    from opentrain.core.project import Project
+    from opentrain.kernel.project import Project
 
     project = Project(tmp_path, state=tmp_path / "state")
     return project, project.create_session()["id"]
@@ -174,8 +175,8 @@ def _job(project, sid, state, error="", created=1.0, kind="eval", title="score b
 
 
 def test_a_job_that_failed_twice_the_same_way_is_not_started_a_third_time(tmp_path):
-    from opentrain.core.jobs import Jobs
-    from opentrain.core.tool import ToolError
+    from opentrain.kernel.jobs import Jobs
+    from opentrain.kernel.tool import ToolError
 
     project, sid = _project(tmp_path)
     jobs = Jobs(project, loop=None)
@@ -192,7 +193,7 @@ def test_a_job_that_failed_twice_the_same_way_is_not_started_a_third_time(tmp_pa
 
 
 def test_different_failures_do_not_count_as_a_loop(tmp_path):
-    from opentrain.core.jobs import Jobs
+    from opentrain.kernel.jobs import Jobs
 
     project, sid = _project(tmp_path)
     _job(project, sid, "failed", "endpoint 503", 1.0)
@@ -201,8 +202,8 @@ def test_different_failures_do_not_count_as_a_loop(tmp_path):
 
 
 def test_starting_a_score_says_sft_is_ready_alongside(tmp_path):
-    from opentrain.core import plan
-    from opentrain.core.tools.train import _sft_ready_alongside
+    from opentrain.kernel import plan
+    from opentrain.kernel.tools.train import _sft_ready_alongside
 
     project, sid = _project(tmp_path)
     ctx = SimpleNamespace(project=project, session_id=sid)
@@ -217,7 +218,7 @@ def test_starting_a_score_says_sft_is_ready_alongside(tmp_path):
 
 
 def test_a_busy_laptop_gets_few_containers_and_says_why():
-    from opentrain.machine import Machine, fit
+    from opentrain.evals.machine import Machine, fit
 
     # this Mac during the RFT run: 15 cores at load 9.3, 4 GB free, Docker Desktop given 8.3 GB
     busy = Machine(cores=15, load=9.25, total_gb=24.0, free_gb=4.0, docker_cpus=15, docker_gb=8.3)
@@ -226,7 +227,7 @@ def test_a_busy_laptop_gets_few_containers_and_says_why():
 
 
 def test_an_idle_machine_runs_what_was_asked_within_dockers_limits():
-    from opentrain.machine import Machine, fit
+    from opentrain.evals.machine import Machine, fit
 
     idle = Machine(cores=15, load=1.0, total_gb=24.0, free_gb=16.0, docker_cpus=15, docker_gb=8.3)
     assert fit(4, idle)[0] == 4
@@ -236,15 +237,48 @@ def test_an_idle_machine_runs_what_was_asked_within_dockers_limits():
 
 
 def test_the_person_can_override_the_guess(monkeypatch):
-    from opentrain.machine import Machine, fit
+    from opentrain.evals.machine import Machine, fit
 
     monkeypatch.setenv("OPENTRAIN_MAX_CONTAINERS", "3")
     n, why = fit(8, Machine(cores=2, load=2.0, total_gb=8.0, free_gb=1.0))
     assert n == 3 and "OPENTRAIN_MAX_CONTAINERS" in why
 
 
+def test_the_limit_in_the_global_config_is_read_at_each_job(monkeypatch):
+    import json
+
+    from opentrain.evals.machine import Machine, fit
+    from opentrain.kernel.config import global_dir
+
+    roomy = Machine(cores=64, load=0.0, total_gb=256.0, free_gb=200.0)
+    assert fit(8, roomy)[0] == 8
+    global_dir().mkdir(parents=True, exist_ok=True)
+    (global_dir() / "opentrain.json").write_text(json.dumps({"max_containers": 5}))
+    n, why = fit(8, roomy)  # no restart: the next job sees the new limit
+    assert n == 5 and "max_containers in" in why and "opentrain.json" in why
+    monkeypatch.setenv("OPENTRAIN_MAX_CONTAINERS", "3")  # the environment still wins
+    n, why = fit(8, roomy)
+    assert n == 3 and why.endswith("(OPENTRAIN_MAX_CONTAINERS)")
+
+
+def test_pi_gets_the_served_window_of_a_catalog_model(tmp_path):
+    from opentrain.recipes.models import serve_context
+
+    window = serve_context("Qwen/Qwen3.5-4B")
+    # the untrained base is served as "base": its id comes from the Trainfile
+    ctx = harbor.model_context(tmp_path, "base", "Qwen/Qwen3.5-4B")
+    assert ctx == {"context_window": str(window), "max_output_tokens": str(min(8192, window // 4))}
+    assert int(ctx["context_window"]) - int(ctx["max_output_tokens"]) >= 16384  # the turn that got a 400
+    assert harbor.model_context(tmp_path, "some/unknown-model") == {}
+
+
+def test_a_tinker_peft_id_keeps_its_own_window(tmp_path):
+    model = "tinker://abc:train:0/sampler_weights/v1:peft:65536"
+    assert harbor.model_context(tmp_path, model, "Qwen/Qwen3.5-4B") == {"context_window": "65536"}
+
+
 def test_harbor_runs_no_more_containers_than_the_machine_fits(tmp_path, monkeypatch):
-    from opentrain import machine
+    from opentrain.evals import machine
 
     monkeypatch.setattr(harbor.shutil, "which", lambda name: "/usr/bin/" + name)
     monkeypatch.setattr(harbor, "docker_concurrency", lambda n: n)

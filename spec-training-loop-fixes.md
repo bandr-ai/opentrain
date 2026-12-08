@@ -60,7 +60,7 @@ ruled out by a controlled ablation. The task and evaluation defects also limit c
 ### 1. Training examples must replay the real work, whole
 
 **Problem.** An example today is one user message plus the agent's work until the next message
-([traces/sft.py](src/opentrain/traces/sft.py) `requests()` and `examples()`, "one example per request").
+([traces/sft.py](src/opentrain/recipes/data/traces_sft.py) `requests()` and `examples()`, "one example per request").
 - Median length is 4 assistant turns. 140 of 458 examples start with a fragment like "yup do it".
 - When a request has no closing message, the builder invents one: `finish({"summary": "done"})`,
   which becomes `done` in pi format.
@@ -105,7 +105,7 @@ ruled out by a controlled ablation. The task and evaluation defects also limit c
    "meta": {"kind": "session", "trace": id, "agent": "codex", "repo": ..., "edits": bool,
             "requests": [{"request": i, "key": "<trace>:<i>", "start": msg_idx, "end": msg_idx, "at": ...}]}}
   ```
-- `import_traces` ([core/tools/coding.py](src/opentrain/core/tools/coding.py)) also writes
+- `import_traces` ([core/tools/coding.py](src/opentrain/kernel/tools/coding.py)) also writes
   `traces/sessions.jsonl`. `examples.jsonl` stays per request, because quality scoring (`rescore`,
   `trace_scores`), the Data tab and your in/out overrides all work per request.
 
@@ -122,7 +122,7 @@ ruled out by a controlled ablation. The task and evaluation defects also limit c
   | No per-request record because it changed no code (chat, monitoring) | Trained |
 
 - A session part with no trained assistant message is dropped.
-- `t_data_build` ([service.py](src/opentrain/service.py)) uses session examples by default. When
+- `t_data_build` ([service.py](src/opentrain/recipes/service.py)) uses session examples by default. When
   `sessions.jsonl` does not exist yet, it says so ("re-import traces") and falls back to requests.
 - **Verified on the real Inkling2 renderer:**
   - `MessageList.from_openai_chat_dicts` accepts an extra `train` key on a message dict.
@@ -156,7 +156,7 @@ ruled out by a controlled ablation. The task and evaluation defects also limit c
   - *(To verify)* Modal (`gpu_train.py`) and Fireworks ignore `train`. They must either honour it or
     refuse session data with a clear message.
 
-**1.5 Recipe filters become session-aware** ([data_recipe.py](src/opentrain/data_recipe.py)).
+**1.5 Recipe filters become session-aware** ([data_recipe.py](src/opentrain/recipes/data/recipe.py)).
 They currently judge whole examples, so `max_turns:80` would delete almost every session. For rows
 with `meta.kind == "session"`:
 - `max_turns` and `max_chars` don't apply; windowing handles length.
@@ -195,7 +195,7 @@ with `meta.kind == "session"`:
   including it. The default is your sessions only.
 
 **2.4 Weight by tokens.**
-- Inkling datums use `reduction="mean"` ([tinker_worker.py:180](src/opentrain/backends/tinker_worker.py)),
+- Inkling datums use `reduction="mean"` ([tinker_worker.py:180](src/opentrain/recipes/backends/tinker_worker.py)),
   so a 2-turn example teaches as much as a 40-turn one.
 - Switch to per-token (`sum` normalised by batch tokens), or cap per-example weight. Record the choice
   in the manifest.
@@ -251,7 +251,7 @@ Report it beside the score. 14 of 26 base runs were cut off at 900 s.
 Today: base 23 graded, v2 26, page /29, and the base score came from a different run than the one
 on disk.
 
-**4.4 Context window for fine-tuned models.** [harbor.py:283](src/opentrain/harbor.py) reads
+**4.4 Context window for fine-tuned models.** [harbor.py:283](src/opentrain/evals/harbor.py) reads
 `:peft:NNN` from the model id, and `tinker://…` checkpoints have none. Fix: when the model is a
 registry version, take the base model id from `models/registry.json` and pass its context window.
 
@@ -321,7 +321,7 @@ Training needs no tasks, so it starts first.
 ### 7. Guardrails that hold
 
 **7.1 The Trainfile data rule fails closed.**
-- [trainfile.py:143](src/opentrain/trainfile.py) recognises only "local" or "until I approve", so
+- [trainfile.py:143](src/opentrain/kernel/trainfile.py) recognises only "local" or "until I approve", so
   "NOPE NOT ON MY WATCH…" was read as uploads allowed.
 - Anything not clearly "may leave" means "stays local". Show how the rule was understood.
 
@@ -339,7 +339,7 @@ separate billing evidence.
 - Note: v1's 2 of 252 pass rate means the student cannot produce enough of these; base passed 9 of 46
   on training tasks.
 - *(To verify first)* The code says Tinker refuses the `thinking` option
-  ([tinker_worker.py:48](src/opentrain/backends/tinker_worker.py)). Check Inkling-2 serving with
+  ([tinker_worker.py:48](src/opentrain/recipes/backends/tinker_worker.py)). Check Inkling-2 serving with
   thinking, and whether `tml-renderers` trains thinking tokens; otherwise pick a model family that
   supports both.
 

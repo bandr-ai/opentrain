@@ -6,7 +6,7 @@ import { useResource } from "../useResource";
 import { artifactIdOf } from "./Artifacts";
 import { PermissionAsk, ProposalCard, QuestionAsk } from "./Asks";
 import { AgentHello } from "./AgentHello";
-import { Composer, send, useCommands } from "./Composer";
+import { Composer, send, useAutonomousDefault, useCommands } from "./Composer";
 import { JobCard, MessageView } from "./Transcript";
 import { Working } from "./Working";
 
@@ -126,10 +126,22 @@ export function AgentPanel({ onPages, onOpen }: { onPages?: (ids: string[]) => v
     .filter((j): j is string => typeof j === "string" && !!jobById[j])));
   const sessionJobs = jobs.filter((j) => j.session_id === sid && j.state === "running");
 
+  // autonomous mode: the chat's own setting once it exists, the remembered default before
+  const [autoDefault, setAutoDefault] = useAutonomousDefault();
+  const autonomous = sid ? !!session?.metadata?.autonomous : autoDefault;
+  const setAutonomous = (on: boolean) => {
+    if (!sid) { setAutoDefault(on); return; }
+    patchSession((s) => ({ ...s, metadata: { ...(s.metadata || {}), autonomous: on } }));
+    api.post(`/api/session/${sid}/autonomous`, { on }).then(() => { reloadAsks(); sessionRes.reload(); })
+      .catch((e) => { toastError(e); sessionRes.reload(); });
+  };
+
   const onSend = async (text: string) => {
     let id = sid;
     if (!id) {
-      const s = await api.post<Session>("/api/session", model ? { model } : {});
+      const s = await api.post<Session>("/api/session", {
+        ...(model ? { model } : {}), ...(autoDefault ? { metadata: { autonomous: true } } : {}),
+      });
       id = s.id;
       setSid(id);
     } else if (model && model !== session?.model) {
@@ -163,6 +175,7 @@ export function AgentPanel({ onPages, onOpen }: { onPages?: (ids: string[]) => v
         {questions.map((q) => <QuestionAsk key={q.id} q={q} onDone={reloadAsks} />)}
         {isBusy && state !== "waiting" && <Working messages={messages} />}
         <Composer key={sid ?? ""} onSend={onSend} model={model} setModel={setModel} commands={commands}
+          autonomous={autonomous} setAutonomous={setAutonomous}
           redirect={isBusy && state !== "waiting"} waiting={state === "waiting"}
           onStop={sid && isBusy ? () => { api.post(`/api/session/${sid}/interrupt`).catch(toastError); } : undefined}
           placeholder={state === "waiting" ? "your answer…" : isBusy ? "send to redirect…" : sid ? "reply…" : "what should the model get better at?"} />

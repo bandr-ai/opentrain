@@ -1,7 +1,6 @@
 ---
 name: train/post-train
 description: The method for any post-training run, coding agents first. Own the loop, measure before training, one change per run, read every run. Which method when (SFT on good traces with a public warm start, keep-what-passes, on-policy distillation, multi-turn GRPO), roughly how many verified tasks each needs, and how to tell a real gain, a weak run and a broken one apart. Load before planning, launching or judging any training run.
-tools: train, coding
 ---
 
 # train/post-train
@@ -16,7 +15,7 @@ skill result printed. `read` the one the moment needs; each cites its sources:
 | `references/recipes.md` | choosing or changing settings: LoRA rank, learning rate by model size, epochs, batch, max tokens; what our own runs measured |
 | `references/students.md` | picking the student: sizes, where each trains, context, price |
 | `references/eval.md` | before claiming anything: sealed split rules, intervals at a given N, regressions, a general-skill check |
-| `references/debug.md` | a run ended short: broken vs weak, mapped to `run_doctor` findings and their fixes |
+| `references/debug.md` | a run ended short: broken vs weak, mapped to `eval doctor` findings and their fixes |
 
 ## Mindset
 
@@ -28,11 +27,11 @@ skill result printed. `read` the one the moment needs; each cites its sources:
   enough, say so and stop. A gain is only ever measured against this number, on the same tasks.
 - **Smoke before scale.** Three tasks, one attempt each, cents: the model serves, the box builds, the
   tests grade, the attempts edit files. Most failed runs fail here, cheaply.
-- **One change per run.** Data, method, a setting, or the student: one, written with `recipe_set` before
+- **One change per run.** Data, method, a setting, or the student: one, written with `cook set` before
   the run, with what should move and how you will know. Two changes at once teach nothing.
 - **Watch every run.** After launch: did it start, are the first steps sane (loss falling, not NaN, the
-  example count and settings you meant)? After it ends: `run_doctor`, then read two or three attempts
-  (`attempt_show`). Numbers say whether to look; trajectories say why (skill train/trajectory-audit).
+  example count and settings you meant)? After it ends: `eval doctor`, then read two or three attempts
+  (`tasks attempt`). Numbers say whether to look; trajectories say why (skill train/trajectory-audit).
 - **Skeptical both ways.** A jump of a few tasks is usually noise; so is a drop. A surprising win gets
   the same scrutiny as a loss: contamination, a verifier that passes too much, a changed eval setting.
   A null result stated plainly is a result.
@@ -44,7 +43,7 @@ student that already does something right. Numbers are the papers' own, on SWE-b
 
 | Rung | Learns from | Needs | Evidence |
 | --- | --- | --- | --- |
-| 0. A better prompt, no training | the base model's graded answers (GEPA on training rows), or a hand-written prompt such as the repo's CLAUDE.md (`prompt_version`) | a callable base model; tens of rows or tasks | Often closes much of the gap for cents; training is gated against it, so it must beat the prompt, not just the bare base |
+| 0. A better prompt, no training | the base model's graded answers (GEPA on training rows), or a hand-written prompt such as the repo's CLAUDE.md (`run prompt`) | a callable base model; tens of rows or tasks | Often closes much of the gap for cents; training is gated against it, so it must beat the prompt, not just the bare base |
 | 1. SFT on good traces + public warm start | passing trajectories: the person's sessions that ended well, attempts that passed, public agent trajectories | hundreds of passing trajectories | SWE-Gym: 491 trajectories took Qwen2.5-Coder-32B from 7.0% to 20.6% (7B: 1.8% to 10.6%). R2E-Gym: 3,321 trajectories, 32B to 34.4%. SWE-smith: 5,016 trajectories from 128 repos, 32B to 40.2% |
 | 2. Keep-what-passes (rejection sampling, RFT) | the trained model's own passes on training tasks | training tasks it passes sometimes (not never, not always) | Golubev et al.: 10 attempts per task on 7,249 tasks, 6,548 passes kept; Qwen2.5-72B from 11% to 20%. SWE-Gym: on-policy passes added to 491 off-policy ones *hurt* (15.3% to 8.7% on Lite); iterating gave +0 to +3 points |
 | 3. On-policy distillation | a bigger same-family teacher grading each token of the student's own attempts | a teacher with the student's tokenizer; prompts, not verifiers | Thinking Machines (2025): 70% AIME'24 from a 60% SFT start at 9 to 30x less compute than more SFT; also restored instruction following lost to narrow training (IF-eval 45% to 83%). Not yet measured on multi-turn coding agents |
@@ -52,18 +51,18 @@ student that already does something right. Numbers are the papers' own, on SWE-b
 
 What this means here:
 - **Rung 0 comes before any paid run**: score the base with a good prompt first; skip it only with a reason.
-- **Rung 1 is the default first run.** `data_build` takes the person's sessions and verified passes.
-  A public share (`coding_data_import`, weighted by the recipe's mix.public) is your decision per person: more when their own
+- **Rung 1 is the default first run.** `run build` takes the person's sessions and verified passes.
+  A public share (`data public_traces`, weighted by the recipe's mix.public) is your decision per person: more when their own
   good examples are few or the personal eval gap is large, settled by an ablation on the sealed personal eval. Review source
-  shares and data diagnostics before `job_start`; the data card names each source, share, license and provider terms. Public
+  shares and data diagnostics before `run train`; the data card names each source, share, license and provider terms. Public
   data fills volume; the person's own data carries their repos and style. The R2E-Gym curve: a 14B student plateaued near 800 trajectories, 32B kept improving to 3,200.
 - **Rung 2 is the default second run**, and the cheapest rung that learns from the student itself:
-  `sample_run` with `teacher` = the SFT version, n 4 on training tasks; `data_build` keeps the shortest
-  pass per task; `job_start`. Call it "a reinforcement round (keep what passes)", not GRPO. SWE-Gym's
+  `run sample` with `teacher` = the SFT version, n 4 on training tasks; `run build` keeps the shortest
+  pass per task; `run train`. Call it "a reinforcement round (keep what passes)", not GRPO. SWE-Gym's
   negative result is why it is a separate, scored run and never assumed to help.
-- **Rungs 3 and 4 are not coding tools here yet.** `dataset_train` runs `opd` and `rl` on single-turn
+- **Rungs 3 and 4 are not coding tools here yet.** `run dataset` runs `opd` and `rl` on single-turn
   data only. For a coding student, propose them only when the person has their own harness (the
-  tinker-cookbook harbor_rl recipe, rLLM, SkyRL), run through `job_command` as a `command` plan step.
+  tinker-cookbook harbor_rl recipe, rLLM, SkyRL), run through `run command` as a `command` plan step.
 - **Rough task counts** (starting point, sweep it: no paper measured this split on personal repos):
   under ~100 verified training tasks, stay on rung 1 and mine or generate more; ~100 to 1,000, rungs
   1 and 2; thousands of container-proven tasks with mid pass rates before rung 4 is worth its cost.
@@ -73,13 +72,13 @@ What this means here:
 
 ## Data that teaches
 
-- **The format it runs in.** Every example in pi's exact request format (`data_build` does it). A
-  student trained in another tool format emits calls the scaffold rejects (`run_doctor`:
+- **The format it runs in.** Every example in pi's exact request format (`run build` does it). A
+  student trained in another tool format emits calls the scaffold rejects (`eval doctor`:
   format_mismatch). Golubev et al. masked turns that caused format errors so the loss saw valid
   actions only.
 - **Generated tasks are real training volume.** SWE-smith's procedurally injected bugs trained about
   as well as mirrored real PRs (8.6% vs 9.2% in a 1,000-instance ablation, inside the error bars);
-  R2E-Gym's synthetic problem statements matched real issues (27.8% vs 28.0%). So `tasks_generate`
+  R2E-Gym's synthetic problem statements matched real issues (27.8% vs 28.0%). So `tasks generate`
   feeds training freely; the sealed set stays real work.
 - **Diversity over depth.** SWE-smith: performance rose roughly with the log of the number of repos at
   fixed trajectory count. Spread tasks across every repo the person has; cap any one task's share.
@@ -115,7 +114,7 @@ traces are long. Change one per run.
 
 ## When a run ends short
 
-`run_doctor` first; it names the most likely cause with evidence and one next change. Broken (setup,
+`eval doctor` first; it names the most likely cause with evidence and one next change. Broken (setup,
 format, budget, infrastructure, flaky verifier) means fix and re-run the same step; spend nothing new.
 Weak (noise, overfit, data) means change one thing. `references/debug.md` maps every finding to what
 it looks like and the fix. Only a weak run that is not noise goes on to research/after-failure, which searches for what others did.

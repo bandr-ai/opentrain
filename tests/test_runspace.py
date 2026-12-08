@@ -4,9 +4,9 @@ from __future__ import annotations
 
 from types import SimpleNamespace
 
-from opentrain import artifacts
-from opentrain.core.tools import artifacts as page_tools
-from opentrain.runspace import forget_run, training_set
+from opentrain.app import artifacts
+from opentrain.kernel.runspace import forget_run, training_set
+from opentrain.kernel.tools import artifacts as page_tools
 
 
 def test_two_chats_build_separate_training_sets(tmp_path):

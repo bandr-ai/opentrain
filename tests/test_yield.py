@@ -14,11 +14,11 @@ from types import SimpleNamespace
 import pytest
 from conftest import T0, git
 
-from opentrain import certify, history, mine, repo_env
-from opentrain.bench.gitstate import TEST_FILE
-from opentrain.personal_eval import report
-from opentrain.tasks import Controls
-from opentrain.workspace import Verdict, python_requirements
+from opentrain.data import certify, history, mine, repo_env
+from opentrain.data.bench.gitstate import TEST_FILE
+from opentrain.data.tasks import Controls
+from opentrain.data.workspace import Verdict, python_requirements
+from opentrain.evals.personal import report
 
 PY = shlex.quote(sys.executable)
 NAMES = {"app", "tests", "test_app"}
@@ -178,7 +178,7 @@ def test_settled_rejections_are_not_retried_but_environment_ones_are(tmp_path):
 
 
 def test_generating_bugs_in_a_repo_with_no_commits_says_so(tmp_path):
-    from opentrain import synth
+    from opentrain.data import synth
 
     empty = tmp_path / "empty"
     empty.mkdir()
@@ -232,7 +232,7 @@ def test_a_database_that_is_not_running_is_environment():
 
 
 def test_the_box_never_runs_in_opentrains_own_venv(monkeypatch):
-    from opentrain.workspace import box_env
+    from opentrain.data.workspace import box_env
 
     monkeypatch.setenv("VIRTUAL_ENV", "/somewhere/opentrain/.venv")
     assert "VIRTUAL_ENV" not in box_env()

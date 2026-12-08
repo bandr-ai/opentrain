@@ -1,7 +1,6 @@
 ---
 name: train/env
 description: RL and rejection sampling need a reward that runs in the training loop. When the dataset has none, ask the user for their environment, wrap it as reward.py, prove it on controls, or fall back to a checkable grader or to SFT/OPD.
-tools: data, train
 ---
 
 # train/env
@@ -12,13 +11,13 @@ of times. `opd` needs a teacher model, not an environment; `sft` needs neither.
 ## 1. Is there a reward already?
 
 If the dataset's grader runs in the loop (exact, contains, regex, json, number, python), there is:
-check it on controls (step 3) and go on. Otherwise ask with `question`: "RL needs something that
+check it on controls (step 3) and go on. Otherwise ask with `ask question`: "RL needs something that
 scores an answer. Do you have an environment or checker for this (tests, a validator, a simulator,
 an API, a scoring script)?"
 
 - **They have one:** step 2.
 - **They do not, but answers have one right form** (a number, a label, JSON, a pattern): set that
-  grader (`dataset_edit`).
+  grader (`data edit`).
 - **Neither:** RL is not the tool here. Say so plainly and go with `sft`, then `opd` if the recipe
   names a teacher. A model judge does not run inside the loop.
 
@@ -34,12 +33,12 @@ def reward(prompt: str, answer: str, reference: str | None) -> float:
 
 Deterministic, fast (well under a second), standard library plus what the GPU image has (torch,
 transformers, numpy); no network unless the user accepts calls from the GPU. Partial credit helps
-RL. Set it: `dataset_edit grader={"type": "python", "path": "reward.py"}`; its code is sent with
+RL. Set it: `data edit grader={"type": "python", "path": "reward.py"}`; its code is sent with
 each training job.
 
 ## 3. Prove it before spending
 
-1. Controls with `dataset_grade` on a few training rows: the reference scores high; an empty
+1. Controls with `data grade` on a few training rows: the reference scores high; an empty
    answer, an off-task answer and an answer that stuffs in many candidates (numbers, labels) do
    not. A reward that a stuffed answer passes will be gamed by RL.
 2. The base model must get some rows right but not all: evaluate it (`modal/<base model>`). Near
@@ -47,6 +46,6 @@ each training job.
 
 ## 4. Then train
 
-`dataset_recipe method=rl` (or `rejection`) gives the settings and the price; put it in the chat's plan as a `train` step (`plan_set`).
+`cook recipe method=rl` (or `rejection`) gives the settings and the price; put it in the chat's plan as a `train` step (`plan set`).
 Single-turn only: multi-turn agent environments (tool calls, games over several steps) do not run
 in the loop yet. Say so if that is what they have.

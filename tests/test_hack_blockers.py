@@ -10,10 +10,11 @@ from pathlib import Path
 
 import pytest
 
-from opentrain import USER_AGENT, harbor
-from opentrain.models import vllm_tool_args
-from opentrain.plugs import Attempt, Endpoint
-from opentrain.runtime.direct import DirectRunner, ModelError
+from opentrain import USER_AGENT
+from opentrain.evals import harbor
+from opentrain.evals.runtime.direct import DirectRunner, ModelError
+from opentrain.kernel.plugs import Attempt, Endpoint
+from opentrain.recipes.models import vllm_tool_args
 
 
 def test_every_model_call_names_opentrain_and_a_1010_says_why(monkeypatch):
@@ -52,8 +53,8 @@ def test_a_reasoning_model_is_served_and_driven_with_thinking_off(tmp_path, monk
 
 
 def test_an_attempt_the_endpoint_refused_is_ungraded_not_a_fail(monkeypatch):
-    from opentrain import sample
-    from opentrain.sample import filter_tasks
+    from opentrain.evals import sample
+    from opentrain.evals.sample import filter_tasks
 
     class Refused:
         name = "base"

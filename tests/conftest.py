@@ -64,17 +64,20 @@ def _opentrain_home(tmp_path_factory, monkeypatch):
 def _docker_daemon(monkeypatch):
     """Tests never ask the real Docker daemon whether it runs: Docker counts as running whenever the test's
     ``shutil.which`` finds it (tests of the real check import ``docker_problem`` before this patch)."""
-    from opentrain import harbor
+    from opentrain.evals import harbor
 
     monkeypatch.setattr(harbor, "docker_problem", lambda: None if harbor.shutil.which("docker")
                         else "Docker is not installed or not on PATH")
 
 
 @pytest.fixture(autouse=True)
-def _roomy_machine(monkeypatch):
+def _roomy_machine(monkeypatch, tmp_path_factory):
     """Tests never read the real machine's load or memory: they get one with room for any container count
-    (tests of the real reading import ``machine.read`` before this patch)."""
-    from opentrain import machine
+    (tests of the real reading import ``machine.read`` before this patch). Nor the person's container limit
+    in their global opentrain.json."""
+    from opentrain.evals import machine
+
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path_factory.mktemp("config")))
 
     monkeypatch.setattr(machine, "read", lambda docker=True: machine.Machine(
         cores=64, load=0.0, total_gb=256.0, free_gb=200.0, docker_cpus=64, docker_gb=200.0))
@@ -95,8 +98,8 @@ def _gpu_registry(tmp_path_factory, monkeypatch):
 
 def load_session(path: Path):
     """A Claude Code log read the way the miner reads it: as a trace, then a session."""
-    from opentrain.sessions.from_traces import from_trace
-    from opentrain.traces.readers import claude_code
+    from opentrain.data.sessions.from_traces import from_trace
+    from opentrain.data.traces.readers import claude_code
 
     t = claude_code.read(str(path))
     return from_trace(t) if t else None

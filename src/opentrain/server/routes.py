@@ -6,7 +6,7 @@ import asyncio
 
 from aiohttp import web
 
-from .app import ApiError, body_of, ok, project_of
+from opentrain.server.app import ApiError, body_of, ok, project_of
 
 routes = web.RouteTableDef()
 
@@ -23,7 +23,7 @@ async def prompt(request: web.Request):
         raise ApiError(400, "text is required")
     sid = request.match_info["sid"]
     if not b.get("decided"):  # typed in the chat: it answers any decision this chat's pages are waiting on
-        from .. import artifacts
+        from opentrain.app import artifacts
 
         closed = artifacts.answer_in_words(project_of(request).state, sid, text)
         if closed:
@@ -101,8 +101,8 @@ async def agents(request: web.Request):
 async def providers(request: web.Request):
     import asyncio
 
-    from ..core.providers import default_model
-    from ..core.providers import providers as all_providers
+    from opentrain.kernel.engines import default_model
+    from opentrain.kernel.engines import providers as all_providers
 
     provs = await asyncio.to_thread(all_providers)  # listing models may ask a CLI: keep the server responsive
     return ok({"providers": [p.public() for p in provs], "default": default_model()})
@@ -119,7 +119,7 @@ async def question_reply(request: web.Request):
 async def question_key(request: web.Request):
     """The answer to a key request: the key is stored (never in the question, the chat or the agent's view),
     then the waiting step is told it is connected."""
-    from ..core import integrations
+    from opentrain.kernel import integrations
 
     b = await body_of(request)
     qs = project_of(request).services["questions"]
@@ -185,7 +185,7 @@ async def todos(request: web.Request):
 
 @routes.get("/api/skill")
 async def skills(request: web.Request):
-    from ..core.skills import Skills
+    from opentrain.kernel.skills import Skills
 
     return ok([s.public() for s in Skills(project_of(request).directory).all().values()])
 
@@ -223,14 +223,14 @@ async def revoke(request: web.Request):
 
 @routes.get("/api/integration")
 async def integrations(request: web.Request):
-    from ..core.integrations import listing
+    from opentrain.kernel.integrations import listing
 
     return ok(listing())
 
 
 @routes.post("/api/integration/{iid}/connect")
 async def connect_integration(request: web.Request):
-    from ..core.integrations import connect
+    from opentrain.kernel.integrations import connect
 
     b = await body_of(request)
     try:
@@ -242,7 +242,7 @@ async def connect_integration(request: web.Request):
 @routes.post("/api/integration/runpod/login")
 async def runpod_login_start(request: web.Request):
     """Sign in to RunPod in the browser: the page opens ``url`` and polls the check route."""
-    from ..backends.runpod_backend import RunPodError, login_start
+    from opentrain.recipes.backends.runpod_backend import RunPodError, login_start
 
     try:
         return ok(await asyncio.to_thread(login_start))
@@ -252,7 +252,7 @@ async def runpod_login_start(request: web.Request):
 
 @routes.get("/api/integration/runpod/login/{rid}")
 async def runpod_login_check(request: web.Request):
-    from ..backends.runpod_backend import RunPodError, login_check
+    from opentrain.recipes.backends.runpod_backend import RunPodError, login_check
 
     try:
         hint = await asyncio.to_thread(login_check, request.match_info["rid"])
@@ -265,15 +265,15 @@ async def runpod_login_check(request: web.Request):
 
 @routes.delete("/api/integration/{iid}")
 async def disconnect_integration(request: web.Request):
-    from ..core.integrations import disconnect
+    from opentrain.kernel.integrations import disconnect
 
     return ok({"removed": disconnect(request.match_info["iid"])})
 
 
 @routes.get("/api/model")
 async def models(request: web.Request):
-    from ..core.providers import default_model
-    from ..core.providers import providers as all_providers
+    from opentrain.kernel.engines import default_model
+    from opentrain.kernel.engines import providers as all_providers
 
     session_model = None
     if request.query.get("session"):
@@ -293,8 +293,8 @@ async def models(request: web.Request):
 
 @routes.post("/api/model/default")
 async def set_default_model(request: web.Request):
-    from ..core import config
-    from ..core.llm import parse_ref
+    from opentrain.kernel import config
+    from opentrain.kernel.llm import parse_ref
 
     b = await body_of(request)
     ref = b.get("ref") or ""
@@ -303,7 +303,7 @@ async def set_default_model(request: web.Request):
     except ValueError as exc:
         raise ApiError(400, str(exc)) from None
     config.save_global({"model": ref})
-    from .. import telemetry
+    from opentrain.app import telemetry
 
     provider, model = parse_ref(ref)
     telemetry.track("opentrain_engine_model_chosen", provider=provider if provider in telemetry.PROVIDERS else "custom",
@@ -313,7 +313,7 @@ async def set_default_model(request: web.Request):
 
 @routes.get("/api/trainer")
 async def trainers(request: web.Request):
-    from ..core.integrations import trainers as list_trainers
+    from opentrain.kernel.integrations import trainers as list_trainers
 
     p = project_of(request)
     return ok({"trainers": list_trainers(p.state), "policy": p.info().get("policy")})
@@ -322,14 +322,14 @@ async def trainers(request: web.Request):
 @routes.post("/api/trainer")
 async def set_trainer(request: web.Request):
     """Set the project's trainer and/or base model in its Trainfile."""
-    from .. import trainfile
+    from opentrain.kernel import trainfile
 
     b = await body_of(request)
     p = project_of(request)
     path = None
     try:
         if b.get("trainer"):
-            from ..backends import BACKENDS
+            from opentrain.recipes.backends import BACKENDS
 
             if b["trainer"] not in BACKENDS:
                 raise ApiError(400, f"no trainer {b['trainer']!r}; known: {', '.join(BACKENDS)}")
@@ -343,21 +343,21 @@ async def set_trainer(request: web.Request):
 
 @routes.get("/api/datasource")
 async def datasources(request: web.Request):
-    from ..core.integrations import data_sources
+    from opentrain.kernel.integrations import data_sources
 
     return ok(data_sources())
 
 
 @routes.get("/api/command")
 async def commands(request: web.Request):
-    from ..core.commands import load
+    from opentrain.kernel.commands import load
 
     return ok([c.public() for c in load(project_of(request).directory).values()])
 
 
 @routes.post("/api/session/{sid}/command")
 async def run_command(request: web.Request):
-    from ..core.commands import load
+    from opentrain.kernel.commands import load
 
     b = await body_of(request)
     p = project_of(request)
@@ -374,7 +374,7 @@ async def run_command(request: web.Request):
 
 @routes.get("/api/config")
 async def get_config(request: web.Request):
-    from ..core import config
+    from opentrain.kernel import config
 
     p = project_of(request)
     try:
@@ -398,11 +398,11 @@ async def mcp_status(request: web.Request):
 async def project_status(request: web.Request):
     import asyncio as _asyncio
 
-    from ..core.tools.train import project_status as status
+    from opentrain.kernel.tools.train import project_status as status
 
     p = project_of(request)
     out = await _asyncio.to_thread(status, p)
-    from .app import folder_of
+    from opentrain.server.app import folder_of
 
     out["project"] = {**p.info(), "folder": folder_of(request)}
     return ok(out)
@@ -413,7 +413,7 @@ async def project_status(request: web.Request):
 
 @routes.get("/api/session/{sid}/plan")
 async def plan_get(request: web.Request):
-    from ..core.plan import show
+    from opentrain.kernel.plan import show
 
     p = project_of(request)
     p.session(request.match_info["sid"])
@@ -423,7 +423,7 @@ async def plan_get(request: web.Request):
 @routes.post("/api/session/{sid}/plan/approve")
 async def plan_approve(request: web.Request):
     """The person's one go-ahead for the chat's plan, minus any steps they dropped."""
-    from ..core.plan import PlanError, approve
+    from opentrain.kernel.plan import PlanError, approve
 
     b = await body_of(request)
     p = project_of(request)
@@ -434,10 +434,29 @@ async def plan_approve(request: web.Request):
         raise ApiError(409, str(exc)) from None
 
 
+@routes.post("/api/session/{sid}/autonomous")
+async def session_autonomous(request: web.Request):
+    """Turn autonomous mode on or off for a chat ({on: bool}). On settles what already waits on the person and,
+    when the chat is idle with work left, tells the agent to carry on."""
+    from opentrain.kernel import autonomy
+
+    b = await body_of(request)
+    p = project_of(request)
+    sid = request.match_info["sid"]
+    p.session(sid)
+    on = bool(b.get("on", True))
+    out = autonomy.set_mode(p, sid, on)
+    runner = _runner(request)
+    if on and not runner.busy(sid) and (any(out["settled"].values()) or runner._plan_unfinished(sid, after_failure=True)):
+        runner.prompt(sid, autonomy.TURNED_ON, delivery="steer")
+        out["resumed"] = True
+    return ok(out)
+
+
 @routes.get("/api/plan")
 async def plans(request: web.Request):
     """Every chat's plan, live, keyed by chat: what waits on the person shows wherever they are."""
-    from ..core.plan import show
+    from opentrain.kernel.plan import show
 
     p = project_of(request)
     return ok({rec["session_id"]: show(p, rec["session_id"]) for rec in p.store.find("plan")})
@@ -448,7 +467,7 @@ async def plans(request: web.Request):
 
 @routes.get("/api/session/{sid}/data")
 async def chat_data(request: web.Request):
-    from .. import views
+    from opentrain.app import views
 
     p = project_of(request)
     p.session(request.match_info["sid"])
@@ -457,7 +476,7 @@ async def chat_data(request: web.Request):
 
 @routes.get("/api/session/{sid}/data/rows")
 async def chat_rows(request: web.Request):
-    from .. import views
+    from opentrain.app import views
 
     p = project_of(request)
     p.session(request.match_info["sid"])
@@ -467,7 +486,7 @@ async def chat_rows(request: web.Request):
 
 @routes.get("/api/session/{sid}/data/rows/{i}")
 async def chat_row(request: web.Request):
-    from .. import views
+    from opentrain.app import views
 
     p = project_of(request)
     p.session(request.match_info["sid"])
@@ -479,7 +498,7 @@ async def chat_row(request: web.Request):
 
 @routes.get("/api/task/{tid}")
 async def task_detail(request: web.Request):
-    from .. import views
+    from opentrain.app import views
 
     p = project_of(request)
     try:
@@ -492,14 +511,14 @@ async def task_detail(request: web.Request):
 
 @routes.get("/api/metrics")
 async def metrics(request: web.Request):
-    from .. import views
+    from opentrain.app import views
 
     return ok(await asyncio.to_thread(views.metrics, project_of(request)))
 
 
 @routes.get("/api/session/{sid}/metrics")
 async def chat_metrics(request: web.Request):
-    from .. import views
+    from opentrain.app import views
 
     p = project_of(request)
     p.session(request.match_info["sid"])
@@ -508,7 +527,7 @@ async def chat_metrics(request: web.Request):
 
 @routes.get("/api/session/{sid}/runs")
 async def chat_runs(request: web.Request):
-    from .. import views
+    from opentrain.app import views
 
     p = project_of(request)
     p.session(request.match_info["sid"])
@@ -521,7 +540,7 @@ async def chat_runs(request: web.Request):
 @routes.get("/api/settings")
 async def settings_get(request: web.Request):
     """The project's Trainfile, setting by setting: its plain name, what it means and its value."""
-    from .. import trainfile
+    from opentrain.kernel import trainfile
 
     p = project_of(request)
     path = trainfile.find(p.directory)
@@ -540,13 +559,13 @@ async def settings_get(request: web.Request):
 @routes.post("/api/settings")
 async def settings_set(request: web.Request):
     """Change settings by name; the file is written back with each line explained."""
-    from .. import trainfile
+    from opentrain.kernel import trainfile
 
     b = await body_of(request)
     p = project_of(request)
     values = {str(k): str(v) for k, v in (b.get("values") or {}).items()}
     if "trainer" in values:
-        from ..backends import BACKENDS
+        from opentrain.recipes.backends import BACKENDS
 
         if values["trainer"] not in BACKENDS:
             raise ApiError(400, f"no trainer {values['trainer']!r}; known: {', '.join(BACKENDS)}")
@@ -554,7 +573,7 @@ async def settings_set(request: web.Request):
         path = trainfile.set_values(p.directory, values)
     except trainfile.TrainfileError as exc:
         raise ApiError(400, str(exc)) from None
-    from .. import telemetry
+    from opentrain.app import telemetry
 
     for key, value in values.items():  # which setting, and the value only where it is one of a fixed few
         key = trainfile.NAMES.get(key, key)
@@ -570,7 +589,7 @@ async def settings_set(request: web.Request):
 @routes.get("/api/session/{sid}/recipes")
 async def chat_recipes(request: web.Request):
     """The run's data recipe and training recipe: what the agent intends and what was actually used."""
-    from ..core import recipes
+    from opentrain.recipes import recipe as recipes
 
     p = project_of(request)
     p.session(request.match_info["sid"])
@@ -579,7 +598,7 @@ async def chat_recipes(request: web.Request):
 
 @routes.get("/api/telemetry")
 async def telemetry_get(request: web.Request):
-    from .. import telemetry
+    from opentrain.app import telemetry
 
     return ok(telemetry.status())
 
@@ -587,7 +606,7 @@ async def telemetry_get(request: web.Request):
 @routes.post("/api/telemetry")
 async def telemetry_post(request: web.Request):
     """``{"enabled": bool}`` turns telemetry on or off; ``{"page": ..., "arg": ...}`` is a page view."""
-    from .. import telemetry
+    from opentrain.app import telemetry
 
     b = await body_of(request)
     if isinstance(b.get("enabled"), bool):

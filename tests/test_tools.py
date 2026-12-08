@@ -4,8 +4,8 @@ import time
 
 import pytest
 
-from opentrain.core.providers.scripted import ScriptedProvider
-from opentrain.state import state_dir
+from opentrain.kernel.engines.scripted import ScriptedProvider
+from opentrain.kernel.state import state_dir
 
 
 @pytest.fixture(autouse=True)

@@ -1,12 +1,12 @@
 # Local
 
 Training and serving on this machine: an NVIDIA GPU, Apple silicon (MPS/MLX) or the CPU. It costs
-nothing, but a stray process still holds memory and the GPU. Code: `src/opentrain/backends/local.py`
+nothing, but a stray process still holds memory and the GPU. Code: `src/opentrain/recipes/backends/local.py`
 and `serving.py` (`start_local_server`).
 
 ## What OpenTrain starts
 
-- **A training worker:** `python -m opentrain.backends.local <job.json>`. It runs TRL + PEFT, in its
+- **A training worker:** `python -m opentrain.recipes.backends.local <job.json>`. It runs TRL + PEFT, in its
   own process group, detached from the server.
 - **`opentrain model serve`:** a local OpenAI-compatible server (vLLM, or `mlx_lm.server` on a Mac).
   It runs detached, and its pid is kept in the version's record.
@@ -33,7 +33,7 @@ names a job). This machine has no time limit to stop before.
 ```bash
 opentrain gpus                          # local workers and servers
 nvidia-smi                              # what holds the GPU (NVIDIA)
-ps -ax | grep opentrain.backends        # the workers themselves
+ps -ax | grep opentrain.recipes.backends        # the workers themselves
 ```
 
 ## Known failure modes

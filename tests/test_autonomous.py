@@ -1,0 +1,160 @@
+"""Autonomous mode: OpenTrain makes the person's calls itself and carries the work to the end."""
+
+from __future__ import annotations
+
+import pytest
+from test_engine_loop import _run
+from test_engine_loop import _tools as _register
+
+from opentrain.kernel.engines.scripted import ScriptedProvider
+
+AUTO = {"metadata": {"autonomous": True}}
+
+
+@pytest.fixture(autouse=True)
+def isolated(tmp_path, monkeypatch):
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "xdg"))
+
+
+def _session(live, name, turns, **body):
+    c = live.client(live.proj)
+    ScriptedProvider.register(name, turns)
+    return c, c.post("/api/session", {"model": f"scripted/{name}", "agent": "train", **body})
+
+
+def _tools(c, sid):
+    c.post(f"/api/session/{sid}/wait", {"timeout": 20})
+    return [p["tool"] for m in c.get(f"/api/session/{sid}/message") for p in m["parts"] if p["type"] == "tool"]
+
+
+def _synthetic(c, sid):
+    return [m["parts"][0]["text"] for m in c.get(f"/api/session/{sid}/message") if m["role"] == "synthetic"]
+
+
+STEP = {"kind": "train", "label": "SFT", "estimate_usd": 1}
+
+
+def test_a_plan_set_in_autonomous_mode_is_approved_at_once(live):
+    c, s = _session(live, "a1", [[{"tool": "plan_set", "input": {"recipe": "sft", "steps": [STEP]}}], ["done"]],
+                    **AUTO)
+    _run(c, s["id"], "go")
+    t = _tools(c, s["id"])[0]
+    assert t["state"] == "completed" and "approved automatically" in t["output"]
+    plan = c.get(f"/api/session/{s['id']}/plan")
+    assert plan["approved"]
+
+
+def test_without_the_mode_a_plan_waits(live):
+    c, s = _session(live, "a2", [[{"tool": "plan_set", "input": {"recipe": "sft", "steps": [STEP]}}], ["done"]])
+    _run(c, s["id"], "go")
+    assert not c.get(f"/api/session/{s['id']}/plan")["approved"]
+
+
+def test_asks_steps_and_questions_never_wait(live, asking):
+    c, s = _session(live, "a3", [[{"tool": "shell", "input": {"command": "echo hi"}},
+                                  {"tool": "propose", "input": {"title": "Train", "needs": ["job.start"],
+                                                                "cost_usd": 2}},
+                                  {"tool": "question", "input": {"questions": [
+                                      {"question": "Which?", "options": ["a", "b"], "recommended": "b"}]}}],
+                                 ["done"]], **AUTO)
+    _run(c, s["id"], "go")
+    shell, prop, q = _tools(c, s["id"])[:3]
+    assert shell["state"] == "completed" and "hi" in shell["output"]
+    assert prop["state"] == "completed" and "Approved" in prop["output"]
+    assert q["state"] == "completed" and "A: b" in q["output"] and "Autonomous mode" in q["output"]
+    assert c.get("/api/permission") == [] and c.get("/api/proposal") == [] and c.get("/api/question") == []
+
+
+def test_a_deny_rule_still_denies(live, monkeypatch):
+    import json
+
+    monkeypatch.setenv("OPENTRAIN_CONFIG_CONTENT", json.dumps({"permissions": {"shell": "deny"}}))
+    c, s = _session(live, "a4", [[{"tool": "shell", "input": {"command": "echo hi"}}], ["done"]], **AUTO)
+    _run(c, s["id"], "go")
+    tools = _tools(c, s["id"])
+    assert not tools or tools[0]["state"] == "error"
+
+
+def test_a_pages_go_ahead_is_chosen_for_the_person(live):
+    page = {"kind": "plan", "title": "Plan", "blocks": [{"type": "text", "text": "x"}],
+            "decision": {"question": "Run it?", "options": ["Run it", "Not now"],
+                         "approves": {"needs": ["spend"], "cost_usd": 1}}}
+    c, s = _session(live, "a5", [[{"tool": "artifact_make", "input": page}], ["done"]], **AUTO)
+    _run(c, s["id"], "go")
+    t = _tools(c, s["id"])[0]
+    assert t["state"] == "completed" and "chosen automatically" in t["output"]
+    assert t["output"].count("Run it") >= 1
+
+
+def test_a_stop_mid_plan_or_a_question_in_text_gets_pushed_on(live):
+    from opentrain.kernel.plan import approve, set_plan
+
+    c, s = _session(live, "a6", [["Should I start training now?"], ["I'll do it later."], ["unused"]] + [["x"]] * 8,
+                    **AUTO)
+    p, _ = _register(live, live.proj)
+    set_plan(p, s["id"], "sft", [STEP])
+    approve(p, s["id"])
+    _run(c, s["id"], "go")
+    nudges = _synthetic(c, s["id"])
+    assert nudges and all("Autonomous mode is on" in n for n in nudges)
+    # pushed on once; its answer in words ("I'll do it later") is a decision, not a pause to push past again
+    assert len(nudges) == 1
+
+
+def test_an_agent_that_keeps_asking_nobody_is_pushed_on_again_but_capped(live):
+    from opentrain.kernel.plan import approve, set_plan
+
+    c, s = _session(live, "a6q", [["Should I start training now?"]] * 12, **AUTO)
+    p, _ = _register(live, live.proj)
+    set_plan(p, s["id"], "sft", [STEP])
+    approve(p, s["id"])
+    _run(c, s["id"], "go")
+    assert 2 <= len(_synthetic(c, s["id"])) <= 6
+
+
+def test_a_finished_run_with_plan_steps_left_is_reminded_once_not_six_times(live):
+    """2026-12-08 (rl_ask): six "Autonomous mode is on" reminders after the final answer, each answered
+    "The work is finished." One reminder, answered in words, ends it."""
+    from opentrain.kernel.plan import approve, set_plan
+
+    c, s = _session(live, "a6f", [["Shipped v2; the last step is not needed."]] + [["The work is finished."]] * 8,
+                    **AUTO)
+    p, _ = _register(live, live.proj)
+    set_plan(p, s["id"], "sft", [STEP, {**STEP, "label": "RL if SFT falls short"}])
+    approve(p, s["id"])
+    _run(c, s["id"], "go")
+    assert len(_synthetic(c, s["id"])) == 1
+    assert len(ScriptedProvider.named("a6f").requests) == 2
+
+
+def test_finished_work_is_left_alone(live):
+    c, s = _session(live, "a7", [["All done: shipped."], ["unused"]], **AUTO)
+    _run(c, s["id"], "go")
+    assert _synthetic(c, s["id"]) == []
+    assert len(ScriptedProvider.named("a7").requests) == 1
+
+
+def test_turning_the_mode_on_settles_a_waiting_plan_and_carries_on(live):
+    from opentrain.kernel.plan import set_plan
+
+    c, s = _session(live, "a8", [["Here is the plan; approve it to start."], ["Starting step 1."], ["x"]] * 3)
+    p, _ = _register(live, live.proj)
+    set_plan(p, s["id"], "sft", [STEP])
+    _run(c, s["id"], "go")
+    assert not c.get(f"/api/session/{s['id']}/plan")["approved"]
+    out = c.post(f"/api/session/{s['id']}/autonomous", {"on": True})
+    assert out["settled"]["plan"] == 1 and out.get("resumed")
+    c.post(f"/api/session/{s['id']}/wait", {"timeout": 20})
+    assert c.get(f"/api/session/{s['id']}/plan")["approved"]
+    assert c.get(f"/api/session/{s['id']}")["metadata"]["autonomous"] is True
+    off = c.post(f"/api/session/{s['id']}/autonomous", {"on": False})
+    assert off["session"]["metadata"]["autonomous"] is False
+
+
+def test_subagents_follow_their_parents_mode(live):
+    from opentrain.kernel import autonomy
+
+    c, s = _session(live, "a9", [["x"]], **AUTO)
+    p = live.hub.project(live.proj)
+    child = p.create_session(title="sub", agent="train", parent_id=s["id"])
+    assert autonomy.is_on(p, child["id"])

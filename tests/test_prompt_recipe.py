@@ -9,9 +9,9 @@ import time
 
 import pytest
 
-from opentrain.core import complete as complete_mod
-from opentrain.core.complete import Completion
-from opentrain.state import state_dir
+from opentrain.kernel import complete as complete_mod
+from opentrain.kernel.complete import Completion
+from opentrain.kernel.state import state_dir
 
 pytest.importorskip("gepa")
 
@@ -63,7 +63,7 @@ def test_gepa_makes_a_prompt_version_that_is_scored_gated_and_ledgered(live, fak
                          settings={"model": "fake/task", "reflection_model": "fake/reflect", "budget": 80}))
     v = res["version"]
     assert KEY in res["prompt"] and res["val_score"] == 1.0 and res["seed_val_score"] == 0.0
-    from opentrain.registry import Registry
+    from opentrain.evals.registry import Registry
 
     ver = Registry(state).get(v)
     assert ver.is_prompt and ver.checkpoint == "fake/task" and ver.dataset == "yn" and KEY in ver.system_prompt
@@ -82,8 +82,8 @@ def test_gepa_makes_a_prompt_version_that_is_scored_gated_and_ledgered(live, fak
 
 
 def test_a_hand_written_prompt_is_the_cheap_baseline_and_regret_is_measured(live, fake):
-    from opentrain import recipe_ledger
-    from opentrain.evals import run
+    from opentrain.evals.datasets import run
+    from opentrain.recipes import ledger as recipe_ledger
 
     c = live.client(live.proj)
     rows = "".join(json.dumps({"question": f"item {i}", "answer": f"yes-{i}"}) + "\n" for i in range(40))
@@ -107,9 +107,9 @@ def test_a_hand_written_prompt_is_the_cheap_baseline_and_regret_is_measured(live
 
 
 def test_a_prompt_version_goes_with_every_request():
-    from opentrain.core.complete import with_prompt
-    from opentrain.registry import Version
-    from opentrain.serving import with_system
+    from opentrain.evals.registry import Version
+    from opentrain.kernel.complete import with_prompt
+    from opentrain.serve.serving import with_system
 
     msgs = [{"role": "system", "content": "dataset rules"}, {"role": "user", "content": "hi"}]
     assert with_prompt("P", msgs)[0] == {"role": "system", "content": "P\n\ndataset rules"}
@@ -119,9 +119,9 @@ def test_a_prompt_version_goes_with_every_request():
 
 
 def test_a_coding_prompt_version_reaches_pi_and_the_direct_runner(tmp_path):
-    from opentrain.harbor import prompt_template
-    from opentrain.plugs import Endpoint
-    from opentrain.runtime import SYSTEM_PROMPT, DirectRunner
+    from opentrain.evals.harbor import prompt_template
+    from opentrain.evals.runtime import SYSTEM_PROMPT, DirectRunner
+    from opentrain.kernel.plugs import Endpoint
 
     p = prompt_template("Run the tests with {{ make test }}.", tmp_path)
     assert p.read_text().startswith("{% raw %}Run the tests") and "{{ instruction }}" in p.read_text()

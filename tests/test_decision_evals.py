@@ -7,9 +7,9 @@ import asyncio
 import hashlib
 from pathlib import Path
 
-from opentrain.agent_evals.decisions import cases, labels, run, stats, verdict
-from opentrain.core.project import Project
-from opentrain.core.providers.scripted import ScriptedProvider
+from opentrain.evals.harness.decisions import cases, labels, run, stats, verdict
+from opentrain.kernel.engines.scripted import ScriptedProvider
+from opentrain.kernel.project import Project
 
 GOOD = """Spent $4.12 so far; nothing is running.
 
@@ -147,19 +147,19 @@ def test_sampling_offers_tools_and_runs_none(tmp_path):
     prompt = tmp_path / "arm.md"
     prompt.write_text("---\nmode: primary\n---\nYou are a test agent.")
     seed = cases.seed()
-    ScriptedProvider.register("decisions", [["Spent $1 so far.", {"tool": "job_start", "input": {}}]] * (len(seed) * 2))
+    ScriptedProvider.register("decisions", [["Spent $1 so far.", {"tool": "run", "input": {"action": "train"}}]] * (len(seed) * 2))
     arms = [run.resolve_arm(str(prompt), "A"), run.resolve_arm(str(prompt), "B")]
     assert arms[0].prompt == "You are a test agent."
     rows = asyncio.run(run.sample(seed, arms, 1, "scripted/decisions"))
     assert len(rows) == len(seed) * 2 and {r["arm"] for r in rows} == {"A", "B"}
     assert all(r["tool_calls"] == [{"name": "job_start", "input": {}}] for r in rows)
     reqs = ScriptedProvider.named("decisions").requests
-    assert reqs[0].system.startswith("You are a test agent.") and any(t.name == "job_start" for t in reqs[0].tools)
+    assert reqs[0].system.startswith("You are a test agent.") and any(t.name == "run" for t in reqs[0].tools)
     assert not list(Path(tmp_path).glob("**/opentrain.db"))  # nothing was written next to the arm
 
 
 def test_dry_run_prices_and_calls_nothing(capsys):
-    from opentrain.commands.top import main
+    from opentrain.app.commands.top import main
 
     assert main(["evals", "decisions", "--dry-run", "--a", "current", "--b", "current",
                  "--model", "anthropic/claude-sonnet-5-5", "--samples", "2"]) == 0

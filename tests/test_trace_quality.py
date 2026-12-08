@@ -10,11 +10,8 @@ from pathlib import Path
 
 import pytest
 
-from opentrain.core.tools.coding import rescore, trace_examples
-from opentrain.data_recipe import DataRecipe
-from opentrain.state import state_dir
-from opentrain.traces import Step, ToolUse, Trace
-from opentrain.traces.quality import (
+from opentrain.data.traces import Step, ToolUse, Trace
+from opentrain.data.traces.quality import (
     Repos,
     added_lines,
     judge_next_turns,
@@ -24,7 +21,10 @@ from opentrain.traces.quality import (
     set_override,
     survival,
 )
-from opentrain.traces.sft import examples
+from opentrain.kernel.state import state_dir
+from opentrain.kernel.tools.coding import rescore, trace_examples
+from opentrain.recipes.data.recipe import DataRecipe
+from opentrain.recipes.data.traces_sft import examples
 
 T0 = datetime(2026, 11, 20, 10, 0, tzinfo=UTC)
 

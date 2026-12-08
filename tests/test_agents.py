@@ -1,6 +1,6 @@
 import pytest
 
-from opentrain.core.agent import AgentError, Agents, parse_markdown, rules_from
+from opentrain.kernel.agent import AgentError, Agents, parse_markdown, rules_from
 
 
 @pytest.fixture(autouse=True)

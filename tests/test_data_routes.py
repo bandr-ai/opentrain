@@ -8,10 +8,10 @@ import urllib.request
 
 import pytest
 
-from opentrain.client import ClientError
-from opentrain.core.providers.scripted import ScriptedProvider
-from opentrain.registry import Registry
-from opentrain.state import state_dir
+from opentrain.app.client import ClientError
+from opentrain.evals.registry import Registry
+from opentrain.kernel.engines.scripted import ScriptedProvider
+from opentrain.kernel.state import state_dir
 
 
 def _wait_job(c, kind="eval", timeout=15.0):
@@ -90,7 +90,7 @@ def test_try_and_versions_and_gate(live):
         c.post(f"/api/version/{v.version}/promote", {})
 
     # a candidate that answers right and a baseline that does not, on the same held-out rows
-    from opentrain import evals
+    from opentrain.evals import datasets as evals
 
     n = c.get("/api/dataset/g")["counts"]["heldout"]
     ScriptedProvider.register("cand", [])
@@ -155,13 +155,13 @@ def test_an_outside_agent_gets_the_tools_and_the_rules(live):
     """`opentrain mcp`: Claude Code calls OpenTrain's tools; held-out stays sealed, calls show in a session."""
     c = live.client(live.proj)
     names = {t["name"] for t in c.get("/api/outside/tools")}
-    assert {"datasets", "dataset_eval", "dataset_train", "dataset_recipe", "goal_set"} <= names
-    assert not names & {"shell", "edit", "write", "read", "propose", "question", "subagent"}, names & {"shell", "edit", "write", "read", "propose", "question", "subagent"}
+    assert {"data", "eval", "run", "cook", "status", "research"} <= names  # the verbs, not 91 operations
+    assert not names & {"shell", "edit", "write", "read", "subagent", "dataset_eval"}, names
     content = "".join(json.dumps({"question": f"q{i}", "answer": "yes"}) + "\n" for i in range(30))
     c.post("/api/dataset/oa/upload", {"filename": "oa.jsonl", "content": content})
-    r = c.post("/api/outside/call", {"name": "dataset_recipe", "input": {"name": "oa"}})
+    r = c.post("/api/outside/call", {"name": "cook", "input": {"action": "recipe", "name": "oa"}})
     assert not r["is_error"] and "\"plan\"" in r["output"]
-    r = c.post("/api/outside/call", {"name": "goal_set", "input": {"goal": "answer yes reliably"}})
+    r = c.post("/api/outside/call", {"name": "status", "input": {"action": "goal", "goal": "answer yes reliably"}})
     assert not r["is_error"]
     s = [s for s in c.get("/api/session") if (s.get("metadata") or {}).get("outside")]
     assert len(s) == 1 and s[0]["agent"] == "outside"
@@ -179,7 +179,7 @@ def test_a_job_an_outside_agent_starts_wakes_no_model(live):
     c.patch("/api/dataset/ow", {"grader": {"type": "exact"}})  # no model judge: the test must not need Claude Code
     ScriptedProvider.register("ow-good", [])
     r = c.post("/api/outside/call", {"name": "dataset_eval", "input": {"name": "ow", "model": "scripted/ow-good"}})
-    assert "job_wait" in r["output"] and "system reminder" not in r["output"]
+    assert "jobs wait" in r["output"] and "system reminder" not in r["output"]
     jid = r["output"].split("Started job ")[1].split(" ")[0]
     w = c.post("/api/outside/call", {"name": "job_wait", "input": {"job_id": jid, "timeout": 30}})
     assert '"state": "succeeded"' in w["output"]
@@ -193,7 +193,7 @@ def test_a_job_an_outside_agent_starts_wakes_no_model(live):
 
 def test_an_outside_agent_imports_a_hugging_face_dataset(live, monkeypatch):
     """Claude Code over MCP can pull GSM8K: a dataset download is not the general webfetch tool."""
-    import opentrain.datasets as ds
+    import opentrain.data.datasets as ds
 
     rows = [{"question": f"What is {i} + {i}?", "answer": f"{i} plus {i} is {2 * i}.\n#### {2 * i}"} for i in range(40)]
     monkeypatch.setattr(ds, "read_hf", lambda *a, **k: (rows, {"hf": "openai/gsm8k", "rows": len(rows)}))
@@ -203,7 +203,7 @@ def test_an_outside_agent_imports_a_hugging_face_dataset(live, monkeypatch):
     assert not r["is_error"], r["output"]
     out = json.loads(r["output"])
     assert out["added_train"] + out["added_heldout"] == 40
-    assert out["suggested_grader"]["type"] == "number" and "dataset_edit" in out["next"]
+    assert out["suggested_grader"]["type"] == "number" and "data edit" in out["next"]
     assert "webfetch" not in {t["name"] for t in c.get("/api/outside/tools")}
 
 

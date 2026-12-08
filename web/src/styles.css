@@ -377,6 +377,18 @@ pre.err { white-space: pre-wrap; overflow-wrap: anywhere; max-width: 100%; min-w
 .composer-bar .select { width: auto; min-width: 0; max-width: 300px; height: 28px; padding: 0 4px; font-size: var(--fs-xs); border-color: transparent; background: transparent; color: var(--faint); }
 .composer-bar .select:hover { color: var(--text); }
 .composer-hint { font-size: var(--fs-xs); color: var(--faint); }
+/* Autonomous mode: a small switch beside the model, quiet when off, the accent when on. */
+.auto-switch { display: inline-flex; align-items: center; gap: 6px; flex: none; height: 28px; padding: 0 6px; border: 0;
+  background: none; color: var(--faint); font: inherit; font-size: var(--fs-xs); cursor: pointer; }
+.auto-switch:hover { color: var(--text); }
+.auto-switch:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.auto-track { position: relative; width: 22px; height: 12px; border: 1px solid var(--line-strong); background: var(--raised);
+  transition: background 0.15s, border-color 0.15s; }
+.auto-knob { position: absolute; top: 1px; left: 1px; width: 8px; height: 8px; background: var(--faint); transition: left 0.15s, background 0.15s; }
+.auto-switch.on { color: var(--accent); }
+.auto-switch.on .auto-track { background: var(--accent); border-color: var(--accent); }
+.plan-auto { color: var(--accent); }
+.auto-switch.on .auto-knob { left: 11px; background: var(--accent-ink); }
 .slash { position: absolute; bottom: 100%; left: 0; right: 0; margin: 0 0 6px; background: var(--raised); border: 1px solid var(--line-strong); padding: 4px; box-shadow: var(--shadow); z-index: 5; }
 .slash div { padding: 5px 10px; cursor: pointer; }
 .slash div.on { background: var(--hover); }
