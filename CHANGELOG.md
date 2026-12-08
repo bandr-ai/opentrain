@@ -6,7 +6,7 @@ says so here.
 
 ## [Unreleased]
 
-### A dozen post-training verbs instead of 91 tools
+### Fourteen post-training verbs instead of 91 tools
 - **One fixed tool list.** The agent sees 24 tools from its first turn: the harness tools and 14 verbs
   (`status`, `research`, `data`, `traces`, `tasks`, `cook`, `run`, `jobs`, `eval`, `ship`, `gpus`, `ask`,
   `plan`, `artifact`), each with an `action`. About 8k tokens instead of 14.5k. Loading a skill no longer
