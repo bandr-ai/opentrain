@@ -27,6 +27,7 @@ https://huggingface.co/docs/trl/dataset_formats.
 
 from __future__ import annotations
 
+import base64
 import json
 import os
 import re
@@ -308,7 +309,8 @@ if MODE == "serve":
         .env({"HF_XET_HIGH_PERFORMANCE": "1", "OT_MODAL_MODE": "serve", "OT_SERVE_BASE": BASE,
               "OT_SERVE_GPU": os.environ.get("OT_SERVE_GPU", "L4"),
               "OT_SERVE_ADAPTERS": json.dumps(ADAPTER_RANKS),
-              "OT_SERVE_ARGS": os.environ.get("OT_SERVE_ARGS", "[]"),
+              # base64: Modal writes image env into a Dockerfile ENV line, which strips the backslashes in nested JSON
+              "OT_SERVE_ARGS_B64": os.environ.get("OT_SERVE_ARGS_B64", ""),
               "OT_SERVE_MAX_LEN": os.environ.get("OT_SERVE_MAX_LEN", "8192"),
               "OT_SERVE_EAGER": os.environ.get("OT_SERVE_EAGER", "0")})
     )
@@ -327,7 +329,7 @@ if MODE == "serve":
             cmd.append("--enforce-eager")
         if os.environ.get("OPENTRAIN_SERVE_KEY"):
             cmd += ["--api-key", os.environ["OPENTRAIN_SERVE_KEY"]]
-        cmd += json.loads(os.environ.get("OT_SERVE_ARGS") or "[]")  # tool-call and reasoning parsers
+        cmd += json.loads(base64.b64decode(os.environ.get("OT_SERVE_ARGS_B64") or "W10=").decode())  # tool-call and reasoning parsers
         if ADAPTER_RANKS:
             rank = next(r for r in (8, 16, 32, 64, 128, 256, 512) if r >= max(ADAPTER_RANKS.values()))
             cmd += ["--enable-lora", "--max-loras", str(min(8, len(ADAPTER_RANKS))),

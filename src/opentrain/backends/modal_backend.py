@@ -26,6 +26,7 @@ scale-down are not attributed to any answer; Modal's bill is the truth.
 
 from __future__ import annotations
 
+import base64
 import importlib.util
 import json
 import os
@@ -483,7 +484,7 @@ def deploy(base: str, adapters: dict[str, int] | None = None) -> str:
     """Deploy (or redeploy) the serving app for ``base`` with these adapters; return its base URL."""
     env = {**os.environ, "OT_MODAL_MODE": "serve", "OT_SERVE_BASE": base,
            "OT_SERVE_ADAPTERS": json.dumps(adapters or {}), "OT_SERVE_GPU": json.dumps(serve_gpu(base)),
-           "OPENTRAIN_SERVE_KEY": serving_key(), "OT_SERVE_ARGS": json.dumps(vllm_tool_args(base)),
+           "OPENTRAIN_SERVE_KEY": serving_key(), "OT_SERVE_ARGS_B64": base64.b64encode(json.dumps(vllm_tool_args(base)).encode()).decode(),
            "OT_SERVE_MAX_LEN": str(serve_context(base)), "OT_SERVE_EAGER": os.environ.get("OT_SERVE_EAGER", "0")}
     from ..progress import say
 
@@ -585,38 +586,73 @@ def answering(base: str):
 _ready: dict[tuple[str, str], float] = {}
 
 
-STARTUP_SIGNS = ("Downloading", "Loading weights took", "Model loading took", "Graph capturing finished",
-                 "init engine", "Application startup complete", "Error", "error:", "Traceback", "out of memory",
-                 "Killed")
+STARTUP_CRASH = ("failed during startup", "Runner failed with exception")
+"""What Modal itself prints when the server function dies before it serves: the code crashed, it is not slow."""
 
 
-def _follow_startup(app: str):
-    """Copy the server's own startup lines that say where it is (download, load, ready, errors) into the
-    job log while it starts. Returns a function that stops following."""
-    import threading
+class ServerLog:
+    """The serving app's own log, streamed (``modal app logs -f``) into the job log for as long as a wait
+    lasts. Every line is passed on (only progress bars and repeats are dropped), the last lines are kept
+    as evidence for an error, and a startup crash reported by Modal is noted for the wait to act on.
+    Without ``-f``, ``modal app logs`` prints what is already there and exits: right after a deploy that
+    is nothing, so this restarts the stream if it ends while the wait still runs."""
 
-    from ..progress import carry, say
+    def __init__(self, app: str, say) -> None:
+        from collections import deque
 
-    try:
-        proc = subprocess.Popen([sys.executable, "-m", "modal", "app", "logs", app], stdout=subprocess.PIPE,
-                                stderr=subprocess.STDOUT, text=True)
-    except OSError:
-        return lambda: None
+        self.app, self.say = app, say
+        self.tail: deque[str] = deque(maxlen=40)
+        self._said: deque[str] = deque(maxlen=80)
+        self.crash: str | None = None
+        self._stop = threading.Event()
+        self._proc: subprocess.Popen[str] | None = None
 
-    def pump() -> None:
-        for line in proc.stdout or []:
-            line = line.strip()
-            if any(sign in line for sign in STARTUP_SIGNS) and "safetensors checkpoint shards" not in line:
-                say("server: " + line[-220:])
+    def start(self) -> ServerLog:
+        from ..progress import carry
 
-    threading.Thread(target=carry(pump), daemon=True).start()
-    return proc.kill
+        threading.Thread(target=carry(self._run), daemon=True).start()
+        return self
+
+    def stop(self) -> None:
+        self._stop.set()
+        if self._proc and self._proc.poll() is None:
+            self._proc.kill()
+
+    def _run(self) -> None:
+        while not self._stop.is_set():
+            try:
+                self._proc = subprocess.Popen([sys.executable, "-u", "-m", "modal", "app", "logs", "-f", self.app],
+                                              stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+                                              env={**os.environ, "PYTHONUNBUFFERED": "1"})
+            except OSError as exc:
+                self.say(f"cannot read the server's log ({exc}); waiting without it")
+                return
+            for line in self._proc.stdout or []:
+                self.line(line)
+            self._proc.wait()
+            self._stop.wait(5)  # the stream ended (the app was not up yet, or a blip): follow it again
+
+    def line(self, raw: str) -> None:
+        line = raw.rstrip()
+        if not line.strip() or "%|" in line:  # blank, or a download/loading progress bar
+            return
+        self.tail.append(line)
+        if self.crash is None and any(sign in line for sign in STARTUP_CRASH):
+            self.crash = line.strip()
+        if line in self._said:  # Modal prints a startup traceback several times over
+            return
+        self._said.append(line)
+        self.say("server: " + line[-300:])
+
+    def evidence(self, n: int = 25) -> str:
+        return "\n".join(list(self.tail)[-n:])
 
 
 def wait_ready(ep: Endpoint, timeout: float = 1500) -> None:
     """Block until a scaled-to-zero endpoint answers ``/models`` (cold start), or raise. Skipped for
     an endpoint seen ready in the last minute (it scales down after minutes of idle, not seconds).
-    While it waits, the job log says how long it has been waiting and what the server reports."""
+    While it waits, the server's own log streams into the job log; a startup crash ends the wait at once,
+    with the server's last lines in the error."""
     import urllib.request
 
     from ..progress import say
@@ -626,14 +662,15 @@ def wait_ready(ep: Endpoint, timeout: float = 1500) -> None:
     start = time.time()
     t_end = start + timeout
     base = next((b for b, d in _deployments().items() if ep.base_url.startswith(d.get("url") or "\0")), None)
-    stop = _follow_startup(f"opentrain-serve-{_slug(base)}") if base else (lambda: None)
+    log = ServerLog(f"opentrain-serve-{_slug(base)}", say).start() if base else None
     try:
-        return _wait(ep, t_end, start, say, urllib.request)
+        return _wait(ep, t_end, start, say, urllib.request, log)
     finally:
-        stop()
+        if log:
+            log.stop()
 
 
-def _wait(ep: Endpoint, t_end: float, start: float, say, urllib_request) -> None:
+def _wait(ep: Endpoint, t_end: float, start: float, say, urllib_request, log: ServerLog | None = None) -> None:
     from ..progress import cancelled, check
 
     last, said = "", 0.0
@@ -642,6 +679,11 @@ def _wait(ep: Endpoint, t_end: float, start: float, say, urllib_request) -> None
             say(f"cancelled while waiting for the model ({int(time.time() - start)}s); the server scales to zero "
                 "on its own after a few idle minutes")
             check()
+        if log and log.crash:  # asking again only starts another container that runs the same code
+            raise ModalError(f"{ep.base_url}: the server's last lines:\n{log.evidence()}\n"
+                             f"The model server crashed while starting ({log.crash}), after "
+                             f"{int(time.time() - start)}s. Modal restarts it, but each start runs the same code "
+                             "and fails the same way; the traceback above names the file and line.") from None
         if time.time() - said >= 30:
             said = time.time()
             say(f"waiting for the model to answer ({int(time.time() - start)}s so far)")
@@ -667,10 +709,12 @@ def _wait(ep: Endpoint, t_end: float, start: float, say, urllib_request) -> None
                 raise ModalError(f"{ep.base_url} answers HTTP {code} ({last[:120]}): the server there is gone or "
                                  "not this account's. Starting the job again deploys it in the Modal account in use.") from None
         for _ in range(5):  # sleep in small steps so a cancel lands within a second
-            if cancelled():
+            if cancelled() or (log and log.crash):
                 break
             time.sleep(1)
-    raise ModalError(f"{ep.base_url} did not come up: {last}")
+    tail = log.evidence() if log and log.tail else "(nothing: the server printed no log lines)"
+    raise ModalError(f"{ep.base_url}: the server's last lines:\n{tail}\n"
+                     f"{ep.base_url} did not come up: {last}")
 
 
 if __name__ == "__main__":
