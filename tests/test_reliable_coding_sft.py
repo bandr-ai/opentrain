@@ -243,6 +243,39 @@ def test_the_person_can_override_the_guess(monkeypatch):
     assert n == 3 and "OPENTRAIN_MAX_CONTAINERS" in why
 
 
+def test_the_limit_in_the_global_config_is_read_at_each_job(monkeypatch):
+    import json
+
+    from opentrain.core.config import global_dir
+    from opentrain.machine import Machine, fit
+
+    roomy = Machine(cores=64, load=0.0, total_gb=256.0, free_gb=200.0)
+    assert fit(8, roomy)[0] == 8
+    global_dir().mkdir(parents=True, exist_ok=True)
+    (global_dir() / "opentrain.json").write_text(json.dumps({"max_containers": 5}))
+    n, why = fit(8, roomy)  # no restart: the next job sees the new limit
+    assert n == 5 and "max_containers in" in why and "opentrain.json" in why
+    monkeypatch.setenv("OPENTRAIN_MAX_CONTAINERS", "3")  # the environment still wins
+    n, why = fit(8, roomy)
+    assert n == 3 and why.endswith("(OPENTRAIN_MAX_CONTAINERS)")
+
+
+def test_pi_gets_the_served_window_of_a_catalog_model(tmp_path):
+    from opentrain.models import serve_context
+
+    window = serve_context("Qwen/Qwen3.5-4B")
+    # the untrained base is served as "base": its id comes from the Trainfile
+    ctx = harbor.model_context(tmp_path, "base", "Qwen/Qwen3.5-4B")
+    assert ctx == {"context_window": str(window), "max_output_tokens": str(min(8192, window // 4))}
+    assert int(ctx["context_window"]) - int(ctx["max_output_tokens"]) >= 16384  # the turn that got a 400
+    assert harbor.model_context(tmp_path, "some/unknown-model") == {}
+
+
+def test_a_tinker_peft_id_keeps_its_own_window(tmp_path):
+    model = "tinker://abc:train:0/sampler_weights/v1:peft:65536"
+    assert harbor.model_context(tmp_path, model, "Qwen/Qwen3.5-4B") == {"context_window": "65536"}
+
+
 def test_harbor_runs_no_more_containers_than_the_machine_fits(tmp_path, monkeypatch):
     from opentrain import machine
 

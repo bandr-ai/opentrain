@@ -100,13 +100,23 @@ def read(docker: bool = True) -> Machine:
 
 
 def fit(requested: int, m: Machine) -> tuple[int, str]:
-    """How many containers to run at once, and one line saying why."""
-    override = os.environ.get("OPENTRAIN_MAX_CONTAINERS")
+    """How many containers to run at once, and one line saying why. A set limit wins: the environment's
+    OPENTRAIN_MAX_CONTAINERS, else ``max_containers`` in the global opentrain.json, read at each job so
+    changing it needs no restart."""
+    source, override = "OPENTRAIN_MAX_CONTAINERS", os.environ.get("OPENTRAIN_MAX_CONTAINERS")
+    if not override:
+        try:
+            from .core.config import global_dir, load_global
+
+            override = load_global().get("max_containers")
+            source = f"max_containers in {global_dir() / 'opentrain.json'}"
+        except Exception:  # noqa: BLE001 - an unreadable config falls back to measuring the machine
+            override = None
     if override:
         try:
             n = max(1, min(requested, int(override)))
-            return n, f"{n} containers at a time (OPENTRAIN_MAX_CONTAINERS)"
-        except ValueError:
+            return n, f"{n} containers at a time ({source})"
+        except (TypeError, ValueError):
             pass
     limits = {"requested": requested}
     idle = max(0.0, m.cores - m.load)

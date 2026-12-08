@@ -209,9 +209,10 @@ def container_url(base_url: str, where: str) -> str:
 
 def sample_harbor(tasks: list[Task], endpoint: Any, n: int, state: Path, *, where: str = "docker",
                   name: str = "", run: Run | None = None, concurrent: int = 8,
-                  instructions: str | None = None) -> list[Attempt]:
+                  instructions: str | None = None, base_model: str | None = None) -> list[Attempt]:
     """Every task ``n`` times by pi in the task's own container (Harbor), scored by the task's tests, each
-    attempt saved with its trajectory in pi's format, ready to train on."""
+    attempt saved with its trajectory in pi's format, ready to train on. ``base_model``: the model's Hugging
+    Face id when the endpoint's name does not say it, so pi gets its real context window."""
     import os
 
     from . import harbor
@@ -233,7 +234,7 @@ def sample_harbor(tasks: list[Task], endpoint: Any, n: int, state: Path, *, wher
     work.mkdir(parents=True, exist_ok=True)
     res = harbor.run(folders, agent="pi", env=where, work=work, model=endpoint.model,
                      base_url=container_url(endpoint.base_url, where), api_key_env=key_env, attempts=n,
-                     concurrent=concurrent, agent_kwargs=harbor.model_context(state, endpoint.model),
+                     concurrent=concurrent, agent_kwargs=harbor.model_context(state, endpoint.model, base_model),
                      instructions=instructions)
     out: list[Attempt] = []
     for tr in res.trials:
