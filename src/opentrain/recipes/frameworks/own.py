@@ -1,0 +1,23 @@
+"""OpenTrain's own loop: ``backends/gpu_train.py`` (vLLM sampler + PEFT trainer on one GPU) with the shared
+``backends/algorithm.py`` recipes. On Modal, SFT goes through TRL's ``SFTTrainer``; the other methods, and
+every method on RunPod, run ``gpu_train``. On this machine (``local``) only SFT, through TRL."""
+
+from __future__ import annotations
+
+from opentrain.kernel.plugs import Capabilities
+
+_SAMPLING = {"rejection": ("thinking", "prefer", "lora_target"),
+             "opd": ("thinking", "lora_target"),
+             "rl": ("thinking", "length_penalty", "lora_target")}
+
+
+def capabilities(trainer: str) -> Capabilities | None:
+    if trainer == "modal":  # SFT is TRL's SFTTrainer here: it trains the chosen layers, the template's own thinking
+        return Capabilities("own", "modal", ("sft", "rejection", "opd", "rl"),
+                            {"sft": ("lora_target",), **_SAMPLING}, traces=True)
+    if trainer == "runpod":
+        return Capabilities("own", "runpod", ("sft", "rejection", "opd", "rl"),
+                            {"sft": ("thinking", "lora_target"), **_SAMPLING}, traces=True)
+    if trainer == "local":
+        return Capabilities("own", "local", ("sft",), traces=True, note="TRL SFT on this machine's GPU, MPS or CPU")
+    return None

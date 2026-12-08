@@ -1,0 +1,196 @@
+"""Model providers for the engine, and the catalogue of models it can pick from.
+
+A model is named ``provider/model`` (``anthropic/claude-opus-5-5``, ``openrouter/qwen/qwen3-coder``,
+``claude-code/opus``). Three kinds of provider:
+
+- ``anthropic``: the Messages API through the official SDK (``pip install opentrain-cli[anthropic]``).
+- OpenAI-compatible: ``openai``, ``openrouter``, ``together``, ``groq``, ``ollama``, ``lmstudio``,
+  ``vllm`` and any ``providers`` entry in ``opentrain.jsonc`` with a ``base_url``.
+- Agent providers: ``claude-code``, ``codex`` and ``cursor``. They run the user's own CLI under their
+  own login; that CLI runs its own loop and calls OpenTrain's tools back through the MCP bridge,
+  so permissions, budget and the event log apply exactly as with a direct provider.
+
+Credentials come from the auth store (``opentrain`` ``/connect``) first, then the environment.
+"""
+
+from __future__ import annotations
+
+import os
+from dataclasses import dataclass, field
+from typing import Any
+
+from opentrain.kernel.llm import Model, parse_ref
+
+# provider id -> (display name, env var for the key, base url or None, kind)
+OPENAI_COMPATIBLE: dict[str, tuple[str, str | None, str]] = {
+    "openai": ("OpenAI", "OPENAI_API_KEY", "https://api.openai.com/v1"),
+    "openrouter": ("OpenRouter", "OPENROUTER_API_KEY", "https://openrouter.ai/api/v1"),
+    "together": ("Together", "TOGETHER_API_KEY", "https://api.together.xyz/v1"),
+    "groq": ("Groq", "GROQ_API_KEY", "https://api.groq.com/openai/v1"),
+    "fireworks": ("Fireworks", "FIREWORKS_API_KEY", "https://api.fireworks.ai/inference/v1"),
+    "ollama": ("Ollama (local)", None, "http://127.0.0.1:11434/v1"),
+    "lmstudio": ("LM Studio (local)", None, "http://127.0.0.1:1234/v1"),
+    "vllm": ("vLLM (local)", None, "http://127.0.0.1:8000/v1"),
+}
+
+# A small built-in catalogue; providers that list models (OpenAI-compatible /v1/models) add more.
+CATALOGUE: list[Model] = [
+    Model("anthropic", "claude-opus-5-5", "Claude Opus 5.5", 1_000_000, 128_000, 4.0, 20.0, True),
+    Model("anthropic", "claude-sonnet-5-5", "Claude Sonnet 5.5", 1_000_000, 128_000, 2.0, 10.0, True),
+    Model("anthropic", "claude-haiku-5-5", "Claude Haiku 5.5", 1_000_000, 128_000, 0.10, 0.50, True),
+    Model("anthropic", "claude-fable-5-2", "Claude Fable 5.2", 1_000_000, 128_000, 8.0, 40.0, True),
+    Model("claude-code", "default", "Claude Code (your login, its default model)", 1_000_000, 128_000),
+    Model("claude-code", "opus", "Claude Code · Opus (your login)", 1_000_000, 128_000),
+    Model("claude-code", "sonnet", "Claude Code · Sonnet (your login)", 1_000_000, 128_000),
+    Model("claude-code", "haiku", "Claude Code · Haiku (your login)", 1_000_000, 128_000),
+    Model("codex", "default", "Codex (your ChatGPT login, its default model)", 272_000, 128_000),
+    Model("cursor", "default", "Cursor (your login, its default model)", 200_000, 64_000),
+    Model("openai", "gpt-6.1", "GPT 6.1", 400_000, 128_000, 2.0, 10.0, True),
+    Model("openrouter", "qwen/qwen3-coder", "Qwen3 Coder (OpenRouter)", 262_000, 32_000, 0.3, 1.2),
+    # Fireworks serverless chat models that accept tool calls, so one API key can run the agent loop.
+    # Ids are what the inference API expects. Prices are USD per million tokens (models.dev, 2026-12).
+    Model("fireworks", "accounts/fireworks/models/deepseek-v4p1-flash", "DeepSeek V4.1 Flash", 1_048_576, 32_000, 0.30, 1.20, True),
+    Model("fireworks", "accounts/fireworks/models/glm-5p3-flash", "GLM 5.3 Flash", 1_048_573, 32_000, 0.15, 0.50, True),
+    Model("fireworks", "accounts/fireworks/models/minimax-m3", "MiniMax M3", 512_000, 32_000, 0.30, 1.20, True),
+    Model("fireworks", "accounts/fireworks/models/glm-5p3", "GLM 5.3", 1_048_573, 32_000, 1.40, 4.40, True),
+    Model("fireworks", "accounts/fireworks/models/kimi-k3p1-pro", "Kimi K3.1 Pro", 1_048_576, 32_000, 2.0, 10.0, True),
+    Model("fireworks", "accounts/fireworks/models/kimi-k3", "Kimi K3", 1_048_576, 32_000, 3.0, 15.0, True),
+]
+
+# Cheap tool-calling model: the one a Fireworks key uses when nothing else is connected.
+FIREWORKS_AGENT = "fireworks/accounts/fireworks/models/deepseek-v4p1-flash"
+
+
+@dataclass
+class ProviderInfo:
+    id: str
+    name: str
+    kind: str  # "anthropic" | "openai" | "agent"
+    base_url: str | None = None
+    env: str | None = None
+    connected: bool = False
+    how: str = ""  # where the credential came from
+    models: list[Model] = field(default_factory=list)
+
+    def public(self) -> dict[str, Any]:
+        return {"id": self.id, "name": self.name, "kind": self.kind, "base_url": self.base_url, "env": self.env,
+                "connected": self.connected, "how": self.how,
+                "models": [{"id": m.id, "ref": m.ref, "name": m.name, "context": m.context,
+                            "input_price": m.input_price, "output_price": m.output_price} for m in self.models]}
+
+
+def _credential(provider: str) -> tuple[str | None, str]:
+    """(key, where it came from). The auth store wins over the environment."""
+    from opentrain.kernel import credentials
+
+    stored = credentials.get(provider)
+    if stored and stored.get("key"):
+        return stored["key"], "connected"
+    env = {"anthropic": "ANTHROPIC_API_KEY", **{k: v[1] for k, v in OPENAI_COMPATIBLE.items()}}.get(provider)
+    if env and os.environ.get(env):
+        return os.environ[env], f"${env}"
+    return None, ""
+
+
+def custom_providers() -> dict[str, dict[str, Any]]:
+    from opentrain.kernel import config
+
+    return config.load_global().get("providers", {}) or {}
+
+
+def providers() -> list[ProviderInfo]:
+    out: list[ProviderInfo] = []
+    key, how = _credential("anthropic")
+    out.append(ProviderInfo("anthropic", "Anthropic", "anthropic", env="ANTHROPIC_API_KEY", connected=bool(key),
+                            how=how, models=[m for m in CATALOGUE if m.provider == "anthropic"]))
+    from opentrain.kernel.engines.agents import AGENTS, models_for
+
+    for spec in AGENTS.values():
+        ok, how = spec.connected()
+        out.append(ProviderInfo(spec.id, spec.name, "agent", connected=ok, how=how, models=models_for(spec)))
+    for pid, (name, env, base) in OPENAI_COMPATIBLE.items():
+        key, how = _credential(pid)
+        local = env is None
+        out.append(ProviderInfo(pid, name, "openai", base_url=base, env=env, connected=bool(key) or local,
+                                how=how or ("local" if local else ""),
+                                models=[m for m in CATALOGUE if m.provider == pid]))
+    for pid, spec in custom_providers().items():
+        key, how = _credential(pid)
+        models = [Model(pid, m if isinstance(m, str) else m["id"], m if isinstance(m, str) else m.get("name", m["id"]))
+                  for m in spec.get("models", [])]
+        out.append(ProviderInfo(pid, spec.get("name", pid), "openai", base_url=spec.get("base_url"),
+                                env=spec.get("env"), connected=bool(key or spec.get("env") and os.environ.get(spec["env"])
+                                                                    or not spec.get("env")),
+                                how=how or "opentrain.jsonc", models=models))
+    return out
+
+
+def model_info(ref: str) -> Model:
+    provider, mid = parse_ref(ref)
+    for m in CATALOGUE:
+        if m.provider == provider and m.id == mid:
+            return m
+    from opentrain.kernel.engines.agents import cached_model
+
+    return cached_model(provider, mid) or Model(provider, mid, mid)
+
+
+def default_model() -> str:
+    """The first model that can run here: a stored or env key, else the user's Claude Code login."""
+    from opentrain.kernel import config
+
+    chosen = config.load_global().get("model")
+    if chosen:
+        return chosen
+    if _credential("anthropic")[0]:
+        return "anthropic/claude-opus-5-5"
+    from opentrain.kernel.engines.agents import AGENTS
+
+    for spec in sorted(AGENTS.values(), key=lambda x: x.default_rank):
+        if spec.missing() is None:
+            return f"{spec.id}/default"
+    for pid in ("openrouter", "openai", "together", "groq", "fireworks"):
+        if _credential(pid)[0]:
+            if pid == "fireworks":
+                return FIREWORKS_AGENT
+            return next((m.ref for m in CATALOGUE if m.provider == pid), f"{pid}/default")
+    return "claude-code/default"
+
+
+class ProviderMissing(RuntimeError):
+    pass
+
+
+def get(ref: str):
+    """A provider instance for ``ref``. Raises ProviderMissing with what to do about it."""
+    provider, mid = parse_ref(ref)
+    if provider == "scripted":
+        from opentrain.kernel.engines.scripted import ScriptedProvider
+
+        return ScriptedProvider.named(mid)
+    from opentrain.kernel.engines.agents import AGENTS
+
+    if provider in AGENTS:
+        if (why := AGENTS[provider].missing()) is not None:
+            raise ProviderMissing(why)
+        return AGENTS[provider].make(mid)
+    if provider == "anthropic":
+        key, _ = _credential("anthropic")
+        if not key:
+            raise ProviderMissing("no Anthropic key: /connect anthropic, or set ANTHROPIC_API_KEY")
+        from opentrain.kernel.engines.anthropic import AnthropicProvider
+
+        return AnthropicProvider(key)
+    spec = custom_providers().get(provider)
+    if provider in OPENAI_COMPATIBLE or spec:
+        name, env, base = OPENAI_COMPATIBLE.get(provider, (provider, None, None))
+        base = (spec or {}).get("base_url") or base
+        key, _ = _credential(provider)
+        if not key and spec and spec.get("env"):
+            key = os.environ.get(spec["env"])
+        if not key and env:
+            raise ProviderMissing(f"no {name} key: /connect {provider}, or set {env}")
+        from opentrain.kernel.engines.openai_compat import OpenAICompatProvider
+
+        return OpenAICompatProvider(provider, base, key, headers=(spec or {}).get("headers"))
+    raise ProviderMissing(f"unknown provider {provider!r}; /connect lists the ones OpenTrain knows")

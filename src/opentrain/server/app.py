@@ -27,8 +27,8 @@ from typing import Any
 
 from aiohttp import web
 
-from .. import __version__
-from ..core.project import Project, default_directory
+from opentrain import __version__
+from opentrain.kernel.project import Project, default_directory
 
 Attacher = Callable[["Hub", Project], None]
 QUEUE_SIZE = 4096
@@ -64,6 +64,9 @@ class Hub:
         self.subscribers: set[asyncio.Queue] = set()
         self.url = ""  # set once the server is listening (agent providers call back here)
         self.password = ""
+        self.service_mode = False  # the registered background server (``--service``): only it can restart itself
+        self.stop_event: asyncio.Event | None = None  # set: the server shuts down
+        self.restart_requested = ""  # why, once a restart is asked for: a successor starts after shutdown
 
     def fallback(self) -> Path:
         """The folder a tab that names none opens: the folder the server was started in, unless that is the
@@ -71,7 +74,7 @@ class Hub:
         project opened last, from the folder it was last opened from."""
         if not too_broad(self.default):
             return self.default
-        from ..home import projects
+        from opentrain.kernel.home import projects
 
         for p in projects():
             for f in [*p.get("folders", []), p.get("root")]:
@@ -84,7 +87,7 @@ class Hub:
         if key not in self.projects:
             if not Path(key).is_dir():
                 raise ApiError(404, f"no such directory: {key}", "not_found")
-            from ..home import project_state, touch
+            from opentrain.kernel.home import project_state, touch
 
             state = project_state(key)
             p = self.by_state.get(str(state))
@@ -114,6 +117,46 @@ class Hub:
             except asyncio.QueueFull:  # a stalled client is dropped, never the server
                 self.subscribers.discard(q)  # its stream notices at the next heartbeat and ends
 
+    def local_jobs(self) -> list[dict[str, Any]]:
+        """Jobs running inside this process. They end with it: a restart marks them failed (backend jobs and
+        command jobs whose processes outlive the server are followed again by the next one)."""
+        out = []
+        for p in self.by_state.values():
+            jobs = p.services.get("jobs")
+            for jid in list(getattr(jobs, "contexts", {}) or {}):
+                j = p.store.get("job", jid) or {}
+                if j.get("backend_job") or (j.get("kind") == "command" and j.get("pid")):
+                    continue
+                out.append({"id": jid, "kind": j.get("kind"), "title": j.get("title"), "project": str(p.directory)})
+        return out
+
+    def request_restart(self, why: str, *, after: asyncio.Task | None = None) -> None:
+        """Restart this server: once ``after`` (the chat turn that asked) has ended, or two minutes have
+        passed, shut down cleanly and start a successor from the same Python and code. Other chats' turns
+        still running end as at any shutdown. Called from any thread."""
+        if self.loop is None or self.stop_event is None:
+            raise RuntimeError("the server is not running")
+        loop = self.loop
+
+        async def when_idle() -> None:
+            if after is not None and not after.done():
+                await asyncio.wait([after], timeout=120)
+            self.restart_requested = why
+            assert self.stop_event is not None
+            self.stop_event.set()
+
+        loop.call_soon_threadsafe(lambda: loop.create_task(when_idle(), name="restart"))
+
+    async def end_turns(self, timeout: float = 15.0) -> None:
+        """Cancel every chat turn still running and wait for each to record how it ended: done before the
+        project stores close, or a turn ending during shutdown writes to a closed database."""
+        tasks = [t for p in self.by_state.values()
+                 for t in getattr(p.services.get("runner"), "tasks", {}).values() if not t.done()]
+        for t in tasks:
+            t.cancel()
+        if tasks:
+            await asyncio.wait(tasks, timeout=timeout)
+
     def close(self) -> None:
         for p in self.by_state.values():
             for name, svc in p.services.items():
@@ -134,7 +177,7 @@ def cookie_key(password: str) -> bytes:
     signed everyone out each time. Falls back to the password if the file cannot be written."""
     from pathlib import Path
 
-    from .service import state_home
+    from opentrain.server.service import state_home
 
     path = Path(os.environ.get("OPENTRAIN_COOKIE_KEY_FILE") or state_home() / "cookie.key")
     try:
@@ -281,7 +324,7 @@ async def guard(request: web.Request, handler: Callable[[web.Request], Awaitable
         raise
     except Exception as exc:  # never a stack trace to the client; the log has it
         app.logger.exception("handler failed")
-        from .. import telemetry
+        from opentrain.app import telemetry
 
         telemetry.exception("server", exc)
         return ok({"error": {"type": "server_error", "message": f"{type(exc).__name__}: {exc}"}}, 500)
@@ -314,7 +357,7 @@ async def project_info(request: web.Request):
 async def projects_list(request: web.Request):
     """Every project in the OpenTrain home, last opened first, each with its chat count and newest chats
     (read only: listing a project does not open it). ``current`` is the one this request is for."""
-    from ..home import project_state, projects, recent_chats
+    from opentrain.kernel.home import project_state, projects, recent_chats
 
     def build() -> dict[str, Any]:
         here = project_of(request)
@@ -338,7 +381,7 @@ async def projects_list(request: web.Request):
 @routes.get("/api/folders")
 async def folder_suggestions(request: web.Request):
     """Folders that start with what was typed, so a path can be picked without the system's dialog."""
-    from ..home import folders
+    from opentrain.kernel.home import folders
 
     return ok({"folders": await asyncio.to_thread(folders, request.query.get("prefix", ""))})
 
@@ -346,7 +389,7 @@ async def folder_suggestions(request: web.Request):
 @routes.post("/api/folders/pick")
 async def pick_folder(request: web.Request):
     """Open the system's folder dialog on this machine and return the folder chosen (null: cancelled)."""
-    from ..home import pick_folder as pick
+    from opentrain.kernel.home import pick_folder as pick
 
     if request.remote not in ("127.0.0.1", "::1"):
         raise ApiError(400, "The folder dialog opens on the machine running OpenTrain; type the path instead")
@@ -444,7 +487,7 @@ async def patch_session(request: web.Request):
 
 @routes.delete("/api/session/{sid}")
 async def delete_session(request: web.Request):
-    from ..runspace import forget_run
+    from opentrain.kernel.runspace import forget_run
 
     p = project_of(request)
     sid = request.match_info["sid"]
@@ -529,12 +572,12 @@ def make_app(*, password: str, hub: Hub | None = None, local_only: bool = True,
 
     async def on_startup(app: web.Application) -> None:
         app[HUB].loop = asyncio.get_running_loop()
-        from .. import telemetry
+        from opentrain.app import telemetry
 
         telemetry.track("opentrain_server_started")
 
         async def bills() -> None:  # every 10 minutes: finished jobs' estimates become what the provider billed
-            from ..billing import reconcile
+            from opentrain.kernel.billing import reconcile
 
             while True:
                 await asyncio.sleep(600)
@@ -549,7 +592,7 @@ def make_app(*, password: str, hub: Hub | None = None, local_only: bool = True,
         async def gpus() -> None:  # once at start: a training GPU whose job is over gets stopped, the rest is named
             if os.environ.get("OPENTRAIN_GPU_RECONCILE", "1") == "0":
                 return
-            from ..gpus import reconcile
+            from opentrain.serve.gpus import reconcile
 
             try:
                 await asyncio.to_thread(reconcile, log=lambda line: app.logger.warning("gpus: %s", line))
@@ -564,6 +607,7 @@ def make_app(*, password: str, hub: Hub | None = None, local_only: bool = True,
                 q.put_nowait(None)
             except asyncio.QueueFull:
                 pass
+        await app[HUB].end_turns()  # before on_cleanup closes the stores the turns write to
 
     async def on_cleanup(app: web.Application) -> None:
         app[HUB].close()

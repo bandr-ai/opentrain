@@ -2,9 +2,9 @@
 
 from __future__ import annotations
 
-from opentrain import artifacts as art
-from opentrain.core import recipes
-from opentrain.core.project import Project
+from opentrain.app import artifacts as art
+from opentrain.kernel.project import Project
+from opentrain.recipes import recipe as recipes
 
 
 def _chat(tmp_path):
@@ -54,7 +54,7 @@ def test_a_page_with_a_tab_updates_in_place_per_chat(tmp_path):
 
 
 def test_a_message_typed_in_the_chat_answers_the_open_decision_on_its_pages(tmp_path):
-    from opentrain import artifacts as art
+    from opentrain.app import artifacts as art
 
     state = tmp_path / ".opentrain"
     blocks = [{"type": "text", "text": "x"}]

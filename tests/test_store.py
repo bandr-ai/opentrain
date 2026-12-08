@@ -1,8 +1,8 @@
 import sqlite3
 import threading
 
-from opentrain.core import ids
-from opentrain.core.store import Store, merge
+from opentrain.kernel import ids
+from opentrain.kernel.store import Store, merge
 
 
 def test_ids_are_prefixed_and_time_ordered():

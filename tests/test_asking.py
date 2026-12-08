@@ -14,9 +14,9 @@ import time
 
 import pytest
 
-from opentrain import artifacts as art
-from opentrain.client import ClientError
-from opentrain.core.providers.scripted import ScriptedProvider
+from opentrain.app import artifacts as art
+from opentrain.app.client import ClientError
+from opentrain.kernel.engines.scripted import ScriptedProvider
 
 
 def _start(live, name, turns):
@@ -146,7 +146,7 @@ class _DiesWhileWaiting:
 
 
 def test_a_turn_that_ends_withdraws_its_open_step(live, monkeypatch):
-    from opentrain.core import providers
+    from opentrain.kernel import engines as providers
 
     real = providers.get
     monkeypatch.setattr(providers, "get", lambda ref: _DiesWhileWaiting() if ref == "fake/dies" else real(ref))
@@ -233,7 +233,7 @@ class _SlowTool:
 
 
 def test_a_message_sent_during_a_long_tool_call_reaches_the_agent_now(live, monkeypatch):
-    from opentrain.core import providers
+    from opentrain.kernel import engines as providers
 
     real = providers.get
     monkeypatch.setattr(providers, "get", lambda ref: _SlowTool() if ref == "fake/slow" else real(ref))
@@ -272,7 +272,7 @@ class _ThinksThenCalls:
 
 
 def test_a_message_sent_while_the_agent_thinks_shows_now_and_reaches_it_at_its_next_call(live, monkeypatch):
-    from opentrain.core import providers
+    from opentrain.kernel import engines as providers
 
     real = providers.get
     monkeypatch.setattr(providers, "get", lambda ref: _ThinksThenCalls() if ref == "fake/thinks" else real(ref))
@@ -300,6 +300,6 @@ def test_a_key_request_saves_the_key_and_keeps_it_out_of_the_chat(live, monkeypa
     assert t["state"] == "completed" and "connected" in t["output"]
     everything = json.dumps(c.get(f"/api/session/{s['id']}/message")) + json.dumps(c.get("/api/question"))
     assert "gsk-SECRET-123" not in everything
-    from opentrain.core.integrations import status
+    from opentrain.kernel.integrations import status
 
     assert status("groq")["connected"]

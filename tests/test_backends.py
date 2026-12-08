@@ -12,12 +12,13 @@ from pathlib import Path
 import pytest
 from conftest import stop_server
 
-from opentrain.backends import BACKENDS, JobStore, get_backend, list_backends
-from opentrain.backends import tinker as tk
-from opentrain.backends.fake import SIMULATED
-from opentrain.plugs import TrainerBackend, TrainSpec
-from opentrain.registry import Registry
-from opentrain.serving import (
+from opentrain.evals.registry import Registry
+from opentrain.kernel.plugs import TrainerBackend, TrainSpec
+from opentrain.kernel.state import state_dir
+from opentrain.recipes.backends import BACKENDS, JobStore, get_backend, list_backends
+from opentrain.recipes.backends import tinker as tk
+from opentrain.recipes.backends.fake import SIMULATED
+from opentrain.serve.serving import (
     Handoff,
     ServingError,
     client_config,
@@ -26,7 +27,6 @@ from opentrain.serving import (
     make_server,
     use_version,
 )
-from opentrain.state import state_dir
 
 ROW = {
     "messages": [
@@ -61,7 +61,7 @@ def test_registry_lists_every_backend(tmp_path, monkeypatch):
     monkeypatch.delenv("FIREWORKS_API_KEY", raising=False)
     monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / "data-home"))  # no stored keys
     rows = {name: (ok, why) for name, ok, why in list_backends(tmp_path)}
-    assert set(rows) == set(BACKENDS) == {"tinker", "modal", "runpod", "local", "fireworks", "fake"}
+    assert set(rows) == set(BACKENDS) == {"tinker", "river", "modal", "runpod", "local", "fireworks", "fake"}
     assert rows["fake"][0] is False and "OPENTRAIN_FAKE_BACKEND" in rows["fake"][1]
     assert rows["fireworks"][0] is False and "fireworks" in rows["fireworks"][1].lower()
     assert all(isinstance(get_backend(n, tmp_path), TrainerBackend) for n in BACKENDS)
@@ -123,7 +123,7 @@ def test_job_store_cancel_flag_and_dead_worker(tmp_path, data):
 
 
 def test_worker_main_records_crash(tmp_path, data):
-    from opentrain.backends import worker_main
+    from opentrain.recipes.backends import worker_main
 
     store = JobStore(tmp_path)
     jid = store.new("tinker", spec(data))["job_id"]
@@ -170,7 +170,7 @@ def test_local_unavailable_without_torch(tmp_path, monkeypatch):
 
 
 def test_tinker_estimate_uses_documented_price(tmp_path, data, monkeypatch):
-    from opentrain.backends import tinker_worker
+    from opentrain.recipes.backends import tinker_worker
 
     # the character count, as when the rows cannot be rendered here (rendered tokens: test_harbor_rl)
     monkeypatch.setattr(tinker_worker, "rendered_tokens", lambda spec, rows, tokenizer=None: None)
@@ -457,7 +457,7 @@ def test_client_configs():
 
 
 def _run(argv, capsys):
-    from opentrain.commands import model
+    from opentrain.app.commands import model
 
     args = model.parser().parse_args(argv[1:] if argv[0] == "model" else argv)
     code = args.fn(args)
@@ -537,7 +537,7 @@ def _stub_tinker(calls: list, cancel_after: int | None = None, store=None, jid=N
 
 
 def test_tinker_worker_loop_reports_progress_cost_and_checkpoint(tmp_path, data, monkeypatch):
-    from opentrain.backends import tinker_worker
+    from opentrain.recipes.backends import tinker_worker
 
     calls: list = []
     monkeypatch.setitem(sys.modules, "tinker", _stub_tinker(calls))
@@ -555,7 +555,7 @@ def test_tinker_worker_loop_reports_progress_cost_and_checkpoint(tmp_path, data,
 
 
 def test_tinker_worker_stops_on_cancel_flag(tmp_path, data, monkeypatch):
-    from opentrain.backends import tinker_worker
+    from opentrain.recipes.backends import tinker_worker
 
     calls: list = []
     store = JobStore(tmp_path)

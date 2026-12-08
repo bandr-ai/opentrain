@@ -8,13 +8,13 @@ sweep it". Sources are listed at the end and cited inline as [n].
 
 | What | Default | Where |
 | --- | --- | --- |
-| Coding training job (`job_start`) | SFT, LoRA rank 32, 2 epochs, lr 1e-4, batch 8, max 16,384 tokens per example | `TrainSpec` in src/opentrain/plugs.py |
-| Dataset recipes (`dataset_recipe`) | rank 16 (labels) or 32, lr 2e-4 (1e-4 for judged answers), halved above 10B; epochs 4 / 3 / 2 / 1 under 100 / 500 / 5,000 / above rows | src/opentrain/dataset_recipes.py, docs/RECIPES.md |
-| Training-set filters (`data_build`) | dedup, decontaminate, drop_tool_loops, max_turns:80 | src/opentrain/data_recipe.py |
-| GPU per student on Modal | up to 8B: L40S; up to 16B: H100; up to 40B: H200 | `train_gpu` in src/opentrain/backends/modal_backend.py |
+| Coding training job (`run train`) | SFT, LoRA rank 32, 2 epochs, lr 1e-4, batch 8, max 16,384 tokens per example | `TrainSpec` in src/opentrain/kernel/plugs.py |
+| Dataset recipes (`cook recipe`) | rank 16 (labels) or 32, lr 2e-4 (1e-4 for judged answers), halved above 10B; epochs 4 / 3 / 2 / 1 under 100 / 500 / 5,000 / above rows | src/opentrain/recipes/defaults.py, docs/RECIPES.md |
+| Training-set filters (`run build`) | dedup, decontaminate, drop_tool_loops, max_turns:80 | src/opentrain/recipes/data/recipe.py |
+| GPU per student on Modal | up to 8B: L40S; up to 16B: H100; up to 40B: H200 | `train_gpu` in src/opentrain/recipes/backends/modal_backend.py |
 
-`job_start` takes `epochs`, `lora_rank` and `learning_rate`; the coding path trains SFT only. The data
-recipe (`data_build` with `recipe`: filters and a mix of attempts, traces and public) is the other half.
+`run train` takes `epochs`, `lora_rank` and `learning_rate`; the coding path trains SFT only. The data
+recipe (`run build` with `recipe`: filters and a mix of attempts, traces and public) is the other half.
 
 ## Learning rate
 
@@ -71,7 +71,7 @@ the best sealed score. That is three runs; price them first.
 | steps | aim for 100+ optimizer steps [2] | 300 examples at batch 8 is ~38 steps per epoch: fine for a narrow set, few for a broad one |
 | batch | 8 | LoRA prefers small batches [1] |
 | max tokens | 16,384, up to the student's context (32,768 for 4B/9B, 65,536 for 27B and 35B-A3B) | assistant turns past the cap are cut, and an example whose every assistant turn starts after it is rejected (gpu_train) |
-| data mix | person's traces + verified passes; public trajectories (`coding_data_import`) when own passes number under a few hundred | SWE-Gym 491 trajectories, R2E-Gym 3,321, SWE-smith 5,016 [7][8][9] |
+| data mix | person's traces + verified passes; public trajectories (`data public_traces`) when own passes number under a few hundred | SWE-Gym 491 trajectories, R2E-Gym 3,321, SWE-smith 5,016 [7][8][9] |
 | per task | at most 3 trajectories per task | SWE-smith's cap [9]; one task should not dominate |
 
 Signs it is working: training loss falls through the first epoch and flattens; the sealed score
@@ -81,8 +81,8 @@ moves. Loss near zero within one epoch on a few hundred rows is memorisation: fe
 
 | Setting | Coding (here) | Datasets (here) | Papers |
 | --- | --- | --- | --- |
-| attempts per task | `sample_run` n 4 | 8 samples per prompt | Golubev et al.: 10 [6]; DeepSWE-style RL groups 8-16 |
-| kept per task | the shortest pass (`data_build`) | up to 2 distinct passes | all passes, 6,548 from 7,249 tasks [6] |
+| attempts per task | `run sample` n 4 | 8 samples per prompt | Golubev et al.: 10 [6]; DeepSWE-style RL groups 8-16 |
+| kept per task | the shortest pass (`run build`) | up to 2 distinct passes | all passes, 6,548 from 7,249 tasks [6] |
 | rounds | 1, scored | 2 | SWE-Gym iterated 2 rounds: +0 to +3 points [7] |
 | learning rate | the SFT rate | half the SFT rate, batch 16 | 5e-6, batch 64, 1 epoch, 50 steps, 65k context (Golubev et al.; a full-weight setting, so x10 for LoRA per [1]: starting point, sweep it) [6] |
 
@@ -96,8 +96,8 @@ discount 0) [4]. Dense signal, no verifier needed: the cheapest route when tasks
 are many. Tinker's recipe: lr 1e-4, LoRA rank 128, 4 samples per prompt [4][5]. Rank 32 LoRA trailed
 full fine-tuning by 13% after SFT but only 6% after distillation [4]. Teacher and student must share a
 tokenizer. Our dataset recipes: lr 1e-4, 16 prompts x 2 samples per step, teachers listed in
-`TEACHERS` (Qwen3.5 small → Qwen3.5-9B). Single-turn here (`dataset_train method=opd`); for a coding
-agent, an external harness through `job_command`.
+`TEACHERS` (Qwen3.5 small → Qwen3.5-9B). Single-turn here (`run dataset method=opd`); for a coding
+agent, an external harness through `run command`.
 
 ## Multi-turn GRPO (rung 4)
 

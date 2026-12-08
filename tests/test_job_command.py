@@ -6,6 +6,7 @@ import json
 import os
 import subprocess
 import time
+from pathlib import Path
 
 
 def _call(c, tool, **inp):
@@ -82,8 +83,8 @@ def test_what_shell_leaves_running_becomes_a_job(tmp_path):
     import threading
     from types import SimpleNamespace
 
-    from opentrain.core.jobs import JobContext
-    from opentrain.core.tools.general import _shell
+    from opentrain.kernel.jobs import JobContext
+    from opentrain.kernel.tools.general import _shell
 
     class Jobs:
         def __init__(self):
@@ -137,8 +138,8 @@ def test_a_command_still_running_after_a_server_restart_is_followed_again(tmp_pa
     import threading
     from types import SimpleNamespace
 
-    from opentrain.core.jobs import JobContext
-    from opentrain.core.tools.command import resume
+    from opentrain.kernel.jobs import JobContext
+    from opentrain.kernel.tools.command import resume
 
     class Jobs:
         def __init__(self):
@@ -182,3 +183,76 @@ def test_the_real_bill_replaces_the_estimate_when_it_can_be_read(live):
                         cost_command=f"cat {bill}", cost_source="litellm"))
     job = _wait(c, jid)
     assert job["state"] == "succeeded" and job["cost_usd"] == 0.42  # the biller's figure, not an estimate
+
+
+def test_a_crash_piped_through_tee_fails_its_job(live):
+    """2026-12-08: `python train.py 2>&1 | tee log` crashed, the pipe exited 0, the job said succeeded."""
+    c = live.client(live.proj)
+    jid = _job_id(_call(c, "job_command", title="piped", command="(echo working; exit 7) | tee out.log"))
+    job = _wait(c, jid)
+    assert job["state"] == "failed" and "exit code 7" in job["error"]
+
+
+def test_exit_zero_with_a_crash_at_the_end_of_the_log_fails_its_job(live):
+    c = live.client(live.proj)
+    script = ("echo step 1/2; echo 'Traceback (most recent call last):'; echo '  File \"x.py\", line 3'; "
+              "echo 'RuntimeError: Engine core initialization failed'; exit 0")
+    job = _wait(c, _job_id(_call(c, "job_command", title="swallowed", command=script)))
+    assert job["state"] == "failed" and "Engine core initialization failed" in job["error"]
+
+
+def test_job_logs_are_readable_and_lead_with_the_known_fix(live):
+    c = live.client(live.proj)
+    script = ("printf '\\033[31mred\\033[0m\\n'; echo '╭──── Traceback ────╮'; "
+              "echo '│ ❱ 1393 │ wait_for_engine_startup( │'; echo '╰───────────────────╯'; "
+              "echo 'RuntimeError: flashinfer sampling_from_probs JIT failed'; exit 1")
+    jid = _job_id(_call(c, "job_command", title="noisy", command=script))
+    assert _wait(c, jid)["state"] == "failed"
+    out = _call(c, "job_logs", job_id=jid)["output"]
+    assert "\x1b[" not in out and "╭" not in out and "╰" not in out
+    assert "wait_for_engine_startup(" in out and "red" in out
+    assert out.startswith("Crash in this log") and "VLLM_USE_FLASHINFER_SAMPLER=0" in out
+
+
+def test_the_agent_is_sent_to_the_verbs_not_into_opentrains_source(tmp_path):
+    """2026-12-08: open-weight engines spent half their shell and read calls reading OpenTrain's code."""
+    import types
+
+    import opentrain
+    from opentrain.kernel.tools.paths import reads_own_source
+
+    src = str(Path(opentrain.__file__).resolve().parent)
+    user = types.SimpleNamespace(directory=tmp_path)
+    assert reads_own_source(user, f"sed -n 1,180p {src}/recipes/backends/gpu_train.py")
+    assert reads_own_source(user, "cat .venv/lib/python3.12/site-packages/opentrain/evals/datasets.py")
+    assert not reads_own_source(user, "python train.py && cat out.log")
+    from opentrain.kernel.skills import bundled_dir
+
+    assert not reads_own_source(user, f"{bundled_dir().resolve()}/post-train/references/debug.md")
+    assert not reads_own_source(types.SimpleNamespace(directory=Path(src).parent.parent), f"cat {src}/cli.py")
+
+
+def test_a_finished_training_run_says_where_its_weights_are(tmp_path):
+    from opentrain.evals.registry import Registry
+    from opentrain.kernel.jobs import weights_line
+
+    v = Registry(tmp_path).add(run_id="r1", base_model="Qwen/Qwen3-4B", backend="modal",
+                               checkpoint="modal-volume://opentrain/adapters/job_1/final")
+    line = weights_line(tmp_path, {"version": v.version})
+    assert "modal-volume://opentrain/adapters/job_1/final" in line and "ship promote" in line
+    assert weights_line(tmp_path, {}) is None and weights_line(tmp_path, None, "v99") is None
+
+
+def test_modal_servers_are_remembered_per_account_and_environment(tmp_path, monkeypatch):
+    from opentrain.recipes.backends import modal_backend as mb
+
+    monkeypatch.delenv("OPENTRAIN_MODAL_STATE", raising=False)
+    monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path))
+    monkeypatch.setenv("MODAL_TOKEN_ID", "ak-one")
+    monkeypatch.setenv("MODAL_ENVIRONMENT", "main")
+    a = mb._deployments_path()
+    monkeypatch.setenv("MODAL_ENVIRONMENT", "bench")
+    b = mb._deployments_path()
+    monkeypatch.setenv("MODAL_TOKEN_ID", "ak-two")
+    c = mb._deployments_path()
+    assert len({a, b, c}) == 3 and "ak-" not in str(a)

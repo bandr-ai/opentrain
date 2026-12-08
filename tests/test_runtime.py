@@ -12,19 +12,19 @@ from pathlib import Path
 import pytest
 from conftest import T0, git, stop_server
 
-from opentrain import workspace
-from opentrain.budget import BudgetExceeded, Ledger
-from opentrain.data.sft import HeldoutLeak, build_sft
-from opentrain.evaluator import EvalCapReached, Evaluator
-from opentrain.gate import Score
-from opentrain.plugs import AgentRunner, Attempt, Endpoint
-from opentrain.record import RunRecord
-from opentrain.runtime import SYSTEM_PROMPT, TOOLS, DirectRunner, HeadlessRunner, headless_command
-from opentrain.runtime.direct import ToolError, resolve
-from opentrain.runtime.headless import parse_events, transcript
-from opentrain.sample import filter_tasks, load_attempts, sample, shortest
-from opentrain.tasks import Controls, HeldoutStore, Store, Task, task_toml
-from opentrain.trainfile import Budget
+from opentrain.data import workspace
+from opentrain.data.tasks import Controls, HeldoutStore, Store, Task, task_toml
+from opentrain.evals.evaluator import EvalCapReached, Evaluator
+from opentrain.evals.gate import Score
+from opentrain.evals.runtime import SYSTEM_PROMPT, TOOLS, DirectRunner, HeadlessRunner, headless_command
+from opentrain.evals.runtime.direct import ToolError, resolve
+from opentrain.evals.runtime.headless import parse_events, transcript
+from opentrain.evals.sample import filter_tasks, load_attempts, sample, shortest
+from opentrain.kernel.budget import BudgetExceeded, Ledger
+from opentrain.kernel.plugs import AgentRunner, Attempt, Endpoint
+from opentrain.kernel.record import RunRecord
+from opentrain.kernel.trainfile import Budget
+from opentrain.recipes.data.sft import HeldoutLeak, build_sft
 
 # ---------------------------------------------------------------- fixtures
 
@@ -352,7 +352,7 @@ def test_parse_claude_stream_json_under_a_subscription(tmp_path):
 
 
 def test_headless_runner_reports_missing_cli(task, monkeypatch):
-    from opentrain.runtime import headless
+    from opentrain.evals.runtime import headless
 
     monkeypatch.setattr(headless, "headless_command", lambda *a, **k: ["opentrain-no-such-cli", "-p", "x"])
     with workspace.checkout(task) as ws:
@@ -404,14 +404,14 @@ def test_attempt_endings_are_recorded(task):
 
 
 def test_vllm_reasoning_models_are_asked_to_answer_without_thinking():
-    from opentrain.models import request_extra
+    from opentrain.recipes.models import request_extra
 
     assert request_extra("Qwen/Qwen3.8-27B") == {"chat_template_kwargs": {"enable_thinking": False}}
     assert request_extra("Qwen/Qwen3.8-27B", thinking=True)["chat_template_kwargs"]["enable_thinking"] is True
 
 
 def test_sampling_writes_a_line_per_attempt_with_how_it_ended(task, tmp_path):
-    from opentrain.progress import reporting
+    from opentrain.kernel.progress import reporting
 
     state = tmp_path / ".opentrain"
     add_to(Store(state), task, tmp_path)

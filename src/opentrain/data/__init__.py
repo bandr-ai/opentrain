@@ -1,1 +1,1 @@
-"""Training data built from verified attempts. See ``opentrain.data.sft``."""
+"""See docs/ARCHITECTURE.md."""

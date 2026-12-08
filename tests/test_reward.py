@@ -6,9 +6,9 @@ import json
 
 import pytest
 
-from opentrain import graders
-from opentrain.backends.gpu_train import grader_fn
-from opentrain.state import state_dir
+from opentrain.evals import graders
+from opentrain.kernel.state import state_dir
+from opentrain.recipes.backends.gpu_train import grader_fn
 
 REWARD = '''
 def reward(prompt, answer, reference):
@@ -56,7 +56,7 @@ def test_rl_on_a_dataset_ships_the_reward(live):
     assert not r["is_error"], r["output"]
     out = json.loads(r["output"])
     assert out["method"] == "rl" and "source" not in out["extra"]["grader"]  # never shown
-    from opentrain.core.tools.data import recipe_for
+    from opentrain.kernel.tools.data import recipe_for
 
     class Ctx:  # what dataset_train sees: the code travels with the job
         project = type("P", (), {"directory": live.proj, "state": state_dir(live.proj)})()
@@ -84,7 +84,7 @@ def test_a_bad_reward_scores_zero_not_crash():
 
 
 def test_dataset_search_and_peek_shapes():
-    from opentrain.datasets import peek_hf, search_hf, search_kaggle
+    from opentrain.data.datasets import peek_hf, search_hf, search_kaggle
 
     hf = [{"id": "a/b", "downloads": 9, "likes": 2, "tags": ["license:mit", "size_categories:1K<n<10K",
                                                             "task_categories:question-answering"],
@@ -112,17 +112,20 @@ def test_dataset_search_and_peek_shapes():
 def test_the_entry_skills_ship_and_name_real_tools(live):
     import re
 
-    from opentrain.core.skills import Skills
+    from opentrain.kernel.skills import Skills
 
     c = live.client(live.proj)
-    tools = {t["name"] for t in c.get("/api/outside/tools")} | {"question", "todo", "propose", "goal_set"}
+    from opentrain.ot import SAY
+
+    tools = {t["name"] for t in c.get("/api/outside/tools")}
     sk = Skills().all()
     for name in ("data/find", "data/triage", "data/tasks", "train/env"):
         body = sk[name].body
-        used = set(re.findall(r"`(dataset_[a-z]+|model_try|goal_set|evals|question|todo)\b", body))
-        assert used <= tools, (name, used - tools)
+        assert not set(re.findall(r"`([a-z]+_[a-z_]+)`", body)) & set(SAY), name  # no operation names left
+        for verb in re.findall(r"`(data|eval|run|cook|status) [a-z_]+`", body):
+            assert verb in tools, (name, verb)
     r = c.post("/api/outside/call", {"name": "skill", "input": {"name": "data/find"}})
-    assert not r["is_error"] and "dataset_search" in r["output"]
+    assert not r["is_error"] and "data search" in r["output"]
 
 
 def test_vision_language_bases_load_with_their_own_class(monkeypatch):
@@ -130,7 +133,7 @@ def test_vision_language_bases_load_with_their_own_class(monkeypatch):
     import sys
     import types
 
-    from opentrain.backends.gpu_train import load_lm
+    from opentrain.recipes.backends.gpu_train import load_lm
 
     class VLConfig:
         vision_config = {"x": 1}

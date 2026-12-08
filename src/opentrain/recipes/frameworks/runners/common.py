@@ -1,0 +1,115 @@
+"""What every framework runner shares on the GPU: the job's inputs, OpenTrain's events on stdout, and the
+reward. Shipped as a loose file next to the runner, ``gpu_train``, ``algorithm`` and ``graders`` (OpenTrain
+itself is not installed there), so it imports only the standard library at the top.
+
+A runner is ``python <runner> spec.json rows.jsonl <adapter dir>``. It prints ``OT_EVENT {json}`` lines
+(``step``, ``log``, ``summary``) and must leave a PEFT adapter (``adapter_config.json``) in the adapter dir;
+Modal's side turns that into ``done``. Stop-early is a file (``OT_STOP_FILE``) Modal's side creates when
+OpenTrain asks the job to end and keep what it has."""
+
+from __future__ import annotations
+
+import json
+import os
+import sys
+import time
+import traceback
+from collections.abc import Callable
+from pathlib import Path
+from typing import Any
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+
+EVENT = "OT_EVENT "
+T0 = time.time()
+
+
+def emit(event: str, **kw: Any) -> None:
+    print(EVENT + json.dumps({"event": event, **kw}, default=str), flush=True)
+
+
+def step(n: int, total: int, loss: float | None, **metrics: Any) -> None:
+    emit("step", step=int(n), total=int(total or 0), loss=float(loss or 0.0), seconds=round(time.time() - T0, 1),
+         **{k: float(v) for k, v in metrics.items() if v is not None})
+
+
+def log(note: str) -> None:
+    emit("log", note=note)
+
+
+def stop_requested() -> bool:
+    return os.path.exists(os.environ.get("OT_STOP_FILE", "/tmp/opentrain-stop"))
+
+
+def load(argv: list[str]) -> tuple[dict[str, Any], list[dict[str, Any]], str]:
+    spec = json.loads(Path(argv[1]).read_text())
+    rows = [json.loads(line) for line in Path(argv[2]).read_text().splitlines() if line.strip()]
+    return spec, rows, argv[3]
+
+
+def settings(spec: dict[str, Any]) -> dict[str, Any]:
+    import algorithm
+
+    return algorithm.settings(spec)
+
+
+def chat(messages: list[dict[str, Any]]) -> list[dict[str, str]]:
+    return [{"role": m["role"], "content": str(m.get("content") or "")} for m in messages
+            if m.get("role") in ("system", "user", "assistant")]
+
+
+def prompts(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Prompt-answer rows as ``{"prompt": chat messages, "reference": the answer, "text": the user's words}``.
+    A multi-turn agent trace is refused: these loops learn from one answer per prompt."""
+    out = []
+    for r in rows:
+        msgs = r.get("messages") or []
+        if sum(1 for m in msgs if m.get("role") == "assistant") > 1 or any(m.get("tool_calls") for m in msgs):
+            raise ValueError("these loops are single-turn: an agent trace (tool calls, several assistant turns) "
+                             "is SFT data, or a Harbor task for multi-turn RL")
+        if not msgs or msgs[-1].get("role") != "assistant":
+            raise ValueError("a row must end with the assistant's answer (the reference)")
+        prompt = chat(msgs[:-1])
+        out.append({"prompt": prompt, "reference": str(msgs[-1].get("content") or ""),
+                    "text": "\n".join(m["content"] for m in prompt if m["role"] == "user")})
+    if not out:
+        raise ValueError("no prompts in the training set")
+    return out
+
+
+def reward(spec: dict[str, Any]) -> Callable[[str, str, str, int], float]:
+    """``(prompt text, answer, reference, answer tokens) -> reward``: the dataset's grader on the final answer
+    (after any reasoning), shaped by ``length_penalty``, exactly as OpenTrain's own loop scores it."""
+    import algorithm
+    import gpu_train
+
+    s = settings(spec)
+    grade = gpu_train.grader_fn(s.get("grader"))
+    if grade is None:
+        raise ValueError("RL needs a grader that runs on the GPU (exact, contains, regex, numeric or python); "
+                         "a judge or command grader cannot score samples here")
+
+    def score(text: str, answer: str, reference: str, tokens: int) -> float:
+        return algorithm.shaped(float(grade(text, algorithm.final_answer(answer), reference)), tokens, s)
+
+    return score
+
+
+def lora_targets(spec: dict[str, Any]):
+    import gpu_train
+
+    return gpu_train.lora_targets(spec.get("extra") or {})
+
+
+def finish(out: str, **summary: Any) -> None:
+    if not Path(out, "adapter_config.json").is_file():
+        raise RuntimeError(f"the framework finished without a PEFT adapter in {out}")
+    emit("summary", **summary)
+
+
+def main(fn: Callable[[dict[str, Any], list[dict[str, Any]], str], None], argv: list[str] | None = None) -> None:
+    try:
+        fn(*load(argv or sys.argv))
+    except Exception as exc:  # noqa: BLE001 - reported to OpenTrain, then the process fails
+        emit("error", error=f"{type(exc).__name__}: {exc}", trace=traceback.format_exc()[-2000:])
+        sys.exit(1)

@@ -2,8 +2,8 @@ import os
 
 import pytest
 
-from opentrain import trainfile
-from opentrain.client import ClientError
+from opentrain.app.client import ClientError
+from opentrain.kernel import trainfile
 
 
 def test_connect_stores_and_exports_a_key(live):
@@ -13,7 +13,7 @@ def test_connect_stores_and_exports_a_key(live):
     out = c.post("/api/integration/tinker/connect", {"key": "tk-secret-1234"})
     assert out["connected"] and out["hint"] == "1234" and "key" not in out
     assert os.environ["TINKER_API_KEY"] == "tk-secret-1234"
-    from opentrain.core import credentials
+    from opentrain.kernel import credentials
 
     assert oct(credentials.path().stat().st_mode & 0o777) == "0o600"
     assert "tk-secret" not in str(c.get("/api/integration"))

@@ -18,29 +18,21 @@ You talk to one agent. It runs the whole post-training loop:
 1. **Reads your history.** Every coding agent's logs on your machine (Claude Code, Codex, Cursor,
    opencode, Gemini CLI, ...) and your repos' commits. It shows where your agents go wrong.
 2. **Builds tasks with a check.** Each task is decided by your repo's tests, or by a judge when a repo
-   has none. The newest tasks are sealed away from training.
-3. **Picks the cheapest recipe that could work.** It tries a better prompt first, then SFT,
+   has none.
+3. **Finds the data it is missing.** When your history is not enough, it searches Hugging Face, Kaggle
+   and GitHub for the best datasets and public agent runs, checks their license and quality, and
+   imports what fits.
+4. **Picks the cheapest recipe that could work.** It tries a better prompt first, then SFT,
    distillation or RL, each with a price.
-4. **Proves it.** A version ships only when it beats your current agent on the sealed tasks, with
-   nothing regressing.
+5. **Proves it.** A version ships only when it beats your current agent on tasks it never trained
+   on, with nothing regressing.
 
 Anything that costs money or trains comes to you first as one step with a price.
 
-Coding is the main use case, but you can bring any data, or name a use case and OpenTrain finds public
-data on Hugging Face and Kaggle. The loop is the same.
+Coding is the main use case, but the same loop works for anything: bring your data, or name a use case
+and it finds the data for you.
 
-## Why you can trust the result
-
-- **Sealed tasks stay sealed.** A separate evaluator process is the only reader, and every shell runs in
-  an OS sandbox that cannot reach them.
-- **The gate decides, not the agent.** It checks the score, regressions and provenance.
-- **The budget is enforced by the server**, not by the agent's judgment.
-
-## Status
-
-Early beta. The loop, the gate, and training on Modal and Tinker have run live. A trained coding model
-beating a frontier agent on sealed tasks is what we are building toward, and it has not been shown yet.
-See [what is real today](docs/REFERENCE.md#what-is-real-today).
+## More
 
 - [Beta guide](docs/BETA.md): what you need, what to try, where your data goes.
 - [Reference](docs/REFERENCE.md): training methods, architecture, providers, commands.

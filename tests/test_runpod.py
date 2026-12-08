@@ -4,10 +4,10 @@ import json
 
 import pytest
 
-from opentrain.backends import get_backend
-from opentrain.backends import runpod_backend as rb
-from opentrain.dataset_recipes import recipe, task_kind, teacher_for
-from opentrain.plugs import TrainSpec
+from opentrain.kernel.plugs import TrainSpec
+from opentrain.recipes.backends import get_backend
+from opentrain.recipes.backends import runpod_backend as rb
+from opentrain.recipes.defaults import recipe, task_kind, teacher_for
 
 
 @pytest.fixture
@@ -91,7 +91,7 @@ def test_kaggle_reads_the_largest_table_in_the_zip(monkeypatch):
     import io
     import zipfile
 
-    from opentrain.datasets import DatasetError, kaggle_auth, read_kaggle
+    from opentrain.data.datasets import DatasetError, kaggle_auth, read_kaggle
 
     buf = io.BytesIO()
     with zipfile.ZipFile(buf, "w") as z:
@@ -144,8 +144,8 @@ def test_browser_login_stores_the_approved_key(tmp_path, monkeypatch):
 
 def test_a_new_project_trains_where_it_can(monkeypatch, tmp_path):
     """No Trainfile yet: the default trainer is one that is set up here, not Tinker regardless."""
-    from opentrain import trainfile
-    from opentrain.backends import modal_backend, runpod_backend
+    from opentrain.kernel import trainfile
+    from opentrain.recipes.backends import modal_backend, runpod_backend
 
     monkeypatch.setattr(modal_backend, "configured", lambda: (False, "no"))
     monkeypatch.setattr(runpod_backend, "api_key", lambda: "")
@@ -153,7 +153,7 @@ def test_a_new_project_trains_where_it_can(monkeypatch, tmp_path):
     monkeypatch.setattr(runpod_backend, "api_key", lambda: "rk")
     assert trainfile.for_project(tmp_path).trainer == "runpod"
     monkeypatch.setattr(modal_backend, "configured", lambda: (True, "token"))
-    monkeypatch.setattr("opentrain.backends.missing_modules", lambda *m: [])
+    monkeypatch.setattr("opentrain.recipes.backends.missing_modules", lambda *m: [])
     assert trainfile.for_project(tmp_path).trainer == "modal"
     assert "trainer         modal" in trainfile.default_text()
     (tmp_path / "Trainfile").write_text(trainfile.DEFAULT)
@@ -161,16 +161,16 @@ def test_a_new_project_trains_where_it_can(monkeypatch, tmp_path):
 
 
 def test_qwen3_8b_distils_from_14b():
-    from opentrain.backends.modal_backend import loop_gpu
-    from opentrain.dataset_recipes import teacher_for
+    from opentrain.recipes.backends.modal_backend import loop_gpu
+    from opentrain.recipes.defaults import teacher_for
 
     assert teacher_for("Qwen/Qwen3-8B") == "Qwen/Qwen3-14B"
     assert loop_gpu("Qwen/Qwen3-8B", "opd", "Qwen/Qwen3-14B")[0] == "H200"
 
 
 def test_the_web_app_signs_in_to_runpod(live, monkeypatch):
-    from opentrain.backends import runpod_backend as rb
-    from opentrain.core import credentials
+    from opentrain.kernel import credentials
+    from opentrain.recipes.backends import runpod_backend as rb
 
     replies = iter([{"createFlashAuthRequest": {"id": "req1", "status": "PENDING"}},
                     {"flashAuthRequestStatus": {"status": "PENDING"}},

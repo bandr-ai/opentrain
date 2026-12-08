@@ -10,12 +10,12 @@ from pathlib import Path
 
 import pytest
 
-from opentrain import models
-from opentrain.history import candidates, strip_leaks
-from opentrain.state import state_dir
-from opentrain.traces import Step, ToolUse, Trace
-from opentrain.traces.sft import Skip, examples, patch_calls, translate
-from opentrain.traces.signals import moments
+from opentrain.data.history import candidates, strip_leaks
+from opentrain.data.traces import Step, ToolUse, Trace
+from opentrain.data.traces.signals import moments
+from opentrain.kernel.state import state_dir
+from opentrain.recipes import models
+from opentrain.recipes.data.traces_sft import Skip, examples, patch_calls, translate
 
 T0 = datetime(2026, 11, 20, 10, 0, tzinfo=UTC)
 
@@ -180,7 +180,7 @@ def test_serving_flags_turn_tool_calls_on_for_known_families():
 
 
 def test_tinker_prices_cover_every_tinker_model_in_the_catalog():
-    from opentrain.backends.tinker import TRAIN_USD_PER_MTOK
+    from opentrain.recipes.backends.tinker import TRAIN_USD_PER_MTOK
 
     missing = [m.id for m in models.CATALOG if "tinker" in m.trainers and m.id not in TRAIN_USD_PER_MTOK]
     assert missing == []
@@ -190,7 +190,7 @@ def test_tinker_prices_cover_every_tinker_model_in_the_catalog():
 
 
 def test_a_hugging_face_login_is_found_where_the_cli_keeps_it(tmp_path, monkeypatch):
-    from opentrain.core import integrations
+    from opentrain.kernel import integrations
 
     monkeypatch.setenv("HF_HOME", str(tmp_path))
     monkeypatch.delenv("HF_TOKEN", raising=False)
@@ -204,7 +204,7 @@ def test_a_hugging_face_login_is_found_where_the_cli_keeps_it(tmp_path, monkeypa
 
 
 def test_only_examples_that_touch_a_sealed_task_are_held_back(tmp_path, monkeypatch):
-    from opentrain.core.tools import coding
+    from opentrain.kernel.tools import coding
 
     def edit(path):
         return [{"role": "assistant", "tool_calls": [{"function": {"name": "edit_file",
@@ -230,7 +230,7 @@ def test_only_examples_that_touch_a_sealed_task_are_held_back(tmp_path, monkeypa
     (state / "traces" / "examples.jsonl").write_text("".join(json.dumps(r) + "\n" for r in rows))
     since = datetime(2026, 11, 20, tzinfo=UTC).timestamp()
     monkeypatch.setattr(coding, "sealed_footprints", lambda s: [("git:r", {"api/app.py"}, since)])
-    monkeypatch.setattr("opentrain.tasks.repo_identity", lambda p: "git:r" if p == "/r" else "git:other")
+    monkeypatch.setattr("opentrain.data.tasks.repo_identity", lambda p: "git:r" if p == "/r" else "git:other")
     keep, dropped = coding.trace_examples(state)
     # held back: t1 (an edit of a sealed task's file after its work began), t5 (the same through the shell) and
     # t6 (a shell write whose files cannot be known). Kept: other files, earlier work on that file, the same
@@ -238,7 +238,7 @@ def test_only_examples_that_touch_a_sealed_task_are_held_back(tmp_path, monkeypa
     assert len(keep) == 4 and dropped == {"edits a sealed task's files after its work began": 3}
 
 def test_public_trajectories_in_both_shapes_become_examples():
-    from opentrain.traces.public import rows_to_traces
+    from opentrain.data.traces.public import rows_to_traces
 
     tool_shape = [{"role": "system", "content": "sys"},
                   {"role": "user", "content": [{"type": "text", "text": "<uploaded_files>\n/testbed\n</uploaded_files> fix it"}]},
@@ -276,7 +276,7 @@ def test_public_trajectories_in_both_shapes_become_examples():
 
 
 def test_a_trace_started_outside_any_repo_works_in_the_repo_it_edited(tmp_path):
-    from opentrain.traces.sft import work_root
+    from opentrain.recipes.data.traces_sft import work_root
 
     repo = tmp_path / "proj"
     (repo / "src").mkdir(parents=True)
@@ -301,9 +301,9 @@ def test_harness_bookkeeping_calls_are_left_out_not_the_whole_request():
 
 
 def test_the_report_holds_counts_not_names(tmp_path, monkeypatch):
-    from opentrain import report
+    from opentrain.app import report
 
-    monkeypatch.setattr("opentrain.traces.readers.scan", lambda: [{"label": "Claude Code", "count": 3}])
+    monkeypatch.setattr("opentrain.data.traces.readers.scan", lambda: [{"label": "Claude Code", "count": 3}])
     d = state_dir(tmp_path) / "traces"
     d.mkdir(parents=True)
     (d / "index.jsonl").write_text(json.dumps({"agent": "claude-code", "repo": "/work/acme-secret-repo", "edits": 2,
@@ -316,7 +316,7 @@ def test_the_report_holds_counts_not_names(tmp_path, monkeypatch):
 
 
 def test_a_card_lines_up_in_unicode_and_in_ascii():
-    from opentrain.card import Row, Section, render
+    from opentrain.app.card import Row, Section, render
 
     for fancy in (True, False):
         out = render("t", ["sub"], [Section("a", [Row("x", "1", 0.5), Row("y", "2")]), Section("b", [Row("z", "3")])],
@@ -337,7 +337,7 @@ def test_one_shot_runs_are_not_work_and_shell_edits_are():
 
 
 def test_a_request_ends_well_only_without_pushback_stops_or_a_failing_final_check():
-    from opentrain.traces.signals import outcomes
+    from opentrain.data.traces.signals import outcomes
 
     fail = ToolUse(id="f", name="Bash", kind="shell", args={"command": "pytest -q"}, output="1 failed", exit_code=1)
     ok = ToolUse(id="o", name="Bash", kind="shell", args={"command": "pytest -q"}, output="ok", exit_code=0)
@@ -354,7 +354,7 @@ def test_a_request_ends_well_only_without_pushback_stops_or_a_failing_final_chec
 def test_a_judged_task_fails_an_empty_change_and_asks_the_judge_otherwise(tmp_path, monkeypatch):
     from types import SimpleNamespace
 
-    from opentrain import judge
+    from opentrain.evals import judge
 
     repo = tmp_path / "r"
     repo.mkdir()
@@ -366,9 +366,9 @@ def test_a_judged_task_fails_an_empty_change_and_asks_the_judge_otherwise(tmp_pa
     _git(repo, "commit", "-qm", "start")
     base = subprocess.run(["git", "-C", str(repo), "rev-parse", "HEAD"], capture_output=True, text=True).stdout.strip()
     task = SimpleNamespace(base_commit=base, instruction="make x two", meta={}, test_command=judge.JUDGE)
-    monkeypatch.setattr("opentrain.workspace.reference_patch", lambda t: "-x = 1\n+x = 2\n")
+    monkeypatch.setattr("opentrain.data.workspace.reference_patch", lambda t: "-x = 1\n+x = 2\n")
     seen = []
-    monkeypatch.setattr("opentrain.core.complete.complete",
+    monkeypatch.setattr("opentrain.kernel.complete.complete",
                         lambda model, msgs, **k: seen.append(msgs) or SimpleNamespace(text="PASS: sets x to two"))
     assert not judge.verdict(task, repo).passed and not seen  # nothing changed: no judge needed
     (repo / "a.py").write_text("x = 2\n")
@@ -383,8 +383,8 @@ def test_a_session_a_sealed_task_came_from_is_hidden_from_the_trace_tools(tmp_pa
 
     import pytest
 
-    from opentrain.core.tool import ToolError
-    from opentrain.core.tools import coding
+    from opentrain.kernel.tool import ToolError
+    from opentrain.kernel.tools import coding
 
     state = tmp_path / ".opentrain"
     (state / "traces").mkdir(parents=True)

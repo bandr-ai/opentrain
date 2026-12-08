@@ -7,9 +7,9 @@ from pathlib import Path
 
 import pytest
 
-from opentrain.core import plan
-from opentrain.core.providers.scripted import ScriptedProvider
-from opentrain.progress import event
+from opentrain.kernel import plan
+from opentrain.kernel.engines.scripted import ScriptedProvider
+from opentrain.kernel.progress import event
 
 
 @pytest.mark.skipif(not os.environ.get("OT_BROWSER_TESTS"), reason="opt-in browser integration")

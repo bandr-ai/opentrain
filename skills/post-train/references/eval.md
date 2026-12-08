@@ -1,7 +1,7 @@
 # Eval: what a sealed score can and cannot say
 
 Read from skill train/post-train before claiming a gain, a loss or a tie. The statistics are the ones
-`run_doctor` computes (src/opentrain/doctor.py: `wilson`, `diff_ci`, `tasks_needed`), so what you
+`eval doctor` computes (src/opentrain/recipes/doctor.py: `wilson`, `diff_ci`, `tasks_needed`), so what you
 say matches what it finds.
 
 ## Sealed split rules
@@ -10,14 +10,14 @@ say matches what it finds.
   random: the model is scored on work later than anything it trained on.
 - Once sealed, always sealed. Only the evaluator reads sealed tasks; you see ids and pass/fail. Never
   open one, paraphrase one, or put one's content or a model's answer to it in data or a page.
-- Sealed = real work only: tasks mined from sessions and commits. Generated tasks (`tasks_generate`)
+- Sealed = real work only: tasks mined from sessions and commits. Generated tasks (`tasks generate`)
   and judged tasks (no tests) are training only.
 - Decontamination: trace examples from on or after the sealed cutoff, or from a sealed task's session,
-  are left out by `data_build`; the decontaminate filter drops near-copies. A surprising win checks
+  are left out by `run build`; the decontaminate filter drops near-copies. A surprising win checks
   this first.
 - Score base and trained the same way: same tasks, same `where` (pi in each task's container), same
   token and step caps, thinking off on both. A difference in setting is a difference in score.
-- Environments drift: `tasks_lint` (local) or `tasks_prove` (containers) before trusting an eval that
+- Environments drift: `tasks lint` (local) or `tasks prove` (containers) before trusting an eval that
   follows a long gap or a dependency change.
 
 ## How wide is a pass rate? (Wilson 95% interval)
@@ -76,15 +76,15 @@ flips between two scorings of the same version is noise.
 
 ## Regressions: understand before the next run
 
-1. `eval_comparison` (before = base) lists fixed and regressed ids; `run_doctor` reports them with an
+1. `eval compare` (before = base) lists fixed and regressed ids; `eval doctor` reports them with an
    interval (finding: regressed).
 2. You cannot read a regressed sealed task. Look instead at training tasks from the same repo and
-   family (`tasks_list` with `family`), and at what changed in the data between runs (`record_query`;
+   family (`tasks list` with `family`), and at what changed in the data between runs (`ship history`;
    the data recipe hash in each run's manifest).
 3. Common causes: too many epochs on few tasks (fewer epochs, or a lower rate); training data that
    teaches a habit the sealed tasks punish (read training attempts on the same family); a verifier
-   whose pass-to-pass tests stopped running (`tasks_lint`).
-4. Write the suspected cause into the next run's `recipe_set`, so that run tests it.
+   whose pass-to-pass tests stopped running (`tasks lint`).
+4. Write the suspected cause into the next run's `cook set`, so that run tests it.
 
 ## Cost and speed per task
 
@@ -99,11 +99,11 @@ Narrow training can cost general behaviour: Thinking Machines saw IF-eval fall f
 training Qwen3-8B on internal documents, and on-policy distillation from the original model bring it
 back to 83% [1]. For a coding student, a cheap check is a fixed slice of a public benchmark the
 training never touched, scored before and after with the same settings (for datasets: import it with
-`heldout=1` and `dataset_eval` it). A drop there with a gain on the sealed set is a trade, and the
+`heldout=1` and `eval dataset` it). A drop there with a gain on the sealed set is a trade, and the
 person should see both numbers.
 
 ## Sources
 
 1. Lu et al., "On-Policy Distillation", Thinking Machines (2025): the personalization experiment.
 2. Wilson (1927) score interval; Newcombe (1998), "Interval estimation for the difference between
-   independent proportions", method 10. Both as implemented in src/opentrain/doctor.py.
+   independent proportions", method 10. Both as implemented in src/opentrain/recipes/doctor.py.

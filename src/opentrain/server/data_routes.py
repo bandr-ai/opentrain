@@ -11,19 +11,19 @@ from typing import Any
 
 from aiohttp import web
 
-from .app import ApiError, body_of, ok, project_of
+from opentrain.server.app import ApiError, body_of, ok, project_of
 
 routes = web.RouteTableDef()
 MAX_UPLOAD = 30 * 1024 * 1024
 
 
 def _guard(fn, *a, **kw):
-    from ..artifacts import ArtifactError
-    from ..core.complete import CompletionError
-    from ..core.tool import ToolError
-    from ..datasets import DatasetError
-    from ..graders import GraderError
-    from ..registry import RegistryError
+    from opentrain.app.artifacts import ArtifactError
+    from opentrain.data.datasets import DatasetError
+    from opentrain.evals.graders import GraderError
+    from opentrain.evals.registry import RegistryError
+    from opentrain.kernel.complete import CompletionError
+    from opentrain.kernel.tool import ToolError
 
     try:
         return fn(*a, **kw)
@@ -36,20 +36,20 @@ async def _run(fn, *a, **kw):
 
 
 def _datasets(request):
-    from ..datasets import Datasets
+    from opentrain.data.datasets import Datasets
 
     return Datasets(project_of(request).state)
 
 
 def _heldout(request) -> float:
-    from .. import trainfile
+    from opentrain.kernel import trainfile
 
     return trainfile.for_project(project_of(request).directory).heldout_fraction
 
 
 @routes.get("/api/dataset")
 async def list_datasets(request: web.Request):
-    from ..core.tools.data import summarize
+    from opentrain.kernel.tools.data import summarize
 
     p = project_of(request)
     ds = _datasets(request)
@@ -58,8 +58,8 @@ async def list_datasets(request: web.Request):
 
 @routes.get("/api/dataset/{name}")
 async def get_dataset(request: web.Request):
-    from ..core.tools.data import summarize
-    from ..evals import list_evals
+    from opentrain.evals.datasets import list_evals
+    from opentrain.kernel.tools.data import summarize
 
     p, name = project_of(request), request.match_info["name"]
     ds = _datasets(request)
@@ -78,7 +78,7 @@ async def get_dataset(request: web.Request):
 @routes.post("/api/dataset/{name}/upload")
 async def upload(request: web.Request):
     """Body: {filename, content (text), input_key?, output_key?, description?, system?}."""
-    from ..datasets import parse_bytes
+    from opentrain.data.datasets import parse_bytes
 
     b = await body_of(request)
     content = b.get("content") or ""
@@ -94,7 +94,7 @@ async def upload(request: web.Request):
 
 @routes.post("/api/dataset/{name}/hf")
 async def import_hf(request: web.Request):
-    from ..datasets import read_hf
+    from opentrain.data.datasets import read_hf
 
     b = await body_of(request)
     if not b.get("hf"):
@@ -119,7 +119,7 @@ async def add_rows(request: web.Request):
 
 @routes.patch("/api/dataset/{name}")
 async def patch_dataset(request: web.Request):
-    from ..graders import check
+    from opentrain.evals.graders import check
 
     b = await body_of(request)
     ds, name = _datasets(request), request.match_info["name"]
@@ -148,10 +148,10 @@ async def delete_dataset(request: web.Request):
 @routes.post("/api/dataset/{name}/eval")
 async def start_eval(request: web.Request):
     """Start an eval job: {model, split?, limit?}. Free with Claude Code; metered otherwise."""
-    from .. import trainfile
-    from ..budget import Ledger
-    from ..core.providers import default_model
-    from ..evals import run
+    from opentrain.evals.datasets import run
+    from opentrain.kernel import trainfile
+    from opentrain.kernel.budget import Ledger
+    from opentrain.kernel.engines import default_model
 
     b = await body_of(request)
     p, name = project_of(request), request.match_info["name"]
@@ -190,15 +190,15 @@ async def start_eval(request: web.Request):
 
 @routes.get("/api/eval")
 async def list_all_evals(request: web.Request):
-    from ..evals import list_evals
+    from opentrain.evals.datasets import list_evals
 
     return ok(list_evals(project_of(request).state, request.query.get("dataset") or None))
 
 
 @routes.get("/api/eval/{eid}")
 async def get_eval(request: web.Request):
-    from ..datasets import Datasets, prompt_text, reference_of
-    from ..evals import answers, get
+    from opentrain.data.datasets import Datasets, prompt_text, reference_of
+    from opentrain.evals.datasets import answers, get
 
     p = project_of(request)
     rec = await _run(get, p.state, request.match_info["eid"])
@@ -216,8 +216,8 @@ async def get_eval(request: web.Request):
 
 @routes.get("/api/gate")
 async def gate_preview(request: web.Request):
-    from .. import trainfile
-    from ..evals import decide
+    from opentrain.evals.datasets import decide
+    from opentrain.kernel import trainfile
 
     p = project_of(request)
     q = request.query
@@ -231,7 +231,7 @@ async def gate_preview(request: web.Request):
 @routes.post("/api/try")
 async def try_model(request: web.Request):
     """One prompt, one answer: {model, prompt, system?}."""
-    from ..core.complete import complete
+    from opentrain.kernel.complete import complete
 
     b = await body_of(request)
     if not b.get("model") or not b.get("prompt"):
@@ -245,8 +245,8 @@ async def try_model(request: web.Request):
 
 @routes.get("/api/version")
 async def versions(request: web.Request):
-    from ..registry import Registry
-    from ..serving import live_version
+    from opentrain.evals.registry import Registry
+    from opentrain.serve.serving import live_version
 
     p = project_of(request)
     reg = Registry(p.state)
@@ -258,9 +258,9 @@ async def versions(request: web.Request):
 @routes.post("/api/version/{v}/promote")
 async def promote(request: web.Request):
     """Run the dataset gate for a version: {baseline}. Only a passing version goes live."""
-    from .. import trainfile
-    from ..evals import decide
-    from ..registry import Registry
+    from opentrain.evals.datasets import decide
+    from opentrain.evals.registry import Registry
+    from opentrain.kernel import trainfile
 
     b = await body_of(request)
     p, version = project_of(request), request.match_info["v"]
@@ -285,7 +285,7 @@ async def promote(request: web.Request):
 
 @routes.get("/api/board")
 async def board_view(request: web.Request):
-    from ..board import board
+    from opentrain.app.board import board
 
     p = project_of(request)
     jobs = p.services["jobs"].list() if "jobs" in p.services else []
@@ -296,8 +296,8 @@ async def board_view(request: web.Request):
 
 @routes.get("/api/board/grid")
 async def board_grid(request: web.Request):
-    from ..board import grid
-    from ..datasets import DatasetError
+    from opentrain.app.board import grid
+    from opentrain.data.datasets import DatasetError
 
     p = project_of(request)
     name = request.query.get("dataset")
@@ -321,7 +321,7 @@ def _trace_ctx(request, session_id: str | None = None):
 @routes.get("/api/traces")
 async def traces_view(request: web.Request):
     """What the web app's traces panel shows: every agent's logs found here, what was imported, themes."""
-    from ..core.tools import coding
+    from opentrain.kernel.tools import coding
 
     ctx = _trace_ctx(request)
     scan = await _run(coding.traces_scan, ctx)
@@ -344,7 +344,7 @@ async def traces_view(request: web.Request):
 
 @routes.post("/api/traces/import")
 async def traces_import_route(request: web.Request):
-    from ..core.tools import coding
+    from opentrain.kernel.tools import coding
 
     b = await body_of(request)
     res = await _run(coding.traces_import, _trace_ctx(request, b.get("session_id")), b.get("sources"), b.get("since"))
@@ -353,7 +353,7 @@ async def traces_import_route(request: web.Request):
 
 @routes.post("/api/traces/themes")
 async def traces_themes_route(request: web.Request):
-    from ..core.tools import coding
+    from opentrain.kernel.tools import coding
 
     b = await body_of(request)
     return ok(await _run(coding.themes_choose, _trace_ctx(request), [str(n) for n in b.get("chosen") or []]))
@@ -364,14 +364,14 @@ async def traces_themes_route(request: web.Request):
 
 @routes.get("/api/artifacts")
 async def list_artifacts(request: web.Request):
-    from .. import artifacts
+    from opentrain.app import artifacts
 
     return ok(artifacts.list_all(project_of(request).state))
 
 
 @routes.get("/api/artifacts/{id}")
 async def get_artifact(request: web.Request):
-    from .. import artifacts
+    from opentrain.app import artifacts
 
     v = request.query.get("version")
     return ok(await _run(artifacts.get, project_of(request).state, request.match_info["id"],
@@ -380,7 +380,7 @@ async def get_artifact(request: web.Request):
 
 @routes.get("/api/artifacts/{id}/html")
 async def artifact_html(request: web.Request):
-    from .. import artifacts
+    from opentrain.app import artifacts
 
     q = request.query
     version = int(q["version"]) if q.get("version", "").isdigit() else None
@@ -398,7 +398,7 @@ async def artifact_html(request: web.Request):
 
 @routes.post("/api/artifacts/{id}/decide")
 async def decide_artifact(request: web.Request):
-    from .. import artifacts
+    from opentrain.app import artifacts
 
     b = await body_of(request)
     p = project_of(request)
@@ -407,7 +407,7 @@ async def decide_artifact(request: web.Request):
     ap = artifacts.approval(a)
     props = p.services.get("proposals")
     if ap and a.get("session_id") and props is not None:  # the go-ahead on a plan: the whole run is approved
-        from ..core.proposals import PLAN_GRANT_SECONDS
+        from opentrain.kernel.proposals import PLAN_GRANT_SECONDS
 
         props.grant(a["session_id"], ap["needs"], ap["cost_usd"], source=a["id"], seconds=PLAN_GRANT_SECONDS)
     return ok(a)
@@ -415,7 +415,7 @@ async def decide_artifact(request: web.Request):
 
 @routes.post("/api/artifacts/data-card")
 async def make_data_card(request: web.Request):
-    from .. import artifacts
+    from opentrain.app import artifacts
 
     return ok(await _run(artifacts.data_card, project_of(request).state))
 
@@ -423,7 +423,7 @@ async def make_data_card(request: web.Request):
 @routes.get("/api/traces/examples")
 async def trace_examples_route(request: web.Request):
     """Every imported trace example with its quality score and evidence, and whether it trains (the Data tab)."""
-    from .. import views
+    from opentrain.app import views
 
     ms = request.query.get("min_score")
     try:
@@ -435,7 +435,7 @@ async def trace_examples_route(request: web.Request):
 
 @routes.get("/api/traces/examples/{key}")
 async def trace_example_route(request: web.Request):
-    from .. import views
+    from opentrain.app import views
 
     try:
         return ok(await asyncio.to_thread(views.trace_example, project_of(request), request.match_info["key"]))
@@ -449,8 +449,8 @@ async def trace_example_route(request: web.Request):
 async def trace_override_route(request: web.Request):
     """The person's choice for one trace example: "in" (train on it whatever its score), "out", or null (go by
     the score). An example tied to a sealed task cannot be brought in."""
-    from .. import views
-    from ..traces.quality import set_override
+    from opentrain.app import views
+    from opentrain.data.traces.quality import set_override
 
     p = project_of(request)
     b = await body_of(request)

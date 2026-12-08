@@ -10,8 +10,8 @@ from pathlib import Path
 
 import pytest
 
-from opentrain import synth
-from opentrain.tasks import HeldoutStore, Store, read_task, split_store
+from opentrain.data import synth
+from opentrain.data.tasks import HeldoutStore, Store, read_task, split_store
 
 SRC = '''def clamp(x, lo, hi):
     """Keep x between lo and hi."""
@@ -79,7 +79,7 @@ def test_only_functions_a_test_names_are_candidates(tmp_path):
 @pytest.mark.skipif(subprocess.run([sys.executable, "-m", "pytest", "--version"], capture_output=True).returncode,
                     reason="pytest not importable")
 def test_generated_tasks_are_caught_by_the_tests_and_never_sealed(tmp_path, monkeypatch):
-    monkeypatch.setattr("opentrain.synth.test_command", lambda project, tests: f"{sys.executable} -m pytest -q "
+    monkeypatch.setattr("opentrain.data.synth.test_command", lambda project, tests: f"{sys.executable} -m pytest -q "
                         + " ".join(tests))
     r = _repo(tmp_path)
     state = tmp_path / "state" / ".opentrain"
@@ -100,7 +100,7 @@ def test_generated_tasks_are_caught_by_the_tests_and_never_sealed(tmp_path, monk
                     reason="pytest not importable")
 def test_generate_reports_live_counts_and_says_what_it_is_doing(tmp_path, monkeypatch):
     # the UI shows kept / tried / dropped while the job runs, and a line before the first bug lands
-    monkeypatch.setattr("opentrain.synth.test_command", lambda project, tests: f"{sys.executable} -m pytest -q "
+    monkeypatch.setattr("opentrain.data.synth.test_command", lambda project, tests: f"{sys.executable} -m pytest -q "
                         + " ".join(tests))
     r = _repo(tmp_path)
     seen: list[dict] = []

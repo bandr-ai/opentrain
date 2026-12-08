@@ -4,10 +4,10 @@ import json
 
 import pytest
 
-from opentrain.backends import get_backend
-from opentrain.backends import modal_backend as mb
-from opentrain.dataset_recipes import recipe, task_kind
-from opentrain.plugs import TrainSpec
+from opentrain.kernel.plugs import TrainSpec
+from opentrain.recipes.backends import get_backend
+from opentrain.recipes.backends import modal_backend as mb
+from opentrain.recipes.defaults import recipe, task_kind
 
 
 def test_sizes_pick_gpus():

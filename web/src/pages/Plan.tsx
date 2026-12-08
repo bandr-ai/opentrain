@@ -109,7 +109,8 @@ export function PlanView({ sid }: { sid: string }) {
           <h2 className="plan-title">{headline}</h2>
           <span className="plan-nums">{pending
             ? <>{money(totals.keepUsd)}{minutes > 0 && <> · {hours(minutes)}</>}</>
-            : <>{done}/{groups.length} · {money(spent || plan.spent_usd)} of {money(plan.estimate_usd)}</>}</span>
+            : <>{done}/{groups.length} · {money(spent || plan.spent_usd)} of {money(plan.estimate_usd)}
+              {plan.approved_by === "autonomous" && <span className="plan-auto" title="Autonomous mode was on: OpenTrain approved this plan itself"> · approved automatically</span>}</>}</span>
         </div>
         <Brief plan={plan} rest={restGoal.join(" ")} pending={pending} />
       </header>
