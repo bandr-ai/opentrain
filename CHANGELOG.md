@@ -6,6 +6,25 @@ says so here.
 
 ## [Unreleased]
 
+### The built-in path stops being a trap
+- **A dead model server ends the eval at once.** A server whose engine crashed while starting made every
+  request wait out its own 25-minute cold start, four rows at a time (4 of 95 rows in 35 minutes on
+  2026-12-08). vLLM's engine crashes now count as a startup crash, the first failure to start stops the
+  eval with the server's last lines, and other requests to that server fail at once for ten minutes.
+- **The agent works through the verbs, not OpenTrain's source.** Both open-weight engines on the bench
+  spent about half their shell and read calls reading OpenTrain's code (9.4M tokens in one run). `shell`,
+  `read`, `grep` and `glob` refuse OpenTrain's package, docs and tests (not its skills, and not when the
+  project is OpenTrain itself) and say where the help is.
+- **No watching a running job.** Checking a job that is still running gets one reminder at the third check
+  and ends the turn at the sixth; the job wakes the agent when it ends.
+- **A finished training run says where its weights are**: version, trainer, checkpoint, and how to score,
+  ship or export it.
+- **Modal servers are remembered per account and environment**, so a run can no longer reach a server in
+  another environment or account. Servers deployed before this are deployed again on first use.
+- **Bench bugs.** `data card` works for a dataset (it failed with "no traces imported yet" in every API-engine
+  run); a dataset of dates gets an `exact` grader suggested, not `number`; `inference.max_tokens` out of range
+  is refused instead of silently changed (16 was stored as 64).
+
 ### Fourteen post-training verbs instead of 91 tools
 - **One fixed tool list.** The agent sees 24 tools from its first turn: the harness tools and 14 verbs
   (`status`, `research`, `data`, `traces`, `tasks`, `cook`, `run`, `jobs`, `eval`, `ship`, `gpus`, `ask`,

@@ -340,14 +340,67 @@ MOMENTS = {"pushback": "pushback, to review", "interrupted": "stopped by you", "
            "churn": "same file, again", "tool_errors": "tool errors"}
 
 
-def data_card(state: Path, *, id: str | None = None, session_id: str | None = None) -> dict[str, Any]:
-    """What the model will learn from: the imported traces, how each request ended, what is trained."""
+def dataset_card(state: Path, name: str, *, session_id: str | None = None) -> dict[str, Any]:
+    """What the model will learn from when the data is a dataset: rows to train on and kept back, references,
+    how answers are graded, how long prompts and answers are, and one example (a training row: held-out rows
+    stay sealed)."""
+    import statistics
+
+    from opentrain.data.datasets import DatasetError, Datasets, prompt_text, reference_of
+
+    ds = Datasets(state)
+    try:
+        meta, rows, held = ds.meta(name), ds.rows(name), ds.heldout_rows(name)
+    except DatasetError as exc:
+        raise ArtifactError(str(exc)) from None
+    if not rows and not held:
+        raise ArtifactError(f"{name} has no rows yet: data import or data add first")
+    labelled = sum(1 for r in rows if reference_of(r))
+    plen = [len(prompt_text(r)) for r in rows] or [0]
+    rlen = [len(reference_of(r) or "") for r in rows if reference_of(r)] or [0]
+    grader = meta.get("grader")
+    blocks: list[dict[str, Any]] = [
+        {"type": "stats", "items": [
+            {"label": "rows to train on", "value": len(rows), "note": f"{labelled} with a reference answer"},
+            {"label": "rows kept back", "value": len(held), "note": "sealed: only the evaluator reads them"},
+            {"label": "graded by", "value": (grader or {}).get("type", "not set"),
+             "tone": "good" if grader else "warn", "note": "" if grader else "set one with data edit grader="},
+            {"label": "prompt length", "value": f"{int(statistics.median(plen))} chars",
+             "note": f"longest {max(plen)}; reference median {int(statistics.median(rlen))} chars"}]},
+    ]
+    if rows:
+        ex = rows[0]
+        blocks.append({"type": "samples", "title": "One training row",
+                       "items": [{"left_label": "prompt", "left": prompt_text(ex)[:1200],
+                                   "right_label": "reference", "right": (reference_of(ex) or "(no reference)")[:1200]}]})
+    if held and len(held) < 50:
+        blocks.append({"type": "callout", "tone": "warn", "title": f"{len(held)} held-out rows is few",
+                       "text": "A row or two either way is noise at this size: add evaluation rows before claiming a win."})
+    return save(state, kind="data_card", id=None if session_id else f"data-card-{name}", source="opentrain",
+                title=f"{name}: {len(rows)} rows to learn from",
+                summary=f"{len(rows)} training rows ({labelled} labelled), {len(held)} held out; graded by "
+                        f"{(grader or {}).get('type', 'nothing yet')}.",
+                blocks=blocks, session_id=session_id, tab="data" if session_id else None)
+
+
+def data_card(state: Path, *, id: str | None = None, session_id: str | None = None,
+              dataset: str | None = None) -> dict[str, Any]:
+    """What the model will learn from: a dataset's rows (``dataset``), or the imported traces, how each request
+    ended, what is trained."""
     from collections import Counter
 
+    if dataset:
+        return dataset_card(state, dataset, session_id=session_id)
     d = state / "traces"
     index, examples, moments = _jsonl(d / "index.jsonl"), _jsonl(d / "examples.jsonl"), _jsonl(d / "moments.jsonl")
     if not index:
-        raise ArtifactError("no traces imported yet: run traces_import (or `opentrain traces --import`) first")
+        from opentrain.data.datasets import Datasets
+
+        names = Datasets(state).names()
+        if len(names) == 1:  # the data is a dataset, not traces: its card
+            return dataset_card(state, names[0], session_id=session_id)
+        raise ArtifactError("no traces imported, so name the dataset: data card dataset=<name>"
+                            + (f" (one of {', '.join(names)})" if names else ""))
     coding = [r for r in index if r.get("edits")]
     ends = [(e.get("meta") or {}).get("outcome") or {} for e in examples]
     well = sum(1 for o in ends if o.get("ended_well", True))
