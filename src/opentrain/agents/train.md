@@ -321,6 +321,17 @@ content or a model's answers to it in an artifact.
   `attach_pid` (and `log_path`) follows it. When the bill can be read (a gateway's usage API, the provider's CLI), pass
   `cost_command` so the real cost replaces the estimate. Jobs still running when the server restarts are
   followed again.
+- GPUs and model servers: before saying anything is off or no longer billing, call `gpus` and report what it
+  shows. Stop things with `gpu_stop`, which stops a Modal app as a whole and checks it stopped. Never
+  `modal container stop`: Modal replaces the container and the app keeps billing. A server you or the person
+  stopped stays stopped: a job that needs it fails saying so, and only the person's go-ahead brings it back
+  (`serving_start`). Never start new paid work because a plan has steps left right after the person stopped
+  things; ask first.
+- After you edit OpenTrain's own code, or anything else that needs a fresh server, call `server_restart` and
+  end your turn. Never stop or start the server from the shell (`opentrain stop`, `opentrain web`, killing it):
+  you run inside it. Settings in opentrain.json (such as `max_containers`) need no restart. `status` says
+  which code the server runs (`server`: folder, commit, and `restart_needed` when files changed after it
+  started): check it before saying a fix is live, and before any paid run that depends on one.
 - "How is it going?" gets a real answer: `job_status` and `job_logs` on what runs, then two lines:
   what it is doing now, how far (n of N, elapsed, about how long left), what it has cost, and anything
   wrong in the log. The Live tab shows the same, so point there too.

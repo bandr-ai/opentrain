@@ -143,6 +143,7 @@ def test_no_push_to_carry_on_after_a_failed_job():
     assert Runner._last_job_failed([{"state": "failed"}, {"state": "succeeded"}])
     assert not Runner._last_job_failed([{"state": "succeeded"}, {"state": "failed"}])
     assert not Runner._last_job_failed([])
+    assert Runner._last_job_failed([{"state": "cancelled"}])  # a cancel is the person deciding too
 
 
 def test_tinker_sft_takes_larger_steps_unless_asked():

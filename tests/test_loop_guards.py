@@ -91,6 +91,23 @@ def test_a_text_reply_with_an_approved_plan_left_gets_at_most_two_reminders(live
     assert len(ScriptedProvider.named("n1").requests) == 3
 
 
+def test_no_reminder_when_the_reply_asks_the_person(live):
+    """Dec 8: the agent asked "OK to use 8-minute timeouts?", a reminder came 7 s later, and it started a paid
+    36-task run without the answer."""
+    from opentrain.core.plan import approve, set_plan
+
+    c = live.client(live.proj)
+    p, _ = _tools(live, live.proj)
+    ScriptedProvider.register("n3", [["Shorter timeouts would fit the budget.\n\nShould I switch to 8 minutes?"],
+                                     ["unused"]])
+    s = c.post("/api/session", {"model": "scripted/n3"})
+    set_plan(p, s["id"], "sft", [{"kind": "train", "label": "SFT", "estimate_usd": 1}])
+    approve(p, s["id"])
+    _run(c, s["id"], "go")
+    assert not [m for m in c.get(f"/api/session/{s['id']}/message") if m["role"] == "synthetic"]
+    assert len(ScriptedProvider.named("n3").requests) == 1
+
+
 def test_no_reminder_without_an_approved_plan(live):
     c = live.client(live.proj)
     _tools(live, live.proj)
