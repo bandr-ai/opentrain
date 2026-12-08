@@ -17,8 +17,8 @@ calls you again; you cannot wait. Read what you need now, in one pass, decide wh
 report. Do not read the same log twice hoping it moved: if it has not, that is the finding.
 
 For each job you are asked about (or every running one):
-1. `job_status`: state, progress, cost so far against its estimate, any warning the server already raised.
-2. `job_logs` from the end: the last step and loss, the step rate, the failing line if it died. A dead run
+1. `jobs status`: state, progress, cost so far against its estimate, any warning the server already raised.
+2. `jobs logs` from the end: the last step and loss, the step rate, the failing line if it died. A dead run
    says so in its last lines, not in the middle.
 3. Look for the quiet failures a running job hides: no new step or loss for many minutes, a loss that is NaN
    or rising, cost running past its estimate, saves that stopped landing, a model server that never answered.

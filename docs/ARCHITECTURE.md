@@ -76,30 +76,41 @@ opentrain/
   evals/     the only reader of sealed rows: attempts (OpenTrain's own loop, the person's CLI), graders and
              judges, scoring with intervals, the gate and the version registry; harness/ (evals of OpenTrain)
   serve/     serving versions, what runs on which GPU
-  ot/        the post-training tools, one file per verb (below)
+  ot/        the verbs the agent calls (the table in __init__.py) and `ot <verb>` for its shell (cli.py)
   server/, web/  the app (unchanged)
 ```
 
 ## The tools the agent sees
 
-One fixed set for every chat, engine and turn (no tool packs: a tool list that changes mid-chat breaks the
-prompt cache and hides tools a playbook names). Two kinds:
+One fixed set for every chat, engine and turn: 24 tools, about 8k tokens (it was 91 tools and 14.5k, with
+tool packs that changed the list when a skill loaded, broke the prompt cache and hid tools a playbook
+named). Two kinds:
 
-- **Harness tools:** `shell`, `read`, `write`, `edit`, `web` (search and fetch), `ask` (a question, an
-  approval, a key), `plan`, `artifact`, `subagent`.
-- **OpenTrain tools: post-training verbs, nothing generic.** `status` (where the run stands), `research`
-  (papers and practice for a recipe or an error), `find_data` (the best public datasets and agent traces
-  for a use case), `data` (the project's rows, graders, triage), `traces` (the person's agent logs and
-  what went wrong), `tasks` (verified coding rows from sessions and commits), `cook` (choose and write the
-  data and training recipe: tested defaults, the price of each rung, the research behind it), `run` (run a
-  recipe step or the agent's own script as a job), `jobs`, `eval` (score on sealed rows, compare, try a
-  prompt), `ship` (the gate, versions, export, serving), `gpus`.
+- **Harness tools:** `shell`, `read`, `write`, `edit`, `glob`, `grep`, `webfetch`, `todo`, `skill`, `subagent`,
+  and three that talk to the person or beside the chat: `ask` (`question`, `approve` with a price, `key`),
+  `plan`, `artifact`.
+- **OpenTrain verbs: post-training, nothing generic.** `status` (where things stand, the chat's goal),
+  `research` (papers, model and dataset cards and the web, for a recipe or an error), `data` (find the best
+  public datasets on Hugging Face and Kaggle, import, shape, grade, label, the data card), `traces` (the
+  person's agent logs and what went wrong), `tasks` (verified coding tasks), `cook` (the data and training
+  recipes with their price), `run` (a recipe step or the agent's own script as a job), `jobs`, `eval` (score
+  on sealed rows, compare, try a prompt, why a run went as it did), `ship` (the gate, versions, export),
+  `gpus`.
 
-Each verb is defined once and served three ways: as the engine's tool, over MCP (`opentrain mcp`), and as
-`ot <verb>` for the agent's shell. Its help carries examples; its errors say how to fix the call.
+A verb is a table row in `ot/__init__.py`: each action is one of OpenTrain's typed operations
+(`kernel/tools/*`), which keeps its own arguments, validation, permission check and budget. The loop records
+a call under the operation it ran (the app, the plan and the guards read the same records as before) and
+keeps the verb call in the model's history. An agent sees only the actions its permissions allow (the
+research subagent's `research` has no `recipes`). Everything the model reads (tool results, skills, agent
+prompts, job wake-ups) names operations as verbs (`ot.speak`), so there is one vocabulary.
 
-The system prompt is a map, not a manual (a few thousand tokens): who the agent is, the loop above, the
-hard rules, how to ask and how to finish, and the skill index. Everything else is in skills.
+Each verb is served three ways from the same table: the engine's tool, over MCP (`opentrain mcp`, where
+Claude Code sees 15 tools, not 76), and `ot <verb> [action] key=value` for an agent's shell (`ot help`,
+`ot help <verb>`; exit 1 when the call refused or failed).
+
+The system prompt should be a map, not a manual: who the agent is, the loop above, the hard rules, how to
+ask and how to finish, and the skill index. Today it opens with that map of the tools; cutting the rest of
+its 27 KB waits for a harness eval that can show nothing it guards was lost.
 
 ## Skills
 
@@ -113,8 +124,8 @@ and a file that cannot be read is shown as broken, never skipped in silence.
 | PR | What | Status |
 |---|---|---|
 | 1 | Kernel truth (#88): honest job status (pipefail, crash at exit 0), clean logs led by the known fix, FlashInfer and hub kernels off on every GPU image, one reminder at most, a proposal's approval is its step's go-ahead, compaction by tokens on 1M windows, Claude Code cost per turn, cached tokens on API engines, skill front matter read properly and packs that match their playbooks | open |
-| 2 | The move: every module into `kernel/ data/ recipes/ evals/ serve/ app/` (62 top-level modules and 10 packages become 6 packages beside `server/` and `web/`); no behaviour change | this PR |
-| 3 | The tools: 91 tools into the fixed set above, defined once for engine, MCP and `ot`; the prompt cut to a map; skills rewritten to the verbs | |
+| 2 | The move: every module into `kernel/ data/ recipes/ evals/ serve/ app/` (62 top-level modules and 10 packages become 6 packages beside `server/` and `web/`); no behaviour change | #89 |
+| 3 | The tools: 91 tools into the fixed set above, defined once for engine, MCP and `ot`; skills and prompts in the verbs; tool packs gone | this PR |
 | 4 | One rows store for datasets and coding tasks, one scoring path, batched offline eval, the weights' location on every version | |
 | 5 | Engines: prompt caching on every API engine, a runaway guard, a per-chat engine spend cap | |
 | 6 | Live, not static: serving state and model facts asked of the provider and Hugging Face, tables only a cache | |

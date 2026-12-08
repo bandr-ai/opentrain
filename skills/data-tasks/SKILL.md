@@ -1,18 +1,17 @@
 ---
 name: data/tasks
 description: The user brings their own data (traces, Q&A, documents, tables, tickets, logs). Decide what tasks it should become (SFT traces, QA, MCQ, extraction, labels, RL tasks) and build them in checked batches.
-tools: data
 ---
 
 # data/tasks
 
 ## 1. What did they bring?
 
-Look first (`dataset_import` a slice, or read the file), then choose:
+Look first (`data import` a slice, or read the file), then choose:
 
 - **Prompts and answers already** (chat logs, traces, Q&A): import, run data/triage, train on the
   good rows as SFT traces.
-- **Prompts without answers**: distil answers from a strong teacher (`dataset_label`, proposed with
+- **Prompts without answers**: distil answers from a strong teacher (`data label`, proposed with
   its cost), or, when answers can be checked, keep them as RL prompts (train/env).
 - **Raw material** (docs, manuals, policies, tables, tickets, code): not training data yet. Turn it
   into tasks (step 2).
@@ -37,12 +36,12 @@ From what the model must do after training, not from what is easy to generate:
 | Reasoning traces | number / judge | sft, then rl | multi-step problems: a teacher writes the working |
 
 A checkable format unlocks `rl` and `rejection` and cannot be fooled by a fluent wrong answer;
-prefer it when the use case allows. Ask one `question` if two formats fit equally.
+prefer it when the use case allows. Ask one `ask question` if two formats fit equally.
 
 ## 3. Evaluation rows first
 
 Set aside part of the source (a section, a time range, some documents) and write the evaluation
-rows from it first: `dataset_add ... heldout=1` (all sealed). Then add training rows with
+rows from it first: `data add ... heldout=1` (all sealed). Then add training rows with
 `heldout=0`, so none of them is sealed by chance. Do not write training rows from the eval part. Rows you write after seeing the eval rows are
 paraphrases of them, and the overlap check cannot catch a paraphrase.
 
@@ -53,12 +52,12 @@ Repeat until the set covers the source and the task's variety (a few hundred row
 for a narrow task; open-ended tasks need fewer, better rows):
 
 1. Take the next chunk of the source.
-2. Write a batch of rows from it (`dataset_add heldout=0`; a script that emits JSONL and `dataset_import
+2. Write a batch of rows from it (`data add heldout=0`; a script that emits JSONL and `data import
    path=` for big, regular conversions). Each prompt must be answerable from what the model will
    see at run time, so put the needed context in the prompt. One right answer, varied wording and
    difficulty, no copies.
-3. Check the batch: read it back (`dataset_show`) and for a batch you are unsure of, have a strong
-   model answer exactly those rows, 20 at most (`dataset_eval model=claude-code/sonnet split=train ids=[...]`:
+3. Check the batch: read it back (`data show`) and for a batch you are unsure of, have a strong
+   model answer exactly those rows, 20 at most (`eval dataset model=claude-code/sonnet split=train ids=[...]`:
    no dollars, but it uses their Claude plan's limits; then
    `evals eval_id=...` for its answers). A failure is a reason to look at the row, not to drop it:
    drop or fix it only when the reference is wrong or the prompt is ambiguous. Hard rows that are
@@ -67,4 +66,4 @@ for a narrow task; open-ended tasks need fewer, better rows):
 
 ## 5. Hand over
 
-Report rows by format, what was dropped and why, the grader, and the plan from `dataset_recipe`.
+Report rows by format, what was dropped and why, the grader, and the plan from `cook recipe`.
