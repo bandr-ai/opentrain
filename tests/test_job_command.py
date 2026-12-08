@@ -182,3 +182,32 @@ def test_the_real_bill_replaces_the_estimate_when_it_can_be_read(live):
                         cost_command=f"cat {bill}", cost_source="litellm"))
     job = _wait(c, jid)
     assert job["state"] == "succeeded" and job["cost_usd"] == 0.42  # the biller's figure, not an estimate
+
+
+def test_a_crash_piped_through_tee_fails_its_job(live):
+    """2026-12-08: `python train.py 2>&1 | tee log` crashed, the pipe exited 0, the job said succeeded."""
+    c = live.client(live.proj)
+    jid = _job_id(_call(c, "job_command", title="piped", command="(echo working; exit 7) | tee out.log"))
+    job = _wait(c, jid)
+    assert job["state"] == "failed" and "exit code 7" in job["error"]
+
+
+def test_exit_zero_with_a_crash_at_the_end_of_the_log_fails_its_job(live):
+    c = live.client(live.proj)
+    script = ("echo step 1/2; echo 'Traceback (most recent call last):'; echo '  File \"x.py\", line 3'; "
+              "echo 'RuntimeError: Engine core initialization failed'; exit 0")
+    job = _wait(c, _job_id(_call(c, "job_command", title="swallowed", command=script)))
+    assert job["state"] == "failed" and "Engine core initialization failed" in job["error"]
+
+
+def test_job_logs_are_readable_and_lead_with_the_known_fix(live):
+    c = live.client(live.proj)
+    script = ("printf '\\033[31mred\\033[0m\\n'; echo '╭──── Traceback ────╮'; "
+              "echo '│ ❱ 1393 │ wait_for_engine_startup( │'; echo '╰───────────────────╯'; "
+              "echo 'RuntimeError: flashinfer sampling_from_probs JIT failed'; exit 1")
+    jid = _job_id(_call(c, "job_command", title="noisy", command=script))
+    assert _wait(c, jid)["state"] == "failed"
+    out = _call(c, "job_logs", job_id=jid)["output"]
+    assert "\x1b[" not in out and "╭" not in out and "╰" not in out
+    assert "wait_for_engine_startup(" in out and "red" in out
+    assert out.startswith("Crash in this log") and "VLLM_USE_FLASHINFER_SAMPLER=0" in out

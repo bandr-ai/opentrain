@@ -112,10 +112,10 @@ def test_the_main_agent_starts_small_and_a_skill_brings_its_tools():
     start = {t.name for t in reg.for_agent(Agent(), None, set())}
     assert start == set(CORE) and "tasks_mine" not in start and "dataset_import" not in start
     coding = Skills().get("goal/coding")
-    assert set(coding.tools) == {"coding", "train"}
+    assert set(coding.tools) == {"coding", "train", "data"}
     after = {t.name for t in reg.for_agent(Agent(), None, set(coding.tools))}
     assert {"tasks_mine", "tasks_generate", "sample_run", "eval_request", "data_build"} <= after
-    assert not after & PACKS["data"]  # the dataset tools wait for a data skill
+    assert "dataset_eval" in after  # the personal-eval tracks are datasets: goal/coding scores them with it
     assert len({t.name for t in reg.for_agent(Agent(), None, None)}) == len(_tools())  # no packs: everything
     for name, sk in Skills().all().items():
         assert set(sk.tools) <= set(PACKS), (name, sk.tools)
@@ -140,3 +140,35 @@ def test_sketch_style_is_shared_context_and_honors_project_override(tmp_path, mo
     assert 'Use my project sketch preference.' in artifact_style(project, agent)
     assert 'Use my project sketch preference.' in system_prompt(project, agent)
     assert artifact_style(project, SimpleNamespace(name='data')) == ''
+
+
+def test_a_loaded_skill_can_call_every_tool_it_names():
+    """A playbook that names a tool its own ``tools:`` packs never bring sends the agent to a tool it cannot see
+    (goal/coding named dataset_eval, train/post-train dataset_train, both in the data pack it did not load)."""
+    from opentrain.core.skills import Skills
+    from opentrain.core.tools import CORE, PACKS
+
+    names = {t.name for t in _tools()}
+    for sk in Skills(ROOT).all().values():
+        visible = set(CORE).union(*(PACKS.get(p, set()) for p in sk.tools))
+        named = {w for w in re.findall(r"`([a-z]+_[a-z_]+)[`( ]", sk.body) if w in names}
+        missing = sorted(named - visible)
+        assert not missing, f"{sk.name} names {missing} but its tools: line does not bring them"
+
+
+def test_skill_front_matter_reads_the_agent_skills_format(tmp_path):
+    """Folded descriptions and list-valued fields load; a file that cannot be read is reported, not dropped."""
+    from opentrain.core.skills import Skills
+
+    d = tmp_path / ".opentrain" / "skills"
+    (d / "fold-me").mkdir(parents=True)
+    (d / "fold-me" / "SKILL.md").write_text("---\nname: fold-me\ndescription: >\n  Two lines\n  folded.\n"
+                                            "tools: [data, train]\n---\nBody.\n")
+    (d / "broken").mkdir()
+    (d / "broken" / "SKILL.md").write_text("---\nname broken\n---\nBody.\n")
+    sk = Skills(tmp_path)
+    s = sk.get("fold-me")
+    assert s.description == "Two lines folded." and s.tools == ("data", "train")
+    assert any("broken" in path for path in sk.broken())
+    assert "unreadable skill" in sk.index()
+    assert sk.get("post-train").name == "train/post-train"  # a skill is found by its folder name too

@@ -74,8 +74,12 @@ class OpenAICompatProvider:
                             continue
                         if chunk.get("usage"):
                             u = chunk["usage"]
-                            usage = Usage(input=u.get("prompt_tokens", 0) or 0, output=u.get("completion_tokens", 0) or 0,
-                                          cost=u.get("cost"))
+                            # cached prompt tokens are reported inside prompt_tokens; price them as cache reads
+                            cached = int(((u.get("prompt_tokens_details") or {}).get("cached_tokens")) or
+                                         u.get("prompt_cache_hit_tokens") or 0)
+                            prompt = int(u.get("prompt_tokens", 0) or 0)
+                            usage = Usage(input=max(0, prompt - cached), output=u.get("completion_tokens", 0) or 0,
+                                          cache_read=cached, cost=u.get("cost"))
                         for ch in chunk.get("choices") or []:
                             d = ch.get("delta") or {}
                             if d.get("reasoning_content") or d.get("reasoning"):

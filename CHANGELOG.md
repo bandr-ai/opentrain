@@ -6,12 +6,36 @@ says so here.
 
 ## [Unreleased]
 
+### Jobs tell the truth, the harness stops pushing, skills load what they name
+- **A crash is a failure.** Commands run with `pipefail`, so `train.py | tee log` no longer turns a crash
+  into exit 0, and a job whose log ends in a traceback or an engine crash fails even when its process
+  exited 0. On 2026-12-08 three bench runs reported a vLLM crash as `succeeded`.
+- **Logs you can read.** Colour codes, redrawn progress bars and Rich's boxes are stripped from job logs;
+  `job_logs` leads with the crash and its known fix when the log holds one.
+- **Known crashes off at the source.** Every Modal and RunPod image sets `VLLM_USE_FLASHINFER_SAMPLER=0`,
+  `USE_HUB_KERNELS=0` and `HF_HUB_DISABLE_KERNELS=1`; both crashes are known failures with their fix for
+  custom scripts.
+- **One reminder, not six.** When the agent answers a reminder ("the plan has steps left", "autonomous mode
+  is on") in words only, it is not reminded again that turn. In autonomous mode it is still pushed on while
+  it keeps asking a question nobody will answer.
+- **One approval per step.** Approving a proposed paid step is its go-ahead: the job runs and joins the
+  plan, marked "approved through a proposal", instead of being refused because the plan page was unapproved.
+- **Engine cost and context.** Claude Code as the engine records what each turn added, not the resumed
+  session's running total (a chat was counted about 3x). API engines price cached prompt tokens as cache
+  reads. Compaction starts at 150k tokens at the latest, so a 1M-window engine no longer re-sends 100k+
+  tokens on every call.
+- **Skills.** Front matter in the Agent Skills format loads (folded descriptions, lists); a skill file that
+  cannot be read is listed as broken instead of vanishing; a skill is found by its folder name too; and
+  goal/coding, train/post-train, train/trajectory-audit and excalidraw-diagram bring the tool packs their
+  playbooks call (a test now checks every skill).
+- `docs/ARCHITECTURE.md`: the invariants, the three loops and the target layout the next refactor PRs follow.
+
 ### Autonomous mode: OpenTrain makes the calls and runs the work to the end
 - **A switch in the chat bar**, beside the model, per chat (a new chat starts the way the last one was set).
   With it on, OpenTrain approves its own plan the moment it is set, approves its proposed steps, chooses a
   page's go-ahead, allows what a permission rule would ask about, and takes its recommended answer to its
   own questions. When it stops with approved steps left, ends by asking you something, or a job fails, it
-  is told to decide and carry on (up to 6 times a turn). Turning it on mid-chat settles whatever is already
+  is told to decide and carry on (once; again only while it keeps asking, at most 6 times a turn). Turning it on mid-chat settles whatever is already
   waiting on you and sets the agent going again.
 - **What it never changes:** the Trainfile budget is still enforced by the ledger, a `deny` rule still
   denies, and every call made for you is recorded as such (the plan shows "approved automatically").

@@ -816,8 +816,19 @@ async def job_wait(ctx: ToolContext, job_id: str, timeout: int = 600) -> Any:
 
 
 def job_logs(ctx: ToolContext, job_id: str, tail: int = 80) -> ToolResult:
-    lines = _jobs(ctx).logs(job_id, max(1, min(int(tail), 1000)))
-    return ToolResult("\n".join(lines) or "(no log lines yet)", title=f"logs {job_id}")
+    """The log's tail, cleaned of terminal decoration; when the log holds a crash, the crash and its known fix
+    come first, so a short tail never hides the line that matters."""
+    from ...failures import classify, crash_in_log
+
+    jobs = _jobs(ctx)
+    lines = jobs.logs(job_id, max(1, min(int(tail), 1000)))
+    head = ""
+    whole = jobs.logs(job_id, 2000)
+    crash = crash_in_log(whole, window=len(whole) or 1)
+    if crash:
+        f = classify(whole)
+        head = f"Crash in this log: {crash}\nKnown kind: {f['kind'].replace('_', ' ')}. Fix: {f['fix']}\n\n"
+    return ToolResult(head + ("\n".join(lines) or "(no log lines yet)"), title=f"logs {job_id}")
 
 
 def _job_command(ctx: ToolContext, **kw: Any) -> ToolResult:

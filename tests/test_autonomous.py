@@ -97,7 +97,34 @@ def test_a_stop_mid_plan_or_a_question_in_text_gets_pushed_on(live):
     _run(c, s["id"], "go")
     nudges = _synthetic(c, s["id"])
     assert nudges and all("Autonomous mode is on" in n for n in nudges)
-    assert 2 <= len(nudges) <= 6  # pushed on, but capped: never an endless loop
+    # pushed on once; its answer in words ("I'll do it later") is a decision, not a pause to push past again
+    assert len(nudges) == 1
+
+
+def test_an_agent_that_keeps_asking_nobody_is_pushed_on_again_but_capped(live):
+    from opentrain.core.plan import approve, set_plan
+
+    c, s = _session(live, "a6q", [["Should I start training now?"]] * 12, **AUTO)
+    p, _ = _register(live, live.proj)
+    set_plan(p, s["id"], "sft", [STEP])
+    approve(p, s["id"])
+    _run(c, s["id"], "go")
+    assert 2 <= len(_synthetic(c, s["id"])) <= 6
+
+
+def test_a_finished_run_with_plan_steps_left_is_reminded_once_not_six_times(live):
+    """2026-12-08 (rl_ask): six "Autonomous mode is on" reminders after the final answer, each answered
+    "The work is finished." One reminder, answered in words, ends it."""
+    from opentrain.core.plan import approve, set_plan
+
+    c, s = _session(live, "a6f", [["Shipped v2; the last step is not needed."]] + [["The work is finished."]] * 8,
+                    **AUTO)
+    p, _ = _register(live, live.proj)
+    set_plan(p, s["id"], "sft", [STEP, {**STEP, "label": "RL if SFT falls short"}])
+    approve(p, s["id"])
+    _run(c, s["id"], "go")
+    assert len(_synthetic(c, s["id"])) == 1
+    assert len(ScriptedProvider.named("a6f").requests) == 2
 
 
 def test_finished_work_is_left_alone(live):

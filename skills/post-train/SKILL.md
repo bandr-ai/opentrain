@@ -1,7 +1,7 @@
 ---
 name: train/post-train
 description: The method for any post-training run, coding agents first. Own the loop, measure before training, one change per run, read every run. Which method when (SFT on good traces with a public warm start, keep-what-passes, on-policy distillation, multi-turn GRPO), roughly how many verified tasks each needs, and how to tell a real gain, a weak run and a broken one apart. Load before planning, launching or judging any training run.
-tools: train, coding
+tools: train, coding, data
 ---
 
 # train/post-train
