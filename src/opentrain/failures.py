@@ -25,6 +25,7 @@ QUIET_MINUTES = 15
 
 # Newest matching line wins; within a line, the first kind listed here does. Patterns are case-insensitive.
 SIGNS: list[tuple[str, str]] = [
+    ("server_crash", r"crashed while starting|failed during startup|Runner failed with exception"),
     ("oom", r"out of memory|OutOfMemoryError|CUBLAS_STATUS_ALLOC_FAILED|exit(?:ed)? (?:with )?code 137|"
             r"\bOOM\b|Killed.*memory|memory limit"),
     ("refused", r"BudgetExceeded|over (?:the )?budget|budget (?:is )?(?:spent|exceeded)|budget's? .*(?:spent|limit)|"
@@ -66,8 +67,14 @@ FIXES: dict[str, str] = {
             "prompts and a grader that runs in the loop for RL), rebuild with `data_build`, then a smoke run.",
     "timeout": "The run hit its time cap. Estimate its wall clock with the cold start; resume from its last save, "
                "pick a faster GPU, or ask for a longer cap. Do not cut the data or the inputs to make it fit.",
-    "cold_start": "The model server never answered in time: that is startup, not the model. Read the server's own "
-                  "log, then retry once with a longer wait or a server that is already warm.",
+    "server_crash": "The model server's own code failed while starting, before the model ran. A retry or a longer "
+                    "wait runs the same code and fails the same way. Read the traceback in the error (the server's "
+                    "last lines): it names the file and line. Fix that, or say plainly that it is a bug in "
+                    "OpenTrain's serving with that traceback.",
+    "cold_start": "The model server never answered in time. Read the server's last lines in the error before "
+                  "choosing: steady progress (downloading, loading weights, capturing graphs) means it was slow, so "
+                  "retry once with a longer wait or a warm server; an error or traceback there means it broke, and "
+                  "waiting longer will not help; no lines at all means nothing is known yet, so say that.",
     "infrastructure": "The provider or the network failed, not the run. Retry once; if it fails the same way again, "
                       "check the provider's status and say so.",
     "other": "Read the failing line in the log before changing anything.",
@@ -86,7 +93,7 @@ def classify(lines: list[str], error: str | None = None) -> dict[str, str]:
 
 
 def _fix(kind: str) -> str:
-    return FIXES[kind] + ("" if kind in ("refused", "auth") else CHEAP_FIRST)
+    return FIXES[kind] + ("" if kind in ("refused", "auth", "server_crash") else CHEAP_FIRST)
 
 
 def note(failure: dict[str, str] | None) -> str | None:
