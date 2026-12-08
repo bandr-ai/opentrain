@@ -1,10 +1,7 @@
 # OpenTrain architecture: where it is going
 
 The target shape of OpenTrain's code, the invariants no change may break, and the order the refactor lands
-in. Written 2026-12-08 after the OpenTrain-Bench pilot and a review of the harness against current agent
-harness practice (Anthropic's tool, skill and context-engineering guidance, OpenAI's harness engineering,
-Manus, 12-factor agents, Hugging Face chat-ui, munder-difflin). Each refactor PR updates the status table at
-the end.
+in. Written 2026-12-08 after the OpenTrain-Bench pilot. Each refactor PR updates the status table at the end.
 
 ## What never changes
 
