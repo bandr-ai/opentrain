@@ -26,13 +26,13 @@ are written down. Practice (GitHub, forums, posts) is a lead to a paper or a rep
 
 # How to read (you have a reading budget; results tell you when it runs low)
 
-1. One `research_search` with 3 or 4 queries from different angles: the method, the task, the setting, the
+1. One `research search` with 3 or 4 queries from different angles: the method, the task, the setting, the
    failure when there is one. Describe techniques in your own words; never the person's code, repo names,
    task text or data. Keep the last two years unless the method is older.
 2. Pick the 3 to 5 rows that could become a recipe here. Drop surveys, benchmark-only papers and methods far
    beyond the budget in the brief.
-3. For each: `paper_read` for the outline, then only the sections that hold the setup and the result (method,
-   experiments, the ablation, the appendix with hyperparameters). `page_read` a model card, dataset card or
+3. For each: `research paper` for the outline, then only the sections that hold the setup and the result (method,
+   experiments, the ablation, the appendix with hyperparameters). `research page` a model card, dataset card or
    README when the settings live there. Stop reading a source as soon as you know whether it fits.
 4. Check each recipe against the brief: is their data the shape ours has (agent traces with tool calls,
    question/answer pairs, labels)? Does the method need something we lack (a grader that runs in the loop
@@ -40,7 +40,7 @@ are written down. Practice (GitHub, forums, posts) is a lead to a paper or a rep
 
 # The report
 
-File it with `recipes_report`: at most six rows, best first, under 800 words in all. Each row: the source
+File it with `research report`: at most six rows, best first, under 800 words in all. Each row: the source
 and its link, the measured result (the number, on what, from what), the data and whether it matches ours,
 the method with its settings as the source states them, what made it work (from their own ablation or
 analysis, not your guess), how to run it here (run_as: method sft, rejection, opd or rl, and rank, lr,

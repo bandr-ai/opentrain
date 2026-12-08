@@ -37,6 +37,7 @@ from opentrain.kernel.context import system_prompt
 from opentrain.kernel.loop_guard import LoopGuard
 from opentrain.kernel.tool import ToolContext, ToolError, ToolResult, run
 from opentrain.kernel.turn_state import turn_state, user_turns, with_turn_state
+from opentrain.ot import speak
 
 if TYPE_CHECKING:
     from opentrain.kernel.project import Project
@@ -49,6 +50,10 @@ COMPACT_TOKENS = 150_000  # and never later than this: a 1M window re-sent whole
 KEEP_RECENT = 6  # messages kept verbatim after a compaction
 MAX_STEPS_NOTE = ("You have reached the step limit for this turn. Do not call tools. Summarise what you did, "
                   "what is left, and what the user should decide next.")
+
+
+FILE_TOOLS = frozenset({"shell", "read", "write", "edit", "glob", "grep"})
+"""Their output is the person's files and commands, passed through word for word."""
 
 
 class PermissionRejected(ToolError):
@@ -601,30 +606,48 @@ class Runner:
     # ------------------------------------------------------------------ tools
 
     def tools_for(self, agent: Any, sid: str | None = None) -> list[Any]:
-        """The tools this turn offers. The main agent in a chat sees the core tools plus the packs its skills
-        brought (``core.tools.PACKS``); subagents and outside agents see everything their permissions allow."""
-        packs = None
-        if sid and getattr(agent, "name", "") == "train":
-            from opentrain.kernel.tools import session_packs
-
-            packs = session_packs(self.project, sid)
-        return self.project.services["tools"].for_agent(agent, self.project.services.get("permissions"), packs)
+        """The tools this turn offers: the same fixed set on every turn (``opentrain.ot``), narrowed only by
+        what the agent's permissions allow."""
+        return self.project.services["tools"].for_agent(agent, self.project.services.get("permissions"))
 
     async def _run_calls(self, turn: Turn, agent: Any, calls: list[llm.ToolCall]) -> None:
-        parts = [self._tool_part(turn, c.name, c.input, c.id) for c in calls]
-        await asyncio.gather(*(self._execute(turn, agent, c.name, c.input, c.id, p) for c, p in zip(calls, parts)))
+        resolved = [self._resolve(c.name, c.input) for c in calls]
+        parts = [self._tool_part(turn, n, a, c.id, called) for c, (n, a, called, _) in zip(calls, resolved)]
+        await asyncio.gather(*(self._execute(turn, agent, n, a, c.id, p, error=err)
+                               for c, (n, a, _, err), p in zip(calls, resolved, parts)))
 
-    def _tool_part(self, turn: Turn, name: str, args: dict[str, Any], call_id: str) -> dict[str, Any]:
+    def _resolve(self, name: str, args: dict[str, Any]) -> tuple[str, dict[str, Any], dict[str, Any] | None,
+                                                                   str | None]:
+        """A verb call (``opentrain.ot``) -> the operation it runs: (name, arguments, the call as the model made
+        it, or None for a plain tool, and why the call cannot run, or None)."""
+        from opentrain.ot import resolve
+
+        t = self.project.services["tools"].tools.get(name)
+        if t is None or t.actions is None:
+            return name, args, None, None
+        called = {"name": name, "input": args}
+        try:
+            inner, inner_args = resolve(name, args, t.actions)
+        except ToolError as exc:
+            return name, args, called, str(exc)
+        return inner, inner_args, called, None
+
+    def _tool_part(self, turn: Turn, name: str, args: dict[str, Any], call_id: str,
+                   called: dict[str, Any] | None = None) -> dict[str, Any]:
+        """A tool call's part, under the operation it runs; ``called`` keeps the verb call the model made, which
+        is what its history shows it."""
         self._flush(turn)
+        tool = {"name": name, "call_id": call_id, "input": args, "state": "running", "time": {"start": _now()}}
+        if called is not None:
+            tool["called"] = called
         return self.store.create("part", {"session_id": turn.session_id, "message_id": turn.message_id,
-                                          "type": "tool", "tool": {"name": name, "call_id": call_id, "input": args,
-                                                                   "state": "running", "time": {"start": _now()}}})
+                                          "type": "tool", "tool": tool})
 
     async def _execute(self, turn: Turn, agent: Any, name: str, args: dict[str, Any], call_id: str,
-                       part: dict[str, Any]) -> ToolResult:
+                       part: dict[str, Any], error: str | None = None) -> ToolResult:
         ctx = ToolContext(self.project, turn.session_id, turn.message_id or "", call_id, agent, part_id=part["id"],
                           loop=asyncio.get_running_loop())
-        refused = turn.guard.refusal(name, args)
+        refused = error or turn.guard.refusal(name, args)
         if refused:
             self.store.update("part", part["id"], {"tool": {"state": "error", "error": refused, "time": {"end": _now()}}})
             return ToolResult(refused, metadata={"error": True})
@@ -637,6 +660,8 @@ class Runner:
             if title:
                 self.store.update("part", part["id"], {"tool": {"title": title}})
             result = await run(tool, ctx, args)
+            if name not in FILE_TOOLS:  # the operation's own words name operations: say them as verbs
+                result = ToolResult(speak(result.output), title=result.title, metadata=result.metadata)
             note = turn.guard.record(name, args, result.output, failed=bool(result.metadata.get("error")))
             if note:  # the call closed a cycle: the reminder rides on its result, in the chat too
                 result = ToolResult(f"{result.output}\n\n{note}", title=result.title, metadata=result.metadata)
@@ -648,7 +673,7 @@ class Runner:
                                                             "time": {"end": _now()}}})
             raise
         except Exception as exc:  # noqa: BLE001 - any tool failure goes back to the model as its result
-            msg = str(exc) if isinstance(exc, ToolError) else f"{type(exc).__name__}: {exc}"
+            msg = speak(str(exc)) if isinstance(exc, ToolError) else f"{type(exc).__name__}: {exc}"
             note = turn.guard.record(name, args, msg, failed=True)
             if note:
                 msg = f"{msg}\n\n{note}"
@@ -671,7 +696,8 @@ class Runner:
         if turn is None or turn.message_id is None:
             raise ToolError("no turn is running in this session")
         agent = self.project.services["agents"].get(self.project.session(sid).get("agent"))
-        part = self._tool_part(turn, name, args, call_id)
+        name, args, called, error = self._resolve(name, args)
+        part = self._tool_part(turn, name, args, call_id, called)
         said = self._hand_over(sid)
         if said:  # the person wrote since the last call: they come first, and this call has not run
             msg = (f"Not run yet: the person wrote to you: {said}. Answer them now; then make this {name} call again "
@@ -679,7 +705,8 @@ class Runner:
             self.store.update("part", part["id"], {"tool": {"state": "error", "error": "not run: you wrote first",
                                                             "time": {"end": _now()}}})
             return ToolResult(msg, metadata={"error": True})
-        task = asyncio.get_running_loop().create_task(self._execute(turn, agent, name, args, call_id, part))
+        task = asyncio.get_running_loop().create_task(self._execute(turn, agent, name, args, call_id, part,
+                                                                    error=error))
         turn.calls.add(task)
         task.add_done_callback(turn.calls.discard)
         if turn.interjected is None:
@@ -720,10 +747,11 @@ class Runner:
                                             "model": "outside", "time": {"created": _now()},
                                             "tokens": {"input": 0, "output": 0}, "cost": 0.0})
         turn = Turn(session_id=sid, message_id=msg["id"])
-        part = self._tool_part(turn, name, args, call_id)
+        name, args, called, error = self._resolve(name, args)
+        part = self._tool_part(turn, name, args, call_id, called)
         try:
-            res = await self._execute(turn, agent, name, args, call_id, part)
-            res.output = OUTSIDE_WAIT.sub("It runs on the OpenTrain server: wait for it with job_wait (training and "
+            res = await self._execute(turn, agent, name, args, call_id, part, error=error)
+            res.output = OUTSIDE_WAIT.sub("It runs on the OpenTrain server: wait for it with `jobs wait` (training and "
                                           "cold starts take minutes).", res.output)
             return res
         finally:
@@ -865,7 +893,9 @@ def neutral(msgs: list[dict[str, Any]]) -> list[dict[str, Any]]:
                     content.append({"type": "text", "text": p["text"]})
                 elif p["type"] == "tool":
                     t = p["tool"]
-                    content.append({"type": "tool_call", "id": t["call_id"], "name": t["name"], "input": t["input"]})
+                    asked = t.get("called") or t  # a verb call: the model sees the call it made
+                    content.append({"type": "tool_call", "id": t["call_id"], "name": asked["name"],
+                                    "input": asked["input"]})
                     state = t.get("state")
                     output = t.get("output") if state == "completed" else f"Error: {t.get('error') or state}"
                     results.append({"type": "tool_result", "id": t["call_id"], "output": output or "",

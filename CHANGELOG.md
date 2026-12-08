@@ -6,6 +6,18 @@ says so here.
 
 ## [Unreleased]
 
+### Fourteen post-training verbs instead of 91 tools
+- **One fixed tool list.** The agent sees 24 tools from its first turn: the harness tools and 14 verbs
+  (`status`, `research`, `data`, `traces`, `tasks`, `cook`, `run`, `jobs`, `eval`, `ship`, `gpus`, `ask`,
+  `plan`, `artifact`), each with an `action`. About 8k tokens instead of 14.5k. Loading a skill no longer
+  changes the list, so the prompt cache holds and a playbook never names a tool the agent cannot see. Each
+  action runs the same operation as before, with its checks and budget, and is recorded under its old
+  name, so the app and older chats read the same.
+- **Same verbs everywhere.** Claude Code over `opentrain mcp` gets the verbs too, and an agent with only a
+  shell runs `ot data search query=...`; `ot help <verb>` lists the actions and their arguments.
+- **One vocabulary.** Skills, agent prompts, tool results and job wake-ups say `cook recipe`, not
+  `dataset_recipe`. A call that mixes up actions is refused with the arguments the action takes.
+
 ### Jobs tell the truth, the harness stops pushing, skills load what they name
 - **A crash is a failure.** Commands run with `pipefail`, so `train.py | tee log` no longer turns a crash
   into exit 0, and a job whose log ends in a traceback or an engine crash fails even when its process

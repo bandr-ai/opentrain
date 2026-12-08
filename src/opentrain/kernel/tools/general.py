@@ -306,19 +306,15 @@ async def _question(ctx: ToolContext, questions: list[dict[str, Any]]) -> ToolRe
 
 def _skill(ctx: ToolContext, name: str) -> ToolResult:
     from opentrain.kernel.skills import Skills
-    from opentrain.kernel.tools import PACKS, add_packs
 
     sk = Skills(ctx.project.directory).get(name)
     note = ""
-    if sk.tools and ctx.session_id:
-        new = add_packs(ctx.project, ctx.session_id, sk.tools)
-        if new:
-            names = sorted(n for p in new for n in PACKS[p])
-            note = f"\n\nTools now available ({', '.join(new)}): {', '.join(names)}."
     refs = sorted((Path(sk.path).parent / "references").glob("*.md"))
     if refs:  # reference files beside the SKILL.md: read on demand, by these paths
         note += "\n\nReference files (read when the skill says): " + ", ".join(str(r) for r in refs) + "."
-    return ToolResult(f"# Skill {sk.name}\n(from {sk.path})\n\n{sk.body}{note}", title=sk.name)
+    from opentrain.ot import speak
+
+    return ToolResult(speak(f"# Skill {sk.name}\n(from {sk.path})\n\n{sk.body}{note}"), title=sk.name)
 
 
 async def _subagent(ctx: ToolContext, agent: str, prompt: str, description: str = "",

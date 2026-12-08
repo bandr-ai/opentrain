@@ -67,6 +67,7 @@ class Tool:
     permission: Callable[[dict[str, Any]], list[tuple[str, str]]] | None = None
     title: Callable[[dict[str, Any]], str] | None = None
     group: str = "general"  # "general" | "train" | "mcp"
+    actions: dict[str, Tool] | None = None  # a verb (``opentrain.ot``): its actions, each an internal tool
 
     def spec(self) -> dict[str, Any]:
         return {"name": self.name, "description": self.description, "schema": self.schema, "group": self.group}
@@ -213,18 +214,22 @@ class Registry:
         return self.tools[name]
 
     def for_agent(self, agent: Any, perms: Any = None, packs: set[str] | None = None) -> list[Tool]:
-        """Tools this agent may see: any whose whole action is denied to it is hidden. With ``packs`` (the main
-        agent's chat), only the core tools and the loaded packs' tools; tools from MCP servers always show."""
-        from opentrain.kernel.tools import CORE, PACKS, pack_of
+        """Tools this agent may see: the harness tools and the verbs (``opentrain.ot``), each verb showing only
+        the actions the agent may use; tools from MCP servers too. The same list on every turn: it never grows
+        with a skill, so the prompt cache holds. Internal operations are reached through their verb. ``packs``
+        is accepted and ignored (tool packs are gone)."""
+        from opentrain.ot import INTERNAL, view
 
-        visible = None
-        if packs is not None:
-            visible = set(CORE).union(*(PACKS[p] for p in packs if p in PACKS))
         out = []
         for t in self.tools.values():
+            if t.name in INTERNAL:
+                continue
+            if t.actions is not None:
+                v = view(t, agent, perms)
+                if v is not None:
+                    out.append(v)
+                continue
             if perms is not None and perms.hidden(agent, t.name):
                 continue
-            if visible is not None and t.name not in visible and pack_of(t.name) not in (None, "other"):
-                continue  # a pack's tool whose skill this chat has not loaded (custom and MCP tools always show)
             out.append(t)
         return sorted(out, key=lambda t: (t.group != "general", t.name))

@@ -10,7 +10,7 @@ evidence and click one option. Make every page for that minute.
 
 For the user's sketch style, follow `excalidraw-diagram`. The native page blocks already render
 with rough outlines and hand-drawn headings. Show an early Live overview while setup is running;
-unknown task counts or prices are not a reason to leave Live blank. Keep approval in `plan_set`.
+unknown task counts or prices are not a reason to leave Live blank. Keep approval in `plan set`.
 
 ## Where a page goes
 

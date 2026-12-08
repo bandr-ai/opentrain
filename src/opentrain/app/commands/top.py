@@ -755,8 +755,13 @@ def _reader(source: dict) -> str:
 
 def main(argv: list[str] | None = None) -> int:
     argv = list(sys.argv[1:] if argv is None else argv)
+    from opentrain.ot import cli as ot_cli
+
+    if ot_cli.wants(argv, VERBS) or (argv[:1] == ["help"] and len(argv) > 1):
+        return ot_cli.main(argv)  # a post-training verb: the agent-facing call
     if argv and argv[0] == "help":
         parser().print_help()
+        print("\n" + ot_cli.help_text(None))
         return 0
     first = argv[0] if argv else None
     if first is None or (first not in VERBS and not first.startswith("-") and Path(first).is_dir()):

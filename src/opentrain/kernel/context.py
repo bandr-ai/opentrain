@@ -131,14 +131,15 @@ def kind_note(project: Any, session_id: str | None) -> str:
 
 def system_prompt(project: Any, agent: Any, extra: list[str] | None = None, session_id: str | None = None) -> str:
     from opentrain.kernel.skills import Skills
+    from opentrain.ot import speak
 
-    parts = [agent.prompt.strip(), "# Environment\n" + environment(project)]
+    parts = [speak(agent.prompt.strip()), "# Environment\n" + environment(project)]
     index = Skills(project.directory).index()
     style = artifact_style(project, agent)
     if style:
         parts.append(style)
     if index:
-        parts.append("# Skills (load one with the skill tool before running that recipe)\n" + index)
+        parts.append("# Skills (load one with the skill tool before running that recipe)\n" + speak(index))
     for path, text in instructions(project.directory) + configured_instructions(project.directory):
         parts.append(f"# Instructions from {path}\n{text.strip()}")
     parts.append(kind_note(project, session_id))

@@ -1,7 +1,6 @@
 ---
 name: goal/efficient
 description: The same accuracy in fewer tokens. A reasoning model trained to stop over-checking and dead-ending, on prompts with checkable answers. Load it for "think less", "fewer tokens", "faster answers, same quality", "make it cheaper to run", or an efficiency run.
-tools: data, train
 ---
 
 # goal/efficient
@@ -14,12 +13,12 @@ The proof is two numbers on the same sealed rows: accuracy kept, tokens per answ
 
 | Part | What |
 | --- | --- |
-| data | prompts with checkable answers: the person's own, or a public set (`dataset_search`, `dataset_import`); a grader that reads the final answer (exact, number, contains, regex) |
-| settings | `dataset_edit` with `inference: {"thinking": true, "max_tokens": 4096}` first: every eval of this dataset (base and each version) then answers with thinking on and the same cap, matching training |
-| baseline | `dataset_eval` the base on the sealed rows: accuracy and `mean_tokens` (reasoning included) |
-| training | `dataset_train` method `rejection`, settings `{"thinking": true, "prefer": "shortest", "max_new_tokens": 4096, "samples": 8, "keep": 1, "lora_target": "attention"}`: the model's own correct answers, the shortest ones, trained back in |
+| data | prompts with checkable answers: the person's own, or a public set (`data search`, `data import`); a grader that reads the final answer (exact, number, contains, regex) |
+| settings | `data edit` with `inference: {"thinking": true, "max_tokens": 4096}` first: every eval of this dataset (base and each version) then answers with thinking on and the same cap, matching training |
+| baseline | `eval dataset` the base on the sealed rows: accuracy and `mean_tokens` (reasoning included) |
+| training | `run dataset` method `rejection`, settings `{"thinking": true, "prefer": "shortest", "max_new_tokens": 4096, "samples": 8, "keep": 1, "lora_target": "attention"}`: the model's own correct answers, the shortest ones, trained back in |
 | stronger | method `rl` with settings `{"thinking": true, "length_penalty": 0.3, "max_new_tokens": 4096, "lora_target": "attention"}`: a correct answer earns less the longer it runs |
-| proof | `dataset_eval` the new version on the same sealed rows. Report accuracy kept (with how many rows, and that one or two rows is noise at small n) and the change in `mean_tokens` |
+| proof | `eval dataset` the new version on the same sealed rows. Report accuracy kept (with how many rows, and that one or two rows is noise at small n) and the change in `mean_tokens` |
 
 ## Choices that are yours to make, not the person's
 
