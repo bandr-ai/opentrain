@@ -10,9 +10,14 @@ Only ids and numbers leave the sealed area, so the training agent can read resul
 seeing a held-out prompt or answer. The same code runs on training rows (``split="train"``) for a
 quick look at a model's outputs, which may be shown.
 
-The gate (``decide``) compares a candidate with the baseline on the same held-out rows: it must
-score higher, must not lose rows the baseline passed (unless the Trainfile allows regressions),
-needs enough rows to mean anything, and its training data must not contain held-out text.
+A row that never reached a verdict about the model (the model's server failed, the completion or the
+judge errored) is ungraded: it keeps its error, has no score, and is left out of every mean and pass
+rate, counted on its own. A cancelled eval is not saved: its rows are not a result.
+
+The gate (``decide``) compares a candidate with the baseline on the held-out rows both graded: it must
+score at least ``MIN_GAIN`` higher, must not lose rows the baseline passed (unless the Trainfile allows
+regressions), needs enough graded rows to mean anything, and its training data must not contain held-out
+text.
 """
 
 from __future__ import annotations
@@ -31,6 +36,8 @@ from opentrain.evals.graders import Grade, GraderError, grade
 from opentrain.kernel.complete import Completion, CompletionError, ServerDown, complete
 
 WORKERS = 4
+MIN_GAIN = 0.05
+"""How much higher the candidate's mean held-out score must be: the coding gate's default (``gate.decide``)."""
 
 
 def _dir(state: Path) -> Path:
@@ -70,9 +77,9 @@ def run(state: Path, directory: Path, dataset: str, target: str, *, split: str =
 
     def one(row: dict[str, Any]) -> dict[str, Any]:
         if cancelled and cancelled():
-            return {"id": row["id"], "score": 0.0, "passed": False, "error": "cancelled"}
+            return {"id": row["id"], "score": None, "passed": None, "error": "cancelled"}
         if down:
-            return {"id": row["id"], "score": 0.0, "passed": False, "error": "not run: the server is down"}
+            return {"id": row["id"], "score": None, "passed": None, "error": "not run: the server is down"}
         if budget_check:
             budget_check(spent[0])
         out: dict[str, Any] = {"id": row["id"]}
@@ -86,9 +93,9 @@ def run(state: Path, directory: Path, dataset: str, target: str, *, split: str =
             out.update(score=round(g.score, 4), passed=g.passed, reason=g.reason, cost=c.cost + g.cost)
         except ServerDown as exc:
             down.append(str(exc))
-            out.update(score=0.0, passed=False, error=str(exc)[:300])
-        except (CompletionError, GraderError) as exc:
-            out.update(score=0.0, passed=False, error=str(exc)[:300])
+            out.update(score=None, passed=None, error=str(exc)[:300])
+        except (CompletionError, GraderError) as exc:  # no verdict about the model: ungraded, never a 0
+            out.update(score=None, passed=None, error=str(exc)[:300])
         spent[0] += out.get("cost", 0.0)
         done[0] += 1
         if progress:
@@ -101,16 +108,21 @@ def run(state: Path, directory: Path, dataset: str, target: str, *, split: str =
     if down:
         raise CompletionError(f"{down[0][:600]}. The eval stopped instead of waiting on every row; read the "
                               "server's log lines above, fix the cause and run it again.")
+    if any(r.get("error") == "cancelled" for r in results):
+        from opentrain.kernel.progress import Cancelled
+
+        raise Cancelled(f"the eval of {target} on {dataset} was cancelled; a part-run is not kept as a result")
     errors = [r for r in results if r.get("error")]
     if errors and len(errors) == len(results):
         raise CompletionError(f"every row failed; first error: {errors[0]['error']}")
+    graded = [r for r in results if not r.get("error")]
     secs = [r["seconds"] for r in results if "seconds" in r]
-    summary = {"rows": len(results), "passed": sum(1 for r in results if r["passed"]),
-               "mean_score": round(statistics.fmean(r["score"] for r in results), 4),
+    summary = {"rows": len(results), "graded": len(graded), "passed": sum(1 for r in graded if r["passed"]),
+               "mean_score": round(statistics.fmean(r["score"] for r in graded), 4),
                "errors": len(errors), "median_seconds": round(statistics.median(secs), 3) if secs else None,
                "cost_usd": round(sum(r.get("cost", 0.0) for r in results), 4), "wall_seconds": round(time.time() - t0, 1)}
-    summary["pass_rate"] = round(summary["passed"] / summary["rows"], 4)
-    toks = [r["tokens"] for r in results if r.get("tokens")]
+    summary["pass_rate"] = round(summary["passed"] / summary["graded"], 4)
+    toks = [r["tokens"] for r in graded if r.get("tokens")]
     passed_toks = [r["tokens"] for r in results if r.get("tokens") and r.get("passed")]
     # what an answer costs in tokens (reasoning included): for goals like "same accuracy, fewer tokens"
     summary["mean_tokens"] = round(statistics.fmean(toks), 1) if toks else None
@@ -162,8 +174,8 @@ def list_evals(state: Path, dataset: str | None = None, target: str | None = Non
 
 
 def latest(state: Path, dataset: str, target: str) -> dict[str, Any] | None:
-    """The held-out eval that speaks for ``target``: the newest of those covering the most rows, so a
-    quick eval on a few rows never replaces a full one at the gate."""
+    """The held-out eval that speaks for ``target``: the newest of those grading the most rows, so a
+    quick eval on a few rows (or one where many rows errored) never replaces a full one at the gate."""
     try:
         grader = Datasets(state).meta(dataset).get("grader") or {"type": "judge"}
     except DatasetError:
@@ -171,10 +183,13 @@ def latest(state: Path, dataset: str, target: str) -> dict[str, Any] | None:
     recs = [get(state, e["id"]) for e in list_evals(state, dataset, target) if e["split"] == "heldout"]
     # only evals graded the way the dataset grades now: a changed grader makes older scores incomparable
     held = [r for r in recs if grader is None or _same_grader(r.get("grader"), grader)]
+    # a cancelled run (saved by older versions) is not a result
+    held = [r for r in held if not any(x.get("error") == "cancelled" for x in r["rows"])]
     if not held:
         return None
-    most = max(r["summary"]["rows"] for r in held)
-    return next(r for r in held if r["summary"]["rows"] == most)
+    n = lambda r: r["summary"].get("graded", r["summary"]["rows"])  # noqa: E731
+    most = max(n(r) for r in held)
+    return next(r for r in held if n(r) == most)
 
 
 def _same_grader(a: dict[str, Any] | None, b: dict[str, Any]) -> bool:
@@ -201,7 +216,7 @@ def contamination(state: Path, dataset: str, training_file: Path) -> list[dict[s
 
 
 def decide(state: Path, dataset: str, candidate: str, baseline: str, *, allow_regressions: bool = False,
-           min_rows: int | None = None) -> dict[str, Any]:
+           min_rows: int | None = None, min_gain: float = MIN_GAIN) -> dict[str, Any]:
     from opentrain.kernel.integrity import min_heldout
 
     need = min_rows if min_rows is not None else min_heldout()
@@ -215,17 +230,31 @@ def decide(state: Path, dataset: str, candidate: str, baseline: str, *, allow_re
                                               "current grader yet (re-evaluate it after a grader change)"]}
     c_rows = {r["id"]: r for r in cand["rows"]}
     b_rows = {r["id"]: r for r in base["rows"]}
-    common = sorted(set(c_rows) & set(b_rows))
+    both = set(c_rows) & set(b_rows)
+    # rows the baseline graded and the candidate did not (errored, or never ran): comparing the rest could
+    # select away the candidate's hardest inputs, so the gate refuses, as the coding gate does
+    lost = sorted(i for i, r in b_rows.items() if not r.get("error") and (i not in c_rows or c_rows[i].get("error")))
+    if lost:
+        return {"promote": False, "rows": 0, "candidate": candidate, "baseline": baseline,
+                "ungraded_for_candidate": lost,
+                "reasons": [f"{candidate} has no grade on {len(lost)} held-out rows {baseline} was graded on "
+                            "(errored or not run); fix what stopped them and re-evaluate it on every row"]}
+    # a row that errored only for the baseline says nothing about either model: compare the rows both graded
+    errored = sorted(i for i in both if c_rows[i].get("error") or b_rows[i].get("error"))
+    common = sorted(both - set(errored))
     if len(common) < need:
-        reasons.append(f"only {len(common)} held-out rows in common (need {need})")
+        reasons.append(f"only {len(common)} held-out rows graded for both (need {need})"
+                       + (f"; {len(errored)} more errored on one side, fix that and re-evaluate" if errored else ""))
     c_mean = statistics.fmean(c_rows[i]["score"] for i in common) if common else 0.0
     b_mean = statistics.fmean(b_rows[i]["score"] for i in common) if common else 0.0
     regressed = [i for i in common if b_rows[i]["passed"] and not c_rows[i]["passed"]]
     fixed = [i for i in common if c_rows[i]["passed"] and not b_rows[i]["passed"]]
-    if c_mean <= b_mean:
-        reasons.append(f"{candidate} scores {c_mean:.3f}, not above {baseline} at {b_mean:.3f}")
+    if c_mean - b_mean < min_gain:
+        reasons.append(f"{candidate} scores {c_mean:.3f} against {baseline} at {b_mean:.3f}: a gain under "
+                       f"{min_gain:.2f}")
     if regressed and not allow_regressions:
         reasons.append(f"{len(regressed)} rows regressed")
-    return {"promote": not reasons, "reasons": reasons, "rows": len(common), "candidate": candidate,
+    return {"promote": not reasons, "reasons": reasons, "rows": len(common), "errored": len(errored),
+            "candidate": candidate,
             "baseline": baseline, "candidate_score": round(c_mean, 4), "baseline_score": round(b_mean, 4),
             "fixed": fixed, "regressed": regressed, "candidate_eval": cand["id"], "baseline_eval": base["id"]}

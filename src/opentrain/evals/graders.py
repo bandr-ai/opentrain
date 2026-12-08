@@ -3,7 +3,8 @@
 A dataset names its grader in ``meta.json``::
 
     {"type": "exact"}                          same text as the reference (case and spacing ignored)
-    {"type": "contains"}                       the reference appears in the answer
+    {"type": "contains"}                       the reference appears in the answer (a reference of 3
+                                               characters or fewer must stand alone, not inside a word)
     {"type": "regex", "pattern": "..."}        the answer matches the pattern (or the reference, if none);
                                                with a group named answer, (?P<answer>...), what it
                                                captures must equal the reference (or what it captures
@@ -14,6 +15,7 @@ A dataset names its grader in ``meta.json``::
      "model": "claude-code/haiku"}             0-10, scaled to [0, 1]
     {"type": "command", "command": "..."}      a script: JSON {prompt, answer, reference} on stdin;
                                                exit 0 passes, or it prints a score on its last line
+                                               (counted only when it exits 0)
     {"type": "python", "path": "reward.py"}    your environment's reward: a file in the project with
                                                ``def reward(prompt, answer, reference)`` returning a
                                                0-1 score (or a bool, or ``(score, reason)``). Unlike a
@@ -124,7 +126,14 @@ def grade(spec: dict[str, Any], prompt: str, answer: str, reference: str | None,
         s = float(_norm(answer) == _norm(reference or ""))
         return Grade(s, s >= thr, "" if s else "differs from the reference")
     if kind == "contains":
-        s = float(_norm(reference or "") in _norm(answer))
+        ref = _norm(reference or "")
+        if not ref:
+            raise GraderError("the contains grader needs a non-empty reference; this row's is blank")
+        if len(ref) <= 3:  # a short reference ("B", "42") must stand on its own, not sit inside a word or number
+            alone = rf"(?<![^\W_])(?<!\d[.,]){re.escape(ref)}(?![^\W_])(?![.,]\d)"  # "4" is not in "4.5"
+            s = float(re.search(alone, _norm(answer)) is not None)
+        else:
+            s = float(ref in _norm(answer))
         return Grade(s, s >= thr, "" if s else "reference not found in the answer")
     if kind == "regex":
         flags = re.S | (re.I if spec.get("ignore_case", True) else 0)
@@ -195,7 +204,7 @@ def _command(spec, prompt, answer, reference, thr, directory) -> Grade:
         return Grade(0.0, False, "grader timed out")
     last = (p.stdout.strip().splitlines() or [""])[-1]
     try:
-        s = max(0.0, min(1.0, float(last)))
+        s = max(0.0, min(1.0, float(last))) if p.returncode == 0 else 0.0  # a script that failed gives no credit
     except ValueError:
         s = 1.0 if p.returncode == 0 else 0.0
     return Grade(s, s >= thr, (p.stderr.strip() or last)[-200:] if s < thr else "")

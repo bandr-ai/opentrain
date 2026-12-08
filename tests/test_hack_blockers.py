@@ -82,3 +82,55 @@ def test_an_attempt_the_endpoint_refused_is_ungraded_not_a_fail(monkeypatch):
     ok = Attempt(task_id="t1", model="base", passed=False, seconds=1.0, end_reason="finished")
     rep = filter_tasks([att, ok])
     assert rep.rates["t1"] == (0, 1)  # the refused attempt does not count as a 0
+
+
+class _Box:
+    def __init__(self, path=Path(".")):
+        self.path = path
+
+    def __enter__(self):
+        return self.path
+
+    def __exit__(self, *a):
+        return False
+
+
+def test_an_attempt_the_judge_could_not_grade_is_ungraded_not_a_fail(monkeypatch):
+    from opentrain.data.workspace import Verdict
+    from opentrain.evals import sample
+    from opentrain.evals.judge import JUDGE
+
+    class Runner:
+        name = "base"
+
+        def attempt(self, instruction, ws, *, task_id, timeout):
+            return Attempt(task_id=task_id, model="base", passed=None, seconds=1.0, end_reason="finished")
+
+    class Task:
+        task_id, instruction, test_command = "t1", "fix it", JUDGE
+
+    monkeypatch.setattr(sample, "fresh_checkout", lambda task: _Box())
+    monkeypatch.setattr(sample.ws_mod, "run_tests",
+                        lambda *a, **k: Verdict(False, 127, 0.1, "judge unavailable: not signed in"))
+    att = sample.attempt_task(Task(), Runner())
+    assert att.passed is None and att.end_reason == "environment" and not att.graded
+    assert "judge unavailable" in att.error
+
+
+def test_a_check_that_hangs_fails_the_judged_task_instead_of_crashing(tmp_path):
+    from types import SimpleNamespace
+
+    from opentrain.evals import judge
+
+    task = SimpleNamespace(meta={"checks": ["sleep 5"]}, base_commit=None, instruction="x")
+    v = judge.verdict(task, tmp_path, timeout=0.2)
+    assert not v.passed and v.timed_out and "timed out" in v.output
+
+
+def test_a_pass_with_no_transcript_is_never_the_shortest():
+    from opentrain.evals.sample import shortest
+
+    empty = Attempt(task_id="t1", model="m", passed=True, seconds=1.0, end_reason="finished")
+    real = Attempt(task_id="t1", model="m", passed=True, seconds=9.0, end_reason="finished",
+                   messages=[{"role": "user", "content": "fix"}, {"role": "assistant", "content": "done"}])
+    assert shortest([empty, real])["t1"] is real and shortest([empty]) == {}

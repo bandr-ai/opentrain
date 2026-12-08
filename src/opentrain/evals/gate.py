@@ -74,8 +74,14 @@ def decide(
     min_gain: float = 0.05,
 ) -> Decision:
     """``current`` None means there is no live version yet; the base model's scores stand in."""
+    base_graded = {s.task_id for s in current or [] if s.graded}
+    lost = sorted({s.task_id for s in candidate if not s.graded} & base_graded)
+    if lost:  # dropping these from both sides would hide a candidate that cannot run where the baseline could
+        return Decision(False, [f"the candidate could not be run on {len(lost)} held-out tasks the baseline was "
+                                "scored on; fix what stopped it (see how those attempts ended) and score it again"],
+                        summary={"ungraded_for_candidate": lost})
     ungraded = sorted({s.task_id for s in [*(current or []), *candidate] if not s.graded})
-    if ungraded:  # a task either side could not run says nothing about either: compare the rest
+    if ungraded:  # a task the baseline could not run says nothing about either: compare the rest
         candidate = [s for s in candidate if s.task_id not in ungraded]
         current = [s for s in current if s.task_id not in ungraded] if current is not None else None
     cand = _by_id(candidate)
