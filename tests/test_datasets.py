@@ -250,3 +250,104 @@ def test_bench_bugs_dates_grade_exactly_max_tokens_is_kept_and_a_dataset_has_a_c
     card = art.data_card(tmp_path)  # no traces: the one dataset's card, not "no traces imported yet"
     assert card["kind"] == "data_card" and "dates" in card["title"]
     assert any(b["type"] == "samples" for b in card["blocks"])
+
+
+# ---------------------------------------------------------------------- honest scores
+
+
+def _answers(monkeypatch, right=lambda n: True, broken=lambda n: False):
+    """Completions per row number: an error where ``broken`` (the model never answered), else right or wrong."""
+    from opentrain.kernel.complete import Completion, CompletionError
+
+    def complete(target, messages, **kw):
+        n = int(messages[-1]["content"].split()[-1])
+        if broken(n):
+            raise CompletionError("HTTP 503 from the endpoint")
+        return Completion("done" if right(n) else "nope", 0.1)
+
+    monkeypatch.setattr(evals, "complete", complete)
+
+
+def _say(tmp_path, name, n=40):
+    ds = dsm.Datasets(tmp_path)
+    ds.add(name, [{"prompt": f"say {i}", "completion": "done"} for i in range(n)], heldout=0.5)
+    ds.update_meta(name, grader={"type": "exact"})
+    return ds
+
+
+def test_rows_that_errored_are_ungraded_and_left_out_of_the_score(tmp_path, monkeypatch):
+    _say(tmp_path, "e")
+    _answers(monkeypatch, broken=lambda n: n % 3 == 0)
+    rec = evals.run(tmp_path, tmp_path, "e", "m")
+    s, bad = rec["summary"], [r for r in rec["rows"] if r["error"]]
+    assert bad and all(r["score"] is None and r["passed"] is None for r in bad)
+    assert (s["errors"], s["graded"], s["rows"]) == (len(bad), len(rec["rows"]) - len(bad), len(rec["rows"]))
+    assert s["mean_score"] == 1.0 and s["pass_rate"] == 1.0  # every row the model answered was right
+
+
+def test_a_cancelled_eval_is_not_saved_and_an_old_one_never_speaks_for_a_model(tmp_path):
+    from opentrain.kernel.progress import Cancelled
+
+    _say(tmp_path, "c")
+    ScriptedProvider.register("cx", [])
+    with pytest.raises(Cancelled):
+        evals.run(tmp_path, tmp_path, "c", "scripted/cx", cancelled=lambda: True)
+    assert evals.list_evals(tmp_path) == []
+    full = evals.run(tmp_path, tmp_path, "c", "scripted/cx")
+    old = {**full, "id": full["id"] + "z", "rows": [{**r, "score": None, "passed": None, "error": "cancelled"}
+                                                    for r in full["rows"]]}
+    (tmp_path / "evals" / f"{old['id']}.json").write_text(json.dumps(old))  # saved by an older version, newer
+    assert evals.latest(tmp_path, "c", "scripted/cx")["id"] == full["id"]
+
+
+def test_the_dataset_gate_refuses_a_candidate_that_errored_where_the_baseline_was_graded(tmp_path, monkeypatch):
+    """Promoting on the rows a candidate happened to answer could select away its hardest inputs."""
+    _say(tmp_path, "g")
+    _answers(monkeypatch, right=lambda n: n % 2 == 0)  # the baseline answers every row, half right
+    evals.run(tmp_path, tmp_path, "g", "base")
+    _answers(monkeypatch, broken=lambda n: n % 2 == 1)  # the candidate is right where it answers, errors elsewhere
+    evals.run(tmp_path, tmp_path, "g", "cand")
+    d = evals.decide(tmp_path, "g", "cand", "base", min_rows=1)
+    assert not d["promote"] and d["ungraded_for_candidate"]
+    assert any("no grade on" in r for r in d["reasons"])
+
+
+def test_rows_only_the_baseline_could_not_grade_are_left_out_and_said(tmp_path, monkeypatch):
+    n = len(_say(tmp_path, "h").heldout_ids("h"))
+    _answers(monkeypatch, right=lambda n: False, broken=lambda n: n % 2 == 0)
+    evals.run(tmp_path, tmp_path, "h", "base")
+    _answers(monkeypatch)
+    evals.run(tmp_path, tmp_path, "h", "cand")
+    d = evals.decide(tmp_path, "h", "cand", "base", min_rows=1)
+    assert d["promote"] and d["errored"] > 0 and d["rows"] + d["errored"] == n
+    d = evals.decide(tmp_path, "h", "cand", "base", min_rows=n)
+    assert not d["promote"] and any("graded for both" in r and "errored" in r for r in d["reasons"])
+
+
+def test_a_gain_under_five_points_does_not_promote(tmp_path, monkeypatch):
+    ds = _say(tmp_path, "t", 200)
+    first = int(ds.heldout_rows("t")[0]["messages"][0]["content"].split()[-1])
+    _answers(monkeypatch, right=lambda n: False)
+    evals.run(tmp_path, tmp_path, "t", "base")
+    _answers(monkeypatch, right=lambda n: n == first)  # one more row right out of about a hundred
+    evals.run(tmp_path, tmp_path, "t", "cand")
+    d = evals.decide(tmp_path, "t", "cand", "base", min_rows=5)
+    assert not d["promote"] and d["candidate_score"] > d["baseline_score"]
+    assert any("gain under 0.05" in r for r in d["reasons"])
+
+
+def test_contains_rejects_a_blank_reference_and_a_short_one_must_stand_alone():
+    spec = {"type": "contains"}
+    with pytest.raises(graders.GraderError, match="non-empty"):
+        graders.grade(spec, "p", "anything at all", "  ")
+    assert graders.grade(spec, "p", "The answer is (B).", "B").passed
+    assert not graders.grade(spec, "p", "Because it is A", "B").passed
+    assert not graders.grade(spec, "p", "about 4.5 apples", "4").passed
+    assert not graders.grade(spec, "p", "it is 42", "4").passed
+    assert graders.grade(spec, "p", "Paris is the capital", "paris").passed
+
+
+def test_a_command_grader_that_fails_gives_no_credit_whatever_it_printed(tmp_path):
+    g = graders.grade({"type": "command", "command": "echo 1.0; exit 3"}, "p", "a", "a", directory=tmp_path)
+    assert not g.passed and g.score == 0.0
+    assert graders.grade({"type": "command", "command": "echo 0.9"}, "p", "a", "a", directory=tmp_path).passed

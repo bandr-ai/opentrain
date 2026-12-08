@@ -103,7 +103,7 @@ def test_question_waits_for_the_user(live):
 
 def test_subagent_runs_in_a_child_session(live):
     c = live.client(live.proj)
-    ScriptedProvider.register("sub", [[{"tool": "subagent", "input": {"agent": "monitor", "prompt": "check jobs",
+    ScriptedProvider.register("sub", [[{"tool": "subagent", "input": {"agent": "data", "prompt": "check jobs",
                                                                       "description": "watch"}}],
                                       ["No jobs are running."], ["parent done"]])
     s = c.post("/api/session", {"model": "scripted/sub"})
@@ -112,7 +112,7 @@ def test_subagent_runs_in_a_child_session(live):
     t = [p["tool"] for m in c.get(f"/api/session/{s['id']}/message") for p in m["parts"] if p["type"] == "tool"][0]
     assert t["state"] == "completed" and "No jobs are running." in t["output"]
     children = [x for x in c.get("/api/session", children="1") if x.get("parent_id") == s["id"]]
-    assert len(children) == 1 and children[0]["agent"] == "monitor"
+    assert len(children) == 1 and children[0]["agent"] == "data"
     t, _ = call(live, "sub2", "subagent", {"agent": "plan", "prompt": "x"})
     assert t["state"] == "error" and "no subagent 'plan'" in t["error"]
 

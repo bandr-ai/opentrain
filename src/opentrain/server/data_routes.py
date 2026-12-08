@@ -262,9 +262,9 @@ async def versions(request: web.Request):
 @routes.post("/api/version/{v}/promote")
 async def promote(request: web.Request):
     """Run the dataset gate for a version: {baseline}. Only a passing version goes live."""
-    from opentrain.evals.datasets import decide
     from opentrain.evals.registry import Registry
     from opentrain.kernel import trainfile
+    from opentrain.kernel.tools.data import gate_and_promote
 
     b = await body_of(request)
     p, version = project_of(request), request.match_info["v"]
@@ -272,15 +272,11 @@ async def promote(request: web.Request):
     v = await _run(reg.get, version)
     if not v.dataset:
         raise ApiError(400, f"{version} was trained on coding tasks; promote it from a session (version_propose)")
-    cur = reg.current()
-    base = b.get("baseline") or (cur.version if cur and cur.version != version else None)
-    if not base:
-        raise ApiError(400, "name a baseline model you evaluated on the same dataset")
     tf = trainfile.for_project(p.directory)
-    d = await _run(decide, p.state, v.dataset, version, base, allow_regressions=tf.allow_regressions)
-    reg.record_gate(version, "promoted" if d["promote"] else "rejected: " + "; ".join(d["reasons"]), d)
-    if d["promote"]:
-        reg.promote(version, f"beat {base} on {v.dataset} (web)")
+    d = await _run(gate_and_promote, p.state, v, b.get("baseline"), allow_regressions=tf.allow_regressions,
+                   where=" (web)")
+    if d is None:
+        raise ApiError(400, "name a baseline model you evaluated on the same dataset")
     return ok(d)
 
 

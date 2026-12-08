@@ -325,11 +325,12 @@ def dataset_eval(ctx: ToolContext, name: str, model: str, limit: int | None = No
                   cancelled=lambda: job.cancel_event.is_set())
         _charge(ctx, rec["summary"]["cost_usd"], f"eval {model} on {name}")
         return {"eval": rec["id"], "model": model, "dataset": name, "split": split, **rec["summary"],
-                "failed_ids": [r["id"] for r in rec["rows"] if not r["passed"]][:40]}
+                "failed_ids": [r["id"] for r in rec["rows"] if r["passed"] is False][:40]}
 
     def summary(r: Any) -> str:
         return (f"{r['model']} on {r['dataset']} ({r['split']}): mean score {r['mean_score']:.3f}, "
-                f"{r['passed']}/{r['rows']} passed, {r['errors']} errors, ${r['cost_usd']:.2f}. Eval id {r['eval']}.")
+                f"{r['passed']}/{r['graded']} graded rows passed, {r['errors']} rows errored (not counted), "
+                f"${r['cost_usd']:.2f}. Eval id {r['eval']}.")
 
     job = ctx.project.services["jobs"].start_local(ctx.session_id, "eval", f"eval {model} on {name}", work,
                                                    summarize=summary)
@@ -706,8 +707,35 @@ def best_prompt_version(state: Path, dataset: str, exclude: str | None = None) -
     return best
 
 
-def dataset_promote(ctx: ToolContext, version: str, baseline: str | None = None) -> Any:
+def gate_and_promote(state: Path, v: Any, baseline: str | None, *, allow_regressions: bool,
+                     where: str = "") -> dict[str, Any] | None:
+    """The dataset gate for version ``v``, the one rule the agent and the web app both promote by: it must beat
+    the baseline (``baseline``, else what is live, else the best prompt-only version) and, when it was trained,
+    the best prompt-only version too. Records the verdict and promotes a pass. None when there is nothing to
+    compare with."""
     from opentrain.evals.datasets import decide
+    from opentrain.evals.registry import Registry
+
+    reg = Registry(state)
+    cur = reg.current()
+    bar = None if v.is_prompt else best_prompt_version(state, v.dataset, exclude=v.version)
+    base = baseline or (cur.version if cur and cur.version != v.version else None) or bar
+    if not base:
+        return None
+    d = decide(state, v.dataset, v.version, base, allow_regressions=allow_regressions)
+    if bar and bar != base:  # training must beat the best prompt-only version too, not just the bare base
+        b2 = decide(state, v.dataset, v.version, bar, allow_regressions=True)
+        d["prompt_bar"] = {"version": bar, "score": b2.get("baseline_score"), "beaten": b2["promote"]}
+        if not b2["promote"]:
+            d["promote"] = False
+            d["reasons"] = [*d["reasons"], f"does not beat the prompt-only {bar}: " + "; ".join(b2["reasons"])]
+    reg.record_gate(v.version, "promoted" if d["promote"] else "rejected: " + "; ".join(d["reasons"]), d)
+    if d["promote"]:
+        reg.promote(v.version, f"beat {base} on {v.dataset}: {d['candidate_score']} vs {d['baseline_score']}{where}")
+    return d
+
+
+def dataset_promote(ctx: ToolContext, version: str, baseline: str | None = None) -> Any:
     from opentrain.evals.registry import Registry, RegistryError
 
     reg = Registry(ctx.project.state)
@@ -717,26 +745,12 @@ def dataset_promote(ctx: ToolContext, version: str, baseline: str | None = None)
         raise ToolError(str(exc)) from None
     if not v.dataset:
         raise ToolError(f"{version} was not trained on a dataset; use version_propose")
-    cur = reg.current()
-    bar = None if v.is_prompt else best_prompt_version(ctx.project.state, v.dataset, exclude=version)
-    base = baseline or (cur.version if cur and cur.version != version else None) or bar
-    if not base:
+    d = gate_and_promote(ctx.project.state, v, baseline, allow_regressions=_tf(ctx).allow_regressions)
+    if d is None:
         raise ToolError("nothing is live to compare with: name a baseline model you evaluated on the same dataset "
                         "(for example the base model's endpoint or the engine model)")
-    tf = _tf(ctx)
-    state = ctx.project.state
-    d = decide(state, v.dataset, version, base, allow_regressions=tf.allow_regressions)
-    if bar and bar != base:  # training must beat the best prompt-only version too, not just the bare base
-        b2 = decide(state, v.dataset, version, bar, allow_regressions=True)
-        d["prompt_bar"] = {"version": bar, "score": b2.get("baseline_score"), "beaten": b2["promote"]}
-        if not b2["promote"]:
-            d["promote"] = False
-            d["reasons"] = [*d["reasons"], f"does not beat the prompt-only {bar}: " + "; ".join(b2["reasons"])]
-    reg.record_gate(version, "promoted" if d["promote"] else "rejected: " + "; ".join(d["reasons"]), d)
-    if d["promote"]:
-        reg.promote(version, f"beat {base} on {v.dataset}: {d['candidate_score']} vs {d['baseline_score']}")
     try:
-        d["ledger"] = ledger_row(ctx, v, base, bar if bar and bar != base else None)
+        d["ledger"] = ledger_row(ctx, v, d["baseline"], (d.get("prompt_bar") or {}).get("version"))
     except Exception as exc:  # noqa: BLE001 - the gate's decision stands even if the ledger cannot be written
         d["ledger"] = f"not recorded: {exc}"
     return d
@@ -769,7 +783,8 @@ def ledger_row(ctx: ToolContext, v: Any, baseline: str, bar: str | None = None) 
         base = latest(state, v.dataset, b)
         if base is None:
             continue
-        p = paired({r["id"]: r["score"] for r in cand["rows"]}, {r["id"]: r["score"] for r in base["rows"]})
+        p = paired({r["id"]: r["score"] for r in cand["rows"] if r.get("score") is not None},  # errored: ungraded
+                   {r["id"]: r["score"] for r in base["rows"] if r.get("score") is not None})
         row = record(state, {"version": v.version, "dataset": v.dataset, "goal": _chat_goal(ctx), "task_kind": kind,
                              "method": method + (f":{(v.serving or {}).get('how')}" if v.is_prompt else ""),
                              "base_model": v.base_model, "baseline": b, **p,

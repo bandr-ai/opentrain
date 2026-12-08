@@ -114,6 +114,8 @@ def _merge(inner: dict[str, Tool]) -> dict[str, Any]:
     keeps the first one's shape and description; each action still checks its own arguments)."""
     props: dict[str, Any] = {}
     for t in inner.values():
+        if "action" in t.schema.get("properties", {}):  # it would replace the verb's own list of actions
+            raise ValueError(f"{t.name} takes `action`: rename it, a verb's `action` names the operation")
         for k, v in t.schema.get("properties", {}).items():
             if k not in props:
                 props[k] = v
@@ -147,9 +149,38 @@ def _action_of(verb: str, args: dict[str, Any], inner: dict[str, Tool]) -> str:
     action = args.get("action") or DEFAULTS.get(verb)
     if action not in inner:
         given = f"`{action}`" if action else "no action"
-        raise ToolError(f"{verb}: {given} is not one of its actions: {', '.join(inner)}. Call {verb} with "
-                        f"action set to one of them and that action's own arguments.")
+        hint = ""
+        owners = [v for v, (_, acts) in VERBS.items() if v != verb and action in acts]
+        best = _closest(action, args, inner, by_name=not owners, fit_at_least=2 if owners else 1)
+        if owners and not best:  # the wrong verb (`eval build` for `run build`)
+            hint = f" `{action}` is an action of {', '.join(owners)}: call that verb with action {action}."
+        elif best:
+            props = {k: v for k, v in ((inner[best].schema or {}).get("properties") or {}).items() if k != "action"}
+            need = set((inner[best].schema or {}).get("required") or [])
+            sig = ", ".join(f"{k}{'*' if k in need else ''}" for k in props)
+            hint = f" Closest: {{\"action\": \"{best}\"{', ...' if props else ''}}} with {sig or 'no arguments'}."
+        raise ToolError(f"{verb}: {given} is not one of its actions: {', '.join(inner)}.{hint} Call {verb} with "
+                        f"action set to one of them and that action's own arguments; the same call again fails "
+                        f"the same way.")
     return action
+
+
+def _closest(action: Any, args: dict[str, Any], inner: dict[str, Tool], by_name: bool = True,
+             fit_at_least: int = 1) -> str | None:
+    """The action a wrong call most likely meant: the one taking most of its arguments, else (``by_name``) the
+    nearest name."""
+    import difflib
+
+    given = {k for k in args if k != "action"}
+    if given:
+        fit = {a: len(given & set((t.schema or {}).get("properties") or {})) for a, t in inner.items()}
+        best = max(fit, key=fit.get)
+        if fit[best] >= fit_at_least:  # one shared argument does not outweigh an action of that name elsewhere
+            return best
+    if not by_name:
+        return None
+    near = difflib.get_close_matches(str(action or ""), list(inner), n=1, cutoff=0.5)
+    return near[0] if near else None
 
 
 def resolve(verb: str, args: dict[str, Any], inner: dict[str, Tool]) -> tuple[str, dict[str, Any]]:

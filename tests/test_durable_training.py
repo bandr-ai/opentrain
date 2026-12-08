@@ -111,17 +111,58 @@ def test_the_limits_match_the_modal_app_and_the_pod_agent():
     assert 'os.environ.get("OT_MAX_HOURS", "12")' in agent and caps.cap_seconds("runpod", "sft") == 12 * 3600
 
 
+def _modal_packages() -> dict[str, list[str]]:
+    """The Modal app's package tuples as the container sees them: the f-strings filled in from its constants and
+    OT_VLLM, which modal_backend sets from ``models.SERVE_VLLM``."""
+    from opentrain.recipes.models import SERVE_VLLM
+
+    app = (Path(caps.__file__).parent / "opentrain_modal.py").read_text()
+    torch_v, tf_v = re.search(r'TORCH, TRANSFORMERS = "([^"]+)", "([^"]+)"', app).groups()
+    fill = {"{TORCH}": torch_v, "{TRANSFORMERS}": tf_v, "{VLLM}": SERVE_VLLM}
+    out = {}
+    for name in ("TRAIN_PACKAGES", "LOOP_PACKAGES", "SERVE_PACKAGES"):
+        body = re.search(rf"{name} = \((.*?)\)\n", app, re.S).group(1)
+        pkgs = re.findall(r'f?"([^"]+)"', body)
+        for k, v in fill.items():
+            pkgs = [p.replace(k, v) for p in pkgs]
+        out[name] = pkgs
+    return out
+
+
 def test_every_training_image_package_is_pinned_exactly():
     app = (Path(caps.__file__).parent / "opentrain_modal.py").read_text()
-    for name in ("TRAIN_PACKAGES", "LOOP_PACKAGES"):
-        body = re.search(rf"{name} = \((.*?)\)\n", app, re.S).group(1)
-        pkgs = re.findall(r'"([^"]+)"', body)
-        assert pkgs and all(re.fullmatch(r"[a-z0-9_-]+==[0-9][0-9a-z.]*", p) for p in pkgs), pkgs
-    train = re.search(r"TRAIN_PACKAGES = \((.*?)\)\n", app, re.S).group(1)
+    pkgs = _modal_packages()
+    for got in pkgs.values():
+        assert got and all(re.fullmatch(r"[a-z0-9_-]+==[0-9][0-9a-z.]*", p) for p in got), got
     for lib in ("torch", "transformers", "peft", "trl", "datasets", "accelerate"):
-        assert f'"{lib}==' in train
+        assert any(p.startswith(f"{lib}==") for p in pkgs["TRAIN_PACKAGES"])
     assert ".uv_pip_install(*TRAIN_PACKAGES)" in app and ".uv_pip_install(*LOOP_PACKAGES)" in app
+    assert ".uv_pip_install(*SERVE_PACKAGES)" in app
     assert '"checkpoints.py"' in app  # shipped next to gpu_train
+
+
+def test_one_vllm_version_everywhere_and_the_rest_agree_with_it():
+    """``models.SERVE_VLLM`` is the vLLM of Modal's serve and loop images, the RunPod image, the TRL framework
+    image and the students tool; transformers is in that vLLM's range (0.34.0: >=5.16.1,<5.23) and the same in
+    every image; RunPod's pod pins what the Modal images pin."""
+    from opentrain.recipes.backends import runpod_backend
+    from opentrain.recipes.frameworks.trl import FRAMEWORK
+    from opentrain.recipes.models import SERVE_VLLM, version_tuple
+
+    here = Path(caps.__file__).parent
+    pkgs = _modal_packages()
+    assert f"vllm=={SERVE_VLLM}" in pkgs["LOOP_PACKAGES"] and f"vllm=={SERVE_VLLM}" in pkgs["SERVE_PACKAGES"]
+    assert runpod_backend.IMAGE == f"vllm/vllm-openai:v{SERVE_VLLM}"
+    assert f"vllm=={SERVE_VLLM}" in FRAMEWORK.pins and all("==" in p for p in FRAMEWORK.pins)
+    tf = {p for name in pkgs for p in pkgs[name] if p.startswith("transformers==")}
+    assert len(tf) == 1
+    assert (5, 16, 1) <= version_tuple(tf.pop()) < (5, 23)
+    peft = {p for name in pkgs for p in pkgs[name] if p.startswith("peft==")}
+    agent = (here / "runpod_agent.py").read_text()
+    assert len(peft) == 1 and f"{peft.pop()} {next(iter({p for p in pkgs['TRAIN_PACKAGES'] if 'transformers' in p}))}" in agent
+    for f in (here.parents[1] / "kernel" / "tools" / "coding.py", here / "opentrain_modal.py",
+              here / "runpod_backend.py", here.parent / "frameworks" / "trl.py"):
+        assert not re.search(r'vllm[=:-]+v?0\.\d+\.\d+|PINNED_VLLM', f.read_text()), f  # no second copy
 
 
 # ---------------------------------------------------------------- Tinker: saves on Tinker, kept to the newest few

@@ -45,6 +45,13 @@ def test_gate_treats_zero_tokens_as_unreported():
     assert not gate.decide(cur, cand, "cost").promote
 
 
+def test_gate_refuses_a_candidate_that_could_not_run_tasks_the_baseline_was_scored_on():
+    cur = [S("a", False), S("b", False), S("c", True)]
+    cand = [S("a", True), S("b", True), S("c", False, graded=False)]  # dropping c would hide a broken candidate
+    d = gate.decide(cur, cand, "quality")
+    assert not d.promote and d.summary["ungraded_for_candidate"] == ["c"] and "could not be run" in d.reasons[0]
+
+
 def test_gate_fix_counts_an_unscored_flagged_task_as_failing():
     assert not gate.decide([S("a", True)], [S("a", True)], "fix", flagged=["gone"]).promote
 

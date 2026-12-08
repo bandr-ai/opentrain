@@ -24,6 +24,10 @@ permissions:
   "tasks_list": allow
   "task_show": allow
   "tasks_lint": allow
+  "tasks_generate": allow
+  "tasks_prove": allow
+  "tasks_rewrite": allow
+  "repo_env": allow
   "task_add": allow
   "attempt_show": allow
   "run_doctor": allow
