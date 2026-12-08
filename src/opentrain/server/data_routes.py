@@ -128,6 +128,10 @@ async def patch_dataset(request: web.Request):
             else b["grader"]
         await _run(check, b["grader"], project_of(request).directory)
     await _run(ds.update_meta, name, description=b.get("description"), system=b.get("system"), grader=b.get("grader"))
+    if isinstance(b.get("grader"), dict):  # the person set it: it is the grader held-out evals may use
+        from opentrain.evals.datasets import approve_grader
+
+        await _run(approve_grader, ds.state, name, b["grader"], project_of(request).directory)
     for rid, answer in (b.get("label") or {}).items():
         await _run(ds.label, name, rid, answer)
     return ok(await _run(ds.meta, name))

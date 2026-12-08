@@ -15,8 +15,8 @@ becomes deny unless the run was started with ``auto-approve`` for that action. I
 
 Actions the harness uses: tool names (``shell``, ``read``, ``edit``, ``write``, ``webfetch``,
 ...) plus ``spend`` (any cost: sampling, training), ``download`` (a public dataset from Hugging Face or Kaggle), ``upload`` (data leaving the machine, the
-resource is the trainer), ``job.start``, ``job.stop``, ``promote``, ``serve``, ``export`` and
-``heldout.read``. The budget itself is enforced by the ledger, never by a rule: an allowed
+resource is the trainer), ``job.start``, ``job.stop``, ``promote``, ``serve`` and ``export``. No rule opens held-out tasks
+or the run record: the tools refuse them (``tools.paths``) and the shell's sandbox walls them off. The budget itself is enforced by the ledger, never by a rule: an allowed
 ``spend`` still cannot exceed the Trainfile.
 """
 

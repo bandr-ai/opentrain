@@ -20,8 +20,10 @@ def test_builtins_load_with_their_rules(tmp_path):
     assert a.find("evaluator") is None  # the evaluator is a process (core/evaluate.py), not an agent
     train = a.get(None)
     assert train.name == "train" and "status" in train.prompt
-    assert {"action": "heldout.read", "resource": "*", "effect": "deny"} in train.permissions
-    assert {"action": "read", "resource": ".opentrain/heldout/**", "effect": "deny"} in train.permissions
+    # no rules that name nothing: held-out data lives in the state folder, sealed by the tools and the sandbox
+    for agent in (train, a.find("data")):
+        assert not [r for r in agent.permissions if "heldout" in r["action"] + r["resource"]
+                    or r["action"] == "traces.read"]
     assert a.find("plan") is None  # one agent; no modes
     assert a.find("research").permissions[0] == {"action": "*", "resource": "*", "effect": "deny"}
     assert a.problems == []

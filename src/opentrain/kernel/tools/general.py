@@ -29,7 +29,8 @@ async def _shell(ctx: ToolContext, command: str, timeout: float = 120, descripti
     cwd = resolve(ctx.project, workdir) if workdir else ctx.project.directory
     if not cwd.is_dir():
         raise ToolError(f"no such directory: {workdir}")
-    if any(f"{d}/{s}" in command for d in (ctx.project.state.name, ".opentrain") for s in ("heldout", "opentrain.db")):
+    if any(f"{d}/{s}" in command for d in (ctx.project.state.name, ".opentrain") for s in ("heldout", "opentrain.db")) \
+            or reaches_sealed(ctx.project, command, cwd):
         raise ToolError("held-out tasks and the run record are sealed; use the train tools")
     from opentrain.kernel.tools.ops import refused
 
@@ -87,6 +88,39 @@ async def _shell(ctx: ToolContext, command: str, timeout: float = 120, descripti
                 "Next time start long work with job_command, which also tracks progress and cost]")
     return ToolResult(out + (f"\n[exit code {code}]" if code else ""), title=description or command[:80],
                       metadata={"exit": code, "timed_out": timed_out, **({"job_id": left} if left else {})})
+
+
+def reaches_sealed(project: Any, command: str, cwd: Path) -> bool:
+    """Whether the command starts in, or names, a sealed path: an argument that resolves into one, or the
+    project's state folder named in a command that also says heldout, opentrain.db or evaluator
+    (``cd <state> && cat heldout/...``). A text check only; the sandbox is the wall."""
+    import shlex
+
+    states = [Path(s).resolve() for s in (project.state, Path(project.directory) / ".opentrain")]
+    mentions = re.search(r"heldout|opentrain\.db|evaluator", command) is not None
+
+    def hits(p: Path) -> bool:
+        if sealed(project, p):
+            return True
+        return mentions and any(p == s or s in p.parents for s in states)
+
+    if hits(cwd):
+        return True
+    try:
+        words = shlex.split(command, comments=True)
+    except ValueError:
+        words = command.split()
+    for word in words:
+        for part in re.split(r"[=:;&|<>()]", word):
+            if not part or len(part) > 4096 or "\0" in part:
+                continue
+            p = Path(os.path.expandvars(os.path.expanduser(part)))
+            try:
+                if hits((p if p.is_absolute() else cwd / p).resolve()):
+                    return True
+            except (OSError, ValueError, RuntimeError):
+                continue
+    return False
 
 
 _SECRET_NAME = re.compile(r"KEY|TOKEN|SECRET|PASSWORD|PASSWD|CREDENTIAL", re.I)
