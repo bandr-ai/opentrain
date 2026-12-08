@@ -235,6 +235,10 @@ def load(directory: Path | None = None) -> tuple[dict[str, Agent], list[str]]:
                     agents[name] = from_markdown(name, text, "built-in" if kind == "built-in" else str(f))
             except AgentError as exc:
                 problems.append(str(exc))
+    if "train" in agents and not agents["train"].prompt.strip():  # the prompt is built in code (kernel/prompt.py)
+        from opentrain.kernel import prompt
+
+        agents["train"].prompt = prompt.DEFAULT
     try:
         cfg = config.load(directory)
     except ValueError as exc:

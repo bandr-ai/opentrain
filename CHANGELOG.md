@@ -6,6 +6,18 @@ says so here.
 
 ## [Unreleased]
 
+### The train agent's prompt is built per chat
+- The prompt lives in `kernel/prompt.py` as named sections (identity, never, tools, what they want, decide,
+  steps, result, coding, failures, recipes, artifacts, rules, how you talk), not as one 379-line file.
+- Each chat gets only what applies to it: the coding section when the chat or the project is about coding,
+  GPU-account and Modal notes when Modal or RunPod is set up, Claude Code notes when it is installed. About
+  5.5k tokens instead of 7k, the same every turn so the prompt cache holds.
+- The guarantees (sealed rows, no spending before the go-ahead, the gate, measured numbers only) open the
+  prompt as named rules and are restated where they can be broken; `tests/test_prompt.py` checks every
+  assembly carries them.
+- A `train.md` with a body in your own or the project's agents folder still replaces the whole prompt.
+  `opentrain evals decisions --a git:<ref> --b current` compares the prompt at any commit with this one.
+
 ### The built-in path stops being a trap
 - **A dead model server ends the eval at once.** A server whose engine crashed while starting made every
   request wait out its own 25-minute cold start, four rows at a time (4 of 95 rows in 35 minutes on
