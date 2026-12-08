@@ -1,6 +1,7 @@
 ---
 name: excalidraw-diagram
 description: The user's hand-drawn Excalidraw-style pages for coding runs, plans, data flow and results. Use for run artifacts and when they ask for their usual sketch or diagram style.
+tools: train
 ---
 
 # Excalidraw-style pages in OpenTrain

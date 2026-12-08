@@ -25,6 +25,11 @@ QUIET_MINUTES = 15
 
 # Newest matching line wins; within a line, the first kind listed here does. Patterns are case-insensitive.
 SIGNS: list[tuple[str, str]] = [
+    # known crashes with a known fix: listed first so they win over the generic kinds below
+    ("flashinfer", r"flashinfer.*(?:error|fail|jit|compile|abort)|(?:error|fail).*flashinfer|"
+                   r"sampling_from_probs|top_k_top_p_sampling_from_probs"),
+    ("hub_kernels", r"hub kernels?|kernels-community/|get_kernel\(|use_kernels|"
+                    r"(?:untrusted|not trusted).*kernel|kernel.*(?:untrusted|not trusted|429|rate.?limit)"),
     ("server_crash", r"crashed while starting|failed during startup|Runner failed with exception"),
     ("oom", r"out of memory|OutOfMemoryError|CUBLAS_STATUS_ALLOC_FAILED|exit(?:ed)? (?:with )?code 137|"
             r"\bOOM\b|Killed.*memory|memory limit"),
@@ -56,6 +61,12 @@ OOM_LADDER = [
 each would make the run that succeeds a run of something else."""
 
 FIXES: dict[str, str] = {
+    "flashinfer": "vLLM's FlashInfer sampler crashed (it compiles on first use and fails on some GPUs). Set "
+                  "VLLM_USE_FLASHINFER_SAMPLER=0 in the job's environment and run again; OpenTrain's own images "
+                  "already set it, so this came from a custom script or image.",
+    "hub_kernels": "transformers tried to fetch Hugging Face \"hub kernels\" at model load and was rate-limited or "
+                   "refused one as untrusted. They are not needed: set USE_HUB_KERNELS=0 and HF_HUB_DISABLE_KERNELS=1 "
+                   "in the job's environment and run again; OpenTrain's own images already set both.",
     "oom": "Out of memory. Work down the ladder, one rung per smoke run: " + "; then ".join(OOM_LADDER) + ".",
     "refused": "The server refused it (budget, the plan, sealed data). A refusal does not change on retry: say what "
                "was refused and why, and change the plan with the person if the work needs it.",
@@ -93,7 +104,8 @@ def classify(lines: list[str], error: str | None = None) -> dict[str, str]:
 
 
 def _fix(kind: str) -> str:
-    return FIXES[kind] + ("" if kind in ("refused", "auth", "server_crash") else CHEAP_FIRST)
+    return FIXES[kind] + ("" if kind in ("refused", "auth", "server_crash", "flashinfer", "hub_kernels")
+                          else CHEAP_FIRST)
 
 
 def note(failure: dict[str, str] | None) -> str | None:
@@ -208,3 +220,48 @@ def warnings(job: dict[str, Any], status: dict[str, Any], now: float | None = No
         out.append({"kind": "saves_stopped", "text": f"no save for {int((now - saved) // 60)} min (every "
                                                     f"{int(every // 60)} min expected)"})
     return out
+
+
+# ------------------------------------------------------------------ logs a person or an agent can read
+
+_ANSI = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]|\x1b\][^\x07]*\x07")
+_BOX = "│┃║╭╮╰╯─━═┌┐└┘├┤┬┴┼╞╡╪"
+
+
+def clean_line(line: str) -> str | None:
+    """One log line without terminal decoration: colour codes, progress bars redrawn with ``\\r`` (the last
+    drawing is kept) and Rich's box borders. None for a line that was only decoration."""
+    line = _ANSI.sub("", line).rstrip()
+    if "\r" in line:
+        line = line.rsplit("\r", 1)[-1] or line.replace("\r", "")
+    core = line.strip()
+    if core and all(c in _BOX or c.isspace() for c in core):
+        return None
+    if core[:1] in _BOX or core[-1:] in _BOX:  # Rich traceback frames: "│ ❱ 1393 │ foo() │"
+        core = core.strip(_BOX + " ").replace(" │ ", " ")
+        return core or None
+    return line
+
+
+def clean(lines: list[str]) -> list[str]:
+    return [c for c in (clean_line(x) for x in lines) if c is not None]
+
+
+_TRACEBACK = re.compile(r"Traceback \(most recent call last\)|EngineCore (?:failed|encountered a fatal error)|"
+                        r"Engine core initialization failed|RuntimeError: Engine core|CUDA error:|"
+                        r"Segmentation fault|core dumped|Fatal Python error")
+_EXC = re.compile(r"^(?:[\w.]+\.)?[A-Z]\w*(?:Error|Exception|Exit|Interrupt|Fault)\b.*")
+
+
+def crash_in_log(lines: list[str], window: int = 40) -> str | None:
+    """The exception a log ends in, or None. A job whose process exited 0 can still have crashed: a script that
+    catches its own error, or one piped through ``tee``. Only a crash near the end counts (within ``window``
+    non-empty lines), so a retried error earlier in a run that then went on is not mistaken for the outcome."""
+    tail = [x for x in clean(lines) if x.strip()][-window:]
+    starts = [i for i, x in enumerate(tail) if _TRACEBACK.search(x)]
+    if not starts:
+        return None
+    after = tail[starts[-1]:]
+    exc = next((x.strip() for x in reversed(after) if _EXC.match(x.strip())), None)
+    return (exc or after[0].strip())[:300]
+

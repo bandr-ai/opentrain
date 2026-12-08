@@ -146,3 +146,22 @@ def test_a_base_rescore_after_a_failure_is_that_step_again_not_the_final_score(t
     step = next(s for s in plan.show(p, "ses_a")["steps"] if s["id"] == again)
     assert again != "s3" and step["of"] == "s1" and step["label"] == "Score the base"
     assert plan.require(p, "ses_a", "eval", about="version") == "s3"  # the trained version still gets its step
+
+
+def test_an_approved_proposal_is_the_go_ahead_for_its_step(tmp_path):
+    """2026-12-08: the person approved a proposed paid step, and the job was still refused because the plan
+    page was not approved: two gates for one decision. The proposal's approval now runs it, shown in the plan."""
+    import time as _time
+
+    p = _project(tmp_path)
+    props = SimpleNamespace(grants={"ses_a": {"source": "prp_000abc123456", "needs": ["job.start", "spend"],
+                                              "cap_usd": 3.0, "spent_usd": 0.0, "until": _time.time() + 60}})
+    p.services = {"proposals": props}
+    plan.set_plan(p, "ses_a", "own-model", STEPS)
+    step = plan.require(p, "ses_a", "command")
+    shown = plan.show(p, "ses_a")
+    added = next(s for s in shown["steps"] if s["id"] == step)
+    assert added["note"] == "approved through a proposal" and added["estimate_usd"] == 3.0
+    assert plan.require(p, "ses_a", "command") == step  # the same approval, not a new step each call
+    with pytest.raises(plan.PlanError, match="set this chat's plan"):
+        plan.require(p, "ses_b", "command")  # another chat's approval covers nothing here
