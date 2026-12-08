@@ -191,7 +191,8 @@ class RunService:
                     try:
                         atts = sample_harbor([store.get(i) for i in ids], ep, n, self.state, where=where,
                                              name=getattr(runner, "name", "") or who, run=self.run,
-                                             instructions=getattr(runner, "instructions", None))
+                                             instructions=getattr(runner, "instructions", None),
+                                             base_model=self.tf.base_model)
                     except HarborError as exc:
                         raise ToolError(str(exc)) from None
                 else:
