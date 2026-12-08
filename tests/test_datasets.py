@@ -300,16 +300,27 @@ def test_a_cancelled_eval_is_not_saved_and_an_old_one_never_speaks_for_a_model(t
     assert evals.latest(tmp_path, "c", "scripted/cx")["id"] == full["id"]
 
 
-def test_the_dataset_gate_compares_only_rows_both_graded_and_says_why_it_refuses(tmp_path, monkeypatch):
-    n = len(_say(tmp_path, "g").heldout_ids("g"))
-    _answers(monkeypatch, right=lambda n: False)
+def test_the_dataset_gate_refuses_a_candidate_that_errored_where_the_baseline_was_graded(tmp_path, monkeypatch):
+    """Promoting on the rows a candidate happened to answer could select away its hardest inputs."""
+    _say(tmp_path, "g")
+    _answers(monkeypatch, right=lambda n: n % 2 == 0)  # the baseline answers every row, half right
     evals.run(tmp_path, tmp_path, "g", "base")
-    _answers(monkeypatch, broken=lambda n: n % 2 == 0)
+    _answers(monkeypatch, broken=lambda n: n % 2 == 1)  # the candidate is right where it answers, errors elsewhere
     evals.run(tmp_path, tmp_path, "g", "cand")
     d = evals.decide(tmp_path, "g", "cand", "base", min_rows=1)
+    assert not d["promote"] and d["ungraded_for_candidate"]
+    assert any("no grade on" in r for r in d["reasons"])
+
+
+def test_rows_only_the_baseline_could_not_grade_are_left_out_and_said(tmp_path, monkeypatch):
+    n = len(_say(tmp_path, "h").heldout_ids("h"))
+    _answers(monkeypatch, right=lambda n: False, broken=lambda n: n % 2 == 0)
+    evals.run(tmp_path, tmp_path, "h", "base")
+    _answers(monkeypatch)
+    evals.run(tmp_path, tmp_path, "h", "cand")
+    d = evals.decide(tmp_path, "h", "cand", "base", min_rows=1)
     assert d["promote"] and d["errored"] > 0 and d["rows"] + d["errored"] == n
-    assert d["candidate_score"] == 1.0  # the rows it never answered are not counted as zeros
-    d = evals.decide(tmp_path, "g", "cand", "base", min_rows=n)
+    d = evals.decide(tmp_path, "h", "cand", "base", min_rows=n)
     assert not d["promote"] and any("graded for both" in r and "errored" in r for r in d["reasons"])
 
 

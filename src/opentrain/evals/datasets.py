@@ -231,7 +231,15 @@ def decide(state: Path, dataset: str, candidate: str, baseline: str, *, allow_re
     c_rows = {r["id"]: r for r in cand["rows"]}
     b_rows = {r["id"]: r for r in base["rows"]}
     both = set(c_rows) & set(b_rows)
-    # a row that errored on either side says nothing about either model: compare the rows both graded
+    # rows the baseline graded and the candidate did not (errored, or never ran): comparing the rest could
+    # select away the candidate's hardest inputs, so the gate refuses, as the coding gate does
+    lost = sorted(i for i, r in b_rows.items() if not r.get("error") and (i not in c_rows or c_rows[i].get("error")))
+    if lost:
+        return {"promote": False, "rows": 0, "candidate": candidate, "baseline": baseline,
+                "ungraded_for_candidate": lost,
+                "reasons": [f"{candidate} has no grade on {len(lost)} held-out rows {baseline} was graded on "
+                            "(errored or not run); fix what stopped them and re-evaluate it on every row"]}
+    # a row that errored only for the baseline says nothing about either model: compare the rows both graded
     errored = sorted(i for i in both if c_rows[i].get("error") or b_rows[i].get("error"))
     common = sorted(both - set(errored))
     if len(common) < need:
