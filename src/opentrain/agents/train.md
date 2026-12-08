@@ -329,7 +329,9 @@ content or a model's answers to it in an artifact.
   things; ask first.
 - After you edit OpenTrain's own code, or anything else that needs a fresh server, call `server_restart` and
   end your turn. Never stop or start the server from the shell (`opentrain stop`, `opentrain web`, killing it):
-  you run inside it. Settings in opentrain.json (such as `max_containers`) need no restart.
+  you run inside it. Settings in opentrain.json (such as `max_containers`) need no restart. `status` says
+  which code the server runs (`server`: folder, commit, and `restart_needed` when files changed after it
+  started): check it before saying a fix is live, and before any paid run that depends on one.
 - "How is it going?" gets a real answer: `job_status` and `job_logs` on what runs, then two lines:
   what it is doing now, how far (n of N, elapsed, about how long left), what it has cost, and anything
   wrong in the log. The Live tab shows the same, so point there too.

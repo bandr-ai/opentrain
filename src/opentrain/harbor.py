@@ -203,6 +203,29 @@ def _seconds(r: dict[str, Any]) -> float | None:
         return None
 
 
+def pi_api_error(trial_dir: Path) -> str | None:
+    """The error pi's run ended on, when its last model turn was refused by the endpoint (pi records
+    ``stopReason: "error"`` with the endpoint's message, e.g. vLLM's "maximum context length"); else None."""
+    sessions = sorted((trial_dir / "agent" / "pi" / "sessions").glob("*.jsonl"))
+    if not sessions:
+        return None
+    last: dict[str, Any] | None = None
+    try:
+        with open(sessions[-1], encoding="utf-8", errors="replace") as f:
+            for line in f:
+                try:
+                    m = (json.loads(line) or {}).get("message") or {}
+                except ValueError:
+                    continue
+                if m.get("role") == "assistant":
+                    last = m
+    except OSError:
+        return None
+    if not last or last.get("stopReason") != "error":
+        return None
+    return str(last.get("errorMessage") or "error")[:300]
+
+
 def read_job(job_dir: Path, names: dict[str, str] | None = None) -> list[Trial]:
     """One Trial per ``<job>/<trial>/result.json``. ``names`` maps Harbor's task name back to our task id."""
     out = []
@@ -215,6 +238,10 @@ def read_job(job_dir: Path, names: dict[str, str] | None = None) -> list[Trial]:
         rewards = (r.get("verifier_result") or {}).get("rewards") or {}
         reward = rewards.get("reward")
         exc = r.get("exception_info") or None
+        if not exc and reward_value(reward) != 1.0 and (api := pi_api_error(res.parent)):
+            # pi exits normally when the endpoint refuses a turn, so Harbor reports no exception and the
+            # verifier scores the unfinished work 0: that is the endpoint's failure, never the model's
+            exc = {"exception_type": "ApiError", "exception_message": f"the model endpoint refused a turn: {api}"}
         ar = r.get("agent_result") or {}
         out.append(Trial(
             task_id=(names or {}).get(task, task),

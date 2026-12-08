@@ -12,7 +12,7 @@ DOCS = sorted(ROOT.glob("skills/*/SKILL.md")) + sorted((ROOT / "src/opentrain/ag
 # backticked snake_case words that are not tools or tool parameters: outcomes, page fields, recipe keys
 VOCAB = {"failing_check", "tool_errors", "model_error", "out_of_tokens", "mean_tokens", "ready_on",
          "if_it_does_not_beat_the_baseline", "left_label", "right_label", "x_label", "y_label", "lora_target",
-         "research_ideas", "drop_tool_loops", "max_containers"} | set(__import__("opentrain.plugs", fromlist=["RECIPE_OPTIONS"]).RECIPE_OPTIONS)
+         "research_ideas", "drop_tool_loops", "max_containers", "restart_needed"} | set(__import__("opentrain.plugs", fromlist=["RECIPE_OPTIONS"]).RECIPE_OPTIONS)
 
 
 def _tools():

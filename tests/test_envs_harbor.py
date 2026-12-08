@@ -276,3 +276,30 @@ def test_pi_receives_tinker_context_limit(tmp_path, monkeypatch, override, expec
     harbor.run([], work=tmp_path, model="thinkingmachines/Inkling-2-Mini:peft:65536:free",
                agent_kwargs=override)
     assert f"context_window={expected}" in commands[0]
+
+
+def _pi_trial(job, name, reward, last_stop):
+    import json as _json
+
+    t = job / name
+    (t / "agent" / "pi" / "sessions").mkdir(parents=True)
+    (t / "result.json").write_text(_json.dumps({"task_name": name, "verifier_result": {"rewards": {"reward": reward}}}))
+    lines = [{"type": "message", "message": {"role": "assistant", "stopReason": "toolUse"}},
+             {"type": "message", "message": {"role": "assistant", "stopReason": last_stop,
+                                             "errorMessage": "400: This model's maximum context length is 32768 tokens"}}]
+    (t / "agent" / "pi" / "sessions" / "s.jsonl").write_text("\n".join(_json.dumps(x) for x in lines) + "\n")
+
+
+def test_an_endpoint_refusal_is_never_a_model_failure(tmp_path):
+    """Dec 8: vLLM refused pi's turns (context length); pi exited normally, the verifier scored 0 and the
+    attempt counted as the model failing the task."""
+    from opentrain import harbor
+
+    _pi_trial(tmp_path, "refused", 0.0, "error")
+    _pi_trial(tmp_path, "solved", 1.0, "error")  # it passed before the refusal: a pass is a pass
+    _pi_trial(tmp_path, "failed", 0.0, "stop")
+    by = {t.task_id: t for t in harbor.read_job(tmp_path)}
+    assert by["refused"].end_reason() == "model_error" and not by["refused"].graded
+    assert "maximum context length" in by["refused"].error
+    assert by["solved"].passed and by["solved"].error is None
+    assert by["failed"].graded and not by["failed"].passed and by["failed"].error is None
