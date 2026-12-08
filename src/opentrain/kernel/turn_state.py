@@ -35,7 +35,7 @@ def turn_state(project: Any, sid: str) -> str:
             running = []
             for j in jobs[:5]:
                 started = (j.get("time") or {}).get("started") or now
-                running.append(f"{j.get('title') or j.get('kind')} ({int((now - started) // 60)} min)")
+                running.append(f"{j.get('title') or j.get('kind')} ({j.get('id')}, {int((now - started) // 60)} min)")
             parts.append("running: " + "; ".join(running))
         else:
             parts.append("nothing running")

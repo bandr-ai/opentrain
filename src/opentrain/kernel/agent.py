@@ -206,11 +206,27 @@ def _override(base: Agent, meta: dict[str, Any], body: str | None, source: str) 
     return out
 
 
+OUTSIDE_DENIED = ("read", "glob", "grep", "shell", "edit", "write", "webfetch", "propose", "question", "subagent",
+                  "todo", "heldout.read")
+"""What a coding agent outside OpenTrain (Claude Code, Codex, any MCP client through ``opentrain mcp``) does not
+get: it has its own files, shell, questions and plans; it gets OpenTrain's verbs. Its own permission prompts are
+the approval, and the Trainfile still binds every call."""
+
+
+def outside_agent() -> Agent:
+    """The ``outside`` agent: permissions only. No model reads a prompt for it (the outside agent reads the tool
+    descriptions and the MCP server's instructions), so it is defined here rather than as a prompt file."""
+    return Agent(name="outside", description="A coding agent outside OpenTrain using its tools through "
+                                             "`opentrain mcp`.",
+                 prompt="", mode="primary", model=None, steps=200, hidden=True, color=None, source="built-in",
+                 permissions=rules_from({"*": "allow", **{k: "deny" for k in OUTSIDE_DENIED}}, "built-in"))
+
+
 def load(directory: Path | None = None) -> tuple[dict[str, Agent], list[str]]:
     """All agents for a project, and any problems found loading them."""
     from opentrain.kernel import config
 
-    agents: dict[str, Agent] = {}
+    agents: dict[str, Agent] = {"outside": outside_agent()}  # a file named outside.md still overrides it
     problems: list[str] = []
     dirs = [(BUILTIN_DIR, "built-in"), (config.global_dir() / "agents", "global")]
     if directory:
@@ -235,6 +251,10 @@ def load(directory: Path | None = None) -> tuple[dict[str, Agent], list[str]]:
                     agents[name] = from_markdown(name, text, "built-in" if kind == "built-in" else str(f))
             except AgentError as exc:
                 problems.append(str(exc))
+    if "train" in agents and not agents["train"].prompt.strip():  # the prompt is built in code (kernel/prompt.py)
+        from opentrain.kernel import prompt
+
+        agents["train"].prompt = prompt.DEFAULT
     try:
         cfg = config.load(directory)
     except ValueError as exc:

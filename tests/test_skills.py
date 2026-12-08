@@ -11,6 +11,14 @@ import pytest
 ROOT = Path(__file__).resolve().parents[1]
 DOCS = sorted(ROOT.glob("skills/*/SKILL.md")) + sorted((ROOT / "src/opentrain/agents").glob("*.md"))
 
+
+def _texts(paths):
+    """(name, text) for each doc, and the train agent's built prompt (kernel/prompt.py)."""
+    from opentrain.kernel import prompt
+
+    return [(p.name if p.name != "SKILL.md" else p.parent.name, p.read_text()) for p in paths] + [
+        ("kernel/prompt.py", prompt.DEFAULT)]
+
 # backticked snake_case words that are not tools or tool parameters: outcomes, page fields, recipe keys
 VOCAB = {"failing_check", "tool_errors", "model_error", "out_of_tokens", "mean_tokens", "ready_on",
          "if_it_does_not_beat_the_baseline", "left_label", "right_label", "x_label", "y_label", "lora_target",
@@ -46,10 +54,10 @@ def test_every_backticked_tool_name_in_a_playbook_is_a_real_tool_or_parameter():
     tools = _tools()
     known = {t.name for t in tools} | _params(tools) | set(plan.KINDS) | VOCAB
     bad = {}
-    for f in DOCS:
-        for tok in re.findall(r"`([a-z][a-z0-9]*_[a-z0-9_]+)", f.read_text()):
+    for name, text in _texts(DOCS):
+        for tok in re.findall(r"`([a-z][a-z0-9]*_[a-z0-9_]+)", text):
             if tok not in known:
-                bad.setdefault(str(f.relative_to(ROOT)), set()).add(tok)
+                bad.setdefault(name, set()).add(tok)
     assert not bad, bad
 
 
@@ -58,10 +66,10 @@ def test_every_opentrain_command_in_a_playbook_exists():
 
     top = next(a for a in parser()._actions if a.__class__.__name__ == "_SubParsersAction").choices
     bad = []
-    for f in DOCS + [ROOT / "README.md"]:
-        for cmd in re.findall(r"`opentrain ([a-z][a-z-]*)", f.read_text()):
+    for name, text in _texts(DOCS + [ROOT / "README.md"]):
+        for cmd in re.findall(r"`opentrain ([a-z][a-z-]*)", text):
             if cmd not in top:
-                bad.append((f.name if f.name != "SKILL.md" else f.parent.name, cmd))
+                bad.append((name, cmd))
     assert not bad, bad
 
 
@@ -70,10 +78,11 @@ def test_every_skill_a_prompt_routes_to_exists():
 
     names = set(Skills().all())
     bad = []
-    for f in DOCS + [ROOT / "src/opentrain/kernel/tools/general.py", ROOT / "src/opentrain/kernel/bridge.py"]:
-        for fam, verb in re.findall(r"(?<![\w./])(goal|data|train|eval|artifact|research)/([a-z-]+)\b(?![./])", f.read_text()):
+    for name, text in _texts(DOCS + [ROOT / "src/opentrain/kernel/tools/general.py",
+                                     ROOT / "src/opentrain/kernel/bridge.py"]):
+        for fam, verb in re.findall(r"(?<![\w./])(goal|data|train|eval|artifact|research)/([a-z-]+)\b(?![./])", text):
             if f"{fam}/{verb}" not in names:
-                bad.append((f.name, f"{fam}/{verb}"))
+                bad.append((name, f"{fam}/{verb}"))
     assert not bad, bad
 
 
@@ -170,6 +179,9 @@ def test_every_playbook_names_calls_the_agent_can_make():
     texts = {sk.name: sk.body for sk in Skills(ROOT).all().values()}
     for f in [*(ROOT / "src/opentrain/agents").glob("*.md"), *(ROOT / "src/opentrain/slash").glob("*.md")]:
         texts[f.name] = f.read_text().split("\n---", 1)[-1]
+    from opentrain.kernel import prompt
+
+    texts["kernel/prompt.py"] = prompt.DEFAULT
     for name, body in texts.items():
         left = {w for w in re.findall(r"`([a-z]+_[a-z_]+)[`( ]", body) if w in reg_names and w in ot.SAY}
         assert not left, f"{name} still names {sorted(left)}"
