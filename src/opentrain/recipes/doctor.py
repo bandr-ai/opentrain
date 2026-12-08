@@ -265,7 +265,7 @@ def rule_setup(s: Signals) -> Finding | None:
     unreached = [j for j in s.failed_jobs if re.search(r"no attempt reached|none reached the model|could not "
                                                        r"reach or run the model", str(j.get("error") or ""))]
     if s.attempts:
-        no_edits = sum(1 for a in s.attempts if not edited(a))
+        no_edits = sum(1 for a in s.attempts if (a.messages or (a.patch or "").strip()) and not edited(a))
     else:
         no_edits = int((s.sample or {}).get("no_edits") or 0)
     dead = ended.get("model_error", 0) + ended.get("crashed", 0)

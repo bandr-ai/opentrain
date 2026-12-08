@@ -92,6 +92,12 @@ def _same_data(a: Any, b: Any) -> bool:
     return bool(a and b and a.get("data_sha256") and a.get("data_sha256") == b.get("data_sha256"))
 
 
+def _known(att: Any) -> bool:
+    """Whether what an attempt did was kept: a diff or its messages. A container attempt that ended before
+    writing its trajectory has neither, and is not evidence that the model made no edits."""
+    return bool((att.patch or "").strip() or att.messages)
+
+
 def _edited(att: Any) -> bool:
     """An attempt made in a container keeps its trajectory, not a diff: did it write or edit anything?"""
     return any(c.get("function", {}).get("name") in ("edit", "write", "edit_file", "write_file")
@@ -206,7 +212,8 @@ class RunService:
                 "ungraded": sum(not a.graded for a in atts),
                 "ended": dict(Counter(a.end_reason or "?" for a in atts)),
                 "model_errors": sorted({(a.error or "")[:200] for a in atts if a.end_reason == "model_error"})[:3],
-                "no_edits": sum(1 for a in atts if not (a.patch or "").strip() and not _edited(a)),
+                "no_edits": sum(1 for a in atts if _known(a) and not (a.patch or "").strip() and not _edited(a)),
+                "no_record": sum(1 for a in atts if not _known(a)),
                 "where": where,
                 "gpu_cost_usd": gpu,
                 "never_passed": fr.none_passed, "always_passed": fr.all_passed, "rates": fr.rates}

@@ -77,7 +77,16 @@ def _server_restart(ctx: ToolContext, why: str, force: bool = False) -> ToolResu
 
 
 # What the shell refuses, and the tool to use instead.
+_LONG_GPU = ("a command that runs GPU work and waits for it is killed at the shell's timeout, and killing "
+             "`modal run` cancels the remote job (seen as \"failed to respond to cancellation\" and odd compiler "
+             "errors that are not the cause). Start it with job_command: it is tracked, keeps running past your turn, "
+             "and you are told when it ends.")
+_RUN = r"(?:^|[;&|(]\s*|\b(?:nohup|exec|time|uv\s+run|uvx)\s+)(?:\w+=\S*\s+)*"
+"""Where a command starts: first in the line or after ``;``, ``&&``, ``|`` (not a word inside ``grep``)."""
 _REFUSED = [
+    (re.compile(_RUN + r"modal\s+run\b(?![^|;&]*\s(--detach|-d)\b)"), _LONG_GPU),
+    (re.compile(_RUN + r"(vllm\s+serve|torchrun|accelerate\s+launch|deepspeed)\b"
+                r"|python3?\s+-m\s+(vllm\.entrypoints|sglang\.launch_server)"), _LONG_GPU),
     (re.compile(r"\bmodal\s+container\s+stop\b"),
      "`modal container stop` kills one container but leaves the app deployed, so Modal starts another and it keeps "
      "billing. Use gpu_stop (it stops the app and checks that it stopped)."),
