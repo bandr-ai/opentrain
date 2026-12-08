@@ -6,6 +6,17 @@ says so here.
 
 ## [Unreleased]
 
+### Fixes from bench task 07
+- The agent's shell refuses `modal run` (without `--detach`), `vllm serve`, `torchrun`, `accelerate launch`
+  and the like, and points to `run command`: the shell's timeout killed a `modal run`, which cancelled the
+  remote GPU job and set off a chain of misdiagnoses.
+- A warning on a running job (no progress for 15 minutes, a NaN or rising loss, cost past its estimate,
+  saves that stopped) now wakes the agent once, with a pointer to the log. Before, only the UI saw it.
+- Keys and tokens are hidden from what `shell` and `read` return, including the values of the server's own
+  secret environment variables: an agent printed a serving key and Modal credentials into its chat.
+- An attempt that left no record of what it did (no diff, no messages) no longer counts as "made no edits";
+  the summary says how many left no record, and no longer tells an eval-only run to build data.
+
 ### The train agent's prompt is built per chat
 - The prompt lives in `kernel/prompt.py` as named sections (identity, never, tools, what they want, decide,
   steps, result, coding, failures, recipes, artifacts, rules, how you talk), not as one 379-line file.

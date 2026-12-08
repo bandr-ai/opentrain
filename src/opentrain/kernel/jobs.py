@@ -368,6 +368,10 @@ class Jobs:
             self.store.publish("job.warning", {"id": job_id, "session_id": j.get("session_id"), **w})
         if new:
             self.store.update("job", job_id, {"warned": sorted(said | {w["kind"] for w in new})})
+            self._tell(j, f"Job {job_id} ({j.get('kind')}: {j.get('title')}) is still running but: "
+                          + "; ".join(w["text"] for w in new) + ". Read its log (jobs logs) before deciding: an image "
+                          "build or a weights download early on is not a hang. Stop it only if the log shows it is stuck "
+                          "or wrong, and say why.")
 
     # ------------------------------------------------------------------ control
 
@@ -384,6 +388,19 @@ class Jobs:
             self.contexts[job_id].cancel_event.set()
             self.store.update("job", job_id, {"detail": "cancelling"})
         return self.get(job_id)
+
+    def _tell(self, j: dict[str, Any], text: str) -> None:
+        """Wake the chat's agent with ``text`` (not an outside agent's chat: that one waits with job_wait)."""
+        sid = j.get("session_id")
+        session = self.store.get("session", sid) if sid else None
+        if not session or (session.get("metadata") or {}).get("outside"):
+            return
+        try:
+            from opentrain.ot import speak
+
+            self.project.services["runner"].prompt(sid, speak(text), delivery="queue", synthetic=True)
+        except Exception as exc:  # noqa: BLE001 - the warning is in the job's log either way
+            log.warning("could not tell session %s: %s", sid, exc)
 
     def _notify(self, job_id: str, summary: str | None) -> None:
         j = self.get(job_id)
