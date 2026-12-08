@@ -110,6 +110,21 @@ AGENT_KINDS: dict[str, str] = {
 }
 
 
+def chat_facts(project: Any, session_id: str | None) -> dict[str, bool]:
+    """What the train prompt is assembled from, worked out once when the chat starts and kept in its session:
+    a folder or a connection that appears mid-chat must not change the prompt (and break its cache)."""
+    from opentrain.kernel import prompt as built_in
+
+    session = project.store.get("session", session_id) if session_id else None
+    kept = ((session or {}).get("metadata") or {}).get("prompt_facts")
+    if isinstance(kept, dict):
+        return kept
+    found = built_in.facts(project, chat_kind(project, session_id))
+    if session:
+        project.store.update("session", session_id, {"metadata": {"prompt_facts": found}})
+    return found
+
+
 def chat_kind(project: Any, session_id: str | None) -> str | None:
     """The kind of agent this chat trains, as picked on home (``coding``, ``research``), or None."""
     if not session_id:
@@ -141,7 +156,7 @@ def system_prompt(project: Any, agent: Any, extra: list[str] | None = None, sess
 
     text = agent.prompt
     if getattr(agent, "name", "") == "train" and text == built_in.DEFAULT:  # not replaced by the person: per chat
-        text = built_in.build(project, chat_kind(project, session_id))
+        text = built_in.build(known=chat_facts(project, session_id))
     parts = [speak(text.strip()), "# Environment\n" + environment(project)]
     index = Skills(project.directory).index()
     style = artifact_style(project, agent)

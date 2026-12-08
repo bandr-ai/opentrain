@@ -360,7 +360,8 @@ def _coding(project: Any, kind: str | None) -> bool:
 
 
 def facts(project: Any = None, kind: str | None = None) -> dict[str, bool]:
-    """What the assembly depends on. Facts that stay put for a chat, so the prompt does too."""
+    """What the assembly depends on. Worked out once when a chat starts and kept in its session
+    (``context.chat_facts``), so a folder or a connection that appears mid-chat does not change the prompt."""
     if project is None:  # everything on: the full prompt, for reading and for agents.get("train").prompt
         return {"coding": True, "gpu_accounts": True, "modal": True, "claude_code": True}
     import shutil
@@ -372,9 +373,10 @@ def facts(project: Any = None, kind: str | None = None) -> dict[str, bool]:
             "claude_code": bool(shutil.which("claude"))}
 
 
-def build(project: Any = None, kind: str | None = None) -> str:
-    """The train agent's prompt for one chat (``project`` None: every section)."""
-    f = facts(project, kind)
+def build(project: Any = None, kind: str | None = None, known: dict[str, bool] | None = None) -> str:
+    """The train agent's prompt for one chat (``project`` None: every section; ``known``: the facts kept for a
+    chat, so it is not worked out again)."""
+    f = {**facts(None), **known} if known is not None else facts(project, kind)
     steps = STEPS + "".join(f"\n\n{note}" for on, note in ((f["claude_code"], CLAUDE_CODE),
                                                           (f["gpu_accounts"], GPU_ACCOUNTS)) if on)
     rules = RULES + (f"\n{MODAL_RULES}" if f["modal"] else "")

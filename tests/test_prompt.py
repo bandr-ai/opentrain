@@ -64,3 +64,25 @@ def test_the_train_agent_gets_the_built_prompt_and_a_person_can_replace_it(tmp_p
     agents, _ = load(tmp_path)
     text = system_prompt(project, agents["train"])
     assert text.startswith("You are my own trainer.") and "# Never" not in text
+
+
+def test_the_facts_are_worked_out_once_per_chat(tmp_path, monkeypatch):
+    from opentrain.kernel import context
+
+    calls = []
+    monkeypatch.setattr(prompt, "facts", lambda project=None, kind=None: calls.append(1) or
+                        {"coding": False, "gpu_accounts": False, "modal": False, "claude_code": False})
+    sessions = {"s1": {"id": "s1", "metadata": {}}}
+
+    class Store:
+        def get(self, kind, oid):
+            return sessions.get(oid)
+
+        def update(self, kind, oid, patch):
+            sessions[oid]["metadata"].update(patch["metadata"])
+
+    project = types.SimpleNamespace(store=Store(), directory=str(tmp_path))
+    monkeypatch.setattr(context, "chat_kind", lambda *_: None)
+    first = context.chat_facts(project, "s1")
+    (tmp_path / "tasks").mkdir()  # a folder that appears mid-chat changes nothing
+    assert context.chat_facts(project, "s1") == first and len(calls) == 1
