@@ -163,7 +163,7 @@ def brief(ctx, question: str, trigger: str, kind: str | None = None, tried: str 
     if goal:
         lines.append(f"Goal: {goal}")
     try:
-        from opentrain.kernel.budget import Ledger
+        from opentrain.kernel.budget import budget_left
         from opentrain.recipes.defaults import teacher_for
 
         tf = trainfile.for_project(project.directory)
@@ -171,7 +171,7 @@ def brief(ctx, question: str, trigger: str, kind: str | None = None, tried: str 
         teacher = teacher_for(tf.base_model, tf.trainer)
         lines.append(f"Base model: {tf.base_model} on {tf.trainer}, LoRA; methods here: sft, rejection, rl"
                      + (f", opd (teacher {teacher})" if teacher else "") + ".")
-        lines.append(f"Budget left: ${Ledger(project.state, tf.budget).remaining():.2f} of {tf.budget.describe()}.")
+        lines.append(f"Budget left: ${budget_left(project, chat):.2f} of {tf.budget.describe()}.")
     except Exception:  # noqa: BLE001 - a brief without the Trainfile still helps
         pass
     rec = recipes(project, chat)

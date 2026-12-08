@@ -2,7 +2,8 @@
 
 While a job runs, its cost is OpenTrain's estimate (GPU time at the list price), marked ``estimate``.
 Once the provider's own billing has the hours the job ran in, the job's cost is replaced by what the
-provider charged, marked with the provider's name. Modal: ``modal.billing.workspace_billing_report`` per
+provider charged, marked with the provider's name, and the budget ledger is corrected by the difference
+(more spent than estimated counts against the budget; less frees it). Modal: ``modal.billing.workspace_billing_report`` per
 app, hourly (Team and Enterprise plans; usually minutes behind). RunPod: ``GET /v2/billing/pods`` per
 pod, hourly (a key with billing:read). Each hour's bill is split among the jobs that used that app or pod
 in it. Tinker reports its own per-session estimate, and Fireworks reports training only as
@@ -121,6 +122,22 @@ def runpod_cost(*, pod_id: str, start: float, end: float, others: list[tuple[flo
     return round(total, 4)
 
 
+def _correct(project: Any, j: dict[str, Any], usd: float, source: str) -> None:
+    """The bill replaces the job's estimate, on the job and in the budget ledger alike."""
+    project.store.update("job", j["id"], {"cost_usd": usd, "cost_source": source, "estimate_usd_was": j.get("cost_usd")})
+    delta = round(usd - float(j.get("cost_usd") or 0.0), 6)
+    if not delta:
+        return
+    try:
+        from opentrain.kernel import trainfile
+        from opentrain.kernel.budget import Ledger
+
+        Ledger(project.state, trainfile.for_project(project.directory).budget).charge(
+            delta, f"{source} bill for {j.get('title') or j['id']} (correction of the estimate)", j.get("run_id"))
+    except Exception:  # noqa: BLE001 - the job still shows the bill; the ledger is corrected next time it can be
+        log.exception("could not correct the ledger for job %s", j["id"])
+
+
 def reconcile(project: Any, now: float | None = None, report=None) -> int:
     """Replace finished jobs' estimates with what Modal billed. Returns how many jobs were updated."""
     now = now or time.time()
@@ -145,8 +162,7 @@ def reconcile(project: Any, now: float | None = None, report=None) -> int:
         if j.get("backend") == "runpod" and backend_rec.get("pod"):  # a training run on its own pod
             usd = runpod_cost(pod_id=backend_rec["pod"], start=start, end=end)
             if usd is not None:
-                project.store.update("job", j["id"], {"cost_usd": usd, "cost_source": "runpod",
-                                                      "estimate_usd_was": j.get("cost_usd")})
+                _correct(project, j, usd, "runpod")
                 done += 1
             continue
         if not app_id and j.get("backend") == "modal":  # a training run: its own app
@@ -158,7 +174,6 @@ def reconcile(project: Any, now: float | None = None, report=None) -> int:
         usd = modal_cost(start=start, end=end, app_name=app_name, app_id=app_id, others=others, report=report)
         if usd is None:
             continue
-        project.store.update("job", j["id"], {"cost_usd": usd, "cost_source": "modal",
-                                              "estimate_usd_was": j.get("cost_usd")})
+        _correct(project, j, usd, "modal")
         done += 1
     return done

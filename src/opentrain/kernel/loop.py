@@ -12,7 +12,8 @@ A turn is steps until the model stops calling tools:
 3. Stream the model. Text and reasoning are parts updated live (ephemeral deltas, then one
    durable update); every tool call becomes a tool part, run concurrently, each checked by the
    permission service before it executes.
-4. Record usage and cost on the message and the session; the budget hook can stop the turn.
+4. Record usage and cost on the message and the session (the agent's own model is not on the budget:
+   see kernel/budget.py).
 5. Stop on no tool calls, an error, an interrupt, or the agent's step limit (the last step gets
    no tools, so the model must answer).
 
@@ -60,10 +61,6 @@ class PermissionRejected(ToolError):
     pass
 
 
-class BudgetStop(Exception):
-    pass
-
-
 def _compact_limit(model: llm.Model) -> float:
     return min(model.context * COMPACT_AT, COMPACT_TOKENS)
 
@@ -102,7 +99,6 @@ class Runner:
         self.tasks: dict[str, asyncio.Task] = {}
         self.turns: dict[str, Turn] = {}
         self.heard: dict[str, list[tuple[str, str | None]]] = {}  # written during a turn, not yet handed over
-        self.on_usage: list[Any] = []  # callables(session, message, usage, cost) -> None; may raise BudgetStop
         self._settle_crashed()
 
     # ------------------------------------------------------------------ admission
@@ -386,10 +382,6 @@ class Runner:
             self._close_turn(sid, "interrupted", ("interrupted: the server restarted" if getattr(hub, "restart_requested", "")
                                                   else "interrupted: the server stopped") if (stopping and stopping.is_set())
                              else "interrupted by the user")
-        except BudgetStop as exc:
-            self._close_turn(sid, "error", str(exc))
-            for it in self._pending(sid):
-                self.store.update("inbox", it["id"], {"status": "cancelled"})
         except Exception as exc:  # the loop never dies silently
             log.exception("turn failed")
             from opentrain.app import telemetry
@@ -571,8 +563,6 @@ class Runner:
                                            "tokens": {"input": tok.get("input", 0) + usage.input,
                                                       "output": tok.get("output", 0) + usage.output,
                                                       "cache_read": tok.get("cache_read", 0) + (usage.cache_read or 0)}})
-        for hook in self.on_usage:
-            hook(s, mid, usage, cost)
 
     # ------------------------------------------------------------------ parts
 

@@ -110,6 +110,16 @@ def _tail_file(path: Path, pos: int, job: JobContext, prog: _Progress, project: 
 
 
 _DOLLARS = re.compile(r"-?\d+(?:\.\d+)?")
+_PAID = re.compile(r"\b(modal\s+(run|deploy|serve|launch)|runpodctl\s+(create|start)|sky\s+(launch|exec|start|serve\s+up|"
+                   r"jobs\s+launch)|gcloud\s+compute\s+instances\s+create|aws\s+ec2\s+run-instances|vastai\s+create|"
+                   r"prime\s+pods\s+create)\b")
+"""Commands that start work a provider bills (a GPU, a cluster): never run as if they were free."""
+
+
+def paid_launch(command: str | None) -> str | None:
+    """The part of ``command`` that starts billed provider work, or None."""
+    m = _PAID.search(command or "")
+    return " ".join(m.group(0).split()) if m else None
 
 
 def read_cost(command: str, cwd: Path) -> float | None:
@@ -145,7 +155,8 @@ def job_command(ctx: ToolContext, title: str, command: str | None = None, workdi
                 cost_usd: float | None = None, usd_per_hour: float | None = None, cost_source: str | None = None,
                 progress_regex: str | None = None, progress_files: str | None = None, total: int | None = None,
                 attach_pid: int | None = None, log_path: str | None = None, cancel_command: str | None = None,
-                cost_command: str | None = None, kind: str = "command") -> ToolResult:
+                cost_command: str | None = None, kind: str = "command",
+                timeout_minutes: float | None = None) -> ToolResult:
     from opentrain.kernel.tools.general import resolve
     from opentrain.kernel.tools.paths import guard
     from opentrain.kernel.tools.train import _jobs, _plan_link, _plan_step, _started
@@ -164,6 +175,10 @@ def job_command(ctx: ToolContext, title: str, command: str | None = None, workdi
     if usd_per_hour and not cost_usd:
         raise ToolError("a job billed by the hour needs cost_usd too: the most it may spend. It is reserved "
                         "from the budget, and the job is stopped when the meter reaches it")
+    if (launch := paid_launch(command)) and (not cost_usd or not (timeout_minutes or usd_per_hour)):
+        raise ToolError(f"`{launch}` starts work a provider bills, so it cannot run as free: give cost_usd (the most "
+                        "it may spend, reserved from the budget; it needs an approved plan step of kind `command`) and "
+                        "timeout_minutes (it is stopped then), or usd_per_hour so the meter stops it at cost_usd")
     _Progress(None, cwd, progress_regex, None, None)  # a bad regex fails here, before any money is reserved
     paid = bool((cost_usd or 0) > 0 or (usd_per_hour or 0) > 0)
     step = _plan_step(ctx, "command") if paid else None
@@ -209,6 +224,9 @@ def job_command(ctx: ToolContext, title: str, command: str | None = None, workdi
             so_far = billed[0] if billed else (usd_per_hour * (time.time() - t0) / 3600 if usd_per_hour else 0.0)
             if cost_usd and so_far >= cost_usd and (billed or usd_per_hour):
                 job.log(f"reached its ceiling of ${cost_usd:.2f}; stopping")
+                job.cancel_event.set()
+            if timeout_minutes and time.time() - t0 >= timeout_minutes * 60 and not job.cancel_event.is_set():
+                job.log(f"reached its timeout of {timeout_minutes:g} min; stopping")
                 job.cancel_event.set()
         try:
             if command:

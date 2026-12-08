@@ -2,8 +2,11 @@
 
 Spend is reserved before an action (a sampling batch, a training job) and settled after it with
 the real figure. A reservation that would take the period's total over the budget is refused
-before anything is launched. The ledger is an append-only file, so it survives restarts and a
-crashed run's open reservations still count until they are settled or released.
+before anything is launched. Spend that has happened is always recorded, even past the budget: the
+money is gone, and a ledger that dropped it would let the next job spend it again. The ledger is an
+append-only file, so it survives restarts and a crashed run's open reservations still count until they
+are settled or released. A reservation made inside a job is tagged with the job, so a restart that ends
+the job settles it.
 
 The budget covers what the work spends: training, GPU compute, and the API calls jobs make (sampling,
 evals, judges). The agent's own model (the one you chat with) is not on it: its tokens and dollars are
@@ -15,9 +18,11 @@ from __future__ import annotations
 import contextlib
 import fcntl
 import json
+import threading
 import uuid
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from typing import Any
 
 from opentrain.kernel.trainfile import Budget
 
@@ -67,12 +72,12 @@ class Ledger:
                 if self.budget.period_days is None and run_id is not None and e.get("run_id") != run_id:
                     continue
             if e["op"] == "reserve":
-                state[e["id"]] = {"amount": e["usd"], "open": True}
+                state[e["id"]] = {"amount": e["usd"], "open": True, "job": e.get("job")}
             elif e["id"] in state:
-                if e["op"] == "settle":
-                    state[e["id"]] = {"amount": e["usd"], "open": False}
-                elif e["op"] == "release":
-                    state[e["id"]] = {"amount": 0.0, "open": False}
+                if e["op"] == "settle":  # settled again later: a correction from the provider's bill
+                    state[e["id"]] = {**state[e["id"]], "amount": e["usd"], "open": False}
+                elif e["op"] == "release" and state[e["id"]]["open"]:  # spent money is never given back
+                    state[e["id"]] = {**state[e["id"]], "amount": 0.0, "open": False}
         return state
 
     def remaining(self, run_id: str | None = None) -> float:
@@ -101,13 +106,92 @@ class Ledger:
                 f"{what} needs ${usd:.2f}; ${left:.2f} of {self.budget.describe()} is left. "
                 "Raise the budget in the Trainfile to allow it."
             )
+        return self._hold(usd, what, run_id)
+
+    def _hold(self, usd: float, what: str, run_id: str | None) -> str:
+        from opentrain.kernel.progress import current_job
+
         rid = uuid.uuid4().hex[:12]
+        job = current_job()
         self._append({"op": "reserve", "id": rid, "usd": usd, "what": what, "run_id": run_id,
-                      "at": datetime.now(UTC).isoformat()})
+                      **({"job": job} if job else {}), "at": datetime.now(UTC).isoformat()})
         return rid
 
     def settle(self, rid: str, usd: float) -> None:
         self._append({"op": "settle", "id": rid, "usd": usd, "at": datetime.now(UTC).isoformat()})
 
     def release(self, rid: str) -> None:
+        """Give an open reservation back: nothing was spent. A settled one stays settled."""
         self._append({"op": "release", "id": rid, "usd": 0, "at": datetime.now(UTC).isoformat()})
+
+    def charge(self, usd: float, what: str, run_id: str | None = None) -> None:
+        """Record spend that already happened. Never refused: past the budget it is still recorded (the
+        money is gone) and the next reservation is refused instead. A negative ``usd`` is a correction."""
+        if not usd:
+            return
+        with self._locked():
+            rid = self._hold(0.0, what, run_id)
+            self.settle(rid, round(float(usd), 6))
+
+    def settle_job(self, job_id: str) -> float:
+        """A job ended without settling what it held (the server restarted under it): its open reservations
+        are settled at what they held, the most it could have spent. Returns the dollars settled."""
+        total = 0.0
+        with self._locked():
+            for rid, s in self._states().items():
+                if s["open"] and s.get("job") == job_id:
+                    self.settle(rid, s["amount"])
+                    total += s["amount"]
+        return round(total, 6)
+
+
+def chat_run_id(project: Any, session_id: str | None) -> str | None:
+    """The run a chat spends under (a subagent shares its parent's); None before its first paid step."""
+    if not session_id:
+        return None
+    try:
+        s = project.session(session_id) or {}
+        if s.get("parent_id"):
+            try:
+                s = project.session(s["parent_id"]) or s
+            except KeyError:
+                pass  # the parent was deleted: this chat goes on under its own
+    except KeyError:
+        return None
+    return (s.get("metadata") or {}).get("run_id")
+
+
+def left(ledger: Ledger, run_id: str | None) -> float:
+    """Dollars left for ``run_id``. On a per-run budget a chat with no run yet has all of it (its first paid
+    step opens the run); on a period budget every run draws on the same total."""
+    if run_id is None and ledger.budget.period_days is None:
+        return round(ledger.budget.dollars, 6)
+    return ledger.remaining(run_id)
+
+
+def budget_left(project: Any, session_id: str | None = None) -> float:
+    """What the budget has left for this chat: the one figure every tool, page and state line shows."""
+    from opentrain.kernel import trainfile
+
+    return left(Ledger(project.state, trainfile.for_project(project.directory).budget),
+                chat_run_id(project, session_id))
+
+
+class Meter:
+    """Spend that accrues step by step (eval rows, labelled rows): each step reserves, before it runs, what
+    steps have been costing (with headroom), and settles its real cost after, whatever happens. A stop
+    part-way (the budget, a cancel, an error) leaves every step that was paid for in the ledger."""
+
+    def __init__(self, ledger: Ledger, what: str, run_id: str | None = None, estimate: float = 0.0):
+        self.ledger, self.what, self.run_id = ledger, what, run_id
+        self.estimate, self.observed, self.lock = estimate, 0.0, threading.Lock()
+
+    def hold(self) -> str:
+        """Reserve the next step; raises ``BudgetExceeded`` when the budget cannot cover it."""
+        with self.lock:
+            return self.ledger.reserve(max(self.estimate, 1.5 * self.observed), self.what, self.run_id)
+
+    def settle(self, rid: str, usd: float) -> None:
+        with self.lock:
+            self.observed = max(self.observed, float(usd or 0.0))
+            self.ledger.settle(rid, round(float(usd or 0.0), 6))

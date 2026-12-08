@@ -154,7 +154,7 @@ async def start_eval(request: web.Request):
     """Start an eval job: {model, split?, limit?}. Free with Claude Code; metered otherwise."""
     from opentrain.evals.datasets import run
     from opentrain.kernel import trainfile
-    from opentrain.kernel.budget import Ledger
+    from opentrain.kernel.budget import Ledger, Meter, chat_run_id
     from opentrain.kernel.engines import default_model
 
     b = await body_of(request)
@@ -167,24 +167,14 @@ async def start_eval(request: web.Request):
         raise ApiError(400, "split is heldout or train")
     await _run(_datasets(request).meta, name)
     tf = trainfile.for_project(p.directory)
-    ledger = Ledger(p.state, tf.budget)
-    left = ledger.remaining()
-
-    def check(spent: float) -> None:
-        if spent > left:
-            raise RuntimeError(f"stopped: the eval would exceed the budget (${left:.2f} left)")
+    # each row is reserved before it runs and settled after it: a stop part-way still records what was spent
+    meter = Meter(Ledger(p.state, tf.budget), f"eval {model} on {name}", chat_run_id(p, b.get("session_id")))
 
     def work(job):
         job.progress(0.0, f"running {model} on {split} rows")
         rec = run(p.state, p.directory, name, model, split=split, limit=b.get("limit"), judge_model=default_model(),
-                  budget_check=check, progress=lambda d, n: job.progress(d / n, f"{d}/{n} rows"),
+                  budget=meter, progress=lambda d, n: job.progress(d / n, f"{d}/{n} rows"),
                   cancelled=lambda: job.cancel_event.is_set())
-        cost = rec["summary"]["cost_usd"]
-        if cost > 0:
-            try:
-                ledger.settle(ledger.reserve(cost, f"eval {model} on {name}"), cost)
-            except Exception:  # noqa: BLE001 - already spent; the ledger refuses only new reservations
-                pass
         return {"eval": rec["id"], "model": model, "dataset": name, "split": split, **rec["summary"]}
 
     job = p.services["jobs"].start_local(b.get("session_id"), "eval", f"eval {model} on {name}", work)
@@ -286,12 +276,13 @@ async def promote(request: web.Request):
 @routes.get("/api/board")
 async def board_view(request: web.Request):
     from opentrain.app.board import board
+    from opentrain.kernel.budget import chat_run_id
 
     p = project_of(request)
     jobs = p.services["jobs"].list() if "jobs" in p.services else []
     props = p.services["proposals"].pending() if "proposals" in p.services else []
     return ok(await asyncio.to_thread(board, p.state, p.directory, dataset=request.query.get("dataset"), jobs=jobs,
-                                      proposals=props))
+                                      proposals=props, run_id=chat_run_id(p, request.query.get("session_id"))))
 
 
 @routes.get("/api/board/grid")

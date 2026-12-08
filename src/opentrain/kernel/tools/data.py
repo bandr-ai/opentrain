@@ -243,6 +243,7 @@ def dataset_label(ctx: ToolContext, name: str, teacher: str | None = None, only_
                   limit: int = 500) -> ToolResult:
     """Fill reference answers on training rows with a teacher model (distillation)."""
     from opentrain.data.datasets import prompt_of, reference_of, with_system
+    from opentrain.kernel.budget import BudgetExceeded
     from opentrain.kernel.complete import CompletionError, complete
 
     ds = _ds(ctx)
@@ -252,11 +253,19 @@ def dataset_label(ctx: ToolContext, name: str, teacher: str | None = None, only_
         raise ToolError(f"every training row in {name} already has a reference answer")
     model = teacher or _engine_model(ctx)
     state = ctx.project.state
+    meter = _meter(ctx, f"label {name} with {model}")
 
     def work(job: JobContext) -> Any:
-        done, failed, cost = 0, 0, 0.0
+        done, failed, cost, stopped = 0, 0, 0.0, None
         for r in todo:
             job.check()
+            try:
+                rid = meter.hold()
+            except BudgetExceeded as exc:
+                stopped = str(exc)
+                job.log(f"stopped by the budget: {exc}")
+                break
+            c = None
             try:
                 c = complete(model, prompt_of(with_system(r, ds.meta(name).get("system"))), state=state)
                 ds.label(name, r["id"], c.text)
@@ -265,8 +274,11 @@ def dataset_label(ctx: ToolContext, name: str, teacher: str | None = None, only_
             except CompletionError as exc:
                 failed += 1
                 job.log(f"{r['id']}: {exc}")
+            finally:  # the teacher's answer is paid for once it came back, whatever happens next
+                meter.settle(rid, c.cost if c is not None else 0.0)
             job.progress((done + failed) / len(todo), f"{done} labelled, {failed} failed")
-        return {"labelled": done, "failed": failed, "teacher": model, "cost_usd": round(cost, 4)}
+        return {"labelled": done, "failed": failed, "teacher": model, "cost_usd": round(cost, 4),
+                **({"stopped_by_budget": stopped} if stopped else {})}
 
     job = ctx.project.services["jobs"].start_local(
         ctx.session_id, "label", f"label {name} with {model}", work,
@@ -279,30 +291,32 @@ def dataset_label(ctx: ToolContext, name: str, teacher: str | None = None, only_
 # ---------------------------------------------------------------------- evals
 
 
-def _budget_guard(ctx: ToolContext):
+def _ledger(ctx: ToolContext):
     from opentrain.kernel.budget import Ledger
 
-    tf = _tf(ctx)
-    left = Ledger(ctx.project.state, tf.budget).remaining()
+    return Ledger(ctx.project.state, _tf(ctx).budget)
 
-    def check(spent: float) -> None:
-        if spent > left:
-            raise ToolError(f"the eval stopped: it would exceed the budget (${left:.2f} left)")
-    return check, left
+
+def _run_id(ctx: ToolContext) -> str | None:
+    """The run this chat spends under (opened on its first spend), so a per-run budget counts dataset costs."""
+    from opentrain.kernel.tools.train import _server
+
+    try:
+        return _server(ctx).run.run_id
+    except KeyError:  # no chat behind this call: the spend still counts, under no run
+        return None
+
+
+def _meter(ctx: ToolContext, what: str, estimate: float = 0.0):
+    from opentrain.kernel.budget import Meter
+
+    return Meter(_ledger(ctx), what, _run_id(ctx), estimate)
 
 
 def _charge(ctx: ToolContext, usd: float, what: str) -> None:
-    from opentrain.kernel.budget import BudgetExceeded, Ledger
-
-    if usd <= 0:
-        return
-    ledger = Ledger(ctx.project.state, _tf(ctx).budget)
-    try:
-        rid = ledger.reserve(usd, what)
-    except BudgetExceeded:
-        rid = None
-    if rid:
-        ledger.settle(rid, usd)
+    """Record what a call already spent: always, even past the budget (the money is gone)."""
+    if usd > 0:
+        _ledger(ctx).charge(usd, what, _run_id(ctx))
 
 
 def dataset_eval(ctx: ToolContext, name: str, model: str, limit: int | None = None,
@@ -314,16 +328,15 @@ def dataset_eval(ctx: ToolContext, name: str, model: str, limit: int | None = No
     if ids and split != "train":
         raise ToolError("ids pick training rows (split=train); held-out rows are not yours to pick")
     _err(_ds(ctx).meta)(name)
-    check, _ = _budget_guard(ctx)
+    meter = _meter(ctx, f"eval {model} on {name}")
     state, directory, judge = ctx.project.state, ctx.project.directory, _engine_model(ctx)
 
     def work(job: JobContext) -> Any:
         job.progress(0.0, f"running {model} on {split} rows of {name}")
         rec = run(state, directory, name, model, split=split, limit=limit, ids=ids, judge_model=judge,
-                  budget_check=check,
+                  budget=meter,  # each row is reserved before it runs and settled after: none goes unrecorded
                   progress=lambda d, n: job.progress(d / n, f"{d}/{n} rows"),
                   cancelled=lambda: job.cancel_event.is_set())
-        _charge(ctx, rec["summary"]["cost_usd"], f"eval {model} on {name}")
         return {"eval": rec["id"], "model": model, "dataset": name, "split": split, **rec["summary"],
                 "failed_ids": [r["id"] for r in rec["rows"] if r["passed"] is False][:40]}
 
@@ -624,11 +637,18 @@ async def prompt_optimize(ctx: ToolContext, name: str, settings: dict[str, Any])
         out = prompt_version(ctx, x["model"], system=x["system"], dataset=name)
         return ToolResult(json.dumps(out), title=f"prompt on {name}")
     est = estimate(int(x["budget"]), int(x["minibatch"]), x["model"], x["reflection_model"])
-    _, left = _budget_guard(ctx)
+    from opentrain.kernel.budget import BudgetExceeded, budget_left
+
+    left = budget_left(ctx.project, ctx.session_id)
     if est["usd"] > left:
         raise ToolError(f"prompt optimization is estimated at ${est['usd']:.2f}; the budget has ${left:.2f} left")
     await ctx.ask("spend", [f"~${est['usd']:.2f} optimizing a prompt on {name}"], metadata={"dataset": name, **est})
     state, directory, judge, tf = ctx.project.state, ctx.project.directory, _engine_model(ctx), _tf(ctx)
+    ledger = _ledger(ctx)
+    try:  # the estimate is held from the start, and settled to what it really cost
+        rid = ledger.reserve(est["usd"], f"prompt optimization on {name}", _run_id(ctx))
+    except BudgetExceeded as exc:
+        raise ToolError(str(exc)) from None
 
     def work(job: JobContext) -> Any:
         t0 = time.time()
@@ -638,9 +658,12 @@ async def prompt_optimize(ctx: ToolContext, name: str, settings: dict[str, Any])
                            seed_prompt=x.get("system"), budget=int(x["budget"]), minibatch=int(x["minibatch"]),
                            val_rows=int(x["val_rows"]), judge_model=judge, max_usd=left,
                            cancelled=job.cancel_event.is_set, log=job.log)
-        except PromptOptError as exc:
-            raise ToolError(str(exc)) from None
-        _charge(ctx, res["cost_usd"], f"prompt optimization on {name}")
+        except BaseException as exc:  # what it spent before failing is unknown: count the estimate it held
+            ledger.settle(rid, est["usd"])
+            if isinstance(exc, PromptOptError):
+                raise ToolError(str(exc)) from None
+            raise
+        ledger.settle(rid, res["cost_usd"])
         reg = Registry(state)
         v = reg.add_prompt(x["model"], res["prompt"], base_model=tf.base_model, dataset=name, how="gepa")
         reg.update(v.version, serving={"how": "gepa", "minutes": round((time.time() - t0) / 60, 1),
@@ -655,8 +678,12 @@ async def prompt_optimize(ctx: ToolContext, name: str, settings: dict[str, Any])
                 f"with model {res['version']} on the held-out rows, then dataset_promote {res['version']}; "
                 "any training run is then gated against it.")
 
-    job = ctx.project.services["jobs"].start_local(ctx.session_id, "train", f"prompt on {name}", work,
-                                                   summarize=summary)
+    try:
+        job = ctx.project.services["jobs"].start_local(ctx.session_id, "train", f"prompt on {name}", work,
+                                                       summarize=summary)
+    except Exception:
+        ledger.release(rid)
+        raise
     ctx.project.store.update("job", job["id"], {"dataset": name, "method": "prompt", "recipe": {**r, "extra": x}})
     return ToolResult(f"Started job {job['id']} (GEPA prompt optimization on {name}'s training rows, ~"
                       f"${est['usd']:.2f}). You will get a system reminder when it ends. Do not poll.",
