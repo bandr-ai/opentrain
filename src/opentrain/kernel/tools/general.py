@@ -72,7 +72,7 @@ async def _shell(ctx: ToolContext, command: str, timeout: float = 120, descripti
         if proc.returncode is None:
             _kill(proc)
             await proc.wait()
-    out = b"".join(chunks).decode(errors="replace")
+    out = hide_secrets(b"".join(chunks).decode(errors="replace"))
     if timed_out:
         out += f"\n[timed out after {timeout:.0f}s and was killed]"
     code = proc.returncode
@@ -87,6 +87,20 @@ async def _shell(ctx: ToolContext, command: str, timeout: float = 120, descripti
                 "Next time start long work with job_command, which also tracks progress and cost]")
     return ToolResult(out + (f"\n[exit code {code}]" if code else ""), title=description or command[:80],
                       metadata={"exit": code, "timed_out": timed_out, **({"job_id": left} if left else {})})
+
+
+_SECRET_NAME = re.compile(r"KEY|TOKEN|SECRET|PASSWORD|PASSWD|CREDENTIAL", re.I)
+
+
+def hide_secrets(text: str) -> str:
+    """``text`` without credentials: the values of this process's secret environment variables (the shell
+    inherits them) and anything that looks like a key or token. What the agent reads goes to its model."""
+    from opentrain.data.traces.scrub import scrub
+
+    for name, value in os.environ.items():
+        if len(value) >= 12 and _SECRET_NAME.search(name) and value in text:
+            text = text.replace(value, f"[{name}]")
+    return scrub(text)
 
 
 def _kill(proc: Any) -> None:
@@ -114,8 +128,8 @@ def _read(ctx: ToolContext, path: str, offset: int = 1, limit: int = MAX_READ_LI
     lines = data.decode(errors="replace").splitlines()
     offset = max(1, int(offset))
     chunk = lines[offset - 1: offset - 1 + int(limit)]
-    body = "\n".join(f"{i:>6}\t{(ln if len(ln) <= MAX_LINE else ln[:MAX_LINE] + '…')}"
-                     for i, ln in enumerate(chunk, start=offset))
+    body = hide_secrets("\n".join(f"{i:>6}\t{(ln if len(ln) <= MAX_LINE else ln[:MAX_LINE] + '…')}"
+                                  for i, ln in enumerate(chunk, start=offset)))
     more = len(lines) - (offset - 1 + len(chunk))
     if more > 0:
         body += f"\n\n[{more} more lines; read again with offset={offset + len(chunk)}]"

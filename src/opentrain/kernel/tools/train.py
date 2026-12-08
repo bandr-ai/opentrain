@@ -605,8 +605,10 @@ def sample_run(ctx: ToolContext, task_ids: list[str] | None = None, n: int = 4, 
                     "settings), not at the model's coding. Read one with attempt_show before going on.")
         elif r["passed"] == 0:
             warn = " Nothing passed: read a failed attempt with attempt_show before deciding why."
+        unknown = f"; {r['no_record']} left no record of what they did" if r.get("no_record") else ""
+        nxt = " Passes can become training data with data_build." if r["passed"] else ""
         return (f"{r['passed']} of {r['attempts']} attempts passed ({r['teacher']}). How they ended: {ends or '?'}; "
-                f"{r.get('no_edits', 0)} made no edits.{cost}{warn} Next: data_build if there are passes.")
+                f"{r.get('no_edits', 0)} made no edits{unknown}.{cost}{warn}{nxt}")
 
     job = _jobs(ctx).start_local(ctx.session_id, "sample", f"sample {teacher} ×{n}", work,
                                  run_id=srv.run.run_id, summarize=summary)

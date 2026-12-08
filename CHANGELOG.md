@@ -6,6 +6,17 @@ says so here.
 
 ## [Unreleased]
 
+### Fixes from bench task 07
+- The agent's shell refuses `modal run` (without `--detach`), `vllm serve`, `torchrun`, `accelerate launch`
+  and the like, and points to `run command`: the shell's timeout killed a `modal run`, which cancelled the
+  remote GPU job and set off a chain of misdiagnoses.
+- A warning on a running job (no progress for 15 minutes, a NaN or rising loss, cost past its estimate,
+  saves that stopped) now wakes the agent once, with a pointer to the log. Before, only the UI saw it.
+- Keys and tokens are hidden from what `shell` and `read` return, including the values of the server's own
+  secret environment variables: an agent printed a serving key and Modal credentials into its chat.
+- An attempt that left no record of what it did (no diff, no messages) no longer counts as "made no edits";
+  the summary says how many left no record, and no longer tells an eval-only run to build data.
+
 ### The built-in path stops being a trap
 - **A dead model server ends the eval at once.** A server whose engine crashed while starting made every
   request wait out its own 25-minute cold start, four rows at a time (4 of 95 rows in 35 minutes on
