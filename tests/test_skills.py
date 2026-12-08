@@ -6,6 +6,8 @@ import inspect
 import re
 from pathlib import Path
 
+import pytest
+
 ROOT = Path(__file__).resolve().parents[1]
 DOCS = sorted(ROOT.glob("skills/*/SKILL.md")) + sorted((ROOT / "src/opentrain/agents").glob("*.md"))
 
@@ -98,27 +100,43 @@ def test_the_coding_playbook_never_runs_claude_by_default():
     assert "teacher frontier" not in body and "Never run Claude or Codex on the tasks" in body
 
 
-def test_the_main_agent_starts_small_and_a_skill_brings_its_tools():
-    from opentrain.kernel.skills import Skills
+def test_the_tool_list_is_fixed_and_every_operation_has_a_verb():
+    """The main agent sees the same short list on every turn (the prompt cache holds, nothing a playbook names
+    is hidden); each of OpenTrain's operations is one action of one verb."""
+    from opentrain import ot
     from opentrain.kernel.tool import Registry
-    from opentrain.kernel.tools import CORE, PACKS
 
     reg = Registry()
     reg.add(*_tools())
+    ot.register(reg)
 
     class Agent:
         name = "train"
 
-    start = {t.name for t in reg.for_agent(Agent(), None, set())}
-    assert start == set(CORE) and "tasks_mine" not in start and "dataset_import" not in start
-    coding = Skills().get("goal/coding")
-    assert set(coding.tools) == {"coding", "train", "data"}
-    after = {t.name for t in reg.for_agent(Agent(), None, set(coding.tools))}
-    assert {"tasks_mine", "tasks_generate", "sample_run", "eval_request", "data_build"} <= after
-    assert "dataset_eval" in after  # the personal-eval tracks are datasets: goal/coding scores them with it
-    assert len({t.name for t in reg.for_agent(Agent(), None, None)}) == len(_tools())  # no packs: everything
-    for name, sk in Skills().all().items():
-        assert set(sk.tools) <= set(PACKS), (name, sk.tools)
+    seen = {t.name for t in reg.for_agent(Agent(), None)}
+    assert seen == {t.name for t in reg.for_agent(Agent(), None, {"coding", "data"})}  # packs change nothing
+    assert set(ot.VERBS) <= seen and len(seen) <= 26, seen
+    assert not seen & ot.INTERNAL
+    ops = {t.name for t in _tools()} - {"shell", "read", "write", "edit", "glob", "grep", "todo", "skill", "subagent",
+                                         "webfetch"}
+    reached = {name for _, acts in ot.VERBS.values() for name in acts.values()}
+    assert ops <= reached, sorted(ops - reached)
+
+
+def test_a_verb_call_that_mixes_up_actions_says_how_to_fix_itself():
+    from opentrain import ot
+    from opentrain.kernel.tool import Registry, ToolError
+
+    reg = Registry()
+    reg.add(*_tools())
+    ot.register(reg)
+    jobs = reg.tools["jobs"]
+    assert ot.resolve("jobs", {}, jobs.actions) == ("jobs", {})  # the default action
+    assert ot.resolve("jobs", {"action": "logs", "job_id": "j1"}, jobs.actions)[0] == "job_logs"
+    with pytest.raises(ToolError, match="not one of its actions: list, status, logs"):
+        ot.resolve("jobs", {"action": "tail"}, jobs.actions)
+    with pytest.raises(ToolError, match="jobs list does not take job_id"):
+        ot.resolve("jobs", {"action": "list", "job_id": "j1"}, jobs.actions)
 
 
 def test_sketch_style_is_shared_context_and_honors_project_override(tmp_path, monkeypatch):
@@ -142,18 +160,22 @@ def test_sketch_style_is_shared_context_and_honors_project_override(tmp_path, mo
     assert artifact_style(project, SimpleNamespace(name='data')) == ''
 
 
-def test_a_loaded_skill_can_call_every_tool_it_names():
-    """A playbook that names a tool its own ``tools:`` packs never bring sends the agent to a tool it cannot see
-    (goal/coding named dataset_eval, train/post-train dataset_train, both in the data pack it did not load)."""
+def test_every_playbook_names_calls_the_agent_can_make():
+    """Skills, agent prompts and slash commands speak in verbs: each `verb action` they name exists, and no
+    operation's internal name is left for the agent to call."""
+    from opentrain import ot
     from opentrain.kernel.skills import Skills
-    from opentrain.kernel.tools import CORE, PACKS
 
-    names = {t.name for t in _tools()}
-    for sk in Skills(ROOT).all().values():
-        visible = set(CORE).union(*(PACKS.get(p, set()) for p in sk.tools))
-        named = {w for w in re.findall(r"`([a-z]+_[a-z_]+)[`( ]", sk.body) if w in names}
-        missing = sorted(named - visible)
-        assert not missing, f"{sk.name} names {missing} but its tools: line does not bring them"
+    reg_names = {t.name for t in _tools()}
+    texts = {sk.name: sk.body for sk in Skills(ROOT).all().values()}
+    for f in [*(ROOT / "src/opentrain/agents").glob("*.md"), *(ROOT / "src/opentrain/slash").glob("*.md")]:
+        texts[f.name] = f.read_text().split("\n---", 1)[-1]
+    for name, body in texts.items():
+        left = {w for w in re.findall(r"`([a-z]+_[a-z_]+)[`( ]", body) if w in reg_names and w in ot.SAY}
+        assert not left, f"{name} still names {sorted(left)}"
+        for verb, action in re.findall(r"`([a-z]+) ([a-z_]+)`", body):
+            if verb in ot.VERBS:
+                assert action in ot.VERBS[verb][1], f"{name} names `{verb} {action}`"
 
 
 def test_skill_front_matter_reads_the_agent_skills_format(tmp_path):
@@ -168,7 +190,7 @@ def test_skill_front_matter_reads_the_agent_skills_format(tmp_path):
     (d / "broken" / "SKILL.md").write_text("---\nname broken\n---\nBody.\n")
     sk = Skills(tmp_path)
     s = sk.get("fold-me")
-    assert s.description == "Two lines folded." and s.tools == ("data", "train")
+    assert s.description == "Two lines folded."
     assert any("broken" in path for path in sk.broken())
     assert "unreadable skill" in sk.index()
     assert sk.get("post-train").name == "train/post-train"  # a skill is found by its folder name too

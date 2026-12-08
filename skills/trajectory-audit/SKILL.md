@@ -1,14 +1,13 @@
 ---
 name: train/trajectory-audit
 description: Read the agent's trajectories when a run's numbers moved (or did not) and the counts do not say why. Pick the right attempts, label their stages, name the failure pattern with evidence, attribute it (capability, data, environment, infrastructure), and change one thing.
-tools: train, coding, research
 ---
 
 # train/trajectory-audit
 
 Adapted from "RL Training Notes: A Practical Guide to Reading Trajectories"
 (kokolerk.github.io/blog/rl-trajectory-audit). Aggregates tell you *whether* to look; trajectories tell
-you *why* the reward moved and what the averages hide. Start with `run_doctor`: it computes the counts
+you *why* the reward moved and what the averages hide. Start with `eval doctor`: it computes the counts
 below from what was recorded and names example task ids. This skill is for reading those examples.
 
 ## 1. Two layers
@@ -24,7 +23,7 @@ agent did differently, and what a mean hides (a rising pass rate with a growing 
 
 ## 2. Read the right ones first
 
-1. Errors: attempts that crashed, timed out or ran out of tokens (`attempt_show` shows how each ended).
+1. Errors: attempts that crashed, timed out or ran out of tokens (`tasks attempt` shows how each ended).
 2. Abnormally long ones, relative to this run's own distribution, not a fixed number.
 3. Plateau ones: reward flat while length rises.
 4. The same task across checkpoints, especially one that went 0 → 1 (or 1 → 0): what changed?
@@ -42,7 +41,7 @@ back to search after a failed check. The labels show where the time and the fail
 
 | Pattern | What it looks like | How to detect |
 |---|---|---|
-| Unbounded search | grep/read again and again, nothing new learned | repeated identical searches, no edit (`run_doctor`: unbounded_search) |
+| Unbounded search | grep/read again and again, nothing new learned | repeated identical searches, no edit (`eval doctor`: unbounded_search) |
 | Incomplete plan | locks onto the first plausible cause, never weighs others | read the planning turns; a fix to the wrong place |
 | Action imbalance | edits that gain no information: same lines re-edited, whitespace-only retries | edits_without_new_information |
 | Verification is not completion | passes tests it wrote for itself on the happy path, real tests fail | own_happy_path_tests |
@@ -66,7 +65,7 @@ back to search after a failed check. The labels show where the time and the fail
 Fixes by direction:
 - **Capability**: learning rate, batch size or algorithm; targeted data for the weak stage; an SFT cold
   start or a curriculum before RL.
-- **Data / environment**: task validity (`tasks_prove`), verifier reliability (flaky tasks out), prompt and
+- **Data / environment**: task validity (`tasks prove`), verifier reliability (flaky tasks out), prompt and
   tool feedback (clear errors the agent can act on).
 - **Infrastructure**: KV cache, concurrency, a faster or less crowded server.
 
@@ -75,8 +74,8 @@ nothing, so a looping task wastes its compute. Filter it or give it examples tha
 
 ## 6. The loop
 
-monitor → inspect → diagnose → **one** intervention (`recipe_set` says which and how you will know) →
-re-run on the **same tasks** (`sample_run` with the same `task_ids`) → check side effects. A change that
+monitor → inspect → diagnose → **one** intervention (`cook set` says which and how you will know) →
+re-run on the **same tasks** (`run sample` with the same `task_ids`) → check side effects. A change that
 cuts repeated search can also stop exploration too early on hard tasks: compare the hard tasks' pass
 rate, not only the mean length.
 
@@ -86,5 +85,5 @@ After checking the patterns you expected, run one open-ended comparison: put a p
 attempt on the same task (or the same task at two checkpoints) side by side and write down every
 difference, with no preset bad pattern. It finds what you did not think to look for. Report patterns
 with counts and example task ids; the person makes the final attribution from the evidence. When a
-pattern is real and the setup is ruled out, `research_search` for what others did about it
-(skill research/after-failure), and show before and after with `eval_comparison`.
+pattern is real and the setup is ruled out, `research search` for what others did about it
+(skill research/after-failure), and show before and after with `eval compare`.

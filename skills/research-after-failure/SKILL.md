@@ -1,7 +1,6 @@
 ---
 name: research/after-failure
 description: When a phase ends short of its goal (the trained model does not beat the base, a round adds nothing, a curve stalls): rule out the setup, then research what others did and bring back recipes for the next run, through skill research/recipes.
-tools: research, train, coding
 ---
 
 # research/after-failure
@@ -10,12 +9,12 @@ Research is for a **real negative result**, not a broken setup, and it is done t
 recipe.
 
 ## 1. Is it a failure worth researching? (no searching yet)
-Rule out the setup first. Run `run_doctor`: it reads what the run recorded and names the likely cause
+Rule out the setup first. Run `eval doctor`: it reads what the run recorded and names the likely cause
 (setup, format, budget, noise, flaky verifier, infrastructure) with its evidence and one next change.
 When its findings point at how the agent behaves (loops, endless search, edits that learn nothing),
 audit the trajectories with skill train/trajectory-audit before researching. Then check by hand: a key,
 the endpoint, out_of_tokens or model_error attempts, no edited files, a grader that passes nothing, sealed
-tasks too few (a gap of one or two tasks is noise). Read two or three failed attempts (`attempt_show`) and
+tasks too few (a gap of one or two tasks is noise). Read two or three failed attempts (`tasks attempt`) and
 the job's numbers (loss, steps, examples). If it is setup, fix it; do not research. Research when the run
 worked and the result is still flat or worse.
 

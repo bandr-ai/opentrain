@@ -28,18 +28,9 @@ class Skill:
     body: str
     path: str
     source: str
-    tools: tuple[str, ...] = ()
-    """Tool packs this skill brings (``tools: coding, train`` in its front matter): loading it makes them visible."""
 
     def public(self) -> dict:
         return {"name": self.name, "description": self.description, "path": self.path, "source": self.source}
-
-
-def _packs(value: object) -> tuple[str, ...]:
-    """``tools: coding, train`` or ``tools: [coding, train]`` (or a block list)."""
-    if isinstance(value, str):
-        value = value.strip("[]").split(",")
-    return tuple(str(p).strip() for p in value or () if str(p).strip())
 
 
 class Skills:
@@ -75,8 +66,7 @@ class Skills:
                 name = str(meta.get("name") or f.parent.name.replace("-", "/", 1))
                 if not meta.get("description"):
                     bad[str(f)] = "no description in its front matter (the model picks skills by it)"
-                out[name] = Skill(name, str(meta.get("description") or ""), body, str(f), source,
-                                  _packs(meta.get("tools")))
+                out[name] = Skill(name, str(meta.get("description") or ""), body, str(f), source)
         return out, bad
 
     def get(self, name: str) -> Skill:
