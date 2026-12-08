@@ -71,10 +71,13 @@ def _docker_daemon(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
-def _roomy_machine(monkeypatch):
+def _roomy_machine(monkeypatch, tmp_path_factory):
     """Tests never read the real machine's load or memory: they get one with room for any container count
-    (tests of the real reading import ``machine.read`` before this patch)."""
+    (tests of the real reading import ``machine.read`` before this patch). Nor the person's container limit
+    in their global opentrain.json."""
     from opentrain import machine
+
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path_factory.mktemp("config")))
 
     monkeypatch.setattr(machine, "read", lambda docker=True: machine.Machine(
         cores=64, load=0.0, total_gb=256.0, free_gb=200.0, docker_cpus=64, docker_gb=200.0))

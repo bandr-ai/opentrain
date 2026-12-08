@@ -109,13 +109,13 @@ def fit(requested: int, m: Machine) -> tuple[int, str]:
             from .core.config import global_dir, load_global
 
             override = load_global().get("max_containers")
-            source = str(global_dir() / "opentrain.json")
+            source = f"max_containers in {global_dir() / 'opentrain.json'}"
         except Exception:  # noqa: BLE001 - an unreadable config falls back to measuring the machine
             override = None
     if override:
         try:
             n = max(1, min(requested, int(override)))
-            return n, f"{n} containers at a time (max_containers in {source})"
+            return n, f"{n} containers at a time ({source})"
         except (TypeError, ValueError):
             pass
     limits = {"requested": requested}
