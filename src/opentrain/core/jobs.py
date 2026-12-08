@@ -18,7 +18,7 @@ import traceback
 from collections.abc import Callable
 from typing import Any
 
-from ..failures import classify, smoke_note, smoke_result, track_steps, warnings
+from ..failures import classify, clean, smoke_note, smoke_result, track_steps, warnings
 from ..failures import note as failure_note
 
 log = logging.getLogger("opentrain.jobs")
@@ -164,9 +164,14 @@ class Jobs:
         return [j for j in out if not active or j["state"] not in TERMINAL]
 
     def append_log(self, job_id: str, line: str) -> None:
+        from ..failures import clean_line
+
+        line = clean_line(line.rstrip("\n"))
+        if line is None:  # only terminal decoration (a box border, an empty redraw)
+            return
         self.dir.mkdir(parents=True, exist_ok=True)
         with open(self.dir / f"{job_id}.log", "a") as f:
-            f.write(line.rstrip("\n") + "\n")
+            f.write(line + "\n")
 
     def logs(self, job_id: str, tail: int = 200) -> list[str]:
         j = self.get(job_id)
@@ -179,7 +184,7 @@ class Jobs:
                 theirs = JobStore(self.project.state).logs(j["backend_job"], tail)
             except (KeyError, OSError):  # the trainer's record is gone: what OpenTrain wrote still shows
                 theirs = []
-            return [*theirs, *ours][-tail:]
+            return clean([*theirs, *ours])[-tail:]
         return ours[-tail:]
 
     # ------------------------------------------------------------------ local jobs

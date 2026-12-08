@@ -214,7 +214,8 @@ def job_command(ctx: ToolContext, title: str, command: str | None = None, workdi
             if command:
                 from ..sandbox import wrap
 
-                proc = subprocess.Popen(wrap(["bash", "-lc", command]), cwd=str(cwd), stdout=subprocess.PIPE,
+                # pipefail: `train.py | tee log` or `| tail` must not turn a crash into exit 0
+                proc = subprocess.Popen(wrap(["bash", "-lc", "set -o pipefail\n" + command]), cwd=str(cwd), stdout=subprocess.PIPE,
                                         stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, start_new_session=True,
                                         env={**os.environ, "OPENTRAIN_AGENT": ctx.agent.name, "OPENTRAIN_JOB": job.job_id})
                 job.note(pid=proc.pid)
@@ -273,6 +274,12 @@ def job_command(ctx: ToolContext, title: str, command: str | None = None, workdi
                 ledger.settle(rid, spent)
         if code:
             raise RuntimeError(f"exit code {code}. Last log lines:\n" + "\n".join(_jobs(ctx).logs(job.job_id, TAIL)))
+        from ...failures import crash_in_log
+
+        crash = crash_in_log(_jobs(ctx).logs(job.job_id, 80))
+        if crash:  # exit 0 is not success when the log ends in a crash (a script that swallows its own error)
+            raise RuntimeError(f"exit code {code or 0}, but the log ends in a crash: {crash}. Last log lines:\n"
+                               + "\n".join(_jobs(ctx).logs(job.job_id, TAIL)))
         return {"exit": code, "seconds": round(time.time() - t0, 1), "cost_usd": spent or None}
 
     def summary(r: Any) -> str:

@@ -73,6 +73,10 @@ class ClaudeCodeProvider:
         session = runner.project.session(sid)
         meta = session.get("metadata") or {}
         claude_session = meta.get("claude_session")
+        resumed_from = claude_session
+        # Claude Code's total_cost_usd is the running total of the resumed session, not this turn's: keep the last
+        # total and record only what this turn added (summing totals counted the chat about 3x on 2026-12-08)
+        before = float(meta.get("claude_cost_total") or 0.0) if claude_session else 0.0
         seen = set(meta.get("claude_seen") or [])
         prompt, ids = self._prompt(runner, sid, seen)
         prompt = f"{prompt}\n\n<system-reminder>{turn_state(runner.project, sid)}</system-reminder>"
@@ -148,9 +152,12 @@ class ClaudeCodeProvider:
                 proc.kill()
             runner._flush(turn)
             turn.process = None
+            total = cost
+            same = bool(resumed_from) and claude_session == resumed_from
+            cost = (total - before) if same and total >= before else total
             store.update("session", sid, {"metadata": {"claude_session": claude_session,
                                                        "claude_seen": sorted(seen | set(ids)),
-                                                       "billing": billing}})
+                                                       "claude_cost_total": total, "billing": billing}})
         store.update("message", msg["id"], {"finish": finish, "error": error, "cost": cost, "billing": billing,
                                             "tokens": {"input": usage.input, "output": usage.output,
                                                        "cache_read": usage.cache_read,

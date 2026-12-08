@@ -164,11 +164,16 @@ def require(project: Any, sid: str, kind: str, smoke: bool = False, about: str |
     fix, a step nobody foresaw): such a job runs and is added to the plan, marked, so the person sees
     it with its cost. Only a kind of step the person dropped stays refused. The budget caps spend."""
     rec = _record(project, sid)
+    proposal = _approved_proposal(project, sid)
+    if proposal is not None and (rec is None or not rec.get("approved")):
+        # the person approved this very step through `propose`: that is the go-ahead, not a second gate to pass
+        return _proposal_step(project, sid, rec, kind, proposal)
     if rec is None:
         raise PlanError("this costs money or runs long: set this chat's plan first (plan_set), so the person "
                         "can see every step and approve it")
     if not rec.get("approved"):
-        raise PlanError("the plan is waiting for the person's approval; nothing paid runs before it")
+        raise PlanError("the plan is waiting for the person's approval on the Plan tab; nothing paid runs before "
+                        "it. Wait for it (end your turn): do not also `propose` the same step")
     of_kind = [s for s in rec["steps"] if s["kind"] == kind]
     keep = [s for s in of_kind if not s.get("skipped") and not s.get("job_id")]
     # a smoke run takes a step planned as one ("Smoke run: ..."), never the real run's step, and the other way round
@@ -276,3 +281,30 @@ def _setup(readiness: dict[str, Any] | None, approved: bool) -> dict[str, Any] |
     else:
         todo = ["nothing to do until the person approves; the plan card shows these needs"] if later or you else []
     return {**readiness, "todo": todo}
+
+
+def _approved_proposal(project: Any, sid: str) -> dict[str, Any] | None:
+    """The person's live approval of a proposed paid step in this chat (a grant from `propose`), if any."""
+    props = project.services.get("proposals") if hasattr(project, "services") else None
+    grant = (getattr(props, "grants", None) or {}).get(root_session(project, sid)) or \
+        (getattr(props, "grants", None) or {}).get(sid)
+    if not grant or time.time() > grant.get("until", 0) or not {"job.start", "spend"} & set(grant.get("needs") or []):
+        return None
+    if not str(grant.get("source") or "").startswith("prp_"):
+        return None  # a plan page's go-ahead approves the plan itself, not a proposal
+    return grant
+
+
+def _proposal_step(project: Any, sid: str, rec: dict[str, Any] | None, kind: str, grant: dict[str, Any]) -> str:
+    """A plan step for a job the person approved through a proposal: the plan shows it, marked, with its cap."""
+    step_id = f"p{grant['source'][-6:]}"
+    if rec is None:
+        return step_id  # no plan to show it in: the proposal itself is the record
+    if any(s["id"] == step_id for s in rec["steps"]):
+        return step_id
+    step = {"id": step_id, "kind": kind, "label": KINDS.get(kind, kind).capitalize()[:120],
+            "note": "approved through a proposal", "estimate_usd": grant.get("cap_usd") or 0.0, "minutes": None,
+            "skipped": False, "added": True, "then": []}
+    project.store.update("plan", rec["id"], {"steps": [*rec["steps"], step]})
+    return step_id
+

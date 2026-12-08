@@ -8,7 +8,8 @@ In it:
 - proposed steps are approved, and a permission rule's ``ask`` is allowed (a ``deny`` still denies);
 - a question takes the agent's recommended answer at once;
 - when the agent stops with approved steps left, or ends its reply by asking the person something, it is told
-  to make the call and carry on (``Runner.AUTO_NUDGES`` times a turn at most).
+  to make the call and carry on: once, and again only while it keeps asking (``Runner.AUTO_NUDGES`` times a
+  turn at most). An answer in words to the reminder is a decision and ends the turn.
 
 What it never changes: the Trainfile budget is enforced by the ledger, so no step spends past it, and every
 decision taken this way is recorded with ``by: autonomous`` so the person can see what was decided for them.
@@ -22,7 +23,8 @@ APPROVED = "approved automatically (autonomous mode)"
 NUDGE = ("Autonomous mode is on: nobody will answer or approve, so do not wait for the person. Make the call "
          "yourself (take your recommended option), say in one line what you chose, and carry on with the work "
          "until it is done. Stop only when the work is finished or something outside your reach blocks it "
-         "(a missing key or account, the budget), and then say exactly what.")
+         "(a missing key or account, the budget), and then say exactly what. If it is already finished, or the "
+         "plan's steps left are not needed, say so in one line: this reminder is not repeated.")
 SYSTEM = ("# Autonomous mode\n"
           "The person turned on autonomous mode for this chat: they will not approve, answer or click anything. "
           "Your plan is approved when you set it, steps you propose are approved, and questions take your "
