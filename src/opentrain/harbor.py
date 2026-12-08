@@ -249,7 +249,8 @@ def model_context(state: Path, model: str, base_model: str | None = None) -> dic
 
     base = next((v.base_model for v in Registry(state).versions()
                  if model in (v.checkpoint, v.version, v.model_name)), None) or base_model or model
-    match = re.search(r":peft:(\d+)(?::|$)", base)
+    # Tinker states the real limit in the PEFT id: the served model's own id first, then its base's
+    match = re.search(r":peft:(\d+)(?::|$)", model) or re.search(r":peft:(\d+)(?::|$)", base)
     if match:
         return {"context_window": match.group(1)}
     if base in BY_ID:
