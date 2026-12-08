@@ -230,3 +230,28 @@ def test_the_tools_refuse_the_state_folders_held_out_paths(live):
     assert t["state"] == "error" and "sealed" in t["error"]
     t, _ = call(live, "st4", "shell", {"command": "echo evaluator heldout"})  # words alone are fine
     assert t["state"] == "completed"
+
+
+def test_editing_a_command_graders_script_behind_an_unchanged_command_changes_the_grader(tmp_path):
+    """The freeze covers what a command grader runs, not only the command string: the script, a module it
+    imports from the project, and files the spec lists."""
+    from opentrain.evals import datasets as dsets
+    from opentrain.evals.graders import GraderError, fingerprint
+
+    (tmp_path / "grader.py").write_text("import helper\nprint(helper.score())\n")
+    (tmp_path / "helper.py").write_text("def score():\n    return 1\n")
+    (tmp_path / "rubric.txt").write_text("strict")
+    spec = {"type": "command", "command": "python grader.py", "files": ["rubric.txt"]}
+    first = fingerprint(spec, tmp_path)
+    for name, text in (("grader.py", "import helper\nprint(0)\n"), ("helper.py", "def score():\n    return 0\n"),
+                       ("rubric.txt", "lenient")):
+        old = (tmp_path / name).read_text()
+        (tmp_path / name).write_text(text)
+        assert fingerprint(spec, tmp_path) != first, name
+        (tmp_path / name).write_text(old)
+    assert fingerprint(spec, tmp_path) == first
+    state = tmp_path / "state"
+    dsets._seal(state, tmp_path, "d", spec)  # the first held-out eval records it
+    (tmp_path / "grader.py").write_text("print(1)\n")
+    with pytest.raises(GraderError, match="changed after its first held-out eval"):
+        dsets._seal(state, tmp_path, "d", spec)

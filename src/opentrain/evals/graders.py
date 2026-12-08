@@ -302,16 +302,58 @@ def _python(spec, prompt, answer, reference, thr, directory, heldout_state=None)
 
 
 def fingerprint(spec: dict[str, Any], directory: Path | None = None) -> str:
-    """What a grader is, as a hash: its spec, and for a python grader the code in its file now."""
+    """What a grader is, as a hash: its spec, and the code it runs now. For a python grader, its file; for a
+    command grader, every file the command names, the project's own Python modules those scripts import
+    (followed), and the files the spec lists under ``files``: editing a script behind an unchanged command
+    changes the grader."""
     import hashlib
 
-    body = {"spec": {k: v for k, v in spec.items() if k != "source"}}
+    body: dict[str, Any] = {"spec": {k: v for k, v in spec.items() if k != "source"}}
     if spec.get("type") == "python":
         try:
             body["source"] = reward_source(spec, directory)
         except GraderError:
             body["source"] = None
+    if spec.get("type") == "command" and directory is not None:
+        body["files"] = {str(p.relative_to(directory)) if p.is_relative_to(directory) else str(p):
+                         hashlib.sha256(p.read_bytes()).hexdigest() for p in _command_files(spec, directory)}
     return hashlib.sha256(json.dumps(body, sort_keys=True).encode()).hexdigest()[:16]
+
+
+def _command_files(spec: dict[str, Any], directory: Path) -> list[Path]:
+    """The files a command grader runs: the ones its command names, the ones listed in ``files``, and the
+    project's Python modules those import, followed."""
+    import ast
+
+    cmd = spec.get("command")
+    words = shlex.split(cmd) if isinstance(cmd, str) else [str(w) for w in cmd or []]
+    root = directory.resolve()
+    todo = [root / w for w in [*words, *(spec.get("files") or [])]]
+    seen: dict[Path, None] = {}
+    while todo:
+        p = todo.pop()
+        try:
+            p = p.resolve()
+            if p in seen or not p.is_file() or p.stat().st_size > 2_000_000:
+                continue
+        except OSError:
+            continue
+        seen[p] = None
+        if p.suffix != ".py":
+            continue
+        try:
+            tree = ast.parse(p.read_text(errors="replace"))
+        except SyntaxError:
+            continue
+        for node in ast.walk(tree):
+            names = ([a.name for a in node.names] if isinstance(node, ast.Import)
+                     else [node.module] if isinstance(node, ast.ImportFrom) and node.module and not node.level
+                     else [])
+            for n in names:
+                rel = Path(*n.split("."))
+                for base in (p.parent, root):
+                    todo += [base / rel.with_suffix(".py"), base / rel / "__init__.py"]
+    return sorted(seen)
 
 
 def is_script(spec: dict[str, Any] | None) -> bool:
