@@ -2,7 +2,7 @@
 
 Tinker is a training API, not a GPU you hold. OpenTrain drives a client loop
 (`forward_backward`, `optim_step`, `save_weights_for_sampler`) from a local worker. Code:
-`src/opentrain/backends/tinker.py` and `tinker_worker.py`.
+`src/opentrain/recipes/backends/tinker.py` and `tinker_worker.py`.
 
 ## Auth
 
@@ -12,7 +12,7 @@ keeps it in OpenTrain's auth store. The worker gets it from the environment. Ins
 
 ## What OpenTrain starts
 
-- A local worker process: `python -m opentrain.backends.tinker_worker <job.json>`.
+- A local worker process: `python -m opentrain.recipes.backends.tinker_worker <job.json>`.
 - A Tinker **session**, which the SDK creates lazily when the worker makes its training or sampling
   client ([manage sessions](https://tinker-docs.thinkingmachines.ai/tinker/howto/manage_sessions/)).
 - **Checkpoints:** sampler weights saved at the end, which become the trained version.

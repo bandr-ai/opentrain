@@ -4,9 +4,9 @@ import sys
 import textwrap
 import time
 
-from opentrain.core import config
-from opentrain.core.commands import Command
-from opentrain.core.providers.scripted import ScriptedProvider
+from opentrain.kernel import config
+from opentrain.kernel.commands import Command
+from opentrain.kernel.engines.scripted import ScriptedProvider
 
 
 def test_jsonc_and_precedence(tmp_path, monkeypatch):

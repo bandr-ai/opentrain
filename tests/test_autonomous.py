@@ -6,7 +6,7 @@ import pytest
 from test_engine_loop import _run
 from test_engine_loop import _tools as _register
 
-from opentrain.core.providers.scripted import ScriptedProvider
+from opentrain.kernel.engines.scripted import ScriptedProvider
 
 AUTO = {"metadata": {"autonomous": True}}
 
@@ -87,7 +87,7 @@ def test_a_pages_go_ahead_is_chosen_for_the_person(live):
 
 
 def test_a_stop_mid_plan_or_a_question_in_text_gets_pushed_on(live):
-    from opentrain.core.plan import approve, set_plan
+    from opentrain.kernel.plan import approve, set_plan
 
     c, s = _session(live, "a6", [["Should I start training now?"], ["I'll do it later."], ["unused"]] + [["x"]] * 8,
                     **AUTO)
@@ -102,7 +102,7 @@ def test_a_stop_mid_plan_or_a_question_in_text_gets_pushed_on(live):
 
 
 def test_an_agent_that_keeps_asking_nobody_is_pushed_on_again_but_capped(live):
-    from opentrain.core.plan import approve, set_plan
+    from opentrain.kernel.plan import approve, set_plan
 
     c, s = _session(live, "a6q", [["Should I start training now?"]] * 12, **AUTO)
     p, _ = _register(live, live.proj)
@@ -115,7 +115,7 @@ def test_an_agent_that_keeps_asking_nobody_is_pushed_on_again_but_capped(live):
 def test_a_finished_run_with_plan_steps_left_is_reminded_once_not_six_times(live):
     """2026-12-08 (rl_ask): six "Autonomous mode is on" reminders after the final answer, each answered
     "The work is finished." One reminder, answered in words, ends it."""
-    from opentrain.core.plan import approve, set_plan
+    from opentrain.kernel.plan import approve, set_plan
 
     c, s = _session(live, "a6f", [["Shipped v2; the last step is not needed."]] + [["The work is finished."]] * 8,
                     **AUTO)
@@ -135,7 +135,7 @@ def test_finished_work_is_left_alone(live):
 
 
 def test_turning_the_mode_on_settles_a_waiting_plan_and_carries_on(live):
-    from opentrain.core.plan import set_plan
+    from opentrain.kernel.plan import set_plan
 
     c, s = _session(live, "a8", [["Here is the plan; approve it to start."], ["Starting step 1."], ["x"]] * 3)
     p, _ = _register(live, live.proj)
@@ -152,7 +152,7 @@ def test_turning_the_mode_on_settles_a_waiting_plan_and_carries_on(live):
 
 
 def test_subagents_follow_their_parents_mode(live):
-    from opentrain.core import autonomy
+    from opentrain.kernel import autonomy
 
     c, s = _session(live, "a9", [["x"]], **AUTO)
     p = live.hub.project(live.proj)

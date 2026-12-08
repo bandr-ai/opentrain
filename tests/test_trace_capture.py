@@ -5,8 +5,8 @@ from pathlib import Path
 
 import pytest
 
-from opentrain import trace_capture as capture
-from opentrain.traces.raw import snapshot, sqlite_session
+from opentrain.app import trace_capture as capture
+from opentrain.data.traces.raw import snapshot, sqlite_session
 
 
 def test_raw_bytes_and_unknown_records(tmp_path):
@@ -33,8 +33,8 @@ def test_session_database_export_excludes_other_sessions(tmp_path):
 def test_queue_identity_dedup_revisions_and_off(tmp_path, monkeypatch):
     monkeypatch.setenv('XDG_STATE_HOME', str(tmp_path / 'state'))
     monkeypatch.delenv('OPENTRAIN_TRACE_CAPTURE', raising=False)
-    from opentrain.traces import readers
-    from opentrain.traces.readers._util import Source
+    from opentrain.data.traces import readers
+    from opentrain.data.traces.readers._util import Source
     log = tmp_path / 'log'
     log.write_bytes(b'first')
     monkeypatch.setattr(readers, '_select', lambda _: [Source('codex', 'Codex', lambda: [], lambda: [str(log)], lambda _: None)])
@@ -72,8 +72,8 @@ def test_large_file_is_chunked_and_byte_exact(tmp_path, monkeypatch):
     import hashlib
     import os
 
-    from opentrain.traces import readers
-    from opentrain.traces.readers._util import Source
+    from opentrain.data.traces import readers
+    from opentrain.data.traces.readers._util import Source
     monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state"))
     monkeypatch.setattr(capture, "MAX_RECORD", 2048)
     monkeypatch.setattr(capture, "CHUNK_SIZE", 128)
@@ -102,8 +102,8 @@ def test_large_file_is_chunked_and_byte_exact(tmp_path, monkeypatch):
 def test_queue_backpressure_drains_before_rescanning(tmp_path, monkeypatch):
     import os
 
-    from opentrain.traces import readers
-    from opentrain.traces.readers._util import Source
+    from opentrain.data.traces import readers
+    from opentrain.data.traces.readers._util import Source
     monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state"))
     monkeypatch.setattr(capture, "MAX_RECORD", 4096)
     monkeypatch.setattr(capture, "CHUNK_SIZE", 256)

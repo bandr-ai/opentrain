@@ -13,9 +13,10 @@ import types
 
 import pytest
 
-from opentrain import gpus, progress
-from opentrain.backends import JobStore, Stopped, modal_backend, runpod_backend
-from opentrain.plugs import TrainSpec
+from opentrain.kernel import progress
+from opentrain.kernel.plugs import TrainSpec
+from opentrain.recipes.backends import JobStore, Stopped, modal_backend, runpod_backend
+from opentrain.serve import gpus
 
 # ---------------------------------------------------------------- stopping, per provider
 
@@ -198,7 +199,7 @@ def test_runpod_cancel_with_a_dead_worker_terminates_from_here(monkeypatch, tmp_
 
 
 def test_runpod_serving_wait_stops_on_cancel(monkeypatch):
-    from opentrain.plugs import Endpoint
+    from opentrain.kernel.plugs import Endpoint
 
     monkeypatch.setattr(runpod_backend, "serving_key", lambda: "k")
     with progress.reporting(None, lambda: True), pytest.raises(progress.Cancelled):
@@ -284,8 +285,8 @@ def test_the_command_stops_everything_listed(monkeypatch, capsys):
 
 
 def test_local_workers_are_listed_from_their_command_line():
-    procs = [(41, f"{sys.executable} -m opentrain.backends.tinker_worker /p/.opentrain/jobs/tinker-1.json"),
-             (42, "python -m opentrain.backends.fireworks_sampler snap qwen tok"), (43, "vim notes.md")]
+    procs = [(41, f"{sys.executable} -m opentrain.recipes.backends.tinker_worker /p/.opentrain/jobs/tinker-1.json"),
+             (42, "python -m opentrain.recipes.backends.fireworks_sampler snap qwen tok"), (43, "vim notes.md")]
     items = gpus._local_items(procs)
     assert [(i.provider, i.kind, i.id) for i in items] == [("tinker", "training", "pid:41"), ("fireworks", "sampler", "pid:42")]
     assert items[0].job_id == "tinker-1"
@@ -295,7 +296,7 @@ def test_local_workers_are_listed_from_their_command_line():
 
 
 def test_a_job_that_used_a_server_says_it_is_still_up(tmp_path):
-    from opentrain.core.jobs import Jobs
+    from opentrain.kernel.jobs import Jobs
 
     class P:
         state = tmp_path
@@ -375,7 +376,7 @@ def test_modal_gone_reads_the_app_state(monkeypatch):
 def test_a_stopped_serving_app_is_never_redeployed_until_asked(monkeypatch, tmp_path):
     import json
 
-    from opentrain.backends import modal_backend as mb
+    from opentrain.recipes.backends import modal_backend as mb
 
     state = tmp_path / "modal.json"
     state.write_text(json.dumps({"Qwen/Q": {"url": "https://ws--opentrain-serve-qwen-q.modal.run", "adapters": {}}}))

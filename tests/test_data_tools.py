@@ -7,9 +7,9 @@ import json
 
 import pytest
 
-from opentrain.core.providers.scripted import ScriptedProvider
-from opentrain.datasets import DatasetError, apply_template
-from opentrain.state import state_dir
+from opentrain.data.datasets import DatasetError, apply_template
+from opentrain.kernel.engines.scripted import ScriptedProvider
+from opentrain.kernel.state import state_dir
 
 
 def test_templates_build_multiple_choice():
@@ -70,7 +70,7 @@ def test_train_checks_pick_rows_and_show_answers_and_grade_by_hand(live):
 
 
 def test_a_quick_eval_does_not_replace_a_full_one_at_the_gate(live):
-    from opentrain.evals import latest, run
+    from opentrain.evals.datasets import latest, run
 
     c = live.client(live.proj)
     _upload(c, "gate", 60)
@@ -83,7 +83,7 @@ def test_a_quick_eval_does_not_replace_a_full_one_at_the_gate(live):
 
 
 def test_overlap_check_reads_any_script():
-    from opentrain.core.integrity import ngrams
+    from opentrain.kernel.integrity import ngrams
 
     ru = "Это длинный вопрос на русском языке о том как работает модель машинного обучения и почему она ошибается"
     ja = "機械学習モデルがなぜ間違えるのかについての長い日本語の質問です"
@@ -94,7 +94,7 @@ def test_overlap_check_reads_any_script():
 def test_a_serving_key_is_made_once_under_a_crowd(tmp_path, monkeypatch):
     import threading
 
-    from opentrain.core import credentials
+    from opentrain.kernel import credentials
 
     monkeypatch.setenv("OPENTRAIN_AUTH_FILE", str(tmp_path / "auth.json"))
     made, got = [], []
@@ -110,8 +110,8 @@ def test_a_serving_key_is_made_once_under_a_crowd(tmp_path, monkeypatch):
 
 
 def test_regex_with_a_capture_compares_and_letters_are_suggested():
-    from opentrain.core.tools.data import suggest_grader
-    from opentrain.graders import describe, grade
+    from opentrain.evals.graders import describe, grade
+    from opentrain.kernel.tools.data import suggest_grader
 
     sp = {"type": "regex", "pattern": r"^\W*(?P<answer>[A-D])\b"}
     assert grade(sp, "", "B. because", "B").passed
@@ -128,7 +128,7 @@ def test_regex_with_a_capture_compares_and_letters_are_suggested():
 
 
 def test_reasoning_is_stripped_before_grading():
-    from opentrain.core.complete import THINK, THINK_OPEN
+    from opentrain.kernel.complete import THINK, THINK_OPEN
 
     assert THINK_OPEN.sub("", "A\n</think>\n\nA") == "A"  # our served Qwen: <think> was in the prompt
     assert THINK.sub("", "<think>hm</think> B") == "B"
@@ -151,7 +151,7 @@ def test_a_rollout_404_is_retried_not_scored(monkeypatch):
     import io
     import urllib.error
 
-    from opentrain.core import complete
+    from opentrain.kernel import complete
 
     calls = []
 
@@ -187,8 +187,8 @@ def test_rows_you_write_go_where_you_say(live):
 
 
 def test_spent_and_held_are_told_apart(tmp_path):
-    from opentrain.budget import Ledger
-    from opentrain.trainfile import Budget
+    from opentrain.kernel.budget import Ledger
+    from opentrain.kernel.trainfile import Budget
 
     led = Ledger(tmp_path, Budget(2.0, 7, "$2 a week"))
     a = led.reserve(1.5, "train")
@@ -200,7 +200,7 @@ def test_spent_and_held_are_told_apart(tmp_path):
 
 
 def test_the_gate_ignores_evals_under_an_old_grader(live):
-    from opentrain.evals import latest, run
+    from opentrain.evals.datasets import latest, run
 
     c = live.client(live.proj)
     _upload(c, "gr", 60)

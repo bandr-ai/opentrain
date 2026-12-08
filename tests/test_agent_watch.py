@@ -1,8 +1,8 @@
 """Live per-attempt activity: read from the agent's own stream while it runs, attached to its row."""
 import json
 
-from opentrain import experiments
-from opentrain.harbor import AgentWatch
+from opentrain.evals.harbor import AgentWatch
+from opentrain.kernel import experiments
 
 
 def _line(f, **e):

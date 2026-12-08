@@ -5,7 +5,7 @@ from __future__ import annotations
 import subprocess
 import sys
 
-from opentrain import home
+from opentrain.kernel import home
 
 
 def _run(monkeypatch, stdout="", code=0, platform="darwin", have=True):

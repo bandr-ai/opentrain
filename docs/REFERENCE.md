@@ -38,7 +38,7 @@ Beta users: start with [docs/BETA.md](./BETA.md) (what you need, what to try, wh
    from the held-out period), and public trajectories when yours are few
    (`coding_data_import`: SWE-rebench runs incl. Claude Code, OpenHands, mini-coder, SWE-smith, SWE-Gym,
    R2E-Gym, or any Hugging Face trajectory dataset). One format: the trained model's five tools.
-5. *A student.* `opentrain.models`: Inkling 2 Mini on Tinker; Qwen3.5 4B/9B on your Modal or RunPod;
+5. *A student.* `opentrain.recipes.models`: Inkling 2 Mini on Tinker; Qwen3.5 4B/9B on your Modal or RunPod;
    Qwen3.8-27B or Qwen3.6-35B-A3B in the middle; Inkling-Small on Tinker when small falls short.
    Each comes with its trainer, serving flags and price.
 6. *Proof.* Held-out tasks for what you use today, the untrained student (`eval_request base`) and
@@ -69,7 +69,7 @@ and a stop rule. Add your own in `.opentrain/skills/`.
 | `opd` | a bigger same-family teacher scoring each of the model's tokens | a teacher (picked for you) | Modal, RunPod, Tinker |
 | `rl` | GRPO on the grader's score of the model's own samples | a grader that runs in the loop | Modal, RunPod, Fireworks, Tinker |
 
-The math for `rejection`, `opd` and `rl` is one file (`backends/algorithm.py`) on every trainer; what
+The math for `rejection`, `opd` and `rl` is one file (`recipes/backends/algorithm.py`) on every trainer; what
 each trainer runs, and which recipe settings it applies, is declared in `opentrain/frameworks` and
 shown by the `backends` tool. A setting a trainer would not apply is refused before anything is paid.
 

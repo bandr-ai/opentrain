@@ -7,9 +7,10 @@ import math
 
 import pytest
 
-from opentrain import failures, hardware
-from opentrain.core.jobs import Jobs
-from opentrain.core.project import Project
+from opentrain.kernel import failures
+from opentrain.kernel.jobs import Jobs
+from opentrain.kernel.project import Project
+from opentrain.recipes import hardware
 
 # ------------------------------------------------------------------ diagnosis
 
@@ -134,7 +135,7 @@ def jobs(tmp_path, monkeypatch):
         def t_train_status(self, _bid):
             return statuses.pop(0)
 
-    monkeypatch.setattr("opentrain.service.RunService", Server)
+    monkeypatch.setattr("opentrain.recipes.service.RunService", Server)
     events: list[tuple[str, dict]] = []
     publish = p.store.publish
     monkeypatch.setattr(p.store, "publish", lambda t, d, **k: (events.append((t, d)), publish(t, d, **k))[1])
@@ -167,7 +168,7 @@ def test_quiet_failures_warn_once_each_and_a_smoke_run_reports_itself(jobs, monk
 
     smoke = j.track_backend(sid, "b2", "fake", "smoke run", None, 0.05, smoke=True)
     clock = iter([100.0, 130.0, 131.0, 131.0])
-    monkeypatch.setattr("opentrain.core.jobs._now", lambda: next(clock))
+    monkeypatch.setattr("opentrain.kernel.jobs._now", lambda: next(clock))
     statuses += [{"state": "running", "detail": "step 1/5", "loss": 2.0},
                  {"state": "running", "detail": "step 4/5", "loss": 1.8},
                  {"state": "succeeded", "detail": "step 4/5 done", "gpu": "NVIDIA L40S"}]
@@ -182,7 +183,7 @@ def test_quiet_failures_warn_once_each_and_a_smoke_run_reports_itself(jobs, monk
 # ------------------------------------------------------------------ smoke runs through the plan and the launch
 
 def test_a_smoke_run_keeps_the_shape_and_cuts_only_the_length(tmp_path):
-    from opentrain.service import _smoke_cut
+    from opentrain.recipes.service import _smoke_cut
 
     data = tmp_path / "train.jsonl"
     data.write_text("".join('{"messages": [{"role": "user", "content": "' + "x" * n + '"}]}\n' for n in range(1, 101)))
@@ -195,7 +196,7 @@ def test_a_smoke_run_keeps_the_shape_and_cuts_only_the_length(tmp_path):
 
 
 def test_a_smoke_run_takes_its_own_plan_step_never_the_real_runs(tmp_path):
-    from opentrain.core.plan import approve, require, set_plan
+    from opentrain.kernel.plan import approve, require, set_plan
 
     p = Project(tmp_path)
     sid = p.store.create("session", {"title": "t"})["id"]
@@ -212,8 +213,8 @@ def test_a_smoke_run_takes_its_own_plan_step_never_the_real_runs(tmp_path):
 def test_job_start_refuses_a_full_run_after_two_failures(tmp_path):
     from types import SimpleNamespace
 
-    from opentrain.core.tool import ToolError
-    from opentrain.core.tools.train import _smoke_gate
+    from opentrain.kernel.tool import ToolError
+    from opentrain.kernel.tools.train import _smoke_gate
 
     p = Project(tmp_path)
     sid = p.store.create("session", {"title": "t"})["id"]

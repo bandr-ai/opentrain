@@ -95,7 +95,7 @@ keep-what-passes, a bigger student, one rate sweep), follow research/after-failu
 
 ## Sources
 
-- src/opentrain/doctor.py: the rules, thresholds and next steps quoted above.
+- src/opentrain/recipes/doctor.py: the rules, thresholds and next steps quoted above.
 - tinker-cookbook skills/research/SKILL.md (monitoring) and skills/debug.
 - Golubev et al. (2025), arXiv:2508.03501; Agentica and Together AI, DeepSWE (2025);
   Yu et al., DAPO (2025), arXiv:2503.14476.

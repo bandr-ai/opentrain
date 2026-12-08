@@ -6,14 +6,14 @@ from __future__ import annotations
 import json
 import types
 
-from opentrain.frameworks import tracked as tr
+from opentrain.recipes.frameworks import tracked as tr
 
 
 def test_it_tracks_every_integration_at_the_version_its_code_names():
     by = {t.package: t for t in tr.tracked()}
     assert set(by) >= {"tinker", "river-client", "trl", "openpipe-art", "skyrl-train", "skyrl-gym"}
     assert "vllm" not in by  # TRL decides which vLLM it supports
-    from opentrain.frameworks import art, skyrl, trl
+    from opentrain.recipes.frameworks import art, skyrl, trl
 
     assert f"trl[vllm,peft]=={by['trl'].version}" in trl.FRAMEWORK.pins  # one place to change a pin
     assert f"openpipe-art[backend]=={by['openpipe-art'].version}" in art.FRAMEWORK.pins
@@ -51,7 +51,7 @@ class FakeGh:
 
 
 def test_one_issue_per_package_opened_commented_or_left_alone():
-    t = tr.Tracked("trl", "trl", "1.18.2", "https://huggingface.co/docs/trl", ("src/opentrain/frameworks/trl.py",))
+    t = tr.Tracked("trl", "trl", "1.18.2", "https://huggingface.co/docs/trl", ("src/opentrain/recipes/frameworks/trl.py",))
     gh = FakeGh([])
     assert tr.open_issues([(t, "1.19.0")], gh) == ["opened: Framework update: trl (1.18.2 -> 1.19.0)"]
     create = next(c for c in gh.calls if c[:2] == ["issue", "create"])

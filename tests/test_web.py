@@ -5,11 +5,11 @@ from pathlib import Path
 
 import pytest
 
-from opentrain import trainfile
-from opentrain.record import RunRecord
-from opentrain.registry import Registry
-from opentrain.state import ensure, write_json
-from opentrain.tasks import Controls, HeldoutStore, Store, Task, task_toml
+from opentrain.data.tasks import Controls, HeldoutStore, Store, Task, task_toml
+from opentrain.evals.registry import Registry
+from opentrain.kernel import trainfile
+from opentrain.kernel.record import RunRecord
+from opentrain.kernel.state import ensure, write_json
 from opentrain.web import api
 
 SECRET = "SENTINEL-heldout-instruction-7f3a91"
@@ -188,7 +188,7 @@ def test_sealed_tasks_alone_are_not_a_model(tmp_path):
     assert coding["tasks"] == 1 and not coding["scored"]
     assert coding["base"] is None and coding["attempts"] == [] and coding["best"] is None
     # scoring the base model makes it one
-    from opentrain.scores import path as score_path
+    from opentrain.evals.scores import path as score_path
 
     write_json(score_path(s, "base"), [{"task_id": "h1", "passed": False, "seconds": 9.0}])
     (coding,) = api.models(s)["models"]
@@ -217,7 +217,7 @@ def test_training_task_files_in_full_sealed_never(state):
 
 
 def test_method_comes_from_the_training_job_when_no_recipe_says(tmp_path):
-    from opentrain.record import RunRecord
+    from opentrain.kernel.record import RunRecord
 
     state = tmp_path / ".opentrain"
     r = RunRecord(state).open("test", {})
@@ -236,7 +236,7 @@ def test_models_empty(tmp_path):
 
 
 def test_data_presets_are_real_recipes():
-    from opentrain.data_recipe import FILTERS, PRESETS, DataRecipe, preset_of
+    from opentrain.recipes.data.recipe import FILTERS, PRESETS, DataRecipe, preset_of
 
     hashes = set()
     for k, p in PRESETS.items():
@@ -253,7 +253,7 @@ def test_data_presets_are_real_recipes():
 
 
 def test_a_version_says_what_its_data_was(state):
-    from opentrain.data_recipe import PRESETS, DataRecipe
+    from opentrain.recipes.data.recipe import PRESETS, DataRecipe
 
     run_id = Registry(state).get("v2").run_id
     RunRecord(state).get(run_id).add("data", examples=40, sources={"attempts": 30, "traces": 10},

@@ -4,8 +4,8 @@ from __future__ import annotations
 
 import json
 
-from opentrain import doctor as D
-from opentrain.plugs import Attempt
+from opentrain.kernel.plugs import Attempt
+from opentrain.recipes import doctor as D
 
 
 def call(name: str, args, i: int = 0) -> dict:
@@ -253,9 +253,9 @@ def test_clean_trajectories_raise_nothing():
 def test_run_doctor_reads_a_chats_jobs_and_attempts(tmp_path, monkeypatch):
     from types import SimpleNamespace
 
-    from opentrain.core.project import Project
-    from opentrain.core.tools import train
-    from opentrain.sample import save_attempt
+    from opentrain.evals.sample import save_attempt
+    from opentrain.kernel.project import Project
+    from opentrain.kernel.tools import train
     from opentrain.web import api
 
     p = Project(tmp_path)
@@ -280,7 +280,7 @@ def test_run_doctor_reads_a_chats_jobs_and_attempts(tmp_path, monkeypatch):
 
 
 def test_a_version_that_is_not_better_points_to_the_doctor_first(monkeypatch):
-    from opentrain.core.tools import train
+    from opentrain.kernel.tools import train
     from opentrain.web import api
 
     monkeypatch.setattr(api, "version_scores", lambda state, v: {"t1": {"passed": True}})

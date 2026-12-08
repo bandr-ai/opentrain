@@ -10,8 +10,8 @@ from pathlib import Path
 
 import pytest
 
-from opentrain.traces import Trace
-from opentrain.traces.readers import (
+from opentrain.data.traces import Trace
+from opentrain.data.traces.readers import (
     SOURCES,
     aider,
     claude_code,
@@ -26,8 +26,8 @@ from opentrain.traces.readers import (
     read_all,
     scan,
 )
-from opentrain.traces.readers.codex import js_tool_calls
-from opentrain.traces.scrub import REDACTED, scrub, scrub_trace
+from opentrain.data.traces.readers.codex import js_tool_calls
+from opentrain.data.traces.scrub import REDACTED, scrub, scrub_trace
 
 ENV = [
     "GROK_HOME",
@@ -269,7 +269,7 @@ def test_codex_each_model_call_is_its_own_step(home):
         ("Fixed; tests pass.", []),  # the closing message, not merged into the first step
     ]
 
-    from opentrain.traces.sft import example, requests
+    from opentrain.recipes.data.traces_sft import example, requests
 
     (prompt, steps), _ = requests(t)
     ex = example(prompt, steps, "/w")
@@ -614,7 +614,7 @@ def test_grok_keeps_the_persons_words_and_each_commands_result(home):
 
 
 def test_import_traces_reads_a_grok_session_into_the_project(home, tmp_path):
-    from opentrain.core.tools.coding import import_traces
+    from opentrain.kernel.tools.coding import import_traces
 
     folder = home / ".grok" / "sessions" / "%2Fwork%2Frepo" / "s1"
     folder.mkdir(parents=True)
@@ -878,7 +878,7 @@ def test_scrub_assignments_and_keys():
 
 
 def test_scrub_trace_covers_text_args_outputs(home):
-    from opentrain.traces import Step, ToolUse
+    from opentrain.data.traces import Step, ToolUse
 
     key = "sk-ant-" + "z" * 30
     t = Trace("t", "x", "p", None, None, None, steps=[

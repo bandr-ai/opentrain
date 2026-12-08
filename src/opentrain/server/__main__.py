@@ -3,7 +3,7 @@
 import argparse
 import sys
 
-from . import run, service
+from opentrain.server import run, service
 
 
 def main(argv: list[str] | None = None) -> int:

@@ -10,10 +10,10 @@ import types
 
 import pytest
 
-from opentrain.backends import JobStore, get_backend
-from opentrain.backends import river as rb
-from opentrain.backends import river_worker as rw
-from opentrain.plugs import TrainSpec
+from opentrain.kernel.plugs import TrainSpec
+from opentrain.recipes.backends import JobStore, get_backend
+from opentrain.recipes.backends import river as rb
+from opentrain.recipes.backends import river_worker as rw
 
 ANSWERS = {"1+1": ["2", "3"], "2+2": ["4", "5"]}  # one right, one wrong per prompt: RL has signal
 
@@ -233,10 +233,10 @@ def test_prices_come_from_rivers_table_and_an_unknown_model_is_refused(tmp_path)
 
 
 def test_river_is_registered_served_and_listed(tmp_path, monkeypatch):
-    from opentrain.dataset_recipes import teacher_for
-    from opentrain.frameworks import capabilities, framework_of
-    from opentrain.registry import Version
-    from opentrain.serving import endpoint_for
+    from opentrain.evals.registry import Version
+    from opentrain.recipes.defaults import teacher_for
+    from opentrain.recipes.frameworks import capabilities, framework_of
+    from opentrain.serve.serving import endpoint_for
 
     cap = capabilities("river", "river")
     assert set(cap.methods) == {"sft", "rejection", "opd", "rl"}

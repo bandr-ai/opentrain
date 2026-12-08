@@ -14,11 +14,11 @@ from datetime import timedelta
 import pytest
 from conftest import T0, git, load_session
 
-from opentrain import certify, mine
-from opentrain.bench import yield_
-from opentrain.export import export
-from opentrain.tasks import Controls, HeldoutStore, Store, read_task, split_store
-from opentrain.workspace import Verdict
+from opentrain.data import certify, mine
+from opentrain.data.bench import yield_
+from opentrain.data.export import export
+from opentrain.data.tasks import Controls, HeldoutStore, Store, read_task, split_store
+from opentrain.data.workspace import Verdict
 
 PY = shlex.quote(sys.executable)
 PYTEST = f"{PY} -m pytest -q"
@@ -259,10 +259,11 @@ def test_export_leaves_heldout_out_by_default(tmp_path, writer, repo):
 
 
 def test_the_mining_step_builds_verified_tasks_and_seals_part_of_them(tmp_path, writer, repo, monkeypatch):
-    from opentrain import runners, trainfile
-    from opentrain.record import RunRecord
-    from opentrain.state import ensure
-    from opentrain.traces.readers import claude_code
+    from opentrain.data.traces.readers import claude_code
+    from opentrain.evals import runners
+    from opentrain.kernel import trainfile
+    from opentrain.kernel.record import RunRecord
+    from opentrain.kernel.state import ensure
 
     monkeypatch.setattr(claude_code, "roots", lambda: [tmp_path / "logs"])
 
@@ -278,14 +279,14 @@ def test_the_mining_step_builds_verified_tasks_and_seals_part_of_them(tmp_path, 
 
 
 def test_subshell_cd_is_kept_in_the_command():
-    from opentrain.mine import normalize_command
+    from opentrain.data.mine import normalize_command
 
     assert normalize_command("(cd web && npx vitest run)", "/r", ["/r"]) == "cd web && npx vitest run"
     assert normalize_command("pnpm test", "/r/web", ["/r"]) == "cd web && pnpm test"
 
 
 def test_instruction_takes_only_the_prompts_before_the_work_began():
-    from opentrain.mine import compose_instruction
+    from opentrain.data.mine import compose_instruction
 
     asks = ["look into the parser", "it should accept tabs", "no, the bug is in split_line: use \\s+"]
     text, src = compose_instruction(asks, "x", before_work=2)
@@ -298,8 +299,8 @@ def test_instruction_takes_only_the_prompts_before_the_work_began():
 def test_prompts_before_work_counts_until_the_first_file_change():
     from datetime import UTC, datetime
 
-    from opentrain.sessions.from_traces import from_trace, prompts_before_work
-    from opentrain.traces import Step, ToolUse, Trace
+    from opentrain.data.sessions.from_traces import from_trace, prompts_before_work
+    from opentrain.data.traces import Step, ToolUse, Trace
 
     at = datetime(2026, 12, 4, tzinfo=UTC)
     edit = ToolUse("1", "Edit", "edit", {"file_path": "/r/a.py", "old_string": "x", "new_string": "y"})
@@ -341,9 +342,10 @@ def test_codex_session_becomes_an_accepted_task(tmp_path, repo, agent_home):
     mining step with no source named, judged and built into a task like a Claude Code session."""
     from conftest import at
 
-    from opentrain import runners, trainfile
-    from opentrain.record import RunRecord
-    from opentrain.state import ensure
+    from opentrain.evals import runners
+    from opentrain.kernel import trainfile
+    from opentrain.kernel.record import RunRecord
+    from opentrain.kernel.state import ensure
 
     _bugfix(repo)
 
@@ -389,7 +391,7 @@ def test_opencode_session_becomes_an_accepted_task(tmp_path, repo, agent_home):
     """An opencode session in its SQLite store: folder from the project, tools with their own times."""
     import sqlite3
 
-    from opentrain.sessions.from_traces import load_all
+    from opentrain.data.sessions.from_traces import load_all
 
     _bugfix(repo)
     ms = lambda s: int((T0 + timedelta(seconds=s)).timestamp() * 1000)  # noqa: E731
@@ -438,7 +440,7 @@ def test_opencode_session_becomes_an_accepted_task(tmp_path, repo, agent_home):
 
 
 def test_opentrain_own_runs_are_not_mined(tmp_path, writer, agent_home):
-    from opentrain.sessions.from_traces import load_all
+    from opentrain.data.sessions.from_traces import load_all
 
     w = writer("/r").prompt(0, "You are grading one answer. ...").say(1, "8/10")
     w.write(agent_home / ".claude" / "projects" / "p" / "own.jsonl")
@@ -447,7 +449,7 @@ def test_opentrain_own_runs_are_not_mined(tmp_path, writer, agent_home):
 
 
 def test_interface_hints_include_new_imported_signatures_without_bodies(repo):
-    from opentrain.data.interfaces import required_interfaces
+    from opentrain.recipes.data.interfaces import required_interfaces
 
     base = git(repo, 'rev-parse', 'HEAD').strip()
     _commit(repo, {
@@ -461,9 +463,9 @@ def test_interface_hints_include_new_imported_signatures_without_bodies(repo):
 
 
 def test_commit_instruction_links_real_request_and_seals_its_session(tmp_path, repo):
-    from opentrain.core.tools import coding
-    from opentrain.history import link_session_instruction
-    from opentrain.tasks import Task, task_toml
+    from opentrain.data.history import link_session_instruction
+    from opentrain.data.tasks import Task, task_toml
+    from opentrain.kernel.tools import coding
 
     base = git(repo, 'rev-parse', 'HEAD').strip()
     body = 'def greet_user(name):\n    cleaned = name.strip()\n    greeting = "Hello " + cleaned\n    return greeting\n'

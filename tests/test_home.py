@@ -11,12 +11,12 @@ from pathlib import Path
 
 import pytest
 
-from opentrain import home
-from opentrain.core.project import Project
-from opentrain.core.store import Store
-from opentrain.migrate import move, pending, repo_folders
-from opentrain.migrate import run as migrate_run
-from opentrain.state import state_dir
+from opentrain.app.migrate import move, pending, repo_folders
+from opentrain.app.migrate import run as migrate_run
+from opentrain.kernel import home
+from opentrain.kernel.project import Project
+from opentrain.kernel.state import state_dir
+from opentrain.kernel.store import Store
 
 
 def _git(*args: str, cwd: Path) -> None:
@@ -100,7 +100,7 @@ def test_projects_are_listed_last_opened_first(tmp_path):
 HOLD = """
 import sys, time
 from pathlib import Path
-from opentrain.home import OwnerLock
+from opentrain.kernel.home import OwnerLock
 lock = OwnerLock(Path(sys.argv[1]))
 lock.acquire("http://127.0.0.1:9")
 print("held", flush=True)
@@ -261,7 +261,7 @@ def test_moving_into_itself_is_refused(tmp_path):
 
 
 def test_the_sandbox_profile_names_each_known_project_exactly(tmp_path):
-    from opentrain.core import sandbox
+    from opentrain.kernel import sandbox
 
     s = state_dir(tmp_path)
     sandbox.register(s)
@@ -271,7 +271,7 @@ def test_the_sandbox_profile_names_each_known_project_exactly(tmp_path):
 
 
 def test_the_file_tools_seal_both_the_home_and_an_old_folder(tmp_path):
-    from opentrain.core.tools.paths import sealed
+    from opentrain.kernel.tools.paths import sealed
 
     p = Project(tmp_path)
     assert sealed(p, p.state / "heldout" / "x")

@@ -10,10 +10,10 @@ import time
 
 import pytest
 
-from opentrain import failures, progress
-from opentrain.backends import modal_backend
-from opentrain.models import vllm_tool_args
-from opentrain.serving import Endpoint
+from opentrain.kernel import failures, progress
+from opentrain.recipes.backends import modal_backend
+from opentrain.recipes.models import vllm_tool_args
+from opentrain.serve.serving import Endpoint
 
 # What Modal printed for the Qwen3.5-4B server on 2026-12-08, once per failed start.
 CRASH = """Traceback (most recent call last):

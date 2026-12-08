@@ -1,0 +1,889 @@
+"""The engine: the agent loop that runs a session.
+
+A prompt is an inbox item. ``steer`` items (the default) are delivered at the next step boundary,
+so the user can redirect a turn while it runs; ``queue`` items wait until the turn ends. One drain
+task per busy session; prompts arriving while it runs only add to the inbox.
+
+A turn is steps until the model stops calling tools:
+
+1. Deliver pending steering input as user messages.
+2. Build the request: the agent's system prompt, the history (from the last compaction on),
+   the tools the agent may see. Compact first when the history nears the model's window.
+3. Stream the model. Text and reasoning are parts updated live (ephemeral deltas, then one
+   durable update); every tool call becomes a tool part, run concurrently, each checked by the
+   permission service before it executes.
+4. Record usage and cost on the message and the session; the budget hook can stop the turn.
+5. Stop on no tool calls, an error, an interrupt, or the agent's step limit (the last step gets
+   no tools, so the model must answer).
+
+Agent providers (Claude Code) run their own loop instead; their tool calls come back through
+``external_tool_call`` and land in the same message as parts, so clients cannot tell the
+difference.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import logging
+import re
+import time
+import uuid
+from dataclasses import dataclass, field
+from typing import TYPE_CHECKING, Any
+
+from opentrain.kernel import llm
+from opentrain.kernel.context import system_prompt
+from opentrain.kernel.loop_guard import LoopGuard
+from opentrain.kernel.tool import ToolContext, ToolError, ToolResult, run
+from opentrain.kernel.turn_state import turn_state, user_turns, with_turn_state
+
+if TYPE_CHECKING:
+    from opentrain.kernel.project import Project
+
+log = logging.getLogger("opentrain.runner")
+
+MAX_RETRIES = 4
+COMPACT_AT = 0.75  # of the model's context window
+COMPACT_TOKENS = 150_000  # and never later than this: a 1M window re-sent whole on every call costs more than it helps
+KEEP_RECENT = 6  # messages kept verbatim after a compaction
+MAX_STEPS_NOTE = ("You have reached the step limit for this turn. Do not call tools. Summarise what you did, "
+                  "what is left, and what the user should decide next.")
+
+
+class PermissionRejected(ToolError):
+    pass
+
+
+class BudgetStop(Exception):
+    pass
+
+
+def _compact_limit(model: llm.Model) -> float:
+    return min(model.context * COMPACT_AT, COMPACT_TOKENS)
+
+
+@dataclass
+class Turn:
+    session_id: str
+    message_id: str | None = None
+    text_part: str | None = None
+    text: str = ""
+    reasoning_part: str | None = None
+    reasoning: str = ""
+    guard: LoopGuard = field(default_factory=LoopGuard)  # keeps the turn from going round in circles
+    nudges: int = 0  # reminders given this turn to carry on with an approved plan
+    nudge_part: str | None = None  # the newest reminder's part: a reply to it with no tool call ends the nudging
+    too_long: bool = False  # compaction could not bring the history under the limit this turn
+    process: Any = None  # an agent provider's subprocess
+    calls: set = field(default_factory=set)  # tool calls from an agent provider, still running
+    withdrawn: set = field(default_factory=set)  # those cancelled because the turn ended
+    interjected: Any = None  # an asyncio.Event set when the person writes while a tool call runs
+
+
+# outside agents get no system reminders: tell them to check instead of waiting for one
+OUTSIDE_WAIT = re.compile(r"(?i)you will get a system reminder[^.]*\.(\s*Do not poll\.)?")
+
+
+def _now() -> float:
+    return time.time()
+
+
+class Runner:
+    def __init__(self, project: Project, loop: asyncio.AbstractEventLoop | None = None):
+        self.project = project
+        self.store = project.store
+        self.loop = loop
+        self.tasks: dict[str, asyncio.Task] = {}
+        self.turns: dict[str, Turn] = {}
+        self.heard: dict[str, list[tuple[str, str | None]]] = {}  # written during a turn, not yet handed over
+        self.on_usage: list[Any] = []  # callables(session, message, usage, cost) -> None; may raise BudgetStop
+        self._settle_crashed()
+
+    # ------------------------------------------------------------------ admission
+
+    def _settle_crashed(self) -> None:
+        """Parts and messages left running by a process that died are closed as interrupted."""
+        for p in self.store.find("part"):
+            if p.get("type") == "tool" and p.get("tool", {}).get("state") in ("pending", "running"):
+                self.store.update("part", p["id"], {"tool": {"state": "error", "error": "the server restarted"}})
+        for s in self.store.find("session"):
+            if s.get("status") not in (None, "idle"):
+                self.store.update("session", s["id"], {"status": "idle"})
+
+    def prompt(self, sid: str, text: str, *, delivery: str = "steer", agent: str | None = None,
+               model: str | None = None, synthetic: bool = False, files: list[str] | None = None) -> dict[str, Any]:
+        self.project.session(sid)
+        if delivery not in ("steer", "queue"):
+            raise ValueError("delivery must be steer or queue")
+        patch = {k: v for k, v in {"agent": agent, "model": model}.items() if v}
+        if patch:
+            self.store.update("session", sid, patch)
+        if not synthetic:
+            self._first_run()
+        item = self.store.create("inbox", {"session_id": sid, "text": text, "delivery": delivery, "status": "pending",
+                                           "synthetic": synthetic, "files": files or [], "time": {"created": _now()}})
+        if not synthetic and delivery == "steer" and self._waiting_on_person(sid):
+            # The turn is blocked on a proposal, question or permission, so a steering message would
+            # sit in the inbox until someone clicks. The message is the answer: show it now and hand
+            # it to what is waiting, so the agent replies to it in this turn.
+            self._deliver([item], answered=True)
+            self._call_on_loop(self._answer_waiting, sid, text)
+            return self.store.get("inbox", item["id"]) or item
+        turn = self.turns.get(sid)
+        if not synthetic and delivery == "steer" and turn is not None and (turn.process is not None or turn.calls):
+            # An agent provider's turn is running (a CLI thinking, a long tool call). Its process only takes new
+            # input when the turn ends, maybe many minutes away. The message shows in the chat now and reaches
+            # the agent at its next tool call (or the one running), as that call's result; if the turn ends
+            # first, the next turn takes it.
+            self._deliver([item])
+            msg_id = (self.store.get("inbox", item["id"]) or {}).get("message_id")
+            self.heard.setdefault(sid, []).append((text, msg_id))
+            if turn.interjected is not None:
+                self._call_on_loop(turn.interjected.set)
+            return self.store.get("inbox", item["id"]) or item
+        self.wake(sid)
+        return item
+
+    PLAN_NUDGES = 2  # reminders per turn to carry on with an approved plan
+    PLAN_NUDGE = ("The plan was approved and has steps left, and nothing of this chat is running. Do not stop here: "
+                  "run the next approved step now, or, if something blocks it, say what blocks it and the one thing "
+                  "you need. If the steps left are not needed, say so in one line: this reminder is not repeated. "
+                  "(Ignore this if you are waiting on the person for an answer.)")
+
+    AUTO_NUDGES = 6  # in autonomous mode: reminders per turn to make the call and carry on
+
+    def _nudge(self, turn: Turn) -> bool:
+        """When the agent replied in text only while an approved plan has steps left, nothing runs and nobody
+        is waiting on the person: add one reminder to carry on (at most ``PLAN_NUDGES`` a turn). In autonomous
+        mode the agent is also pushed on when it ends by asking the person or after a failed job, since nobody
+        will answer (at most ``AUTO_NUDGES`` a turn)."""
+        sid = turn.session_id
+        from opentrain.kernel import autonomy
+
+        if autonomy.is_on(self.project, sid):
+            return self._auto_nudge(turn)
+        if turn.nudges >= self.PLAN_NUDGES or not self._plan_unfinished(sid) or self._waiting_on_person(sid):
+            return False
+        if self._stopped_this_turn(turn) or self._asked_person(turn):
+            return False  # the person is deciding: a push to carry on would start paid work they did not ask for
+        if self._declined(turn):
+            return False
+        return self._remind(turn, self.PLAN_NUDGE)
+
+    def _auto_nudge(self, turn: Turn) -> bool:
+        from opentrain.kernel import autonomy
+
+        sid = turn.session_id
+        if turn.nudges >= self.AUTO_NUDGES or self._stopped_this_turn(turn):
+            return False  # it stopped something on purpose: that is a decision, not a pause
+        autonomy.settle_waiting(self.project, sid)  # anything it is still waiting on is decided now
+        asked = self._asked_person(turn)
+        if not (asked or self._plan_unfinished(sid, after_failure=True)):
+            return False
+        if self._declined(turn) and not asked:  # still asking nobody is not a decision; anything else is
+            return False
+        return self._remind(turn, autonomy.NUDGE)
+
+    def _remind(self, turn: Turn, text: str) -> bool:
+        sid = turn.session_id
+        turn.nudges += 1
+        msg = self.store.create("message", {"session_id": sid, "role": "synthetic", "time": {"created": _now()}})
+        part = self.store.create("part", {"session_id": sid, "message_id": msg["id"], "type": "text",
+                                          "text": text, "time": {"created": _now()}})
+        turn.nudge_part = part["id"]
+        return True
+
+    def _declined(self, turn: Turn) -> bool:
+        """The agent answered the last reminder in words only: it read it and judged the work finished or blocked.
+        A second reminder then only buys another "the work is finished" (six in a row on 2026-12-08)."""
+        if not turn.nudge_part:
+            return False
+        for p in self.store.find("part", session_id=turn.session_id, newest_first=True, limit=400):
+            if p["id"] == turn.nudge_part:
+                return True  # reached the reminder without meeting a tool call after it
+            if p.get("type") == "tool":
+                return False
+        return False
+
+    def _plan_unfinished(self, sid: str, after_failure: bool = False) -> bool:
+        """An approved plan with steps not yet run, nothing of the chat running, and no page of the chat waiting
+        on the person's decision. ``after_failure``: also when the last job failed (autonomous mode: the agent,
+        not the person, decides what changes)."""
+        try:
+            from opentrain.kernel.plan import show
+
+            plan = show(self.project, sid)
+            if not plan or not plan.get("approved"):
+                return False
+            if not any(s.get("state") in ("ready", "planned") for s in plan["steps"] if not s.get("skipped")):
+                return False
+            jobs = self.project.services.get("jobs")
+            if jobs is not None and jobs.list(sid, active=True):
+                return False
+            if jobs is not None and not after_failure and self._last_job_failed(jobs.list(sid)):
+                return False  # after a failure the person decides what changes; a push to carry on makes loops
+            from opentrain.app import artifacts
+
+            return not any(a.get("session_id") == sid and (a.get("decision") or {}) and not a["decision"].get("chosen")
+                           for a in artifacts.list_all(self.project.state))
+        except Exception:  # noqa: BLE001 - a reminder is a help, never a reason to fail a turn
+            return False
+
+    @staticmethod
+    def _last_job_failed(jobs: list[dict[str, Any]]) -> bool:
+        """The chat's newest job failed or was cancelled (``jobs`` newest first): either way the person decides
+        what happens next. On Dec 8 a reminder seconds after a cancel started a new paid run."""
+        return bool(jobs) and jobs[0].get("state") in ("failed", "cancelled")
+
+    STOPPING_TOOLS = frozenset({"job_stop", "gpu_stop", "server_restart"})
+
+    def _stopped_this_turn(self, turn: Turn) -> bool:
+        """This turn stopped something (a job, a GPU) or asked for a restart: nothing should start again unasked."""
+        if not turn.message_id:
+            return False
+        return any(p.get("type") == "tool" and (p.get("tool") or {}).get("name", "").split("__")[-1] in self.STOPPING_TOOLS
+                   for p in self.store.find("part", session_id=turn.session_id)
+                   if p.get("message_id") == turn.message_id)
+
+    def _asked_person(self, turn: Turn) -> bool:
+        """The reply ends by asking the person something in plain text (not a question card)."""
+        text = turn.text
+        if not text.strip() and turn.message_id:
+            parts = [p for p in self.store.find("part", session_id=turn.session_id)
+                     if p.get("message_id") == turn.message_id and p.get("type") == "text"]
+            text = parts[-1].get("text", "") if parts else ""
+        tail = text.strip().splitlines()[-1].strip() if text.strip() else ""
+        return tail.rstrip("*_` )").endswith("?")
+
+    def _waiting_on_person(self, sid: str) -> bool:
+        s = self.project.services
+        return any(svc is not None and svc.pending(sid) for svc in
+                   (s.get("proposals"), s.get("questions"), s.get("permissions")))
+
+    def _answer_waiting(self, sid: str, text: str) -> None:
+        s = self.project.services
+        for p in s["proposals"].pending(sid) if s.get("proposals") else []:
+            s["proposals"].answer_with_message(p["id"], text)
+        for q in s["questions"].pending(sid) if s.get("questions") else []:
+            s["questions"].answer_with_message(q["id"], text)
+        for r in s["permissions"].pending(sid) if s.get("permissions") else []:
+            s["permissions"].reply(r["id"], "reject", f"instead of answering, they wrote: {text}")
+
+    def _call_on_loop(self, fn, *args) -> None:
+        loop = self.loop or asyncio.get_event_loop()
+        try:
+            running = asyncio.get_running_loop()
+        except RuntimeError:
+            running = None
+        if running is loop:
+            fn(*args)
+        else:
+            loop.call_soon_threadsafe(fn, *args)
+
+    def _first_run(self) -> None:
+        """The first prompt in a project writes the default Trainfile, so the policy is visible and
+        editable from the start; nothing is ever required before it."""
+        from opentrain.kernel import trainfile
+
+        d = self.project.directory
+        if trainfile.find(d) is None and (d / ".git").exists():
+            try:
+                (d / "Trainfile").write_text(trainfile.default_text())
+                self.store.publish("trainfile.created", {"path": str(d / "Trainfile")})
+            except OSError:
+                pass
+
+    def wake(self, sid: str) -> None:
+        loop = self.loop or asyncio.get_event_loop()
+        try:
+            running = asyncio.get_running_loop()
+        except RuntimeError:
+            running = None
+        if running is loop:
+            self._start(sid)
+        else:
+            loop.call_soon_threadsafe(self._start, sid)
+
+    def _start(self, sid: str) -> None:
+        t = self.tasks.get(sid)
+        if t and not t.done():
+            return
+        self.tasks[sid] = asyncio.get_running_loop().create_task(self._drain(sid), name=f"drain {sid}")
+
+    def busy(self, sid: str) -> bool:
+        t = self.tasks.get(sid)
+        return bool(t and not t.done())
+
+    def status_after_wait(self, sid: str) -> None:
+        """A proposal, question or permission was settled: say whether a turn is still running."""
+        self.store.publish("session.status", {"session_id": sid, "status": "busy" if self.busy(sid) else "idle"},
+                           durable=False)
+
+    async def interrupt(self, sid: str) -> bool:
+        t = self.tasks.get(sid)
+        if not t or t.done():
+            return False
+        turn = self.turns.get(sid)
+        if turn and turn.process is not None:
+            try:
+                turn.process.kill()
+            except ProcessLookupError:
+                pass
+        t.cancel()
+        try:
+            await t
+        except (asyncio.CancelledError, Exception):  # noqa: BLE001 - cleanup of a cancelled turn: nothing left to report
+            pass
+        return True
+
+    async def wait_idle(self, sid: str, timeout: float | None = None) -> None:
+        t = self.tasks.get(sid)
+        if t and not t.done():
+            await asyncio.wait_for(asyncio.shield(t), timeout)
+
+    # ------------------------------------------------------------------ the loop
+
+    def _status(self, sid: str, status: str, **extra: Any) -> None:
+        self.store.update("session", sid, {"status": status, "time": {"updated": _now()}})
+        self.store.publish("session.status", {"session_id": sid, "status": status, **extra}, durable=False)
+
+    def _pending(self, sid: str, delivery: str | None = None) -> list[dict[str, Any]]:
+        items = [i for i in self.store.find("inbox", session_id=sid) if i["status"] == "pending"]
+        return [i for i in items if delivery is None or i["delivery"] == delivery]
+
+    def _deliver(self, items: list[dict[str, Any]], answered: bool = False) -> None:
+        """Items become messages. ``answered``: the message already reached the agent as the answer to
+        what it was waiting on (an agent provider must not get it again as a new prompt)."""
+        for it in items:
+            role = "synthetic" if it.get("synthetic") else "user"
+            msg = self.store.create("message", {"session_id": it["session_id"], "role": role,
+                                                "time": {"created": _now()}, "inbox_id": it["id"],
+                                                **({"answered_in_turn": True} if answered else {})})
+            self.store.create("part", {"session_id": it["session_id"], "message_id": msg["id"], "type": "text",
+                                       "text": it["text"], "time": {"created": _now()}})
+            self.store.update("inbox", it["id"], {"status": "delivered", "message_id": msg["id"]})
+
+    async def _drain(self, sid: str) -> None:
+        self._status(sid, "busy")
+        try:
+            while True:
+                items = self._pending(sid)
+                left = self.heard.pop(sid, None)  # written during the last turn, not handed over: the next takes it
+                if not items and not left:
+                    break
+                if items:
+                    self._deliver(items)
+                await self._turn(sid)
+        except asyncio.CancelledError:
+            hub = self.project.services.get("hub")
+            stopping = getattr(hub, "stop_event", None)
+            self._close_turn(sid, "interrupted", ("interrupted: the server restarted" if getattr(hub, "restart_requested", "")
+                                                  else "interrupted: the server stopped") if (stopping and stopping.is_set())
+                             else "interrupted by the user")
+        except BudgetStop as exc:
+            self._close_turn(sid, "error", str(exc))
+            for it in self._pending(sid):
+                self.store.update("inbox", it["id"], {"status": "cancelled"})
+        except Exception as exc:  # the loop never dies silently
+            log.exception("turn failed")
+            from opentrain.app import telemetry
+
+            telemetry.exception("turn", exc)
+            self._close_turn(sid, "error", f"{type(exc).__name__}: {exc}")
+        finally:
+            self.turns.pop(sid, None)
+            self._status(sid, "idle")
+            self._title(sid)
+
+    def _close_turn(self, sid: str, finish: str, error: str | None) -> None:
+        turn = self.turns.get(sid)
+        if turn is None:
+            return
+        self._flush(turn)
+        for p in self.store.find("part", session_id=sid):
+            if p.get("type") == "tool" and p["tool"].get("state") in ("pending", "running"):
+                self.store.update("part", p["id"], {"tool": {"state": "error", "error": error or finish,
+                                                             "time": {"end": _now()}}})
+        if turn.message_id:
+            msg = self.store.get("message", turn.message_id) or {}
+            self.store.update("message", turn.message_id, {"finish": finish, "error": error,
+                                                           "time": {"completed": msg.get("time", {}).get("completed")
+                                                                    or _now()}})
+        elif error:
+            self._note(sid, f"Error: {error}", kind="error")
+
+    def _note(self, sid: str, text: str, kind: str = "info") -> None:
+        msg = self.store.create("message", {"session_id": sid, "role": "assistant", "agent": "system",
+                                            "finish": "error" if kind == "error" else "stop", "error": text if kind == "error" else None,
+                                            "time": {"created": _now(), "completed": _now()}})
+        self.store.create("part", {"session_id": sid, "message_id": msg["id"], "type": "text", "text": text})
+
+    def resolve_model(self, session: dict[str, Any], agent: Any) -> str:
+        from opentrain.kernel import config
+        from opentrain.kernel.engines import default_model
+
+        m = session.get("model")
+        if isinstance(m, dict) and m.get("ref"):
+            return m["ref"]
+        if isinstance(m, str) and m:
+            return m
+        return agent.model or config.load(self.project.directory).get("model") or default_model()
+
+    async def _turn(self, sid: str) -> None:
+        from opentrain.kernel.engines import get as get_provider
+
+        session = self.project.session(sid)
+        agents = self.project.services["agents"]
+        agent = agents.get(session.get("agent"))
+        ref = self.resolve_model(session, agent)
+        provider = get_provider(ref)
+        turn = Turn(sid)
+        self.turns[sid] = turn
+        if getattr(provider, "kind", "step") == "agent":
+            try:
+                await provider.run_turn(self, turn, agent, ref)
+                # an engine that runs its own loop (Claude Code, Codex) can stop mid-plan the same way: the
+                # reminder goes in as a new message and the engine's session resumes to read it
+                while self._nudge(turn):
+                    await provider.run_turn(self, turn, agent, ref)
+            finally:
+                self._end_calls(turn)
+            return
+        await self._step_loop(turn, provider, agent, ref)
+
+    @staticmethod
+    def _end_calls(turn: Turn) -> None:
+        """The provider's turn is over, so nothing is waiting for these calls any more. A proposal or
+        question still open in one of them is withdrawn rather than left for the person to answer into
+        a turn that no longer exists."""
+        for t in list(turn.calls):
+            turn.withdrawn.add(t)
+            t.cancel()
+
+    async def _step_loop(self, turn: Turn, provider: Any, agent: Any, ref: str) -> None:
+        sid = turn.session_id
+        model = _model_info(ref)
+        steps = 0
+        # once per turn, on the message that started it: the same text in the same place keeps the cache
+        state_line, state_at = turn_state(self.project, sid), user_turns(self.history(sid))
+        while True:
+            tools = self.tools_for(agent, sid)  # a skill loaded last step brings its tools into this one
+            steps += 1
+            if steps > 1:
+                steer = self._pending(sid, "steer")
+                if steer:
+                    self._deliver(steer)
+            last = steps >= agent.steps
+            history = self.history(sid)
+            if _estimate(history) > _compact_limit(model) and not turn.too_long:
+                await self.compact(sid, provider, ref)
+                history = self.history(sid)
+                if _estimate(history) > _compact_limit(model):  # one compaction was not enough: say so once
+                    turn.too_long = True
+                    self._note(sid, "This chat is now longer than the model can hold, even with older messages "
+                                    "summarised. The agent goes on with what fits; for a clean slate, start a new "
+                                    "chat (the project's data, tasks and models stay).")
+            extra = [MAX_STEPS_NOTE] if last else []
+            req = llm.Request(model=model.id, system=system_prompt(self.project, agent, extra, sid),
+                              messages=with_turn_state(history, state_line, state_at),
+                              tools=[llm.ToolSpec(t.name, t.description, t.schema) for t in tools],
+                              tool_choice="none" if last else "auto", max_tokens=min(model.output, 32_000))
+            calls, finish = await self._one_step(turn, provider, req, agent, ref, model)
+            if calls:
+                await self._run_calls(turn, agent, calls)
+            if not calls and finish == "stop" and not last and self._nudge(turn):
+                continue  # replied in text with an approved plan unfinished and nothing running: carry on
+            if not calls or finish in ("error", "length") or last:
+                break
+            if turn.guard.stop:
+                self._note(sid, f"Stopped: {turn.guard.reason}.", kind="error")
+                break
+
+    async def _one_step(self, turn: Turn, provider: Any, req: llm.Request, agent: Any, ref: str,
+                        model: llm.Model) -> tuple[list[llm.ToolCall], str]:
+        sid = turn.session_id
+        msg = self.store.create("message", {"session_id": sid, "role": "assistant", "agent": agent.name,
+                                            "model": ref, "time": {"created": _now()},
+                                            "tokens": {"input": 0, "output": 0}, "cost": 0.0})
+        turn.message_id, turn.text_part, turn.text, turn.reasoning_part, turn.reasoning = msg["id"], None, "", None, ""
+        calls: list[llm.ToolCall] = []
+        usage, finish, error, native = llm.Usage(), "stop", None, None
+        attempt = 0
+        while True:
+            try:
+                first = True
+                async for ev in provider.stream(req):
+                    if first:
+                        first = False
+                        self.store.update("message", msg["id"], {"time": {"first_token": _now()}})
+                    if isinstance(ev, llm.Delta):
+                        self._text(turn, ev.text)
+                    elif isinstance(ev, llm.Reasoning):
+                        self._reason(turn, ev.text)
+                    elif isinstance(ev, llm.ToolCall):
+                        calls.append(ev)
+                    elif isinstance(ev, llm.Usage):
+                        usage = ev
+                    elif isinstance(ev, llm.Native):
+                        native = ev.data
+                    elif isinstance(ev, llm.Finish):
+                        finish, error = ev.reason, ev.error
+                break
+            except llm.ProviderError as exc:
+                attempt += 1
+                if not exc.retryable or attempt > MAX_RETRIES or turn.text or calls:
+                    finish, error = "error", str(exc)
+                    break
+                wait = min(30.0, 2 ** attempt) * (0.75 + 0.5 * (hash(msg["id"]) % 100) / 100)
+                self.store.publish("session.status", {"session_id": sid, "status": "retry", "attempt": attempt,
+                                                      "wait": wait, "error": str(exc)}, durable=False)
+                await asyncio.sleep(wait)
+        self._flush(turn)
+        cost = usage.cost if usage.cost is not None else model.price(usage)
+        self.store.update("message", msg["id"], {
+            "finish": finish, "error": error, "native": native, "cost": cost,
+            "tokens": {"input": usage.input, "output": usage.output, "cache_read": usage.cache_read,
+                       "cache_write": usage.cache_write},
+            "time": {"completed": _now()}})
+        self._account(sid, msg["id"], usage, cost)
+        self.context_used(sid, usage.input + usage.cache_read + usage.cache_write, model.context)
+        if error and not calls:
+            log.info("step ended with error: %s", error)
+        return calls, finish
+
+    def context_used(self, sid: str, used: int, window: int | None) -> None:
+        """How full the agent's context is after its latest model call (what that call read), out of the
+        model's window: the chat's context meter. A call that reports nothing leaves the last reading."""
+        if used <= 0:
+            return
+        self.store.update("session", sid, {"context": {"used": int(used), "window": int(window or 0) or None}})
+
+    def _account(self, sid: str, mid: str, usage: llm.Usage, cost: float) -> None:
+        s = self.project.session(sid)
+        tok = s.get("tokens") or {}
+        self.store.update("session", sid, {"cost": round((s.get("cost") or 0.0) + cost, 6),
+                                           "tokens": {"input": tok.get("input", 0) + usage.input,
+                                                      "output": tok.get("output", 0) + usage.output,
+                                                      "cache_read": tok.get("cache_read", 0) + (usage.cache_read or 0)}})
+        for hook in self.on_usage:
+            hook(s, mid, usage, cost)
+
+    # ------------------------------------------------------------------ parts
+
+    def _text(self, turn: Turn, delta: str) -> None:
+        if turn.text_part is None:
+            p = self.store.create("part", {"session_id": turn.session_id, "message_id": turn.message_id,
+                                           "type": "text", "text": "", "time": {"created": _now()}})
+            turn.text_part, turn.text = p["id"], ""
+        turn.text += delta
+        self.store.publish("part.delta", {"session_id": turn.session_id, "message_id": turn.message_id,
+                                          "part_id": turn.text_part, "field": "text", "delta": delta}, durable=False)
+
+    def _reason(self, turn: Turn, delta: str) -> None:
+        if turn.reasoning_part is None:
+            p = self.store.create("part", {"session_id": turn.session_id, "message_id": turn.message_id,
+                                           "type": "reasoning", "text": "", "time": {"created": _now()}})
+            turn.reasoning_part, turn.reasoning = p["id"], ""
+        turn.reasoning += delta
+        self.store.publish("part.delta", {"session_id": turn.session_id, "message_id": turn.message_id,
+                                          "part_id": turn.reasoning_part, "field": "text", "delta": delta},
+                           durable=False)
+
+    def _flush(self, turn: Turn) -> None:
+        """Make streamed text durable and close the open text parts (a tool call splits text)."""
+        if turn.text_part:
+            self.store.update("part", turn.text_part, {"text": turn.text, "time": {"end": _now()}})
+        if turn.reasoning_part:
+            self.store.update("part", turn.reasoning_part, {"text": turn.reasoning, "time": {"end": _now()}})
+        turn.text_part, turn.text, turn.reasoning_part, turn.reasoning = None, "", None, ""
+
+    # ------------------------------------------------------------------ tools
+
+    def tools_for(self, agent: Any, sid: str | None = None) -> list[Any]:
+        """The tools this turn offers. The main agent in a chat sees the core tools plus the packs its skills
+        brought (``core.tools.PACKS``); subagents and outside agents see everything their permissions allow."""
+        packs = None
+        if sid and getattr(agent, "name", "") == "train":
+            from opentrain.kernel.tools import session_packs
+
+            packs = session_packs(self.project, sid)
+        return self.project.services["tools"].for_agent(agent, self.project.services.get("permissions"), packs)
+
+    async def _run_calls(self, turn: Turn, agent: Any, calls: list[llm.ToolCall]) -> None:
+        parts = [self._tool_part(turn, c.name, c.input, c.id) for c in calls]
+        await asyncio.gather(*(self._execute(turn, agent, c.name, c.input, c.id, p) for c, p in zip(calls, parts)))
+
+    def _tool_part(self, turn: Turn, name: str, args: dict[str, Any], call_id: str) -> dict[str, Any]:
+        self._flush(turn)
+        return self.store.create("part", {"session_id": turn.session_id, "message_id": turn.message_id,
+                                          "type": "tool", "tool": {"name": name, "call_id": call_id, "input": args,
+                                                                   "state": "running", "time": {"start": _now()}}})
+
+    async def _execute(self, turn: Turn, agent: Any, name: str, args: dict[str, Any], call_id: str,
+                       part: dict[str, Any]) -> ToolResult:
+        ctx = ToolContext(self.project, turn.session_id, turn.message_id or "", call_id, agent, part_id=part["id"],
+                          loop=asyncio.get_running_loop())
+        refused = turn.guard.refusal(name, args)
+        if refused:
+            self.store.update("part", part["id"], {"tool": {"state": "error", "error": refused, "time": {"end": _now()}}})
+            return ToolResult(refused, metadata={"error": True})
+        try:
+            tool = self.project.services["tools"].get(name)
+            perms = self.project.services.get("permissions")
+            if perms is not None and perms.hidden(agent, name):
+                raise ToolError(f"the {agent.name} agent may not use {name}")
+            title = tool.title(args) if tool.title else None
+            if title:
+                self.store.update("part", part["id"], {"tool": {"title": title}})
+            result = await run(tool, ctx, args)
+            note = turn.guard.record(name, args, result.output, failed=bool(result.metadata.get("error")))
+            if note:  # the call closed a cycle: the reminder rides on its result, in the chat too
+                result = ToolResult(f"{result.output}\n\n{note}", title=result.title, metadata=result.metadata)
+            self.store.update("part", part["id"], {"tool": {"state": "completed", "output": result.output,
+                                                            "title": result.title or title,
+                                                            "metadata": result.metadata, "time": {"end": _now()}}})
+        except asyncio.CancelledError:
+            self.store.update("part", part["id"], {"tool": {"state": "error", "error": "interrupted",
+                                                            "time": {"end": _now()}}})
+            raise
+        except Exception as exc:  # noqa: BLE001 - any tool failure goes back to the model as its result
+            msg = str(exc) if isinstance(exc, ToolError) else f"{type(exc).__name__}: {exc}"
+            note = turn.guard.record(name, args, msg, failed=True)
+            if note:
+                msg = f"{msg}\n\n{note}"
+            self.store.update("part", part["id"], {"tool": {"state": "error", "error": msg, "time": {"end": _now()}}})
+            result = ToolResult(msg, metadata={"error": True})
+        return result
+
+    def _hand_over(self, sid: str) -> str:
+        """What the person wrote during this turn and the agent has not had yet, as one quoted line; those
+        messages are marked as handed over (an agent provider must not get them again as a new prompt)."""
+        items = self.heard.pop(sid, None) or []
+        for _, mid in items:
+            if mid:
+                self.store.update("message", mid, {"answered_in_turn": True})
+        return " ".join(f'"{t}"' for t, _ in items)
+
+    async def external_tool_call(self, sid: str, name: str, args: dict[str, Any], call_id: str) -> ToolResult:
+        """A tool call from an agent provider (through the MCP bridge), recorded in the current turn."""
+        turn = self.turns.get(sid)
+        if turn is None or turn.message_id is None:
+            raise ToolError("no turn is running in this session")
+        agent = self.project.services["agents"].get(self.project.session(sid).get("agent"))
+        part = self._tool_part(turn, name, args, call_id)
+        said = self._hand_over(sid)
+        if said:  # the person wrote since the last call: they come first, and this call has not run
+            msg = (f"Not run yet: the person wrote to you: {said}. Answer them now; then make this {name} call again "
+                   "if it is still needed.")
+            self.store.update("part", part["id"], {"tool": {"state": "error", "error": "not run: you wrote first",
+                                                            "time": {"end": _now()}}})
+            return ToolResult(msg, metadata={"error": True})
+        task = asyncio.get_running_loop().create_task(self._execute(turn, agent, name, args, call_id, part))
+        turn.calls.add(task)
+        task.add_done_callback(turn.calls.discard)
+        if turn.interjected is None:
+            turn.interjected = asyncio.Event()
+        turn.interjected.clear()
+        heard = asyncio.get_running_loop().create_task(turn.interjected.wait())
+        try:
+            done, _ = await asyncio.wait({task, heard}, return_when=asyncio.FIRST_COMPLETED)
+            if task in done:
+                return task.result()
+            said = self._hand_over(sid)
+            turn.withdrawn.add(task)
+            task.cancel()
+            msg = (f"Set aside so you can answer: while this {name} call was running, the person wrote to you: {said}. "
+                   "Answer them now. Nothing this call started on the server was stopped (jobs keep running); "
+                   "call it again if it is still needed.")
+            self.store.update("part", part["id"], {"tool": {"state": "error", "error": "set aside: you wrote while it ran",
+                                                            "time": {"end": _now()}}})
+            return ToolResult(msg, metadata={"error": True})
+        except asyncio.CancelledError:
+            task.cancel()
+            if task not in turn.withdrawn:  # our caller was cancelled: pass it on
+                raise
+            msg = "the turn ended before this finished"
+            # the task may have been cancelled before it ran, so its own cleanup never closed the part
+            self.store.update("part", part["id"], {"tool": {"state": "error", "error": msg, "time": {"end": _now()}}})
+            return ToolResult(msg, metadata={"error": True})
+        finally:
+            heard.cancel()
+
+    async def outside_call(self, name: str, args: dict[str, Any]) -> ToolResult:
+        """A tool call from an agent outside OpenTrain (``opentrain mcp``), recorded as one message in
+        the project's "outside" session so the web app shows it like any other step."""
+        sid = self.outside_session()
+        agent = self.project.services["agents"].get("outside")
+        call_id = f"out_{uuid.uuid4().hex[:16]}"
+        msg = self.store.create("message", {"session_id": sid, "role": "assistant", "agent": "outside",
+                                            "model": "outside", "time": {"created": _now()},
+                                            "tokens": {"input": 0, "output": 0}, "cost": 0.0})
+        turn = Turn(session_id=sid, message_id=msg["id"])
+        part = self._tool_part(turn, name, args, call_id)
+        try:
+            res = await self._execute(turn, agent, name, args, call_id, part)
+            res.output = OUTSIDE_WAIT.sub("It runs on the OpenTrain server: wait for it with job_wait (training and "
+                                          "cold starts take minutes).", res.output)
+            return res
+        finally:
+            self.store.update("message", msg["id"], {"finish": "stop", "time": {"completed": _now()}})
+            self.store.update("session", sid, {"time": {"updated": _now()}})
+
+    def outside_session(self) -> str:
+        for s in self.project.sessions():
+            if (s.get("metadata") or {}).get("outside"):
+                return s["id"]
+        return self.project.create_session(title="Claude Code (attached)", agent="outside",
+                                           metadata={"outside": True})["id"]
+
+    # ------------------------------------------------------------------ history
+
+    def window(self, sid: str) -> list[dict[str, Any]]:
+        """Store messages the model sees: the last compaction summary, the messages it kept, and
+        everything after it."""
+        msgs = self.project.messages(sid)
+        idx = max((i for i, m in enumerate(msgs) if m["role"] == "compaction" and m.get("finish") == "stop"),
+                  default=None)
+        if idx is None:
+            return msgs
+        kept = msgs[idx]["kept_ids"]
+        return [msgs[idx]] + [m for m in msgs[:idx] if m["id"] in kept] + msgs[idx + 1:]
+
+    def history(self, sid: str) -> list[dict[str, Any]]:
+        return neutral(self.window(sid))
+
+    async def compact(self, sid: str, provider: Any, ref: str) -> None:
+        """Summarise older messages into one compaction message. Kept word for word: the person's first
+        message, every question or proposal the person answered (with the answer), and the most recent
+        messages; the chat's goal and plan head the summary, so none of them is paraphrased away."""
+        msgs = self.window(sid)
+        if len(msgs) <= KEEP_RECENT + 1:
+            return
+        recent = msgs[-KEEP_RECENT:]
+        pinned = {m["id"] for m in msgs[:-KEEP_RECENT] if _pinned(m)}
+        first = next((m for m in self.project.messages(sid) if m["role"] == "user"), None)
+        if first is not None:
+            pinned.add(first["id"])
+        old = [m for m in msgs[:-KEEP_RECENT] if m["id"] not in pinned and m["role"] != "compaction"]
+        earlier = [m for m in msgs[:-KEEP_RECENT] if m["role"] == "compaction"]
+        if not old:
+            return
+        transcript = _middle_cut(json.dumps(neutral(earlier + old), default=str), COMPACT_CHARS)
+        self.store.publish("session.status", {"session_id": sid, "status": "compacting"}, durable=False)
+        req = llm.Request(model=ref.split("/", 1)[1], system=(
+            "Summarise this OpenTrain session for its own continuation. Keep: the user's goal and constraints, "
+            "decisions made, tasks/runs/jobs/versions with their ids and results, money spent, open problems, "
+            "and the next step. Be specific and terse."), messages=[{"role": "user", "content": [
+                {"type": "text", "text": transcript}]}], max_tokens=4000)
+        text = ""
+        async for ev in provider.stream(req):
+            if isinstance(ev, llm.Delta):
+                text += ev.text
+        head = self._standing(sid)
+        msg = self.store.create("message", {"session_id": sid, "role": "compaction", "time": {"created": _now()}})
+        self.store.create("part", {"session_id": sid, "message_id": msg["id"], "type": "text",
+                                   "text": f"{head}\n\n{text}" if head else text})
+        kept = [m["id"] for m in msgs if m["id"] in pinned] + [m["id"] for m in recent]
+        self.store.update("message", msg["id"], {"finish": "stop", "time": {"completed": _now()}, "kept_ids": kept})
+
+    def _standing(self, sid: str) -> str:
+        """What holds for the whole chat, stated above a summary: its goal and its plan as it stands."""
+        lines = []
+        try:
+            from opentrain.kernel.plan import root_session, show
+
+            goal = ((self.project.session(root_session(self.project, sid)) or {}).get("metadata") or {}).get("goal")
+            plan = show(self.project, sid)
+            if goal:
+                lines.append(f"The chat's goal: {goal}")
+            if plan:
+                if plan.get("goal") and plan["goal"] != goal:
+                    lines.append(f"The plan's goal: {plan['goal']}")
+                steps = "; ".join(f"{s['label']} ({'dropped' if s.get('skipped') else s.get('state')})"
+                                  for s in plan["steps"])
+                lines.append(f"The plan ({'approved' if plan.get('approved') else 'not approved yet'}): {steps}")
+        except Exception:  # noqa: BLE001 - the summary still stands without it
+            pass
+        return "\n".join(lines)
+
+    def _title(self, sid: str) -> None:
+        s = self.store.get("session", sid)
+        if not s or s.get("title") not in (None, "", "New session"):
+            return
+        for m in self.project.messages(sid):
+            if m["role"] == "user":
+                text = " ".join(p.get("text", "") for p in m["parts"] if p["type"] == "text").strip()
+                if text:
+                    first = text.splitlines()[0]
+                    self.store.update("session", sid, {"title": first[:60] + ("…" if len(first) > 60 else "")})
+                return
+
+
+COMPACT_CHARS = 400_000
+"""The most transcript sent to the summarizer; a longer one loses its middle, never its start."""
+
+ANSWERED_TOOLS = ("question", "propose", "key_request")
+"""Tools whose result is the person's own answer: kept word for word through a compaction."""
+
+
+def _pinned(m: dict[str, Any]) -> bool:
+    """A message a compaction keeps as it is: the person's answer to something they were asked."""
+    if m["role"] == "user" and m.get("answered_in_turn"):
+        return True
+    return m["role"] == "assistant" and any(
+        p.get("type") == "tool" and p["tool"].get("name") in ANSWERED_TOOLS and p["tool"].get("state") == "completed"
+        for p in m.get("parts", []))
+
+
+def _middle_cut(text: str, limit: int) -> str:
+    """``text`` within ``limit`` characters: its start and its end, the middle replaced by a note."""
+    if len(text) <= limit:
+        return text
+    head, tail = limit * 3 // 10, limit * 7 // 10
+    return f"{text[:head]}\n[... {len(text) - head - tail} characters from the middle left out ...]\n{text[-tail:]}"
+
+
+def neutral(msgs: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Store messages (with parts) as provider-neutral messages."""
+    out: list[dict[str, Any]] = []
+    for m in msgs:
+        texts = [p["text"] for p in m["parts"] if p["type"] == "text" and p.get("text")]
+        if m["role"] == "compaction":
+            out.append({"role": "user", "content": [{"type": "text", "text":
+                        "Summary of the conversation so far (older messages were compacted):\n\n" + "\n".join(texts)}]})
+        elif m["role"] == "user":
+            out.append({"role": "user", "content": [{"type": "text", "text": "\n".join(texts) or "(empty)"}]})
+        elif m["role"] == "synthetic":
+            out.append({"role": "user", "content": [{"type": "text", "text":
+                        "<system-reminder>\n" + "\n".join(texts) + "\n</system-reminder>"}]})
+        elif m["role"] == "assistant" and m.get("agent") != "system":
+            content: list[dict[str, Any]] = []
+            results: list[dict[str, Any]] = []
+            for p in m["parts"]:
+                if p["type"] == "text" and p.get("text"):
+                    content.append({"type": "text", "text": p["text"]})
+                elif p["type"] == "tool":
+                    t = p["tool"]
+                    content.append({"type": "tool_call", "id": t["call_id"], "name": t["name"], "input": t["input"]})
+                    state = t.get("state")
+                    output = t.get("output") if state == "completed" else f"Error: {t.get('error') or state}"
+                    results.append({"type": "tool_result", "id": t["call_id"], "output": output or "",
+                                    "is_error": state != "completed"})
+            if not content:
+                continue
+            native = m.get("native")
+            out.append({"role": "assistant", "content": content, **({"native": native} if native else {})})
+            if results:
+                out.append({"role": "tool", "content": results})
+    return out
+
+
+def _model_info(ref: str) -> llm.Model:
+    from opentrain.kernel.engines import model_info
+
+    return model_info(ref)
+
+
+def _estimate(history: list[dict[str, Any]]) -> int:
+    return len(json.dumps(history, default=str)) // 4

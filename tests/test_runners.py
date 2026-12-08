@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import pytest
 
-from opentrain import runners
+from opentrain.evals import runners
 
 
 def test_provider_parsing():

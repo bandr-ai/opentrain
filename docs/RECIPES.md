@@ -1,7 +1,7 @@
 # Recipes: what they are and what they measured
 
 A recipe is the settings for one training run, picked from what OpenTrain already knows about the
-dataset (`src/opentrain/dataset_recipes.py`):
+dataset (`src/opentrain/recipes/defaults.py`):
 
 | Task kind | Recognised by | LoRA rank | Learning rate | Plan |
 | --- | --- | --- | --- | --- |

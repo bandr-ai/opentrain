@@ -12,11 +12,11 @@ import types
 import pytest
 from test_tinker_loop import Datum, Future, ModelInput, Params, Tok
 
-from opentrain.backends import JobStore
-from opentrain.backends import harbor_rl as hr
-from opentrain.backends import tinker as tb
-from opentrain.backends import tinker_worker as tw
-from opentrain.plugs import Attempt, TrainSpec
+from opentrain.kernel.plugs import Attempt, TrainSpec
+from opentrain.recipes.backends import JobStore
+from opentrain.recipes.backends import harbor_rl as hr
+from opentrain.recipes.backends import tinker as tb
+from opentrain.recipes.backends import tinker_worker as tw
 
 
 def att(task, passed, error=None, msgs=True):
@@ -98,7 +98,7 @@ def world(monkeypatch, tmp_path):
         outcomes = w["outcomes"] or [True, False]
         return [att(t.task_id, outcomes[i % len(outcomes)]) for t in batch for i in range(n)]
 
-    monkeypatch.setattr("opentrain.sample.sample_harbor", sample_harbor)
+    monkeypatch.setattr("opentrain.evals.sample.sample_harbor", sample_harbor)
     monkeypatch.setattr(hr, "token_rows", lambda msgs, tok, spec, log: [([1, 2, 3, 4], [0.0, 1.0, 1.0])])
     return w
 
@@ -164,7 +164,7 @@ def test_harbor_rl_estimates_from_prices_and_launches_without_a_data_file(monkey
 
 
 def test_harbor_rl_runs_on_tinker_only():
-    from opentrain.frameworks import check
+    from opentrain.recipes.frameworks import check
 
     spec = TrainSpec(base_model="Qwen/Qwen3.5-4B", data="x", method="rl", extra={"environment": "harbor"})
     assert "rl" in check(spec, "tinker").harbor

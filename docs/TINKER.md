@@ -17,7 +17,7 @@ the model is trained in the harness it is scored in.
 | `Qwen/Qwen3.5-35B-A3B-Base` | 65,536 | yes | yes |
 | `Qwen/Qwen3-8B` | 32,768 | yes | yes |
 
-List prices used for estimates (USD per million tokens, `backends/tinker.py`): Qwen3.5-4B prefill 0.33,
+List prices used for estimates (USD per million tokens, `recipes/backends/tinker.py`): Qwen3.5-4B prefill 0.33,
 sample 1.005, train 0.737. Tinker's own billing is authoritative.
 
 ## SFT rendering

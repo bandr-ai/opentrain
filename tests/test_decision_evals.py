@@ -7,9 +7,9 @@ import asyncio
 import hashlib
 from pathlib import Path
 
-from opentrain.agent_evals.decisions import cases, labels, run, stats, verdict
-from opentrain.core.project import Project
-from opentrain.core.providers.scripted import ScriptedProvider
+from opentrain.evals.harness.decisions import cases, labels, run, stats, verdict
+from opentrain.kernel.engines.scripted import ScriptedProvider
+from opentrain.kernel.project import Project
 
 GOOD = """Spent $4.12 so far; nothing is running.
 
@@ -159,7 +159,7 @@ def test_sampling_offers_tools_and_runs_none(tmp_path):
 
 
 def test_dry_run_prices_and_calls_nothing(capsys):
-    from opentrain.commands.top import main
+    from opentrain.app.commands.top import main
 
     assert main(["evals", "decisions", "--dry-run", "--a", "current", "--b", "current",
                  "--model", "anthropic/claude-sonnet-5-5", "--samples", "2"]) == 0
