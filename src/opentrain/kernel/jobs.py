@@ -412,7 +412,9 @@ class Jobs:
                                        "text": "\n".join(lines), "time": {"created": time.time()}})
             return
         try:
-            self.project.services["runner"].prompt(sid, "\n".join(lines), delivery="queue", synthetic=True)
+            from opentrain.ot import speak
+
+            self.project.services["runner"].prompt(sid, speak("\n".join(lines)), delivery="queue", synthetic=True)
         except Exception as exc:  # noqa: BLE001 - the job result is recorded either way
             log.warning("could not notify session %s: %s", sid, exc)
 

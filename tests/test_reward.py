@@ -115,14 +115,17 @@ def test_the_entry_skills_ship_and_name_real_tools(live):
     from opentrain.kernel.skills import Skills
 
     c = live.client(live.proj)
-    tools = {t["name"] for t in c.get("/api/outside/tools")} | {"question", "todo", "propose", "goal_set"}
+    from opentrain.ot import SAY
+
+    tools = {t["name"] for t in c.get("/api/outside/tools")}
     sk = Skills().all()
     for name in ("data/find", "data/triage", "data/tasks", "train/env"):
         body = sk[name].body
-        used = set(re.findall(r"`(dataset_[a-z]+|model_try|goal_set|evals|question|todo)\b", body))
-        assert used <= tools, (name, used - tools)
+        assert not set(re.findall(r"`([a-z]+_[a-z_]+)`", body)) & set(SAY), name  # no operation names left
+        for verb in re.findall(r"`(data|eval|run|cook|status) [a-z_]+`", body):
+            assert verb in tools, (name, verb)
     r = c.post("/api/outside/call", {"name": "skill", "input": {"name": "data/find"}})
-    assert not r["is_error"] and "dataset_search" in r["output"]
+    assert not r["is_error"] and "data search" in r["output"]
 
 
 def test_vision_language_bases_load_with_their_own_class(monkeypatch):

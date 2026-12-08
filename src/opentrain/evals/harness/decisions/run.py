@@ -96,8 +96,7 @@ class Harness:
     def tools(self, case: Case) -> list[Any]:
         from opentrain.kernel import llm
 
-        packs = set(case.facts.get("packs") or [])
-        tools = self.project.services["tools"].for_agent(self.agent, None, packs)
+        tools = self.project.services["tools"].for_agent(self.agent, None)
         return [llm.ToolSpec(t.name, t.description, t.schema) for t in tools]
 
     def close(self) -> None:
@@ -135,16 +134,37 @@ def estimate(cases: list[Case], arms: list[Arm], samples: int, model_ref: str, *
             "priced": bool(m.input_price or m.output_price)}
 
 
-async def _one(provider: Any, req: Any) -> dict[str, Any]:
+def as_called(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """A recorded chat's history as the model would have made it today: each call to an operation becomes the
+    verb call that reaches it (cases recorded before the verbs name the operations)."""
+    from opentrain.ot import VERBS
+
+    verb_of = {name: (verb, action) for verb, (_, acts) in VERBS.items() for action, name in acts.items()
+               if name != verb}
+    out = []
+    for m in messages:
+        content = m.get("content")
+        if isinstance(content, list):
+            content = [{**c, "name": verb_of[c["name"]][0], "input": {"action": verb_of[c["name"]][1],
+                                                                       **(c.get("input") or {})}}
+                       if c.get("type") == "tool_call" and c.get("name") in verb_of else c for c in content]
+            m = {**m, "content": content}
+        out.append(m)
+    return out
+
+
+async def _one(provider: Any, req: Any, registry: Any = None) -> dict[str, Any]:
     from opentrain.kernel import llm
+    from opentrain.ot import operation
 
     text, calls, usage, finish, error = "", [], llm.Usage(), "stop", None
     try:
         async for ev in provider.stream(req):
             if isinstance(ev, llm.Delta):
                 text += ev.text
-            elif isinstance(ev, llm.ToolCall):
-                calls.append({"name": ev.name, "input": ev.input})
+            elif isinstance(ev, llm.ToolCall):  # recorded as the operation it runs, like the chat records it
+                name, args = operation(registry, ev.name, ev.input) if registry is not None else (ev.name, ev.input)
+                calls.append({"name": name, "input": args})
             elif isinstance(ev, llm.Usage):
                 usage = ev
             elif isinstance(ev, llm.Finish):
@@ -170,10 +190,10 @@ async def sample(cases: list[Case], arms: list[Arm], samples: int, model_ref: st
     gate = asyncio.Semaphore(max(1, concurrency))
     try:
         async def job(case: Case, arm: Arm, i: int) -> dict[str, Any]:
-            req = llm.Request(model=model.id, system=h.system(arm), messages=case.messages, tools=h.tools(case),
+            req = llm.Request(model=model.id, system=h.system(arm), messages=as_called(case.messages), tools=h.tools(case),
                               max_tokens=min(model.output, 4000))
             async with gate:
-                out = await _one(provider, req)
+                out = await _one(provider, req, h.project.services["tools"])
             rec = {"case": case.id, "kind": case.kind, "arm": arm.name, "i": i, **out}
             if on_sample:
                 on_sample(rec)

@@ -1,7 +1,6 @@
 ---
 name: data/diagnose
 description: Name what goes wrong in the person's coding-agent traces, in their words, and sort what training can fix from what a rule fixes. A looped prompt over the moments the import flagged.
-tools: coding, train
 ---
 
 # data/diagnose
@@ -14,10 +13,10 @@ a few themes the person recognises.
 
 ## Loop
 
-1. `moments` (limit 40), newest first. For each batch, write down candidate themes: what the agent
+1. `traces moments` (limit 40), newest first. For each batch, write down candidate themes: what the agent
    did wrong and in what situation, in the person's vocabulary (their repo's names, their words
    from the correction). "Uses the old auth API instead of `auth/v2`" beats "API misuse".
-2. Open a few moments with `trace_show trace=… request=…` when the line is ambiguous: read what
+2. Open a few moments with `traces show trace=… request=…` when the line is ambiguous: read what
    the agent did right before the correction.
 3. Next batch (`offset`). Merge, split or drop themes as evidence arrives. Stop when a full batch
    changes nothing, or after about 200 moments.
@@ -30,12 +29,12 @@ a few themes the person recognises.
    rule**: anything a setting or one instruction fixes for good (commit trailers, spending without
    asking, which branch to push to): training a model to remember a rule is slower and less sure
    than the rule; name the rule instead.
-6. `themes_set`: for each, name, one-sentence description, count (moments you read as real),
+6. `traces themes_set`: for each, name, one-sentence description, count (moments you read as real),
    evidence (`trace:request` ids; the sessions count is the distinct traces in it), `trainable` (true/false) and the fix: for a trainable one, what
    data teaches it (the corrected continuation as the target, repair tasks from the failing
    checks, held-out tasks from the same repo); for a rule, the rule.
-7. Do not ask the person about the themes. `data_card` shows them as evidence. A trainable theme
-   seen in 5+ sessions goes in (`themes_choose`), said in a line. The default goal stays their
+7. Do not ask the person about the themes. `data card` shows them as evidence. A trainable theme
+   seen in 5+ sessions goes in (`traces themes_choose`), said in a line. The default goal stays their
    routine work, cheaper.
 
 ## Honesty

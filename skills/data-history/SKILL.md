@@ -1,7 +1,6 @@
 ---
 name: data/history
 description: Verified coding tasks from the repos' own commit history, when sessions alone yield too few. Each commit that changed code and its tests becomes a task, rewritten into the request a person would have typed.
-tools: coding
 ---
 
 # data/history
@@ -11,7 +10,7 @@ The repos those sessions touched hold many more such changes.
 
 ## Steps
 
-1. `tasks_from_history` (default repos: those the imported traces worked in; or `repos=[...]`).
+1. `tasks from_history` (default repos: those the imported traces worked in; or `repos=[...]`).
    Every author's commits by default (`author` narrows it); `since` keeps it recent. `limit` is 60
    commits per repo; answers of at most 100 lines (`max_lines`) in at most 4 files, so tasks stay short.
 2. Each commit: environment = the repo at its parent; verifier = its test files at the commit, or,
