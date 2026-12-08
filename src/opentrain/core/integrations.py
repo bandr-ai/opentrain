@@ -33,6 +33,7 @@ INTEGRATIONS: dict[str, tuple[str, str, str, str]] = {
     "groq": ("Groq", "provider", "GROQ_API_KEY", "https://console.groq.com/keys"),
     "fireworks": ("Fireworks", "provider", "FIREWORKS_API_KEY", "https://fireworks.ai/account/api-keys"),
     "tinker": ("Tinker (Thinking Machines)", "trainer", "TINKER_API_KEY", "https://tinker-console.thinkingmachines.ai"),
+    "river": ("River (River AI)", "trainer", "RIVER_API_KEY", "https://console.river.ai"),
     "modal": ("Modal (GPUs, your account)", "trainer", "MODAL_TOKEN_ID", "https://modal.com/settings/tokens"),
     "runpod": ("RunPod (GPU pods, your account)", "trainer", "RUNPOD_API_KEY", "https://console.runpod.io/user/settings"),
     "huggingface": ("Hugging Face", "trainer", "HF_TOKEN", "https://huggingface.co/settings/tokens"),
@@ -72,6 +73,8 @@ def _from_catalog(trainer: str) -> list[dict[str, Any]]:
 
 
 from ..backends.fireworks import MODELS as _FIREWORKS  # noqa: E402
+from ..backends.river import PRICES as _RIVER  # noqa: E402
+from ..backends.river import PRICES_AS_OF as _RIVER_AS_OF  # noqa: E402
 
 BASE_MODELS: dict[str, list[dict[str, Any]]] = {
     "tinker": [
@@ -84,6 +87,8 @@ BASE_MODELS: dict[str, list[dict[str, Any]]] = {
         {"id": "meta-llama/Llama-3.3-70B-Instruct", "params": "70B", "note": ""},
         {"id": "openai/gpt-oss-20b", "params": "20B MoE", "note": ""},
     ],
+    "river": [{"id": m, "params": "", "note": f"${t}/M train tokens (River, {_RIVER_AS_OF})"}
+              for m, (t, _, _) in _RIVER.items()],
     "modal": [*_from_catalog("modal"), *[m for m in GPU_MODELS if m["id"] not in {c.id for c in _CAT}]],
     "runpod": [*_from_catalog("runpod"), *[m for m in GPU_MODELS if m["id"] not in {c.id for c in _CAT}]],
     "fireworks": [{"id": tok, "params": {"qwen3p6-35b-a3b": "35B MoE (3B active)"}.get(fid, "30B"),
@@ -205,6 +210,7 @@ PURPOSE = {
     "modal": ("compute", "GPUs on your Modal account: serves the model, trains it, scores it."),
     "runpod": ("compute", "GPU pods on your RunPod account, for the same jobs."),
     "tinker": ("compute", "Managed training on Thinking Machines' service."),
+    "river": ("compute", "Managed training and serving on River AI's service, Tinker-style."),
     "fireworks": ("compute", "One API key. Chats run on Fireworks models, and text fine-tunes run on its serverless trainer."),
     "prime": ("compute", "GPUs on Prime Intellect."),
     "anthropic": ("models", "Claude by API key: the agent or a judge, billed per token."),
@@ -250,7 +256,7 @@ def listing() -> list[dict[str, Any]]:
 def trainers(state: Path) -> list[dict[str, Any]]:
     from ..backends import list_backends
 
-    needs = {"tinker": "tinker", "fireworks": "fireworks", "modal": "modal", "runpod": "runpod"}
+    needs = {"tinker": "tinker", "river": "river", "fireworks": "fireworks", "modal": "modal", "runpod": "runpod"}
     return [{"name": n, "available": ok, "detail": why, "credential": needs.get(n),
              "base_models": BASE_MODELS.get(n, [])} for n, ok, why in list_backends(state)]
 

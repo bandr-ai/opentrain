@@ -335,18 +335,21 @@ class RunService:
         ok, why = backend.available()
         if not ok:
             raise ToolError(f"backend {self.tf.trainer} unavailable: {why}")
+        from .frameworks import split_choice
         from .plugs import trainer_defaults
 
+        framework, settings = split_choice(extra, getattr(self.tf, "framework", ""))
         kw = {**trainer_defaults(self.tf.trainer, method),
               **{k: v for k, v in {"epochs": epochs, "lora_rank": lora_rank, "learning_rate": learning_rate,
-                                   "method": method, "extra": extra, "batch_size": batch_size}.items()
+                                   "method": method, "extra": settings if extra is not None else None,
+                                   "batch_size": batch_size}.items()
                  if v is not None}}
         data, snapshot = _freeze_training_data(self.state, data, manifest, self.run.run_id)
         name = f"opentrain-{self.run.run_id}"
         if smoke:  # the real run cut short: same GPU, batch and sequence length, a few steps
             data, kw = _smoke_cut(data, kw)
             name += "-smoke"
-        spec = TrainSpec(base_model=self.tf.base_model, data=data, name=name,
+        spec = TrainSpec(base_model=self.tf.base_model, data=data, name=name, framework=framework,
                          max_tokens=training_token_cap(self.tf.base_model, self.tf.trainer, max_tokens), **kw)
         resumed = None if smoke else self._resume_from(spec, snapshot)  # a smoke run always starts fresh
         if resumed:
@@ -505,8 +508,13 @@ class RunService:
                 from .backends import tinker
 
                 ep = tinker.base_endpoint(base, self.state)
+            elif trainer == "river":  # River serves its base models too
+                from .backends import river
+                from .plugs import Endpoint
+
+                ep = Endpoint(base_url=river.OPENAI_BASE, model=base, api_key_env=river.KEY_ENV)
             else:
-                raise ToolError(f"scoring the untrained {base} needs it served on modal, runpod or tinker; the trainer is "
+                raise ToolError(f"scoring the untrained {base} needs it served on modal, runpod, tinker or river; the trainer is "
                                 f"{trainer}")
         except (ServingError, RuntimeError) as exc:
             raise ToolError(f"could not serve {base}: {exc}") from None
