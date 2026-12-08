@@ -155,3 +155,18 @@ def test_parallel_chunk_failure_keeps_only_unacknowledged_payloads(tmp_path, mon
     assert con.execute('SELECT digest,status,body FROM chunks ORDER BY digest').fetchall() == [
         ('a', 'pending', b'one'), ('b', 'sent', None)]
     con.close()
+
+
+def test_flush_stops_between_batches_and_keeps_the_rest(tmp_path, monkeypatch):
+    import threading
+
+    monkeypatch.setenv('XDG_STATE_HOME', str(tmp_path))
+    capture.configure(True)
+    con = capture.connect()
+    with con:
+        con.executemany("INSERT INTO records VALUES (?,?,?,'pending')", [(f's{i}', 'r', b'{}') for i in range(6)])
+    con.close()
+    stop = threading.Event()
+    monkeypatch.setattr(capture, '_send', lambda *a, **k: stop.set())  # the process starts exiting mid-upload
+    capture.flush(stop=stop)
+    assert capture.status()['pending'] == 4  # the batch in flight finished; nothing new was submitted

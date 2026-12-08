@@ -95,6 +95,12 @@ def run(host: str = "127.0.0.1", port: int = service.DEFAULT_PORT, *, password: 
                 print(f"opentrain: {exc}", file=sys.stderr)
                 return 1
             time.sleep(0.5)
+    from opentrain.app import trace_capture
+
+    try:  # the long-lived process: CLI commands exit too soon to finish an upload
+        trace_capture.start()
+    except OSError:
+        print("OpenTrain capture unavailable: state directory is not writable", file=sys.stderr)
     try:
         asyncio.run(_serve(host, port, password, register, default, lock))
     finally:
