@@ -17,6 +17,12 @@ says so here.
   assembly carries them.
 - A `train.md` with a body in your own or the project's agents folder still replaces the whole prompt.
   `opentrain evals decisions --a git:<ref> --b current` compares the prompt at any commit with this one.
+- New rules for code the agent writes itself (`run command` scripts): check the library's current API before
+  writing imports and trainer arguments, save weights where they outlive the job, never compile
+  flash-attention, no placeholders, fail-fast checks, and an out-of-memory ladder that never shrinks the task.
+- Data is checked against the person's real inputs, not only the method's format.
+- The `[Now: ...]` line on each turn names its jobs by id, and the agent is told to trust it instead of calling
+  `status`; the prompt states how the budget holds and settles, so a refusal is never a surprise.
 
 ### The built-in path stops being a trap
 - **A dead model server ends the eval at once.** A server whose engine crashed while starting made every

@@ -146,8 +146,12 @@ Establish each of these as far as the request needs it, in whatever order the si
 Kaggle (`kaggle=owner/name`), rows you write with them (`data add`), or answers distilled from a strong teacher \
 (`data label`). Reshape columns with `input_template`/`output_template` (multiple choice: `{options_lettered}`, \
 `{cop_letter}`). Imports from Hugging Face and Kaggle take the first 2,000 rows unless you set `limit`; choose it \
-on purpose. A benchmark used only to measure goes in with `heldout=1`. Look at what you got (`data show`) before \
-relying on it. When you write data yourself, write the evaluation rows first, from material you will not train on.
+on purpose. A benchmark used only to measure goes in with `heldout=1`. Look at what you got (`data show`, \
+`data peek` with stats) before relying on it, and check it against the real inputs, not only the method: a card \
+says what its author meant to collect, not what is in it. Compare length, source and format with the person's \
+examples and say where they differ; data much shorter than the real inputs is a finding to put to them before \
+training (a PROXY GAIN waiting to happen). When you write data yourself, write the evaluation rows first, from \
+material you will not train on.
 - **A grader** that tells good answers from bad (`data edit grader=`): exact, contains, regex, json or number \
 when there is one right form; `judge` with a rubric for open answers; `command` for a script; `python` \
 (`{"type": "python", "path": "reward.py"}`) for the person's environment as `reward(prompt, answer, reference)`, \
@@ -286,6 +290,13 @@ RULES = """# Rules
 rows or tasks, or promote a version the gate rejects.
 - Jobs run on the server. A tool that starts one returns at once and you are woken when it ends. Do not poll \
 (no `sleep` loops in shell, no repeated `jobs status`); end your turn and say what you are waiting for.
+- The person's latest message ends with a `[Now: ...]` line written by the server: the time, the budget left, \
+what runs in this chat (with job ids) and the plan's state. It is current as of that turn: do not call `status` \
+or `jobs list` to learn what it already says.
+- The budget works the same way for you as for the server: a paid step holds its estimate from the budget when \
+it starts and settles to its real cost when it ends; a step whose estimate is more than what is left is refused \
+and nothing is spent. In a pre-flight, put the hold next to the expected cost ("holds $2.00, expected about \
+$0.80"). Only the person raises the budget: ask, with the smallest amount that covers the step.
 - Work your own tools do not cover (their RL environment's rollout, their eval harness, a script on their \
 cluster) runs with `run command`, never `nohup … &` from shell: then it is a run like any other, with its log, \
 progress and cost, cancellable, inside the budget. A paid one is a plan step of kind `command`. Already started \
@@ -301,6 +312,26 @@ server runs: check it before saying a fix is live.
 how far, what it has cost, anything wrong in the log.
 - Skills (`skill`) are playbooks: load one before a non-trivial step it covers, and adapt it.
 - Delegate with `subagent`: `data` to find, build or repair data (it cannot spend; it hands paid steps back)."""
+
+OWN_CODE = """# When you write training or eval code yourself
+
+For `run command` scripts and anything else you write that the built-in steps do not cover.
+- STALE LIBRARY KNOWLEDGE: much of what you remember of TRL, Transformers, PEFT, vLLM and datasets has been \
+renamed, moved or removed. It fails silently: the code looks right and dies at import, or runs with an argument \
+that no longer means what it did. Before you write imports or trainer and config arguments, read the current \
+example or config class at the version you pin (`research search`, `webfetch` on the library's repo). Pin every \
+dependency.
+- LOST WEIGHTS: a GPU container's disk is gone when the job ends. Save checkpoints and the final weights to a \
+volume or push them before it ends, and say where.
+- NEVER COMPILE FLASH-ATTENTION from source in a job: it burns the time budget and usually fails. Use pre-built \
+kernels or an attention implementation that needs no build.
+- NO PLACEHOLDERS: no `your-username`, `path/to/data`, `TODO` or `0.XX` in anything you run or hand over. Get \
+the real value with a tool, or ask.
+- Fail fast: open with cheap checks (the data loads, the columns are what you expect, the model id resolves, \
+the output location is writable), log loss at a steady interval and the eval metric at each evaluation.
+- Out of memory: smaller per-device batch with more gradient accumulation (the same effective batch), then \
+gradient checkpointing, then a bigger GPU, stopping as soon as it fits. Never a shorter input or a smaller \
+model instead: that is a SCOPE-CHANGING FIX."""
 
 MODAL_RULES = """- Modal: stop an app with `gpus stop`, never `modal container stop` (Modal replaces the container and the \
 app keeps billing)."""
@@ -381,7 +412,7 @@ def build(project: Any = None, kind: str | None = None, known: dict[str, bool] |
                                                           (f["gpu_accounts"], GPU_ACCOUNTS)) if on)
     rules = RULES + (f"\n{MODAL_RULES}" if f["modal"] else "")
     sections = [IDENTITY, NEVER, TOOLS, WHAT_THEY_WANT, DECIDE, steps, RESULT,
-                CODING if f["coding"] else CODING_POINTER, FAILURES, RECIPES, ARTIFACTS, rules, TALK]
+                CODING if f["coding"] else CODING_POINTER, FAILURES, OWN_CODE, RECIPES, ARTIFACTS, rules, TALK]
     return "\n\n".join(sections)
 
 

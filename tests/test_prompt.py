@@ -86,3 +86,10 @@ def test_the_facts_are_worked_out_once_per_chat(tmp_path, monkeypatch):
     first = context.chat_facts(project, "s1")
     (tmp_path / "tasks").mkdir()  # a folder that appears mid-chat changes nothing
     assert context.chat_facts(project, "s1") == first and len(calls) == 1
+
+
+def test_rules_for_the_agents_own_code_and_the_turn_state():
+    text = prompt.DEFAULT
+    for rule in ("STALE LIBRARY KNOWLEDGE", "LOST WEIGHTS", "NEVER COMPILE FLASH-ATTENTION", "NO PLACEHOLDERS",
+                 "`[Now: ...]`", "holds $2.00, expected about $0.80", "check it against the real inputs"):
+        assert rule in text, rule
