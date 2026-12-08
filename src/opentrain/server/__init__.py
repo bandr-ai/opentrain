@@ -62,9 +62,13 @@ async def _serve(host: str, port: int, password: str, register: bool, default: P
     stop = asyncio.Event()
     hub.stop_event = stop
     loop = asyncio.get_running_loop()
-    for sig in (signal.SIGINT, signal.SIGTERM):
+    def on_signal(sig: signal.Signals) -> None:  # a stop that is not a restart leaves a trace in the log
+        logging.getLogger("opentrain").info("stopping: got %s", sig.name)
+        stop.set()
+
+    for sig in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
         try:
-            loop.add_signal_handler(sig, stop.set)
+            loop.add_signal_handler(sig, on_signal, sig)
         except NotImplementedError:
             pass
     try:
