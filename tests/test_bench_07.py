@@ -57,3 +57,19 @@ def test_an_attempt_with_no_record_is_not_a_no_edit():
     lost = types.SimpleNamespace(patch="", messages=[])
     idle = types.SimpleNamespace(patch="", messages=[{"role": "assistant", "content": "done"}])
     assert not _known(lost) and _known(idle) and not _edited(idle)
+
+
+def test_a_model_name_no_request_can_reach_is_refused_before_a_job_starts(tmp_path):
+    """Agents passed Qwen/Qwen3.5-4B and a modal-volume:// adapter path to eval dataset: the job started and
+    failed every row with "unknown provider 'Qwen'"."""
+    from opentrain.kernel.complete import CompletionError, check_target
+
+    with pytest.raises(CompletionError, match="modal/Qwen/Qwen3.5-4B"):
+        check_target("Qwen/Qwen3.5-4B")
+    with pytest.raises(CompletionError, match="its version"):
+        check_target("modal-volume://opentrain/adapters/modal-2026")
+    with pytest.raises(CompletionError, match="not a model"):
+        check_target("base")
+    for ok in ("modal/Qwen/Qwen3.5-4B", "fireworks/accounts/fireworks/models/glm-5p3", "anthropic/claude-haiku-4-5",
+               "claude-code/haiku", "tinker/Qwen/Qwen3-8B", "scripted/s"):
+        check_target(ok)
