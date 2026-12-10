@@ -25,7 +25,7 @@ STEPS = [{"kind": "eval", "label": "Score the base", "estimate_usd": 2.0},
 
 def test_nothing_paid_runs_without_an_approved_plan(tmp_path):
     p = _project(tmp_path)
-    with pytest.raises(plan.PlanError, match="set this chat's plan"):
+    with pytest.raises(plan.PlanError, match=r"\(plan gate\).*set the plan"):
         plan.require(p, "ses_a", "eval")
     plan.set_plan(p, "ses_a", "own-model", STEPS)
     with pytest.raises(plan.PlanError, match="waiting for the person"):
@@ -46,7 +46,7 @@ def test_a_plan_approved_in_one_chat_does_not_cover_another(tmp_path):
     p = _project(tmp_path)
     plan.set_plan(p, "ses_a", "own-model", STEPS)
     plan.approve(p, "ses_a")
-    with pytest.raises(plan.PlanError, match="set this chat's plan"):
+    with pytest.raises(plan.PlanError, match=r"\(plan gate\).*set the plan"):
         plan.require(p, "ses_b", "eval")
 
 
@@ -163,5 +163,5 @@ def test_an_approved_proposal_is_the_go_ahead_for_its_step(tmp_path):
     added = next(s for s in shown["steps"] if s["id"] == step)
     assert added["note"] == "approved through a proposal" and added["estimate_usd"] == 3.0
     assert plan.require(p, "ses_a", "command") == step  # the same approval, not a new step each call
-    with pytest.raises(plan.PlanError, match="set this chat's plan"):
+    with pytest.raises(plan.PlanError, match=r"\(plan gate\).*set the plan"):
         plan.require(p, "ses_b", "command")  # another chat's approval covers nothing here

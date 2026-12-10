@@ -6,8 +6,10 @@ provider charged, marked with the provider's name, and the budget ledger is corr
 (more spent than estimated counts against the budget; less frees it). Modal: ``modal.billing.workspace_billing_report`` per
 app, hourly (Team and Enterprise plans; usually minutes behind). RunPod: ``GET /v2/billing/pods`` per
 pod, hourly (a key with billing:read). Each hour's bill is split among the jobs that used that app or pod
-in it. Tinker reports its own per-session estimate, and Fireworks reports training only as
-accelerator-seconds, so their jobs keep OpenTrain's figure, marked as an estimate.
+in it; a Modal app an agent's command job started (``gpus.ModalWatch``) is billed to that job until the app
+stops, even when it outlives the job: until then each reconcile charges what it has billed so far. Tinker
+reports its own per-session estimate, and Fireworks reports training only as accelerator-seconds, so their
+jobs keep OpenTrain's figure, marked as an estimate.
 """
 
 from __future__ import annotations
@@ -123,22 +125,45 @@ def runpod_cost(*, pod_id: str, start: float, end: float, others: list[tuple[flo
 
 
 def _correct(project: Any, j: dict[str, Any], usd: float, source: str) -> None:
-    """The bill replaces the job's estimate, in the budget ledger first and then on the job. The job is marked
-    billed only once the ledger has the correction: a failed ledger write leaves it an estimate, so the next
-    reconcile tries again; the correction's key keeps a retry from charging twice."""
-    delta = round(usd - float(j.get("cost_usd") or 0.0), 6)
-    if delta:
-        from opentrain.kernel import trainfile
-        from opentrain.kernel.budget import Ledger
+    """The bill replaces the job's estimate, in the budget ledger first and then on the job. The ledger keeps
+    one correction per job, set to the bill less the estimate it first charged (a total, not an addition), so
+    a retry, or a later and larger bill after the job's own write failed, never charges a correction twice.
+    The job is marked billed only once the ledger has it: a failed ledger write leaves it for the next try."""
+    estimate = float(j.get("estimate_usd_was", j.get("cost_usd")) or 0.0)
+    from opentrain.kernel import trainfile
+    from opentrain.kernel.budget import Ledger
 
-        Ledger(project.state, trainfile.for_project(project.directory).budget).charge(
-            delta, f"{source} bill for {j.get('title') or j['id']} (correction of the estimate)", j.get("run_id"),
-            key=f"bill:{j['id']}")
-    project.store.update("job", j["id"], {"cost_usd": usd, "cost_source": source, "estimate_usd_was": j.get("cost_usd")})
+    Ledger(project.state, trainfile.for_project(project.directory).budget).correct(
+        f"bill:{j['id']}", round(usd - estimate, 6),
+        f"{source} bill for {j.get('title') or j['id']} (correction of the estimate)", j.get("run_id"))
+    project.store.update("job", j["id"], {"cost_usd": usd, "cost_source": source, "estimate_usd_was": estimate})
 
 
-def reconcile(project: Any, now: float | None = None, report=None) -> int:
-    """Replace finished jobs' estimates with what Modal billed. Returns how many jobs were updated."""
+def _ts(v: Any) -> float | None:
+    try:
+        return dt.datetime.fromisoformat(str(v)).timestamp() if v else None
+    except ValueError:
+        return None
+
+
+def _stops(j: dict[str, Any], listing: list[dict[str, Any]] | None, now: float) -> dict[str, float | None] | None:
+    """When each Modal app the job's command started stopped (None: still up), from Modal's app list; an app
+    no longer listed is gone by now. None when Modal cannot be asked and some app's stop is not yet known."""
+    known = dict(j.get("modal_apps_stopped") or {})
+    if any(a not in known for a in j["modal_apps"]):
+        if listing is None:
+            return None
+        by_id = {a.get("app_id"): a for a in listing}
+        for aid in j["modal_apps"]:
+            a = by_id.get(aid)
+            if aid not in known and (a is None or a.get("state") == "stopped"):
+                known[aid] = (_ts(a.get("stopped_at")) if a else None) or now
+    return {aid: known.get(aid) for aid in j["modal_apps"]}
+
+
+def reconcile(project: Any, now: float | None = None, report=None, apps: Any = ...) -> int:
+    """Replace finished jobs' estimates with what Modal billed. Returns how many jobs were updated. ``apps``:
+    Modal's app list (read once, only when a job's command started apps)."""
     now = now or time.time()
     jobs = project.store.find("job")
     done = 0
@@ -147,7 +172,32 @@ def reconcile(project: Any, now: float | None = None, report=None) -> int:
             continue
         t = j.get("time") or {}
         start, end = t.get("started"), t.get("ended")
-        if not start or not end or now - end < SETTLE_AFTER or now - end > GIVE_UP_AFTER:
+        if not start or not end or now - end < SETTLE_AFTER:
+            continue
+        if j.get("modal_apps"):  # Modal apps the job's own command started (gpus.ModalWatch): each billed to it
+            if apps is ...:      # from the job's start until that app stops, however long it outlives the job
+                from opentrain.serve.gpus import _modal_apps
+
+                apps = _modal_apps()
+            stops = _stops(j, apps, now)
+            if stops is None:
+                continue
+            stopped = {a: s for a, s in stops.items() if s}
+            if stopped != (j.get("modal_apps_stopped") or {}):  # kept: Modal lists a stopped app only for a while
+                j = project.store.update("job", j["id"], {"modal_apps_stopped": stopped})
+            last = max([end, *stopped.values()])
+            if None not in stops.values() and now - last > GIVE_UP_AFTER:
+                continue
+            costs = [modal_cost(start=start, end=stops[a] or now, app_id=a, report=report) for a in j["modal_apps"]]
+            if None in costs:
+                continue
+            usd = round(sum(c or 0.0 for c in costs), 4)
+            if None not in stops.values() and now - last >= SETTLE_AFTER:  # all stopped, last hour billed: final
+                done += _try_correct(project, j, usd, "modal")
+            elif usd > float(j.get("cost_usd") or 0.0):  # still up: the budget gets what it has billed so far
+                done += _try_correct(project, j, usd, "estimate")
+            continue
+        if now - end > GIVE_UP_AFTER:
             continue
         app_name, app_id = j.get("serving_app"), j.get("modal_app")
         backend_rec: dict[str, Any] = {}

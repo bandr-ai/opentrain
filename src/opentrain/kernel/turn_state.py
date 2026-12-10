@@ -1,10 +1,12 @@
-"""The live state of a chat, given to the model with the person's latest message.
+"""The live state of a chat, given to the model with the message that starts each turn.
 
-What changes from minute to minute (the time, the budget left, what is running, where the plan stands) goes
-at the end of the newest user message, never in the system prompt: the system prompt starts every request,
-and a value that changes there makes the provider read the whole conversation again instead of from cache.
-The line is computed once per turn and is the only source the agent needs for these facts, so it never asks
-the person, or calls a tool, to learn them.
+What changes from minute to minute (the time, the budget left, what the agent's own model has spent against its
+cap, what is running, where the plan stands) goes at the end of the newest user message, never in the system
+prompt: the system prompt starts every request, and a value that changes there makes the provider read the whole
+conversation again instead of from cache. The line is computed once per turn and stored on that message, where it
+stays: later turns add their own line to their own message and never rewrite an earlier one, so the history
+before the new message is the same bytes every time and is read from cache. The line is the only source the agent
+needs for these facts, so it never asks the person, or calls a tool, to learn them.
 """
 
 from __future__ import annotations
@@ -26,6 +28,12 @@ def turn_state(project: Any, sid: str) -> str:
         tf = trainfile.for_project(project.directory)
         parts.append(f"budget ${budget_left(project, sid):.2f} left of {tf.budget.describe()}")
     except Exception:  # noqa: BLE001 - the state line is a help, never a reason to fail a turn
+        pass
+    try:
+        from opentrain.kernel import agent_cap
+
+        parts.append(agent_cap.status(project, sid))
+    except Exception:  # noqa: BLE001
         pass
     try:
         jobs = project.services["jobs"].list(sid, active=True)
@@ -54,25 +62,16 @@ def turn_state(project: Any, sid: str) -> str:
     return ", ".join(parts) + "]"
 
 
-def user_turns(history: list[dict[str, Any]]) -> int:
-    """How many user messages ``history`` holds: where a turn's state line is pinned."""
-    return sum(1 for m in history if m.get("role") == "user")
+SEEN_AS_USER = ("user", "synthetic", "compaction")
+"""Stored message roles the model reads as a user message."""
 
 
-def with_turn_state(history: list[dict[str, Any]], line: str, nth: int | None = None) -> list[dict[str, Any]]:
-    """``history`` with ``line`` added to its ``nth`` user message (1-based; default the newest), as a copy:
-    the stored chat is unchanged. Pinning it to the message that started the turn keeps it in one place
-    when the person writes again mid-turn, so the cached prefix holds."""
+def pin(project: Any, sid: str, line: str) -> None:
+    """Store ``line`` on the chat's newest message the model reads as a user message, unless that message
+    already has one (a turn that started without a new message keeps the line it was given)."""
     if not line:
-        return history
-    seen, n = 0, user_turns(history)
-    target = min(nth or n, n)  # after a compaction the turn's message may be gone: then the newest
-    for i, m in enumerate(history):
-        if m.get("role") != "user":
-            continue
-        seen += 1
-        if seen == target and isinstance(m.get("content"), list):
-            out = list(history)
-            out[i] = {**m, "content": [*m["content"], {"type": "text", "text": line}]}
-            return out
-    return history
+        return
+    newest = next((m for m in project.store.find("message", session_id=sid, newest_first=True)
+                   if m.get("role") in SEEN_AS_USER), None)
+    if newest is not None and not newest.get("state"):
+        project.store.update("message", newest["id"], {"state": line})
