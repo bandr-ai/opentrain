@@ -21,11 +21,10 @@ def turn_state(project: Any, sid: str) -> str:
     parts = [f"{MARK}: {time.strftime('%Y-%m-%d %H:%M', time.gmtime())} UTC"]
     try:
         from opentrain.kernel import trainfile
-        from opentrain.kernel.budget import Ledger
+        from opentrain.kernel.budget import budget_left
 
         tf = trainfile.for_project(project.directory)
-        ledger = Ledger(project.state, tf.budget)
-        parts.append(f"budget ${ledger.remaining():.2f} left of {tf.budget.describe()}")
+        parts.append(f"budget ${budget_left(project, sid):.2f} left of {tf.budget.describe()}")
     except Exception:  # noqa: BLE001 - the state line is a help, never a reason to fail a turn
         pass
     try:

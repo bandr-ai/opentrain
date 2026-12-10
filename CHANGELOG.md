@@ -88,6 +88,23 @@ says so here.
 - The `skill` tool no longer claims that loading a skill brings tools (the tool list is fixed).
 - `docs/REFERENCE.md` lists the agents and slash commands that exist.
 
+### The budget tells the truth
+- Spend that happened is always recorded, even past the budget: an eval stopped by the budget charges the
+  rows it ran, a teacher labelling rows charges what it cost, and the server's eval route no longer drops a
+  charge the ledger refused. Evals and labelling reserve each row before it runs and settle it after.
+- Dataset costs (evals, grading, tries, labelling, prompt optimization) count against the chat's run, so a
+  per-run budget sees them. Every "budget left" figure (the chat's state line, status, the board, training
+  estimates, research briefs) comes from one helper and is the chat's own.
+- A restart no longer leaves budget held: reservations a local job made (serving, sampling attempts) are
+  settled at what they held, and a command that never started gives its reservation back.
+- `serving_start` needs an approved plan step of the new kind `serve` and holds its first start from the
+  budget. `job_command` refuses a command that starts billed provider work (`modal run` or `deploy`,
+  `runpodctl create`, `sky launch`, ...) without `cost_usd` and `timeout_minutes` (or `usd_per_hour`).
+- An approved plan covers what it listed: a job of a kind the plan never had is refused (revise the plan and
+  ask again), as is any job once the plan has spent more than 1.5x its estimate. A proposal's approval covers
+  the kind of job it named (`kind`), or the first kind it is used for, not every kind for two hours.
+- When the provider's bill replaces a job's estimate, the budget ledger is corrected by the difference.
+- Removed the budget hook on the agent's turn that nothing registered, and a proposals method nothing called.
 
 ### Fixes from bench task 07
 - The agent's shell refuses `modal run` (without `--detach`), `vllm serve`, `torchrun`, `accelerate launch`

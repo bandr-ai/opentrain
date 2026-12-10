@@ -82,9 +82,10 @@ def _coding_counts(state: Path) -> dict[str, int]:
 
 
 def board(state: Path, directory: Path, *, dataset: str | None = None, jobs: list[dict[str, Any]] | None = None,
-          proposals: list[dict[str, Any]] | None = None) -> dict[str, Any]:
+          proposals: list[dict[str, Any]] | None = None, run_id: str | None = None) -> dict[str, Any]:
+    """``run_id``: the chat's run, for a budget set per run (``budget.chat_run_id``)."""
     from opentrain.kernel import trainfile
-    from opentrain.kernel.budget import Ledger
+    from opentrain.kernel.budget import Ledger, left
     from opentrain.kernel.tools.data import summarize
 
     jobs = jobs or []
@@ -99,9 +100,9 @@ def board(state: Path, directory: Path, *, dataset: str | None = None, jobs: lis
     focus = next((s for s in summaries if s["name"] == name), None)
 
     ledger = Ledger(state, tf.budget)
-    held = ledger.reserved()
-    budget = {"spent_usd": round(ledger.committed() - held, 4), "reserved_usd": round(held, 4),
-              "remaining_usd": round(ledger.remaining(), 4),
+    held = ledger.reserved(run_id)
+    budget = {"spent_usd": round(ledger.committed(run_id) - held, 4), "reserved_usd": round(held, 4),
+              "remaining_usd": round(left(ledger, run_id), 4),
               "limit_usd": tf.budget.dollars, "text": tf.budget.describe()}
 
     versions = [v for v in reg.versions() if name and v.dataset == name]

@@ -42,14 +42,9 @@ def _server(ctx: ToolContext, role: str = "trainer"):
 
 def tf_run_id(ctx: ToolContext) -> str | None:
     """This chat's run (a subagent shares its parent's)."""
-    s = ctx.project.session(ctx.session_id)
-    root = s
-    if s.get("parent_id"):
-        try:
-            root = ctx.project.session(s["parent_id"])
-        except KeyError:
-            root = s
-    return (root.get("metadata") or {}).get("run_id")
+    from opentrain.kernel.budget import chat_run_id
+
+    return chat_run_id(ctx.project, ctx.session_id)
 
 
 def _plan_step(ctx: ToolContext, kind: str, smoke: bool = False, about: str | None = None) -> str:
@@ -186,15 +181,15 @@ _LOADED = __import__("time").time()  # when the server loaded OpenTrain's code
 
 
 def status(ctx: ToolContext) -> Any:
-    return {"chat_goal": _chat_goal(ctx), **project_status(ctx.project), "server": server_code()}
+    return {"chat_goal": _chat_goal(ctx), **project_status(ctx.project, ctx.session_id), "server": server_code()}
 
 
-def project_status(project: Any) -> dict[str, Any]:
+def project_status(project: Any, session_id: str | None = None) -> dict[str, Any]:
     from opentrain.data.tasks import HeldoutStore, Store
     from opentrain.evals.personal import report as personal_report
     from opentrain.evals.registry import Registry
     from opentrain.kernel import trainfile
-    from opentrain.kernel.budget import Ledger
+    from opentrain.kernel.budget import Ledger, chat_run_id, left
     from opentrain.serve.serving import live_version
 
     state, d = project.state, project.directory
@@ -202,7 +197,7 @@ def project_status(project: Any) -> dict[str, Any]:
     tf = trainfile.for_project(d)
     reg = Registry(state)
     cur = reg.current()
-    ledger = Ledger(state, tf.budget)
+    ledger, run_id = Ledger(state, tf.budget), chat_run_id(project, session_id)
     jobs = project.services["jobs"].list(active=True)
     from opentrain.data.datasets import Datasets
     from opentrain.kernel.tools.data import summarize
@@ -212,8 +207,8 @@ def project_status(project: Any) -> dict[str, Any]:
         "policy": {"budget": tf.budget.describe(), "promote": tf.promote, "trainer": tf.trainer,
                    "base_model": tf.base_model, "runtime": tf.runtime, "heldout": tf.heldout_fraction,
                    "eval_cap": tf.eval_cap, "provider": tf.provider},
-        "budget": {"committed_usd": round(ledger.committed(), 4), "reserved_usd": round(ledger.reserved(), 4),
-                   "remaining_usd": round(ledger.remaining(), 4)},
+        "budget": {"committed_usd": round(ledger.committed(run_id), 4),
+                   "reserved_usd": round(ledger.reserved(run_id), 4), "remaining_usd": round(left(ledger, run_id), 4)},
         "datasets": [summarize(state, n) for n in Datasets(state).names()],
         "training_readiness": {
             "sft_requires_mined_tasks": False,
@@ -687,7 +682,7 @@ def recipe_set(ctx: ToolContext, data: dict[str, Any] | None = None, training: d
 def train_estimate(ctx: ToolContext, epochs: int | None = None, lora_rank: int | None = None,
                    method: str | None = None, extra: dict[str, Any] | None = None,
                    max_tokens: int | None = None) -> Any:
-    from opentrain.kernel.budget import Ledger
+    from opentrain.kernel.budget import budget_left
     from opentrain.kernel.plugs import TrainSpec
     from opentrain.recipes.backends import get_backend
     from opentrain.recipes.frameworks import NATIVE, capabilities, split_choice
@@ -705,7 +700,7 @@ def train_estimate(ctx: ToolContext, epochs: int | None = None, lora_rank: int |
     ok, why = backend.available()
     out: dict[str, Any] = {"trainer": tf.trainer, "base_model": tf.base_model, "examples": examples,
                            "max_tokens": cap, "backend_available": ok, "backend_detail": why,
-                           "budget_remaining_usd": round(Ledger(ctx.project.state, tf.budget).remaining(), 2),
+                           "budget_remaining_usd": round(budget_left(ctx.project, ctx.session_id), 2),
                            "uploads": f"{examples} redacted training examples" if tf.trainer not in ("local", "fake")
                            else "nothing (trains on this machine)"}
     framework, settings = split_choice(extra, getattr(tf, "framework", ""))
@@ -1068,7 +1063,7 @@ def tools() -> list[Tool]:
           S({"task_ids": {"type": "array", "items": {"type": "string"}}, "where": {"type": "string"},
              "limit": {"type": "integer"}}), tasks_prove),
         T("plan_set", "Set this chat's plan: one step per paid or long job of the recipe you chose, in order, each "
-          "{id?, kind: sample_base|sample_version|eval|train|rewrite|command|sample_frontier, label (a few words), note?, "
+          "{id?, kind: sample_base|sample_version|eval|train|rewrite|command|serve|sample_frontier, label (a few words), note?, "
           "estimate_usd, minutes, then?, needs?}. `needs`: what the step needs that OpenTrain cannot infer, by name "
           "(docker, modal, runpod, an ssh box, anything); a train step's trainer and where tasks run are added for "
           "you. Every need is checked when the plan is set (`readiness` in the result): ready, later (you set it "
@@ -1175,6 +1170,9 @@ def tools() -> list[Tool]:
              "command": {"type": "string"}, "workdir": {"type": "string"},
              "cost_usd": {"type": "number", "description": "the approved estimate; reserved from the budget"},
              "usd_per_hour": {"type": "number", "description": "for a cost that grows with time (a GPU): metered"},
+             "timeout_minutes": {"type": "number", "description": "stop it after this long. Required, with "
+                                 "cost_usd, for a command that starts billed provider work (modal run or deploy, "
+                                 "runpodctl create, sky launch) unless usd_per_hour meters it"},
              "cost_source": {"type": "string", "description": "who bills it (modal, litellm, openai…)"},
              "progress_regex": {"type": "string"}, "progress_files": {"type": "string"}, "total": {"type": "integer"},
              "attach_pid": {"type": "integer"}, "log_path": {"type": "string"}, "cancel_command": {"type": "string"},

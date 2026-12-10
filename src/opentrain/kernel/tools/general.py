@@ -13,6 +13,7 @@ import time
 from pathlib import Path
 from typing import Any
 
+from opentrain.kernel.plan import KINDS as PLAN_KINDS
 from opentrain.kernel.proposals import GRANTABLE, propose_tool
 from opentrain.kernel.tool import Tool, ToolContext, ToolError, ToolResult, schema
 from opentrain.kernel.tools.paths import guard, rel, resolve, sealed
@@ -503,6 +504,8 @@ def tools() -> list[Tool]:
                                "description": "gated actions this step will take"},
                      "stage": {"type": "string", "enum": ["goal", "data", "grade", "baseline", "train", "prove",
                                                           "ship"]},
+                     "kind": {"type": "string", "enum": list(PLAN_KINDS),
+                              "description": "the kind of job this step runs; the approval covers that kind only"},
                      "dataset": {"type": "string"}}, ["title"]),
              propose_tool, title=lambda a: a["title"]),
         Tool("skill", "Load a playbook (skill) by name, e.g. goal/coding, data/mine, data/find, data/tasks, "

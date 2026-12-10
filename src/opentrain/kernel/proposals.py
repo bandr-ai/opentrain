@@ -72,15 +72,18 @@ class Proposals:
             self.waiting.pop(p["id"], None)
             _after_wait(self.project, ctx.session_id)
         if reply == "approve" and needs:
-            self.grant(ctx.session_id, needs, p["cost_usd"], source=p["id"])
+            self.grant(ctx.session_id, needs, p["cost_usd"], source=p["id"],
+                       kinds=[step["kind"]] if step.get("kind") else None)
         return reply, message
 
     def grant(self, sid: str, needs: list[str], cap_usd: float, *, source: str,
-              seconds: float = GRANT_SECONDS) -> None:
+              seconds: float = GRANT_SECONDS, kinds: list[str] | None = None) -> None:
         """The person approved a step (a proposal, or a plan page's go-ahead): its gated actions need no
-        further asking, and its spending up to about ``cap_usd``. A newer approval replaces an older one."""
+        further asking, and its spending up to about ``cap_usd``. ``kinds``: the plan kinds of job it covers
+        (none named: the first kind it is used for). A newer approval replaces an older one."""
         self.grants[sid] = {"source": source, "needs": [n for n in needs if n in GRANTABLE],
-                            "cap_usd": float(cap_usd or 0.0), "spent_usd": 0.0, "until": time.time() + seconds}
+                            "cap_usd": float(cap_usd or 0.0), "spent_usd": 0.0, "until": time.time() + seconds,
+                            "kinds": list(kinds or [])}
 
     @staticmethod
     def harmless(p: dict[str, Any]) -> bool:
@@ -141,21 +144,22 @@ class Proposals:
                 g["spent_usd"] += usd
         return True
 
-    def end_step(self, sid: str) -> None:
-        self.grants.pop(sid, None)
-
 
 async def propose_tool(ctx: ToolContext, title: str, why: str = "", cost_usd: float = 0.0,
                        minutes: float | None = None, needs: list[str] | None = None, stage: str | None = None,
-                       dataset: str | None = None) -> str:
+                       dataset: str | None = None, kind: str | None = None) -> str:
     ps: Proposals | None = ctx.project.services.get("proposals")
     if ps is None:
         raise ToolError("proposals are not available here; ask with the question tool")
     bad = [n for n in needs or [] if n not in GRANTABLE]
     if bad:
         raise ToolError(f"needs may only list {', '.join(GRANTABLE)}; {', '.join(bad)} still ask on their own")
+    from opentrain.kernel.plan import KINDS
+
+    if kind is not None and kind not in KINDS:
+        raise ToolError(f"kind is the plan kind of the job this step runs: one of {', '.join(KINDS)}")
     reply, message = await ps.propose(ctx, {"title": title, "why": why, "cost_usd": cost_usd, "minutes": minutes,
-                                            "needs": needs or [], "stage": stage, "dataset": dataset})
+                                            "needs": needs or [], "stage": stage, "dataset": dataset, "kind": kind})
     if reply == "approve":
         if message == FREE:
             return (f"Not shown to the person: {title} is {FREE}. Do it now. Free steps never need propose: just "

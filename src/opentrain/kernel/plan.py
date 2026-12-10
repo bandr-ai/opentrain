@@ -4,9 +4,11 @@ The agent sets the plan (``plan_set``) from the recipe it chose: one step per pa
 base, Claude solves training tasks, SFT, a keep-what-passes round, score again), each with its estimate.
 The person sees it live beside the chat, drops any step they do not want and approves the rest once.
 From then on each such job must match an approved step of its kind: a dropped step cannot run, and
-nothing paid runs before the approval. After it, a job the plan did not foresee (a step run again, a step
-the work turned out to need) runs and joins the plan, marked as added, so nothing is hidden; only a kind
-of step the person dropped is refused. The checks are code, not prompts, and never ask anything.
+nothing paid runs before the approval. After it, a step the plan has run again (a retry after a fix, a
+smoke run before the real one) runs and joins the plan, marked as added, so nothing is hidden. A kind of
+step the plan never listed, or one the person dropped, is refused, and so is any job once the plan has
+spent more than its estimate allows: the agent revises the plan and asks again. The checks are code, not
+prompts, and never ask anything.
 
 A step's state, cost and result are read from its job as it runs; nobody hand-updates them.
 """
@@ -25,6 +27,7 @@ KINDS = {
     "train": "train on a cluster (SFT or another method)",
     "command": "a command or script run as a job (the user's own environment, harness, cluster): its cost counts",
     "rewrite": "send commit diffs to Claude to write clearer task instructions (code leaves this machine)",
+    "serve": "deploy a model server on Modal (bills while a container is up)",
 }
 """Step kinds that need the plan: everything that costs money or runs long."""
 
@@ -160,11 +163,12 @@ def approve(project: Any, sid: str, skip: list[str] | None = None, by: str = "pe
 
 def require(project: Any, sid: str, kind: str, smoke: bool = False, about: str | None = None) -> str:
     """The plan step this job is for. Before the person approves the plan nothing paid runs (PlanError,
-    shown to the agent). After it, the work may need more than was planned (a step run again after a
-    fix, a step nobody foresaw): such a job runs and is added to the plan, marked, so the person sees
-    it with its cost. Only a kind of step the person dropped stays refused. The budget caps spend."""
+    shown to the agent). After it, a planned step may run again (a retry after a fix, a smoke run first):
+    such a job is added to the plan, marked, so the person sees it with its cost. A kind the approved plan
+    never listed, or one the person dropped, is refused, and so is everything once the plan's spend passes
+    its estimate times ``SPEND_SLACK``: the approval covers what the person saw, no more."""
     rec = _record(project, sid)
-    proposal = _approved_proposal(project, sid)
+    proposal = _approved_proposal(project, sid, kind)
     if proposal is not None and (rec is None or not rec.get("approved")):
         # the person approved this very step through `propose`: that is the go-ahead, not a second gate to pass
         return _proposal_step(project, sid, rec, kind, proposal)
@@ -174,7 +178,20 @@ def require(project: Any, sid: str, kind: str, smoke: bool = False, about: str |
     if not rec.get("approved"):
         raise PlanError("the plan is waiting for the person's approval on the Plan tab; nothing paid runs before "
                         "it. Wait for it (end your turn): do not also `propose` the same step")
+    from opentrain.kernel.proposals import SPEND_SLACK
+
+    shown = show(project, sid) or {}
+    ceiling = (shown.get("estimate_usd") or 0.0) * SPEND_SLACK + 0.05
+    if (shown.get("spent_usd") or 0.0) > ceiling:
+        raise PlanError(f"the approved plan has spent ${shown['spent_usd']:.2f}, more than its "
+                        f"${shown.get('estimate_usd') or 0.0:.2f} estimate allows (x{SPEND_SLACK:g}). Revise the plan "
+                        "(plan_set) with what the rest really costs and ask the person to approve it again")
     of_kind = [s for s in rec["steps"] if s["kind"] == kind]
+    if not of_kind:
+        raise PlanError(f"the approved plan has no step of this kind ({kind}: {KINDS.get(kind, kind)}), so the "
+                        "approval does not cover it. Revise the plan (plan_set) to add it and ask the person again")
+    if all(s.get("skipped") for s in of_kind):
+        raise PlanError(f"the person removed this step ({of_kind[0]['label']}) from the plan; do not run it")
     keep = [s for s in of_kind if not s.get("skipped") and not s.get("job_id")]
     # a smoke run takes a step planned as one ("Smoke run: ..."), never the real run's step, and the other way round
     keep = [s for s in keep if _is_smoke(s) == smoke]
@@ -199,12 +216,9 @@ def require(project: Any, sid: str, kind: str, smoke: bool = False, about: str |
                 "added": True, "then": []}
         project.store.update("plan", rec["id"], {"steps": [*rec["steps"], step]})
         return step["id"]
-    if of_kind and all(s.get("skipped") for s in of_kind):
-        raise PlanError(f"the person removed this step ({of_kind[0]['label']}) from the plan; do not run it")
-    again = any(not s.get("skipped") for s in of_kind)
     step = {"id": f"a{len(rec['steps']) + 1}", "kind": kind, "label": KINDS[kind].capitalize()[:120],
-            "note": "run again after approval" if again else "added after approval", "estimate_usd": 0.0,
-            "minutes": None, "skipped": False, "added": True}
+            "note": "run again after approval", "estimate_usd": 0.0, "minutes": None, "skipped": False,
+            "added": True}
     project.store.update("plan", rec["id"], {"steps": [*rec["steps"], step]})
     return step["id"]
 
@@ -283,8 +297,10 @@ def _setup(readiness: dict[str, Any] | None, approved: bool) -> dict[str, Any] |
     return {**readiness, "todo": todo}
 
 
-def _approved_proposal(project: Any, sid: str) -> dict[str, Any] | None:
-    """The person's live approval of a proposed paid step in this chat (a grant from `propose`), if any."""
+def _approved_proposal(project: Any, sid: str, kind: str) -> dict[str, Any] | None:
+    """The person's live approval of a proposed paid step of this kind in this chat (a grant from `propose`),
+    if any. A proposal covers the kind of job it named; one that named none covers the first kind it is used
+    for, never every kind."""
     props = project.services.get("proposals") if hasattr(project, "services") else None
     grant = (getattr(props, "grants", None) or {}).get(root_session(project, sid)) or \
         (getattr(props, "grants", None) or {}).get(sid)
@@ -292,7 +308,10 @@ def _approved_proposal(project: Any, sid: str) -> dict[str, Any] | None:
         return None
     if not str(grant.get("source") or "").startswith("prp_"):
         return None  # a plan page's go-ahead approves the plan itself, not a proposal
-    return grant
+    kinds = grant.setdefault("kinds", [])
+    if not kinds:
+        kinds.append(kind)  # bound to the job it was approved for
+    return grant if kind in kinds else None
 
 
 def _proposal_step(project: Any, sid: str, rec: dict[str, Any] | None, kind: str, grant: dict[str, Any]) -> str:

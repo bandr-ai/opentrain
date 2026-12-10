@@ -37,11 +37,14 @@ from typing import Any
 
 from opentrain.data.datasets import DatasetError, Datasets, norm_text, prompt_of, prompt_text, reference_of, with_system
 from opentrain.evals.graders import Grade, GraderError, fingerprint, grade, is_script
+from opentrain.kernel.budget import BudgetExceeded, Meter
 from opentrain.kernel.complete import Completion, CompletionError, ServerDown, complete
+from opentrain.kernel.progress import carry
 
 WORKERS = 4
 MIN_GAIN = 0.05
 """How much higher the candidate's mean held-out score must be: the coding gate's default (``gate.decide``)."""
+UNPAID = "not run: the budget is spent"
 
 
 def _dir(state: Path) -> Path:
@@ -88,7 +91,7 @@ def _seal(state: Path, directory: Path, dataset: str, spec: dict[str, Any]) -> N
 
 
 def run(state: Path, directory: Path, dataset: str, target: str, *, split: str = "heldout", limit: int | None = None,
-        judge_model: str | None = None, budget_check: Callable[[float], None] | None = None,
+        judge_model: str | None = None, budget: Meter | None = None,
         progress: Callable[[int, int], None] | None = None, cancelled: Callable[[], bool] | None = None,
         ids: list[str] | None = None) -> dict[str, Any]:
     ds = Datasets(state)
@@ -114,7 +117,7 @@ def run(state: Path, directory: Path, dataset: str, target: str, *, split: str =
     inference = dict(meta.get("inference") or {})
     eid = "eval_" + time.strftime("%Y%m%d%H%M%S") + "_" + uuid.uuid4().hex[:6]
     done = [0]
-    spent = [0.0]
+    stopped: list[str] = []  # the budget refused the next row: no row after it starts
 
     down: list[str] = []  # the model's server did not start: every row stops, none waits on its own
 
@@ -123,8 +126,15 @@ def run(state: Path, directory: Path, dataset: str, target: str, *, split: str =
             return {"id": row["id"], "score": None, "passed": None, "error": "cancelled"}
         if down:
             return {"id": row["id"], "score": None, "passed": None, "error": "not run: the server is down"}
-        if budget_check:
-            budget_check(spent[0])
+        if stopped:
+            return {"id": row["id"], "score": None, "passed": None, "error": UNPAID}
+        rid = None
+        if budget is not None:
+            try:
+                rid = budget.hold()
+            except BudgetExceeded as exc:
+                stopped.append(str(exc))
+                return {"id": row["id"], "score": None, "passed": None, "error": UNPAID}
         out: dict[str, Any] = {"id": row["id"]}
         try:
             c: Completion = complete(target, prompt_of(with_system(row, meta.get("system"))), state=state,
@@ -139,7 +149,9 @@ def run(state: Path, directory: Path, dataset: str, target: str, *, split: str =
             out.update(score=None, passed=None, error=str(exc)[:300])
         except (CompletionError, GraderError) as exc:  # no verdict about the model: ungraded, never a 0
             out.update(score=None, passed=None, error=str(exc)[:300])
-        spent[0] += out.get("cost", 0.0)
+        finally:
+            if rid is not None:  # what the row cost is recorded whatever happened after it was paid for
+                budget.settle(rid, out.get("cost", 0.0))
         done[0] += 1
         if progress:
             progress(done[0], len(rows))
@@ -147,14 +159,18 @@ def run(state: Path, directory: Path, dataset: str, target: str, *, split: str =
 
     t0 = time.time()
     with ThreadPoolExecutor(max_workers=WORKERS) as pool:
-        results = list(pool.map(one, rows))
+        results = list(pool.map(carry(one), rows))
     if down:
         raise CompletionError(f"{down[0][:600]}. The eval stopped instead of waiting on every row; read the "
                               "server's log lines above, fix the cause and run it again.")
-    if any(r.get("error") == "cancelled" for r in results):
+    if any(r.get("error") == "cancelled" for r in results):  # rows already paid for were charged above
         from opentrain.kernel.progress import Cancelled
 
         raise Cancelled(f"the eval of {target} on {dataset} was cancelled; a part-run is not kept as a result")
+    if stopped:  # rows the budget never paid for are not scored: the eval covers the rows that ran
+        results = [r for r in results if r.get("error") != UNPAID]
+        if not results:
+            raise BudgetExceeded(f"the eval did not start: {stopped[0]}")
     errors = [r for r in results if r.get("error")]
     if errors and len(errors) == len(results):
         raise CompletionError(f"every row failed; first error: {errors[0]['error']}")
@@ -163,7 +179,8 @@ def run(state: Path, directory: Path, dataset: str, target: str, *, split: str =
     summary = {"rows": len(results), "graded": len(graded), "passed": sum(1 for r in graded if r["passed"]),
                "mean_score": round(statistics.fmean(r["score"] for r in graded), 4),
                "errors": len(errors), "median_seconds": round(statistics.median(secs), 3) if secs else None,
-               "cost_usd": round(sum(r.get("cost", 0.0) for r in results), 4), "wall_seconds": round(time.time() - t0, 1)}
+               "cost_usd": round(sum(r.get("cost", 0.0) for r in results), 4), "wall_seconds": round(time.time() - t0, 1),
+               **({"stopped_by_budget": stopped[0]} if stopped else {})}
     summary["pass_rate"] = round(summary["passed"] / summary["graded"], 4)
     toks = [r["tokens"] for r in graded if r.get("tokens")]
     passed_toks = [r["tokens"] for r in results if r.get("tokens") and r.get("passed")]
