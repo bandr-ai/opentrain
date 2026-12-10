@@ -39,6 +39,12 @@ def config_home() -> Path:
     return base / "opentrain"
 
 
+def cookie_key_path() -> Path:
+    """The key browser cookies are signed with (and the person's own sign-in links). The agent's sandbox
+    cannot read it."""
+    return Path(os.environ.get("OPENTRAIN_COOKIE_KEY_FILE") or state_home() / "cookie.key")
+
+
 def registration_path() -> Path:
     return Path(os.environ.get("OPENTRAIN_SERVICE_FILE") or state_home() / "service.json")
 

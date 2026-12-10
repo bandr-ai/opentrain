@@ -173,9 +173,9 @@ def test_board_walks_the_loop(live):
     assert b["current"] == "train"
     g = c.get("/api/board/grid", dataset="bd")
     assert g["rows"] and "prompt" not in g["rows"][0] and g["columns"][0]["target"] == "scripted/bd-good"
-    g = c.get("/api/board/grid", dataset="bd", reveal="1")
-    r = g["rows"][0]
-    assert r["prompt"].startswith("q") and r["reference"] == "done" and r["cells"]["scripted/bd-good"]["answer"]
+    with pytest.raises(ClientError) as e:  # the rows' text is for the person's own browser (test_sealed_view.py)
+        c.get("/api/board/grid", dataset="bd", reveal="1")
+    assert e.value.status == 403
 
 
 def test_an_outside_agent_gets_the_tools_and_the_rules(live):

@@ -2,9 +2,11 @@
 
 HTTP under ``/api``, one SSE stream at ``/api/event`` carrying every event of every project, HTTP
 Basic auth with the service password (``opentrain:<password>``), and one-time pairing links that
-give a browser a signed cookie instead. Requests name their project with ``?directory=`` (or the
-``x-opentrain-directory`` header); the server keeps one :class:`Project` per repository, whichever
-worktree names it (docs/STORAGE.md). One server per OpenTrain home: it holds the home's lock from start.
+give a browser a signed cookie instead. Sealed content (what a sealed task asks, a held-out row's text)
+is served only to the person's own browser: a second cookie, set only by a link ``opentrain web`` signs
+with the cookie key on disk, which the agent's sandbox cannot read (``person_only``). Requests name
+their project with ``?directory=`` (or the ``x-opentrain-directory`` header); the server keeps one
+:class:`Project` per repository, whichever worktree names it (docs/STORAGE.md). One server per OpenTrain home: it holds the home's lock from start.
 
 Route handlers stay thin: each calls a service on the project. Services are attached by
 ``attachers`` when a project is first opened, so the engine, permissions, jobs and so on each
@@ -37,6 +39,9 @@ PAIR_TTL = 24 * 3600.0
 """A sign-in link works once, within a day (links are only needed when the server is shared)."""
 COOKIE = "opentrain_session"
 COOKIE_TTL = 30 * 24 * 3600
+PERSON_COOKIE = "opentrain_person"
+PERSON_LINK_TTL = 600.0
+"""The person's own sign-in link works once, within ten minutes."""
 LOCAL_HOSTS = {"127.0.0.1", "localhost", "[::1]", "::1"}
 
 
@@ -175,11 +180,9 @@ def cookie_key(password: str) -> bytes:
     """The key browser cookies are signed with. Kept on disk (0600) so a browser stays signed in
     across server restarts: the service password is new on every start, so a key derived from it
     signed everyone out each time. Falls back to the password if the file cannot be written."""
-    from pathlib import Path
+    from opentrain.server.service import cookie_key_path
 
-    from opentrain.server.service import state_home
-
-    path = Path(os.environ.get("OPENTRAIN_COOKIE_KEY_FILE") or state_home() / "cookie.key")
+    path = cookie_key_path()
     try:
         if path.exists() and len(path.read_bytes()) >= 32:
             return path.read_bytes()[:32]
@@ -193,11 +196,24 @@ def cookie_key(password: str) -> bytes:
         return hashlib.sha256(b"opentrain-cookie:" + password.encode()).digest()
 
 
+def _sign(key: bytes, message: str) -> str:
+    return hmac.new(key, message.encode(), hashlib.sha256).hexdigest()
+
+
+def person_link_code(key: bytes) -> str:
+    """A one-time code that signs a browser in as the person, made by ``opentrain web`` from the cookie key on
+    disk. No route hands one out: the agent, whose shell cannot read that key, cannot make one."""
+    exp = str(int(time.time() + PERSON_LINK_TTL))
+    nonce = secrets.token_urlsafe(12)
+    return f"p.{exp}.{nonce}.{_sign(key, f'person-link:{exp}.{nonce}')}"
+
+
 class Auth:
     def __init__(self, password: str):
         self.password = password
         self.key = cookie_key(password)
         self.codes: dict[str, float] = {}
+        self.used: dict[str, float] = {}  # person-link nonces already redeemed, until they expire
 
     def basic_ok(self, header: str | None) -> bool:
         if not header or not header.startswith("Basic "):
@@ -210,15 +226,36 @@ class Auth:
 
     def token(self) -> str:
         exp = str(int(time.time() + COOKIE_TTL))
-        sig = hmac.new(self.key, exp.encode(), hashlib.sha256).hexdigest()
-        return f"{exp}.{sig}"
+        return f"{exp}.{_sign(self.key, exp)}"
 
-    def token_ok(self, token: str | None) -> bool:
+    def token_ok(self, token: str | None, scope: str = "") -> bool:
         if not token or "." not in token:
             return False
         exp, sig = token.split(".", 1)
-        good = hmac.new(self.key, exp.encode(), hashlib.sha256).hexdigest()
-        return hmac.compare_digest(sig, good) and exp.isdigit() and int(exp) > time.time()
+        return hmac.compare_digest(sig, _sign(self.key, scope + exp)) and exp.isdigit() and int(exp) > time.time()
+
+    def person_token(self) -> str:
+        """The person's own cookie: signed for another scope, so no other token stands in for it."""
+        exp = str(int(time.time() + COOKIE_TTL))
+        return f"{exp}.{_sign(self.key, 'person:' + exp)}"
+
+    def person_ok(self, token: str | None) -> bool:
+        return self.token_ok(token, "person:")
+
+    def redeem_person(self, code: str) -> bool:
+        """A link made by :func:`person_link_code`: signed with the cookie key, unexpired, and used once."""
+        parts = code.split(".")
+        if len(parts) != 4 or parts[0] != "p" or not parts[1].isdigit():
+            return False
+        _, exp, nonce, sig = parts
+        now = time.time()
+        if not now < int(exp) <= now + PERSON_LINK_TTL + 60 or nonce in self.used:
+            return False
+        if not hmac.compare_digest(sig, _sign(self.key, f"person-link:{exp}.{nonce}")):
+            return False
+        self.used = {n: t for n, t in self.used.items() if t > now}
+        self.used[nonce] = float(exp)
+        return True
 
     def pair(self) -> str:
         now = time.time()
@@ -280,6 +317,22 @@ def project_of(request: web.Request) -> Project:
     return request.app[HUB].project(_directory(request))
 
 
+SEALED_REFUSED = ("Sealed items open only in the person's own browser, signed in from their terminal with `opentrain "
+                  "web`. The server password and the agent's tools never read them, so a score on them stays a real "
+                  "score. To measure a model on them, run an eval: it reports pass or fail per item.")
+
+
+def is_person(request: web.Request) -> bool:
+    """The person's own browser: their cookie, and no password alongside it (the agent's tools send one)."""
+    return not request.headers.get("Authorization") and request.app[AUTH].person_ok(request.cookies.get(PERSON_COOKIE))
+
+
+def person_only(request: web.Request) -> None:
+    """Refuse anything but the person's own browser: what a sealed item says never reaches the agent."""
+    if not is_person(request):
+        raise ApiError(403, SEALED_REFUSED, "forbidden")
+
+
 async def body_of(request: web.Request) -> dict[str, Any]:
     if not request.can_read_body:
         return {}
@@ -308,7 +361,8 @@ async def guard(request: web.Request, handler: Callable[[web.Request], Awaitable
     if app[LOCAL_ONLY] and cross_site(request):  # a page on another site, using the person's browser
         return ok({"error": {"type": "forbidden", "message": "requests from other websites are not allowed"}}, 403)
     given = request.headers.get("Authorization")
-    signed_in = auth.basic_ok(given) or auth.token_ok(request.cookies.get(COOKIE))
+    signed_in = (auth.basic_ok(given) or auth.token_ok(request.cookies.get(COOKIE))
+                 or auth.person_ok(request.cookies.get(PERSON_COOKIE)))
     if not open_paths and not signed_in and (given or sign_in_required(app)):
         return ok({"error": {"type": "unauthorized", "message": "missing or wrong credentials"}}, 401)
     if request.method in ("POST", "PUT", "PATCH", "DELETE") and request.can_read_body \
@@ -516,7 +570,9 @@ async def pair(request: web.Request):
 async def connect(request: web.Request):
     auth: Auth = request.app[AUTH]
     nxt = safe_next(request.query.get("next"))
-    if not auth.redeem(request.match_info["code"]):
+    code = request.match_info["code"]
+    person = auth.redeem_person(code)
+    if not person and not auth.redeem(code):
         # A link opened twice (the browser opened it, then the person clicked it in the terminal) is
         # fine when this browser is already signed in: go where the link was going.
         if auth.token_ok(request.cookies.get(COOKIE)) or not sign_in_required(request.app):
@@ -524,6 +580,8 @@ async def connect(request: web.Request):
         return web.Response(status=403, content_type="text/html", text=SIGNED_OUT)
     resp = web.HTTPFound(nxt)
     resp.set_cookie(COOKIE, auth.token(), max_age=COOKIE_TTL, httponly=True, samesite="Strict")
+    if person:  # a link the person's own terminal signed: this browser may open sealed items
+        resp.set_cookie(PERSON_COOKIE, auth.person_token(), max_age=COOKIE_TTL, httponly=True, samesite="Strict")
     raise resp
 
 

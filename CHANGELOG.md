@@ -185,6 +185,18 @@ says so here.
   `<out>/weights/<version>`; `push_to` uploads it to a Hugging Face model repo (private by default) after the
   person's approval. The finished-job message says how.
 - `backends` marks TRL, ART, SkyRL and River as untested on a real GPU.
+### You can read your own sealed items; the agent still cannot
+- The web app opens a sealed coding task in full for the person: what it asks, its repo and commits, its test
+  command and verifier, and how the base model and each version did on it, attempt by attempt (Tasks, a model,
+  Scored on). A sealed trace example (a sealed task came from that work) opens the same way. Each says
+  "Sealed: only you can see this. The agent and training never do."
+- Sealed content is served only to a browser signed in by the link `opentrain web` (or `opentrain pair`) opens:
+  a one-time link the terminal signs with the cookie key on disk, which sets a second, person-only cookie. The
+  server password, a cookie from `/api/pair` and no credentials at all get 403 (`/api/sealed/...`).
+- `/api/board/grid?reveal=1` (held-out rows' prompts, references and every model's answers) now needs that
+  cookie too. Before, any client with the server password could read it, the agent's tools included.
+- The agent's shell sandbox also walls off the cookie key, so it cannot sign itself in as the person.
+- `opentrain web` on this machine now opens a one-time link instead of the bare address; the address keeps working.
 
 ### The held-out seal holds
 - A command or python grader scoring held-out rows runs in a tighter sandbox (macOS `sandbox-exec`, Linux

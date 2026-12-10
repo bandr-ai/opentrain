@@ -7,7 +7,7 @@ scoreboard (the latest held-out eval of every model on the focus dataset, on the
 training runs with their loss curve, and the gate between the newest version and the best baseline.
 
 ``grid()`` is the row-by-model view behind the scoreboard. Held-out rows are sealed from the agent;
-the user may read them here (``reveal``) because the browser, unlike the agent's sandbox, is theirs.
+the user may read them here (``reveal``), served only to their own browser (``server/sealed_routes.py``).
 """
 
 from __future__ import annotations
