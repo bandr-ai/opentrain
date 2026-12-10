@@ -59,6 +59,7 @@ Small PRs, one concern each, with a description that matches the code and names 
 | `OPENTRAIN_SIGN_IN=1` | Require a sign-in link even on this machine (a shared computer) |
 | `OPENTRAIN_SANDBOX=0` | Turn off the sandbox around the agent's shell, the verifier and Codex (not recommended) |
 | `OPENTRAIN_EVAL_WORKERS` | Sealed tasks scored (and training tasks sampled) at once; default 6 |
+| `OPENTRAIN_AGENT_USD_CAP` | Most a chat may spend on the agent's own model (API billing); `0` or `off` for no cap. Default: `agent_usd_cap` in `opentrain.jsonc`, else the larger of $50 and the Trainfile budget |
 | `OPENTRAIN_TURN_TOKENS` | Most tokens one model turn may produce in the agent loop; default 8192 |
 | `OPENTRAIN_QUESTION_WINDOW` | Seconds before a question marked safe (`auto_ok`) goes with its recommendation; default 600 |
 | `OPENTRAIN_MIN_HELDOUT` | Fewest sealed tasks a promotion may be decided on |

@@ -52,6 +52,17 @@ def signed_in() -> str | None:
     return {"chatgpt": "chatgpt", "apikey": "api key", "api_key": "api key"}.get(str(mode), str(mode) if mode else None)
 
 
+def turn_cost(model: str, usage: llm.Usage, billing: str) -> float:
+    """What a Codex turn cost. Under a ChatGPT login it is part of the person's plan, so nothing here; billed to an
+    API key it is the tokens at the model's OpenAI price (0 for a model OpenTrain has no price for, such as
+    Codex's unnamed default)."""
+    if billing != "api":
+        return 0.0
+    from opentrain.kernel.engines import model_info
+
+    return model_info(f"openai/{model}").price(usage)
+
+
 class CodexProvider(ClaudeCodeProvider):
     id = "codex"
     kind = "agent"
@@ -121,8 +132,9 @@ class CodexProvider(ClaudeCodeProvider):
                                          f"(exit {item.get('exit_code')})")
                 elif t == "turn.completed":
                     u = ev.get("usage") or {}
-                    usage = llm.Usage(input=u.get("input_tokens", 0) or 0, output=u.get("output_tokens", 0) or 0,
-                                      cache_read=u.get("cached_input_tokens", 0) or 0)
+                    cached = u.get("cached_input_tokens", 0) or 0  # counted inside input_tokens too
+                    usage = llm.Usage(input=max(0, (u.get("input_tokens", 0) or 0) - cached),
+                                      output=u.get("output_tokens", 0) or 0, cache_read=cached)
                 elif t in ("turn.failed", "error"):
                     finish = "error"
                     error = (ev.get("error") or {}).get("message") if isinstance(ev.get("error"), dict) else \
@@ -138,8 +150,9 @@ class CodexProvider(ClaudeCodeProvider):
             turn.process = None
             store.update("session", sid, {"metadata": {"codex_thread": thread, "codex_seen": sorted(seen | set(ids)),
                                                        "billing": billing}})
-        store.update("message", msg["id"], {"finish": finish, "error": error, "cost": 0.0, "billing": billing,
+        cost = turn_cost(self.model, usage, billing)
+        store.update("message", msg["id"], {"finish": finish, "error": error, "cost": cost, "billing": billing,
                                             "tokens": {"input": usage.input, "output": usage.output,
                                                        "cache_read": usage.cache_read},
                                             "time": {"completed": runner_now()}})
-        runner._account(sid, msg["id"], usage, 0.0)
+        runner._account(sid, msg["id"], usage, cost)
