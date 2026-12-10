@@ -205,14 +205,23 @@ def _container_test_sh(text: str, meta: dict[str, Any], verifier_seconds: float 
     attempt is graded as a failure instead of hanging the eval. ``timeout`` signals its whole process group,
     so servers the tests started go too; a box without ``timeout`` runs the command as before."""
     cmd = meta.get("test_command") or ""
+    if cmd and cmd in text and "timeout -k" in text:
+        # The task's own script already stops the tests in the box (tasks written since Dec 10 wrap the command
+        # in ``limit bash -c '...'``). Capping again would nest a shell function and quotes inside that string:
+        # "_ot_cap: command not found", and every attempt, the reference answer included, scored 0.
+        return text.replace(cmd, envs.container_command(cmd, meta["repo"]))
     if cmd and cmd in text:
         secs = max(60, int(verifier_seconds - TEST_MARGIN))
         capped = f"_ot_cap {secs} bash -c {shlex.quote(envs.container_command(cmd, meta['repo']))}"
         text = text.replace(cmd, capped)
         helper = ('_ot_cap() { s="$1"; shift; if command -v timeout >/dev/null 2>&1; '
                   'then timeout -k 10 "$s" "$@"; else "$@"; fi; }\n')
-        text = text.replace("set -u\n", "set -u\n" + helper, 1) if "set -u\n" in text else \
-            re.sub(r"^(#![^\n]*\n)", lambda m: m.group(1) + helper, text, count=1)
+        if "set -u\n" in text:
+            text = text.replace("set -u\n", "set -u\n" + helper, 1)
+        elif text.startswith("#!"):
+            text = re.sub(r"^(#![^\n]*\n)", lambda m: m.group(1) + helper, text, count=1)
+        else:  # no shebang: the helper still has to come before the command uses it
+            text = helper + text
     return text
 
 
