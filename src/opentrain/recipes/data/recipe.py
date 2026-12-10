@@ -244,12 +244,14 @@ def _decontaminate_rows(rows: list[Row], heldout: list[tuple[str, str]]) -> list
     from opentrain.kernel.integrity import OVERLAP, boilerplate, ngrams
 
     lines = [json.dumps({"messages": ex.get("messages") or []}, ensure_ascii=False) for _, ex in rows]
-    template = boilerplate([*lines, *(p for p, _ in heldout)])  # a shared instruction is not a leak
+    # an instruction most prompts share is not a leak; learned from prompts only, so a copied answer, however
+    # often it repeats, is never mistaken for one, and it is ignored only in held-out prompts
+    template = boilerplate([*(prompt_text(ex) for _, ex in rows), *(p for p, _ in heldout)])
     held: list[tuple[set, str]] = []
     for prompt, ref in heldout:
         for label, text in (("prompt", prompt), ("reference", ref or "")):
             full = ngrams(text)
-            g = full - template
+            g = full - template if label == "prompt" else full
             if len(g) >= 3:
                 held.append((g, ""))
             elif label == "prompt" and len(full) < 3 and norm_text(text):
@@ -262,7 +264,7 @@ def _decontaminate_rows(rows: list[Row], heldout: list[tuple[str, str]]) -> list
     touched: dict[int, dict[tuple, list[int]]] = {}  # held-out text -> its grams found in training -> rows
     equal: set[int] = set()
     for n, (_, ex) in enumerate(rows):
-        for x in ngrams(lines[n]) - template:
+        for x in ngrams(lines[n]):
             for i in index.get(x, ()):
                 touched.setdefault(i, {}).setdefault(x, []).append(n)
         msgs = ex.get("messages") or []

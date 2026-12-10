@@ -110,6 +110,18 @@ def test_a_shared_instruction_in_every_prompt_is_not_contamination(tmp_path):
     assert evals.contamination(tmp_path, "t", tmp_path / "train.jsonl") == []
 
 
+def test_a_held_out_answer_copied_into_many_training_rows_is_still_a_leak(tmp_path):
+    ds = dsm.Datasets(tmp_path)
+    ds.add("r", [{"prompt": words(i), "completion": words(1000 + i)} for i in range(20)], heldout=0.5)
+    held = ds.heldout_rows("r")[0]
+    copied = dsm.reference_of(held)  # a distinctive held-out answer, repeated as ten training answers
+    ds.add("r", [{"prompt": words(500 + i), "completion": copied} for i in range(10)], heldout=0.0)
+    m, msgs = build(ds, tmp_path, "r")
+    step = next(s for s in m["recipe_steps"] if s["step"] == "decontaminate")
+    assert step["dropped"] == 10 and not any(copied in json.dumps(x) for x in msgs)
+    assert evals.contamination(tmp_path, "r", tmp_path / "train.jsonl") == []
+
+
 def test_a_short_held_out_prompt_takes_out_its_training_twin(tmp_path):
     ds = dsm.Datasets(tmp_path)
     ds.add("s", [{"prompt": f"capital of country {i}?", "completion": "x"} for i in range(20)], heldout=0.5)
