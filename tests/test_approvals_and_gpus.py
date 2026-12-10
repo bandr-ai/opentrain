@@ -211,9 +211,45 @@ def test_the_bill_of_a_command_jobs_modal_app_replaces_the_estimate(tmp_path):
     rows = [{"object_id": "ap-agent", "description": "my-sft-run", "interval_start": "2026-12-01T13:00:00",
              "cost": "4.20"},
             {"object_id": "ap-other", "description": "x", "interval_start": "2026-12-01T13:00:00", "cost": "9"}]
-    assert billing.reconcile(project, now=h13 + 3600 + 3600, report=lambda **k: rows) == 1
+    stopped = [{"app_id": "ap-agent", "state": "stopped", "stopped_at": "2026-12-01 14:00:00+00:00"}]
+    assert billing.reconcile(project, now=h13 + 3600 + 3600, report=lambda **k: rows, apps=stopped) == 1
     got = project.store.get("job", j["id"])
     assert got["cost_usd"] == 4.2 and got["cost_source"] == "modal"
+
+
+def test_an_app_that_outlives_its_command_job_is_billed_to_the_job_until_it_stops(tmp_path):
+    """The job runs 12:15-12:45 and leaves its app up until 14:00; Modal bills $1 in each hour. The job stays
+    open while the app is up, the budget gets each hour as it is billed, and the job is final at $2."""
+    from test_billing import H13 as h13
+
+    from opentrain.kernel import billing, trainfile
+    from opentrain.kernel.budget import Ledger
+
+    project, sid = _project(tmp_path)
+    j = project.store.create("job", {"session_id": sid, "kind": "command", "title": "launch", "state": "succeeded",
+                                     "cost_usd": 0.5, "cost_source": "estimate", "modal_apps": ["ap-agent"],
+                                     "time": {"started": h13 - 2700, "ended": h13 - 900}})
+    rows = [{"object_id": "ap-agent", "description": "my-app", "interval_start": "2026-12-01T12:00:00", "cost": "1"}]
+    report = lambda **k: rows  # noqa: E731
+    up = [{"app_id": "ap-agent", "state": "deployed", "stopped_at": None}]
+    spent = lambda: Ledger(project.state, trainfile.for_project(project.directory).budget).committed()  # noqa: E731
+
+    assert billing.reconcile(project, now=h13 + 600, report=report, apps=up) == 1  # hour 12 is billed
+    got = project.store.get("job", j["id"])
+    assert got["cost_usd"] == 1.0 and got["cost_source"] == "estimate" and spent() == 0.5  # still open
+    rows.append({**rows[0], "interval_start": "2026-12-01T13:00:00"})  # the app is still up: hour 13 bills too
+    assert billing.reconcile(project, now=h13 + 3000, report=report, apps=up) == 1
+    got = project.store.get("job", j["id"])
+    assert got["cost_usd"] == 2.0 and got["cost_source"] == "estimate" and spent() == 1.5  # the budget sees it
+
+    stopped = [{"app_id": "ap-agent", "state": "stopped", "stopped_at": "2026-12-01 14:00:00+00:00"}]
+    assert billing.reconcile(project, now=h13 + 3600 + 600, report=report, apps=stopped) == 0  # not settled yet
+    assert project.store.get("job", j["id"])["modal_apps_stopped"] == {"ap-agent": h13 + 3600}
+    assert billing.reconcile(project, now=h13 + 3600 + 1800, report=report, apps=[]) == 1  # no longer listed
+    got = project.store.get("job", j["id"])
+    assert got["cost_usd"] == 2.0 and got["cost_source"] == "modal" and got["estimate_usd_was"] == 0.5
+    assert spent() == 1.5  # the estimate's 0.5 was never in this ledger: the corrections add the other 1.5
+    assert billing.reconcile(project, now=h13 + 7200, report=report, apps=[]) == 0  # final: never again
 
 
 # ---------------------------------------------------------------- one serving app, several projects

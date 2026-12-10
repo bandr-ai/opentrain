@@ -20,7 +20,9 @@ says so here.
 - Modal apps a `job_command` starts, whatever their name, are put down to that job (the workspace's app list
   before and while it runs): `opentrain gpus` lists them with their rate, flags them LEFTOVER once their job
   is over (never stopped behind the agent's back), `gpus --stop` stops them, and the billing reconcile
-  replaces the job's estimate with what Modal charged for them.
+  replaces the job's estimate with what Modal charged for them. An app that outlives its job stays billed
+  to the job until it stops: the budget gets each hour as Modal bills it, and the job's cost is final only
+  once every app it started has stopped and its last hour is billed.
 - The serving state and the GPU registry are changed under a file lock and replaced atomically, so two
   servers adding adapters to one base no longer drop each other's. The agent's `gpu_stop all=true` stops
   only its own project's GPUs and leaves a server other projects used in the last six hours running unless
