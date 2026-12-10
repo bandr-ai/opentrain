@@ -193,6 +193,24 @@ def test_the_evaluator_says_what_the_model_server_did(monkeypatch, tmp_path, cap
     assert out["error"].startswith("the model server:") and "serves ['base'], not job-v1" in out["error"]
 
 
+def test_a_stopped_server_says_so_instead_of_evaluator_diagnostic(monkeypatch, tmp_path, capsys):
+    """Dec 10, 22:23: After asked for the 9B server the person had stopped; serving wraps ServerStopped in
+    ServingError, which came out as 19 lines of "evaluator diagnostic"."""
+    from opentrain.evals import process
+    from opentrain.recipes import service
+    from opentrain.serve.serving import ServingError
+
+    def fail(self, version):
+        raise ServingError("the Qwen/Qwen3.5-9B server on Modal was stopped at 19:13 (stopped by the agent on "
+                           "the person's request). ... call serving_start")
+
+    monkeypatch.setattr(service.RunService, "__init__", lambda self, *a, **k: None)
+    monkeypatch.setattr(service.RunService, "t_eval_request", fail)
+    assert process.main(["--state", str(tmp_path), "--version", "v1"]) == 2
+    out = json.loads(capsys.readouterr().out.strip().splitlines()[-1])
+    assert "was stopped at 19:13" in out["error"] and "serving_start" in out["error"]
+
+
 def test_other_evaluator_errors_stay_inside(monkeypatch, tmp_path):
     from opentrain.evals import process
     from opentrain.recipes import service

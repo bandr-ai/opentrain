@@ -37,8 +37,9 @@ def main(argv: list[str] | None = None) -> int:
         return 2
     except Exception as exc:  # noqa: BLE001 - only the serving errors below may say what they are
         from opentrain.recipes.backends.modal_backend import ModalError
+        from opentrain.serve.serving import ServingError
 
-        if not isinstance(exc, ModalError):
+        if not isinstance(exc, (ModalError, ServingError)):
             raise  # anything else may carry task content: it stays inside, as "evaluator diagnostic" lines
         # OpenTrain's own message about its model server (it cannot start, or answers with the wrong models):
         # no task text is in it, and without it a failed eval says nothing (2026-12-10, After, 25 minutes).
