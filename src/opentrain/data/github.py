@@ -166,6 +166,14 @@ def review_requests(repo_slug: str, number: int, before: datetime, files: set[st
     return out
 
 
+def _large(pull: Any) -> str:
+    """Why a PR is too large for its description to stand for one commit ("4500 lines, 40 commits"), or ""."""
+    if not isinstance(pull, dict):
+        return ""
+    lines, commits = (pull.get("additions") or 0) + (pull.get("deletions") or 0), pull.get("commits") or 0
+    return f"{lines} lines, {commits} commits" if lines > SMALL_PR_LINES or commits > SMALL_PR_COMMITS else ""
+
+
 def context(repo: str, commit: str, message: str, files: list[str], state: Path | None = None,
             ) -> tuple[str, dict[str, Any]]:
     """Text to add under a commit message, and what it came from (for the task's meta.json).
@@ -198,6 +206,10 @@ def context(repo: str, commit: str, message: str, files: list[str], state: Path 
             meta.setdefault("github", []).append({"number": n, "kind": kind, "used": "review comments",
                                                   "comments": len(asks)})
         else:
+            if is_pr and (size := _large(api(f"repos/{repo_slug}/pulls/{n}", state))):
+                # a large PR's description is about the whole PR, and can name this commit's fix
+                meta.setdefault("github", []).append({"number": n, "kind": kind, "used": f"no (large PR: {size})"})
+                continue
             body = clean(issue.get("body"))
             parts.append(f"{kind} #{n}: {issue['title']}" + (f"\n\n{body}" if body else ""))
             meta.setdefault("github", []).append({"number": n, "kind": kind, "used": "description"})
@@ -207,10 +219,9 @@ def context(repo: str, commit: str, message: str, files: list[str], state: Path 
             full = api(f"repos/{repo_slug}/pulls/{p['number']}", state)
             if not isinstance(full, dict):
                 continue
-            size = (full.get("additions") or 0) + (full.get("deletions") or 0)
-            if size > SMALL_PR_LINES or (full.get("commits") or 0) > SMALL_PR_COMMITS:
+            if size := _large(full):
                 meta.setdefault("github", []).append({"number": p["number"], "kind": "PR",
-                                                      "used": f"no (large PR: {size} lines)"})
+                                                      "used": f"no (large PR: {size})"})
                 continue
             body = clean(full.get("body"))
             if body or full.get("title"):

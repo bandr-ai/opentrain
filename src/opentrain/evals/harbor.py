@@ -540,13 +540,15 @@ def stop_overdue_agents(job_dir: Path, agent_seconds: float, done: set[str]) -> 
 def run(folders: list[Path], *, agent: str = "pi", env: str = "docker", work: Path,
         model: str | None = None, base_url: str | None = None, api_key_env: str | None = None,
         attempts: int = 1, concurrent: int = 4, timeout: float | None = None,
-        agent_kwargs: dict[str, str] | None = None, say=None, sealed: bool = False, per_trial: float = PER_TRIAL_SECONDS,
+        agent_kwargs: dict[str, str] | None = None, say=None, sealed: bool = False, per_trial: float | None = None,
         instructions: str | None = None) -> Run:
     """Run ``agent`` on every task in ``folders`` in ``env``; ``attempts`` tries per task.
 
     ``work`` holds the materialized tasks and Harbor's job folder; trajectories stay there for training.
     ``timeout`` defaults to the time the job can take (``job_timeout``). When it runs out, the trials that
-    finished are kept and the rest are missing (ungraded), instead of the whole job failing.
+    finished are kept and the rest are missing (ungraded), instead of the whole job failing. ``per_trial``
+    defaults to the longest agent + verifier caps among this run's copies of the tasks, which is what the job
+    timeout and the container reaper go by.
     """
     if env not in ENVIRONMENTS:
         raise HarborError(f"unknown environment {env!r}; one of {', '.join(ENVIRONMENTS)}")
@@ -567,6 +569,9 @@ def run(folders: list[Path], *, agent: str = "pi", env: str = "docker", work: Pa
     names = {}
     for f in folders:
         names[materialize(Path(f), tasks_root).name] = Path(f).name
+    if per_trial is None:  # the copies' caps: eval_agent_seconds may have raised the agent's above the default
+        per_trial = max((phase_seconds(tasks_root / n, "agent") + phase_seconds(tasks_root / n, "verifier")
+                         for n in names), default=PER_TRIAL_SECONDS)
     args = ["run", "-p", str(tasks_root), "-a", agent, "-e", env, "-o", str(work / job), "--job-name", "trials",
             "-k", str(attempts), "-n", str(concurrent), "-q"]
     if model:

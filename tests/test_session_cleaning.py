@@ -73,3 +73,39 @@ def test_in_repo_drops_work_outside_any_repository():
     inside, outside, old = ({"meta": {"in_repo": True}}, {"meta": {"in_repo": False}}, {"meta": {}})
     rows, _ = in_repo([("traces", inside), ("traces", outside), ("traces", old)], None, {})
     assert [ex for _, ex in rows] == [inside, old]
+
+
+def test_a_claude_code_interrupt_means_the_request_did_not_end_well(tmp_path, writer):
+    """The reader keeps "[Request interrupted by user]" as a system step; the outcome still sees it."""
+    from opentrain.data.traces.readers import claude_code
+    from opentrain.data.traces.signals import moments, outcomes
+
+    def log(interrupt: bool):
+        w = writer(str(tmp_path)).prompt(0, "fix the pager edge case")
+        w.call(1, "c1", "Edit", file_path="pager.py", old_string="a", new_string="b").result(2, "c1")
+        if interrupt:
+            w.prompt(3, "[Request interrupted by user]")
+        w.prompt(4, "now the readme")
+        return claude_code.read(str(w.write(tmp_path / f"{interrupt}.jsonl")))
+
+    stopped = outcomes(log(True))
+    assert len(stopped) == 2 and stopped[0]["interrupted"] and not stopped[0]["ended_well"]
+    assert [m.kind for m in moments(log(True))] == ["interrupted"]
+    assert outcomes(log(False))[0]["ended_well"]
+
+
+def test_a_subagents_edits_and_checks_count_for_the_request_that_started_it():
+    """The subagent's steps are trained inline in the request, so its edits make the request one that changed code."""
+    from opentrain.data.traces.signals import outcomes
+
+    trace = Trace("s", "claude-code", "/log", "/repo", None, None, steps=[
+        Step("user", "fix the parser"),
+        Step("agent", "", [ToolUse("t", "Task", "task", {"agent_id": "sub1", "prompt": "fix it"}, "done")]),
+        Step("agent", "", [ToolUse("e", "Edit", "edit", {"path": "/repo/p.py", "old": "a", "new": "b"}, "ok")],
+             sidechain=True, agent_id="sub1"),
+        Step("agent", "", [ToolUse("c", "Bash", "shell", {"command": "pytest -q"}, "1 passed", exit_code=0)],
+             sidechain=True, agent_id="sub1"),
+        Step("agent", "Fixed."),
+    ])
+    out = outcomes(trace)[0]
+    assert out["changed_code"] and out["checks"] == "passed" and out["ended_well"]

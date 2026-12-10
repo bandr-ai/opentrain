@@ -318,3 +318,28 @@ def test_a_task_script_that_caps_its_own_tests_is_not_capped_again():
     out = harbor._container_test_sh(text, {"test_command": cmd, "repo": "/Users/me/repo"})
     assert "_ot_cap" not in out
     assert f"limit bash -c '{cmd}'" in out
+
+
+def test_the_reaper_and_job_timeout_follow_a_raised_agent_cap(tmp_path, monkeypatch):
+    """eval_agent_seconds=2400 raises the agent cap in the run's copy; no box is removed before agent + tests."""
+    monkeypatch.setenv("OPENTRAIN_EVAL_AGENT_SECONDS", "2400")
+    monkeypatch.setattr(harbor.shutil, "which", lambda name: "/usr/bin/" + name)
+
+    def copy(f, root):
+        d = root / Path(f).name
+        d.mkdir(parents=True)
+        (d / "task.toml").write_text("[agent]\ntimeout_sec = 900.0\n\n[verifier]\ntimeout_sec = 600.0\n")
+        harbor._set_agent_seconds(d)
+        return d
+
+    monkeypatch.setattr(harbor, "materialize", copy)
+    seen = {}
+
+    def fake(cmd, work, limit, **kw):
+        seen.update(limit=limit, per_trial=kw["per_trial"])
+        return 0, ""
+
+    monkeypatch.setattr(harbor, "_execute", fake)
+    harbor.run([tmp_path / "t1"], env="docker", work=tmp_path / "w", concurrent=1)
+    assert seen["per_trial"] == 2400 + 600 + harbor.OVERDUE_GRACE
+    assert seen["limit"] == harbor.job_timeout(1, 1, 2400 + 600)

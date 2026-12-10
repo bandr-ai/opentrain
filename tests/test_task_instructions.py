@@ -60,7 +60,7 @@ def test_a_new_keyword_on_an_existing_function_is_named(repo):
         "tests/test_labels.py": "from labels import make_label\n\ndef test_model():\n"
                                 "    assert make_label(verdict=1, source='model')['s'] == 'model'\n"}, "model", 2)
     hints = required_interfaces(str(repo), base, ref, ["tests/test_labels.py"])
-    assert "labels.make_label(*, verdict, source='human') (new parameter: source)" in hints
+    assert "labels.make_label(*, verdict, source=...) (new parameter: source)" in hints
 
 
 def test_exact_text_the_answer_introduces_is_listed_but_inputs_and_old_text_are_not(repo):
@@ -184,6 +184,20 @@ def test_a_large_pr_description_is_not_used_for_one_commit(repo, monkeypatch):
     monkeypatch.setattr(github, "api", lambda path, state=None: answers.get(path))
     text, meta = github.context(str(repo), ref, "store: serialize the corpus once", ["app.py"])
     assert text == "" and meta["github"][0]["used"].startswith("no (large PR")
+
+
+def test_a_large_pr_named_in_the_message_is_not_used_either(repo, monkeypatch):
+    """"Address PR 127 review" with no review comment on its files: the big PR's description stays out."""
+    ref = _commit(repo, {"app.py": "def f():\n    return 2\n"}, "Address PR 127 review", 5)
+    git(repo, "remote", "add", "origin", "https://github.com/acme/widget")
+    answers = {"repos/acme/widget/issues/127": {"title": "Big ingest", "pull_request": {}, "body": "fixes the pager"},
+               "repos/acme/widget/pulls/127": {"title": "Big ingest", "additions": 4000, "deletions": 500,
+                                               "commits": 40, "body": "fixes the pager"}}
+    monkeypatch.setattr(github, "api", lambda path, state=None: answers.get(path))
+    text, meta = github.context(str(repo), ref, "Address PR 127 review", ["app.py"])
+    assert text == "" and meta["github"] == [{"number": 127, "kind": "PR", "used": "no (large PR: 4500 lines, 40 commits)"}]
+    answers["repos/acme/widget/pulls/127"].update(additions=40, deletions=5, commits=2)  # a small one is used
+    assert github.context(str(repo), ref, "Address PR 127 review", ["app.py"])[0].startswith("PR #127: Big ingest")
 
 
 def test_without_github_nothing_is_added(repo):
@@ -349,9 +363,9 @@ def test_the_verifier_stops_a_hung_test_itself(tmp_path):
     t = Task(task_id="t", instruction="x", repo="/r", base_commit="a", reference_commit="b",
              test_command="python3 -c 'import time; time.sleep(60)'", timeout=61.0)
     script = _test_sh(t, [])
-    assert "timeout -k 10 60" in script
+    assert "timeout -k 10 30" in script  # half a short cap: the score is written before Harbor stops the box
     # run the verifier for real, with a 1 s limit and /logs moved into tmp_path
-    fast = script.replace("timeout -k 10 60", "timeout -k 1 1").replace("/logs/verifier", str(tmp_path / "v"))
+    fast = script.replace("timeout -k 10 30", "timeout -k 1 1").replace("/logs/verifier", str(tmp_path / "v"))
     (tmp_path / "app").mkdir()
     (tmp_path / "test.sh").write_text(fast)
     r = subprocess.run(["bash", str(tmp_path / "test.sh")], env={"APP_DIR": str(tmp_path / "app"), "PATH": "/usr/bin:/bin:/opt/homebrew/bin"},
@@ -383,3 +397,20 @@ def test_a_trial_container_past_its_limit_is_removed(tmp_path, monkeypatch):
     monkeypatch.setattr(harbor.subprocess, "run", fake)
     assert harbor.stop_overdue_containers(job, 1800) == ["slow-trial"]
     assert removed == ["aaa"]
+
+
+def test_a_signature_shows_which_arguments_are_optional_not_their_values():
+    import ast
+
+    from opentrain.recipes.data.interfaces import _signature
+
+    tree = ast.parse("def backoff(n, base=0.5, *, retries=3, flag):\n    pass\n")
+    assert _signature("net", "backoff", tree.body[0]) == "net.backoff(n, base=..., *, retries=..., flag)"
+
+
+def test_the_tests_stop_before_a_short_verifier_cap():
+    from types import SimpleNamespace
+
+    from opentrain.data.mine import _test_limit
+
+    assert [_test_limit(SimpleNamespace(timeout=t)) for t in (60, 120, 900)] == [30, 60, 840]

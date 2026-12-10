@@ -176,6 +176,17 @@ def serving_key() -> str:
     return key
 
 
+def _job_gpus(spec: TrainSpec) -> list[str]:
+    """The GPUs a training pod may land on: the person's choice (``train gpu`` or job_start's gpu, one name or a
+    list), else one sized for OpenTrain's loop. Launch and estimate use the same list."""
+    from opentrain.recipes.backends.modal_backend import loop_gpu
+
+    g = spec.extra.get("gpu")
+    if g:
+        return list(g) if isinstance(g, (list, tuple)) else [g]
+    return loop_gpu(spec.base_model, spec.method, spec.extra.get("teacher"))
+
+
 def create_pod(name: str, gpus: list[str], *, log=print, clouds=("COMMUNITY", "SECURE")) -> dict[str, Any]:
     """A pod running the agent on the first GPU with capacity. Raises with every refusal if none."""
     agent = base64.b64encode((HERE / "runpod_agent.py").read_bytes()).decode()
@@ -291,24 +302,21 @@ class RunPodBackend:
 
     def estimate(self, spec: TrainSpec) -> float:
         check("runpod", spec)
-        from opentrain.recipes.backends.modal_backend import _rows, gpu_seconds, loop_gpu
+        from opentrain.recipes.backends.modal_backend import _rows, gpu_seconds
 
-        gpus = loop_gpu(spec.base_model, spec.method, spec.extra.get("teacher"))
+        gpus = _job_gpus(spec)
         seconds = gpu_seconds(spec, _rows(spec.data)) + 300  # the 10 GB image pull, on top of Modal's startup
         # the pod lands on whichever GPU has capacity: price the dearest, so the budget's hold covers it
         return round(seconds / 3600 * max(HOURLY.get(g, 2.0) for g in gpus) * 1.3, 4)
 
     def launch(self, spec: TrainSpec) -> str:
         check("runpod", spec)
-        from opentrain.recipes.backends.modal_backend import loop_gpu
-
         ok, why = self.available()
         if not ok:
             raise RuntimeError(f"runpod backend unavailable: {why}")
         if not Path(spec.data).is_file():
             raise FileNotFoundError(f"training data {spec.data} does not exist")
-        gpus = [spec.extra["gpu"]] if spec.extra.get("gpu") else loop_gpu(spec.base_model, spec.method,
-                                                                          spec.extra.get("teacher"))
+        gpus = _job_gpus(spec)
         job = self.store.new(self.name, spec, detail=f"creating a RunPod pod ({gpus[0]})", gpu=gpus)
         self.store.spawn("opentrain.recipes.backends.runpod_backend", job["job_id"],
                          env={KEY_ENV: api_key() or "", SERVE_KEY_ENV: serving_key()})

@@ -147,6 +147,14 @@ def _find(tree: ast.Module, dotted: str) -> ast.AST | None:
     return found
 
 
+def _hide_defaults(args: ast.arguments) -> ast.arguments:
+    """The arguments with each default shown as ``...``: which ones are optional is the interface, the value
+    (``retries=3``) can be the answer."""
+    return ast.arguments(**{**{f: getattr(args, f) for f in args._fields},
+                            "defaults": [ast.Constant(...) for _ in args.defaults],
+                            "kw_defaults": [None if d is None else ast.Constant(...) for d in args.kw_defaults]})
+
+
 def _signature(module: str, name: str, node: ast.AST) -> str:
     if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
         args = node.args
@@ -157,7 +165,7 @@ def _signature(module: str, name: str, node: ast.AST) -> str:
                 args.posonlyargs = args.posonlyargs[1:]
             else:
                 args.args = args.args[1:]
-        return f"{module}.{name}({ast.unparse(args)})"
+        return f"{module}.{name}({ast.unparse(_hide_defaults(args))})"
     if isinstance(node, ast.ClassDef):
         init = next((n for n in node.body if isinstance(n, ast.FunctionDef) and n.name == "__init__"), None)
         if init:
@@ -166,7 +174,7 @@ def _signature(module: str, name: str, node: ast.AST) -> str:
                 args.posonlyargs = args.posonlyargs[1:]
             else:
                 args.args = args.args[1:]
-            return f"{module}.{name}({ast.unparse(args)})"
+            return f"{module}.{name}({ast.unparse(_hide_defaults(args))})"
     return f"{module}.{name}"
 
 

@@ -465,7 +465,7 @@ def test_interface_hints_include_new_imported_signatures_without_bodies(repo):
     })
     reference = git(repo, 'rev-parse', 'HEAD').strip()
     hints = required_interfaces(str(repo), base, reference, ['tests/test_new.py'])
-    assert 'util.sanitize(value: str, *, strict: bool=False)' in hints
+    assert 'util.sanitize(value: str, *, strict: bool=...)' in hints
     assert 'replace' not in hints and 'secret' not in hints
 
 

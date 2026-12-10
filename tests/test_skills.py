@@ -52,7 +52,9 @@ def test_every_backticked_tool_name_in_a_playbook_is_a_real_tool_or_parameter():
     from opentrain.kernel import plan
 
     tools = _tools()
-    known = {t.name for t in tools} | _params(tools) | set(plan.KINDS) | VOCAB
+    from opentrain.kernel import settings
+
+    known = {t.name for t in tools} | _params(tools) | set(plan.KINDS) | set(settings.KNOWN) | VOCAB
     bad = {}
     for name, text in _texts(DOCS):
         for tok in re.findall(r"`([a-z][a-z0-9]*_[a-z0-9_]+)", text):

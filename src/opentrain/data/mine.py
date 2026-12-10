@@ -426,8 +426,10 @@ if limit bash -c {shlex.quote(_in_container(task))}; then echo 1 > /logs/verifie
 
 
 def _test_limit(task: Task) -> int:
-    """Seconds the tests may run in the box: under the verifier's own cap, so the score is written first."""
-    return max(60, int(task.timeout) - 60)
+    """Seconds the tests may run in the box: under the verifier's own cap (``task.timeout``), so the score is
+    written first: a minute under it, or half of a cap of two minutes or less."""
+    cap = int(task.timeout)
+    return cap - 60 if cap > 120 else max(1, cap // 2)
 
 
 _SOLVE_SH = """\
