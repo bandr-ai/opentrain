@@ -266,6 +266,9 @@ def required_text(repo: str, base: str, reference: str, tests, instruction: str 
     if not code:
         return ""
     after = _strings(repo, reference, code)
+    new_tests = "\n".join(line[1:] for line in subprocess.run(
+        ["git", "-C", repo, "diff", "--no-renames", base, reference, "--", *tests],
+        capture_output=True, text=True).stdout.splitlines() if line.startswith("+") and not line.startswith("+++"))
     before_changed = _strings(repo, base, code)
     found: list[str] = []
     for test in tests:
@@ -281,6 +284,9 @@ def required_text(repo: str, base: str, reference: str, tests, instruction: str 
                 continue  # an input or a fixture value: the answer never writes it
             if any(core in t for t in before_changed):
                 continue  # the code already had it: the agent can find it
+            if re.fullmatch(r"[A-Za-z]+", core) and re.search(rf"[\"']{re.escape(s)}[\"']", new_tests):
+                found.append(s)  # one plain word ("incomplete") elsewhere in the repo says nothing about using it here
+                continue
             before = subprocess.run(["git", "-C", repo, "grep", "-F", "-l", "-e", core, base],
                                     capture_output=True, text=True).stdout.splitlines()
             if any(not TEST_FILE.search(line.split(":", 1)[-1]) for line in before):
