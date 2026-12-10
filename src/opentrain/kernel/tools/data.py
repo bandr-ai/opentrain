@@ -370,7 +370,8 @@ def dataset_eval(ctx: ToolContext, name: str, model: str, limit: int | None = No
     if split not in ("heldout", "train"):
         raise ToolError("split is heldout or train")
     if ids and split != "train":
-        raise ToolError("ids pick training rows (split=train); held-out rows are not yours to pick")
+        raise ToolError("ids pick training rows, so they need split=train; held-out rows stay sealed and are "
+                        "scored as a whole set")
     meta = _err(_ds(ctx).meta)(name)
     _model_ok(ctx, model)
     state, directory, judge = ctx.project.state, ctx.project.directory, _engine_model(ctx)
@@ -997,7 +998,8 @@ def dataset_promote(ctx: ToolContext, version: str, baseline: str | None = None)
     except RegistryError as exc:
         raise ToolError(str(exc)) from None
     if not v.dataset:
-        raise ToolError(f"{version} was not trained on a dataset; use version_propose")
+        raise ToolError(f"{version} was not trained on a dataset, so this gate does not apply; a coding "
+                        "version ships with version_propose")
     d = gate_and_promote(ctx.project.state, v, baseline, allow_regressions=_tf(ctx).allow_regressions)
     if d is None:
         raise ToolError("nothing is live to compare with: name a baseline model you evaluated on the same dataset "
@@ -1097,7 +1099,7 @@ def tools() -> list[Tool]:
           "baseline. dataset_train applies it; read it before proposing a training run.",
           S({"name": {"type": "string"}, "method": {"type": "string", "enum": ["prompt", "sft", "rejection", "opd", "rl"]},
              "epochs": {"type": "integer"}, "lora_rank": {"type": "integer"}, "learning_rate": {"type": "number"},
-             "settings": {"type": "object", "description": "the same overrides you will pass to dataset_train, "
+             "settings": {"type": "object", "description": "the same overrides you will pass to `run dataset`, "
                           "so the price matches the run"}},
             ["name"]), dataset_recipe),
         T("datasets", "Every dataset: rows (training, held out, labelled), how answers are graded, latest scores per "

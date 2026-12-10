@@ -131,7 +131,7 @@ function GoalStage({ board }: { board: BoardT }) {
           <div className="muted">No goal written down yet. One sentence is enough: what should the model do better, and for whom?</div>
           <div className="row">
             <button className="btn primary" onClick={() => { setText(""); setEditing(true); }}>write it</button>
-            <Ask text="Write my goal into the Trainfile from what we've discussed, in my words. One sentence.">let the agent write it from our conversation</Ask>
+            <Ask text="Record my goal for this chat from what we've discussed, in my words. One sentence.">let the agent write it from our conversation</Ask>
           </div>
         </div>
       )}
@@ -446,7 +446,7 @@ function ShipStage({ board }: { board: BoardT }) {
   const candidates = board.versions.filter((v) => !v.live);
   return (
     <>
-      <Head title="Ship">What answers when you call your model. A version goes live only through the gate.</Head>
+      <Head title="Ship">What answers when you call your model. A version goes live only if it scores better than the live one (or the baseline) on held-out rows.</Head>
       <div className="facts">
         <div><span>live</span><b className="mono">{live || "nothing yet"}</b><i>{live ? `trained on ${board.live.dataset || "coding tasks"}` : "train and prove a version first"}</i></div>
         <div style={{ gridColumn: "span 3" }}><span>use it</span><b className="mono sys">opentrain model serve</b><i>an OpenAI-compatible endpoint on this machine; or <span className="mono">opentrain model connect</span> for a coding agent</i></div>
@@ -459,8 +459,8 @@ function ShipStage({ board }: { board: BoardT }) {
               <tr key={v.version}>
                 <td className="mono"><b>{v.version}</b></td>
                 <td className="small faint">{v.base_model}</td>
-                <td className="small">{v.decision || "not gated"}</td>
-                <td className="num"><button className="btn sm primary" onClick={() => setPromote(v)}>run the gate</button></td>
+                <td className="small">{v.decision || "not checked yet"}</td>
+                <td className="num"><button className="btn sm primary" onClick={() => setPromote(v)}>check and ship</button></td>
               </tr>
             ))}
           </tbody></table>

@@ -37,7 +37,7 @@ export function ChatRuns({ sid }: { sid: string }) {
         <p className="faint small">Every job this chat started: what it ran on, its settings, how long it took and what it cost.</p>
       </header>
       <RecipeCard title="This run's training recipe" part={recipes?.training}
-        empty="Not chosen yet. The agent writes it when it picks how this run trains; what job_start actually launched shows beside it." />
+        empty="Not chosen yet. The agent writes it when it picks how this run trains; what the training job actually used shows beside it." />
       <TabPages sid={sid} tab="runs" />
       {!data && <p className="faint"><span className="spinner" /> loading…</p>}
       {data && runs.length === 0 && <div className="quiet"><Monkey size={56} mood="sleeping" /><p>No jobs yet. Once the plan is approved, each step shows up here as it runs.</p></div>}

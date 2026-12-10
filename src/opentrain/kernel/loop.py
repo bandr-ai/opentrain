@@ -754,7 +754,7 @@ class Runner:
             tool = self.project.services["tools"].get(name)
             perms = self.project.services.get("permissions")
             if perms is not None and perms.hidden(agent, name):
-                raise ToolError(f"the {agent.name} agent may not use {name}")
+                raise ToolError(f"the {agent.name} agent cannot use {name}; use one of the tools in your list")
             title = tool.title(args) if tool.title else None
             if title:
                 self.store.update("part", part["id"], {"tool": {"title": title}})

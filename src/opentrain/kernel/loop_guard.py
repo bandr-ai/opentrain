@@ -68,13 +68,13 @@ class LoopGuard:
     def refusal(self, name: str, args: dict[str, Any]) -> str | None:
         """Why this call must not run, or None. Refused calls are not recorded."""
         if self.stop:
-            return ("Not run: this turn is going round in circles and has been stopped. Say what you were "
+            return ("Not run: this turn was stopped because it kept repeating the same calls. Say what you were "
                     "trying to do and what blocked it.")
         n = self.failures.get(_key(name, args), 0)
         if n >= FAILS_ALLOWED:
             self.refused += 1
             if self.refused > FAILS_ALLOWED:  # it keeps asking for calls it was told will not run
-                self._halt("it kept repeating a call that had already failed with the same arguments")
+                self._halt("the agent kept retrying a call that had already failed with the same arguments")
             return (f"Not run: this exact {name} call already failed {n} times with these arguments, and the same "
                     "input fails the same way. Read the last error, then change the arguments, use another tool, "
                     "or say what is blocking you.")
@@ -88,12 +88,12 @@ class LoopGuard:
         self.calls.append((key, name))
         self.outcomes.append(hashlib.sha256(f"{key}{output}".encode()).hexdigest()[:16])
         if len(self.outcomes) >= REPEATS_TO_STOP and len(set(self.outcomes[-REPEATS_TO_STOP:])) == 1:
-            self._halt("the same tool call returned the same result several times in a row")
+            self._halt("the agent made the same tool call and got the same result several times in a row")
             return None
         if _watching(name, args, output):
             self.watches += 1
             if self.watches >= WATCHES_TO_STOP:
-                self._halt("it kept checking on a running job; it is woken when the job ends")
+                self._halt("the agent kept checking a running job instead of waiting to be woken when it ends")
                 return None
             if self.watches == WATCHES_TO_REMIND:
                 return WATCH_NOTE
@@ -105,7 +105,7 @@ class LoopGuard:
             names = ", ".join(n for _, n in self.calls[-k:])
             return CYCLE_NOTE.format(n=k, names=names)
         if len(self.calls) - self.reminded_at >= k:  # went round once more after the reminder
-            self._halt("it kept repeating the same few calls in the same order after being told to change course")
+            self._halt("the agent repeated the same few calls in the same order after a reminder to change course")
         return None
 
     def _halt(self, reason: str) -> None:

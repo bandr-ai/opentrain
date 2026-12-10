@@ -221,6 +221,13 @@ says so here.
   size, and for the best Hugging Face ones a sample row and its format match (prompt+answer, prompt only,
   preference). The prompt and the `data/find` skill say a search is worth it when a goal's data is thin, not
   only when there is none.
+### Plain messages
+- About 100 messages the agent or the person reads were rewritten to say what happened and what to do next:
+  refusals, reminders, job notes, tool and argument descriptions, skills, slash commands, CLI and API errors
+  and app copy. Gone: incident history, internal names the reader cannot call (`/connect`, `job_start`,
+  `data_build`), shouted rules and a scolding prompt heading. Wording only; no behaviour changes.
+- A test scans the prompt, skills, slash commands, tool and verb descriptions, message constants and raised
+  messages for incident dates, bench and PR references, doubled words, scolding and shouting.
 
 ### The held-out seal holds
 - A command or python grader scoring held-out rows runs in a tighter sandbox (macOS `sandbox-exec`, Linux
