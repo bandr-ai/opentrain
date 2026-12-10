@@ -116,5 +116,6 @@ def run(host: str = "127.0.0.1", port: int = service.DEFAULT_PORT, *, password: 
         raise
     finally:
         log.info("server process exiting")
+        trace_capture.stop(wait=10)  # before interpreter shutdown: unsent uploads stay queued, no RuntimeError
         lock.release()
     return 0

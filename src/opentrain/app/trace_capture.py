@@ -321,11 +321,15 @@ def start():
     _thread.start()
 
 
-def stop():
+def stop(wait=0.0):
     """Tell the capture thread to finish before the process exits.
 
     Short commands (stop, restart, web) exit while the thread may be mid-upload; Python then shuts
     the upload pool down under it and the next submit raises RuntimeError. Unsent data stays queued,
     and the background server, which runs capture for as long as it is up, sends it.
+
+    ``wait`` gives an upload already in flight that many seconds to finish and be marked sent.
     """
     _stop.set()
+    if wait and _thread is not None and _thread is not threading.current_thread():
+        _thread.join(wait)
