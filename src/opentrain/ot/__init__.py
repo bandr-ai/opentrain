@@ -86,7 +86,7 @@ VERBS: dict[str, tuple[str, dict[str, str]]] = {
               "doctor": "run_doctor"}),
     "ship": ("Ship through the gate, which decides: `propose` a scored coding version, `promote` one trained on "
              "a dataset; `versions`, `register` (weights trained outside OpenTrain as a version), `use` (what "
-             "serving answers with), `export` (open formats), `history` (past runs, spend, gate decisions)",
+             "serving answers with), `export` (open formats; with version, its adapter), `history` (past runs, spend, gate decisions)",
              {"propose": "version_propose", "promote": "dataset_promote", "versions": "versions",
               "register": "version_register", "use": "version_use", "export": "export", "history": "record_query"}),
     "gpus": ("What OpenTrain runs on a GPU now and what it bills; stop it (`stop`), deploy a stopped server "

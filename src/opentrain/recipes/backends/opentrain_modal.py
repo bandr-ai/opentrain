@@ -271,14 +271,11 @@ if MODE == "train":
                     from transformers import AutoTokenizer
 
                     sys.path.insert(0, "/root")
-                    from gpu_train import too_long_note, trace_tokens
+                    from gpu_train import windowed
 
                     tok = AutoTokenizer.from_pretrained(spec["base_model"])
-                    too_long: list = []
-                    data = Dataset.from_list([ex for r in rows for ex in trace_tokens(tok, r, spec["max_tokens"],
-                                                                                        too_long)])
-                    if too_long:
-                        events.put({"event": "log", "note": too_long_note(too_long, spec["max_tokens"])})
+                    data = Dataset.from_list(windowed(tok, rows, spec["max_tokens"],
+                                                      lambda note: events.put({"event": "log", "note": note})))
                 trainer = SFTTrainer(model=spec["base_model"], args=config, train_dataset=data, peft_config=lora,
                                      callbacks=[Report(), saves])
                 resume = checkpoints.latest(_saves_of(extra["resume_from"])) if extra.get("resume_from") else None

@@ -69,6 +69,17 @@ def _no_modal_containers(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def _offline_model_hub(monkeypatch):
+    """Tests never ask the Hugging Face Hub about a model: it is unreachable unless a test fakes it."""
+    from opentrain.recipes import models
+
+    def offline(url, timeout=15):
+        raise OSError("offline in tests")
+
+    monkeypatch.setattr(models, "_fetch", offline)
+
+
+@pytest.fixture(autouse=True)
 def _docker_daemon(monkeypatch):
     """Tests never ask the real Docker daemon whether it runs: Docker counts as running whenever the test's
     ``shutil.which`` finds it (tests of the real check import ``docker_problem`` before this patch)."""

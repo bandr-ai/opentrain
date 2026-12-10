@@ -198,8 +198,10 @@ def test_unsupported_backend_refuses_session_before_launch(tmp_path):
     data.write_text(json.dumps({'meta': {'kind': 'session'}, 'messages': [
         {'role': 'user', 'content': 'hi'}, {'role': 'assistant', 'content': 'hello'}]}) + '\n')
     spec = TrainSpec(base_model='Qwen/Qwen3-8B', data=data)
-    with pytest.raises(ValueError, match='would learn every turn'):
+    with pytest.raises(ValueError, match='cannot train whole sessions'):
         check('local', spec)
+    for backend in ('modal', 'runpod'):  # OpenTrain's own loop windows sessions and honours masks
+        check(backend, spec)
 
 
 def test_modal_and_runpod_take_masked_sessions(tmp_path):
