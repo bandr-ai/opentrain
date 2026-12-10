@@ -13,6 +13,7 @@ and the agent is woken when it ends. ``attach_pid`` follows something already ru
 
 from __future__ import annotations
 
+import json
 import os
 import re
 import signal
@@ -24,10 +25,12 @@ from glob import glob
 from pathlib import Path
 from typing import Any
 
+from opentrain.kernel.failures import SAFE_ENV, SAFE_ENV_CODE, where
 from opentrain.kernel.jobs import JobCancelled, JobContext
 from opentrain.kernel.tool import ToolContext, ToolError, ToolResult
 
 TAIL = 15  # log lines handed to the agent when the job ends
+REMOTE_POLL = 60.0  # seconds between looks at what a detached launch left running on the provider
 
 
 def _alive(pid: int, group: bool) -> bool:
@@ -163,18 +166,55 @@ def read_cost(command: str, cwd: Path) -> float | None:
     return v if v >= 0 else None
 
 
-def _budget(ctx: ToolContext, cost_usd: float | None, what: str) -> tuple[Any, str | None]:
+def ceiling_for(estimate: float, left: float) -> float:
+    """Where a metered job is stopped: its estimate with headroom (half again, at least $0.50 more), so a run
+    that costs a little more than guessed is not killed near the end, but never past what the budget has left."""
+    return round(max(estimate, min(max(estimate * 1.5, estimate + 0.5), left)), 4)
+
+
+def _budget(ctx: ToolContext, cost_usd: float | None, what: str, metered: bool) -> tuple[Any, str | None, float]:
+    """Reserve what the job may spend: its ceiling when a meter can stop it there, else its estimate."""
     if not cost_usd or cost_usd <= 0:
-        return None, None
+        return None, None, 0.0
     from opentrain.kernel.budget import BudgetExceeded, Ledger
     from opentrain.kernel.tools.train import _server
 
     srv = _server(ctx)
     ledger = Ledger(ctx.project.state, srv.tf.budget)
+    ceiling = ceiling_for(float(cost_usd), ledger.remaining(srv.run.run_id)) if metered else float(cost_usd)
     try:
-        return ledger, ledger.reserve(float(cost_usd), what, srv.run.run_id)
+        return ledger, ledger.reserve(ceiling, what, srv.run.run_id), ceiling
     except BudgetExceeded as exc:
         raise ToolError(str(exc)) from None
+
+
+_MODAL_APP = re.compile(r"\b(ap-[A-Za-z0-9]{6,})\b|/deployed/([\w.-]+)")
+
+
+def remote_state(command: str | None, lines: list[str], cwd: Path) -> tuple[str, str] | None:
+    """What a detached launch left on the provider: ``(app, state)`` as the provider reports it ("stopped",
+    "deployed", "ephemeral (detached)"...), or None when it cannot be told. Modal only, from the app id or
+    deployed name the launch printed, through ``modal app list --json``."""
+    if not (paid_launch(command) or "").startswith("modal"):
+        return None
+    found = [m for line in lines for m in _MODAL_APP.findall(line)]
+    if not found:
+        return None
+    app_id, name = found[-1]
+    from opentrain.kernel.sandbox import wrap
+
+    try:
+        r = subprocess.run(wrap(["modal", "app", "list", "--json"]), cwd=str(cwd), capture_output=True, text=True,
+                           timeout=60)
+        rows = json.loads(r.stdout) if r.returncode == 0 else []
+    except (OSError, subprocess.SubprocessError, ValueError):
+        return None
+    mine = [x for x in rows if isinstance(x, dict) and (x.get("App ID") == app_id if app_id
+                                                        else x.get("Description") == name)]
+    if not mine:
+        return None
+    live = [x for x in mine if "stop" not in str(x.get("State", "")).lower()]
+    return (app_id or name, str((live or mine)[0].get("State") or "").lower())
 
 
 def job_command(ctx: ToolContext, title: str, command: str | None = None, workdir: str | None = None,
@@ -183,6 +223,7 @@ def job_command(ctx: ToolContext, title: str, command: str | None = None, workdi
                 attach_pid: int | None = None, log_path: str | None = None, cancel_command: str | None = None,
                 cost_command: str | None = None, kind: str = "command",
                 timeout_minutes: float | None = None) -> ToolResult:
+    from opentrain.kernel.jobs import fingerprint
     from opentrain.kernel.tools.general import resolve
     from opentrain.kernel.tools.paths import guard
     from opentrain.kernel.tools.train import _jobs, _plan_link, _plan_step, _started
@@ -213,7 +254,7 @@ def job_command(ctx: ToolContext, title: str, command: str | None = None, workdi
     _Progress(None, cwd, progress_regex, None, None)  # a bad regex fails here, before any money is reserved
     paid = bool((cost_usd or 0) > 0 or (usd_per_hour or 0) > 0)
     step = _plan_step(ctx, "command") if paid else None
-    ledger, rid = _budget(ctx, cost_usd, title)
+    ledger, rid, ceiling = _budget(ctx, cost_usd, title, metered=bool(usd_per_hour or cost_command))
     source = cost_source or ("estimate" if paid else None)
 
     def work(job: JobContext) -> Any:
@@ -221,10 +262,14 @@ def job_command(ctx: ToolContext, title: str, command: str | None = None, workdi
         job.note(command=command, workdir=str(cwd), pid=attach_pid, log_path=str(log_file) if log_file else None,
                  usd_per_hour=usd_per_hour, provider=source if source not in (None, "estimate") else None,
                  estimate_usd=cost_usd, reservation=rid, began=time.time(), cancel_command=cancel_command,
-                 cost_command=cost_command,
+                 cost_command=cost_command, ceiling_usd=ceiling if (usd_per_hour or cost_command) else None,
                  deadline=time.time() + timeout_minutes * 60 if timeout_minutes else None)  # a restart keeps it
         billed: list[float] = []  # the latest real cost cost_command reported
-        checked = [0.0]
+        checked, near = [0.0], [False]
+        from opentrain.serve.gpus import ModalWatch
+
+        # Modal apps the command starts, whatever their name: listed in `gpus`, billed to this job
+        watch = ModalWatch(job.job_id, str(ctx.project.state), usd_per_hour, job.log).start() if command else None
 
         def _bill(final: bool = False) -> None:
             if not cost_command or (not final and time.time() - checked[0] < 60):
@@ -237,6 +282,7 @@ def job_command(ctx: ToolContext, title: str, command: str | None = None, workdi
         # the meter shows a time-based estimate; with cost_command the biller's own figure is shown instead
         stop_meter = job.meter(usd_per_hour / 3600) if usd_per_hour and not cost_command else (lambda: None)
         t0, code, pos = time.time(), None, 0
+        remote: tuple[str, str] | None = None
 
         def _cancel(pid: int, group: bool) -> None:
             try:
@@ -245,23 +291,39 @@ def job_command(ctx: ToolContext, title: str, command: str | None = None, workdi
                 _stop(pid, group)
 
         def _ceiling() -> None:
-            """An hourly job stops at its reserved ceiling: the budget never runs past what was reserved."""
+            """A metered job stops at its reserved ceiling (the budget never runs past what was reserved), with a
+            warning to the agent at 80% of it; any job stops at its timeout. Either is a failure that says so."""
             _bill()
+            if watch is not None:
+                watch.check()
             so_far = billed[0] if billed else (usd_per_hour * (time.time() - t0) / 3600 if usd_per_hour else 0.0)
-            if cost_usd and so_far >= cost_usd and (billed or usd_per_hour):
-                job.log(f"reached its ceiling of ${cost_usd:.2f}; stopping")
-                job.cancel_event.set()
+            if ceiling and (billed or usd_per_hour) and not job.cancel_event.is_set():
+                if so_far >= ceiling:
+                    shown = so_far if billed else ceiling  # the meter counts up to the ceiling, no further
+                    job.stop(f"stopped at its cost ceiling (${shown:.2f} of ${ceiling:.2f}; the estimate was "
+                             f"${cost_usd:.2f}) {where(job.jobs.get(job.job_id))}. Raise cost_usd and run it again, "
+                             "or resume it from its last save.")
+                elif so_far >= 0.8 * ceiling and not near[0]:
+                    near[0] = True
+                    job.warn("near_ceiling", f"it has spent ${so_far:.2f} of its ${ceiling:.2f} cost ceiling "
+                             f"(estimate ${cost_usd:.2f}) {where(job.jobs.get(job.job_id))}, and is stopped at the "
+                             "ceiling. If it will not finish in time, stop it now and rerun with a higher cost_usd, "
+                             "rather than pay for a run that is cut off")
             if timeout_minutes and time.time() - t0 >= timeout_minutes * 60 and not job.cancel_event.is_set():
-                job.log(f"reached its timeout of {timeout_minutes:g} min; stopping")
-                job.cancel_event.set()
+                job.stop(f"stopped at its timeout ({timeout_minutes:g} min) {where(job.jobs.get(job.job_id))}. "
+                         "Raise timeout_minutes and run it again, or resume it from its last save.")
         try:
             if command:
                 from opentrain.kernel.sandbox import wrap
 
-                # pipefail: `train.py | tee log` or `| tail` must not turn a crash into exit 0
-                proc = subprocess.Popen(wrap(["bash", "-lc", "set -o pipefail\n" + command]), cwd=str(cwd), stdout=subprocess.PIPE,
-                                        stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, start_new_session=True,
-                                        env={**os.environ, "OPENTRAIN_AGENT": ctx.agent.name, "OPENTRAIN_JOB": job.job_id})
+                # pipefail: `train.py | tee log` or `| tail` must not turn a crash into exit 0, also inside a
+                # script it runs (`bash run.sh`): SHELLOPTS carries the option to every bash started under it.
+                # SAFE_ENV turns off known crashes (FlashInfer's sampler, hub kernels) unless the user set them.
+                proc = subprocess.Popen(wrap(["bash", "-lc", "set -o pipefail; export SHELLOPTS\n" + command]),
+                                        cwd=str(cwd), stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                                        stdin=subprocess.DEVNULL, start_new_session=True,
+                                        env={**SAFE_ENV, **os.environ, "OPENTRAIN_AGENT": ctx.agent.name,
+                                             "OPENTRAIN_JOB": job.job_id})
                 job.note(pid=proc.pid)
 
                 def pump() -> None:
@@ -287,13 +349,24 @@ def job_command(ctx: ToolContext, title: str, command: str | None = None, workdi
                 code = proc.returncode
                 if not code and leaves_remote(command):
                     # `modal deploy` and the like return at once while what they started bills on: the job
-                    # stands for it until the timeout, the ceiling or a cancel, then cancel_command stops it
-                    job.log("the command finished; what it started keeps running until the timeout, the "
-                            "ceiling or a cancel, then cancel_command stops it")
+                    # stands for it until it stops on the provider, the timeout, the ceiling or a cancel (then
+                    # cancel_command stops it). Only the first ends it well, and only when it can be seen.
+                    job.log("the command finished; what it started keeps running until it stops on the provider, "
+                            "the timeout, the ceiling or a cancel (then cancel_command stops it)")
+                    looked = time.time()
                     while not job.cancel_event.is_set():
                         _ceiling()
+                        if time.time() - looked >= REMOTE_POLL:
+                            looked = time.time()
+                            st = remote_state(command, _jobs(ctx).logs(job.job_id, 200), cwd)
+                            if st and "stop" in st[1]:
+                                remote = st
+                                job.log(f"{st[0]} is {st[1]} on the provider")
+                                break
                         time.sleep(1)
-                    cancel_remote(cancel_command, cwd, job.log)
+                    if job.cancel_event.is_set():
+                        cancel_remote(cancel_command, cwd, job.log)
+                        raise JobCancelled()
             else:
                 assert attach_pid is not None
                 try:
@@ -316,10 +389,14 @@ def job_command(ctx: ToolContext, title: str, command: str | None = None, workdi
         finally:
             stop_meter()
             _bill(final=True)
+            if watch is not None:
+                watch.finish()
+                if watch.claimed:
+                    job.note(modal_apps=watch.claimed)  # the billing reconcile replaces the estimate with their bill
             if billed:  # what the biller says, not the estimate
                 spent = round(billed[0], 4)
             else:
-                spent = (round(min(usd_per_hour * (time.time() - t0) / 3600, cost_usd or float("inf")), 4)
+                spent = (round(min(usd_per_hour * (time.time() - t0) / 3600, ceiling or float("inf")), 4)
                          if usd_per_hour else (cost_usd or 0.0))
             if spent:
                 job.cost(spent, (cost_source or "billed") if billed else (source or "estimate"))
@@ -333,22 +410,55 @@ def job_command(ctx: ToolContext, title: str, command: str | None = None, workdi
         if crash:  # exit 0 is not success when the log ends in a crash (a script that swallows its own error)
             raise RuntimeError(f"exit code {code or 0}, but the log ends in a crash: {crash}. Last log lines:\n"
                                + "\n".join(_jobs(ctx).logs(job.job_id, TAIL)))
-        return {"exit": code, "seconds": round(time.time() - t0, 1), "cost_usd": spent or None}
+        return {"exit": code, "seconds": round(time.time() - t0, 1), "cost_usd": spent or None,
+                **({"remote": {"app": remote[0], "state": remote[1]}} if remote else {})}
 
     def summary(r: Any) -> str:
         tail = _jobs(ctx).logs(job["id"], TAIL)
-        return (f"Exit code {r.get('exit')}" if r.get("exit") is not None else "The process ended") + \
-            f" after {r['seconds']:.0f}s. Last log lines:\n" + "\n".join(tail)
+        if rem := r.get("remote"):
+            head = (f"The launch exited 0 and {rem['app']} then stopped on the provider on its own "
+                    f"({r['seconds']:.0f}s in all). Whether that work succeeded was not seen here: read its own "
+                    f"output (`modal app logs {rem['app']}`, or the files it wrote) before relying on it")
+        else:
+            head = (f"Exit code {r.get('exit')}" if r.get("exit") is not None else "The process ended") + \
+                f" after {r['seconds']:.0f}s"
+        return head + ". Last log lines:\n" + "\n".join(tail)
 
     try:
-        job = _jobs(ctx).start_local(ctx.session_id, kind or "command", title[:120], work, summarize=summary)
+        job = _jobs(ctx).start_local(ctx.session_id, kind or "command", title[:120], work, summarize=summary,
+                                     fingerprint=fingerprint(command or f"pid {attach_pid}", cwd))
     except Exception:
         if ledger is not None and rid:
             ledger.release(rid)
         raise
     if step:
         _plan_link(ctx, step, job)
-    return _started(job, title[:80])
+    started = _started(job, title[:80])
+    if ceiling > (cost_usd or 0):
+        started.output += (f" It is stopped at its cost ceiling, ${ceiling:.2f} (your ${cost_usd:.2f} estimate with "
+                           "headroom), and you are warned at 80% of it.")
+    if missing := unsafe_image(command, cwd):
+        started.output += " " + missing
+    return started
+
+
+def unsafe_image(command: str | None, cwd: Path) -> str | None:
+    """A Modal app whose image runs vLLM or transformers without SAFE_ENV: what to add. The command's own
+    environment does not reach a Modal container, so known crashes there must be turned off in the image."""
+    if not (paid_launch(command) or "").startswith("modal"):
+        return None
+    m = re.search(r"modal\s+(?:run|deploy|serve)\s+(?:-\S+\s+)*([^\s:]+\.py)", command or "")
+    try:
+        src = (cwd / m.group(1)).read_text(errors="replace") if m else ""
+    except OSError:
+        return None
+    if "Image" not in src or not re.search(r"vllm|transformers|trl|unsloth", src, re.IGNORECASE):
+        return None
+    if all(k in src for k in SAFE_ENV):
+        return None
+    return (f"Note: {m.group(1)} builds a Modal image for vLLM or transformers without OpenTrain's known-crash "
+            f"settings, and this job's environment does not reach the container. Add `{SAFE_ENV_CODE}` to the "
+            "image (FlashInfer's sampler and hub kernels crashed runs on Modal GPUs before).")
 
 
 _REDIRECT = re.compile(r">>?\s*([^\s;&|]+)")
@@ -397,7 +507,8 @@ def resume(jobs: Any, j: dict[str, Any]) -> bool:
         alive = _alive(pid, group)
     except ProcessLookupError:
         group, alive = False, False
-    per_hour, ceiling, deadline = j.get("usd_per_hour"), j.get("estimate_usd"), j.get("deadline")
+    per_hour, deadline = j.get("usd_per_hour"), j.get("deadline")
+    ceiling = j.get("ceiling_usd") or j.get("estimate_usd")
     t0 = float(j.get("began") or time.time())
     workdir = Path(j.get("workdir") or ".")
     # what the command started on a provider bills on after its process ended: keep standing for it
@@ -421,13 +532,15 @@ def resume(jobs: Any, j: dict[str, Any]) -> bool:
         stop_meter = job.meter(per_hour / 3600) if per_hour else (lambda: None)
         try:
             while _alive(pid, group) or holding:
-                if per_hour and ceiling and per_hour * (time.time() - t0) / 3600 >= ceiling:
-                    job.log(f"reached its ceiling of ${ceiling:.2f}; stopping")
-                    job.cancel_event.set()
+                so_far = per_hour * (time.time() - t0) / 3600 if per_hour else 0.0
+                if per_hour and ceiling and so_far >= ceiling and not job.cancel_event.is_set():
+                    job.stop(f"stopped at its cost ceiling (${ceiling:.2f} of ${ceiling:.2f}) "
+                             f"{where(j)}. Raise cost_usd and run it again, or resume it from its "
+                             "last save.")
                 if deadline and time.time() >= float(deadline) and not job.cancel_event.is_set():
                     # also when it passed while the server was down: the first look stops it
-                    job.log("reached its timeout; stopping")
-                    job.cancel_event.set()
+                    job.stop(f"stopped at its timeout {where(j)}. Raise timeout_minutes and run "
+                             "it again, or resume it from its last save.")
                 if job.cancel_event.is_set():
                     try:
                         cancel_remote(j.get("cancel_command"), workdir, job.log)

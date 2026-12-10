@@ -21,7 +21,7 @@ import sys
 import uuid
 from typing import TYPE_CHECKING, Any
 
-from opentrain.kernel import llm
+from opentrain.kernel import agent_cap, llm
 from opentrain.kernel.context import system_prompt
 from opentrain.kernel.turn_state import turn_state
 
@@ -29,6 +29,10 @@ if TYPE_CHECKING:
     from opentrain.kernel.loop import Runner, Turn
 
 SERVER_NAME = "opentrain"
+STOPS = {"error_max_turns": "Stopped: this turn reached the agent's limit of {steps} model calls in one turn.",
+         "error_max_budget_usd": "Stopped: this turn reached what the chat's cap on the agent's own model had left "
+                                 "(agent_usd_cap in opentrain.jsonc, or OPENTRAIN_AGENT_USD_CAP)."}
+"""Claude Code's result subtypes for the limits OpenTrain passes it, said for the person."""
 INIT_NOTE = ("Your tools are served by OpenTrain over MCP (names start with mcp__opentrain__). Use them for "
              "everything: there is no other shell or file access.")
 
@@ -90,6 +94,12 @@ class ClaudeCodeProvider:
             argv += ["--allowedTools", allowed]
         if self.model not in ("default", ""):
             argv += ["--model", self.model]
+        # one turn of the CLI is bounded like one of ours: at most the agent's step limit of model calls, and,
+        # billed to an API key, no more than the chat's cap on its own model has left
+        argv += ["--max-turns", str(agent.steps)]
+        limit = agent_cap.cap(runner.project)
+        if limit is not None and meta.get("billing") == "api":
+            argv += ["--max-budget-usd", f"{max(0.01, limit - agent_cap.spent(runner.project, sid)):.2f}"]
         if claude_session:
             argv += ["--resume", claude_session]
         else:
@@ -142,7 +152,8 @@ class ClaudeCodeProvider:
                     window = max((int((m or {}).get("contextWindow") or 0) for m in
                                   (ev.get("modelUsage") or {}).values()), default=0) or window
                     if ev.get("is_error") or ev.get("subtype") not in (None, "success"):
-                        finish, error = "error", ev.get("result") or ev.get("subtype")
+                        finish, error = "error", STOPS.get(ev.get("subtype"), "").format(steps=agent.steps) or \
+                            ev.get("result") or ev.get("subtype")
             await proc.wait()
             if proc.returncode not in (0, None) and finish != "error":
                 err = (await proc.stderr.read()).decode(errors="replace")[-2000:] if proc.stderr else ""

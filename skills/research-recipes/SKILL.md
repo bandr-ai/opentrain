@@ -37,7 +37,7 @@ research subagent, which works in its own context and returns the table.
   rejection sampling, rank 32, lr 1e-4, 2 epochs". Settings the source gave come from it; settings it did
   not give are OpenTrain's defaults, said as such.
 - Its `then` rules come from the row: what the source measured is what you look for ("pass rate up
-  outside noise: keep; flat: try R2; worse: stop and run_doctor").
+  outside noise: keep; flat: try R2; worse: stop and run eval doctor").
 - `cook set` the idea and how you will know it worked.
 - When the evidence is thin, the plan says so in its `goal`, and the first run is the cheapest that tests it.
 

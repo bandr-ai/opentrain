@@ -1,4 +1,4 @@
-"""The live state line rides on the turn's first user message, and a plan carries its goal and the decision
+"""The live state line is stored on the message that starts a turn, and a plan carries its goal and the decision
 rule of each step."""
 
 from __future__ import annotations
@@ -7,23 +7,20 @@ import pytest
 
 from opentrain.kernel.plan import PlanError, set_plan, show
 from opentrain.kernel.project import Project
-from opentrain.kernel.turn_state import MARK, turn_state, user_turns, with_turn_state
+from opentrain.kernel.turn_state import MARK, pin, turn_state
 
 
-def _user(text):
-    return {"role": "user", "content": [{"type": "text", "text": text}]}
-
-
-def test_state_line_is_added_to_a_copy_and_stays_on_the_turns_message():
-    history = [_user("first"), {"role": "assistant", "content": [{"type": "text", "text": "ok"}]}, _user("go")]
-    at = user_turns(history)
-    out = with_turn_state(history, "[Now: x]", at)
-    assert out[-1]["content"][-1]["text"] == "[Now: x]" and history[-1]["content"] == [{"type": "text", "text": "go"}]
-    steered = [*history, _user("also this")]  # the person writes mid-turn: the line does not move
-    out = with_turn_state(steered, "[Now: x]", at)
-    assert out[2]["content"][-1]["text"] == "[Now: x]" and out[3] == _user("also this")
-    assert with_turn_state(history[:1], "[Now: x]", 5)[0]["content"][-1]["text"] == "[Now: x]"  # compacted
-    assert with_turn_state(history, "", at) is history
+def test_state_line_is_stored_once_on_the_message_that_starts_the_turn(tmp_path):
+    p = Project(tmp_path)
+    sid = p.store.create("session", {"title": "t"})["id"]
+    first = p.store.create("message", {"session_id": sid, "role": "user"})
+    pin(p, sid, "[Now: 1]")
+    pin(p, sid, "[Now: 2]")  # a turn that started without a new message keeps the line it was given
+    assert p.store.get("message", first["id"])["state"] == "[Now: 1]"
+    second = p.store.create("message", {"session_id": sid, "role": "synthetic"})
+    pin(p, sid, "[Now: 3]")
+    assert p.store.get("message", first["id"])["state"] == "[Now: 1]"  # never rewritten: the cache holds
+    assert p.store.get("message", second["id"])["state"] == "[Now: 3]"
 
 
 def test_state_line_reads_the_project(tmp_path):
