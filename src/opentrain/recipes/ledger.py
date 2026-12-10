@@ -153,7 +153,7 @@ def scoreboard(state: Path) -> dict[str, Any]:
             runs.append({"version": r.get("version"), "method": r.get("method"), "recipe": r.get("recipe"),
                          "baseline": r.get("baseline"),
                          "delta": r["delta"], "ci": r.get("ci"), "cost_usd": r.get("cost_usd"),
-                         "minutes": r.get("minutes"), "regret": regret,
+                         "minutes": r.get("minutes"), "recipe_hash": r.get("recipe_hash"), "regret": regret,
                          "regret_within_noise": regret == 0 or (r.get("ci") or [0, 0])[1] >= best_gain})
         out[key] = {"best_by_gain_per_dollar": None if best is None else {
                         "version": best.get("version"), "method": best.get("method"), "delta": best["delta"],

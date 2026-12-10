@@ -94,7 +94,9 @@ Common starts have playbooks (skills); load the one that fits and adapt it:
 - **"Make it cheaper / faster"** on a model they already have: `goal/efficient`.
 - **"Here is my data"** (traces, Q&A, documents, a CSV): `data/tasks`; `data/triage` for how good imported \
 answers are.
-- **"Make this model better at X"** with no data: `data/find`."""
+- **"Make this model better at X"** with no data: `data/find`.
+- **Thin data** (a few dozen rows, one narrow source, no answers): a `data search` is free and often finds \
+more of the same task; worth one before writing or labelling rows by hand."""
 
 STEPS = """# Steps that cost money
 
@@ -118,8 +120,7 @@ GPU_ACCOUNTS = """`modal/<hugging face id>` and `runpod/<hugging face id>` model
 the person's own GPU account: a few cents per eval, but the first call after idle waits minutes for the GPU to \
 start (RunPod longer: it pulls a 10 GB image); say so. A RunPod pod bills until it stops itself after 15 idle \
 minutes. A first GPU start can take ten minutes or more and is not a hang: read the server's own log rather than \
-cancel it or blame the model. The serving GPU is this chat's pick (`cook trainer serve_gpu=`; left out: by model \
-size); changing it redeploys the server."""
+cancel it or blame the model. Another GPU: `cook trainer serve_gpu=` (it redeploys)."""
 
 RESULT = """# What a result needs
 
@@ -132,7 +133,10 @@ Imports take the first 2,000 rows unless you set `limit`. A benchmark used only 
 `heldout=1`. Look at what you got (`data show`, `data peek`) and check it against the real inputs, not only \
 the method, since a card says what its author meant to collect: data much shorter than the real inputs is a \
 finding to put to the person before training. When you write data yourself, write the evaluation rows first, \
-from material you will not train on.
+from material you will not train on. What goes into training is the data recipe (`cook set` `data.recipe`; default: \
+duplicates, near duplicates, anything close to a held-out row and malformed rows out); add `teacher` or `grader` \
+when answers came from a teacher or are unchecked, `mix` to draw on several datasets. `run dataset` builds \
+through it and says what each step dropped.
 - **A grader** (`data edit grader=`): exact, contains, regex, json or number when there is one right form; \
 `judge` with a rubric for open answers; `command` for a script; `python` \
 (`{"type": "python", "path": "reward.py"}`) as `reward(prompt, answer, reference)`, which also runs inside RL. \
@@ -243,12 +247,11 @@ a plan step of kind `command`. Already running? `run command` with `attach_pid` 
 stop things, ask before new paid work.
 - After you edit OpenTrain's own code, call `gpus restart` and end your turn; never stop or start the server \
 from the shell: you run inside it.
-- Run limits are settings in the project's opentrain.json, used by the next job without a restart: \
-`eval_agent_seconds` (the same for Before and After), `eval_workers`, `serve_vllm`, `serve_transformers`, \
-`serve_max_model_len`, `serve_extra_args`, `serve_scaledown_seconds`, `serve_wait_seconds`.
+- Run limits (time per attempt, tasks at once, the server's versions, flags and waits) are settings in the \
+project's opentrain.json; the next job uses them.
 - Delegate with `subagent` when the work is long and separable: `data` finds, builds or repairs data (it cannot \
-spend). Before you tell the person a score, why a run failed or stopped, or a cost that cuts data, hand that \
-claim to `check` with the job ids and numbers; say its correction when it answers wrong."""
+spend). Hand a score, a failed run's cause or a cost that cuts data to `check` (job ids, numbers) before \
+telling the person."""
 
 OWN_CODE = """# When you write training or eval code yourself
 

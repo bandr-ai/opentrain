@@ -3,10 +3,16 @@
     {"filters": ["dedup", "decontaminate", "drop_tool_loops", "max_turns:60", "max_chars:150000"],
      "mix": {"attempts": 0.5, "traces": 0.4, "public": 0.1}, "seed": 0}
 
-Examples arrive labelled by source (``attempts``: verified passes on training tasks; ``traces``: the person's
-own sessions; ``public``: public trajectories). Filters run in order; the mix then samples each source to
-its weight (never above what a source has). The manifest records counts after every step and a hash of
-the recipe, so two runs can be compared by what their data actually was, and one change at a time.
+Two kinds share this one design. Coding examples arrive labelled by source (``attempts``: verified passes on
+training tasks; ``traces``: the person's own sessions; ``public``: public trajectories). A dataset's rows
+(``kind="dataset"``) arrive labelled by dataset name, so the mix weighs datasets:
+
+    {"filters": ["dedup", "near_dedup:0.9", "decontaminate", "format", "teacher"], "mix": {"qa": 0.7, "faq": 0.3}}
+
+Filters run in order; the mix then samples each source to its weight (never above what a source has). The
+manifest records counts after every step (with a few of the dropped training ids) and a hash of the recipe,
+so two runs can be compared by what their data actually was, and one change at a time. Held-out rows only
+ever appear as counts.
 """
 
 from __future__ import annotations
@@ -14,12 +20,18 @@ from __future__ import annotations
 import hashlib
 import json
 import random
+import re
+import zlib
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Any
 
 DEFAULT_FILTERS = ["dedup", "decontaminate", "drop_tool_loops", "max_turns:80", "in_repo", "edits_only", "ended_well"]
 SOURCES = ("attempts", "traces", "public")
+DATASET_FILTERS = ["dedup", "near_dedup:0.9", "decontaminate", "format"]
+"""A dataset's default recipe: exact and near duplicates out, nothing close to a held-out row, well-formed rows."""
+CODING_ONLY = {"drop_tool_loops", "edits_only"}
+DATASET_ONLY = {"format", "min_chars", "grader", "teacher", "rejection"}
 
 
 @dataclass
@@ -32,13 +44,16 @@ class DataRecipe:
     (default 0.5) and ``top`` (keep only the best N). Examples the person chose in the Data tab always come in."""
 
     @classmethod
-    def parse(cls, d: dict[str, Any] | None) -> DataRecipe:
+    def parse(cls, d: dict[str, Any] | None, kind: str = "coding") -> DataRecipe:
+        """A recipe from its declared form. ``kind`` is ``coding`` (sources attempts, traces, public) or
+        ``dataset`` (sources are dataset names; the dataset filters and presets)."""
         d = d or {}
+        presets = DATASET_PRESETS if kind == "dataset" else PRESETS
         if d.get("preset") is not None:  # a proven recipe by name; any other key given changes that part of it
             name = str(d["preset"])
-            if name not in PRESETS:
-                raise ValueError(f"unknown data recipe {name!r}; proven ones: {', '.join(PRESETS)}")
-            d = {**PRESETS[name]["recipe"], **{k: v for k, v in d.items() if k != "preset"}}
+            if name not in presets:
+                raise ValueError(f"unknown data recipe {name!r}; proven ones: {', '.join(presets)}")
+            d = {**presets[name]["recipe"], **{k: v for k, v in d.items() if k != "preset"}}
         tr = d.get("traces") or {}
         if not isinstance(tr, dict) or set(tr) - {"min_score", "top", "max_chat_fraction"}:
             raise ValueError("traces takes {min_score: 0..1, top: N, max_chat_fraction: 0..1}")
@@ -57,25 +72,35 @@ class DataRecipe:
             if not 0 <= cap <= 1:
                 raise ValueError("traces.max_chat_fraction is between 0 and 1")
             traces["max_chat_fraction"] = cap
-        filters = d.get("filters", list(DEFAULT_FILTERS))
+        filters = d.get("filters", list(DATASET_FILTERS if kind == "dataset" else DEFAULT_FILTERS))
+        if not isinstance(filters, list):
+            raise ValueError("filters is a list, e.g. [\"dedup\", \"decontaminate\"]")
+        other = CODING_ONLY if kind == "dataset" else DATASET_ONLY
+        known = [f for f in FILTERS if f not in other]
         for f in filters:
             name = str(f).split(":", 1)[0]
-            if name not in FILTERS:
-                raise ValueError(f"unknown filter {name!r}; known: {', '.join(FILTERS)}")
+            if name not in known:
+                raise ValueError(f"unknown filter {name!r} for {kind} data; known: {', '.join(known)}")
         mix = d.get("mix")
         if mix is not None:
-            bad = [k for k in mix if k not in SOURCES]
+            if not isinstance(mix, dict):
+                raise ValueError("mix maps each source to a weight, e.g. {\"qa\": 0.7, \"faq\": 0.3}")
+            bad = [k for k in mix if k not in SOURCES] if kind != "dataset" else []
+            what = "dataset names" if kind == "dataset" else ", ".join(SOURCES)
             if bad or any(float(v) < 0 for v in mix.values()) or not any(float(v) > 0 for v in mix.values()):
-                raise ValueError(f"mix weights are non-negative, for {', '.join(SOURCES)}, and not all zero")
+                raise ValueError(f"mix weights are non-negative, for {what}, and not all zero")
             mix = {k: float(v) for k, v in mix.items()}
         return cls(filters=[str(f) for f in filters], mix=mix, seed=int(d.get("seed", 0)), traces=traces)
 
-    def hash(self) -> str:
-        body = {"filters": self.filters, "mix": self.mix, "seed": self.seed}
+    def to_dict(self) -> dict[str, Any]:
+        """The recipe as declared and hashed."""
+        body: dict[str, Any] = {"filters": self.filters, "mix": self.mix, "seed": self.seed}
         if self.traces:  # only when set, so recipes written before this field keep their hash
             body["traces"] = self.traces
-        body = json.dumps(body, sort_keys=True)
-        return hashlib.sha256(body.encode()).hexdigest()[:12]
+        return body
+
+    def hash(self) -> str:
+        return hashlib.sha256(json.dumps(self.to_dict(), sort_keys=True).encode()).hexdigest()[:12]
 
 
 PRESETS: dict[str, dict[str, Any]] = {
@@ -107,12 +132,38 @@ PRESETS: dict[str, dict[str, Any]] = {
 }
 """Proven data recipes, each built only from the filters, sources and mix above, with where it is proven."""
 
+DATASET_PRESETS: dict[str, dict[str, Any]] = {
+    "clean": {
+        "name": "Cleaned",
+        "what": "Exact and near duplicates out, any row close to a held-out row out, malformed rows out.",
+        "proven": "Deduplication and decontamination are standard practice (Lee et al., 2022).",
+        "recipe": {"filters": list(DATASET_FILTERS)},
+    },
+    "graded": {
+        "name": "Only answers the grader passes",
+        "what": "Cleaned, then only rows whose answer passes the dataset's grader.",
+        "proven": "Filtering training answers by a verifier: RFT (Yuan et al., 2023).",
+        "recipe": {"filters": [*DATASET_FILTERS, "grader"]},
+    },
+    "teacher_checked": {
+        "name": "Teacher labels the grader passes",
+        "what": "Cleaned, then teacher-written answers kept only where the grader passes them.",
+        "proven": "Distillation with verified teacher outputs: STaR (Zelikman et al., 2022).",
+        "recipe": {"filters": [*DATASET_FILTERS, "teacher"]},
+    },
+}
+"""Proven recipes for a dataset's rows (``kind="dataset"``); ``clean`` is what training uses by default."""
+
 
 def preset_of(recipe_hash: str | None) -> str | None:
     """Which preset a built training set followed, by the recipe hash its manifest recorded."""
     if not recipe_hash:
         return None
-    return next((k for k, p in PRESETS.items() if DataRecipe.parse(p["recipe"]).hash() == recipe_hash), None)
+    for kind, presets in (("coding", PRESETS), ("dataset", DATASET_PRESETS)):
+        for k, p in presets.items():
+            if DataRecipe.parse(p["recipe"], kind).hash() == recipe_hash:
+                return k
+    return None
 
 
 # ---------------------------------------------------------------- filters: (rows, arg, ctx) -> (kept, why)
@@ -150,10 +201,91 @@ def dedup(rows: list[Row], arg: str | None, ctx: dict[str, Any]) -> tuple[list[R
     return out, "exact duplicates"
 
 
+def _prompt(ex: dict[str, Any]) -> str:
+    """Every user turn's text: what a near duplicate is judged on."""
+    return "\n".join(_user({"messages": [m]}) for m in ex.get("messages") or [] if m.get("role") == "user")
+
+
+def _shingles(text: str, n: int = 3) -> set[int]:
+    """The text's word 3-grams, hashed (crc32: stable from run to run, unlike ``hash``)."""
+    w = re.findall(r"\w+", text.lower())
+    grams = [" ".join(w[i:i + n]) for i in range(len(w) - n + 1)] or ([" ".join(w)] if w else [])
+    return {zlib.crc32(g.encode()) for g in grams}
+
+
+def near_dedup(rows: list[Row], arg: str | None, ctx: dict[str, Any]) -> tuple[list[Row], str]:
+    """A row whose prompt shares at least ``arg`` (default 0.9) of its word 3-grams with an earlier kept row's
+    (Jaccard). Candidates are rows that share one of their four smallest hashes (a bottom-k MinHash sketch),
+    then the exact Jaccard decides: no pair is compared that has no chance."""
+    threshold = float(arg or 0.9)
+    if not 0 < threshold <= 1:
+        raise ValueError("near_dedup takes a Jaccard threshold between 0 and 1, e.g. near_dedup:0.9")
+    kept: list[Row] = []
+    sets: list[set[int]] = []
+    by_key: dict[int, list[int]] = {}
+    for src, ex in rows:
+        sh = _shingles(_prompt(ex))
+        keys = sorted(sh)[:4]
+        cands = {i for k in keys for i in by_key.get(k, [])}
+        if sh and any(len(sh & sets[i]) / len(sh | sets[i]) >= threshold for i in cands):
+            continue
+        for k in keys:
+            by_key.setdefault(k, []).append(len(kept))
+        sets.append(sh)
+        kept.append((src, ex))
+    return kept, f"prompt {threshold:g}+ similar to an earlier row's"
+
+
+def _decontaminate_rows(rows: list[Row], heldout: list[tuple[str, str]]) -> list[Row]:
+    """The held-out check the training file must pass (``evals.datasets.contamination``), row by row: a
+    held-out prompt or reference whose 13-grams are covered 50% or more by training rows takes every row that
+    shares one of them out; a short held-out prompt takes out rows whose prompt equals it, normalized."""
+    from opentrain.data.datasets import norm_text, prompt_text
+    from opentrain.kernel.integrity import OVERLAP, boilerplate, ngrams
+
+    lines = [json.dumps({"messages": ex.get("messages") or []}, ensure_ascii=False) for _, ex in rows]
+    # an instruction most prompts share is not a leak; learned from prompts only, so a copied answer, however
+    # often it repeats, is never mistaken for one, and it is ignored only in held-out prompts
+    template = boilerplate([*(prompt_text(ex) for _, ex in rows), *(p for p, _ in heldout)])
+    held: list[tuple[set, str]] = []
+    for prompt, ref in heldout:
+        for label, text in (("prompt", prompt), ("reference", ref or "")):
+            full = ngrams(text)
+            g = full - template if label == "prompt" else full
+            if len(g) >= 3:
+                held.append((g, ""))
+            elif label == "prompt" and len(full) < 3 and norm_text(text):
+                held.append((set(), norm_text(text)))
+    index: dict[tuple, list[int]] = {}
+    for i, (g, _) in enumerate(held):
+        for x in g:
+            index.setdefault(x, []).append(i)
+    short = {t: i for i, (_, t) in enumerate(held) if t}
+    touched: dict[int, dict[tuple, list[int]]] = {}  # held-out text -> its grams found in training -> rows
+    equal: set[int] = set()
+    for n, (_, ex) in enumerate(rows):
+        for x in ngrams(lines[n]):
+            for i in index.get(x, ()):
+                touched.setdefault(i, {}).setdefault(x, []).append(n)
+        msgs = ex.get("messages") or []
+        texts = {norm_text(prompt_text({"messages": msgs}))} | {norm_text(_user({"messages": [m]})) for m in msgs
+                                                                  if m.get("role") == "user"}
+        if any(t in short for t in texts):
+            equal.add(n)
+    drop = set(equal)
+    for i, grams in touched.items():
+        if len(grams) / len(held[i][0]) >= OVERLAP:
+            drop.update(n for ns in grams.values() for n in ns)
+    return [r for n, r in enumerate(rows) if n not in drop]
+
+
 def decontaminate(rows: list[Row], arg: str | None, ctx: dict[str, Any]) -> tuple[list[Row], str]:
-    """No example whose request repeats a sealed task's instruction (6-word overlap), whatever its source."""
+    """No example whose request repeats a sealed task's instruction (6-word overlap), whatever its source. For
+    a dataset's rows: none that overlaps a held-out row (the 13-gram check), reported as a count only."""
     from opentrain.recipes.research import leaks
 
+    if "heldout" in ctx:
+        return _decontaminate_rows(rows, ctx["heldout"]), "overlaps a held-out row (13-gram check)"
     sealed = ctx.get("sealed_texts") or []
     if not sealed:
         return rows, "repeats a sealed task"
@@ -263,14 +395,123 @@ def ended_well(rows: list[Row], arg: str | None, ctx: dict[str, Any]) -> tuple[l
     return keep, "did not end well (pushed back, stopped, or tests failing)"
 
 
+# ---------------------------------------------------------------- filters for a dataset's rows
+
+
+def _answer(ex: dict[str, Any]) -> str | None:
+    msgs = ex.get("messages") or []
+    return msgs[-1].get("content") if msgs and msgs[-1].get("role") == "assistant" else None
+
+
+def fmt(rows: list[Row], arg: str | None, ctx: dict[str, Any]) -> tuple[list[Row], str]:
+    """Rows a trainer can learn from: turns in order (system first, then user and assistant taking turns),
+    no empty turn, and an answer that is not the prompt repeated. A row with no answer yet is left alone."""
+    def ok(ex: dict[str, Any]) -> bool:
+        msgs = [m for m in ex.get("messages") or [] if m.get("role") != "system"]
+        if not msgs or msgs[0].get("role") != "user" or any(m.get("role") == "system" for m in
+                                                               (ex.get("messages") or [])[1:]):
+            return False
+        if any(a.get("role") == b.get("role") for a, b in zip(msgs, msgs[1:])):
+            return False
+        if any(not str(m.get("content") or "").strip() for m in msgs):
+            return False
+        ans = _answer(ex)
+        return ans is None or " ".join(ans.split()) != " ".join(_prompt(ex).split())
+    return [(s, ex) for s, ex in rows if ok(ex)], "turns out of order, an empty turn, or the prompt as its answer"
+
+
+def min_chars(rows: list[Row], arg: str | None, ctx: dict[str, Any]) -> tuple[list[Row], str]:
+    n = int(arg or 1)
+    return [(s, ex) for s, ex in rows if _answer(ex) is None or len(_answer(ex).strip()) >= n], \
+        f"an answer shorter than {n} characters"
+
+
+def _grade_all(items: list[tuple[dict[str, Any], str, str | None]], ctx: dict[str, Any]) -> list[bool | None]:
+    """The dataset's grader on (row, answer, reference) triples, side by side; None where it could not grade."""
+    from concurrent.futures import ThreadPoolExecutor
+
+    grade = ctx.get("grade")
+    if grade is None:
+        raise ValueError("this step grades answers and needs the dataset's grader; it runs when a dataset's "
+                         "training set is built")
+    with ThreadPoolExecutor(max_workers=max(1, int(ctx.get("workers") or 6))) as pool:
+        return list(pool.map(lambda t: grade(*t), items))
+
+
+def grader(rows: list[Row], arg: str | None, ctx: dict[str, Any]) -> tuple[list[Row], str]:
+    """Rows whose current answer passes the dataset's grader (against the original reference when a teacher
+    replaced it). Rows with no answer, and rows the grader could not grade, stay."""
+    todo = [(i, ex) for i, (_, ex) in enumerate(rows) if _answer(ex) is not None]
+    verdicts = _grade_all([(ex, _answer(ex), ex.get("original_reference", _answer(ex))) for _, ex in todo], ctx)
+    fail = {i for (i, _), v in zip(todo, verdicts) if v is False}
+    unsure = sum(v is None for v in verdicts)
+    return [r for i, r in enumerate(rows) if i not in fail], \
+        "the answer fails the grader" + (f" ({unsure} could not be graded and stayed)" if unsure else "")
+
+
+def _by_teacher(ex: dict[str, Any]) -> bool:
+    return bool(ex.get("labels")) and (ex["labels"][-1] or {}).get("how") == "teacher"
+
+
+def teacher(rows: list[Row], arg: str | None, ctx: dict[str, Any]) -> tuple[list[Row], str]:
+    """Rows a teacher labelled stay only when the grader passes the teacher's answer (against the reference the
+    row had before, if any). Rows nobody relabelled are untouched."""
+    todo = [(i, ex) for i, (_, ex) in enumerate(rows) if _by_teacher(ex) and _answer(ex) is not None]
+    verdicts = _grade_all([(ex, _answer(ex), ex.get("original_reference")) for _, ex in todo], ctx)
+    fail = {i for (i, _), v in zip(todo, verdicts) if v is not True}  # an unchecked teacher answer is not kept
+    return [r for i, r in enumerate(rows) if i not in fail], "a teacher's answer the grader does not pass"
+
+
+def rejection(rows: list[Row], arg: str | None, ctx: dict[str, Any]) -> tuple[list[Row], str]:
+    """Rejection sampling as a data step: ``rejection:<eval id>,<eval id>`` names training-row evals (each a
+    sample of a model's answers, graded). A sampled row becomes one row per distinct passing answer; a row
+    sampled with no passing answer goes; a row never sampled keeps its reference. A sample graded against an
+    older reference or grader is graded again where ``ctx["regrade"]`` names its source, else not used."""
+    ids = [x.strip() for x in (arg or "").split(",") if x.strip()]
+    if not ids:
+        raise ValueError("rejection names the samples to use: rejection:<eval id> (dataset_eval split=train "
+                         "answers), several separated by commas")
+    samples = ctx["samples"](ids) if ctx.get("samples") else {}
+    by_id = {(src, ex.get("id")): ex for src, ex in rows}
+    stale = [(k, s) for k, got in samples.items() if k in by_id for s in got if s.get("current") is False]
+    again = [(k, s) for k, s in stale if k[0] in (ctx.get("regrade") or ())]
+    verdicts = _grade_all([(by_id[k], s.get("answer") or "", _answer(by_id[k])) for k, s in again], ctx) \
+        if again else []
+    for (_, s), v in zip(again, verdicts):
+        s["passed"], s["current"] = v, True
+    unused = sum(s.get("current") is False for _, s in stale)
+    samples = {k: [s for s in got if s.get("current") is not False] for k, got in samples.items()}
+    out: list[Row] = []
+    for src, ex in rows:
+        got = samples.get((src, ex.get("id"))) or None  # every sample stale: as if never sampled
+        if got is None:
+            out.append((src, ex))
+            continue
+        msgs = ex.get("messages") or []
+        prompt = msgs[:-1] if msgs and msgs[-1].get("role") == "assistant" else list(msgs)
+        seen: set[str] = set()
+        for s in got:
+            text = (s.get("answer") or "").strip()
+            if s.get("passed") is True and text and text not in seen:
+                seen.add(text)
+                out.append((src, {"id": f"{ex.get('id')}~{len(seen)}", "messages": [
+                    *prompt, {"role": "assistant", "content": text}], "sampled": {"by": s.get("by"),
+                                                                                  "eval": s.get("eval")}}))
+    return out, "sampled, and no sampled answer passed" + (
+        f" ({unused} sampled answers not used: graded against an older reference or grader)" if unused else "")
+
+
 FILTERS: dict[str, Callable[..., tuple[list[Row], str]]] = {
-    "dedup": dedup, "decontaminate": decontaminate, "drop_tool_loops": drop_tool_loops, "max_turns": max_turns,
-    "max_chars": max_chars, "in_repo": in_repo, "edits_only": edits_only, "ended_well": ended_well,
+    "dedup": dedup, "near_dedup": near_dedup, "decontaminate": decontaminate, "drop_tool_loops": drop_tool_loops,
+    "max_turns": max_turns, "max_chars": max_chars, "edits_only": edits_only, "format": fmt, "min_chars": min_chars,
+    "grader": grader, "teacher": teacher, "rejection": rejection, "in_repo": in_repo, "ended_well": ended_well,
 }
 
 
 def apply(recipe: DataRecipe, rows: list[Row], ctx: dict[str, Any] | None = None) -> tuple[list[Row], dict[str, Any]]:
-    """Run the recipe; return the rows kept and a report: counts in, after each step, out, per source."""
+    """Run the recipe; return the rows kept and a report: counts in, after each step, out, per source, and
+    for each step a few of the rows it dropped (training ids: the rows in are only ever training rows).
+    ``ctx["require"]`` is a last check before the mix, ``(step, keep, why)``: a dataset row with no answer."""
     ctx = ctx or {}
 
     def count(rs: list[Row]) -> dict[str, int]:
@@ -279,12 +520,34 @@ def apply(recipe: DataRecipe, rows: list[Row], ctx: dict[str, Any] | None = None
             out[s] = out.get(s, 0) + 1
         return {k: v for k, v in out.items() if v}
 
+    def rid(src: str, ex: dict[str, Any]) -> str | None:
+        i = ex.get("id") or (ex.get("meta") or {}).get("task_id") or (ex.get("meta") or {}).get("id")
+        if i is None:
+            return None
+        return str(i) if src in (ctx.get("name"), *SOURCES) else f"{src}/{i}"
+
+    def step(name: str, before: list[Row], after: list[Row], why: str) -> dict[str, Any]:
+        left = {id(ex) for _, ex in after}
+        gone = [r for r in before if id(r[1]) not in left]
+        new = len(after) - (len(before) - len(gone))
+        out = {"step": name, "dropped": len(gone), "why": why, "kept": count(after)}
+        ids = [x for x in (rid(*r) for r in gone[:5]) if x]
+        if ids:
+            out["examples"] = ids
+        if new:
+            out["added"] = new
+        return out
+
     steps = [{"step": "in", "kept": count(rows)}]
     for f in recipe.filters:
         name, _, arg = f.partition(":")
-        before = len(rows)
+        before = rows
         rows, why = FILTERS[name](rows, arg or None, ctx)
-        steps.append({"step": f, "dropped": before - len(rows), "why": why, "kept": count(rows)})
+        steps.append(step(f, before, rows, why))
+    if ctx.get("require"):
+        name, keep, why = ctx["require"]
+        before, rows = rows, [r for r in rows if keep(r[1])]
+        steps.append(step(name, before, rows, why))
     if recipe.mix:
         rng = random.Random(recipe.seed)
         have = count(rows)
@@ -299,12 +562,9 @@ def apply(recipe: DataRecipe, rows: list[Row], ctx: dict[str, Any] | None = None
             if s in recipe.mix and recipe.mix[s] == 0:
                 take = 0
             out += rng.sample(items, take)
-        before = len(rows)
-        rows = out
-        steps.append({"step": "mix", "dropped": before - len(rows), "why": f"weights {recipe.mix}", "kept": count(rows)})
-    return rows, {"recipe": {"filters": recipe.filters, "mix": recipe.mix, "seed": recipe.seed,
-                             **({"traces": recipe.traces} if recipe.traces else {})},
-                  "recipe_hash": recipe.hash(), "steps": steps, "out": count(rows)}
+        before, rows = rows, out
+        steps.append(step("mix", before, rows, f"weights {recipe.mix}"))
+    return rows, {"recipe": recipe.to_dict(), "recipe_hash": recipe.hash(), "steps": steps, "out": count(rows)}
 
 
 def sealed_texts(state: Any) -> list[str]:

@@ -34,6 +34,16 @@ def get(project: Any, sid: str) -> dict[str, Any]:
     return {"data": r.get("data") or {}, "training": r.get("training") or {}, "history": r.get("history") or []}
 
 
+def declared_data(project: Any, sid: str | None) -> dict[str, Any] | None:
+    """The data recipe's steps this run declared (``recipe_set`` ``data.recipe``), or None."""
+    if not sid:
+        return None
+    try:
+        return get(project, sid)["data"].get("recipe") or None
+    except Exception:  # noqa: BLE001 - no chat behind this call: nothing was declared
+        return None
+
+
 def _save(project: Any, sid: str, part: str, change: dict[str, Any], by: str) -> dict[str, Any]:
     if part not in PARTS:
         raise ValueError(f"a recipe part is data or training, not {part!r}")
