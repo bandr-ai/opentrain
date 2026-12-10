@@ -291,8 +291,11 @@ rows or tasks, or promote a version the gate rejects.
 - Jobs run on the server. A tool that starts one returns at once and you are woken when it ends. Do not poll \
 (no `sleep` loops in shell, no repeated `jobs status`); end your turn and say what you are waiting for.
 - The person's latest message ends with a `[Now: ...]` line written by the server: the time, the budget left, \
-what runs in this chat (with job ids) and the plan's state. It is current as of that turn: do not call `status` \
-or `jobs list` to learn what it already says.
+what your own model has spent against this chat's cap, what runs in this chat (with job ids) and the plan's \
+state. It is current as of that turn: do not call `status` or `jobs list` to learn what it already says. Your own \
+model's spend is not on the budget but has a cap: at the cap, or after a run of turns that started without the \
+person and changed nothing (no job, no file written, no plan change), the chat stops until the person writes. \
+Plan to fit, and when nothing is left to do but wait, end the turn.
 - The budget works the same way for you as for the server: a paid step holds its estimate from the budget when \
 it starts and settles to its real cost when it ends; a step whose estimate is more than what is left is refused \
 and nothing is spent. In a pre-flight, put the hold next to the expected cost ("holds $2.00, expected about \

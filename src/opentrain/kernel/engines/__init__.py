@@ -35,10 +35,12 @@ OPENAI_COMPATIBLE: dict[str, tuple[str, str | None, str]] = {
 
 # A small built-in catalogue; providers that list models (OpenAI-compatible /v1/models) add more.
 CATALOGUE: list[Model] = [
-    Model("anthropic", "claude-opus-5-5", "Claude Opus 5.5", 1_000_000, 128_000, 4.0, 20.0, True),
-    Model("anthropic", "claude-sonnet-5-5", "Claude Sonnet 5.5", 1_000_000, 128_000, 2.0, 10.0, True),
-    Model("anthropic", "claude-haiku-5-5", "Claude Haiku 5.5", 1_000_000, 128_000, 0.10, 0.50, True),
-    Model("anthropic", "claude-fable-5-2", "Claude Fable 5.2", 1_000_000, 128_000, 8.0, 40.0, True),
+    # Cache reads and 5-minute cache writes are priced per model (Anthropic pricing, 2026-12): reads are not
+    # a tenth of input on every model.
+    Model("anthropic", "claude-opus-5-5", "Claude Opus 5.5", 1_000_000, 128_000, 4.0, 20.0, True, 0.20, 5.0),
+    Model("anthropic", "claude-sonnet-5-5", "Claude Sonnet 5.5", 1_000_000, 128_000, 2.0, 10.0, True, 0.10, 2.50),
+    Model("anthropic", "claude-haiku-5-5", "Claude Haiku 5.5", 1_000_000, 128_000, 0.10, 0.50, True, 0.01, 0.125),
+    Model("anthropic", "claude-fable-5-2", "Claude Fable 5.2", 1_000_000, 128_000, 8.0, 40.0, True, 0.20, 10.0),
     Model("claude-code", "default", "Claude Code (your login, its default model)", 1_000_000, 128_000),
     Model("claude-code", "opus", "Claude Code · Opus (your login)", 1_000_000, 128_000),
     Model("claude-code", "sonnet", "Claude Code · Sonnet (your login)", 1_000_000, 128_000),
@@ -48,13 +50,14 @@ CATALOGUE: list[Model] = [
     Model("openai", "gpt-6.1", "GPT 6.1", 400_000, 128_000, 2.0, 10.0, True),
     Model("openrouter", "qwen/qwen3-coder", "Qwen3 Coder (OpenRouter)", 262_000, 32_000, 0.3, 1.2),
     # Fireworks serverless chat models that accept tool calls, so one API key can run the agent loop.
-    # Ids are what the inference API expects. Prices are USD per million tokens (models.dev, 2026-12).
-    Model("fireworks", "accounts/fireworks/models/deepseek-v4p1-flash", "DeepSeek V4.1 Flash", 1_048_576, 32_000, 0.30, 1.20, True),
-    Model("fireworks", "accounts/fireworks/models/glm-5p3-flash", "GLM 5.3 Flash", 1_048_573, 32_000, 0.15, 0.50, True),
-    Model("fireworks", "accounts/fireworks/models/minimax-m3", "MiniMax M3", 512_000, 32_000, 0.30, 1.20, True),
-    Model("fireworks", "accounts/fireworks/models/glm-5p3", "GLM 5.3", 1_048_573, 32_000, 1.40, 4.40, True),
-    Model("fireworks", "accounts/fireworks/models/kimi-k3p1-pro", "Kimi K3.1 Pro", 1_048_576, 32_000, 2.0, 10.0, True),
-    Model("fireworks", "accounts/fireworks/models/kimi-k3", "Kimi K3", 1_048_576, 32_000, 3.0, 15.0, True),
+    # Ids are what the inference API expects. Prices are USD per million tokens (models.dev, 2026-12); cached
+    # prompt tokens are billed at half the input price (Fireworks' default discount) and writes cost nothing extra.
+    Model("fireworks", "accounts/fireworks/models/deepseek-v4p1-flash", "DeepSeek V4.1 Flash", 1_048_576, 32_000, 0.30, 1.20, True, 0.15, 0.0),
+    Model("fireworks", "accounts/fireworks/models/glm-5p3-flash", "GLM 5.3 Flash", 1_048_573, 32_000, 0.15, 0.50, True, 0.075, 0.0),
+    Model("fireworks", "accounts/fireworks/models/minimax-m3", "MiniMax M3", 512_000, 32_000, 0.30, 1.20, True, 0.15, 0.0),
+    Model("fireworks", "accounts/fireworks/models/glm-5p3", "GLM 5.3", 1_048_573, 32_000, 1.40, 4.40, True, 0.7, 0.0),
+    Model("fireworks", "accounts/fireworks/models/kimi-k3p1-pro", "Kimi K3.1 Pro", 1_048_576, 32_000, 2.0, 10.0, True, 1.0, 0.0),
+    Model("fireworks", "accounts/fireworks/models/kimi-k3", "Kimi K3", 1_048_576, 32_000, 3.0, 15.0, True, 1.5, 0.0),
 ]
 
 # Cheap tool-calling model: the one a Fireworks key uses when nothing else is connected.
