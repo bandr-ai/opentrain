@@ -32,11 +32,11 @@ Sessions before a repo's cutoff are training data; commits after it are sealed t
 long mining takes.
 
 ```
-0:00 Ready          status: Tinker key, Docker, a repo with tests
+0:00 Ready          status: a GPU account (proposed, theirs to change), Docker, a repo with tests
 0:01 Sessions       traces scan → import → score                                   (~4 min)
 0:05 Seal           cutoff per repo from commit + session dates                    (seconds)
 0:06 One go-ahead   plan with prices
-0:07 ┬─ Lane A  SFT data from sessions before the cutoff → SFT on Tinker          (~25–30 min)
+0:07 ┬─ Lane A  SFT data from sessions before the cutoff → SFT on their GPU account (~25–30 min)
      ├─ Lane B  sealed tasks: commits after the cutoff, newest first, stop at 30
      │          → base score starts as soon as 15 are proved, the rest join before SFT ends
      └─ Lane P  pool tasks: commits before the cutoff, in the background (for RFT, after the hour)
@@ -102,8 +102,9 @@ Open decision for the person: the `edits_only` filter drops 1,393 of 1,638 skipp
 | `src/opentrain/evals/harbor.py` | At most 8 trials per GPU; pi's context window from the server |
 | `src/opentrain/recipes/scaffolds/pi.json` | One system-prompt line: keep working until the tests pass; do not end a reply without a tool call before the change is made. Same text in training rows and attempts |
 
-**Hack Hour scores on Tinker, not Modal** (`skills/hack-hour`: "Tinker serves and trains it"). The rerun measured Modal.
-Before the workshop: one 5-task smoke on Tinker sampling, to measure seconds per call and the context limit.
+The provider is proposed, not fixed: the Trainfile from `opentrain web --hack` names the GPU account set up on
+the person's machine (Modal or RunPod), and the plan states it with its price before anything runs. The numbers
+above were measured on a Modal L40S.
 
 ### Later: web search in the box (lane D)
 

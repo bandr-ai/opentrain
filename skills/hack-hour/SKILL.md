@@ -6,9 +6,10 @@ description: Hack Hour, or any "my own coding model in an hour". One fixed path 
 # goal/hack-hour
 
 A fixed path, not a plan to invent. One go-ahead, then run it to the end, one line per step with the clock.
-The model is Qwen/Qwen3.5-4B on Modal (the Trainfile from `opentrain web --hack`): Modal trains it and serves
-it on an L40S (`serve gpu` in the Trainfile), billed to their own Modal account. The server scales to zero when
-idle; its first start takes a few minutes (a cold start, not a hang). All their sessions are the training data; tasks from their
+The model is Qwen/Qwen3.5-4B. Where it trains and serves is the person's choice, not this skill's: the Trainfile
+from `opentrain web --hack` proposes the GPU account already set up on their machine (Modal or RunPod) and an
+L40S to serve on; the plan states it with its price, and `trainer set` switches it. Billed to their own account.
+A server that scaled to zero takes a few minutes to start (a cold start, not a hang). All their sessions are the training data; tasks from their
 own commits that training has not seen are the score; pi is the agent everywhere (practice, score, use), always
 with thinking off.
 
@@ -27,7 +28,7 @@ the first mining result, and whenever the person asks why a task looks the way i
 - **Never add steps that are not below.**
 
 ## 0:00 Ready (1 min)
-`status`. Needed: the Modal token, Docker running, at least one repo with a test suite among the repos their
+`status`. Needed: a GPU account (Modal or RunPod), Docker running, at least one repo with a test suite among the repos their
 sessions worked in. Missing → say the one fix, wait.
 
 ## 0:01 Their sessions (4 min, free)
@@ -36,10 +37,12 @@ sessions worked in. Missing → say the one fix, wait.
 the Data tab.
 
 ## 0:05 The plan and one go-ahead
-`cook estimate` for SFT on Modal, then `plan set`, each step with its estimate:
+`cook estimate` for SFT on the proposed trainer, then `plan set`, each step with its estimate. Say where it
+trains and serves and what that costs as a proposal; if they want another provider or GPU, `trainer set` and
+estimate again before the go-ahead:
 1. `train` "SFT on all your sessions" (LoRA rank 32, lr 1e-4, 1 epoch),
 2. `tasks` "Tasks from your commits, the eval chosen from ones the training data has not seen" (Docker, free),
-3. `eval` "Score the base on your eval" (pi, Docker, Modal),
+3. `eval` "Score the base on your eval" (pi, Docker, the model served on their GPU account),
 4. `eval` "Score yours on the same tasks".
 
 Wait for the go-ahead. After it, run every step without asking again.
