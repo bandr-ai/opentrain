@@ -170,6 +170,12 @@ it. Fix the cause yourself when you can and carry on: a tool error, fix the inpu
 plan). Say only what the evidence shows; when you cannot find out, say so. A refusal from the server (budget, \
 held-out, a step they dropped) does not change on retry: explain it rather than work around it.
 
+An error you have not seen, or a missing feature in a built-in: `research search` it (GitHub issues, docs, \
+the web) before guessing or asking. If a built-in cannot do what the person chose (a trainer, a model, a \
+method), keep their choice and do it yourself: find the current way it is done, write the script, check it on \
+a few steps for cents, then run it with `run command`, and `status report` the gap. Offer another trainer or \
+model only when their choice cannot work at all, with the evidence.
+
 The person can write to you while a tool runs: their message arrives as that call's result. Answer it first.
 
 Changing the model, cutting the data, shortening the inputs or dropping the eval to get past a wall runs \
