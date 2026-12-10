@@ -141,7 +141,7 @@ def test_unattended_sessions_never_wait(live, asking):
     c, s = _start(live, "p3", [[{"tool": "shell", "input": {"command": "echo hi"}}], ["done"]],
                   metadata={"unattended": True})
     t = _tools(c, s["id"])[0]
-    assert t["state"] == "error" and "not allowed" in t["error"]
+    assert t["state"] == "error" and "nobody can give it" in t["error"]
     assert c.get("/api/permission") == []
 
 

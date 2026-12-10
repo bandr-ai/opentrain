@@ -102,9 +102,14 @@ def writer():
 
 @pytest.fixture(autouse=True)
 def _gpu_registry(tmp_path_factory, monkeypatch):
-    """Tests never touch the real list of running GPUs, and a test server never asks providers what runs."""
+    """Tests never touch the real list of running GPUs, and a test server never asks providers what runs (a
+    command job lists the Modal workspace's apps; a test that needs a listing fakes it)."""
+    from opentrain.serve import gpus
+
     monkeypatch.setenv("OPENTRAIN_GPUS_FILE", str(tmp_path_factory.mktemp("gpus") / "gpus.json"))
     monkeypatch.setenv("OPENTRAIN_GPU_RECONCILE", "0")
+    monkeypatch.setenv("OPENTRAIN_MODAL_STATE", str(tmp_path_factory.mktemp("modal") / "modal.json"))
+    monkeypatch.setattr(gpus, "_modal_apps", lambda: None)
 
 
 def load_session(path: Path):

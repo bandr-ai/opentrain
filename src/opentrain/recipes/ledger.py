@@ -13,6 +13,8 @@ what the version cost to make (dollars, minutes).
 
 ``scoreboard`` reads it back per dataset: the best recipe by gain per dollar, and each run's regret (the
 best gain minus its gain), with whether that regret is within noise (its interval reaches the best gain).
+A recipe ladder (``run ladder``) also writes a row per rung scored on its dev slice (``split: "dev"``, training
+rows kept out of training): those show how each rung did, and the scoreboard leaves them out.
 ``priors(task_kind, model_size, method)`` reads the machine-wide copy: past results for similar work, which
 ``defaults.recipe`` starts from when they beat its defaults.
 """
@@ -137,6 +139,8 @@ def scoreboard(state: Path) -> dict[str, Any]:
     """Per dataset (or goal): the best recipe by gain per dollar and each run's regret."""
     groups: dict[str, list[dict[str, Any]]] = {}
     for r in rows_of(state):
+        if r.get("split") == "dev":  # a ladder rung's dev-slice score, not a held-out result
+            continue
         groups.setdefault(r.get("dataset") or r.get("goal") or "coding", []).append(r)
     out: dict[str, Any] = {}
     for key, rs in groups.items():

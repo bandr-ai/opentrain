@@ -630,7 +630,37 @@ def _deployments() -> dict[str, Any]:
 def _save_deployments(d: dict[str, Any]) -> None:
     path = _deployments_path()
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(d, indent=1))
+    tmp = path.with_name(f"{path.name}.{os.getpid()}.{threading.get_ident()}.tmp")
+    tmp.write_text(json.dumps(d, indent=1))
+    tmp.replace(path)  # a reader never sees half a file
+
+
+def _state():
+    """Held while the deployments file is read, changed and written (a deploy included), across threads and
+    server processes: two servers adding adapters to one base each read the other's before deploying."""
+    from opentrain.serve.gpus import locked
+
+    return locked(_deployments_path())
+
+
+SHARED_FOR = 6 * 3600
+"""A project that used a server this recently still counts as using it: stopping it stops that project's server."""
+
+
+def used_by(base: str, project: str) -> None:
+    """Record that ``project`` (its state folder) uses the server for ``base``, so a stop can say whose it is."""
+    with _state():
+        d = _deployments()
+        if not (d.get(base) or {}).get("stopped"):  # before its first deploy too: the deploy keeps it
+            d.setdefault(base, {}).setdefault("users", {})[project] = time.time()
+            _save_deployments(d)
+
+
+def users(app: str, since: float | None = None) -> list[str]:
+    """The projects that used the serving app ``app`` in the last ``SHARED_FOR`` seconds."""
+    since = since if since is not None else time.time() - SHARED_FOR
+    entry = next((v for b, v in _deployments().items() if app_name(b) == app), None) or {}
+    return sorted(p for p, t in (entry.get("users") or {}).items() if t >= since)
 
 
 class ServerStopped(ModalError):
@@ -638,12 +668,12 @@ class ServerStopped(ModalError):
     account. Nothing redeploys it on its own: a server someone stopped must not come back billing."""
 
 
-def serving_stopped(app_name: str, how: str) -> str | None:
-    """Record that the serving app ``app_name`` was stopped on purpose, so no job redeploys it unasked.
+def serving_stopped(app: str, how: str) -> str | None:
+    """Record that the serving app ``app`` was stopped on purpose, so no job redeploys it unasked.
     Returns its base model (None when the app is not one OpenTrain deployed here)."""
-    with _lock:
+    with _state():
         d = _deployments()
-        base = next((b for b in d if f"opentrain-serve-{_slug(b)}" == app_name), None)
+        base = next((b for b in d if app_name(b) == app), None)
         if base is None:
             return None
         d[base] = {"stopped": time.time(), "stopped_how": how}
@@ -655,7 +685,7 @@ def serving_stopped(app_name: str, how: str) -> str | None:
 
 def serving_start(base: str) -> Endpoint:
     """Deploy the serving app for ``base`` again after it was stopped (it bills while a container is up)."""
-    with _lock:
+    with _state():
         d = _deployments()
         if d.pop(base, None) is not None:
             _save_deployments(d)
@@ -664,7 +694,7 @@ def serving_start(base: str) -> Endpoint:
 
 
 def _ready_drop(base: str) -> None:
-    for key in [k for k in _ready if f"opentrain-serve-{_slug(base)}" in k[0]]:
+    for key in [k for k in _ready if app_name(base) in k[0]]:
         _ready.pop(key, None)
 
 
@@ -701,7 +731,7 @@ def deploy(base: str, adapters: dict[str, int] | None = None) -> str:
     say("deployed; the server starts on the first request (weights download once per account)")
     import modal
 
-    name = f"opentrain-serve-{_slug(base)}"
+    name = app_name(base)
     try:
         return modal.Function.from_name(name, "serve").get_web_url().rstrip("/")
     except Exception as exc:  # noqa: BLE001 - the SDK raises several types here
@@ -724,7 +754,7 @@ def _live_url(base: str) -> str | None:
     except ImportError:
         return "unknown"
     try:
-        url: str | None = modal.Function.from_name(f"opentrain-serve-{_slug(base)}", "serve").get_web_url().rstrip("/")
+        url: str | None = modal.Function.from_name(app_name(base), "serve").get_web_url().rstrip("/")
     except NotFoundError:
         url = None
     except Exception:  # noqa: BLE001 - a network problem is not proof the app is gone
@@ -734,14 +764,26 @@ def _live_url(base: str) -> str | None:
 
 
 def _slug(base: str) -> str:
-    return re.sub(r"[^a-z0-9]+", "-", base.lower()).strip("-")[:40]
+    """The base model as an app-name part. A long name is cut and ends in a short hash of the whole name, so two
+    models that share their first 40 characters never get the same server."""
+    s = re.sub(r"[^a-z0-9]+", "-", base.lower()).strip("-")
+    if len(s) <= 40:
+        return s
+    import hashlib
+
+    return f"{s[:32].rstrip('-')}-{hashlib.sha256(base.encode()).hexdigest()[:7]}"
+
+
+def app_name(base: str) -> str:
+    """The Modal app that serves ``base``: one per base model in a Modal account and environment."""
+    return f"opentrain-serve-{_slug(base)}"
 
 
 def endpoint(base: str, adapter: str | None = None, rank: int = 32) -> Endpoint:
     """The endpoint answering for ``base`` (``adapter=None``) or for one adapter on it, deploying
     or redeploying its app first when needed."""
     serving_key()
-    with _lock:
+    with _state():
         d = _deployments()
         cur = d.get(base) or {}
         if cur.get("stopped"):
@@ -763,7 +805,8 @@ def endpoint(base: str, adapter: str | None = None, rank: int = 32) -> Endpoint:
         if not cur.get("url") or want != (cur.get("adapters") or {}):
             url = deploy(base, want)
             _live[base] = (time.time(), url)
-            d[base] = {"url": url, "adapters": want, "gpu": serve_gpu(base), "deployed": time.time()}
+            d[base] = {"url": url, "adapters": want, "gpu": serve_gpu(base), "deployed": time.time(),
+                       **({"users": cur["users"]} if cur.get("users") else {})}
             _save_deployments(d)
             cur = d[base]
     from opentrain.kernel.progress import note_server
@@ -808,9 +851,9 @@ def _stop_after_cancel(base: str, say) -> None:
         return
     from opentrain.serve.gpus import modal_stop
 
-    ok, msg = modal_stop(f"opentrain-serve-{_slug(base)}")
+    ok, msg = modal_stop(app_name(base))
     if ok:
-        with _lock:
+        with _state():
             d = _deployments()
             if d.pop(base, None) is not None:
                 _save_deployments(d)
@@ -932,7 +975,7 @@ def wait_ready(ep: Endpoint, timeout: float = 1500) -> None:
     start = time.time()
     t_end = start + timeout
     base = next((b for b, d in _deployments().items() if ep.base_url.startswith(d.get("url") or "\0")), None)
-    log = ServerLog(f"opentrain-serve-{_slug(base)}", say, since=start).start() if base else None
+    log = ServerLog(app_name(base), say, since=start).start() if base else None
     if base:
         with _lock:
             _waiters[base] = _waiters.get(base, 0) + 1
@@ -995,6 +1038,58 @@ def _wait(ep: Endpoint, t_end: float, start: float, say, urllib_request, log: Se
         raise ModalError(f"{ep.base_url}: the server crashed while starting; its last lines:\n{tail}")
     raise ModalError(f"{ep.base_url}: the server's last lines:\n{tail}\n"
                      f"{ep.base_url} did not come up: {last}")
+
+
+# ------------------------------------------------------------------ batched evals
+
+
+def eval_gpus(base: str) -> list[str]:
+    """GPUs for a batched eval: the ones that serve ``base``."""
+    return serve_gpu(base)
+
+
+def eval_estimate(base: str, rows: int, max_tokens: int) -> float:
+    """Dollars a batched eval may cost, to hold from the budget: a cold start and the answers at a rule-of-thumb
+    batched throughput (most answers stop well before ``max_tokens``), on the dearest GPU it may get."""
+    p = max(params_b(base) or 8, 0.5)
+    seconds = 600 + rows * max_tokens * 0.6 / (3000 / max(1.0, p / 2))
+    return round(seconds * rate(eval_gpus(base)), 4)
+
+
+def batch_generate(spec: dict[str, Any], conversations: list[list[dict[str, str]]], *, timeout_s: int):
+    """Run ``opentrain_modal.generate`` in an ephemeral app and yield its events (``batch_gen.run``'s), after
+    an ``app`` event naming the app, so the caller can stop it (``stop_app``) if it stops answering. Leaving
+    the generator stops the app."""
+    if missing_modules("modal"):
+        raise ModalError("missing modal: pip install 'opentrain-cli[modal]'")
+    ok, why = configured()
+    if not ok:
+        raise ModalError(f"Modal is not set up: {why}")
+    from opentrain.serve.gpus import forget, remember
+
+    gpus = eval_gpus(spec["base"])
+    limit = min(24 * 3600, -(-int(timeout_s) // 1800) * 1800)  # whole half hours: the image carries it, keep few
+    mod = load_app(OT_MODAL_MODE="eval", OT_EVAL_GPU=json.dumps(gpus), OT_EVAL_TIMEOUT_S=str(limit))
+    with mod.app.run():
+        app_id = mod.app.app_id
+        remember("modal", "eval", app_id, name="opentrain-eval", usd_per_hour=round(rate(gpus) * 3600, 2))
+        try:
+            yield {"event": "app", "app_id": app_id, "gpus": gpus}
+            yield from mod.generate.remote_gen(spec, conversations)
+        finally:
+            forget(app_id)
+
+
+def volume_file(path: str) -> bytes | None:
+    """A file on the ``opentrain`` volume (``adapters/x/adapter_config.json``), or None when it is not there."""
+    import modal
+
+    try:
+        return b"".join(modal.Volume.from_name("opentrain").read_file(path.lstrip("/")))
+    except Exception as exc:  # noqa: BLE001 - the SDK raises several types for a missing file
+        if "not found" in str(exc).lower() or "no such" in str(exc).lower() or type(exc).__name__ == "NotFoundError":
+            return None
+        raise ModalError(f"could not read {path} on the opentrain volume: {exc}") from None
 
 
 if __name__ == "__main__":

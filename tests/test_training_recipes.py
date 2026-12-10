@@ -87,6 +87,7 @@ def test_dataset_recipe_cuts_rl_steps_to_the_budget_and_shows_why(live, monkeypa
     monkeypatch.setattr(mb.ModalBackend, "available", lambda self: (True, "ready"))
     (live.proj / "Trainfile").write_text("budget       $0.90 a week\ntrainer      modal\nbase model   Qwen/Qwen3-4B\n")
     c = live.client(live.proj)
+    c.post("/api/outside/call", {"name": "trainer_set", "input": {"base_model": "Qwen/Qwen3-4B"}})  # each chat picks its model
     content = "".join(json.dumps({"question": f"{_distinct(i)} {PROMPT}", "answer": f"{_distinct(1000 + i)} {ANSWER}"}) + "\n" for i in range(300))
     c.post("/api/dataset/gsm/upload", {"filename": "gsm.jsonl", "content": content})
     c.patch("/api/dataset/gsm", {"grader": {"type": "number"}})
@@ -120,6 +121,7 @@ def _rl_project(live, monkeypatch, budget: str):
     monkeypatch.setattr(mb.ModalBackend, "available", lambda self: (True, "ready"))
     (live.proj / "Trainfile").write_text(f"budget       {budget} a week\ntrainer      modal\nbase model   Qwen/Qwen3-4B\n")
     c = live.client(live.proj)
+    c.post("/api/outside/call", {"name": "trainer_set", "input": {"base_model": "Qwen/Qwen3-4B"}})  # each chat picks its model
     content = "".join(json.dumps({"question": f"{_distinct(i)} {PROMPT}", "answer": f"{_distinct(1000 + i)} #### 72"})
                       + "\n" for i in range(300))  # nothing shared, so no held-out row overlaps training
     c.post("/api/dataset/gsm/upload", {"filename": "gsm.jsonl", "content": content})
@@ -309,6 +311,7 @@ def test_a_model_is_read_from_the_hub_once_and_cached(monkeypatch):
 def test_trainer_set_refuses_a_model_the_hub_does_not_have(live, monkeypatch):
     _hub(monkeypatch)
     c = live.client(live.proj)
+    c.post("/api/outside/call", {"name": "trainer_set", "input": {"base_model": "Qwen/Qwen3-4B"}})  # each chat picks its model
     r = c.post("/api/outside/call", {"name": "trainer_set", "input": {"trainer": "modal", "base_model": "nobody/x-4B"}})
     assert r["is_error"] and "Hugging Face has no model 'nobody/x-4B'" in r["output"]
     assert not (live.proj / "Trainfile").exists() or "nobody" not in (live.proj / "Trainfile").read_text()
@@ -441,6 +444,7 @@ def test_the_finished_job_message_names_the_weight_export(tmp_path):
 
 def test_untested_frameworks_say_so(live):
     c = live.client(live.proj)
+    c.post("/api/outside/call", {"name": "trainer_set", "input": {"base_model": "Qwen/Qwen3-4B"}})  # each chat picks its model
     r = c.post("/api/outside/call", {"name": "backends", "input": {}})
     rows = json.loads(r["output"])
     modal = next(x for x in rows if x["name"] == "modal")

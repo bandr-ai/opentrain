@@ -36,8 +36,9 @@ VERBS: dict[str, tuple[str, dict[str, str]]] = {
                  {"make": "artifact_make", "list": "artifacts", "show": "artifact_show"}),
     # ---------------------------------------------------------------- the post-training loop
     "status": ("Where this project and chat stand: the Trainfile policy, budget left, what is live, versions, "
-               "running jobs. `init` writes a Trainfile; `goal` records this chat's goal in the person's words",
-               {"show": "status", "init": "init", "goal": "goal_set"}),
+               "running jobs. `init` writes a Trainfile; `goal` records this chat's goal in the person's words; "
+               "`report` records a problem with OpenTrain itself for the people who fix it",
+               {"show": "status", "init": "init", "goal": "goal_set", "report": "problem_report"}),
     "research": ("Recipes and fixes from papers and practice, before spending or after a run falls short. "
                  "`recipes` hands the reading to the research subagent and returns a ranked recipe table; "
                  "`search` searches papers, Hugging Face, GitHub and the web (also for an unknown error); `paper` "
@@ -68,12 +69,13 @@ VERBS: dict[str, tuple[str, dict[str, str]]] = {
              "`backends`, `trainer`: which model trains where",
              {"recipe": "dataset_recipe", "set": "recipe_set", "estimate": "train_estimate",
               "trainer": "trainer_set", "backends": "backends", "students": "students"}),
-    "run": ("Run a recipe step as a job (returns at once; you are woken when it ends). `dataset`: train on a "
-            "dataset with one method; `build` then `train`: the coding training set and its run; `sample`: "
-            "attempts on training tasks; `prompt`: a version that is a model plus a system prompt; `command`: "
-            "your own script or someone's eval harness, tracked like any run",
-            {"dataset": "dataset_train", "build": "data_build", "train": "job_start", "sample": "sample_run",
-             "prompt": "prompt_version", "command": "job_command"}),
+    "run": ("Run a recipe step as a job (returns at once; you are woken when it ends). `ladder`: try a "
+            "dataset's recipes cheapest first (prompt, GEPA, SFT, then RL) and stop at the first good enough; "
+            "`dataset`: train on a dataset with one method; `build` then `train`: the coding training set and its "
+            "run; `sample`: attempts on training tasks; `prompt`: a version that is a model plus a system prompt; "
+            "`command`: your own script or someone's eval harness, tracked like any run",
+            {"ladder": "dataset_ladder", "dataset": "dataset_train", "build": "data_build", "train": "job_start",
+             "sample": "sample_run", "prompt": "prompt_version", "command": "job_command"}),
     "jobs": ("Jobs: list, one job's state, its log (cleaned, the crash and its known fix first), wait, stop",
              {"list": "jobs", "status": "job_status", "logs": "job_logs", "wait": "job_wait", "stop": "job_stop"}),
     "eval": ("Measure. `dataset`: a model or version on a dataset's sealed rows; `version`: the evaluator on "
@@ -83,10 +85,10 @@ VERBS: dict[str, tuple[str, dict[str, str]]] = {
               "compare": "eval_comparison", "try": "model_try", "personal": "personal_eval",
               "doctor": "run_doctor"}),
     "ship": ("Ship through the gate, which decides: `propose` a scored coding version, `promote` one trained on "
-             "a dataset; `versions`, `use` (what serving answers with), `export` (open formats; with version, its adapter), `history` "
-             "(past runs, spend, gate decisions)",
+             "a dataset; `versions`, `register` (weights trained outside OpenTrain as a version), `use` (what "
+             "serving answers with), `export` (open formats; with version, its adapter), `history` (past runs, spend, gate decisions)",
              {"propose": "version_propose", "promote": "dataset_promote", "versions": "versions",
-              "use": "version_use", "export": "export", "history": "record_query"}),
+              "register": "version_register", "use": "version_use", "export": "export", "history": "record_query"}),
     "gpus": ("What OpenTrain runs on a GPU now and what it bills; stop it (`stop`), deploy a stopped server "
              "again (`serve`, with the person's go-ahead), restart this OpenTrain server (`restart`)",
              {"list": "gpus", "stop": "gpu_stop", "serve": "serving_start", "restart": "server_restart"}),
@@ -110,18 +112,37 @@ def _args(t: Tool) -> str:
 
 
 def _merge(inner: dict[str, Tool]) -> dict[str, Any]:
-    """One object schema for every action: ``action`` plus each action's arguments (a name two actions share
-    keeps the first one's shape and description; each action still checks its own arguments)."""
+    """One object schema for every action: ``action`` plus each action's arguments. A name two actions share
+    keeps the first one's shape; when their descriptions differ, it says what it means for each action, * marking
+    the ones that require it (each action still checks its own arguments)."""
     props: dict[str, Any] = {}
-    for t in inner.values():
+    users: dict[str, list[tuple[str, str]]] = {}
+    for action, t in inner.items():
         if "action" in t.schema.get("properties", {}):  # it would replace the verb's own list of actions
             raise ValueError(f"{t.name} takes `action`: rename it, a verb's `action` names the operation")
+        req = set(t.schema.get("required", []))
         for k, v in t.schema.get("properties", {}).items():
+            users.setdefault(k, []).append((action + ("*" if k in req else ""), speak(v.get("description", ""))))
             if k not in props:
-                props[k] = v
+                props[k] = _spoken(v)
             elif props[k].get("type") != v.get("type"):
                 props[k] = {k2: v2 for k2, v2 in props[k].items() if k2 not in ("type", "enum", "items")}
+    for k, used in users.items():
+        if len(used) > 1 and len({d for _, d in used}) > 1:
+            said = [f"{a}: {d}" for a, d in used if d]
+            bare = [a for a, d in used if not d]
+            text = "; ".join(said) + (f"; also {', '.join(bare)}" if bare else "")
+            props[k] = {**props[k], "description": text}
     return props
+
+
+def _spoken(schema: Any) -> Any:
+    """A schema with its descriptions in the verbs the model calls."""
+    if isinstance(schema, dict):
+        return {k: speak(v) if k == "description" and isinstance(v, str) else _spoken(v) for k, v in schema.items()}
+    if isinstance(schema, list):
+        return [_spoken(x) for x in schema]
+    return schema
 
 
 def build_verb(verb: str, about: str, inner: dict[str, Tool]) -> Tool:
@@ -248,5 +269,12 @@ def speak(text: str) -> str:
     "data_card", a JSON field) stays as it is."""
     if not text:
         return text
-    text = _LONG.sub(lambda m: SAY[m.group(1)], text)
+    text = _LONG.sub(_say, text)
     return _TICKED.sub(lambda m: f"`{SAY[m.group(1)]}`", text)
+
+
+def _say(m: re.Match[str]) -> str:
+    """One internal name in verb form, unless it already is one (``tasks repo_env``: the action keeps the name)."""
+    said = SAY[m.group(1)]
+    verb = said.split(" ", 1)[0]
+    return m.group(1) if m.string[:m.start()].endswith(verb + " ") else said

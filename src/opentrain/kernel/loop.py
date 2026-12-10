@@ -13,9 +13,12 @@ A turn is steps until the model stops calling tools:
    durable update); every tool call becomes a tool part, run concurrently, each checked by the
    permission service before it executes.
 4. Record usage and cost on the message and the session (the agent's own model is not on the budget:
-   see kernel/budget.py).
-5. Stop on no tool calls, an error, an interrupt, or the agent's step limit (the last step gets
-   no tools, so the model must answer).
+   see kernel/budget.py; it has a cap of its own, kernel/agent_cap.py).
+5. Stop on no tool calls, an error, an interrupt, the agent's step limit (the last step gets
+   no tools, so the model must answer), or the chat's cap on its own model's spend.
+
+A turn that started without the person and changed nothing counts toward the no-progress limit
+(kernel/agent_cap.py); a run of them makes the chat wait for the person.
 
 Agent providers (Claude Code) run their own loop instead; their tool calls come back through
 ``external_tool_call`` and land in the same message as parts, so clients cannot tell the
@@ -33,11 +36,11 @@ import uuid
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
-from opentrain.kernel import llm
+from opentrain.kernel import agent_cap, llm
 from opentrain.kernel.context import system_prompt
 from opentrain.kernel.loop_guard import LoopGuard
 from opentrain.kernel.tool import ToolContext, ToolError, ToolResult, run
-from opentrain.kernel.turn_state import turn_state, user_turns, with_turn_state
+from opentrain.kernel.turn_state import pin, turn_state
 from opentrain.ot import speak
 
 if TYPE_CHECKING:
@@ -46,6 +49,7 @@ if TYPE_CHECKING:
 log = logging.getLogger("opentrain.runner")
 
 MAX_RETRIES = 4
+SUMMARY_TRIES = 2  # a compaction's summary call is tried again once before the turn fails
 COMPACT_AT = 0.75  # of the model's context window
 COMPACT_TOKENS = 150_000  # and never later than this: a 1M window re-sent whole on every call costs more than it helps
 KEEP_RECENT = 6  # messages kept verbatim after a compaction
@@ -152,13 +156,13 @@ class Runner:
                   "you need. If the steps left are not needed, say so in one line: this reminder is not repeated. "
                   "(Ignore this if you are waiting on the person for an answer.)")
 
-    AUTO_NUDGES = 6  # in autonomous mode: reminders per turn to make the call and carry on
+    AUTO_NUDGES = 6  # in autonomous mode: reminders per chat (not per turn) to make the call and carry on
 
     def _nudge(self, turn: Turn) -> bool:
         """When the agent replied in text only while an approved plan has steps left, nothing runs and nobody
         is waiting on the person: add one reminder to carry on (at most ``PLAN_NUDGES`` a turn). In autonomous
         mode the agent is also pushed on when it ends by asking the person or after a failed job, since nobody
-        will answer (at most ``AUTO_NUDGES`` a turn)."""
+        will answer (at most ``AUTO_NUDGES`` a chat)."""
         sid = turn.session_id
         from opentrain.kernel import autonomy
 
@@ -173,18 +177,51 @@ class Runner:
         return self._remind(turn, self.PLAN_NUDGE)
 
     def _auto_nudge(self, turn: Turn) -> bool:
+        """Autonomous mode: push the agent on when it stops with approved steps left or asks nobody a real
+        question. Finished work (a version shipped, or an approved plan with no steps left) ends the run: an
+        offer of more ("Anything else?") is not a question to push past."""
         from opentrain.kernel import autonomy
 
         sid = turn.session_id
-        if turn.nudges >= self.AUTO_NUDGES or self._stopped_this_turn(turn):
+        given = int((self.project.session(sid).get("metadata") or {}).get("auto_nudges") or 0)
+        if given >= self.AUTO_NUDGES or self._stopped_this_turn(turn):
             return False  # it stopped something on purpose: that is a decision, not a pause
         autonomy.settle_waiting(self.project, sid)  # anything it is still waiting on is decided now
-        asked = self._asked_person(turn)
+        if self._shipped(sid) or self._plan_done(sid):
+            return False  # the work is finished
+        asked = self._asked_person(turn) and not self._offered_more(turn)
         if not (asked or self._plan_unfinished(sid, after_failure=True)):
             return False
         if self._declined(turn) and not asked:  # still asking nobody is not a decision; anything else is
             return False
+        self.store.update("session", sid, {"metadata": {"auto_nudges": given + 1}})
         return self._remind(turn, autonomy.NUDGE)
+
+    SHIP_TOOLS = frozenset({"dataset_promote", "version_propose"})
+
+    def _shipped(self, sid: str) -> bool:
+        """This chat put a version live through the gate."""
+        for p in self.store.find("part", session_id=sid):
+            t = (p.get("tool") or {}) if p.get("type") == "tool" else {}
+            if t.get("name", "").split("__")[-1] in self.SHIP_TOOLS and t.get("state") == "completed" \
+                    and re.search(r'"promoted?":\s*true', str(t.get("output") or "")):
+                return True
+        return False
+
+    def _plan_done(self, sid: str) -> bool:
+        """An approved plan with every step run or dropped, and nothing of the chat still running."""
+        try:
+            from opentrain.kernel.plan import show
+
+            plan = show(self.project, sid)
+            if not plan or not plan.get("approved") or not plan.get("steps"):
+                return False
+            if any(s.get("state") in ("ready", "planned", "running") for s in plan["steps"] if not s.get("skipped")):
+                return False
+            jobs = self.project.services.get("jobs")
+            return not (jobs is not None and jobs.list(sid, active=True))
+        except Exception:  # noqa: BLE001 - a reminder is a help, never a reason to fail a turn
+            return False
 
     def _remind(self, turn: Turn, text: str) -> bool:
         sid = turn.session_id
@@ -249,13 +286,28 @@ class Runner:
 
     def _asked_person(self, turn: Turn) -> bool:
         """The reply ends by asking the person something in plain text (not a question card)."""
+        tail = self._tail(turn)
+        return tail.rstrip("*_` )").endswith("?")
+
+    # an offer of more work, not a decision anyone is waiting on ("Anything else you want me to try?")
+    OFFER = re.compile(r"(?i)\b(anything else|what else|is there anything|let me know|"
+                       r"what would you like (me to do )?next|what should i (do|try) next|want me to (do|try) "
+                       r"(anything|something) (else|more))\b")
+
+    def _offered_more(self, turn: Turn) -> bool:
+        """The reply's closing question only offers more work."""
+        tail = self._tail(turn)
+        last = re.split(r"(?<=[.!?])\s+", tail.rstrip("*_` )"))[-1]
+        return bool(self.OFFER.search(last))
+
+    def _tail(self, turn: Turn) -> str:
+        """The reply's last line."""
         text = turn.text
         if not text.strip() and turn.message_id:
             parts = [p for p in self.store.find("part", session_id=turn.session_id)
                      if p.get("message_id") == turn.message_id and p.get("type") == "text"]
             text = parts[-1].get("text", "") if parts else ""
-        tail = text.strip().splitlines()[-1].strip() if text.strip() else ""
-        return tail.rstrip("*_` )").endswith("?")
+        return text.strip().splitlines()[-1].strip() if text.strip() else ""
 
     def _waiting_on_person(self, sid: str) -> bool:
         s = self.project.services
@@ -375,7 +427,7 @@ class Runner:
                     break
                 if items:
                     self._deliver(items)
-                await self._turn(sid)
+                await self._turn(sid, person=bool(left) or any(not i.get("synthetic") for i in items))
         except asyncio.CancelledError:
             hub = self.project.services.get("hub")
             stopping = getattr(hub, "stop_event", None)
@@ -410,6 +462,14 @@ class Runner:
         elif error:
             self._note(sid, f"Error: {error}", kind="error")
 
+    def _note_once(self, sid: str, text: str) -> None:
+        """A stop note, unless the chat's newest message already says the same (each job result that arrives
+        while the chat is stopped would otherwise add one more)."""
+        newest = next(iter(self.store.find("message", session_id=sid, newest_first=True, limit=1)), None)
+        if newest is not None and newest.get("agent") == "system" and newest.get("error") == text:
+            return
+        self._note(sid, text, kind="error")
+
     def _note(self, sid: str, text: str, kind: str = "info") -> None:
         msg = self.store.create("message", {"session_id": sid, "role": "assistant", "agent": "system",
                                             "finish": "error" if kind == "error" else "stop", "error": text if kind == "error" else None,
@@ -427,7 +487,44 @@ class Runner:
             return m
         return agent.model or config.load(self.project.directory).get("model") or default_model()
 
-    async def _turn(self, sid: str) -> None:
+    async def _turn(self, sid: str, person: bool = False) -> None:
+        """One turn. ``person``: the person wrote what started it (else a job's result or a reminder did)."""
+        if person:
+            self.store.update("session", sid, {"metadata": {"idle_turns": 0}})
+        elif (idle := agent_cap.idle_turns(self.project, sid)) >= agent_cap.IDLE_TURNS:
+            self._note_once(sid, agent_cap.stalled_note(idle))
+            return
+        if why := agent_cap.over(self.project, sid):
+            self._note_once(sid, why)
+            return
+        before = self._progress_mark(sid)
+        try:
+            await self._run_turn(sid)
+        finally:
+            if not person:
+                idle = 0 if self._progress_mark(sid) != before else agent_cap.idle_turns(self.project, sid) + 1
+                self.store.update("session", sid, {"metadata": {"idle_turns": idle}})
+
+    PROGRESS_TOOLS = frozenset({"write", "edit"})
+
+    def _progress_mark(self, sid: str) -> tuple:
+        """What a turn that made progress changes: the chat's jobs (evals included), the files the agent wrote
+        and its plan's steps."""
+        jobs = self.project.services.get("jobs")
+        written = sum(1 for p in self.store.find("part", session_id=sid)
+                      if p.get("type") == "tool" and (p.get("tool") or {}).get("state") == "completed"
+                      and (p.get("tool") or {}).get("name", "").split("__")[-1] in self.PROGRESS_TOOLS)
+        try:
+            from opentrain.kernel.plan import show
+
+            plan = show(self.project, sid) or {}
+            steps = [(s.get("label"), bool(s.get("skipped"))) for s in plan.get("steps") or []]
+            plan_mark = json.dumps([plan.get("goal"), bool(plan.get("approved")), steps], default=str)
+        except Exception:  # noqa: BLE001 - no plan to read is no plan change
+            plan_mark = ""
+        return len(jobs.list(sid)) if jobs is not None else 0, written, plan_mark
+
+    async def _run_turn(self, sid: str) -> None:
         from opentrain.kernel.engines import get as get_provider
 
         session = self.project.session(sid)
@@ -443,6 +540,9 @@ class Runner:
                 # an engine that runs its own loop (Claude Code, Codex) can stop mid-plan the same way: the
                 # reminder goes in as a new message and the engine's session resumes to read it
                 while self._nudge(turn):
+                    if why := agent_cap.over(self.project, sid):
+                        self._note_once(sid, why)
+                        break
                     await provider.run_turn(self, turn, agent, ref)
             finally:
                 self._end_calls(turn)
@@ -462,30 +562,35 @@ class Runner:
         sid = turn.session_id
         model = _model_info(ref)
         steps = 0
-        # once per turn, on the message that started it: the same text in the same place keeps the cache
-        state_line, state_at = turn_state(self.project, sid), user_turns(self.history(sid))
+        # once per turn, stored on the message that started it: earlier turns' lines stay where they are, so the
+        # history before this message is unchanged and read from cache
+        pin(self.project, sid, turn_state(self.project, sid))
         while True:
-            tools = self.tools_for(agent, sid)  # a skill loaded last step brings its tools into this one
+            tools = self.tools_for(agent, sid)
             steps += 1
             if steps > 1:
                 steer = self._pending(sid, "steer")
                 if steer:
                     self._deliver(steer)
+                if why := agent_cap.over(self.project, sid):
+                    self._note_once(sid, why)
+                    break
             last = steps >= agent.steps
+            extra = [MAX_STEPS_NOTE] if last else []
+            system = system_prompt(self.project, agent, extra, sid)
+            specs = [llm.ToolSpec(t.name, t.description, t.schema) for t in tools]
             history = self.history(sid)
-            if _estimate(history) > _compact_limit(model) and not turn.too_long:
+            if _estimate(history, system, specs) > _compact_limit(model) and not turn.too_long:
                 await self.compact(sid, provider, ref)
                 history = self.history(sid)
-                if _estimate(history) > _compact_limit(model):  # one compaction was not enough: say so once
+                if _estimate(history, system, specs) > _compact_limit(model):  # one compaction was not enough
                     turn.too_long = True
                     self._note(sid, "This chat is now longer than the model can hold, even with older messages "
                                     "summarised. The agent goes on with what fits; for a clean slate, start a new "
                                     "chat (the project's data, tasks and models stay).")
-            extra = [MAX_STEPS_NOTE] if last else []
-            req = llm.Request(model=model.id, system=system_prompt(self.project, agent, extra, sid),
-                              messages=with_turn_state(history, state_line, state_at),
-                              tools=[llm.ToolSpec(t.name, t.description, t.schema) for t in tools],
-                              tool_choice="none" if last else "auto", max_tokens=min(model.output, 32_000))
+            req = llm.Request(model=model.id, system=system, messages=history, tools=specs,
+                              tool_choice="none" if last else "auto", max_tokens=min(model.output, 32_000),
+                              session=sid)
             calls, finish = await self._one_step(turn, provider, req, agent, ref, model)
             if calls:
                 await self._run_calls(turn, agent, calls)
@@ -791,23 +896,64 @@ class Runner:
         earlier = [m for m in msgs[:-KEEP_RECENT] if m["role"] == "compaction"]
         if not old:
             return
-        transcript = _middle_cut(json.dumps(neutral(earlier + old), default=str), COMPACT_CHARS)
+        # no replay data (thinking blocks, signatures): the summary is of what was said and done
+        transcript = json.dumps([{k: v for k, v in m.items() if k != "native"} for m in neutral(earlier + old)],
+                                default=str)
+        chunks = [transcript[i:i + COMPACT_CHARS] for i in range(0, len(transcript), COMPACT_CHARS)]
         self.store.publish("session.status", {"session_id": sid, "status": "compacting"}, durable=False)
-        req = llm.Request(model=ref.split("/", 1)[1], system=(
-            "Summarise this OpenTrain session for its own continuation. Keep: the user's goal and constraints, "
-            "decisions made, tasks/runs/jobs/versions with their ids and results, money spent, open problems, "
-            "and the next step. Be specific and terse."), messages=[{"role": "user", "content": [
-                {"type": "text", "text": transcript}]}], max_tokens=4000)
+        model, spent = _model_info(ref), llm.Usage(cost=0.0)
         text = ""
-        async for ev in provider.stream(req):
-            if isinstance(ev, llm.Delta):
-                text += ev.text
+        try:
+            for n, chunk in enumerate(chunks):  # a long transcript goes in parts, each folded into the summary
+                if n:
+                    chunk = (f"The summary so far:\n\n{text}\n\nPart {n + 1} of {len(chunks)} of the transcript, "
+                             f"which goes on from there:\n\n{chunk}")
+                req = llm.Request(model=ref.split("/", 1)[1], system=SUMMARY_PROMPT, max_tokens=4000, session=sid,
+                                  messages=[{"role": "user", "content": [{"type": "text", "text": chunk}]}])
+                text = await self._summarise(provider, req, model, spent)
+        finally:
+            self._account(sid, "", spent, spent.cost or 0.0)  # what the summary calls cost, even when they fail
         head = self._standing(sid)
-        msg = self.store.create("message", {"session_id": sid, "role": "compaction", "time": {"created": _now()}})
+        msg = self.store.create("message", {"session_id": sid, "role": "compaction", "time": {"created": _now()},
+                                            "cost": round(spent.cost or 0.0, 6),
+                                            "tokens": {"input": spent.input, "output": spent.output,
+                                                       "cache_read": spent.cache_read,
+                                                       "cache_write": spent.cache_write}})
         self.store.create("part", {"session_id": sid, "message_id": msg["id"], "type": "text",
                                    "text": f"{head}\n\n{text}" if head else text})
         kept = [m["id"] for m in msgs if m["id"] in pinned] + [m["id"] for m in recent]
         self.store.update("message", msg["id"], {"finish": "stop", "time": {"completed": _now()}, "kept_ids": kept})
+
+    @staticmethod
+    async def _summarise(provider: Any, req: llm.Request, model: llm.Model, spent: llm.Usage) -> str:
+        """One summary call, tried again once if it fails or comes back empty. What every try cost is added to
+        ``spent``."""
+        why = ""
+        for _ in range(SUMMARY_TRIES):
+            text, usage, finish, failed = "", None, None, ""
+            try:
+                async for ev in provider.stream(req):
+                    if isinstance(ev, llm.Delta):
+                        text += ev.text
+                    elif isinstance(ev, llm.Usage):
+                        usage = ev
+                    elif isinstance(ev, llm.Finish):
+                        finish = ev
+            except llm.ProviderError as exc:
+                failed = str(exc)
+            if usage is not None:
+                spent.input += usage.input
+                spent.output += usage.output
+                spent.cache_read += usage.cache_read
+                spent.cache_write += usage.cache_write
+                spent.cost = (spent.cost or 0.0) + (usage.cost if usage.cost is not None else model.price(usage))
+            if not failed and finish is not None and finish.reason == "error":
+                failed = finish.error or "the model returned an error"
+            if not failed and text.strip():
+                return text
+            why = failed or "the summary came back empty"
+        raise RuntimeError(f"compacting this chat failed twice ({why}); nothing was summarised. Try again, or start "
+                           "a new chat (the project's data, tasks and models stay).")
 
     def _standing(self, sid: str) -> str:
         """What holds for the whole chat, stated above a summary: its goal and its plan as it stands."""
@@ -843,7 +989,12 @@ class Runner:
 
 
 COMPACT_CHARS = 400_000
-"""The most transcript sent to the summarizer; a longer one loses its middle, never its start."""
+"""The most transcript sent to the summarizer in one call; a longer one goes in parts, none left out."""
+
+SUMMARY_PROMPT = ("Summarise this OpenTrain session for its own continuation. Keep: the user's goal and constraints, "
+                  "decisions made, tasks/runs/jobs/versions with their ids and results, money spent, open problems, "
+                  "and the next step. Be specific and terse. A long transcript comes in parts: then you are given "
+                  "the summary so far and the next part, and you write one summary of everything.")
 
 ANSWERED_TOOLS = ("question", "propose", "key_request")
 """Tools whose result is the person's own answer: kept word for word through a compaction."""
@@ -858,27 +1009,21 @@ def _pinned(m: dict[str, Any]) -> bool:
         for p in m.get("parts", []))
 
 
-def _middle_cut(text: str, limit: int) -> str:
-    """``text`` within ``limit`` characters: its start and its end, the middle replaced by a note."""
-    if len(text) <= limit:
-        return text
-    head, tail = limit * 3 // 10, limit * 7 // 10
-    return f"{text[:head]}\n[... {len(text) - head - tail} characters from the middle left out ...]\n{text[-tail:]}"
-
-
 def neutral(msgs: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """Store messages (with parts) as provider-neutral messages."""
     out: list[dict[str, Any]] = []
     for m in msgs:
         texts = [p["text"] for p in m["parts"] if p["type"] == "text" and p.get("text")]
+        state = [{"type": "text", "text": m["state"]}] if m.get("state") else []  # the turn's state line
         if m["role"] == "compaction":
             out.append({"role": "user", "content": [{"type": "text", "text":
-                        "Summary of the conversation so far (older messages were compacted):\n\n" + "\n".join(texts)}]})
+                        "Summary of the conversation so far (older messages were compacted):\n\n" + "\n".join(texts)},
+                        *state]})
         elif m["role"] == "user":
-            out.append({"role": "user", "content": [{"type": "text", "text": "\n".join(texts) or "(empty)"}]})
+            out.append({"role": "user", "content": [{"type": "text", "text": "\n".join(texts) or "(empty)"}, *state]})
         elif m["role"] == "synthetic":
             out.append({"role": "user", "content": [{"type": "text", "text":
-                        "<system-reminder>\n" + "\n".join(texts) + "\n</system-reminder>"}]})
+                        "<system-reminder>\n" + "\n".join(texts) + "\n</system-reminder>"}, *state]})
         elif m["role"] == "assistant" and m.get("agent") != "system":
             content: list[dict[str, Any]] = []
             results: list[dict[str, Any]] = []
@@ -909,5 +1054,9 @@ def _model_info(ref: str) -> llm.Model:
     return model_info(ref)
 
 
-def _estimate(history: list[dict[str, Any]]) -> int:
-    return len(json.dumps(history, default=str)) // 4
+def _estimate(history: list[dict[str, Any]], system: str = "", tools: list[llm.ToolSpec] | None = None) -> int:
+    """Rough tokens a request will read: the system prompt, the tool definitions and the history (without replay
+    data such as thinking signatures, which would count many times what they cost)."""
+    sent = [{k: v for k, v in m.items() if k != "native"} for m in history]
+    specs = [[t.name, t.description, t.schema] for t in tools or []]
+    return (len(system) + len(json.dumps(specs, default=str)) + len(json.dumps(sent, default=str))) // 4

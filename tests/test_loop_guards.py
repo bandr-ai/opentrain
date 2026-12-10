@@ -10,7 +10,7 @@ from test_engine_loop import _run, _tools
 
 from opentrain.evals.harness import tool_errors
 from opentrain.kernel.engines.scripted import ScriptedProvider
-from opentrain.kernel.loop import _middle_cut, _pinned
+from opentrain.kernel.loop import _pinned
 from opentrain.kernel.loop_guard import LoopGuard
 from opentrain.kernel.tool import Tool, ToolError, schema, validate
 
@@ -134,14 +134,10 @@ def test_no_reminder_without_an_approved_plan(live):
 # ------------------------------------------------------------------ compaction keeps what matters
 
 
-def test_answers_are_pinned_and_a_long_transcript_loses_its_middle():
+def test_answers_are_pinned():
     answered = {"role": "assistant", "parts": [{"type": "tool", "tool": {"name": "question", "state": "completed"}}]}
     assert _pinned(answered) and _pinned({"role": "user", "answered_in_turn": True, "parts": []})
     assert not _pinned({"role": "assistant", "parts": [{"type": "tool", "tool": {"name": "shell", "state": "completed"}}]})
-    text = "START" + "x" * 1000 + "END"
-    cut = _middle_cut(text, 200)
-    assert cut.startswith("START") and cut.endswith("END") and "from the middle left out" in cut
-    assert _middle_cut("short", 200) == "short"
 
 
 def test_compaction_that_cannot_fit_says_so_once(live):
