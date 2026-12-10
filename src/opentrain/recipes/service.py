@@ -137,16 +137,20 @@ class RunService:
                          "instruction": t.instruction[:300], "test_command": t.test_command})
         return {"tasks": rows, "heldout_count": len(HeldoutStore(self.state).ids())}
 
-    def t_tasks_mine(self, include_repairable: bool = False) -> Any:
-        from opentrain.evals.runners import mine_step
-
-        lines: list[str] = []
+    def t_tasks_mine(self, include_repairable: bool = False, say: Any = None, progress: Any = None) -> Any:
+        """``say`` gets every line as it happens (the job's log); ``progress(fraction, detail)`` the job's bar.
+        Counts are this run's; ``store`` holds the stores' totals by source and by repo."""
         from opentrain.data.mine import REJECTIONS, report
         from opentrain.evals.personal import report as personal_report
+        from opentrain.evals.runners import mine_step
 
-        out = mine_step(self.state, self.tf, self.run, lines.append, include_repairable)
-        return {"log": lines, "train": len(out["train"]), "heldout": len(out["heldout"]),
-                "reasons": out["report"]["reasons"], "rejections": report(out["report"]["rows"]),
+        out = mine_step(self.state, self.tf, self.run, say or (lambda line: None), include_repairable,
+                        progress=progress)
+        r = out["report"]
+        return {"sessions": r["sessions"], "new_tasks": len(out["new"]), "new_sealed": len(out["new_sealed"]),
+                "already_in_store": r["kept"], "rejected": r["rejected"], "rejected_reasons": out["rejected"],
+                "skipped": r["skipped"], "skipped_reasons": out["skipped"], "store": out["store"],
+                "split": out["split"], "rejections": report(r["rows"]),
                 "rejections_log": str(self.state / REJECTIONS), "personal_eval": personal_report(self.state)}
 
     def t_sample_run(self, task_ids: list[str] | None = None, n: int = 4, teacher: str = "base",
@@ -564,8 +568,10 @@ class RunService:
         return scores
 
     def t_eval_request(self, version: str) -> Any:
+        from opentrain.evals.personal import repo_scores
+
         scores = self._scores(version)
-        return {**summarise(scores), "per_task": [asdict(s) for s in scores]}
+        return {**summarise(scores), **repo_scores(self.state, scores), "per_task": [asdict(s) for s in scores]}
 
     def t_version_propose(self, version: str) -> Any:
         from opentrain.data.certify import lint

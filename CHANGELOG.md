@@ -6,6 +6,19 @@ says so here.
 
 ## [Unreleased]
 
+### Task mining shows its work and reports honest numbers
+- `tasks_mine` writes each line to the job's log as it happens, one per session it tries, and its progress
+  follows the work: sessions judged, then tasks certified. Before, the log stayed empty and the bar jumped
+  from a fixed message to done.
+- The mining counts describe this run: new tasks (and how many of them were sealed), tasks already in the
+  store, rejections and skipped sessions, each with their reasons. The store's totals, by source (session,
+  commit, generated) and by repo, are a separate line and a separate `store` field. The result no longer
+  has `log`, `train`, `heldout` or `reasons`.
+- The personal-eval report gives sealed and training tasks per repo, and says when one repo holds more than
+  half the sealed tasks.
+- `personal_eval` step focus takes `balance: equal`: no repo then seals more than its equal share of new
+  tasks (tasks already sealed stay sealed), and `eval_request` adds `macro_pass_rate`, the mean of the
+  per-repo pass rates, beside the pooled one. Every held-out score now carries `pass_rate_by_repo`.
 ### A job's result is true, and the agent learns why it ended
 - `job_command` carries `pipefail` into scripts it runs (`bash run.sh` with `python train.py | tail -5` no longer
   exits 0 on a crash), and a log that ends in a traceback cut short (frames without the "Traceback" header, a

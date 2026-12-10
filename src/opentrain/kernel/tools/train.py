@@ -405,12 +405,15 @@ def tasks_mine(ctx: ToolContext, include_repairable: bool = False) -> ToolResult
     srv = _server(ctx)
 
     def work(job: JobContext) -> Any:
-        job.progress(None, "reading sessions and certifying verifiers")
-        return _refuse(srv.t_tasks_mine)(include_repairable)
+        return _refuse(srv.t_tasks_mine)(include_repairable, say=job.log, progress=job.progress)
 
     def summary(r: Any) -> str:
-        top = ", ".join(f"{v} {k}" for k, v in list((r.get("reasons") or {}).items())[:4])
-        return f"{r['train']} training tasks, {r['heldout']} held out. Skipped: {top or 'none'}."
+        top = lambda d: ", ".join(f"{v} {k}" for k, v in list((d or {}).items())[:3]) or "none"  # noqa: E731
+        st = r["store"]
+        return (f"This run: {r['new_tasks']} new tasks ({r['new_sealed']} sealed) from {r['sessions']} sessions; "
+                f"{r['rejected']} rejected ({top(r['rejected_reasons'])}); {r['skipped']} sessions skipped "
+                f"({top(r['skipped_reasons'])}). Store: {st['training']} training ({top(st['by_source']['training'])}), "
+                f"{st['sealed']} sealed ({top(st['by_source']['sealed'])}). {r['personal_eval']['verdict']}")
 
     return _started(_jobs(ctx).start_local(ctx.session_id, "mine", "mine sessions into tasks", work,
                                            run_id=srv.run.run_id, summarize=summary), "mining tasks", ctx)
