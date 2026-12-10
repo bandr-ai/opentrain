@@ -6,6 +6,32 @@ says so here.
 
 ## [Unreleased]
 
+### One approval is enough, and every GPU a job starts is seen
+- `opentrain run --yes` approves the plan too (as its help said), so the first paid step no longer waits for
+  an approval nobody can give. A plan set in such a run is approved at once, recorded as `opentrain run --yes`.
+- Every refusal from the plan or a permission names its gate (`plan gate`, `plan scope`, `plan spend limit`,
+  `permission gate`) and the one action that clears it. An unattended run without `--yes` is told nobody can
+  approve, instead of "wait for the person".
+- A job that failed twice the same way, in a chat nobody answers (autonomous mode, `--yes`), may run again
+  once its input changes (other arguments, an edited script: command jobs record a fingerprint). Unchanged,
+  it is refused; after three such refusals autonomous mode turns off and the agent is told to sum up, instead
+  of the chat stalling silently.
+- A proposal's approval (its grant) is kept in the project's record, so a server restart no longer forgets it.
+- Modal apps a `job_command` starts, whatever their name, are put down to that job (the workspace's app list
+  before and while it runs): `opentrain gpus` lists them with their rate, flags them LEFTOVER once their job
+  is over (never stopped behind the agent's back), `gpus --stop` stops them, and the billing reconcile
+  replaces the job's estimate with what Modal charged for them. An app that outlives its job stays billed
+  to the job until it stops: the budget gets each hour as Modal bills it, and the job's cost is final only
+  once every app it started has stopped and its last hour is billed.
+  The ledger keeps one correction per job, set to the latest bill less the estimate, so a retry or a
+  larger bill after a failed job write never charges an earlier correction twice.
+- The serving state and the GPU registry are changed under a file lock and replaced atomically, so two
+  servers adding adapters to one base no longer drop each other's. The agent's `gpu_stop all=true` stops
+  only its own project's GPUs and leaves a server other projects used in the last six hours running unless
+  named; `opentrain gpus --stop` says when a server it stops served several projects.
+- A base model name longer than 40 characters gets a short hash in its server's app name, so two such
+  models no longer share a server. Shorter names keep theirs; a server already deployed under a cut name is
+  reported as gone and needs `serving_start` once.
 ### What the agent reads: shorter, said once, and a way to report OpenTrain's own problems
 - Autonomous mode ends a finished run instead of nagging it: once a version shipped through the gate, or the
   approved plan has no steps left, no reminder follows, and a closing offer ("Anything else you want me to
