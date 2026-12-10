@@ -176,10 +176,10 @@ class Hub:
 # ---------------------------------------------------------------------- auth
 
 
-def cookie_key(password: str) -> bytes:
-    """The key browser cookies are signed with. Kept on disk (0600) so a browser stays signed in
-    across server restarts: the service password is new on every start, so a key derived from it
-    signed everyone out each time. Falls back to the password if the file cannot be written."""
+def key_on_disk() -> bytes | None:
+    """The random key in the cookie key file (0600), made on first use. Kept on disk so a browser stays signed in
+    across server restarts (the service password is new on every start). None when the file cannot be read or
+    written: then the person's own sign-in is off, because the only other key is one worked out from the password."""
     from opentrain.server.service import cookie_key_path
 
     path = cookie_key_path()
@@ -193,7 +193,7 @@ def cookie_key(password: str) -> bytes:
             f.write(key)
         return key
     except OSError:
-        return hashlib.sha256(b"opentrain-cookie:" + password.encode()).digest()
+        return None
 
 
 def _sign(key: bytes, message: str) -> str:
@@ -211,7 +211,11 @@ def person_link_code(key: bytes) -> str:
 class Auth:
     def __init__(self, password: str):
         self.password = password
-        self.key = cookie_key(password)
+        # the person's cookie and links are signed only with the random key on disk, never one worked out from the
+        # password: the agent holds the password, so it could sign itself in as the person. No key, no person sign-in.
+        self.person_key = key_on_disk()
+        # session cookies only stand in for the password, so they may fall back to a key worked out from it
+        self.key = self.person_key or hashlib.sha256(b"opentrain-cookie:" + password.encode()).digest()
         self.codes: dict[str, float] = {}
         self.used: dict[str, float] = {}  # person-link nonces already redeemed, until they expire
 
@@ -228,30 +232,31 @@ class Auth:
         exp = str(int(time.time() + COOKIE_TTL))
         return f"{exp}.{_sign(self.key, exp)}"
 
-    def token_ok(self, token: str | None, scope: str = "") -> bool:
+    def token_ok(self, token: str | None, scope: str = "", key: bytes | None = None) -> bool:
         if not token or "." not in token:
             return False
         exp, sig = token.split(".", 1)
-        return hmac.compare_digest(sig, _sign(self.key, scope + exp)) and exp.isdigit() and int(exp) > time.time()
+        return hmac.compare_digest(sig, _sign(key or self.key, scope + exp)) and exp.isdigit() and int(exp) > time.time()
 
     def person_token(self) -> str:
         """The person's own cookie: signed for another scope, so no other token stands in for it."""
+        assert self.person_key, "no person sign-in without the cookie key on disk"
         exp = str(int(time.time() + COOKIE_TTL))
-        return f"{exp}.{_sign(self.key, 'person:' + exp)}"
+        return f"{exp}.{_sign(self.person_key, 'person:' + exp)}"
 
     def person_ok(self, token: str | None) -> bool:
-        return self.token_ok(token, "person:")
+        return bool(self.person_key) and self.token_ok(token, "person:", self.person_key)
 
     def redeem_person(self, code: str) -> bool:
-        """A link made by :func:`person_link_code`: signed with the cookie key, unexpired, and used once."""
+        """A link made by :func:`person_link_code`: signed with the cookie key on disk, unexpired, and used once."""
         parts = code.split(".")
-        if len(parts) != 4 or parts[0] != "p" or not parts[1].isdigit():
+        if not self.person_key or len(parts) != 4 or parts[0] != "p" or not parts[1].isdigit():
             return False
         _, exp, nonce, sig = parts
         now = time.time()
         if not now < int(exp) <= now + PERSON_LINK_TTL + 60 or nonce in self.used:
             return False
-        if not hmac.compare_digest(sig, _sign(self.key, f"person-link:{exp}.{nonce}")):
+        if not hmac.compare_digest(sig, _sign(self.person_key, f"person-link:{exp}.{nonce}")):
             return False
         self.used = {n: t for n, t in self.used.items() if t > now}
         self.used[nonce] = float(exp)
@@ -327,8 +332,21 @@ def is_person(request: web.Request) -> bool:
     return not request.headers.get("Authorization") and request.app[AUTH].person_ok(request.cookies.get(PERSON_COOKIE))
 
 
+def no_key_on_disk() -> str:
+    from opentrain.server.service import cookie_key_path
+
+    path = cookie_key_path()
+    return (f"Sealed items cannot open: the server could not read or create its cookie key at {path}, so it has no "
+            "secret of its own to sign the person's sign-in with (one worked out from the server password would let "
+            f"the agent sign in as the person). Fix it in a terminal: make {path.parent} yours and writable "
+            f"(chmod 700) and the file yours and readable (chmod 600), or delete it so it is made again, or set "
+            "OPENTRAIN_COOKIE_KEY_FILE to a path you own; then `opentrain restart` and open `opentrain web` again.")
+
+
 def person_only(request: web.Request) -> None:
     """Refuse anything but the person's own browser: what a sealed item says never reaches the agent."""
+    if not request.app[AUTH].person_key:
+        raise ApiError(403, no_key_on_disk(), "forbidden")
     if not is_person(request):
         raise ApiError(403, SEALED_REFUSED, "forbidden")
 

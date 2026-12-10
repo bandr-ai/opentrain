@@ -17,6 +17,9 @@ says so here.
 - `/api/board/grid?reveal=1` (held-out rows' prompts, references and every model's answers) now needs that
   cookie too. Before, any client with the server password could read it, the agent's tools included.
 - The agent's shell sandbox also walls off the cookie key, so it cannot sign itself in as the person.
+- The person's sign-in is signed only with the random cookie key on disk. If that file cannot be read or made,
+  person links and cookies are refused and sealed items answer 403 saying how to fix the file; the server no
+  longer falls back to a key worked out from the password (which the agent holds) for them.
 - `opentrain web` on this machine now opens a one-time link instead of the bare address; the address keeps working.
 
 ### The held-out seal holds
