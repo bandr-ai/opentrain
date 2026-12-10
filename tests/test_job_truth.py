@@ -1,0 +1,263 @@
+"""A job's result is true, and the agent learns why it ended: a crash inside a script fails it, a limit it hit
+says which limit and how far it got, a person's cancel is a cancel, nothing graded is not a result, and a local
+job going quiet or nearing its ceiling wakes the agent."""
+
+from __future__ import annotations
+
+import time
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+
+from opentrain.kernel import experiments, failures, plan
+from opentrain.kernel.jobs import Jobs
+from opentrain.kernel.project import Project
+from opentrain.kernel.tools import command
+from opentrain.kernel.tools.command import ceiling_for, job_command, unsafe_image
+from opentrain.kernel.trainfile import set_value
+
+DONE = ("succeeded", "failed", "cancelled")
+
+
+@pytest.fixture
+def env(tmp_path):
+    set_value(tmp_path, "budget", "$20 a week")
+    project = Project(tmp_path, state=tmp_path / "state")
+    sid = project.create_session()["id"]
+    told: list[str] = []
+    project.services["runner"] = SimpleNamespace(prompt=lambda s, text, **k: told.append(text))
+    jobs = Jobs(project)
+    project.services["jobs"] = jobs
+    plan.set_plan(project, sid, "x", [{"kind": "command", "label": f"step {i}", "estimate_usd": 5.0}
+                                      for i in range(4)])
+    plan.approve(project, sid)
+    ctx = SimpleNamespace(project=project, session_id=sid, agent=SimpleNamespace(name="train"))
+    yield SimpleNamespace(project=project, jobs=jobs, ctx=ctx, told=told, dir=tmp_path)
+    jobs.close()
+
+
+def _run(env, **kw):
+    return job_command(env.ctx, **kw).metadata["job_id"]
+
+
+def _wait(env, jid, timeout=30.0):
+    end = time.time() + timeout
+    while time.time() < end:
+        j = env.jobs.get(jid)
+        if j["state"] in DONE and any(f"Job {jid}" in t and "still running" not in t for t in env.told):
+            return j
+        time.sleep(0.05)
+    raise AssertionError(f"job {jid} did not end: {env.jobs.get(jid)}")
+
+
+def _ended(env, jid):
+    return next(t for t in env.told if f"Job {jid}" in t and "still running" not in t)
+
+
+# ------------------------------------------------------------------ a crash inside a script
+
+def test_a_crash_inside_a_script_piped_through_tail_fails_the_job(env):
+    # `| tail -2` keeps the last frame and the exception, not the "Traceback" header
+    (env.dir / "run.sh").write_text("echo setup\npython3 -c \"raise ValueError('bad shape')\" 2>&1 | tail -2\n")
+    jid = _run(env, title="script", command="bash run.sh")
+    j = _wait(env, jid)
+    assert j["state"] == "failed", j
+    assert "ValueError: bad shape" in j["error"]
+
+
+def test_a_traceback_cut_to_its_tail_still_counts_as_a_crash():
+    frames = ['  File "/root/train.py", line 88, in <module>', "    main()", "ValueError: bad shape"]
+    assert failures.crash_in_log(["step 1/10", *frames]) == "ValueError: bad shape"
+    assert failures.crash_in_log(["step 3", "torch.OutOfMemoryError: CUDA out of memory"]).startswith("torch.Out")
+    assert "Killed" in failures.crash_in_log(["run.sh: line 2: 4242 Killed                  python train.py"])
+    assert failures.crash_in_log(["loading", "Killed"]) == "Killed"
+    # a normal log is not a crash
+    assert failures.crash_in_log(["epoch 3", "MeanSquaredError: 0.12"]) is None
+    assert failures.crash_in_log(["ValueError: retried", *(f"step {i}" for i in range(5)), "done"]) is None
+    assert failures.crash_in_log(["Training complete. Error: 0.1"]) is None
+
+
+# ------------------------------------------------------------------ why it failed
+
+def test_a_step_counter_is_not_an_http_status_and_a_crash_beats_a_later_line():
+    f = failures.classify(["RuntimeError: flashinfer sampling_from_probs JIT failed", "step 401/500 loss 0.3"])
+    assert f["kind"] == "flashinfer" and "flashinfer" in f["evidence"]
+    assert failures.classify(["torch.OutOfMemoryError: CUDA out of memory", "Saving checkpoint at step 503"])[
+        "kind"] == "oom"
+    assert failures.classify(["step 401/500", "checkpoint at step 503"])["kind"] == "other"
+    assert failures.classify(["HTTP Error 401: Unauthorized"])["kind"] == "auth"
+    assert failures.classify(["status code 403"])["kind"] == "auth"
+    assert failures.classify(["503 Server Error: Service Unavailable for url"])["kind"] == "infrastructure"
+    assert failures.classify(["HTTP/1.1 502"])["kind"] == "infrastructure"
+    # without a decisive kind the newest line still wins
+    assert failures.classify(["KeyError: 'x'", "connection reset by peer"])["kind"] == "infrastructure"
+
+
+def test_a_flashinfer_crash_names_the_image_env_to_add():
+    f = failures.classify(["flashinfer JIT compile failed"])
+    assert ".env({'VLLM_USE_FLASHINFER_SAMPLER': '0'" in f["fix"]
+
+
+def test_the_wake_message_puts_cause_and_fix_before_the_log_tail(env):
+    jid = _run(env, title="bad", command="echo 'torch.OutOfMemoryError: CUDA out of memory'; "
+                                         "for i in 1 2 3; do echo noise $i; done; exit 3")
+    _wait(env, jid)
+    msg = _ended(env, jid)
+    assert msg.index("Failure: oom") < msg.index("noise 3")
+    assert msg.index("Error: exit code 3") < msg.index("Failure: oom")
+
+
+# ------------------------------------------------------------------ limits: ceiling, timeout, cancel
+
+def test_the_ceiling_has_headroom_but_never_passes_the_budget():
+    assert ceiling_for(0.40, 100) == 0.90  # +$0.50 beats half again on a small estimate
+    assert ceiling_for(10.0, 100) == 15.0
+    assert ceiling_for(10.0, 12.0) == 12.0  # what the budget has left
+    assert ceiling_for(10.0, 5.0) == 10.0  # never below the estimate (the reservation refuses that)
+
+
+def test_a_metered_job_warns_near_its_ceiling_then_stops_saying_where(env):
+    # 10 cents a second; estimate $0.02, so the ceiling is $0.52 (checked once a second)
+    jid = _run(env, title="sft", command="for i in $(seq 1 100); do echo step $i/100; sleep 0.1; done",
+               cost_usd=0.02, usd_per_hour=360, progress_regex=r"step (\d+)/(\d+)")
+    j = _wait(env, jid)
+    assert j["state"] == "failed", j
+    assert j["error"].startswith("stopped at its cost ceiling ($0.52 of $0.52")
+    assert "estimate was $0.02" in j["error"] and "of 100" in j["error"] and "Raise cost_usd" in j["error"]
+    assert j["failure"]["kind"] == "ceiling"
+    warned = [t for t in env.told if "still running" in t]
+    assert len(warned) == 1 and "cost ceiling" in warned[0] and "step " in warned[0]
+    assert "near_ceiling" in j["warned"]
+
+
+def test_a_timeout_fails_the_job_saying_so(env):
+    jid = _run(env, title="long", command="sleep 30", timeout_minutes=0.02)
+    j = _wait(env, jid)
+    assert j["state"] == "failed" and j["error"].startswith("stopped at its timeout (0.02 min)")
+    assert j["failure"]["kind"] == "timeout"
+
+
+def test_detached_work_at_its_timeout_fails_and_runs_its_stop(env):
+    stopped = env.dir / "stopped"
+    jid = _run(env, title="deploy", command="echo 'modal deploy app.py (pretend)'", cost_usd=0.5,
+               timeout_minutes=0.02, cancel_command=f"touch {stopped}")
+    j = _wait(env, jid)
+    assert j["state"] == "failed" and "stopped at its timeout" in j["error"], j
+    assert stopped.exists()
+    assert "Exit code 0" not in _ended(env, jid)
+
+
+def test_a_persons_cancel_of_detached_work_is_a_cancel(env):
+    stopped = env.dir / "stopped"
+    jid = _run(env, title="deploy", command="echo 'modal deploy app.py (pretend)'", cost_usd=0.5,
+               timeout_minutes=5, cancel_command=f"touch {stopped}")
+    for _ in range(100):
+        if any("keeps running" in ln for ln in env.jobs.logs(jid)):
+            break
+        time.sleep(0.05)
+    env.jobs.cancel(jid)
+    j = _wait(env, jid)
+    assert j["state"] == "cancelled" and j["error"] == "cancelled by the person", j
+    assert stopped.exists()
+
+
+def test_detached_work_that_stops_on_the_provider_ends_the_job_without_claiming_success(env, monkeypatch):
+    looks: list[str] = []
+
+    def fake(cmd, lines, cwd):
+        looks.append(cmd)
+        return ("ap-abc123", "stopped") if len(looks) > 1 else ("ap-abc123", "ephemeral (detached)")
+
+    monkeypatch.setattr(command, "remote_state", fake)
+    monkeypatch.setattr(command, "REMOTE_POLL", 0.05)
+    stopped = env.dir / "stopped"
+    jid = _run(env, title="detached", command="echo 'modal run --detach app.py; View run at .../ap-abc123'",
+               cost_usd=0.5, timeout_minutes=5, cancel_command=f"touch {stopped}")
+    j = _wait(env, jid)
+    assert j["state"] == "succeeded" and j["result"]["remote"] == {"app": "ap-abc123", "state": "stopped"}
+    msg = _ended(env, jid)
+    assert "Exit code 0" not in msg and "modal app logs ap-abc123" in msg and "not seen here" in msg
+    assert not stopped.exists()  # it stopped by itself: nothing to stop
+
+
+def test_remote_state_reads_modal_app_list(monkeypatch, tmp_path):
+    import subprocess
+
+    rows = '[{"App ID": "ap-abc123", "Description": "trainer", "State": "stopped"}]'
+    monkeypatch.setattr(subprocess, "run", lambda *a, **k: SimpleNamespace(returncode=0, stdout=rows, stderr=""))
+    cmd = "modal run --detach app.py"
+    assert command.remote_state(cmd, ["View run at https://modal.com/apps/me/main/ap-abc123"], tmp_path) == (
+        "ap-abc123", "stopped")
+    assert command.remote_state(cmd, ["nothing printed"], tmp_path) is None
+    assert command.remote_state("sky launch x.yaml", ["ap-abc123"], tmp_path) is None
+
+
+def test_a_fixed_paid_job_says_its_cost_is_an_estimate(env):
+    jid = _run(env, title="eval harness", command="echo ok", cost_usd=0.3, timeout_minutes=5)
+    _wait(env, jid)
+    assert "Cost: $0.30 (an estimate: nothing measured it" in _ended(env, jid)
+
+
+# ------------------------------------------------------------------ nothing graded
+
+def test_a_sample_where_nothing_was_graded_fails_with_how_attempts_ended(env):
+    r = {"teacher": "base", "attempts": 3, "passed": 0, "ungraded": 3, "ended": {"verifier_error": 3}}
+    job = env.jobs.start_local(env.ctx.session_id, "sample", "sample base x3", lambda job: r)
+    j = _wait(env, job["id"])
+    assert j["state"] == "failed" and j["error"].startswith("nothing was graded"), j
+    assert "3 verifier_error" in j["error"] and j["failure"]["kind"] == "ungraded"
+    assert "0/0" not in _ended(env, job["id"])
+
+
+def test_an_eval_counts_its_errored_rows_as_ungraded():
+    m = experiments.outcome({"kind": "eval", "result": {"rows": 4, "graded": 0, "passed": 0, "errors": 4}})
+    assert m["graded"] == 0 and m["ungraded"] == 4 and m["expected"] == 4
+    assert experiments.nothing_graded({"kind": "eval", "result": {"rows": 4, "graded": 0, "passed": 0,
+                                                                  "errors": 4}})
+    ok = {"kind": "eval", "result": {"tasks": 3, "passed": 1, "ungraded": 1}}
+    assert experiments.outcome(ok)["expected"] == 4 and experiments.nothing_graded(ok) is None
+
+
+# ------------------------------------------------------------------ local jobs warn too
+
+def test_a_quiet_local_job_wakes_the_agent_once_with_its_log_tail(env, monkeypatch):
+    monkeypatch.setattr(failures, "QUIET_MINUTES", 0.005)  # 0.3 s
+    env.jobs.watch_every = 0.1
+    jid = _run(env, title="rollout", command="echo 'loading the env'; sleep 1.5")
+    _wait(env, jid)
+    warned = [t for t in env.told if "still running" in t]
+    assert len(warned) == 1 and "no new step" in warned[0] and "loading the env" in warned[0]
+
+
+def test_a_nan_loss_in_a_local_jobs_log_is_named(env):
+    env.jobs.watch_every = 0.1
+    jid = _run(env, title="train", command="echo 'step 1 loss=nan'; sleep 1")
+    j = _wait(env, jid)
+    assert "loss_nan" in j["warned"]
+
+
+# ------------------------------------------------------------------ known crashes off by default
+
+def test_a_command_runs_with_the_known_crashes_turned_off(env):
+    jid = _run(env, title="env", command="echo flashinfer=$VLLM_USE_FLASHINFER_SAMPLER kernels=$USE_HUB_KERNELS")
+    _wait(env, jid)
+    assert "flashinfer=0 kernels=0" in env.jobs.logs(jid)
+
+
+def test_a_modal_app_without_the_safe_env_is_named_at_launch(tmp_path):
+    (tmp_path / "app.py").write_text("import modal\nimage = modal.Image.debian_slim().pip_install('vllm')\n")
+    note = unsafe_image("modal run --detach app.py::main", tmp_path)
+    assert note and failures.SAFE_ENV_CODE in note
+    (tmp_path / "safe.py").write_text("import modal\nimage = modal.Image.debian_slim().pip_install('vllm')"
+                                      f"{failures.SAFE_ENV_CODE}\n")
+    assert unsafe_image("modal run safe.py", tmp_path) is None
+    assert unsafe_image("python train.py", tmp_path) is None
+
+
+def test_the_safe_env_matches_opentrains_own_images():
+    src = Path(__file__).parents[1] / "src/opentrain/recipes/backends"
+    for f in ("opentrain_modal.py", "runpod_backend.py"):
+        text = (src / f).read_text()
+        for k, v in failures.SAFE_ENV.items():
+            assert f'"{k}": "{v}"' in text, (f, k)
