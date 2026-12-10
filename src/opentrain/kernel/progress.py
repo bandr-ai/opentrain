@@ -19,6 +19,7 @@ _cancelled: contextvars.ContextVar[Callable[[], bool] | None] = contextvars.Cont
                                                                                        default=None)
 _servers: contextvars.ContextVar[list[str] | None] = contextvars.ContextVar("opentrain_servers", default=None)
 _session: contextvars.ContextVar[str | None] = contextvars.ContextVar("opentrain_session", default=None)
+_job: contextvars.ContextVar[str | None] = contextvars.ContextVar("opentrain_job", default=None)
 _events: contextvars.ContextVar[Any] = contextvars.ContextVar("opentrain_events", default=None)
 _KEEP: Any = object()
 
@@ -28,13 +29,19 @@ def current_session() -> str | None:
     return _session.get()
 
 
+def current_job() -> str | None:
+    """The job this code runs in: budget reservations made here are tagged with it."""
+    return _job.get()
+
+
 @contextlib.contextmanager
-def working_for(session_id: str | None) -> Iterator[None]:
-    token = _session.set(session_id)
+def working_for(session_id: str | None, job_id: str | None = None) -> Iterator[None]:
+    token, jtoken = _session.set(session_id), _job.set(job_id)
     try:
         yield
     finally:
         _session.reset(token)
+        _job.reset(jtoken)
 
 
 def note_server(line: str) -> None:
@@ -114,13 +121,13 @@ def observing(listener: Any) -> Iterator[None]:
 
 def carry(fn: Callable[..., Any]) -> Callable[..., Any]:
     """``fn`` wrapped to run with the current listener, from any thread (for a thread pool)."""
-    listener, stop, servers, sid = _listener.get(), _cancelled.get(), _servers.get(), _session.get()
+    listener, stop, servers, sid, job = _listener.get(), _cancelled.get(), _servers.get(), _session.get(), _job.get()
     observer = _events.get()
 
     def run(*a: Any, **k: Any) -> Any:
         token = _servers.set(servers)
         try:
-            with reporting(listener, stop), working_for(sid), observing(observer):
+            with reporting(listener, stop), working_for(sid, job), observing(observer):
                 return fn(*a, **k)
         finally:
             _servers.reset(token)

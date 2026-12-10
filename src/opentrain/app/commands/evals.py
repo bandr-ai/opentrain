@@ -138,17 +138,23 @@ async def _run(cases: list[Any], arms: list[Any], a: argparse.Namespace, model: 
         done[0] += 1
         print(f"\r  sampled {done[0]}/{total}", end="", file=sys.stderr, flush=True)
 
-    rows = await run_mod.sample(cases, arms, a.samples, model, concurrency=a.concurrency, on_sample=tick)
+    sampled = await run_mod.sample(cases, arms, a.samples, model, concurrency=a.concurrency, on_sample=tick)
     print(file=sys.stderr)
+    # a sample the provider failed is no turn by the model: it gets no labels and stays out of the statistics
+    rows = [r for r in sampled if not r.get("error")]
+    errored = len(sampled) - len(rows)
     for r in rows:
         r["labels"] = labels.score(r, facts[r["case"]])
     with (out / "samples.jsonl").open("w") as f:
-        for r in rows:
+        for r in sampled:
             f.write(json.dumps(r, default=str) + "\n")
+    if not rows:
+        raise ValueError(f"every sample ended in an error, first: {sampled[0]['error'] if sampled else '?'}; "
+                         f"see {out / 'samples.jsonl'}")
     comparison = stats.compare(rows, list(labels.LABELS))
     report: dict[str, Any] = {"model": model, "arms": {x.name: x.source for x in arms}, "samples": a.samples,
                               "cases": len(cases), "comparison": comparison, "verdict": verdict.judge(comparison),
-                              "errors": sum(1 for r in rows if r.get("error")), "out": str(out)}
+                              "errors": errored, "out": str(out)}
     if a.judge:
         results = await judge_mod.run(cases, rows, model)
         (out / "judge.jsonl").write_text("".join(json.dumps(r) + "\n" for r in results))
@@ -173,5 +179,6 @@ def _print(report: dict[str, Any]) -> None:
         j = report["judge"]
         print(f"judge: B won {j['B']}, A won {j['A']}, tie {j['tie']} (B win rate {j['b_win_rate']})")
     if report["errors"]:
-        print(f"{report['errors']} sample(s) ended in an error: see samples.jsonl")
+        print(f"{report['errors']} sample(s) ended in an error and were left out of the labels and statistics: "
+              "see samples.jsonl")
     print(f"results: {report['out']}")

@@ -107,6 +107,7 @@ async def dataset_import(ctx: ToolContext, name: str, path: str | None = None, h
     remote_limit = max(1, min(int(limit or 2000), 50_000))
     if heldout is not None and not 0 <= float(heldout) <= 1:
         raise ToolError("heldout is a fraction from 0 to 1 (1: every row is for evaluation only)")
+    heldout = _heldout_side(ctx, name, heldout)
     if path:
         p = Path(path).expanduser()
         p = p if p.is_absolute() else ctx.project.directory / p
@@ -136,6 +137,9 @@ async def dataset_import(ctx: ToolContext, name: str, path: str | None = None, h
     r = await asyncio.to_thread(_err(_ds(ctx).add), name, raws, description=description, source=source,
                                 input_key=input_key, output_key=output_key, system=system,
                                 heldout=tf.heldout_fraction if heldout is None else float(heldout))
+    if heldout == 0.0 and _evaluated(ctx, name):
+        r = {**r, "note_heldout": "every new row went to training: this dataset's held-out rows are fixed since its "
+                                  "first held-out eval"}
     sample_cols = sorted(raws[0].keys())[:20] if raws and isinstance(raws[0], dict) else []
     out = {**r, "columns_seen": sample_cols}
     if (hf or kaggle) and total >= remote_limit:
@@ -150,6 +154,24 @@ async def dataset_import(ctx: ToolContext, name: str, path: str | None = None, h
     out["next"] = ("dataset_show to check the rows, dataset_edit with a grader to say how answers are checked "
                    "(see suggested_grader), then dataset_eval for a baseline")
     return out
+
+
+def _evaluated(ctx: ToolContext, name: str) -> bool:
+    from opentrain.evals.datasets import heldout_evaluated
+
+    return _ds(ctx).exists(name) and heldout_evaluated(ctx.project.state, name)
+
+
+def _heldout_side(ctx: ToolContext, name: str, heldout: float | None) -> float | None:
+    """Once a dataset has a held-out eval, its held-out rows are fixed: new rows go to training, and asking
+    for held-out rows is refused (adding them would change what every score on it measures)."""
+    if not _evaluated(ctx, name):
+        return heldout
+    if heldout is not None and float(heldout) > 0:
+        raise ToolError(f"{name} already has a held-out eval on record, so its held-out rows are fixed: adding some "
+                        "would change what its scores measure. Put new evaluation rows in a new dataset (a new "
+                        "name, heldout=1) and evaluate every model there; heldout=0 adds training rows here.")
+    return 0.0
 
 
 def suggest_grader(rows: list[dict[str, Any]]) -> dict[str, Any] | None:
@@ -178,6 +200,7 @@ def dataset_add(ctx: ToolContext, name: str, rows: list[dict[str, Any]], descrip
         raise ToolError("rows is empty")
     if heldout is not None and not 0 <= float(heldout) <= 1:
         raise ToolError("heldout is a fraction from 0 to 1 (1: evaluation rows; 0: training rows)")
+    heldout = _heldout_side(ctx, name, heldout)
     return _err(_ds(ctx).add)(name, rows, description=description, source={"agent": ctx.agent.name},
                               system=system, heldout=_tf(ctx).heldout_fraction if heldout is None else float(heldout))
 
@@ -191,6 +214,10 @@ def dataset_edit(ctx: ToolContext, name: str, description: str | None = None, sy
     ds = _ds(ctx)
     out: dict[str, Any] = {}
     if grader is not None:
+        if _evaluated(ctx, name):
+            raise ToolError(f"{name} already has a held-out eval on record, so its grader is fixed: a grader is "
+                            "never changed once held-out rows have been scored. Ask the person to change it in the "
+                            "OpenTrain app, or make a new dataset with the grader you want.")
         grader = {k: v for k, v in grader.items() if k != "source"}  # a python grader's code lives in its file
         _err(check)(grader, ctx.project.directory)
         _err(ds.update_meta)(name, grader=grader)
@@ -216,6 +243,7 @@ def dataset_label(ctx: ToolContext, name: str, teacher: str | None = None, only_
                   limit: int = 500) -> ToolResult:
     """Fill reference answers on training rows with a teacher model (distillation)."""
     from opentrain.data.datasets import prompt_of, reference_of, with_system
+    from opentrain.kernel.budget import BudgetExceeded
     from opentrain.kernel.complete import CompletionError, complete
 
     ds = _ds(ctx)
@@ -225,11 +253,19 @@ def dataset_label(ctx: ToolContext, name: str, teacher: str | None = None, only_
         raise ToolError(f"every training row in {name} already has a reference answer")
     model = teacher or _engine_model(ctx)
     state = ctx.project.state
+    meter = _meter(ctx, f"label {name} with {model}")
 
     def work(job: JobContext) -> Any:
-        done, failed, cost = 0, 0, 0.0
+        done, failed, cost, stopped = 0, 0, 0.0, None
         for r in todo:
             job.check()
+            try:
+                rid = meter.hold()
+            except BudgetExceeded as exc:
+                stopped = str(exc)
+                job.log(f"stopped by the budget: {exc}")
+                break
+            c = None
             try:
                 c = complete(model, prompt_of(with_system(r, ds.meta(name).get("system"))), state=state)
                 ds.label(name, r["id"], c.text)
@@ -238,8 +274,11 @@ def dataset_label(ctx: ToolContext, name: str, teacher: str | None = None, only_
             except CompletionError as exc:
                 failed += 1
                 job.log(f"{r['id']}: {exc}")
+            finally:  # the teacher's answer is paid for once it came back, whatever happens next
+                meter.settle(rid, c.cost if c is not None else 0.0)
             job.progress((done + failed) / len(todo), f"{done} labelled, {failed} failed")
-        return {"labelled": done, "failed": failed, "teacher": model, "cost_usd": round(cost, 4)}
+        return {"labelled": done, "failed": failed, "teacher": model, "cost_usd": round(cost, 4),
+                **({"stopped_by_budget": stopped} if stopped else {})}
 
     job = ctx.project.services["jobs"].start_local(
         ctx.session_id, "label", f"label {name} with {model}", work,
@@ -252,30 +291,42 @@ def dataset_label(ctx: ToolContext, name: str, teacher: str | None = None, only_
 # ---------------------------------------------------------------------- evals
 
 
-def _budget_guard(ctx: ToolContext):
+def _ledger(ctx: ToolContext):
     from opentrain.kernel.budget import Ledger
 
-    tf = _tf(ctx)
-    left = Ledger(ctx.project.state, tf.budget).remaining()
+    return Ledger(ctx.project.state, _tf(ctx).budget)
 
-    def check(spent: float) -> None:
-        if spent > left:
-            raise ToolError(f"the eval stopped: it would exceed the budget (${left:.2f} left)")
-    return check, left
+
+def _run_id(ctx: ToolContext) -> str | None:
+    """The run this chat spends under (opened on its first spend), so a per-run budget counts dataset costs."""
+    from opentrain.kernel.tools.train import _server
+
+    try:
+        return _server(ctx).run.run_id
+    except KeyError:  # no chat behind this call: the spend still counts, under no run
+        return None
+
+
+def _meter(ctx: ToolContext, what: str, estimate: float = 0.0):
+    from opentrain.kernel.budget import Meter
+
+    return Meter(_ledger(ctx), what, _run_id(ctx), estimate)
 
 
 def _charge(ctx: ToolContext, usd: float, what: str) -> None:
-    from opentrain.kernel.budget import BudgetExceeded, Ledger
+    """Record what a call already spent: always, even past the budget (the money is gone)."""
+    if usd > 0:
+        _ledger(ctx).charge(usd, what, _run_id(ctx))
 
-    if usd <= 0:
-        return
-    ledger = Ledger(ctx.project.state, _tf(ctx).budget)
+
+def _model_ok(ctx: ToolContext, model: str) -> None:
+    """A model name no request can be sent to is refused now, with what to pass, not after a job starts."""
+    from opentrain.kernel.complete import CompletionError, check_target
+
     try:
-        rid = ledger.reserve(usd, what)
-    except BudgetExceeded:
-        rid = None
-    if rid:
-        ledger.settle(rid, usd)
+        check_target(model, ctx.project.state)
+    except CompletionError as exc:
+        raise ToolError(str(exc)) from None
 
 
 def dataset_eval(ctx: ToolContext, name: str, model: str, limit: int | None = None,
@@ -287,22 +338,23 @@ def dataset_eval(ctx: ToolContext, name: str, model: str, limit: int | None = No
     if ids and split != "train":
         raise ToolError("ids pick training rows (split=train); held-out rows are not yours to pick")
     _err(_ds(ctx).meta)(name)
-    check, _ = _budget_guard(ctx)
+    _model_ok(ctx, model)
+    meter = _meter(ctx, f"eval {model} on {name}")
     state, directory, judge = ctx.project.state, ctx.project.directory, _engine_model(ctx)
 
     def work(job: JobContext) -> Any:
         job.progress(0.0, f"running {model} on {split} rows of {name}")
         rec = run(state, directory, name, model, split=split, limit=limit, ids=ids, judge_model=judge,
-                  budget_check=check,
+                  budget=meter,  # each row is reserved before it runs and settled after: none goes unrecorded
                   progress=lambda d, n: job.progress(d / n, f"{d}/{n} rows"),
                   cancelled=lambda: job.cancel_event.is_set())
-        _charge(ctx, rec["summary"]["cost_usd"], f"eval {model} on {name}")
         return {"eval": rec["id"], "model": model, "dataset": name, "split": split, **rec["summary"],
-                "failed_ids": [r["id"] for r in rec["rows"] if not r["passed"]][:40]}
+                "failed_ids": [r["id"] for r in rec["rows"] if r["passed"] is False][:40]}
 
     def summary(r: Any) -> str:
         return (f"{r['model']} on {r['dataset']} ({r['split']}): mean score {r['mean_score']:.3f}, "
-                f"{r['passed']}/{r['rows']} passed, {r['errors']} errors, ${r['cost_usd']:.2f}. Eval id {r['eval']}.")
+                f"{r['passed']}/{r['graded']} graded rows passed, {r['errors']} rows errored (not counted), "
+                f"${r['cost_usd']:.2f}. Eval id {r['eval']}.")
 
     job = ctx.project.services["jobs"].start_local(ctx.session_id, "eval", f"eval {model} on {name}", work,
                                                    summarize=summary)
@@ -351,6 +403,7 @@ def dataset_grade(ctx: ToolContext, name: str, answer: str, row_id: str | None =
 
 
 def model_try(ctx: ToolContext, model: str, prompt: str, system: str | None = None) -> Any:
+    _model_ok(ctx, model)
     from opentrain.kernel.complete import CompletionError, complete
 
     msgs = ([{"role": "system", "content": system}] if system else []) + [{"role": "user", "content": prompt}]
@@ -359,9 +412,10 @@ def model_try(ctx: ToolContext, model: str, prompt: str, system: str | None = No
         c = complete(model, msgs, state=ctx.project.state, ready_timeout=120)
     except CompletionError as exc:
         msg = str(exc)
-        if "did not come up" in msg:
-            msg += (" (gave it 2 minutes: a cold start of a big model can take 10 or more. Jobs that use it wait as "
-                    "long as it takes, so starting the job is fine; or try again in a few minutes.)")
+        if "still starting" in msg:
+            msg = (f"{model} is still starting: a cold start can take 10 minutes or more, and this look waits 2. "
+                   "Nothing is wrong with it. Start the eval job now (jobs wait as long as it takes), or try again "
+                   "in a few minutes. Server log:\n" + msg.split(": ", 1)[-1][-1500:])
         raise ToolError(msg) from None
     _charge(ctx, c.cost, f"try {model}")
     return {"model": model, "answer": c.text, "seconds": round(c.seconds, 2), "cost_usd": round(c.cost, 5)}
@@ -596,11 +650,18 @@ async def prompt_optimize(ctx: ToolContext, name: str, settings: dict[str, Any])
         out = prompt_version(ctx, x["model"], system=x["system"], dataset=name)
         return ToolResult(json.dumps(out), title=f"prompt on {name}")
     est = estimate(int(x["budget"]), int(x["minibatch"]), x["model"], x["reflection_model"])
-    _, left = _budget_guard(ctx)
+    from opentrain.kernel.budget import BudgetExceeded, budget_left
+
+    left = budget_left(ctx.project, ctx.session_id)
     if est["usd"] > left:
         raise ToolError(f"prompt optimization is estimated at ${est['usd']:.2f}; the budget has ${left:.2f} left")
     await ctx.ask("spend", [f"~${est['usd']:.2f} optimizing a prompt on {name}"], metadata={"dataset": name, **est})
     state, directory, judge, tf = ctx.project.state, ctx.project.directory, _engine_model(ctx), _tf(ctx)
+    ledger = _ledger(ctx)
+    try:  # the estimate is held from the start, and settled to what it really cost
+        rid = ledger.reserve(est["usd"], f"prompt optimization on {name}", _run_id(ctx))
+    except BudgetExceeded as exc:
+        raise ToolError(str(exc)) from None
 
     def work(job: JobContext) -> Any:
         t0 = time.time()
@@ -610,9 +671,12 @@ async def prompt_optimize(ctx: ToolContext, name: str, settings: dict[str, Any])
                            seed_prompt=x.get("system"), budget=int(x["budget"]), minibatch=int(x["minibatch"]),
                            val_rows=int(x["val_rows"]), judge_model=judge, max_usd=left,
                            cancelled=job.cancel_event.is_set, log=job.log)
-        except PromptOptError as exc:
-            raise ToolError(str(exc)) from None
-        _charge(ctx, res["cost_usd"], f"prompt optimization on {name}")
+        except BaseException as exc:  # what it spent before failing is unknown: count the estimate it held
+            ledger.settle(rid, est["usd"])
+            if isinstance(exc, PromptOptError):
+                raise ToolError(str(exc)) from None
+            raise
+        ledger.settle(rid, res["cost_usd"])
         reg = Registry(state)
         v = reg.add_prompt(x["model"], res["prompt"], base_model=tf.base_model, dataset=name, how="gepa")
         reg.update(v.version, serving={"how": "gepa", "minutes": round((time.time() - t0) / 60, 1),
@@ -627,8 +691,12 @@ async def prompt_optimize(ctx: ToolContext, name: str, settings: dict[str, Any])
                 f"with model {res['version']} on the held-out rows, then dataset_promote {res['version']}; "
                 "any training run is then gated against it.")
 
-    job = ctx.project.services["jobs"].start_local(ctx.session_id, "train", f"prompt on {name}", work,
-                                                   summarize=summary)
+    try:
+        job = ctx.project.services["jobs"].start_local(ctx.session_id, "train", f"prompt on {name}", work,
+                                                       summarize=summary)
+    except Exception:
+        ledger.release(rid)
+        raise
     ctx.project.store.update("job", job["id"], {"dataset": name, "method": "prompt", "recipe": {**r, "extra": x}})
     return ToolResult(f"Started job {job['id']} (GEPA prompt optimization on {name}'s training rows, ~"
                       f"${est['usd']:.2f}). You will get a system reminder when it ends. Do not poll.",
@@ -679,8 +747,35 @@ def best_prompt_version(state: Path, dataset: str, exclude: str | None = None) -
     return best
 
 
-def dataset_promote(ctx: ToolContext, version: str, baseline: str | None = None) -> Any:
+def gate_and_promote(state: Path, v: Any, baseline: str | None, *, allow_regressions: bool,
+                     where: str = "") -> dict[str, Any] | None:
+    """The dataset gate for version ``v``, the one rule the agent and the web app both promote by: it must beat
+    the baseline (``baseline``, else what is live, else the best prompt-only version) and, when it was trained,
+    the best prompt-only version too. Records the verdict and promotes a pass. None when there is nothing to
+    compare with."""
     from opentrain.evals.datasets import decide
+    from opentrain.evals.registry import Registry
+
+    reg = Registry(state)
+    cur = reg.current()
+    bar = None if v.is_prompt else best_prompt_version(state, v.dataset, exclude=v.version)
+    base = baseline or (cur.version if cur and cur.version != v.version else None) or bar
+    if not base:
+        return None
+    d = decide(state, v.dataset, v.version, base, allow_regressions=allow_regressions)
+    if bar and bar != base:  # training must beat the best prompt-only version too, not just the bare base
+        b2 = decide(state, v.dataset, v.version, bar, allow_regressions=True)
+        d["prompt_bar"] = {"version": bar, "score": b2.get("baseline_score"), "beaten": b2["promote"]}
+        if not b2["promote"]:
+            d["promote"] = False
+            d["reasons"] = [*d["reasons"], f"does not beat the prompt-only {bar}: " + "; ".join(b2["reasons"])]
+    reg.record_gate(v.version, "promoted" if d["promote"] else "rejected: " + "; ".join(d["reasons"]), d)
+    if d["promote"]:
+        reg.promote(v.version, f"beat {base} on {v.dataset}: {d['candidate_score']} vs {d['baseline_score']}{where}")
+    return d
+
+
+def dataset_promote(ctx: ToolContext, version: str, baseline: str | None = None) -> Any:
     from opentrain.evals.registry import Registry, RegistryError
 
     reg = Registry(ctx.project.state)
@@ -690,26 +785,12 @@ def dataset_promote(ctx: ToolContext, version: str, baseline: str | None = None)
         raise ToolError(str(exc)) from None
     if not v.dataset:
         raise ToolError(f"{version} was not trained on a dataset; use version_propose")
-    cur = reg.current()
-    bar = None if v.is_prompt else best_prompt_version(ctx.project.state, v.dataset, exclude=version)
-    base = baseline or (cur.version if cur and cur.version != version else None) or bar
-    if not base:
+    d = gate_and_promote(ctx.project.state, v, baseline, allow_regressions=_tf(ctx).allow_regressions)
+    if d is None:
         raise ToolError("nothing is live to compare with: name a baseline model you evaluated on the same dataset "
                         "(for example the base model's endpoint or the engine model)")
-    tf = _tf(ctx)
-    state = ctx.project.state
-    d = decide(state, v.dataset, version, base, allow_regressions=tf.allow_regressions)
-    if bar and bar != base:  # training must beat the best prompt-only version too, not just the bare base
-        b2 = decide(state, v.dataset, version, bar, allow_regressions=True)
-        d["prompt_bar"] = {"version": bar, "score": b2.get("baseline_score"), "beaten": b2["promote"]}
-        if not b2["promote"]:
-            d["promote"] = False
-            d["reasons"] = [*d["reasons"], f"does not beat the prompt-only {bar}: " + "; ".join(b2["reasons"])]
-    reg.record_gate(version, "promoted" if d["promote"] else "rejected: " + "; ".join(d["reasons"]), d)
-    if d["promote"]:
-        reg.promote(version, f"beat {base} on {v.dataset}: {d['candidate_score']} vs {d['baseline_score']}")
     try:
-        d["ledger"] = ledger_row(ctx, v, base, bar if bar and bar != base else None)
+        d["ledger"] = ledger_row(ctx, v, d["baseline"], (d.get("prompt_bar") or {}).get("version"))
     except Exception as exc:  # noqa: BLE001 - the gate's decision stands even if the ledger cannot be written
         d["ledger"] = f"not recorded: {exc}"
     return d
@@ -742,7 +823,8 @@ def ledger_row(ctx: ToolContext, v: Any, baseline: str, bar: str | None = None) 
         base = latest(state, v.dataset, b)
         if base is None:
             continue
-        p = paired({r["id"]: r["score"] for r in cand["rows"]}, {r["id"]: r["score"] for r in base["rows"]})
+        p = paired({r["id"]: r["score"] for r in cand["rows"] if r.get("score") is not None},  # errored: ungraded
+                   {r["id"]: r["score"] for r in base["rows"] if r.get("score") is not None})
         row = record(state, {"version": v.version, "dataset": v.dataset, "goal": _chat_goal(ctx), "task_kind": kind,
                              "method": method + (f":{(v.serving or {}).get('how')}" if v.is_prompt else ""),
                              "base_model": v.base_model, "baseline": b, **p,

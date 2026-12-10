@@ -186,6 +186,16 @@ def prompt_text(row: dict[str, Any]) -> str:
     return "\n\n".join(m["content"] for m in prompt_of(row) if m["role"] != "system")
 
 
+def norm_text(text: str) -> str:
+    """Lowercased, spacing collapsed: the same prompt written twice compares equal."""
+    return re.sub(r"\s+", " ", text or "").strip().lower()
+
+
+def prompt_key(row: dict[str, Any]) -> str:
+    """The row's prompt as a hash (normalized): what the split and de-duplication go by, not the id."""
+    return hashlib.sha256(norm_text(prompt_text(row)).encode()).hexdigest()[:16]
+
+
 # ---------------------------------------------------------------------- reading sources
 
 
@@ -802,8 +812,10 @@ class Datasets:
             system: str | None = None, heldout: float = 0.3, seed: int = 0) -> dict[str, Any]:
         """Normalize, de-duplicate and split rows into a dataset (created if new).
 
-        New rows are split train/held-out by a seeded hash of their id, so the same row always
-        lands on the same side. Rows already present (same id) are skipped.
+        New rows are split train/held-out by a seeded hash of their prompt (lowercased, spacing collapsed),
+        so the same prompt always lands on the same side, whatever its id. Rows already present (same id
+        or same prompt) are skipped, except that a training row asked for again with ``heldout=1`` moves
+        to the held-out side: a cutoff that moved, or a benchmark re-added as eval-only.
         """
         d = self._dir(name)
         meta = self.meta(name) if self.exists(name) else {
@@ -811,10 +823,15 @@ class Datasets:
             "grader": {"type": "judge"}, "system": system or ""}
         if description:
             meta["description"] = description
-        seen = {r["id"] for r in self.rows(name)} | set(self.heldout_ids(name)) if self.exists(name) else set()
+        old_train = self.rows(name) if self.exists(name) else []
+        old_held = self.heldout_rows(name) if self.exists(name) else []
+        held_ids, held_keys = {r["id"] for r in old_held}, {prompt_key(r) for r in old_held}
+        train_ids, train_keys = {r["id"] for r in old_train}, {prompt_key(r) for r in old_train}
+        move_ids: set[str] = set()
+        move_keys: set[str] = set()
         train, held, errors, dup, skipped = [], [], [], 0, 0
         for i, raw in enumerate(raw_rows):
-            if len(seen) + len(train) + len(held) >= MAX_ROWS:
+            if len(held_ids) + len(train_ids) >= MAX_ROWS:
                 errors.append(f"stopped at {MAX_ROWS} rows")
                 break
             try:
@@ -825,22 +842,37 @@ class Datasets:
                     errors.append(f"row {i + 1}: {msg}")
                 skipped += 1
                 continue
-            if row["id"] in seen:
+            key = prompt_key(row)
+            if row["id"] in held_ids or key in held_keys:
                 dup += 1
                 continue
-            seen.add(row["id"])
-            (held if _side(row["id"], seed) < heldout else train).append(row)
+            if row["id"] in train_ids or key in train_keys:
+                if heldout < 1:
+                    dup += 1
+                    continue
+                move_ids.add(row["id"])  # asked for on the sealed side: it leaves training
+                move_keys.add(key)
+            to_held = _side(key, seed) < heldout
+            (held_ids if to_held else train_ids).add(row["id"])
+            (held_keys if to_held else train_keys).add(key)
+            (held if to_held else train).append(row)
         if not train and not held and not self.exists(name):
             raise DatasetError("no usable rows" + (f" ({errors[0].split(': ', 1)[1]})" if errors else ""))
         d.mkdir(parents=True, exist_ok=True)
         self.sealed.mkdir(parents=True, exist_ok=True)
+        moved = 0
+        if move_ids:
+            keep = [r for r in old_train if r["id"] not in move_ids and prompt_key(r) not in move_keys]
+            moved = len(old_train) - len(keep)
+            _write(d / "train.jsonl", keep)
         _append(d / "train.jsonl", train)
         _append(self.sealed / f"{name}.jsonl", held)
         if source:
             meta.setdefault("sources", []).append({**source, "rows": len(train) + len(held), "time": time.time()})
         meta = self._write_meta(name, meta)
         return {"dataset": name, "added_train": len(train), "added_heldout": len(held), "duplicates": dup,
-                "skipped": skipped, "errors": errors, "counts": meta["counts"]}
+                "skipped": skipped, "errors": errors, "counts": meta["counts"],
+                **({"moved_to_heldout": moved} if moved else {})}
 
     def label(self, name: str, row_id: str, answer: str) -> None:
         """Set the reference answer of a training row (a teacher's or the user's)."""
@@ -858,15 +890,22 @@ class Datasets:
         self._write_meta(name, self.meta(name))
 
     def remove_rows(self, name: str, ids: list[str]) -> int:
+        """Remove training rows. Held-out rows stay: dropping the ones a model fails would raise its score."""
         drop = set(ids)
+        if drop & set(self.heldout_ids(name)):
+            raise DatasetError(f"{len(drop & set(self.heldout_ids(name)))} of those rows are held out, and held-out "
+                               "rows are never removed (it would change what the scores measure); only training "
+                               "rows can be removed. To evaluate on different rows, make a new dataset.")
         rows = self.rows(name)
         keep = [r for r in rows if r["id"] not in drop]
         _write(self._dir(name) / "train.jsonl", keep)
-        held = self.heldout_rows(name)
-        keep_h = [r for r in held if r["id"] not in drop]
-        _write(self.sealed / f"{name}.jsonl", keep_h)
         self._write_meta(name, self.meta(name))
-        return len(rows) - len(keep) + len(held) - len(keep_h)
+        return len(rows) - len(keep)
+
+    def heldout_hash(self, name: str) -> str:
+        """What the held-out rows are, as a hash: two evals compare only when it is the same."""
+        rows = sorted(self.heldout_rows(name), key=lambda r: r["id"])
+        return _sha([[r["id"], r["messages"]] for r in rows])[:16]
 
     def delete(self, name: str) -> None:
         import shutil
@@ -874,12 +913,15 @@ class Datasets:
         self.meta(name)
         shutil.rmtree(self._dir(name))
         (self.sealed / f"{name}.jsonl").unlink(missing_ok=True)
+        (self.sealed / f"{name}.seal.json").unlink(missing_ok=True)
 
     def training_file(self, name: str, out: Path) -> dict[str, Any]:
         """Write the labelled training rows as chat examples; returns the manifest."""
-        held = set(self.heldout_ids(name))
+        sealed = self.heldout_rows(name)
+        held, held_keys = {r["id"] for r in sealed}, {prompt_key(r) for r in sealed}
         system = self.meta(name).get("system")
-        rows = [with_system(r, system) for r in self.rows(name) if reference_of(r) is not None and r["id"] not in held]
+        rows = [with_system(r, system) for r in self.rows(name) if reference_of(r) is not None and r["id"] not in held
+                and prompt_key(r) not in held_keys]
         if not rows:
             raise DatasetError(f"{name} has no labelled training rows (every row needs a reference answer)")
         out.parent.mkdir(parents=True, exist_ok=True)

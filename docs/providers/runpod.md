@@ -20,7 +20,8 @@ The pod is given your key in its environment, visible only to your account, so i
 | A training job | `opentrain-<job id>` | community cloud first, then secure; L40S and up by model size |
 | A model server | `opentrain-serve-<model>`, or the training pod kept after success | L4 / A10 / L40S for small models |
 
-Image: `vllm/vllm-openai`, 80 GB disk, no network volume.
+Image: `vllm/vllm-openai:v<SERVE_VLLM>` (the vLLM in `recipes/models.py`, the one Modal serves with), 80 GB
+disk, no network volume. peft and transformers are pinned at boot to the Modal images' versions.
 
 ## Lifecycle
 
@@ -50,8 +51,8 @@ Image: `vllm/vllm-openai`, 80 GB disk, no network volume.
 - **The time limit:** a pod ends itself after `OT_MAX_HOURS` (12). Training is told the hours left and
   saves and stops before then, so the adapter is downloaded rather than lost. A run estimated at over 80%
   of the limit is refused at launch.
-- **Resuming:** `extra.resume_from=<job>` goes on from that job's newest save on the same pod (a deleted
-  pod takes its saves with it).
+- **No resuming:** a failed or cancelled job's pod is deleted, and its saves with it, so RunPod jobs are not
+  offered as something to resume and `extra.resume_from` is refused. Train on Modal to keep saves on a volume.
 
 ## Billing
 

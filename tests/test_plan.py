@@ -65,8 +65,8 @@ def test_steps_read_their_state_and_cost_from_the_job(tmp_path):
     again = plan.require(p, "ses_a", "eval")  # run again after approval: allowed, and shown in the plan
     added = next(s for s in plan.show(p, "ses_a")["steps"] if s["id"] == again)
     assert added["added"] and added["note"] == "run again after approval" and again != step
-    new = plan.require(p, "ses_a", "rewrite")  # a kind nobody planned: allowed after approval, and shown
-    assert next(s for s in plan.show(p, "ses_a")["steps"] if s["id"] == new)["note"] == "added after approval"
+    with pytest.raises(plan.PlanError, match="revise the plan|Revise the plan"):
+        plan.require(p, "ses_a", "rewrite")  # a kind nobody planned: the approval does not cover it
 
 
 def test_changing_the_plan_needs_a_new_approval(tmp_path):

@@ -43,7 +43,7 @@ from typing import Any
 from opentrain.kernel.plugs import Endpoint, JobStatus, TrainSpec
 from opentrain.recipes.backends import JobStore, check, missing_modules, spec_from_dict, spec_to_dict, worker_main
 from opentrain.recipes.frameworks import external, framework_of
-from opentrain.recipes.models import serve_context, vllm_tool_args
+from opentrain.recipes.models import SERVE_VLLM, serve_command
 
 APP_FILE = Path(__file__).with_name("opentrain_modal.py")
 KEY_ENV = "OPENTRAIN_MODAL_KEY"
@@ -52,7 +52,9 @@ KEY_ID = "modal-serve"
 # $/second, modal.com/pricing (read 2026-11-26)
 RATES = {"T4": 0.000164, "L4": 0.000222, "A10": 0.000306, "L40S": 0.000542, "A100-40GB": 0.000583,
          "A100-80GB": 0.000694, "H100": 0.001097, "H200": 0.001261, "B200": 0.001736}
-CPU_RATE = 0.0000131 * 2 + 0.00000222 * 16  # the container's cores and memory alongside the GPU
+CPU_CORES, MEMORY_GIB = 2, 16
+"""What every function in ``opentrain_modal`` asks for next to its GPU (``CPU``, ``MEMORY`` there)."""
+CPU_RATE = 0.0000131 * CPU_CORES + 0.00000222 * MEMORY_GIB  # $/s for those cores and GiB, modal.com/pricing
 
 
 class ModalError(RuntimeError):
@@ -182,7 +184,7 @@ def configured() -> tuple[bool, str]:
 
 def load_app(**env: str):
     """Import the Modal app module with this configuration (a fresh module each time)."""
-    for k, v in env.items():
+    for k, v in {"OT_VLLM": SERVE_VLLM, **env}.items():
         os.environ[k] = v
     spec = importlib.util.spec_from_file_location("opentrain_modal", APP_FILE)
     mod = importlib.util.module_from_spec(spec)
@@ -570,12 +572,19 @@ def serving_key() -> str:
     return key
 
 
+def modal_serve_command(base: str, adapters: dict[str, int] | None = None) -> list[str]:
+    """The server's ``vllm serve`` command on Modal (the API key is added in the container, from its secret).
+    ``OT_SERVE_EAGER=1`` skips CUDA graphs: it starts faster and generates far slower."""
+    return serve_command(base, adapters={n: (f"/vol/adapters/{n}", r) for n, r in (adapters or {}).items()},
+                         eager=os.environ.get("OT_SERVE_EAGER") == "1")
+
+
 def deploy(base: str, adapters: dict[str, int] | None = None) -> str:
     """Deploy (or redeploy) the serving app for ``base`` with these adapters; return its base URL."""
-    env = {**os.environ, "OT_MODAL_MODE": "serve", "OT_SERVE_BASE": base,
+    env = {**os.environ, "OT_MODAL_MODE": "serve", "OT_SERVE_BASE": base, "OT_VLLM": SERVE_VLLM,
            "OT_SERVE_ADAPTERS": json.dumps(adapters or {}), "OT_SERVE_GPU": json.dumps(serve_gpu(base)),
-           "OPENTRAIN_SERVE_KEY": serving_key(), "OT_SERVE_ARGS_B64": base64.b64encode(json.dumps(vllm_tool_args(base)).encode()).decode(),
-           "OT_SERVE_MAX_LEN": str(serve_context(base)), "OT_SERVE_EAGER": os.environ.get("OT_SERVE_EAGER", "0")}
+           "OPENTRAIN_SERVE_KEY": serving_key(),
+           "OT_SERVE_CMD_B64": base64.b64encode(json.dumps(modal_serve_command(base, adapters)).encode()).decode()}
     from opentrain.kernel.progress import say
 
     say(f"deploying the {base} server on Modal ({' or '.join(serve_gpu(base))}); the first time builds its image")
@@ -877,6 +886,8 @@ def _wait(ep: Endpoint, t_end: float, start: float, say, urllib_request, log: Se
                 break
             time.sleep(1)
     tail = log.evidence() if log and log.tail else "(nothing: the server printed no log lines)"
+    if log and log.crash:
+        raise ModalError(f"{ep.base_url}: the server crashed while starting; its last lines:\n{tail}")
     raise ModalError(f"{ep.base_url}: the server's last lines:\n{tail}\n"
                      f"{ep.base_url} did not come up: {last}")
 

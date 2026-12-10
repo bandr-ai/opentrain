@@ -110,6 +110,8 @@ def inferred(kind: str, trainer: str | None) -> list[str]:
         return ["uv", "room", *([trainer] if trainer else [])]
     if kind in ("sample_frontier", "rewrite"):
         return ["claude"]
+    if kind == "serve":
+        return ["modal"]
     return []
 
 

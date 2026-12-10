@@ -45,13 +45,32 @@ def _gpu_stop(ctx: ToolContext, id: str = "", all: bool = False) -> Any:  # noqa
                      "Some are still up: say so plainly, do not tell the person they are off.")}
 
 
+WARMUP_SECONDS = 600
+"""Held from the budget when a server is deployed: a cold start and the idle minutes before it scales to zero."""
+
+
 def _serving_start(ctx: ToolContext, base_model: str) -> Any:
+    from opentrain.kernel.budget import BudgetExceeded
+    from opentrain.kernel.tools.train import _plan_step, _server
     from opentrain.recipes.backends import modal_backend
 
-    ep = modal_backend.serving_start(base_model)
-    return {"deployed": base_model, "base_url": ep.base_url,
-            "note": "Deployed. It starts a container on the first request and bills while one is up; it scales to "
-                    "zero after a few idle minutes."}
+    _plan_step(ctx, "serve")  # a billing server is a paid step: it needs the person's go-ahead like any other
+    srv = _server(ctx)
+    hold = round(modal_backend.rate(modal_backend.serve_gpu(base_model)) * WARMUP_SECONDS, 4)
+    try:
+        rid = srv.ledger.reserve(hold, f"serving {base_model} on Modal (its first start)", srv.run.run_id)
+    except BudgetExceeded as exc:
+        raise ToolError(f"no budget left to start the server: {exc}") from None
+    try:
+        ep = modal_backend.serving_start(base_model)
+    except BaseException:
+        srv.ledger.release(rid)  # nothing deployed: nothing can bill
+        raise
+    srv.ledger.settle(rid, hold)  # its first start is counted; jobs that use it hold their own serving time
+    return {"deployed": base_model, "base_url": ep.base_url, "budget_usd": hold,
+            "note": f"Deployed. It starts a container on the first request and bills while one is up; it scales to "
+                    f"zero after a few idle minutes. ${hold:.2f} (a cold start and its idle minutes) is counted "
+                    "against the budget."}
 
 
 def _server_restart(ctx: ToolContext, why: str, force: bool = False) -> ToolResult:
@@ -116,7 +135,8 @@ def tools() -> list[Tool]:
              schema({"id": {"type": "string"}, "all": {"type": "boolean"}}), _gpu_stop,
              title=lambda a: "stop " + (a.get("id") or "everything")),
         Tool("serving_start", "Deploy the Modal server for a base model again after it was stopped. It bills while a "
-             "container is up: ask the person first.",
+             "container is up, so it needs an approved plan step of kind `serve` (or an approved proposal), and "
+             "its first start is reserved from the budget.",
              schema({"base_model": {"type": "string", "description": "Hugging Face id, e.g. Qwen/Qwen3.5-4B"}},
                     ["base_model"]), _serving_start, title=lambda a: "start the " + a["base_model"] + " server"),
         Tool("server_restart", "Restart the OpenTrain server this chat runs in, e.g. after editing OpenTrain's own "

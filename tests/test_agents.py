@@ -16,14 +16,16 @@ class P:
 def test_builtins_load_with_their_rules(tmp_path):
     a = Agents(P(tmp_path))
     assert [x.name for x in a.primaries()] == ["train"]
-    assert [x.name for x in a.subagents()] == ["data", "monitor", "research"]
+    assert [x.name for x in a.subagents()] == ["data", "research"]
     assert a.find("evaluator") is None  # the evaluator is a process (core/evaluate.py), not an agent
     train = a.get(None)
     assert train.name == "train" and "status" in train.prompt
-    assert {"action": "heldout.read", "resource": "*", "effect": "deny"} in train.permissions
-    assert {"action": "read", "resource": ".opentrain/heldout/**", "effect": "deny"} in train.permissions
+    # no rules that name nothing: held-out data lives in the state folder, sealed by the tools and the sandbox
+    for agent in (train, a.find("data")):
+        assert not [r for r in agent.permissions if "heldout" in r["action"] + r["resource"]
+                    or r["action"] == "traces.read"]
     assert a.find("plan") is None  # one agent; no modes
-    assert a.find("monitor").permissions[0] == {"action": "*", "resource": "*", "effect": "deny"}
+    assert a.find("research").permissions[0] == {"action": "*", "resource": "*", "effect": "deny"}
     assert a.problems == []
 
 
@@ -42,14 +44,14 @@ def test_project_agents_override_and_add(tmp_path):
     d.mkdir(parents=True)
     (d / "train.md").write_text("---\nsteps: 9\npermissions:\n  shell: allow\n---\n")
     (d / "reviewer.md").write_text("---\ndescription: Reviews data\nmode: subagent\n---\nYou review.\n")
-    (d / "monitor.md").write_text("---\ndisabled: true\n---\n")
+    (d / "research.md").write_text("---\ndisabled: true\n---\n")
     (d / "lab.md").write_text("---\ndescription: A team's own agent\nmode: primary\n---\nYou run experiments.\n")
     (tmp_path / "opentrain.jsonc").write_text('{ // comment\n "default_agent": "lab", "agents": {"lab": {"steps": 3}},}')
     a = Agents(P(tmp_path))
     t = a.get("train")
     assert t.steps == 9 and "status" in t.prompt  # body kept from the built-in
     assert t.permissions[-1] == {"action": "shell", "resource": "*", "effect": "allow"}
-    assert a.find("reviewer").subagent and a.find("monitor") is None
+    assert a.find("reviewer").subagent and a.find("research") is None
     assert a.default() == "lab" and a.get("lab").steps == 3
 
 

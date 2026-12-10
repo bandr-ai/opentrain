@@ -10,9 +10,18 @@ Only ids and numbers leave the sealed area, so the training agent can read resul
 seeing a held-out prompt or answer. The same code runs on training rows (``split="train"``) for a
 quick look at a model's outputs, which may be shown.
 
-The gate (``decide``) compares a candidate with the baseline on the same held-out rows: it must
-score higher, must not lose rows the baseline passed (unless the Trainfile allows regressions),
-needs enough rows to mean anything, and its training data must not contain held-out text.
+A row that never reached a verdict about the model (the model's server failed, the completion or the
+judge errored) is ungraded: it keeps its error, has no score, and is left out of every mean and pass
+rate, counted on its own. A cancelled eval is not saved: its rows are not a result.
+
+The gate (``decide``) compares a candidate with the baseline on the held-out rows both graded: it must
+score at least ``MIN_GAIN`` higher, must not lose rows the baseline passed (unless the Trainfile allows
+regressions), needs enough graded rows to mean anything, and its training data must not contain held-out
+text.
+
+Each held-out eval records a hash of the held-out rows; evals over different rows never compare. The
+first held-out eval also seals the dataset (``<state>/heldout/datasets/<name>.seal.json``): from then on
+its held-out rows and its grader are fixed for the agent (changing the grader takes the person, in the app).
 """
 
 from __future__ import annotations
@@ -26,11 +35,16 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any
 
-from opentrain.data.datasets import DatasetError, Datasets, prompt_of, prompt_text, reference_of, with_system
-from opentrain.evals.graders import Grade, GraderError, grade
+from opentrain.data.datasets import DatasetError, Datasets, norm_text, prompt_of, prompt_text, reference_of, with_system
+from opentrain.evals.graders import Grade, GraderError, fingerprint, grade, is_script
+from opentrain.kernel.budget import BudgetExceeded, Meter
 from opentrain.kernel.complete import Completion, CompletionError, ServerDown, complete
+from opentrain.kernel.progress import carry
 
 WORKERS = 4
+MIN_GAIN = 0.05
+"""How much higher the candidate's mean held-out score must be: the coding gate's default (``gate.decide``)."""
+UNPAID = "not run: the budget is spent"
 
 
 def _dir(state: Path) -> Path:
@@ -41,8 +55,43 @@ def _sealed(state: Path) -> Path:
     return state / "heldout" / "evals"
 
 
+def _seal_file(state: Path, dataset: str) -> Path:
+    return Datasets(state).sealed / f"{dataset}.seal.json"
+
+
+def heldout_evaluated(state: Path, dataset: str) -> bool:
+    """Whether ``dataset`` has a held-out eval on record: its held-out rows are then fixed."""
+    return _seal_file(state, dataset).exists() or any(
+        e["split"] == "heldout" for e in list_evals(state, dataset))
+
+
+def approve_grader(state: Path, dataset: str, spec: dict[str, Any], directory: Path | None) -> None:
+    """The person set ``spec``: it is the frozen grader from now on (the agent cannot call this)."""
+    p = _seal_file(state, dataset)
+    if p.exists():
+        rec = json.loads(p.read_text())
+        rec["grader"] = fingerprint(spec, directory)
+        p.write_text(json.dumps(rec))
+
+
+def _seal(state: Path, directory: Path, dataset: str, spec: dict[str, Any]) -> None:
+    """Record the grader at the first held-out eval; after that a script grader must be the one recorded,
+    sandbox or not: a script swapped in between evals could read held-out answers and leak them in its
+    scores. (The agent's tools refuse any grader change by then; this also catches a meta.json edited by hand.)"""
+    p = _seal_file(state, dataset)
+    now = fingerprint(spec, directory)
+    if not p.exists():
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text(json.dumps({"since": time.time(), "grader": now}))
+        return
+    if is_script(spec) and json.loads(p.read_text()).get("grader") != now:
+        raise GraderError(f"the grader of {dataset} changed after its first held-out eval; a grader is fixed once "
+                          "held-out rows have been scored. Ask the person to set or approve this grader in the "
+                          "OpenTrain app.")
+
+
 def run(state: Path, directory: Path, dataset: str, target: str, *, split: str = "heldout", limit: int | None = None,
-        judge_model: str | None = None, budget_check: Callable[[float], None] | None = None,
+        judge_model: str | None = None, budget: Meter | None = None,
         progress: Callable[[int, int], None] | None = None, cancelled: Callable[[], bool] | None = None,
         ids: list[str] | None = None) -> dict[str, Any]:
     ds = Datasets(state)
@@ -59,22 +108,33 @@ def run(state: Path, directory: Path, dataset: str, target: str, *, split: str =
     if not rows:
         raise DatasetError(f"{dataset} has no {split} rows to evaluate")
     spec = meta.get("grader") or {"type": "judge"}
+    held_sha = None
+    if split == "heldout":
+        _seal(state, directory, dataset, spec)
+        held_sha = ds.heldout_hash(dataset)
     # How every model answers this dataset, recorded with each eval: the base and a trained version get
     # the same settings, so a change in score or tokens is the model's, not the settings'.
     inference = dict(meta.get("inference") or {})
     eid = "eval_" + time.strftime("%Y%m%d%H%M%S") + "_" + uuid.uuid4().hex[:6]
     done = [0]
-    spent = [0.0]
+    stopped: list[str] = []  # the budget refused the next row: no row after it starts
 
     down: list[str] = []  # the model's server did not start: every row stops, none waits on its own
 
     def one(row: dict[str, Any]) -> dict[str, Any]:
         if cancelled and cancelled():
-            return {"id": row["id"], "score": 0.0, "passed": False, "error": "cancelled"}
+            return {"id": row["id"], "score": None, "passed": None, "error": "cancelled"}
         if down:
-            return {"id": row["id"], "score": 0.0, "passed": False, "error": "not run: the server is down"}
-        if budget_check:
-            budget_check(spent[0])
+            return {"id": row["id"], "score": None, "passed": None, "error": "not run: the server is down"}
+        if stopped:
+            return {"id": row["id"], "score": None, "passed": None, "error": UNPAID}
+        rid = None
+        if budget is not None:
+            try:
+                rid = budget.hold()
+            except BudgetExceeded as exc:
+                stopped.append(str(exc))
+                return {"id": row["id"], "score": None, "passed": None, "error": UNPAID}
         out: dict[str, Any] = {"id": row["id"]}
         try:
             c: Completion = complete(target, prompt_of(with_system(row, meta.get("system"))), state=state,
@@ -82,14 +142,16 @@ def run(state: Path, directory: Path, dataset: str, target: str, *, split: str =
                                      thinking=inference.get("thinking"))
             out.update(seconds=round(c.seconds, 3), tokens=c.output_tokens, cost=c.cost, answer=c.text)
             g: Grade = grade(spec, prompt_text(row), c.text, reference_of(row), directory=directory,
-                             default_model=judge_model)
+                             default_model=judge_model, heldout_state=state if split == "heldout" else None)
             out.update(score=round(g.score, 4), passed=g.passed, reason=g.reason, cost=c.cost + g.cost)
         except ServerDown as exc:
             down.append(str(exc))
-            out.update(score=0.0, passed=False, error=str(exc)[:300])
-        except (CompletionError, GraderError) as exc:
-            out.update(score=0.0, passed=False, error=str(exc)[:300])
-        spent[0] += out.get("cost", 0.0)
+            out.update(score=None, passed=None, error=str(exc)[:300])
+        except (CompletionError, GraderError) as exc:  # no verdict about the model: ungraded, never a 0
+            out.update(score=None, passed=None, error=str(exc)[:300])
+        finally:
+            if rid is not None:  # what the row cost is recorded whatever happened after it was paid for
+                budget.settle(rid, out.get("cost", 0.0))
         done[0] += 1
         if progress:
             progress(done[0], len(rows))
@@ -97,20 +159,30 @@ def run(state: Path, directory: Path, dataset: str, target: str, *, split: str =
 
     t0 = time.time()
     with ThreadPoolExecutor(max_workers=WORKERS) as pool:
-        results = list(pool.map(one, rows))
+        results = list(pool.map(carry(one), rows))
     if down:
         raise CompletionError(f"{down[0][:600]}. The eval stopped instead of waiting on every row; read the "
                               "server's log lines above, fix the cause and run it again.")
+    if any(r.get("error") == "cancelled" for r in results):  # rows already paid for were charged above
+        from opentrain.kernel.progress import Cancelled
+
+        raise Cancelled(f"the eval of {target} on {dataset} was cancelled; a part-run is not kept as a result")
+    if stopped:  # rows the budget never paid for are not scored: the eval covers the rows that ran
+        results = [r for r in results if r.get("error") != UNPAID]
+        if not results:
+            raise BudgetExceeded(f"the eval did not start: {stopped[0]}")
     errors = [r for r in results if r.get("error")]
     if errors and len(errors) == len(results):
         raise CompletionError(f"every row failed; first error: {errors[0]['error']}")
+    graded = [r for r in results if not r.get("error")]
     secs = [r["seconds"] for r in results if "seconds" in r]
-    summary = {"rows": len(results), "passed": sum(1 for r in results if r["passed"]),
-               "mean_score": round(statistics.fmean(r["score"] for r in results), 4),
+    summary = {"rows": len(results), "graded": len(graded), "passed": sum(1 for r in graded if r["passed"]),
+               "mean_score": round(statistics.fmean(r["score"] for r in graded), 4),
                "errors": len(errors), "median_seconds": round(statistics.median(secs), 3) if secs else None,
-               "cost_usd": round(sum(r.get("cost", 0.0) for r in results), 4), "wall_seconds": round(time.time() - t0, 1)}
-    summary["pass_rate"] = round(summary["passed"] / summary["rows"], 4)
-    toks = [r["tokens"] for r in results if r.get("tokens")]
+               "cost_usd": round(sum(r.get("cost", 0.0) for r in results), 4), "wall_seconds": round(time.time() - t0, 1),
+               **({"stopped_by_budget": stopped[0]} if stopped else {})}
+    summary["pass_rate"] = round(summary["passed"] / summary["graded"], 4)
+    toks = [r["tokens"] for r in graded if r.get("tokens")]
     passed_toks = [r["tokens"] for r in results if r.get("tokens") and r.get("passed")]
     # what an answer costs in tokens (reasoning included): for goals like "same accuracy, fewer tokens"
     summary["mean_tokens"] = round(statistics.fmean(toks), 1) if toks else None
@@ -118,7 +190,7 @@ def run(state: Path, directory: Path, dataset: str, target: str, *, split: str =
     record = {"id": eid, "dataset": dataset, "target": target, "split": split, "grader": spec, "time": time.time(),
               "inference": {"max_tokens": int(inference.get("max_tokens") or 2048),
                             "thinking": bool(inference.get("thinking"))},
-              "summary": summary,
+              "summary": summary, **({"heldout_sha": held_sha} if held_sha else {}),
               "rows": [{k: r.get(k) for k in ("id", "score", "passed", "seconds", "tokens", "error")}
                        | ({"reason": r.get("reason")} if split != "heldout" else {}) for r in results]}
     _dir(state).mkdir(parents=True, exist_ok=True)
@@ -162,19 +234,25 @@ def list_evals(state: Path, dataset: str | None = None, target: str | None = Non
 
 
 def latest(state: Path, dataset: str, target: str) -> dict[str, Any] | None:
-    """The held-out eval that speaks for ``target``: the newest of those covering the most rows, so a
-    quick eval on a few rows never replaces a full one at the gate."""
+    """The held-out eval that speaks for ``target``: the newest of those grading the most rows, so a
+    quick eval on a few rows (or one where many rows errored) never replaces a full one at the gate."""
     try:
         grader = Datasets(state).meta(dataset).get("grader") or {"type": "judge"}
+        rows_now = Datasets(state).heldout_hash(dataset)
     except DatasetError:
-        grader = None
+        grader = rows_now = None
     recs = [get(state, e["id"]) for e in list_evals(state, dataset, target) if e["split"] == "heldout"]
-    # only evals graded the way the dataset grades now: a changed grader makes older scores incomparable
-    held = [r for r in recs if grader is None or _same_grader(r.get("grader"), grader)]
+    # only evals graded the way the dataset grades now, on the held-out rows it has now (older evals carry
+    # no hash): a changed grader or changed rows make older scores incomparable
+    held = [r for r in recs if (grader is None or _same_grader(r.get("grader"), grader))
+            and r.get("heldout_sha") in (None, rows_now)]
+    # a cancelled run (saved by older versions) is not a result
+    held = [r for r in held if not any(x.get("error") == "cancelled" for x in r["rows"])]
     if not held:
         return None
-    most = max(r["summary"]["rows"] for r in held)
-    return next(r for r in held if r["summary"]["rows"] == most)
+    n = lambda r: r["summary"].get("graded", r["summary"]["rows"])  # noqa: E731
+    most = max(n(r) for r in held)
+    return next(r for r in held if n(r) == most)
 
 
 def _same_grader(a: dict[str, Any] | None, b: dict[str, Any]) -> bool:
@@ -183,25 +261,35 @@ def _same_grader(a: dict[str, Any] | None, b: dict[str, Any]) -> bool:
 
 
 def contamination(state: Path, dataset: str, training_file: Path) -> list[dict[str, Any]]:
-    """Held-out rows whose prompt or reference appears (13-gram overlap >= 50%) in the training file."""
+    """Held-out rows whose prompt or reference appears (13-gram overlap >= 50%) in the training file, and
+    short held-out prompts (too few words for 13-grams) that some training prompt equals, normalized."""
     from opentrain.kernel.integrity import OVERLAP, ngrams
 
     if not training_file.exists():
         return []
-    train = ngrams(training_file.read_text(errors="replace"))
-    if not train:
-        return []
+    text = training_file.read_text(errors="replace")
+    train = ngrams(text)
+    prompts = set()
+    for line in text.splitlines():
+        try:
+            msgs = json.loads(line).get("messages") or []
+        except (ValueError, AttributeError):
+            continue
+        prompts.add(norm_text(prompt_text({"messages": msgs})))
+        prompts.update(norm_text(m.get("content") or "") for m in msgs if m.get("role") == "user")
     out = []
     for r in Datasets(state).heldout_rows(dataset):
         for label, text in (("prompt", prompt_text(r)), ("reference", reference_of(r) or "")):
             g = ngrams(text)
-            if len(g) >= 3 and len(g & train) / len(g) >= OVERLAP:
+            if len(g) >= 3 and train and len(g & train) / len(g) >= OVERLAP:
+                out.append({"id": r["id"], "what": label})
+            elif label == "prompt" and len(g) < 3 and norm_text(text) and norm_text(text) in prompts:
                 out.append({"id": r["id"], "what": label})
     return out
 
 
 def decide(state: Path, dataset: str, candidate: str, baseline: str, *, allow_regressions: bool = False,
-           min_rows: int | None = None) -> dict[str, Any]:
+           min_rows: int | None = None, min_gain: float = MIN_GAIN) -> dict[str, Any]:
     from opentrain.kernel.integrity import min_heldout
 
     need = min_rows if min_rows is not None else min_heldout()
@@ -213,19 +301,36 @@ def decide(state: Path, dataset: str, candidate: str, baseline: str, *, allow_re
     if base is None:
         return {"promote": False, "reasons": [f"the baseline {baseline} has no held-out eval on {dataset} under its "
                                               "current grader yet (re-evaluate it after a grader change)"]}
+    if cand.get("heldout_sha") != base.get("heldout_sha"):
+        return {"promote": False, "reasons": [f"{candidate} and {baseline} were evaluated on different held-out rows "
+                                              f"of {dataset}; re-evaluate both on the rows it has now"]}
     c_rows = {r["id"]: r for r in cand["rows"]}
     b_rows = {r["id"]: r for r in base["rows"]}
-    common = sorted(set(c_rows) & set(b_rows))
+    both = set(c_rows) & set(b_rows)
+    # rows the baseline graded and the candidate did not (errored, or never ran): comparing the rest could
+    # select away the candidate's hardest inputs, so the gate refuses, as the coding gate does
+    lost = sorted(i for i, r in b_rows.items() if not r.get("error") and (i not in c_rows or c_rows[i].get("error")))
+    if lost:
+        return {"promote": False, "rows": 0, "candidate": candidate, "baseline": baseline,
+                "ungraded_for_candidate": lost,
+                "reasons": [f"{candidate} has no grade on {len(lost)} held-out rows {baseline} was graded on "
+                            "(errored or not run); fix what stopped them and re-evaluate it on every row"]}
+    # a row that errored only for the baseline says nothing about either model: compare the rows both graded
+    errored = sorted(i for i in both if c_rows[i].get("error") or b_rows[i].get("error"))
+    common = sorted(both - set(errored))
     if len(common) < need:
-        reasons.append(f"only {len(common)} held-out rows in common (need {need})")
+        reasons.append(f"only {len(common)} held-out rows graded for both (need {need})"
+                       + (f"; {len(errored)} more errored on one side, fix that and re-evaluate" if errored else ""))
     c_mean = statistics.fmean(c_rows[i]["score"] for i in common) if common else 0.0
     b_mean = statistics.fmean(b_rows[i]["score"] for i in common) if common else 0.0
     regressed = [i for i in common if b_rows[i]["passed"] and not c_rows[i]["passed"]]
     fixed = [i for i in common if c_rows[i]["passed"] and not b_rows[i]["passed"]]
-    if c_mean <= b_mean:
-        reasons.append(f"{candidate} scores {c_mean:.3f}, not above {baseline} at {b_mean:.3f}")
+    if c_mean - b_mean < min_gain:
+        reasons.append(f"{candidate} scores {c_mean:.3f} against {baseline} at {b_mean:.3f}: a gain under "
+                       f"{min_gain:.2f}")
     if regressed and not allow_regressions:
         reasons.append(f"{len(regressed)} rows regressed")
-    return {"promote": not reasons, "reasons": reasons, "rows": len(common), "candidate": candidate,
+    return {"promote": not reasons, "reasons": reasons, "rows": len(common), "errored": len(errored),
+            "candidate": candidate,
             "baseline": baseline, "candidate_score": round(c_mean, 4), "baseline_score": round(b_mean, 4),
             "fixed": fixed, "regressed": regressed, "candidate_eval": cand["id"], "baseline_eval": base["id"]}

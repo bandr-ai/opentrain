@@ -228,3 +228,28 @@ def test_job_start_refuses_a_full_run_after_two_failures(tmp_path):
     p.store.create("job", {"session_id": sid, "kind": "train", "state": "succeeded", "smoke": True,
                            "smoke_result": {"passed": True}, "time": {"created": 3}})
     _smoke_gate(ctx)
+
+
+def test_what_code_deep_in_a_job_says_lands_in_the_job_log(jobs):
+    """An eval waiting 25 minutes on a cold start said "waiting for the model" every 30 s to nobody: the job's
+    log stayed empty and the agent could not see what it was waiting on."""
+    import time as _time
+
+    from opentrain.kernel.progress import carry, say
+
+    p, j, sid, *_ = jobs
+
+    def work(ctx):
+        say("waiting for the model to answer (30s so far)")
+        from concurrent.futures import ThreadPoolExecutor
+        with ThreadPoolExecutor(2) as pool:  # an eval's rows run in a pool
+            list(pool.map(carry(lambda i: say(f"server: row {i}")), range(2)))
+        return {}
+
+    job = j.start_local(sid, "eval", "eval x", work)
+    for _ in range(100):
+        if j.get(job["id"])["state"] != "running":
+            break
+        _time.sleep(0.05)
+    text = "\n".join(j.logs(job["id"]))
+    assert "waiting for the model" in text and "server: row 0" in text and "server: row 1" in text

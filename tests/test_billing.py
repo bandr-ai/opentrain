@@ -33,7 +33,7 @@ def test_a_job_alone_on_the_server_pays_each_hour_it_used_and_shares_hours_with_
 
 def test_reconcile_replaces_the_estimate_once_the_hours_are_billed(tmp_path):
     store = Store(tmp_path / ".opentrain")
-    project = SimpleNamespace(store=store, state=tmp_path / ".opentrain")
+    project = SimpleNamespace(store=store, state=tmp_path / ".opentrain", directory=tmp_path)
     j = store.create("job", {"kind": "eval", "state": "succeeded", "cost_usd": 3.1, "cost_source": "estimate",
                              "serving_app": "opentrain-serve-x", "time": {"started": H13, "ended": H13 + 3600}})
     rows = [{"object_id": "ap-1", "description": "opentrain-serve-x", "interval_start": "2026-12-01T13:00:00",

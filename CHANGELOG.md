@@ -6,6 +6,106 @@ says so here.
 
 ## [Unreleased]
 
+### The held-out seal holds
+- A command or python grader scoring held-out rows runs in a tighter sandbox (macOS `sandbox-exec`, Linux
+  `bwrap`): no network and no writes outside a scratch folder of its own, so it cannot copy the prompts and
+  references it is handed.
+- A dataset's grader is fixed once its held-out rows have been scored, sandbox or not: `dataset_edit`
+  refuses any grader change after the first held-out eval, and an eval refuses a script grader other than
+  the one recorded then (a `meta.json` edited by hand). The person can still change it in the app.
+- `dataset_edit remove_ids` removes training rows only; held-out rows are never removed. Once a dataset has
+  a held-out eval, the agent's `dataset_add`/`dataset_import` put new rows in training and refuse
+  `heldout>0` (a new dataset is the way). Each held-out eval records a hash of the held-out rows, and the
+  gate never compares evals made on different rows.
+- A training row added again with `heldout=1` (a cutoff that moved, a re-added benchmark) moves to the
+  held-out side instead of staying in training.
+- Rows are split and de-duplicated by their normalized prompt (lowercase, spacing collapsed), not their id,
+  so one prompt under two ids cannot land on both sides. The contamination check also catches short
+  held-out prompts that a training prompt equals.
+- The same commit is mined once: a session task and a history task with the same project, base and
+  reference commit no longer both become tasks (and land on opposite sides of the cutoff).
+- The shell also refuses commands that start in, or point into, a sealed path through the project's state
+  folder (`cd <state> && cat heldout/...`). Permission rules that matched nothing (`read
+  .opentrain/heldout/**`, `heldout.read`, `traces.read`) are gone; the tools' path checks and the sandbox
+  are the protection, and tests cover them at the state folder.
+
+### Scores count only what the model did
+- The coding gate refuses a candidate that could not be run on held-out tasks the baseline was scored on,
+  instead of quietly dropping those tasks from both sides.
+- Dataset evals: a row whose completion, server or judge failed is ungraded. It has no score, is left out
+  of the mean score and pass rate, and is counted as an error on its own. A cancelled eval is no longer
+  saved as a result, and an old cancelled one never speaks for a model at the gate.
+- The dataset gate compares only the rows both sides graded, needs enough of them, and promotes only on a
+  gain of at least 0.05 in mean score (the coding gate's margin). When it refuses it says why, including
+  how many rows errored.
+- The `contains` grader refuses a blank reference, and a reference of 3 characters or fewer ("B", "42")
+  must stand alone: "Because" no longer passes for "B", nor "4.5" for "4".
+- A `command` grader that exits non-zero gives no credit, whatever number it printed last.
+- A judged coding task whose judge could not be reached is ungraded ("environment"), not a fail; a check
+  that hangs fails the task instead of crashing the attempt.
+- A pass with no transcript is never picked as the shortest pass to train on.
+- `opentrain evals decisions` leaves samples that errored out of the labels and statistics and says how
+  many.
+- Promoting a version from the web app now also requires beating the best prompt-only version, the same
+  rule the agent's `dataset_promote` applies: both use one function.
+
+### Training and serving paths on one current set of versions
+- One vLLM version, `SERVE_VLLM` in `recipes/models.py` (now 0.34.0), drives Modal's serve and loop images,
+  the RunPod image tag, the TRL framework image and the `students` tool. The rest are pinned to match it:
+  torch 2.14.0, transformers 5.22.2, peft 0.22.0, trl 1.19.0, datasets 5.2.0, accelerate 1.16.0. RunPod pins
+  peft and transformers at boot; the TRL image pins datasets.
+- A trainer refuses a catalog model it does not tune (the catalog's `trainers`), and Modal and RunPod refuse
+  one whose `min_vllm` is above `SERVE_VLLM`, before anything is priced.
+- Modal, RunPod and a local server run one `vllm serve` command (`models.serve_command`): the model's own
+  tool-call and reasoning parsers, thinking off by default, its context, and LoRA ranks rounded up to a size
+  vLLM accepts. The local server no longer uses the hermes parser for every model.
+- Modal keeps vLLM's compile cache on a volume (`opentrain-vllm-cache`) for the serve, loop and framework
+  functions, so a cold start does not compile again. Every function asks for 2 CPU cores and 16 GiB, what
+  the cost estimate prices. A framework job's time limit is the loop's (`OT_LOOP_TIMEOUT_S`), not a fixed
+  12 hours.
+- TRL SFT trains on agent traces: tool specs, tool calls and tool results go through the model's chat
+  template, with the loss on every assistant turn, as OpenTrain's own SFT does. Before, tool calls were
+  dropped. A framework without trace support now refuses them before launch.
+- RunPod no longer records saves as resumable: they are on the pod, which is deleted when a job fails or is
+  cancelled. `extra.resume_from` on RunPod is refused.
+- The sampler of OpenTrain's own RL, OPD and rejection loops sizes its context from the job's `max_tokens`
+  (it was 4096). Prompts too long to sample are left out, and the log says how many, before the model loads.
+
+### Fixes from the bench rerun and an audit of the package
+- `eval`'s tool schema listed `eval personal`'s own sub-steps (show, focus, add, build) as its actions, so a
+  model that follows the schema strictly could not make one valid eval call: every open-weight bench run on
+  2026-12-08 failed this way. Each verb's schema now lists exactly its own actions; `eval personal` takes
+  `step` for its sub-step (it never reached the tool before).
+- A verb call with an action the verb does not have (`eval show`, `eval build`) now counts toward stopping a
+  turn that repeats it: those calls failed before the loop guard saw them, and open-weight models repeated
+  one 448 to 707 times per run until the spend cap. The error names the verb that has that action, or the
+  action whose arguments fit, with its arguments.
+- `opentrain gpus --stop` (stop everything that bills) works again: the agent's `gpus` verb had taken it.
+  Every command a person types stays theirs unless a verb action follows.
+- The `monitor` subagent is gone: job warnings now wake the agent and the per-turn line shows running jobs,
+  and it let an agent poll jobs past the loop guard. The `data` subagent may now generate, prove and repair
+  tasks, as its playbook tells it to.
+- The `skill` tool no longer claims that loading a skill brings tools (the tool list is fixed).
+- `docs/REFERENCE.md` lists the agents and slash commands that exist.
+
+### The budget tells the truth
+- Spend that happened is always recorded, even past the budget: an eval stopped by the budget charges the
+  rows it ran, a teacher labelling rows charges what it cost, and the server's eval route no longer drops a
+  charge the ledger refused. Evals and labelling reserve each row before it runs and settle it after.
+- Dataset costs (evals, grading, tries, labelling, prompt optimization) count against the chat's run, so a
+  per-run budget sees them. Every "budget left" figure (the chat's state line, status, the board, training
+  estimates, research briefs) comes from one helper and is the chat's own.
+- A restart no longer leaves budget held: reservations a local job made (serving, sampling attempts) are
+  settled at what they held, and a command that never started gives its reservation back.
+- `serving_start` needs an approved plan step of the new kind `serve` and holds its first start from the
+  budget. `job_command` refuses a command that starts billed provider work (`modal run` or `deploy`,
+  `runpodctl create`, `sky launch`, ...) without `cost_usd` and `timeout_minutes` (or `usd_per_hour`).
+- An approved plan covers what it listed: a job of a kind the plan never had is refused (revise the plan and
+  ask again), as is any job once the plan has spent more than 1.5x its estimate. A proposal's approval covers
+  the kind of job it named (`kind`), or the first kind it is used for, not every kind for two hours.
+- When the provider's bill replaces a job's estimate, the budget ledger is corrected by the difference.
+- Removed the budget hook on the agent's turn that nothing registered, and a proposals method nothing called.
+
 ### Fixes from bench task 07
 - The agent's shell refuses `modal run` (without `--detach`), `vllm serve`, `torchrun`, `accelerate launch`
   and the like, and points to `run command`: the shell's timeout killed a `modal run`, which cancelled the

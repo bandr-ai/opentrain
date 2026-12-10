@@ -114,7 +114,28 @@ class Jobs:
                     finish(exp)
                     self.store.update("job", j["id"], {"experiment": exp})
                 self.store.update("job", j["id"], {"state": "failed", "error": "the server restarted during the job",
-                                                   "time": {"ended": _now()}})
+                                                   "time": {"ended": _now()}, **self._settle_holds(j)})
+
+    def _settle_holds(self, j: dict[str, Any]) -> dict[str, Any]:
+        """A local job ended by a restart leaves no hold open: what it reserved inside (serving, sampling
+        attempts) is settled at what it held, the most it could have spent, since what it used is unknown.
+        A command's own reservation is settled at its estimate once its process ran, else given back."""
+        try:
+            from opentrain.kernel import trainfile
+            from opentrain.kernel.budget import Ledger
+
+            ledger = Ledger(self.project.state, trainfile.for_project(self.project.directory).budget)
+            held = ledger.settle_job(j["id"])
+            if rid := j.get("reservation"):
+                if j.get("pid"):
+                    ledger.settle(rid, float(j.get("estimate_usd") or 0.0))
+                    held += float(j.get("estimate_usd") or 0.0)
+                else:
+                    ledger.release(rid)
+        except Exception:  # noqa: BLE001 - a broken Trainfile must not stop the server starting
+            log.exception("could not settle the budget held by job %s", j["id"])
+            return {}
+        return {"cost_usd": round(held, 4), "cost_source": "estimate"} if held > (j.get("cost_usd") or 0) else {}
 
     def _resume(self, j: dict[str, Any]) -> bool:
         """A command job whose processes outlived the server is followed again, not marked failed."""
@@ -217,8 +238,8 @@ class Jobs:
             try:
                 # deep waits (a GPU starting) can see a cancel; servers it used are named at the end; what the
                 # job records (attempts, scores) belongs to its chat
-                with (reporting(None, ctx.cancel_event.is_set), serving_notes() as servers,
-                      working_for(session_id), observing(ctx.observe)):
+                with (reporting(ctx.log, ctx.cancel_event.is_set), serving_notes() as servers,
+                      working_for(session_id, job["id"]), observing(ctx.observe)):
                     result = fn(ctx)
                 state, err = "succeeded", None
             except (JobCancelled, Cancelled):

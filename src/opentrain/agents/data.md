@@ -6,7 +6,6 @@ steps: 120
 permissions:
   "*": deny
   "read": allow
-  "read .opentrain/heldout/**": deny
   "glob": allow
   "grep": allow
   "shell": allow
@@ -15,7 +14,6 @@ permissions:
   "status": allow
   "traces_scan": allow
   "traces_import": allow
-  "traces.read": allow
   "traces": allow
   "trace_show": allow
   "moments": allow
@@ -26,6 +24,10 @@ permissions:
   "tasks_list": allow
   "task_show": allow
   "tasks_lint": allow
+  "tasks_generate": allow
+  "tasks_prove": allow
+  "tasks_rewrite": allow
+  "repo_env": allow
   "task_add": allow
   "attempt_show": allow
   "run_doctor": allow

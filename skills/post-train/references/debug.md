@@ -35,7 +35,8 @@ and stop at the first that fits:
    so the recipe is unchanged.
 2. Keep gradient checkpointing on (OpenTrain's loops turn it on; a custom `run command` script must too).
 3. Rejection, OPD and RL: lower the sampler's share of the GPU, `vllm_memory` (0.3, 0.25, 0.2), and
-   `max_model_len` only down to the longest prompt plus the answer cap.
+   `max_model_len` only down to the longest prompt plus the answer cap (it defaults to `max_tokens`; prompts
+   longer than it less `max_new_tokens` are left out, and the job log says how many).
 4. The next GPU up in the trainer's list (`gpu` in the settings: L40S, A100-80GB, H100, H200).
 
 Never shorten the inputs or `max_tokens`, and never switch the method to make it fit: the run that then
