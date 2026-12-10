@@ -390,19 +390,17 @@ def cmd_web(a: argparse.Namespace) -> int:
     import webbrowser
 
     directory = Path(a.dir).resolve()
-    if getattr(a, "hack", False):
-        tf = directory / "Trainfile"
-        if not tf.exists():
-            text = hack_trainfile()
-            tf.write_text(text)
-            trainer = next(ln.split()[1] for ln in text.splitlines() if ln.startswith("trainer"))
-            print(f"Wrote {tf} (Qwen3.5-4B, $30 per chat; proposed: train and serve on {trainer}, "
-                  "change it in the Trainfile or Settings)")
-        else:
-            print(f"Keeping your Trainfile at {tf}")
-        for what, ready, fix in hack_checks(directory):
-            print(f"  {'ok ' if ready else 'TODO'} {what}" + ("" if ready else f": {fix}"))
-        print('In the app: "My coding model", then Start')
+    # every project starts ready for a coding model: its Trainfile, then what this machine still needs
+    tf = directory / "Trainfile"
+    if not tf.exists():
+        text = hack_trainfile()
+        tf.write_text(text)
+        trainer = next(ln.split()[1] for ln in text.splitlines() if ln.startswith("trainer"))
+        print(f"Wrote {tf} (Qwen3.5-4B, $30 per chat; proposed: train and serve on {trainer}, "
+              "change it in the Trainfile or Settings)")
+    for what, ready, fix in hack_checks(directory):
+        print(f"  {'ok ' if ready else 'TODO'} {what}" + ("" if ready else f": {fix}"))
+    print('In the app: "My coding model", then Start')
     c = _client(directory, a.server, a.password)
     page = f"/?directory={urllib.parse.quote(str(directory))}"
     if link := _person_link(c, f"/?directory={directory}"):  # this machine's server: the person's own link
@@ -579,8 +577,8 @@ def parser() -> argparse.ArgumentParser:
 
     w = sub.add_parser("web", help="open the dashboard in a browser")
     w.add_argument("--no-open", action="store_true", help="print the link only")
-    w.add_argument("--hack", action="store_true", help="Your own coding model: a ready Trainfile (Qwen3.5-4B, $30 per chat) and a check "
-                   "of what this machine needs")
+    w.add_argument("--hack", action="store_true", help="kept for old instructions: `opentrain web` now always "
+                   "sets a project up for a coding model and checks what this machine needs")
     server_opts(w)
     w.set_defaults(fn=cmd_web)
 
