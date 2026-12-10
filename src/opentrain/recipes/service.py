@@ -547,6 +547,7 @@ class RunService:
             ev = Evaluator(self.state, self.tf.eval_cap)
             name = f"base:{self.tf.base_model}"
             try:
+                ev.check_tasks()  # before the model starts: the checks never call it
                 runner = self._base_runner()
                 with self._serving(runner, f"serving {name} for its held-out score"):
                     scores = ev.request(runner, name, self.run)
@@ -558,6 +559,7 @@ class RunService:
             raise ToolError(f"{version} is the live version; its scores are the baseline and are not re-requested here")
         ev = Evaluator(self.state, self.tf.eval_cap)
         try:
+            ev.check_tasks()  # before the model starts: the checks never call it
             runner = self._runner_for(reg.get(version))
             with self._serving(runner, f"serving {version} for its held-out score"):
                 baseline = ev.scores_for(f"base:{self.tf.base_model}")

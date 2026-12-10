@@ -151,15 +151,8 @@ class Evaluator:
         work = self.heldout.root / f".harbor-{uuid.uuid4().hex[:8]}"
         work.mkdir(mode=0o700)
         try:
-            known = self._proofs()
-            unchecked = [t for t in tasks if t.digest() not in known]
-            if unchecked:
-                proofs = harbor.prove([self.heldout.folder(t.task_id) for t in unchecked], env=self.where,
-                                      work=work, concurrent=max(1, min(self.workers, 16)), sealed=True)
-                for t in unchecked:
-                    p = proofs.get(t.task_id)
-                    known[t.digest()] = {"task": t.task_id, "ok": bool(p and p.ok), "why": control_failure(p)}
-                self._save_proofs(known)
+            known = self.check_tasks(task_ids, work=work)  # already done before the model was started: a no-op
+            say(f"starting pi with {runner.name}")
             tasks = self._set_aside(tasks, known, say)
             res = harbor.run([self.heldout.folder(t.task_id) for t in tasks], agent="pi", env=self.where, work=work,
                              model=ep.model, base_url=container_url(ep.base_url, self.where), api_key_env=key_env,
@@ -195,6 +188,42 @@ class Evaluator:
             raise EvalBroken(f"{errors} of {len(scores)} sealed attempts by {runner.name} did not run in {self.where} "
                              "(see the job log); check the endpoint and the environment, then try again")
         return self._fingerprint(tasks, scores)
+
+    def check_tasks(self, task_ids: set[str] | None = None, *, work: Path | None = None) -> dict[str, dict[str, Any]]:
+        """Run each sealed task's container controls (your fix passes, doing nothing fails) where it has not
+        run yet, and return every task's result. Call it before starting the model: the controls never call
+        it, and they take minutes (Dec 10: a served L40S sat idle through 15 minutes of them). Their trials
+        are not attempts by the model, so they are kept out of the job's attempt record."""
+        import uuid
+
+        from opentrain.evals import harbor
+        from opentrain.kernel.progress import observing, say
+
+        known = self._proofs()
+        if self.where == "local":
+            return known
+        unchecked = [t for t in self.heldout if (task_ids is None or t.task_id in task_ids)
+                     and t.digest() not in known]
+        if not unchecked:
+            return known
+        say(f"checking {len(unchecked)} sealed tasks in {self.where} before the model starts: your fix must pass "
+            "and doing nothing must fail. No model is called in this step")
+        if work is None:
+            work = self.heldout.root / f".harbor-{uuid.uuid4().hex[:8]}"
+            work.mkdir(mode=0o700)
+        try:
+            with observing(None):  # the controls' trials are not the model's attempts
+                proofs = harbor.prove([self.heldout.folder(t.task_id) for t in unchecked], env=self.where,
+                                      work=work, concurrent=max(1, min(self.workers, 16)), sealed=True)
+        except harbor.HarborError as exc:
+            raise EvalBroken(f"could not check the sealed tasks in {self.where}: {exc}") from None
+        for t in unchecked:
+            p = proofs.get(t.task_id)
+            known[t.digest()] = {"task": t.task_id, "ok": bool(p and p.ok), "why": control_failure(p)}
+        self._save_proofs(known)
+        ok = sum(1 for t in unchecked if known[t.digest()]["ok"])
+        say(f"checks done: {ok} of {len(unchecked)} tasks pass them")
+        return known
 
     def _proofs_path(self) -> Path:
         return self.heldout.root / f"proofs-{self.where}.json"
