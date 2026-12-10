@@ -85,6 +85,23 @@ def test_exact_text_the_answer_introduces_is_listed_but_inputs_and_old_text_are_
                          instruction="say '1 sensitive value occurrence' and 'were redacted before analysis'") == ""
 
 
+def test_a_common_word_the_new_tests_check_is_listed_even_if_used_elsewhere(repo):
+    # bandits-commitb5: the answer adds "production incomplete: ...", the new test checks "incomplete", and the
+    # word is in unrelated files. An older test's word ("rows") is not listed: the base already passed it.
+    base = _commit(repo, {"pipeline.py": "def run(jobs):\n    return {'status': 'done', 'rows': len(jobs)}\n",
+                          "cli.py": "# a report may be incomplete\n",
+                          "tests/test_pipeline.py": "from pipeline import run\n\ndef test_rows():\n"
+                                                    "    assert 'rows' in run([])\n"}, "pipeline", 1)
+    ref = _commit(repo, {
+        "pipeline.py": "def run(jobs):\n    if None in jobs:\n        return {'status': 'production incomplete: 1 job'}\n"
+                       "    return {'status': 'done', 'rows': len(jobs)}\n",
+        "tests/test_pipeline.py": "from pipeline import run\n\ndef test_rows():\n    assert 'rows' in run([])\n\n"
+                                  "def test_missing():\n    assert 'incomplete' in run([None])['status']\n"}, "done", 2)
+    text = required_text(str(repo), base, ref, ["tests/test_pipeline.py"])
+    assert "`incomplete`" in text
+    assert "rows" not in text
+
+
 # --- the person's words, cleaned ---------------------------------------------------------------------
 
 
