@@ -70,7 +70,8 @@ def test_hf_import_needs_a_dataset(live):
     assert "required" in str(e.value)
 
 
-def test_try_and_versions_and_gate(live):
+def test_try_and_versions_and_gate(live, monkeypatch):
+    monkeypatch.setenv("OPENTRAIN_MIN_HELDOUT", "5")  # the plumbing, on a few held-out rows
     c = live.client(live.proj)
     ScriptedProvider.register("web-try", [["hello there"]])
     r = c.post("/api/try", {"model": "scripted/web-try", "prompt": "hi"})

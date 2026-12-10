@@ -144,15 +144,116 @@ def wait_gone(pid: int, timeout: float) -> bool:
     return False
 
 
+LAUNCHD_LABEL = "ai.bandr.opentrain.server"
+
+
 def start_detached(lock_wait: float = 90.0) -> None:
     """Start the background server (``--service``) in its own session. It waits up to ``lock_wait``
     seconds for the home's lock, so it can be started while the server it replaces is still shutting down."""
     log = state_home() / "server.log"
     log.parent.mkdir(parents=True, exist_ok=True)
+    argv = [sys.executable, "-m", "opentrain.server", "--service", "--lock-wait", str(lock_wait)]
+    if sys.platform == "darwin" and _start_with_launchd(argv, log):
+        return
+    if sys.platform.startswith("linux") and _start_with_systemd(argv, log):
+        return
     with open(log, "ab") as out:
-        subprocess.Popen([sys.executable, "-m", "opentrain.server", "--service", "--lock-wait", str(lock_wait)],
-                         stdout=out, stderr=out, stdin=subprocess.DEVNULL, start_new_session=True,
+        subprocess.Popen(argv, stdout=out, stderr=out, stdin=subprocess.DEVNULL, start_new_session=True,
                          cwd=str(Path.home()))
+
+
+def _start_with_launchd(argv: list[str], log: Path) -> bool:
+    """Have launchd start the server, so it belongs to no one's process tree.
+
+    A server started as a child, even a detached one, is killed along with the program that started
+    it when that program cleans up its children: T3 Code does this about two minutes after an agent's
+    turn ends, which took down every server an agent had started. A launchd job outlives whoever asked
+    for it. The job is one-shot (no KeepAlive), so ``opentrain stop`` still stops it for good.
+    False when launchd could not take it, and the caller starts the server itself.
+    """
+    import plistlib
+
+    domain = f"gui/{os.getuid()}"
+    _bootout_finished_jobs(domain)
+    label = f"{LAUNCHD_LABEL}.{time.time_ns()}"  # a new label each time: a restarting server must not boot itself out
+    plist = state_home() / f"{label}.plist"
+    job = {"Label": label, "ProgramArguments": argv, "RunAtLoad": True, "KeepAlive": False,
+           "AbandonProcessGroup": True, "WorkingDirectory": str(Path.home()),
+           "EnvironmentVariables": dict(os.environ),  # what a child would inherit: keys, PATH, password
+           "StandardOutPath": str(log), "StandardErrorPath": str(log)}
+    try:
+        fd = os.open(plist, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)  # it carries the environment
+        with os.fdopen(fd, "wb") as f:
+            plistlib.dump(job, f)
+        r = subprocess.run(["launchctl", "bootstrap", domain, str(plist)], capture_output=True, timeout=15)
+        return r.returncode == 0
+    except (OSError, subprocess.SubprocessError):
+        return False
+    finally:
+        plist.unlink(missing_ok=True)  # launchd has read it
+
+
+def _start_with_systemd(argv: list[str], log: Path) -> bool:
+    """Linux's launchd: a transient ``systemd --user`` service, outside the caller's process tree.
+
+    Used only where the user's systemd outlives the login: with lingering on, or in a desktop session.
+    Without lingering, an SSH logout stops the user's systemd and every service in it, where a plain
+    detached child would have lived on, so there the caller starts the server itself.
+    False when systemd could not take it (no systemd, no user bus, a container).
+    """
+    import shutil
+
+    if not shutil.which("systemd-run") or not _systemd_user_outlives_login():
+        return False
+    unit = f"opentrain-server-{time.time_ns()}"
+    envfile = state_home() / f"{unit}.env"
+    try:
+        fd = os.open(envfile, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)  # it carries the environment
+        with os.fdopen(fd, "w") as f:
+            for key, value in os.environ.items():
+                if "\n" not in value and key.replace("_", "").isalnum():
+                    f.write(f'{key}="{_systemd_quote(value)}"\n')
+        r = subprocess.run(["systemd-run", "--user", "--quiet", "--collect", f"--unit={unit}",
+                            "--property=Type=exec",  # returns once the server is running: the file is read
+                            "--property=KillMode=process",  # its jobs' processes outlive it, as with launchd
+                            f"--property=EnvironmentFile={envfile}",
+                            f"--property=WorkingDirectory={Path.home()}",
+                            f"--property=StandardOutput=append:{log}", f"--property=StandardError=append:{log}",
+                            *argv], capture_output=True, timeout=30)
+        return r.returncode == 0
+    except (OSError, subprocess.SubprocessError):
+        return False
+    finally:
+        envfile.unlink(missing_ok=True)
+
+
+def _systemd_user_outlives_login() -> bool:
+    if os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY"):
+        return True
+    try:
+        r = subprocess.run(["loginctl", "show-user", str(os.getuid()), "--property=Linger", "--value"],
+                           capture_output=True, text=True, timeout=10)
+    except (OSError, subprocess.SubprocessError):
+        return False
+    return r.returncode == 0 and r.stdout.strip() == "yes"
+
+
+def _systemd_quote(value: str) -> str:
+    """A value for a double-quoted EnvironmentFile entry, taken literally: backslash the four
+    characters systemd treats specially there (backslash, double quote, backtick, dollar)."""
+    return "".join("\\" + c if c in '\\"`$' else c for c in value)
+
+
+def _bootout_finished_jobs(domain: str) -> None:
+    """Unload earlier servers' launchd jobs whose process has exited, so they do not pile up."""
+    try:
+        out = subprocess.run(["launchctl", "list"], capture_output=True, text=True, timeout=15).stdout
+    except (OSError, subprocess.SubprocessError):
+        return
+    for line in out.splitlines():
+        pid, _status, label = (line.split("\t") + ["", "", ""])[:3]
+        if label.startswith(LAUNCHD_LABEL + ".") and pid == "-":
+            subprocess.run(["launchctl", "bootout", f"{domain}/{label}"], capture_output=True, timeout=15)
 
 
 def ensure(timeout: float = 15.0) -> Registration:
