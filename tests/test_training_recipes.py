@@ -137,7 +137,16 @@ def _rl_project(live, monkeypatch, budget: str):
     return c, started
 
 
+def _no_ladder_rule(monkeypatch):
+    """These tests are about fitting RL steps to the budget, not about the order recipes are tried in: where the
+    recipe ladder refuses RL before cheaper methods were scored, that rule is switched off here."""
+    from opentrain.kernel.tools import data as data_tools
+
+    monkeypatch.setattr(data_tools, "refuse_untried", lambda *a, **k: None, raising=False)
+
+
 def test_dataset_train_fits_rl_steps_with_the_callers_settings_and_launches_what_it_quoted(live, monkeypatch):
+    _no_ladder_rule(monkeypatch)
     c, started = _rl_project(live, monkeypatch, "$3.00")
     ask = {"name": "gsm", "method": "rl", "settings": {"samples": 24}}
     plan = json.loads(c.post("/api/outside/call", {"name": "dataset_recipe", "input": ask})["output"])
@@ -150,6 +159,7 @@ def test_dataset_train_fits_rl_steps_with_the_callers_settings_and_launches_what
 
 
 def test_dataset_train_says_plainly_when_no_step_count_fits(live, monkeypatch):
+    _no_ladder_rule(monkeypatch)
     c, started = _rl_project(live, monkeypatch, "$0.30")
     ask = {"name": "gsm", "method": "rl", "settings": {"samples": 24}}
     plan = json.loads(c.post("/api/outside/call", {"name": "dataset_recipe", "input": ask})["output"])
