@@ -245,6 +245,38 @@ def test_the_providers_bill_corrects_the_ledger(tmp_path):
     assert _ledger(project).committed() == 2.51  # the estimate it charged, corrected to the bill
 
 
+def test_a_bill_whose_ledger_write_failed_is_corrected_on_the_next_reconcile_once(tmp_path, monkeypatch):
+    """The job was marked billed before the ledger was written: a failed write lost the correction for good."""
+    import datetime as dt
+
+    from opentrain.kernel import billing
+    from opentrain.kernel.budget import Ledger
+
+    project, sid = _project(tmp_path, "$20 a week")
+    h13 = dt.datetime(2026, 12, 1, 13, tzinfo=dt.UTC).timestamp()
+    _ledger(project).charge(3.1, "eval on the served model (estimate)")
+    job = project.store.create("job", {"kind": "eval", "state": "succeeded", "cost_usd": 3.1,
+                                       "cost_source": "estimate", "serving_app": "opentrain-serve-x",
+                                       "time": {"started": h13, "ended": h13 + 3600}})
+    rows = [{"object_id": "ap-1", "description": "opentrain-serve-x", "interval_start": "2026-12-01T13:00:00",
+             "cost": "2.51"}]
+    real = Ledger.charge
+
+    def broken(self, *a, **k):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(Ledger, "charge", broken)
+    assert billing.reconcile(project, now=h13 + 7200, report=lambda **kw: rows) == 0
+    assert project.store.get("job", job["id"])["cost_source"] == "estimate"  # still to be corrected
+    monkeypatch.setattr(Ledger, "charge", real)
+    assert billing.reconcile(project, now=h13 + 7200, report=lambda **kw: rows) == 1
+    assert _ledger(project).committed() == 2.51
+    # the ledger was written but marking the job failed: the retry does not charge the correction twice
+    project.store.update("job", job["id"], {"cost_source": "estimate", "cost_usd": 3.1})
+    assert billing.reconcile(project, now=h13 + 7200, report=lambda **kw: rows) == 1
+    assert _ledger(project).committed() == 2.51
+
+
 def test_a_paid_row_never_starts_with_nothing_left_and_unknown_cost(tmp_path):
     """Four workers could each reserve $0 before the first row's cost was known, with no budget at all."""
     from opentrain.kernel.budget import Budget, BudgetExceeded, Ledger, Meter
@@ -275,3 +307,86 @@ def test_until_one_row_settles_rows_go_one_at_a_time_then_hold_what_a_row_costs(
 
     with pytest.raises(BudgetExceeded):  # $0.10 spent + $0.15 held: another $0.15 does not fit in $0.25
         m.hold()
+
+
+@pytest.mark.parametrize(("command", "needs_stop"), [
+    ("cd x && modal deploy app.py", True), ("modal run --detach train.py", True), ("sky launch task.yaml", True),
+    ("runpodctl create pod --gpuType A100", True), ("modal run train.py", False)])
+def test_work_that_outlives_its_process_needs_the_providers_own_stop(tmp_path, command, needs_stop):
+    """A local timeout stops the local process; `modal deploy` returns at once and its app bills on."""
+    from opentrain.kernel.tools.command import job_command
+
+    project, sid = _project(tmp_path, "$20 a week")
+    ctx = SimpleNamespace(project=project, session_id=sid)
+    try:
+        job_command(ctx, "launch", command=command, cost_usd=3.0, timeout_minutes=30)
+        refused = None
+    except ToolError as exc:
+        refused = str(exc)
+    assert ("cancel_command" in (refused or "")) == needs_stop
+
+
+def _fake_jobs(tmp_path):
+    import threading
+
+    from opentrain.kernel.jobs import JobContext
+
+    class Jobs:
+        def __init__(self):
+            self.store = SimpleNamespace(update=lambda *a, **k: None)
+            self.lines, self.done, self.kw = [], threading.Event(), {}
+            self.project = SimpleNamespace(directory=tmp_path, state=tmp_path / ".opentrain")
+
+        def append_log(self, _id, line):
+            self.lines.append(line)
+
+        def logs(self, _id, tail=200):
+            return self.lines[-tail:]
+
+        def start_local(self, sid, kind, title, fn, **kw):
+            self.kw = kw
+
+            def run():
+                try:
+                    self.result = fn(JobContext(self, kw["job_id"]))
+                except BaseException as exc:  # noqa: BLE001 - the test reads how it ended
+                    self.result = exc
+                self.done.set()
+            threading.Thread(target=run, daemon=True).start()
+            return {"id": kw["job_id"]}
+
+    return Jobs()
+
+
+def test_a_timeout_that_passed_while_the_server_was_down_stops_the_job_and_its_provider_work(tmp_path):
+    import subprocess
+    import threading
+    import time
+
+    from opentrain.kernel.tools.command import resume
+
+    proc = subprocess.Popen(["bash", "-c", "sleep 60"], start_new_session=True)
+    threading.Thread(target=proc.wait, daemon=True).start()
+    jobs = _fake_jobs(tmp_path)
+    j = {"id": "job_1", "kind": "command", "pid": proc.pid, "title": "train", "session_id": "s",
+         "workdir": str(tmp_path), "command": "python train.py", "deadline": time.time() - 60,
+         "cancel_command": "touch stopped"}
+    assert resume(jobs, j)
+    assert jobs.done.wait(15)
+    assert (tmp_path / "stopped").exists() and proc.poll() is not None
+    assert any("timeout" in line for line in jobs.lines)
+
+
+def test_a_deploy_that_returned_is_still_stopped_at_its_timeout_after_a_restart(tmp_path):
+    """`modal deploy` exited long ago; its app bills on: the resumed job stands for it and stops it."""
+    import time
+
+    from opentrain.kernel.tools.command import resume
+
+    jobs = _fake_jobs(tmp_path)
+    j = {"id": "job_2", "kind": "command", "pid": 999_999, "title": "serve", "session_id": "s",
+         "workdir": str(tmp_path), "command": "modal deploy app.py", "deadline": time.time() + 1,
+         "cancel_command": "touch stopped"}
+    assert resume(jobs, j)
+    assert jobs.done.wait(15)
+    assert (tmp_path / "stopped").exists()

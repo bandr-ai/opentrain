@@ -124,13 +124,18 @@ class Ledger:
         """Give an open reservation back: nothing was spent. A settled one stays settled."""
         self._append({"op": "release", "id": rid, "usd": 0, "at": datetime.now(UTC).isoformat()})
 
-    def charge(self, usd: float, what: str, run_id: str | None = None) -> None:
+    def charge(self, usd: float, what: str, run_id: str | None = None, key: str | None = None) -> None:
         """Record spend that already happened. Never refused: past the budget it is still recorded (the
-        money is gone) and the next reservation is refused instead. A negative ``usd`` is a correction."""
+        money is gone) and the next reservation is refused instead. A negative ``usd`` is a correction.
+        ``key`` makes it happen once: a charge whose key is already in the ledger is not recorded again."""
         if not usd:
             return
         with self._locked():
-            rid = self._hold(0.0, what, run_id)
+            if key is not None and any(e.get("key") == key for e in self._entries()):
+                return
+            rid = uuid.uuid4().hex[:12]
+            self._append({"op": "reserve", "id": rid, "usd": 0.0, "what": what, "run_id": run_id,
+                          **({"key": key} if key else {}), "at": datetime.now(UTC).isoformat()})
             self.settle(rid, round(float(usd), 6))
 
     def settle_job(self, job_id: str) -> float:

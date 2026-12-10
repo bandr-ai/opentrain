@@ -19,6 +19,7 @@ import signal
 import subprocess
 import threading
 import time
+from collections.abc import Callable
 from glob import glob
 from pathlib import Path
 from typing import Any
@@ -116,6 +117,31 @@ _PAID = re.compile(r"\b(modal\s+(run|deploy|serve|launch)|runpodctl\s+(create|st
 """Commands that start work a provider bills (a GPU, a cluster): never run as if they were free."""
 
 
+def leaves_remote(command: str | None) -> bool:
+    """Whether ``command`` starts provider work that outlives its own process: stopping the local process does
+    not stop it, so only a ``cancel_command`` can. An attached ``modal run`` stops its app when it exits."""
+    launch = paid_launch(command)
+    if not launch:
+        return False
+    return not (launch.startswith("modal run") and "--detach" not in (command or "") and "-d " not in (command or ""))
+
+
+def cancel_remote(cancel_command: str | None, cwd: Path, log: Callable[[str], None]) -> None:
+    """Run the job's ``cancel_command`` (the provider's own stop), saying so when it fails."""
+    if not cancel_command:
+        return
+    from opentrain.kernel.sandbox import wrap
+
+    try:
+        r = subprocess.run(wrap(["bash", "-lc", cancel_command]), cwd=str(cwd), timeout=120, capture_output=True,
+                           text=True)
+        if r.returncode != 0:
+            log(f"cancel_command exited {r.returncode}: {(r.stdout + r.stderr).strip()[-300:]}; the provider's "
+                "resources may still be running")
+    except (OSError, subprocess.SubprocessError) as exc:
+        log(f"cancel_command failed ({exc}); the provider's resources may still be running")
+
+
 def paid_launch(command: str | None) -> str | None:
     """The part of ``command`` that starts billed provider work, or None."""
     m = _PAID.search(command or "")
@@ -179,6 +205,11 @@ def job_command(ctx: ToolContext, title: str, command: str | None = None, workdi
         raise ToolError(f"`{launch}` starts work a provider bills, so it cannot run as free: give cost_usd (the most "
                         "it may spend, reserved from the budget; it needs an approved plan step of kind `command`) and "
                         "timeout_minutes (it is stopped then), or usd_per_hour so the meter stops it at cost_usd")
+    if leaves_remote(command) and not cancel_command:
+        raise ToolError(f"`{paid_launch(command)}` starts work that keeps running (and billing) after this job's own "
+                        "process stops, so neither timeout_minutes nor the cost ceiling can stop it alone: give "
+                        "cancel_command, the provider's own stop (e.g. `modal app stop <app>`, `runpodctl remove pod "
+                        "<id>`). It runs at the timeout, at the ceiling and on cancel")
     _Progress(None, cwd, progress_regex, None, None)  # a bad regex fails here, before any money is reserved
     paid = bool((cost_usd or 0) > 0 or (usd_per_hour or 0) > 0)
     step = _plan_step(ctx, "command") if paid else None
@@ -190,7 +221,8 @@ def job_command(ctx: ToolContext, title: str, command: str | None = None, workdi
         job.note(command=command, workdir=str(cwd), pid=attach_pid, log_path=str(log_file) if log_file else None,
                  usd_per_hour=usd_per_hour, provider=source if source not in (None, "estimate") else None,
                  estimate_usd=cost_usd, reservation=rid, began=time.time(), cancel_command=cancel_command,
-                 cost_command=cost_command)
+                 cost_command=cost_command,
+                 deadline=time.time() + timeout_minutes * 60 if timeout_minutes else None)  # a restart keeps it
         billed: list[float] = []  # the latest real cost cost_command reported
         checked = [0.0]
 
@@ -208,13 +240,7 @@ def job_command(ctx: ToolContext, title: str, command: str | None = None, workdi
 
         def _cancel(pid: int, group: bool) -> None:
             try:
-                if cancel_command:
-                    from opentrain.kernel.sandbox import wrap
-
-                    subprocess.run(wrap(["bash", "-lc", cancel_command]), cwd=str(cwd), timeout=120,
-                                   capture_output=True)
-            except (OSError, subprocess.SubprocessError) as exc:
-                job.log(f"cancel_command failed ({exc}); stopping the processes")
+                cancel_remote(cancel_command, cwd, job.log)
             finally:
                 _stop(pid, group)
 
@@ -259,6 +285,15 @@ def job_command(ctx: ToolContext, title: str, command: str | None = None, workdi
                     time.sleep(1)
                 reader.join(timeout=5)
                 code = proc.returncode
+                if not code and leaves_remote(command):
+                    # `modal deploy` and the like return at once while what they started bills on: the job
+                    # stands for it until the timeout, the ceiling or a cancel, then cancel_command stops it
+                    job.log("the command finished; what it started keeps running until the timeout, the "
+                            "ceiling or a cancel, then cancel_command stops it")
+                    while not job.cancel_event.is_set():
+                        _ceiling()
+                        time.sleep(1)
+                    cancel_remote(cancel_command, cwd, job.log)
             else:
                 assert attach_pid is not None
                 try:
@@ -362,9 +397,12 @@ def resume(jobs: Any, j: dict[str, Any]) -> bool:
         alive = _alive(pid, group)
     except ProcessLookupError:
         group, alive = False, False
-    per_hour, ceiling = j.get("usd_per_hour"), j.get("estimate_usd")
+    per_hour, ceiling, deadline = j.get("usd_per_hour"), j.get("estimate_usd"), j.get("deadline")
     t0 = float(j.get("began") or time.time())
-    if not alive:  # it ended while the server was down: settle its hold at the most it could have cost
+    workdir = Path(j.get("workdir") or ".")
+    # what the command started on a provider bills on after its process ended: keep standing for it
+    holding = leaves_remote(j.get("command")) and bool(j.get("cancel_command"))
+    if not alive and not holding:  # it ended while the server was down: settle its hold at the most it could have cost
         if j.get("reservation"):
             from opentrain.kernel import trainfile
             from opentrain.kernel.budget import Ledger
@@ -378,16 +416,23 @@ def resume(jobs: Any, j: dict[str, Any]) -> bool:
 
     def work(job: JobContext) -> Any:
         job.log(f"the server restarted; following process {pid} again")
-        prog = _Progress(job, Path(j.get("workdir") or "."), None, None, None)
+        prog = _Progress(job, workdir, None, None, None)
         pos = log_file.stat().st_size if log_file and log_file.exists() else 0  # lines before are in the log
         stop_meter = job.meter(per_hour / 3600) if per_hour else (lambda: None)
         try:
-            while _alive(pid, group):
+            while _alive(pid, group) or holding:
                 if per_hour and ceiling and per_hour * (time.time() - t0) / 3600 >= ceiling:
                     job.log(f"reached its ceiling of ${ceiling:.2f}; stopping")
                     job.cancel_event.set()
+                if deadline and time.time() >= float(deadline) and not job.cancel_event.is_set():
+                    # also when it passed while the server was down: the first look stops it
+                    job.log("reached its timeout; stopping")
+                    job.cancel_event.set()
                 if job.cancel_event.is_set():
-                    _stop(pid, group)
+                    try:
+                        cancel_remote(j.get("cancel_command"), workdir, job.log)
+                    finally:
+                        _stop(pid, group)
                     raise JobCancelled()
                 if log_file:
                     pos = _tail_file(log_file, pos, job, prog, project)

@@ -123,19 +123,18 @@ def runpod_cost(*, pod_id: str, start: float, end: float, others: list[tuple[flo
 
 
 def _correct(project: Any, j: dict[str, Any], usd: float, source: str) -> None:
-    """The bill replaces the job's estimate, on the job and in the budget ledger alike."""
-    project.store.update("job", j["id"], {"cost_usd": usd, "cost_source": source, "estimate_usd_was": j.get("cost_usd")})
+    """The bill replaces the job's estimate, in the budget ledger first and then on the job. The job is marked
+    billed only once the ledger has the correction: a failed ledger write leaves it an estimate, so the next
+    reconcile tries again; the correction's key keeps a retry from charging twice."""
     delta = round(usd - float(j.get("cost_usd") or 0.0), 6)
-    if not delta:
-        return
-    try:
+    if delta:
         from opentrain.kernel import trainfile
         from opentrain.kernel.budget import Ledger
 
         Ledger(project.state, trainfile.for_project(project.directory).budget).charge(
-            delta, f"{source} bill for {j.get('title') or j['id']} (correction of the estimate)", j.get("run_id"))
-    except Exception:  # noqa: BLE001 - the job still shows the bill; the ledger is corrected next time it can be
-        log.exception("could not correct the ledger for job %s", j["id"])
+            delta, f"{source} bill for {j.get('title') or j['id']} (correction of the estimate)", j.get("run_id"),
+            key=f"bill:{j['id']}")
+    project.store.update("job", j["id"], {"cost_usd": usd, "cost_source": source, "estimate_usd_was": j.get("cost_usd")})
 
 
 def reconcile(project: Any, now: float | None = None, report=None) -> int:
@@ -162,8 +161,7 @@ def reconcile(project: Any, now: float | None = None, report=None) -> int:
         if j.get("backend") == "runpod" and backend_rec.get("pod"):  # a training run on its own pod
             usd = runpod_cost(pod_id=backend_rec["pod"], start=start, end=end)
             if usd is not None:
-                _correct(project, j, usd, "runpod")
-                done += 1
+                done += _try_correct(project, j, usd, "runpod")
             continue
         if not app_id and j.get("backend") == "modal":  # a training run: its own app
             app_id = backend_rec.get("modal_app")
@@ -174,6 +172,14 @@ def reconcile(project: Any, now: float | None = None, report=None) -> int:
         usd = modal_cost(start=start, end=end, app_name=app_name, app_id=app_id, others=others, report=report)
         if usd is None:
             continue
-        _correct(project, j, usd, "modal")
-        done += 1
+        done += _try_correct(project, j, usd, "modal")
     return done
+
+
+def _try_correct(project: Any, j: dict[str, Any], usd: float, source: str) -> int:
+    try:
+        _correct(project, j, usd, source)
+        return 1
+    except Exception:  # noqa: BLE001 - the job stays an estimate: the next reconcile tries again
+        log.exception("could not record the %s bill for job %s; will retry", source, j["id"])
+        return 0
