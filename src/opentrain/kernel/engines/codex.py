@@ -21,7 +21,7 @@ import shutil
 from typing import TYPE_CHECKING, Any
 
 from opentrain.kernel import llm
-from opentrain.kernel.context import artifact_style, system_prompt
+from opentrain.kernel.context import system_prompt
 from opentrain.kernel.engines.claude_code import INIT_NOTE, ClaudeCodeProvider, runner_now
 from opentrain.kernel.turn_state import turn_state
 
@@ -94,10 +94,6 @@ class CodexProvider(ClaudeCodeProvider):
         prompt = f"{prompt}\n\n<system-reminder>{turn_state(runner.project, sid)}</system-reminder>"
         if not thread:  # Codex has no system-prompt flag: the agent's instructions open the first turn
             prompt = f"{system_prompt(runner.project, agent, [INIT_NOTE], sid)}\n\n---\n\n{prompt}"
-        if thread:
-            style = artifact_style(runner.project, agent)
-            if style:
-                prompt = f"{prompt}\n\n<system-reminder>{style}</system-reminder>"
         msg = store.create("message", {"session_id": sid, "role": "assistant", "agent": agent.name, "model": ref,
                                        "time": {"created": runner_now()}, "tokens": {"input": 0, "output": 0},
                                        "cost": 0.0})
