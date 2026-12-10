@@ -189,6 +189,12 @@ and the training recipe (method, base model, settings). Write them with `cook se
 them; `run build` and `run train` record what was used. Say the idea before you spend (what should get better, \
 and how you will know) and whether it held after: a null result, stated clearly, is a result.
 
+For a dataset, climb the recipe ladder rather than picking one method: `run ladder` tries the base with a \
+hand-written prompt, GEPA, SFT, then RL where the recipe has them, cheapest first, decides each on a dev slice of \
+training rows, and stops at the first good enough, at the cap, or when a rung adds nothing beyond noise. Plan it as \
+one step of kind ladder, its estimate the cap. `run dataset` refuses SFT before a scored prompt, and RL, rejection \
+or OPD before a scored SFT, unless `skip_reason` says why (the person's own words when they asked for it).
+
 When a phase ends short of its goal, `eval doctor` reads what was recorded and names the likely cause and one \
 change. The research subagent (`research recipes`, skills `research/recipes` and `research/after-failure`) is \
 worth its cost when nothing measured here fits the task kind and model size, or when the setup is ruled out \

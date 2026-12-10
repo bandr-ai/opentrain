@@ -25,6 +25,8 @@ KINDS = {
     "sample_version": "a trained version tries training tasks (a keep-what-passes round)",
     "eval": "score a model on the sealed tasks",
     "train": "train on a cluster (SFT or another method)",
+    "ladder": "climb the recipe ladder (`run ladder`): prompt, GEPA, SFT, then RL, cheapest first, stopping when one "
+              "is good enough; its estimate is the cap for every rung",
     "command": "a command or script run as a job (the user's own environment, harness, cluster): its cost counts",
     "rewrite": "send commit diffs to Claude to write clearer task instructions (code leaves this machine)",
     "serve": "deploy a model server on Modal (bills while a container is up)",
@@ -290,7 +292,8 @@ def show(project: Any, sid: str) -> dict[str, Any] | None:
                   (job or {}).get("summary") or (job or {}).get("detail"))
         steps.append({**s, "state": state, "cost_usd": cost, "cost_source": (job or {}).get("cost_source") or
                       ("estimate" if cost else None), "result": result,
-                      "error": (job or {}).get("error"), "started": t.get("started"), "ended": t.get("ended")})
+                      "error": (job or {}).get("error"), "started": t.get("started"), "ended": t.get("ended"),
+                      **{k: job[k] for k in ("rungs", "skip_reason") if (job or {}).get(k)}})
     from opentrain.app import artifacts
 
     artifact_id = f"plan-{rec['id']}".lower()

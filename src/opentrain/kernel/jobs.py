@@ -11,6 +11,7 @@ the client; training jobs on a backend are re-attached when the server restarts.
 from __future__ import annotations
 
 import asyncio
+import contextvars
 import hashlib
 import logging
 import shlex
@@ -28,6 +29,8 @@ log = logging.getLogger("opentrain.jobs")
 
 TERMINAL = ("succeeded", "failed", "cancelled")
 POLL = 15.0
+UNDER: contextvars.ContextVar[str | None] = contextvars.ContextVar("opentrain_job_under", default=None)
+"""The job (a recipe ladder) starting jobs from this context: they report to it, not to the chat, while it runs."""
 
 
 def _now() -> float:
@@ -267,7 +270,7 @@ class Jobs:
         else:
             job = self.store.create("job", {"session_id": session_id, "kind": kind, "title": title,
                                             "state": "running", "progress": None, "detail": "", "run_id": run_id,
-                                            **({"fingerprint": fingerprint} if fingerprint else {}),
+                                            **({"fingerprint": fingerprint} if fingerprint else {}), **_under(),
                                             "time": {"created": _now(), "started": _now()}})
         if not job_id and kind in ("sample", "eval", "train"):
             from opentrain.app import artifacts
@@ -328,7 +331,7 @@ class Jobs:
         job = self.store.create("job", {"session_id": session_id, "kind": "train", "title": title, "state": "running",
                                         "backend": backend, "backend_job": backend_job, "run_id": run_id,
                                         "estimate_usd": estimate, "cost_usd": 0.0, "progress": None, "detail": "",
-                                        **({"smoke": True} if smoke else {}),
+                                        **({"smoke": True} if smoke else {}), **_under(),
                                         "time": {"created": _now(), "started": _now()}})
         from opentrain.app import artifacts
 
@@ -470,11 +473,18 @@ class Jobs:
         except Exception as exc:  # noqa: BLE001 - the warning is in the job's log either way
             log.warning("could not tell session %s: %s", sid, exc)
 
+    def report(self, job_id: str, text: str) -> None:
+        """Wake the chat with news from a job that is still running (a ladder's rung that ended)."""
+        self._notify(job_id, text)
+
     def _notify(self, job_id: str, summary: str | None) -> None:
         j = self.get(job_id)
         sid = j.get("session_id")
         if not sid or self.store.get("session", sid) is None:
             return
+        under = self.store.get("job", j["under"]) if j.get("under") else None
+        if under and under.get("state") not in TERMINAL:
+            return  # a ladder's rung: the ladder reports it with the others, once per rung
         lines = [f"Job {job_id} ({j['kind']}: {j['title']}) {j['state']}."]
         if j.get("error") and j["state"] != "succeeded":
             lines.append(f"Error: {j['error']}")
@@ -511,6 +521,11 @@ class Jobs:
             t.cancel()
         for ctx in self.contexts.values():
             ctx.cancel_event.set()
+
+
+def _under() -> dict[str, Any]:
+    u = UNDER.get()
+    return {"under": u} if u else {}
 
 
 def _jsonable(x: Any) -> Any:
