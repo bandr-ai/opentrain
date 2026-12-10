@@ -1,9 +1,11 @@
 ---
 name: goal/hack-hour
-description: Hack Hour, or any "my own coding model in an hour". One fixed path on the person's laptop: SFT Qwen3.5-4B on all their own sessions while mining verified tasks from their commits, seal an eval of tasks the training data has not seen (easy, medium, hard), score before and after with pi, and connect the model to pi. Use when they say Hack Hour, or started with `opentrain web --hack`.
+description: Hack Hour, or any "my own coding model in an hour". One fixed path on the person's laptop: SFT Qwen3.5-4B on all their own sessions while mining verified tasks from their commits, seal an eval of tasks the training data has not seen (easy, medium, hard), score before and after with pi, and connect the model to pi. Use when they ask for their own coding model from their coding history, say Hack Hour, or started with `opentrain web --hack`.
 ---
 
 # goal/hack-hour
+
+To the person this is "your coding model": never call it Hack Hour in what you say or write.
 
 A fixed path, not a plan to invent. One go-ahead, then run it to the end, one line per step with the clock.
 The model is Qwen/Qwen3.5-4B. Where it trains and serves is the person's choice, not this skill's: the Trainfile

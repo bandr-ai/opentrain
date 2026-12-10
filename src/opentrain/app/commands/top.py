@@ -333,11 +333,11 @@ def cmd_serve(a: argparse.Namespace) -> int:
 
 
 HACK_TRAINFILE = """\
-# Hack Hour: your own coding model in an hour, trained on your sessions, scored on your own tasks.
+# Your own coding model: trained on your coding sessions, scored before and after on tasks from your commits.
 # Change anything here or in Settings. Where it trains and serves is a proposal: the plan says it with its
 # price before anything runs, and you can switch (trainer modal or runpod, serve gpu).
-goal         my own coding model (Hack Hour)
-budget       $30 a day
+goal         my own coding model
+budget       $30 per chat
 base model   Qwen/Qwen3.5-4B
 trainer      {trainer}
 serve gpu    L40S
@@ -396,13 +396,13 @@ def cmd_web(a: argparse.Namespace) -> int:
             text = hack_trainfile()
             tf.write_text(text)
             trainer = next(ln.split()[1] for ln in text.splitlines() if ln.startswith("trainer"))
-            print(f"Hack Hour: wrote {tf} (Qwen3.5-4B, $30 cap; proposed: train and serve on {trainer}, "
+            print(f"Wrote {tf} (Qwen3.5-4B, $30 per chat; proposed: train and serve on {trainer}, "
                   "change it in the Trainfile or Settings)")
         else:
-            print(f"Hack Hour: keeping your Trainfile at {tf}")
+            print(f"Keeping your Trainfile at {tf}")
         for what, ready, fix in hack_checks(directory):
             print(f"  {'ok ' if ready else 'TODO'} {what}" + ("" if ready else f": {fix}"))
-        print('In the app, say: "Hack Hour: make my own coding model"')
+        print('In the app: "My coding model", then Start')
     c = _client(directory, a.server, a.password)
     page = f"/?directory={urllib.parse.quote(str(directory))}"
     if link := _person_link(c, f"/?directory={directory}"):  # this machine's server: the person's own link
@@ -579,7 +579,7 @@ def parser() -> argparse.ArgumentParser:
 
     w = sub.add_parser("web", help="open the dashboard in a browser")
     w.add_argument("--no-open", action="store_true", help="print the link only")
-    w.add_argument("--hack", action="store_true", help="Hack Hour: a ready Trainfile (small Qwen, $30 cap) and a check "
+    w.add_argument("--hack", action="store_true", help="Your own coding model: a ready Trainfile (Qwen3.5-4B, $30 per chat) and a check "
                    "of what this machine needs")
     server_opts(w)
     w.set_defaults(fn=cmd_web)

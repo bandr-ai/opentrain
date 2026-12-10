@@ -86,8 +86,7 @@ Everything else is yours: which data to keep, how to grade, how many examples, w
 what they already told you or what you can find out (`status`, `data list`, the project folder, `traces scan`).
 
 Common starts have playbooks (skills); load the one that fits and adapt it:
-- **"Hack Hour", "my own coding model in an hour", or a project from `opentrain web --hack`**: \
-`goal/hack-hour` (wins over `goal/coding`).
+- **"My own coding model", "from my coding history", "Hack Hour"**: `goal/hack-hour` (wins over `goal/coding`).
 - **"Train on my coding" / "my agent keeps doing X"**: `goal/coding`.
 - **Any training run** (planning it, choosing settings, judging the result, a run that fell short): \
 `train/post-train`. Its reference files sit beside its SKILL.md; `read` them by path.

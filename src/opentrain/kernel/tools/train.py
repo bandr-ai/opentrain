@@ -269,7 +269,7 @@ def _sandbox() -> str:
             "off": "OFF (OPENTRAIN_SANDBOX=off)", "none": "unavailable on this machine"}[kind()]
 
 
-def init(ctx: ToolContext, goal: str | None = None, budget: str = "$20 a week", trainer: str | None = None,
+def init(ctx: ToolContext, goal: str | None = None, budget: str = "$20 per chat", trainer: str | None = None,
          base_model: str = "Qwen/Qwen3-8B", heldout: str = "30%") -> ToolResult:
     from opentrain.kernel import trainfile
 

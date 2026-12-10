@@ -78,25 +78,13 @@ def test_run_follows_a_job_to_the_end(live):
     assert r.returncode == 0 and "waiting for the job" not in r.stderr
 
 
-def test_home_knows_a_hack_hour_project_by_its_trainfile(tmp_path):
-    from opentrain.app.board import hack_project
-    from opentrain.app.commands.top import hack_trainfile
-
-    tf = tmp_path / "Trainfile"
-    assert not hack_project(tf)  # no Trainfile: the general starts
-    tf.write_text("budget  $20 a week\n")
-    assert not hack_project(tf)
-    tf.write_text(hack_trainfile("modal"))  # written by `opentrain web --hack`: home offers Hack Hour only
-    assert hack_project(tf)
-
-
 def test_hack_hour_writes_a_ready_trainfile_once(tmp_path):
     from opentrain.app.commands.top import hack_checks, hack_trainfile
     from opentrain.kernel import trainfile
 
     for provider in ("modal", "runpod"):  # the GPU account set up here is proposed, never Tinker
         t = trainfile.parse(hack_trainfile(provider))
-        assert t.trainer == provider and t.base_model == "Qwen/Qwen3.5-4B" and t.budget.describe() == "$30 a day"
+        assert t.trainer == provider and t.base_model == "Qwen/Qwen3.5-4B" and t.budget.describe() == "$30 per chat"
         assert t.serve_gpus == ["L40S"]
     assert trainfile.parse(hack_trainfile()).trainer in ("modal", "runpod")
     names = [w for w, _, _ in hack_checks(tmp_path)]

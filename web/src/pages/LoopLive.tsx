@@ -63,7 +63,7 @@ export function aboutJob(job: Job): About {
       return { station: "train", where: "gpu", cost: "GPU time",
         what: "Fine-tuning a LoRA adapter on the training set. Loss should fall; only the sealed score says if it helped." };
     case "hack":
-      return { station: null, where: "laptop", cost: "free", what: "Setting up Hack Hour." };
+      return { station: null, where: "laptop", cost: "free", what: "Setting up your coding model." };
     default:
       return { station: t.includes("train") ? "train" : null, where: "laptop", cost: job.estimate_usd ? "money" : "free",
         what: job.detail || job.title };
