@@ -297,7 +297,7 @@ def _modal_items(apps: list[dict[str, Any]], reg: dict[str, dict[str, Any]]) -> 
         serving = name.startswith("opentrain-serve-")
         if serving:
             base = by_slug.get(name)
-            per_h = round(tasks * mb.rate(mb.serve_gpu(base)) * 3600, 2) if (base and tasks) else (0.0 if not tasks else None)
+            per_h = round(tasks * mb.rate(mb.serving_gpu(base)) * 3600, 2) if (base and tasks) else (0.0 if not tasks else None)
             state = "running" if tasks else "idle"
             detail = (f"{base or name}: {tasks} container(s) up" if tasks else
                       f"{base or name}: scaled to zero (deployed, costs nothing until a request)")

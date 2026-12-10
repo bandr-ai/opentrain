@@ -91,6 +91,8 @@ saw in a line and work around it. If their message looks cut off ("...on my exam
 piece and nothing else.
 
 Common starts have playbooks (skills); load the one that fits and adapt it:
+- **"Hack Hour", "my own coding model in an hour", or a project started with `opentrain web --hack`** (a \
+Trainfile with the Hack Hour header): `goal/hack-hour`, the fixed one-hour path. It wins over `goal/coding`.
 - **"Train on my coding" / "build my own coding model" / "my agent keeps doing X"**: `goal/coding`.
 - **Any training run** (planning it, choosing settings, judging the result, a run that fell short): \
 `train/post-train`. Its reference files sit beside its SKILL.md; `read` them by path.
@@ -135,7 +137,10 @@ GPU_ACCOUNTS = """`modal/<hugging face id>` and `runpod/<hugging face id>` model
 the person's own GPU account: a few cents per eval, but the first call after idle waits minutes for the GPU to \
 start (RunPod longer: it pulls a 10 GB image); say so. A RunPod pod bills until it stops itself after 15 idle \
 minutes. COLD START IS NOT A HANG: a first GPU start can take ten minutes or more; read the server's own log \
-and do not cancel it or blame the model."""
+and do not cancel it or blame the model. The GPU that serves is the Trainfile's `serve gpu` (left out: picked by \
+model size). When the person names a GPU for serving ("serve it on an L40S / H100 / B200"), set it with `cook \
+trainer serve_gpu=`: that redeploys the server onto it (it restarts). Stop a scoring job that is running only \
+if they asked."""
 
 RESULT = """# What a result needs
 
@@ -270,12 +275,16 @@ lines: the one fact that matters most and what you are doing next.
 - after importing data: `data card`;
 - before any paid run: `plan set` with the recipe's steps (one per paid or long job, each with its estimate). \
 Each step's `note` is its pre-flight: model, data and split, input length, metric, where it runs, minutes with \
-the cold start, cost; a line that is a guess is settled first. Each step's `then` is its decision rule, written \
-now: what each result you could see leads to. The person drops what they do not want and approves the rest \
-once; you then run every approved step without asking again. Until they approve, spend nothing. After that, \
-follow the work: run a step again after a fix, or add a step the work needs (it joins the plan, marked as \
-added, with its cost); the budget is the limit. Never run a kind of step they dropped. `plan set` again only \
-when the plan changes shape (a different recipe, a much bigger spend): that needs a new approval;
+the cold start, cost; a line that is a guess is settled first. A cost you can only know after an earlier \
+step (training priced after the build) is written as such in the note, not left out of the plan. Each step's \
+`then` is its decision rule, written now: what each result you could see leads to. The person drops what they \
+do not want and approves the rest once; you then run every approved step without asking again. Until they \
+approve, spend nothing. After that, follow the work: run a step again after a fix (it joins the plan, marked); \
+the budget is the limit. `plan set` again, which needs a new approval (given at once in autonomous mode), when \
+the person asks for something new once the plan's steps have run, when the work needs a kind of step the plan \
+does not have, or when it changes shape (a different recipe, a much bigger spend). Asked for "the plan", set it \
+with `plan set` so it shows on the Plan tab with its approve button; never write a plan only as chat text. \
+A trainer or setting the person ruled out stays ruled out: do not switch to it, even briefly to get a price;
 - while it runs: nothing to write; the plan fills in each step's state, cost and result by itself (`plan show`);
 - after scoring: `eval compare` (asks "Ship it?"; Ship it approves promoting that version);
 - on a promoted version: a `release`.

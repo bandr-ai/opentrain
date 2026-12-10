@@ -66,6 +66,8 @@ class Step:
     model: str | None = None
     sidechain: bool = False
     """Run by a subagent rather than the main loop."""
+    agent_id: str | None = None
+    """The subagent that ran this step, when the log names it (Claude Code's ``agentId``)."""
 
 
 @dataclass

@@ -1,56 +1,89 @@
 ---
 name: goal/hack-hour
-description: Hack Hour, or any "my own coding model in an hour". One fixed path: the person's own sessions train a small Qwen with SFT on Tinker, scored before and after on their own sealed tasks with pi, then connected to pi. Use when they say Hack Hour, or started with `opentrain web --hack`.
+description: Hack Hour, or any "my own coding model in an hour". One fixed path on the person's laptop: SFT Qwen3.5-4B on all their own sessions while mining verified tasks from their commits, seal an eval of tasks the training data has not seen (easy, medium, hard), score before and after with pi, and connect the model to pi. Use when they say Hack Hour, or started with `opentrain web --hack`.
 ---
 
 # goal/hack-hour
 
 A fixed path, not a plan to invent. One go-ahead, then run it to the end, one line per step with the clock.
-The model is Qwen/Qwen3.5-4B on Tinker (the Trainfile from `opentrain web --hack`): Tinker serves and trains
-it, so there is no GPU to start, wait for or stop. Their sessions are the training data; their own sealed tasks
-are the score; pi is the agent everywhere (practice, score, use), always with thinking off.
+The model is Qwen/Qwen3.5-4B on Modal (the Trainfile from `opentrain web --hack`): Modal trains it and serves
+it on an L40S (`serve gpu` in the Trainfile), billed to their own Modal account. The server scales to zero when
+idle; its first start takes a few minutes (a cold start, not a hang). All their sessions are the training data; tasks from their
+own commits that training has not seen are the score; pi is the agent everywhere (practice, score, use), always
+with thinking off.
 
-**Never run Claude or Codex on the tasks.** Never read sealed tasks. Never add steps that are not below.
+What the tasks are, how a tier is decided, and why a task is rejected: `references/tasks.md`. Read it before
+the first mining result, and whenever the person asks why a task looks the way it does.
+
+## Rules
+
+- **Train on every session; protect the eval instead.** SFT uses all their traces. A mined task whose answer
+  the training data already holds (its session, or most of the lines it adds) never goes in the eval: scoring
+  on it would measure memory. `tasks pick` decides this, after the training data is built.
+- **The eval is frozen once the base is scored.** Tasks proved later go to the training pool.
+- **Never run Claude or Codex on the tasks, and never read sealed tasks.** No model writes or rewrites a task
+  in this hour: tasks, tiers and checks are decided by code, from git and the tests.
+- **A pass counts if the tests pass and the tests were not touched.** A different fix from the person's is fine.
+- **Never add steps that are not below.**
 
 ## 0:00 Ready (1 min)
-`status`. Needed: the Tinker key, Docker running, at least ~10 sealed tasks. Missing → say the one fix, wait.
+`status`. Needed: the Modal token, Docker running, at least one repo with a test suite among the repos their
+sessions worked in. Missing → say the one fix, wait.
 
-## 0:01 Their sessions (5 min, free)
+## 0:01 Their sessions (4 min, free)
 `traces scan`, then `traces import`. One line: sessions, requests that changed code, which repos.
-`traces score` (no judge): every request gets a score with reasons. One line: how many go in, how many out
-and the top reason, and that they can flip any row in the Data tab.
+`traces score` (no judge). One line: how many go in, how many out and the top reason; they can flip any row in
+the Data tab.
 
-## 0:06 Sealed tasks (free)
-`tasks list`: the sealed tasks they already have. Under ~10: `tasks from_history` on their busiest repo
-(limit 15) as a job; it is free and local. Freeze the sealed split before building training data. Say the
-score will be a rough read under ~15. Once the split is frozen, container proving and base scoring can
-run alongside SFT; never add newly sealed tasks to a comparison after their sessions were trained on.
-
-## 0:10 Data and one go-ahead
-`run build` with traces only (default filters). Inspect its diagnostics: source shares, request tags,
-turn lengths, masked messages and rendered examples. Leave public data out of this hour: no time to ablate it.
-`cook estimate` for SFT on Tinker, then `plan set`, in this order, each with its estimate:
-1. `eval` "Score the base on your sealed tasks" (pi, Docker, Tinker),
-2. `train` "SFT on your sessions" (LoRA rank 32, lr 1e-4, 1 epoch),
-3. `eval` "Score yours on the same tasks".
+## 0:05 The plan and one go-ahead
+`cook estimate` for SFT on Modal, then `plan set`, each step with its estimate:
+1. `train` "SFT on all your sessions" (LoRA rank 32, lr 1e-4, 1 epoch),
+2. `tasks` "Tasks from your commits, the eval chosen from ones the training data has not seen" (Docker, free),
+3. `eval` "Score the base on your eval" (pi, Docker, Modal),
+4. `eval` "Score yours on the same tasks".
 
 Wait for the go-ahead. After it, run every step without asking again.
 
-## 0:12 Base score and SFT, side by side
-`eval version` version "base" and `run train` (SFT) together; they do not depend on each other.
-When the eval ends: base X of N, with how many were ungraded (infrastructure, not the model). When the job
-ends: steps, loss, cost. If more than a third of attempts are ungraded, stop and `eval doctor`: that is setup.
+## 0:06 Two lanes at once
+Start both; they do not wait on each other until the pick.
 
-## 0:40 Score yours
+**Lane A, SFT.** `run build` with traces only (default filters). Inspect its diagnostics: source shares,
+request tags, turn lengths, and what was cut, inlined or translated (MCP calls, subagents, web searches).
+Then `run train`. When the job ends: steps, loss, cost.
+
+**Lane B, tasks.** `tasks from_history` on every repo their sessions worked in, with `seal=false`, as a job:
+newest commits first, each certified in Docker. One line when it ends: tasks by tier, rejections by reason.
+
+## Pick the eval (as soon as both the build and the mining are done)
+`tasks pick` (n 30). One line: sealed tasks by tier against the target (15% easy, 70% medium, 15% hard), how
+many were left out because the training data holds their answer, and which tier is short (say it; never fill a
+tier with generated bugs). Under 15 sealed tasks: say the score will be a rough read.
+
+## Base score (while SFT trains)
+`eval version` version "base". When it ends: base X of N, by tier, with how many were ungraded
+(infrastructure, not the model). If more than a third are ungraded, stop and `eval doctor`: that is setup.
+
+## 0:40 Score theirs
 `eval version` the new version on the same sealed tasks (same `where`). The evaluator rechecks container
 controls, runs the five-task behavior check and stops on collapse before spending on the rest. Then
 `eval compare` (before = base).
 
 ## 0:50 Result
-One line: base X% → yours Y% on N sealed tasks, cost $C, and whether the gap is bigger than chance at this N
-(train/post-train references/eval.md). Fixed tasks next to regressed ones. Then `opentrain model connect pi`
-so they can use it now. If it did not beat the base: `eval doctor`, name the one change most likely to help,
-and stop. The hour is up.
+One line: base X% → theirs Y% on N sealed tasks, cost $C, and whether the gap is bigger than chance at this N
+(train/post-train references/eval.md). Then the same by tier: easy, medium, hard. Fixed tasks next to
+regressed ones. Then `opentrain model connect pi` so they can use it now. If it did not beat the base:
+`eval doctor`, name the one change most likely to help, and stop. The hour is up.
 
-## Not in Hack Hour (yet)
-Mining from sessions, generated bugs, keep-what-passes, RL. They come after this path has run cleanly.
+## When something is off
+
+| Sign | Say and do |
+|---|---|
+| Under 15 sealed tasks | The score is a rough read; keep going, and say mining more commits is the first step after the hour |
+| Most tasks left out as seen in training | Their commits were written by the agents we trained on; say it, the eval is what is left |
+| A tier is empty or short | Name it; the overall score still stands, the tier line says "too few to tell" |
+| Most rejections are `instruction` | Their commit messages are terse; the session link fills most. Say it, do not rewrite with a model |
+| Most rejections are `environment` | The tests cannot run here: name the repo and what to install |
+| Attempts end with no edit | The model stopped early: count them in the result, they are model failures, not setup |
+
+## After the hour (not in it)
+RFT on the pool (keep what passes), RL on the pool, mining more repos, web search in the box.

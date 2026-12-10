@@ -46,9 +46,11 @@ def _gpu_stop(ctx: ToolContext, id: str = "", all: bool = False) -> Any:  # noqa
 
 
 def _serving_start(ctx: ToolContext, base_model: str) -> Any:
+    from opentrain.kernel import trainfile
     from opentrain.recipes.backends import modal_backend
 
-    ep = modal_backend.serving_start(base_model)
+    ep = modal_backend.serving_start(base_model, modal_backend.serve_gpu(
+        base_model, trainfile.for_project(ctx.project.directory).serve_gpus))
     return {"deployed": base_model, "base_url": ep.base_url,
             "note": "Deployed. It starts a container on the first request and bills while one is up; it scales to "
                     "zero after a few idle minutes."}

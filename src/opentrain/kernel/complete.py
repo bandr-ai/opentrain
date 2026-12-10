@@ -87,7 +87,8 @@ def complete(target: str, messages: list[dict[str, str]], *, state: Path | None 
         ep = tinker.base_endpoint(target.split("/", 1)[1], state)
         return _openai(ep, target, messages, max_tokens, timeout, t0, thinking=thinking)
     if provider in HOSTS:
-        return _hosted(provider, target.split("/", 1)[1], messages, max_tokens, timeout, t0, thinking, ready_timeout)
+        return _hosted(provider, target.split("/", 1)[1], messages, max_tokens, timeout, t0, thinking, ready_timeout,
+                       state=state)
     return _provider(target, messages, max_tokens, t0)
 
 
@@ -103,7 +104,7 @@ def with_prompt(prompt: str | None, messages: list[dict[str, str]]) -> list[dict
 
 def _version(state: Path, version: str, messages, max_tokens, timeout, t0, thinking: bool | None = None) -> Completion:
     from opentrain.evals.registry import Registry, RegistryError
-    from opentrain.serve.serving import ServingError, endpoint_for
+    from opentrain.serve.serving import ServingError, endpoint_for, project_gpu
 
     try:
         v = Registry(state).get(version)
@@ -112,7 +113,7 @@ def _version(state: Path, version: str, messages, max_tokens, timeout, t0, think
     if v.checkpoint.startswith("fireworks-sampler://"):
         return _fireworks(v, messages, max_tokens, timeout, t0)
     try:
-        ep = endpoint_for(v)
+        ep = endpoint_for(v, project_gpu(state, v.base_model))
     except ServingError as exc:
         raise CompletionError(str(exc)) from None
     host = next((h for h in HOSTS if v.backend == h or v.checkpoint.startswith(f"{h}://")), None)
@@ -149,10 +150,13 @@ def _host(name: str):
 
 
 def _hosted(host: str, base: str, messages, max_tokens, timeout, t0, thinking: bool | None = None,
-            ready_timeout: float | None = None) -> Completion:
-    """``modal/<id>`` or ``runpod/<id>``: an open model served on your own GPU account (started on first use)."""
+            ready_timeout: float | None = None, state: Path | None = None) -> Completion:
+    """``modal/<id>`` or ``runpod/<id>``: an open model served on your own GPU account (started on first use),
+    on the GPU the project's Trainfile names (``serve gpu``)."""
+    from opentrain.serve.serving import project_gpu
+
     try:
-        ep = _host(host).endpoint(base)
+        ep = _host(host).endpoint(base, gpu=project_gpu(state, base))
     except RuntimeError as exc:
         raise CompletionError(str(exc)) from None
     return _openai(ep, f"{host}/{base}", messages, max_tokens, timeout, t0, host=(host, base), thinking=thinking,

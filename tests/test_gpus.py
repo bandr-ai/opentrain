@@ -385,7 +385,7 @@ def test_a_stopped_serving_app_is_never_redeployed_until_asked(monkeypatch, tmp_
     monkeypatch.setattr(gpus, "modal_stop", lambda a, **k: (True, f"Modal app {a} stopped"))
     monkeypatch.setattr(gpus, "modal_gone", lambda app_id, timeout=30.0: True)
     deployed = []
-    monkeypatch.setattr(mb, "deploy", lambda base, adapters=None: deployed.append(base) or "https://new--x.modal.run")
+    monkeypatch.setattr(mb, "deploy", lambda base, adapters=None, gpu=None: deployed.append(base) or "https://new--x.modal.run")
     ok, _ = gpus.stop(gpus.Running("modal", "serving", "ap-s", "opentrain-serve-qwen-q", "running"), how="test")
     assert ok and json.loads(state.read_text())["Qwen/Q"]["stopped"]
     with pytest.raises(mb.ServerStopped, match="serving_start"):

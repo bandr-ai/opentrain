@@ -41,6 +41,7 @@ MODE = os.environ.get("OT_MODAL_MODE", "train")
 VOLUME = "opentrain"
 HF_CACHE = "opentrain-hf-cache"
 ADAPTERS = "/vol/adapters"
+TRITON_CACHE = "/vol/triton-cache"
 
 vol = modal.Volume.from_name(VOLUME, create_if_missing=True)
 hf = modal.Volume.from_name(HF_CACHE, create_if_missing=True)
@@ -49,8 +50,12 @@ mounts = {"/vol": vol, "/root/.cache/huggingface": hf}
 # Exact versions for the training images, resolved together for Linux and Python 3.12 against the
 # transformers (and, for the RL image, vLLM) that serving uses. Unpinned packages drift between a smoke run
 # and the real one; bump these on purpose, all at once. The "started" event reports what actually loaded.
+# fla-core: the Triton kernels for Qwen3.5's gated-DeltaNet layers (most of its layers). Without it transformers
+# runs them on a plain-PyTorch fallback ("The fast path is not available ...") and training is far slower.
+# causal-conv1d is left out: it ships only as source that needs nvcc, and transformers 5.8.1 uses fla's delta
+# rule on its own; only the small short convolution stays on torch.
 TRAIN_PACKAGES = ("torch==2.15.0", "torchvision==0.29.2", "pillow==13.0.0", "transformers==5.8.1", "peft==0.22.0",
-                  "trl==1.19.0", "datasets==5.2.0", "accelerate==1.16.0")
+                  "trl==1.19.0", "datasets==5.2.0", "accelerate==1.16.0", "fla-core==0.6.1")
 LOOP_PACKAGES = ("vllm==0.21.0", "transformers==5.8.1", "peft==0.22.0")
 
 
@@ -139,6 +144,8 @@ if MODE == "train":
                         "/root/algorithm.py")
         .add_local_file(os.path.join(os.path.dirname(os.path.abspath(__file__)), "checkpoints.py"),
                         "/root/checkpoints.py")
+        .add_local_file(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "data",
+                                     "windows.py"), "/root/windows.py")
     )
 
     @app.function(image=train_image, gpu=gpus("OT_TRAIN_GPU", "L40S"), timeout=TRAIN_TIMEOUT_S,
@@ -156,10 +163,18 @@ if MODE == "train":
         events: queue.Queue = queue.Queue()
         t0 = time.time()
         keep = EventLog(job_id)
+        # Triton's compiled kernels and fla's autotune picks (cache_results is on by default) land here, on the
+        # volume, so only the first run on a GPU type pays the ~3.5 min compile; vol.commit() at saves persists it
+        os.environ.setdefault("TRITON_CACHE_DIR", TRITON_CACHE)
+        os.makedirs(TRITON_CACHE, exist_ok=True)
         import torch
 
+        from transformers.utils.import_utils import is_flash_linear_attention_available
+
         yield keep({"event": "started", "gpu": torch.cuda.get_device_name(0) if torch.cuda.is_available() else "cpu",
-                    "versions": {p: pkg_version(p) for p in ("torch", "transformers", "peft", "trl")}})
+                    "versions": {p: pkg_version(p) for p in ("torch", "transformers", "peft", "trl")},
+                    # whether linear-attention layers (Qwen3.5's gated DeltaNet) run on fla's kernels or the slow fallback
+                    "linear_attention": "fla kernels" if is_flash_linear_attention_available() else "torch fallback (slow)"})
 
         def work() -> None:
             try:
@@ -174,8 +189,10 @@ if MODE == "train":
                 # saves on the volume, next to where the adapter lands; the trainer keeps the newest few
                 config = SFTConfig(
                     output_dir=_saves_of(job_id), num_train_epochs=spec["epochs"],
-                    per_device_train_batch_size=int(extra.get("device_batch", 4)),
-                    gradient_accumulation_steps=max(1, spec["batch_size"] // int(extra.get("device_batch", 4))),
+                    # one piece per pass by default: with a ~248k vocabulary the output scores of a single 16k-token
+                    # piece take ~16 GB, so 4 at once ran out of memory on 80 GB; accumulation keeps the batch the same
+                    per_device_train_batch_size=int(extra.get("device_batch", 1)),
+                    gradient_accumulation_steps=max(1, spec["batch_size"] // int(extra.get("device_batch", 1))),
                     learning_rate=spec["learning_rate"], lr_scheduler_type="cosine", warmup_ratio=0.05,
                     max_length=spec["max_tokens"], bf16=True, logging_steps=1, save_strategy="no",
                     save_total_limit=every["keep"], report_to="none", seed=int(extra.get("seed", 0)),
@@ -222,10 +239,14 @@ if MODE == "train":
                     from transformers import AutoTokenizer
 
                     sys.path.insert(0, "/root")
-                    from gpu_train import trace_tokens
+                    from gpu_train import too_long_note, trace_tokens
 
                     tok = AutoTokenizer.from_pretrained(spec["base_model"])
-                    data = Dataset.from_list([ex for r in rows for ex in trace_tokens(tok, r, spec["max_tokens"])])
+                    too_long: list = []
+                    data = Dataset.from_list([ex for r in rows for ex in trace_tokens(tok, r, spec["max_tokens"],
+                                                                                        too_long)])
+                    if too_long:
+                        events.put({"event": "log", "note": too_long_note(too_long, spec["max_tokens"])})
                 trainer = SFTTrainer(model=spec["base_model"], args=config, train_dataset=data, peft_config=lora,
                                      callbacks=[Report(), saves])
                 resume = checkpoints.latest(_saves_of(extra["resume_from"])) if extra.get("resume_from") else None
@@ -262,6 +283,7 @@ if MODE == "train":
         .add_local_file(os.path.join(HERE, "gpu_train.py"), "/root/gpu_train.py")
         .add_local_file(os.path.join(HERE, "algorithm.py"), "/root/algorithm.py")
         .add_local_file(os.path.join(HERE, "checkpoints.py"), "/root/checkpoints.py")
+        .add_local_file(os.path.join(os.path.dirname(HERE), "data", "windows.py"), "/root/windows.py")
         .add_local_file(os.path.join(os.path.dirname(os.path.dirname(HERE)), "evals", "graders.py"), "/root/graders.py")
     )
 
@@ -421,7 +443,8 @@ if MODE == "serve":
         import subprocess
 
         cmd = ["vllm", "serve", BASE, "--served-model-name", "base", "--host", "0.0.0.0", "--port", "8000",
-               "--max-model-len", os.environ.get("OT_SERVE_MAX_LEN", "8192"), "--generation-config", "vllm"]
+               "--max-model-len", os.environ.get("OT_SERVE_MAX_LEN", "8192"), "--generation-config", "vllm",
+               "--enable-prefix-caching"]  # asked by name: vLLM leaves it off for some hybrid models (Qwen3.5)
         if os.environ.get("OT_SERVE_EAGER") == "1":  # skips CUDA graphs: starts faster, generates far slower
             cmd.append("--enforce-eager")
         if os.environ.get("OPENTRAIN_SERVE_KEY"):

@@ -76,12 +76,28 @@ def _now() -> str:
 # ---------------------------------------------------------------- endpoints
 
 
-def endpoint_for(version: Version) -> Endpoint:
+def project_gpu(state: Path | None, base: str) -> list[str] | None:
+    """The GPUs the project owning ``state`` serves ``base`` on: its Trainfile's ``serve gpu``, else picked
+    by model size. None without a project (or with a Trainfile that does not parse): no preference."""
+    if state is None:
+        return None
+    from opentrain.kernel.home import repo_of
+    from opentrain.kernel.trainfile import TrainfileError, for_project
+    from opentrain.recipes.backends.modal_backend import serve_gpu
+
+    try:
+        return serve_gpu(base, for_project(repo_of(state)).serve_gpus)
+    except (TrainfileError, OSError):
+        return None
+
+
+def endpoint_for(version: Version, gpu: list[str] | None = None) -> Endpoint:
     """The OpenAI-compatible endpoint that answers for this version. Raises ``ServingError`` with
-    what to do when the version cannot be served as it stands."""
+    what to do when the version cannot be served as it stands. ``gpu``: what the project serves on
+    (``project_gpu``) for a server OpenTrain runs on Modal or RunPod; a server on other GPUs moves."""
     s = version.serving or {}
     if version.is_prompt and not s.get("base_url"):
-        return _wrapped_endpoint(version)
+        return _wrapped_endpoint(version, gpu)
     if s.get("base_url"):
         return Endpoint(base_url=s["base_url"].rstrip("/"), model=s.get("model") or version.checkpoint,
                         api_key_env=s.get("api_key_env"))
@@ -101,7 +117,7 @@ def endpoint_for(version: Version) -> Endpoint:
 
         try:
             return modal_backend.endpoint(version.base_model, ck.removeprefix("modal://"),
-                                          int(s.get("lora_rank", 32)))
+                                          int(s.get("lora_rank", 32)), gpu=gpu)
         except modal_backend.ModalError as exc:
             raise ServingError(str(exc)) from None
     if version.backend == "runpod" or ck.startswith("runpod://"):
@@ -109,7 +125,7 @@ def endpoint_for(version: Version) -> Endpoint:
 
         try:
             return runpod_backend.endpoint(version.base_model, ck.removeprefix("runpod://"),
-                                           int(s.get("lora_rank", 32)))
+                                           int(s.get("lora_rank", 32)), gpu=gpu)
         except runpod_backend.RunPodError as exc:
             raise ServingError(str(exc)) from None
     if ck.startswith("fireworks-sampler://"):
@@ -125,7 +141,7 @@ def endpoint_for(version: Version) -> Endpoint:
     raise ServingError(f"don't know how to serve backend {version.backend!r}; set serving.base_url on {version.version}")
 
 
-def _wrapped_endpoint(version: Version) -> Endpoint:
+def _wrapped_endpoint(version: Version, gpu: list[str] | None = None) -> Endpoint:
     """Where a prompt version's wrapped model answers; its prompt is added per request (``with_system``)."""
     import re
 
@@ -138,11 +154,11 @@ def _wrapped_endpoint(version: Version) -> Endpoint:
         if host == "modal":
             from opentrain.recipes.backends import modal_backend
 
-            return modal_backend.endpoint(base)
+            return modal_backend.endpoint(base, gpu=gpu)
         if host == "runpod":
             from opentrain.recipes.backends import runpod_backend
 
-            return runpod_backend.endpoint(base)
+            return runpod_backend.endpoint(base, gpu=gpu)
         if host == "tinker":
             from opentrain.recipes.backends import tinker
 
@@ -457,7 +473,7 @@ class _Handler(BaseHTTPRequestHandler):
                 if self.headers.get("anthropic-beta"):
                     headers["anthropic-beta"] = self.headers["anthropic-beta"]
             else:
-                ep = endpoint_for(version)
+                ep = endpoint_for(version, project_gpu(self.proxy.state, version.base_model))
                 url, upstream_model = f"{ep.base_url}{suffix}", ep.model
                 headers = _auth_headers(ep.api_key_env)
         except ServingError as e:

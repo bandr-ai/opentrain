@@ -19,6 +19,7 @@ the command is retargeted at the changed test files before the session is given 
 
 from __future__ import annotations
 
+import dataclasses
 import hashlib
 import json
 import os
@@ -435,6 +436,16 @@ def write_task(task: Task, out_dir: Path, solution: str) -> Path:
                start_patch=task.start_patch)
     (folder / "task.toml").write_text(task_toml(task))
     (folder / "instruction.md").write_text(task.instruction)
+    # The grader puts the tests back as they stand at the base commit, so an attempt that edits a test
+    # (instead of the code) gains nothing; tasks from real work do the same with the reference's tests.
+    for rel in _git(task.repo, "ls-tree", "-r", "--name-only", task.base_commit).splitlines():
+        if not TEST_FILE.search(rel):
+            continue
+        blob = subprocess.run(["git", "-C", task.repo, "show", f"{task.base_commit}:{rel}"], capture_output=True)
+        if blob.returncode == 0:
+            dest = folder / "tests" / "files" / rel
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            dest.write_bytes(blob.stdout)
     (folder / "tests" / "test.sh").write_text(_test_sh(task, []))
     (folder / "solution" / "solution.patch").write_text(solution)
     (folder / "solution" / "solve.sh").write_text(_SOLVE_SH)
@@ -494,9 +505,18 @@ def mine(verdict: YieldVerdict, out_dir: Path, test_command: str | None = None, 
         source_session=s.session_id,
         created_at=s.started_at.isoformat(),
     )
+    from opentrain.data.instruction_check import check
+    from opentrain.data.tier import features, tier
+
+    text, problems = check(task.instruction, rs.root, rs.base_commit, rs.reference_commit, test_files)
+    if problems:
+        raise MineError("instruction", "; ".join(problems))
+    task = dataclasses.replace(task, instruction=text)
     patch = reference_patch(task)
     if not patch.strip():
         raise MineError("patch empty", "the reference changes only test files")
+    shape = features(rs.root, rs.base_commit, rs.reference_commit, test_files)
+    task = dataclasses.replace(task, meta={"tier": tier(shape), "features": shape})
     size = answer_size(rs.root, rs.base_commit, rs.reference_commit, test_files)
     from opentrain.data.history import MAX_FILES, MAX_LINES
 
@@ -532,7 +552,7 @@ def mine(verdict: YieldVerdict, out_dir: Path, test_command: str | None = None, 
     meta = {"test_command_source": source, "instruction_source": "commit message" if s.agent == "git" else _instruction(s)[1],
             "session_path": s.path, "agent": s.agent, "verifier": "judge" if source == "judge" else "tests",
             **({"checks": list(checks)} if checks else {}),
-            "yield": "verified" if verdict.verified else f"repairable ({verdict.skip})"}
+            "yield": "verified" if verdict.verified else f"repairable ({verdict.skip})", **task.meta}
     (folder / "meta.json").write_text(json.dumps(meta, indent=2))
     return folder
 

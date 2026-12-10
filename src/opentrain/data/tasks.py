@@ -152,7 +152,7 @@ def task_toml(t: Task, timeout: float | None = None) -> str:
         'version = "1.0"',
         "",
         "[metadata]",
-        f"difficulty = {_toml_str('unknown')}",
+        f"difficulty = {_toml_str((t.meta or {}).get('tier') or 'unknown')}",
         f"category = {_toml_str(t.kind)}",
         f"tags = [{', '.join(_toml_str(x) for x in ['opentrain', t.kind] + ([t.family] if t.family else []))}]",
         "",

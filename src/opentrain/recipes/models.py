@@ -63,7 +63,7 @@ CATALOG: tuple[Model, ...] = (
                 "yourself needs a vLLM nightly, so OpenTrain trains and serves it on Tinker.",
           source="https://thinkingmachines.ai/model-card/inkling-2-mini/", tinker_id="thinkingmachines/Inkling-2-Mini"),
     Model("Qwen/Qwen3.5-4B", "Qwen3.5 4B", "small", 4, 4, "qwen3_coder", "qwen3",
-          trainers=("modal", "runpod", "tinker"), context=32768,
+          trainers=("modal", "runpod", "tinker"), context=65536,  # native 262144; 64K fits agent evals' long turns
           notes="Cheapest self-hosted student; trains on one L40S.",
           source="https://recipes.vllm.ai/Qwen/Qwen3.5-4B.md", tinker_id="Qwen/Qwen3.5-4B"),
     Model("Qwen/Qwen3.5-9B", "Qwen3.5 9B", "small", 9, 9, "qwen3_coder", "qwen3",

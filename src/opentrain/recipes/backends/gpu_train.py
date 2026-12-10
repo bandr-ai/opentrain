@@ -42,9 +42,11 @@ from typing import Any
 
 try:  # the package (opentrain.recipes.backends), or loose files next to each other on a GPU
     from opentrain.recipes.backends import algorithm, checkpoints
+    from opentrain.recipes.data.windows import split_windows
 except ImportError:
     import algorithm
     import checkpoints
+    from windows import split_windows
 
 # The method constants and the sampling recipes live in ``algorithm``; these names stay importable here.
 METHODS, DEFAULTS, settings = algorithm.METHODS, algorithm.DEFAULTS, algorithm.settings
@@ -81,7 +83,8 @@ def completion_ids(tokenizer, prompt: list[dict[str, Any]], answer: str,
     return p, a
 
 
-def trace_tokens(tok, row: dict[str, Any], max_tokens: int) -> list[dict[str, list[int]]]:
+def trace_tokens(tok, row: dict[str, Any], max_tokens: int,
+                 skipped: list[dict[str, Any]] | None = None) -> list[dict[str, list[int]]]:
     """Training examples (``input_ids``, ``labels`` = -100 except on assistant tokens) for one agent
     trace, or for a prompt-completion pair whose answer calls tools.
 
@@ -89,7 +92,22 @@ def trace_tokens(tok, row: dict[str, Any], max_tokens: int) -> list[dict[str, li
     earlier turns the same way once later ones are added (Qwen3.5, Qwen3.8). Templates that rewrite
     history (Qwen3 drops old reasoning) get one example per assistant turn instead: the conversation
     up to it, rendered as the model will see it, then that turn.
+
+    An assistant turn marked ``train: false`` (a request the data recipe kept only as context) is read,
+    never learned. A whole session longer than ``max_tokens`` is split at message boundaries into
+    windows, as Tinker does (``split_windows``), instead of being cut off; with ``skipped`` given, a
+    single turn too long for any window is left out and recorded there rather than failing the run.
     """
+    if row.get("messages") and skipped is not None:
+        kw = {"tools": row["tools"]} if row.get("tools") else {}
+
+        def count(r: dict[str, Any]) -> int:
+            text = tok.apply_chat_template(r["messages"], tokenize=False, **kw)
+            return len(tok(text, add_special_tokens=False)["input_ids"])  # as ``encode`` below counts
+
+        if count(row) > max_tokens:
+            return [ex for w in split_windows(row, max_tokens, count, skipped)
+                    for ex in trace_tokens(tok, w, max_tokens)]
     msgs = row.get("messages") or [*row["prompt"], *row["completion"]]
     kw = {"tools": row["tools"]} if row.get("tools") else {}
 
@@ -108,17 +126,58 @@ def trace_tokens(tok, row: dict[str, Any], max_tokens: int) -> list[dict[str, li
         through = tok.apply_chat_template(msgs[: i + 1], tokenize=False, **kw)
         if not through.startswith(before) or len(through) <= len(before):
             raise ValueError(f"cannot find assistant turn {i} in the rendered conversation")
-        turns.append((before, through))
         stable = stable and full.startswith(through)
-    if not turns:
+        if m.get("train", True) is not False:
+            turns.append((before, through))
+    if not any(m.get("role") == "assistant" for m in msgs):
         raise ValueError("a training example must have an assistant turn")
-    out = [encode(full, [(len(b), len(t)) for b, t in turns])] if stable else \
-        [encode(t, [(len(b), len(t))]) for b, t in turns]
+    if not turns:
+        return []  # every assistant turn here is context only
+    spans = None if stable else chatml_spans(full, msgs)
+    if stable:
+        out = [encode(full, [(len(b), len(t)) for b, t in turns])]
+    elif spans is not None:  # one render, each turn found in it: no per-turn copies of the conversation
+        out = [encode(full, spans)]
+    else:
+        out = [encode(t, [(len(b), len(t))]) for b, t in turns]
     out = [ex for ex in out if any(x != -100 for x in ex["labels"][1:])]  # truncation can cut every answer
     if not out:
         raise ValueError(f"every assistant turn of this example starts after max_tokens ({max_tokens}); "
                          "raise max_tokens or shorten the conversation")
     return out
+
+
+def chatml_spans(full: str, msgs: list[dict[str, Any]]) -> list[tuple[int, int]] | None:
+    """The trained assistant turns' character spans in one ChatML render of the whole conversation, or None.
+
+    Qwen3.5's template renders the last assistant turn with an empty ``<think></think>`` block and earlier
+    turns without one, so no turn's own render is a prefix of the full one and ``trace_tokens`` fell back to
+    one example per turn, each repeating the conversation before it: on 255 coding sessions that was 19.6M
+    tokens to train 1.6M (5.96M rendered once). Here each ``<|im_start|>assistant`` block of the full render
+    is matched, in order, to its assistant message; the loss covers the block's text through ``<|im_end|>``,
+    so every turn is still trained once. None (fall back) when the blocks and messages do not line up."""
+    head, end = "<|im_start|>assistant\n", "<|im_end|>"
+    assistants = [m for m in msgs if m.get("role") == "assistant"]
+    if full.count(head) != len(assistants):
+        return None
+    spans, pos = [], 0
+    for m in assistants:
+        a = full.find(head, pos)
+        b = full.find(end, a + len(head))
+        if a < 0 or b < 0:
+            return None
+        if m.get("train", True) is not False:
+            spans.append((a + len(head), b + len(end)))
+        pos = b + len(end)
+    return spans
+
+
+def too_long_note(skipped: list[dict[str, Any]], max_tokens: int) -> str:
+    """What was left out because a single turn did not fit any window: said out loud, never truncated."""
+    biggest = max(t["tokens"] for t in skipped)
+    return (f"left out {len(skipped)} turn(s) too long for any {max_tokens}-token window, each with its results "
+            f"(largest {biggest} tokens, in {len({t['trace'] for t in skipped})} session(s)); nothing was truncated. "
+            "Raise max_tokens to train them.")
 
 
 def multi_turn(row: dict[str, Any]) -> bool:
@@ -482,13 +541,16 @@ def run(spec: dict[str, Any], rows: list[dict[str, Any]], out_dir: str, emit: Ca
         pol.saves["cadence"].mark(start)
         log(f"resumed from the save at step {start}")
     items = []
+    too_long: list[dict[str, Any]] = []
     for r in rows:
         if multi_turn(r):
-            items += [{"trace": ex} for ex in trace_tokens(pol.tok, r, int(spec.get("max_tokens") or 8192))]
+            items += [{"trace": ex} for ex in trace_tokens(pol.tok, r, int(spec.get("max_tokens") or 8192), too_long)]
             continue
         ref = (r["completion"][-1].get("content") or "") if r.get("completion") else ""
         p, a = completion_ids(pol.tok, r["prompt"], ref, thinking=bool(pol.s.get("thinking")))
         items.append({"prompt": r["prompt"], "text": text_of(r["prompt"]), "reference": ref, "p": p, "a": a})
+    if too_long:
+        log(too_long_note(too_long, int(spec.get("max_tokens") or 8192)))
     s = pol.s
     if start and method in ("rl", "opd"):  # the steps already taken are not taken again
         s["steps"] = max(0, int(s["steps"]) - start)

@@ -16,7 +16,7 @@ def test_a_server_gone_from_this_account_comes_back_only_when_asked(tmp_path, mo
     monkeypatch.setenv("OPENTRAIN_MODAL_STATE", str(state))
     monkeypatch.setattr(mb, "serving_key", lambda: "k")
     deployed = []
-    monkeypatch.setattr(mb, "deploy", lambda base, adapters=None: deployed.append(base) or "https://new--opentrain-serve-qwen-q.modal.run")
+    monkeypatch.setattr(mb, "deploy", lambda base, adapters=None, gpu=None: deployed.append(base) or "https://new--opentrain-serve-qwen-q.modal.run")
     mb._live.clear()
     monkeypatch.setattr(mb, "_live_url", lambda base: None)  # not deployed in the account in use
     with pytest.raises(mb.ServerStopped, match="no longer deployed"):

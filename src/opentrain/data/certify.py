@@ -113,7 +113,10 @@ def _classify(v: Verdict, repo_names: set[str]) -> Outcome:
     if v.passed:
         return Outcome("pass", "passed", v.seconds)
     if v.timed_out:
-        return Outcome("environment", "timed out", v.seconds)
+        return Outcome("environment", "hangs: timed out", v.seconds)
+    if v.over_memory:
+        from opentrain.data.workspace import MEMORY_MB
+        return Outcome("environment", f"uses too much memory: over {MEMORY_MB} MB", v.seconds)
     if v.exit_code is None:
         first = v.output.strip().splitlines()[0] if v.output.strip() else "patch failed"
         return Outcome("patch", f"patch does not apply: {first.removeprefix('patch does not apply: ')}", v.seconds)

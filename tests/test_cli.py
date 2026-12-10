@@ -83,6 +83,7 @@ def test_hack_hour_writes_a_ready_trainfile_once(tmp_path):
     from opentrain.kernel import trainfile
 
     t = trainfile.parse(HACK_TRAINFILE)
-    assert t.trainer == "tinker" and t.base_model == "Qwen/Qwen3.5-4B" and t.budget.describe() == "$30 a day"
+    assert t.trainer == "modal" and t.base_model == "Qwen/Qwen3.5-4B" and t.budget.describe() == "$30 a day"
+    assert t.serve_gpus == ["L40S"]
     names = [w for w, _, _ in hack_checks(tmp_path)]
-    assert any("Docker" in n for n in names) and any("Tinker" in n for n in names)
+    assert any("Docker" in n for n in names) and any("Modal" in n for n in names)

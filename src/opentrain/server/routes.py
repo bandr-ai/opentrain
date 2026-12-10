@@ -25,6 +25,10 @@ async def prompt(request: web.Request):
     if not b.get("decided"):  # typed in the chat: it answers any decision this chat's pages are waiting on
         from opentrain.app import artifacts
 
+        from opentrain.kernel.plan import approve_in_words
+
+        if approve_in_words(project_of(request), sid, text):
+            text += "\n\n(The person approved the plan by typing this: run its steps now.)"
         closed = artifacts.answer_in_words(project_of(request).state, sid, text)
         if closed:
             text += f"\n\n(This answers the open decision on {', '.join(closed)}: they wrote it instead of picking an option.)"
@@ -550,7 +554,8 @@ async def settings_get(request: web.Request):
     except trainfile.TrainfileError as exc:
         raw, error = {}, str(exc)
     keys = [k for k in trainfile.ORDER if k != "goal" and (k in raw or k in ("budget", "base model", "trainer",
-                                                                             "heldout", "eval cap", "promote", "data"))]
+                                                                             "heldout", "eval cap", "promote", "data",
+                                                                             "serve gpu"))]
     return ok({"path": str(path) if path else None, "exists": bool(path), "error": error, "text": text,
                "settings": [{"key": k, "name": trainfile.SHOWN.get(k, k), "explain": trainfile.EXPLAIN.get(k, ""),
                              "value": raw.get(k, "")} for k in keys]})

@@ -222,7 +222,7 @@ def test_an_eval_stops_at_once_when_the_models_server_never_starts(tmp_path, mon
         starts.append(ep.base_url)
         raise RuntimeError("the server's last lines: EngineCore failed")
 
-    fake = types.SimpleNamespace(endpoint=lambda base: types.SimpleNamespace(base_url="https://x", model=base,
+    fake = types.SimpleNamespace(endpoint=lambda base, gpu=None: types.SimpleNamespace(base_url="https://x", model=base,
                                                                             api_key_env=None),
                                  wait_ready=wait_ready)
     monkeypatch.setattr(cm, "_host", lambda name: fake)

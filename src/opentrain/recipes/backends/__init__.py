@@ -74,16 +74,20 @@ def check(trainer: str, spec: TrainSpec) -> None:
     asked: a method it does not have, or a recipe option it would not apply (``opentrain.recipes.frameworks``)."""
     from opentrain.recipes.frameworks import check as framework_check
 
-    framework_check(spec, trainer)
-    if trainer not in ("tinker", "fake") and spec.method == "sft" and Path(spec.data).is_file():
+    cap = framework_check(spec, trainer)
+    # OpenTrain's own loop on a GPU (modal, runpod: gpu_train.trace_tokens) honors train: false and windows
+    # long sessions; local TRL does not yet
+    own_gpu = trainer in ("modal", "runpod") and cap.framework == "own"
+    if trainer not in ("tinker", "fake") and not own_gpu and spec.method == "sft" and Path(spec.data).is_file():
         for line in Path(spec.data).read_text().splitlines():
             if not line.strip():
                 continue
             row = json.loads(line)
             if (row.get("meta") or {}).get("kind") == "session" or any(
                     not m.get("train", True) for m in row.get("messages", [])):
-                raise ValueError("whole-session SFT with masking and lossless windows currently requires trainer tinker; "
-                                 f"{trainer} cannot honor those semantics")
+                raise ValueError(f"framework {cap.framework} on {trainer} would learn every turn of a whole session "
+                                 "and cut long ones off; train on modal, runpod or tinker, which train only the marked "
+                                 "turns, in windows")
 
 
 def spec_to_dict(spec: TrainSpec) -> dict[str, Any]:

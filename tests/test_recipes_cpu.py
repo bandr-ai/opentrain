@@ -73,6 +73,29 @@ def test_a_trace_trains_on_every_assistant_turn_and_nothing_else(tmp_path):
     assert summary["steps"] == 2 and (tmp_path / "adapter_config.json").exists()
 
 
+def test_a_masked_turn_is_read_not_learned_and_a_long_session_is_windowed_not_cut():
+    from transformers import AutoTokenizer
+
+    tok = AutoTokenizer.from_pretrained(TINY)
+    row = {"messages": [{"role": "user", "content": "what is CONTEXT-ONLY?"},
+                        {"role": "assistant", "content": "MASKED-ANSWER", "train": False},
+                        {"role": "user", "content": "now fix it"},
+                        {"role": "assistant", "content": "LEARNED-ANSWER"}]}
+    labelled = tok.decode([t for ex in gpu_train.trace_tokens(tok, row, 8192, []) for t in ex["labels"] if t != -100])
+    assert "LEARNED-ANSWER" in labelled and "MASKED-ANSWER" not in labelled
+
+    long = {"messages": [m for i in range(40) for m in (
+        {"role": "user", "content": f"step {i} " + "word " * 30},
+        {"role": "assistant", "content": f"ANSWER-{i}"})]}
+    full = len(tok(tok.apply_chat_template(long["messages"], tokenize=False), add_special_tokens=False)["input_ids"])
+    skipped: list = []
+    examples = gpu_train.trace_tokens(tok, long, full // 3, skipped)
+    assert len(examples) >= 3 and not skipped
+    assert all(len(ex["input_ids"]) <= full // 3 for ex in examples)
+    learned = tok.decode([t for ex in examples for t in ex["labels"] if t != -100])
+    assert all(f"ANSWER-{i}" in learned for i in range(40))  # every turn once, none cut off
+
+
 def test_a_sampling_method_refuses_traces_before_loading_a_model(tmp_path):
     with pytest.raises(ValueError, match="train with sft"):
         gpu_train.run({**_spec("rl"), "base_model": "no/such-model"}, [sft_row(_trace("a"))], str(tmp_path),

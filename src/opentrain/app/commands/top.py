@@ -335,7 +335,8 @@ HACK_TRAINFILE = """\
 goal         my own coding model (Hack Hour)
 budget       $30 a day
 base model   Qwen/Qwen3.5-4B
-trainer      tinker
+trainer      modal
+serve gpu    L40S
 heldout      30%
 eval cap     4
 """
@@ -346,15 +347,18 @@ def hack_checks(directory: Path) -> list[tuple[str, bool, str]]:
     import shutil
 
     from opentrain.kernel import credentials
+    from opentrain.recipes.backends.modal_backend import configured
 
-    tinker_ok = bool(os.environ.get("TINKER_API_KEY") or (credentials.get("tinker") or {}).get("key"))
+    # MODAL_TOKEN_ID/MODAL_TOKEN_SECRET or ~/.modal.toml (`modal setup`), or a token kept by /connect modal
+    modal_ok = configured()[0] or bool((credentials.get("modal") or {}).get("key"))
     from opentrain.evals.harbor import docker_ready
 
     return [("Docker (runs every attempt in its own container)", docker_ready(),
              "install Docker Desktop and start it"),
             ("uv (runs Harbor and the trainer)", bool(shutil.which("uvx")), "curl -LsSf https://astral.sh/uv/install.sh | sh"),
-            ("Tinker key (serves and trains the model; no GPU to start or stop)", tinker_ok,
-             "add it in Settings, or export TINKER_API_KEY, then restart the server"),
+            ("Modal token (trains the model and serves it on an L40S, billed to your Modal account)", modal_ok,
+             "run `modal setup`, or add it in Settings (or export MODAL_TOKEN_ID and MODAL_TOKEN_SECRET), then "
+             "restart the server"),
             ("a git repo with tests in this folder or below", any(directory.glob("*/.git")) or (directory / ".git").exists(),
              "run this in the folder that holds your repos")]
 
@@ -368,7 +372,7 @@ def cmd_web(a: argparse.Namespace) -> int:
         tf = directory / "Trainfile"
         if not tf.exists():
             tf.write_text(HACK_TRAINFILE)
-            print(f"Hack Hour: wrote {tf} (Qwen3.5-4B on Tinker, $30 cap)")
+            print(f"Hack Hour: wrote {tf} (Qwen3.5-4B on Modal, served on an L40S, $30 cap)")
         else:
             print(f"Hack Hour: keeping your Trainfile at {tf}")
         for what, ready, fix in hack_checks(directory):

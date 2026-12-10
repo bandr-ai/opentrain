@@ -304,8 +304,33 @@ def link_session_instruction(state: Path, task_id: str) -> dict[str, Any]:
     return result
 
 
+def recheck_instruction(state: Path, task_id: str) -> list[str]:
+    """Run the instruction check on a stored task's current instruction (after the session messages were
+    linked in). A path it can fix is fixed in place; a task with problems left is removed from the store,
+    and the problems are returned."""
+    import shutil
+
+    from opentrain.data.instruction_check import check
+    from opentrain.data.tasks import HeldoutStore, Store
+
+    for store in (Store(state), HeldoutStore(state)):
+        if task_id not in store:
+            continue
+        t = store.get(task_id)
+        text, problems = check(t.instruction, t.repo, t.base_commit, t.reference_commit, t.test_files)
+        if problems:
+            if isinstance(store, HeldoutStore):
+                return problems  # a sealed task is never removed here; the caller only reports it
+            shutil.rmtree(store.folder(task_id))
+            return problems
+        if text != t.instruction:
+            (store.folder(task_id) / "instruction.md").write_text(text)
+        return []
+    return []
+
+
 def mine_history(state: Path, repos: list[str], *, author: str | None = None, since: str | None = None,
-                 limit: int = 200, timeout: float = 600, rewrite_with: str | None = None,
+                 limit: int = 200, timeout: float = 180, rewrite_with: str | None = None,
                  verifier: str = "tests", checks: list[str] | None = None, max_lines: int = MAX_LINES,
                  workers: int = 4, retry: bool = False, say=None) -> dict[str, Any]:
     """Build and certify short tasks from each repo's commits; one row per commit tried.
@@ -364,6 +389,11 @@ def mine_history(state: Path, repos: list[str], *, author: str | None = None, si
             return {**base, "outcome": "rejected", "reason": "error", "detail": f"{type(exc).__name__}: {exc}"[:400]}
         if r["outcome"] == "accepted":
             r.update(link_session_instruction(state, r["task_id"]))
+            if r.get("linked_sessions"):
+                problems = recheck_instruction(state, r["task_id"])
+                if problems:
+                    r.update({"outcome": "rejected", "reason": "instruction",
+                              "detail": "linked session messages: " + "; ".join(problems)})
         if r["outcome"] == "accepted" and rewrite_with and not r.get("linked_sessions"):
             try:
                 _set_instruction(state, r["task_id"], rewrite(c, rewrite_with))

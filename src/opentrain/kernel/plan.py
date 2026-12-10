@@ -4,9 +4,11 @@ The agent sets the plan (``plan_set``) from the recipe it chose: one step per pa
 base, Claude solves training tasks, SFT, a keep-what-passes round, score again), each with its estimate.
 The person sees it live beside the chat, drops any step they do not want and approves the rest once.
 From then on each such job must match an approved step of its kind: a dropped step cannot run, and
-nothing paid runs before the approval. After it, a job the plan did not foresee (a step run again, a step
-the work turned out to need) runs and joins the plan, marked as added, so nothing is hidden; only a kind
-of step the person dropped is refused. The checks are code, not prompts, and never ask anything.
+nothing paid runs before the approval. After it, a step run again (a retry after a fix, a smoke run first)
+runs and joins the plan, marked, so nothing is hidden. A kind of step the plan does not have, a kind the
+person dropped, and anything paid after the plan has finished and the person asked for more all need the
+plan set again, which needs approving again (at once in autonomous mode). Turning autonomous mode off
+hands the steps it approved but did not run back to the person. The checks are code, not prompts.
 
 A step's state, cost and result are read from its job as it runs; nobody hand-updates them.
 """
@@ -31,6 +33,36 @@ KINDS = {
 
 class PlanError(ValueError):
     pass
+
+
+ENDED_BADLY = ("failed", "cancelled")
+ENDED = ("succeeded", *ENDED_BADLY)
+GO = re.compile(r"^\s*(go|go ahead|yes|yep|yeah|ok|okay|approve[d]?|proceed|do it|start|run it|lgtm|sure)\b[\s.!]*$",
+                re.I)
+
+
+def _job(project: Any, step: dict[str, Any]) -> dict[str, Any]:
+    return (project.store.get("job", step["job_id"]) if step.get("job_id") else None) or {}
+
+
+def finished_at(project: Any, rec: dict[str, Any]) -> float | None:
+    """When the plan's last step ended, if every step it kept has run to an end; else None (work left)."""
+    ends = []
+    for s in rec.get("steps") or []:
+        if s.get("skipped"):
+            continue
+        job = _job(project, s)
+        if job.get("state") not in ENDED:
+            return None
+        ends.append(float((job.get("time") or {}).get("ended") or job.get("updated") or 0))
+    return max(ends) if ends else None
+
+
+def _asked_since(project: Any, sid: str, t: float) -> bool:
+    """The person wrote in this chat after ``t`` (job notices and reminders do not count)."""
+    root = root_session(project, sid)
+    return any(m.get("role") == "user" and float((m.get("time") or {}).get("created") or 0) > t
+               for m in project.store.find("message", session_id=root))
 
 
 def root_session(project: Any, sid: str) -> str:
@@ -75,7 +107,12 @@ def set_plan(project: Any, sid: str, recipe: str, steps: list[dict[str, Any]], g
     to, so the decision after it is the one agreed in advance."""
     root = root_session(project, sid)
     old = _record(project, sid)
-    done = {s["id"]: s for s in (old or {}).get("steps", []) if s.get("job_id")}
+    # a step keeps its job only when that job is running or succeeded: a cancelled or failed run is history,
+    # and the step it belonged to is still to do (never shown as "up next" pointing at a dead job)
+    # A finished plan's successor is a new plan: none of the old jobs carry over.
+    fresh = old is not None and finished_at(project, old) is not None
+    done = {} if fresh else {s["id"]: s for s in old.get("steps", []) if s.get("job_id")
+                             and _job(project, s).get("state") not in ENDED_BADLY} if old else {}
     clean = []
     for i, s in enumerate(steps or []):
         kind = str(s.get("kind") or "")
@@ -87,7 +124,7 @@ def set_plan(project: Any, sid: str, recipe: str, steps: list[dict[str, Any]], g
                       "estimate_usd": round(float(s.get("estimate_usd") or 0.0), 2),
                       "minutes": s.get("minutes"), "skipped": False, "then": _rules(i, s.get("then")),
                       "needs": _needs(i, s.get("needs")),
-                      **({"job_id": done[sid_]["job_id"]} if sid_ in done else {})})
+                      **({"job_id": done[sid_]["job_id"]} if sid_ in done and done[sid_]["kind"] == kind else {})})
     if not clean:
         raise PlanError("a plan needs at least one step")
     from opentrain.kernel.readiness import assess
@@ -158,6 +195,29 @@ def approve(project: Any, sid: str, skip: list[str] | None = None, by: str = "pe
     return show(project, sid)
 
 
+def approve_in_words(project: Any, sid: str, text: str) -> bool:
+    """A "go" typed in the chat while the plan waits is the person's approval of the whole plan, recorded as
+    given in words. Anything longer or a question approves nothing: the agent reads it as usual."""
+    rec = _record(project, sid)
+    if rec is None or rec.get("approved") or not GO.match(text or ""):
+        return False
+    approve(project, sid, by="person (in words)")
+    return True
+
+
+def reopen_if_autonomous(project: Any, sid: str) -> bool:
+    """Autonomous mode was turned off: a plan it approved with steps not yet run waits for the person again.
+    What already ran stays as it is; nothing running is stopped."""
+    rec = _record(project, sid)
+    if rec is None or not rec.get("approved") or rec.get("approved_by") != "autonomous":
+        return False
+    if not any(not s.get("skipped") and not s.get("job_id") for s in rec["steps"]):
+        return False
+    project.store.update("plan", rec["id"], {"approved": False, "approved_by": None,
+                                            "change": "autonomous mode was turned off: waiting for your approval"})
+    return True
+
+
 def require(project: Any, sid: str, kind: str, smoke: bool = False, about: str | None = None) -> str:
     """The plan step this job is for. Before the person approves the plan nothing paid runs (PlanError,
     shown to the agent). After it, the work may need more than was planned (a step run again after a
@@ -174,7 +234,17 @@ def require(project: Any, sid: str, kind: str, smoke: bool = False, about: str |
     if not rec.get("approved"):
         raise PlanError("the plan is waiting for the person's approval on the Plan tab; nothing paid runs before "
                         "it. Wait for it (end your turn): do not also `propose` the same step")
+    ended = finished_at(project, rec)
+    if ended is not None and _asked_since(project, sid, ended):
+        raise PlanError("this chat's plan is finished and the person has asked for more since: set a new plan "
+                        "for this request first (plan_set: every paid or long step, with its estimate, or "
+                        "'priced after <step>' where it is not known yet). The person approves it on the Plan "
+                        "tab, or it is approved at once in autonomous mode")
     of_kind = [s for s in rec["steps"] if s["kind"] == kind]
+    if not of_kind and not smoke:
+        raise PlanError(f"the approved plan has no {kind} step ({KINDS[kind]}), so it does not cover this: set the "
+                        "plan again with that step added (plan_set). The person approves the change on the Plan "
+                        "tab, or it is approved at once in autonomous mode")
     keep = [s for s in of_kind if not s.get("skipped") and not s.get("job_id")]
     # a smoke run takes a step planned as one ("Smoke run: ..."), never the real run's step, and the other way round
     keep = [s for s in keep if _is_smoke(s) == smoke]
@@ -201,9 +271,8 @@ def require(project: Any, sid: str, kind: str, smoke: bool = False, about: str |
         return step["id"]
     if of_kind and all(s.get("skipped") for s in of_kind):
         raise PlanError(f"the person removed this step ({of_kind[0]['label']}) from the plan; do not run it")
-    again = any(not s.get("skipped") for s in of_kind)
     step = {"id": f"a{len(rec['steps']) + 1}", "kind": kind, "label": KINDS[kind].capitalize()[:120],
-            "note": "run again after approval" if again else "added after approval", "estimate_usd": 0.0,
+            "note": "run again after approval", "estimate_usd": 0.0,
             "minutes": None, "skipped": False, "added": True}
     project.store.update("plan", rec["id"], {"steps": [*rec["steps"], step]})
     return step["id"]

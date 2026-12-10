@@ -71,6 +71,8 @@ class Verdict:
     output: str
     """The tail of the test output. Never shown to the trainer for held-out tasks."""
     timed_out: bool = False
+    over_memory: bool = False
+    """Killed for using more than ``MEMORY_MB`` (all its processes together)."""
 
 
 def _git(repo: str | Path, *args: str, check: bool = True, input: str | None = None) -> str:
@@ -554,16 +556,51 @@ def run_tests(task: Task, workspace: Path, timeout: float = 900) -> Verdict:
 
     proc = subprocess.Popen(wrap(["bash", "-c", task.test_command]), cwd=workspace, env=env, text=True,
                             stdout=subprocess.PIPE, stderr=subprocess.STDOUT, start_new_session=True)
-    try:
-        out, _ = proc.communicate(timeout=timeout)
-        timed_out = False
-    except subprocess.TimeoutExpired:
-        os.killpg(proc.pid, signal.SIGKILL)
-        out, _ = proc.communicate()
-        timed_out = True
+    out, timed_out, over_memory = _watch(proc, timeout)
     secs = time.monotonic() - start
-    code = None if timed_out else proc.returncode
-    return Verdict(code == 0, code, round(secs, 2), (out or "")[-4000:], timed_out)
+    code = None if (timed_out or over_memory) else proc.returncode
+    return Verdict(code == 0, code, round(secs, 2), (out or "")[-4000:], timed_out, over_memory)
+
+
+MEMORY_MB = int(os.environ.get("OPENTRAIN_TEST_MEMORY_MB", "1024"))
+"""Most a test run may use, all its processes together. A broken version of the code (the commit's
+parent, a partial fix) can make a test loop or pile up memory; on a laptop that must not freeze the machine."""
+
+
+def _group_rss_mb(pgid: int) -> float:
+    out = subprocess.run(["ps", "-A", "-o", "pgid=,rss="], capture_output=True, text=True).stdout
+    kb = 0
+    for line in out.splitlines():
+        parts = line.split()
+        if len(parts) == 2 and parts[0] == str(pgid) and parts[1].isdigit():
+            kb += int(parts[1])
+    return kb / 1024
+
+
+def _watch(proc: subprocess.Popen, timeout: float) -> tuple[str, bool, bool]:
+    """Wait for ``proc``; kill its process group on the timeout or past ``MEMORY_MB``."""
+    import threading
+
+    chunks: list[str] = []
+    reader = threading.Thread(target=lambda: chunks.append(proc.stdout.read() if proc.stdout else ""), daemon=True)
+    reader.start()
+    deadline = time.monotonic() + timeout
+    timed_out = over_memory = False
+    while proc.poll() is None:
+        if time.monotonic() > deadline:
+            timed_out = True
+        elif MEMORY_MB and _group_rss_mb(proc.pid) > MEMORY_MB:
+            over_memory = True
+        if timed_out or over_memory:
+            try:
+                os.killpg(proc.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+            break
+        time.sleep(0.5)
+    proc.wait()
+    reader.join(timeout=10)
+    return "".join(chunks), timed_out, over_memory
 
 
 def verify(task: Task, patch: str, timeout: float = 900) -> Verdict:
