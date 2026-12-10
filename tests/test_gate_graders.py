@@ -219,6 +219,38 @@ def test_heldout_evals_are_capped_and_aggregate_only(live, monkeypatch):
     assert not err and "failed_ids" in _wait(c, out)
 
 
+def test_heldout_evals_still_running_count_against_the_cap(live, monkeypatch):
+    """The review's case: cap 1, four calls before any ends; only one starts. A cancelled one gives its slot back."""
+    import threading
+
+    from opentrain.kernel import complete as complete_mod
+
+    go = threading.Event()
+
+    def provider(ref, messages, max_tokens, t0):
+        go.wait(30)
+        return Completion("no", 0.0)
+
+    monkeypatch.setattr(complete_mod, "_provider", provider)
+    monkeypatch.setenv("OPENTRAIN_HELDOUT_EVALS", "1")
+    c = live.client(live.proj)
+    _upload(c, "q")
+    _call(c, "dataset_edit", name="q", grader={"type": "exact"})
+    calls = [_call(c, "dataset_eval", name="q", model="fake/m") for _ in range(4)]
+    assert [err for err, _ in calls] == [False, True, True, True], calls
+    assert all("held-out eval(s) on q running" in out for _, out in calls[1:])
+    jid = calls[0][1].split("job ")[1].split(" ")[0]
+    _call(c, "job_stop", job_id=jid)
+    go.set()
+    job = json.loads(c.post("/api/outside/call", {"name": "job_wait", "input": {"job_id": jid, "timeout": 120}})["output"])
+    assert job["state"] == "cancelled", job
+    err, out = _call(c, "dataset_eval", name="q", model="fake/m")  # the cancelled run showed no score
+    assert not err, out
+    _wait(c, out)
+    err, out = _call(c, "dataset_eval", name="q", model="fake/m")
+    assert err and "already has 1 held-out evals" in out
+
+
 def test_a_named_baseline_weaker_than_the_live_version_does_not_let_a_version_past_it(live, monkeypatch):
     from opentrain.evals.registry import Registry
     from opentrain.kernel import complete as complete_mod

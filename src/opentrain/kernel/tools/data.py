@@ -9,6 +9,7 @@ from __future__ import annotations
 import asyncio
 import json
 import re
+import threading
 from pathlib import Path
 from typing import Any
 
@@ -363,9 +364,35 @@ def _model_ok(ctx: ToolContext, model: str) -> None:
         raise ToolError(str(exc)) from None
 
 
+_HELDOUT_SLOTS = threading.Lock()
+
+
+def _heldout_slot_free(ctx: ToolContext, name: str, model: str, now: dict[str, Any]) -> None:
+    """Refuse a held-out eval past the cap. Saved results count, and so do held-out evals of the same model and
+    settings still running or queued: each would reveal a score when it ends. One that fails or is cancelled
+    saves no result and shows no score, so its slot comes back."""
+    from opentrain.evals.datasets import comparable, heldout_eval_cap, latest
+
+    made, cap = comparable(ctx.project.state, name, model), heldout_eval_cap()
+    going = [j for j in ctx.project.services["jobs"].list(active=True)
+             if j.get("kind") == "eval" and j.get("split") == "heldout" and j.get("dataset") == name
+             and j.get("target") == model and j.get("settings") == now]
+    if len(made) + len(going) < cap:
+        return
+    if not made:
+        raise ToolError(f"{model} already has {len(going)} held-out eval(s) on {name} running ({going[0]['id']}); "
+                        f"the most is {cap}. Wait for it: the first full one is what the gate uses. To learn "
+                        "more meanwhile, evaluate on training rows (split=train).")
+    raise ToolError(f"{model} already has {len(made)} held-out evals on {name} as it is now"
+                    + (f" and {len(going)} running" if going else "")
+                    + f" (the most is {cap}); the gate uses the first full one "
+                    f"({latest(ctx.project.state, name, model)['id']}), so another run changes nothing. To learn "
+                    "more, evaluate on training rows (split=train).")
+
+
 def dataset_eval(ctx: ToolContext, name: str, model: str, limit: int | None = None,
                  split: str = "heldout", ids: list[str] | None = None, batched: bool | None = None) -> ToolResult:
-    from opentrain.evals.datasets import run
+    from opentrain.evals.datasets import run, settings
 
     if split not in ("heldout", "train"):
         raise ToolError("split is heldout or train")
@@ -376,17 +403,13 @@ def dataset_eval(ctx: ToolContext, name: str, model: str, limit: int | None = No
     _model_ok(ctx, model)
     state, directory, judge = ctx.project.state, ctx.project.directory, _engine_model(ctx)
     if split == "heldout":
-        from opentrain.evals.datasets import comparable, heldout_eval_cap, latest, pin_judge
+        from opentrain.evals.datasets import pin_judge
 
-        made, cap = comparable(state, name, model), heldout_eval_cap()
-        if len(made) >= cap:
-            raise ToolError(f"{model} already has {len(made)} held-out evals on {name} as it is now (the most is "
-                            f"{cap}); the gate uses the first full one ({latest(state, name, model)['id']}), so "
-                            "another run changes nothing. To learn more, evaluate on training rows (split=train).")
         if not _evaluated(ctx, name):  # the grader is fixed from the first held-out eval: check it first
             _controls(ctx, name, meta.get("grader") or {"type": "judge"})
         pin_judge(state, name, judge)
     meter = _meter(ctx, f"eval {model} on {name}")
+    now = settings(meta.get("inference"))
 
     def work(job: JobContext) -> Any:
         job.progress(0.0, f"running {model} on {split} rows of {name}")
@@ -404,9 +427,13 @@ def dataset_eval(ctx: ToolContext, name: str, model: str, limit: int | None = No
                 f"{r['passed']}/{r['graded']} graded rows passed, {r['errors']} rows errored (not counted), "
                 f"${r['cost_usd']:.2f}. Eval id {r['eval']}.")
 
-    job = ctx.project.services["jobs"].start_local(ctx.session_id, "eval", f"eval {model} on {name}", work,
-                                                   summarize=summary)
-    ctx.project.store.update("job", job["id"], {"dataset": name, "target": model, "split": split})
+    with _HELDOUT_SLOTS:  # counted and started together: two calls at once cannot both take the last slot
+        if split == "heldout":
+            _heldout_slot_free(ctx, name, model, now)
+        job = ctx.project.services["jobs"].start_local(ctx.session_id, "eval", f"eval {model} on {name}", work,
+                                                       summarize=summary)
+        ctx.project.store.update("job", job["id"], {"dataset": name, "target": model, "split": split,
+                                                    "settings": now})
     return ToolResult(f"Started job {job['id']} (evaluating {model} on {name}, {split}). You will get a system "
                       "reminder with the score when it ends. Do not poll.", title=f"eval {model}",
                       metadata={"job_id": job["id"]})

@@ -52,7 +52,8 @@ says so here.
 - A held-out eval counts only against one made with the same inference settings (max_tokens, thinking) and
   the same system prompt (now part of the held-out hash); the gate names what differs. The eval that speaks
   for a model is its first full one, not the newest, and a model gets at most 3 held-out evals per dataset as
-  it is now (`OPENTRAIN_HELDOUT_EVALS`). Held-out results are aggregate only: `dataset_eval` no longer returns
+  it is now (`OPENTRAIN_HELDOUT_EVALS`), counting evals still running; one that fails or is cancelled
+  gives its slot back. Held-out results are aggregate only: `dataset_eval` no longer returns
   failing held-out ids, `evals eval_id=` shows a held-out eval's summary only, and `dataset_promote` counts
   fixed and regressed rows instead of naming them.
 - `dataset_promote` with a baseline weaker than what is live also gates against what is live.
