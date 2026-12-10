@@ -160,7 +160,7 @@ def _wrapped_endpoint(version: Version, gpu: list[str] | None = None) -> Endpoin
     ck = version.checkpoint
     m = re.match(r"^(?:version:)?(v\d+)$", ck)
     if m and m.group(1) != version.version:
-        raise ServingError(f"{version.version} wraps {m.group(1)}; resolve it through the registry")
+        raise ServingError(f"{version.version} wraps {m.group(1)}: serve {m.group(1)} instead")
     host, _, base = ck.partition("/")
     try:
         if host == "modal":

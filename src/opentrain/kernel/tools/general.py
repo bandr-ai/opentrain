@@ -32,7 +32,8 @@ async def _shell(ctx: ToolContext, command: str, timeout: float = 120, descripti
         raise ToolError(f"no such directory: {workdir}")
     if any(f"{d}/{s}" in command for d in (ctx.project.state.name, ".opentrain") for s in ("heldout", "opentrain.db")) \
             or reaches_sealed(ctx.project, command, cwd):
-        raise ToolError("held-out tasks and the run record are sealed; use the train tools")
+        raise ToolError("held-out tasks and the run record are sealed so scores stay honest; read results with `eval results` "
+                        "and `ship history` instead")
     from opentrain.kernel.tools.ops import refused
 
     if why := refused(command):
@@ -349,7 +350,8 @@ async def _question(ctx: ToolContext, questions: list[dict[str, Any]]) -> ToolRe
                      + (" (your default: decided without asking)" if d else ""))
     if any(decided):
         lines.append("A question with a default is one you can decide, so it was not shown to the person. Go on "
-                     "with it and say what you chose in a line. Next time just decide.")
+                     "with it and say what you chose in a line. A question you can give a default to is one you can decide "
+                     "yourself without asking.")
     asked = not all(decided)
     return ToolResult("\n\n".join(lines), title="asked the user" if asked else "decided",
                       metadata={"answers": answers, "decided": decided})
@@ -436,7 +438,7 @@ def _path_perm(action: str):
 def tools() -> list[Tool]:
     return [
         Tool("shell", "Run a bash command and wait for it (up to `timeout`). Use for git, tests, inspecting repos and "
-             "logs. Anything long or paid (a rollout, an eval harness, a training script) goes through job_command "
+             "logs. Anything long or paid (a rollout, an eval harness, a training script) goes through `run command` "
              "instead, so it is a tracked run; processes a command leaves in the background are followed as a job.",
              schema({"command": {"type": "string"}, "timeout": {"type": "number", "description": "seconds, default 120"},
                      "description": {"type": "string", "description": "5-10 words on what it does"},
@@ -514,7 +516,7 @@ def tools() -> list[Tool]:
              "research/after-failure, and read it before running that playbook.",
              schema({"name": {"type": "string"}}, ["name"]), _skill, title=lambda a: a["name"]),
         Tool("subagent", "Hand a self-contained job to a subagent (data: mine and repair tasks; research: "
-             " recipes from papers, best started with research_recipes, which writes its brief; check: whether a "
+             "recipes from papers, best started with `research recipes`, which writes its brief; check: whether a "
              "score, diagnosis or estimate holds, from the logs and records). "
              "It runs in its own session and returns its final report. Pass session_id to follow up.",
              schema({"agent": {"type": "string"}, "prompt": {"type": "string"}, "description": {"type": "string"},

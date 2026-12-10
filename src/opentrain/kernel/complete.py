@@ -80,7 +80,7 @@ def complete(target: str, messages: list[dict[str, str]], *, state: Path | None 
             inner = VERSION.match(v.checkpoint)
             if v.checkpoint == "base" or (inner and inner.group(1) == v.version):
                 raise CompletionError(f"{v.version} wraps {v.checkpoint!r}, which does not answer chat requests; "
-                                      "score it with eval_request")
+                                      "score it with `eval version`")
             return complete(v.checkpoint, messages, state=state, max_tokens=max_tokens, timeout=timeout,
                             thinking=thinking, ready_timeout=ready_timeout, probe=probe)
         return _version(state, m.group(1), messages, max_tokens, timeout, t0, thinking, probe)
@@ -310,7 +310,7 @@ def _openai(ep, label: str, messages, max_tokens, timeout, t0, host: tuple[str, 
     if ep.api_key_env:
         key = os.environ.get(ep.api_key_env)
         if not key:
-            raise CompletionError(f"{label} is served by an endpoint that needs {ep.api_key_env}; /connect it")
+            raise CompletionError(f"{label} is served by an endpoint that needs {ep.api_key_env}; connect it in Settings or set {ep.api_key_env}")
         headers["Authorization"] = f"Bearer {key}"
     body = {"model": ep.model, "messages": messages, "max_tokens": max_tokens, "temperature": 0}
     mod = _host(host[0]) if host else None

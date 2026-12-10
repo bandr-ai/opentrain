@@ -136,7 +136,7 @@ _REFUSED = [
     (re.compile(r"\bopentrain\s+(stop|web|serve)\b|opentrain\.server\b|server\.service\s+import\s+ensure"
                 r"|\b(pkill|killall)\b[^|;&]*opentrain"),
      "the OpenTrain server cannot be stopped or started from your shell: you run inside it, so stopping it ends "
-     "your turn, and a server started before the old one has let go of the home exits at once. Use server_restart."),
+     "your turn, and a new server exits at once while the old one still holds the project. Use server_restart."),
 ]
 
 

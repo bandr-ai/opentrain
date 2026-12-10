@@ -152,7 +152,7 @@ def browser_login(*, open_browser: bool = True, timeout: float = 600, say=print)
 def _api(method: str, path: str, body: dict | None = None, *, timeout: float = 60) -> tuple[int, Any]:
     key = api_key()
     if not key:
-        raise RunPodError(f"no RunPod key: /connect runpod or set {KEY_ENV}")
+        raise RunPodError(f"no RunPod key: connect RunPod in Settings, or set {KEY_ENV}")
     req = urllib.request.Request(API + path, method=method, data=json.dumps(body).encode() if body else None,
                                  headers={"Authorization": f"Bearer {key}", "Content-Type": "application/json"})
     try:
@@ -217,7 +217,7 @@ def create_pod(name: str, gpus: list[str], *, log=print, clouds=("COMMUNITY", "S
                 if code == 402:
                     raise RunPodError("RunPod says the account balance is too low to start a pod")
                 if code == 401:
-                    raise RunPodError("RunPod refused the key (401): check /connect runpod")
+                    raise RunPodError("RunPod refused the key (401): check the RunPod key in Settings")
                 refusals.append(f"{gid}/{cloud.lower()}: {code} {str((out or {}).get('error') or out)[:120]}")
     raise RunPodError("no RunPod GPU available: " + "; ".join(refusals))
 
@@ -297,7 +297,7 @@ class RunPodBackend:
 
     def available(self) -> tuple[bool, str]:
         if not api_key():
-            return False, f"connect a key: /connect runpod (or set {KEY_ENV})"
+            return False, f"connect RunPod in Settings (or set {KEY_ENV})"
         return True, "ready: GPU pods on your RunPod account (sft, rejection, opd, rl)"
 
     def estimate(self, spec: TrainSpec) -> float:
