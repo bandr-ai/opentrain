@@ -258,7 +258,7 @@ def _get_json(url: str, timeout: float = 30) -> Any:
             return body if url.endswith(".md") else json.loads(body)
     except urllib.error.HTTPError as exc:
         if exc.code in (401, 403, 404) and hf:
-            hint = ("connect Hugging Face (/connect huggingface) and accept the dataset's terms on its page"
+            hint = ("connect Hugging Face in Settings and accept the dataset's terms on its page"
                     if not token else "accept the dataset's terms on its Hugging Face page")
             raise DatasetError(f"Hugging Face cannot show this dataset (HTTP {exc.code}): check the name, or if it "
                                f"is private or gated, {hint}") from None
@@ -718,7 +718,7 @@ def kaggle_auth() -> dict[str, str]:
         return {"Authorization": f"Bearer {token or key}"}
     if user and key:
         return {"Authorization": "Basic " + base64.b64encode(f"{user}:{key}".encode()).decode()}
-    raise DatasetError("Kaggle needs a key: /connect kaggle (username:key from kaggle.com/settings, or an API token)")
+    raise DatasetError("Kaggle needs a key: connect Kaggle in Settings (username:key from kaggle.com/settings, or an API token)")
 
 
 def read_kaggle(dataset: str, *, file: str | None = None, limit: int = 2000,

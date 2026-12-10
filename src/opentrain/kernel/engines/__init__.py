@@ -177,7 +177,7 @@ def get(ref: str):
     if provider == "anthropic":
         key, _ = _credential("anthropic")
         if not key:
-            raise ProviderMissing("no Anthropic key: /connect anthropic, or set ANTHROPIC_API_KEY")
+            raise ProviderMissing("no Anthropic key: connect Anthropic in Settings, or set ANTHROPIC_API_KEY")
         from opentrain.kernel.engines.anthropic import AnthropicProvider
 
         return AnthropicProvider(key)
@@ -189,8 +189,9 @@ def get(ref: str):
         if not key and spec and spec.get("env"):
             key = os.environ.get(spec["env"])
         if not key and env:
-            raise ProviderMissing(f"no {name} key: /connect {provider}, or set {env}")
+            raise ProviderMissing(f"no {name} key: connect {name} in Settings, or set {env}")
         from opentrain.kernel.engines.openai_compat import OpenAICompatProvider
 
         return OpenAICompatProvider(provider, base, key, headers=(spec or {}).get("headers"))
-    raise ProviderMissing(f"unknown provider {provider!r}; /connect lists the ones OpenTrain knows")
+    raise ProviderMissing(f"unknown provider {provider!r}: use one of {', '.join(['anthropic', *AGENTS, *OPENAI_COMPATIBLE])}, "
+                           "or add it under `providers` in opentrain.jsonc")

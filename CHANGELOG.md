@@ -6,6 +6,14 @@ says so here.
 
 ## [Unreleased]
 
+### Plain messages
+- About 100 messages the agent or the person reads were rewritten to say what happened and what to do next:
+  refusals, reminders, job notes, tool and argument descriptions, skills, slash commands, CLI and API errors
+  and app copy. Gone: incident history, internal names the reader cannot call (`/connect`, `job_start`,
+  `data_build`), shouted rules and a scolding prompt heading. Wording only; no behaviour changes.
+- A test scans the prompt, skills, slash commands, tool and verb descriptions, message constants and raised
+  messages for incident dates, bench and PR references, doubled words, scolding and shouting.
+
 ### The held-out seal holds
 - A command or python grader scoring held-out rows runs in a tighter sandbox (macOS `sandbox-exec`, Linux
   `bwrap`): no network and no writes outside a scratch folder of its own, so it cannot copy the prompts and

@@ -26,6 +26,11 @@ before reading anything else. Structure after the tinker-cookbook research and d
 | failed_import, failed_data, failed_auth, failed_timeout (setup) | the job's failing line names packages, a column or format, a refused key, the time cap | the fix the job's failure note gives; then a smoke run (`smoke=true`) before the full run |
 | failed_cold_start, failed_refused (infrastructure) | the model server never answered; the server refused (budget, plan, sealed) | read the server's own log and retry once warm; a refusal does not change on retry: explain it |
 | needs_smoke_run (setup) | two full training runs failed in a row and no smoke run passed since | `run train` or `run dataset` with `smoke=true`; the full run is refused until one passes |
+| flaky_tests (verifier) | the same patch, or the reference, both passes and fails a task | `tasks prove` those task ids; drop what stays flaky before building data or scoring |
+| within_noise (noise) | base vs trained interval includes zero | the eval.md tables: how many sealed tasks the gap needs |
+| regressed (overfit) | the trained version lost sealed tasks the base passed | fewer epochs or a lower rate; decontaminate; check pass-to-pass tests still run (`tasks lint`) |
+| flat_after_training (data) | loss fell, the sealed score did not move | more and more varied training tasks (`tasks generate`), a mix closer to the sealed tasks, then keep-what-passes |
+| trajectory_patterns (data or verifier) | loops, long runs with no edits, re-edits, own happy-path tests, passes that edited tests | skill train/trajectory-audit on the example ids; keep such attempts out of training data |
 
 ## Out of memory: the ladder
 
@@ -48,11 +53,6 @@ succeeds is a run of something else. If the ladder runs out, say so with the num
 smoke run's seconds per step when there is one. A GPU twice the price per hour that trains three times
 faster is cheaper and sooner. For a run over about 30 minutes, put its `preflight` line (cheapest and
 fastest) in the plan step's note, so the person can pick; otherwise take the pick and say which.
-| flaky_tests (verifier) | the same patch, or the reference, both passes and fails a task | `tasks prove` those task ids; drop what stays flaky before building data or scoring |
-| within_noise (noise) | base vs trained interval includes zero | the eval.md tables: how many sealed tasks the gap needs |
-| regressed (overfit) | the trained version lost sealed tasks the base passed | fewer epochs or a lower rate; decontaminate; check pass-to-pass tests still run (`tasks lint`) |
-| flat_after_training (data) | loss fell, the sealed score did not move | more and more varied training tasks (`tasks generate`), a mix closer to the sealed tasks, then keep-what-passes |
-| trajectory_patterns (data or verifier) | loops, long runs with no edits, re-edits, own happy-path tests, passes that edited tests | skill train/trajectory-audit on the example ids; keep such attempts out of training data |
 
 ## Reading the training curve (SFT)
 

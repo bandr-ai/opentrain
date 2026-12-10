@@ -55,7 +55,7 @@ export function aboutJob(job: Job): About {
         what: "Building each task's container and checking it: the known fix passes the tests and doing nothing fails." };
     case "sample":
       return { station: "practice", where: "gpu", cost: "GPU time",
-        what: "The model tries tasks with the pi agent inside each task's container. Attempts that pass become training examples." };
+        what: "The model works on each task inside the task's container. Attempts that pass become training examples." };
     case "eval":
       return { station: "score", where: "gpu", cost: "GPU time",
         what: "The model tries the sealed tasks; their own tests decide pass or fail. This is the number that counts." };
@@ -193,6 +193,6 @@ export const unstamp = (line: string) => line.replace(/^\d{2}:\d{2}:\d{2}\s+/, "
 
 export function PhaseTrack({ job }: { job: Job; lines: string[] }) {
   if (job.kind !== "train" || job.state !== "running") return null;
-  return <div className="ptrack"><span className="jc-activity">{job.loss != null ? `Training · loss ${job.loss.toFixed(3)}` : "Waiting for backend progress"}
+  return <div className="ptrack"><span className="jc-activity">{job.loss != null ? `Training · loss ${job.loss.toFixed(3)}` : "Waiting for the first progress report"}
     {job.progress != null && <> · {pct(job.progress)} reported</>}</span></div>;
 }

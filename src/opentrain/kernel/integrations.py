@@ -54,9 +54,9 @@ GPU_MODELS: list[dict[str, Any]] = [
     {"id": "Qwen/Qwen3.5-4B", "params": "4B", "note": "opd teacher Qwen3.5-9B"},
     {"id": "Qwen/Qwen3.5-9B", "params": "9B", "note": ""},
     {"id": "Qwen/Qwen3.5-27B", "params": "27B", "note": "H200 to train"},
-    {"id": "google/gemma-3-1b-it", "params": "1B", "note": "gated: /connect huggingface; opd teacher gemma-3-4b"},
-    {"id": "meta-llama/Llama-3.2-3B-Instruct", "params": "3B", "note": "gated: /connect huggingface"},
-    {"id": "meta-llama/Llama-3.1-8B-Instruct", "params": "8B", "note": "gated: /connect huggingface"},
+    {"id": "google/gemma-3-1b-it", "params": "1B", "note": "gated: connect Hugging Face; opd teacher gemma-3-4b"},
+    {"id": "meta-llama/Llama-3.2-3B-Instruct", "params": "3B", "note": "gated: connect Hugging Face"},
+    {"id": "meta-llama/Llama-3.1-8B-Instruct", "params": "8B", "note": "gated: connect Hugging Face"},
     {"id": "Qwen/Qwen3-14B", "params": "14B", "note": "H100 to train"},
 ]
 

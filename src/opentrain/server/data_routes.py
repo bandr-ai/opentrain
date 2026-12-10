@@ -261,7 +261,7 @@ async def promote(request: web.Request):
     reg = Registry(p.state)
     v = await _run(reg.get, version)
     if not v.dataset:
-        raise ApiError(400, f"{version} was trained on coding tasks; promote it from a session (version_propose)")
+        raise ApiError(400, f"{version} was trained on coding tasks: ship it from its chat, where the gate scores it on the sealed coding tasks")
     tf = trainfile.for_project(p.directory)
     d = await _run(gate_and_promote, p.state, v, b.get("baseline"), allow_regressions=tf.allow_regressions,
                    where=" (web)")

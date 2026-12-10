@@ -136,7 +136,7 @@ function ArtifactList() {
         <button className="btn" disabled={busy} onClick={makeCard}>{busy ? "Reading your data…" : "Make the data card"}</button>
       </div>
       {list === null ? <div className="faint">Loading…</div> : list.length === 0 ? (
-        <div className="card"><Empty title="No artifacts yet">
+        <div className="card"><Empty title="No pages yet">
           Each step of the work ends in a page here: what the model will learn from, the plan, the run, whether it got
           better, the release. Each one asks you one decision. Import your coding sessions, then make the data card.
         </Empty></div>

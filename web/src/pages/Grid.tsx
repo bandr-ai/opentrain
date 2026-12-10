@@ -36,7 +36,7 @@ export default function GridPage({ dataset }: { dataset: string }) {
   }, [grid, filter, q]);
 
   if (!dataset) return <div className="stage-view"><Empty title="No dataset yet" /></div>;
-  if (error) return <div className="stage-view"><Empty title="No grid">{error}</Empty></div>;
+  if (error) return <div className="stage-view"><Empty title="Could not load the rows">{error}</Empty></div>;
   if (!grid) return <div className="stage-view row muted"><span className="spinner" /> loading…</div>;
   const cols = grid.columns;
   const toggleReveal = () => {

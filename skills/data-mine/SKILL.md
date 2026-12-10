@@ -17,8 +17,8 @@ it lacked.
 
 - `instruction.md`: the prompts the person typed before the agent's first file change, in order and
   verbatim (harness notices left out; agent replies never go in). Later prompts react to the work in
-  progress ("no, the bug is in X") and can carry the answer, so they never go in. A task stored before
-  this rule keeps its old instruction until it is re-mined.
+  progress ("no, the bug is in X") and can carry the answer, so they never go in. A task already stored
+  keeps the instruction it was mined with: mining again does not rebuild it.
 - Environment: the repo at the last commit before the session. Reference: the first commit after it
   that touches an edited file. The test files changed between them are the verifier; the rest is the
   solution patch.

@@ -310,7 +310,7 @@ async def guard(request: web.Request, handler: Callable[[web.Request], Awaitable
     given = request.headers.get("Authorization")
     signed_in = auth.basic_ok(given) or auth.token_ok(request.cookies.get(COOKIE))
     if not open_paths and not signed_in and (given or sign_in_required(app)):
-        return ok({"error": {"type": "unauthorized", "message": "missing or wrong credentials"}}, 401)
+        return ok({"error": {"type": "unauthorized", "message": "not signed in: open a new sign-in link (`opentrain web` prints one) or send the server password"}}, 401)
     if request.method in ("POST", "PUT", "PATCH", "DELETE") and request.can_read_body \
             and not request.content_type.startswith("application/json"):
         return ok({"error": {"type": "invalid_request", "message": "POST bodies must be application/json"}}, 415)

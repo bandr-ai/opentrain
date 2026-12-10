@@ -34,14 +34,14 @@ def test_sections_that_do_not_apply_are_left_out(tmp_path, monkeypatch):
     monkeypatch.setattr("shutil.which", lambda name: None)
     plain = prompt.build(_project(tmp_path))
     assert "# Coding work" not in plain and "load `goal/coding` first" in plain
-    assert "COLD START IS NOT A HANG" not in plain and "modal container stop" not in plain
+    assert "COLD START: a first GPU start" not in plain and "modal container stop" not in plain
     assert "claude-code/*" not in plain
     coding = prompt.build(_project(tmp_path / "c", **{"traces/index.jsonl": "{}\n"}))
     assert "# Coding work" in coding  # the project has the person's traces
     assert "# Coding work" in prompt.build(_project(tmp_path / "k"), kind="coding")
     monkeypatch.setattr(prompt, "_connected", lambda iid: iid == "modal")
     gpu = prompt.build(_project(tmp_path / "g"))
-    assert "COLD START IS NOT A HANG" in gpu and "modal container stop" in gpu
+    assert "COLD START: a first GPU start" in gpu and "modal container stop" in gpu
     assert len(plain) < len(prompt.DEFAULT)
 
 
@@ -91,6 +91,6 @@ def test_the_facts_are_worked_out_once_per_chat(tmp_path, monkeypatch):
 
 def test_rules_for_the_agents_own_code_and_the_turn_state():
     text = prompt.DEFAULT
-    for rule in ("STALE LIBRARY KNOWLEDGE", "LOST WEIGHTS", "NEVER COMPILE FLASH-ATTENTION", "NO PLACEHOLDERS",
+    for rule in ("STALE LIBRARY KNOWLEDGE", "LOST WEIGHTS", "FLASH-ATTENTION FROM SOURCE", "NO PLACEHOLDERS",
                  "`[Now: ...]`", "holds $2.00, expected about $0.80", "check it against the real inputs"):
         assert rule in text, rule

@@ -56,7 +56,7 @@ def test_windows_keep_every_action_once_with_atomic_results():
         assert len(w['messages']) <= 6
         assert w['messages'][1]['role'] == 'user'
         assert w['messages'][-1]['role'] == 'tool'
-    with pytest.raises(ValueError, match='no tokens were truncated'):
+    with pytest.raises(ValueError, match='nothing was truncated'):
         split_windows({'messages': messages}, 3, lambda r: len(r['messages']))
 
 
@@ -199,5 +199,5 @@ def test_unsupported_backend_refuses_session_before_launch(tmp_path):
         {'role': 'user', 'content': 'hi'}, {'role': 'assistant', 'content': 'hello'}]}) + '\n')
     spec = TrainSpec(base_model='Qwen/Qwen3-8B', data=data)
     for backend in ('local', 'modal', 'runpod'):
-        with pytest.raises(ValueError, match='requires trainer tinker'):
+        with pytest.raises(ValueError, match='runs only on trainer tinker'):
             check(backend, spec)

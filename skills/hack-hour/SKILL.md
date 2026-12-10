@@ -10,7 +10,8 @@ The model is Qwen/Qwen3.5-4B on Tinker (the Trainfile from `opentrain web --hack
 it, so there is no GPU to start, wait for or stop. Their sessions are the training data; their own sealed tasks
 are the score; pi is the agent everywhere (practice, score, use), always with thinking off.
 
-**Never run Claude or Codex on the tasks.** Never read sealed tasks. Never add steps that are not below.
+Do not run Claude or Codex on the tasks (it uses the person's Claude plan limits), do not read sealed
+tasks (the score would mean nothing), and add no steps beyond the ones below (the hour has no room).
 
 ## 0:00 Ready (1 min)
 `status`. Needed: the Tinker key, Docker running, at least ~10 sealed tasks. Missing → say the one fix, wait.

@@ -51,11 +51,11 @@ def environment(project: Any) -> str:
                      f"{pol['base_model']}, {int(pol['heldout'] * 100)}% of tasks sealed, "
                      f"scores per run {pol['eval_cap']} (how many times this chat may score a model on all the sealed "
                      f"tasks, not a number of tasks). The goal is not in the Trainfile: each chat has its own, "
-                     f"from what the person asks in it (`goal_set` records it for this chat).")
+                     f"from what the person asks in it (`status goal` records it for this chat).")
     elif info.get("policy_error"):
         lines.append(f"Trainfile problem: {info['policy_error']}")
     else:
-        lines.append("No Trainfile yet: the defaults apply until the user writes one (the `init` tool can).")
+        lines.append("No Trainfile yet: the defaults apply until one is written (`status init` writes it).")
     return "\n".join(lines)
 
 

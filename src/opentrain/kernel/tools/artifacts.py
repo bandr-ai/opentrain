@@ -40,7 +40,7 @@ def artifact_make(ctx, kind: str, title: str, blocks: list[dict[str, Any]], summ
                   decision: dict[str, Any] | None = None, links: list[str] | None = None,
                   id: str | None = None, tab: str | None = None) -> Any:
     if kind in art.BUILTIN:
-        raise ToolError(f"{kind} is built from the project's own data: call the {kind} tool")
+        raise ToolError(f"a {kind} page is built from the project's own data, not by hand: call {kind} instead")
     links = [x.split("#/a/")[-1] for x in links or []]  # the page's open link works as well as its id
     a = _guard(art.save, _state(ctx), kind=kind, title=title, blocks=blocks, summary=summary,
                decision=decision, links=links, id=id, session_id=ctx.session_id, tab=tab)

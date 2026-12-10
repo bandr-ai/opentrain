@@ -192,7 +192,7 @@ function TaskDetail({ model, name, id }: { model: string; name: string; id: stri
             </section>
           )}
           <section className="rv-files">
-            <h2>Harbor folder</h2>
+            <h2>Task files</h2>
             {rest.map((f) => (
               <details key={f.path} className="rv-file" open={f.path === "task.toml" || f.path === "tests/test.sh"}>
                 <summary><span className="mono">{f.path}</span><span className="rv-faint rv-small">{kb(f.size)}</span></summary>

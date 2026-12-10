@@ -227,7 +227,7 @@ def themes_set(ctx, themes: list[dict[str, Any]]) -> Any:
                     "chosen": old.get(name, {}).get("chosen", bool(t.get("chosen", False)))})
     path.write_text(json.dumps(out, indent=1))
     return {"themes": out, "note": "They show on the data card as evidence. Train against a trainable theme seen in "
-                                   "5+ sessions (themes_choose) and say so in a line; ask nothing (data/diagnose)."}
+                                   "5+ sessions (themes_choose) and say so in a line, without asking (skill data/diagnose)."}
 
 
 def themes(ctx) -> Any:
@@ -982,7 +982,7 @@ def tools() -> list[Tool]:
              "where": {"type": "string", "description": "an extra dataset-viewer row filter, e.g. "
                        "\"programming_language\"='python'"},
              "include_unresolved": {"type": "boolean"}, "kaggle": {"type": "string"},
-             "file": {"type": "string", "description": "Kaggle: which file (dataset_peek kaggle= lists them)"}}),
+             "file": {"type": "string", "description": "Kaggle: which file (`data peek` with kaggle= lists them)"}}),
           coding_data_import,
           permission=lambda a: [("download", a.get("dataset") or f"kaggle:{a['kaggle']}")]
           if a.get("dataset") or a.get("kaggle") else []),

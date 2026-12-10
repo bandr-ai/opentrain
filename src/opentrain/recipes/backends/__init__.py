@@ -112,8 +112,8 @@ def check(trainer: str, spec: TrainSpec) -> None:
                                  f"and keeps one answer per example. Agent traces train on: {', '.join(there)}")
             if (row.get("meta") or {}).get("kind") == "session" or any(
                     not m.get("train", True) for m in row.get("messages", [])):
-                raise ValueError("whole-session SFT with masking and lossless windows currently requires trainer tinker; "
-                                 f"{trainer} cannot honor those semantics")
+                raise ValueError("training on whole sessions (some messages masked, long ones split into windows) runs only on "
+                                 f"trainer tinker; {trainer} cannot do it. Switch the trainer with `cook trainer`")
 
 
 def spec_to_dict(spec: TrainSpec) -> dict[str, Any]:
