@@ -84,6 +84,7 @@ def ladder(live, monkeypatch):
     rows = "".join(json.dumps({"question": f"item {i}", "answer": f"yes-{i}"}) + "\n" for i in range(80))
     c.post("/api/dataset/yn/upload", {"filename": "yn.jsonl", "content": rows})
     c.patch("/api/dataset/yn", {"grader": {"type": "exact"}})
+    c.post("/api/outside/call", {"name": "trainer_set", "input": {"base_model": "Qwen/Qwen2.5-0.5B-Instruct"}})  # each chat picks its model
     project = live.hub.project(live.proj)
     sid = project.services["runner"].outside_session()
 

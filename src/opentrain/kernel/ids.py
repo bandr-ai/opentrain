@@ -13,7 +13,7 @@ import time
 ALPHABET = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz"
 PREFIXES = {"session": "ses", "message": "msg", "part": "prt", "event": "evt", "job": "job",
             "permission": "per", "inbox": "inb", "run": "run", "question": "qst", "credential": "crd",
-            "proposal": "prp", "plan": "pln"}
+            "proposal": "prp", "plan": "pln", "problem": "pbm"}
 
 _lock = threading.Lock()
 _last = 0

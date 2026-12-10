@@ -11,8 +11,11 @@ import { loadSettings, preview, saveSettings, type SoundSettings } from "../soun
 // the model the agent runs on. The Trainfile stays a plain file: "Edit as text" shows it.
 
 type Setting = { key: string; name: string; explain: string; value: string };
-type SettingsT = { path: string | null; exists: boolean; error: string | null; text: string; settings: Setting[] };
-type Trainer = { name: string; available: boolean; detail: string; base_models: { id: string; params?: string; note?: string }[] };
+type SettingsT = {
+  path: string | null; exists: boolean; error: string | null; text: string; settings: Setting[]; target: string;
+  ignored: { path: string; text: string } | null;
+  spent: number | null; sealed: { sealed: number; training: number } | null;
+};
 type Conn = {
   id: string; name: string; group: string; what: string; env?: string | null; url?: string; connected: boolean;
   via?: string | null; hint?: string | null; how?: string | null;
@@ -42,80 +45,135 @@ export default function Settings() {
 }
 
 // ------------------------------------------------------------------ this project: the Trainfile as a form
+//
+// Only the rules every chat shares: the server keeps them and no chat can change them (budget, data, the gate,
+// the sealed share). What to post-train is not here: each chat picks its base model and trainer from its own goal.
+// Every rule is a real control, not free text, so no phrasing can quietly flip a safety rule.
+
+const PERIODS = [["week", "a week"], ["day", "a day"], ["month", "a month"], ["run", "per chat"]] as const;
+const ASK = "local until I approve";
+const LEAVE = "may leave this machine";
+
+function parseBudget(v: string): { dollars: string; period: string } {
+  const d = v.match(/\$\s*(\d+(?:\.\d+)?)/)?.[1] ?? "";
+  const low = v.toLowerCase();
+  const period = /day|daily/.test(low) ? "day" : /month/.test(low) ? "month" : /week/.test(low) ? "week" : "run";
+  return { dollars: d, period };
+}
+const budgetText = (dollars: string, period: string) =>
+  `$${dollars || 0} ${PERIODS.find(([p]) => p === period)?.[1] ?? "a week"}, model tokens and compute together`;
+const mayLeave = (v: string) => ["may leave", "may leave this machine", "allowed", "can leave", "can leave this machine"]
+  .includes(v.toLowerCase().split(/\s+/).join(" "));
+const home = (p?: string | null) => (p || "").replace(/^\/Users\/[^/]+/, "~");
 
 function Project() {
   const { data, reload } = useAsync(() => api.get<SettingsT>("/api/settings"), []);
-  const trainers = useAsync(() => api.get<{ trainers: Trainer[] }>("/api/trainer"), []);
   const { reloadStatus } = useApp();
   const [draft, setDraft] = useState<Record<string, string>>({});
   const [asText, setAsText] = useState(false);
   const [busy, setBusy] = useState(false);
   useEffect(() => { if (data) setDraft(Object.fromEntries(data.settings.map((s) => [s.key, s.value]))); }, [data]);
   const changed = useMemo(() => (data ? data.settings.filter((s) => (draft[s.key] ?? "") !== s.value) : []), [data, draft]);
-  const list = (trainers.data?.trainers || []).filter((t) => t.name !== "fake" && t.name !== "local");
-  const trainer = list.find((t) => t.name === draft.trainer);
+  const set = (patch: Record<string, string>) => setDraft((d) => ({ ...d, ...patch }));
+  const after = () => { reload(); reloadStatus(); };
 
   const save = async () => {
     setBusy(true);
     try {
       await api.post("/api/settings", { values: Object.fromEntries(changed.map((s) => [s.key, draft[s.key] ?? ""])) });
       toast("Saved");
-      reload();
-      reloadStatus();
+      after();
     } catch (e) { toastError(e); } finally { setBusy(false); }
+  };
+  const adopt = async () => {
+    if (!data?.ignored) return;
+    try { await api.post("/api/settings", { text: data.ignored.text }); toast("Copied into this project"); after(); }
+    catch (e) { toastError(e); }
   };
 
   if (!data) return <p className="faint"><span className="spinner" /> loading…</p>;
-  const field = (key: string) => data.settings.find((s) => s.key === key);
-  const row = (key: string, input: React.ReactNode) => {
-    const s = field(key);
-    if (!s) return null;
-    return (
-      <div className="set-row" key={key}>
-        <div className="set-l"><b>{label(s)}</b><span>{s.explain}</span></div>
-        <div className="set-r">{input}</div>
-      </div>
-    );
-  };
-  const text = (key: string, props: React.InputHTMLAttributes<HTMLInputElement> = {}) => (
-    <input className="input" value={draft[key] ?? ""} onChange={(e) => setDraft({ ...draft, [key]: e.target.value })} {...props} />
-  );
+  const b = parseBudget(draft.budget ?? "");
+  const leave = mayLeave(draft.data ?? "");
+  const customData = !!draft.data && ![ASK, LEAVE].includes(draft.data);
+  const pct = (draft.heldout ?? "30%").replace(/\s*%\s*$/, "");
+  const win = { week: "this week", day: "today", month: "this month", run: "" }[b.period] ?? "";
+  const limit = Number(b.dollars) || 0;
 
   return (
-    <section>
+    <section className="proj-set">
       <header className="set-head">
         <h2>This project</h2>
-        <p className="muted">The rules every chat in this project shares: what it may spend, where it trains, what stays sealed. Each chat has its own goal. The server keeps every one of these; the agent cannot change them.</p>
+        <p className="muted">Rules every chat here follows. Each chat picks its own model.</p>
       </header>
+
+      {data.ignored && (
+        <div className="proj-note">
+          <p><b>{home(data.ignored.path)} no longer applies.</b> Each project now keeps its own.</p>
+          <button className="btn sm" onClick={adopt}>Copy its settings here</button>
+        </div>
+      )}
       {data.error && <p className="err">The Trainfile has a mistake: {data.error}. Fix it as text below.</p>}
-      {asText ? <AsText data={data} onSaved={() => { setAsText(false); reload(); reloadStatus(); }} /> : (
+
+      {asText ? <AsText data={data} onSaved={() => { setAsText(false); after(); }} /> : (
         <>
-          {row("budget", text("budget", { placeholder: "$30 a week" }))}
-          {row("trainer", (
-            <div className="choices">
-              {list.map((t) => (
-                <button key={t.name} className={`choice ${draft.trainer === t.name ? "on" : ""}`} onClick={() => setDraft({ ...draft, trainer: t.name })}>
-                  <b>{t.name}</b><span className={t.available ? "ok" : "faint"}>{t.available ? "ready" : "not set up"}</span>
-                </button>
-              ))}
-              {trainer && !trainer.available && <p className="small warn-t">{trainer.detail}</p>}
+          <Row title="Budget" explain="GPUs and model calls together. Work stops here.">
+            <div className="budget-in">
+              <span>$</span>
+              <input className="input" inputMode="decimal" value={b.dollars} aria-label="Dollars"
+                onChange={(e) => set({ budget: budgetText(e.target.value.replace(/[^\d.]/g, ""), b.period) })} />
+              <select className="input" value={b.period} aria-label="Per" onChange={(e) => set({ budget: budgetText(b.dollars, e.target.value) })}>
+                {PERIODS.map(([p, l]) => <option key={p} value={p}>{l}</option>)}
+              </select>
             </div>
-          ))}
-          {row("base model", (
-            <>
-              {text("base model", { list: "bases", className: "input mono" })}
-              <datalist id="bases">{(trainer?.base_models || []).map((b) => <option key={b.id} value={b.id}>{[b.params, b.note].filter(Boolean).join(", ")}</option>)}</datalist>
-            </>
-          ))}
-          {row("heldout", text("heldout", { placeholder: "30%", style: { maxWidth: 120 } }))}
-          {row("eval cap", text("eval cap", { inputMode: "numeric", style: { maxWidth: 120 } }))}
-          {row("promote", text("promote"))}
-          {row("data", text("data"))}
-          {data.settings.filter((s) => !["goal", "budget", "trainer", "base model", "heldout", "eval cap", "promote", "data"].includes(s.key))
-            .map((s) => row(s.key, text(s.key)))}
+            {data.spent != null && b.period !== "run" && (
+              <div className="spend">
+                <div className="spend-bar"><i style={{ width: `${Math.min(100, limit ? (data.spent / limit) * 100 : 0)}%` }} /></div>
+                <span className="small muted">${data.spent.toFixed(2)} spent {win} · ${Math.max(0, limit - data.spent).toFixed(2)} left</span>
+              </div>
+            )}
+          </Row>
+
+          <Row title="Your data" explain="Uploading your code and sessions to a provider.">
+            <Choice value={leave ? "leave" : "ask"} onChange={(v) => set({ data: v === "leave" ? LEAVE : ASK })} options={[
+              ["ask", "Ask first", ""],
+              ["leave", "Allowed", ""],
+            ]} />
+            {customData && <p className="small faint">File says “{draft.data}” (read as {leave ? "allowed" : "ask first"}).</p>}
+          </Row>
+
+          <Row title="Sealed tasks" explain="Kept aside to score models. Never trained on.">
+            <div className="unit-in">
+              <input className="input" inputMode="numeric" value={pct} aria-label="Sealed percent"
+                onChange={(e) => set({ heldout: `${e.target.value.replace(/[^\d.]/g, "")}%` })} />
+              <span>%</span>
+            </div>
+            <p className="small muted">
+              {data.sealed ? <>{data.sealed.sealed} sealed · {data.sealed.training} training. </> : null}Applies to new tasks only.
+            </p>
+          </Row>
+
+          <Row title="Scoring limit" explain="Scores on the sealed tasks per chat, so it can't tune to them.">
+            <div className="unit-in">
+              <input className="input" inputMode="numeric" value={draft["eval cap"] ?? ""} aria-label="Scores per chat"
+                onChange={(e) => set({ "eval cap": e.target.value.replace(/\D/g, "") })} />
+              <span>per chat</span>
+            </div>
+          </Row>
+
+          {(draft["base model"] || draft.trainer) && (
+            <p className="small faint legacy">The file's model and trainer lines are ignored in chats.</p>
+          )}
+
+          {data.settings.filter((s) => !["goal", "budget", "trainer", "base model", "models", "heldout", "eval cap", "promote", "data"].includes(s.key))
+            .map((s) => (
+              <Row key={s.key} title={s.name} explain={s.explain}>
+                <input className="input" value={draft[s.key] ?? ""} onChange={(e) => set({ [s.key]: e.target.value })} />
+              </Row>
+            ))}
+
           <div className="set-foot">
             <button className="btn ghost sm" onClick={() => setAsText(true)}>Edit as text</button>
-            <span className="grow small faint" title={data.path || undefined}>{data.exists ? `Saved in ${data.path?.replace(/^\/Users\/[^/]+/, "~")}` : "Not saved yet: these are the defaults."}</span>
+            <span className="grow small faint" title={data.target}>{home(data.exists ? data.path : data.target)}{data.exists ? "" : " (not saved yet)"}</span>
             {changed.length > 0 && <button className="btn" onClick={() => setDraft(Object.fromEntries(data.settings.map((s) => [s.key, s.value])))}>Undo</button>}
             <button className="btn primary" disabled={busy || (!changed.length && data.exists)} onClick={save}>
               {changed.length ? `Save ${changed.length} change${changed.length > 1 ? "s" : ""}` : "Save"}
@@ -127,12 +185,25 @@ function Project() {
   );
 }
 
-function label(s: Setting) {
-  const names: Record<string, string> = {
-    goal: "Goal", budget: "Budget", trainer: "Where training runs", "base model": "Base model", heldout: "Sealed",
-    "eval cap": "Scores per run", promote: "Replace the current model when", data: "Your data",
-  };
-  return names[s.key] || s.name;
+function Row({ title, explain, children }: { title: string; explain: string; children: React.ReactNode }) {
+  return (
+    <div className="set-row">
+      <div className="set-l"><b>{title}</b><span>{explain}</span></div>
+      <div className="set-r">{children}</div>
+    </div>
+  );
+}
+
+function Choice({ value, options, onChange }: { value: string; options: [string, string, string][]; onChange: (v: string) => void }) {
+  return (
+    <div className="choices" role="radiogroup">
+      {options.map(([id, label, sub]) => (
+        <button key={id} type="button" role="radio" aria-checked={value === id} className={`choice wide ${value === id ? "on" : ""}`} onClick={() => onChange(id)}>
+          <b>{label}</b>{sub && <span className="muted">{sub}</span>}
+        </button>
+      ))}
+    </div>
+  );
 }
 
 function AsText({ data, onSaved }: { data: SettingsT; onSaved: () => void }) {
@@ -140,8 +211,7 @@ function AsText({ data, onSaved }: { data: SettingsT; onSaved: () => void }) {
   const [err, setErr] = useState<string | null>(null);
   const save = async () => {
     try {
-      const j = await api.post<{ error?: unknown }>("/api/policy", { text });
-      if (j?.error) { setErr(typeof j.error === "string" ? j.error : JSON.stringify(j.error)); return; }
+      await api.post("/api/settings", { text });
       toast("Saved");
       onSaved();
     } catch (e) { setErr(e instanceof Error ? e.message : String(e)); }
@@ -161,10 +231,10 @@ function AsText({ data, onSaved }: { data: SettingsT; onSaved: () => void }) {
 // ------------------------------------------------------------------ connections, by what they are for
 
 const GROUPS: [string, string, string][] = [
-  ["agent", "Who does the work", "The coding agent that runs your chats and solves training tasks, on your own plan."],
-  ["compute", "Where training runs", "GPUs and training services. Each job's cost comes from the provider's own bill."],
-  ["models", "Models by API key", "Optional: hosted models for the agent or a judge, billed per token."],
-  ["data", "Data", "Where datasets and base models come from, and where a trained model can go."],
+  ["agent", "Agent", "Runs your chats, on your own plan."],
+  ["compute", "Training", "GPUs and training services, billed by the provider."],
+  ["models", "API models", "Optional, for the agent or a judge."],
+  ["data", "Data", "Datasets and base models in, trained models out."],
 ];
 
 function Connections() {
@@ -208,7 +278,7 @@ function Connections() {
     <section>
       <header className="set-head">
         <h2>Connections</h2>
-        <p className="muted">Keys stay on this machine (readable only by you) and are never sent to the agent.</p>
+        <p className="muted">Keys stay on this machine and are never shown to the agent.</p>
       </header>
       {GROUPS.map(([g, title, blurb]) => {
         const rows = data.filter((c) => c.group === g).sort((a, b) => Number(b.connected) - Number(a.connected));
@@ -273,10 +343,10 @@ function AgentModel() {
     <section>
       <header className="set-head">
         <h2>The agent's model</h2>
-        <p className="muted">What new chats run on, and the default judge when answers are graded by a model. A chat can pick another in its composer.</p>
+        <p className="muted">What new chats run on, and the default judge. Each chat can change it.</p>
       </header>
       <div className="set-row">
-        <div className="set-l"><b>New chats use</b><span>Only connected models are listed; add more under Connections. Click a provider to see its models.</span></div>
+        <div className="set-l"><b>New chats use</b><span>Connected models only.</span></div>
         <div className="set-r">
           <ModelPicker value={defaultModel} models={models} onChange={async (ref) => {
             try { await api.post("/api/model/default", { ref }); reloadModels(); toast("Saved"); } catch (er) { toastError(er); }
@@ -298,7 +368,7 @@ function Look() {
     <section>
       <header className="set-head"><h2>Look</h2></header>
       <div className="set-row">
-        <div className="set-l"><b>Lettering on Live and Plan</b><span>The boxes and arrows stay hand-drawn either way.</span></div>
+        <div className="set-l"><b>Lettering on Live and Plan</b></div>
         <div className="set-r">
           <div className="choices" role="radiogroup" aria-label="Lettering">
             {([["normal", "Normal"], ["hand", "Handwritten"]] as [Lettering, string][]).map(([id, label]) => (
@@ -320,12 +390,12 @@ function Sounds() {
     <section>
       <header className="set-head">
         <h2>Sounds</h2>
-        <p className="muted">One sound when a reply finishes, and another when a chat asks a question, proposes a step, or needs permission. Played here only. The browser is not asked for notification permission.</p>
+        <p className="muted">When a reply finishes, and when a chat needs you.</p>
       </header>
       <div className="set-row">
         <div className="set-l">
           <b>Play sounds</b>
-          <span>Background means a chat other than the one open now, or this tab is hidden, or the window is not focused. With no chat open, every chat counts as background.</span>
+          <span>Background: any chat not on screen.</span>
         </div>
         <div className="set-r">
           <div className="choices" role="radiogroup" aria-label="When to play sounds">
@@ -337,7 +407,7 @@ function Sounds() {
         </div>
       </div>
       <div className="set-row">
-        <div className="set-l"><b>Volume</b><span>Previews play even when sounds are off, so you can hear them first.</span></div>
+        <div className="set-l"><b>Volume</b><span>Previews play even when off.</span></div>
         <div className="set-r">
           <label className="sound-vol">
             <input type="range" min={0} max={1} step={0.05} value={s.volume} aria-label="Sound volume"
@@ -363,7 +433,7 @@ function Telemetry() {
     <div className="set-row">
       <div className="set-l">
         <b>Anonymous usage counts</b>
-        <span>Which commands, jobs and pages are used, and how they end. Never prompts, code, data, paths or names.{locked ? ` Off: ${data.reason}.` : ""}</span>
+        <span>Which features are used. Never content.{locked ? ` Off: ${data.reason}.` : ""}</span>
       </div>
       <div className="set-r">
         <label><input type="checkbox" checked={data.enabled} disabled={locked} onChange={async (e) => {

@@ -155,9 +155,9 @@ def test_a_new_project_trains_where_it_can(monkeypatch, tmp_path):
     monkeypatch.setattr(modal_backend, "configured", lambda: (True, "token"))
     monkeypatch.setattr("opentrain.recipes.backends.missing_modules", lambda *m: [])
     assert trainfile.for_project(tmp_path).trainer == "modal"
-    assert "trainer         modal" in trainfile.default_text()
-    (tmp_path / "Trainfile").write_text(trainfile.DEFAULT)
-    assert trainfile.for_project(tmp_path).trainer == "tinker"  # a written Trainfile is the user's choice
+    assert "trainer" not in trainfile.default_text()  # the project's rules only: chats pick where they train
+    (tmp_path / "Trainfile").write_text(trainfile.DEFAULT + "trainer  tinker\n")
+    assert trainfile.for_project(tmp_path).trainer == "tinker"  # a written trainer line is the user's choice
 
 
 def test_qwen3_8b_distils_from_14b():

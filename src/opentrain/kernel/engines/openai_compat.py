@@ -33,6 +33,16 @@ def _messages(req: Request) -> list[dict[str, Any]]:
     return out
 
 
+def _usage(u: dict[str, Any]) -> Usage:
+    """A chat-completions ``usage`` object. Cached prompt tokens are reported inside ``prompt_tokens``
+    (``prompt_tokens_details.cached_tokens``, or DeepSeek's ``prompt_cache_hit_tokens``): they are priced as
+    cache reads, the rest as input."""
+    cached = int(((u.get("prompt_tokens_details") or {}).get("cached_tokens")) or u.get("prompt_cache_hit_tokens") or 0)
+    prompt = int(u.get("prompt_tokens", 0) or 0)
+    return Usage(input=max(0, prompt - cached), output=u.get("completion_tokens", 0) or 0, cache_read=cached,
+                 cost=u.get("cost"))
+
+
 class OpenAICompatProvider:
     kind = "step"
 
@@ -42,21 +52,33 @@ class OpenAICompatProvider:
         if api_key:
             self.headers["Authorization"] = f"Bearer {api_key}"
 
-    async def stream(self, req: Request) -> AsyncIterator[Event]:
-        import aiohttp
-
+    def request(self, req: Request) -> tuple[dict[str, Any], dict[str, str]]:
+        """The body and headers for ``req``. The chat's id goes as ``user`` (and, on Fireworks, as the
+        ``x-session-affinity`` header): providers that cache prompts route one user's requests to the same
+        machine, so each step reads the conversation from that machine's cache."""
         body: dict[str, Any] = {"model": req.model, "messages": _messages(req), "stream": True,
                                 "max_tokens": req.max_tokens, "stream_options": {"include_usage": True}}
         if req.tools:
             body["tools"] = [{"type": "function", "function": {"name": t.name, "description": t.description,
                                                                "parameters": t.schema}} for t in req.tools]
             body["tool_choice"] = "none" if req.tool_choice == "none" else "auto"
+        headers = dict(self.headers)
+        if req.session:
+            body["user"] = req.session
+            if self.id == "fireworks":
+                headers["x-session-affinity"] = req.session
+        return body, headers
+
+    async def stream(self, req: Request) -> AsyncIterator[Event]:
+        import aiohttp
+
+        body, headers = self.request(req)
         calls: dict[int, dict[str, Any]] = {}
         finish, usage = "stop", Usage()
         timeout = aiohttp.ClientTimeout(total=None, sock_connect=30, sock_read=600)
         try:
             async with aiohttp.ClientSession(timeout=timeout) as s:
-                async with s.post(f"{self.base_url}/chat/completions", json=body, headers=self.headers) as r:
+                async with s.post(f"{self.base_url}/chat/completions", json=body, headers=headers) as r:
                     if r.status >= 400:
                         text = (await r.text())[:500]
                         raise ProviderError(f"{self.id} HTTP {r.status}: {text}", retryable=r.status in RETRY,
@@ -73,13 +95,7 @@ class OpenAICompatProvider:
                         except ValueError:
                             continue
                         if chunk.get("usage"):
-                            u = chunk["usage"]
-                            # cached prompt tokens are reported inside prompt_tokens; price them as cache reads
-                            cached = int(((u.get("prompt_tokens_details") or {}).get("cached_tokens")) or
-                                         u.get("prompt_cache_hit_tokens") or 0)
-                            prompt = int(u.get("prompt_tokens", 0) or 0)
-                            usage = Usage(input=max(0, prompt - cached), output=u.get("completion_tokens", 0) or 0,
-                                          cache_read=cached, cost=u.get("cost"))
+                            usage = _usage(chunk["usage"])
                         for ch in chunk.get("choices") or []:
                             d = ch.get("delta") or {}
                             if d.get("reasoning_content") or d.get("reasoning"):

@@ -12,11 +12,14 @@ from __future__ import annotations
 
 import asyncio
 import contextvars
+import hashlib
 import logging
+import shlex
 import threading
 import time
 import traceback
 from collections.abc import Callable
+from pathlib import Path
 from typing import Any
 
 from opentrain.kernel.failures import classify, clean, smoke_note, smoke_result, track_steps, warnings
@@ -32,6 +35,23 @@ UNDER: contextvars.ContextVar[str | None] = contextvars.ContextVar("opentrain_jo
 
 def _now() -> float:
     return time.time()
+
+
+def fingerprint(command: str, cwd: Path) -> str:
+    """What a command runs: its text and the content of the files it names (an edited script is a new input)."""
+    try:
+        words = shlex.split(command)
+    except ValueError:  # unbalanced quotes: the words are still worth a look
+        words = command.split()
+    h = hashlib.sha256(command.encode())
+    for word in words:
+        try:
+            p = (cwd / word).resolve()
+            if p.is_file() and p.stat().st_size < 5_000_000:
+                h.update(word.encode() + b"\0" + p.read_bytes())
+        except (OSError, ValueError):
+            continue
+    return h.hexdigest()[:16]
 
 
 class JobCancelled(Exception):
@@ -101,6 +121,7 @@ class Jobs:
         self.project, self.store, self.loop, self.poll = project, project.store, loop, poll
         self.contexts: dict[str, JobContext] = {}
         self.pollers: dict[str, asyncio.Task] = {}
+        self._refusals: dict[tuple[str, str, str], int] = {}  # unchanged repeats refused, with nobody to answer
         self.dir = project.state / "jobs"
         self._closed = False
         for j in self.store.find("job"):  # resume: local jobs died with the process; backend jobs go on
@@ -162,9 +183,14 @@ class Jobs:
 
     REPEAT_FAILURES = 2
     """The same job (kind and title) failing with the same error this many times running is not started again
-    until the person has said something: the same input fails the same way, across turns too."""
+    until the person has said something: the same input fails the same way, across turns too. When nobody is
+    there to say anything (autonomous mode, ``opentrain run --yes``), a changed input (other arguments, an edited
+    script) is the go-ahead instead."""
+    REFUSALS_TO_STOP = 3
+    """Refusals of the same unchanged job, with nobody there to answer, before autonomous mode is turned off and
+    the agent is told to sum up: past this it only spins on a job that cannot work."""
 
-    def _refuse_repeat(self, session_id: str, kind: str, title: str) -> None:
+    def _refuse_repeat(self, session_id: str, kind: str, title: str, fingerprint: str | None = None) -> None:
         from opentrain.kernel.tool import ToolError
 
         same = [j for j in self.store.find("job", session_id=session_id, newest_first=True)
@@ -178,10 +204,29 @@ class Jobs:
                     for i in self.store.find("inbox", session_id=session_id))
         if spoke:
             return  # the person has spoken since: their decision, not a loop
-        raise ToolError(f"Not started: \"{title}\" failed {self.REPEAT_FAILURES} times in a row with the same "
-                        f"error ({(same[0].get('error') or '')[:200]}). A third run fails the same way. Tell the "
-                        "person in plain words what failed and what it blocks, and ask for the one decision you "
-                        "need; do not start other jobs to work around it.")
+        error = (same[0].get("error") or "")[:200]
+        from opentrain.kernel import autonomy
+
+        if not autonomy.approver(self.project, session_id):
+            raise ToolError(f"Not started: \"{title}\" failed {self.REPEAT_FAILURES} times in a row with the same "
+                            f"error ({error}). A third run fails the same way. Tell the person in plain words what "
+                            "failed and what it blocks, and ask for the one decision you need; do not start other "
+                            "jobs to work around it.")
+        if (fingerprint or title) != (same[0].get("fingerprint") or title):
+            return  # nobody will answer, and the input changed (an edited script, other arguments): a real retry
+        key = (session_id, kind, title)
+        self._refusals[key] = self._refusals.get(key, 0) + 1
+        if self._refusals[key] >= self.REFUSALS_TO_STOP and autonomy.is_on(self.project, session_id):
+            autonomy.set_mode(self.project, session_id, False)
+            raise ToolError(f"Not started, and autonomous mode is now off: \"{title}\" failed "
+                            f"{self.REPEAT_FAILURES} times with the same error ({error}) and was asked for "
+                            f"{self._refusals[key]} more times unchanged. Stop here: write the person a short "
+                            "summary of what was done, what failed and why, what it blocks, and the one decision "
+                            "you need from them. Start nothing else.")
+        raise ToolError(f"Not started: \"{title}\" failed {self.REPEAT_FAILURES} times in a row with the same error "
+                        f"({error}), and its input has not changed, so a third run fails the same way. Nobody "
+                        "will answer here: find the cause in the job's log, change what is wrong (the script, the "
+                        "arguments, the data) and run it again, or, if it cannot work, say so and stop.")
 
     def list(self, session_id: str | None = None, active: bool = False) -> list[dict[str, Any]]:
         out = self.store.find("job", session_id=session_id, newest_first=True)
@@ -215,16 +260,18 @@ class Jobs:
 
     def start_local(self, session_id: str | None, kind: str, title: str, fn: Callable[[JobContext], Any], *,
                     run_id: str | None = None, summarize: Callable[[Any], str] | None = None,
-                    job_id: str | None = None) -> dict[str, Any]:
-        """Run ``fn`` in a thread as a job. ``job_id`` carries on an existing job's record (after a restart)."""
+                    job_id: str | None = None, fingerprint: str | None = None) -> dict[str, Any]:
+        """Run ``fn`` in a thread as a job. ``job_id`` carries on an existing job's record (after a restart).
+        ``fingerprint``: what the job runs (a command and the scripts it names), when the title does not say it all."""
         if not job_id and session_id:
-            self._refuse_repeat(session_id, kind, title)
+            self._refuse_repeat(session_id, kind, title, fingerprint)
         if job_id:
             job = self.store.update("job", job_id, {"state": "running"}) or self.get(job_id)
         else:
             job = self.store.create("job", {"session_id": session_id, "kind": kind, "title": title,
                                             "state": "running", "progress": None, "detail": "", "run_id": run_id,
-                                            **_under(), "time": {"created": _now(), "started": _now()}})
+                                            **({"fingerprint": fingerprint} if fingerprint else {}), **_under(),
+                                            "time": {"created": _now(), "started": _now()}})
         if not job_id and kind in ("sample", "eval", "train"):
             from opentrain.app import artifacts
 
