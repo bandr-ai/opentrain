@@ -12,6 +12,21 @@ says so here.
   Modal server moves onto the chat's serving GPU at once; Before and After are scored on it (the evaluator gets
   it with the chat's model). Outside a chat, a server keeps the GPU it is on unless the Trainfile names one.
 
+### You can read your own sealed items; the agent still cannot
+- The web app opens a sealed coding task in full for the person: what it asks, its repo and commits, its test
+  command and verifier, and how the base model and each version did on it, attempt by attempt (Tasks, a model,
+  Scored on). A sealed trace example (a sealed task came from that work) opens the same way. Each says
+  "Sealed: only you can see this. The agent and training never do."
+- Sealed content is served only to a browser signed in by the link `opentrain web` (or `opentrain pair`) opens:
+  a one-time link the terminal signs with the cookie key on disk, which sets a second, person-only cookie. The
+  server password, a cookie from `/api/pair` and no credentials at all get 403 (`/api/sealed/...`).
+- `/api/board/grid?reveal=1` (held-out rows' prompts, references and every model's answers) now needs that
+  cookie too. Before, any client with the server password could read it, the agent's tools included.
+- The agent's shell sandbox also walls off the cookie key, so it cannot sign itself in as the person.
+- The person's sign-in is signed only with the random cookie key on disk. If that file cannot be read or made,
+  person links and cookies are refused and sealed items answer 403 saying how to fix the file; the server no
+  longer falls back to a key worked out from the password (which the agent holds) for them.
+- `opentrain web` on this machine now opens a one-time link instead of the bare address; the address keeps working.
 ### Training recipes: honest quotes, a memory across projects, any model, weights you can take away
 - RL and distillation quotes on Modal are much lower and say why. The Qwen3-4B, 400-row reasoning RL run
   quoted $16-17.50 is now $2.02: about two passes over the prompts (50 steps, was 100), a sampler that slows

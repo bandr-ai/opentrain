@@ -9,7 +9,8 @@ or half-written, and a view degrades to "nothing yet" rather than failing.
 Held-out tasks: the UI may show how many there are and which ids passed or failed for a version,
 but never what they ask or how they are tested. Nothing in this module opens a file under
 ``heldout/`` other than ``ids.json`` and ``scores/``, and per-task score rows are reduced to
-id, passed, seconds and tokens before they leave.
+id, passed, seconds and tokens before they leave. The person's own browser reads a sealed task in full
+through ``web/sealed.py`` instead.
 """
 
 from __future__ import annotations

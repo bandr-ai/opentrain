@@ -1,7 +1,8 @@
 """Data routes: datasets, evals, the playground and versions, for the web app and any client.
 
 Held-out rows stay sealed here too: a client can count them and read per-row scores by id, never
-their content or a model's answers to them.
+their content or a model's answers to them. The one exception is the person's own browser
+(``/api/board/grid?reveal=1``, see ``server/sealed_routes.py``).
 """
 
 from __future__ import annotations
@@ -11,7 +12,7 @@ from typing import Any
 
 from aiohttp import web
 
-from opentrain.server.app import ApiError, body_of, ok, project_of
+from opentrain.server.app import ApiError, body_of, ok, person_only, project_of
 
 routes = web.RouteTableDef()
 MAX_UPLOAD = 30 * 1024 * 1024
@@ -294,8 +295,11 @@ async def board_grid(request: web.Request):
     name = request.query.get("dataset")
     if not name:
         raise ApiError(400, "dataset is required")
+    reveal = request.query.get("reveal") == "1"
+    if reveal:  # the rows' text and the answers to them: the person's own browser only
+        person_only(request)
     try:
-        return ok(await asyncio.to_thread(grid, p.state, name, reveal=request.query.get("reveal") == "1"))
+        return ok(await asyncio.to_thread(grid, p.state, name, reveal=reveal))
     except DatasetError as exc:
         raise ApiError(404, str(exc)) from None
 

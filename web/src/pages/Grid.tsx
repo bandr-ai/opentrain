@@ -2,8 +2,10 @@ import { useEffect, useMemo, useState } from "react";
 import { api, Grid } from "../api";
 import { go, useApp } from "../App";
 import { Empty, pct } from "../ui";
+import { SEALED_NOTE } from "../useResource";
 
-// Every held-out row against every model's latest held-out eval. The truth behind the scoreboard.
+// Every held-out row against every model's latest held-out eval. The truth behind the scoreboard. The rows' text
+// and the answers to them are sealed: the server sends them only to the person's own browser (`opentrain web`).
 
 function stored(k: string) {
   try { return localStorage.getItem(k); } catch { return null; }
@@ -14,6 +16,7 @@ export default function GridPage({ dataset }: { dataset: string }) {
   const [reveal, setReveal] = useState(stored("ot.reveal") === "1");
   const [grid, setGrid] = useState<Grid | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [refused, setRefused] = useState(false);
   const [filter, setFilter] = useState<"all" | "disagree" | string>("all");
   const [open, setOpen] = useState<string | null>(null);
   const [q, setQ] = useState("");
@@ -22,7 +25,9 @@ export default function GridPage({ dataset }: { dataset: string }) {
     if (!dataset) return;
     setError(null);
     api.get<Grid>(`/api/board/grid?dataset=${encodeURIComponent(dataset)}${reveal ? "&reveal=1" : ""}`).then(setGrid)
-      .catch((e) => setError(e.message));
+      .catch((e) => {
+        if (reveal && e.status === 403) { setRefused(true); setReveal(false); } else setError(e.message);
+      });
   }, [dataset, reveal, board?.scoreboard.length]);
 
   const rows = useMemo(() => {
@@ -50,7 +55,8 @@ export default function GridPage({ dataset }: { dataset: string }) {
       <div className="stage-head">
         <div className="grow">
           <h1>Every row · <span className="mono">{dataset}</span></h1>
-          <p>{grid.rows.length} held-out rows × {cols.length} models. Click a row to see each model's answer and why it passed or failed.</p>
+          <p>{grid.rows.length} held-out rows × {cols.length} models. Click a row to see each model's answer and why it passed or failed.
+            {grid.revealed && <b> {SEALED_NOTE}</b>}</p>
         </div>
         <div className="actions"><button className="btn" onClick={() => go("s", "baseline")}>← scoreboard</button></div>
       </div>
@@ -68,7 +74,8 @@ export default function GridPage({ dataset }: { dataset: string }) {
             </select>
             {reveal && <input className="input" style={{ width: 220 }} placeholder="search rows" value={q} onChange={(e) => setQ(e.target.value)} />}
             <span className="grow" />
-            <label className="reveal" title="Held-out rows are sealed from the agent and from training. You can read them; the agent never can.">
+            {refused && !reveal && <span className="small muted">Only a browser signed in by <code>opentrain web</code> shows the text.</span>}
+            <label className="reveal" title={SEALED_NOTE}>
               <input type="checkbox" checked={reveal} onChange={toggleReveal} /> show the text of held-out rows
             </label>
           </div>

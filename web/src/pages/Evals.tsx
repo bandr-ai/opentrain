@@ -212,7 +212,8 @@ export function EvalDetail({ id }: { id: string }) {
           </tbody>
         </table>
         {data.split === "heldout" && <div className="small faint" style={{ padding: "10px 16px", borderTop: "1px solid var(--line)" }}>
-          Held-out rows and the answers to them are sealed so they can never leak into training. To read answers, run the same model on training rows.
+          Held-out rows and the answers to them are sealed so they can never leak into training or reach the agent. You can read them
+          on <a href={`#/grid/${encodeURIComponent(data.dataset)}`}>every row</a>, in a browser signed in by <code>opentrain web</code>.
         </div>}
       </div>
     </div></div>
