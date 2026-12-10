@@ -85,7 +85,7 @@ def test_a_short_look_that_times_out_does_not_mark_a_starting_server_down(monkey
     def wait_ready(ep, timeout=None):
         raise RuntimeError("https://x.modal.run/v1 did not come up: The read operation timed out")
 
-    monkeypatch.setattr(cm, "_host", lambda name: types.SimpleNamespace(endpoint=lambda base: ep,
+    monkeypatch.setattr(cm, "_host", lambda name: types.SimpleNamespace(endpoint=lambda base, gpu=None: ep,
                                                                          wait_ready=wait_ready))
     cm._down.clear()
     msgs = [{"role": "user", "content": "hi"}]

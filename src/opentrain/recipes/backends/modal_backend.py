@@ -246,10 +246,20 @@ def steps_for(spec: TrainSpec, usd: float, smoke: dict[str, Any] | None = None) 
     return n
 
 
-def serve_gpu(model: str) -> list[str]:
+def serve_gpu(model: str, choice: str | list[str] | None = None) -> list[str]:
+    """The GPUs that serve ``model``, in order of preference: ``choice`` when given (the Trainfile's
+    ``serve gpu``: a list, or text like ``L40S or H100``), else picked by size. Up to 4B: the L40S first,
+    for fast token output per dollar (agent evals on an L4 wrote ~3x slower and timed out); the L4 stays
+    selectable by name."""
+    if choice:
+        if isinstance(choice, str):
+            from opentrain.kernel.trainfile import gpu_list
+
+            return gpu_list(choice)
+        return list(choice)
     p = params_b(model) or 8
     if p <= 4:
-        return ["L4", "A10", "L40S"]
+        return ["L40S", "A100-80GB", "H100"]
     if p <= 14:
         return ["L40S", "A100-80GB", "H100"]
     return ["H200", "H100"]
@@ -364,8 +374,13 @@ def job_gpus(spec: TrainSpec) -> list[str]:
     fw = external(framework_of(spec, "modal"))
     if fw:
         return fw.gpus(spec)
-    if spec.extra.get("gpu"):
-        return [spec.extra["gpu"]]
+    if spec.extra.get("gpu"):  # the person's choice (``train gpu`` or job_start's gpu): one name or a list
+        g = spec.extra["gpu"]
+        if isinstance(g, str):
+            from opentrain.kernel.trainfile import gpu_list
+
+            return gpu_list(g)
+        return list(g)
     return loop_gpu(spec.base_model, spec.method, spec.extra.get("teacher"))
 
 
@@ -380,8 +395,8 @@ def is_trace(row: dict[str, Any]) -> bool:
 
 def sft_row(row: dict[str, Any]) -> dict[str, Any]:
     """What the Modal trainer gets for one example: a prompt-completion pair (loss on the answer),
-    or, for an agent trace or a masked session, the whole conversation (loss on every assistant turn not
-    marked ``train: false``; see ``gpu_train.trace_tokens``)."""
+    or, for an agent trace or a whole session, the whole conversation (loss on every assistant turn not
+    marked ``train: false``; ``gpu_train.trace_tokens`` reads the mark and windows long sessions)."""
     if whole(row):
         from opentrain.recipes.backends.tinker import hf_messages
 
@@ -423,7 +438,9 @@ def run(store: JobStore, job: dict[str, Any]) -> None:
         fn = mod.train
     else:
         rows = [sft_row(r) if spec.method == "sft" else prompt_completion(r) for r in _rows(spec.data)]
-        mod = load_app(OT_MODAL_MODE="train", OT_TRAIN_GPU=json.dumps(gpus), OT_LOOP_GPU=json.dumps(gpus))
+        # a GPU the person named is that GPU: Modal may otherwise run an H100 request on an H200 ("H100!" pins it)
+        ask = [g + "!" if g == "H100" and spec.extra.get("gpu") else g for g in gpus]
+        mod = load_app(OT_MODAL_MODE="train", OT_TRAIN_GPU=json.dumps(ask), OT_LOOP_GPU=json.dumps(ask))
         fn = mod.train if spec.method == "sft" else mod.train_loop
     store.log(jid, f"{len(rows)} examples; {spec.method} on {spec.base_model}"
                    f"{f' with {fw.name}' if fw else ''}; LoRA rank {spec.lora_rank}; GPU {' or '.join(gpus)}")
@@ -440,9 +457,12 @@ def run(store: JobStore, job: dict[str, Any]) -> None:
         now = time.time()
         if ev["event"] == "started":
             st["started"] = now
-            st["gpu"] = device_gpu(ev["gpu"]) or st["gpu"]
+            dev = device_gpu(ev["gpu"]) or st["gpu"]
+            # Modal's own H100 -> H200 upgrade bills as the H100 that was asked for
+            st["gpu"] = "H100" if dev == "H200" and "H100" in gpus and "H200" not in gpus else dev
             st["per_s"] = rate(st["gpu"])
-            store.log(jid, f"container up on {ev['gpu']}: {ev['versions']}")
+            store.log(jid, f"container up on {ev['gpu']}: {ev['versions']}"
+                           + (f"; linear attention: {ev['linear_attention']}" if ev.get("linear_attention") else ""))
             store.update(jid, detail=f"loading {spec.base_model} on {ev['gpu']}", device=ev["gpu"],
                          usd_per_hour=round(st["per_s"] * 3600, 2))
         cost = round((now - st["started"]) * st["per_s"], 4) if st["started"] else 0.0
@@ -678,19 +698,22 @@ def serving_stopped(app: str, how: str) -> str | None:
             return None
         d[base] = {"stopped": time.time(), "stopped_how": how}
         _live.pop(base, None)
+        _gpu_of.pop(base, None)
         _ready_drop(base)
         _save_deployments(d)
         return base
 
 
-def serving_start(base: str) -> Endpoint:
-    """Deploy the serving app for ``base`` again after it was stopped (it bills while a container is up)."""
+def serving_start(base: str, gpu: str | list[str] | None = None) -> Endpoint:
+    """Deploy the serving app for ``base`` again after it was stopped (it bills while a container is up),
+    on ``gpu`` (see ``endpoint``)."""
     with _state():
         d = _deployments()
         if d.pop(base, None) is not None:
             _save_deployments(d)
         _live.pop(base, None)
-    return endpoint(base)
+        _gpu_of.pop(base, None)
+    return endpoint(base, gpu=gpu)
 
 
 def _ready_drop(base: str) -> None:
@@ -714,15 +737,17 @@ def modal_serve_command(base: str, adapters: dict[str, int] | None = None) -> li
                          eager=os.environ.get("OT_SERVE_EAGER") == "1")
 
 
-def deploy(base: str, adapters: dict[str, int] | None = None) -> str:
-    """Deploy (or redeploy) the serving app for ``base`` with these adapters; return its base URL."""
+def deploy(base: str, adapters: dict[str, int] | None = None, gpu: str | list[str] | None = None) -> str:
+    """Deploy (or redeploy) the serving app for ``base`` with these adapters on ``gpu`` (``serve_gpu``:
+    None picks by model size); return its base URL."""
+    gpus = serve_gpu(base, gpu)
     env = {**os.environ, "OT_MODAL_MODE": "serve", "OT_SERVE_BASE": base, "OT_VLLM": SERVE_VLLM,
-           "OT_SERVE_ADAPTERS": json.dumps(adapters or {}), "OT_SERVE_GPU": json.dumps(serve_gpu(base)),
+           "OT_SERVE_ADAPTERS": json.dumps(adapters or {}), "OT_SERVE_GPU": json.dumps(gpus),
            "OPENTRAIN_SERVE_KEY": serving_key(),
            "OT_SERVE_CMD_B64": base64.b64encode(json.dumps(modal_serve_command(base, adapters)).encode()).decode()}
     from opentrain.kernel.progress import say
 
-    say(f"deploying the {base} server on Modal ({' or '.join(serve_gpu(base))}); the first time builds its image")
+    say(f"deploying the {base} server on Modal ({' or '.join(gpus)}); the first time builds its image")
     p = subprocess.run([sys.executable, "-m", "modal", "deploy", str(APP_FILE)], env=env, capture_output=True,
                        text=True, timeout=1800)
     if p.returncode != 0:
@@ -739,6 +764,17 @@ def deploy(base: str, adapters: dict[str, int] | None = None) -> str:
 
 
 _live: dict[str, tuple[float, str | None]] = {}
+_gpu_of: dict[str, list[str]] = {}
+"""The GPUs each base's server was deployed on, as ``endpoint`` last saw it (prices its answers)."""
+
+
+def serving_gpu(base: str) -> list[str]:
+    """The GPUs the deployed server for ``base`` runs on (its record), else what a new one would get."""
+    if base not in _gpu_of:
+        rec = _deployments().get(base) or {}
+        if rec.get("gpu"):
+            _gpu_of[base] = rec["gpu"]
+    return _gpu_of.get(base) or serve_gpu(base)
 
 
 def _live_url(base: str) -> str | None:
@@ -779,9 +815,11 @@ def app_name(base: str) -> str:
     return f"opentrain-serve-{_slug(base)}"
 
 
-def endpoint(base: str, adapter: str | None = None, rank: int = 32) -> Endpoint:
+def endpoint(base: str, adapter: str | None = None, rank: int = 32, gpu: str | list[str] | None = None) -> Endpoint:
     """The endpoint answering for ``base`` (``adapter=None``) or for one adapter on it, deploying
-    or redeploying its app first when needed."""
+    or redeploying its app first when needed. ``gpu``: the GPU(s) the project wants it served on
+    (``serve_gpu(base, trainfile.serve_gpus)``); a server on other GPUs is redeployed onto them. None: no
+    preference, so a deployed server keeps its GPU and a new one is placed by model size."""
     serving_key()
     with _state():
         d = _deployments()
@@ -802,19 +840,26 @@ def endpoint(base: str, adapter: str | None = None, rank: int = 32) -> Endpoint:
         want = dict(cur.get("adapters") or {})
         if adapter:
             want[adapter] = rank
-        if not cur.get("url") or want != (cur.get("adapters") or {}):
-            url = deploy(base, want)
+        gpus = serve_gpu(base, gpu) if gpu else (cur.get("gpu") or serve_gpu(base))
+        moving = bool(cur.get("url") and cur.get("gpu") and gpus != cur["gpu"])
+        if not cur.get("url") or want != (cur.get("adapters") or {}) or moving:
+            if moving:
+                from opentrain.kernel.progress import say
+
+                say(f"moving the {base} server from {' or '.join(cur['gpu'])} to {' or '.join(gpus)}: it restarts")
+            url = deploy(base, want, gpus)
             _live[base] = (time.time(), url)
-            d[base] = {"url": url, "adapters": want, "gpu": serve_gpu(base), "deployed": time.time(),
+            d[base] = {"url": url, "adapters": want, "gpu": gpus, "deployed": time.time(),
                        **({"users": cur["users"]} if cur.get("users") else {})}
             _save_deployments(d)
             cur = d[base]
+        _gpu_of[base] = cur.get("gpu") or gpus
     from opentrain.kernel.progress import note_server
     from opentrain.recipes.models import request_extra
 
     idle = int(os.environ.get("OT_SERVE_SCALEDOWN", "180"))
     note_server(f"the {base} server on Modal stays up {idle // 60} min {idle % 60} s after its last request, then "
-                f"scales to zero (up to ${rate(serve_gpu(base)) * 3600:.2f}/h while up; OT_SERVE_SCALEDOWN sets the "
+                f"scales to zero (up to ${rate(_gpu_of[base]) * 3600:.2f}/h while up; OT_SERVE_SCALEDOWN sets the "
                 "wait). `opentrain gpus` shows it; `opentrain gpus --stop` stops it now")
     return Endpoint(base_url=cur["url"] + "/v1", model=adapter or "base", api_key_env=KEY_ENV,
                     extra=request_extra(base) or None)
@@ -828,7 +873,7 @@ def answering(base: str):
     t0 = time.time()
     peak = [_inflight["n"]]
     try:
-        yield lambda: round((time.time() - t0) * rate(serve_gpu(base)[0]) / max(1, peak[0]), 6)
+        yield lambda: round((time.time() - t0) * rate(serving_gpu(base)[0]) / max(1, peak[0]), 6)
     finally:
         with _lock:
             _inflight["n"] -= 1

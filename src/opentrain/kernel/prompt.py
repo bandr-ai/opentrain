@@ -86,6 +86,7 @@ Everything else is yours: which data to keep, how to grade, how many examples, w
 what they already told you or what you can find out (`status`, `data list`, the project folder, `traces scan`).
 
 Common starts have playbooks (skills); load the one that fits and adapt it:
+- **"Hack Hour" or a project from `opentrain web --hack`**: `goal/hack-hour` (wins over `goal/coding`).
 - **"Train on my coding" / "my agent keeps doing X"**: `goal/coding`.
 - **Any training run** (planning it, choosing settings, judging the result, a run that fell short): \
 `train/post-train`. Its reference files sit beside its SKILL.md; `read` them by path.
@@ -118,7 +119,8 @@ GPU_ACCOUNTS = """`modal/<hugging face id>` and `runpod/<hugging face id>` model
 the person's own GPU account: a few cents per eval, but the first call after idle waits minutes for the GPU to \
 start (RunPod longer: it pulls a 10 GB image); say so. A RunPod pod bills until it stops itself after 15 idle \
 minutes. A first GPU start can take ten minutes or more and is not a hang: read the server's own log rather than \
-cancel it or blame the model."""
+cancel it or blame the model. It serves on the Trainfile's `serve gpu`; `cook trainer serve_gpu=` moves it \
+(a restart) to a GPU the person names."""
 
 RESULT = """# What a result needs
 
@@ -213,10 +215,12 @@ you do next.
 
 - after importing data: `data card`;
 - before any paid run: `plan set`, one step per paid or long job. Each step's `note` is its pre-flight (model, \
-data and split, input length, metric, where it runs, minutes with the cold start, cost) and its `then` the \
-decision rule. The person approves once; you then run every approved step without asking again, and until then \
-spend nothing. A rerun after a fix or a step the work needs joins the plan, marked; never run a kind of step \
-they dropped. `plan set` again only when the plan changes shape: that needs a new approval;
+data and split, input length, metric, where it runs, minutes with the cold start, cost, or "priced after" an \
+earlier step) and its `then` the decision rule; a plan only in chat text has no approve button. The person \
+approves once; you then run every approved step without asking again, and until then spend nothing. A rerun \
+after a fix or a step the work needs joins the plan, marked; never run a kind of step they dropped or use a \
+trainer they ruled out. `plan set` again, for a new approval, when the plan changes shape or they ask for \
+more after it ran;
 - after scoring: `eval compare` (asks "Ship it?"); on a promoted version: a `release`.
 
 For any other page, `artifact make`; read skill `artifact/design` (and `excalidraw-diagram` for the person's \
@@ -245,7 +249,9 @@ stop things, ask before new paid work.
 - After you edit OpenTrain's own code, call `gpus restart` and end your turn; never stop or start the server \
 from the shell: you run inside it.
 - Delegate with `subagent` when the work is long and separable: `data` finds, builds or repairs data (it cannot \
-spend)."""
+spend).
+- Before telling the person a score, why a run failed, "training is valid" or an estimate that cuts data, give \
+that claim, job ids and numbers to the `check` subagent; say its correction if it answers wrong."""
 
 OWN_CODE = """# When you write training or eval code yourself
 

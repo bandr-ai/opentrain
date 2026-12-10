@@ -158,9 +158,9 @@ def test_starting_a_model_server_needs_a_plan_step_and_holds_its_first_start(tmp
     ctx = SimpleNamespace(project=project, session_id=sid)
     deployed = []
     monkeypatch.setattr(modal_backend, "serving_start",
-                        lambda base: deployed.append(base) or SimpleNamespace(base_url="https://x.modal.run/v1"))
+                        lambda base, gpu=None: deployed.append(base) or SimpleNamespace(base_url="https://x.modal.run/v1"))
     monkeypatch.setattr(modal_backend, "rate", lambda gpu: 0.001)
-    monkeypatch.setattr(modal_backend, "serve_gpu", lambda base: ["A10G"])
+    monkeypatch.setattr(modal_backend, "serve_gpu", lambda base, choice=None: ["A10G"])
     with pytest.raises(ToolError, match="plan"):
         ops._serving_start(ctx, "Qwen/Q")
     assert not deployed
@@ -169,7 +169,7 @@ def test_starting_a_model_server_needs_a_plan_step_and_holds_its_first_start(tmp
     assert deployed == ["Qwen/Q"] and out["budget_usd"] == 0.6
     assert _ledger(project).committed() == 0.6
 
-    def broken(base):
+    def broken(base, gpu=None):
         raise RuntimeError("modal deploy failed")
     monkeypatch.setattr(modal_backend, "serving_start", broken)
     with pytest.raises(RuntimeError):

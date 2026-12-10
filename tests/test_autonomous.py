@@ -140,7 +140,7 @@ def test_turning_the_mode_on_settles_a_waiting_plan_and_carries_on(live):
     c, s = _session(live, "a8", [["Here is the plan; approve it to start."], ["Starting step 1."], ["x"]] * 3)
     p, _ = _register(live, live.proj)
     set_plan(p, s["id"], "sft", [STEP])
-    _run(c, s["id"], "go")
+    _run(c, s["id"], "what happens next")
     assert not c.get(f"/api/session/{s['id']}/plan")["approved"]
     out = c.post(f"/api/session/{s['id']}/autonomous", {"on": True})
     assert out["settled"]["plan"] == 1 and out.get("resumed")
@@ -149,6 +149,8 @@ def test_turning_the_mode_on_settles_a_waiting_plan_and_carries_on(live):
     assert c.get(f"/api/session/{s['id']}")["metadata"]["autonomous"] is True
     off = c.post(f"/api/session/{s['id']}/autonomous", {"on": False})
     assert off["session"]["metadata"]["autonomous"] is False
+    # what autonomous mode approved and did not run goes back to the person
+    assert off["plan_reopened"] and not c.get(f"/api/session/{s['id']}/plan")["approved"]
 
 
 def test_subagents_follow_their_parents_mode(live):

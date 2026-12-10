@@ -99,7 +99,8 @@ def trace_tokens(tok, row: dict[str, Any], max_tokens: int,
     One example per window, with the loss on every assistant turn, when the chat template renders
     earlier turns the same way once later ones are added (Qwen3.5, Qwen3.8). Templates that rewrite
     history (Qwen3 drops old reasoning) get one example per assistant turn instead: the window up to it,
-    rendered as the model will see it, then that turn.
+    rendered as the model will see it, then that turn, unless the window is ChatML, where each turn is found
+    in one render of the whole window (``chatml_spans``).
     """
     msgs = row.get("messages") or [*row["prompt"], *row["completion"]]
     if not any(m.get("role") == "assistant" for m in msgs):
@@ -110,8 +111,9 @@ def trace_tokens(tok, row: dict[str, Any], max_tokens: int,
         text = tok.apply_chat_template(_unmasked(r["messages"]), tokenize=False, **kw)
         return len(tok(text, add_special_tokens=False)["input_ids"])
 
+    whole = {**row, "messages": msgs}
     out = []
-    for w in split_windows({**row, "messages": msgs}, max_tokens, count, skipped):
+    for w in [whole] if count(whole) <= max_tokens else split_windows(whole, max_tokens, count, skipped):
         out += _window_tokens(tok, w["messages"], kw, max_tokens)
     return out
 
@@ -145,13 +147,55 @@ def _window_tokens(tok, msgs: list[dict[str, Any]], kw: dict[str, Any], max_toke
             turns.append((before, through))
     if not turns:  # every assistant turn masked: nothing to learn from this window
         return []
-    out = [encode(full, [(len(b), len(t)) for b, t in turns])] if stable else \
-        [encode(t, [(len(b), len(t))]) for b, t in turns]
+    spans = None if stable else chatml_spans(full, msgs, trained)
+    if stable:
+        out = [encode(full, [(len(b), len(t)) for b, t in turns])]
+    elif spans is not None:  # one render, each turn found in it: no per-turn copies of the conversation
+        out = [encode(full, spans)]
+    else:
+        out = [encode(t, [(len(b), len(t))]) for b, t in turns]
     out = [ex for ex in out if any(x != -100 for x in ex["labels"][1:])]  # truncation can cut every answer
     if not out:
         raise ValueError(f"every assistant turn of this example starts after max_tokens ({max_tokens}); "
                          "raise max_tokens or shorten the conversation")
     return out
+
+
+def chatml_spans(full: str, msgs: list[dict[str, Any]],
+                 trained: list[bool] | None = None) -> list[tuple[int, int]] | None:
+    """The trained assistant turns' character spans in one ChatML render of the whole conversation, or None.
+
+    Qwen3.5's template renders the last assistant turn with an empty ``<think></think>`` block and earlier
+    turns without one, so no turn's own render is a prefix of the full one and ``trace_tokens`` fell back to
+    one example per turn, each repeating the conversation before it: on 255 coding sessions that was 19.6M
+    tokens to train 1.6M (5.96M rendered once). Here each ``<|im_start|>assistant`` block of the full render
+    is matched, in order, to its assistant message; the loss covers the block's text through ``<|im_end|>``,
+    so every turn is still trained once. ``trained`` (one flag per message) says which turns learn; without
+    it, a message's own ``train`` flag does. None (fall back) when the blocks and messages do not line up."""
+    head, end = "<|im_start|>assistant\n", "<|im_end|>"
+    if trained is None:
+        trained = [m.get("train", True) is not False for m in msgs]
+    assistants = [i for i, m in enumerate(msgs) if m.get("role") == "assistant"]
+    if full.count(head) != len(assistants):
+        return None
+    spans, pos = [], 0
+    for i in assistants:
+        a = full.find(head, pos)
+        b = full.find(end, a + len(head))
+        if a < 0 or b < 0:
+            return None
+        if trained[i]:
+            spans.append((a + len(head), b + len(end)))
+        pos = b + len(end)
+    return spans
+
+
+def too_long_note(skipped: list[dict[str, Any]], max_tokens: int) -> str:
+    """What was left out because a single turn did not fit any window: said out loud, never truncated."""
+    biggest = max(t["tokens"] for t in skipped)
+    return (f"left out {len(skipped)} turn(s) too long for any {max_tokens}-token window, each with its results "
+            f"(largest {biggest} tokens, in {len({t['trace'] for t in skipped})} session(s)); nothing was truncated. "
+            "Raise max_tokens to train them.")
 
 
 def windowed(tok, rows: list[dict[str, Any]], max_tokens: int, log: Callable[[str], None]) -> list[dict[str, Any]]:
@@ -161,8 +205,7 @@ def windowed(tok, rows: list[dict[str, Any]], max_tokens: int, log: Callable[[st
     log(f"{len(rows)} conversations -> {len(out)} training examples in windows of at most {max_tokens} tokens; "
         "nothing truncated")
     if skipped:
-        log(f"left out {len(skipped)} turn(s) too long for any {max_tokens}-token window, each with its results "
-            f"(largest {max(t['tokens'] for t in skipped)} tokens); raise max_tokens to train them")
+        log(too_long_note(skipped, max_tokens))
     return out
 
 

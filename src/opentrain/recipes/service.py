@@ -129,13 +129,15 @@ class RunService:
         return out
 
     def t_tasks_list(self, family: str | None = None) -> Any:
+        from opentrain.data.tier import mix, tier_of
+
         rows = []
         for t in Store(self.state):
             if family and t.family != family:
                 continue
             rows.append({"task_id": t.task_id, "family": t.family, "created_at": t.created_at,
-                         "instruction": t.instruction[:300], "test_command": t.test_command})
-        return {"tasks": rows, "heldout_count": len(HeldoutStore(self.state).ids())}
+                         "tier": tier_of(t), "instruction": t.instruction[:300], "test_command": t.test_command})
+        return {"tasks": rows, "heldout_count": len(HeldoutStore(self.state).ids()), "tiers": mix(self.state)}
 
     def t_tasks_mine(self, include_repairable: bool = False, say: Any = None, progress: Any = None) -> Any:
         """``say`` gets every line as it happens (the job's log); ``progress(fraction, detail)`` the job's bar.
@@ -232,7 +234,7 @@ class RunService:
         if ".modal.run" in url:
             from opentrain.recipes.backends.modal_backend import rate, serve_gpu
 
-            return rate(serve_gpu(self.tf.base_model))
+            return rate(serve_gpu(self.tf.base_model, self.tf.serve_gpus))
         if ".proxy.runpod.net" in url:
             from opentrain.recipes.backends.runpod_backend import hourly
 
@@ -517,15 +519,19 @@ class RunService:
 
         base, trainer = self.tf.base_model, self.tf.trainer
         try:
+            if trainer in ("modal", "runpod"):
+                from opentrain.recipes.backends.modal_backend import serve_gpu
+
+                gpu = serve_gpu(base, self.tf.serve_gpus)  # the Trainfile's `serve gpu`, else by model size
             if trainer == "modal":
                 from opentrain.recipes.backends import modal_backend
 
-                ep = modal_backend.endpoint(base)
+                ep = modal_backend.endpoint(base, gpu=gpu)
                 modal_backend.wait_ready(ep)
             elif trainer == "runpod":
                 from opentrain.recipes.backends import runpod_backend
 
-                ep = runpod_backend.endpoint(base)
+                ep = runpod_backend.endpoint(base, gpu=gpu)
             elif trainer == "tinker":  # Tinker serves the base too: no GPU to start, nothing on Modal
                 from opentrain.recipes.backends import tinker
 
@@ -555,6 +561,7 @@ class RunService:
             ev = Evaluator(self.state, self.tf.eval_cap)
             name = f"base:{self.tf.base_model}"
             try:
+                ev.check_tasks()  # before the model starts: the checks never call it
                 runner = self._base_runner()
                 with self._serving(runner, f"serving {name} for its held-out score"):
                     scores = ev.request(runner, name, self.run)
@@ -566,6 +573,7 @@ class RunService:
             raise ToolError(f"{version} is the live version; its scores are the baseline and are not re-requested here")
         ev = Evaluator(self.state, self.tf.eval_cap)
         try:
+            ev.check_tasks()  # before the model starts: the checks never call it
             runner = self._runner_for(reg.get(version))
             with self._serving(runner, f"serving {version} for its held-out score"):
                 baseline = ev.scores_for(f"base:{self.tf.base_model}")

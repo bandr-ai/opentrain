@@ -65,8 +65,66 @@ def test_steps_read_their_state_and_cost_from_the_job(tmp_path):
     again = plan.require(p, "ses_a", "eval")  # run again after approval: allowed, and shown in the plan
     added = next(s for s in plan.show(p, "ses_a")["steps"] if s["id"] == again)
     assert added["added"] and added["note"] == "run again after approval" and again != step
-    with pytest.raises(plan.PlanError, match="revise the plan|Revise the plan"):
-        plan.require(p, "ses_a", "rewrite")  # a kind nobody planned: the approval does not cover it
+    with pytest.raises(plan.PlanError, match=r"has no step of this kind \(rewrite"):  # a kind nobody planned needs a new plan
+        plan.require(p, "ses_a", "rewrite")
+
+
+def _ran(p, sid, step, state, ended=100.0):
+    job = p.store.create("job", {"session_id": sid, "kind": "eval", "state": state, "time": {"ended": ended}})
+    plan.link(p, sid, step, job["id"])
+    return job
+
+
+def test_a_finished_plan_does_not_cover_what_the_person_asks_for_next(tmp_path):
+    p = _project(tmp_path)
+    plan.set_plan(p, "ses_a", "base-score", [STEPS[0]])
+    plan.approve(p, "ses_a")
+    _ran(p, "ses_a", plan.require(p, "ses_a", "eval"), "failed")
+    assert plan.require(p, "ses_a", "eval")  # a retry in the same turn, before the person writes: fine
+    _ran(p, "ses_a", plan.require(p, "ses_a", "eval"), "succeeded", ended=200.0)
+    p.store.create("message", {"session_id": "ses_a", "role": "synthetic", "time": {"created": 300.0}})
+    assert plan.require(p, "ses_a", "eval")  # a job notice is not the person asking for more
+    p2 = _project(tmp_path / "b")
+    plan.set_plan(p2, "ses_a", "base-score", [STEPS[0]])
+    plan.approve(p2, "ses_a")
+    _ran(p2, "ses_a", plan.require(p2, "ses_a", "eval"), "succeeded", ended=200.0)
+    p2.store.create("message", {"session_id": "ses_a", "role": "user", "time": {"created": 300.0}})
+    with pytest.raises(plan.PlanError, match="plan is finished"):
+        plan.require(p2, "ses_a", "eval")
+    fresh = plan.set_plan(p2, "ses_a", "sft", [STEPS[2], STEPS[0]])  # the new request's plan: nothing carried over
+    assert not fresh["approved"] and all(not s.get("job_id") for s in fresh["steps"])
+    assert len(fresh["approvals"]) == 1  # the first plan's approval stays in the history
+
+
+def test_a_cancelled_run_does_not_stay_on_its_step_when_the_plan_changes(tmp_path):
+    p = _project(tmp_path)
+    plan.set_plan(p, "ses_a", "base-score", [STEPS[0]])
+    plan.approve(p, "ses_a")
+    _ran(p, "ses_a", plan.require(p, "ses_a", "eval"), "cancelled")
+    shown = plan.set_plan(p, "ses_a", "base-score", [{**STEPS[0], "note": "on Modal"}])
+    assert shown["steps"][0].get("job_id") is None and shown["steps"][0]["state"] == "planned"
+
+
+def test_go_typed_in_the_chat_approves_a_waiting_plan_and_nothing_else_does(tmp_path):
+    p = _project(tmp_path)
+    assert not plan.approve_in_words(p, "ses_a", "go")  # no plan yet
+    plan.set_plan(p, "ses_a", "own-model", STEPS)
+    for text in ("go? what will it cost", "how long will it take", "no tinker", "go but use an H100"):
+        assert not plan.approve_in_words(p, "ses_a", text)
+    assert plan.approve_in_words(p, "ses_a", "Go ahead!")
+    assert plan.show(p, "ses_a")["approved_by"] == "person (in words)"
+
+
+def test_turning_autonomous_off_hands_unrun_steps_back(tmp_path):
+    p = _project(tmp_path)
+    plan.set_plan(p, "ses_a", "own-model", STEPS)
+    plan.approve(p, "ses_a", by="autonomous")
+    _ran(p, "ses_a", plan.require(p, "ses_a", "eval"), "running")
+    assert plan.reopen_if_autonomous(p, "ses_a")
+    shown = plan.show(p, "ses_a")
+    assert not shown["approved"] and shown["steps"][0]["state"] == "running"  # what runs keeps running
+    plan.approve(p, "ses_a")
+    assert not plan.reopen_if_autonomous(p, "ses_a")  # the person's own approval stays
 
 
 def test_changing_the_plan_needs_a_new_approval(tmp_path):

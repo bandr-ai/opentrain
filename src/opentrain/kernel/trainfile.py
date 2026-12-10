@@ -29,7 +29,7 @@ RUNTIMES = {"claude -p": "claude", "claude": "claude", "codex exec": "codex", "c
 PERIODS = {"run": None, "day": 1, "week": 7, "month": 30}
 
 KEYS = ("goal", "budget", "promote", "runtime", "trainer", "framework", "base model", "data", "watch", "serve",
-        "heldout", "eval cap", "provider")
+        "serve gpu", "train gpu", "heldout", "eval cap", "provider")
 NAMES = {"sealed": "heldout", "scores per run": "eval cap"}
 """Plain names a person writes, for settings whose internal names are older: both are accepted."""
 SHOWN = {v: k for k, v in NAMES.items()}
@@ -47,10 +47,12 @@ EXPLAIN = {
     "runtime": "What runs the coding agent during attempts: claude, codex or direct.",
     "provider": "For the direct runtime: an OpenAI-compatible URL or a named provider.",
     "serve": "Where a trained version answers.",
+    "serve gpu": "The GPU that serves the model for scoring and use (Modal, RunPod): one name or a fallback list, e.g. L40S or H100. Left out: picked by model size.",
+    "train gpu": "The GPU that trains (Modal, RunPod): one name or a fallback list, e.g. H100. On Modal an H100 named here is that GPU exactly, never upgraded to an H200. Left out: picked by model size and method.",
     "watch": "Start a run by itself when this happens.",
 }
 ORDER = ("goal", "budget", "base model", "trainer", "heldout", "eval cap", "promote", "data", "runtime",
-         "provider", "serve", "watch")
+         "provider", "serve", "serve gpu", "train gpu", "watch")
 
 HEAD = """\
 # What OpenTrain may do for you in this project. Change it here or in Settings in the app.
@@ -137,6 +139,11 @@ class Trainfile:
     eval_cap: int = 8
     watch: Watch | None = None
     serve: str | None = None
+    serve_gpu: str | None = None
+    """The GPU(s) that serve the model, in order of preference (``L40S or H100``); None: picked by model size.
+    ``serve_gpus`` gives the list."""
+    train_gpu: str | None = None
+    """The GPU(s) that train, in order of preference (``H100``); None: picked by model size and method."""
     provider: str | None = None
     """For the direct runtime: an OpenAI-compatible base URL or a named provider."""
     path: str | None = None
@@ -146,6 +153,16 @@ class Trainfile:
     def uploads_need_approval(self) -> bool:
         low = self.data.lower().strip()
         return low not in {"may leave", "may leave this machine"}
+
+    @property
+    def serve_gpus(self) -> list[str] | None:
+        """``serve gpu`` as Modal's GPU names in order of preference; None when it is left out."""
+        return gpu_list(self.serve_gpu) if self.serve_gpu else None
+
+    @property
+    def train_gpus(self) -> list[str] | None:
+        """``train gpu`` as Modal's GPU names in order of preference; None when it is left out."""
+        return gpu_list(self.train_gpu) if self.train_gpu else None
 
     @property
     def allow_regressions(self) -> bool:
@@ -163,6 +180,28 @@ def _budget(text: str) -> Budget:
             period = days
             break
     return Budget(float(m.group(1)), period, text.strip())
+
+
+def gpu_list(text: str) -> list[str]:
+    """``L40S or H100`` / ``H100, A100-80GB`` / ``l40s`` -> Modal's GPU names, checked against the ones
+    OpenTrain can price (``modal_backend.RATES``)."""
+    from opentrain.recipes.backends.modal_backend import RATES
+
+    known = {k.upper(): k for k in RATES}
+    out: list[str] = []
+    for part in re.split(r"\s*(?:,|/|\bor\b|\bthen\b)\s*", text.strip(), flags=re.I):
+        part = part.strip()
+        if not part:
+            continue
+        name = known.get(part.upper().removeprefix("NVIDIA").strip().replace(" ", "-"))
+        if name is None:
+            raise TrainfileError(f"serve gpu: {part!r} is not a GPU OpenTrain knows. Known: {', '.join(RATES)} "
+                                 "(one name, or a fallback list like 'L40S or H100')")
+        if name not in out:
+            out.append(name)
+    if not out:
+        raise TrainfileError("serve gpu needs a GPU name, like L40S, or a fallback list like 'L40S or H100'")
+    return out
 
 
 def _watch(text: str) -> Watch:
@@ -228,6 +267,12 @@ def parse(text: str, path: str | None = None) -> Trainfile:
                       ("serve", "serve"), ("provider", "provider")):
         if key in raw:
             kw[attr] = raw[key]
+    if raw.get("serve gpu"):
+        gpu_list(raw["serve gpu"])
+        kw["serve_gpu"] = raw["serve gpu"].strip()
+    if raw.get("train gpu"):
+        gpu_list(raw["train gpu"])
+        kw["train_gpu"] = raw["train gpu"].strip()
     if "heldout" in raw:
         m = re.match(r"(\d+(?:\.\d+)?)\s*%?", raw["heldout"])
         if not m:

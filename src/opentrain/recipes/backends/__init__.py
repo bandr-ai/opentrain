@@ -98,7 +98,10 @@ def check(trainer: str, spec: TrainSpec) -> None:
         if int(s.get("max_new_tokens") or 0) >= limit:
             raise ValueError(f"max_new_tokens {s['max_new_tokens']} leaves no room for a prompt in the sampler's "
                              f"{limit}-token context (max_tokens); raise max_tokens or lower max_new_tokens")
-    if trainer not in ("tinker", "fake") and spec.method == "sft" and Path(spec.data).is_file():
+    # OpenTrain's own loop on a GPU (modal, runpod: gpu_train.trace_tokens) honours train: false and windows
+    # long sessions, as Tinker does; other loops would train masked turns or truncate
+    own_gpu = trainer in ("modal", "runpod") and cap.framework == "own"
+    if trainer not in ("tinker", "fake") and not own_gpu and spec.method == "sft" and Path(spec.data).is_file():
         for line in Path(spec.data).read_text().splitlines():
             if not line.strip():
                 continue
@@ -110,11 +113,8 @@ def check(trainer: str, spec: TrainSpec) -> None:
                                 for c in everywhere() if c.traces})
                 raise ValueError(f"{cap.framework} on {trainer} cannot train coding agents: its SFT drops tool calls "
                                  f"and keeps one answer per example. Agent traces train on: {', '.join(there)}")
-            # OpenTrain's own loop on a GPU (modal, runpod) windows long sessions and honours masks
-            # (``gpu_train.trace_tokens``), as Tinker does; other loops would train masked turns or truncate
-            whole = trainer in ("modal", "runpod") and cap.framework == "own"
-            if not whole and ((row.get("meta") or {}).get("kind") == "session" or any(
-                    not m.get("train", True) for m in row.get("messages", []))):
+            if (row.get("meta") or {}).get("kind") == "session" or any(
+                    not m.get("train", True) for m in row.get("messages", [])):
                 raise ValueError(f"{cap.framework} on {trainer} cannot train whole sessions: it would train the turns "
                                  "marked train: false and cut sessions longer than max_tokens. Train them on modal "
                                  "or runpod (OpenTrain's own loop) or tinker")

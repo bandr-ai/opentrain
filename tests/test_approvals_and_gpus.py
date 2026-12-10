@@ -237,7 +237,7 @@ def test_adapters_from_two_writers_are_both_kept(monkeypatch):
     monkeypatch.setattr(mb, "_live_url", lambda base: "unknown")
     monkeypatch.setattr("opentrain.kernel.progress.note_server", lambda line: None)
     deployed: list[dict] = []
-    monkeypatch.setattr(mb, "deploy", lambda base, adapters=None: deployed.append(dict(adapters)) or "https://u")
+    monkeypatch.setattr(mb, "deploy", lambda base, adapters=None, gpu=None: deployed.append(dict(adapters)) or "https://u")
     mb.endpoint("Qwen/Q", "a1")
     mb.used_by("Qwen/Q", "/p/one")
     mb.endpoint("Qwen/Q", "a2")  # reads what the other wrote, under the lock, before deploying

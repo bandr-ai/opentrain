@@ -73,15 +73,15 @@ def test_requests_without_code_changes_or_with_tools_the_model_lacks_are_left_ou
     t = trace(
         Step("user", "what does this repo do?"),
         Step("agent", "", [tu("read", "Read", "x", path="/repo/README.md")]),
-        Step("user", "now look it up online and patch it"),
-        Step("agent", "", [tu("web", "WebSearch", "results", query="x")]),
+        Step("user", "now have a helper agent patch it"),
+        Step("agent", "", [tu("task", "Agent", "done", prompt="x")]),  # a subagent whose log is missing
         Step("agent", "", [tu("edit", "Edit", "ok", path="/repo/a.py", old="a", new="b")]),
     )
     good, skipped = examples(t)
     assert good == []
     reasons = {s["reason"] for s in skipped}
     assert "changed no code" in reasons
-    assert any("WebSearch" in r for r in reasons)
+    assert any("Agent" in r for r in reasons)
 
 
 def test_files_outside_the_repo_cannot_be_learned_from():

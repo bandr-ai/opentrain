@@ -96,7 +96,7 @@ def complete(target: str, messages: list[dict[str, str]], *, state: Path | None 
         return _openai(ep, target, messages, max_tokens, timeout, t0, thinking=thinking)
     if provider in HOSTS:
         return _hosted(provider, target.split("/", 1)[1], messages, max_tokens, timeout, t0, thinking, ready_timeout,
-                       probe)
+                       probe, state=state)
     return _provider(target, messages, max_tokens, t0)
 
 
@@ -116,7 +116,7 @@ def _hosted_endpoint(target: str, state: Path | None) -> tuple[Any, str, tuple[s
         if state is None:
             return None
         from opentrain.evals.registry import Registry, RegistryError
-        from opentrain.serve.serving import ServingError, endpoint_for
+        from opentrain.serve.serving import ServingError, endpoint_for, project_gpu
 
         try:
             v = Registry(state).get(m.group(1))
@@ -131,14 +131,17 @@ def _hosted_endpoint(target: str, state: Path | None) -> tuple[Any, str, tuple[s
         if host is None or v.checkpoint.startswith("fireworks-sampler://"):
             return None
         try:
-            return endpoint_for(v), v.version, (host, v.base_model)
+            # the GPU the rows will ask for (``_version``), so the probe never deploys a server they then move
+            return endpoint_for(v, project_gpu(state, v.base_model)), v.version, (host, v.base_model)
         except ServingError as exc:
             raise CompletionError(str(exc)) from None
     host, _, base = (target or "").partition("/")
     if host not in HOSTS or not base:
         return None
     try:
-        return _host(host).endpoint(base), target, (host, base)
+        from opentrain.serve.serving import project_gpu
+
+        return _host(host).endpoint(base, gpu=project_gpu(state, base)), target, (host, base)
     except RuntimeError as exc:
         raise CompletionError(str(exc)) from None
 
@@ -239,7 +242,7 @@ def with_prompt(prompt: str | None, messages: list[dict[str, str]]) -> list[dict
 def _version(state: Path, version: str, messages, max_tokens, timeout, t0, thinking: bool | None = None,
              probe: bool = True) -> Completion:
     from opentrain.evals.registry import Registry, RegistryError
-    from opentrain.serve.serving import ServingError, endpoint_for
+    from opentrain.serve.serving import ServingError, endpoint_for, project_gpu
 
     try:
         v = Registry(state).get(version)
@@ -248,7 +251,7 @@ def _version(state: Path, version: str, messages, max_tokens, timeout, t0, think
     if v.checkpoint.startswith("fireworks-sampler://"):
         return _fireworks(v, messages, max_tokens, timeout, t0)
     try:
-        ep = endpoint_for(v)
+        ep = endpoint_for(v, project_gpu(state, v.base_model))
     except ServingError as exc:
         raise CompletionError(str(exc)) from None
     host = next((h for h in HOSTS if v.backend == h or v.checkpoint.startswith(f"{h}://")), None)
@@ -285,10 +288,13 @@ def _host(name: str):
 
 
 def _hosted(host: str, base: str, messages, max_tokens, timeout, t0, thinking: bool | None = None,
-            ready_timeout: float | None = None, probe: bool = True) -> Completion:
-    """``modal/<id>`` or ``runpod/<id>``: an open model served on your own GPU account (started on first use)."""
+            ready_timeout: float | None = None, probe: bool = True, state: Path | None = None) -> Completion:
+    """``modal/<id>`` or ``runpod/<id>``: an open model served on your own GPU account (started on first use),
+    on the GPU the project's Trainfile names (``serve gpu``)."""
+    from opentrain.serve.serving import project_gpu
+
     try:
-        ep = _host(host).endpoint(base)
+        ep = _host(host).endpoint(base, gpu=project_gpu(state, base))
     except RuntimeError as exc:
         raise CompletionError(str(exc)) from None
     return _openai(ep, f"{host}/{base}", messages, max_tokens, timeout, t0, host=(host, base), thinking=thinking,

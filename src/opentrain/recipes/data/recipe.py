@@ -26,7 +26,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Any
 
-DEFAULT_FILTERS = ["dedup", "decontaminate", "drop_tool_loops", "max_turns:80", "edits_only"]
+DEFAULT_FILTERS = ["dedup", "decontaminate", "drop_tool_loops", "max_turns:80", "in_repo", "edits_only", "ended_well"]
 SOURCES = ("attempts", "traces", "public")
 DATASET_FILTERS = ["dedup", "near_dedup:0.9", "decontaminate", "format"]
 """A dataset's default recipe: exact and near duplicates out, nothing close to a held-out row, well-formed rows."""
@@ -357,6 +357,43 @@ def edits_only(rows: list[Row], arg: str | None, ctx: dict[str, Any]) -> tuple[l
     return keep, "changes no file"
 
 
+def in_repo(rows: list[Row], arg: str | None, ctx: dict[str, Any]) -> tuple[list[Row], str]:
+    """Coding inside a repository only. A trace that worked in no git repository (Mac housekeeping, ops on
+    a server, a chat in the home folder) goes. Inside a repo, a reply that reaches outside it is already
+    context only (``traces_sft.mask_outside``). Examples recorded before ``in_repo`` existed stay."""
+    return [(s, ex) for s, ex in rows if s != "traces" or (ex.get("meta") or {}).get("in_repo", True)], \
+        "not inside a git repository"
+
+
+def ended_well(rows: list[Row], arg: str | None, ctx: dict[str, Any]) -> tuple[list[Row], str]:
+    """Only work that ended well is learned from: it changed code, the person did not push back or stop it,
+    and the last tests after the last edit did not fail (``traces.signals.outcomes``). A request-level
+    example that did not goes. In a session such a request stays as context (the model reads it, never
+    learns to produce it), and a session with no request left to learn from goes. Examples recorded with no
+    outcome stay."""
+    keep: list[Row] = []
+    for s, ex in rows:
+        meta = ex.get("meta") or {}
+        if s != "traces":
+            keep.append((s, ex))
+            continue
+        spans = meta.get("requests") or []
+        if meta.get("kind") == "session" and spans:
+            msgs = ex.get("messages") or []
+            for r in spans:
+                o = r.get("outcome")
+                if o and not o.get("ended_well"):
+                    for m in msgs[r.get("start", 0):r.get("end", 0)]:
+                        if m.get("role") == "assistant":
+                            m["train"] = False
+            if any(m.get("role") == "assistant" and m.get("train", True) is not False for m in msgs):
+                keep.append((s, ex))
+        elif not meta.get("outcome") or meta["outcome"].get("ended_well"):
+            keep.append((s, ex))
+    return keep, "did not end well (pushed back, stopped, or tests failing)"
+
+
+
 # ---------------------------------------------------------------- filters for a dataset's rows
 
 
@@ -454,8 +491,9 @@ def rejection(rows: list[Row], arg: str | None, ctx: dict[str, Any]) -> tuple[li
 
 FILTERS: dict[str, Callable[..., tuple[list[Row], str]]] = {
     "dedup": dedup, "near_dedup": near_dedup, "decontaminate": decontaminate, "drop_tool_loops": drop_tool_loops,
-    "max_turns": max_turns, "max_chars": max_chars, "edits_only": edits_only, "format": fmt, "min_chars": min_chars,
-    "grader": grader, "teacher": teacher, "rejection": rejection,
+    "max_turns": max_turns, "max_chars": max_chars, "in_repo": in_repo, "edits_only": edits_only,
+    "ended_well": ended_well, "format": fmt, "min_chars": min_chars, "grader": grader, "teacher": teacher,
+    "rejection": rejection,
 }
 
 

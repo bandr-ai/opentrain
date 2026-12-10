@@ -334,30 +334,53 @@ def cmd_serve(a: argparse.Namespace) -> int:
 
 HACK_TRAINFILE = """\
 # Hack Hour: your own coding model in an hour, trained on your sessions, scored on your own tasks.
-# Change anything here or in Settings.
+# Change anything here or in Settings. Where it trains and serves is a proposal: the plan says it with its
+# price before anything runs, and you can switch (trainer modal or runpod, serve gpu).
 goal         my own coding model (Hack Hour)
 budget       $30 a day
 base model   Qwen/Qwen3.5-4B
-trainer      tinker
+trainer      {trainer}
+serve gpu    L40S
 heldout      30%
 eval cap     4
 """
+
+GPU_PROVIDERS = ("modal", "runpod")
+"""Where Hack Hour can train and serve the 4B: a GPU account of the person's own."""
+
+
+def hack_provider() -> str | None:
+    """The GPU account already set up on this machine (Modal first, then RunPod), or None."""
+    from opentrain.kernel import credentials
+    from opentrain.recipes.backends.modal_backend import configured
+    from opentrain.recipes.backends.runpod_backend import api_key
+
+    try:
+        if configured()[0] or (credentials.get("modal") or {}).get("key"):
+            return "modal"
+        if api_key():
+            return "runpod"
+    except Exception:  # noqa: BLE001 - a check must never fail the command
+        pass
+    return None
+
+
+def hack_trainfile(provider: str | None = None) -> str:
+    """The Hack Hour Trainfile, proposing the GPU account set up here (Modal when there is none yet)."""
+    return HACK_TRAINFILE.format(trainer=provider or hack_provider() or "modal")
 
 
 def hack_checks(directory: Path) -> list[tuple[str, bool, str]]:
     """What Hack Hour needs on this machine: (thing, ready, how to fix)."""
     import shutil
 
-    from opentrain.kernel import credentials
-
-    tinker_ok = bool(os.environ.get("TINKER_API_KEY") or (credentials.get("tinker") or {}).get("key"))
     from opentrain.evals.harbor import docker_ready
 
     return [("Docker (runs every attempt in its own container)", docker_ready(),
              "install Docker Desktop and start it"),
             ("uv (runs Harbor and the trainer)", bool(shutil.which("uvx")), "curl -LsSf https://astral.sh/uv/install.sh | sh"),
-            ("Tinker key (serves and trains the model; no GPU to start or stop)", tinker_ok,
-             "add it in Settings, or export TINKER_API_KEY, then restart the server"),
+            ("a GPU account to train and serve the model (Modal or RunPod; billed to you)", hack_provider() is not None,
+             "connect one in Settings (`modal setup`, or a RunPod API key), then restart the server"),
             ("a git repo with tests in this folder or below", any(directory.glob("*/.git")) or (directory / ".git").exists(),
              "run this in the folder that holds your repos")]
 
@@ -370,8 +393,11 @@ def cmd_web(a: argparse.Namespace) -> int:
     if getattr(a, "hack", False):
         tf = directory / "Trainfile"
         if not tf.exists():
-            tf.write_text(HACK_TRAINFILE)
-            print(f"Hack Hour: wrote {tf} (Qwen3.5-4B on Tinker, $30 cap)")
+            text = hack_trainfile()
+            tf.write_text(text)
+            trainer = next(ln.split()[1] for ln in text.splitlines() if ln.startswith("trainer"))
+            print(f"Hack Hour: wrote {tf} (Qwen3.5-4B, $30 cap; proposed: train and serve on {trainer}, "
+                  "change it in the Trainfile or Settings)")
         else:
             print(f"Hack Hour: keeping your Trainfile at {tf}")
         for what, ready, fix in hack_checks(directory):

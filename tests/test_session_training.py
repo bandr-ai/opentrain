@@ -200,5 +200,99 @@ def test_unsupported_backend_refuses_session_before_launch(tmp_path):
     spec = TrainSpec(base_model='Qwen/Qwen3-8B', data=data)
     with pytest.raises(ValueError, match='cannot train whole sessions'):
         check('local', spec)
-    for backend in ('modal', 'runpod'):  # OpenTrain's own loop windows sessions and honours masks
+
+
+def test_modal_and_runpod_take_masked_sessions(tmp_path):
+    """OpenTrain's own GPU loop reads train: false and windows long sessions, so it is not sent to Tinker."""
+    from opentrain.kernel.plugs import TrainSpec
+    from opentrain.recipes.backends import check
+    from opentrain.recipes.backends.modal_backend import sft_row
+
+    row = {'meta': {'kind': 'session'}, 'messages': [
+        {'role': 'user', 'content': 'what is x?'}, {'role': 'assistant', 'content': 'a thing', 'train': False},
+        {'role': 'user', 'content': 'fix x'}, {'role': 'assistant', 'content': 'fixed'}]}
+    data = tmp_path / 'session.jsonl'
+    data.write_text(json.dumps(row) + '\n')
+    spec = TrainSpec(base_model='Qwen/Qwen3-8B', data=data)
+    for backend in ('modal', 'runpod'):
         check(backend, spec)
+    sent = sft_row(row)
+    assert [m.get('train', True) for m in sent['messages'] if m['role'] == 'assistant'] == [False, True]
+
+
+def test_an_mcp_call_is_cut_and_the_rest_of_the_request_trains(monkeypatch):
+    monkeypatch.setattr('opentrain.recipes.data.traces_sft.work_root', lambda _: '/repo')
+    trace = Trace('s', 'claude-code', '/log', '/repo', None, None, steps=[
+        Step('user', 'fix the flaky test'),
+        Step('agent', '', [ToolUse('m', 'mcp__t3-code__task_status', 'other', {}, 'still running')]),
+        Step('agent', '', [ToolUse('a', 'Bash', 'shell', {'command': 'pytest'}, '1 failed')]),
+        Step('agent', 'Fixed.', [ToolUse('b', 'Write', 'write', {'path': '/repo/x', 'content': 'fixed'}, 'ok')]),
+    ])
+    rows = session_examples(trace)
+    assert len(rows) == 1
+    text = json.dumps(rows[0]['messages'])
+    assert 'fix the flaky test' in text and 'still running' not in text and 'mcp__' not in text
+
+
+def test_a_request_that_reuses_an_mcp_result_is_still_left_out(monkeypatch):
+    monkeypatch.setattr('opentrain.recipes.data.traces_sft.work_root', lambda _: '/repo')
+    secret = 'endpoint url is https://example.internal/v2/serve'
+    trace = Trace('s', 'claude-code', '/log', '/repo', None, None, steps=[
+        Step('user', 'point the client at the server'),
+        Step('agent', '', [ToolUse('m', 'mcp__ops__lookup', 'other', {}, secret)]),
+        Step('agent', '', [ToolUse('b', 'Write', 'write', {'path': '/repo/cfg', 'content': secret}, 'ok')]),
+    ])
+    assert session_examples(trace) == []
+
+
+def test_a_subagents_work_is_inlined_as_the_models_own_steps(monkeypatch):
+    monkeypatch.setattr('opentrain.recipes.data.traces_sft.work_root', lambda _: '/repo')
+    trace = Trace('s', 'claude-code', '/log', '/repo', None, None, steps=[
+        Step('user', 'fix the parser'),
+        Step('agent', "I'll spawn an agent to explore.",
+             [ToolUse('t', 'Agent', 'task', {'prompt': 'find the bug', 'agent_id': 'x1'}, 'it is in p.py')]),
+        Step('agent', '', [ToolUse('r', 'Read', 'read', {'path': '/repo/p.py'}, 'def p(): ...')],
+             sidechain=True, agent_id='x1'),
+        Step('agent', 'The bug is in p.py.', sidechain=True, agent_id='x1'),
+        Step('agent', '', [ToolUse('e', 'Edit', 'edit', {'path': '/repo/p.py', 'old': 'a', 'new': 'b'}, 'ok')]),
+    ])
+    [row] = session_examples(trace)
+    text = json.dumps(row['messages'])
+    assert 'spawn an agent' not in text and 'find the bug' not in text
+    assert '"read"' in text and 'The bug is in p.py.' in text and '"edit"' in text
+    assert row['meta']['requests'][0]['subagents'] == 1
+
+
+def test_a_subagent_without_its_log_is_still_left_out(monkeypatch):
+    monkeypatch.setattr('opentrain.recipes.data.traces_sft.work_root', lambda _: '/repo')
+    trace = Trace('s', 'claude-code', '/log', '/repo', None, None, steps=[
+        Step('user', 'refactor it'),
+        Step('agent', '', [ToolUse('t', 'Agent', 'task', {'prompt': 'do it'}, 'done')]),
+        Step('agent', '', [ToolUse('a', 'Bash', 'shell', {'command': 'pytest'}, 'ok')]),
+    ])
+    assert session_examples(trace) == []
+
+
+def test_a_web_search_becomes_the_websearch_command_with_its_links(monkeypatch):
+    monkeypatch.setattr('opentrain.recipes.data.traces_sft.work_root', lambda _: '/repo')
+    result = ('Web search results for query: "vllm prefix cache"\n\nLinks: [{"title":"Prefix caching",'
+              '"url":"https://docs.vllm.ai/prefix"}]\n\nPrefix caching reuses the KV cache of a shared prompt.')
+    trace = Trace('s', 'claude-code', '/log', '/repo', None, None, steps=[
+        Step('user', 'turn on prefix caching'),
+        Step('agent', '', [ToolUse('w', 'WebSearch', 'web', {'query': 'vllm prefix cache'}, result)]),
+        Step('agent', '', [ToolUse('e', 'Edit', 'edit', {'path': '/repo/s.py', 'old': 'a', 'new': 'b'}, 'ok')]),
+    ])
+    [row] = session_examples(trace)
+    text = json.dumps(row['messages'])
+    assert "websearch 'vllm prefix cache'" in text
+    assert '1. Prefix caching' in text and 'https://docs.vllm.ai/prefix' in text and 'reuses the KV cache' in text
+
+
+def test_a_web_call_without_its_result_still_leaves_the_request_out(monkeypatch):
+    monkeypatch.setattr('opentrain.recipes.data.traces_sft.work_root', lambda _: '/repo')
+    trace = Trace('s', 'codex', '/log', '/repo', None, None, steps=[
+        Step('user', 'look it up'),
+        Step('agent', '', [ToolUse('w', 'web_search', 'web', {'query': 'x'}, None)]),
+        Step('agent', '', [ToolUse('e', 'Edit', 'edit', {'path': '/repo/s.py', 'old': 'a', 'new': 'b'}, 'ok')]),
+    ])
+    assert session_examples(trace) == []

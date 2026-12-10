@@ -16,7 +16,7 @@ def test_sizes_pick_gpus():
     assert mb.train_gpu("Qwen/Qwen3-4B-Instruct-2507")[0] == "L40S"
     assert mb.train_gpu("Qwen/Qwen3-14B")[0] == "H100"
     assert mb.device_gpu("NVIDIA A100-SXM4-80GB") == "A100-80GB" and mb.device_gpu("NVIDIA L40S") == "L40S"
-    assert mb.serve_gpu("Qwen/Qwen2.5-1.5B-Instruct")[0] == "L4"
+    assert mb.serve_gpu("Qwen/Qwen2.5-1.5B-Instruct")[0] == "L40S"
     with pytest.raises(mb.ModalError):
         mb.train_gpu("meta-llama/Llama-3.3-70B-Instruct")
 
@@ -48,7 +48,7 @@ def test_endpoint_deploys_once_and_again_for_a_new_adapter(tmp_path, monkeypatch
     monkeypatch.setenv("OPENTRAIN_AUTH_FILE", str(tmp_path / "auth.json"))
     monkeypatch.delenv(mb.KEY_ENV, raising=False)
     calls = []
-    monkeypatch.setattr(mb, "deploy", lambda base, adapters: calls.append(dict(adapters)) or "https://x--y.modal.run")
+    monkeypatch.setattr(mb, "deploy", lambda base, adapters, gpu=None: calls.append(dict(adapters)) or "https://x--y.modal.run")
     base = mb.endpoint("Qwen/Qwen2.5-0.5B-Instruct")
     assert base.model == "base" and base.base_url == "https://x--y.modal.run/v1" and base.api_key_env == mb.KEY_ENV
     mb.endpoint("Qwen/Qwen2.5-0.5B-Instruct")

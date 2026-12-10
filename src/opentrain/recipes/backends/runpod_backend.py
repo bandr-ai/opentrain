@@ -478,11 +478,13 @@ def _extra(base: str) -> dict | None:
     return request_extra(base) or None
 
 
-def endpoint(base: str, adapter: str | None = None, rank: int = 32) -> Endpoint:
-    """The pod serving ``base`` (and ``adapter``), creating it or adding the adapter when needed."""
+def endpoint(base: str, adapter: str | None = None, rank: int = 32, gpu: str | list[str] | None = None) -> Endpoint:
+    """The pod serving ``base`` (and ``adapter``), creating it or adding the adapter when needed. ``gpu``: the
+    GPU(s) the project wants it served on (Modal's names, ``modal_backend.serve_gpu``); a pod on another GPU
+    is replaced. None: no preference (a running pod stays; a new one is placed by model size)."""
     from opentrain.kernel.progress import note_server
 
-    ep = _endpoint(base, adapter, rank)
+    ep = _endpoint(base, adapter, rank, gpu)
     idle = int(os.environ.get("OPENTRAIN_RUNPOD_IDLE", "900"))
     note_server(f"the RunPod pod serving {base} stays up until {idle // 60} idle minutes pass, then deletes itself "
                 f"(${hourly(base):.2f}/h while up; OPENTRAIN_RUNPOD_IDLE sets the wait). `opentrain gpus --stop` "
@@ -490,13 +492,20 @@ def endpoint(base: str, adapter: str | None = None, rank: int = 32) -> Endpoint:
     return ep
 
 
-def _endpoint(base: str, adapter: str | None, rank: int) -> Endpoint:
+def _endpoint(base: str, adapter: str | None, rank: int, gpu: str | list[str] | None = None) -> Endpoint:
     from opentrain.recipes.backends.modal_backend import serve_gpu
 
+    gpus = serve_gpu(base, gpu)
     serving_key()
     with _lock:
         cur = _pods().get(base)
         health = _alive(cur) if cur else None
+        if health and gpu and cur.get("gpu") and cur["gpu"] not in gpus:
+            from opentrain.kernel.progress import say
+
+            say(f"moving the {base} server from {cur['gpu']} to {' or '.join(gpus)}: it restarts on a new pod")
+            delete_pod(cur["id"], log=say)
+            health = None
         want = dict((cur or {}).get("adapters") or {}) if health else {}
         if adapter:
             want[adapter] = rank
@@ -507,7 +516,7 @@ def _endpoint(base: str, adapter: str | None, rank: int) -> Endpoint:
             from opentrain.kernel.progress import cancelled, say
             from opentrain.serve.gpus import remember
 
-            cur = create_pod(f"opentrain-serve-{base.split('/')[-1]}", serve_gpu(base), log=say)
+            cur = create_pod(f"opentrain-serve-{base.split('/')[-1]}", gpus, log=say)
             remember("runpod", "serving", cur["id"], name=f"opentrain-serve-{base.split('/')[-1]}", base=base,
                      usd_per_hour=cur["hourly"])
             try:

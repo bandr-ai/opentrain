@@ -80,7 +80,7 @@ CATALOG: tuple[Model, ...] = (
                 "yourself needs a vLLM nightly, so OpenTrain trains and serves it on Tinker.",
           source="https://thinkingmachines.ai/model-card/inkling-2-mini/", tinker_id="thinkingmachines/Inkling-2-Mini"),
     Model("Qwen/Qwen3.5-4B", "Qwen3.5 4B", "small", 4, 4, "qwen3_coder", "qwen3",
-          trainers=("modal", "runpod", "tinker"), context=32768,
+          trainers=("modal", "runpod", "tinker"), context=65536,  # native 262144; 64K fits agent evals' long turns
           notes="Cheapest self-hosted student; trains on one L40S.",
           source="https://recipes.vllm.ai/Qwen/Qwen3.5-4B.md", tinker_id="Qwen/Qwen3.5-4B"),
     Model("Qwen/Qwen3.5-9B", "Qwen3.5 9B", "small", 9, 9, "qwen3_coder", "qwen3",
@@ -214,7 +214,8 @@ def serve_command(model_id: str, *, adapters: dict[str, tuple[str, int]] | None 
     ``{name: (path, rank)}`` under its name, ``--max-lora-rank`` rounded up to a size vLLM accepts. The API
     key is not part of it: each place adds ``--api-key`` from its own secret."""
     cmd = ["vllm", "serve", model_id, "--served-model-name", served_name, "--host", host, "--port", str(port),
-           "--max-model-len", str(max_len or serve_context(model_id)), "--generation-config", "vllm"]
+           "--max-model-len", str(max_len or serve_context(model_id)), "--generation-config", "vllm",
+           "--enable-prefix-caching"]  # asked by name: vLLM leaves it off for some hybrid models (Qwen3.5)
     if eager:  # skips CUDA graphs: starts faster, generates slower
         cmd.append("--enforce-eager")
     cmd += vllm_tool_args(model_id)

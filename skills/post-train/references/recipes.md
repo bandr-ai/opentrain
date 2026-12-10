@@ -10,7 +10,7 @@ sweep it". Sources are listed at the end and cited inline as [n].
 | --- | --- | --- |
 | Coding training job (`run train`) | SFT, LoRA rank 32, 2 epochs, lr 1e-4, batch 8, max 16,384 tokens per example | `TrainSpec` in src/opentrain/kernel/plugs.py |
 | Dataset recipes (`cook recipe`) | rank 16 (labels) or 32, lr 2e-4 (1e-4 for judged answers), halved above 10B; epochs 4 / 3 / 2 / 1 under 100 / 500 / 5,000 / above rows | src/opentrain/recipes/defaults.py, docs/RECIPES.md |
-| Training-set filters (`run build`) | dedup, decontaminate, drop_tool_loops, max_turns:80 | src/opentrain/recipes/data/recipe.py |
+| Training-set filters (`run build`) | dedup, decontaminate, drop_tool_loops, max_turns:80, in_repo, edits_only, ended_well | src/opentrain/recipes/data/recipe.py |
 | GPU per student on Modal | up to 8B: L40S; up to 16B: H100; up to 40B: H200 | `train_gpu` in src/opentrain/recipes/backends/modal_backend.py |
 
 `run train` takes `epochs`, `lora_rank` and `learning_rate`; the coding path trains SFT only. The data

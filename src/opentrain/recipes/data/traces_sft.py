@@ -4,9 +4,10 @@ The trained model works through the direct runtime's five tools (``bash``, ``rea
 ``write_file``, ``edit_file``, ``finish``), so a trace from Claude Code, Codex or any other agent is
 translated into them: a shell call stays a shell call, Read/Edit/Write map one to one, a search
 becomes the ``rg`` command that finds the same thing, and an apply_patch becomes the edits it makes.
-A step that cannot be expressed in those tools (a web search, a subagent, an MCP tool) cannot be
-learned from, so the request it belongs to is left out, with the reason, rather than trained with a
-hole in it.
+A subagent's work is inlined where it was started, as the model's own steps (``inline_subagents``).
+A step that cannot be expressed in those tools (a web search, an MCP tool whose result the rest of
+the request uses) cannot be learned from, so the request it belongs to is left out, with the reason,
+rather than trained with a hole in it.
 
 One example per request: the person's prompt, then the agent's work until the next prompt, ended
 with ``finish``. Paths become relative to the repository, outputs are clipped as the runtime clips
@@ -15,9 +16,11 @@ them, and timing is dropped, so the example is what the model will see when it i
 
 from __future__ import annotations
 
+import json
 import os
 import re
 import shlex
+from dataclasses import replace
 from typing import Any
 
 from opentrain.data.traces import Step, ToolUse, Trace
@@ -35,6 +38,97 @@ class Skip(ValueError):
 BOOKKEEPING = re.compile(r"^(ToolSearch|TodoWrite|TodoRead|TaskStop|TaskOutput|TaskList|TaskGet|TaskCreate|TaskUpdate|"
                          r"BashOutput|KillShell|KillBash|Monitor|ScheduleWakeup|update_plan|sleep|wait|"
                          r"mcp__.*(background_wait|task_status|thread_wait))$")
+
+
+SUPPORTED = ("shell", "read", "write", "edit", "patch", "search", "web")
+
+# A reply that reaches outside its repository (the home folder, temp folders, a sibling repo) or uses a
+# Mac-only command. The trained model runs in a container with one repo at its working directory, so such
+# replies stay as context (the rest of the session needs them) but are not trained: trained on, the model
+# learned to go looking for this machine's folders inside the container.
+OUTSIDE = re.compile(r"(?<![\w.])~(?:/|(?![\w.-]))|/Users/|/home/|/private/|/var/folders|/tmp/|/opt/homebrew|"
+                     r"\b(?:osascript|pbcopy|pbpaste|launchctl|screencapture|brew|mdfind)\b")
+_UP = re.compile(r"(?<![\w.-])(\.\.(?:/[^\s'\";|&)]*)?)")
+_CD_IN = re.compile(r"(?:^|&&|;|\|\|)\s*cd\s+(['\"]?)([^\s'\";|&]+)\1")
+
+
+def _escapes(command: str) -> bool:
+    """Whether a ``../`` path climbs out of the repository, read against the ``cd`` before it in the same
+    command (``cd web/src && grep .. -r`` stays inside; ``ls ../other-repo`` from the root does not)."""
+    here = "."
+    for part in re.split(r"(&&|;|\|\|)", command):
+        cd = _CD_IN.search(part)
+        if cd:
+            here = os.path.normpath(os.path.join(here, cd.group(2)))
+            if here == ".." or here.startswith("../"):
+                return True
+            continue
+        for m in _UP.finditer(part):
+            target = os.path.normpath(os.path.join(here, m.group(1)))
+            if target == ".." or target.startswith("../"):
+                return True
+    return False
+
+
+def reaches_outside(message: dict[str, Any]) -> bool:
+    """Whether an assistant message's tool calls reach outside the repository: a home, temp or other
+    absolute folder (``OUTSIDE``), a ``../`` that climbs out, or a Mac-only command. Its prose is not read:
+    mentioning a path in a summary does not send the model anywhere."""
+    for call in message.get("tool_calls") or []:
+        args = call.get("function", {}).get("arguments")
+        try:
+            args = json.loads(args) if isinstance(args, str) else (args or {})
+        except ValueError:
+            args = {"command": str(args)}
+        text = json.dumps(args)
+        if OUTSIDE.search(text):
+            return True
+        for key in ("command", "path"):
+            if isinstance(args.get(key), str) and _escapes(args[key]):
+                return True
+    return False
+
+
+def mask_outside(messages: list[dict[str, Any]]) -> None:
+    """Mark the assistant replies that reach outside the repository as context only (``train: false``)."""
+    for m in messages:
+        if m.get("role") == "assistant" and reaches_outside(m):
+            m["train"] = False
+
+
+def _cut(steps: list[Step]) -> set[int]:
+    """The calls (by ``id``) a request can leave out: an MCP tool or another ``other`` call the trained
+    model will not have, in a request that otherwise did its work with supported tools. Cutting the call
+    and its result keeps the rest of the request instead of losing all of it.
+
+    Not cut (the request is then skipped, as before): a subagent, whose edits would appear from nowhere;
+    a web search, whose results inform the work that follows even when no line of them is copied; a
+    request whose only work was such calls; and a call whose output the rest of the request reuses (a
+    distinctive line of it shows up in a later message or call), since the model would learn to know
+    what it never saw."""
+    cut: list[tuple[int, ToolUse]] = []
+    kept = False
+    for i, s in enumerate(steps):
+        for t in s.tools:
+            if BOOKKEEPING.match(t.name):
+                continue
+            if t.kind in SUPPORTED:
+                kept = True
+            elif t.kind == "other":
+                cut.append((i, t))
+            else:  # a subagent's edits would appear from nowhere; a web search informs what follows
+                return set()
+    if not cut or not kept:
+        return set()
+    for i, t in cut:
+        lines = {x.strip() for x in (t.output or "").splitlines() if len(x.strip()) >= 24}
+        if not lines:
+            continue
+        later = "\n".join([s.text for s in steps[i + 1:]] +
+                          [str(u.args) for s in steps[i:] for u in s.tools if u is not t])
+        if any(x in later for x in lines):
+            raise Skip(f"reuses the output of {t.name}, which the trained model will not have")
+    return {id(t) for _, t in cut}
 
 
 def work_root(trace: Trace) -> str | None:
@@ -222,9 +316,53 @@ def patch_calls(patch: str) -> list[tuple[str, dict[str, Any]]]:
     return calls
 
 
+_PERSISTED = re.compile(r"<persisted-output>\s*Output too large[^\n]*\n(?:\s*Preview[^\n]*\n)?(.*?)</persisted-output>",
+                        re.DOTALL)
+_LEFTOVERS = [
+    re.compile(r"<system-reminder>.*?</system-reminder>\n?", re.DOTALL),
+    re.compile(r"^Shell cwd was reset to .*\n?", re.MULTILINE),
+]
+
+
+def clean_output(text: str) -> str:
+    """A tool's output without what Claude Code added to it: its notes to the model (``<system-reminder>``,
+    "Shell cwd was reset to ..."), and a large output it saved to ``~/.claude/...`` (``<persisted-output>``)
+    cut back to the preview the agent saw, the way the trained model's own box cuts long output."""
+    text = _PERSISTED.sub(lambda m: m.group(1).rstrip() + "\n... [output cut]", text)
+    for p in _LEFTOVERS:
+        text = p.sub("", text)
+    return text.strip("\n") if text.strip() else text.strip()
+
+
+_CRASH = re.compile(r"Traceback \(most recent call last\)|command not found|SyntaxError:|Segmentation fault")
+_BACKGROUND = re.compile(r"^Command running in background with ID", re.MULTILINE)
+
+
+def failed_action(t: ToolUse) -> bool:
+    """A call that did not do what it was for: an edit, write or read that errored, a call the harness
+    refused (``<tool_use_error>``), a command that crashed or was not found, or one Claude Code ran in the
+    background (the trained model's box has no background). A test run that fails is not one: running the
+    tests to see them fail is part of the work."""
+    from opentrain.data.traces.signals import _TEST
+
+    out = t.output or ""
+    if "<tool_use_error>" in out or _BACKGROUND.search(out):
+        return True
+    if t.kind in ("edit", "write", "patch", "read"):
+        return bool(t.is_error)
+    if t.kind == "shell":
+        cmd = t.args.get("command")
+        cmd = " ".join(map(str, cmd)) if isinstance(cmd, list) else str(cmd or "")
+        code = t.exit_code if t.exit_code is not None else (1 if t.is_error else 0)
+        if code in (126, 127):
+            return True
+        return code != 0 and not _TEST.search(cmd) and bool(_CRASH.search(out))
+    return False
+
+
 def translate(t: ToolUse, cwd: str | None) -> list[tuple[str, dict[str, Any], str]]:
     """(tool, arguments, result) for the runtime, for one tool use of any agent."""
-    out = _home(clip(t.output or ""))
+    out = _home(clip(clean_output(t.output or "")))
     if t.kind == "shell":
         cmd = t.args.get("command")
         cmd = " ".join(map(str, cmd)) if isinstance(cmd, list) else cmd
@@ -254,21 +392,82 @@ def translate(t: ToolUse, cwd: str | None) -> list[tuple[str, dict[str, Any], st
     if t.kind == "search":
         return [("bash", {"command": relative_command(_search_command(t), cwd)},
                  f"exit code {0 if not t.is_error else 1}\n{out}")]
+    if t.kind == "web":
+        return [web_call(t)]
     raise Skip(f"uses {t.name} ({t.kind}), which the trained model will not have")
 
 
+_LINKS = re.compile(r"Links:\s*(\[.*?\])\s*(?:\n|$)", re.DOTALL)
+
+
+def web_call(t: ToolUse) -> tuple[str, dict[str, Any], str]:
+    """A web search or page fetch as the ``websearch`` / ``webfetch`` command the student's box provides (pi has
+    no web tool; its author's convention is a script called through bash). A search's result is printed the
+    way the command prints it: one numbered title and link per line, then any summary the agent saw. A call
+    whose result the log never recorded (Codex often does not) cannot be replayed."""
+    out = (t.output or "").strip()
+    if not out:
+        raise Skip(f"a web call ({t.name}) whose result was not recorded")
+    q, url = t.args.get("query"), t.args.get("url")
+    if isinstance(q, str) and q.strip():
+        lines: list[str] = []
+        rest = out
+        m = _LINKS.search(out)
+        if m:
+            try:
+                links = json.loads(m.group(1))
+            except json.JSONDecodeError:
+                links = []
+            lines = [f"{i}. {x.get('title', '').strip()}\n   {x.get('url', '')}" for i, x in enumerate(links, 1)
+                     if isinstance(x, dict) and x.get("url")]
+            rest = out[m.end():].strip()
+        rest = re.sub(r"^Web search results for query:.*\n?", "", rest).strip()
+        body = "\n".join(lines) + ("\n\n" + rest if rest else "")
+        return ("bash", {"command": f"websearch {shlex.quote(q.strip())}"}, f"exit code 0\n{clip(body or out)}")
+    if isinstance(url, str) and url.strip():
+        return ("bash", {"command": f"webfetch {shlex.quote(url.strip())}"}, f"exit code 0\n{clip(out)}")
+    raise Skip(f"a web call ({t.name}) with neither a query nor a url")
+
+
 def requests(trace: Trace) -> list[tuple[str, list[Step]]]:
-    """Each prompt the person typed, with the agent's main-loop steps until the next one."""
+    """Each prompt the person typed, with the agent's main-loop steps until the next one, and each
+    subagent's steps inlined where the main loop started it (``inline_subagents``)."""
     out: list[tuple[str, list[Step]]] = []
     from opentrain.data.traces.signals import INTERRUPTED
 
+    subs: dict[str, list[Step]] = {}
+    for s in trace.steps:
+        if s.source == "agent" and s.sidechain and s.agent_id:
+            subs.setdefault(s.agent_id, []).append(s)
     for s in trace.steps:
         if s.source == "user" and s.text.strip():
             if INTERRUPTED.search(s.text.strip()):
                 continue  # "[Request interrupted by user]" ends a request; it is not one
             out.append((s.text.strip(), []))
         elif s.source == "agent" and not s.sidechain and out:
-            out[-1][1].append(s)
+            out[-1][1].extend(inline_subagents(s, subs))
+    return out
+
+
+def inline_subagents(step: Step, subs: dict[str, list[Step]]) -> list[Step]:
+    """A main-loop step with its subagent calls replaced by the subagents' own steps, as if the main
+    agent had done that work itself: the trained model has no subagents, but it has the same tools.
+
+    Each subagent's steps go in one after another, in the order the calls were made (parallel ones are
+    serialized); its last message, the report the main agent read, becomes the model's own text. The
+    step's text is dropped when the step did nothing but start subagents ("I'll spawn two agents..."
+    describes a tool the model does not have). A call whose subagent log is missing stays, so the
+    request is still skipped for it."""
+    calls = [t for t in step.tools if t.kind == "task" and t.args.get("agent_id") in subs]
+    if not calls:
+        return [step]
+    rest = [t for t in step.tools if t not in calls]
+    only_spawned = not [t for t in rest if not BOOKKEEPING.match(t.name)]
+    out: list[Step] = []
+    if rest or (step.text.strip() and not only_spawned):
+        out.append(replace(step, tools=rest, text="" if only_spawned else step.text))
+    for t in calls:
+        out.extend(replace(s, sidechain=False) for s in subs[str(t.args["agent_id"])])
     return out
 
 
@@ -295,15 +494,18 @@ def example(prompt: str, steps: list[Step], cwd: str | None, scaffold: str | Non
     msgs: list[dict[str, Any]] = [{"role": "system", "content": sc.system()}, sc.user(_home(prompt))]
     n = 0
     last_text = ""
+    cut = _cut(steps)
     for s in steps:
         if not s.tools:
             if s.text.strip():
                 last_text = s.text.strip()
             continue
         calls, results = [], []
+        failed = False
         for t in s.tools:
-            if BOOKKEEPING.match(t.name):
+            if BOOKKEEPING.match(t.name) or id(t) in cut:
                 continue
+            failed = failed or failed_action(t)
             for name, args, result in translate(t, cwd):
                 kind, cargs, out, code = _canonical(name, args, result)
                 tool, targs = sc.call(kind, cargs)
@@ -315,12 +517,14 @@ def example(prompt: str, steps: list[Step], cwd: str | None, scaffold: str | Non
             if s.text.strip():
                 last_text = s.text.strip()
             continue
-        msgs.append({"role": "assistant", "content": _home(s.text.strip()), "tool_calls": calls})
+        msgs.append({"role": "assistant", "content": _home(s.text.strip()), "tool_calls": calls,
+                     **({"train": False} if failed else {})})
         msgs.extend(results)
     if n == 0:
         raise Skip("a reply with no tool use (a question or a chat)")
     summary = _home((last_text.splitlines() or ["done"])[0][:200])
     msgs.append(sc.finish(summary if sc.name != "pi" else _home(last_text[:2000]) or "Done.", n + 1))
+    mask_outside(msgs)
     return {"messages": msgs, "tools": sc.tools, "scaffold": sc.name, "invented_ending": not bool(last_text)}
 
 
@@ -398,15 +602,17 @@ def examples(trace: Trace, *, edits_only: bool = True, scaffold: str | None = No
     from opentrain.data.traces import changes_files
     from opentrain.data.traces.signals import outcomes
 
-    root = work_root(trace) or trace.cwd
+    in_repo = work_root(trace)
+    root = in_repo or trace.cwd
     ends = outcomes(trace)
     reqs = requests(trace)
     info = request_info(trace)
     for i, (prompt, steps) in enumerate(reqs):
         where = {"trace": trace.trace_id, "agent": trace.agent, "request": str(i)}
         at = info[i] if i < len(info) else {}
-        common = {"cwd": root or "", "at": trace.started_at.isoformat() if trace.started_at else "",
-                  "request_at": at.get("at") or "", "next_prompt": at.get("next") or ""}
+        common = {"cwd": root or "", "in_repo": bool(in_repo), "at": trace.started_at.isoformat() if trace.started_at else "",
+                  "request_at": at.get("at") or "", "next_prompt": at.get("next") or "",
+                  "subagents": len({s.agent_id for s in steps if s.agent_id})}
         if edits_only and not any(changes_files(t) for s in steps for t in s.tools):
             skipped.append({**where, "reason": "changed no code"})
         else:
@@ -461,11 +667,14 @@ def session_examples(trace: Trace, scaffold: str | None = None) -> list[Example]
     with missing actions. Request offsets are exclusive and include the user's message.
     """
     from opentrain.data.traces import changes_files
+    from opentrain.data.traces.signals import outcomes
     from opentrain.recipes.scaffolds import get
 
     sc = get(scaffold) if scaffold else get()
-    root = work_root(trace) or trace.cwd
+    in_repo = work_root(trace)
+    root = in_repo or trace.cwd
     info = request_info(trace)
+    ends = outcomes(trace)
     rows: list[Example] = []
     messages: list[dict[str, Any]] = []
     spans: list[dict[str, Any]] = []
@@ -476,7 +685,8 @@ def session_examples(trace: Trace, scaffold: str | None = None) -> list[Example]
             rows.append({"messages": [{"role": "system", "content": sc.system()}, *messages],
                          "tools": sc.tools, "scaffold": sc.name,
                          "meta": {"kind": "session", "trace": trace.trace_id, "agent": trace.agent,
-                                  "repo": root or "", "edits": any(r["edits"] for r in spans),
+                                  "repo": root or "", "in_repo": bool(in_repo),
+                                  "edits": any(r["edits"] for r in spans),
                                   "requests": spans}})
         messages, spans = [], []
 
@@ -488,6 +698,7 @@ def session_examples(trace: Trace, scaffold: str | None = None) -> list[Example]
         part = [sc.user(_home(prompt))]
         pending: list[str] = []
         try:
+            cut = _cut(steps)
             for step in steps:
                 text = step.text.strip()
                 # Cursor may log a vendor's reasoning summary as an ordinary message.
@@ -496,9 +707,11 @@ def session_examples(trace: Trace, scaffold: str | None = None) -> list[Example]
                 if text:
                     pending.append(_home(text))
                 calls, results = [], []
+                failed = False
                 for tool in step.tools:
-                    if BOOKKEEPING.match(tool.name):
+                    if BOOKKEEPING.match(tool.name) or id(tool) in cut:
                         continue
+                    failed = failed or failed_action(tool)
                     for name, args, result in translate(tool, root):
                         kind, cargs, output, code = _canonical(name, args, result)
                         name, args = sc.call(kind, cargs)
@@ -508,7 +721,8 @@ def session_examples(trace: Trace, scaffold: str | None = None) -> list[Example]
                         results.append({"role": "tool", "tool_call_id": cid,
                                         "content": sc.result(kind, args, output, code)})
                 if calls:
-                    part.append({"role": "assistant", "content": "\n\n".join(pending), "tool_calls": calls})
+                    part.append({"role": "assistant", "content": "\n\n".join(pending), "tool_calls": calls,
+                                 **({"train": False} if failed else {})})
                     part.extend(results)
                     pending = []
             if pending:
@@ -516,17 +730,20 @@ def session_examples(trace: Trace, scaffold: str | None = None) -> list[Example]
         except Skip:
             flush()
             continue
-        tools = [t for step in steps for t in step.tools if not BOOKKEEPING.match(t.name)]
+        tools = [t for step in steps for t in step.tools if not BOOKKEEPING.match(t.name) and id(t) not in cut]
         empty = bool(tools) and all(not (t.output or "").strip() or (t.output or "").strip() == "(no output)"
                                     for t in tools)
         if empty:
             for m in part:
                 if m["role"] == "assistant":
                     m["train"] = False
+        mask_outside(part)
         start = len(messages) + 1
         messages.extend(part)
         spans.append({"request": i, "key": f"{trace.trace_id}:{i}", "start": start,
                       "end": len(messages) + 1, "at": info[i].get("at", "") if i < len(info) else "",
-                      "edits": any(changes_files(t) for t in tools), "tag": request_tag(prompt, steps)})
+                      "edits": any(changes_files(t) for t in tools), "tag": request_tag(prompt, steps),
+                      "subagents": len({s.agent_id for s in steps if s.agent_id}),
+                      "outcome": ends[i] if i < len(ends) else {}})
     flush()
     return rows

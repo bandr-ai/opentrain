@@ -84,7 +84,9 @@ def test_materialize_adds_the_snapshot_and_makes_the_task_self_contained(tmp_pat
     with tarfile.open(out / "environment" / "repo.tar") as tar:
         assert "m.py" in tar.getnames()
     assert "ADD repo.tar" in (out / "environment" / "Dockerfile").read_text()
-    assert "if ( pytest -q ); then" in (out / "tests" / "test.sh").read_text()
+    test_sh = (out / "tests" / "test.sh").read_text()
+    assert "if ( _ot_cap 870 bash -c 'pytest -q' ); then" in test_sh  # capped under the 900 s verifier
+    assert "timeout -k 10" in test_sh
     assert not (out / "controls.json").exists()
 
 
@@ -304,3 +306,15 @@ def test_an_endpoint_refusal_is_never_a_model_failure(tmp_path):
     assert "maximum context length" in by["refused"].error
     assert by["solved"].passed and by["solved"].error is None
     assert by["failed"].graded and not by["failed"].passed and by["failed"].error is None
+
+
+def test_a_task_script_that_caps_its_own_tests_is_not_capped_again():
+    """Tasks written since Dec 10 run ``limit bash -c '<cmd>'`` themselves. Wrapping the command again put a
+    shell function inside that quoted string, so the reference answer itself scored 0 on every task."""
+    cmd = ".venv/bin/python -m pytest -q tests/test_a.py"
+    text = ("#!/usr/bin/env bash\nset -u\n"
+            "limit() { if command -v timeout >/dev/null 2>&1; then timeout -k 10 840 \"$@\"; else \"$@\"; fi; }\n"
+            f"if limit bash -c '{cmd}'; then echo 1 > r; else echo 0 > r; fi\n")
+    out = harbor._container_test_sh(text, {"test_command": cmd, "repo": "/Users/me/repo"})
+    assert "_ot_cap" not in out
+    assert f"limit bash -c '{cmd}'" in out

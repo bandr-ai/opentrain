@@ -19,6 +19,7 @@ the command is retargeted at the changed test files before the session is given 
 
 from __future__ import annotations
 
+import dataclasses
 import hashlib
 import json
 import os
@@ -325,6 +326,17 @@ def narrow_command(command: str, test_files: tuple[str, ...]) -> str | None:
     return f"cd {shlex.quote(sub)} && {out}" if sub else out
 
 
+MAX_DESELECT = 10
+
+
+def deselect_command(command: str, failed: tuple[str, ...]) -> str | None:
+    """``command`` with the given pytest tests left out, or None when it is not a single pytest run or too
+    many tests fail (more than ``MAX_DESELECT``: then the suite, not a few tests, is broken here)."""
+    if not failed or len(failed) > MAX_DESELECT or " && (" in command or "pytest" not in command:
+        return None
+    return command + "".join(f" --deselect {shlex.quote(t)}" for t in failed)
+
+
 def _bases(v: YieldVerdict) -> list[str]:
     root = v.repo.root or ""
     bases = [root, os.path.realpath(root)]
@@ -407,8 +419,15 @@ HERE="$(cd "$(dirname "$0")" && pwd)"
 cd "${{APP_DIR:-/app}}"
 if [ -d "$HERE/files" ]; then cp -R "$HERE/files/." .; fi
 {removes}mkdir -p /logs/verifier
-if ( {_in_container(task)} ); then echo 1 > /logs/verifier/reward.txt; else echo 0 > /logs/verifier/reward.txt; fi
+# A hard stop inside the box: Harbor's verifier cap can leave a hung test running (Dec 9: 74 min on 900 s).
+limit() {{ if command -v timeout >/dev/null 2>&1; then timeout -k 10 {_test_limit(task)} "$@"; else "$@"; fi; }}
+if limit bash -c {shlex.quote(_in_container(task))}; then echo 1 > /logs/verifier/reward.txt; else echo 0 > /logs/verifier/reward.txt; fi
 """
+
+
+def _test_limit(task: Task) -> int:
+    """Seconds the tests may run in the box: under the verifier's own cap, so the score is written first."""
+    return max(60, int(task.timeout) - 60)
 
 
 _SOLVE_SH = """\
@@ -435,6 +454,16 @@ def write_task(task: Task, out_dir: Path, solution: str) -> Path:
                start_patch=task.start_patch)
     (folder / "task.toml").write_text(task_toml(task))
     (folder / "instruction.md").write_text(task.instruction)
+    # The grader puts the tests back as they stand at the base commit, so an attempt that edits a test
+    # (instead of the code) gains nothing; tasks from real work do the same with the reference's tests.
+    for rel in _git(task.repo, "ls-tree", "-r", "--name-only", task.base_commit).splitlines():
+        if not TEST_FILE.search(rel):
+            continue
+        blob = subprocess.run(["git", "-C", task.repo, "show", f"{task.base_commit}:{rel}"], capture_output=True)
+        if blob.returncode == 0:
+            dest = folder / "tests" / "files" / rel
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            dest.write_bytes(blob.stdout)
     (folder / "tests" / "test.sh").write_text(_test_sh(task, []))
     (folder / "solution" / "solution.patch").write_text(solution)
     (folder / "solution" / "solve.sh").write_text(_SOLVE_SH)
@@ -456,6 +485,70 @@ def answer_size(repo: str, base: str, ref: str, test_files: tuple[str, ...]) -> 
         files += 1
         lines += sum(int(x) for x in parts[:2] if x.isdigit())
     return {"lines": lines, "files": files}
+
+
+_CODE_COMMENT = re.compile(r"^\s*(#|//|/\*|\*|\*/|<!--)")
+_IMPORT_EXPORT = re.compile(r"^\s*(from\s+\S+\s+import\b|import\b|export\s+(\*|\{|default\s+\{)|__all__\b"
+                            r"|[\"'][\w.]+[\"'],?\s*$"
+                            r"|(?!(?:return|pass|break|continue|raise|yield|else|try|finally|await|None|True|False)\b)"
+                            r"[\w.]+(\s+as\s+\w+)?,\s*$|[)\]}],?;?\s*$)")
+
+
+def exposes_only(patch: str) -> str | None:
+    """Why the answer is not real work, or None: its code changes (docs, locks and comments left out) only
+    add ``export`` to existing definitions or change import/export lists. Such a task tests whether the agent
+    guessed a name to expose, not whether it can change behaviour."""
+    from opentrain.data.certify import DOC_FILE, LOCK_FILE
+
+    added: list[str] = []
+    removed: list[str] = []
+    path = ""
+    for line in patch.splitlines():
+        if line.startswith("+++ "):
+            path = line[6:] if line.startswith("+++ b/") else ""
+            continue
+        if line.startswith("--- ") or not path or DOC_FILE.search(path) or LOCK_FILE.search(path):
+            continue
+        if line[:1] in "+-" and line[1:].strip() and not _CODE_COMMENT.match(line[1:]):
+            (added if line[0] == "+" else removed).append(line[1:].strip())
+    if not added and not removed:
+        return "the answer changes only comments and docs"
+    strip = lambda ln: re.sub(r"^export\s+(default\s+)?", "", ln)  # noqa: E731
+    left = Counter(strip(a) for a in added)
+    left.subtract(Counter(strip(r) for r in removed))
+    rest = [ln for ln, k in left.items() for _ in range(abs(k)) if k]
+    exported = sum(1 for a in added if a.startswith("export ") and strip(a) in removed)
+    if not rest and not exported:
+        return None  # lines moved, not exposed: an order change can be the fix
+    statement = any(re.match(r"(from\s+\S+\s+import\b|import\b|export\b|__all__\b)", ln) for ln in rest)
+    if (exported or statement) and all(_IMPORT_EXPORT.match(ln) for ln in rest):
+        return "the answer only adds exports, imports or comments to existing code"
+    return None
+
+
+DATA_LINES = 50
+"""An added text data file longer than this, read by the tests, was made outside the repo (a dump, a lab
+export, a generated table): the agent cannot produce it."""
+
+
+def outside_data(repo: str, base: str, ref: str, test_files: tuple[str, ...]) -> str | None:
+    """Why the answer needs files the agent cannot make, or None: it adds a binary file, or a long data file
+    the tests name."""
+    stat = _git(repo, "diff", "--numstat", "--no-renames", "--diff-filter=A", base, ref).splitlines()
+    tests_text = "\n".join(_git(repo, "show", f"{ref}:{t}") for t in test_files)
+    for row in stat:
+        parts = row.split("\t")
+        if len(parts) != 3 or parts[2] in test_files or TEST_FILE.search(parts[2]):
+            continue
+        added, _, path = parts
+        if added == "-":
+            return f"it adds the binary file {path}"
+        name = Path(path).name
+        is_data = Path(path).suffix.lower() in {".json", ".jsonl", ".csv", ".tsv", ".txt", ".parquet", ".xml",
+                                                ".yaml", ".yml", ".npy", ""} and not name.startswith(".")
+        if is_data and added.isdigit() and int(added) > DATA_LINES and (name in tests_text or path in tests_text):
+            return f"it adds {path} ({added} lines of data) that the tests read"
+    return None
 
 
 def mine(verdict: YieldVerdict, out_dir: Path, test_command: str | None = None, *,
@@ -480,11 +573,13 @@ def mine(verdict: YieldVerdict, out_dir: Path, test_command: str | None = None, 
         command, source = test_command, "judge"
     else:
         command, source = (test_command, "narrowed") if test_command else _command(verdict, test_files, state)
-    from opentrain.recipes.data.interfaces import required_interfaces
+    from opentrain.data.instruction_check import strip_answer
+    from opentrain.recipes.data.interfaces import test_contract
 
+    asked = strip_answer(_instruction(s)[0], rs.root, rs.base_commit, rs.reference_commit, test_files)
     task = Task(
         task_id=task_id(verdict),
-        instruction=_instruction(s)[0] + required_interfaces(rs.root, rs.base_commit, rs.reference_commit, test_files),
+        instruction=asked + test_contract(rs.root, rs.base_commit, rs.reference_commit, test_files, asked),
         repo=rs.root,
         base_commit=rs.base_commit,
         reference_commit=rs.reference_commit,
@@ -494,9 +589,24 @@ def mine(verdict: YieldVerdict, out_dir: Path, test_command: str | None = None, 
         source_session=s.session_id,
         created_at=s.started_at.isoformat(),
     )
+    from opentrain.data.instruction_check import check
+    from opentrain.data.tier import features, tier
+
+    text, problems = check(task.instruction, rs.root, rs.base_commit, rs.reference_commit, test_files)
+    if problems:
+        raise MineError("instruction", "; ".join(problems))
+    task = dataclasses.replace(task, instruction=text)
     patch = reference_patch(task)
     if not patch.strip():
         raise MineError("patch empty", "the reference changes only test files")
+    trivial = exposes_only(patch)
+    if trivial:
+        raise MineError("answer changes no behaviour", trivial)
+    outside = outside_data(rs.root, rs.base_commit, rs.reference_commit, test_files)
+    if outside:
+        raise MineError("answer needs data from outside the repo", outside)
+    shape = features(rs.root, rs.base_commit, rs.reference_commit, test_files)
+    task = dataclasses.replace(task, meta={"tier": tier(shape), "features": shape})
     size = answer_size(rs.root, rs.base_commit, rs.reference_commit, test_files)
     from opentrain.data.history import MAX_FILES, MAX_LINES
 
@@ -532,7 +642,7 @@ def mine(verdict: YieldVerdict, out_dir: Path, test_command: str | None = None, 
     meta = {"test_command_source": source, "instruction_source": "commit message" if s.agent == "git" else _instruction(s)[1],
             "session_path": s.path, "agent": s.agent, "verifier": "judge" if source == "judge" else "tests",
             **({"checks": list(checks)} if checks else {}),
-            "yield": "verified" if verdict.verified else f"repairable ({verdict.skip})"}
+            "yield": "verified" if verdict.verified else f"repairable ({verdict.skip})", **task.meta}
     (folder / "meta.json").write_text(json.dumps(meta, indent=2))
     return folder
 
@@ -614,9 +724,28 @@ def mine_one(v: YieldVerdict, state: Path, timeout: float = 900, *, judged: bool
                 (folder / "meta.json").write_text(json.dumps(meta, indent=2))
                 controls, runs = run_controls(read_task(folder), _patch(folder), timeout)
                 command = narrowed
+        deselected: tuple[str, ...] = ()
+        ref = runs.get("reference")
+        if not controls.reference and ref is not None and ref.kind == "tests" and ref.failed and not judged:
+            # Tests already failing with the person's own change (a macOS permission, a missing extra, a test
+            # broken at that commit) say nothing about the task. Grade on the rest, as SWE-bench and FrogNano do
+            # (fail-to-pass and pass-to-pass tests only); the controls still decide whether the rest can tell
+            # the answer from doing nothing.
+            deselect = deselect_command(command, ref.failed)
+            if deselect:
+                folder = mine(v, Path(tmp), test_command=deselect, state=state)
+                meta = json.loads((folder / "meta.json").read_text())
+                meta["deselected"] = deselected = ref.failed
+                if narrowed_from:
+                    meta["narrowed_from"] = narrowed_from
+                (folder / "meta.json").write_text(json.dumps(meta, indent=2))
+                controls, runs = run_controls(read_task(folder), _patch(folder), timeout)
+                command = deselect
         row: dict[str, Any] = {"task_id": tid, "controls": controls.detail, "seconds": controls.seconds}
         if narrowed_from:
             row["narrowed_from"] = narrowed_from
+        if deselected:
+            row["deselected"] = list(deselected)
         try:
             Store(state).add(folder, controls)
         except TaskRejected:
