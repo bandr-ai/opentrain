@@ -52,3 +52,38 @@ def test_removing_a_setting_takes_its_sentence_with_it(tmp_path):
     trainfile.set_values(tmp_path, {"data": ""})
     text = (tmp_path / "Trainfile").read_text()
     assert text.startswith("# mine") and "Whether your data" not in text and "data" not in trainfile.parse(text).raw
+
+
+def test_a_rule_that_mentions_regressing_blocks_regressions():
+    from opentrain.kernel.trainfile import regressions_allowed
+
+    assert not regressions_allowed("beats current on held-out, no task regresses")
+    assert not regressions_allowed("never let a task regress")
+    assert regressions_allowed("beats current on held-out")
+    assert regressions_allowed("beats current, regressions allowed")
+
+
+def test_a_trainfile_in_home_does_not_govern_projects_under_it(tmp_path, monkeypatch):
+    from opentrain.kernel import trainfile
+
+    monkeypatch.setattr(trainfile.Path, "home", classmethod(lambda cls: tmp_path))
+    (tmp_path / "Trainfile").write_text("budget  $1 a week\n")
+    proj = tmp_path / "work" / "proj"
+    proj.mkdir(parents=True)
+    assert trainfile.find(proj) is None
+    assert trainfile.ignored(proj) == tmp_path / "Trainfile"
+    (tmp_path / "work" / ".git").mkdir()  # inside a repo: its root's Trainfile governs
+    (tmp_path / "work" / "Trainfile").write_text("budget  $2 a week\n")
+    assert trainfile.find(proj) == tmp_path / "work" / "Trainfile"
+
+
+def test_allowed_models_must_include_the_starting_one():
+    import pytest
+
+    from opentrain.kernel.trainfile import TrainfileError, parse
+
+    tf = parse("base model  Qwen/Qwen3-8B\nmodels  Qwen/Qwen3-8B, Qwen/Qwen3-32B\n")
+    assert tf.allows("Qwen/Qwen3-32B") and not tf.allows("meta-llama/Llama-3.1-8B-Instruct")
+    assert parse("models  any\n").allows("anything/at-all")
+    with pytest.raises(TrainfileError, match="not one of the allowed"):
+        parse("base model  Qwen/Qwen3-8B\nmodels  Qwen/Qwen3-32B\n")

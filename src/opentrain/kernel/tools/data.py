@@ -38,7 +38,7 @@ def _err(fn):
 def _tf(ctx: ToolContext):
     from opentrain.kernel import trainfile
 
-    return trainfile.for_project(ctx.project.directory)
+    return trainfile.for_chat(ctx.project, getattr(ctx, "session_id", None))
 
 
 def _engine_model(ctx: ToolContext) -> str:
@@ -479,6 +479,9 @@ def prompt_model(tf: Any) -> str | None:
 
 def recipe_for(ctx: ToolContext, name: str, method: str | None = None,
                settings: dict[str, Any] | None = None) -> dict[str, Any]:
+    from opentrain.kernel.tools.train import need_model
+
+    need_model(ctx)
     from opentrain.data.datasets import reference_of
     from opentrain.recipes.defaults import recipe, task_kind
 
@@ -595,6 +598,9 @@ def dataset_recipe(ctx: ToolContext, name: str, method: str | None = None, epoch
 
 def recipe_cost(ctx: ToolContext, name: str, r: dict[str, Any]) -> dict[str, Any]:
     """What training with this recipe would cost on the Trainfile's trainer (nothing is uploaded)."""
+    from opentrain.kernel.tools.train import need_model
+
+    need_model(ctx)
     import tempfile
 
     from opentrain.kernel.plugs import TrainSpec
@@ -637,6 +643,9 @@ def prompt_done(state: Path, dataset: str) -> bool:
 
 async def prompt_optimize(ctx: ToolContext, name: str, settings: dict[str, Any]) -> ToolResult:
     """The ``prompt`` method: GEPA on training rows, the result registered as a prompt version."""
+    from opentrain.kernel.tools.train import need_model
+
+    need_model(ctx)
     import time
 
     from opentrain.evals.registry import Registry

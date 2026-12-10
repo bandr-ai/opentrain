@@ -6,6 +6,19 @@ says so here.
 
 ## [Unreleased]
 
+### Each chat picks what it post-trains; Settings holds only the rules
+- The base model and trainer belong to the chat, not the project. `trainer_set` (`cook trainer`) records them on
+  the chat and never rewrites the Trainfile; recipe, cost, sampling, training and prompt optimisation refuse
+  until the chat has picked. The agent's context no longer calls the base model a rule it cannot change.
+- A new `models` line limits which base models a chat may pick (`any` by default).
+- A Trainfile is looked for up to the project's git root only, never in the home folder: `~/Trainfile` no
+  longer governs every project under it. Settings says so and offers to copy it in. "Edit as text" writes the
+  same file the form reads.
+- A promote rule that mentions regressing blocks regressions unless it says they are allowed ("never let a task
+  regress" used to allow them).
+- Settings > This project: budget (amount, period, spent so far), data (ask first / allowed), sealed share
+  (with counts) and scoring limit, as real controls. Shorter text across Settings.
+
 ### The held-out seal holds
 - A command or python grader scoring held-out rows runs in a tighter sandbox (macOS `sandbox-exec`, Linux
   `bwrap`): no network and no writes outside a scratch folder of its own, so it cannot copy the prompts and

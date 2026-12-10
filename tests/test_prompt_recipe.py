@@ -50,6 +50,7 @@ def _wait(c, out):
 
 def test_gepa_makes_a_prompt_version_that_is_scored_gated_and_ledgered(live, fake):
     c = live.client(live.proj)
+    c.post("/api/outside/call", {"name": "trainer_set", "input": {"base_model": "Qwen/Qwen3-8B"}})  # each chat picks its model
     rows = "".join(json.dumps({"question": f"item {i}", "answer": f"yes-{i}"}) + "\n" for i in range(60))
     c.post("/api/dataset/yn/upload", {"filename": "yn.jsonl", "content": rows})
     c.patch("/api/dataset/yn", {"grader": {"type": "exact"}})
@@ -86,6 +87,7 @@ def test_a_hand_written_prompt_is_the_cheap_baseline_and_regret_is_measured(live
     from opentrain.recipes import ledger as recipe_ledger
 
     c = live.client(live.proj)
+    c.post("/api/outside/call", {"name": "trainer_set", "input": {"base_model": "Qwen/Qwen3-8B"}})  # each chat picks its model
     rows = "".join(json.dumps({"question": f"item {i}", "answer": f"yes-{i}"}) + "\n" for i in range(40))
     c.post("/api/dataset/hw/upload", {"filename": "hw.jsonl", "content": rows})
     c.patch("/api/dataset/hw", {"grader": {"type": "exact"}})
