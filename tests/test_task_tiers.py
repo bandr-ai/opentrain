@@ -120,7 +120,7 @@ def test_a_task_whose_session_or_lines_were_trained_on_is_seen(tmp_path):
     line = "return compute_the_weighted_total(items, weights=default_weights)"
     ref = _commit(repo, {"m.py": f"def f():\n    {line}\n"})
     task = SimpleNamespace(repo=str(repo), base_commit=base, reference_commit=ref, test_files=(),
-                           source_session="s1", meta={})
+                           source_session="s1", meta={}, start_patch="")
     assert seen(task, {"s1"}, "") is not None
     assert seen(task, set(), json.dumps({"path": "m.py", "new_string": f"    {line}\n"})) is not None
     assert seen(task, set(), "unrelated edits") is None

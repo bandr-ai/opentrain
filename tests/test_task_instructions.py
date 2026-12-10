@@ -302,6 +302,41 @@ def test_a_pr_and_a_commit_inside_it_never_both_enter_the_eval(tmp_path, repo):
     assert [d["task_id"] for d in r["duplicates"]] == ["commit-a"]
 
 
+def test_a_generated_bug_whose_fix_was_trained_on_never_enters_the_eval(tmp_path, repo):
+    """A generated bug's answer restores code that already exists, so a session may have written it."""
+    import json
+
+    from opentrain.data.eval_pick import pick
+    from opentrain.data.tasks import Controls, Store, Task, task_toml
+
+    clean = ("def weighted_total(items):\n    total = 0\n    for price, quantity in items:\n"
+             "        total += price * quantity\n    return total\n")
+    commit = _commit(repo, {"cart.py": clean}, "cart", 2)
+    patch = ("--- a/cart.py\n+++ b/cart.py\n@@ -4 +4 @@ def weighted_total(items):\n"
+             "-        total += price * quantity\n+        total += price + quantity\n")
+    state = tmp_path / "state"
+    folder = tmp_path / "build" / "widget-gen-1"
+    (folder / "environment").mkdir(parents=True)
+    t = Task(task_id="widget-gen-1", instruction="fix it", repo=str(repo), base_commit=commit, reference_commit=commit,
+             test_command="true", source_session="generated:swap-op", created_at=(T0 + timedelta(days=1)).isoformat(),
+             start_patch=patch, meta={"source": "generated", "tier": "easy", "file": "cart.py", "function": "weighted_total"})
+    (folder / "task.toml").write_text(task_toml(t))
+    (folder / "instruction.md").write_text("fix it")
+    (folder / "environment" / "start.patch").write_text(patch)
+    (folder / "meta.json").write_text(json.dumps(t.meta))
+    Store(state).add(folder, Controls(True, False))
+    (state / "data").mkdir(parents=True)
+    call = {"function": {"name": "write_file", "arguments": json.dumps({"path": "cart.py", "content": clean})}}
+    row = {"messages": [{"role": "user", "content": "add a cart total"}, {"role": "assistant", "tool_calls": [call]}],
+           "meta": {"session": "s1"}}
+    (state / "data" / "train.jsonl").write_text(json.dumps(row) + "\n")
+    r = pick(state, n=30, dry_run=True)
+    assert r["sealed"]["easy"] == []
+    assert [s["task_id"] for s in r["seen_in_training"]] == ["widget-gen-1"]
+    (state / "data" / "train.jsonl").write_text(json.dumps({**row, "messages": row["messages"][:1]}) + "\n")
+    assert pick(state, n=30, dry_run=True)["sealed"]["easy"] == ["widget-gen-1"]  # not trained on: it is sealed
+
+
 # --- a hung trial cannot hold the eval ---------------------------------------------------------------
 
 

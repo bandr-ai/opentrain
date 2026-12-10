@@ -13,7 +13,8 @@ rest, the eval takes up to ``n`` tasks at the tier mix (``tier.MIX``), newest fi
 
 Medium and hard are always real work (the person's commits). Easy is real work first, then generated bugs
 (``data/synth.py``: one edit to a function their tests cover, kept only when those tests catch it): real
-commits small enough to be easy are rare, and a generated bug's answer is never in a session. A tier still
+commits small enough to be easy are rare. A generated bug's answer restores code that already exists, so a
+session may have written it: its fix gets the same check as a mined answer. A tier still
 short is reported and filled from the other tiers of real work; judged tasks never enter the eval.
 """
 
@@ -57,11 +58,16 @@ def training_index(state: Path) -> tuple[set[str], str]:
 
 
 def _added_lines(task: Any) -> list[str]:
-    diff = subprocess.run(["git", "-C", task.repo, "diff", "--no-color", "-U0", task.base_commit,
-                           task.reference_commit, "--", ".", *[f":(exclude){f}" for f in task.test_files]],
-                          capture_output=True, text=True).stdout
+    """The distinctive lines the task's answer adds. A generated bug starts and ends at one commit: its answer
+    is the bug's patch reversed, so it adds the clean lines the bug removed."""
+    if task.start_patch:
+        diff, sign = task.start_patch, "-"
+    else:
+        diff, sign = subprocess.run(["git", "-C", task.repo, "diff", "--no-color", "-U0", task.base_commit,
+                                     task.reference_commit, "--", ".", *[f":(exclude){f}" for f in task.test_files]],
+                                    capture_output=True, text=True).stdout, "+"
     return [ln[1:].strip() for ln in diff.splitlines()
-            if ln.startswith("+") and not ln.startswith("+++") and len(ln[1:].strip()) >= MIN_LINE]
+            if ln.startswith(sign) and not ln.startswith(sign * 3) and len(ln[1:].strip()) >= MIN_LINE]
 
 
 def seen(task: Any, sessions: set[str], text: str) -> str | None:
@@ -95,12 +101,12 @@ def pick(state: Path, n: int = 30, dry_run: bool = False) -> dict[str, Any]:
     for t in train:
         if is_judged_task(t) or t.task_id in attempted:
             continue
-        if t.start_patch:
-            generated.append(t)
-            continue
         why = seen(t, sessions, text)
         if why:
             seen_rows.append({"task_id": t.task_id, "why": why})
+            continue
+        if t.start_patch:
+            generated.append(t)
             continue
         k = tier_of(t)
         if k:
