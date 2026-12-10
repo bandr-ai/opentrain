@@ -87,3 +87,11 @@ export function useResource<T>(path: string | null, opts: ResourceOptions = {}):
     mutate,
   };
 }
+
+/** What the app says wherever it shows a sealed item's content. */
+export const SEALED_NOTE = "Sealed: only you can see this. The agent and training never do.";
+
+/** Whether this browser may open sealed items: signed in by the link `opentrain web` opens. */
+export function usePerson(): boolean {
+  return useResource<{ person: boolean }>("/api/sealed").data?.person === true;
+}

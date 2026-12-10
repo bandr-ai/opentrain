@@ -7,7 +7,9 @@ or write:
 
 - any project's held-out tasks (``<state>/heldout``) and evaluator scratch space,
 - any project's event log (``<state>/opentrain.db``),
-- the user's stored OpenTrain credentials.
+- the user's stored OpenTrain credentials,
+- the key browser cookies are signed with: with it, a shell could sign itself in as the person and read
+  sealed items through the server.
 
 A project's state is ``~/.opentrain/projects/<name>-<hash>/`` (docs/STORAGE.md); folders from before
 that, ``<repo>/.opentrain/``, are covered too. macOS uses ``sandbox-exec`` (Seatbelt) with a regex
@@ -55,8 +57,15 @@ def _auth_file() -> str:
     return str(credentials.path().resolve())
 
 
+def _cookie_key_file() -> str:
+    from opentrain.server.service import cookie_key_path
+
+    return str(cookie_key_path().resolve())
+
+
 def seatbelt_profile() -> str:
     auth = _auth_file().replace("\\", "\\\\").replace('"', '\\"')
+    key = _cookie_key_file().replace("\\", "\\\\").replace('"', '\\"')
     state = r"/\.opentrain/(projects/[^/]+/)?"
     sealed = f'"{state}(heldout|evaluator)(/|$)"'
     db = f'"{state}opentrain\\.db(-wal|-shm)?$"'
@@ -69,7 +78,8 @@ def seatbelt_profile() -> str:
             f"(deny file-read* file-write* (regex #{sealed}))\n"
             f"(deny file-read* file-write* (regex #{db}))\n"
             f"{exact}"
-            f'(deny file-read* file-write* (literal "{auth}"))\n')
+            f'(deny file-read* file-write* (literal "{auth}"))\n'
+            f'(deny file-read* file-write* (literal "{key}"))\n')
 
 
 def _rx(path: str) -> str:
@@ -93,9 +103,9 @@ def wrap(argv: list[str]) -> list[str]:
                 p = Path(state) / name
                 if p.exists():
                     out += ["--ro-bind", "/dev/null", str(p)]
-        auth = Path(_auth_file())
-        if auth.exists():
-            out += ["--ro-bind", "/dev/null", str(auth)]
+        for secret in (Path(_auth_file()), Path(_cookie_key_file())):
+            if secret.exists():
+                out += ["--ro-bind", "/dev/null", str(secret)]
         return out + argv
     return argv
 
