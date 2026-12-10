@@ -419,8 +419,15 @@ HERE="$(cd "$(dirname "$0")" && pwd)"
 cd "${{APP_DIR:-/app}}"
 if [ -d "$HERE/files" ]; then cp -R "$HERE/files/." .; fi
 {removes}mkdir -p /logs/verifier
-if ( {_in_container(task)} ); then echo 1 > /logs/verifier/reward.txt; else echo 0 > /logs/verifier/reward.txt; fi
+# A hard stop inside the box: Harbor's verifier cap can leave a hung test running (Dec 9: 74 min on 900 s).
+limit() {{ if command -v timeout >/dev/null 2>&1; then timeout -k 10 {_test_limit(task)} "$@"; else "$@"; fi; }}
+if limit bash -c {shlex.quote(_in_container(task))}; then echo 1 > /logs/verifier/reward.txt; else echo 0 > /logs/verifier/reward.txt; fi
 """
+
+
+def _test_limit(task: Task) -> int:
+    """Seconds the tests may run in the box: under the verifier's own cap, so the score is written first."""
+    return max(60, int(task.timeout) - 60)
 
 
 _SOLVE_SH = """\

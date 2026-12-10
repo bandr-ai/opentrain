@@ -379,6 +379,61 @@ def stop_job_containers(job_dir: Path) -> list[str]:
     return [name for _, name in mine]
 
 
+OVERDUE_GRACE = 300.0
+"""Past its agent and verifier caps, how long a trial's container may live (starting the box, installing the
+agent) before OpenTrain removes it."""
+
+
+def _started(cids: list[str]) -> dict[str, float]:
+    """Container id -> seconds since it started (only running containers)."""
+    from datetime import UTC, datetime
+
+    try:
+        out = subprocess.run(["docker", "inspect", "-f", "{{.Id}} {{.State.Running}} {{.State.StartedAt}}", *cids],
+                             capture_output=True, text=True, timeout=10).stdout
+    except (OSError, subprocess.TimeoutExpired):
+        return {}
+    ages = {}
+    for line in out.splitlines():
+        parts = line.split()
+        if len(parts) != 3 or parts[1] != "true":
+            continue
+        stamp = re.sub(r"\.(\d{6})\d*", r".\1", parts[2]).replace("Z", "+00:00")
+        try:
+            ages[parts[0]] = (datetime.now(UTC) - datetime.fromisoformat(stamp)).total_seconds()
+        except ValueError:
+            continue
+    return ages
+
+
+def stop_overdue_containers(job_dir: Path, max_seconds: float) -> list[str]:
+    """Remove this job's task containers that have run longer than ``max_seconds``. Harbor's own agent and
+    verifier caps raise a timeout in Harbor but can leave the process in the container running (Dec 9: a
+    verifier ran 74 min and an agent 77 min against 900 s caps, holding the whole eval for over an hour).
+    Removing the container ends the trial; it is reported as an error, never as a pass."""
+    root = str(job_dir.resolve()) + os.sep
+    try:
+        listed = subprocess.run(["docker", "ps", "--no-trunc", "--format",
+                                 '{{.ID}}\t{{.Names}}\t{{.Label "com.docker.compose.project.working_dir"}}'],
+                                capture_output=True, text=True, timeout=10)
+    except (OSError, subprocess.TimeoutExpired):
+        return []
+    mine = {}
+    for line in listed.stdout.splitlines() if listed.returncode == 0 else []:
+        cid, name, wd = (line.split("\t") + ["", ""])[:3]
+        if wd and str(Path(wd).resolve()).startswith(root):
+            mine[cid] = name
+    if not mine:
+        return []
+    over = [cid for cid, age in _started(list(mine)).items() if age > max_seconds]
+    if over:
+        try:
+            subprocess.run(["docker", "rm", "-f", *over], capture_output=True, timeout=60)
+        except (OSError, subprocess.TimeoutExpired):
+            return []
+    return [mine[c] for c in over]
+
+
 def run(folders: list[Path], *, agent: str = "pi", env: str = "docker", work: Path,
         model: str | None = None, base_url: str | None = None, api_key_env: str | None = None,
         attempts: int = 1, concurrent: int = 4, timeout: float | None = None,
@@ -439,7 +494,8 @@ def run(folders: list[Path], *, agent: str = "pi", env: str = "docker", work: Pa
     limit = timeout if timeout is not None else job_timeout(len(folders) * attempts, concurrent, per_trial)
     try:
         code, log = _execute(_harbor(*args), work, limit, sealed=sealed, say=say, trials_dir=work / job / "trials",
-                             extra_secret=os.environ.get(api_key_env or "", ""))
+                             extra_secret=os.environ.get(api_key_env or "", ""),
+                             per_trial=per_trial + OVERDUE_GRACE if env == "docker" else None)
     except BaseException:
         from opentrain.kernel.progress import cancelled
 
@@ -507,7 +563,7 @@ def prove(folders: list[Path], *, env: str = "docker", work: Path, concurrent: i
 
 
 def _execute(command: list[str], work: Path, limit: float, *, sealed: bool = False, say=None, extra_secret: str = "",
-             trials_dir: Path | None = None) -> tuple[int, str]:
+             trials_dir: Path | None = None, per_trial: float | None = None) -> tuple[int, str]:
     """Drain both pipes continuously; use lifecycle hooks, never log keywords, for stages."""
     from opentrain.kernel.progress import check, event
     from opentrain.kernel.progress import say as report
@@ -534,6 +590,7 @@ def _execute(command: list[str], work: Path, limit: float, *, sealed: bool = Fal
     start, beat, closed = time.monotonic(), 0.0, 0
     watch = AgentWatch(trials_dir, sealed=sealed) if trials_dir is not None else None
     looked = 0.0
+    swept = time.monotonic()
     timed_out = False
     sensitive_values = [v for k, v in os.environ.items() if any(x in k.upper() for x in ("KEY", "TOKEN", "SECRET", "PASSWORD")) and len(v) > 5]
     if extra_secret:
@@ -547,6 +604,12 @@ def _execute(command: list[str], work: Path, limit: float, *, sealed: bool = Fal
             if time.monotonic() - beat > 5:
                 event({"event": "heartbeat"})
                 beat = time.monotonic()
+            if per_trial and trials_dir is not None and time.monotonic() - swept > 20:
+                swept = time.monotonic()
+                for name in stop_overdue_containers(trials_dir.parent, per_trial):
+                    note = f"harbor: stopped {name}: over its {int(per_trial)}s limit (agent + tests + setup)"
+                    report(note)
+                    tail.append(note)
             if watch is not None and time.monotonic() - looked > 1.5:
                 looked = time.monotonic()
                 for activity in watch.poll(sensitive_values):

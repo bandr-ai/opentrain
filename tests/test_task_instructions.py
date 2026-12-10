@@ -283,3 +283,51 @@ def test_a_pr_and_a_commit_inside_it_never_both_enter_the_eval(tmp_path, repo):
     sealed = [tid for ids in r["sealed"].values() for tid in ids]
     assert sorted(sealed) == ["other", "pr-7"]  # newest first: the PR, then the unrelated change
     assert [d["task_id"] for d in r["duplicates"]] == ["commit-a"]
+
+
+# --- a hung trial cannot hold the eval ---------------------------------------------------------------
+
+
+def test_the_verifier_stops_a_hung_test_itself(tmp_path):
+    import subprocess
+
+    from opentrain.data.mine import _test_sh
+    from opentrain.data.tasks import Task
+
+    t = Task(task_id="t", instruction="x", repo="/r", base_commit="a", reference_commit="b",
+             test_command="python3 -c 'import time; time.sleep(60)'", timeout=61.0)
+    script = _test_sh(t, [])
+    assert "timeout -k 10 60" in script
+    # run the verifier for real, with a 1 s limit and /logs moved into tmp_path
+    fast = script.replace("timeout -k 10 60", "timeout -k 1 1").replace("/logs/verifier", str(tmp_path / "v"))
+    (tmp_path / "app").mkdir()
+    (tmp_path / "test.sh").write_text(fast)
+    r = subprocess.run(["bash", str(tmp_path / "test.sh")], env={"APP_DIR": str(tmp_path / "app"), "PATH": "/usr/bin:/bin:/opt/homebrew/bin"},
+                       capture_output=True, text=True, timeout=30)
+    assert r.returncode == 0 and (tmp_path / "v" / "reward.txt").read_text().strip() == "0"
+
+
+def test_a_trial_container_past_its_limit_is_removed(tmp_path, monkeypatch):
+    import subprocess
+
+    from opentrain.evals import harbor
+
+    job = tmp_path / "ot-1"
+    job.mkdir()
+    removed = []
+
+    def fake(cmd, **kw):
+        if cmd[:2] == ["docker", "ps"]:
+            out = (f"aaa\tslow-trial\t{job}/tasks/t1/environment\n"
+                   f"bbb\tfast-trial\t{job}/tasks/t2/environment\n"
+                   f"ccc\tsomeone-else\t{tmp_path}/other/environment\n")
+        elif cmd[:2] == ["docker", "inspect"]:
+            out = "aaa true 2026-12-09T13:01:11.285139123Z\nbbb true 2099-01-01T00:00:00Z\n"
+        else:
+            removed.extend(cmd[3:])
+            out = ""
+        return subprocess.CompletedProcess(cmd, 0, out, "")
+
+    monkeypatch.setattr(harbor.subprocess, "run", fake)
+    assert harbor.stop_overdue_containers(job, 1800) == ["slow-trial"]
+    assert removed == ["aaa"]
