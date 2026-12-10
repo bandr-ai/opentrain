@@ -102,6 +102,62 @@ def test_dataset_recipe_cuts_rl_steps_to_the_budget_and_shows_why(live, monkeypa
     assert json.loads(r["output"])["extra"]["steps"] == 30  # steps the agent chose are not cut
 
 
+def test_rl_steps_are_fitted_with_the_callers_samples(tmp_path):
+    """Review of #115: steps were fitted to the default 8 samples, then samples=24 was merged in, so a run
+    "fitted" to $1 quoted $2.32 and the launch hold refused it. Fitting the merged spec keeps it under $1."""
+    data = tmp_path / "one.jsonl"
+    data.write_text(json.dumps({"messages": [{"role": "user", "content": PROMPT},
+                                             {"role": "assistant", "content": ANSWER}]}) + "\n")
+    spec = TrainSpec(base_model="Qwen/Qwen3-4B", data=data, method="rl")
+    stale = mb.steps_for(spec, 1.0)  # what the old path fitted
+    assert mb.quote(replace(spec, extra={"samples": 24, "steps": stale}))["usd"] > 1.0
+    merged = replace(spec, extra={"samples": 24})
+    n = mb.steps_for(merged, 1.0)
+    assert 0 < n < stale and mb.quote(replace(merged, extra={"samples": 24, "steps": n}))["usd"] <= 1.0
+
+
+def _rl_project(live, monkeypatch, budget: str):
+    monkeypatch.setattr(mb.ModalBackend, "available", lambda self: (True, "ready"))
+    (live.proj / "Trainfile").write_text(f"budget       {budget} a week\ntrainer      modal\nbase model   Qwen/Qwen3-4B\n")
+    c = live.client(live.proj)
+    content = "".join(json.dumps({"question": f"{_distinct(i)} {PROMPT}", "answer": f"{_distinct(1000 + i)} #### 72"})
+                      + "\n" for i in range(300))  # nothing shared, so no held-out row overlaps training
+    c.post("/api/dataset/gsm/upload", {"filename": "gsm.jsonl", "content": content})
+    c.patch("/api/dataset/gsm", {"grader": {"type": "number"}})
+    started: list[dict] = []
+
+    async def job_start(ctx, epochs, lora_rank, learning_rate, method, extra, batch_size, smoke=False):
+        from opentrain.kernel.tool import ToolResult
+
+        started.append({"epochs": epochs, "lora_rank": lora_rank, "learning_rate": learning_rate, "method": method,
+                        "extra": extra, "batch_size": batch_size})
+        return ToolResult("started")
+
+    monkeypatch.setattr("opentrain.kernel.tools.train.job_start", job_start)
+    return c, started
+
+
+def test_dataset_train_fits_rl_steps_with_the_callers_settings_and_launches_what_it_quoted(live, monkeypatch):
+    c, started = _rl_project(live, monkeypatch, "$3.00")
+    ask = {"name": "gsm", "method": "rl", "settings": {"samples": 24}}
+    plan = json.loads(c.post("/api/outside/call", {"name": "dataset_recipe", "input": ask})["output"])
+    assert plan["extra"]["samples"] == 24 and plan["cost"]["usd"] <= 3.0 and plan["cost"]["fitted"]
+    r = c.post("/api/outside/call", {"name": "dataset_train", "input": ask})
+    assert not r["is_error"], r["output"]
+    (job,) = started
+    assert job["extra"]["samples"] == 24 and job["extra"]["steps"] == plan["extra"]["steps"]  # one path, one answer
+    assert "x 8 samples" not in plan["cost"]["estimate"] and "x 24 samples" in plan["cost"]["estimate"]
+
+
+def test_dataset_train_says_plainly_when_no_step_count_fits(live, monkeypatch):
+    c, started = _rl_project(live, monkeypatch, "$0.30")
+    ask = {"name": "gsm", "method": "rl", "settings": {"samples": 24}}
+    plan = json.loads(c.post("/api/outside/call", {"name": "dataset_recipe", "input": ask})["output"])
+    assert "fitted" not in plan["cost"] and "no step count fits" in plan["cost"]["over_budget"]
+    r = c.post("/api/outside/call", {"name": "dataset_train", "input": ask})
+    assert r["is_error"] and "no step count fits" in r["output"] and not started
+
+
 # ------------------------------------------------------------------ 3. masked sessions on Modal
 
 
