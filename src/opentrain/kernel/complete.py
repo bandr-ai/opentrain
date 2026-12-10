@@ -183,8 +183,14 @@ def _openai(ep, label: str, messages, max_tokens, timeout, t0, host: tuple[str, 
             # a scaled-to-zero endpoint starts on the first request
             mod.wait_ready(ep, **({"timeout": ready_timeout} if ready_timeout else {}))
         except RuntimeError as exc:
-            _down[ep.base_url] = (time.time(), f"{label}'s server did not start: {exc}")
-            raise ServerDown(_down[ep.base_url][1]) from None
+            why = f"{label}'s server did not start: {exc}"
+            if ready_timeout and "did not come up" in str(exc):
+                # a short look (eval try) ran out of time while the server was still starting: that is not a
+                # dead server, and marking it down would fail the next eval at once
+                raise CompletionError(f"{label}'s server is still starting (a cold start; this look waited "
+                                      f"{int(ready_timeout)}s): {exc}") from None
+            _down[ep.base_url] = (time.time(), why)
+            raise ServerDown(why) from None
         _down.pop(ep.base_url, None)
         t0 = time.time()  # the answer's time, not the cold start's
         if "qwen3" in host[1].lower() and "instruct" not in host[1].lower():

@@ -387,9 +387,10 @@ def model_try(ctx: ToolContext, model: str, prompt: str, system: str | None = No
         c = complete(model, msgs, state=ctx.project.state, ready_timeout=120)
     except CompletionError as exc:
         msg = str(exc)
-        if "did not come up" in msg:
-            msg += (" (gave it 2 minutes: a cold start of a big model can take 10 or more. Jobs that use it wait as "
-                    "long as it takes, so starting the job is fine; or try again in a few minutes.)")
+        if "still starting" in msg:
+            msg = (f"{model} is still starting: a cold start can take 10 minutes or more, and this look waits 2. "
+                   "Nothing is wrong with it. Start the eval job now (jobs wait as long as it takes), or try again "
+                   "in a few minutes. Server log:\n" + msg.split(": ", 1)[-1][-1500:])
         raise ToolError(msg) from None
     _charge(ctx, c.cost, f"try {model}")
     return {"model": model, "answer": c.text, "seconds": round(c.seconds, 2), "cost_usd": round(c.cost, 5)}
