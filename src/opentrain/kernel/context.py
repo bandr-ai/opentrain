@@ -51,11 +51,11 @@ def environment(project: Any) -> str:
                      f"{pol['base_model']}, {int(pol['heldout'] * 100)}% of tasks sealed, "
                      f"scores per run {pol['eval_cap']} (how many times this chat may score a model on all the sealed "
                      f"tasks, not a number of tasks). The goal is not in the Trainfile: each chat has its own, "
-                     f"from what the person asks in it (`goal_set` records it for this chat).")
+                     f"from what the person asks in it (`status goal` records it for this chat).")
     elif info.get("policy_error"):
         lines.append(f"Trainfile problem: {info['policy_error']}")
     else:
-        lines.append("No Trainfile yet: the defaults apply until the user writes one (the `init` tool can).")
+        lines.append("No Trainfile yet: the defaults apply until the user writes one (`status init` writes one).")
     return "\n".join(lines)
 
 
@@ -73,20 +73,6 @@ def configured_instructions(directory: Path) -> list[tuple[str, str]]:
             if f.is_file():
                 out.append((str(f), f.read_text(errors="replace")[:20_000]))
     return out
-
-
-def artifact_style(project: Any, agent: Any) -> str:
-    """Shared visual preferences, including for resumed provider CLI conversations."""
-    from opentrain.kernel.skills import Skills
-    from opentrain.kernel.tool import ToolError
-
-    if getattr(agent, "name", "") != "train":
-        return ""
-    try:
-        style = Skills(project.directory).get("excalidraw-diagram")
-    except ToolError:
-        return ""
-    return f"# Shared artifact style ({style.name})\n{style.body.strip()}"
 
 
 # What kind of agent a chat is training, as picked on home ("What you're training"). The ids match the web's
@@ -159,9 +145,6 @@ def system_prompt(project: Any, agent: Any, extra: list[str] | None = None, sess
         text = built_in.build(known=chat_facts(project, session_id))
     parts = [speak(text.strip()), "# Environment\n" + environment(project)]
     index = Skills(project.directory).index()
-    style = artifact_style(project, agent)
-    if style:
-        parts.append(style)
     if index:
         parts.append("# Skills (load one with the skill tool before running that recipe)\n" + speak(index))
     for path, text in instructions(project.directory) + configured_instructions(project.directory):

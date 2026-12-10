@@ -152,13 +152,13 @@ class Runner:
                   "you need. If the steps left are not needed, say so in one line: this reminder is not repeated. "
                   "(Ignore this if you are waiting on the person for an answer.)")
 
-    AUTO_NUDGES = 6  # in autonomous mode: reminders per turn to make the call and carry on
+    AUTO_NUDGES = 6  # in autonomous mode: reminders per chat (not per turn) to make the call and carry on
 
     def _nudge(self, turn: Turn) -> bool:
         """When the agent replied in text only while an approved plan has steps left, nothing runs and nobody
         is waiting on the person: add one reminder to carry on (at most ``PLAN_NUDGES`` a turn). In autonomous
         mode the agent is also pushed on when it ends by asking the person or after a failed job, since nobody
-        will answer (at most ``AUTO_NUDGES`` a turn)."""
+        will answer (at most ``AUTO_NUDGES`` a chat)."""
         sid = turn.session_id
         from opentrain.kernel import autonomy
 
@@ -173,18 +173,51 @@ class Runner:
         return self._remind(turn, self.PLAN_NUDGE)
 
     def _auto_nudge(self, turn: Turn) -> bool:
+        """Autonomous mode: push the agent on when it stops with approved steps left or asks nobody a real
+        question. Finished work (a version shipped, or an approved plan with no steps left) ends the run: an
+        offer of more ("Anything else?") is not a question to push past."""
         from opentrain.kernel import autonomy
 
         sid = turn.session_id
-        if turn.nudges >= self.AUTO_NUDGES or self._stopped_this_turn(turn):
+        given = int((self.project.session(sid).get("metadata") or {}).get("auto_nudges") or 0)
+        if given >= self.AUTO_NUDGES or self._stopped_this_turn(turn):
             return False  # it stopped something on purpose: that is a decision, not a pause
         autonomy.settle_waiting(self.project, sid)  # anything it is still waiting on is decided now
-        asked = self._asked_person(turn)
+        if self._shipped(sid) or self._plan_done(sid):
+            return False  # the work is finished
+        asked = self._asked_person(turn) and not self._offered_more(turn)
         if not (asked or self._plan_unfinished(sid, after_failure=True)):
             return False
         if self._declined(turn) and not asked:  # still asking nobody is not a decision; anything else is
             return False
+        self.store.update("session", sid, {"metadata": {"auto_nudges": given + 1}})
         return self._remind(turn, autonomy.NUDGE)
+
+    SHIP_TOOLS = frozenset({"dataset_promote", "version_propose"})
+
+    def _shipped(self, sid: str) -> bool:
+        """This chat put a version live through the gate."""
+        for p in self.store.find("part", session_id=sid):
+            t = (p.get("tool") or {}) if p.get("type") == "tool" else {}
+            if t.get("name", "").split("__")[-1] in self.SHIP_TOOLS and t.get("state") == "completed" \
+                    and re.search(r'"promoted?":\s*true', str(t.get("output") or "")):
+                return True
+        return False
+
+    def _plan_done(self, sid: str) -> bool:
+        """An approved plan with every step run or dropped, and nothing of the chat still running."""
+        try:
+            from opentrain.kernel.plan import show
+
+            plan = show(self.project, sid)
+            if not plan or not plan.get("approved") or not plan.get("steps"):
+                return False
+            if any(s.get("state") in ("ready", "planned", "running") for s in plan["steps"] if not s.get("skipped")):
+                return False
+            jobs = self.project.services.get("jobs")
+            return not (jobs is not None and jobs.list(sid, active=True))
+        except Exception:  # noqa: BLE001 - a reminder is a help, never a reason to fail a turn
+            return False
 
     def _remind(self, turn: Turn, text: str) -> bool:
         sid = turn.session_id
@@ -249,13 +282,28 @@ class Runner:
 
     def _asked_person(self, turn: Turn) -> bool:
         """The reply ends by asking the person something in plain text (not a question card)."""
+        tail = self._tail(turn)
+        return tail.rstrip("*_` )").endswith("?")
+
+    # an offer of more work, not a decision anyone is waiting on ("Anything else you want me to try?")
+    OFFER = re.compile(r"(?i)\b(anything else|what else|is there anything|let me know|"
+                       r"what would you like (me to do )?next|what should i (do|try) next|want me to (do|try) "
+                       r"(anything|something) (else|more))\b")
+
+    def _offered_more(self, turn: Turn) -> bool:
+        """The reply's closing question only offers more work."""
+        tail = self._tail(turn)
+        last = re.split(r"(?<=[.!?])\s+", tail.rstrip("*_` )"))[-1]
+        return bool(self.OFFER.search(last))
+
+    def _tail(self, turn: Turn) -> str:
+        """The reply's last line."""
         text = turn.text
         if not text.strip() and turn.message_id:
             parts = [p for p in self.store.find("part", session_id=turn.session_id)
                      if p.get("message_id") == turn.message_id and p.get("type") == "text"]
             text = parts[-1].get("text", "") if parts else ""
-        tail = text.strip().splitlines()[-1].strip() if text.strip() else ""
-        return tail.rstrip("*_` )").endswith("?")
+        return text.strip().splitlines()[-1].strip() if text.strip() else ""
 
     def _waiting_on_person(self, sid: str) -> bool:
         s = self.project.services

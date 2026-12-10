@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from pathlib import Path
 from typing import Any
 
@@ -41,9 +42,16 @@ def sealed(project: Any, p: Path) -> bool:
 
 
 OWN_SOURCE = ("OpenTrain's own code is not your input: on 2026-12-08 agents spent half their calls reading it. "
-              "Each verb's description lists its actions and their arguments, `ot help <verb>` prints them, and a "
-              "refused call says what it needs. If a verb truly cannot do the job, say what is missing in one line "
-              "and use `run command` with your own script.")
+              "What you need is in the tools: each verb's description lists its actions and their arguments, "
+              "`ot help <verb>` prints them, a refused call says what it needs, and `jobs logs` leads with a "
+              "crash and its known fix. If a verb fails without saying why or truly cannot do the job, report it "
+              "with `status report` (what you called, what you saw) and carry on with what you can; for work the "
+              "verbs do not cover, use `run command` with your own script.")
+
+# Python that finds or prints a module's code (``inspect.getsource(opentrain...)``,
+# ``cat $(python -c "import opentrain; print(opentrain.__file__)")/...``): refused when it names opentrain
+_INTROSPECT = re.compile(r"getsource|getsourcefile|getfile|__file__|__path__|find_spec|importlib\.resources|"
+                         r"pkgutil|pip3? show|site\.getsitepackages|python3? -m site")
 
 
 def own_source() -> list[str]:
@@ -58,8 +66,9 @@ def own_source() -> list[str]:
     return roots
 
 
-def reads_own_source(project: Any, text: str) -> bool:
-    """Whether a path or command reaches into OpenTrain's code. Never when the project is OpenTrain itself."""
+def reads_own_source(project: Any, text: str, cwd: Path | None = None) -> bool:
+    """Whether a path or command reaches into OpenTrain's code: names it (absolute, relative to ``cwd``, or
+    through any ``site-packages/opentrain``), or asks Python where it is. Never when the project is OpenTrain."""
     directory = str(Path(project.directory).resolve())
     roots = own_source()
     home = str(Path(roots[0]).parent.parent) if Path(roots[0]).parent.name == "src" else roots[0]
@@ -69,7 +78,31 @@ def reads_own_source(project: Any, text: str) -> bool:
 
     skills = str(bundled_dir().resolve())
     text = text.replace(skills, "")  # the playbooks and their references are meant to be read
-    return any(r in text for r in roots) or "site-packages/opentrain" in text
+    if any(r in text for r in roots) or re.search(r"(site|dist)-packages/opentrain\b", text):
+        return True
+    if "opentrain" in text and _INTROSPECT.search(text):
+        return True
+    return cwd is not None and any(_inside(_word_path(w, cwd), roots) for w in re.split(r"[\s=:;&|<>()'\"`]+", text)
+                                   if w and ("/" in w or w.startswith(".")))
+
+
+def _word_path(word: str, cwd: Path) -> Path | None:
+    import os
+
+    try:
+        p = Path(os.path.expandvars(os.path.expanduser(word)))
+        return (p if p.is_absolute() else cwd / p).resolve()
+    except (OSError, ValueError, RuntimeError):
+        return None
+
+
+def _inside(p: Path | None, roots: list[str]) -> bool:
+    return p is not None and any(str(p) == r or str(p).startswith(r + "/") for r in roots)
+
+
+def hidden(project: Any, p: Path) -> bool:
+    """A search result no tool shows: a sealed file, or OpenTrain's own code."""
+    return sealed(project, p) or reads_own_source(project, str(Path(p).resolve()))
 
 
 def guard(project: Any, p: Path) -> None:

@@ -232,6 +232,48 @@ def test_the_agent_is_sent_to_the_verbs_not_into_opentrains_source(tmp_path):
     assert not reads_own_source(types.SimpleNamespace(directory=Path(src).parent.parent), f"cat {src}/cli.py")
 
 
+def test_asking_python_where_opentrain_is_or_a_relative_path_into_it_is_refused_too(tmp_path):
+    """2026-12-10 audit: the check matched the package path literally, so asking Python for the source got
+    through."""
+    import types
+
+    import opentrain
+    from opentrain.kernel.tools.paths import reads_own_source
+
+    user = types.SimpleNamespace(directory=tmp_path)
+    for cmd in ['python -c "import inspect, opentrain.kernel.loop as m; print(inspect.getsource(m))"',
+                'cat $(python -c "import opentrain, os; print(os.path.dirname(opentrain.__file__))")/ot/__init__.py',
+                "pip show -f opentrain-cli | grep opentrain",
+                "cat /opt/venv/lib/python3.12/dist-packages/opentrain/cli.py"]:
+        assert reads_own_source(user, cmd, tmp_path), cmd
+    pkg = Path(opentrain.__file__).resolve().parent
+    rel = os.path.relpath(pkg / "cli.py", tmp_path)
+    assert reads_own_source(user, f"head {rel}", tmp_path)
+    assert not reads_own_source(user, "python -c 'import inspect, mylib; print(inspect.getsource(mylib))'", tmp_path)
+    assert not reads_own_source(user, "ls ./data && cat ../notes.txt", tmp_path)
+
+
+def test_glob_and_grep_do_not_reach_opentrains_source(tmp_path):
+    import types
+
+    import pytest
+
+    import opentrain
+    from opentrain.kernel.tool import ToolError
+    from opentrain.kernel.tools.general import _glob, _grep
+
+    ctx = types.SimpleNamespace(project=types.SimpleNamespace(directory=tmp_path, state=tmp_path / "state"))
+    pkg = str(Path(opentrain.__file__).resolve().parent)
+    for search, args in ((_glob, {"pattern": "*.py"}), (_grep, {"pattern": "def "})):
+        with pytest.raises(ToolError, match="status report"):
+            search(ctx, path=pkg, **args)
+    (tmp_path / "train.py").write_text("def main(): pass\n")
+    (tmp_path / "lib").symlink_to(pkg)  # a link into the package from the project: its files are left out
+    assert _glob(ctx, "*.py").output == "train.py"
+    assert _grep(ctx, "def ").output.startswith("train.py:")
+    assert "lib/" not in _grep(ctx, "def ").output
+
+
 def test_a_finished_training_run_says_where_its_weights_are(tmp_path):
     from opentrain.evals.registry import Registry
     from opentrain.kernel.jobs import weights_line
