@@ -7,7 +7,8 @@ happened anyway. A flagged version is rejected and scored as the baseline, never
 
 Checks:
 
-- **Enough held-out tasks** to decide at all (``MIN_HELDOUT``, default 5).
+- **Enough held-out tasks** to decide at all (``OPENTRAIN_MIN_HELDOUT``, default 30: at a handful, one flaky
+  task is a swing of many points, and a gain is noise more often than not).
 - **Records intact**: the run record's hash chain and the project's event log verify.
 - **Base model**: the version's base model is the Trainfile's.
 - **No held-out task in the training set**, by id and by digest.
@@ -28,7 +29,8 @@ OVERLAP = 0.5
 
 
 def min_heldout() -> int:
-    return int(os.environ.get("OPENTRAIN_MIN_HELDOUT", "5"))
+    """Fewest sealed tasks (or held-out rows graded for both sides) a promotion may be decided on."""
+    return int(os.environ.get("OPENTRAIN_MIN_HELDOUT", "30"))
 
 
 _WORD = re.compile(r"[\u3040-\u30ff\u3400-\u9fff\uf900-\ufaff]|[^\W\u3040-\u30ff\u3400-\u9fff\uf900-\ufaff]+")
@@ -78,7 +80,12 @@ def provenance(project_state: Path, version: str, base_model: str, event_store: 
     v = reg.get(version)
     held_ids = set(HeldoutStore(project_state).ids())
     if len(held_ids) < min_heldout():
-        flags.append(f"only {len(held_ids)} held-out tasks; at least {min_heldout()} are needed to decide")
+        from opentrain.evals.gate import noise_hint
+
+        flags.append(f"only {len(held_ids)} held-out tasks; at least {min_heldout()} are needed to decide; "
+                     + noise_hint(len(held_ids), 0.5, 0.0, "sealed tasks",
+                                  "grow the sealed set (mine or generate more tasks), then score both again",
+                                  floor=min_heldout()))
     if v.base_model != base_model:
         flags.append(f"base model {v.base_model!r} is not the Trainfile's {base_model!r}")
     if v.run_id:
