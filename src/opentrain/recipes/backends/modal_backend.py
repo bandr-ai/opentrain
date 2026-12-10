@@ -668,6 +668,33 @@ def _slug(base: str) -> str:
     return re.sub(r"[^a-z0-9]+", "-", base.lower()).strip("-")[:40]
 
 
+def _retire_containers(base: str, say, *, graceful: bool = True) -> int:
+    """Stop the running containers of ``base``'s serving app, so the next request starts the deployment just
+    made. ``graceful``: each finishes the requests it is answering first. Returns how many were asked to stop;
+    0 when there were none or Modal could not be asked (the wait then notices a server that answers without
+    the new model)."""
+    app = f"opentrain-serve-{_slug(base)}"
+    try:
+        p = subprocess.run([sys.executable, "-m", "modal", "container", "list", "--json"], capture_output=True,
+                           text=True, timeout=60, stdin=subprocess.DEVNULL)
+        rows = json.loads(p.stdout or "[]") if p.returncode == 0 else []
+    except (OSError, subprocess.TimeoutExpired, ValueError):
+        rows = []
+    ids = [r.get("Container ID") for r in rows if isinstance(r, dict) and r.get("App Name") == app]
+    stopped = 0
+    for cid in filter(None, ids):
+        cmd = [sys.executable, "-m", "modal", "container", "stop", "-y", cid] + (["--graceful"] if graceful else [])
+        try:
+            q = subprocess.run(cmd, capture_output=True, text=True, timeout=60, stdin=subprocess.DEVNULL)
+        except (OSError, subprocess.TimeoutExpired):
+            continue
+        stopped += q.returncode == 0
+    if stopped:
+        say(f"stopped {stopped} container(s) of the previous {base} server, so the next request starts the new one "
+            "(a cold start, a few minutes)")
+    return stopped
+
+
 def endpoint(base: str, adapter: str | None = None, rank: int = 32, gpu: str | list[str] | None = None) -> Endpoint:
     """The endpoint answering for ``base`` (``adapter=None``) or for one adapter on it, deploying
     or redeploying its app first when needed. ``gpu``: the GPU(s) the project wants it served on
@@ -696,11 +723,18 @@ def endpoint(base: str, adapter: str | None = None, rank: int = 32, gpu: str | l
         gpus = serve_gpu(base, gpu) if gpu else (cur.get("gpu") or serve_gpu(base))
         moving = bool(cur.get("url") and cur.get("gpu") and gpus != cur["gpu"])
         if not cur.get("url") or want != (cur.get("adapters") or {}) or moving:
-            if moving:
-                from opentrain.kernel.progress import say
+            from opentrain.kernel.progress import say
 
+            if moving:
                 say(f"moving the {base} server from {' or '.join(cur['gpu'])} to {' or '.join(gpus)}: it restarts")
+            redeploy = bool(cur.get("url"))
             url = deploy(base, want, gpus)
+            if redeploy:
+                # A container of the previous deployment that is still warm keeps answering, and every request
+                # (the readiness check's too) keeps it warm: on 2026-12-10 the base-only server answered
+                # "is v1 there?" for 25 minutes and the deployment with v1 never started.
+                _retire_containers(base, say)
+            _ready_drop(base)
             _live[base] = (time.time(), url)
             d[base] = {"url": url, "adapters": want, "gpu": gpus, "deployed": time.time()}
             _save_deployments(d)
@@ -732,6 +766,10 @@ def answering(base: str):
 
 
 _ready: dict[tuple[str, str], float] = {}
+STALE_RETIRE_S = 60.0
+"""A server answering without the model asked for this long has its containers stopped (once)."""
+STALE_GIVE_UP_S = 300.0
+"""...and after this long the wait gives up and says why, instead of waiting out a cold start's 25 minutes."""
 _waiters: dict[str, int] = {}  # jobs in this process waiting for each base's server to come up
 
 
@@ -891,6 +929,8 @@ def _wait(ep: Endpoint, t_end: float, start: float, say, urllib_request, log: Se
     from opentrain.kernel.progress import cancelled, check
 
     last, said = "", 0.0
+    stale_since: float | None = None  # when the server first answered without ``ep.model``
+    retired = False
     while time.time() < t_end:
         if cancelled():  # stop asking: every request keeps the GPU starting or awake
             say(f"cancelled while waiting for the model ({int(time.time() - start)}s)")
@@ -917,6 +957,20 @@ def _wait(ep: Endpoint, t_end: float, start: float, say, urllib_request, log: Se
                     say(f"model ready after {int(time.time() - start)}s")
                     return
                 last = f"{ep.model} not among {names}"
+                # Up and answering, but without the model asked for: a container of an older deployment. It
+                # stays warm as long as it is asked, so waiting longer never helps.
+                stale_since = stale_since or time.time()
+                if base and not retired and time.time() - stale_since >= STALE_RETIRE_S:
+                    retired = True
+                    _retire_containers(base, say, graceful=False)
+                if time.time() - stale_since >= STALE_GIVE_UP_S:
+                    raise ModalError(
+                        f"{ep.base_url} is up but serves {names}, not {ep.model}, after "
+                        f"{int(time.time() - stale_since)}s: a container of an older deployment is still answering"
+                        f"{' even after it was stopped' if retired else ''}. `opentrain gpus --stop` stops the "
+                        "server; the next approved job deploys it again with every adapter.") from None
+        except ModalError:
+            raise
         except Exception as exc:  # noqa: BLE001 - cold starts surface as several error types
             last = str(exc)
             code = getattr(exc, "code", None)

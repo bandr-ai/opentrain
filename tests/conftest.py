@@ -61,6 +61,14 @@ def _opentrain_home(tmp_path_factory, monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def _no_modal_containers(monkeypatch):
+    """No test stops real Modal containers: a redeploy's retirement of the old ones is recorded, not run."""
+    from opentrain.recipes.backends import modal_backend
+
+    monkeypatch.setattr(modal_backend, "_retire_containers", lambda base, say, graceful=True: 0)
+
+
+@pytest.fixture(autouse=True)
 def _docker_daemon(monkeypatch):
     """Tests never ask the real Docker daemon whether it runs: Docker counts as running whenever the test's
     ``shutil.which`` finds it (tests of the real check import ``docker_problem`` before this patch)."""

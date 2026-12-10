@@ -35,6 +35,16 @@ def main(argv: list[str] | None = None) -> int:
         observer({"event": "settled"})
         print(json.dumps({"error": str(exc)}))
         return 2
+    except Exception as exc:  # noqa: BLE001 - only the serving errors below may say what they are
+        from opentrain.recipes.backends.modal_backend import ModalError
+
+        if not isinstance(exc, ModalError):
+            raise  # anything else may carry task content: it stays inside, as "evaluator diagnostic" lines
+        # OpenTrain's own message about its model server (it cannot start, or answers with the wrong models):
+        # no task text is in it, and without it a failed eval says nothing (2026-12-10, After, 25 minutes).
+        observer({"event": "settled"})
+        print(json.dumps({"error": f"the model server: {exc}"}))
+        return 2
     keep = {k: out[k] for k in out if k != "per_task"}
     keep["per_task"] = [{"task_id": t["task_id"], "passed": t["passed"], "graded": t.get("graded", True), "seconds": t["seconds"]}
                         for t in out.get("per_task", [])]
