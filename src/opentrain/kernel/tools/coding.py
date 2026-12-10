@@ -868,7 +868,7 @@ def students(ctx, tier: str | None = None) -> Any:
 
 def personal_eval(ctx, step: str = "show", about: str | None = None, repos: list[str] | None = None,
                   folders: list[str] | None = None, rules: list[str] | None = None,
-                  items: list[dict[str, Any]] | None = None) -> Any:
+                  items: list[dict[str, Any]] | None = None, balance: str | None = None) -> Any:
     """The person's own eval (opentrain.evals.personal): show it, aim it, add to it, or (re)build its tracks."""
     from opentrain.evals import personal as pe
 
@@ -878,8 +878,12 @@ def personal_eval(ctx, step: str = "show", about: str | None = None, repos: list
         return {**pe.report(state), "spec": pe.spec(state),
                 **({"rules_found_in": {k: v[:600] for k, v in notes.items()}} if notes else {})}
     if step == "focus":
-        s = pe.set_focus(state, about=about, repos=repos, folders=folders, rules=rules)
-        return {"focus": s, "next": "personal_eval with step build, so the session tracks follow the new focus"}
+        try:
+            s = pe.set_focus(state, about=about, repos=repos, folders=folders, rules=rules, balance=balance)
+        except ValueError as exc:
+            raise ToolError(str(exc)) from None
+        return {"focus": s, "next": "personal_eval with step build, so the session tracks follow the new focus"
+                + ("; the next mining job seals new tasks within each repo's share" if balance == "equal" else "")}
     if step == "add":
         try:
             return pe.add_items(state, items or [])
@@ -934,10 +938,13 @@ def tools() -> list[Tool]:
           "for every track: work from a repo's sealed period is test everywhere and never trained on. step: show "
           "(each track's sealed items, the interval a score carries, the latest scores; start here), focus (about: "
           "what they care about in their words; repos and folders that count; rules: how they want work done, e.g. "
-          "from their CLAUDE.md), add (items: [{prompt, reference?}], all sealed), build (job: the session tracks "
+          "from their CLAUDE.md; balance: equal when every repo should count the same, so no repo seals more than "
+          "its share of new tasks and scores add the mean of per-repo pass rates; pooled, the default, counts "
+          "every task once), add (items: [{prompt, reference?}], all sealed), build (job: the session tracks "
           "under the seal and focus; local, nothing uploaded).",
           S({"step": {"type": "string", "enum": ["show", "focus", "add", "build"]}, "about": {"type": "string"},
-             "repos": strs, "folders": strs, "rules": strs, "items": {"type": "array", "items": {"type": "object"}}}),
+             "repos": strs, "folders": strs, "rules": strs, "items": {"type": "array", "items": {"type": "object"}},
+             "balance": {"type": "string", "enum": ["pooled", "equal"]}}),
           personal_eval, permission=lambda a: [("traces.read", "all agents")] if a.get("step") == "build" else []),
         T("traces_import", "Job: read the coding-agent logs on this machine (all sources, or `sources`), scrub "
           "credentials, and index them: which repos, which requests changed code, training examples in the trained "

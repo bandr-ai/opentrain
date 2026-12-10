@@ -12,6 +12,42 @@ says so here.
   Modal server moves onto the chat's serving GPU at once; Before and After are scored on it (the evaluator gets
   it with the chat's model). Outside a chat, a server keeps the GPU it is on unless the Trainfile names one.
 
+### Task mining shows its work and reports honest numbers
+- `tasks_mine` writes each line to the job's log as it happens, one per session it tries, and its progress
+  follows the work: sessions judged, then tasks certified. Before, the log stayed empty and the bar jumped
+  from a fixed message to done.
+- The mining counts describe this run: new tasks (and how many of them were sealed), tasks already in the
+  store, rejections and skipped sessions, each with their reasons. The store's totals, by source (session,
+  commit, generated) and by repo, are a separate line and a separate `store` field. The result no longer
+  has `log`, `train`, `heldout` or `reasons`.
+- The personal-eval report gives sealed and training tasks per repo, and says when one repo holds more than
+  half the sealed tasks.
+- `personal_eval` step focus takes `balance: equal`: no repo then seals more than its equal share of new
+  tasks (tasks already sealed stay sealed), and `eval_request` adds `macro_pass_rate`, the mean of the
+  per-repo pass rates, beside the pooled one. Every held-out score now carries `pass_rate_by_repo`.
+### A job's result is true, and the agent learns why it ended
+- `job_command` carries `pipefail` into scripts it runs (`bash run.sh` with `python train.py | tail -5` no longer
+  exits 0 on a crash), and a log that ends in a traceback cut short (frames without the "Traceback" header, a
+  lone `ValueError: …` last line, the OOM killer's `Killed`) counts as a crash.
+- A metered command job (`usd_per_hour` or `cost_command`) is stopped at a ceiling with headroom (half again its
+  `cost_usd`, at least $0.50 more, never past the budget left), the agent is warned once at 80% of it with the
+  job's progress, and the job fails with "stopped at its cost ceiling ($X of $Y) at <progress>; raise cost_usd…".
+  A timeout fails the same way. Both used to end as a bare "cancelled".
+- Detached or deployed provider work (`modal deploy`, `modal run --detach`, `sky launch`) no longer ends
+  "succeeded, Exit code 0" at its timeout or ceiling: it fails with that reason, and a cancel ends as cancelled
+  ("cancelled by the person" or "by the agent (job_stop)"). For Modal, the app's state is read every minute; an
+  app that stopped on its own ends the job, saying its outcome was not seen.
+- Failure kinds: HTTP status codes count only in an HTTP context ("step 401/500" is not auth), and a known crash,
+  out-of-memory or refusal anywhere in the log wins over a later ordinary line. The job-ended message puts the
+  cause and fix before the log tail.
+- A sampling or eval job where nothing was graded fails ("nothing was graded: none of 3 attempts got a verdict
+  (how they ended: …)") instead of succeeding with "0/0 graded". A dataset eval's errored rows count as ungraded.
+- Local jobs get the running-job warnings backend jobs had: quiet for 15 minutes, a NaN loss in the log, cost past
+  the estimate. The warning carries the log tail.
+- `job_command` runs with the known-crash settings (`VLLM_USE_FLASHINFER_SAMPLER=0`, hub kernels off) unless the
+  user set them; a Modal app whose image runs vLLM or transformers without them is named at launch with the
+  `.env(...)` line to add, and the FlashInfer and hub-kernel fixes give that line too.
+- A paid job with no cost signal says its cost is an estimate.
 ### The recipe ladder runs, not just reads
 - `run ladder` climbs a dataset's recipes cheapest first: the base with a hand-written prompt and GEPA (at
   once), then SFT, then OPD, rejection sampling or RL where the recipe has them. Each rung is an ordinary job,

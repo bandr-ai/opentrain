@@ -448,12 +448,15 @@ def tasks_mine(ctx: ToolContext, include_repairable: bool = False) -> ToolResult
     srv = _server(ctx)
 
     def work(job: JobContext) -> Any:
-        job.progress(None, "reading sessions and certifying verifiers")
-        return _refuse(srv.t_tasks_mine)(include_repairable)
+        return _refuse(srv.t_tasks_mine)(include_repairable, say=job.log, progress=job.progress)
 
     def summary(r: Any) -> str:
-        top = ", ".join(f"{v} {k}" for k, v in list((r.get("reasons") or {}).items())[:4])
-        return f"{r['train']} training tasks, {r['heldout']} held out. Skipped: {top or 'none'}."
+        top = lambda d: ", ".join(f"{v} {k}" for k, v in list((d or {}).items())[:3]) or "none"  # noqa: E731
+        st = r["store"]
+        return (f"This run: {r['new_tasks']} new tasks ({r['new_sealed']} sealed) from {r['sessions']} sessions; "
+                f"{r['rejected']} rejected ({top(r['rejected_reasons'])}); {r['skipped']} sessions skipped "
+                f"({top(r['skipped_reasons'])}). Store: {st['training']} training ({top(st['by_source']['training'])}), "
+                f"{st['sealed']} sealed ({top(st['by_source']['sealed'])}). {r['personal_eval']['verdict']}")
 
     return _started(_jobs(ctx).start_local(ctx.session_id, "mine", "mine sessions into tasks", work,
                                            run_id=srv.run.run_id, summarize=summary), "mining tasks", ctx)
@@ -959,7 +962,7 @@ def _job_command(ctx: ToolContext, **kw: Any) -> ToolResult:
 
 
 def job_stop(ctx: ToolContext, job_id: str) -> Any:
-    j = _jobs(ctx).cancel(job_id)
+    j = _jobs(ctx).cancel(job_id, by="the agent (job_stop)")
     return {"id": j["id"], "state": j["state"], "detail": j.get("detail")}
 
 
@@ -1327,10 +1330,14 @@ def tools() -> list[Tool]:
           "it ends. A paid one (cost_usd or usd_per_hour) must be an approved plan step of kind `command`. Progress: "
           "progress_regex on its log lines (two groups done/total, or one group with `total`), or progress_files, a "
           "glob of files it writes, with `total`. log_path: a file it writes its log to, shown live. cost_command: when "
-          "the bill can be read (a gateway's usage, the provider's CLI), the real cost replaces the estimate.",
+          "the bill can be read (a gateway's usage, the provider's CLI), the real cost replaces the estimate. The "
+          "command runs with known crashes turned off (FlashInfer's sampler, hub kernels); a Modal image your script "
+          "builds does not inherit that, so give it `.env(...)` with the same settings.",
           S({"title": {"type": "string", "description": "a few words, shown in Live and Runs"},
              "command": {"type": "string"}, "workdir": {"type": "string"},
-             "cost_usd": {"type": "number", "description": "the approved estimate; reserved from the budget"},
+             "cost_usd": {"type": "number", "description": "the approved estimate; reserved from the budget. A "
+                          "metered job (usd_per_hour or cost_command) is stopped at a ceiling with headroom above "
+                          "it, and you are warned at 80% of that"},
              "usd_per_hour": {"type": "number", "description": "for a cost that grows with time (a GPU): metered"},
              "timeout_minutes": {"type": "number", "description": "stop it after this long. Required, with "
                                  "cost_usd, for a command that starts billed provider work (modal run or deploy, "

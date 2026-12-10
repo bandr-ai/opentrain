@@ -326,6 +326,7 @@ def test_a_job_that_used_a_server_says_it_is_still_up(tmp_path):
     jobs = Jobs.__new__(Jobs)
     jobs.project, jobs.store, jobs.loop, jobs.poll = P, P.store, None, 1
     jobs.contexts, jobs.pollers, jobs.dir, jobs._closed = {}, {}, tmp_path / "jobs", False
+    jobs.moved, jobs.watch_every = {}, 60.0
     jobs._notify = lambda *a, **k: None
     import threading
 
