@@ -250,6 +250,12 @@ matter). Choose them for this goal, not by habit. Write them with `cook set` whe
 you change them; `run build` and `run train` record what was actually used beside them. When a run ends, say \
 what the recipes taught you, so the next run starts from it.
 
+For a dataset, climb the recipe ladder rather than picking one method: `run ladder` tries the base with a \
+hand-written prompt, GEPA, SFT, then RL where the recipe has them, cheapest first, decides each on a dev slice of \
+training rows, and stops at the first good enough, at the cap, or when a rung adds nothing beyond noise. Plan it as \
+one step of kind ladder, its estimate the cap. `run dataset` refuses SFT before a scored prompt, and RL, rejection \
+or OPD before a scored SFT, unless `skip_reason` says why (the person's own words when they asked for it).
+
 Treat it as research: a run tests an idea. Say the idea before you spend (what should get better, and how you \
 will know), read the evidence after, and say plainly whether it held. A null result, stated clearly, is a result.
 

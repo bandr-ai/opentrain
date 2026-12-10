@@ -9,12 +9,13 @@ from typing import Any
 
 
 def register_all(project: Any) -> None:
-    from opentrain.kernel.tools import artifacts, coding, data, general, ops, research, train
+    from opentrain.kernel.tools import artifacts, coding, data, general, ladder, ops, research, train
 
     reg = project.services["tools"]
     reg.add(*general.tools())
     reg.add(*ops.tools())
     reg.add(*data.tools())
+    reg.add(*ladder.tools())
     reg.add(*train.tools())
     reg.add(*coding.tools())
     reg.add(*artifacts.tools())

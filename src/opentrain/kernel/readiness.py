@@ -104,7 +104,7 @@ def _check(name: str, state: Path) -> dict[str, Any]:
 def inferred(kind: str, trainer: str | None) -> list[str]:
     """What a step of this kind needs, from the step and the Trainfile alone. Where tasks run is the agent's
     choice (Docker here, or Modal and the other Harbor environments), so it names that itself."""
-    if kind == "train" and trainer:
+    if kind in ("train", "ladder") and trainer:
         return [trainer]
     if kind in TASKS:
         return ["uv", "room", *([trainer] if trainer else [])]

@@ -49,8 +49,12 @@ def tf_run_id(ctx: ToolContext) -> str | None:
 
 def _plan_step(ctx: ToolContext, kind: str, smoke: bool = False, about: str | None = None) -> str:
     """The approved plan step this paid or long job is for; refuses (to the agent, never a prompt) when the
-    plan is missing, not approved, or the person dropped that step."""
+    plan is missing, not approved, or the person dropped that step. A rung of a recipe ladder is covered by the
+    ladder's own step ("")."""
     from opentrain.kernel.plan import PlanError, require
+
+    if getattr(ctx, "under_ladder", False):
+        return ""
 
     try:
         return require(ctx.project, ctx.session_id, kind, smoke=smoke, about=about)
@@ -74,7 +78,8 @@ def _metered(job: JobContext, tf: Any, served: bool) -> Any:
 def _plan_link(ctx: ToolContext, step: str, job: dict[str, Any]) -> None:
     from opentrain.kernel.plan import link
 
-    link(ctx.project, ctx.session_id, step, job["id"])
+    if step:
+        link(ctx.project, ctx.session_id, step, job["id"])
 
 
 def plan_set(ctx: ToolContext, recipe: str, steps: list[dict[str, Any]], goal: str = "", change: str = "",

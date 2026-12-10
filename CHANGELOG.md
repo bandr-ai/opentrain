@@ -6,6 +6,21 @@ says so here.
 
 ## [Unreleased]
 
+### The recipe ladder runs, not just reads
+- `run ladder` climbs a dataset's recipes cheapest first: the base with a hand-written prompt and GEPA (at
+  once), then SFT, then OPD, rejection sampling or RL where the recipe has them. Each rung is an ordinary job,
+  scored on a dev slice of training rows kept out of every rung's training; the climb stops when a rung meets
+  the goal, when the next rung's estimate is more than the cap has left, or when a training rung does not beat
+  the best so far beyond noise (paired bootstrap). Only the winner is scored on the held-out rows; the gate
+  stays `ship promote`.
+- The ladder is one plan step (new kind `ladder`) whose estimate caps every rung, approved once; the step shows
+  each rung's result. The chat is woken once per rung with a table (rung, dev score and interval, cost,
+  minutes, decision) instead of once per job. Each rung is a row in the recipe ledger (`split: dev`, left out
+  of the scoreboard).
+- `run dataset` refuses SFT before a scored prompt version on the dataset (where the base model can be called),
+  and OPD, rejection sampling or RL before a scored SFT run, unless `skip_reason` says why; the reason is kept
+  with the job, the plan step and the ledger row.
+
 ### The held-out seal holds
 - A command or python grader scoring held-out rows runs in a tighter sandbox (macOS `sandbox-exec`, Linux
   `bwrap`): no network and no writes outside a scratch folder of its own, so it cannot copy the prompts and
