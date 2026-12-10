@@ -260,15 +260,15 @@ def test_a_bill_whose_ledger_write_failed_is_corrected_on_the_next_reconcile_onc
                                        "time": {"started": h13, "ended": h13 + 3600}})
     rows = [{"object_id": "ap-1", "description": "opentrain-serve-x", "interval_start": "2026-12-01T13:00:00",
              "cost": "2.51"}]
-    real = Ledger.charge
+    real = Ledger.correct
 
     def broken(self, *a, **k):
         raise OSError("disk full")
 
-    monkeypatch.setattr(Ledger, "charge", broken)
+    monkeypatch.setattr(Ledger, "correct", broken)
     assert billing.reconcile(project, now=h13 + 7200, report=lambda **kw: rows) == 0
     assert project.store.get("job", job["id"])["cost_source"] == "estimate"  # still to be corrected
-    monkeypatch.setattr(Ledger, "charge", real)
+    monkeypatch.setattr(Ledger, "correct", real)
     assert billing.reconcile(project, now=h13 + 7200, report=lambda **kw: rows) == 1
     assert _ledger(project).committed() == 2.51
     # the ledger was written but marking the job failed: the retry does not charge the correction twice

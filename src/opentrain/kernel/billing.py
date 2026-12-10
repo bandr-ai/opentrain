@@ -125,19 +125,18 @@ def runpod_cost(*, pod_id: str, start: float, end: float, others: list[tuple[flo
 
 
 def _correct(project: Any, j: dict[str, Any], usd: float, source: str) -> None:
-    """The bill replaces the job's estimate, in the budget ledger first and then on the job. The job is marked
-    billed only once the ledger has the correction: a failed ledger write leaves it an estimate, so the next
-    reconcile tries again; the correction's key (the job and the amount) keeps a retry from charging twice."""
-    delta = round(usd - float(j.get("cost_usd") or 0.0), 6)
-    if delta:
-        from opentrain.kernel import trainfile
-        from opentrain.kernel.budget import Ledger
+    """The bill replaces the job's estimate, in the budget ledger first and then on the job. The ledger keeps
+    one correction per job, set to the bill less the estimate it first charged (a total, not an addition), so
+    a retry, or a later and larger bill after the job's own write failed, never charges a correction twice.
+    The job is marked billed only once the ledger has it: a failed ledger write leaves it for the next try."""
+    estimate = float(j.get("estimate_usd_was", j.get("cost_usd")) or 0.0)
+    from opentrain.kernel import trainfile
+    from opentrain.kernel.budget import Ledger
 
-        Ledger(project.state, trainfile.for_project(project.directory).budget).charge(
-            delta, f"{source} bill for {j.get('title') or j['id']} (correction of the estimate)", j.get("run_id"),
-            key=f"bill:{j['id']}:{usd}")
-    project.store.update("job", j["id"], {"cost_usd": usd, "cost_source": source,
-                                          "estimate_usd_was": j.get("estimate_usd_was", j.get("cost_usd"))})
+    Ledger(project.state, trainfile.for_project(project.directory).budget).correct(
+        f"bill:{j['id']}", round(usd - estimate, 6),
+        f"{source} bill for {j.get('title') or j['id']} (correction of the estimate)", j.get("run_id"))
+    project.store.update("job", j["id"], {"cost_usd": usd, "cost_source": source, "estimate_usd_was": estimate})
 
 
 def _ts(v: Any) -> float | None:
