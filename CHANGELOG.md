@@ -197,6 +197,30 @@ says so here.
   cookie too. Before, any client with the server password could read it, the agent's tools included.
 - The agent's shell sandbox also walls off the cookie key, so it cannot sign itself in as the person.
 - `opentrain web` on this machine now opens a one-time link instead of the bare address; the address keeps working.
+### A dataset's training set is cooked by a declared data recipe
+- `run dataset` builds its training set through a data recipe, the same `DataRecipe` coding data uses, now
+  with a `dataset` kind. Default (`clean`): exact duplicates, near duplicates (`near_dedup:0.9`, word
+  3-gram Jaccard over prompts, pure Python), rows close to a held-out row (`decontaminate`, the 13-gram check
+  the training gate runs) and malformed rows (`format`) out. More steps: `min_chars:N`, `grader` (keep rows
+  whose answer passes the dataset's grader), `teacher` (keep a teacher's answer only where the grader passes
+  it against the row's original reference), `rejection:<eval ids>` (training-row evals as samples: keep the
+  passing answers), and `mix` with weights across datasets, seeded. Presets `clean`, `graded`,
+  `teacher_checked`. Each step reports how many rows it dropped, why, and a few training ids; held-out rows
+  only ever appear as counts.
+- `cook set` with `data.recipe` declares the data recipe, checked when declared; `run dataset` uses exactly
+  that one (`run build` too, when it fits coding data), and `cook recipe` shows it. Before, `cook set` was
+  free text nothing read.
+- Contamination no longer just refuses training: the decontaminate step removes the overlapping training
+  rows. The training gate's check still runs, and when a recipe without that step leaves overlap it refuses
+  with a count, no longer listing held-out row ids.
+- The data recipe's hash is recorded on the training job, on the version it makes (`recipe_hash`) and in its
+  recipe-ledger row, and the scoreboard shows it per run, so data recipes can be compared by score.
+- Labelling keeps provenance: a relabelled row keeps `original_reference` and a `labels` history (who: the
+  teacher model, the agent or the person; how; when). `data show row_id=` shows it.
+- `data search` asks Hugging Face and Kaggle at once and returns one ranked list of candidates with license,
+  size, and for the best Hugging Face ones a sample row and its format match (prompt+answer, prompt only,
+  preference). The prompt and the `data/find` skill say a search is worth it when a goal's data is thin, not
+  only when there is none.
 
 ### The held-out seal holds
 - A command or python grader scoring held-out rows runs in a tighter sandbox (macOS `sandbox-exec`, Linux

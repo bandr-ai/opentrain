@@ -76,9 +76,15 @@ def datasets_list(ctx: ToolContext) -> Any:
     return [summarize(ctx.project.state, n) for n in ds.names()] or "no datasets yet: dataset_import or dataset_add"
 
 
-def dataset_show(ctx: ToolContext, name: str, offset: int = 0, limit: int = 10) -> Any:
+def dataset_show(ctx: ToolContext, name: str, offset: int = 0, limit: int = 10, row_id: str | None = None) -> Any:
     ds = _ds(ctx)
     rows = _err(ds.rows)(name)
+    if row_id:  # one row with its history: the reference it came with, and who labelled it since, when
+        row = next((r for r in rows if r["id"] == row_id), None)
+        if row is None:
+            raise ToolError(f"no training row {row_id} in {name} (held-out rows are sealed)")
+        return {"row": row, "history": [{**x, "at": _when(x.get("at"))} for x in row.get("labels") or []]
+                or "never relabelled: the reference is the one it came with"}
     limit = max(1, min(int(limit), 50))
     page = rows[int(offset): int(offset) + limit]
     for r in page:
@@ -87,6 +93,12 @@ def dataset_show(ctx: ToolContext, name: str, offset: int = 0, limit: int = 10) 
                 m["content"] = m["content"][:3000] + "…"
     return {**summarize(ctx.project.state, name), "showing": f"{offset}-{offset + len(page)} of {len(rows)} training rows",
             "rows": page, "note": "held-out rows are sealed; only evals read them"}
+
+
+def _when(t: Any) -> Any:
+    import time
+
+    return time.strftime("%Y-%m-%d %H:%M", time.localtime(t)) if isinstance(t, (int, float)) else t
 
 
 # ---------------------------------------------------------------------- building
@@ -235,7 +247,7 @@ def dataset_edit(ctx: ToolContext, name: str, description: str | None = None, sy
     if remove_ids:
         out["removed"] = _err(ds.remove_rows)(name, remove_ids)
     for rid, answer in (label or {}).items():
-        _err(ds.label)(name, rid, answer)
+        _err(ds.label)(name, rid, answer, by=ctx.agent.name, how="edit")
     out["counts"] = ds.meta(name)["counts"]
     return out
 
@@ -290,7 +302,7 @@ def dataset_label(ctx: ToolContext, name: str, teacher: str | None = None, only_
             c = None
             try:
                 c = complete(model, prompt_of(with_system(r, ds.meta(name).get("system"))), state=state)
-                ds.label(name, r["id"], c.text)
+                ds.label(name, r["id"], c.text, by=model, how="teacher")
                 cost += c.cost
                 done += 1
             except CompletionError as exc:
@@ -461,20 +473,70 @@ def model_try(ctx: ToolContext, model: str, prompt: str, system: str | None = No
 # ---------------------------------------------------------------------- training and the gate
 
 
+def data_recipe_for(ctx: ToolContext):
+    """The data recipe a dataset's training set is built with: the one this run declared (``cook set`` with
+    ``data.recipe``), else the ``clean`` preset. Returns the recipe and where it came from."""
+    from opentrain.recipes.data.recipe import DataRecipe
+    from opentrain.recipes.recipe import declared_data
+
+    declared = declared_data(ctx.project, ctx.session_id)
+    try:
+        if declared:
+            return DataRecipe.parse(declared, "dataset"), "declared"
+        return DataRecipe.parse({"preset": "clean"}, "dataset"), "default"
+    except ValueError as exc:
+        raise ToolError(f"this run's declared data recipe does not fit a dataset: {exc}. Declare one that does "
+                        "with cook set data={recipe: {...}}") from None
+
+
+def _row_grader(ctx: ToolContext, name: str):
+    """The dataset's grader as ``(row, answer, reference) -> passed | None``, each grading metered."""
+    from opentrain.data.datasets import DatasetError, prompt_text
+    from opentrain.evals.graders import GraderError, grade
+    from opentrain.kernel.budget import BudgetExceeded
+
+    spec = _ds(ctx).meta(name).get("grader") or {"type": "judge"}
+    meter = _meter(ctx, f"grading training rows of {name}")
+    directory, judge = ctx.project.directory, _engine_model(ctx)
+
+    def one(row: dict[str, Any], answer: str, reference: str | None) -> bool | None:
+        try:
+            rid = meter.hold()
+        except BudgetExceeded as exc:
+            raise DatasetError(f"the budget ran out while grading training rows: {exc}") from None
+        cost = 0.0
+        try:
+            g = grade(spec, prompt_text(row), answer, reference, directory=directory, default_model=judge)
+            cost = g.cost
+            return g.passed
+        except GraderError:
+            return None
+        finally:
+            meter.settle(rid, cost)
+    return one
+
+
 def build_training_set(ctx: ToolContext, name: str, exclude: list[str] | None = None) -> dict[str, Any]:
+    """This chat's training set from a dataset, built through the run's data recipe (declared with ``cook set``,
+    else the clean preset). The manifest says what the recipe was, its hash and what each step dropped."""
     from opentrain.evals.datasets import contamination
     from opentrain.kernel.runspace import training_set
     from opentrain.kernel.tools.train import _server
 
+    recipe, origin = data_recipe_for(ctx)
+    grades = any(f.split(":")[0] in ("grader", "teacher") for f in recipe.filters)
     state = ctx.project.state
     out, mpath = training_set(state, _server(ctx).run.run_id)  # this chat's own training set
     out.parent.mkdir(parents=True, exist_ok=True)
-    manifest = _err(_ds(ctx).training_file)(name, out, exclude or ())
-    leaks = contamination(state, name, out)
-    if leaks:
+    manifest = _err(_ds(ctx).training_file)(name, out, recipe, grade=_row_grader(ctx, name) if grades else None,
+                                                    exclude=exclude or ())
+    manifest["recipe_from"] = origin
+    leaks = sum(len(contamination(state, n, out)) for n in dict.fromkeys([name, *(recipe.mix or {})]))
+    if leaks:  # a count only: which held-out rows matched is never said
         out.unlink(missing_ok=True)
-        raise ToolError(f"{len(leaks)} held-out rows overlap the training rows (ids: "
-                        f"{', '.join(x['id'] for x in leaks[:10])}); remove the duplicates with dataset_edit")
+        raise ToolError(f"{leaks} held-out rows overlap the training set this data recipe built, so it was not "
+                        "written. The decontaminate step takes such rows out: keep it in the data recipe (cook set "
+                        "data={recipe: ...}), then run again.")
     mpath.write_text(json.dumps(manifest, indent=1))
     return manifest
 
@@ -515,6 +577,10 @@ def refuse_untried(ctx: ToolContext, name: str, method: str, plan: list[str], sk
             "that: it is recorded with the run and shown in the plan.")
 
 
+def _steps_said(manifest: dict[str, Any]) -> list[str]:
+    return [f"{s['step']}: -{s['dropped']} ({s['why']})" for s in manifest.get("recipe_steps") or [] if s.get("dropped")]
+
+
 async def dataset_train(ctx: ToolContext, name: str, epochs: int | None = None, lora_rank: int | None = None,
                         learning_rate: float | None = None, method: str | None = None,
                         settings: dict[str, Any] | None = None, smoke: bool = False, skip_reason: str | None = None,
@@ -538,16 +604,23 @@ async def dataset_train(ctx: ToolContext, name: str, epochs: int | None = None, 
     jid = res.metadata.get("job_id")
     from opentrain.recipes.recipe import used
 
-    used(ctx.project, ctx.session_id, "data", {"dataset": name, "examples": manifest.get("examples")})
+    steps = _steps_said(manifest)
+    used(ctx.project, ctx.session_id, "data", {"dataset": name, "examples": manifest.get("examples"),
+                                               "recipe": manifest["recipe"], "recipe_hash": manifest["recipe_hash"],
+                                               "recipe_from": manifest["recipe_from"],
+                                               "sources": manifest.get("sources"), "steps": steps or None})
     if jid:
         ctx.project.store.update("job", jid, {"dataset": name, "title": f"{r['method']} on {name}",
-                                              "method": r["method"],
+                                              "method": r["method"], "recipe_hash": manifest["recipe_hash"],
+                                              "data_recipe": {"recipe": manifest["recipe"],
+                                                              "from": manifest["recipe_from"], "steps": steps},
                                               **({"skip_reason": skip_reason.strip()[:300]}
                                                  if (skip_reason or "").strip() else {}),
                                               "recipe": {**r, "epochs": epochs, "lora_rank": lora_rank,
                                                          "learning_rate": learning_rate, "extra": extra}})
-    res.output = (f"{manifest['examples']} examples from {name}; recipe: {r['why']} (used: rank {lora_rank}, "
-                  f"lr {learning_rate:g}, {epochs} epochs). " + res.output)
+    res.output = (f"{manifest['examples']} examples from {name} (data recipe {manifest['recipe_hash']}, "
+                  f"{manifest['recipe_from']}{': ' + '; '.join(steps) if steps else ''}); recipe: {r['why']} (used: "
+                  f"rank {lora_rank}, lr {learning_rate:g}, {epochs} epochs). " + res.output)
     return res
 
 
@@ -602,7 +675,7 @@ async def dataset_search(ctx: ToolContext, query: str | None = None, queries: li
                          source: str = "both", limit: int = 8, task: str | None = None, license: str | None = None,
                          language: str | None = None, size: str | None = None, author: str | None = None,
                          filetype: str | None = None) -> Any:
-    from opentrain.data.datasets import kaggle_license, search_github, search_hf, search_kaggle
+    from opentrain.data.datasets import kaggle_license, rank_candidates, search_github, search_hf, search_kaggle
 
     qs = [x for x in [query, *(queries or [])] if isinstance(x, str) and x.strip()]
     if not qs:
@@ -627,18 +700,27 @@ async def dataset_search(ctx: ToolContext, query: str | None = None, queries: li
     wanted = {"both": ("hf", "kaggle"), "all": ("hf", "kaggle", "github")}.get(source, (source,))
     if not set(wanted) <= set(jobs):
         raise ToolError(f"source is one of hf, kaggle, github, both (hf and kaggle) or all, not {source!r}")
-    for name in ("hf", "kaggle", "github"):
-        if name in wanted:
-            if name == "kaggle" and unsupported:
-                out[name] = {"skipped": f"Kaggle cannot filter on {', '.join(unsupported)}; search it without them"}
-                continue
-            try:
-                out[name] = await asyncio.to_thread(jobs[name])
-            except Exception as exc:  # noqa: BLE001 - one source down must not hide the other
-                out[name] = {"error": f"{type(exc).__name__}: {exc}"}
+    if "kaggle" in wanted and unsupported:
+        out["kaggle"] = {"skipped": f"Kaggle cannot filter on {', '.join(unsupported)}; search it without them"}
+        wanted = tuple(w for w in wanted if w != "kaggle")
+
+    async def one(name: str) -> Any:
+        try:
+            return await asyncio.to_thread(jobs[name])
+        except Exception as exc:  # noqa: BLE001 - one source down must not hide the others
+            return {"error": f"{type(exc).__name__}: {exc}"}
+
+    found = dict(zip(wanted, await asyncio.gather(*(one(n) for n in wanted))))  # every source at once
+    for name, res in found.items():
+        if isinstance(res, dict) and "results" in res:  # Hugging Face answered in part
+            out[name] = {"partial": res["partial"]}
+            found[name] = res["results"]
+        elif not isinstance(res, list):
+            out[name] = res
+    out["candidates"] = await asyncio.to_thread(rank_candidates, qs[:4], found, limit)
     out["next"] = ("dataset_peek the promising ones (hf=, where query/where look inside the rows; or kaggle=), then "
                    "dataset_import a small slice (limit 200) to look at")
-    if "github" in out:
+    if "github" in wanted:
         out["next"] += ("; for a GitHub repo, webfetch its README to find the data files, download one into the "
                         "project and dataset_import path=")
     return out
@@ -663,6 +745,8 @@ def dataset_recipe(ctx: ToolContext, name: str, method: str | None = None, epoch
                    settings: dict[str, Any] | None = None) -> Any:
     """The recipe, with any overrides you plan to pass to dataset_train applied, priced as it would run."""
     r = recipe_for(ctx, name, method, settings)
+    dr, origin = data_recipe_for(ctx)
+    r = {**r, "data_recipe": {**dr.to_dict(), "hash": dr.hash(), "from": origin}}
     if r["method"] == "prompt":
         from opentrain.recipes.prompt_opt import estimate
 
@@ -701,8 +785,8 @@ def recipe_cost(ctx: ToolContext, name: str, r: dict[str, Any], fit: bool = Fals
         return {**out, "available": False, "detail": why}
     with tempfile.TemporaryDirectory() as tmp:
         data = Path(tmp) / "train.jsonl"
-        try:
-            _err(_ds(ctx).training_file)(name, data)
+        try:  # the run's data recipe, its grading steps taken as passing: an upper bound on the rows
+            _err(_ds(ctx).training_file)(name, data, data_recipe_for(ctx)[0], grade=lambda *a: True)
             from opentrain.recipes.frameworks import split_choice
 
             framework, settings = split_choice(r["extra"], getattr(tf, "framework", ""))
@@ -966,7 +1050,8 @@ def ledger_row(ctx: ToolContext, v: Any, baseline: str, bar: str | None = None) 
                              "candidate_score": cand["summary"]["mean_score"],
                              "baseline_score": base["summary"]["mean_score"],
                              "cost_usd": cost, "minutes": minutes,
-                             **({"skip_reason": job["skip_reason"]} if job.get("skip_reason") else {})})
+                             **({"skip_reason": job["skip_reason"]} if job.get("skip_reason") else {}),
+                             "recipe_hash": v.recipe_hash or job.get("recipe_hash")})
         out = out or row
     return out
 
@@ -977,8 +1062,9 @@ def tools() -> list[Tool]:
     obj = {"type": "object"}
     return [
         T("dataset_search", "Find public datasets for a use case on Hugging Face (dataset cards searched in full, "
-          "and names) and Kaggle: id, relevance, downloads, likes, license ('none declared' when the card names "
-          "none), size, tasks, gated, last change and the start of the card. Several phrasings in one call "
+          "and names) and Kaggle, both at once: one ranked list of candidates, each with its relevance, license "
+          "('none declared' when the card names none), size, downloads, and for the best Hugging Face ones a sample "
+          "row and its format match (prompt+answer imports as is; prompt only needs labels). Several phrasings in one call "
           "(queries: the task, the domain, benchmark names); filters narrow Hugging Face results by tag. "
           "source github (or all) also searches GitHub repositories that hold datasets: for data that lives with "
           "a paper's code or is on neither hub.",
@@ -1016,8 +1102,10 @@ def tools() -> list[Tool]:
             ["name"]), dataset_recipe),
         T("datasets", "Every dataset: rows (training, held out, labelled), how answers are graded, latest scores per "
           "model.", S(), datasets_list),
-        T("dataset_show", "Training rows of a dataset (held-out rows are sealed).",
-          S({"name": {"type": "string"}, "offset": {"type": "integer"}, "limit": {"type": "integer"}}, ["name"]),
+        T("dataset_show", "Training rows of a dataset (held-out rows are sealed). row_id: one row with its history "
+          "(the reference it came with, who labelled it since and when).",
+          S({"name": {"type": "string"}, "offset": {"type": "integer"}, "limit": {"type": "integer"},
+             "row_id": {"type": "string"}}, ["name"]),
           dataset_show),
         T("dataset_import", "Create or extend a dataset from a file (JSONL, JSON, CSV: chat 'messages', or "
           "prompt/completion-like columns), a public Hugging Face dataset, or a Kaggle dataset. Rows are split "
@@ -1055,7 +1143,8 @@ def tools() -> list[Tool]:
              "label": {"type": "object", "additionalProperties": {"type": "string"}}}, ["name"]),
           dataset_edit, permission=lambda a: []),
         T("dataset_label", "Job: write reference answers for training rows with a teacher model (distillation). "
-          "Costs model tokens.",
+          "Each row keeps the reference it came with and records the teacher and when (dataset_show row_id=); the "
+          "data recipe's teacher step keeps a teacher's answer only where the grader passes it. Costs model tokens.",
           S({"name": {"type": "string"}, "teacher": {"type": "string", "description": "provider/model"},
              "only_missing": {"type": "boolean"}, "limit": {"type": "integer"}}, ["name"]),
           dataset_label, permission=lambda a: [] if str(a.get("teacher") or "").startswith("claude-code/")
@@ -1091,8 +1180,9 @@ def tools() -> list[Tool]:
           "prompt trains nothing: GEPA rewrites the system prompt on training rows (settings: model, "
           "reflection_model, budget in metric calls (0: no GEPA, measure settings.system as written), minibatch, system = "
           "the seed) and registers a prompt version. "
-          "`settings` overrides the method's own (steps, samples, rounds, teacher, max_new_tokens...). Checks "
-          "held-out contamination, then asks before uploading and spending. Before it: the pre-flight is in the plan step (model, data and split, input length, metric, where it runs, minutes with the cold start, cost) and nothing on it is a guess; one run first, more only after it gets past its first steps. "
+          "`settings` overrides the method's own (steps, samples, rounds, teacher, max_new_tokens...). The training "
+          "set is built through this run's data recipe (cook set data={recipe}; default: the clean preset) and the "
+          "result says what each step dropped and the recipe's hash. Checks held-out contamination, then asks before uploading and spending. Before it: the pre-flight is in the plan step (model, data and split, input length, metric, where it runs, minutes with the cold start, cost) and nothing on it is a guess; one run first, more only after it gets past its first steps. "
           "sft needs a scored prompt version on the dataset first (where the base can be called), and opd, "
           "rejection and rl a scored sft run too, unless skip_reason says why not (`run ladder` climbs them in order).",
           S({"name": {"type": "string"}, "method": {"type": "string", "enum": ["prompt", "sft", "rejection", "opd", "rl"]},

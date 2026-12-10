@@ -134,7 +134,7 @@ async def patch_dataset(request: web.Request):
 
         await _run(approve_grader, ds.state, name, b["grader"], project_of(request).directory)
     for rid, answer in (b.get("label") or {}).items():
-        await _run(ds.label, name, rid, answer)
+        await _run(ds.label, name, rid, answer, by="person")
     return ok(await _run(ds.meta, name))
 
 

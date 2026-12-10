@@ -47,12 +47,13 @@ def test_dataset_search_sources(monkeypatch):
     monkeypatch.setattr(datasets, "search_hf", lambda *a, **k: [{"id": "h/x"}])
     monkeypatch.setattr(datasets, "search_kaggle", lambda *a, **k: [{"id": "k/x"}])
     monkeypatch.setattr(datasets, "search_github", lambda *a, **k: [{"id": "g/x"}])
+    monkeypatch.setattr(datasets, "_first_row", lambda d, fetch: {"question": "q", "answer": "a"})
     run = lambda **k: asyncio.run(data.dataset_search(None, query="tickets", **k))  # noqa: E731
+    ids = lambda out: {c["source"]: c["id"] for c in out["candidates"]}  # noqa: E731
 
-    both = run()
-    assert "hf" in both and "kaggle" in both and "github" not in both
+    assert ids(run()) == {"hf": "h/x", "kaggle": "k/x"}
     gh = run(source="github")
-    assert gh["github"] == [{"id": "g/x"}] and "hf" not in gh and "dataset_import path=" in gh["next"]
-    assert set(run(source="all")) >= {"hf", "kaggle", "github"}
+    assert ids(gh) == {"github": "g/x"} and "dataset_import path=" in gh["next"]
+    assert set(ids(run(source="all"))) == {"hf", "kaggle", "github"}
     with pytest.raises(Exception, match="source is one of"):
         run(source="gitlab")
