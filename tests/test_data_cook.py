@@ -27,7 +27,7 @@ def row(prompt: str, answer: str | None = "ok", rid: str | None = None) -> tuple
 
 def build(ds: dsm.Datasets, tmp_path, name: str, recipe=None, grade=None):
     out = tmp_path / "train.jsonl"
-    m = ds.training_file(name, out, recipe, grade=grade)
+    m = ds.training_file(name, out, recipe, grade=grade, directory=tmp_path)
     return m, [json.loads(ln)["messages"] for ln in out.read_text().splitlines()]
 
 
@@ -202,6 +202,71 @@ def test_rejection_does_not_trust_a_verdict_graded_against_an_older_reference_or
     assert "2 sampled answers not used" in rej["why"] and sorted(m["rows"]) == sorted([first, other])
 
 
+def current(spec, directory):
+    """The dataset's grader as it is now, run from the project."""
+    def g(r, answer, reference):
+        return graders.grade(spec, "", answer, reference, directory=directory).passed
+    return g
+
+
+def test_rejection_does_not_trust_a_verdict_when_a_python_grader_is_edited_in_place(tmp_path):
+    ds = dsm.Datasets(tmp_path)
+    ds.add("r", [{"prompt": "say it", "completion": "gold"}], heldout=0.0)
+    spec = {"type": "python", "path": "reward.py", "threshold": 0.7}
+    ds.update_meta("r", grader=spec)
+    (tmp_path / "reward.py").write_text("def reward(prompt, answer, reference):\n    return 1.0, ''\n")
+    ScriptedProvider.register("s", [["sample-answer"]])
+    e = evals.run(tmp_path, tmp_path, "r", "scripted/s", split="train")
+    assert e["rows"][0]["passed"] is True
+    recipe = {"filters": [f"rejection:{e['id']}"]}
+    _, msgs = build(ds, tmp_path, "r", recipe, grade=current(spec, tmp_path))
+    assert [x[-1]["content"] for x in msgs] == ["sample-answer"]
+    # the same file, rewritten to fail everything: the saved pass is stale and the sample is graded again
+    (tmp_path / "reward.py").write_text("def reward(prompt, answer, reference):\n    return 0.0, 'no'\n")
+    with pytest.raises(dsm.DatasetError, match=r"rejection:\S+ dropped 1"):  # no sample passes the grader now
+        build(ds, tmp_path, "r", recipe, grade=current(spec, tmp_path))
+    # with no grader to hand the stale sample is not used: the row keeps its reference
+    _, msgs = build(ds, tmp_path, "r", recipe)
+    assert [x[-1]["content"] for x in msgs] == ["gold"]
+
+
+def test_rejection_does_not_trust_a_verdict_when_a_command_graders_dependency_changes(tmp_path):
+    ds = dsm.Datasets(tmp_path)
+    ds.add("r", [{"prompt": "say it", "completion": "gold"}], heldout=0.0)
+    spec = {"type": "command", "command": "python check.py"}
+    ds.update_meta("r", grader=spec)
+    (tmp_path / "check.py").write_text("import rules\nrules.main()\n")
+    (tmp_path / "rules.py").write_text("def main():\n    pass\n")
+    ScriptedProvider.register("s", [["sample-answer"]])
+    e = evals.run(tmp_path, tmp_path, "r", "scripted/s", split="train")
+    assert e["rows"][0]["passed"] is True
+    recipe = {"filters": [f"rejection:{e['id']}"]}
+    _, msgs = build(ds, tmp_path, "r", recipe)
+    assert [x[-1]["content"] for x in msgs] == ["sample-answer"]
+    # the module the command's script imports changes; the command itself does not
+    (tmp_path / "rules.py").write_text("def main():\n    raise SystemExit(1)\n")
+    m, msgs = build(ds, tmp_path, "r", recipe)
+    rej = next(s for s in m["recipe_steps"] if s["step"].startswith("rejection"))
+    assert "1 sampled answers not used" in rej["why"] and [x[-1]["content"] for x in msgs] == ["gold"]
+
+
+def test_rejection_treats_an_eval_saved_without_a_grader_fingerprint_as_stale(tmp_path):
+    ds = dsm.Datasets(tmp_path)
+    ds.add("r", [{"prompt": "say it", "completion": "done"}], heldout=0.0)
+    ds.update_meta("r", grader={"type": "regex", "pattern": "done"})
+    ScriptedProvider.register("s", [["done, said differently"]])
+    e = evals.run(tmp_path, tmp_path, "r", "scripted/s", split="train")
+    path = next(p for p in tmp_path.rglob(f"{e['id']}*.json"))
+    rec = json.loads(path.read_text())
+    del rec["grader_fingerprint"]  # as older versions saved it
+    path.write_text(json.dumps(rec))
+    recipe = {"filters": [f"rejection:{e['id']}"]}
+    _, msgs = build(ds, tmp_path, "r", recipe)  # nothing to grade it with: not used
+    assert [x[-1]["content"] for x in msgs] == ["done"]
+    _, msgs = build(ds, tmp_path, "r", recipe, grade=current({"type": "regex", "pattern": "done"}, tmp_path))
+    assert [x[-1]["content"] for x in msgs] == ["done, said differently"]  # graded again, and it passes
+
+
 def test_the_mix_draws_from_several_datasets_by_weight_with_a_seed(tmp_path):
     ds = dsm.Datasets(tmp_path)
     ds.add("a", [{"prompt": f"alpha {i}", "completion": "x"} for i in range(40)], heldout=0.0)
@@ -359,7 +424,7 @@ def test_a_contaminated_training_set_is_refused_without_naming_held_out_rows(tmp
 
     class Ctx:
         class project:
-            state = tmp_path
+            state = directory = tmp_path
         session_id = None
 
     monkeypatch.setattr("opentrain.kernel.tools.train._server", lambda ctx: type("S", (), {"run": Run})())

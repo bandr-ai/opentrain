@@ -491,7 +491,8 @@ def build_training_set(ctx: ToolContext, name: str) -> dict[str, Any]:
     state = ctx.project.state
     out, mpath = training_set(state, _server(ctx).run.run_id)  # this chat's own training set
     out.parent.mkdir(parents=True, exist_ok=True)
-    manifest = _err(_ds(ctx).training_file)(name, out, recipe, grade=_row_grader(ctx, name) if grades else None)
+    manifest = _err(_ds(ctx).training_file)(name, out, recipe, grade=_row_grader(ctx, name) if grades else None,
+                                           directory=ctx.project.directory)
     manifest["recipe_from"] = origin
     leaks = sum(len(contamination(state, n, out)) for n in dict.fromkeys([name, *(recipe.mix or {})]))
     if leaks:  # a count only: which held-out rows matched is never said
@@ -692,7 +693,8 @@ def recipe_cost(ctx: ToolContext, name: str, r: dict[str, Any]) -> dict[str, Any
     with tempfile.TemporaryDirectory() as tmp:
         data = Path(tmp) / "train.jsonl"
         try:  # the run's data recipe, its grading steps taken as passing: an upper bound on the rows
-            _err(_ds(ctx).training_file)(name, data, data_recipe_for(ctx)[0], grade=lambda *a: True)
+            _err(_ds(ctx).training_file)(name, data, data_recipe_for(ctx)[0], grade=lambda *a: True,
+                                         directory=ctx.project.directory)
             from opentrain.recipes.frameworks import split_choice
 
             framework, settings = split_choice(r["extra"], getattr(tf, "framework", ""))
