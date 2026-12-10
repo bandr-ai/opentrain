@@ -121,6 +121,11 @@ def export(repo: str | Path, commit: str, dest: Path) -> None:
     ident = ["-c", "user.name=opentrain", "-c", "user.email=opentrain@localhost", "-c", "commit.gpgsign=false",
              "-c", "core.hooksPath=/dev/null"]
     _git(dest, "init", "-q", "-b", "main")
+    # A one-commit throwaway repo: no background auto-gc or maintenance. Committing a big tree (opentrain's)
+    # starts a detached `git gc --auto` that is still writing into .git when the folder is deleted
+    # ("Directory not empty", 11 commits lost in the Dec 10 mining run).
+    for key, value in (("gc.auto", "0"), ("gc.autoDetach", "false"), ("maintenance.auto", "false")):
+        _git(dest, "config", key, value)
     _git(dest, "add", "-A", "-f")
     _git(dest, *ident, "commit", "-q", "--no-verify", "--allow-empty", "-m", "start")
 
@@ -562,9 +567,11 @@ def run_tests(task: Task, workspace: Path, timeout: float = 900) -> Verdict:
     return Verdict(code == 0, code, round(secs, 2), (out or "")[-4000:], timed_out, over_memory)
 
 
-MEMORY_MB = int(os.environ.get("OPENTRAIN_TEST_MEMORY_MB", "1024"))
+MEMORY_MB = int(os.environ.get("OPENTRAIN_TEST_MEMORY_MB", "2048"))
 """Most a test run may use, all its processes together. A broken version of the code (the commit's
-parent, a partial fix) can make a test loop or pile up memory; on a laptop that must not freeze the machine."""
+parent, a partial fix) can make a test loop or pile up memory; on a laptop that must not freeze the machine.
+2 GB: a vitest suite with its workers sits around 1 GB (bandr-platform: 10 tasks failed some runs at a 1 GB
+cap and passed every run at 2 GB); four tests at once stay under 8 GB."""
 
 
 def _group_rss_mb(pgid: int) -> float:

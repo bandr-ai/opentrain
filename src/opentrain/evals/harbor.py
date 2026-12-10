@@ -20,6 +20,7 @@ import os as _os
 import queue
 import re
 import secrets
+import shlex
 import shutil
 import signal
 import subprocess
@@ -180,14 +181,38 @@ def materialize(folder: Path, dest_root: Path) -> Path:
                    start_patch=start)
     test_sh = dest / "tests" / "test.sh"
     if meta.get("repo") and test_sh.exists():
-        test_sh.write_text(_container_test_sh(test_sh.read_text(), meta))
+        test_sh.write_text(_container_test_sh(test_sh.read_text(), meta, phase_seconds(dest, "verifier")))
     return dest
 
 
-def _container_test_sh(text: str, meta: dict[str, Any]) -> str:
+TEST_MARGIN = 30.0
+"""How long before the verifier's cap the test command itself is stopped, so the script still writes a reward."""
+
+
+def phase_seconds(task_dir: Path, phase: str, default: float = 900.0) -> float:
+    """A materialized task's cap for ``phase`` (``agent`` or ``verifier``) from its ``task.toml``."""
+    try:
+        doc = tomllib.loads((task_dir / "task.toml").read_text())
+        return float(doc.get(phase, {}).get("timeout_sec", default))
+    except (OSError, ValueError, tomllib.TOMLDecodeError):
+        return default
+
+
+def _container_test_sh(text: str, meta: dict[str, Any], verifier_seconds: float = 900.0) -> str:
+    """The test command as it runs in the box, stopped by ``timeout`` before the verifier's cap. Harbor's own
+    cap kills only its local ``docker exec`` client, so a test the answer hangs kept running inside the box
+    (Dec 9: 74 min against 900 s). Stopped here, the test exits non-zero, the script writes reward 0 and the
+    attempt is graded as a failure instead of hanging the eval. ``timeout`` signals its whole process group,
+    so servers the tests started go too; a box without ``timeout`` runs the command as before."""
     cmd = meta.get("test_command") or ""
     if cmd and cmd in text:
-        text = text.replace(cmd, envs.container_command(cmd, meta["repo"]))
+        secs = max(60, int(verifier_seconds - TEST_MARGIN))
+        capped = f"_ot_cap {secs} bash -c {shlex.quote(envs.container_command(cmd, meta['repo']))}"
+        text = text.replace(cmd, capped)
+        helper = ('_ot_cap() { s="$1"; shift; if command -v timeout >/dev/null 2>&1; '
+                  'then timeout -k 10 "$s" "$@"; else "$@"; fi; }\n')
+        text = text.replace("set -u\n", "set -u\n" + helper, 1) if "set -u\n" in text else \
+            re.sub(r"^(#![^\n]*\n)", lambda m: m.group(1) + helper, text, count=1)
     return text
 
 
@@ -434,6 +459,57 @@ def stop_overdue_containers(job_dir: Path, max_seconds: float) -> list[str]:
     return [mine[c] for c in over]
 
 
+AGENT_SETUP_SECONDS = 120.0
+"""From a box starting to its agent starting (start the box, install the agent): added to the agent's cap."""
+
+# Kills every process whose command line holds "pi --print" (pi and the shell pipeline Harbor runs it in)
+# and everything under them: a command pi started (an endless loop, a server) holds the output pipe open, so
+# Harbor's exec would not end with pi alone gone. The tree is collected before anything is killed (an orphan's
+# parent becomes 1). The pattern is split by quotes so this script's own command line never matches it.
+STOP_PI = r'''m=" "
+for p in /proc/[0-9]*; do c=$(tr "\000" " " < "$p/cmdline" 2>/dev/null)
+  case "$c" in *"pi --"print*) m="$m${p#/proc/} ";; esac; done
+[ "$m" = " " ] && exit 0
+k=""
+for p in /proc/[0-9]*; do q=${p#/proc/}
+  while [ -n "$q" ] && [ "$q" != 0 ] && [ "$q" != 1 ]; do
+    case "$m" in *" $q "*) k="$k ${p#/proc/}"; break;; esac
+    read -r _ _ _ q _ < "/proc/$q/stat" 2>/dev/null || q=""
+  done; done
+[ -n "$k" ] && kill -9 $k 2>/dev/null; true'''
+
+
+def stop_overdue_agents(job_dir: Path, agent_seconds: float, done: set[str]) -> list[str]:
+    """Stop the agent inside this job's boxes that have run past the agent's cap. Harbor's cap kills only its
+    local ``docker exec`` client, and the agent inside kept going (Dec 9: pi ran 77 min against 900 s). Ending
+    pi ends Harbor's exec, so the trial goes on to its tests and is graded on what the agent left: a hung
+    agent is a scored attempt, not an hour lost. Each box is stopped once (``done``); a box already past its
+    agent runs no pi, so this does nothing there."""
+    root = str(job_dir.resolve()) + os.sep
+    try:
+        listed = subprocess.run(["docker", "ps", "--no-trunc", "--format",
+                                 '{{.ID}}\t{{.Names}}\t{{.Label "com.docker.compose.project.working_dir"}}'],
+                                capture_output=True, text=True, timeout=10)
+    except (OSError, subprocess.TimeoutExpired):
+        return []
+    mine = {}
+    for line in listed.stdout.splitlines() if listed.returncode == 0 else []:
+        cid, name, wd = (line.split("\t") + ["", ""])[:3]
+        if wd and cid not in done and str(Path(wd).resolve()).startswith(root):
+            mine[cid] = name
+    stopped = []
+    for cid, age in _started(list(mine)).items() if mine else []:
+        if age <= agent_seconds + AGENT_SETUP_SECONDS:
+            continue
+        done.add(cid)
+        try:
+            subprocess.run(["docker", "exec", cid, "sh", "-c", STOP_PI], capture_output=True, timeout=30)
+        except (OSError, subprocess.TimeoutExpired):
+            continue
+        stopped.append(mine[cid])
+    return stopped
+
+
 def run(folders: list[Path], *, agent: str = "pi", env: str = "docker", work: Path,
         model: str | None = None, base_url: str | None = None, api_key_env: str | None = None,
         attempts: int = 1, concurrent: int = 4, timeout: float | None = None,
@@ -493,9 +569,11 @@ def run(folders: list[Path], *, agent: str = "pi", env: str = "docker", work: Pa
     event({"event": "begin", "tasks": task_names, "n": attempts, "sealed": sealed})
     limit = timeout if timeout is not None else job_timeout(len(folders) * attempts, concurrent, per_trial)
     try:
+        agent_cap = max((phase_seconds(tasks_root / n, "agent") for n in names), default=900.0)
         code, log = _execute(_harbor(*args), work, limit, sealed=sealed, say=say, trials_dir=work / job / "trials",
                              extra_secret=os.environ.get(api_key_env or "", ""),
-                             per_trial=per_trial + OVERDUE_GRACE if env == "docker" else None)
+                             per_trial=per_trial + OVERDUE_GRACE if env == "docker" else None,
+                             agent_seconds=agent_cap if env == "docker" and agent == "pi" else None)
     except BaseException:
         from opentrain.kernel.progress import cancelled
 
@@ -563,7 +641,8 @@ def prove(folders: list[Path], *, env: str = "docker", work: Path, concurrent: i
 
 
 def _execute(command: list[str], work: Path, limit: float, *, sealed: bool = False, say=None, extra_secret: str = "",
-             trials_dir: Path | None = None, per_trial: float | None = None) -> tuple[int, str]:
+             trials_dir: Path | None = None, per_trial: float | None = None,
+             agent_seconds: float | None = None) -> tuple[int, str]:
     """Drain both pipes continuously; use lifecycle hooks, never log keywords, for stages."""
     from opentrain.kernel.progress import check, event
     from opentrain.kernel.progress import say as report
@@ -591,6 +670,7 @@ def _execute(command: list[str], work: Path, limit: float, *, sealed: bool = Fal
     watch = AgentWatch(trials_dir, sealed=sealed) if trials_dir is not None else None
     looked = 0.0
     swept = time.monotonic()
+    agents_stopped: set[str] = set()
     timed_out = False
     sensitive_values = [v for k, v in os.environ.items() if any(x in k.upper() for x in ("KEY", "TOKEN", "SECRET", "PASSWORD")) and len(v) > 5]
     if extra_secret:
@@ -606,6 +686,11 @@ def _execute(command: list[str], work: Path, limit: float, *, sealed: bool = Fal
                 beat = time.monotonic()
             if per_trial and trials_dir is not None and time.monotonic() - swept > 20:
                 swept = time.monotonic()
+                if agent_seconds:
+                    for name in stop_overdue_agents(trials_dir.parent, agent_seconds, agents_stopped):
+                        note = f"harbor: stopped the agent in {name}: over its {int(agent_seconds)}s limit; its tests run next"
+                        report(note)
+                        tail.append(note)
                 for name in stop_overdue_containers(trials_dir.parent, per_trial):
                     note = f"harbor: stopped {name}: over its {int(per_trial)}s limit (agent + tests + setup)"
                     report(note)
