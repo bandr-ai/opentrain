@@ -8,6 +8,8 @@ content in the event store or the logs.
 
 from __future__ import annotations
 
+import hashlib
+import hmac
 import http.client
 import json
 import logging
@@ -25,7 +27,7 @@ from opentrain.evals import scores
 from opentrain.kernel import sandbox
 from opentrain.kernel.engines.scripted import ScriptedProvider
 from opentrain.kernel.state import state_dir, write_json
-from opentrain.server.app import COOKIE, PERSON_COOKIE, Auth
+from opentrain.server.app import COOKIE, PERSON_COOKIE, Auth, person_link_code
 from opentrain.server.service import cookie_key_path
 
 SECRET = "Make the zorbulate-7f3a export keep invoice rounding stable across currencies"
@@ -164,6 +166,51 @@ def test_a_person_link_works_once_and_only_with_the_key_on_disk(live, tmp_path, 
     auth = Auth("pw")
     assert not auth.person_ok(auth.token()) and auth.person_ok(auth.person_token())
     assert not auth.redeem_person(f"p.{int(time.time()) + 10**6}.n.{'0' * 64}")
+
+
+NO_KEY = "/dev/null/opentrain-cookie.key"  # a key file that can be neither read nor made
+
+
+def test_no_key_on_disk_means_no_person_sign_in(monkeypatch):
+    """The review's reproduction: with no key file, the session key is worked out from the password, which the
+    agent holds. A person link or cookie signed with it must not work."""
+    monkeypatch.setenv("OPENTRAIN_COOKIE_KEY_FILE", NO_KEY)
+    from_password = hashlib.sha256(b"opentrain-cookie:known-password").digest()
+    auth = Auth("known-password")
+    assert auth.person_key is None
+    assert not auth.redeem_person(person_link_code(from_password))
+    exp = str(int(time.time()) + 3600)
+    forged = f"{exp}.{hmac.new(from_password, f'person:{exp}'.encode(), hashlib.sha256).hexdigest()}"
+    assert not auth.person_ok(forged)
+    assert Auth("known-password").token_ok(auth.token())  # session cookies still work, as the password does
+
+
+@pytest.fixture
+def keyless(monkeypatch):
+    monkeypatch.setenv("OPENTRAIN_COOKIE_KEY_FILE", NO_KEY)
+
+
+def test_sealed_routes_refuse_when_the_key_file_is_unusable(keyless, live):
+    state = state_dir(live.proj)
+    tid = _sealed_task(state)
+    live.hub.project(live.proj)
+    from_password = hashlib.sha256(b"opentrain-cookie:" + live.password.encode()).digest()
+    link = f"{live.url}/auth/connect/{person_link_code(from_password)}?next=/"
+    exp = str(int(time.time()) + 3600)
+    forged = {PERSON_COOKIE: f"{exp}.{hmac.new(from_password, f'person:{exp}'.encode(), hashlib.sha256).hexdigest()}"}
+    parts = urllib.parse.urlsplit(link)
+    conn = http.client.HTTPConnection("127.0.0.1", live.port, timeout=30)
+    conn.request("GET", f"{parts.path}?{parts.query}")
+    r = conn.getresponse()
+    r.read()
+    assert PERSON_COOKIE not in (r.headers.get("Set-Cookie") or "")
+    assert _person_link(live.client(live.proj), "/") is None  # no key to read: no link either
+    for path, q in [(f"/api/sealed/tasks/{tid}", None), ("/api/board/grid", {"dataset": "x", "reveal": "1"})]:
+        for who in [{"cookies": forged}, {"password": live.password}, {}]:
+            status, body, _ = _request(live, path, query=q, **who)
+            assert status == 403 and SECRET not in json.dumps(body), (path, who, body)
+            assert NO_KEY in body["error"]["message"] and "chmod 600" in body["error"]["message"]
+    assert _request(live, "/api/sealed", cookies=forged)[1] == {"person": False}
 
 
 def test_held_out_rows_are_revealed_to_the_person_only(live):
