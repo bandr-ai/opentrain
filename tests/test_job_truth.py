@@ -222,9 +222,9 @@ def test_an_eval_counts_its_errored_rows_as_ungraded():
 # ------------------------------------------------------------------ local jobs warn too
 
 def test_a_quiet_local_job_wakes_the_agent_once_with_its_log_tail(env, monkeypatch):
-    monkeypatch.setattr(failures, "QUIET_MINUTES", 0.005)  # 0.3 s
+    monkeypatch.setattr(failures, "QUIET_MINUTES", 0.02)  # 1.2 s: long enough that the first line is logged first
     env.jobs.watch_every = 0.1
-    jid = _run(env, title="rollout", command="echo 'loading the env'; sleep 1.5")
+    jid = _run(env, title="rollout", command="echo 'loading the env'; sleep 3")
     _wait(env, jid)
     warned = [t for t in env.told if "still running" in t]
     assert len(warned) == 1 and "no new step" in warned[0] and "loading the env" in warned[0]
