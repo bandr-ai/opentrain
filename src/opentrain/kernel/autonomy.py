@@ -17,6 +17,7 @@ decision taken this way is recorded with ``by: autonomous`` so the person can se
 
 from __future__ import annotations
 
+import fnmatch
 from typing import Any
 
 APPROVED = "approved automatically (autonomous mode)"
@@ -45,6 +46,28 @@ def is_on(project: Any, sid: str | None) -> bool:
     except KeyError:
         return False
     return bool((s.get("metadata") or {}).get("autonomous"))
+
+
+YES = "approved automatically (opentrain run --yes)"
+
+
+def approver(project: Any, sid: str | None) -> str | None:
+    """Who approves for the person when nobody is there to: ``autonomous`` (autonomous mode), ``opentrain run
+    --yes`` (an unattended run told to approve every ask that spends), or None: the person decides."""
+    if is_on(project, sid):
+        return "autonomous"
+    if not sid:
+        return None
+    from opentrain.kernel.plan import root_session
+
+    for s in {sid, root_session(project, sid)}:
+        try:
+            meta = (project.session(s) or {}).get("metadata") or {}
+        except KeyError:
+            continue
+        if meta.get("unattended") and any(fnmatch.fnmatchcase("spend", a) for a in meta.get("auto_approve") or []):
+            return "opentrain run --yes"
+    return None
 
 
 def set_mode(project: Any, sid: str, on: bool) -> dict[str, Any]:
@@ -81,14 +104,14 @@ def settle_waiting(project: Any, sid: str) -> dict[str, int]:
     return out
 
 
-def approve_plan(project: Any, sid: str) -> bool:
+def approve_plan(project: Any, sid: str, by: str = "autonomous") -> bool:
     """Approve the chat's plan if it waits for approval. True when it did."""
     from opentrain.kernel.plan import _record, approve
 
     rec = _record(project, sid)
     if rec is None or rec.get("approved"):
         return False
-    approve(project, sid, by="autonomous")
+    approve(project, sid, by=by)
     return True
 
 

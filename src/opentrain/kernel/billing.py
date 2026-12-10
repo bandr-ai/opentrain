@@ -6,8 +6,9 @@ provider charged, marked with the provider's name, and the budget ledger is corr
 (more spent than estimated counts against the budget; less frees it). Modal: ``modal.billing.workspace_billing_report`` per
 app, hourly (Team and Enterprise plans; usually minutes behind). RunPod: ``GET /v2/billing/pods`` per
 pod, hourly (a key with billing:read). Each hour's bill is split among the jobs that used that app or pod
-in it. Tinker reports its own per-session estimate, and Fireworks reports training only as
-accelerator-seconds, so their jobs keep OpenTrain's figure, marked as an estimate.
+in it; a Modal app an agent's command job started (``gpus.ModalWatch``) is billed to that job. Tinker
+reports its own per-session estimate, and Fireworks reports training only as accelerator-seconds, so their
+jobs keep OpenTrain's figure, marked as an estimate.
 """
 
 from __future__ import annotations
@@ -162,6 +163,11 @@ def reconcile(project: Any, now: float | None = None, report=None) -> int:
             usd = runpod_cost(pod_id=backend_rec["pod"], start=start, end=end)
             if usd is not None:
                 done += _try_correct(project, j, usd, "runpod")
+            continue
+        if j.get("modal_apps"):  # Modal apps the job's own command started (gpus.ModalWatch): each one its own
+            costs = [modal_cost(start=start, end=end, app_id=a, report=report) for a in j["modal_apps"]]
+            if None not in costs:
+                done += _try_correct(project, j, round(sum(c or 0.0 for c in costs), 4), "modal")
             continue
         if not app_id and j.get("backend") == "modal":  # a training run: its own app
             app_id = backend_rec.get("modal_app")
