@@ -585,6 +585,30 @@ def oracle_verdicts(state: Path) -> dict[str, list[bool]]:
     return out
 
 
+def _dataset_scores(state: Path, job: dict[str, Any], s: Signals, seen: dict[str, Any]) -> None:
+    """A dataset eval job's signals: the model's held-out pass/fail per graded row and its baseline's (what is
+    live, else the first model evaluated on the dataset), from the evals the gate reads. Rows are labelled by
+    position, not id: which held-out rows fail stays sealed."""
+    from opentrain.evals.datasets import latest, list_evals
+    from opentrain.evals.registry import Registry
+
+    name, target = job["dataset"], job.get("target")
+    cand = latest(state, name, target) if target else None
+    if cand is None:
+        return
+    others = [e["target"] for e in sorted(list_evals(state, name), key=lambda e: e["time"])
+              if e["split"] == "heldout" and e["target"] != target]
+    cur = Registry(state).current()
+    base_t = cur.version if cur and cur.version in others else (others[0] if others else None)
+    base = latest(state, name, base_t) if base_t else None
+    graded = lambda rec: {r["id"]: bool(r["passed"]) for r in rec["rows"] if not r.get("error")}  # noqa: E731
+    c, b = graded(cand), graded(base) if base else {}
+    label = {i: f"row{n}" for n, i in enumerate(sorted(set(c) | set(b)), 1)}
+    s.version, s.scores = target, {label[i]: v for i, v in c.items()}
+    s.base = {label[i]: v for i, v in b.items()} or None
+    seen.update(eval_job=job["id"], dataset=name, baseline=base_t)
+
+
 def gather(project: Any, session_id: str, version: str | None = None) -> tuple[Signals, dict[str, Any]]:
     """The signals for a chat's latest sampling, scoring and training jobs (a subagent reads its parent's)."""
     from opentrain.kernel.plan import root_session
@@ -602,9 +626,14 @@ def gather(project: Any, session_id: str, version: str | None = None) -> tuple[S
         seen["sample_job"] = sample["id"]
     s.attempts = sample_attempts(state, s.sample)
     seen["attempts"] = len(s.attempts)
+    want = re.escape(version) if version else r"\S+"
     ev = next((j for j in jobs if j.get("kind") == "eval" and isinstance(j.get("result"), dict)
-               and (version is None or re.match(rf"score {re.escape(version)} on", j.get("title") or ""))), None)
-    if ev:
+               and (re.match(rf"score {want} on", j.get("title") or "")
+                    or (j.get("dataset") and j.get("split", "heldout") == "heldout"
+                        and version in (None, j.get("target"))))), None)
+    if ev and ev.get("dataset"):
+        _dataset_scores(state, ev, s, seen)
+    elif ev:
         m = re.match(r"score (\S+) on", ev.get("title") or "")
         s.version = version or (m.group(1) if m else None)
         s.scores = {t["task_id"]: bool(t["passed"]) for t in ev["result"].get("per_task") or []}
@@ -614,7 +643,7 @@ def gather(project: Any, session_id: str, version: str | None = None) -> tuple[S
 
         s.version = version
         s.scores = {t: bool(r.get("passed")) for t, r in version_scores(state, version).items()} or None
-    if s.version and s.version != "base":
+    if s.version and s.version != "base" and not seen.get("dataset"):
         try:
             from opentrain.web.api import version_scores
 

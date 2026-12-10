@@ -152,7 +152,7 @@ async def delete_dataset(request: web.Request):
 @routes.post("/api/dataset/{name}/eval")
 async def start_eval(request: web.Request):
     """Start an eval job: {model, split?, limit?}. Free with Claude Code; metered otherwise."""
-    from opentrain.evals.datasets import run
+    from opentrain.evals.datasets import admit, run
     from opentrain.kernel import trainfile
     from opentrain.kernel.budget import Ledger, Meter, chat_run_id
     from opentrain.kernel.engines import default_model
@@ -165,7 +165,7 @@ async def start_eval(request: web.Request):
     split = b.get("split") or "heldout"
     if split not in ("heldout", "train"):
         raise ApiError(400, "split is heldout or train")
-    await _run(_datasets(request).meta, name)
+    admitted = await _run(admit, p.state, p.directory, name, split)  # what the job runs with, however long it waits
     tf = trainfile.for_project(p.directory)
     # each row is reserved before it runs and settled after it: a stop part-way still records what was spent
     meter = Meter(Ledger(p.state, tf.budget), f"eval {model} on {name}", chat_run_id(p, b.get("session_id")))
@@ -173,7 +173,7 @@ async def start_eval(request: web.Request):
     def work(job):
         job.progress(0.0, f"running {model} on {split} rows")
         rec = run(p.state, p.directory, name, model, split=split, limit=b.get("limit"), judge_model=default_model(),
-                  budget=meter, progress=lambda d, n: job.progress(d / n, f"{d}/{n} rows"),
+                  admitted=admitted, budget=meter, progress=lambda d, n: job.progress(d / n, f"{d}/{n} rows"),
                   cancelled=lambda: job.cancel_event.is_set())
         return {"eval": rec["id"], "model": model, "dataset": name, "split": split, **rec["summary"]}
 

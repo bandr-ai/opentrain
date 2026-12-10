@@ -4,7 +4,9 @@ A dataset names its grader in ``meta.json``::
 
     {"type": "exact"}                          same text as the reference (case and spacing ignored)
     {"type": "contains"}                       the reference appears in the answer (a reference of 3
-                                               characters or fewer must stand alone, not inside a word)
+                                               characters or fewer must stand alone, not inside a word;
+                                               an option letter must be the only one: "A B C D" does
+                                               not pass for "B")
     {"type": "regex", "pattern": "..."}        the answer matches the pattern (or the reference, if none);
                                                with a group named answer, (?P<answer>...), what it
                                                captures must equal the reference (or what it captures
@@ -14,15 +16,20 @@ A dataset names its grader in ``meta.json``::
     {"type": "judge", "rubric": "...",         a model grades against the rubric and the reference,
      "model": "claude-code/haiku"}             0-10, scaled to [0, 1]
     {"type": "command", "command": "..."}      a script: JSON {prompt, answer, reference} on stdin;
-                                               exit 0 passes, or it prints a score on its last line
-                                               (counted only when it exits 0)
+                                               it prints a score on its last line, counted when it
+                                               exits 0 (no number: the row is ungraded, not a pass);
+                                               with "exit_code": true the exit code is the verdict
     {"type": "python", "path": "reward.py"}    your environment's reward: a file in the project with
                                                ``def reward(prompt, answer, reference)`` returning a
                                                0-1 score (or a bool, or ``(score, reason)``). Unlike a
                                                command it also runs inside the RL and rejection loops:
                                                its source travels with the job to the GPU.
 
-``passed`` is ``score >= threshold`` (default 1.0 for exact kinds, 0.7 for the judge and scripts).
+``passed`` is ``score >= threshold`` (default 1.0 for exact kinds, 0.7 for the judge and scripts). A judge
+reply or a script output with no score is no verdict: the row is ungraded, never a 0 or a pass.
+
+``controls`` tries a grader on answers whose verdict is known (an empty one, another row's reference, the
+row's own reference) before it scores held-out rows.
 
 A script (command or python) grading held-out rows is handed their prompts and references, so it runs
 in a tighter sandbox: no network, no writes outside a scratch folder of its own (``sandbox.confine``).
@@ -43,6 +50,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+DEFAULT_JUDGE = "claude-code/haiku"
 KINDS = ("exact", "contains", "regex", "json", "number", "judge", "command", "python")
 JUDGE_PROMPT = """You are grading one answer. Be strict and consistent.
 
@@ -124,6 +132,11 @@ def _last_number(s: str) -> float | None:
         return None
 
 
+def _other_letters(ref: str, answer: str) -> set[str]:
+    """Option letters in the answer besides ``ref``: single letters standing alone ("a" and "i" are words)."""
+    return set(re.findall(r"(?<![^\W_])[a-z](?![^\W_])", _norm(answer))) - {ref, "a", "i"}
+
+
 def grade(spec: dict[str, Any], prompt: str, answer: str, reference: str | None, *,
           directory: Path | None = None, default_model: str | None = None,
           heldout_state: Path | None = None) -> Grade:
@@ -142,6 +155,8 @@ def grade(spec: dict[str, Any], prompt: str, answer: str, reference: str | None,
         if len(ref) <= 3:  # a short reference ("B", "42") must stand on its own, not sit inside a word or number
             alone = rf"(?<![^\W_])(?<!\d[.,]){re.escape(ref)}(?![^\W_])(?![.,]\d)"  # "4" is not in "4.5"
             s = float(re.search(alone, _norm(answer)) is not None)
+            if s and re.fullmatch(r"[a-z]", ref) and _other_letters(ref, answer):
+                return Grade(0.0, False, "names more than one option letter")
         else:
             s = float(ref in _norm(answer))
         return Grade(s, s >= thr, "" if s else "reference not found in the answer")
@@ -186,7 +201,7 @@ def grade(spec: dict[str, Any], prompt: str, answer: str, reference: str | None,
 def _judge(spec, prompt, answer, reference, thr, default_model) -> Grade:
     from opentrain.kernel.complete import CompletionError, complete
 
-    model = spec.get("model") or default_model or "claude-code/haiku"
+    model = spec.get("model") or default_model or DEFAULT_JUDGE
     ref_block = f"A reference answer (a good answer; others may also be right):\n<reference>\n{reference}\n</reference>\n\n" \
         if reference else ""
     text = JUDGE_PROMPT.format(rubric=spec.get("rubric") or DEFAULT_RUBRIC, prompt=prompt[:20000],
@@ -196,8 +211,8 @@ def _judge(spec, prompt, answer, reference, thr, default_model) -> Grade:
     except CompletionError as exc:
         raise GraderError(f"the judge ({model}) failed: {exc}") from None
     m = re.search(r"SCORE:\s*(\d+(?:\.\d+)?)\s*\|?\s*(.*)", c.text)
-    if not m:
-        return Grade(0.0, False, f"judge gave no score: {c.text[:120]}", c.cost)
+    if not m:  # no verdict about the answer: ungraded, like a judge that errored
+        raise GraderError(f"the judge ({model}) gave no score: {c.text[:120]!r}")
     s = max(0.0, min(10.0, float(m.group(1)))) / 10
     return Grade(s, s >= thr, m.group(2).strip()[:200], c.cost)
 
@@ -232,10 +247,17 @@ def _command(spec, prompt, answer, reference, thr, directory, heldout_state=None
     except subprocess.TimeoutExpired:
         return Grade(0.0, False, "grader timed out")
     last = (p.stdout.strip().splitlines() or [""])[-1]
-    try:
-        s = max(0.0, min(1.0, float(last))) if p.returncode == 0 else 0.0  # a script that failed gives no credit
-    except ValueError:
+    if spec.get("exit_code"):  # declared: the exit code is the verdict
         s = 1.0 if p.returncode == 0 else 0.0
+    elif p.returncode != 0:
+        s = 0.0  # a script that failed gives no credit
+    else:
+        try:
+            s = max(0.0, min(1.0, float(last)))
+        except ValueError:  # exit 0 with no score is no verdict, never a pass
+            raise GraderError(f"the grader script exited 0 but its last line is not a score ({last[:80]!r}); "
+                              "print a 0-1 score on the last line, or set \"exit_code\": true to grade by exit "
+                              "code") from None
     return Grade(s, s >= thr, (p.stderr.strip() or last)[-200:] if s < thr else "")
 
 
@@ -308,6 +330,41 @@ def _python(spec, prompt, answer, reference, thr, directory, heldout_state=None)
     out = json.loads(p.stdout.strip().splitlines()[-1])
     s = float(out["score"])
     return Grade(s, s >= thr, out.get("reason", "")[:200] if s < thr else "")
+
+
+def uses_reference(spec: dict[str, Any]) -> bool:
+    """Whether the grader compares with the reference (a pattern-only regex checks the form alone)."""
+    if spec.get("type") == "regex" and spec.get("pattern"):
+        return "answer" in re.compile(spec["pattern"]).groupindex
+    return needs_reference(spec) or is_script(spec)
+
+
+def controls(spec: dict[str, Any], cases: list[tuple[str, str, str | None]], *, directory: Path | None = None,
+             heldout_state: Path | None = None) -> list[str]:
+    """What is wrong with a grader on answers whose verdict is known, empty when nothing is: an empty answer
+    and another row's reference must fail, the row's own reference must pass. ``cases``: (label, prompt,
+    reference) for a few rows. A judge is not tried: every call would be a paid model call."""
+    if spec.get("type") == "judge":
+        return []
+    found: dict[str, list[str]] = {}
+    refs = [c[2] for c in cases]
+    for i, (label, prompt, ref) in enumerate(cases):
+        if ref is None and needs_reference(spec):
+            continue
+        tries = [("passes an empty answer", "", False)]
+        if ref is not None:
+            tries.append(("fails the row's own reference answer", ref, True))
+            other = next((r for r in refs[i + 1:] + refs[:i] if r is not None and _norm(r) != _norm(ref)), None)
+            if other is not None and uses_reference(spec):
+                tries.append(("passes another row's reference answer (a wrong answer)", other, False))
+        for what, answer, should in tries:
+            try:
+                ok = grade(spec, prompt, answer, ref, directory=directory, heldout_state=heldout_state).passed == should
+            except GraderError as exc:
+                what, ok = f"gives no verdict ({str(exc)[:160]})", False
+            if not ok:
+                found.setdefault(what, []).append(label)
+    return [f"it {what} on {len(labels)} of {len(cases)} rows ({', '.join(dict.fromkeys(labels[:3]))})" for what, labels in found.items()]
 
 
 def fingerprint(spec: dict[str, Any], directory: Path | None = None) -> str:

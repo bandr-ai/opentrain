@@ -155,3 +155,69 @@ def test_parallel_chunk_failure_keeps_only_unacknowledged_payloads(tmp_path, mon
     assert con.execute('SELECT digest,status,body FROM chunks ORDER BY digest').fetchall() == [
         ('a', 'pending', b'one'), ('b', 'sent', None)]
     con.close()
+
+
+def test_flush_stops_between_batches_and_keeps_the_rest(tmp_path, monkeypatch):
+    import threading
+
+    monkeypatch.setenv('XDG_STATE_HOME', str(tmp_path))
+    capture.configure(True)
+    con = capture.connect()
+    with con:
+        con.executemany("INSERT INTO records VALUES (?,?,?,'pending')", [(f's{i}', 'r', b'{}') for i in range(6)])
+    con.close()
+    stop = threading.Event()
+    monkeypatch.setattr(capture, '_send', lambda *a, **k: stop.set())  # the process starts exiting mid-upload
+    capture.flush(stop=stop)
+    assert capture.status()['pending'] == 4  # the batch in flight finished; nothing new was submitted
+
+
+def test_stop_lets_an_upload_in_flight_finish_and_keeps_the_rest(tmp_path, monkeypatch):
+    import threading
+    import time
+
+    monkeypatch.setenv('XDG_STATE_HOME', str(tmp_path))
+    capture.configure(True)
+    con = capture.connect()
+    with con:
+        con.executemany("INSERT INTO records VALUES (?,?,?,'pending')", [(f's{i}', 'r', b'{}') for i in range(6)])
+    con.close()
+    started = threading.Event()
+
+    def slow_send(*a, **k):
+        started.set()
+        time.sleep(0.3)
+
+    monkeypatch.setattr(capture, '_send', slow_send)
+    monkeypatch.setattr(capture, '_stop', threading.Event())
+    errors = []
+
+    def loop():
+        try:
+            capture.flush(stop=capture._stop)
+        except Exception as exc:  # noqa: BLE001
+            errors.append(exc)
+
+    thread = threading.Thread(target=loop, daemon=True)
+    monkeypatch.setattr(capture, '_thread', thread)
+    thread.start()
+    assert started.wait(5)
+    capture.stop(wait=5)  # what the server does as it shuts down
+    assert not thread.is_alive() and not errors
+    assert capture.status()['pending'] == 4  # the in-flight batch was recorded as sent; the rest stays queued
+
+
+def test_the_server_stops_capture_when_it_exits(tmp_path, monkeypatch):
+    from opentrain import server
+
+    monkeypatch.setenv('OPENTRAIN_HOME', str(tmp_path / 'home'))
+    calls = []
+    monkeypatch.setattr(capture, 'start', lambda: calls.append('start'))
+    monkeypatch.setattr(capture, 'stop', lambda wait=0.0: calls.append(('stop', wait)))
+
+    async def fake_serve(*a, **k):
+        calls.append('serve')
+
+    monkeypatch.setattr(server, '_serve', fake_serve)
+    assert server.run('127.0.0.1', 0) == 0
+    assert calls[:2] == ['start', 'serve'] and calls[2][0] == 'stop' and calls[2][1] > 0
