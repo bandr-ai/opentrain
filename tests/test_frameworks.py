@@ -58,7 +58,7 @@ def test_the_options_a_loop_claims_are_the_ones_its_code_reads():
     src = (ROOT / "backends/algorithm.py").read_text()
     assert 's.get("prefer")' in src and 's.get("length_penalty")' in src
     gpu = (ROOT / "backends/gpu_train.py").read_text()
-    assert "lora_targets(self.s)" in gpu and 'pol.s.get("thinking")' in gpu
+    assert "lora_targets(self.s)" in gpu and 'thinking=bool(s.get("thinking"))' in gpu
 
 
 def test_an_unknown_framework_is_refused():

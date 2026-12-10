@@ -13,6 +13,7 @@ import time
 from pathlib import Path
 from typing import Any
 
+from opentrain.kernel.plan import KINDS as PLAN_KINDS
 from opentrain.kernel.proposals import GRANTABLE, propose_tool
 from opentrain.kernel.tool import Tool, ToolContext, ToolError, ToolResult, schema
 from opentrain.kernel.tools.paths import guard, rel, resolve, sealed
@@ -29,7 +30,8 @@ async def _shell(ctx: ToolContext, command: str, timeout: float = 120, descripti
     cwd = resolve(ctx.project, workdir) if workdir else ctx.project.directory
     if not cwd.is_dir():
         raise ToolError(f"no such directory: {workdir}")
-    if any(f"{d}/{s}" in command for d in (ctx.project.state.name, ".opentrain") for s in ("heldout", "opentrain.db")):
+    if any(f"{d}/{s}" in command for d in (ctx.project.state.name, ".opentrain") for s in ("heldout", "opentrain.db")) \
+            or reaches_sealed(ctx.project, command, cwd):
         raise ToolError("held-out tasks and the run record are sealed; use the train tools")
     from opentrain.kernel.tools.ops import refused
 
@@ -87,6 +89,39 @@ async def _shell(ctx: ToolContext, command: str, timeout: float = 120, descripti
                 "Next time start long work with job_command, which also tracks progress and cost]")
     return ToolResult(out + (f"\n[exit code {code}]" if code else ""), title=description or command[:80],
                       metadata={"exit": code, "timed_out": timed_out, **({"job_id": left} if left else {})})
+
+
+def reaches_sealed(project: Any, command: str, cwd: Path) -> bool:
+    """Whether the command starts in, or names, a sealed path: an argument that resolves into one, or the
+    project's state folder named in a command that also says heldout, opentrain.db or evaluator
+    (``cd <state> && cat heldout/...``). A text check only; the sandbox is the wall."""
+    import shlex
+
+    states = [Path(s).resolve() for s in (project.state, Path(project.directory) / ".opentrain")]
+    mentions = re.search(r"heldout|opentrain\.db|evaluator", command) is not None
+
+    def hits(p: Path) -> bool:
+        if sealed(project, p):
+            return True
+        return mentions and any(p == s or s in p.parents for s in states)
+
+    if hits(cwd):
+        return True
+    try:
+        words = shlex.split(command, comments=True)
+    except ValueError:
+        words = command.split()
+    for word in words:
+        for part in re.split(r"[=:;&|<>()]", word):
+            if not part or len(part) > 4096 or "\0" in part:
+                continue
+            p = Path(os.path.expandvars(os.path.expanduser(part)))
+            try:
+                if hits((p if p.is_absolute() else cwd / p).resolve()):
+                    return True
+            except (OSError, ValueError, RuntimeError):
+                continue
+    return False
 
 
 _SECRET_NAME = re.compile(r"KEY|TOKEN|SECRET|PASSWORD|PASSWD|CREDENTIAL", re.I)
@@ -469,15 +504,16 @@ def tools() -> list[Tool]:
                                "description": "gated actions this step will take"},
                      "stage": {"type": "string", "enum": ["goal", "data", "grade", "baseline", "train", "prove",
                                                           "ship"]},
+                     "kind": {"type": "string", "enum": list(PLAN_KINDS),
+                              "description": "the kind of job this step runs; the approval covers that kind only"},
                      "dataset": {"type": "string"}}, ["title"]),
              propose_tool, title=lambda a: a["title"]),
         Tool("skill", "Load a playbook (skill) by name, e.g. goal/coding, data/mine, data/find, data/tasks, "
              "train/post-train (the method for any training run; its reference files sit beside its SKILL.md) or "
-             "research/after-failure, and read it before running that playbook: loading it also brings the tools it "
-             "needs (coding, training, data or research tools are not visible until a skill brings them).",
+             "research/after-failure, and read it before running that playbook.",
              schema({"name": {"type": "string"}}, ["name"]), _skill, title=lambda a: a["name"]),
-        Tool("subagent", "Hand a self-contained job to a subagent (data: mine and repair tasks; monitor: watch jobs; "
-             "research: recipes from papers, best started with research_recipes, which writes its brief). "
+        Tool("subagent", "Hand a self-contained job to a subagent (data: mine and repair tasks; research: "
+             " recipes from papers, best started with research_recipes, which writes its brief). "
              "It runs in its own session and returns its final report. Pass session_id to follow up.",
              schema({"agent": {"type": "string"}, "prompt": {"type": "string"}, "description": {"type": "string"},
                      "session_id": {"type": "string"}}, ["agent", "prompt"]),

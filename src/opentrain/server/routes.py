@@ -24,7 +24,6 @@ async def prompt(request: web.Request):
     sid = request.match_info["sid"]
     if not b.get("decided"):  # typed in the chat: it answers any decision this chat's pages are waiting on
         from opentrain.app import artifacts
-
         from opentrain.kernel.plan import approve_in_words
 
         if approve_in_words(project_of(request), sid, text):

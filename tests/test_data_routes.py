@@ -104,6 +104,32 @@ def test_try_and_versions_and_gate(live):
     assert d["promote"] and c.get("/api/version")["current"] == v.version
 
 
+def test_the_web_promote_also_requires_beating_the_best_prompt_only_version(live):
+    from opentrain.evals import datasets as evals
+
+    c = live.client(live.proj)
+    content = "".join(json.dumps({"prompt": f"p{i}", "completion": "done"}) + "\n" for i in range(40))
+    c.post("/api/dataset/pb/upload", {"filename": "pb.jsonl", "content": content})
+    c.patch("/api/dataset/pb", {"grader": {"type": "exact"}})
+    state = state_dir(live.proj)
+    reg = Registry(state)
+    prompt = reg.add_prompt("scripted/pb-base", "Answer done.", base_model="b", dataset="pb")
+    trained = reg.update(reg.add(run_id=None, base_model="b", backend="fake", checkpoint="fake://y").version,
+                         dataset="pb")
+    n = c.get("/api/dataset/pb")["counts"]["heldout"]
+    ScriptedProvider.register("pb-right", [])
+    ScriptedProvider.register("pb-base", [["wrong"]] * n)
+    rec = evals.run(state, live.proj, "pb", "scripted/pb-right")
+    for i, target in enumerate((prompt.version, trained.version)):  # the trained one only ties the prompt
+        (state / "evals" / f"{rec['id']}{i}.json").write_text(json.dumps({**rec, "id": f"{rec['id']}{i}",
+                                                                          "target": target}))
+    evals.run(state, live.proj, "pb", "scripted/pb-base")
+    d = c.post(f"/api/version/{trained.version}/promote", {"baseline": "scripted/pb-base"})
+    assert not d["promote"] and d["prompt_bar"] == {"version": prompt.version, "score": 1.0, "beaten": False}
+    assert any(f"does not beat the prompt-only {prompt.version}" in r for r in d["reasons"])
+    assert c.get("/api/version")["current"] != trained.version
+
+
 def test_web_app_is_served(live, monkeypatch):
     monkeypatch.setenv("OPENTRAIN_SIGN_IN", "1")  # with sign-in required, data needs it; pages and assets do not
     with urllib.request.urlopen(live.url + "/") as r:

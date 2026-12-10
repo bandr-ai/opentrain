@@ -1,6 +1,6 @@
 """Agents: who the engine is in a session — instructions, model, step limit, permissions.
 
-Built-ins ship as Markdown in ``opentrain/agents/`` (train, data, monitor, outside), and
+Built-ins ship as Markdown in ``opentrain/agents/`` (train, data, research; the outside agent is built in code), and
 users add or override agents the same way, in ``~/.config/opentrain/agents/*.md`` and
 ``<project>/.opentrain/agents/*.md``, or under ``agents`` in ``opentrain.jsonc``. Later sources
 override earlier ones field by field; ``disabled: true`` removes an agent.
@@ -17,7 +17,7 @@ An agent file::
     permissions:                 # "<action> [resource]": allow | ask | deny, in order, last match wins
       "*": allow
       shell: ask
-      "read .opentrain/heldout/**": deny
+      "edit src/**": deny
     ---
     The system prompt.
 """
@@ -207,7 +207,7 @@ def _override(base: Agent, meta: dict[str, Any], body: str | None, source: str) 
 
 
 OUTSIDE_DENIED = ("read", "glob", "grep", "shell", "edit", "write", "webfetch", "propose", "question", "subagent",
-                  "todo", "heldout.read")
+                  "todo")
 """What a coding agent outside OpenTrain (Claude Code, Codex, any MCP client through ``opentrain mcp``) does not
 get: it has its own files, shell, questions and plans; it gets OpenTrain's verbs. Its own permission prompts are
 the approval, and the Trainfile still binds every call."""
@@ -328,7 +328,7 @@ class Agents:
 
     def list(self) -> list[Agent]:
         self._fresh()
-        order = {"train": 0, "data": 2, "monitor": 3}
+        order = {"train": 0, "data": 2, "research": 3}
         return sorted(self.agents.values(), key=lambda a: (order.get(a.name, 5), a.name))
 
     def primaries(self) -> list[Agent]:

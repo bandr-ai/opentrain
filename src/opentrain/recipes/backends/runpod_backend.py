@@ -44,9 +44,10 @@ from typing import Any
 from opentrain.kernel.plugs import Endpoint, JobStatus, TrainSpec
 from opentrain.recipes.backends import JobStore, check, spec_from_dict, spec_to_dict, worker_main
 from opentrain.recipes.backends.checkpoints import cap_note, saved_note
+from opentrain.recipes.models import SERVE_VLLM
 
 API = "https://api.runpod.io/v2"
-IMAGE = "vllm/vllm-openai:v0.21.0"
+IMAGE = f"vllm/vllm-openai:v{SERVE_VLLM}"
 KEY_ENV = "RUNPOD_API_KEY"
 SERVE_KEY_ENV = "OPENTRAIN_RUNPOD_KEY"
 SERVE_KEY_ID = "runpod-serve"
@@ -223,11 +224,18 @@ def delete_pod(pod_id: str, log=None) -> bool:
     return ok
 
 
-def _serve_args(base: str) -> dict[str, Any]:
-    """vLLM flags for this model's tool calls and reasoning, and the context to serve it at."""
-    from opentrain.recipes.models import serve_context, vllm_tool_args
+POD_WORK = "/work"
+"""The agent's work folder on the pod (``runpod_agent.WORK``): adapters are under ``adapters/<name>``."""
 
-    return {"args": vllm_tool_args(base), "max_len": serve_context(base)}
+
+def _serve_body(base: str, adapters: dict[str, int]) -> dict[str, Any]:
+    """What ``/serve`` takes: the ``vllm serve`` command (``models.serve_command``, the one Modal and a local
+    server run) behind the agent's proxy, eager (a pod restarts vLLM for each new adapter)."""
+    from opentrain.recipes.models import serve_command
+
+    cmd = serve_command(base, adapters={n: (f"{POD_WORK}/adapters/{n}", r) for n, r in adapters.items()},
+                        host="127.0.0.1", port=8001, eager=True)
+    return {"base": base, "adapters": adapters, "cmd": cmd}
 
 
 def _agent(url: str, method: str, path: str, body: bytes | dict | None = None, *, timeout: float = 90,
@@ -394,9 +402,11 @@ def run(store: JobStore, job: dict[str, Any]) -> None:
                 elif ev["event"] == "log":
                     log(ev["note"])
                     store.update(jid, detail=f"{ev['note']} · {pod['gpu']}", cost_usd=cost)
-                elif ev["event"] == "checkpoint":  # a resumable save in the pod's work folder
-                    log(f"{saved_note(ev['step'])} ({ev['path']})")
-                    store.update(jid, resume={"step": ev["step"], "path": ev["path"], "pod": pod["id"]}, cost_usd=cost)
+                elif ev["event"] == "checkpoint":
+                    # a save on the pod's disk: it survives a crash of the trainer, not the pod, which is deleted
+                    # when the job fails or is cancelled. So it is not recorded as something to resume from.
+                    log(f"{saved_note(ev['step'])} on the pod ({ev['path']}); RunPod jobs cannot resume from it")
+                    store.update(jid, cost_usd=cost)
                 elif ev["event"] == "error":
                     if ev.get("trace"):
                         log(ev["trace"])
@@ -408,9 +418,7 @@ def run(store: JobStore, job: dict[str, Any]) -> None:
                     log(f"adapter downloaded: {path} ({len(tar) // 1024} KB)")
                     cost = round((time.time() - t0) * per_s, 4)
                     _remember(spec.base_model, pod, {jid: spec.lora_rank})
-                    _agent(pod["url"], "POST", "/serve", {"base": spec.base_model,
-                                                          "adapters": {jid: spec.lora_rank},
-                                                          **_serve_args(spec.base_model)})
+                    _agent(pod["url"], "POST", "/serve", _serve_body(spec.base_model, {jid: spec.lora_rank}))
                     keep = True
                     patch = {"rounds": ev["rounds"]} if ev.get("rounds") else {}
                     capped = f"{cap_note(ev.get('step') or 0)} · " if ev.get("stopped_at_cap") else ""
@@ -522,7 +530,7 @@ def _endpoint(base: str, adapter: str | None, rank: int, gpu: str | list[str] | 
                 if not src.is_file():
                     raise RunPodError(f"the adapter for {name} is not on this machine ({src})")
                 _agent(cur["url"], "POST", f"/adapter?name={name}", src.read_bytes(), timeout=95)
-        _agent(cur["url"], "POST", "/serve", {"base": base, "adapters": want, **_serve_args(base)})
+        _agent(cur["url"], "POST", "/serve", _serve_body(base, want))
         _remember(base, cur, want)
         return Endpoint(base_url=cur["url"] + "/v1", model=adapter or "base", api_key_env=SERVE_KEY_ENV,
                             extra=_extra(base))

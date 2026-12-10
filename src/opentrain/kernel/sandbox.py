@@ -98,3 +98,22 @@ def wrap(argv: list[str]) -> list[str]:
             out += ["--ro-bind", "/dev/null", str(auth)]
         return out + argv
     return argv
+
+
+def confine(argv: list[str], scratch: Path | None = None) -> list[str] | None:
+    """``argv`` in a tighter wall, for a grader script that is handed held-out rows: on top of
+    :func:`wrap`, no network and no writes anywhere (the project included) but ``scratch``, a folder of
+    its own that only it can see. None when there is no OS sandbox here."""
+    k = kind()
+    if k == "seatbelt":
+        extra = '(deny network*)\n(deny file-write*)\n(allow file-write* (subpath "/dev"))\n'
+        if scratch is not None:
+            q = str(Path(scratch).resolve()).replace("\\", "\\\\").replace('"', '\\"')
+            extra += f'(allow file-read* file-write* (subpath "{q}"))\n'
+        return ["sandbox-exec", "-p", seatbelt_profile() + extra, *argv]
+    if k == "bwrap":
+        out = wrap(argv)
+        head = ["bwrap", "--ro-bind", "/", "/", "--dev-bind", "/dev", "/dev", "--tmpfs", "/tmp", "--unshare-net",
+                "--die-with-parent"]
+        return head + out[out.index("--die-with-parent") + 1:]
+    return None

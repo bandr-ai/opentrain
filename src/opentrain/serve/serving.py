@@ -207,11 +207,11 @@ def local_server_command(version: Version, port: int = LOCAL_SERVER_PORT) -> lis
     """The command that serves a local adapter, or ``ServingError`` naming what to install."""
     s = version.serving or {}
     name = s.get("model") or f"opentrain-{version.version}"
-    if shutil.which("vllm"):
-        return ["vllm", "serve", version.base_model, "--port", str(port),
-                "--enable-lora", "--lora-modules", f"{name}={version.checkpoint}",
-                "--max-lora-rank", str(s.get("lora_rank", 64)),
-                "--enable-auto-tool-choice", "--tool-call-parser", s.get("tool_parser", "hermes")]
+    if shutil.which("vllm"):  # the command Modal and RunPod serve with (models.serve_command), on this machine
+        from opentrain.recipes.models import serve_command
+
+        return serve_command(version.base_model, adapters={name: (version.checkpoint, int(s.get("lora_rank", 64)))},
+                             host="127.0.0.1", port=port)
     if shutil.which("mlx_lm.server"):
         # unverified: mlx_lm.server --adapter-path expects an MLX-format adapter; a PEFT adapter from
         # the local backend may need converting first. Logged loudly by start_local_server.

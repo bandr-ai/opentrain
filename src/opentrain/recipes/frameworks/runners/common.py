@@ -58,6 +58,48 @@ def chat(messages: list[dict[str, Any]]) -> list[dict[str, str]]:
             if m.get("role") in ("system", "user", "assistant")]
 
 
+def hf_chat(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Messages as Hugging Face chat templates take them, tool use kept: assistant ``tool_calls`` (arguments as
+    dicts, not JSON text), ``tool`` results with their ``tool_call_id`` and ``name``. The same conversion as
+    ``tinker.hf_messages``, which OpenTrain's own SFT uses."""
+    out = []
+    for m in messages:
+        role = m.get("role")
+        if role not in ("system", "user", "assistant", "tool"):
+            continue
+        msg: dict[str, Any] = {"role": role, "content": m.get("content") if m.get("content") is not None else ""}
+        if not isinstance(msg["content"], (str, list)):
+            msg["content"] = str(msg["content"])
+        if role == "assistant" and m.get("tool_calls"):
+            calls = []
+            for c in m["tool_calls"]:
+                fn = dict(c.get("function") or {})
+                if isinstance(fn.get("arguments"), str):
+                    fn["arguments"] = json.loads(fn["arguments"] or "{}")
+                calls.append({**c, "type": c.get("type", "function"), "function": fn})
+            msg["tool_calls"] = calls
+        if role == "tool":
+            msg.update({k: m[k] for k in ("tool_call_id", "name") if m.get(k)})
+        out.append(msg)
+    return out
+
+
+def sft_row(row: dict[str, Any]) -> dict[str, Any]:
+    """One SFT example: ``{"messages", "tools"?}`` for an agent trace (tool specs, tool calls, several answers:
+    the loss goes on every assistant turn), else TRL's prompt-completion pair (the loss on the answer)."""
+    msgs = hf_chat(row.get("messages") or [])
+    if not msgs or msgs[-1]["role"] != "assistant":
+        raise ValueError("an SFT row must end with the assistant's answer")
+    tools = row.get("tools")
+    if isinstance(tools, str):
+        tools = json.loads(tools)
+    trace = bool(tools) or any(m.get("tool_calls") or m["role"] == "tool" for m in msgs) or \
+        sum(1 for m in msgs if m["role"] == "assistant") > 1
+    if trace:
+        return {"messages": msgs, **({"tools": tools} if tools else {})}
+    return {"prompt": msgs[:-1], "completion": msgs[-1:]}
+
+
 def prompts(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """Prompt-answer rows as ``{"prompt": chat messages, "reference": the answer, "text": the user's words}``.
     A multi-turn agent trace is refused: these loops learn from one answer per prompt."""

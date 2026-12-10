@@ -53,6 +53,12 @@ def attempt_task(task: Task, runner: AgentRunner, *, timeout: float = 900, test_
         if stage:
             stage("verification-start")
         verdict = ws_mod.run_tests(task, ws, test_timeout)
+        from opentrain.evals.judge import is_judged
+
+        if is_judged(task.test_command) and verdict.exit_code == 127:  # the judge could not be reached: no verdict
+            att.passed, att.end_reason = None, "environment"
+            att.error = att.error or verdict.output[:300]
+            return att
         att.passed = verdict.passed
         from opentrain.recipes.data.behavior import pytest_credit
 
@@ -270,11 +276,12 @@ def _run_all(one, jobs, workers: int):
 def shortest(attempts: list[Attempt]) -> dict[str, Attempt]:
     """Per task, the verified pass with the fewest steps.
 
-    Ties go to fewer tool calls, then fewer seconds. Unverified and failed attempts never qualify.
+    Ties go to fewer tool calls, then fewer seconds. Unverified and failed attempts never qualify, nor a
+    pass with no transcript (nothing to train on).
     """
     best: dict[str, Attempt] = {}
     for a in attempts:
-        if a.passed is not True:
+        if a.passed is not True or not a.messages:
             continue
         cur = best.get(a.task_id)
         if cur is None or (a.steps, a.tool_calls, a.seconds) < (cur.steps, cur.tool_calls, cur.seconds):

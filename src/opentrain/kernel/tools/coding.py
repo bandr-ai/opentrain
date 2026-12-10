@@ -849,51 +849,44 @@ def traces_score(ctx, judge: bool = False) -> ToolResult:
                     "scoring trace examples")
 
 
-PINNED_VLLM = "0.21.0"  # what OpenTrain's Modal and RunPod images serve with
-
-
-def _ver(v: str) -> tuple[int, ...]:
-    return tuple(int(x) for x in re.findall(r"\d+", v)[:3])
-
-
 def students(ctx, tier: str | None = None) -> Any:
     """The student models OpenTrain trains for coding, with where each trains and whether that trainer is
     connected here."""
     from opentrain.recipes.backends import list_backends
-    from opentrain.recipes.models import CATALOG
+    from opentrain.recipes.models import CATALOG, refusal
 
     ready = {n: ok for n, ok, _ in list_backends(ctx.project.state)}
     out = []
     for m in CATALOG:
         if tier and m.tier != tier:
             continue
-        ok = [t for t in m.trainers if ready.get(t) and (t == "tinker" or _ver(m.min_vllm) <= _ver(PINNED_VLLM))]
+        ok = [t for t in m.trainers if ready.get(t) and not refusal(m.id, t)]
         out.append({**m.public(), "ready_on": ok})
     return {"models": out, "note": "Coding scores are the vendors' own; only the held-out eval says which wins on "
                                    "this user's work. A model with empty ready_on needs a trainer connected."}
 
 
-def personal_eval(ctx, action: str = "show", about: str | None = None, repos: list[str] | None = None,
+def personal_eval(ctx, step: str = "show", about: str | None = None, repos: list[str] | None = None,
                   folders: list[str] | None = None, rules: list[str] | None = None,
                   items: list[dict[str, Any]] | None = None) -> Any:
     """The person's own eval (opentrain.evals.personal): show it, aim it, add to it, or (re)build its tracks."""
     from opentrain.evals import personal as pe
 
     state = ctx.project.state
-    if action == "show":
+    if step == "show":
         notes = pe.repo_notes(state)
         return {**pe.report(state), "spec": pe.spec(state),
                 **({"rules_found_in": {k: v[:600] for k, v in notes.items()}} if notes else {})}
-    if action == "focus":
+    if step == "focus":
         s = pe.set_focus(state, about=about, repos=repos, folders=folders, rules=rules)
-        return {"focus": s, "next": "personal_eval build, so the session tracks follow the new focus"}
-    if action == "add":
+        return {"focus": s, "next": "personal_eval with step build, so the session tracks follow the new focus"}
+    if step == "add":
         try:
             return pe.add_items(state, items or [])
         except ValueError as exc:
             raise ToolError(str(exc)) from None
-    if action != "build":
-        raise ToolError("action is one of show, focus, add, build")
+    if step != "build":
+        raise ToolError("step is one of show, focus, add, build")
     tf = _server(ctx).tf
 
     def work(job: JobContext) -> Any:
@@ -938,14 +931,14 @@ def tools() -> list[Tool]:
         T("personal_eval", "The person's own eval: what their coding model is judged on. Tracks: tasks (their "
           "commits and sessions, decided by their tests), files (which files a request edits), command (the next "
           "workflow command) and custom (items they write, judged by their reference and rules). One seal per repo "
-          "for every track: work from a repo's sealed period is test everywhere and never trained on. action: show "
+          "for every track: work from a repo's sealed period is test everywhere and never trained on. step: show "
           "(each track's sealed items, the interval a score carries, the latest scores; start here), focus (about: "
           "what they care about in their words; repos and folders that count; rules: how they want work done, e.g. "
           "from their CLAUDE.md), add (items: [{prompt, reference?}], all sealed), build (job: the session tracks "
           "under the seal and focus; local, nothing uploaded).",
-          S({"action": {"type": "string", "enum": ["show", "focus", "add", "build"]}, "about": {"type": "string"},
+          S({"step": {"type": "string", "enum": ["show", "focus", "add", "build"]}, "about": {"type": "string"},
              "repos": strs, "folders": strs, "rules": strs, "items": {"type": "array", "items": {"type": "object"}}}),
-          personal_eval, permission=lambda a: [("traces.read", "all agents")] if a.get("action") == "build" else []),
+          personal_eval, permission=lambda a: [("traces.read", "all agents")] if a.get("step") == "build" else []),
         T("traces_import", "Job: read the coding-agent logs on this machine (all sources, or `sources`), scrub "
           "credentials, and index them: which repos, which requests changed code, training examples in the trained "
           "model's tool format, and moments where something went wrong. Local; nothing is uploaded.",

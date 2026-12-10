@@ -30,6 +30,7 @@ def test_every_chat_carries_the_guarantees(tmp_path, monkeypatch):
 
 def test_sections_that_do_not_apply_are_left_out(tmp_path, monkeypatch):
     monkeypatch.setattr(prompt, "_connected", lambda iid: False)
+    monkeypatch.setattr(prompt, "_trainer", lambda project: "tinker")  # the default depends on what is installed
     monkeypatch.setattr("shutil.which", lambda name: None)
     plain = prompt.build(_project(tmp_path))
     assert "# Coding work" not in plain and "load `goal/coding` first" in plain

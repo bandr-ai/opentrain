@@ -23,7 +23,10 @@ from typing import Any
 
 from opentrain import __version__
 
-VERBS = ("run", "serve", "web", "mcp", "login", "traces", "report", "frameworks", "pair", "stop", "restart", "export", "model", "telemetry", "capture", "help")
+VERBS = ("run", "serve", "web", "mcp", "login", "traces", "report", "frameworks", "pair", "stop", "restart", "export",
+         "model", "telemetry", "capture", "help", "gpus", "connect", "evals", "ls", "migrate", "use")
+"""Commands a person types. One that is also an agent verb (``gpus``, ``run``, ``traces``) is the person's
+command unless one of the verb's actions follows it (``opentrain gpus --stop`` stops everything billing)."""
 
 
 def _client(directory: Path, url: str | None = None, password: str | None = None):
@@ -527,7 +530,7 @@ def parser() -> argparse.ArgumentParser:
 
     r = sub.add_parser("run", help="one instruction to the engine, no interface")
     r.add_argument("message", nargs="*", help='e.g. "mine my sessions" or "/status"')
-    r.add_argument("--agent", help="train (default) or plan, or any agent")
+    r.add_argument("--agent", help="train (default), or any agent")
     r.add_argument("--model", help="provider/model for the engine")
     r.add_argument("--session", help="continue this session")
     r.add_argument("--yes", action="store_true", help="approve every ask (spend, upload, run) without prompting")

@@ -146,6 +146,26 @@ def test_a_verb_call_that_mixes_up_actions_says_how_to_fix_itself():
         ot.resolve("jobs", {"action": "tail"}, jobs.actions)
     with pytest.raises(ToolError, match="jobs list does not take job_id"):
         ot.resolve("jobs", {"action": "list", "job_id": "j1"}, jobs.actions)
+    ev = reg.tools["eval"]  # a made-up action is pointed at the one its arguments fit, with its arguments
+    with pytest.raises(ToolError, match=r'Closest: \{"action": "dataset", \.\.\.\} with .*name\*'):
+        ot.resolve("eval", {"action": "show", "name": "d", "model": "m"}, ev.actions)
+    with pytest.raises(ToolError, match="`build` is an action of run: call that verb with action build"):
+        ot.resolve("eval", {"action": "build", "about": "x"}, ev.actions)
+    with pytest.raises(ToolError, match=r'Closest: \{"action": "results"'):
+        ot.resolve("eval", {"action": "resuls"}, ev.actions)
+
+
+def test_a_verb_call_that_cannot_resolve_still_counts_toward_stopping_the_turn():
+    """On 2026-12-08 a model sent the same unknown action 707 times: resolution errors bypassed the guard."""
+    from opentrain.kernel.loop_guard import LoopGuard
+
+    guard, stopped = LoopGuard(), 0
+    for _ in range(10):
+        if guard.refusal("eval", {"action": "show"}):
+            stopped += 1
+            continue
+        guard.record("eval", {"action": "show"}, "eval: `show` is not one of its actions", failed=True)
+    assert guard.stop and stopped
 
 
 def test_sketch_style_is_shared_context_and_honors_project_override(tmp_path, monkeypatch):
@@ -206,3 +226,28 @@ def test_skill_front_matter_reads_the_agent_skills_format(tmp_path):
     assert any("broken" in path for path in sk.broken())
     assert "unreadable skill" in sk.index()
     assert sk.get("post-train").name == "train/post-train"  # a skill is found by its folder name too
+
+
+def test_every_verb_schema_lists_exactly_its_own_actions():
+    """`eval`'s schema once listed `personal`'s own sub-steps (show, focus, add, build) as its actions: models
+    that follow the schema strictly could not make one valid eval call (2026-12-08)."""
+    from opentrain import ot
+    from opentrain.kernel.tool import Registry
+
+    reg = Registry()
+    reg.add(*_tools())
+    ot.register(reg)
+    for verb, (_, actions) in ot.VERBS.items():
+        if verb in reg.tools:
+            assert reg.tools[verb].schema["properties"]["action"]["enum"] == list(actions), verb
+
+
+def test_an_operation_with_its_own_sub_steps_reaches_them_through_its_verb():
+    from opentrain import ot
+    from opentrain.kernel.tool import Registry
+
+    reg = Registry()
+    reg.add(*_tools())
+    ot.register(reg)
+    ev = reg.tools["eval"]
+    assert ot.resolve("eval", {"action": "personal", "step": "build"}, ev.actions) == ("personal_eval", {"step": "build"})

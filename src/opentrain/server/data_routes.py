@@ -128,6 +128,10 @@ async def patch_dataset(request: web.Request):
             else b["grader"]
         await _run(check, b["grader"], project_of(request).directory)
     await _run(ds.update_meta, name, description=b.get("description"), system=b.get("system"), grader=b.get("grader"))
+    if isinstance(b.get("grader"), dict):  # the person set it: it is the grader held-out evals may use
+        from opentrain.evals.datasets import approve_grader
+
+        await _run(approve_grader, ds.state, name, b["grader"], project_of(request).directory)
     for rid, answer in (b.get("label") or {}).items():
         await _run(ds.label, name, rid, answer)
     return ok(await _run(ds.meta, name))
@@ -150,7 +154,7 @@ async def start_eval(request: web.Request):
     """Start an eval job: {model, split?, limit?}. Free with Claude Code; metered otherwise."""
     from opentrain.evals.datasets import run
     from opentrain.kernel import trainfile
-    from opentrain.kernel.budget import Ledger
+    from opentrain.kernel.budget import Ledger, Meter, chat_run_id
     from opentrain.kernel.engines import default_model
 
     b = await body_of(request)
@@ -163,24 +167,14 @@ async def start_eval(request: web.Request):
         raise ApiError(400, "split is heldout or train")
     await _run(_datasets(request).meta, name)
     tf = trainfile.for_project(p.directory)
-    ledger = Ledger(p.state, tf.budget)
-    left = ledger.remaining()
-
-    def check(spent: float) -> None:
-        if spent > left:
-            raise RuntimeError(f"stopped: the eval would exceed the budget (${left:.2f} left)")
+    # each row is reserved before it runs and settled after it: a stop part-way still records what was spent
+    meter = Meter(Ledger(p.state, tf.budget), f"eval {model} on {name}", chat_run_id(p, b.get("session_id")))
 
     def work(job):
         job.progress(0.0, f"running {model} on {split} rows")
         rec = run(p.state, p.directory, name, model, split=split, limit=b.get("limit"), judge_model=default_model(),
-                  budget_check=check, progress=lambda d, n: job.progress(d / n, f"{d}/{n} rows"),
+                  budget=meter, progress=lambda d, n: job.progress(d / n, f"{d}/{n} rows"),
                   cancelled=lambda: job.cancel_event.is_set())
-        cost = rec["summary"]["cost_usd"]
-        if cost > 0:
-            try:
-                ledger.settle(ledger.reserve(cost, f"eval {model} on {name}"), cost)
-            except Exception:  # noqa: BLE001 - already spent; the ledger refuses only new reservations
-                pass
         return {"eval": rec["id"], "model": model, "dataset": name, "split": split, **rec["summary"]}
 
     job = p.services["jobs"].start_local(b.get("session_id"), "eval", f"eval {model} on {name}", work)
@@ -258,9 +252,9 @@ async def versions(request: web.Request):
 @routes.post("/api/version/{v}/promote")
 async def promote(request: web.Request):
     """Run the dataset gate for a version: {baseline}. Only a passing version goes live."""
-    from opentrain.evals.datasets import decide
     from opentrain.evals.registry import Registry
     from opentrain.kernel import trainfile
+    from opentrain.kernel.tools.data import gate_and_promote
 
     b = await body_of(request)
     p, version = project_of(request), request.match_info["v"]
@@ -268,15 +262,11 @@ async def promote(request: web.Request):
     v = await _run(reg.get, version)
     if not v.dataset:
         raise ApiError(400, f"{version} was trained on coding tasks; promote it from a session (version_propose)")
-    cur = reg.current()
-    base = b.get("baseline") or (cur.version if cur and cur.version != version else None)
-    if not base:
-        raise ApiError(400, "name a baseline model you evaluated on the same dataset")
     tf = trainfile.for_project(p.directory)
-    d = await _run(decide, p.state, v.dataset, version, base, allow_regressions=tf.allow_regressions)
-    reg.record_gate(version, "promoted" if d["promote"] else "rejected: " + "; ".join(d["reasons"]), d)
-    if d["promote"]:
-        reg.promote(version, f"beat {base} on {v.dataset} (web)")
+    d = await _run(gate_and_promote, p.state, v, b.get("baseline"), allow_regressions=tf.allow_regressions,
+                   where=" (web)")
+    if d is None:
+        raise ApiError(400, "name a baseline model you evaluated on the same dataset")
     return ok(d)
 
 
@@ -286,12 +276,13 @@ async def promote(request: web.Request):
 @routes.get("/api/board")
 async def board_view(request: web.Request):
     from opentrain.app.board import board
+    from opentrain.kernel.budget import chat_run_id
 
     p = project_of(request)
     jobs = p.services["jobs"].list() if "jobs" in p.services else []
     props = p.services["proposals"].pending() if "proposals" in p.services else []
     return ok(await asyncio.to_thread(board, p.state, p.directory, dataset=request.query.get("dataset"), jobs=jobs,
-                                      proposals=props))
+                                      proposals=props, run_id=chat_run_id(p, request.query.get("session_id"))))
 
 
 @routes.get("/api/board/grid")

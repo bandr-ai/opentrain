@@ -220,22 +220,42 @@ def load_lm(model_id: str, dtype):
     return AutoModelForCausalLM.from_pretrained(model_id, dtype=dtype)
 
 
+def load_tokenizer(model_id: str):
+    from transformers import AutoTokenizer
+
+    tok = AutoTokenizer.from_pretrained(model_id)
+    if tok.pad_token_id is None:
+        tok.pad_token = tok.eos_token
+    return tok
+
+
+def sampler_len(spec: dict[str, Any], s: dict[str, Any] | None = None) -> int:
+    """The sampler's context (vLLM ``max_model_len``): the recipe's ``max_model_len`` if set, else the job's
+    ``max_tokens``, so every sequence the run trains on also fits when it is sampled."""
+    s = settings(spec) if s is None else s
+    return int(s.get("max_model_len") or spec.get("max_tokens") or 16384)
+
+
+def fit_prompts(items: list[dict[str, Any]], limit: int, max_new: int) -> tuple[list[dict[str, Any]], int]:
+    """(the prompts whose tokens ``p`` leave room for ``max_new`` sampled tokens in a ``limit``-token context, how
+    many did not). vLLM refuses a request longer than its context, which would end the run mid-way."""
+    kept = [x for x in items if len(x["p"]) + max_new <= limit]
+    return kept, len(items) - len(kept)
+
+
 class Policy:
     """The trainable model (base + LoRA), its optimizer, and a sampler that follows its weights."""
 
-    def __init__(self, spec: dict[str, Any], out_dir: str, log: Callable[[str], None]):
+    def __init__(self, spec: dict[str, Any], out_dir: str, log: Callable[[str], None], tok=None):
         import torch
         from peft import LoraConfig, get_peft_model
-        from transformers import AutoTokenizer
 
         self.spec, self.out_dir, self.log = spec, out_dir, log
         self.stop = _stopper(None, log)
         self.s = settings(spec)
         self.device = "cuda" if torch.cuda.is_available() else "cpu"
         self.dtype = torch.bfloat16 if self.device == "cuda" else torch.float32
-        self.tok = AutoTokenizer.from_pretrained(spec["base_model"])
-        if self.tok.pad_token_id is None:
-            self.tok.pad_token = self.tok.eos_token
+        self.tok = tok or load_tokenizer(spec["base_model"])
         self.vllm = None
         self.version = 0
         self.lora_dir: str | None = None
@@ -266,10 +286,11 @@ class Policy:
             return
         mem = float(self.s.get("vllm_memory", 0.3 if self.spec.get("method") != "opd" else 0.25))
         rank = next(x for x in (8, 16, 32, 64, 128, 256) if x >= int(self.spec["lora_rank"]))
+        limit = sampler_len(self.spec, self.s)
         self.vllm = LLM(model=self.spec["base_model"], enable_lora=True, max_lora_rank=rank, max_loras=1,
-                        gpu_memory_utilization=mem, max_model_len=int(self.s.get("max_model_len", 4096)),
+                        gpu_memory_utilization=mem, max_model_len=limit,
                         enforce_eager=True, seed=int(self.s.get("seed", 0)))
-        self.log(f"vLLM sampler up ({mem:.0%} of GPU memory)")
+        self.log(f"vLLM sampler up ({mem:.0%} of GPU memory, {limit}-token context)")
 
     def sync(self) -> None:
         """Make the sampler follow the current weights: save the adapter, point vLLM at it."""
@@ -519,7 +540,32 @@ def run(spec: dict[str, Any], rows: list[dict[str, Any]], out_dir: str, emit: Ca
     def log(note: str) -> None:
         emit({"event": "log", "note": note, "seconds": round(time.time() - t0, 1)})
 
-    pol = Policy(spec, out_dir, log)
+    # the examples first, with the tokenizer alone: prompts too long for the sampler are left out (and said so)
+    # before vLLM and the model take the GPU, and a run with none left stops here
+    s = settings(spec)
+    tok = load_tokenizer(spec["base_model"])
+    items = []
+    too_long: list[dict[str, Any]] = []
+    for r in rows:
+        if multi_turn(r):
+            items += [{"trace": ex} for ex in trace_tokens(tok, r, int(spec.get("max_tokens") or 8192), too_long)]
+            continue
+        ref = (r["completion"][-1].get("content") or "") if r.get("completion") else ""
+        p, a = completion_ids(tok, r["prompt"], ref, thinking=bool(s.get("thinking")))
+        items.append({"prompt": r["prompt"], "text": text_of(r["prompt"]), "reference": ref, "p": p, "a": a})
+    if too_long:
+        log(too_long_note(too_long, int(spec.get("max_tokens") or 8192)))
+    if method != "sft":
+        limit, max_new = sampler_len(spec, s), int(s["max_new_tokens"])
+        items, dropped = fit_prompts(items, limit, max_new)
+        if dropped:
+            log(f"left out {dropped} of {dropped + len(items)} prompts: longer than the sampler's {limit}-token "
+                f"context less {max_new} new tokens (raise max_tokens, or shorten them)")
+        if not items:
+            raise ValueError(f"no prompt fits the sampler's {limit}-token context with {max_new} tokens to sample; "
+                             "raise max_tokens or lower max_new_tokens")
+
+    pol = Policy(spec, out_dir, log, tok=tok)
     pol.stop = _stopper(should_stop, log, checkpoints.Deadline(time_cap_s, started=t0))
     pol.sync()
     every = checkpoints.plan(spec.get("extra"))
@@ -540,17 +586,6 @@ def run(spec: dict[str, Any], rows: list[dict[str, Any]], out_dir: str, emit: Ca
         start = pol.restore(found[1])
         pol.saves["cadence"].mark(start)
         log(f"resumed from the save at step {start}")
-    items = []
-    too_long: list[dict[str, Any]] = []
-    for r in rows:
-        if multi_turn(r):
-            items += [{"trace": ex} for ex in trace_tokens(pol.tok, r, int(spec.get("max_tokens") or 8192), too_long)]
-            continue
-        ref = (r["completion"][-1].get("content") or "") if r.get("completion") else ""
-        p, a = completion_ids(pol.tok, r["prompt"], ref, thinking=bool(pol.s.get("thinking")))
-        items.append({"prompt": r["prompt"], "text": text_of(r["prompt"]), "reference": ref, "p": p, "a": a})
-    if too_long:
-        log(too_long_note(too_long, int(spec.get("max_tokens") or 8192)))
     s = pol.s
     if start and method in ("rl", "opd"):  # the steps already taken are not taken again
         s["steps"] = max(0, int(s["steps"]) - start)

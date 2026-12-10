@@ -246,6 +246,6 @@ def test_by_default_nothing_asks_but_sealed_data_stays_closed(live):
     assert c.get("/api/permission") == []
     front = (pathlib.Path(__file__).parents[1] / "src/opentrain/agents/train.md").read_text().split("---")[1]
     assert ": ask" not in front  # the train agent never stops to ask
-    rules = rules_from({"*": "allow", "read .opentrain/heldout/**": "deny", "heldout.read": "deny"}, "t")
-    assert evaluate(rules, "read", ".opentrain/heldout/t1/task.toml") == "deny"
+    rules = rules_from({"*": "allow", "read secrets/**": "deny"}, "t")
+    assert evaluate(rules, "read", "secrets/key.txt") == "deny"
     assert evaluate(rules, "spend", "$5") == "allow"

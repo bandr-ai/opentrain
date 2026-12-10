@@ -69,12 +69,35 @@ def pid_alive(pid: int | None) -> bool:
     return True
 
 
+def is_agent_trace(row: dict[str, Any]) -> bool:
+    """A row only a trace-capable SFT keeps whole: tool specs, tool calls or results, or several answers."""
+    msgs = row.get("messages") or [*(row.get("prompt") or []), *(row.get("completion") or [])]
+    return bool(row.get("tools") or any(m.get("tool_calls") or m.get("role") == "tool" for m in msgs)
+                or sum(1 for m in msgs if m.get("role") == "assistant") > 1)
+
+
 def check(trainer: str, spec: TrainSpec) -> None:
     """Refuse, before anything is priced or billed, a job the training loop on ``trainer`` would not run as
-    asked: a method it does not have, or a recipe option it would not apply (``opentrain.recipes.frameworks``)."""
+    asked: a method it does not have, or a recipe option it would not apply (``opentrain.recipes.frameworks``);
+    a catalog model this trainer does not tune, or one its pinned vLLM cannot serve (``models.refusal``)."""
     from opentrain.recipes.frameworks import check as framework_check
+    from opentrain.recipes.models import refusal
 
+    why = refusal(spec.base_model, trainer)
+    if why:
+        raise ValueError(why)
+    if trainer == "runpod" and (spec.extra or {}).get("resume_from"):
+        raise ValueError("RunPod jobs cannot resume: a job's saves are on its pod, which is deleted when the job "
+                         "ends. Start the run again, or train on modal, which keeps saves on a volume")
     cap = framework_check(spec, trainer)
+    if trainer in ("modal", "runpod") and spec.method != "sft":
+        from opentrain.recipes.backends.gpu_train import sampler_len, settings
+
+        s = settings({"method": spec.method, "extra": spec.extra})
+        limit = sampler_len({"max_tokens": spec.max_tokens}, s)
+        if int(s.get("max_new_tokens") or 0) >= limit:
+            raise ValueError(f"max_new_tokens {s['max_new_tokens']} leaves no room for a prompt in the sampler's "
+                             f"{limit}-token context (max_tokens); raise max_tokens or lower max_new_tokens")
     # OpenTrain's own loop on a GPU (modal, runpod: gpu_train.trace_tokens) honors train: false and windows
     # long sessions; local TRL does not yet
     own_gpu = trainer in ("modal", "runpod") and cap.framework == "own"
@@ -83,6 +106,13 @@ def check(trainer: str, spec: TrainSpec) -> None:
             if not line.strip():
                 continue
             row = json.loads(line)
+            if not cap.traces and is_agent_trace(row):
+                from opentrain.recipes.frameworks import NATIVE, everywhere
+
+                there = sorted({c.trainer if c.framework == NATIVE.get(c.trainer) else f"{c.framework}@{c.trainer}"
+                                for c in everywhere() if c.traces})
+                raise ValueError(f"{cap.framework} on {trainer} cannot train coding agents: its SFT drops tool calls "
+                                 f"and keeps one answer per example. Agent traces train on: {', '.join(there)}")
             if (row.get("meta") or {}).get("kind") == "session" or any(
                     not m.get("train", True) for m in row.get("messages", [])):
                 raise ValueError(f"framework {cap.framework} on {trainer} would learn every turn of a whole session "

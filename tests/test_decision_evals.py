@@ -165,3 +165,32 @@ def test_dry_run_prices_and_calls_nothing(capsys):
                  "--model", "anthropic/claude-sonnet-5-5", "--samples", "2"]) == 0
     out = capsys.readouterr().out
     assert "7 case(s)" in out and "A/A calibration" in out and "~$" in out
+
+
+def test_samples_that_errored_get_no_labels_and_stay_out_of_the_statistics(tmp_path, monkeypatch):
+    import argparse
+    import json
+
+    from opentrain.app.commands import evals as cmd
+
+    seed = cases.seed()[:2]
+    arms = [run.Arm("A", "a", "a"), run.Arm("B", "b", "b")]
+
+    async def sample(cs, arms_, samples, model, **kw):
+        rows = []
+        for c in cs:
+            for arm in ("A", "B"):
+                rows.append({"case": c.id, "arm": arm, "i": 0, "text": GOOD, "tool_calls": [], "error": None})
+                rows.append({"case": c.id, "arm": arm, "i": 1, "text": "", "tool_calls": [], "finish": "error",
+                             "error": "HTTP 529 overloaded"})
+        return rows
+
+    monkeypatch.setattr(run, "sample", sample)
+    a = argparse.Namespace(out=str(tmp_path / "out"), samples=2, concurrency=1, judge=False)
+    report = asyncio.run(cmd._run(seed, arms, a, "scripted/x"))
+    assert report["errors"] == 4
+    saved = [json.loads(ln) for ln in (tmp_path / "out" / "samples.jsonl").read_text().splitlines()]
+    assert len(saved) == 8 and all(("labels" in r) == (not r["error"]) for r in saved)
+    good = [{**r, "labels": labels.score(r, {c.id: c.facts for c in seed}[r["case"]])} for r in saved if not r["error"]]
+    same = lambda x: json.loads(json.dumps(x))  # noqa: E731
+    assert same(report["comparison"]) == same(stats.compare(good, list(labels.LABELS)))

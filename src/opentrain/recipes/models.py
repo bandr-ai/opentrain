@@ -16,6 +16,15 @@ import re
 from dataclasses import dataclass, field
 from typing import Any
 
+SERVE_VLLM = "0.34.0"
+"""The vLLM every self-hosted path serves and samples with: Modal's serve and loop images, the RunPod image tag
+(``vllm/vllm-openai:v<this>``), the TRL framework image and the ``students`` tool. vllm 0.34.0 pins torch 2.14.0
+and transformers >=5.16.1,<5.23 (its PyPI metadata, read 2026-12-08); trl 1.19.0 supports vllm >=0.23,<0.35.
+Bump it here, then ``TRANSFORMERS`` and ``TORCH`` in ``backends/opentrain_modal.py`` to what it pins."""
+
+SELF_HOSTED = ("modal", "runpod", "local")
+"""Trainers whose trained model OpenTrain serves itself, with vLLM ``SERVE_VLLM``."""
+
 
 @dataclass(frozen=True)
 class Model:
@@ -29,6 +38,8 @@ class Model:
     tool_parser: str | None
     reasoning_parser: str | None = None
     min_vllm: str = "0.21.0"
+    """The oldest vLLM that serves it with working tool calls: a self-hosted trainer refuses the model when this
+    is above ``SERVE_VLLM``."""
     trainers: tuple[str, ...] = ("modal", "runpod")
     """Where OpenTrain can tune it. ``tinker`` uses Tinker's hosted LoRA; ``modal``/``runpod`` LoRA on
     one GPU with PEFT and serve with vLLM."""
@@ -72,7 +83,7 @@ CATALOG: tuple[Model, ...] = (
           source="https://recipes.vllm.ai/Qwen/Qwen3.5-9B.md", tinker_id="Qwen/Qwen3.5-9B"),
     Model("google/gemma-4-E4B-it", "Gemma 4 E4B", "small", 8, 4.5, "gemma4", "gemma4", min_vllm="0.22.0",
           trainers=("modal", "runpod"), context=32768,
-          notes="Not on Tinker. Its tool parser needs a newer vLLM than OpenTrain pins today.",
+          notes="Not on Tinker. Gemma 4 needs vLLM 0.19+ and transformers 5.5+, its tool parser vLLM 0.22+.",
           source="https://docs.vllm.ai/projects/recipes/en/stable/Google/Gemma4.html"),
     # ---- mid: when small models fall short on your repos
     Model("Qwen/Qwen3.8-27B", "Qwen3.8 27B", "mid", 27, 27, "qwen3_coder", "qwen3", min_vllm="0.17.0",
@@ -159,4 +170,53 @@ def serve_context(model_id: str) -> int:
 def trainers_for(model_id: str) -> tuple[str, ...]:
     m = BY_ID.get(model_id)
     return m.trainers if m else ("modal", "runpod")
+
+
+def version_tuple(v: str) -> tuple[int, ...]:
+    return tuple(int(x) for x in re.findall(r"\d+", v)[:3])
+
+
+def serves_here(model_id: str) -> bool:
+    """Whether OpenTrain's pinned vLLM (``SERVE_VLLM``) serves this model with its tool calls."""
+    m = BY_ID.get(model_id)
+    return not m or version_tuple(m.min_vllm) <= version_tuple(SERVE_VLLM)
+
+
+def refusal(model_id: str, trainer: str) -> str | None:
+    """Why ``trainer`` cannot train (and then serve) ``model_id``, or None. Only catalog models on the trainers
+    the catalog speaks for are checked: a model it does not know runs wherever its family works."""
+    m = BY_ID.get(model_id)
+    if not m or trainer not in ("modal", "runpod", "tinker"):
+        return None
+    if trainer not in m.trainers:
+        return f"{m.label} trains on {', '.join(m.trainers)}, not {trainer}"
+    if trainer in SELF_HOSTED and not serves_here(model_id):
+        return (f"{m.label} needs vLLM {m.min_vllm} or newer to serve with tool calls; OpenTrain's {trainer} "
+                f"images run vLLM {SERVE_VLLM}")
+    return None
+
+
+LORA_RANKS = (8, 16, 32, 64, 128, 256, 512)
+
+
+def serve_command(model_id: str, *, adapters: dict[str, tuple[str, int]] | None = None, host: str = "0.0.0.0",
+                  port: int = 8000, max_len: int | None = None, eager: bool = False,
+                  served_name: str = "base") -> list[str]:
+    """The ``vllm serve`` command every self-hosted server runs (Modal, RunPod, this machine), so a model is
+    served the same way wherever it runs: its tool-call and reasoning parsers with thinking off by default
+    (``vllm_tool_args``), its context, vLLM's generation defaults rather than the model's, and each adapter
+    ``{name: (path, rank)}`` under its name, ``--max-lora-rank`` rounded up to a size vLLM accepts. The API
+    key is not part of it: each place adds ``--api-key`` from its own secret."""
+    cmd = ["vllm", "serve", model_id, "--served-model-name", served_name, "--host", host, "--port", str(port),
+           "--max-model-len", str(max_len or serve_context(model_id)), "--generation-config", "vllm",
+           "--enable-prefix-caching"]  # asked by name: vLLM leaves it off for some hybrid models (Qwen3.5)
+    if eager:  # skips CUDA graphs: starts faster, generates slower
+        cmd.append("--enforce-eager")
+    cmd += vllm_tool_args(model_id)
+    if adapters:
+        top = max(int(rank) for _, rank in adapters.values())
+        rank = next((r for r in LORA_RANKS if r >= top), LORA_RANKS[-1])
+        cmd += ["--enable-lora", "--max-loras", str(min(8, len(adapters))), "--max-lora-rank", str(rank),
+                "--lora-modules", *[f"{name}={path}" for name, (path, _) in adapters.items()]]
+    return cmd
 

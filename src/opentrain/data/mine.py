@@ -673,6 +673,21 @@ def _evidence(c: Controls, runs: dict[str, Any]) -> str:
     return f"[{key}] {o.tail}" if o is not None and getattr(o, "tail", "") else ""
 
 
+def same_change(v: YieldVerdict, state: Path) -> str | None:
+    """The task already made from this change, in either store: same project, base and reference commit."""
+    from opentrain.data.tasks import repo_identity
+
+    repo = getattr(v, "repo", None)
+    if not repo or not repo.root or not repo.base_commit or not repo.reference_commit:
+        return None
+    key = (repo_identity(repo.root), repo.base_commit, repo.reference_commit)
+    for store in (HeldoutStore(state), Store(state)):
+        for t in store:
+            if (t.base_commit, t.reference_commit) == key[1:] and repo_identity(t.repo) == key[0]:
+                return t.task_id
+    return None
+
+
 def mine_one(v: YieldVerdict, state: Path, timeout: float = 900, *, judged: bool = False,
              checks: list[str] | None = None) -> dict[str, Any]:
     """Build, certify (narrowing once if doing nothing passes) and store one session's task."""
@@ -686,6 +701,10 @@ def mine_one(v: YieldVerdict, state: Path, timeout: float = 900, *, judged: bool
         for existing in store:
             if existing.source_session == sid:
                 return {"outcome": "kept", "task_id": existing.task_id, "reason": "session already mined"}
+    # The same change from a session and from the repo's history is one task: two would let the date split
+    # put one copy in training and the other in held-out.
+    if same := same_change(v, state):
+        return {"outcome": "kept", "task_id": same, "reason": "the same commit is already a task"}
     with tempfile.TemporaryDirectory(prefix="ot-mine-") as tmp:
         folder = mine(v, Path(tmp), JUDGE if judged else None, checks=checks, state=state)
         task = read_task(folder)

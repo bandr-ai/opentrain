@@ -30,11 +30,11 @@ their Claude plan's limits, and it is not needed. Their history already is the f
 
 ## 1. Their eval, then their history (free, local)
 
-`status` (no Trainfile → `status init`). `eval personal` (show). With no focus set, ask one question, since
+`status` (no Trainfile → `status init`). `eval personal` (`step=show`). With no focus set, ask one question, since
 only they know it: what should their model be better at (repos or folders, kinds of work), and how do
 they want it done? Their CLAUDE.md is a good start for the rules (show lists the rules files it found). Save it with
-`eval personal` (focus: `about`, `repos`, `folders`, `rules`); items they want checked go in with
-`items`. Then `traces scan`, `traces import`, and `eval personal` (build). One line: sessions, repos,
+`eval personal` (`step=focus`: `about`, `repos`, `folders`, `rules`); items they want checked go in with
+`items`. Then `traces scan`, `traces import`, and `eval personal` (`step=build`). One line: sessions, repos,
 each track's sealed items. Its result gives **how their
 agent did on this work, from their history**: the frontier reference for every later comparison; call
 it exactly that, never a measured score.

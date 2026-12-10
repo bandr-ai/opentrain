@@ -49,9 +49,7 @@ def is_on(project: Any, sid: str | None) -> bool:
 
 def set_mode(project: Any, sid: str, on: bool) -> dict[str, Any]:
     """Turn the mode on or off for a chat; turning it on settles everything already waiting on the person."""
-    from opentrain.kernel.plan import root_session
-
-    from opentrain.kernel.plan import reopen_if_autonomous
+    from opentrain.kernel.plan import reopen_if_autonomous, root_session
 
     root = root_session(project, sid)
     session = project.store.update("session", root, {"metadata": {"autonomous": bool(on)}})

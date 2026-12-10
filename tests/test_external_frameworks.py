@@ -19,6 +19,7 @@ from opentrain.kernel.plugs import TrainSpec
 from opentrain.recipes import frameworks
 from opentrain.recipes.backends import JobStore, modal_backend
 from opentrain.recipes.frameworks import external
+from opentrain.recipes.models import SERVE_VLLM
 
 ROOT = Path(__file__).parents[1] / "src/opentrain/recipes"
 ROWS = [{"messages": [{"role": "user", "content": "1+1"}, {"role": "assistant", "content": "2"}]},
@@ -72,7 +73,8 @@ def test_the_framework_can_come_in_the_settings_or_the_trainfile(tmp_path):
 def test_the_dry_run_says_what_would_run_and_starts_nothing():
     plan = external("trl").build(_spec(steps=5, length_penalty=0.1))
     assert plan["framework"] == "trl" and plan["runner"] == "frameworks/runners/trl_run.py"
-    assert "trl[vllm,peft]==1.18.2" in plan["image"]["pip"] and "vllm==0.33.0" in plan["image"]["pip"] and plan["settings"]["steps"] == 5
+    assert plan["image"]["pip"] == ["trl[vllm,peft]==1.19.0", f"vllm=={SERVE_VLLM}", "datasets==5.2.0"]
+    assert plan["settings"]["steps"] == 5
     assert "grader" not in plan["settings"]
     assert external("skyrl").gpus(_spec(framework="skyrl", gpus=2)) == ["H100:2", "H200:2", "B200:2"]
     assert external("own") is None and external("tinker") is None
@@ -435,3 +437,77 @@ def test_harbor_rl_is_priced_from_the_attempts_not_the_rows(tmp_path):
     one = tb.TinkerBackend(tmp_path).estimate(spec)
     more = tb.TinkerBackend(tmp_path).estimate(TrainSpec(**{**spec.__dict__, "extra": {**spec.extra, "steps": 4}}))
     assert 0 < one and more == pytest.approx(4 * one, rel=1e-3)
+
+
+TRACE = {"tools": [{"type": "function", "function": {"name": "bash", "parameters": {"type": "object"}}}],
+         "messages": [{"role": "system", "content": "you code"}, {"role": "user", "content": "fix it"},
+                      {"role": "assistant", "content": None, "tool_calls": [
+                          {"id": "c1", "type": "function", "function": {"name": "bash", "arguments": '{"cmd": "ls"}'}}]},
+                      {"role": "tool", "tool_call_id": "c1", "name": "bash", "content": "a.py"},
+                      {"role": "assistant", "content": "done"}]}
+
+
+class TraceTok:
+    """A prefix-stable chat template over characters that shows tool specs, tool calls and tool results."""
+
+    def __init__(self):
+        self.tools_seen = []
+
+    def apply_chat_template(self, messages, tokenize=False, add_generation_prompt=False, tools=None):
+        self.tools_seen.append(tools)
+        text = f"<tools>{json.dumps(tools)}</>" if tools else ""
+        for m in messages:
+            calls = "".join(f"<call>{c['function']['name']}{json.dumps(c['function']['arguments'])}</call>"
+                            for c in m.get("tool_calls") or [])
+            text += f"<{m['role']}>{m.get('content') or ''}{calls}</>"
+        return text + ("<assistant>" if add_generation_prompt else "")
+
+    def __call__(self, text, add_special_tokens=False, return_offsets_mapping=False):
+        return {"input_ids": [ord(c) for c in text], "offset_mapping": [(i, i + 1) for i in range(len(text))]}
+
+
+def test_trl_sft_keeps_tool_calls_and_trains_on_every_assistant_turn(runners, monkeypatch, tmp_path):
+    made = {}
+
+    class SFTTrainer:
+        def __init__(self, model, args, train_dataset, peft_config, callbacks):
+            made.update(args=args, data=list(train_dataset))
+            self.state = types.SimpleNamespace(global_step=1, max_steps=1)
+
+        def train(self):
+            pass
+
+        def save_model(self, out):
+            Path(out).mkdir(parents=True, exist_ok=True)
+            Path(out, "adapter_config.json").write_text("{}")
+
+    tok = TraceTok()
+    monkeypatch.setitem(sys.modules, "trl", types.SimpleNamespace(SFTConfig=Cfg, SFTTrainer=SFTTrainer))
+    monkeypatch.setattr(sys.modules["transformers"], "AutoTokenizer",
+                        types.SimpleNamespace(from_pretrained=lambda name: tok), raising=False)
+    import trl_run
+
+    spec = {"method": "sft", "base_model": "Qwen/Qwen3.5-4B", "lora_rank": 8, "learning_rate": 1e-4, "epochs": 1,
+            "batch_size": 2, "max_tokens": 4096, "extra": {}}
+    trl_run.run(spec, [TRACE, ROWS[0]], str(tmp_path / "out"))
+    data = made["data"]
+    assert len(data) == 2 and all(set(x) == {"input_ids", "labels"} for x in data)  # TRL's pre-tokenized rows
+    text = "".join(chr(t) for t in data[0]["input_ids"])
+    trained = "".join(chr(t) for t, lab in zip(data[0]["input_ids"], data[0]["labels"]) if lab != -100)
+    assert '"name": "bash"' in text and "a.py" in text  # the tool specs and the tool's result are in the example
+    assert '<call>bash{"cmd": "ls"}</call>' in trained and "done" in trained  # both assistant turns trained
+    assert "fix it" not in trained and "a.py" not in trained and "you code" not in trained
+    assert TRACE["tools"] in tok.tools_seen
+    # only prompt-answer rows: TRL's own conversational prompt-completion pairs, as before
+    trl_run.run(spec, ROWS, str(tmp_path / "out2"))
+    assert made["data"][0] == {"prompt": [{"role": "user", "content": "1+1"}],
+                               "completion": [{"role": "assistant", "content": "2"}]}
+
+
+def test_trl_on_modal_offers_sft_on_agent_traces(tmp_path):
+    from opentrain.recipes.backends import check
+
+    assert frameworks.capabilities("trl", "modal").traces
+    data = tmp_path / "d.jsonl"
+    data.write_text(json.dumps(TRACE) + "\n")
+    check("modal", TrainSpec(base_model="Qwen/Qwen3.5-4B", data=data, framework="trl"))
