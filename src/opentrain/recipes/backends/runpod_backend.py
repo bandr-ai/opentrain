@@ -363,6 +363,7 @@ def run(store: JobStore, job: dict[str, Any]) -> None:
         files = {"gpu_train.py": (HERE / "gpu_train.py").read_text(),
                  "algorithm.py": (HERE / "algorithm.py").read_text(),
                  "checkpoints.py": (HERE / "checkpoints.py").read_text(),
+                 "windows.py": (HERE.parent / "data" / "windows.py").read_text(),
                  "graders.py": (HERE.parents[1] / "evals" / "graders.py").read_text()}
         _agent(pod["url"], "POST", "/train", {"spec": spec_to_dict(spec), "rows": rows, "files": files,
                                               "job_id": jid}, timeout=95)

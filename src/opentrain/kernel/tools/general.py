@@ -16,7 +16,7 @@ from typing import Any
 from opentrain.kernel.plan import KINDS as PLAN_KINDS
 from opentrain.kernel.proposals import GRANTABLE, propose_tool
 from opentrain.kernel.tool import Tool, ToolContext, ToolError, ToolResult, schema
-from opentrain.kernel.tools.paths import guard, rel, resolve, sealed
+from opentrain.kernel.tools.paths import guard, hidden, rel, resolve, sealed
 
 MAX_READ_LINES = 2000
 MAX_LINE = 2000
@@ -40,7 +40,7 @@ async def _shell(ctx: ToolContext, command: str, timeout: float = 120, descripti
         raise ToolError(why)
     from opentrain.kernel.tools.paths import OWN_SOURCE, reads_own_source
 
-    if reads_own_source(ctx.project, f"{cwd.resolve()} {command}"):
+    if reads_own_source(ctx.project, f"{cwd.resolve()} {command}", cwd):
         raise ToolError(OWN_SOURCE)
     timeout = max(1.0, min(float(timeout), 3600.0))
     from opentrain.kernel.sandbox import wrap
@@ -222,10 +222,11 @@ def _walk(root: Path):
 
 def _glob(ctx: ToolContext, pattern: str, path: str | None = None) -> ToolResult:
     root = resolve(ctx.project, path) if path else ctx.project.directory
+    guard(ctx.project, root)
     out = []
     for f in _walk(root):
         r = str(f.relative_to(root))
-        if fnmatch.fnmatch(r, pattern) or fnmatch.fnmatch(f.name, pattern):
+        if (fnmatch.fnmatch(r, pattern) or fnmatch.fnmatch(f.name, pattern)) and not hidden(ctx.project, f):
             out.append(f)
     out.sort(key=lambda f: f.stat().st_mtime, reverse=True)
     lines = [rel(ctx.project, f) for f in out[:300]]
@@ -261,7 +262,7 @@ def _grep(ctx: ToolContext, pattern: str, path: str | None = None, include: str 
             except (UnicodeDecodeError, OSError):
                 continue
     base = str(ctx.project.directory) + os.sep
-    lines = [ln.replace(base, "", 1) for ln in lines if not sealed(ctx.project, Path(ln.split(":", 1)[0]))]
+    lines = [ln.replace(base, "", 1) for ln in lines if not hidden(ctx.project, Path(ln.split(":", 1)[0]))]
     return ToolResult("\n".join(lines[:400]) + (f"\n[{len(lines) - 400} more]" if len(lines) > 400 else "")
                       or "no matches", title=pattern, metadata={"count": len(lines)})
 

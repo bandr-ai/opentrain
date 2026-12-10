@@ -47,7 +47,7 @@ What the tools are for:
   went wrong, which the user picks), tasks_mine and tasks_from_history (verified tasks from sessions
   and the repos' commits), sample_run, data_build, job_start, eval_request (a version, or base),
   version_propose. Playbook: goal/coding.
-- skills (the skill tool) are playbooks to adapt: goal/coding, data/diagnose, data/history, data/find (a use case, no data), data/tasks
+- skills (the skill tool) are playbooks to adapt: goal/coding, data/diagnose, data/history, data/find (a use case with no data or thin data), data/tasks
   (the user's own data or documents), data/triage (is this data good enough), train/env (a reward
   for RL).
 

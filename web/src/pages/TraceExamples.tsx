@@ -1,13 +1,14 @@
 import { useMemo, useState } from "react";
 import { api } from "../api";
 import { Modal, toastError, useAsync } from "../ui";
-import { useResource } from "../useResource";
+import { SEALED_NOTE, usePerson, useResource } from "../useResource";
 import "./traceExamples.css";
 
 // The person's own sessions as training data, best first. Every request has a score from 0 to 1 built from
 // evidence the work was good (its lines are still in the repo, checks passed after the last edit, what they said
 // next, no churn or loops); those at or above the line go in. Each row says why, and any one can be flipped in or
-// out. Repaired rows are a corrected request with the path that worked after the correction.
+// out. Repaired rows are a corrected request with the path that worked after the correction. Work a sealed task
+// came from is sealed too: only the person's own browser (signed in by `opentrain web`) can open it.
 
 type Row = {
   key: string; score: number; reasons: string[]; in: boolean; why_out: string | null; choice: "in" | "out" | null;
@@ -49,6 +50,7 @@ export function TraceExamples() {
   const [limit, setLimit] = useState(PAGE);
   const [open, setOpen] = useState<string | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
+  const person = usePerson();
 
   const rows = useMemo(() => (data?.rows || []).filter((r) =>
     show === "all" ? true : show === "in" ? r.in : show === "out" ? !r.in : show === "repaired" ? !!r.repaired : !!r.choice),
@@ -86,12 +88,13 @@ export function TraceExamples() {
           const h = headline(r);
           return (
             <li key={r.key} className={`tx-row ${r.in ? "is-in" : "is-out"}`}>
-              <button className="tx-score" style={{ ["--s" as string]: r.score }} onClick={() => !r.sealed && setOpen(r.key)}
-                title={r.reasons.join("\n")} aria-label={`score ${r.score.toFixed(2)}, open`} disabled={r.sealed}>
+              <button className="tx-score" style={{ ["--s" as string]: r.score }} onClick={() => (!r.sealed || person) && setOpen(r.key)}
+                title={r.reasons.join("\n")} aria-label={`score ${r.score.toFixed(2)}, open`} disabled={r.sealed && !person}>
                 {r.score.toFixed(2)}
               </button>
               <div className="tx-main">
-                <button className="tx-ask" onClick={() => !r.sealed && setOpen(r.key)} disabled={r.sealed}>
+                <button className="tx-ask" onClick={() => (!r.sealed || person) && setOpen(r.key)} disabled={r.sealed && !person}
+                  title={r.sealed ? (person ? SEALED_NOTE : "Only a browser signed in by `opentrain web` can open it") : undefined}>
                   {r.repaired && <span className="tx-tag rep">repaired</span>}
                   {r.sealed ? <span className="faint">sealed: a sealed task came from this work</span> : r.ask || <span className="faint">no request text</span>}
                 </button>
@@ -119,7 +122,7 @@ export function TraceExamples() {
         <button className="btn sm tx-more" onClick={() => setLimit(limit + PAGE)}>Show {Math.min(PAGE, rows.length - limit)} more of {rows.length - limit}</button>
       )}
       {!rows.length && <p className="faint small">Nothing here.</p>}
-      {open && <ExampleModal k={open} onClose={() => setOpen(null)} />}
+      {open && <ExampleModal k={open} sealed={!!rows.find((r) => r.key === open)?.sealed} onClose={() => setOpen(null)} />}
     </section>
   );
 }
@@ -149,8 +152,8 @@ function ScoreStrip({ rows, line }: { rows: Row[]; line: number }) {
   );
 }
 
-function ExampleModal({ k, onClose }: { k: string; onClose: () => void }) {
-  const { data, error } = useAsync(() => api.get<Detail>(`/api/traces/examples/${encodeURIComponent(k)}`), [k]);
+function ExampleModal({ k, sealed, onClose }: { k: string; sealed: boolean; onClose: () => void }) {
+  const { data, error } = useAsync(() => api.get<Detail>(`/api/${sealed ? "sealed/traces" : "traces/examples"}/${encodeURIComponent(k)}`), [k, sealed]);
   const text = (c: unknown) => (typeof c === "string" ? c : Array.isArray(c) ? c.map((p) => (p as { text?: string })?.text || "").join(" ") : c == null ? "" : JSON.stringify(c));
   return (
     <Modal wide title={data ? `Score ${data.score.toFixed(2)} · ${data.in ? "goes in" : "left out"}` : "Trace example"} onClose={onClose}>
@@ -158,6 +161,7 @@ function ExampleModal({ k, onClose }: { k: string; onClose: () => void }) {
       {!data && !error && <p className="faint"><span className="spinner" /> loading…</p>}
       {data && (
         <>
+          {sealed && <p className="small"><b>{SEALED_NOTE}</b></p>}
           <ul className="tx-reasons">
             {data.reasons.map((r, i) => {
               const x = reason(r);

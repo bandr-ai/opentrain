@@ -21,7 +21,7 @@ import shutil
 from typing import TYPE_CHECKING, Any
 
 from opentrain.kernel import llm
-from opentrain.kernel.context import artifact_style, system_prompt
+from opentrain.kernel.context import system_prompt
 from opentrain.kernel.engines.claude_code import INIT_NOTE, ClaudeCodeProvider, runner_now
 from opentrain.kernel.turn_state import turn_state
 
@@ -50,6 +50,17 @@ def signed_in() -> str | None:
     except (OSError, ValueError):
         return "api key" if os.environ.get("OPENAI_API_KEY") else None
     return {"chatgpt": "chatgpt", "apikey": "api key", "api_key": "api key"}.get(str(mode), str(mode) if mode else None)
+
+
+def turn_cost(model: str, usage: llm.Usage, billing: str) -> float:
+    """What a Codex turn cost. Under a ChatGPT login it is part of the person's plan, so nothing here; billed to an
+    API key it is the tokens at the model's OpenAI price (0 for a model OpenTrain has no price for, such as
+    Codex's unnamed default)."""
+    if billing != "api":
+        return 0.0
+    from opentrain.kernel.engines import model_info
+
+    return model_info(f"openai/{model}").price(usage)
 
 
 class CodexProvider(ClaudeCodeProvider):
@@ -83,10 +94,6 @@ class CodexProvider(ClaudeCodeProvider):
         prompt = f"{prompt}\n\n<system-reminder>{turn_state(runner.project, sid)}</system-reminder>"
         if not thread:  # Codex has no system-prompt flag: the agent's instructions open the first turn
             prompt = f"{system_prompt(runner.project, agent, [INIT_NOTE], sid)}\n\n---\n\n{prompt}"
-        if thread:
-            style = artifact_style(runner.project, agent)
-            if style:
-                prompt = f"{prompt}\n\n<system-reminder>{style}</system-reminder>"
         msg = store.create("message", {"session_id": sid, "role": "assistant", "agent": agent.name, "model": ref,
                                        "time": {"created": runner_now()}, "tokens": {"input": 0, "output": 0},
                                        "cost": 0.0})
@@ -121,8 +128,9 @@ class CodexProvider(ClaudeCodeProvider):
                                          f"(exit {item.get('exit_code')})")
                 elif t == "turn.completed":
                     u = ev.get("usage") or {}
-                    usage = llm.Usage(input=u.get("input_tokens", 0) or 0, output=u.get("output_tokens", 0) or 0,
-                                      cache_read=u.get("cached_input_tokens", 0) or 0)
+                    cached = u.get("cached_input_tokens", 0) or 0  # counted inside input_tokens too
+                    usage = llm.Usage(input=max(0, (u.get("input_tokens", 0) or 0) - cached),
+                                      output=u.get("output_tokens", 0) or 0, cache_read=cached)
                 elif t in ("turn.failed", "error"):
                     finish = "error"
                     error = (ev.get("error") or {}).get("message") if isinstance(ev.get("error"), dict) else \
@@ -138,8 +146,9 @@ class CodexProvider(ClaudeCodeProvider):
             turn.process = None
             store.update("session", sid, {"metadata": {"codex_thread": thread, "codex_seen": sorted(seen | set(ids)),
                                                        "billing": billing}})
-        store.update("message", msg["id"], {"finish": finish, "error": error, "cost": 0.0, "billing": billing,
+        cost = turn_cost(self.model, usage, billing)
+        store.update("message", msg["id"], {"finish": finish, "error": error, "cost": cost, "billing": billing,
                                             "tokens": {"input": usage.input, "output": usage.output,
                                                        "cache_read": usage.cache_read},
                                             "time": {"completed": runner_now()}})
-        runner._account(sid, msg["id"], usage, 0.0)
+        runner._account(sid, msg["id"], usage, cost)

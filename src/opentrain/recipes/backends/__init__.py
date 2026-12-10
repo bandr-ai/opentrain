@@ -110,10 +110,14 @@ def check(trainer: str, spec: TrainSpec) -> None:
                                 for c in everywhere() if c.traces})
                 raise ValueError(f"{cap.framework} on {trainer} cannot train coding agents: its SFT drops tool calls "
                                  f"and keeps one answer per example. Agent traces train on: {', '.join(there)}")
-            if (row.get("meta") or {}).get("kind") == "session" or any(
-                    not m.get("train", True) for m in row.get("messages", [])):
-                raise ValueError("training on whole sessions (some messages masked, long ones split into windows) runs only on "
-                                 f"trainer tinker; {trainer} cannot do it. Switch the trainer with `cook trainer`")
+            # OpenTrain's own loop on a GPU (modal, runpod) windows long sessions and honours masks
+            # (``gpu_train.trace_tokens``), as Tinker does; other loops would train masked turns or truncate
+            whole = trainer in ("modal", "runpod") and cap.framework == "own"
+            if not whole and ((row.get("meta") or {}).get("kind") == "session" or any(
+                    not m.get("train", True) for m in row.get("messages", []))):
+                raise ValueError(f"{cap.framework} on {trainer} cannot train whole sessions: it would train the turns "
+                                 "marked train: false and cut sessions longer than max_tokens. Train them on modal "
+                                 "or runpod (OpenTrain's own loop) or tinker")
 
 
 def spec_to_dict(spec: TrainSpec) -> dict[str, Any]:

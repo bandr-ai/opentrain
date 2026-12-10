@@ -124,11 +124,16 @@ def collect(directory: Path, *, names: bool = False) -> dict[str, Any]:
         try:
             from opentrain.kernel.store import Store
 
-            jobs = Store(state).find("job")
+            store = Store(state)
+            jobs = store.find("job")
             out["jobs"] = dict(Counter(f"{j.get('kind')}:{j.get('state')}" for j in jobs))
             failed = [f"{j.get('kind')}: {_clean(j.get('error') or '')}" for j in jobs if j.get("state") == "failed"]
             if failed:
                 out["errors"] = failed[-8:]
+            problems = store.find("problem")  # what the agent reported about OpenTrain itself
+            if problems:
+                out["agent_reports"] = [f"{p.get('kind')}{' ' + p['tool'] if p.get('tool') else ''}: "
+                                        f"{_clean(p.get('seen') or '')}" for p in problems[-12:]]
         except Exception:  # noqa: BLE001 - the report must never fail on a damaged store
             pass
     return out

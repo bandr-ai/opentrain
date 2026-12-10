@@ -48,7 +48,7 @@ def cmd_run(a: argparse.Namespace) -> int:
     meta: dict[str, Any] = {}
     if a.autonomous:  # OpenTrain makes every call itself, the plan's approval included, and carries on to the end
         meta = {"autonomous": True, "unattended": True, "auto_approve": ["*"]}
-    elif a.yes:
+    elif a.yes:  # approves the plan too (autonomy.approver), so the first paid step does not wait on nobody
         meta = {"unattended": True, "auto_approve": ["*"]}
     elif not sys.stdin.isatty():
         meta = {"unattended": True}
@@ -379,7 +379,10 @@ def cmd_web(a: argparse.Namespace) -> int:
         print('In the app, say: "Hack Hour: make my own coding model"')
     c = _client(directory, a.server, a.password)
     page = f"/?directory={urllib.parse.quote(str(directory))}"
-    if c.get("/api/health").get("sign_in", True):  # shared or asked for: a one-time sign-in link
+    if link := _person_link(c, f"/?directory={directory}"):  # this machine's server: the person's own link
+        print(f"OpenTrain: {link}\n(a one-time link: signs this browser in for 30 days, sealed items included; "
+              f"after that run `opentrain web` again)")
+    elif c.get("/api/health").get("sign_in", True):  # shared or asked for: a one-time sign-in link
         link = c.post("/api/pair")["url"] + "?next=" + urllib.parse.quote(f"/?directory={directory}")
         base = link.split("/auth/", 1)[0]
         print(f"OpenTrain: {link}\n(signs this browser in for 30 days; after that just open {base})")
@@ -396,8 +399,29 @@ def cmd_pair(a: argparse.Namespace) -> int:
 
     directory = Path(a.dir).resolve()
     c = _client(directory, a.server, a.password)
-    print(c.post("/api/pair")["url"] + "?next=" + urllib.parse.quote(f"/?directory={directory}"))
+    print(_person_link(c, f"/?directory={directory}")
+          or c.post("/api/pair")["url"] + "?next=" + urllib.parse.quote(f"/?directory={directory}"))
     return 0
+
+
+def _person_link(c, nxt: str) -> str | None:
+    """A one-time link that signs a browser in as the person, so it can open sealed items: signed with the cookie
+    key on this machine. None when the server runs elsewhere or the key cannot be read (as inside the agent's
+    sandbox, which is why the agent can never make one)."""
+    import urllib.parse
+
+    from opentrain.server.app import LOCAL_HOSTS, person_link_code
+    from opentrain.server.service import cookie_key_path
+
+    if (urllib.parse.urlsplit(c.url).hostname or "") not in {h.strip("[]") for h in LOCAL_HOSTS}:
+        return None
+    try:
+        key = cookie_key_path().read_bytes()
+    except OSError:
+        return None
+    if len(key) < 32:
+        return None
+    return f"{c.url}/auth/connect/{person_link_code(key[:32])}?next={urllib.parse.quote(nxt)}"
 
 
 def cmd_gpus(a: argparse.Namespace) -> int:
@@ -507,7 +531,9 @@ def parser() -> argparse.ArgumentParser:
     r.add_argument("--agent", help="train (default), or any agent")
     r.add_argument("--model", help="provider/model for the engine")
     r.add_argument("--session", help="continue this session")
-    r.add_argument("--yes", action="store_true", help="approve every ask (spend, upload, run) without prompting")
+    r.add_argument("--yes", action="store_true",
+                   help="approve the plan and every ask (spend, upload, run) without prompting, within the "
+                        "Trainfile budget")
     r.add_argument("--autonomous", action="store_true",
                    help="autonomous mode: OpenTrain approves its own plan and steps, takes its recommended answers "
                         "and carries the work to the end, within the Trainfile budget")

@@ -1,12 +1,13 @@
 ---
 name: data/find
-description: The user names a model and a use case but has no data. Search Hugging Face and Kaggle (GitHub when they fall short), shortlist, peek, import, triage, and settle on training and evaluation data.
+description: A goal with no data, or thin data (a few dozen rows, one narrow source, no answers). Search Hugging Face and Kaggle (GitHub when they fall short), shortlist, peek, import, triage, and settle on training and evaluation data.
 ---
 
 # data/find
 
-Start: "make Qwen3.5-4B better at X" with no data. The job: data that teaches X and data that
-measures X, honestly.
+Start: "make Qwen3.5-4B better at X" with no data, or with too little to train and measure on. The job:
+data that teaches X and data that measures X, honestly. Searching is free; when the person's own data
+already covers the task well, skip it.
 
 ## 1. Pin the use case
 
@@ -19,7 +20,9 @@ Record this chat's goal with `status goal`.
 `data search` with several phrasings in one call (`queries`): the task ("math word problems"), the
 domain ("grade school math"), benchmark names ("gsm8k"), data-type words ("sft", "reasoning traces",
 "qa pairs"), other languages. Narrow by `task`, `license`, `language` or `size` when the use case
-fixes them. Shortlist a few by:
+fixes them. Hugging Face and Kaggle are searched at once and come back as one ranked list; the best
+Hugging Face ones carry a sample row and a format match (`prompt+answer` imports as is, `prompt only`
+needs labels, `preference` is pairs). Shortlist a few by:
 
 - **fit**: the same kind of input and output as the use case;
 - **license**: flag non-commercial (`nc`), "other" and "none declared" to the user;
@@ -45,7 +48,8 @@ templates rather than scripts: `input_template="{question}\n\n{options_lettered}
 (a few hundred rows) to look at, then take what you need with `limit`.
 
 Run data/triage on it and set the grader (`data edit`; the import suggests one when it can).
-A poor fit: drop it and try the next candidate. Several sources can feed one dataset name.
+A poor fit: drop it and try the next candidate. Several sources can feed one dataset name, or keep each
+under its own name and weigh them in the data recipe (`cook set` with `data.recipe.mix`).
 
 ## 4. Measure on something you did not train on
 

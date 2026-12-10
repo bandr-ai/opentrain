@@ -1,16 +1,18 @@
 import { useState } from "react";
-import { useResource } from "../useResource";
+import { SEALED_NOTE, usePerson, useResource } from "../useResource";
 import { ago } from "../ui";
 import { shortName, useModels } from "./Climb";
 import { fillComposer } from "./Composer";
 import { Dock } from "./Dock";
 
-// Each model's tasks. Sealed tasks are what it is scored on: training never sees them, so a pass is a real pass,
-// and only their names and results show here. Training tasks are what it learns from, open in full (their
-// Harbor folder: instruction, task.toml, tests, solution, environment).
-//   #/tasks                      every model's task sets
-//   #/tasks/<model>              one model's sealed and training tasks
-//   #/tasks/<model>/<task id>    one training task, file by file
+// Each model's tasks. Sealed tasks are what it is scored on: training never sees them, so a pass is a real pass.
+// The agent sees only their names and results; the person's own browser (signed in by `opentrain web`) can open
+// one in full. Training tasks are what it learns from, open in full (their Harbor folder: instruction,
+// task.toml, tests, solution, environment).
+//   #/tasks                             every model's task sets
+//   #/tasks/<model>                     one model's sealed and training tasks
+//   #/tasks/<model>/<task id>           one training task, file by file
+//   #/tasks/<model>/sealed/<task id>    one sealed task, for the person only
 
 export default function TasksPage({ model: arg }: { model?: string }) {
   const res = useModels();
@@ -23,6 +25,7 @@ export default function TasksPage({ model: arg }: { model?: string }) {
       <div className="rv-page">
         <div className="rv-wrap">
           {!open ? <p className="rv-muted">No model called {model}. <a href="#/tasks">All tasks</a></p>
+            : task.startsWith("sealed/") ? <SealedTaskDetail model={open.id} name={open.name} id={task.slice(7)} />
             : task ? <TaskDetail model={open.id} name={open.name} id={task} />
               : <ModelTasks id={open.id} name={open.name} coding={open.kind === "coding"} />}
         </div>
@@ -72,8 +75,8 @@ export default function TasksPage({ model: arg }: { model?: string }) {
 
 type Sealed = { model: string; columns: string[]; tasks: { id: string; repo: string | null; results: Record<string, boolean | null> }[] };
 
-/** Every sealed task of one model, with pass or fail for each version scored on it. Ids and results only:
- *  what a task asks and how it is tested never reach the page, so they can never leak into training. */
+/** Every sealed task of one model, with pass or fail for each version scored on it. Ids and results only, unless
+ *  this is the person's own browser: then each opens in full (the server refuses anyone else). */
 function ModelTasks({ id, name, coding }: { id: string; name: string; coding: boolean }) {
   const [tab, setTab] = useState<"sealed" | "training">("sealed");
   const training = useResource<{ tasks: TrainingRow[] }>(coding ? "/api/data" : null, {
@@ -211,6 +214,7 @@ function SealedTasks({ id }: { id: string }) {
   const res = useResource<Sealed>(`/api/models/${encodeURIComponent(id)}/tasks`, {
     events: (e) => e.type.startsWith("job."), poll: 30000,
   });
+  const person = usePerson();
   const [repo, setRepo] = useState("");
   const data = res.data;
   const repos = data ? [...new Set(data.tasks.map((t) => t.repo || "other"))].sort() : [];
@@ -222,7 +226,8 @@ function SealedTasks({ id }: { id: string }) {
   return (
     <>
       <p className="rv-muted rv-small rv-note">{data ? `${data.tasks.length} tasks from ${repos.length} repo${repos.length === 1 ? "" : "s"}. ` : ""}
-        The model is scored on these. Training never sees them, so only their names and results show here, never what they ask.</p>
+        The model is scored on these. Training never sees them, and the agent sees only their names and results.
+        {person ? " Open one to read it: only you can." : <> To read one, open the app with <code>opentrain web</code> from your terminal: only that browser can.</>}</p>
       {!data && <p className="rv-muted">{res.error ? "Could not load the tasks." : "Loading…"}</p>}
       {data && repos.length > 1 && (
         <div className="rv-filters">
@@ -245,7 +250,7 @@ function SealedTasks({ id }: { id: string }) {
             <tbody>
               {rows.map((t) => (
                 <tr key={t.id}>
-                  <td className="mono">{t.id}</td>
+                  <td className="mono">{person ? <a href={`#/tasks/${encodeURIComponent(id)}/sealed/${encodeURIComponent(t.id)}`}>{t.id}</a> : t.id}</td>
                   <td className="rv-muted">{t.repo || "—"}</td>
                   {cols.map((c) => {
                     const r = t.results[c];
@@ -266,6 +271,98 @@ function SealedTasks({ id }: { id: string }) {
           </table>
           {!cols.length && <p className="rv-muted rv-pad">Nothing scored on these yet. Ask the agent to score the base model.</p>}
         </div>
+      )}
+    </>
+  );
+}
+
+type SealedTask = {
+  task_id: string; repo?: string | null; base_commit?: string | null; reference_commit?: string | null;
+  created_at?: string | null; test_command?: string | null; test_files: string[]; instruction: string;
+  verifier: string | null; controls: TrainingRow["controls"] | null; columns: string[];
+  results: Record<string, { passed: boolean | null; seconds: number | null; tokens: number | null } | null>;
+  attempts: { model: string | null; passed: boolean | null; seconds: number | null; tool_calls: number | null; steps: number;
+    end_reason: string | null; error: string | null; patch: string }[];
+};
+
+const verdict = (p?: boolean | null) => (p ? "pass" : p === false ? "fail" : "not scored");
+const tone = (p?: boolean | null) => (p ? "rv-good" : p === false ? "rv-bad" : "rv-faint");
+
+/** One sealed task in full, for the person only: what it asks, how it is checked, and how each model did. */
+function SealedTaskDetail({ model, name, id }: { model: string; name: string; id: string }) {
+  const res = useResource<SealedTask>(`/api/sealed/tasks/${encodeURIComponent(id)}`);
+  const t = res.data;
+  const refused = (res.error as { status?: number } | null)?.status === 403;
+  return (
+    <>
+      <header className="rv-head">
+        <p className="rv-small"><a href="#/tasks">Tasks</a> / <a href={`#/tasks/${encodeURIComponent(model)}`}>{name}</a> / sealed</p>
+        <h1 className="rv-task-title">{id}</h1>
+      </header>
+      <p className="rv-small rv-note"><b>{SEALED_NOTE}</b></p>
+      {!t && <p className="rv-muted">{refused
+        ? <>Sealed tasks open only in a browser signed in from your terminal. Run <code>opentrain web</code> and use the link it opens.</>
+        : res.error ? "This sealed task is gone." : "Loading…"}</p>}
+      {t && (
+        <>
+          <dl className="rv-task-meta">
+            <div><dt>Repo</dt><dd>{t.repo || "—"}</dd></div>
+            <div><dt>Starts from</dt><dd className="mono">{(t.base_commit || "").slice(0, 10) || "—"}</dd></div>
+            <div><dt>Answer commit</dt><dd className="mono">{(t.reference_commit || "").slice(0, 10) || "—"}</dd></div>
+            <div><dt>Graded by</dt><dd className="mono">{t.test_command || "tests/test.sh"}</dd></div>
+            <div><dt>Checked</dt><dd><Checked c={t.controls ?? undefined} />{t.controls?.seconds != null ? <span className="rv-muted"> · tests take {t.controls.seconds.toFixed(1)}s</span> : null}</dd></div>
+            {t.created_at && <div><dt>Work from</dt><dd>{ago(t.created_at)}</dd></div>}
+          </dl>
+          <section className="rv-card rv-pad rv-instruction">
+            <h2>What it asks</h2>
+            <pre>{t.instruction}</pre>
+          </section>
+          <div className="rv-card rv-sealed">
+            <table className="table">
+              <thead><tr><th>Model</th><th className="num">Result</th><th className="num">Time</th><th className="num">Tokens</th></tr></thead>
+              <tbody>
+                {t.columns.map((c) => {
+                  const r = t.results[c];
+                  return (
+                    <tr key={c}>
+                      <td className="mono" title={c}>{shortName(c)}</td>
+                      <td className={`num ${tone(r?.passed)}`}>{verdict(r?.passed)}</td>
+                      <td className="num rv-muted">{r?.seconds != null ? `${r.seconds.toFixed(0)}s` : "—"}</td>
+                      <td className="num rv-muted">{r?.tokens != null ? r.tokens.toLocaleString() : "—"}</td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+            {!t.columns.length && <p className="rv-muted rv-pad">Nothing scored on this task yet.</p>}
+          </div>
+          <section className="rv-files">
+            <h2>How it is checked</h2>
+            {t.test_files.length > 0 && <p className="rv-muted rv-small">Test files: <span className="mono">{t.test_files.join(", ")}</span></p>}
+            {t.verifier != null && (
+              <details className="rv-file" open>
+                <summary><span className="mono">tests/test.sh</span></summary>
+                <pre>{t.verifier}</pre>
+              </details>
+            )}
+          </section>
+          {t.attempts.length > 0 && (
+            <section className="rv-files">
+              <h2>Attempts</h2>
+              {t.attempts.map((a, i) => (
+                <details key={i} className="rv-file">
+                  <summary>
+                    <span><span className="mono">{a.model || "model"}</span> <span className={tone(a.passed)}>{verdict(a.passed)}</span></span>
+                    <span className="rv-faint rv-small">{[a.seconds != null ? `${a.seconds.toFixed(0)}s` : "", a.tool_calls != null ? `${a.tool_calls} tool calls` : "",
+                      a.end_reason || ""].filter(Boolean).join(" · ")}</span>
+                  </summary>
+                  {a.error && <p className="rv-bad rv-small rv-pad">{a.error}</p>}
+                  {a.patch ? <pre>{a.patch}</pre> : <p className="rv-faint rv-small rv-pad">It left no change.</p>}
+                </details>
+              ))}
+            </section>
+          )}
+        </>
       )}
     </>
   );

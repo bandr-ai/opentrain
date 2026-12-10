@@ -25,6 +25,8 @@ KINDS = {
     "sample_version": "a trained version tries training tasks (a keep-what-passes round)",
     "eval": "score a model on the sealed tasks",
     "train": "train on a cluster (SFT or another method)",
+    "ladder": "climb the recipe ladder (`run ladder`): prompt, GEPA, SFT, then RL, cheapest first, stopping when one "
+              "is good enough; its estimate is the cap for every rung",
     "command": "a command or script run as a job (the user's own environment, harness, cluster): its cost counts",
     "rewrite": "send commit diffs to Claude to write clearer task instructions (code leaves this machine)",
     "serve": "deploy a model server on Modal (bills while a container is up)",
@@ -172,26 +174,43 @@ def require(project: Any, sid: str, kind: str, smoke: bool = False, about: str |
     if proposal is not None and (rec is None or not rec.get("approved")):
         # the person approved this very step through `propose`: that is the go-ahead, not a second gate to pass
         return _proposal_step(project, sid, rec, kind, proposal)
+    from opentrain.kernel import autonomy
+
+    by = autonomy.approver(project, sid)  # autonomous mode or `opentrain run --yes`: nobody waits on the person
+    again = ("revise the plan (plan_set); " + (f"it is approved automatically ({by})" if by else
+                                               "the person approves it again on the Plan tab"))
     if rec is None:
-        raise PlanError("this costs money or runs long: set this chat's plan first (plan_set), so the person "
-                        "can see every step and approve it")
+        raise PlanError("Not run (plan gate): this costs money or runs long and the chat has no plan. To clear it: "
+                        "set the plan (plan_set)" + (f"; it is approved automatically ({by})" if by else
+                                                     ", so the person can see every step and approve it"))
     if not rec.get("approved"):
-        raise PlanError("the plan is waiting for the person's approval on the Plan tab; nothing paid runs before "
-                        "it. Wait for it (end your turn): do not also `propose` the same step")
+        if by:
+            approve(project, sid, by=by)
+            rec = _record(project, sid) or rec
+        elif _unattended(project, sid):
+            raise PlanError("Not run (plan gate): the plan is not approved, and in this unattended run (`opentrain "
+                            "run` without --yes) nobody can approve it. Stop here and say what the plan needs; the "
+                            "person can approve it in the app or rerun with --yes")
+        else:
+            raise PlanError("Not run (plan gate): the plan is waiting for the person's approval on the Plan tab; "
+                            "nothing paid runs before it. To clear it: end your turn and wait for the approval (do "
+                            "not also `propose` this step)")
     from opentrain.kernel.proposals import SPEND_SLACK
 
     shown = show(project, sid) or {}
     ceiling = (shown.get("estimate_usd") or 0.0) * SPEND_SLACK + 0.05
     if (shown.get("spent_usd") or 0.0) > ceiling:
-        raise PlanError(f"the approved plan has spent ${shown['spent_usd']:.2f}, more than its "
-                        f"${shown.get('estimate_usd') or 0.0:.2f} estimate allows (x{SPEND_SLACK:g}). Revise the plan "
-                        "(plan_set) with what the rest really costs and ask the person to approve it again")
+        raise PlanError(f"Not run (plan spend limit): the approved plan has spent ${shown['spent_usd']:.2f}, more "
+                        f"than its ${shown.get('estimate_usd') or 0.0:.2f} estimate allows (x{SPEND_SLACK:g} + $0.05). "
+                        f"To clear it: {again}, with what the rest really costs")
     of_kind = [s for s in rec["steps"] if s["kind"] == kind]
     if not of_kind:
-        raise PlanError(f"the approved plan has no step of this kind ({kind}: {KINDS.get(kind, kind)}), so the "
-                        "approval does not cover it. Revise the plan (plan_set) to add it and ask the person again")
+        raise PlanError(f"Not run (plan scope): the approved plan has no step of this kind ({kind}: "
+                        f"{KINDS.get(kind, kind)}), so the approval does not cover it. To clear it: {again}, with "
+                        "the step added")
     if all(s.get("skipped") for s in of_kind):
-        raise PlanError(f"the person removed this step ({of_kind[0]['label']}) from the plan; do not run it")
+        raise PlanError(f"Not run (plan scope): the person removed this step ({of_kind[0]['label']}) from the plan; "
+                        "do not run it")
     keep = [s for s in of_kind if not s.get("skipped") and not s.get("job_id")]
     # a smoke run takes a step planned as one ("Smoke run: ..."), never the real run's step, and the other way round
     keep = [s for s in keep if _is_smoke(s) == smoke]
@@ -221,6 +240,14 @@ def require(project: Any, sid: str, kind: str, smoke: bool = False, about: str |
             "added": True}
     project.store.update("plan", rec["id"], {"steps": [*rec["steps"], step]})
     return step["id"]
+
+
+def _unattended(project: Any, sid: str) -> bool:
+    """An `opentrain run` with no terminal: nobody can answer anything."""
+    try:
+        return bool(((project.session(root_session(project, sid)) or {}).get("metadata") or {}).get("unattended"))
+    except KeyError:
+        return False
 
 
 def _is_base(step: dict[str, Any]) -> bool:
@@ -265,7 +292,8 @@ def show(project: Any, sid: str) -> dict[str, Any] | None:
                   (job or {}).get("summary") or (job or {}).get("detail"))
         steps.append({**s, "state": state, "cost_usd": cost, "cost_source": (job or {}).get("cost_source") or
                       ("estimate" if cost else None), "result": result,
-                      "error": (job or {}).get("error"), "started": t.get("started"), "ended": t.get("ended")})
+                      "error": (job or {}).get("error"), "started": t.get("started"), "ended": t.get("ended"),
+                      **{k: job[k] for k in ("rungs", "skip_reason") if (job or {}).get(k)}})
     from opentrain.app import artifacts
 
     artifact_id = f"plan-{rec['id']}".lower()
@@ -302,8 +330,9 @@ def _approved_proposal(project: Any, sid: str, kind: str) -> dict[str, Any] | No
     if any. A proposal covers the kind of job it named; one that named none covers the first kind it is used
     for, never every kind."""
     props = project.services.get("proposals") if hasattr(project, "services") else None
-    grant = (getattr(props, "grants", None) or {}).get(root_session(project, sid)) or \
-        (getattr(props, "grants", None) or {}).get(sid)
+    grants = getattr(props, "grants", None) or {}
+    key = root_session(project, sid) if root_session(project, sid) in grants else sid
+    grant = grants.get(key)
     if not grant or time.time() > grant.get("until", 0) or not {"job.start", "spend"} & set(grant.get("needs") or []):
         return None
     if not str(grant.get("source") or "").startswith("prp_"):
@@ -311,6 +340,8 @@ def _approved_proposal(project: Any, sid: str, kind: str) -> dict[str, Any] | No
     kinds = grant.setdefault("kinds", [])
     if not kinds:
         kinds.append(kind)  # bound to the job it was approved for
+        if hasattr(props, "save"):
+            props.save(key)  # kept across a restart
     return grant if kind in kinds else None
 
 

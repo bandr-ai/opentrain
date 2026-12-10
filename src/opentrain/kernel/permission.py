@@ -124,7 +124,14 @@ class Permissions:
         for r in resources:
             e = self.effect(ctx.agent, session, action, r)
             if e == "deny":
-                raise PermissionRejected(f"{action} {r!s} is not allowed for the {ctx.agent.name} agent")
+                if evaluate(self.rules(ctx.agent, session), action, r) == "ask":  # an ask nobody is there to answer
+                    raise PermissionRejected(
+                        f"Not run (permission gate): {action} {r!s} needs the person's yes, and in this unattended "
+                        "run (`opentrain run` without --yes) nobody can give it. Stop here and say what you would "
+                        "do; the person can rerun with --yes or continue in the app")
+                raise PermissionRejected(f"Not run (permission gate): {action} {r!s} is denied for the "
+                                         f"{ctx.agent.name} agent by a permission rule; only the person can change "
+                                         "that rule (opentrain.jsonc `permissions`)")
             if e == "ask":
                 need.append(r)
         if not need:

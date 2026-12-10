@@ -51,6 +51,10 @@ student that already does something right. Numbers are the papers' own, on SWE-b
 
 What this means here:
 - **Rung 0 comes before any paid run**: score the base with a good prompt first; skip it only with a reason.
+- **On a dataset, `run ladder` climbs for you**: prompt, GEPA, SFT, then RL where the recipe has them, each
+  decided on a dev slice of training rows, stopping at the goal, the cap (one plan step of kind ladder) or a
+  rung that adds nothing beyond noise; only the winner is scored on held-out rows. `run dataset` refuses a
+  dearer method before the cheaper ones were scored unless `skip_reason` says why.
 - **Rung 1 is the default first run.** `run build` takes the person's sessions and verified passes.
   A public share (`data public_traces`, weighted by the recipe's mix.public) is your decision per person: more when their own
   good examples are few or the personal eval gap is large, settled by an ablation on the sealed personal eval. Review source

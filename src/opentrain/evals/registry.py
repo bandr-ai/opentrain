@@ -1,17 +1,22 @@
 """The model registry: every version, what it was trained on, and which one is live.
 
     .opentrain/models/registry.json
-      versions: [{version, run_id, base_model, backend, checkpoint, scores, decision, created_at}]
+      versions: [{version, run_id, base_model, backend, checkpoint, scores, decision, created_at, origin}]
       current:  "v3" or null
       history:  every change of ``current``, so ``revert`` always has somewhere to go
 
 Only the gate calls ``promote``. ``revert`` is the one-command rollback.
+
+Versions come from finished training jobs, from ``add_prompt``, and from weights made outside OpenTrain
+(``resolve_outside`` then ``add_outside``): a Hugging Face model, or a LoRA adapter on Hugging Face or on the
+``opentrain`` Modal volume with its base model. Those record where they came from in ``origin``.
 """
 
 from __future__ import annotations
 
 import json
 import os
+import re
 import threading
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -41,6 +46,10 @@ class Version:
     """Instructions that go in front of every request to this version (evals, serving, coding attempts).
     A ``prompt`` version (``backend == "prompt"``) is nothing else: ``checkpoint`` names the model it
     wraps (a target like ``modal/<base>``, ``base`` for the coding base model, or a trained version)."""
+    origin: dict[str, Any] | None = None
+    """For weights registered from outside OpenTrain: what was given, where it was found, the revision checked."""
+    recipe_hash: str | None = None
+    """The hash of the data recipe its training set was built with, so the scoreboard can compare data recipes."""
 
     @property
     def is_prompt(self) -> bool:
@@ -81,7 +90,8 @@ class Registry:
 
     def add(self, *, run_id: str | None, base_model: str, backend: str, checkpoint: str,
             serving: dict[str, Any] | None = None, scores: dict[str, Any] | None = None,
-            decision: str = "proposed", dataset: str | None = None, system_prompt: str | None = None) -> Version:
+            decision: str = "proposed", dataset: str | None = None, system_prompt: str | None = None,
+            origin: dict[str, Any] | None = None) -> Version:
         data = self._load()
         v = Version(
             version=f"v{len(data['versions']) + 1}",
@@ -95,6 +105,7 @@ class Registry:
             created_at=datetime.now(UTC).isoformat(),
             dataset=dataset,
             system_prompt=system_prompt,
+            origin=origin,
         )
         data["versions"].append(v.__dict__)
         self._save(data)
@@ -122,6 +133,13 @@ class Registry:
             of = inner.checkpoint
         return self.add(run_id=run_id, base_model=base_model, backend="prompt", checkpoint=of,
                         serving={"how": how}, dataset=dataset, system_prompt=system_prompt.strip())
+
+    def add_outside(self, found: dict[str, Any], dataset: str | None = None) -> Version:
+        """A version for weights made outside OpenTrain, as ``resolve_outside`` found them. Evals answer it in
+        one batch on Modal (``complete.batch_target``); the gate treats it like any version."""
+        return self.add(run_id=None, base_model=found["base_model"], backend="modal", checkpoint=found["checkpoint"],
+                        serving={"lora_rank": found["rank"]} if found.get("rank") else {}, dataset=dataset,
+                        origin=found["origin"])
 
     def served(self, v: Version) -> Version:
         """What answers for ``v``: a prompt version wrapping a trained one is that version with the prompt's
@@ -181,3 +199,95 @@ class Registry:
         self._set_current(previous, why)
         self._clear_pin()
         return self.get(previous) if previous else None
+
+
+HF = "https://huggingface.co"
+
+
+def _hf_json(url: str) -> Any:
+    """GET JSON from the Hugging Face Hub (signed with the person's token when there is one)."""
+    from opentrain.data.datasets import DatasetError, _get_json
+
+    try:
+        return _get_json(url)
+    except DatasetError as exc:
+        raise RegistryError(str(exc).replace("the dataset", "the model")) from None
+
+
+def _volume_file(path: str) -> bytes | None:
+    from opentrain.recipes.backends import modal_backend
+
+    try:
+        return modal_backend.volume_file(path)
+    except ImportError:
+        raise RegistryError("reading the opentrain Modal volume needs the modal package: pip install "
+                            "'opentrain-cli[modal]'") from None
+    except modal_backend.ModalError as exc:
+        raise RegistryError(str(exc)) from None
+
+
+def _hf_id(text: str) -> bool:
+    return bool(re.fullmatch(r"[\w.-]+/[\w.-]+", text or ""))
+
+
+def resolve_outside(source: str, base_model: str | None = None, kind: str = "auto") -> dict[str, Any]:
+    """Check that weights made outside OpenTrain are there and say what they are, before they become a version.
+
+    ``source``: a Hugging Face repo (``org/name``, ``hf://org/name`` or its URL) holding a whole model (merged or
+    not) or a LoRA adapter; or a LoRA adapter folder on the ``opentrain`` Modal volume (``/vol/adapters/x``,
+    ``modal-volume://adapters/x``). An adapter needs its base model: ``base_model``, else the one its
+    ``adapter_config.json`` names. ``kind``: ``auto``, ``model`` or ``adapter``.
+    Returns ``{checkpoint, base_model, rank, origin}`` for ``Registry.add_outside``."""
+
+    src = (source or "").strip()
+    if kind not in ("auto", "model", "adapter"):
+        raise RegistryError("kind is auto, model or adapter")
+    now = datetime.now(UTC).isoformat()
+    volume = src.startswith(("/vol/", "/adapters/", "modal-volume://"))
+    if volume:
+        rel = re.sub(r"^(modal-volume://|/vol/|/)", "", src).strip("/")
+        if kind == "model":
+            raise RegistryError("a whole model on the Modal volume cannot be registered yet; push it to Hugging Face "
+                                "(a private repo works with HF_TOKEN) and register that")
+        raw = _volume_file(f"{rel}/adapter_config.json")
+        if raw is None:
+            raise RegistryError(f"no LoRA adapter at {rel} on the opentrain Modal volume (no adapter_config.json "
+                                "there). `modal volume ls opentrain` lists what is on it")
+        cfg = json.loads(raw)
+        where, revision = "modal volume opentrain", None
+        checkpoint = (f"modal://{rel.split('/', 1)[1]}" if re.fullmatch(r"adapters/[\w.-]+", rel)
+                      else f"modal-volume://{rel}")
+        found_kind = "adapter"
+    else:
+        repo = re.sub(r"^(hf://|https?://huggingface\.co/)", "", src).strip("/")
+        if not _hf_id(repo):
+            raise RegistryError(f"{source!r} is neither a Hugging Face repo (org/name) nor a path on the opentrain "
+                                "Modal volume (/vol/adapters/<name>)")
+        info = _hf_json(f"{HF}/api/models/{repo}")
+        files = {f.get("rfilename") for f in info.get("siblings") or []}
+        revision = info.get("sha")
+        found_kind = "adapter" if "adapter_config.json" in files else "model" if "config.json" in files else None
+        if found_kind is None:
+            raise RegistryError(f"{repo} on Hugging Face has neither config.json (a model) nor adapter_config.json "
+                                "(a LoRA adapter) at its top level")
+        if kind != "auto" and kind != found_kind:
+            raise RegistryError(f"{repo} holds a {'LoRA adapter' if found_kind == 'adapter' else 'whole model'}, "
+                                f"not a {'LoRA adapter' if kind == 'adapter' else 'whole model'}")
+        where = "huggingface"
+        if found_kind == "model":
+            origin = {"source": source, "kind": "model", "where": where, "revision": revision, "registered_at": now,
+                      **({"merged_from": base_model} if base_model and base_model != repo else {})}
+            return {"checkpoint": f"hf://{repo}", "base_model": repo, "rank": None, "origin": origin}
+        cfg = _hf_json(f"{HF}/{repo}/resolve/{revision or 'main'}/adapter_config.json")
+        checkpoint = f"hf-lora://{repo}"
+    declared = str(cfg.get("base_model_name_or_path") or "")
+    if base_model and _hf_id(declared) and declared.lower() != base_model.lower():
+        raise RegistryError(f"the adapter says it was trained on {declared}, not {base_model}: an adapter only works on "
+                            "its own base. Pass base_model={declared}, or leave base_model out")
+    base = base_model or (declared if _hf_id(declared) else None)
+    if not base:
+        raise RegistryError("which base model is this adapter for? Its adapter_config.json does not name one "
+                            f"({declared or 'empty'}); pass base_model (a Hugging Face id)")
+    origin = {"source": source, "kind": "adapter", "where": where, "revision": revision, "registered_at": now,
+              "declared_base": declared or None, "lora_rank": cfg.get("r")}
+    return {"checkpoint": checkpoint, "base_model": base, "rank": int(cfg.get("r") or 32), "origin": origin}

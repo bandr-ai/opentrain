@@ -166,7 +166,7 @@ def brief(ctx, question: str, trigger: str, kind: str | None = None, tried: str 
         from opentrain.kernel.budget import budget_left
         from opentrain.recipes.defaults import teacher_for
 
-        tf = trainfile.for_project(project.directory)
+        tf = trainfile.for_chat(project, chat)
         facts.update(base_model=tf.base_model, trainer=tf.trainer)
         teacher = teacher_for(tf.base_model, tf.trainer)
         lines.append(f"Base model: {tf.base_model} on {tf.trainer}, LoRA; methods here: sft, rejection, rl"

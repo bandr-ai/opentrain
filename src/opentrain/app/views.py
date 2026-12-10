@@ -418,8 +418,9 @@ def trace_review(project: Any, min_score: float | None = None) -> dict[str, Any]
             "kept": len(keep), "dropped": dropped, "rows": rows}
 
 
-def trace_example(project: Any, key: str) -> dict[str, Any]:
-    """One trace example in full, with its score and evidence; refused for one tied to a sealed task."""
+def trace_example(project: Any, key: str, *, sealed_ok: bool = False) -> dict[str, Any]:
+    """One trace example in full, with its score and evidence; refused for one tied to a sealed task, unless
+    ``sealed_ok`` (the person's own browser only: ``server/sealed_routes.py``)."""
     from opentrain.kernel.tools.coding import trace_examples
 
     review: list[dict[str, Any]] = []
@@ -427,11 +428,11 @@ def trace_example(project: Any, key: str) -> dict[str, Any]:
     r = next((x for x in review if x["key"] == key), None)
     if r is None:
         raise KeyError(f"no trace example {key}")
-    if r["sealed"]:
+    if r["sealed"] and not sealed_ok:
         raise PermissionError("a sealed task came from this work, so it stays sealed")
     ex = r["ex"]
     msgs = [{**m, "content": _cap(m.get("content"))} for m in ex.get("messages") or []]
     return {"key": key, **_shape(ex), "messages": msgs, "score": r["quality"].get("score"),
             "reasons": r["quality"].get("reasons") or [], "signals": r["quality"].get("signals") or {},
-            "in": not r["out"], "why_out": r["out"], "choice": r["choice"],
+            "in": not r["out"], "why_out": r["out"], "choice": r["choice"], "sealed": r["sealed"],
             "repaired": (ex.get("meta") or {}).get("repaired")}

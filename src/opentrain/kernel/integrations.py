@@ -41,8 +41,9 @@ INTEGRATIONS: dict[str, tuple[str, str, str, str]] = {
     "prime": ("Prime Intellect", "trainer", "PRIME_API_KEY", "https://app.primeintellect.ai"),
 }
 
-# Open models OpenTrain trains and serves on rented GPUs (Modal, RunPod): text models vLLM serves
-# with LoRA. "opd" names the same-family teacher on-policy distillation uses (recipes.TEACHERS).
+# Suggested open models for rented GPUs (Modal, RunPod): text models vLLM serves with LoRA. Suggestions, not the
+# limit: any Hugging Face id works there, read from the Hub when it is set (``recipes.models.resolve``).
+# "opd" names the same-family teacher on-policy distillation uses (recipes.TEACHERS).
 GPU_MODELS: list[dict[str, Any]] = [
     {"id": "Qwen/Qwen2.5-0.5B-Instruct", "params": "0.5B", "note": "tiny: cheapest to train and serve; opd teacher "
                                                                      "Qwen2.5-7B"},
@@ -257,8 +258,10 @@ def trainers(state: Path) -> list[dict[str, Any]]:
     from opentrain.recipes.backends import list_backends
 
     needs = {"tinker": "tinker", "river": "river", "fireworks": "fireworks", "modal": "modal", "runpod": "runpod"}
+    any_hf = "suggestions: any Hugging Face model id works here (trainer_set reads it from the Hub)"
     return [{"name": n, "available": ok, "detail": why, "credential": needs.get(n),
-             "base_models": BASE_MODELS.get(n, [])} for n, ok, why in list_backends(state)]
+             "base_models": BASE_MODELS.get(n, []), **({"base_models_note": any_hf} if n in ("modal", "runpod") else {})}
+            for n, ok, why in list_backends(state)]
 
 
 def data_sources() -> list[dict[str, Any]]:
