@@ -40,7 +40,11 @@ class Ledger:
     def _entries(self) -> list[dict]:
         if not self.path.exists():
             return []
-        return [json.loads(x) for x in self.path.read_text().splitlines() if x.strip()]
+        text = self.path.read_text()
+        lines = text.splitlines()
+        if lines and not text.endswith("\n"):  # a line another writer is still appending: not there yet
+            lines.pop()
+        return [json.loads(x) for x in lines if x.strip()]
 
     def _append(self, entry: dict) -> None:
         with self.path.open("a") as fh:
@@ -118,11 +122,16 @@ class Ledger:
         return rid
 
     def settle(self, rid: str, usd: float) -> None:
+        with self._locked():  # eval threads settle while another reserves: never append mid-read
+            self._settle(rid, usd)
+
+    def _settle(self, rid: str, usd: float) -> None:
         self._append({"op": "settle", "id": rid, "usd": usd, "at": datetime.now(UTC).isoformat()})
 
     def release(self, rid: str) -> None:
         """Give an open reservation back: nothing was spent. A settled one stays settled."""
-        self._append({"op": "release", "id": rid, "usd": 0, "at": datetime.now(UTC).isoformat()})
+        with self._locked():
+            self._append({"op": "release", "id": rid, "usd": 0, "at": datetime.now(UTC).isoformat()})
 
     def charge(self, usd: float, what: str, run_id: str | None = None, key: str | None = None) -> None:
         """Record spend that already happened. Never refused: past the budget it is still recorded (the
@@ -137,12 +146,12 @@ class Ledger:
                 if held is not None:
                     # charged before; a write that failed between its two lines left it unsettled: finish it
                     if not any(e["op"] in ("settle", "release") and e["id"] == held["id"] for e in entries):
-                        self.settle(held["id"], round(float(usd), 6))
+                        self._settle(held["id"], round(float(usd), 6))
                     return
             rid = uuid.uuid4().hex[:12]
             self._append({"op": "reserve", "id": rid, "usd": 0.0, "what": what, "run_id": run_id,
                           **({"key": key} if key else {}), "at": datetime.now(UTC).isoformat()})
-            self.settle(rid, round(float(usd), 6))
+            self._settle(rid, round(float(usd), 6))
 
     def correct(self, key: str, usd: float, what: str, run_id: str | None = None) -> None:
         """Set the one correction under ``key`` to ``usd`` in all: it stands for the total, not an addition,
@@ -157,7 +166,7 @@ class Ledger:
                               "key": key, "at": datetime.now(UTC).isoformat()})
             last = next((e for e in reversed(self._entries()) if e["op"] == "settle" and e["id"] == held["id"]), None)
             if last is None or last["usd"] != round(float(usd), 6):
-                self.settle(held["id"], round(float(usd), 6))
+                self._settle(held["id"], round(float(usd), 6))
 
     def settle_job(self, job_id: str) -> float:
         """A job ended without settling what it held (the server restarted under it): its open reservations
@@ -166,7 +175,7 @@ class Ledger:
         with self._locked():
             for rid, s in self._states().items():
                 if s["open"] and s.get("job") == job_id:
-                    self.settle(rid, s["amount"])
+                    self._settle(rid, s["amount"])
                     total += s["amount"]
         return round(total, 6)
 
