@@ -233,7 +233,7 @@ def test_rejection_does_not_trust_a_verdict_when_a_python_grader_is_edited_in_pl
 def test_rejection_does_not_trust_a_verdict_when_a_command_graders_dependency_changes(tmp_path):
     ds = dsm.Datasets(tmp_path)
     ds.add("r", [{"prompt": "say it", "completion": "gold"}], heldout=0.0)
-    spec = {"type": "command", "command": "python check.py"}
+    spec = {"type": "command", "command": "python check.py", "exit_code": True}  # passes by its exit code
     ds.update_meta("r", grader=spec)
     (tmp_path / "check.py").write_text("import rules\nrules.main()\n")
     (tmp_path / "rules.py").write_text("def main():\n    pass\n")
