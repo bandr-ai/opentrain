@@ -330,7 +330,7 @@ def _model_ok(ctx: ToolContext, model: str) -> None:
 
 
 def dataset_eval(ctx: ToolContext, name: str, model: str, limit: int | None = None,
-                 split: str = "heldout", ids: list[str] | None = None) -> ToolResult:
+                 split: str = "heldout", ids: list[str] | None = None, batched: bool | None = None) -> ToolResult:
     from opentrain.evals.datasets import run
 
     if split not in ("heldout", "train"):
@@ -346,7 +346,7 @@ def dataset_eval(ctx: ToolContext, name: str, model: str, limit: int | None = No
         job.progress(0.0, f"running {model} on {split} rows of {name}")
         rec = run(state, directory, name, model, split=split, limit=limit, ids=ids, judge_model=judge,
                   budget=meter,  # each row is reserved before it runs and settled after: none goes unrecorded
-                  progress=lambda d, n: job.progress(d / n, f"{d}/{n} rows"),
+                  progress=lambda d, n: job.progress(d / n, f"{d}/{n} rows done"), batched=batched,
                   cancelled=lambda: job.cancel_event.is_set())
         return {"eval": rec["id"], "model": model, "dataset": name, "split": split, **rec["summary"],
                 "failed_ids": [r["id"] for r in rec["rows"] if r["passed"] is False][:40]}
@@ -928,10 +928,14 @@ def tools() -> list[Tool]:
           "baseline before training and for every new version; compare models on full held-out evals (the gate "
           "uses each model's eval covering the most rows). split=train is a quick look you may read: limit "
           "samples across the set, ids picks rows (e.g. a batch you just added), and evals eval_id= shows "
-          "each answer. Score versions on the same tasks with the same settings, or the comparison means nothing; ungraded attempts (infrastructure) are not the model failing, and a surprising win gets the same checks as a loss.",
+          "each answer. Score versions on the same tasks with the same settings, or the comparison means nothing; ungraded attempts (infrastructure) are not the model failing, and a surprising win gets the same checks as a loss. "
+          "An open model on Modal (modal/<id>, a version trained there or registered with ship register) answers "
+          "every row in one batch on a Modal GPU (vLLM loaded once); batched=false sends rows to its server one "
+          "request each instead. A server that stops answering fails the job at k/n rows instead of hanging.",
           S({"name": {"type": "string"}, "model": {"type": "string"}, "limit": {"type": "integer"},
              "split": {"type": "string", "enum": ["heldout", "train"]},
-             "ids": {"type": "array", "items": {"type": "string"}}}, ["name", "model"]),
+             "ids": {"type": "array", "items": {"type": "string"}}, "batched": {"type": "boolean"}},
+            ["name", "model"]),
           dataset_eval, permission=lambda a: [] if str(a.get("model") or "").startswith("claude-code/")
           else [("spend", f"eval {a['model']}")]),
         T("evals", "Past evals (a dataset's, or one eval's per-row scores; on split=train also each answer).",

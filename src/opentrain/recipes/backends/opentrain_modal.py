@@ -21,6 +21,9 @@ for serving, bakes into the image so the container defines the same function):
   name, behind ``--api-key`` (the key comes in a secret). The command is ``models.serve_command``'s, built by
   ``modal_backend.deploy`` (``OT_SERVE_CMD_B64``), the same one RunPod and this machine run. It scales to zero
   after ``OT_SERVE_SCALEDOWN`` idle seconds.
+* eval (``OT_MODAL_MODE=eval``): ``generate`` loads the model (and one adapter) in vLLM once and answers every
+  row of an eval in batches (``batch_gen.run``), yielding the answers in parts; ``OT_EVAL_GPU`` picks the GPUs
+  and ``OT_EVAL_TIMEOUT_S`` the time limit (the eval's own deadline). Grading stays where the eval runs.
 
 Docs relied on (read 2026-11-26, pins re-read 2026-12-08): Modal's vLLM example (CUDA 12.9 devel base image,
 HF cache volume, a volume on /root/.cache/vllm for vLLM's compile cache), https://modal.com/docs/examples/vllm_inference;
@@ -58,7 +61,7 @@ vllm_mounts = {**mounts, "/root/.cache/vllm": modal.Volume.from_name(VLLM_CACHE,
 # vLLM (vllm 0.34.0 pins torch 2.14.0, torchvision 0.29.0, transformers >=5.16.1,<5.23). Unpinned packages drift
 # between a smoke run and the real one; bump these on purpose, all at once. "started" reports what loaded.
 VLLM = os.environ.get("OT_VLLM", "")
-if MODE in ("train", "serve") and not VLLM:
+if MODE in ("train", "serve", "eval") and not VLLM:
     raise RuntimeError("OT_VLLM is not set: deploy and run this app through OpenTrain (modal_backend sets it)")
 TORCH, TRANSFORMERS = "2.14.0", "5.22.2"
 TRAIN_PACKAGES = (f"torch=={TORCH}", "torchvision==0.29.0", "pillow==13.0.0", f"transformers=={TRANSFORMERS}",
@@ -443,3 +446,30 @@ if MODE == "serve":
         if os.environ.get("OPENTRAIN_SERVE_KEY"):
             cmd += ["--api-key", os.environ["OPENTRAIN_SERVE_KEY"]]
         subprocess.Popen(cmd)
+
+
+if MODE == "eval":
+    app = modal.App("opentrain-eval")
+    eval_image = (
+        modal.Image.from_registry("nvidia/cuda:12.9.0-devel-ubuntu22.04", add_python="3.12")
+        .entrypoint([])
+        .uv_pip_install(*SERVE_PACKAGES)
+        # the mode, GPUs and time limit go in the image too, so the container defines the same function (as serve)
+        .env({**SAFE_ENV, "VLLM_ENABLE_V1_MULTIPROCESSING": "0", "OT_MODAL_MODE": "eval",
+              "OT_EVAL_GPU": os.environ.get("OT_EVAL_GPU", "L4"),
+              "OT_EVAL_TIMEOUT_S": os.environ.get("OT_EVAL_TIMEOUT_S", str(3 * 3600))})
+        .add_local_file(os.path.join(os.path.dirname(os.path.abspath(__file__)), "batch_gen.py"), "/root/batch_gen.py")
+    )
+
+    @app.function(image=eval_image, gpu=gpus("OT_EVAL_GPU", "L4"), cpu=CPU, memory=MEMORY, volumes=vllm_mounts,
+                  timeout=int(os.environ.get("OT_EVAL_TIMEOUT_S") or 3 * 3600), secrets=_secrets())
+    def generate(spec: dict, conversations: list):
+        import sys
+        from importlib.metadata import version as pkg_version
+
+        sys.path.insert(0, "/root")
+        import batch_gen
+
+        yield {"event": "started", "gpu": _gpu_name(),
+               "versions": {p: pkg_version(p) for p in ("vllm", "transformers")}}
+        yield from batch_gen.run(spec, conversations)

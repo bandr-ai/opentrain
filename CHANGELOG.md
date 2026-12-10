@@ -6,6 +6,26 @@ says so here.
 
 ## [Unreleased]
 
+### Dataset evals: one batch on Modal, no hangs, any model
+- An open model on Modal (`modal/<id>`, a version trained there or registered from outside) is answered in one
+  batch: one Modal function loads vLLM once (the pinned version) and answers every row with `LLM.chat`, with
+  the dataset's system prompt, the model's chat template, the thinking switch, `max_tokens`, greedy sampling and
+  the adapter as a `LoRARequest`. Only prompts go to Modal; answers are graded here as before and held-out
+  answers stay sealed. Its GPU time is held from the budget first and charged at what it ran. `batched=false`
+  sends rows to the model's server one request each, as before.
+- Other models get more requests at once, by provider (Claude Code 4, APIs 8, Fireworks and Tinker 16, our own
+  servers 32) instead of 4 for all; `OPENTRAIN_EVAL_CONCURRENCY` sets it.
+- An eval no longer hangs: it has a deadline for the whole job (`OPENTRAIN_EVAL_DEADLINE`), fails with "stopped
+  answering at k/n rows" when no row is answered for ten minutes (`OPENTRAIN_EVAL_STALL`), stops at once after
+  three requests in a row time out, checks a server we host is up once per eval instead of once per row, and a
+  cancel returns at once instead of waiting for rows in flight. A batch that stops is stopped on Modal too.
+  Progress is rows done.
+- `ship register` makes weights trained outside OpenTrain a version: a Hugging Face model (merged or not) or
+  LoRA adapter, or a LoRA adapter on the opentrain Modal volume, with its base model. It checks they are there,
+  reads the adapter's base and rank, and records where they came from (`origin`, with the Hub revision). Dataset
+  evals and the gate then work on it. A whole model from Hugging Face is also served as a base on Modal; an
+  adapter outside `adapters/<name>` on the volume is evaluated but not served yet.
+
 ### The held-out seal holds
 - A command or python grader scoring held-out rows runs in a tighter sandbox (macOS `sandbox-exec`, Linux
   `bwrap`): no network and no writes outside a scratch folder of its own, so it cannot copy the prompts and

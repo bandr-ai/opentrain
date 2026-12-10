@@ -59,6 +59,9 @@ Small PRs, one concern each, with a description that matches the code and names 
 | `OPENTRAIN_SIGN_IN=1` | Require a sign-in link even on this machine (a shared computer) |
 | `OPENTRAIN_SANDBOX=0` | Turn off the sandbox around the agent's shell, the verifier and Codex (not recommended) |
 | `OPENTRAIN_EVAL_WORKERS` | Sealed tasks scored (and training tasks sampled) at once; default 6 |
+| `OPENTRAIN_EVAL_CONCURRENCY` | Dataset-eval rows sent to a model at once when it is asked one request per row; default by provider |
+| `OPENTRAIN_EVAL_STALL` | Seconds a dataset eval waits with no row answered before it fails; default 600 (more for long answers) |
+| `OPENTRAIN_EVAL_DEADLINE` | Seconds a whole dataset eval may take; default a cold start plus each round of rows |
 | `OPENTRAIN_TURN_TOKENS` | Most tokens one model turn may produce in the agent loop; default 8192 |
 | `OPENTRAIN_QUESTION_WINDOW` | Seconds before a question marked safe (`auto_ok`) goes with its recommendation; default 600 |
 | `OPENTRAIN_MIN_HELDOUT` | Fewest sealed tasks a promotion may be decided on |
