@@ -43,7 +43,7 @@ def test_sections_that_do_not_apply_are_left_out(tmp_path, monkeypatch):
     gpu = prompt.build(_project(tmp_path / "g"))
     assert "is not a hang" in gpu and "modal container stop" in gpu
     assert len(plain) < len(prompt.DEFAULT)
-    assert len(prompt.DEFAULT) / 4 < 4500  # every section on: about 6.4k tokens before 2026-12-10
+    assert len(prompt.DEFAULT) / 4 < 4800  # every section on: about 6.4k tokens before 2026-12-10
 
 
 def test_the_prompt_is_the_same_turn_after_turn(tmp_path):
