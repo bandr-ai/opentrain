@@ -96,6 +96,20 @@ def test_decontaminate_removes_training_rows_near_held_out_ones_and_names_none_o
     assert set(step["examples"]) <= {r["id"] for r in ds.rows("c")}
 
 
+def test_a_shared_instruction_in_every_prompt_is_not_contamination(tmp_path):
+    ds = dsm.Datasets(tmp_path)
+    instruction = ("Solve the following grade school math problem step by step and give the final answer "
+                   "after four hash marks at the end of your reply. ")
+    ds.add("t", [{"prompt": instruction + words(i, 30), "completion": "x"} for i in range(40)], heldout=0.4)
+    held = ds.heldout_rows("t")
+    ds.add("t", [{"prompt": dsm.prompt_text(held[0]) + " Show your work.", "completion": "y"}], heldout=0.0)
+    n_train = len(ds.rows("t"))
+    m, msgs = build(ds, tmp_path, "t")
+    step = next(s for s in m["recipe_steps"] if s["step"] == "decontaminate")
+    assert step["dropped"] == 1 and len(msgs) == n_train - 1  # only the real copy, not every row sharing the template
+    assert evals.contamination(tmp_path, "t", tmp_path / "train.jsonl") == []
+
+
 def test_a_short_held_out_prompt_takes_out_its_training_twin(tmp_path):
     ds = dsm.Datasets(tmp_path)
     ds.add("s", [{"prompt": f"capital of country {i}?", "completion": "x"} for i in range(20)], heldout=0.5)

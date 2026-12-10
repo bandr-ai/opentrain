@@ -263,12 +263,14 @@ def _same_grader(a: dict[str, Any] | None, b: dict[str, Any]) -> bool:
 def contamination(state: Path, dataset: str, training_file: Path) -> list[dict[str, Any]]:
     """Held-out rows whose prompt or reference appears (13-gram overlap >= 50%) in the training file, and
     short held-out prompts (too few words for 13-grams) that some training prompt equals, normalized."""
-    from opentrain.kernel.integrity import OVERLAP, ngrams
+    from opentrain.kernel.integrity import OVERLAP, boilerplate, ngrams
 
     if not training_file.exists():
         return []
     text = training_file.read_text(errors="replace")
-    train = ngrams(text)
+    held_rows = Datasets(state).heldout_rows(dataset)
+    template = boilerplate([*text.splitlines(), *(prompt_text(r) for r in held_rows)])
+    train = ngrams(text) - template
     prompts = set()
     for line in text.splitlines():
         try:
@@ -278,12 +280,13 @@ def contamination(state: Path, dataset: str, training_file: Path) -> list[dict[s
         prompts.add(norm_text(prompt_text({"messages": msgs})))
         prompts.update(norm_text(m.get("content") or "") for m in msgs if m.get("role") == "user")
     out = []
-    for r in Datasets(state).heldout_rows(dataset):
+    for r in held_rows:
         for label, text in (("prompt", prompt_text(r)), ("reference", reference_of(r) or "")):
-            g = ngrams(text)
+            full = ngrams(text)
+            g = full - template  # a dataset's shared instruction is not a leak
             if len(g) >= 3 and train and len(g & train) / len(g) >= OVERLAP:
                 out.append({"id": r["id"], "what": label})
-            elif label == "prompt" and len(g) < 3 and norm_text(text) and norm_text(text) in prompts:
+            elif label == "prompt" and len(full) < 3 and norm_text(text) and norm_text(text) in prompts:
                 out.append({"id": r["id"], "what": label})
     return out
 
