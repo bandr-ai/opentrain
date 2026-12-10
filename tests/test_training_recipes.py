@@ -20,6 +20,11 @@ from opentrain.recipes.defaults import recipe
 
 PROMPT = ("Natalia sold clips to 48 of her friends in April, and then she sold half as many clips in May. "
           "How many clips did Natalia sell altogether in April and May? ") * 2
+def _distinct(i: int) -> str:
+    """Words no other row shares, so a near-duplicate filter keeps every row."""
+    return " ".join(f"k{i}w{j}" for j in range(60))
+
+
 ANSWER = "Natalia sold 48/2 = 24 clips in May. Altogether she sold 48+24 = 72 clips. #### 72" * 2
 
 
@@ -82,7 +87,7 @@ def test_dataset_recipe_cuts_rl_steps_to_the_budget_and_shows_why(live, monkeypa
     monkeypatch.setattr(mb.ModalBackend, "available", lambda self: (True, "ready"))
     (live.proj / "Trainfile").write_text("budget       $0.90 a week\ntrainer      modal\nbase model   Qwen/Qwen3-4B\n")
     c = live.client(live.proj)
-    content = "".join(json.dumps({"question": f"{i}. {PROMPT}", "answer": ANSWER}) + "\n" for i in range(300))
+    content = "".join(json.dumps({"question": f"{_distinct(i)} {PROMPT}", "answer": ANSWER}) + "\n" for i in range(300))
     c.post("/api/dataset/gsm/upload", {"filename": "gsm.jsonl", "content": content})
     c.patch("/api/dataset/gsm", {"grader": {"type": "number"}})
     r = c.post("/api/outside/call", {"name": "dataset_recipe", "input": {"name": "gsm", "method": "rl"}})
