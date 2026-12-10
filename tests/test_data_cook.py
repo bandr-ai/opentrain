@@ -110,6 +110,18 @@ def test_a_shared_instruction_in_every_prompt_is_not_contamination(tmp_path):
     assert evals.contamination(tmp_path, "t", tmp_path / "train.jsonl") == []
 
 
+def test_a_held_out_answer_copied_into_many_training_rows_is_still_a_leak(tmp_path):
+    ds = dsm.Datasets(tmp_path)
+    ds.add("r", [{"prompt": words(i), "completion": words(1000 + i)} for i in range(20)], heldout=0.5)
+    held = ds.heldout_rows("r")[0]
+    copied = dsm.reference_of(held)  # a distinctive held-out answer, repeated as ten training answers
+    ds.add("r", [{"prompt": words(500 + i), "completion": copied} for i in range(10)], heldout=0.0)
+    m, msgs = build(ds, tmp_path, "r")
+    step = next(s for s in m["recipe_steps"] if s["step"] == "decontaminate")
+    assert step["dropped"] == 10 and not any(copied in json.dumps(x) for x in msgs)
+    assert evals.contamination(tmp_path, "r", tmp_path / "train.jsonl") == []
+
+
 def test_a_short_held_out_prompt_takes_out_its_training_twin(tmp_path):
     ds = dsm.Datasets(tmp_path)
     ds.add("s", [{"prompt": f"capital of country {i}?", "completion": "x"} for i in range(20)], heldout=0.5)
@@ -163,6 +175,31 @@ def test_rejection_keeps_the_sampled_answers_that_pass(tmp_path):
     assert held is None
     with pytest.raises(dsm.DatasetError, match="no eval"):
         build(ds, tmp_path, "r", {"filters": ["rejection:nope"]})
+
+
+def test_rejection_does_not_trust_a_verdict_graded_against_an_older_reference_or_grader(tmp_path):
+    ds = dsm.Datasets(tmp_path)
+    ds.add("r", [{"prompt": f"say {i}", "completion": "done"} for i in range(2)], heldout=0.0)
+    ds.update_meta("r", grader={"type": "exact"})
+    first, other = (r["id"] for r in ds.rows("r"))
+    ScriptedProvider.register("good", [])  # answers "done" to everything
+    e = evals.run(tmp_path, tmp_path, "r", "scripted/good", split="train")
+    assert all(x["passed"] for x in e["rows"])
+    ds.label("r", first, "corrected answer")
+    recipe = {"filters": [f"rejection:{e['id']}"]}
+    # a local grader grades the sample again against the reference the row has now: "done" fails it
+    m, msgs = build(ds, tmp_path, "r", recipe, grade=exact())
+    assert m["rows"] == [f"{other}~1"] and [x[-1]["content"] for x in msgs] == ["done"]
+    # with no grader to hand the stale sample is not used: the row keeps its corrected reference
+    m, msgs = build(ds, tmp_path, "r", recipe)
+    rej = next(s for s in m["recipe_steps"] if s["step"].startswith("rejection"))
+    assert "1 sampled answers not used: graded against an older reference or grader" in rej["why"]
+    assert sorted(x[-1]["content"] for x in msgs) == ["corrected answer", "done"]
+    # a changed grader makes every verdict stale
+    ds.update_meta("r", grader={"type": "contains"})
+    m, msgs = build(ds, tmp_path, "r", recipe)
+    rej = next(s for s in m["recipe_steps"] if s["step"].startswith("rejection"))
+    assert "2 sampled answers not used" in rej["why"] and sorted(m["rows"]) == sorted([first, other])
 
 
 def test_the_mix_draws_from_several_datasets_by_weight_with_a_seed(tmp_path):

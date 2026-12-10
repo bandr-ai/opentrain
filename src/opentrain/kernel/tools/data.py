@@ -552,7 +552,7 @@ def build_training_set(ctx: ToolContext, name: str, exclude: list[str] | None = 
     from opentrain.kernel.tools.train import _server
 
     recipe, origin = data_recipe_for(ctx)
-    grades = any(f.split(":")[0] in ("grader", "teacher") for f in recipe.filters)
+    grades = any(f.split(":")[0] in ("grader", "teacher", "rejection") for f in recipe.filters)
     state = ctx.project.state
     out, mpath = training_set(state, _server(ctx).run.run_id)  # this chat's own training set
     out.parent.mkdir(parents=True, exist_ok=True)

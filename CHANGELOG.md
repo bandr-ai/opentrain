@@ -213,7 +213,8 @@ says so here.
   the training gate runs) and malformed rows (`format`) out. More steps: `min_chars:N`, `grader` (keep rows
   whose answer passes the dataset's grader), `teacher` (keep a teacher's answer only where the grader passes
   it against the row's original reference), `rejection:<eval ids>` (training-row evals as samples: keep the
-  passing answers), and `mix` with weights across datasets, seeded. Presets `clean`, `graded`,
+  passing answers; a verdict graded against an older reference or grader is graded again when the grader is
+  local, else the sample is not used), and `mix` with weights across datasets, seeded. Presets `clean`, `graded`,
   `teacher_checked`. Each step reports how many rows it dropped, why, and a few training ids; held-out rows
   only ever appear as counts.
 - `cook set` with `data.recipe` declares the data recipe, checked when declared; `run dataset` uses exactly
