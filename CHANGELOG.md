@@ -15,9 +15,14 @@ says so here.
   longer governs every project under it. Settings says so and offers to copy it in. "Edit as text" writes the
   same file the form reads.
 - A promote rule that mentions regressing blocks regressions unless it says they are allowed ("never let a task
-  regress" used to allow them).
+  regress" used to allow them; "do not allow regressions" and "never allow regressions" now block them too).
+- A `models` list that leaves out the command line's default base model is valid without a `base model` line;
+  the command line then trains the first listed model.
+- Held-out scoring (`eval_request`) runs the chat's own base model and trainer in the evaluator process, not the
+  Trainfile's, and refuses until the chat has picked them.
 - Settings > This project: budget (amount, period, spent so far), data (ask first / allowed), sealed share
   (with counts) and scoring limit, as real controls. Shorter text across Settings.
+
 ### The gate ships gains, not noise
 - The dataset gate and the coding gate (goal quality) promote only when the 95% interval of the paired gain
   (bootstrap over the rows, or tasks, both graded) is above 0, on top of the 5-point bar. 3/5 against 2/5

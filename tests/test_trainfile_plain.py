@@ -87,3 +87,30 @@ def test_allowed_models_must_include_the_starting_one():
     assert parse("models  any\n").allows("anything/at-all")
     with pytest.raises(TrainfileError, match="not one of the allowed"):
         parse("base model  Qwen/Qwen3-8B\nmodels  Qwen/Qwen3-32B\n")
+
+
+def test_an_allowlist_without_the_cli_default_still_lets_a_chat_pick_an_allowed_model(tmp_path):
+    from opentrain.kernel.project import Project
+    from opentrain.kernel.trainfile import for_chat, for_project, parse
+
+    tf = parse("models  Qwen/Qwen3.5-4B\n")  # rules only: no base model line, and the default is not listed
+    assert tf.allowed_models == ("Qwen/Qwen3.5-4B",)
+    (tmp_path / "Trainfile").write_text("models  Qwen/Qwen3.5-4B\n")
+    assert for_project(tmp_path).base_model == "Qwen/Qwen3.5-4B"  # the command line keeps to the list too
+    project = Project(tmp_path, state=tmp_path / "state")
+    sid = project.create_session(metadata={"model": {"trainer": "runpod", "base_model": "Qwen/Qwen3.5-4B"}})["id"]
+    chat = for_chat(project, sid)
+    assert chat.chosen and (chat.trainer, chat.base_model) == ("runpod", "Qwen/Qwen3.5-4B")
+
+
+def test_a_rule_that_forbids_regressions_is_not_read_as_allowing_them():
+    from opentrain.kernel.trainfile import parse, regressions_allowed
+
+    assert not parse("promote  do not allow regressions\n").allow_regressions
+    for rule in ("do not allow regressions", "never allow regressions", "don't allow any regressions",
+                 "beats current, does not allow task regressions", "regressions are not allowed",
+                 "regressions not allowed"):
+        assert not regressions_allowed(rule), rule
+    for rule in ("allow regressions", "beats current, allow regressions", "allows a regression",
+                 "regressions are ok", "a task may regress"):
+        assert regressions_allowed(rule), rule

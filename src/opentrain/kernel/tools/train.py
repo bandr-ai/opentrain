@@ -868,8 +868,9 @@ def job_stop(ctx: ToolContext, job_id: str) -> Any:
 
 
 def evaluate_in_process(state: Path, version: str, run_id: str | None, job: JobContext | None = None,
-                        where: str = "local") -> Any:
-    """Run the evaluator as its own process; only scores come back."""
+                        where: str = "local", tf: Any = None) -> Any:
+    """Run the evaluator as its own process; only scores come back. ``tf``: the chat's Trainfile, whose trainer
+    and base model the evaluator uses (else the project's)."""
     import json
     import subprocess
     import sys
@@ -877,6 +878,8 @@ def evaluate_in_process(state: Path, version: str, run_id: str | None, job: JobC
     argv = [sys.executable, "-m", "opentrain.evals.process", "--state", str(state), "--version", version]
     if run_id:
         argv += ["--run", run_id]
+    if tf is not None:
+        argv += ["--trainer", tf.trainer, "--base-model", tf.base_model]
     import os
     import threading
 
@@ -959,6 +962,7 @@ def run_doctor(ctx: ToolContext, version: str | None = None) -> Any:
 
 
 def eval_request(ctx: ToolContext, version: str, where: str = "auto") -> ToolResult:
+    need_model(ctx)
     srv = _server(ctx)
     state, run_id = ctx.project.state, srv.run.run_id
     where = _where(where, "base")
@@ -968,7 +972,7 @@ def eval_request(ctx: ToolContext, version: str, where: str = "auto") -> ToolRes
         job.progress(None, f"scoring {version} on held-out tasks (evaluator process, {where})")
         stop = _metered(job, srv.tf, True)
         try:
-            return evaluate_in_process(state, version, run_id, job, where=where)
+            return evaluate_in_process(state, version, run_id, job, where=where, tf=srv.tf)
         finally:
             stop()
 

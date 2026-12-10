@@ -173,8 +173,11 @@ def data_may_leave(text: str) -> bool:
 def regressions_allowed(text: str) -> bool:
     """A promote rule allows regressions only when it says so. Any other mention of regressing blocks them, so
     'never let a task regress' and 'no task regresses' both block; a rule that does not mention it allows them."""
-    low = text.lower()
-    if re.search(r"regress\w*\s+(is\s+|are\s+)?(allowed|ok|fine)|may regress|allow\w*\s+regress", low):
+    low = " ".join(text.lower().split())
+    if re.search(r"\b(not|never|no|don't|dont|without|nothing)\b[^,;.]*\ballow\w*\s+(\w+\s+)?regress"
+                 r"|regress\w*\s+(is|are)\s+(not|never)\b", low):
+        return False
+    if re.search(r"regress\w*\s+(is\s+|are\s+)?(allowed|ok|fine)|may regress|allow\w*\s+(\w+\s+)?regress", low):
         return True
     return "regress" not in low
 
@@ -277,7 +280,7 @@ def parse(text: str, path: str | None = None) -> Trainfile:
     if "watch" in raw:
         kw["watch"] = _watch(raw["watch"])
     tf = Trainfile(**kw)
-    if not tf.allows(tf.base_model):
+    if "base model" in raw and not tf.allows(tf.base_model):  # the built-in default is only the CLI's
         raise TrainfileError(f"base model {tf.base_model!r} is not one of the allowed models ({raw['models']})")
     return tf
 
@@ -323,6 +326,10 @@ def for_project(directory: Path) -> Trainfile:
         from dataclasses import replace
 
         tf = replace(tf, trainer=ready_trainer())
+    if "base model" not in tf.raw and not tf.allows(tf.base_model):  # the default must keep the models rule too
+        from dataclasses import replace
+
+        tf = replace(tf, base_model=tf.allowed_models[0])
     return tf
 
 
