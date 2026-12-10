@@ -25,6 +25,42 @@ says so here.
 - The shell, `glob` and `grep` also refuse OpenTrain's code when it is reached through a relative path, a
   `dist-packages` install, or Python asking where it is (`inspect.getsource`, `opentrain.__file__`,
   `pip show -f`); the refusal names the verb that helps instead.
+### The agent's own model costs less and cannot run away
+- Anthropic engine: the conversation is cached, not only the system prompt (a rolling cache breakpoint on the
+  newest message), so each step reads the history from cache instead of paying for it again.
+- The `[Now: ...]` state line is stored on the message that starts its turn and never moved, so a new turn (a
+  job waking the agent) no longer rewrites earlier messages and breaks the cache.
+- Cache reads and writes are priced per model (Opus 5.5 reads at $0.20/M, Sonnet 5.5 at $0.10/M; Fireworks at
+  half the input price), not at a flat tenth of input.
+- OpenAI-compatible engines send the chat's id as `user` (and Fireworks' `x-session-affinity` header), so a
+  provider that caches prompts keeps a chat on one machine.
+- Compaction starts in time: its trigger counts the system prompt and tool definitions, and not thinking
+  signatures. A transcript too long for one summary call is summarised in parts instead of losing its middle.
+  The summary calls are recorded on the chat's cost, and a failed one is tried once more.
+- A chat's spend on its own model has a cap: `OPENTRAIN_AGENT_USD_CAP`, else `agent_usd_cap` in
+  `opentrain.jsonc`, else the larger of $50 and the Trainfile budget (`0`/`off`: none). The agent sees its spend
+  against the cap in every state line; at the cap the chat stops with a note naming both figures.
+- After 8 turns in a row that started without the person (job results, reminders) and started no job, wrote no
+  file and changed no plan, the chat waits for the person instead of going on.
+- Claude Code turns run with `--max-turns` (the agent's step limit) and, when billed to an API key,
+  `--max-budget-usd` (what the cap has left). Codex turns billed to an API key now report their cost.
+### Each chat picks what it post-trains; Settings holds only the rules
+- The base model and trainer belong to the chat, not the project. `trainer_set` (`cook trainer`) records them on
+  the chat and never rewrites the Trainfile; recipe, cost, sampling, training and prompt optimisation refuse
+  until the chat has picked. The agent's context no longer calls the base model a rule it cannot change.
+- A new `models` line limits which base models a chat may pick (`any` by default).
+- A Trainfile is looked for up to the project's git root only, never in the home folder: `~/Trainfile` no
+  longer governs every project under it. Settings says so and offers to copy it in. "Edit as text" writes the
+  same file the form reads.
+- A promote rule that mentions regressing blocks regressions unless it says they are allowed ("never let a task
+  regress" used to allow them; "do not allow regressions" and "never allow regressions" now block them too).
+- A `models` list that leaves out the command line's default base model is valid without a `base model` line;
+  the command line then trains the first listed model.
+- Held-out scoring (`eval_request`) runs the chat's own base model and trainer in the evaluator process, not the
+  Trainfile's, and refuses until the chat has picked them.
+- Settings > This project: budget (amount, period, spent so far), data (ask first / allowed), sealed share
+  (with counts) and scoring limit, as real controls. Shorter text across Settings.
+
 ### The gate ships gains, not noise
 - The dataset gate and the coding gate (goal quality) promote only when the 95% interval of the paired gain
   (bootstrap over the rows, or tasks, both graded) is above 0, on top of the 5-point bar. 3/5 against 2/5

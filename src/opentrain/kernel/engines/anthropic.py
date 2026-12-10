@@ -42,7 +42,29 @@ def _messages(req: Request) -> list[dict[str, Any]]:
             merged[-1] = {"role": "user", "content": list(merged[-1]["content"]) + list(m["content"])}
         else:
             merged.append(m)
+    # A cache breakpoint on the newest block: the whole history up to it is written to the cache, and the next
+    # step (which only appends) reads it back instead of paying for it again. With the one on the system prompt
+    # that is two of the four the API allows. The block is copied: the stored turn is never changed.
+    if merged and merged[-1]["content"]:
+        last = merged[-1]
+        merged[-1] = {**last, "content": [*last["content"][:-1],
+                                          {**last["content"][-1], "cache_control": {"type": "ephemeral"}}]}
     return merged
+
+
+def _params(req: Request) -> dict[str, Any]:
+    """The Messages API request for ``req``."""
+    tools = [{"name": t.name, "description": t.description, "input_schema": t.schema,
+              "eager_input_streaming": True} for t in req.tools]
+    kwargs: dict[str, Any] = {"model": req.model, "max_tokens": max(req.max_tokens, 16_000),
+                              "system": [{"type": "text", "text": req.system, "cache_control": {"type": "ephemeral"}}],
+                              "messages": _messages(req),
+                              "thinking": {"type": "adaptive", "display": "summarized"}}
+    if tools:
+        kwargs["tools"] = tools
+        if req.tool_choice == "none":
+            kwargs["tool_choice"] = {"type": "none"}
+    return kwargs
 
 
 class AnthropicProvider:
@@ -59,19 +81,8 @@ class AnthropicProvider:
 
     async def stream(self, req: Request) -> AsyncIterator[Event]:
         a = self._anthropic
-        tools = [{"name": t.name, "description": t.description, "input_schema": t.schema,
-                  "eager_input_streaming": True} for t in req.tools]
-        kwargs: dict[str, Any] = {"model": req.model, "max_tokens": max(req.max_tokens, 16_000),
-                                  "system": [{"type": "text", "text": req.system, "cache_control": {"type": "ephemeral"}}],
-                                  "messages": _messages(req),
-                                  "thinking": {"type": "adaptive", "display": "summarized"}}
-        if tools and req.tool_choice != "none":
-            kwargs["tools"] = tools
-        elif tools:
-            kwargs["tools"] = tools
-            kwargs["tool_choice"] = {"type": "none"}
         try:
-            async with self.client.messages.stream(**kwargs) as stream:
+            async with self.client.messages.stream(**_params(req)) as stream:
                 async for ev in stream:
                     if ev.type == "text":
                         yield Delta(ev.text)
