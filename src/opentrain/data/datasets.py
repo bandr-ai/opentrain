@@ -994,9 +994,12 @@ class Datasets:
         return len(rows) - len(keep)
 
     def heldout_hash(self, name: str) -> str:
-        """What the held-out rows are, as a hash: two evals compare only when it is the same."""
+        """What the held-out rows are, as a hash: two evals compare only when it is the same. The dataset's
+        system prompt goes in front of every row, so it is part of what was asked."""
         rows = sorted(self.heldout_rows(name), key=lambda r: r["id"])
-        return _sha([[r["id"], r["messages"]] for r in rows])[:16]
+        body: list[Any] = [[r["id"], r["messages"]] for r in rows]
+        system = self.meta(name).get("system")
+        return _sha([*body, ["system", system]] if system else body)[:16]  # no system prompt: the hash it always had
 
     def delete(self, name: str) -> None:
         import shutil

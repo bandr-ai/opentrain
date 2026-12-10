@@ -230,6 +230,25 @@ def test_rejection_does_not_trust_a_verdict_when_a_python_grader_is_edited_in_pl
     assert [x[-1]["content"] for x in msgs] == ["gold"]
 
 
+def test_an_eval_whose_grader_code_changes_while_it_runs_saves_no_verdicts(tmp_path, monkeypatch):
+    ds = dsm.Datasets(tmp_path)
+    ds.add("r", [{"prompt": "say it", "completion": "gold"}], heldout=0.0)
+    ds.update_meta("r", grader={"type": "python", "path": "reward.py", "threshold": 0.7})
+    (tmp_path / "reward.py").write_text("def reward(prompt, answer, reference):\n    return 1.0, ''\n")
+    real = evals.grade
+
+    def grade_then_edit(*a, **k):  # the person rewrites the grader right after a row is graded, mid-eval
+        g = real(*a, **k)
+        (tmp_path / "reward.py").write_text("def reward(prompt, answer, reference):\n    return 0.0, 'no'\n")
+        return g
+
+    monkeypatch.setattr(evals, "grade", grade_then_edit)
+    ScriptedProvider.register("s", [["sample-answer"]])
+    with pytest.raises(dsm.DatasetError, match="grader code changed while this eval ran"):
+        evals.run(tmp_path, tmp_path, "r", "scripted/s", split="train")
+    assert evals.list_evals(tmp_path, "r") == []  # no verdict is saved under the new code's fingerprint
+
+
 def test_rejection_does_not_trust_a_verdict_when_a_command_graders_dependency_changes(tmp_path):
     ds = dsm.Datasets(tmp_path)
     ds.add("r", [{"prompt": "say it", "completion": "gold"}], heldout=0.0)
