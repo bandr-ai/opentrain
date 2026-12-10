@@ -48,7 +48,8 @@ def _wait(c, out):
     return res["result"]
 
 
-def test_gepa_makes_a_prompt_version_that_is_scored_gated_and_ledgered(live, fake):
+def test_gepa_makes_a_prompt_version_that_is_scored_gated_and_ledgered(live, fake, monkeypatch):
+    monkeypatch.setenv("OPENTRAIN_MIN_HELDOUT", "5")  # the plumbing, on a few held-out rows
     c = live.client(live.proj)
     rows = "".join(json.dumps({"question": f"item {i}", "answer": f"yes-{i}"}) + "\n" for i in range(60))
     c.post("/api/dataset/yn/upload", {"filename": "yn.jsonl", "content": rows})

@@ -6,6 +6,26 @@ says so here.
 
 ## [Unreleased]
 
+### The gate ships gains, not noise
+- The dataset gate and the coding gate (goal quality) promote only when the 95% interval of the paired gain
+  (bootstrap over the rows, or tasks, both graded) is above 0, on top of the 5-point bar. 3/5 against 2/5
+  no longer ships. The fewest rows or sealed tasks a promotion may be decided on (`OPENTRAIN_MIN_HELDOUT`)
+  goes from 5 to 30, and a refusal says about how many would detect the gain at hand.
+- A held-out eval counts only against one made with the same inference settings (max_tokens, thinking) and
+  the same system prompt (now part of the held-out hash); the gate names what differs. The eval that speaks
+  for a model is its first full one, not the newest, and a model gets at most 3 held-out evals per dataset as
+  it is now (`OPENTRAIN_HELDOUT_EVALS`). Held-out results are aggregate only: `dataset_eval` no longer returns
+  failing held-out ids, `evals eval_id=` shows a held-out eval's summary only, and `dataset_promote` counts
+  fixed and regressed rows instead of naming them.
+- `dataset_promote` with a baseline weaker than what is live also gates against what is live.
+- A command grader that exits 0 without printing a score gives no verdict (the row is ungraded) instead of a
+  pass; `"exit_code": true` declares a grader that passes by exit code. `contains` with an option-letter
+  reference fails an answer naming other option letters ("A B C D" for "B"). A judge reply with no score is
+  ungraded, not a 0, and a judge grader that names no model is pinned to the model of its first held-out eval.
+- Setting a grader, and the first held-out eval, try it on a few rows first: a grader that passes an empty
+  answer or another row's reference, or fails the row's own reference, is refused (judges are not tried).
+- The doctor reads dataset evals too, so its noise and regression rules speak about datasets.
+
 ### The held-out seal holds
 - A command or python grader scoring held-out rows runs in a tighter sandbox (macOS `sandbox-exec`, Linux
   `bwrap`): no network and no writes outside a scratch folder of its own, so it cannot copy the prompts and
