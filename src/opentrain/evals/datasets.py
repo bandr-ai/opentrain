@@ -112,12 +112,32 @@ def _seal(state: Path, directory: Path, dataset: str, spec: dict[str, Any]) -> N
                           "OpenTrain app.")
 
 
+def admit(state: Path, directory: Path, dataset: str, split: str = "heldout") -> dict[str, Any]:
+    """What an eval of ``dataset`` runs with, fixed when it is started: the inference settings, the grader (and
+    its fingerprint), the system prompt and the held-out rows' hash."""
+    ds = Datasets(state)
+    meta = ds.meta(dataset)
+    spec = meta.get("grader") or {"type": "judge"}
+    # How every model answers this dataset, recorded with each eval: the base and a trained version get
+    # the same settings, so a change in score or tokens is the model's, not the settings'.
+    return {"inference": settings(meta.get("inference")), "grader": spec, "grader_fp": fingerprint(spec, directory),
+            "system": meta.get("system"), "heldout_sha": ds.heldout_hash(dataset) if split == "heldout" else None}
+
+
 def run(state: Path, directory: Path, dataset: str, target: str, *, split: str = "heldout", limit: int | None = None,
         judge_model: str | None = None, budget: Meter | None = None,
         progress: Callable[[int, int], None] | None = None, cancelled: Callable[[], bool] | None = None,
-        ids: list[str] | None = None) -> dict[str, Any]:
+        ids: list[str] | None = None, admitted: dict[str, Any] | None = None) -> dict[str, Any]:
+    """Run the eval with ``admitted`` (``admit`` when it was started): a job that waited runs with what was
+    admitted, and fails if the grader, system prompt or held-out rows changed while it waited."""
     ds = Datasets(state)
-    meta = ds.meta(dataset)
+    now = admit(state, directory, dataset, split)
+    changed = [what for key, what in (("grader_fp", "grader"), ("system", "system prompt"),
+                                      ("heldout_sha", "held-out rows")) if admitted and admitted[key] != now[key]]
+    if changed:
+        raise DatasetError(f"{dataset} changed after this eval was admitted (its {', '.join(changed)}); start it "
+                           "again so it runs on the dataset as it is now")
+    conf = admitted or now
     rows = ds.heldout_rows(dataset) if split == "heldout" else ds.rows(dataset)
     if ids:
         want = set(ids)
@@ -129,14 +149,9 @@ def run(state: Path, directory: Path, dataset: str, target: str, *, split: str =
         rows = rows[: int(limit)]  # held-out: the same first rows for every model, so they compare
     if not rows:
         raise DatasetError(f"{dataset} has no {split} rows to evaluate")
-    spec = meta.get("grader") or {"type": "judge"}
-    held_sha = None
+    spec, held_sha, inference = conf["grader"], conf["heldout_sha"], conf["inference"]
     if split == "heldout":
         _seal(state, directory, dataset, spec)
-        held_sha = ds.heldout_hash(dataset)
-    # How every model answers this dataset, recorded with each eval: the base and a trained version get
-    # the same settings, so a change in score or tokens is the model's, not the settings'.
-    inference = dict(meta.get("inference") or {})
     eid = "eval_" + time.strftime("%Y%m%d%H%M%S") + "_" + uuid.uuid4().hex[:6]
     done = [0]
     stopped: list[str] = []  # the budget refused the next row: no row after it starts
@@ -159,9 +174,8 @@ def run(state: Path, directory: Path, dataset: str, target: str, *, split: str =
                 return {"id": row["id"], "score": None, "passed": None, "error": UNPAID}
         out: dict[str, Any] = {"id": row["id"]}
         try:
-            c: Completion = complete(target, prompt_of(with_system(row, meta.get("system"))), state=state,
-                                     max_tokens=int(inference.get("max_tokens") or 2048),
-                                     thinking=inference.get("thinking"))
+            c: Completion = complete(target, prompt_of(with_system(row, conf["system"])), state=state,
+                                     max_tokens=inference["max_tokens"], thinking=inference["thinking"])
             out.update(seconds=round(c.seconds, 3), tokens=c.output_tokens, cost=c.cost, answer=c.text)
             g: Grade = grade(spec, prompt_text(row), c.text, reference_of(row), directory=directory,
                              default_model=judge_model, heldout_state=state if split == "heldout" else None)
@@ -210,8 +224,7 @@ def run(state: Path, directory: Path, dataset: str, target: str, *, split: str =
     summary["mean_tokens"] = round(statistics.fmean(toks), 1) if toks else None
     summary["mean_tokens_passed"] = round(statistics.fmean(passed_toks), 1) if passed_toks else None
     record = {"id": eid, "dataset": dataset, "target": target, "split": split, "grader": spec, "time": time.time(),
-              "inference": {"max_tokens": int(inference.get("max_tokens") or 2048),
-                            "thinking": bool(inference.get("thinking"))},
+              "inference": inference,
               "summary": summary, **({"heldout_sha": held_sha} if held_sha else {}),
               "rows": [{k: r.get(k) for k in ("id", "score", "passed", "seconds", "tokens", "error")}
                        | ({"reason": r.get("reason")} if split != "heldout" else {}) for r in results]}
