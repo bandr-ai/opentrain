@@ -527,6 +527,8 @@ async def dataset_train(ctx: ToolContext, name: str, epochs: int | None = None, 
     r = recipe_for(ctx, name, method)
     if not smoke:  # a smoke run is a check of a few cents; the real run is the one that climbs
         refuse_untried(ctx, name, r["method"], r["plan"], skip_reason)
+    if r["method"] in ("rl", "opd") and "steps" not in (settings or {}):  # as many steps as the budget left pays for
+        r = fit_steps(r, await asyncio.to_thread(recipe_cost, ctx, name, r, True))
     manifest = await asyncio.to_thread(build_training_set, ctx, name, exclude)
     epochs = epochs or r["epochs"]
     lora_rank = lora_rank or r["lora_rank"]
@@ -578,11 +580,15 @@ def recipe_for(ctx: ToolContext, name: str, method: str | None = None,
         s = settings or {}
 
         pm = s.get("model") or prompt_model(tf)
+        from opentrain.recipes.ledger import priors
+        from opentrain.recipes.models import size_b
+
+        past = priors(kind, size_b(tf.base_model))  # every project's measured runs of similar work
 
         def make(m: str | None) -> dict[str, Any]:
             reflect = s.get("reflection_model") or (_engine_model(ctx) if pm and m in (None, "prompt") else None)
             return recipe(kind, len(rows), tf.base_model, labelled=sum(1 for x in refs if x), method=m,
-                          grader=grader, trainer=tf.trainer, prompt_model=pm, reflection_model=reflect)
+                          grader=grader, trainer=tf.trainer, prompt_model=pm, reflection_model=reflect, priors=past)
 
         r = make(method)
         if method is None and r["method"] == "prompt" and len(r["plan"]) > 1 and prompt_done(ctx.project.state, name):
@@ -669,12 +675,20 @@ def dataset_recipe(ctx: ToolContext, name: str, method: str | None = None, epoch
             if v is not None}
     if over or settings:
         r = {**r, **over, "extra": {**r["extra"], **(settings or {})}, "overridden": sorted(over) + sorted(settings or {})}
-    return {**r, "cost": recipe_cost(ctx, name, r)}
+    cost = recipe_cost(ctx, name, r, fit="steps" not in (settings or {}))
+    return {**fit_steps(r, cost), "cost": cost}
 
 
-def recipe_cost(ctx: ToolContext, name: str, r: dict[str, Any]) -> dict[str, Any]:
-    """What training with this recipe would cost on the Trainfile's trainer (nothing is uploaded)."""
+MIN_LOOP_STEPS = 10
+"""Fewer RL or distillation steps than this move nothing worth measuring: below it the run is not cut to fit."""
+
+
+def recipe_cost(ctx: ToolContext, name: str, r: dict[str, Any], fit: bool = False) -> dict[str, Any]:
+    """What training with this recipe would cost on the Trainfile's trainer (nothing is uploaded), and why. With
+    ``fit``, an RL or distillation run quoted above the budget left gets the most steps that fit
+    (``fitted``: the steps, what they were, the budget left)."""
     import tempfile
+    from dataclasses import replace
 
     from opentrain.kernel.plugs import TrainSpec
     from opentrain.recipes.backends import get_backend
@@ -695,17 +709,44 @@ def recipe_cost(ctx: ToolContext, name: str, r: dict[str, Any]) -> dict[str, Any
             spec = TrainSpec(base_model=tf.base_model, data=data, method=r["method"], lora_rank=r["lora_rank"],
                              epochs=r["epochs"], learning_rate=r["learning_rate"], batch_size=r["batch_size"],
                              name="estimate", extra=settings, framework=framework)
-            out["usd"] = round(backend.estimate(spec), 2)
-            if tf.trainer in ("modal", "runpod"):
-                from opentrain.recipes.backends.modal_backend import _rows, gpu_seconds, job_gpus, loop_gpu
+            if hasattr(backend, "quote"):
+                from opentrain.kernel.budget import budget_left
+                from opentrain.kernel.tools.train import last_smoke
+                from opentrain.recipes.backends.modal_backend import steps_for
 
-                gpus = (job_gpus(spec) if tf.trainer == "modal"
-                        else loop_gpu(spec.base_model, spec.method, spec.extra.get("teacher")))
-                out["gpu"] = " or ".join(gpus)  # priced at the dearest: whichever has capacity runs it
-                out["minutes"] = round(gpu_seconds(spec, _rows(data)) / 60 + (5 if tf.trainer == "runpod" else 0))
+                smoke = last_smoke(ctx, spec.method)
+                q = backend.quote(spec, smoke)
+                left = budget_left(ctx.project, ctx.session_id)
+                if fit and spec.method in ("rl", "opd") and q["usd"] > left:
+                    n = steps_for(spec, left, smoke)
+                    if MIN_LOOP_STEPS <= n < q["steps"]:
+                        out["fitted"] = {"steps": n, "was": q["steps"], "budget_left_usd": round(left, 2)}
+                        q = backend.quote(replace(spec, extra={**spec.extra, "steps": n}), smoke)
+                    else:
+                        out["over_budget"] = (f"even {MIN_LOOP_STEPS} steps cost more than the ${left:.2f} the budget "
+                                              "has left: raise the budget, or train with sft")
+                out.update(usd=round(q["usd"], 2), gpu=" or ".join(q["gpus"]), minutes=round(q["minutes"]),
+                           estimate=q["note"], basis=q["basis"])
+            else:
+                out["usd"] = round(backend.estimate(spec), 2)
+                if tf.trainer == "runpod":
+                    from opentrain.recipes.backends.modal_backend import _rows, gpu_seconds, loop_gpu
+
+                    out["gpu"] = " or ".join(loop_gpu(spec.base_model, spec.method, spec.extra.get("teacher")))
+                    out["minutes"] = round(gpu_seconds(spec, _rows(data)) / 60 + 5)
         except (ToolError, ValueError, RuntimeError) as exc:
             return {**out, "error": str(exc)}
     return out
+
+
+def fit_steps(r: dict[str, Any], cost: dict[str, Any]) -> dict[str, Any]:
+    """The recipe with the steps ``recipe_cost`` fitted to the budget, saying so in its ``why``."""
+    f = cost.get("fitted")
+    if not f:
+        return r
+    return {**r, "extra": {**r["extra"], "steps": f["steps"]},
+            "why": f"{r['why']}; steps cut from {f['was']} to {f['steps']} so the run fits the "
+                   f"${f['budget_left_usd']:.2f} the budget has left (${cost['usd']:.2f})"}
 
 
 def prompt_done(state: Path, dataset: str) -> bool:
@@ -893,7 +934,7 @@ def ledger_row(ctx: ToolContext, v: Any, baseline: str, bar: str | None = None) 
     from opentrain.evals.datasets import latest
     from opentrain.kernel.tools.train import _chat_goal
     from opentrain.recipes.defaults import task_kind
-    from opentrain.recipes.ledger import paired, record
+    from opentrain.recipes.ledger import paired, recipe_of, record, trained_with
 
     state = ctx.project.state
     cand = latest(state, v.dataset, v.version)
@@ -909,6 +950,9 @@ def ledger_row(ctx: ToolContext, v: Any, baseline: str, bar: str | None = None) 
     meta = _ds(ctx).meta(v.dataset)
     kind = task_kind(meta.get("grader"), [x for x in (reference_of(r) for r in _ds(ctx).rows(v.dataset)) if x])
     method = "prompt" if v.is_prompt else (job.get("method") or "sft")
+    how = trained_with(state, v)
+    if job.get("recipe"):  # the recipe dataset_train chose, with its real values
+        how["recipe"] = recipe_of({}, {**(how.get("recipe") or {}), **job["recipe"]})
     out = None
     for b in [baseline, bar] if bar else [baseline]:
         base = latest(state, v.dataset, b)
@@ -918,7 +962,7 @@ def ledger_row(ctx: ToolContext, v: Any, baseline: str, bar: str | None = None) 
                    {r["id"]: r["score"] for r in base["rows"] if r.get("score") is not None})
         row = record(state, {"version": v.version, "dataset": v.dataset, "goal": _chat_goal(ctx), "task_kind": kind,
                              "method": method + (f":{(v.serving or {}).get('how')}" if v.is_prompt else ""),
-                             "base_model": v.base_model, "baseline": b, **p,
+                             "base_model": v.base_model, **how, "baseline": b, **p,
                              "candidate_score": cand["summary"]["mean_score"],
                              "baseline_score": base["summary"]["mean_score"],
                              "cost_usd": cost, "minutes": minutes,

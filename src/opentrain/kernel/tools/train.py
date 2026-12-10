@@ -338,9 +338,36 @@ def trainer_set(ctx: ToolContext, trainer: str | None = None, base_model: str | 
         ok, why = get_backend(trainer, ctx.project.state).available()
         said.append(f"trainer {trainer}" + ("" if ok else f" (not ready here: {why})"))
     if base_model:
-        trainfile.set_value(ctx.project.directory, "base model", " ".join(base_model.split()))
-        said.append(f"base model {base_model}")
+        base_model = " ".join(base_model.split())
+        facts = _resolve_model(base_model, trainer or trainfile.for_project(ctx.project.directory).trainer)
+        trainfile.set_value(ctx.project.directory, "base model", base_model)
+        said.append(f"base model {base_model}{f' ({facts})' if facts else ''}")
     return ToolResult("Set " + " and ".join(said) + ". dataset_recipe shows the new cost.", title="trainer")
+
+
+def _resolve_model(model: str, trainer: str) -> str | None:
+    """What the Hub says about a base model a self-hosted trainer will download, or a refusal when it has no such
+    model. Models in the catalog and hosted trainers' own ids are not looked up; an unreachable Hub is said, not
+    refused."""
+    from opentrain.recipes.models import ModelNotFound, get, resolve
+
+    if get(model.split(":")[0]) or trainer not in ("modal", "runpod", "local"):
+        return None
+    try:
+        m = resolve(model)
+    except ModelNotFound as exc:
+        raise ToolError(str(exc)) from None
+    except OSError as exc:
+        return f"not checked: could not reach Hugging Face ({exc}); its size is read from the name"
+    bits = [m.get("architecture") or m.get("model_type") or "unknown architecture",
+            f"{m['params_b']:g}B" if m.get("params_b") else "size unknown",
+            "vision and text" if m.get("vision") else "text",
+            f"context {m['context']}" if m.get("context") else None,
+            ("chat template" + (", thinks" if m.get("thinking") else "")) if m.get("chat_template")
+            else "no chat template: it is a base model, not an instruct one" if m.get("chat_template") is False
+            else None,
+            "gated: /connect huggingface and accept its terms" if m.get("gated") else None]
+    return ", ".join(b for b in bits if b)
 
 
 def backends(ctx: ToolContext) -> Any:
@@ -361,14 +388,22 @@ def backends(ctx: ToolContext) -> Any:
         cap = capabilities(NATIVE[n], n) if n in NATIVE else None
         row: dict[str, Any] = {"name": n, "available": ok, "detail": why}
         if cap:
-            row["runs"] = cap.public()
-        others = [c.public() for c in everywhere() if c.trainer == n and c.framework != NATIVE.get(n)]
+            row["runs"] = _marked(cap.public())
+        others = [_marked(c.public()) for c in everywhere() if c.trainer == n and c.framework != NATIVE.get(n)]
         if others:  # other loops that run on this trainer: name one in settings as {"framework": ...}
             row["also_runs"] = others
         if m:
             row["trains_base_model"] = n in m.trainers
         out.append(row)
     return out
+
+
+UNTESTED = ("trl", "art", "skyrl", "river")
+"""Frameworks whose loops have only run in tests with fakes, never on a real GPU: the agent is told so."""
+
+
+def _marked(cap: dict[str, Any]) -> dict[str, Any]:
+    return {**cap, "tested": "untested on a real GPU"} if cap.get("framework") in UNTESTED else cap
 
 
 def record_query(ctx: ToolContext, run_id: str | None = None, last: int = 5) -> Any:
@@ -737,17 +772,18 @@ def train_estimate(ctx: ToolContext, epochs: int | None = None, lora_rank: int |
         kw = {k: v for k, v in {"epochs": epochs, "lora_rank": lora_rank, "method": method,
                                 "extra": settings if extra is not None else None}.items() if v is not None}
         spec = TrainSpec(base_model=tf.base_model, data=data, name="estimate", max_tokens=cap, framework=framework, **kw)
-        out["estimate_usd"] = round(backend.estimate(spec), 2)
-        if tf.trainer == "modal":  # the GPU cheapest to finish, from the last passed smoke run when there is one
-            from opentrain.kernel.failures import smoke_passed
-            from opentrain.recipes.backends.modal_backend import finish_options
+        if hasattr(backend, "quote"):  # the GPU cheapest to finish, measured by this chat's passed smoke run if any
             from opentrain.recipes.hardware import pick, preflight
 
-            smoke = next((j.get("smoke_result") for j in ctx.project.store.find("job", session_id=ctx.session_id,
-                                                                                newest_first=True)
-                          if smoke_passed(j)), None)
-            opts = finish_options(spec, smoke)
-            out["hardware"] = {"options": opts, "pick": pick(opts), "preflight": preflight(opts)}
+            smoke = last_smoke(ctx, spec.method)
+            q = backend.quote(spec, smoke)
+            out["estimate_usd"] = round(q["usd"], 2)
+            out["estimate"] = {k: q[k] for k in ("note", "basis", "breakdown")}
+            if smoke:
+                out["measured"] = smoke
+            out["hardware"] = {"options": q["options"], "pick": pick(q["options"]), "preflight": preflight(q["options"])}
+        else:
+            out["estimate_usd"] = round(backend.estimate(spec), 2)
     if tf.trainer in NATIVE:  # what this trainer's loop runs, so a refused method or setting is no surprise
         runs = capabilities(framework or NATIVE[tf.trainer], tf.trainer)
         if runs is None:
@@ -756,6 +792,15 @@ def train_estimate(ctx: ToolContext, epochs: int | None = None, lora_rank: int |
     elif not examples:
         out["note"] = "no training set yet: data_build from imported traces (no tasks required), or sample_run then data_build"
     return out
+
+
+def last_smoke(ctx: ToolContext, method: str) -> dict[str, Any] | None:
+    """What this chat's newest passed smoke run of ``method`` measured (``seconds_per_step``, ``gpu``), if any."""
+    from opentrain.kernel.failures import smoke_passed
+
+    return next((j.get("smoke_result") for j in ctx.project.store.find("job", session_id=ctx.session_id,
+                                                                        newest_first=True)
+                 if smoke_passed(j) and j.get("method", method) == method), None)
 
 
 # ---------------------------------------------------------------------- jobs
@@ -796,10 +841,11 @@ async def job_start(ctx: ToolContext, epochs: int | None = None, lora_rank: int 
     await ctx.ask("job.start", [est["trainer"]], metadata={"base_model": est["base_model"]})
     srv = await asyncio.to_thread(_server, ctx)
     r = await asyncio.to_thread(_refuse(srv.t_train_launch), epochs, lora_rank, learning_rate, method, extra,
-                                batch_size, smoke, max_tokens)
+                                batch_size, smoke, max_tokens, None if smoke else est.get("measured"))
     title = f"{'smoke run: ' if smoke else ''}{est['base_model']} on {est['trainer']}"
     job = _jobs(ctx).track_backend(ctx.session_id, r["job_id"], est["trainer"], title, srv.run.run_id,
                                    r.get("estimate_usd"), smoke=smoke)
+    ctx.project.store.update("job", job["id"], {"method": method or "sft"})  # a smoke run calibrates its method only
     _plan_link(ctx, step, job)
     from opentrain.recipes.recipe import used
 
@@ -810,9 +856,10 @@ async def job_start(ctx: ToolContext, epochs: int | None = None, lora_rank: int 
         "max_tokens": est["max_tokens"],
         "settings": extra or None, "examples": est.get("examples"), "estimate_usd": r.get("estimate_usd"),
         "job_id": job["id"]})
+    why = f" Estimate: {r['estimate']}" if r.get("estimate") else ""
     return ToolResult(f"Training job {job['id']} launched on {est['trainer']} (backend id {r['job_id']}, estimated "
-                      f"${r['estimate_usd']:.2f}, reserved against the budget). You will get a system reminder when it "
-                      "ends; end your turn now unless there is other work.", title="training launched",
+                      f"${r['estimate_usd']:.2f}, reserved against the budget).{why} You will get a system reminder "
+                      "when it ends; end your turn now unless there is other work.", title="training launched",
                       metadata={"job_id": job["id"], "estimate_usd": r["estimate_usd"]})
 
 
@@ -1030,13 +1077,28 @@ def version_use(ctx: ToolContext, version: str) -> Any:
     return {"serving": version}
 
 
-def export(ctx: ToolContext, out: str = "opentrain-export") -> Any:
+def export(ctx: ToolContext, out: str = "opentrain-export", version: str | None = None,
+           push_to: str | None = None, public: bool = False) -> Any:
     from opentrain.data.export import export as do_export
+    from opentrain.data.export import push_weights
 
+    if push_to and not version:
+        raise ToolError("push_to needs a version: name the trained version whose adapter goes to Hugging Face")
     p = Path(out).expanduser()
     p = p if p.is_absolute() else ctx.project.directory / p
-    m = do_export(ctx.project.state, p, include_heldout=False, run_id=tf_run_id(ctx))
-    return {"out": str(p), **{k: m[k] for k in m if k in ("tasks", "examples", "files")}}
+    try:
+        m = do_export(ctx.project.state, p, include_heldout=False, run_id=tf_run_id(ctx), version=version)
+    except (ValueError, KeyError, ImportError) as exc:
+        raise ToolError(f"could not export {version}'s weights: {exc}") from None
+    except Exception as exc:  # noqa: BLE001 - the registry or Modal refused: say what and stop
+        raise ToolError(f"could not export: {type(exc).__name__}: {exc}") from None
+    res = {"out": str(p), **{k: m[k] for k in m if k in ("tasks", "examples", "files", "weights")}}
+    if push_to:
+        try:
+            res["pushed"] = push_weights(Path(m["weights"]["folder"]), push_to, private=not public)
+        except Exception as exc:  # noqa: BLE001 - the export stands; the upload is what failed
+            res["push_error"] = f"{type(exc).__name__}: {exc}"
+    return res
 
 
 def tools() -> list[Tool]:
@@ -1071,7 +1133,8 @@ def tools() -> list[Tool]:
           title=lambda a: " ".join(x for x in (a.get("trainer"), a.get("base_model")) if x)),
         T("backends", "Trainer backends: whether each can run here, which methods its loop runs and which recipe "
                       "settings it applies per method, other frameworks that run there (TRL, ART, SkyRL on modal: "
-                      "pick one with settings {\"framework\": name}), and whether it trains the base model.", S(),
+                      "pick one with settings {\"framework\": name}; these and River are untested on a real GPU), "
+                      "and whether it trains the base model.", S(),
           backends),
         T("record_query", "Past runs: triggers, data, recipes, spend, scores, gate decisions.",
           S({"run_id": {"type": "string"}, "last": {"type": "integer"}}), record_query),
@@ -1249,6 +1312,12 @@ def tools() -> list[Tool]:
         T("version_use", "Change what opentrain serve answers with: a version, 'current' (follow the gate) or "
           "'previous' (roll back).", S({"version": {"type": "string"}}, ["version"]), version_use,
           permission=lambda a: [("serve", a["version"])]),
-        T("export", "Write tasks and the training set in open formats (Harbor, JSONL) for any trainer.",
-          S({"out": {"type": "string"}}), export, permission=lambda a: [("export", a.get("out") or "*")]),
+        T("export", "Write tasks and the training set in open formats (Harbor, JSONL) for any trainer. With version: "
+          "also download that trained version's LoRA adapter (PEFT files) into <out>/weights/<version>; push_to "
+          "(owner/name) uploads it to a Hugging Face model repo, private unless public is true. Merging into the "
+          "base weights is not done here.",
+          S({"out": {"type": "string"}, "version": {"type": "string"}, "push_to": {"type": "string"},
+             "public": {"type": "boolean"}}), export,
+          permission=lambda a: [("export", a.get("out") or "*")] + (
+              [("upload", f"Hugging Face {a['push_to']}: {a.get('version')}'s adapter")] if a.get("push_to") else [])),
     ]

@@ -636,5 +636,6 @@ def weights_line(state: Any, result: Any, version: str | None = None) -> str | N
     except Exception:  # noqa: BLE001 - a missing record only loses this line
         return None
     return (f"Weights: version {v.version} ({v.backend}, base {v.base_model}) at {v.checkpoint}. Score it with "
-            "`eval dataset`, ship it through `ship promote`, or `ship export` for open formats.")
+            "`eval dataset`, ship it through `ship promote`, or download its LoRA adapter with `ship export` "
+            f"(version {v.version}; push_to a Hugging Face repo to upload it).")
 
