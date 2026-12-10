@@ -1,5 +1,5 @@
 ---
-description: Train a model for what I describe (or the Trainfile's goal), end to end
+description: Train a model for what I describe, end to end
 agent: train
 ---
 Take this end to end: make sure we have a dataset for it and a way to grade answers, get a

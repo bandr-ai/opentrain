@@ -12,8 +12,7 @@ research subagent, which works in its own context and returns the table.
 ## When
 
 - **Before the first paid run**, when nothing measured here fits: `research recipes` reports nothing
-  measured here for the task kind and model size (OpenTrain's own measured runs are few: a small classifier, a
-  multiple-choice run that did not gain, a short RL smoke). Coding agents at any size count as not measured.
+  measured here for the task kind and model size. Coding agents at any size count as not measured.
   Skip it when the person named the recipe themselves, or a measured recipe fits.
 - **After a run that fell short and is not noise**: `eval doctor` first. Broken (setup, format, budget,
   infrastructure, a flaky verifier) is fixed and run again, never researched. Within noise needs more sealed
@@ -22,7 +21,7 @@ research subagent, which works in its own context and returns the table.
 
 ## How
 
-1. One line for `ask question`, in your own words, about the technique and the situation: "SFT a 4B coding
+1. Write the research `question` in one line, in your own words, about the technique and the situation: "SFT a 4B coding
    agent on a few hundred tool-using traces from one person's repos: what data size, rank, lr and epochs
    moved pass rate, and does adding the model's own passes help?" Never their code, repo names, task text or
    data: the subagent's queries leave this machine.
@@ -37,7 +36,7 @@ research subagent, which works in its own context and returns the table.
   rejection sampling, rank 32, lr 1e-4, 2 epochs". Settings the source gave come from it; settings it did
   not give are OpenTrain's defaults, said as such.
 - Its `then` rules come from the row: what the source measured is what you look for ("pass rate up
-  outside noise: keep; flat: try R2; worse: stop and run eval doctor").
+  outside noise: keep; flat: try R2; worse: stop and run `eval doctor`").
 - `cook set` the idea and how you will know it worked.
 - When the evidence is thin, the plan says so in its `goal`, and the first run is the cheapest that tests it.
 

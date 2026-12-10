@@ -116,7 +116,7 @@ def plan_set(ctx: ToolContext, recipe: str, steps: list[dict[str, Any]], goal: s
 def plan_show(ctx: ToolContext) -> Any:
     from opentrain.kernel.plan import show
 
-    return show(ctx.project, ctx.session_id) or {"plan": None, "note": "no plan yet in this chat: plan_set"}
+    return show(ctx.project, ctx.session_id) or {"plan": None, "note": "this chat has no plan yet; set one with plan_set"}
 
 
 def _refuse(fn):
@@ -220,7 +220,7 @@ def project_status(project: Any, session_id: str | None = None) -> dict[str, Any
     from opentrain.kernel.tools.data import summarize
 
     return {
-        "trainfile": str(tf_path) if tf_path else "none (defaults apply; the init tool writes one)",
+        "trainfile": str(tf_path) if tf_path else "none (defaults apply; `status init` writes one)",
         "policy": {"budget": tf.budget.describe(), "promote": tf.promote, "trainer": tf.trainer,
                    "base_model": tf.base_model if tf.chosen else None, "runtime": tf.runtime, "heldout": tf.heldout_fraction,
                    "eval_cap": tf.eval_cap, "provider": tf.provider,
@@ -306,7 +306,7 @@ def goal_set(ctx: ToolContext, goal: str) -> ToolResult:
 
     goal = " ".join(goal.split())
     if not goal:
-        raise ToolError("say the goal in words")
+        raise ToolError("goal is empty: give the chat's goal in the person's words")
     if not ctx.session_id:
         raise ToolError("a goal belongs to a chat; there is no chat here")
     sid = root_session(ctx.project, ctx.session_id)
@@ -1092,8 +1092,9 @@ def version_propose(ctx: ToolContext, version: str) -> Any:
         Registry(ctx.project.state).record_gate(version, "rejected: " + "; ".join(flags), {"provenance": flags})
         srv.run.add("gate", promote=False, version=version, reasons=flags, regressions=[], fixed=[],
                     summary={"provenance": flags})
-        return {"promoted": False, "reasons": flags, "note": "integrity checks failed; the version is scored as "
-                                                             "the baseline and cannot be promoted"}
+        return {"promoted": False, "reasons": flags, "note": "integrity checks failed (see reasons), so the gate "
+                                                             "cannot promote this version; fix what the reasons "
+                                                             "name, then train and score a new version"}
     return _refuse(srv.t_version_propose)(version)
 
 
@@ -1159,7 +1160,7 @@ def tools() -> list[Tool]:
           "spends nothing, and every spend still waits for the person's go-ahead. Keep the default budget unless "
           "they named one.",
           S({"goal": {"type": "string", "description": "only for the command line's built-in recipes (speed, fix, "
-                                                      "cost); leave it out: a chat's goal is recorded with goal_set"},
+                                                      "cost); leave it out: a chat's goal is recorded with `status goal`"},
              "budget": {"type": "string"},
              "trainer": {"type": "string"}, "base_model": {"type": "string"}, "heldout": {"type": "string"}}),
           init),
@@ -1243,9 +1244,9 @@ def tools() -> list[Tool]:
           "the totals.", S(), plan_show),
         T("sample_run", "Job: attempt training tasks n times each, several at once, each in its own history-free box, "
           "then verify every attempt by the task's tests. teacher: base (the default: the untrained base model), a trained "
-          "version id (v1, v2: a keep-what-passes round on its own passes), or frontier (the user's Claude Code/Codex) ONLY "
-          "when the person asked for Claude runs in their own words: it eats their Claude plan's limits. Never for a "
-          "reference number: their history is the frontier reference. "
+          "version id (v1, v2: a keep-what-passes round on its own passes), or frontier (the user's Claude Code/Codex) only "
+          "when the person asked for Claude runs in their own words, because it uses their Claude plan's limits. Not "
+          "for a reference number: their own history is the frontier reference. "
           "where: auto (pi in each task's own container on Docker when available, else the local box), local, or a "
           "cloud Harbor environment (modal, daytona, e2b, ...) for many attempts at once. Metered against the budget.",
           S({"task_ids": ids, "n": {"type": "integer"},
@@ -1268,8 +1269,8 @@ def tools() -> list[Tool]:
           S({"data": {"type": "object", "description": "e.g. {name, why, sources, leave_out, aim, recipe}"},
              "training": {"type": "object", "description": "e.g. {name, why, method, base_model, settings}"}}),
           recipe_set, title=lambda a: "recipes"),
-        T("data_build", "SFT can use imported sessions without mined tasks: task_ids=[] selects traces only. "
-          "Task mining may run independently. Build the training set: per task, the shortest verified pass from each model that passed it "
+        T("data_build", "Build the training set from verified passes and imported sessions. "
+          "SFT can use imported sessions without mined tasks: task_ids=[] selects traces only. Per task, the shortest verified pass from each model that passed it "
           "(the teacher's, and a trained version's own from a sampling round), plus "
           "imported trace examples (traces: auto|all|themes|none). Trace examples are scored 0 to 1 on evidence "
           "the work was good (its lines survived in the repo, checks passed, what the person said next; "
@@ -1295,7 +1296,7 @@ def tools() -> list[Tool]:
           "there is one), the pick that is cheapest to finish, and a `preflight` line with the cheapest and fastest "
           "options for the plan step's note when the run is long.",
           S({"epochs": {"type": "integer"}, "lora_rank": {"type": "integer"},
-             "max_tokens": {"type": "integer", "minimum": 2, "description": "Training window budget; Inkling defaults to its model context limit."}}), train_estimate),
+             "max_tokens": {"type": "integer", "minimum": 2, "description": "longest training example, in tokens (at most the base model's context); default: the trainer's usual length, or the full context for Inkling models on tinker"}}), train_estimate),
         T("job_start", "Launch training on the Trainfile's trainer and base model: a `train` step of the approved "
           "plan (it uploads the built examples, scrubbed). Returns at once; the job reports back. Before it: the pre-flight is in the plan step (model, data and split, input length, metric, where it runs, minutes with the cold start, cost) and nothing on it is a guess; one run first, more only after it gets past its first steps."
           " smoke=true runs it cut short: about 5 steps on the same GPU, batch and sequence length (only the length "
@@ -1303,7 +1304,7 @@ def tools() -> list[Tool]:
           "chat a full run is refused until a smoke run passes.",
           S({"epochs": {"type": "integer"}, "lora_rank": {"type": "integer"}, "learning_rate": {"type": "number"},
              "smoke": {"type": "boolean"},
-             "max_tokens": {"type": "integer", "minimum": 2, "description": "Same token budget as train_estimate; Inkling defaults to its model context limit."}}),
+             "max_tokens": {"type": "integer", "minimum": 2, "description": "longest training example, in tokens, as in train_estimate; give the same value to both"}}),
           job_start, permission=lambda a: []),
         T("jobs", "List jobs (mining, sampling, scoring, training).", S({"active_only": {"type": "boolean"}}), jobs_list),
         T("job_status", "One job's state, progress, cost and result.", S({"job_id": {"type": "string"}}, ["job_id"]),

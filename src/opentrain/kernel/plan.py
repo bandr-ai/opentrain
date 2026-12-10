@@ -159,7 +159,7 @@ def approve(project: Any, sid: str, skip: list[str] | None = None, by: str = "pe
     artifact_id = f"plan-{rec['id']}".lower()
     if not artifacts.latest(project.state, artifact_id):
         artifacts.save(project.state, id=artifact_id, kind="canonical_plan", title="Plan", session_id=rec["session_id"],
-                       source="system", blocks=[{"type": "text", "text": "Live view of the canonical approved plan."}])
+                       source="system", blocks=[{"type": "text", "text": "The approved plan, updated as its steps run."}])
     return show(project, sid)
 
 

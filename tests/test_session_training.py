@@ -56,7 +56,7 @@ def test_windows_keep_every_action_once_with_atomic_results():
         assert len(w['messages']) <= 6
         assert w['messages'][1]['role'] == 'user'
         assert w['messages'][-1]['role'] == 'tool'
-    with pytest.raises(ValueError, match='no tokens were truncated'):
+    with pytest.raises(ValueError, match='nothing was truncated'):
         split_windows({'messages': messages}, 3, lambda r: len(r['messages']))
 
 

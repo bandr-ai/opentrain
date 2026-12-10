@@ -308,7 +308,7 @@ def rule_format(s: Signals) -> Finding | None:
         {"attempts": len(s.attempts), "attempts_affected": len(hit), "tool_calls": calls, "format_errors": bad,
          "unknown_tool": tot("unknown_tool"), "malformed_args": tot("malformed_args"),
          "calls_as_text": tot("calls_as_text"), "tool_errors": errors},
-        "Re-render the training data in pi's format (scaffolds.convert to pi; data_build does it for new sets) and "
+        "Rebuild the training data in pi's format (data_build writes it that way) and "
         "check the server's tool-call parser matches the model; then re-run the same tasks.",
         _few(hit), PRIORITY["format"] + 10 * bad / max(calls, 1))
 
