@@ -238,7 +238,7 @@ class Jobs:
             try:
                 # deep waits (a GPU starting) can see a cancel; servers it used are named at the end; what the
                 # job records (attempts, scores) belongs to its chat
-                with (reporting(None, ctx.cancel_event.is_set), serving_notes() as servers,
+                with (reporting(ctx.log, ctx.cancel_event.is_set), serving_notes() as servers,
                       working_for(session_id, job["id"]), observing(ctx.observe)):
                     result = fn(ctx)
                 state, err = "succeeded", None

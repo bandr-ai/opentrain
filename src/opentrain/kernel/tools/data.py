@@ -319,6 +319,16 @@ def _charge(ctx: ToolContext, usd: float, what: str) -> None:
         _ledger(ctx).charge(usd, what, _run_id(ctx))
 
 
+def _model_ok(ctx: ToolContext, model: str) -> None:
+    """A model name no request can be sent to is refused now, with what to pass, not after a job starts."""
+    from opentrain.kernel.complete import CompletionError, check_target
+
+    try:
+        check_target(model, ctx.project.state)
+    except CompletionError as exc:
+        raise ToolError(str(exc)) from None
+
+
 def dataset_eval(ctx: ToolContext, name: str, model: str, limit: int | None = None,
                  split: str = "heldout", ids: list[str] | None = None) -> ToolResult:
     from opentrain.evals.datasets import run
@@ -328,6 +338,7 @@ def dataset_eval(ctx: ToolContext, name: str, model: str, limit: int | None = No
     if ids and split != "train":
         raise ToolError("ids pick training rows (split=train); held-out rows are not yours to pick")
     _err(_ds(ctx).meta)(name)
+    _model_ok(ctx, model)
     meter = _meter(ctx, f"eval {model} on {name}")
     state, directory, judge = ctx.project.state, ctx.project.directory, _engine_model(ctx)
 
@@ -392,6 +403,7 @@ def dataset_grade(ctx: ToolContext, name: str, answer: str, row_id: str | None =
 
 
 def model_try(ctx: ToolContext, model: str, prompt: str, system: str | None = None) -> Any:
+    _model_ok(ctx, model)
     from opentrain.kernel.complete import CompletionError, complete
 
     msgs = ([{"role": "system", "content": system}] if system else []) + [{"role": "user", "content": prompt}]
@@ -400,9 +412,10 @@ def model_try(ctx: ToolContext, model: str, prompt: str, system: str | None = No
         c = complete(model, msgs, state=ctx.project.state, ready_timeout=120)
     except CompletionError as exc:
         msg = str(exc)
-        if "did not come up" in msg:
-            msg += (" (gave it 2 minutes: a cold start of a big model can take 10 or more. Jobs that use it wait as "
-                    "long as it takes, so starting the job is fine; or try again in a few minutes.)")
+        if "still starting" in msg:
+            msg = (f"{model} is still starting: a cold start can take 10 minutes or more, and this look waits 2. "
+                   "Nothing is wrong with it. Start the eval job now (jobs wait as long as it takes), or try again "
+                   "in a few minutes. Server log:\n" + msg.split(": ", 1)[-1][-1500:])
         raise ToolError(msg) from None
     _charge(ctx, c.cost, f"try {model}")
     return {"model": model, "answer": c.text, "seconds": round(c.seconds, 2), "cost_usd": round(c.cost, 5)}

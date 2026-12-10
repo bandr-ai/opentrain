@@ -91,6 +91,33 @@ def complete(target: str, messages: list[dict[str, str]], *, state: Path | None 
     return _provider(target, messages, max_tokens, t0)
 
 
+def check_target(target: str, state: Path | None = None) -> None:
+    """Refuse, before a job starts, a model name ``complete`` can never answer with, saying what to pass instead.
+    (An eval with such a name used to start, fail every row and say only "unknown provider".)"""
+    t = (target or "").strip()
+    m = VERSION.match(t)
+    if m:
+        if state is not None:
+            from opentrain.evals.registry import Registry, RegistryError
+
+            try:
+                Registry(state).get(m.group(1))
+            except RegistryError as exc:
+                raise CompletionError(str(exc)) from None
+        return
+    if "://" in t or t.startswith("/") or "/adapters/" in t:
+        raise CompletionError(f"{t!r} is where weights are stored, not a model to ask: a trained adapter is asked "
+                              "through its version (v3, as `eval version` and `run status` name it)")
+    if "/" not in t:
+        raise CompletionError(f"{t!r} is not a model: use provider/model (e.g. modal/Qwen/Qwen3.5-4B) or a version (v3)")
+    provider = t.split("/", 1)[0]
+    if provider[:1].isupper() or provider in ("meta-llama", "mistralai", "deepseek-ai", "openai-community"):
+        # a Hugging Face id (Qwen/..., meta-llama/...): no provider is named like that
+        hosts = " or ".join(f"{h}/{t}" for h in HOSTS)
+        raise CompletionError(f"{t!r} names a model but not where it runs: an open model you serve is {hosts}; a "
+                              "trained one is its version (v3)")
+
+
 def with_prompt(prompt: str | None, messages: list[dict[str, str]]) -> list[dict[str, str]]:
     """``messages`` with a version's prompt in front of the system text. The caller's own system text (a
     dataset's system prompt, a client's) stays after it: a prompt version adds to what the caller asks."""
@@ -183,8 +210,14 @@ def _openai(ep, label: str, messages, max_tokens, timeout, t0, host: tuple[str, 
             # a scaled-to-zero endpoint starts on the first request
             mod.wait_ready(ep, **({"timeout": ready_timeout} if ready_timeout else {}))
         except RuntimeError as exc:
-            _down[ep.base_url] = (time.time(), f"{label}'s server did not start: {exc}")
-            raise ServerDown(_down[ep.base_url][1]) from None
+            why = f"{label}'s server did not start: {exc}"
+            if ready_timeout and "did not come up" in str(exc):
+                # a short look (eval try) ran out of time while the server was still starting: that is not a
+                # dead server, and marking it down would fail the next eval at once
+                raise CompletionError(f"{label}'s server is still starting (a cold start; this look waited "
+                                      f"{int(ready_timeout)}s): {exc}") from None
+            _down[ep.base_url] = (time.time(), why)
+            raise ServerDown(why) from None
         _down.pop(ep.base_url, None)
         t0 = time.time()  # the answer's time, not the cold start's
         if "qwen3" in host[1].lower() and "instruct" not in host[1].lower():

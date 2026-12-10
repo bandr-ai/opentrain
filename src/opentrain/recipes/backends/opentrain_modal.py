@@ -188,11 +188,12 @@ if MODE == "train":
                 extra = spec.get("extra") or {}
                 every = checkpoints.plan(extra)
                 # saves on the volume, next to where the adapter lands; the trainer keeps the newest few
+                # warmup_steps under 1 is a ratio of the steps: transformers 5 dropped warmup_ratio
                 config = SFTConfig(
                     output_dir=_saves_of(job_id), num_train_epochs=spec["epochs"],
                     per_device_train_batch_size=int(extra.get("device_batch", 4)),
                     gradient_accumulation_steps=max(1, spec["batch_size"] // int(extra.get("device_batch", 4))),
-                    learning_rate=spec["learning_rate"], lr_scheduler_type="cosine", warmup_ratio=0.05,
+                    learning_rate=spec["learning_rate"], lr_scheduler_type="cosine", warmup_steps=0.05,
                     max_length=spec["max_tokens"], bf16=True, logging_steps=1, save_strategy="no",
                     save_total_limit=every["keep"], report_to="none", seed=int(extra.get("seed", 0)),
                     gradient_checkpointing=True,
