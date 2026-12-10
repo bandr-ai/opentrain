@@ -193,9 +193,9 @@ def test_a_command_that_starts_paid_provider_work_needs_a_cost_and_a_timeout(tmp
 def test_an_approved_plan_does_not_cover_a_kind_it_never_listed(tmp_path):
     project, sid = _project(tmp_path)
     _approved(project, sid, [{"kind": "eval", "label": "Score the base", "estimate_usd": 1.0}])
-    with pytest.raises(plan.PlanError, match="Revise the plan"):
+    with pytest.raises(plan.PlanError, match="revise the plan"):
         plan.require(project, sid, "train")
-    with pytest.raises(plan.PlanError, match="Revise the plan"):
+    with pytest.raises(plan.PlanError, match="revise the plan"):
         plan.require(project, sid, "train", smoke=True)
 
 
@@ -207,7 +207,7 @@ def test_spending_past_the_plan_estimate_needs_a_new_approval(tmp_path):
     plan.link(project, sid, step, job["id"])
     assert plan.require(project, sid, "eval")  # $2.90 is inside $2 x 1.5: a rerun may go ahead
     project.store.update("job", job["id"], {"cost_usd": 3.2})
-    with pytest.raises(plan.PlanError, match="ask the person to approve it again"):
+    with pytest.raises(plan.PlanError, match="the person approves it again"):
         plan.require(project, sid, "eval")
 
 

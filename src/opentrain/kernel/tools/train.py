@@ -63,10 +63,11 @@ def _metered(job: JobContext, tf: Any, served: bool) -> Any:
     estimate); the job also records which server it used, so the server's real bill can replace it."""
     if not served or tf.trainer != "modal":
         return lambda: None
-    from opentrain.recipes.backends.modal_backend import _slug, rate, serve_gpu
+    from opentrain.recipes.backends.modal_backend import app_name, rate, serve_gpu, used_by
 
     gpus = serve_gpu(tf.base_model)
-    job.note(serving_app=f"opentrain-serve-{_slug(tf.base_model)}", billing="modal", gpu=gpus,
+    used_by(tf.base_model, str(job.jobs.project.state))  # a stop elsewhere can say this project uses it
+    job.note(serving_app=app_name(tf.base_model), billing="modal", gpu=gpus,
              model=tf.base_model, usd_per_hour=round(rate(gpus) * 3600, 2))
     return job.meter(rate(gpus))
 
@@ -87,12 +88,13 @@ def plan_set(ctx: ToolContext, recipe: str, steps: list[dict[str, Any]], goal: s
                        assumes=assumes)
     except PlanError as exc:
         raise ToolError(str(exc)) from None
-    if autonomy.is_on(ctx.project, ctx.session_id) and autonomy.approve_plan(ctx.project, ctx.session_id):
+    by = autonomy.approver(ctx.project, ctx.session_id)
+    if by and autonomy.approve_plan(ctx.project, ctx.session_id, by=by):
         from opentrain.kernel.plan import show
 
         out = {**(show(ctx.project, ctx.session_id) or out),
-               "note": "Autonomous mode: this plan was approved automatically. Do not wait for the person; run "
-                       "its first step now and carry on to the end."}
+               "note": f"This plan was approved automatically ({by}). Do not wait for the person; run its first "
+                       "step now and carry on to the end."}
     return out
 
 

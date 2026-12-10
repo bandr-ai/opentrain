@@ -183,6 +183,7 @@ def job_command(ctx: ToolContext, title: str, command: str | None = None, workdi
                 attach_pid: int | None = None, log_path: str | None = None, cancel_command: str | None = None,
                 cost_command: str | None = None, kind: str = "command",
                 timeout_minutes: float | None = None) -> ToolResult:
+    from opentrain.kernel.jobs import fingerprint
     from opentrain.kernel.tools.general import resolve
     from opentrain.kernel.tools.paths import guard
     from opentrain.kernel.tools.train import _jobs, _plan_link, _plan_step, _started
@@ -225,6 +226,10 @@ def job_command(ctx: ToolContext, title: str, command: str | None = None, workdi
                  deadline=time.time() + timeout_minutes * 60 if timeout_minutes else None)  # a restart keeps it
         billed: list[float] = []  # the latest real cost cost_command reported
         checked = [0.0]
+        from opentrain.serve.gpus import ModalWatch
+
+        # Modal apps the command starts, whatever their name: listed in `gpus`, billed to this job
+        watch = ModalWatch(job.job_id, str(ctx.project.state), usd_per_hour, job.log).start() if command else None
 
         def _bill(final: bool = False) -> None:
             if not cost_command or (not final and time.time() - checked[0] < 60):
@@ -247,6 +252,8 @@ def job_command(ctx: ToolContext, title: str, command: str | None = None, workdi
         def _ceiling() -> None:
             """An hourly job stops at its reserved ceiling: the budget never runs past what was reserved."""
             _bill()
+            if watch is not None:
+                watch.check()
             so_far = billed[0] if billed else (usd_per_hour * (time.time() - t0) / 3600 if usd_per_hour else 0.0)
             if cost_usd and so_far >= cost_usd and (billed or usd_per_hour):
                 job.log(f"reached its ceiling of ${cost_usd:.2f}; stopping")
@@ -316,6 +323,10 @@ def job_command(ctx: ToolContext, title: str, command: str | None = None, workdi
         finally:
             stop_meter()
             _bill(final=True)
+            if watch is not None:
+                watch.finish()
+                if watch.claimed:
+                    job.note(modal_apps=watch.claimed)  # the billing reconcile replaces the estimate with their bill
             if billed:  # what the biller says, not the estimate
                 spent = round(billed[0], 4)
             else:
@@ -341,7 +352,8 @@ def job_command(ctx: ToolContext, title: str, command: str | None = None, workdi
             f" after {r['seconds']:.0f}s. Last log lines:\n" + "\n".join(tail)
 
     try:
-        job = _jobs(ctx).start_local(ctx.session_id, kind or "command", title[:120], work, summarize=summary)
+        job = _jobs(ctx).start_local(ctx.session_id, kind or "command", title[:120], work, summarize=summary,
+                                     fingerprint=fingerprint(command or f"pid {attach_pid}", cwd))
     except Exception:
         if ledger is not None and rid:
             ledger.release(rid)
