@@ -68,8 +68,9 @@ class JobContext:
         if detail is not None:
             patch["detail"] = detail
         if patch:
-            if self.job_id in self.jobs.moved:
-                self.jobs.moved[self.job_id] = time.time()
+            moved = getattr(self.jobs, "moved", {})  # a stand-in Jobs (tests) may not watch
+            if self.job_id in moved:
+                moved[self.job_id] = time.time()
             self.jobs.store.update("job", self.job_id, patch)
 
     def stop(self, reason: str) -> None:
