@@ -99,21 +99,28 @@ def baseline_name(tf: Trainfile, registry: Registry) -> str:
 
 
 def mine_step(state: Path, tf: Trainfile, run: Run, say: Say, include_repairable: bool = False,
-              since: str | None = None, sources: list[str] | None = None) -> dict[str, Any]:
+              since: str | None = None, sources: list[str] | None = None,
+              progress: Callable[[float | None, str | None], None] | None = None) -> dict[str, Any]:
     """Judge every coding agent's sessions (or only the named trace ``sources``) and build tasks from
-    the ones that can be verified."""
+    the ones that can be verified. ``say`` gets each line as it happens; ``progress(fraction, detail)``
+    follows sessions judged, then tasks certified.
+
+    The counts it reports are this run's (new tasks, rejections, sessions skipped); the stores' totals,
+    which include tasks from earlier runs and other miners, are a separate line and a separate field."""
     from collections import Counter
     from datetime import datetime
 
     from opentrain.data.bench import yield_
     from opentrain.data.mine import mine_all
     from opentrain.data.sessions.from_traces import load_all
-    from opentrain.data.tasks import HeldoutStore, Store, split_store
+    from opentrain.data.tasks import HeldoutStore, Store, split_store, store_mix
 
+    report_progress = progress or (lambda fraction, detail: None)
     cut = None
     if since:
         cut = datetime.fromisoformat(since)
         cut = cut if cut.tzinfo else cut.replace(tzinfo=UTC)
+    report_progress(None, "reading sessions")
     sessions, _ = load_all(sources, since=cut)
     from opentrain.data import repo_env
     from opentrain.data.mine import record_rejections
@@ -125,19 +132,40 @@ def mine_step(state: Path, tf: Trainfile, run: Run, say: Say, include_repairable
     repos = {s.cwd for s in sessions if s.cwd}
     agents = ", ".join(f"{n} {a}" for a, n in Counter(s.agent for s in sessions).most_common()) or "none"
     say(f"Found       {len(sessions)} sessions ({agents}) in {len(repos)} folders")
-    say("Trainer is building tasks...")
-    verdicts = [yield_.judge(s, yield_.known_repos(sessions, [])) for s in sessions]
-    report = mine_all(verdicts, state, include_repairable=include_repairable)
+    known = yield_.known_repos(sessions, [])
+    verdicts = []
+    for k, s in enumerate(sessions, 1):
+        verdicts.append(yield_.judge(s, known))
+        report_progress(0.2 * k / len(sessions), f"judged {k}/{len(sessions)} sessions")
+    eligible = sum(1 for v in verdicts if v.verified or (include_repairable and v.repairable))
+    say(f"Judged      {len(sessions)} sessions: {eligible} can be checked by tests; certifying their tasks")
+    report = mine_all(verdicts, state, include_repairable=include_repairable, say=say,
+                      progress=lambda k, n: report_progress(0.2 + 0.8 * k / n, f"certified {k}/{n} tasks"))
     record_rejections(state, report["rows"], "sessions")
     split = split_store(state, tf.heldout_fraction)
     train_ids, held_ids = Store(state).ids(), HeldoutStore(state).ids()
-    skipped = {k: v for k, v in report["reasons"].items()}
-    say(f"  {len(train_ids) + len(held_ids)} verified tasks, {len(held_ids)} held out for the evaluator")
+    rows = report["rows"]
+    new = [r["task_id"] for r in rows if r["outcome"] == "accepted"]
+    sealed = [t for t in new if t in set(held_ids)]
+    rejected = dict(Counter(r["reason"] for r in rows if r["outcome"] == "rejected").most_common())
+    skipped = dict(Counter(r["reason"] for r in rows if r["outcome"] == "skipped").most_common())
+    top = lambda d: ", ".join(f"{v} {k}" for k, v in list(d.items())[:4])  # noqa: E731
+    say(f"This run:   {len(new)} new tasks ({len(sealed)} sealed), {report['kept']} already in the store, "
+        f"{report['rejected']} rejected" + (f" ({top(rejected)})" if rejected else ""))
     if skipped:
-        top = ", ".join(f"{v} {k}" for k, v in list(skipped.items())[:4])
-        say(f"  {report['skipped'] + report['rejected']} skipped ({top})")
+        say(f"            {report['skipped']} of {len(sessions)} sessions skipped ({top(skipped)})")
+    mix = store_mix(state)
+    say(f"Store:      {mix['training']} training, {mix['sealed']} sealed; training by source: "
+        f"{top(mix['by_source']['training']) or 'none'}; sealed by source: {top(mix['by_source']['sealed']) or 'none'}")
+    if mix["by_repo"]:
+        say("By repo:    " + ", ".join(f"{r} {c['sealed']} sealed / {c['training']} training"
+                                       for r, c in list(mix["by_repo"].items())[:8]))
+    if (split.get("balance") or {}).get("held_back"):
+        held_back = split["balance"]["held_back"]
+        say(f"            balance equal: kept {top(held_back)} in training past their repo's share of the sealed set")
     digests = {t.task_id: t.digest() for t in Store(state)}
     run.add("data", sessions=len(sessions), accepted=report["accepted"], rejected=report["rejected"],
-            skipped=report["skipped"], reasons=skipped, train=train_ids, heldout_count=len(held_ids),
-            digests=digests, split=split)
-    return {"train": train_ids, "heldout": held_ids, "report": report}
+            skipped=report["skipped"], reasons=report["reasons"], new=new, train=train_ids,
+            heldout_count=len(held_ids), digests=digests, split=split)
+    return {"train": train_ids, "heldout": held_ids, "new": new, "new_sealed": sealed, "rejected": rejected,
+            "skipped": skipped, "store": mix, "split": split, "report": report}
