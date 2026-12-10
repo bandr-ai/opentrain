@@ -52,7 +52,7 @@ request tags, turn lengths, and what was cut, inlined or translated (MCP calls, 
 Then `run train`. When the job ends: steps, loss, cost.
 
 **Lane B, tasks.** `tasks from_history` on every repo their sessions worked in, with `seal=false`, as a job:
-newest commits first, each certified in Docker. One line when it ends: tasks by tier, rejections by reason.
+newest commits and small merged PRs first, each certified in a temporary copy of the repo on this Mac. One line when it ends: tasks by tier, rejections by reason.
 
 ## Pick the eval (as soon as both the build and the mining are done)
 `tasks pick` (n 30). One line: sealed tasks by tier against the target (15% easy, 70% medium, 15% hard), how

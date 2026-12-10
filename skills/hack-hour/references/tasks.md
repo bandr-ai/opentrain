@@ -4,30 +4,58 @@ Read when the first mining result comes in, or when the person asks why a task i
 
 ## Where a task comes from
 
-A commit in their repo that changed code and its tests. The box is the repo at the commit's parent; the answer
-is the commit; the check is the commit's tests, which must fail before it and pass after it. The tests are put
-back in place at grading, so a model that edits them gains nothing.
+A commit in their repo that changed code and its tests, or a merged pull request small enough to be a short
+task. The box is the repo at the commit's parent (the PR's base); the answer is the commit (the merged PR); the
+check is its tests, which must fail before it and pass after it. The tests are put back in place at grading, so
+a model that edits them gains nothing.
 
-The instruction, in this order of preference:
-1. their own session messages that led to the commit (any agent: Claude Code, Codex, Cursor, pi),
-2. the commit message, if it passes the instruction check.
+The instruction is people's words only, never a model's, built in this order (`data/history.py`):
+1. the whole commit message, subject and body (a merged PR: its title and description), without hashes, links,
+   lines narrating the testing ("Adds a regression test...", "Verified on ...") and any line quoting the answer;
+2. what GitHub holds for it, read with their own `gh` login (`data/github.py`): for "Address PR 127 review
+   findings", the review comments on that PR made before the commit on the files it changes; for "#149", the
+   issue's text; otherwise the description of the PR it shipped in, if that PR is small (a big PR's description
+   is about other work);
+3. their own requests from the session that made the commit (any agent), added under the commit's description,
+   never replacing it; left out when they fail the check below ("like u said");
+4. what the hidden tests need that no description says (`recipes/data/interfaces.py`): new names the tests
+   call, patch (`monkeypatch.setattr("pkg.store._id_of", ...)`) or pass as a new keyword, with signatures; and
+   exact text the tests compare against that only the answer introduces ("The tests check for this exact
+   text"). Test inputs and text already in the code are never listed.
 
 No model writes or rewrites an instruction in this hour.
 
 ## Proved before it counts
 
+Run on their Mac, in a temporary copy of the repo at the parent commit (Docker is only used for scoring):
 - the person's change passes the check,
 - doing nothing fails it,
 - a partial answer fails it.
 
+Tests that already fail with their own change (a macOS permission, a missing extra, a test broken at that
+commit) are left out of grading (`--deselect`), as SWE-bench does; the three controls then run on the rest.
+A run where no test ran (all skipped here: GPU, API keys) is the machine, not the task.
+
+Rejected before any test runs:
+- the answer only adds `export`, imports or comments (it tests guessing a name, not changing behaviour);
+- the answer adds a binary file, or a long data file the tests read (made outside the repo: a lab export).
+
 ## The instruction check (code, no model)
 
 A path that matches exactly one file is made the full path. A task is rejected, with the reason, when its
-instruction:
+instruction (without the GitHub and session parts it could not get):
 - names a file that is not in the repo,
-- leans on something outside the box and says nothing more: "Address PR 127 review findings", "like u said"
-  (a long message that mentions "per review on #47" and then says what to do is kept),
+- leans on something outside the box and says nothing more: "Address PR 127 review findings" with no PR text
+  to add, "like u said",
 - is cut off mid-sentence or under 3 words.
+
+A detailed message (25 words or more besides the pointer) is kept: "per review on #47: ..." followed by the
+request, or "same rule as faa_grpo/muse/build.py" inside a full description, are context.
+
+## The eval never holds two tasks with one answer
+
+A merged PR and a commit inside it are two tasks with mostly the same added lines; `tasks pick` keeps the first
+(newest) and reports the other under `duplicates`.
 
 ## Seen in training: never in the eval
 
@@ -60,10 +88,12 @@ filled with generated bugs.
 
 | Reason | Meaning | What to tell the person |
 |---|---|---|
-| `instruction` | the check above failed | their commit messages are terse or point elsewhere; nothing to do now |
-| `environment` | the tests cannot run on this machine | which repo, what to install |
+| `instruction` | the check above failed | their commit messages are terse or point elsewhere, and GitHub had nothing to add |
+| `environment` | the tests cannot run on this machine (including "no tests ran here") | which repo, what to install |
 | `controls failed: noop passes` | the tests pass without the change | the commit's tests do not test it |
-| `controls failed: reference fails` | their own change fails its tests | flaky or machine-specific tests |
+| `controls failed: reference fails` | their own change fails its tests, after leaving out tests that already failed | flaky or machine-specific tests |
 | `controls failed: wrong passes` | a partial answer passes too | the tests miss part of the change |
-| `reference patch does not apply` | the commit cannot be replayed on its parent | usually a merge; nothing to do |
-| `too big for a short task` | over 100 lines or 4 files | normal; large commits are left out |
+| `answer changes no behaviour` | only exports, imports or comments | nothing to do |
+| `answer needs data from outside the repo` | a binary or long data file the tests read | nothing to do |
+| `reference patch does not apply` | the commit cannot be replayed on its parent | nothing to do |
+| `too big for a short task` | over 150 lines or 5 code files | normal; large commits are left out |

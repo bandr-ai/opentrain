@@ -8,12 +8,20 @@ test files are the verifier and the rest of its diff is the reference answer. Ea
 certified by :mod:`opentrain.data.mine` (reference passes, doing nothing fails), so nothing is accepted on
 trust, and the held-out split keeps the newest of them away from training.
 
-A commit message is a weaker instruction than a person's prompt ("fix the thing" says little, and
-"Use bisect in pager.page" gives the answer away). So by default a model rewrites it, from the
-message and the diff, into what a person would have asked for: the behaviour wanted, in their words,
-without naming the fix (Repo2RLEnv rewrites commits the same way). File and function names a person
-would mention stay; the change itself does not. Leaks that survive (commit hashes, links, "fixes #12")
-are stripped. Short messages, merges and very large changes are skipped with their reason.
+The instruction is built from people's words only, never a model's, in this order:
+
+1. the whole commit message (subject and body), without leaks (hashes, links, "fixes #12"), lines narrating
+   how it was tested, and any line that quotes the answer's code;
+2. what GitHub holds for it (:mod:`opentrain.data.github`): the review comments a "address PR 127 review"
+   commit answers, the description of a PR or issue it names, or of the small PR it shipped in;
+3. the person's own requests from the coding session that made the change, when one is linked
+   (:func:`link_session_instruction`): added, never replacing the commit's own description;
+4. what the hidden tests need that no description says (:mod:`opentrain.recipes.data.interfaces`): the new
+   names they call or patch, and the exact text they check.
+
+A merged pull request small enough to be a short task is a task too: the PR's description is its
+instruction, its first parent the starting code and the merge the answer. Merges of plain branches are
+skipped (their commits are mined one by one). A model rewrite (``rewrite_with``) stays available but off.
 """
 
 from __future__ import annotations
@@ -47,14 +55,16 @@ def _git(repo: str, *args: str) -> str:
 
 def candidates(repo: str, *, author: str | None = None, since: str | None = None,
                limit: int = 40, judge: bool = False, max_lines: int = MAX_LINES,
-               max_files: int = MAX_FILES, skip: dict[str, str] | None = None) -> tuple[list[dict[str, Any]], Counter]:
+               max_files: int = MAX_FILES, skip: dict[str, str] | None = None,
+               prs: bool = True) -> tuple[list[dict[str, Any]], Counter]:
     """Commits that could become tasks, newest first, and why the others could not.
 
     Size is the answer's size: lines changed in code files (tests and docs left out), at most
     ``max_lines`` in at most ``max_files`` files. With ``judge``, a commit that changed code but no
     tests is a candidate too, verified by a judge (``opentrain.evals.judge``) instead of tests. ``skip`` maps
     commits (first 12 characters) already decided to why ("already a task"): they are counted, and do
-    not use up ``limit``, so mining again reaches further back in the history."""
+    not use up ``limit``, so mining again reaches further back in the history. With ``prs``, merged pull
+    requests that fit the same limits follow the commits (:func:`_pr_candidates`)."""
     args = ["log", "--no-merges", "--format=%x1e%H%x1f%P%x1f%aI%x1f%B%x1f", "--numstat"]
     if author:
         args.append(f"--author={author}")
@@ -96,7 +106,62 @@ def candidates(repo: str, *, author: str | None = None, since: str | None = None
                         "files": len(code), "lines": lines, "judged": not tests})
             if len(out) >= limit:
                 break
+    if prs and len(out) < limit:
+        out += _pr_candidates(repo, author=author, since=since, limit=limit - len(out), judge=judge,
+                              max_lines=max_lines, max_files=max_files, skip=skip, skipped=skipped)
     return out, skipped
+
+
+_PR_MERGE = re.compile(r"^Merge pull request #(\d+) from \S+\s*", re.IGNORECASE)
+
+
+def _pr_candidates(repo: str, *, author: str | None, since: str | None, limit: int, judge: bool,
+                   max_lines: int, max_files: int, skip: dict[str, str] | None,
+                   skipped: Counter) -> list[dict[str, Any]]:
+    """Merged pull requests that fit a short task, newest first: the merge's change against its first
+    parent is the whole PR. The instruction is the PR's description (``github.pr_request``), else the
+    title GitHub put in the merge message."""
+    args = ["log", "--merges", "--first-parent", "--diff-merges=first-parent",
+            "--format=%x1e%H%x1f%P%x1f%aI%x1f%B%x1f", "--numstat"]
+    if author:
+        args.append(f"--author={author}")
+    if since:
+        args.append(f"--since={since}")
+    out: list[dict[str, Any]] = []
+    for chunk in _git(repo, *args).split("\x1e"):
+        if not chunk.strip():
+            continue
+        sha, parents, when, message, stat = (chunk.split("\x1f") + [""] * 5)[:5]
+        m = _PR_MERGE.match(message.strip())
+        if not m:
+            skipped["merge of a branch, not a pull request"] += 1
+            continue
+        if skip and sha[:12] in skip:
+            skipped[skip[sha[:12]]] += 1
+            continue
+        files, sizes = [], {}
+        for row in stat.strip().splitlines():
+            parts = row.split("\t")
+            if len(parts) == 3:
+                files.append(parts[2])
+                sizes[parts[2]] = sum(int(x) for x in parts[:2] if x.isdigit())
+        tests = [f for f in files if TEST_FILE.search(f)]
+        code = [f for f in files if f not in tests and not DOCS.search(f)]
+        lines = sum(sizes[f] for f in code)
+        if not tests and not judge:
+            skipped["pull request: no test change"] += 1
+        elif not code:
+            skipped["pull request: tests or docs only"] += 1
+        elif lines > max_lines or len(code) > max_files or sum(sizes[f] for f in tests) > MAX_TEST_LINES:
+            skipped["pull request: too big for a short task"] += 1
+        else:
+            title = message.strip()[m.end():].strip()
+            out.append({"repo": repo, "commit": sha, "parent": parents.split()[0], "at": when,
+                        "message": title or message.strip(), "files": len(code), "lines": lines,
+                        "judged": not tests, "pr": int(m.group(1))})
+            if len(out) >= limit:
+                break
+    return out
 
 
 REWRITE = """You turn a git commit into the request a developer would have typed to a coding agent \
@@ -131,11 +196,36 @@ def rewrite(c: dict[str, Any], model: str = "claude-code/sonnet") -> str:
     return strip_leaks(out)
 
 
+def commit_text(message: str) -> str:
+    """A commit message as the start of an instruction: no leaks, no lines narrating the testing."""
+    from opentrain.data.instruction_check import strip_narration
+
+    return strip_narration(strip_leaks(message))
+
+
+def instruction_for(c: dict[str, Any], state: Path | None = None) -> tuple[str, dict[str, Any]]:
+    """The instruction for a candidate before its tests are known (they are appended later by the miner),
+    and where its parts came from. See the module docstring for the order."""
+    from opentrain.data import github
+
+    files = _git(c["repo"], "diff", "--name-only", "--no-renames", c["parent"], c["commit"]).split()
+    if c.get("pr"):
+        text, meta = github.pr_request(c["repo"], c["pr"], state)
+        if text:
+            return commit_text(text), {"instruction_source": f"pull request #{c['pr']}", **meta}
+        return commit_text(c["message"]), {"instruction_source": f"pull request #{c['pr']} title"}
+    head = commit_text(c["message"])
+    extra, meta = github.context(c["repo"], c["commit"], c["message"], files, state)
+    if extra:
+        return f"{head}\n\n{commit_text(extra)}", {"instruction_source": "commit message + GitHub", **meta}
+    return head, {"instruction_source": "commit message", **meta}
+
+
 def verdict_for(c: dict[str, Any]) -> Verdict:
     """The commit dressed as a judged session, so the session miner builds and certifies it."""
     when = datetime.fromisoformat(c["at"])
     when = when if when.tzinfo else when.replace(tzinfo=UTC)
-    instruction = c.get("instruction") or strip_leaks(c["message"])
+    instruction = c.get("instruction") or commit_text(c["message"])
     s = Session(session_id=f"commit-{c['commit'][:12]}", agent="git", path=f"{c['repo']}@{c['commit']}",
                 cwd=c["repo"], git_branch=None, started_at=when, ended_at=when, instruction=instruction,
                 human_turns=1, prompts=[instruction])
@@ -181,12 +271,12 @@ def _mined_commits(state: Path) -> set[str]:
             if (t.source_session or "").startswith("commit-")}
 
 
-def _interfaces(task) -> str:
-    """The names the task's tests call that did not exist yet: a rewritten request keeps them, or nothing
-    tells the solver what to call its new function."""
-    from opentrain.recipes.data.interfaces import required_interfaces
+def _interfaces(task, text: str = "") -> str:
+    """What the task's tests need that no description says (new names, exact text): a rewritten request
+    keeps it, or nothing tells the solver what to call its new function or what to print."""
+    from opentrain.recipes.data.interfaces import test_contract
 
-    return required_interfaces(task.repo, task.base_commit, task.reference_commit, task.test_files)
+    return test_contract(task.repo, task.base_commit, task.reference_commit, task.test_files, text)
 
 
 def _set_instruction(state: Path, task_id: str, text: str) -> None:
@@ -194,7 +284,7 @@ def _set_instruction(state: Path, task_id: str, text: str) -> None:
 
     for store in (Store(state), HeldoutStore(state)):
         if task_id in store:
-            (store.folder(task_id) / "instruction.md").write_text(text + _interfaces(store.get(task_id)))
+            (store.folder(task_id) / "instruction.md").write_text(text + _interfaces(store.get(task_id), text))
 
 
 def rewrite_tasks(state: Path, task_ids: list[str] | None = None, model: str = "claude-code/sonnet",
@@ -227,7 +317,7 @@ def rewrite_tasks(state: Path, task_ids: list[str] | None = None, model: str = "
                 continue
             old = folder / "instruction.md"
             (folder / "instruction.original.md").write_text(old.read_text())
-            old.write_text(text + _interfaces(t))
+            old.write_text(text + _interfaces(t, text))
             meta_p = folder / "meta.json"
             meta = _json.loads(meta_p.read_text()) if meta_p.exists() else {}
             meta["instruction_source"] = f"rewritten by {model}"
@@ -239,19 +329,25 @@ def rewrite_tasks(state: Path, task_ids: list[str] | None = None, model: str = "
 
 
 
-def link_session_instruction(state: Path, task_id: str) -> dict[str, Any]:
-    """Match committed added lines to imported request edits; retain verbatim user wording.
+MAX_SESSION_WORDS = 400
+"""The person's session requests kept in an instruction, at most (a pasted log is not the request)."""
 
-    Conservative evidence threshold: at least three meaningful lines, at least half of the
-    request's additions present in the commit, in the same repository and before the commit.
-    Ambiguous/unmatched commits keep their commit-message instruction and interface hints.
+
+def link_session_instruction(state: Path, task_id: str) -> dict[str, Any]:
+    """Add the person's own requests from the coding session that made the commit to its instruction.
+
+    Match committed added lines to imported request edits, conservatively: at least three meaningful lines,
+    at least half of the request's additions present in the commit, in the same repository and before the
+    commit. The requests are added under the commit's own description, never in place of it (the commit says
+    what was finally done; the requests say what was wanted). When the added words would fail the instruction
+    check ("like u said", a path that is not there), the task keeps its instruction without them and says so.
     """
     import json
 
+    from opentrain.data.instruction_check import _CONTRACT, check, strip_answer
     from opentrain.data.tasks import HeldoutStore, Store, repo_identity
     from opentrain.data.traces.quality import added_lines
     from opentrain.kernel.tools.coding import _read_jsonl
-    from opentrain.recipes.data.interfaces import required_interfaces
 
     store = next((s for s in (Store(state), HeldoutStore(state)) if task_id in s), None)
     if store is None:
@@ -288,20 +384,50 @@ def link_session_instruction(state: Path, task_id: str) -> dict[str, Any]:
         return {}
     matched = sorted(set(matched))
     prompts = list(dict.fromkeys(m[3] for m in matched))
-    text = "\n\n".join(prompts) + required_interfaces(task.repo, task.base_commit,
-                                                       task.reference_commit, task.test_files)
+    words = "\n\n".join(prompts)
+    if len(words.split()) > MAX_SESSION_WORDS:
+        words = " ".join(words.split()[:MAX_SESSION_WORDS]) + " ..."
+    words = strip_answer(words, task.repo, task.base_commit, task.reference_commit, task.test_files)
     folder = store.folder(task_id)
-    original = folder / "instruction.original.md"
-    if not original.exists():
-        original.write_text((folder / "instruction.md").read_text())
-    (folder / "instruction.md").write_text(text)
+    current = (folder / "instruction.md").read_text()
+    m = _CONTRACT.search(current)
+    head = current[:m.start()] if m else current
+    result: dict[str, Any] = {"linked_sessions": sorted({m[1] for m in matched}),
+                              "linked_requests": [m[2] for m in matched]}
+    combined = f"{head.rstrip()}\n\nWhat the developer asked for while making this change:\n\n{words}"
+    combined += _interfaces(task, combined)
+    _, problems = check(combined, task.repo, task.base_commit, task.reference_commit, task.test_files)
+    if problems or not words.strip():
+        result["session_words"] = "not added: " + ("; ".join(problems) or "nothing left after the leak check")
+    else:
+        original = folder / "instruction.original.md"
+        if not original.exists():
+            original.write_text(current)
+        (folder / "instruction.md").write_text(combined)
+        result["session_words"] = "added"
     meta_path = folder / "meta.json"
     metadata = json.loads(meta_path.read_text()) if meta_path.exists() else {}
-    result = {"instruction_source": "linked coding sessions", "linked_sessions": sorted({m[1] for m in matched}),
-              "linked_requests": [m[2] for m in matched]}
+    if result["session_words"] == "added":
+        metadata["instruction_source"] = f"{metadata.get('instruction_source', 'commit message')} + session"
     metadata.update(result)
     meta_path.write_text(json.dumps(metadata, indent=2))
     return result
+
+
+def _note(state: Path, task_id: str, info: dict[str, Any]) -> None:
+    """Record where a task's instruction came from in its meta.json."""
+    import json
+
+    from opentrain.data.tasks import HeldoutStore, Store
+
+    if not info:
+        return
+    for store in (Store(state), HeldoutStore(state)):
+        if task_id in store:
+            path = store.folder(task_id) / "meta.json"
+            meta = json.loads(path.read_text()) if path.exists() else {}
+            meta.update(info)
+            path.write_text(json.dumps(meta, indent=2))
 
 
 def recheck_instruction(state: Path, task_id: str) -> list[str]:
@@ -379,7 +505,13 @@ def mine_history(state: Path, repos: list[str], *, author: str | None = None, si
 
     def one(c: dict[str, Any]) -> dict[str, Any]:
         base = {"repo": c["repo"], "commit": c["commit"][:12], "message": c["message"].splitlines()[0][:100],
-                "lines": c["lines"], "verifier": "judge" if c.get("judged") else "tests"}
+                "lines": c["lines"], "verifier": "judge" if c.get("judged") else "tests",
+                **({"pr": c["pr"]} if c.get("pr") else {})}
+        try:
+            c["instruction"], c["instruction_meta"] = instruction_for(c, state)
+        except Exception as exc:  # noqa: BLE001 - GitHub or git trouble: fall back to the commit's own words
+            c["instruction"], c["instruction_meta"] = commit_text(c["message"]), {
+                "instruction_source": "commit message", "github_error": f"{type(exc).__name__}: {exc}"[:200]}
         try:
             r = {**base, **mine_one(verdict_for(c), state, timeout, judged=bool(c.get("judged")),
                                     checks=checks if c.get("judged") else None)}
@@ -388,12 +520,8 @@ def mine_history(state: Path, repos: list[str], *, author: str | None = None, si
         except Exception as exc:  # noqa: BLE001 - one odd commit must not cost the batch
             return {**base, "outcome": "rejected", "reason": "error", "detail": f"{type(exc).__name__}: {exc}"[:400]}
         if r["outcome"] == "accepted":
+            _note(state, r["task_id"], c.get("instruction_meta") or {})
             r.update(link_session_instruction(state, r["task_id"]))
-            if r.get("linked_sessions"):
-                problems = recheck_instruction(state, r["task_id"])
-                if problems:
-                    r.update({"outcome": "rejected", "reason": "instruction",
-                              "detail": "linked session messages: " + "; ".join(problems)})
         if r["outcome"] == "accepted" and rewrite_with and not r.get("linked_sessions"):
             try:
                 _set_instruction(state, r["task_id"], rewrite(c, rewrite_with))

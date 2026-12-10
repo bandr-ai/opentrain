@@ -81,6 +81,9 @@ class Outcome:
     seconds: float
     tail: str = ""
     """The last part of the run's output: kept so a rejection says what actually happened."""
+    failed: tuple[str, ...] = ()
+    """pytest node ids that failed or errored (from its summary lines), so a test already failing with the
+    reference can be left out of grading (``mine.mine_one``)."""
 
 
 def _repo_names(task: Task) -> set[str]:
@@ -98,10 +101,18 @@ TAIL = 1500
 """Characters of output kept on each outcome (the end of the run, where the error is)."""
 
 
+_PYTEST_FAILED = re.compile(r"^(?:FAILED|ERROR) (\S+?::\S.*?)(?: - .*)?$", re.M)
+
+
+def failed_tests(output: str) -> tuple[str, ...]:
+    """The pytest node ids its short summary lists as failed or errored, in order."""
+    return tuple(dict.fromkeys(m.group(1).strip() for m in _PYTEST_FAILED.finditer(output or "")))
+
+
 def classify(v: Verdict, repo_names: set[str]) -> Outcome:
     """Tell "the tests failed" from "the tests could not run"; keeps the output's tail on the outcome."""
     o = _classify(v, repo_names)
-    return Outcome(o.kind, o.why, o.seconds, (v.output or "")[-TAIL:])
+    return Outcome(o.kind, o.why, o.seconds, (v.output or "")[-TAIL:], failed_tests(v.output or ""))
 
 
 def _classify(v: Verdict, repo_names: set[str]) -> Outcome:
@@ -120,6 +131,9 @@ def _classify(v: Verdict, repo_names: set[str]) -> Outcome:
     if v.exit_code is None:
         first = v.output.strip().splitlines()[0] if v.output.strip() else "patch failed"
         return Outcome("patch", f"patch does not apply: {first.removeprefix('patch does not apply: ')}", v.seconds)
+    if v.exit_code == 5:
+        # pytest's "no tests collected": every test skipped here (GPU, a service, an API key) or none found
+        return Outcome("environment", "no tests ran here (all skipped or none collected)", v.seconds)
     if v.exit_code in (126, 127):
         return Outcome("environment", f"exit {v.exit_code}: command not found or not executable", v.seconds)
     for m in _NO_MODULE.finditer(v.output):

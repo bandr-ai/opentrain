@@ -9,7 +9,16 @@ Two ways an instruction leaves the agent unable to act, both seen in real runs:
 Naming a test that only the grader brings is not a problem: grading tests are hidden by design.
 
 ``check`` fixes what it can without a model (a path with exactly one match in the repo is rewritten to
-the full path) and returns the rest as problems; a task with a problem is not kept, with the reason.
+the full path) and returns the rest as problems; a task with a problem is not kept, with the reason. A detailed
+instruction (``SELF_CONTAINED`` words or more besides the problem) is kept: "per review on #47: ..." followed by
+the whole request, or "same rule as faa_grpo/muse/build.py" inside a long description, are context, not the ask.
+
+Two more deterministic clean-ups the miner applies before the check:
+
+- :func:`strip_narration` drops lines that narrate how the work was checked ("Adds a regression test...",
+  "Verified on ...", "Tests: ..."): they describe the hidden tests or the author's checking, not the request.
+- :func:`strip_answer` drops any instruction line that reproduces a line of the answer's code (a commit
+  message or PR description that quotes the fix).
 """
 
 from __future__ import annotations
@@ -32,6 +41,15 @@ SELF_CONTAINED = 25
 """Words after which a mention of a PR, an issue or a review is provenance ("per review on #47: ..."), not the
 instruction itself: the message goes on to say what to do."""
 _SQUASH = re.compile(r"[ \t]*\(#\d+\)")
+_CONTRACT = re.compile(r"\n\nThe tests (?:will call|check for)")
+_NARRATION = re.compile(
+    r"^\s*(?:[-*]\s*)?(?:"
+    r"(?:adds?|added|adding|new|includes?|with|plus)\s+(?:an?\s+)?(?:\w+\s+){0,2}(?:regression\s+)?tests?\b"
+    r"|(?:tests?|testing|test plan|validation|verification|verified|checked)\b\s*[:(-]"
+    r"|verified (?:on|with|by|against|that)\b|tested (?:on|with|by|against|locally)\b"
+    r"|\d+ (?:tests? )?passed\b|all tests pass)", re.IGNORECASE)
+MIN_ANSWER_LINE = 24
+"""A shorter line of code (``return x``, ``}``) is too common to count as quoting the answer."""
 
 
 def _git(repo: str, *args: str) -> str:
@@ -44,8 +62,10 @@ def check(instruction: str, repo: str, base: str, ref: str, test_files: tuple[st
 
     Only the part a person wrote is checked: the "names your code must provide" block the miner appends
     lists interfaces on purpose."""
-    head, sep, tail = instruction.partition("\n\nThe tests will call")
+    m = _CONTRACT.search(instruction)
+    head, tail = (instruction[:m.start()], instruction[m.start():]) if m else (instruction, "")
     text = _SQUASH.sub("", head)  # "Fix the parser (#47)": GitHub's squash-merge suffix, not a reference to read
+    long_enough = len(_OUTSIDE.sub(" ", text).split()) >= SELF_CONTAINED
     problems: list[str] = []
 
     at_base = set(_git(repo, "ls-tree", "-r", "--name-only", base).splitlines())
@@ -57,6 +77,8 @@ def check(instruction: str, repo: str, base: str, ref: str, test_files: tuple[st
         matches = [k for k in known if k.endswith("/" + path)]
         if len(matches) == 1:
             text = re.sub(rf"(?<![\w/.-]){re.escape(path)}(?![\w/])", matches[0], text)
+        elif long_enough:
+            continue  # a side reference inside a full description ("same rule as other_repo/x.py")
         elif not matches and "/" in path:
             problems.append(f"names {path}, which is not in the repo")
         elif len(matches) > 1:
@@ -66,14 +88,49 @@ def check(instruction: str, repo: str, base: str, ref: str, test_files: tuple[st
     # not running them is the model's miss, not the task's.
 
     m = _OUTSIDE.search(text)
-    if m and len(_OUTSIDE.sub(" ", text).split()) < SELF_CONTAINED:
+    if m and not long_enough:
         problems.append(f"points outside the box: {m.group(0)!r}")
     stripped = text.strip()
     if len(stripped.split()) < MIN_WORDS:
         problems.append(f"too short to act on ({len(stripped.split())} words)")
     elif _DANGLING.search(stripped):
         problems.append("cut off mid-sentence")
-    return text + sep + tail, problems
+    return text + tail, problems
+
+
+def strip_narration(text: str) -> str:
+    """The text without lines (and bullet items) that narrate testing or verification."""
+    out: list[str] = []
+    skipping = False
+    for line in text.splitlines():
+        if _NARRATION.match(line):
+            skipping = True  # the bullet's continuation lines go with it
+            continue
+        if skipping and line.startswith((" ", "\t")) and line.strip():
+            continue
+        skipping = False
+        out.append(line)
+    return re.sub(r"\n{3,}", "\n\n", "\n".join(out)).strip()
+
+
+def strip_answer(text: str, repo: str, base: str, ref: str, test_files: tuple[str, ...] | list[str] = ()) -> str:
+    """The text without lines that reproduce a line the answer adds (its code, not its tests)."""
+    from opentrain.data.bench.gitstate import TEST_FILE
+
+    diff = _git(repo, "diff", "--no-color", "-U0", "--no-renames", base, ref)
+    added: set[str] = set()
+    path = ""
+    for line in diff.splitlines():
+        if line.startswith("+++ "):
+            path = line[6:] if line.startswith("+++ b/") else ""
+        elif line.startswith("+") and path and path not in test_files and not TEST_FILE.search(path):
+            body = line[1:].strip()
+            if len(body) >= MIN_ANSWER_LINE:
+                added.add(body)
+    if not added:
+        return text
+    keep = [ln for ln in text.splitlines() if ln.strip().strip("`").strip() not in added]
+    return re.sub(r"\n{3,}", "\n\n", "\n".join(keep)).strip()
 
 
 def problems_of(task: Any) -> list[str]:

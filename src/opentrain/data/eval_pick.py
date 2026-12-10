@@ -110,7 +110,30 @@ def pick(state: Path, n: int = 30, dry_run: bool = False) -> dict[str, Any]:
     already = len(held.ids())
     room = max(0, n - already)
     want = {k: round(MIX[k] * room) for k in TIERS}
-    chosen = {k: by_tier[k][: want[k]] for k in TIERS}
+    # A merged PR and a commit inside it are two tasks with one answer: the eval keeps the first it meets.
+    taken: list[set[str]] = [set(_added_lines(t)) for t in held]
+    duplicates: list[dict[str, str]] = []
+
+    def take(pool: list[Any], count: int, skip: set[str]) -> list[Any]:
+        out: list[Any] = []
+        for t in pool:
+            if len(out) >= count:
+                break
+            if t.task_id in skip:
+                continue
+            lines = set(_added_lines(t))
+            twin = next((i for i, other in enumerate(taken) if lines and other
+                         and len(lines & other) >= SEEN_SHARE * min(len(lines), len(other))), None)
+            if twin is not None:
+                duplicates.append({"task_id": t.task_id, "why": "its answer is mostly another eval task's"})
+                skip.add(t.task_id)
+                continue
+            taken.append(lines)
+            out.append(t)
+        return out
+
+    passed: set[str] = set()
+    chosen = {k: take(by_tier[k], want[k], passed) for k in TIERS}
     # newest code first; one bug per function, so the easy slice is not five bugs in one place
     generated.sort(key=lambda t: t.created_at or "", reverse=True)
     spots: set[tuple[str, str]] = set()
@@ -123,9 +146,9 @@ def pick(state: Path, n: int = 30, dry_run: bool = False) -> dict[str, Any]:
             chosen["easy"].append(t)
     short = {k: want[k] - len(chosen[k]) for k in TIERS if len(chosen[k]) < want[k]}
     left = room - sum(len(v) for v in chosen.values())
-    real = {k: sum(1 for t in chosen[k] if not t.start_patch) for k in TIERS}
     for k in ("medium", "easy", "hard"):  # fill a short tier from the others, real work only
-        extra = by_tier[k][real[k]: real[k] + left]
+        inside = {t.task_id for t in chosen[k]} | passed
+        extra = take([t for t in by_tier[k] if t.task_id not in inside], left, passed)
         chosen[k] += extra
         left -= len(extra)
     if not dry_run:
@@ -134,6 +157,6 @@ def pick(state: Path, n: int = 30, dry_run: bool = False) -> dict[str, Any]:
                 train.move_to(t.task_id, held)
     return {"sealed": {k: [t.task_id for t in chosen[k]] for k in TIERS},
             "counts": {k: len(chosen[k]) for k in TIERS}, "target": want, "short": short,
-            "already_sealed": already, "seen_in_training": seen_rows,
+            "already_sealed": already, "seen_in_training": seen_rows, "duplicates": duplicates,
             "eligible": {k: len(v) for k, v in by_tier.items()}, "generated_eligible": len(generated),
             "easy_generated": sum(1 for t in chosen["easy"] if t.start_patch), "dry_run": dry_run}
