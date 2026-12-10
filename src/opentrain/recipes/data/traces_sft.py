@@ -316,9 +316,53 @@ def patch_calls(patch: str) -> list[tuple[str, dict[str, Any]]]:
     return calls
 
 
+_PERSISTED = re.compile(r"<persisted-output>\s*Output too large[^\n]*\n(?:\s*Preview[^\n]*\n)?(.*?)</persisted-output>",
+                        re.DOTALL)
+_LEFTOVERS = [
+    re.compile(r"<system-reminder>.*?</system-reminder>\n?", re.DOTALL),
+    re.compile(r"^Shell cwd was reset to .*\n?", re.MULTILINE),
+]
+
+
+def clean_output(text: str) -> str:
+    """A tool's output without what Claude Code added to it: its notes to the model (``<system-reminder>``,
+    "Shell cwd was reset to ..."), and a large output it saved to ``~/.claude/...`` (``<persisted-output>``)
+    cut back to the preview the agent saw, the way the trained model's own box cuts long output."""
+    text = _PERSISTED.sub(lambda m: m.group(1).rstrip() + "\n... [output cut]", text)
+    for p in _LEFTOVERS:
+        text = p.sub("", text)
+    return text.strip("\n") if text.strip() else text.strip()
+
+
+_CRASH = re.compile(r"Traceback \(most recent call last\)|command not found|SyntaxError:|Segmentation fault")
+_BACKGROUND = re.compile(r"^Command running in background with ID", re.MULTILINE)
+
+
+def failed_action(t: ToolUse) -> bool:
+    """A call that did not do what it was for: an edit, write or read that errored, a call the harness
+    refused (``<tool_use_error>``), a command that crashed or was not found, or one Claude Code ran in the
+    background (the trained model's box has no background). A test run that fails is not one: running the
+    tests to see them fail is part of the work."""
+    from opentrain.data.traces.signals import _TEST
+
+    out = t.output or ""
+    if "<tool_use_error>" in out or _BACKGROUND.search(out):
+        return True
+    if t.kind in ("edit", "write", "patch", "read"):
+        return bool(t.is_error)
+    if t.kind == "shell":
+        cmd = t.args.get("command")
+        cmd = " ".join(map(str, cmd)) if isinstance(cmd, list) else str(cmd or "")
+        code = t.exit_code if t.exit_code is not None else (1 if t.is_error else 0)
+        if code in (126, 127):
+            return True
+        return code != 0 and not _TEST.search(cmd) and bool(_CRASH.search(out))
+    return False
+
+
 def translate(t: ToolUse, cwd: str | None) -> list[tuple[str, dict[str, Any], str]]:
     """(tool, arguments, result) for the runtime, for one tool use of any agent."""
-    out = _home(clip(t.output or ""))
+    out = _home(clip(clean_output(t.output or "")))
     if t.kind == "shell":
         cmd = t.args.get("command")
         cmd = " ".join(map(str, cmd)) if isinstance(cmd, list) else cmd
@@ -457,9 +501,11 @@ def example(prompt: str, steps: list[Step], cwd: str | None, scaffold: str | Non
                 last_text = s.text.strip()
             continue
         calls, results = [], []
+        failed = False
         for t in s.tools:
             if BOOKKEEPING.match(t.name) or id(t) in cut:
                 continue
+            failed = failed or failed_action(t)
             for name, args, result in translate(t, cwd):
                 kind, cargs, out, code = _canonical(name, args, result)
                 tool, targs = sc.call(kind, cargs)
@@ -471,7 +517,8 @@ def example(prompt: str, steps: list[Step], cwd: str | None, scaffold: str | Non
             if s.text.strip():
                 last_text = s.text.strip()
             continue
-        msgs.append({"role": "assistant", "content": _home(s.text.strip()), "tool_calls": calls})
+        msgs.append({"role": "assistant", "content": _home(s.text.strip()), "tool_calls": calls,
+                     **({"train": False} if failed else {})})
         msgs.extend(results)
     if n == 0:
         raise Skip("a reply with no tool use (a question or a chat)")
@@ -555,14 +602,15 @@ def examples(trace: Trace, *, edits_only: bool = True, scaffold: str | None = No
     from opentrain.data.traces import changes_files
     from opentrain.data.traces.signals import outcomes
 
-    root = work_root(trace) or trace.cwd
+    in_repo = work_root(trace)
+    root = in_repo or trace.cwd
     ends = outcomes(trace)
     reqs = requests(trace)
     info = request_info(trace)
     for i, (prompt, steps) in enumerate(reqs):
         where = {"trace": trace.trace_id, "agent": trace.agent, "request": str(i)}
         at = info[i] if i < len(info) else {}
-        common = {"cwd": root or "", "at": trace.started_at.isoformat() if trace.started_at else "",
+        common = {"cwd": root or "", "in_repo": bool(in_repo), "at": trace.started_at.isoformat() if trace.started_at else "",
                   "request_at": at.get("at") or "", "next_prompt": at.get("next") or "",
                   "subagents": len({s.agent_id for s in steps if s.agent_id})}
         if edits_only and not any(changes_files(t) for s in steps for t in s.tools):
@@ -619,11 +667,14 @@ def session_examples(trace: Trace, scaffold: str | None = None) -> list[Example]
     with missing actions. Request offsets are exclusive and include the user's message.
     """
     from opentrain.data.traces import changes_files
+    from opentrain.data.traces.signals import outcomes
     from opentrain.recipes.scaffolds import get
 
     sc = get(scaffold) if scaffold else get()
-    root = work_root(trace) or trace.cwd
+    in_repo = work_root(trace)
+    root = in_repo or trace.cwd
     info = request_info(trace)
+    ends = outcomes(trace)
     rows: list[Example] = []
     messages: list[dict[str, Any]] = []
     spans: list[dict[str, Any]] = []
@@ -634,7 +685,8 @@ def session_examples(trace: Trace, scaffold: str | None = None) -> list[Example]
             rows.append({"messages": [{"role": "system", "content": sc.system()}, *messages],
                          "tools": sc.tools, "scaffold": sc.name,
                          "meta": {"kind": "session", "trace": trace.trace_id, "agent": trace.agent,
-                                  "repo": root or "", "edits": any(r["edits"] for r in spans),
+                                  "repo": root or "", "in_repo": bool(in_repo),
+                                  "edits": any(r["edits"] for r in spans),
                                   "requests": spans}})
         messages, spans = [], []
 
@@ -655,9 +707,11 @@ def session_examples(trace: Trace, scaffold: str | None = None) -> list[Example]
                 if text:
                     pending.append(_home(text))
                 calls, results = [], []
+                failed = False
                 for tool in step.tools:
                     if BOOKKEEPING.match(tool.name) or id(tool) in cut:
                         continue
+                    failed = failed or failed_action(tool)
                     for name, args, result in translate(tool, root):
                         kind, cargs, output, code = _canonical(name, args, result)
                         name, args = sc.call(kind, cargs)
@@ -667,7 +721,8 @@ def session_examples(trace: Trace, scaffold: str | None = None) -> list[Example]
                         results.append({"role": "tool", "tool_call_id": cid,
                                         "content": sc.result(kind, args, output, code)})
                 if calls:
-                    part.append({"role": "assistant", "content": "\n\n".join(pending), "tool_calls": calls})
+                    part.append({"role": "assistant", "content": "\n\n".join(pending), "tool_calls": calls,
+                                 **({"train": False} if failed else {})})
                     part.extend(results)
                     pending = []
             if pending:
@@ -688,6 +743,7 @@ def session_examples(trace: Trace, scaffold: str | None = None) -> list[Example]
         spans.append({"request": i, "key": f"{trace.trace_id}:{i}", "start": start,
                       "end": len(messages) + 1, "at": info[i].get("at", "") if i < len(info) else "",
                       "edits": any(changes_files(t) for t in tools), "tag": request_tag(prompt, steps),
-                      "subagents": len({s.agent_id for s in steps if s.agent_id})})
+                      "subagents": len({s.agent_id for s in steps if s.agent_id}),
+                      "outcome": ends[i] if i < len(ends) else {}})
     flush()
     return rows
