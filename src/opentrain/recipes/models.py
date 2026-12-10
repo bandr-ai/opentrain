@@ -7,12 +7,18 @@ recipe (read 2026-11-27; links per entry). Benchmarks are the vendors' own, on t
 so they say which models are worth trying, not which one wins on your work: only your eval says that.
 
 A model not listed still works where its family is known (``family_of``); otherwise it serves
-without tool calling and the agent is told so.
+without tool calling and the agent is told so. Any Hugging Face model is read from the Hub itself (``resolve``:
+its config.json and model info, cached under the OpenTrain home), so the tables are hints, not the limit.
 """
 
 from __future__ import annotations
 
+import json
+import os
 import re
+import urllib.error
+import urllib.parse
+import urllib.request
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -219,3 +225,93 @@ def serve_command(model_id: str, *, adapters: dict[str, tuple[str, int]] | None 
                 "--lora-modules", *[f"{name}={path}" for name, (path, _) in adapters.items()]]
     return cmd
 
+
+
+# ---------------------------------------------------------------------------- any model on the Hub
+
+HF = "https://huggingface.co"
+
+
+class ModelNotFound(ValueError):
+    """The Hub says there is no such model (or it is private or gated and no token can see it)."""
+
+
+def _cache(model_id: str):
+    from opentrain.kernel.home import home
+
+    return home() / "cache" / "models" / (model_id.replace("/", "__") + ".json")
+
+
+def _fetch(url: str, timeout: float = 15) -> Any:
+    """GET JSON from the Hub, with the person's token when they connected one (gated models need it).
+    ``urllib.error.HTTPError`` for an answer, ``OSError`` when the Hub cannot be reached."""
+    headers = {"User-Agent": "opentrain"}
+    token = os.environ.get("HF_TOKEN") or os.environ.get("HUGGING_FACE_HUB_TOKEN")
+    if token:
+        headers["Authorization"] = f"Bearer {token}"
+    with urllib.request.urlopen(urllib.request.Request(url, headers=headers), timeout=timeout) as r:  # noqa: S310
+        return json.loads(r.read().decode())
+
+
+def resolve(model_id: str, *, refresh: bool = False) -> dict[str, Any]:
+    """What the Hub says about a model: architecture, size (billions of parameters, from its safetensors), text or
+    vision, context length, whether it has a chat template and whether that template thinks. Cached under the
+    OpenTrain home after the first look. Raises ``ModelNotFound`` when the Hub has no such model, ``OSError``
+    when it cannot be reached (and nothing is cached)."""
+    model_id = model_id.split(":")[0].strip().strip("/")
+    path = _cache(model_id)
+    if path.is_file() and not refresh:
+        try:
+            return json.loads(path.read_text())
+        except ValueError:
+            pass
+    q = urllib.parse.quote(model_id, safe="/")
+    try:
+        info = _fetch(f"{HF}/api/models/{q}")
+    except urllib.error.HTTPError as exc:
+        if exc.code in (401, 403, 404):
+            gated = "" if os.environ.get("HF_TOKEN") else " (if it is gated or private: /connect huggingface)"
+            raise ModelNotFound(f"Hugging Face has no model {model_id!r}{gated}; check the id, "
+                                "e.g. Qwen/Qwen3.5-4B") from None
+        raise OSError(f"Hugging Face answered HTTP {exc.code}") from None
+    try:
+        config = _fetch(f"{HF}/{q}/resolve/main/config.json")
+    except (urllib.error.HTTPError, OSError, ValueError):
+        config = info.get("config") or {}
+    text = config.get("text_config") or config
+    tok = (info.get("config") or {}).get("tokenizer_config")
+    template = (tok or {}).get("chat_template") or ""
+    if isinstance(template, list):  # several named templates
+        template = " ".join(str(t.get("template", "")) for t in template)
+    total = (info.get("safetensors") or {}).get("total")
+    archs = config.get("architectures") or (info.get("config") or {}).get("architectures") or []
+    out = {"id": info.get("id") or model_id, "architecture": archs[0] if archs else None,
+           "model_type": config.get("model_type"),
+           "params_b": round(total / 1e9, 2) if total else None,
+           "vision": bool(config.get("vision_config")) or info.get("pipeline_tag") == "image-text-to-text",
+           "context": text.get("max_position_embeddings"), "chat_template": bool(template) if tok is not None else None,
+           "thinking": ("enable_thinking" in template or "<think>" in template) if template else None,
+           "gated": bool(info.get("gated")), "pipeline": info.get("pipeline_tag")}
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(out, indent=1))
+    return out
+
+
+def cached(model_id: str) -> dict[str, Any] | None:
+    """What ``resolve`` read about a model before, without asking the Hub."""
+    try:
+        return json.loads(_cache(model_id.split(":")[0]).read_text())
+    except (OSError, ValueError):
+        return None
+
+
+def size_b(model_id: str) -> float | None:
+    """Billions of parameters (all of them: what has to fit in memory): the catalog's figure, else what the Hub
+    said (``resolve``, cached), else read from the name (``Qwen3-8B`` -> 8, ``30B-A3B`` -> 30). None if unknown."""
+    base = model_id.split(":")[0]
+    if base in BY_ID:
+        return BY_ID[base].total_b
+    if (seen := cached(base)) and seen.get("params_b"):
+        return float(seen["params_b"])
+    m = re.search(r"(\d+(?:\.\d+)?)\s*[bB](?![a-zA-Z])", base.split("/")[-1])
+    return float(m.group(1)) if m else None

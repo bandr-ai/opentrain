@@ -918,10 +918,11 @@ class Datasets:
         (self.sealed / f"{name}.jsonl").unlink(missing_ok=True)
         (self.sealed / f"{name}.seal.json").unlink(missing_ok=True)
 
-    def training_file(self, name: str, out: Path) -> dict[str, Any]:
-        """Write the labelled training rows as chat examples; returns the manifest."""
+    def training_file(self, name: str, out: Path, exclude: Iterable[str] = ()) -> dict[str, Any]:
+        """Write the labelled training rows (less ``exclude``: a ladder's dev slice) as chat examples; returns the
+        manifest."""
         sealed = self.heldout_rows(name)
-        held, held_keys = {r["id"] for r in sealed}, {prompt_key(r) for r in sealed}
+        held, held_keys = {r["id"] for r in sealed} | set(exclude), {prompt_key(r) for r in sealed}
         system = self.meta(name).get("system")
         rows = [with_system(r, system) for r in self.rows(name) if reference_of(r) is not None and r["id"] not in held
                 and prompt_key(r) not in held_keys]

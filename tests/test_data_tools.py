@@ -140,6 +140,7 @@ def test_recipe_prices_the_overrides_you_will_run(live, monkeypatch):
     monkeypatch.setenv("OPENTRAIN_FAKE_BACKEND", "1")
     (live.proj / "Trainfile").write_text("trainer      fake\nbase model   Qwen/Qwen2.5-0.5B-Instruct\n")
     c = live.client(live.proj)
+    c.post("/api/outside/call", {"name": "trainer_set", "input": {"base_model": "Qwen/Qwen3-8B"}})  # each chat picks its model
     _upload(c, "ov", 40)
     _, base = _call(c, "dataset_recipe", name="ov")
     _, one = _call(c, "dataset_recipe", name="ov", epochs=1, learning_rate=5e-5)

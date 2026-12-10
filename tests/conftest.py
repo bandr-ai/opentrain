@@ -61,6 +61,17 @@ def _opentrain_home(tmp_path_factory, monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def _offline_model_hub(monkeypatch):
+    """Tests never ask the Hugging Face Hub about a model: it is unreachable unless a test fakes it."""
+    from opentrain.recipes import models
+
+    def offline(url, timeout=15):
+        raise OSError("offline in tests")
+
+    monkeypatch.setattr(models, "_fetch", offline)
+
+
+@pytest.fixture(autouse=True)
 def _docker_daemon(monkeypatch):
     """Tests never ask the real Docker daemon whether it runs: Docker counts as running whenever the test's
     ``shutil.which`` finds it (tests of the real check import ``docker_problem`` before this patch)."""
@@ -91,9 +102,14 @@ def writer():
 
 @pytest.fixture(autouse=True)
 def _gpu_registry(tmp_path_factory, monkeypatch):
-    """Tests never touch the real list of running GPUs, and a test server never asks providers what runs."""
+    """Tests never touch the real list of running GPUs, and a test server never asks providers what runs (a
+    command job lists the Modal workspace's apps; a test that needs a listing fakes it)."""
+    from opentrain.serve import gpus
+
     monkeypatch.setenv("OPENTRAIN_GPUS_FILE", str(tmp_path_factory.mktemp("gpus") / "gpus.json"))
     monkeypatch.setenv("OPENTRAIN_GPU_RECONCILE", "0")
+    monkeypatch.setenv("OPENTRAIN_MODAL_STATE", str(tmp_path_factory.mktemp("modal") / "modal.json"))
+    monkeypatch.setattr(gpus, "_modal_apps", lambda: None)
 
 
 def load_session(path: Path):

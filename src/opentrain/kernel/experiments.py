@@ -125,12 +125,31 @@ def outcome(job: dict[str, Any]) -> dict[str, Any] | None:
         return {**c, "graded": c["passed"] + c["failed"], "expected": exp["expected"]}
     result = job.get("result") or {}
     if job.get("kind") in ("sample", "eval") and isinstance(result, dict) and "passed" in result:
+        # an eval's "tasks" are its graded tasks; a dataset eval's "errors" are its rows with no verdict
+        ungraded = result.get("ungraded", result.get("errors", 0)) or 0
         graded = result.get("graded", result.get("tasks") if job["kind"] == "eval" else
-                            result.get("attempts", 0) - result.get("ungraded", 0))
-        return {"passed": result["passed"], "failed": max(0, (graded or 0) - result["passed"]),
-                "graded": graded or 0, "ungraded": result.get("ungraded", 0),
-                "expected": result.get("attempts", result.get("tasks", 0))}
+                            result.get("attempts", 0) - ungraded) or 0
+        return {"passed": result["passed"], "failed": max(0, graded - result["passed"]),
+                "graded": graded, "ungraded": ungraded,
+                "expected": result.get("attempts") or result.get("rows") or graded + ungraded}
     return None
+
+
+def nothing_graded(job: dict[str, Any]) -> str | None:
+    """Why a finished sampling or eval job measured nothing (no attempt got a verdict), or None. Such a job
+    fails: "0/0 graded" is not a result about the model."""
+    m = outcome({**job, "experiment": None}) or outcome(job)  # the job's own counts, when it returned them
+    if not m or m["graded"] or not (m["expected"] or m["ungraded"]):
+        return None
+    from collections import Counter
+
+    rows = (job.get("experiment") or {}).get("attempts") or []
+    why = Counter(r.get("reason") or r.get("outcome") for r in rows if r.get("outcome") != "passed"
+                  and r.get("outcome") != "failed")
+    ended = (job.get("result") or {}).get("ended") if isinstance(job.get("result"), dict) else None
+    how = ", ".join(f"{n} {k}" for k, n in (ended or why).items() if k)
+    return (f"nothing was graded: none of {m['expected'] or m['ungraded']} attempts got a verdict"
+            + (f" (how they ended: {how})" if how else "") + ". Nothing about the model was measured.")
 
 
 class Observer:

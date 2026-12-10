@@ -5,7 +5,8 @@ A *target* is either
 - an engine model ref, ``provider/model`` (``anthropic/claude-opus-5-5``, ``claude-code/haiku``,
   ``openrouter/qwen/qwen3-8b``): the same providers the agent runs on, or
 - a model version from the registry, ``v3`` (or ``version:v3``): its OpenAI-compatible endpoint
-  (Tinker, Modal, Fireworks, a local vLLM/MLX server), or
+  (Tinker, Modal, Fireworks, a local vLLM/MLX server); weights made outside OpenTrain become one with
+  ``registry.resolve_outside``, or
 - ``tinker/<base model>``: an untrained base model on Tinker's OpenAI-compatible endpoint, or
 - ``modal/<hugging face id>`` or ``runpod/<hugging face id>`` (``modal/Qwen/Qwen3-4B-Instruct-2507``): an
   open base model served on the user's own Modal or RunPod account, so any open model can be
@@ -36,6 +37,10 @@ class CompletionError(RuntimeError):
     pass
 
 
+class Timeout(CompletionError):
+    """The request got no answer in time: one is bad luck, several in a row are a server that stopped answering."""
+
+
 @dataclass
 class Completion:
     text: str
@@ -51,11 +56,14 @@ def is_version(target: str) -> bool:
 
 
 def complete(target: str, messages: list[dict[str, str]], *, state: Path | None = None, max_tokens: int = 2048,
-             timeout: float = 300.0, thinking: bool | None = None, ready_timeout: float | None = None) -> Completion:
+             timeout: float = 300.0, thinking: bool | None = None, ready_timeout: float | None = None,
+             probe: bool = True) -> Completion:
     """``ready_timeout``: how long to wait for a model server we host to start (None: as long as a cold
     start of a big model can take). ``messages`` is plain chat (system/user/assistant with string content). ``thinking``: for an open
     reasoning model we serve, whether it thinks before answering (None: off, the long-standing default).
-    Evals pass the dataset's recorded setting, so the base and a trained version answer the same way."""
+    Evals pass the dataset's recorded setting, so the base and a trained version answer the same way.
+    ``probe=False``: do not check that a server we host is up first (an eval checks once, with ``prepare``,
+    not once per row: a server that hangs would otherwise hold every row for the whole cold-start wait)."""
     m = VERSION.match(target or "")
     t0 = time.time()
     if m:
@@ -74,8 +82,8 @@ def complete(target: str, messages: list[dict[str, str]], *, state: Path | None 
                 raise CompletionError(f"{v.version} wraps {v.checkpoint!r}, which does not answer chat requests; "
                                       "score it with eval_request")
             return complete(v.checkpoint, messages, state=state, max_tokens=max_tokens, timeout=timeout,
-                            thinking=thinking, ready_timeout=ready_timeout)
-        return _version(state, m.group(1), messages, max_tokens, timeout, t0, thinking)
+                            thinking=thinking, ready_timeout=ready_timeout, probe=probe)
+        return _version(state, m.group(1), messages, max_tokens, timeout, t0, thinking, probe)
     if "/" not in (target or ""):
         raise CompletionError(f"{target!r} is not a model: use provider/model (e.g. claude-code/haiku) or a version (v3)")
     provider = target.split("/", 1)[0]
@@ -87,8 +95,106 @@ def complete(target: str, messages: list[dict[str, str]], *, state: Path | None 
         ep = tinker.base_endpoint(target.split("/", 1)[1], state)
         return _openai(ep, target, messages, max_tokens, timeout, t0, thinking=thinking)
     if provider in HOSTS:
-        return _hosted(provider, target.split("/", 1)[1], messages, max_tokens, timeout, t0, thinking, ready_timeout)
+        return _hosted(provider, target.split("/", 1)[1], messages, max_tokens, timeout, t0, thinking, ready_timeout,
+                       probe)
     return _provider(target, messages, max_tokens, t0)
+
+
+def prepare(target: str, state: Path | None = None, ready_timeout: float | None = None) -> None:
+    """Wait once for the server of a model we host (``modal/<id>``, ``runpod/<id>``, a version served there) to
+    answer, or raise ``ServerDown``; nothing for any other model. An eval calls this before its rows, then asks
+    with ``probe=False``."""
+    found = _hosted_endpoint(target, state)
+    if found:
+        _wait_up(*found, ready_timeout=ready_timeout)
+
+
+def _hosted_endpoint(target: str, state: Path | None) -> tuple[Any, str, tuple[str, str]] | None:
+    """(endpoint, label, (host, base)) for a target served on a GPU account we run; None for any other."""
+    m = VERSION.match(target or "")
+    if m:
+        if state is None:
+            return None
+        from opentrain.evals.registry import Registry, RegistryError
+        from opentrain.serve.serving import ServingError, endpoint_for
+
+        try:
+            v = Registry(state).get(m.group(1))
+        except RegistryError as exc:
+            raise CompletionError(str(exc)) from None
+        if v.is_prompt:
+            inner = VERSION.match(v.checkpoint)
+            if v.checkpoint == "base" or (inner and inner.group(1) == v.version):
+                return None
+            return _hosted_endpoint(v.checkpoint, state)
+        host = next((h for h in HOSTS if v.backend == h or v.checkpoint.startswith(f"{h}://")), None)
+        if host is None or v.checkpoint.startswith("fireworks-sampler://"):
+            return None
+        try:
+            return endpoint_for(v), v.version, (host, v.base_model)
+        except ServingError as exc:
+            raise CompletionError(str(exc)) from None
+    host, _, base = (target or "").partition("/")
+    if host not in HOSTS or not base:
+        return None
+    try:
+        return _host(host).endpoint(base), target, (host, base)
+    except RuntimeError as exc:
+        raise CompletionError(str(exc)) from None
+
+
+def batch_target(target: str, state: Path | None = None) -> dict[str, Any] | None:
+    """How to answer every row of an eval of ``target`` in one batch on Modal (``modal_backend.batch_generate``):
+    ``{"base", "adapter", "prompts"}`` for an open model there (``modal/<id>``, a version trained on Modal or
+    registered from outside, a prompt version on one of those), else None (the rows go to its server or API one
+    by one). ``adapter``: None, ``{"path"}`` on the opentrain volume or ``{"hf": repo}``, with ``rank``.
+    ``prompts``: the versions' system prompts, applied in order with ``with_prompt`` as ``complete`` does."""
+    m = VERSION.match(target or "")
+    if not m:
+        host, _, base = (target or "").partition("/")
+        return {"base": base, "adapter": None, "prompts": []} if host == "modal" and base else None
+    if state is None:
+        return None
+    from opentrain.evals.registry import Registry, RegistryError
+
+    try:
+        v = Registry(state).get(m.group(1))
+    except RegistryError:
+        return None  # the eval's own path says so
+    prompts = [v.system_prompt] if v.system_prompt else []
+    if v.is_prompt:
+        inner = VERSION.match(v.checkpoint)
+        if v.checkpoint == "base" or (inner and inner.group(1) == v.version):
+            return None
+        found = batch_target(v.checkpoint, state)
+        return {**found, "prompts": prompts + found["prompts"]} if found else None
+    ck, s = v.checkpoint, v.serving or {}
+    if s.get("base_url"):
+        return None  # served from an address someone set: ask it there
+    rank = int(s.get("lora_rank") or 32)
+    if ck.startswith("modal://"):
+        adapter: dict[str, Any] | None = {"path": f"/vol/adapters/{ck.removeprefix('modal://')}", "rank": rank}
+    elif ck.startswith("modal-volume://"):
+        adapter = {"path": "/vol/" + ck.removeprefix("modal-volume://").lstrip("/"), "rank": rank}
+    elif ck.startswith("hf-lora://"):
+        adapter = {"hf": ck.removeprefix("hf-lora://"), "rank": rank}
+    elif ck.startswith("hf://"):
+        adapter = None  # a whole model: it is the base
+    else:
+        return None
+    return {"base": v.base_model, "adapter": adapter, "prompts": prompts}
+
+
+def template_kwargs(base: str, thinking: bool | None) -> dict[str, Any]:
+    """The chat-template switches an open model we serve is asked with: Qwen3 reasoning models think only when
+    the dataset says so; other reasoning models run with thinking off, as the server is started
+    (``models.vllm_tool_args``)."""
+    low = base.lower()
+    if "qwen3" in low and "instruct" not in low:
+        return {"enable_thinking": bool(thinking)}
+    from opentrain.recipes.models import request_extra
+
+    return dict(request_extra(base).get("chat_template_kwargs") or {})
 
 
 def check_target(target: str, state: Path | None = None) -> None:
@@ -107,7 +213,9 @@ def check_target(target: str, state: Path | None = None) -> None:
         return
     if "://" in t or t.startswith("/") or "/adapters/" in t:
         raise CompletionError(f"{t!r} is where weights are stored, not a model to ask: a trained adapter is asked "
-                              "through its version (v3, as `eval version` and `run status` name it)")
+                              "through its version (v3, as `eval version` and `run status` name it). Weights made "
+                              "outside OpenTrain (a Hugging Face model or LoRA adapter, an adapter on the opentrain "
+                              "Modal volume) become a version with `ship register` (source=, base_model=)")
     if "/" not in t:
         raise CompletionError(f"{t!r} is not a model: use provider/model (e.g. modal/Qwen/Qwen3.5-4B) or a version (v3)")
     provider = t.split("/", 1)[0]
@@ -128,7 +236,8 @@ def with_prompt(prompt: str | None, messages: list[dict[str, str]]) -> list[dict
     return [{"role": "system", "content": prompt + (f"\n\n{own}" if own else "")}, *rest]
 
 
-def _version(state: Path, version: str, messages, max_tokens, timeout, t0, thinking: bool | None = None) -> Completion:
+def _version(state: Path, version: str, messages, max_tokens, timeout, t0, thinking: bool | None = None,
+             probe: bool = True) -> Completion:
     from opentrain.evals.registry import Registry, RegistryError
     from opentrain.serve.serving import ServingError, endpoint_for
 
@@ -144,7 +253,7 @@ def _version(state: Path, version: str, messages, max_tokens, timeout, t0, think
         raise CompletionError(str(exc)) from None
     host = next((h for h in HOSTS if v.backend == h or v.checkpoint.startswith(f"{h}://")), None)
     return _openai(ep, version, messages, max_tokens, timeout, t0, host=(host, v.base_model) if host else None,
-                   thinking=thinking)
+                   thinking=thinking, probe=probe)
 
 
 def _fireworks(v, messages, max_tokens, timeout, t0) -> Completion:
@@ -176,14 +285,14 @@ def _host(name: str):
 
 
 def _hosted(host: str, base: str, messages, max_tokens, timeout, t0, thinking: bool | None = None,
-            ready_timeout: float | None = None) -> Completion:
+            ready_timeout: float | None = None, probe: bool = True) -> Completion:
     """``modal/<id>`` or ``runpod/<id>``: an open model served on your own GPU account (started on first use)."""
     try:
         ep = _host(host).endpoint(base)
     except RuntimeError as exc:
         raise CompletionError(str(exc)) from None
     return _openai(ep, f"{host}/{base}", messages, max_tokens, timeout, t0, host=(host, base), thinking=thinking,
-                   ready_timeout=ready_timeout)
+                   ready_timeout=ready_timeout, probe=probe)
 
 
 THINK = re.compile(r"^\s*<think>.*?</think>\s*", re.S)
@@ -193,7 +302,7 @@ inside the reasoning; only for them is a lone closing tag the end of it."""
 
 
 def _openai(ep, label: str, messages, max_tokens, timeout, t0, host: tuple[str, str] | None = None,
-            thinking: bool | None = None, ready_timeout: float | None = None) -> Completion:
+            thinking: bool | None = None, ready_timeout: float | None = None, probe: bool = True) -> Completion:
     headers = {"Content-Type": "application/json"}
     if ep.api_key_env:
         key = os.environ.get(ep.api_key_env)
@@ -203,25 +312,14 @@ def _openai(ep, label: str, messages, max_tokens, timeout, t0, host: tuple[str, 
     body = {"model": ep.model, "messages": messages, "max_tokens": max_tokens, "temperature": 0}
     mod = _host(host[0]) if host else None
     if host:
-        down = _down.get(ep.base_url)
-        if down and time.time() - down[0] < DOWN_SECONDS:  # it just failed to start: do not wait again
-            raise ServerDown(down[1])
-        try:
-            # a scaled-to-zero endpoint starts on the first request
-            mod.wait_ready(ep, **({"timeout": ready_timeout} if ready_timeout else {}))
-        except RuntimeError as exc:
-            why = f"{label}'s server did not start: {exc}"
-            if ready_timeout and "did not come up" in str(exc):
-                # a short look (eval try) ran out of time while the server was still starting: that is not a
-                # dead server, and marking it down would fail the next eval at once
-                raise CompletionError(f"{label}'s server is still starting (a cold start; this look waited "
-                                      f"{int(ready_timeout)}s): {exc}") from None
-            _down[ep.base_url] = (time.time(), why)
-            raise ServerDown(why) from None
-        _down.pop(ep.base_url, None)
+        if probe:
+            _wait_up(ep, label, host, ready_timeout=ready_timeout)
+        else:
+            _check_down(ep)
         t0 = time.time()  # the answer's time, not the cold start's
-        if "qwen3" in host[1].lower() and "instruct" not in host[1].lower():
-            body["chat_template_kwargs"] = {"enable_thinking": bool(thinking)}
+        kw = template_kwargs(host[1], thinking)
+        if kw:
+            body["chat_template_kwargs"] = kw
     from opentrain import USER_AGENT
 
     req = urllib.request.Request(f"{ep.base_url}/chat/completions", data=json.dumps(body).encode(),
@@ -236,12 +334,37 @@ def _openai(ep, label: str, messages, max_tokens, timeout, t0, host: tuple[str, 
             with urllib.request.urlopen(req, timeout=timeout) as r:  # noqa: S310
                 out = json.loads(r.read().decode())
     except Exception as exc:  # noqa: BLE001 - urllib raises several unrelated types
+        if isinstance(exc, TimeoutError) or isinstance(getattr(exc, "reason", None), TimeoutError):
+            raise Timeout(f"{label} did not answer within {timeout:.0f}s") from None
         raise CompletionError(f"{label} did not answer: {exc}") from None
     u = out.get("usage") or {}
     text = (out.get("choices") or [{}])[0].get("message", {}).get("content") or ""
     return Completion(text=(THINK_OPEN if host else THINK).sub("", text), seconds=time.time() - t0, cost=cost_of or 0.0,
                       input_tokens=u.get("prompt_tokens", 0) or 0, output_tokens=u.get("completion_tokens", 0) or 0,
                       billing=f"{host[0]}-gpu" if host else "api")
+
+
+def _check_down(ep) -> None:
+    down = _down.get(ep.base_url)
+    if down and time.time() - down[0] < DOWN_SECONDS:  # it just failed to start: do not wait again
+        raise ServerDown(down[1])
+
+
+def _wait_up(ep, label: str, host: tuple[str, str], ready_timeout: float | None = None) -> None:
+    """Wait for a scaled-to-zero server we host to answer (it starts on the first request), or raise."""
+    _check_down(ep)
+    try:
+        _host(host[0]).wait_ready(ep, **({"timeout": ready_timeout} if ready_timeout else {}))
+    except RuntimeError as exc:
+        why = f"{label}'s server did not start: {exc}"
+        if ready_timeout and "did not come up" in str(exc):
+            # a short look (eval try) ran out of time while the server was still starting: that is not a
+            # dead server, and marking it down would fail the next eval at once
+            raise CompletionError(f"{label}'s server is still starting (a cold start; this look waited "
+                                  f"{int(ready_timeout)}s): {exc}") from None
+        _down[ep.base_url] = (time.time(), why)
+        raise ServerDown(why) from None
+    _down.pop(ep.base_url, None)
 
 
 ROLLOUT_SECONDS = 240
@@ -305,7 +428,7 @@ def _claude_code(model: str, messages, timeout, t0) -> Completion:
         p = subprocess.run(argv, input=prompt, capture_output=True, text=True, timeout=timeout,
                            cwd=os.path.expanduser("~"))
     except subprocess.TimeoutExpired:
-        raise CompletionError(f"claude did not answer within {timeout:.0f}s") from None
+        raise Timeout(f"claude did not answer within {timeout:.0f}s") from None
     out: dict[str, Any] = {}
     billing = "api"
     for line in p.stdout.splitlines():

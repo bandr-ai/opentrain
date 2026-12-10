@@ -14,7 +14,9 @@ A person's own model is only worth having if it is better at what *they* care ab
   =========  ==============================================================  ======================
 
 - **Aimed where they point it**: ``focus`` says what they care about in their words and which repos (and
-  folders) count; ``rules`` say how they want work done (their CLAUDE.md, the pushback they keep giving).
+  folders) count; ``rules`` say how they want work done (their CLAUDE.md, the pushback they keep giving);
+  ``balance: equal`` weighs each repo the same (no repo seals more than its share of tasks, and scores carry
+  the mean of the per-repo pass rates beside the pooled one).
 
 - **Sealed once, the same way for every track**: each repo has one cutoff date. Work in that repo from the
   cutoff on is test in every track (a sealed task, a sealed ``files`` row) and is never trained on in any
@@ -131,16 +133,26 @@ def sealed_sessions(state: Path) -> set[str]:
 # ---------------------------------------------------------------------------------------------- the spec
 
 
+BALANCES = ("pooled", "equal")
+
+
 def spec(state: Path) -> dict[str, Any]:
     return _load(state, "spec.json", {"about": "", "repos": [], "folders": [], "rules": []})
 
 
 def set_focus(state: Path, *, about: str | None = None, repos: list[str] | None = None,
-              folders: list[str] | None = None, rules: list[str] | None = None) -> dict[str, Any]:
+              folders: list[str] | None = None, rules: list[str] | None = None,
+              balance: str | None = None) -> dict[str, Any]:
     """What the person cares about. ``repos``: the repos that count (paths; empty = all their repos).
     ``folders``: repo-relative folders that count (``web/``, ``api/billing``). ``rules``: how they want work
-    done, in their words; they judge their own items and are shown beside every score."""
+    done, in their words; they judge their own items and are shown beside every score. ``balance``:
+    "equal" weighs every repo the same in the sealed tasks and their score; "pooled" (the default) counts
+    every task once, so a repo with more tasks weighs more."""
+    if balance is not None and balance not in BALANCES:
+        raise ValueError(f"balance is one of {', '.join(BALANCES)}")
     s = spec(state)
+    if balance is not None:
+        s["balance"] = balance
     if about is not None:
         s["about"] = about.strip()
     if repos is not None:
@@ -266,16 +278,15 @@ def report(state: Path) -> dict[str, Any]:
     from collections import Counter
 
     from opentrain.data.datasets import DatasetError, Datasets
-    from opentrain.data.tasks import HeldoutStore, Store, is_judged_task
+    from opentrain.data.tasks import HeldoutStore, Store, is_judged_task, store_mix, task_source
     from opentrain.evals.datasets import latest, list_evals
 
     tracks: dict[str, dict[str, Any]] = {}
     held = [t for t in HeldoutStore(state) if not is_judged_task(t) and not t.start_patch]
-    by_repo = Counter(Path(t.repo).name for t in held)
-    tracks["tasks"] = {"sealed": len(held), "training": len(Store(state).ids()), "repos": dict(by_repo.most_common()),
-                       "by_source": dict(Counter("commit" if (t.source_session or "").startswith("commit-")
-                                                 else "session" for t in held)),
-                       "scored_with": "eval_request"}
+    s = spec(state)
+    tracks["tasks"] = {"sealed": len(held), "training": len(Store(state).ids()), "repos": store_mix(state)["by_repo"],
+                       "by_source": dict(Counter(task_source(t) for t in held)),
+                       "balance": s.get("balance") or "pooled", "scored_with": "eval_request"}
     ds = Datasets(state)
     for track, name in DATASETS.items():
         try:
@@ -291,7 +302,6 @@ def report(state: Path) -> dict[str, Any]:
                          "dataset": name, "scores": scores, "scored_with": f"dataset_eval {name}"}
     for t in tracks.values():
         t["ci95_points"], t["trust"] = _half(t["sealed"]), _trust(t["sealed"])
-    s = spec(state)
     ready = [k for k, t in tracks.items() if t["trust"] == "ready"]
     total = sum(t["sealed"] for t in tracks.values())
     if not total:
@@ -303,6 +313,35 @@ def report(state: Path) -> dict[str, Any]:
                       else f"No track has {READY} sealed items yet: a difference on it may be luck."))
     if not (s.get("about") or s.get("repos") or s.get("rules")):
         verdict += " Focus not set: it measures all their work equally (personal_eval with step focus)."
-    return {"focus": {k: s.get(k) for k in ("about", "repos", "folders")}, "rules": len(s.get("rules") or []),
+    sealed_repos = {k: v["sealed"] for k, v in tracks["tasks"]["repos"].items() if v["sealed"]}
+    if (len(sealed_repos) > 1 and s.get("balance") != "equal"
+            and max(sealed_repos.values()) > len(held) / 2):
+        top = max(sealed_repos, key=sealed_repos.__getitem__)
+        verdict += (f" {sealed_repos[top]} of {len(held)} sealed tasks are from {top}: a pooled score mostly "
+                    "measures that repo. If every repo should count the same, personal_eval step focus with "
+                    "balance equal.")
+    return {"focus": {k: s.get(k) for k in ("about", "repos", "folders", "balance")},
+            "rules": len(s.get("rules") or []),
             "tracks": tracks, "sealed_total": total, "ready_tracks": ready, "verdict": verdict,
             "cutoffs": {v.get("name", k): v["since"][:10] for k, v in _seal(state).items()}}
+
+
+def repo_scores(state: Path, scores: list[Any]) -> dict[str, Any]:
+    """Pass rate on the sealed tasks of each repo; with balance equal, also their mean, each repo counted
+    once (the macro pass rate), shown beside the pooled pass rate. Repo names and rates only."""
+    from opentrain.data.tasks import HeldoutStore, repo_identity, repo_names
+
+    held = list(HeldoutStore(state))
+    repo = {t.task_id: repo_identity(t.repo) for t in held}  # by identity: two repos named "sdk" stay apart
+    names = repo_names(t.repo for t in held)
+    tally: dict[str, list[int]] = {}
+    for sc in scores:
+        if sc.graded and sc.task_id in repo:
+            n = tally.setdefault(repo[sc.task_id], [0, 0])
+            n[0] += bool(sc.passed)
+            n[1] += 1
+    rates = dict(sorted((names[r], round(p / n, 4)) for r, (p, n) in tally.items()))
+    out: dict[str, Any] = {"pass_rate_by_repo": rates}
+    if spec(state).get("balance") == "equal" and rates:
+        out["macro_pass_rate"] = round(sum(rates.values()) / len(rates), 4)
+    return out

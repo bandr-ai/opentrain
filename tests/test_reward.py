@@ -48,6 +48,7 @@ def test_the_reward_runs_in_the_training_loop():
 
 def test_rl_on_a_dataset_ships_the_reward(live):
     c = live.client(live.proj)
+    c.post("/api/outside/call", {"name": "trainer_set", "input": {"base_model": "Qwen/Qwen3-8B"}})  # each chat picks its model
     (live.proj / "reward.py").write_text(REWARD)
     content = "".join(json.dumps({"question": f"what is {i}*2?", "answer": str(2 * i)}) + "\n" for i in range(40))
     c.post("/api/dataset/env/upload", {"filename": "env.jsonl", "content": content})
