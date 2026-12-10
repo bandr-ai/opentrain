@@ -123,7 +123,7 @@ def endpoint_for(version: Version, gpu: list[str] | None = None) -> Endpoint:
 
         if ck.startswith("hf://"):  # a whole model registered from outside: served as a base model
             try:
-                return modal_backend.endpoint(ck.removeprefix("hf://"))
+                return modal_backend.endpoint(ck.removeprefix("hf://"), gpu=gpu)
             except modal_backend.ModalError as exc:
                 raise ServingError(str(exc)) from None
 

@@ -116,7 +116,7 @@ def _hosted_endpoint(target: str, state: Path | None) -> tuple[Any, str, tuple[s
         if state is None:
             return None
         from opentrain.evals.registry import Registry, RegistryError
-        from opentrain.serve.serving import ServingError, endpoint_for
+        from opentrain.serve.serving import ServingError, endpoint_for, project_gpu
 
         try:
             v = Registry(state).get(m.group(1))
@@ -131,14 +131,17 @@ def _hosted_endpoint(target: str, state: Path | None) -> tuple[Any, str, tuple[s
         if host is None or v.checkpoint.startswith("fireworks-sampler://"):
             return None
         try:
-            return endpoint_for(v), v.version, (host, v.base_model)
+            # the GPU the rows will ask for (``_version``), so the wait never deploys a server they then move
+            return endpoint_for(v, project_gpu(state, v.base_model)), v.version, (host, v.base_model)
         except ServingError as exc:
             raise CompletionError(str(exc)) from None
     host, _, base = (target or "").partition("/")
     if host not in HOSTS or not base:
         return None
     try:
-        return _host(host).endpoint(base), target, (host, base)
+        from opentrain.serve.serving import project_gpu
+
+        return _host(host).endpoint(base, gpu=project_gpu(state, base)), target, (host, base)
     except RuntimeError as exc:
         raise CompletionError(str(exc)) from None
 
