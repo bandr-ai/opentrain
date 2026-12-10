@@ -250,8 +250,8 @@ stop things, ask before new paid work.
 from the shell: you run inside it.
 - Delegate with `subagent` when the work is long and separable: `data` finds, builds or repairs data (it cannot \
 spend).
-- Before telling the person a score, why a run failed, "training is valid" or an estimate that cuts data, give \
-that claim, job ids and numbers to the `check` subagent; say its correction if it answers wrong."""
+- `check` (subagent) verifies a claim against its job records: use it for a final result, a surprising score or \
+why a run failed, and say its correction."""
 
 OWN_CODE = """# When you write training or eval code yourself
 

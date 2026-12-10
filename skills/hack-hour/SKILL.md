@@ -79,8 +79,8 @@ regressed ones. Then `opentrain model connect pi` so they can use it now. If it 
 `eval doctor`, name the one change most likely to help, and stop. The hour is up.
 
 ## Check before you say it
-Before each result line (base score, your score, the compare) and before any diagnosis of a failed or stopped
-run, `subagent` `check` with that claim and its job ids. Say what it returns: its corrected line when it says
+Before the hour's final result (the compare of base and your model) and before any diagnosis of a failed or
+stopped run, `subagent` `check` with that claim and its job ids; a routine progress number needs no check. Say what it returns: its corrected line when it says
 wrong, "can't tell yet" and why when it can't tell. Never stop a scoring run while its controls run: the
 reference answer and doing-nothing checks show as passes and fails before any model attempt.
 
