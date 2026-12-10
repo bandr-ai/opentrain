@@ -32,12 +32,22 @@ def _server(ctx: ToolContext, role: str = "trainer"):
         except KeyError:
             root = s  # parent session was deleted; continue under this chat
     run_id = (root.get("metadata") or {}).get("run_id")
-    tf = trainfile.for_project(ctx.project.directory)
+    tf = trainfile.for_chat(ctx.project, ctx.session_id)
     ctx.project.state.mkdir(parents=True, exist_ok=True)
     srv = Server(ctx.project.state, role, run_id, tf)
     if not run_id:
         ctx.project.store.update("session", root["id"], {"metadata": {"run_id": srv.run.run_id}})
     return srv
+
+
+def need_model(ctx: ToolContext) -> Any:
+    """This chat's Trainfile, refusing (to the agent) when the chat has not picked what it post-trains."""
+    from opentrain.kernel import trainfile
+
+    tf = trainfile.for_chat(ctx.project, getattr(ctx, "session_id", None))
+    if not tf.chosen:
+        raise ToolError(trainfile.NOT_CHOSEN)
+    return tf
 
 
 def tf_run_id(ctx: ToolContext) -> str | None:
@@ -196,7 +206,7 @@ def project_status(project: Any, session_id: str | None = None) -> dict[str, Any
 
     state, d = project.state, project.directory
     tf_path = trainfile.find(d)
-    tf = trainfile.for_project(d)
+    tf = trainfile.for_chat(project, session_id)
     reg = Registry(state)
     cur = reg.current()
     ledger, run_id = Ledger(state, tf.budget), chat_run_id(project, session_id)
@@ -207,8 +217,10 @@ def project_status(project: Any, session_id: str | None = None) -> dict[str, Any
     return {
         "trainfile": str(tf_path) if tf_path else "none (defaults apply; the init tool writes one)",
         "policy": {"budget": tf.budget.describe(), "promote": tf.promote, "trainer": tf.trainer,
-                   "base_model": tf.base_model, "runtime": tf.runtime, "heldout": tf.heldout_fraction,
-                   "eval_cap": tf.eval_cap, "provider": tf.provider},
+                   "base_model": tf.base_model if tf.chosen else None, "runtime": tf.runtime, "heldout": tf.heldout_fraction,
+                   "eval_cap": tf.eval_cap, "provider": tf.provider,
+                   "allowed_models": list(tf.allowed_models) or "any"},
+        **({} if tf.chosen else {"model": "not chosen yet: " + trainfile.NOT_CHOSEN}),
         "budget": {"committed_usd": round(ledger.committed(run_id), 4),
                    "reserved_usd": round(ledger.reserved(run_id), 4), "remaining_usd": round(left(ledger, run_id), 4)},
         "datasets": [summarize(state, n) for n in Datasets(state).names()],
@@ -299,24 +311,54 @@ def goal_set(ctx: ToolContext, goal: str) -> ToolResult:
     return ToolResult(f"This chat's goal: {goal}", title="goal")
 
 
+PROBLEMS = ("tool", "contract", "credential", "result", "environment")
+
+
+def problem_report(ctx: ToolContext, kind: str, seen: str, tool: str | None = None,
+                   job_id: str | None = None) -> ToolResult:
+    """A problem with OpenTrain or its environment, recorded for the people who fix it (``opentrain report``
+    lists them), so the agent says what broke instead of reading or patching OpenTrain's code."""
+    seen = " ".join(seen.split())
+    if kind not in PROBLEMS:
+        raise ToolError(f"kind is one of {', '.join(PROBLEMS)}")
+    if not seen:
+        raise ToolError("say what you saw: the call, what came back, what you expected")
+    rec = ctx.project.store.create("problem", {"session_id": ctx.session_id, "kind": kind, "seen": seen[:2000],
+                                               "tool": tool, "job_id": job_id, "time": {"created": time.time()}})
+    return ToolResult(f"Recorded {rec['id']} for the people who maintain OpenTrain. Carry on with what you can: "
+                      "work around it with the verbs you have, or tell the person the one thing only they can do.",
+                      title=f"report: {kind}")
+
+
 def trainer_set(ctx: ToolContext, trainer: str | None = None, base_model: str | None = None) -> ToolResult:
-    """Only the trainer and base model lines: where to train and what to train. Budget and gate stay."""
+    """This chat's trainer and base model. The project's Trainfile (its default for new chats, its allowed models,
+    budget and gate) is the person's and does not change."""
     from opentrain.kernel import trainfile
     from opentrain.recipes.backends import BACKENDS, get_backend
 
     if not trainer and not base_model:
         raise ToolError("give trainer, base_model or both")
+    tf = trainfile.for_chat(ctx.project, ctx.session_id)
+    pick = dict(trainfile.chat_choice(ctx.project, ctx.session_id))
     said = []
     if trainer:
         if trainer not in BACKENDS or trainer == "fake":
             raise ToolError(f"no trainer {trainer!r}; known: {', '.join(b for b in BACKENDS if b != 'fake')}")
-        trainfile.set_value(ctx.project.directory, "trainer", trainer)
+        pick["trainer"] = trainer
         ok, why = get_backend(trainer, ctx.project.state).available()
         said.append(f"trainer {trainer}" + ("" if ok else f" (not ready here: {why})"))
     if base_model:
-        trainfile.set_value(ctx.project.directory, "base model", " ".join(base_model.split()))
+        base_model = " ".join(base_model.split())
+        if not tf.allows(base_model):
+            raise ToolError(f"{base_model!r} is not an allowed model in this project; allowed: "
+                            f"{', '.join(tf.allowed_models)}. Only the person can widen the list, in Settings.")
+        pick["base_model"] = base_model
         said.append(f"base model {base_model}")
-    return ToolResult("Set " + " and ".join(said) + ". dataset_recipe shows the new cost.", title="trainer")
+    s = ctx.project.session(ctx.session_id)
+    root = s.get("parent_id") or s["id"]
+    ctx.project.store.update("session", root, {"metadata": {"model": pick}})
+    return ToolResult("This chat now uses " + " and ".join(said) + " (the project default is unchanged). "
+                      "dataset_recipe shows the new cost.", title="trainer")
 
 
 def backends(ctx: ToolContext) -> Any:
@@ -328,7 +370,7 @@ def backends(ctx: ToolContext) -> Any:
     from opentrain.recipes.models import get as model
 
     try:  # read the Trainfile directly: listing trainers must not open a run
-        base = trainfile.for_project(ctx.project.directory).base_model
+        base = trainfile.for_chat(ctx.project, ctx.session_id).base_model
     except Exception:  # noqa: BLE001 - no Trainfile yet: list the trainers without the model column
         base = None
     m = model(base) if base else None
@@ -569,6 +611,7 @@ def _where(where: str, teacher: str) -> str:
 
 def sample_run(ctx: ToolContext, task_ids: list[str] | None = None, n: int = 4, teacher: str = "base",
                where: str = "auto") -> ToolResult:
+    need_model(ctx)
     srv = _server(ctx)
     if not (1 <= int(n) <= 16):
         raise ToolError("n must be between 1 and 16")
@@ -684,6 +727,7 @@ def recipe_set(ctx: ToolContext, data: dict[str, Any] | None = None, training: d
 def train_estimate(ctx: ToolContext, epochs: int | None = None, lora_rank: int | None = None,
                    method: str | None = None, extra: dict[str, Any] | None = None,
                    max_tokens: int | None = None) -> Any:
+    need_model(ctx)
     from opentrain.kernel.budget import budget_left
     from opentrain.kernel.plugs import TrainSpec
     from opentrain.recipes.backends import get_backend
@@ -845,8 +889,9 @@ def job_stop(ctx: ToolContext, job_id: str) -> Any:
 
 
 def evaluate_in_process(state: Path, version: str, run_id: str | None, job: JobContext | None = None,
-                        where: str = "local") -> Any:
-    """Run the evaluator as its own process; only scores come back."""
+                        where: str = "local", tf: Any = None) -> Any:
+    """Run the evaluator as its own process; only scores come back. ``tf``: the chat's Trainfile, whose trainer
+    and base model the evaluator uses (else the project's)."""
     import json
     import subprocess
     import sys
@@ -854,6 +899,8 @@ def evaluate_in_process(state: Path, version: str, run_id: str | None, job: JobC
     argv = [sys.executable, "-m", "opentrain.evals.process", "--state", str(state), "--version", version]
     if run_id:
         argv += ["--run", run_id]
+    if tf is not None:
+        argv += ["--trainer", tf.trainer, "--base-model", tf.base_model]
     import os
     import threading
 
@@ -936,6 +983,7 @@ def run_doctor(ctx: ToolContext, version: str | None = None) -> Any:
 
 
 def eval_request(ctx: ToolContext, version: str, where: str = "auto") -> ToolResult:
+    need_model(ctx)
     srv = _server(ctx)
     state, run_id = ctx.project.state, srv.run.run_id
     where = _where(where, "base")
@@ -945,7 +993,7 @@ def eval_request(ctx: ToolContext, version: str, where: str = "auto") -> ToolRes
         job.progress(None, f"scoring {version} on held-out tasks (evaluator process, {where})")
         stop = _metered(job, srv.tf, True)
         try:
-            return evaluate_in_process(state, version, run_id, job, where=where)
+            return evaluate_in_process(state, version, run_id, job, where=where, tf=srv.tf)
         finally:
             stop()
 
@@ -1025,8 +1073,17 @@ def tools() -> list[Tool]:
         T("goal_set", "Record this chat's goal: what the model should get better at, in the user's words. Each chat "
           "has its own goal; the Trainfile (budget, trainer, limits) is shared by the project and has none.",
           S({"goal": {"type": "string"}}, ["goal"]), goal_set, title=lambda a: a["goal"][:60]),
-        T("trainer_set", "Set where to train (trainer: modal, runpod, fireworks, tinker, river, local) and the base model "
-          "(a Hugging Face id, e.g. Qwen/Qwen3.5-4B). Changes only those Trainfile lines; budget and gate stay.",
+        T("problem_report", "Report a problem with OpenTrain or its environment, then carry on: a tool that "
+          "fails without saying why, a description that does not say what a call needs, a credential that does "
+          "not work, a job or eval result that looks wrong.",
+          S({"kind": {"type": "string", "enum": list(PROBLEMS)},
+             "seen": {"type": "string", "description": "what you called, what came back, what you expected"},
+             "tool": {"type": "string", "description": "the verb and action involved, e.g. eval dataset"},
+             "job_id": {"type": "string"}}, ["kind", "seen"]),
+          problem_report, title=lambda a: a.get("kind", "")),
+        T("trainer_set", "Set where this chat trains (trainer: modal, runpod, fireworks, tinker, river, local) and its base "
+          "model (a Hugging Face id, e.g. Qwen/Qwen3.5-4B), within the project's allowed models. Only this chat "
+          "changes: the Trainfile's default, budget and gate stay.",
           S({"trainer": {"type": "string"}, "base_model": {"type": "string"}}), trainer_set,
           title=lambda a: " ".join(x for x in (a.get("trainer"), a.get("base_model")) if x)),
         T("backends", "Trainer backends: whether each can run here, which methods its loop runs and which recipe "

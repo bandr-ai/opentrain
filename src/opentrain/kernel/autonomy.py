@@ -9,7 +9,9 @@ In it:
 - a question takes the agent's recommended answer at once;
 - when the agent stops with approved steps left, or ends its reply by asking the person something, it is told
   to make the call and carry on: once, and again only while it keeps asking (``Runner.AUTO_NUDGES`` times a
-  turn at most). An answer in words to the reminder is a decision and ends the turn.
+  chat at most, not per turn). An answer in words to the reminder is a
+  decision and ends the turn. Finished work is left alone: once a version shipped through the gate, or the
+  approved plan has no steps left, the run ends there, and a closing offer ("Anything else?") is not a question.
 
 What it never changes: the Trainfile budget is enforced by the ledger, so no step spends past it, and every
 decision taken this way is recorded with ``by: autonomous`` so the person can see what was decided for them.
