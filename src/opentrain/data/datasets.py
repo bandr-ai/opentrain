@@ -1010,14 +1010,15 @@ class Datasets:
         (self.sealed / f"{name}.seal.json").unlink(missing_ok=True)
 
     def training_file(self, name: str, out: Path, recipe: Any = None, *, grade: Any = None,
-                      exclude: Iterable[str] = ()) -> dict[str, Any]:
+                      exclude: Iterable[str] = (), directory: Path | None = None) -> dict[str, Any]:
         """Write the training set through a data recipe (``recipes.data.recipe``, ``kind="dataset"``; default:
         the ``clean`` preset) and return its manifest: what the recipe was, its hash, what each step dropped and
         why (with a few training ids, never held-out ones), and rows per dataset. The recipe's ``mix`` names
         other datasets to draw from. Rows with no answer, and rows whose prompt is a held-out row's, never go
         in. ``grade(row, answer, reference) -> bool | None`` is the grader the grading steps use (and the rejection
         step, to grade a sample again when its verdict is stale). ``exclude``: row ids of ``name`` kept out (a
-        ladder's dev slice)."""
+        ladder's dev slice). ``directory`` is the project, where a python or command grader's code lives: a saved
+        verdict is trusted only while that code is unchanged."""
         from opentrain.recipes.data.recipe import DataRecipe, apply
 
         recipe = recipe if isinstance(recipe, DataRecipe) else DataRecipe.parse(recipe, "dataset")
@@ -1041,8 +1042,10 @@ class Datasets:
 
         def samples(eval_ids: list[str]) -> dict[tuple[str, str], list[dict[str, Any]]]:
             """Each sampled answer, its verdict and whether that verdict is current: graded with the dataset's
-            grader as it is now, against the reference the row has now."""
-            from opentrain.evals.datasets import _same_grader, answers, get
+            grader as it is now (its spec and its code), against the reference the row has now. An eval saved
+            with no grader fingerprint (older versions) is stale."""
+            from opentrain.evals.datasets import answers, get
+            from opentrain.evals.graders import fingerprint
 
             out: dict[tuple[str, str], list[dict[str, Any]]] = {}
             for eid in eval_ids:
@@ -1050,7 +1053,9 @@ class Datasets:
                 if rec["split"] != "train":
                     raise DatasetError(f"{eid} is a held-out eval; rejection sampling uses training-row evals "
                                        "(dataset_eval split=train)")
-                same = _same_grader(rec.get("grader"), self.meta(rec["dataset"]).get("grader") or {"type": "judge"})
+                was = rec.get("grader_fingerprint")
+                same = was is not None and was == fingerprint(
+                    self.meta(rec["dataset"]).get("grader") or {"type": "judge"}, directory)
                 now = {r["id"]: reference_hash(r) for r in self.rows(rec["dataset"])}
                 seen = {r["id"]: r for r in rec["rows"]}
                 for a in answers(self.state, eid):

@@ -371,6 +371,8 @@ def run(state: Path, directory: Path, dataset: str, target: str, *, split: str =
                             "thinking": bool(inference.get("thinking"))},
               "answered": "one batch on Modal" if plan else f"{workers} requests at a time",
               "summary": summary, **({"heldout_sha": held_sha} if held_sha else {}),
+              # the grader's code as well as its spec: a reward file edited in place makes these verdicts stale
+              **({"grader_fingerprint": fingerprint(spec, directory)} if split == "train" else {}),
               "rows": [{k: r.get(k) for k in ("id", "score", "passed", "seconds", "tokens", "error")}
                        | ({"ref": r["ref"]} if "ref" in r else {})
                        | ({"reason": r.get("reason")} if split != "heldout" else {}) for r in results]}
