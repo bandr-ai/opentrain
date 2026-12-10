@@ -83,7 +83,7 @@ VERBS: dict[str, tuple[str, dict[str, str]]] = {
               "compare": "eval_comparison", "try": "model_try", "personal": "personal_eval",
               "doctor": "run_doctor"}),
     "ship": ("Ship through the gate, which decides: `propose` a scored coding version, `promote` one trained on "
-             "a dataset; `versions`, `use` (what serving answers with), `export` (open formats), `history` "
+             "a dataset; `versions`, `use` (what serving answers with), `export` (open formats; with version, its adapter), `history` "
              "(past runs, spend, gate decisions)",
              {"propose": "version_propose", "promote": "dataset_promote", "versions": "versions",
               "use": "version_use", "export": "export", "history": "record_query"}),

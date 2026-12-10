@@ -155,6 +155,8 @@ if MODE == "train":
                         "/root/algorithm.py")
         .add_local_file(os.path.join(os.path.dirname(os.path.abspath(__file__)), "checkpoints.py"),
                         "/root/checkpoints.py")
+        .add_local_file(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "data",
+                                     "windows.py"), "/root/windows.py")
     )
 
     @app.function(image=train_image, gpu=gpus("OT_TRAIN_GPU", "L40S"), timeout=TRAIN_TIMEOUT_S, cpu=CPU,
@@ -239,10 +241,11 @@ if MODE == "train":
                     from transformers import AutoTokenizer
 
                     sys.path.insert(0, "/root")
-                    from gpu_train import trace_tokens
+                    from gpu_train import windowed
 
                     tok = AutoTokenizer.from_pretrained(spec["base_model"])
-                    data = Dataset.from_list([ex for r in rows for ex in trace_tokens(tok, r, spec["max_tokens"])])
+                    data = Dataset.from_list(windowed(tok, rows, spec["max_tokens"],
+                                                      lambda note: events.put({"event": "log", "note": note})))
                 trainer = SFTTrainer(model=spec["base_model"], args=config, train_dataset=data, peft_config=lora,
                                      callbacks=[Report(), saves])
                 resume = checkpoints.latest(_saves_of(extra["resume_from"])) if extra.get("resume_from") else None
@@ -279,6 +282,7 @@ if MODE == "train":
         .add_local_file(os.path.join(HERE, "gpu_train.py"), "/root/gpu_train.py")
         .add_local_file(os.path.join(HERE, "algorithm.py"), "/root/algorithm.py")
         .add_local_file(os.path.join(HERE, "checkpoints.py"), "/root/checkpoints.py")
+        .add_local_file(os.path.join(os.path.dirname(HERE), "data", "windows.py"), "/root/windows.py")
         .add_local_file(os.path.join(os.path.dirname(os.path.dirname(HERE)), "evals", "graders.py"), "/root/graders.py")
     )
 

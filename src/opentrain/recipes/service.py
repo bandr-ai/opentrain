@@ -320,15 +320,19 @@ class RunService:
     def t_train_launch(self, epochs: int | None = None, lora_rank: int | None = None,
                        learning_rate: float | None = None, method: str | None = None,
                        extra: dict[str, Any] | None = None, batch_size: int | None = None,
-                       smoke: bool = False, max_tokens: int | None = None) -> Any:
+                       smoke: bool = False, max_tokens: int | None = None,
+                       measured: dict[str, Any] | None = None) -> Any:
+        """``measured``: what a passed smoke run of these settings measured (its ``seconds_per_step`` and ``gpu``);
+        a trainer that can (``quote``) prices the run from it instead of its throughput estimate."""
         from opentrain.data.tasks import store_lock
 
         with store_lock(self.state):
-            return self._train_launch(epochs, lora_rank, learning_rate, method, extra, batch_size, smoke, max_tokens)
+            return self._train_launch(epochs, lora_rank, learning_rate, method, extra, batch_size, smoke, max_tokens,
+                                      measured)
 
     def _train_launch(self, epochs: int | None, lora_rank: int | None, learning_rate: float | None,
                       method: str | None, extra: dict[str, Any] | None, batch_size: int | None,
-                      smoke: bool, max_tokens: int | None) -> Any:
+                      smoke: bool, max_tokens: int | None, measured: dict[str, Any] | None = None) -> Any:
         from opentrain.kernel.runspace import training_set
         from opentrain.recipes.backends import get_backend
 
@@ -369,8 +373,13 @@ class RunService:
         too_long = fits(self.tf.trainer, spec)
         if too_long:
             raise ToolError(too_long)
+        note = None
         try:
-            est = backend.estimate(spec)
+            if hasattr(backend, "quote"):
+                q = backend.quote(spec, measured)
+                est, note = q["usd"], q["note"]
+            else:
+                est = backend.estimate(spec)
         except (ValueError, RuntimeError) as exc:
             raise ToolError(str(exc)) from None
         try:
@@ -387,7 +396,8 @@ class RunService:
         self.run.add("job", job_id=job_id, backend=self.tf.trainer, framework=framework_of(spec, self.tf.trainer),
                      state="launched", estimate_usd=est,
                      reservation=rid, spec={k: str(v) for k, v in asdict(spec).items()}, data_snapshot=snapshot)
-        return {"job_id": job_id, "estimate_usd": est, **({"smoke": True} if smoke else {}),
+        return {"job_id": job_id, "estimate_usd": est, **({"estimate": note} if note else {}),
+                **({"smoke": True} if smoke else {}),
                 **({"resumes": resumed} if resumed else {})}
 
     def _resume_from(self, spec: TrainSpec, snapshot: Any) -> str | None:
@@ -613,7 +623,7 @@ class RunService:
 
     def _ledger(self, v, baseline: str, cand: list, base: list) -> None:
         """One recipe-ledger row for a coding version gated against its baseline (graded tasks both had)."""
-        from opentrain.recipes.ledger import paired, record
+        from opentrain.recipes.ledger import paired, record, trained_with
 
         try:
             p = paired({s.task_id: float(s.passed) for s in cand if s.graded},
@@ -621,7 +631,7 @@ class RunService:
             spend = [e["data"] for e in self.run.events() if e["kind"] == "spend"]
             record(self.state, {"version": v.version, "goal": self.tf.goal or "coding", "task_kind": "coding",
                                 "method": "prompt:" + str((v.serving or {}).get("how")) if v.is_prompt else "train",
-                                "base_model": v.base_model, "baseline": baseline, **p,
+                                "base_model": v.base_model, **trained_with(self.state, v), "baseline": baseline, **p,
                                 "cost_usd": (v.serving or {}).get("cost_usd", round(sum(float(s.get("usd") or 0)
                                                                                         for s in spend), 4)),
                                 "minutes": (v.serving or {}).get("minutes")})
