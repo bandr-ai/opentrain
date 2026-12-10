@@ -63,7 +63,7 @@ def _provider(reflect: str):
     return fake
 
 
-def _trained(state, version, messages, max_tokens, timeout, t0, thinking):
+def _trained(state, version, messages, max_tokens, timeout, t0, thinking, probe=True):
     """A version the fake trainer made: it learned the task."""
     n = re.search(r"\d+", messages[-1]["content"])
     return Completion(text=f"yes-{n.group(0)}", seconds=0.0, cost=0.0)
