@@ -177,19 +177,39 @@ def stall_seconds(max_tokens: int) -> float:
     return max(STALL_SECONDS, max_tokens / 10)
 
 
+def admit(state: Path, directory: Path, dataset: str, split: str = "heldout") -> dict[str, Any]:
+    """What an eval of ``dataset`` runs with, fixed when it is started: the inference settings, the grader (and
+    its fingerprint), the system prompt and the held-out rows' hash."""
+    ds = Datasets(state)
+    meta = ds.meta(dataset)
+    spec = meta.get("grader") or {"type": "judge"}
+    # How every model answers this dataset, recorded with each eval: the base and a trained version get
+    # the same settings, so a change in score or tokens is the model's, not the settings'.
+    return {"inference": settings(meta.get("inference")), "grader": spec, "grader_fp": fingerprint(spec, directory),
+            "system": meta.get("system"), "heldout_sha": ds.heldout_hash(dataset) if split == "heldout" else None}
+
+
 def run(state: Path, directory: Path, dataset: str, target: str, *, split: str = "heldout", limit: int | None = None,
         judge_model: str | None = None, budget: Meter | None = None,
         progress: Callable[[int, int], None] | None = None, cancelled: Callable[[], bool] | None = None,
-        ids: list[str] | None = None, batched: bool | None = None) -> dict[str, Any]:
+        ids: list[str] | None = None, batched: bool | None = None,
+        admitted: dict[str, Any] | None = None) -> dict[str, Any]:
     """Answer and grade ``target`` on the dataset's rows and save the eval. An open model on Modal answers every
     row in one batch (``batched``: None picks that when it can, False sends rows to its server one request
     each); any other model gets ``concurrency`` requests at once. Either way the answers are graded here, and
     the eval stops early (nothing saved) when it is cancelled, its server is down or stops answering, or it runs
-    past its deadline."""
+    past its deadline. It runs with ``admitted`` (``admit`` when it was started): a job that waited runs with what
+    was admitted, and fails if the grader, system prompt or held-out rows changed while it waited."""
     from opentrain.data.datasets import reference_hash
 
     ds = Datasets(state)
-    meta = ds.meta(dataset)
+    now = admit(state, directory, dataset, split)
+    changed = [what for key, what in (("grader_fp", "grader"), ("system", "system prompt"),
+                                      ("heldout_sha", "held-out rows")) if admitted and admitted[key] != now[key]]
+    if changed:
+        raise DatasetError(f"{dataset} changed after this eval was admitted (its {', '.join(changed)}); start it "
+                           "again so it runs on the dataset as it is now")
+    conf = admitted or now
     rows = ds.heldout_rows(dataset) if split == "heldout" else ds.rows(dataset)
     if ids:
         want = set(ids)
@@ -201,18 +221,13 @@ def run(state: Path, directory: Path, dataset: str, target: str, *, split: str =
         rows = rows[: int(limit)]  # held-out: the same first rows for every model, so they compare
     if not rows:
         raise DatasetError(f"{dataset} has no {split} rows to evaluate")
-    spec = meta.get("grader") or {"type": "judge"}
+    spec, held_sha, inference = conf["grader"], conf["heldout_sha"], conf["inference"]
     plan = batch_target(target, state) if batched is not False else None
     if batched and plan is None:
         raise DatasetError(f"{target} cannot be answered in one batch: that is for open models on Modal (modal/<id>, "
                            "a version trained there or registered with `ship register`); leave batched unset")
-    held_sha = None
     if split == "heldout":
         _seal(state, directory, dataset, spec)
-        held_sha = ds.heldout_hash(dataset)
-    # How every model answers this dataset, recorded with each eval: the base and a trained version get
-    # the same settings, so a change in score or tokens is the model's, not the settings'.
-    inference = dict(meta.get("inference") or {})
     max_tokens = int(inference.get("max_tokens") or 2048)
     eid = "eval_" + time.strftime("%Y%m%d%H%M%S") + "_" + uuid.uuid4().hex[:6]
     lock = threading.Lock()
@@ -267,7 +282,7 @@ def run(state: Path, directory: Path, dataset: str, target: str, *, split: str =
         return out
 
     def ask(row: dict[str, Any]) -> Completion:
-        return complete(target, prompt_of(with_system(row, meta.get("system"))), state=state, max_tokens=max_tokens,
+        return complete(target, prompt_of(with_system(row, conf["system"])), state=state, max_tokens=max_tokens,
                         thinking=inference.get("thinking"), probe=False)
 
     def why_stop(deadline: float, stall: float | None) -> str | None:
@@ -300,7 +315,7 @@ def run(state: Path, directory: Path, dataset: str, target: str, *, split: str =
     why: str | None = None
     try:
         if plan:
-            convs = [prompt_of(with_system(r, meta.get("system"))) for r in rows]
+            convs = [prompt_of(with_system(r, conf["system"])) for r in rows]
             for p in plan["prompts"]:
                 convs = [with_prompt(p, c) for c in convs]
             deadline = t0 + deadline_seconds(len(rows), BATCH_ROWS, max_tokens)

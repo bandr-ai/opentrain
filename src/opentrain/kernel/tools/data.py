@@ -392,7 +392,7 @@ def _heldout_slot_free(ctx: ToolContext, name: str, model: str, now: dict[str, A
 
 def dataset_eval(ctx: ToolContext, name: str, model: str, limit: int | None = None,
                  split: str = "heldout", ids: list[str] | None = None, batched: bool | None = None) -> ToolResult:
-    from opentrain.evals.datasets import run, settings
+    from opentrain.evals.datasets import admit, run
 
     if split not in ("heldout", "train"):
         raise ToolError("split is heldout or train")
@@ -409,12 +409,13 @@ def dataset_eval(ctx: ToolContext, name: str, model: str, limit: int | None = No
             _controls(ctx, name, meta.get("grader") or {"type": "judge"})
         pin_judge(state, name, judge)
     meter = _meter(ctx, f"eval {model} on {name}")
-    now = settings(meta.get("inference"))
+    admitted = _err(admit)(state, directory, name, split)  # what the job runs with, however long it waits
+    now = admitted["inference"]
 
     def work(job: JobContext) -> Any:
         job.progress(0.0, f"running {model} on {split} rows of {name}")
         rec = run(state, directory, name, model, split=split, limit=limit, ids=ids, judge_model=judge,
-                  budget=meter,  # each row is reserved before it runs and settled after: none goes unrecorded
+                  admitted=admitted, budget=meter,  # each row is reserved before it runs and settled after: none goes unrecorded
                   progress=lambda d, n: job.progress(d / n, f"{d}/{n} rows done"), batched=batched,
                   cancelled=lambda: job.cancel_event.is_set())
         out = {"eval": rec["id"], "model": model, "dataset": name, "split": split, **rec["summary"]}

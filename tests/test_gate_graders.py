@@ -14,6 +14,7 @@ from opentrain.evals import gate, graders
 from opentrain.evals.gate import Score as S
 from opentrain.kernel.complete import Completion
 from opentrain.kernel.engines.scripted import ScriptedProvider
+from opentrain.kernel.home import project_state
 
 
 def _rows(tmp_path, name, n, system=None):
@@ -249,6 +250,75 @@ def test_heldout_evals_still_running_count_against_the_cap(live, monkeypatch):
     _wait(c, out)
     err, out = _call(c, "dataset_eval", name="q", model="fake/m")
     assert err and "already has 1 held-out evals" in out
+
+
+def _delay_dispatch(monkeypatch):
+    """Hold every eval job before run() starts, as a busy worker would: returns the event that lets them go."""
+    import threading
+
+    go, real = threading.Event(), evals.run
+
+    def held(*a, **kw):
+        go.wait(30)
+        return real(*a, **kw)
+
+    monkeypatch.setattr(evals, "run", held)
+    return go
+
+
+def _job(c, out):
+    jid = out.split("job ")[1].split(" ")[0]
+    return json.loads(c.post("/api/outside/call", {"name": "job_wait", "input": {"job_id": jid, "timeout": 120}})["output"])
+
+
+def test_an_admitted_eval_runs_with_the_settings_it_was_admitted_with(live, monkeypatch):
+    """The review's case: A admitted at 1024, inference changed to 2048, B admitted, both dispatched. A answers
+    at 1024 and records 1024, so only B counts against the cap at 2048."""
+    from opentrain.kernel import complete as complete_mod
+
+    asked: list[int] = []
+
+    def provider(ref, messages, max_tokens, t0):
+        asked.append(max_tokens)
+        return Completion("no", 0.0)
+
+    monkeypatch.setattr(complete_mod, "_provider", provider)
+    monkeypatch.setenv("OPENTRAIN_HELDOUT_EVALS", "1")
+    c = live.client(live.proj)
+    _upload(c, "q", n=10)
+    _call(c, "dataset_edit", name="q", grader={"type": "exact"}, inference={"max_tokens": 1024})
+    go = _delay_dispatch(monkeypatch)
+    err, a = _call(c, "dataset_eval", name="q", model="fake/m")
+    assert not err, a
+    _call(c, "dataset_edit", name="q", inference={"max_tokens": 2048})
+    err, b = _call(c, "dataset_eval", name="q", model="fake/m")
+    assert not err, b
+    go.set()
+    ra, rb = _job(c, a), _job(c, b)
+    assert ra["state"] == rb["state"] == "succeeded", (ra, rb)
+    state = project_state(live.proj)
+    made = [evals.get(state, r["result"]["eval"])["inference"]["max_tokens"] for r in (ra, rb)]
+    assert made == [1024, 2048] and sorted(set(asked)) == [1024, 2048], (made, asked)
+    assert len(evals.comparable(state, "q", "fake/m")) == 1
+
+
+def test_an_admitted_eval_fails_when_its_dataset_changed_before_it_started(live, monkeypatch):
+    """A new system prompt between admission and dispatch changes what the held-out rows ask: the eval does
+    not run under it, it fails and says to start it again."""
+    from opentrain.kernel import complete as complete_mod
+
+    monkeypatch.setattr(complete_mod, "_provider", lambda ref, messages, max_tokens, t0: Completion("no", 0.0))
+    c = live.client(live.proj)
+    _upload(c, "s", n=10)
+    _call(c, "dataset_edit", name="s", grader={"type": "exact"})
+    go = _delay_dispatch(monkeypatch)
+    err, a = _call(c, "dataset_eval", name="s", model="fake/m")
+    assert not err, a
+    _call(c, "dataset_edit", name="s", system="Answer in French.")
+    go.set()
+    job = _job(c, a)
+    assert job["state"] == "failed" and "changed after this eval was admitted" in json.dumps(job), job
+    assert not evals.list_evals(project_state(live.proj), "s")
 
 
 def test_a_named_baseline_weaker_than_the_live_version_does_not_let_a_version_past_it(live, monkeypatch):
