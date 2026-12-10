@@ -1113,6 +1113,11 @@ def version_propose(ctx: ToolContext, version: str) -> Any:
     return _refuse(srv.t_version_propose)(version)
 
 
+def version_register(ctx: ToolContext, source: str, base_model: str | None = None, kind: str = "auto",
+                     dataset: str | None = None) -> Any:
+    return _refuse(_server(ctx).t_version_register)(source, base_model, kind, dataset)
+
+
 def versions(ctx: ToolContext) -> Any:
     from opentrain.evals.registry import Registry
     from opentrain.serve.serving import live_version
@@ -1362,6 +1367,13 @@ def tools() -> list[Tool]:
           S({"version": {"type": "string"}}, ["version"]), version_propose,
           permission=lambda a: [("promote", a["version"])]),
         T("versions", "Every model version, its gate decision, and what is live.", S(), versions),
+        T("version_register", "Make weights trained outside OpenTrain a version, so dataset evals and the gate work "
+          "on them: a Hugging Face model (merged or not) or LoRA adapter (org/name), or a LoRA adapter on the "
+          "opentrain Modal volume (/vol/adapters/<name>). Checks it is there and records where it came from; an "
+          "adapter needs its base_model unless its adapter_config.json names it. Spends nothing.",
+          S({"source": {"type": "string"}, "base_model": {"type": "string"},
+             "kind": {"type": "string", "enum": ["auto", "model", "adapter"]}, "dataset": {"type": "string"}},
+            ["source"]), version_register),
         T("version_use", "Change what opentrain serve answers with: a version, 'current' (follow the gate) or "
           "'previous' (roll back).", S({"version": {"type": "string"}}, ["version"]), version_use,
           permission=lambda a: [("serve", a["version"])]),

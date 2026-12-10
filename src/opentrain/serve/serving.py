@@ -114,8 +114,18 @@ def endpoint_for(version: Version, gpu: list[str] | None = None) -> Endpoint:
         from opentrain.recipes.backends import river
 
         return Endpoint(base_url=river.OPENAI_BASE, model=ck, api_key_env=river.KEY_ENV)
+    if ck.startswith(("hf-lora://", "modal-volume://")):
+        raise ServingError(f"{version.version} is an adapter registered from outside OpenTrain ({ck}): dataset evals "
+                           "answer it in one batch on Modal, but no server serves it yet. To serve it, copy it to "
+                           "the opentrain Modal volume under adapters/<name> and register that path")
     if version.backend == "modal" or ck.startswith("modal://"):
         from opentrain.recipes.backends import modal_backend
+
+        if ck.startswith("hf://"):  # a whole model registered from outside: served as a base model
+            try:
+                return modal_backend.endpoint(ck.removeprefix("hf://"))
+            except modal_backend.ModalError as exc:
+                raise ServingError(str(exc)) from None
 
         try:
             return modal_backend.endpoint(version.base_model, ck.removeprefix("modal://"),
