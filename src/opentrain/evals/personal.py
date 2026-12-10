@@ -329,17 +329,18 @@ def report(state: Path) -> dict[str, Any]:
 def repo_scores(state: Path, scores: list[Any]) -> dict[str, Any]:
     """Pass rate on the sealed tasks of each repo; with balance equal, also their mean, each repo counted
     once (the macro pass rate), shown beside the pooled pass rate. Repo names and rates only."""
-    from opentrain.data.tasks import HeldoutStore
+    from opentrain.data.tasks import HeldoutStore, repo_identity, repo_names
 
-    held = HeldoutStore(state)
-    repo = {t.task_id: Path(t.repo).name for t in held}
+    held = list(HeldoutStore(state))
+    repo = {t.task_id: repo_identity(t.repo) for t in held}  # by identity: two repos named "sdk" stay apart
+    names = repo_names(t.repo for t in held)
     tally: dict[str, list[int]] = {}
     for sc in scores:
         if sc.graded and sc.task_id in repo:
             n = tally.setdefault(repo[sc.task_id], [0, 0])
             n[0] += bool(sc.passed)
             n[1] += 1
-    rates = {r: round(p / n, 4) for r, (p, n) in sorted(tally.items())}
+    rates = dict(sorted((names[r], round(p / n, 4)) for r, (p, n) in tally.items()))
     out: dict[str, Any] = {"pass_rate_by_repo": rates}
     if spec(state).get("balance") == "equal" and rates:
         out["macro_pass_rate"] = round(sum(rates.values()) / len(rates), 4)
