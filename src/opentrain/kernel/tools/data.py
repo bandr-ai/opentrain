@@ -450,13 +450,14 @@ async def dataset_train(ctx: ToolContext, name: str, epochs: int | None = None, 
     if (method or recipe_for(ctx, name, None, settings)["method"]) == "prompt":
         return await prompt_optimize(ctx, name, settings or {})
     manifest = await asyncio.to_thread(build_training_set, ctx, name)
-    r = recipe_for(ctx, name, method)
+    r = recipe_for(ctx, name, method, settings)
+    r = with_overrides(r, epochs, lora_rank, learning_rate, settings)
     if r["method"] in ("rl", "opd") and "steps" not in (settings or {}):  # as many steps as the budget left pays for
-        r = fit_steps(r, await asyncio.to_thread(recipe_cost, ctx, name, r, True))
-    epochs = epochs or r["epochs"]
-    lora_rank = lora_rank or r["lora_rank"]
-    learning_rate = learning_rate or r["learning_rate"]
-    extra = {**r["extra"], **(settings or {})}
+        cost = await asyncio.to_thread(recipe_cost, ctx, name, r, True)
+        if cost.get("over_budget") and not smoke:
+            raise ToolError(cost["over_budget"])
+        r = fit_steps(r, cost)
+    epochs, lora_rank, learning_rate, extra = r["epochs"], r["lora_rank"], r["learning_rate"], r["extra"]
     res = await job_start(ctx, epochs, lora_rank, learning_rate, r["method"], extra, r["batch_size"], smoke=smoke)
     jid = res.metadata.get("job_id")
     from opentrain.recipes.recipe import used
@@ -592,12 +593,19 @@ def dataset_recipe(ctx: ToolContext, name: str, method: str | None = None, epoch
                                                   x["reflection_model"])}
     if isinstance((r.get("extra") or {}).get("grader"), dict):  # the reward's code is sent with the job, not shown
         r = {**r, "extra": {**r["extra"], "grader": {k: v for k, v in r["extra"]["grader"].items() if k != "source"}}}
-    over = {k: v for k, v in (("epochs", epochs), ("lora_rank", lora_rank), ("learning_rate", learning_rate))
-            if v is not None}
-    if over or settings:
-        r = {**r, **over, "extra": {**r["extra"], **(settings or {})}, "overridden": sorted(over) + sorted(settings or {})}
+    r = with_overrides(r, epochs, lora_rank, learning_rate, settings)
     cost = recipe_cost(ctx, name, r, fit="steps" not in (settings or {}))
     return {**fit_steps(r, cost), "cost": cost}
+
+
+def with_overrides(r: dict[str, Any], epochs: int | None, lora_rank: int | None, learning_rate: float | None,
+                   settings: dict[str, Any] | None) -> dict[str, Any]:
+    """The recipe with the caller's overrides in it, so it is priced, and its steps fitted, as it will run."""
+    over = {k: v for k, v in (("epochs", epochs), ("lora_rank", lora_rank), ("learning_rate", learning_rate))
+            if v is not None}
+    if not (over or settings):
+        return r
+    return {**r, **over, "extra": {**r["extra"], **(settings or {})}, "overridden": sorted(over) + sorted(settings or {})}
 
 
 MIN_LOOP_STEPS = 10
@@ -640,12 +648,14 @@ def recipe_cost(ctx: ToolContext, name: str, r: dict[str, Any], fit: bool = Fals
                 left = budget_left(ctx.project, ctx.session_id)
                 if fit and spec.method in ("rl", "opd") and q["usd"] > left:
                     n = steps_for(spec, left, smoke)
-                    if MIN_LOOP_STEPS <= n < q["steps"]:
+                    fitted = backend.quote(replace(spec, extra={**spec.extra, "steps": n}), smoke)
+                    if MIN_LOOP_STEPS <= n < q["steps"] and fitted["usd"] <= left:  # the run as it will launch
                         out["fitted"] = {"steps": n, "was": q["steps"], "budget_left_usd": round(left, 2)}
-                        q = backend.quote(replace(spec, extra={**spec.extra, "steps": n}), smoke)
+                        q = fitted
                     else:
-                        out["over_budget"] = (f"even {MIN_LOOP_STEPS} steps cost more than the ${left:.2f} the budget "
-                                              "has left: raise the budget, or train with sft")
+                        out["over_budget"] = (f"even {MIN_LOOP_STEPS} steps of this recipe cost more than the "
+                                              f"${left:.2f} the budget has left, so no step count fits: raise the "
+                                              "budget, lower samples or prompts per step, or train with sft")
                 out.update(usd=round(q["usd"], 2), gpu=" or ".join(q["gpus"]), minutes=round(q["minutes"]),
                            estimate=q["note"], basis=q["basis"])
             else:

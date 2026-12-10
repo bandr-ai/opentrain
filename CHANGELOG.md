@@ -16,7 +16,10 @@ says so here.
   in `dataset_recipe`, the launch estimate and the launch result. A passed smoke run of the same method now
   prices the full run from its measured seconds per step for every method, not only SFT.
 - An RL or distillation recipe quoted above the budget left gets the most steps that fit, and says so ("steps
-  cut from 50 to 34 so the run fits the $1.50 the budget has left"). Steps the agent sets are not cut.
+  cut from 50 to 34 so the run fits the $1.50 the budget has left"). Steps the agent sets are not cut. The
+  steps are fitted with the agent's own settings (samples, prompts per step, teacher, epochs) already in the
+  recipe, the same way in `cook recipe` and `dataset_train`; when not even 10 steps fit, `dataset_train`
+  refuses with that reason instead of launching a run the budget hold would stop.
 - The recipe ledger records the full recipe (method, epochs, rank, learning rate, batch size, max length, seed,
   steps, samples), the trainer, the base model's size and the training data (hash, data recipe hash, rows), and
   keeps a machine-wide copy in the OpenTrain home. `dataset_recipe` starts from past runs of similar work (same
