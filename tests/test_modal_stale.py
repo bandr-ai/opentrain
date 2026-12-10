@@ -29,7 +29,7 @@ def test_a_server_gone_from_this_account_comes_back_only_when_asked(tmp_path, mo
 def test_a_server_still_there_is_reused(tmp_path, monkeypatch):
     url = "https://ws--opentrain-serve-qwen-q.modal.run"
     state = tmp_path / "modal.json"
-    state.write_text(json.dumps({"Qwen/Q": {"url": url, "adapters": {}}}))
+    state.write_text(json.dumps({"Qwen/Q": {"url": url, "adapters": {}, "runtime_adapters": True}}))
     monkeypatch.setenv("OPENTRAIN_MODAL_STATE", str(state))
     monkeypatch.setattr(mb, "serving_key", lambda: "k")
     monkeypatch.setattr(mb, "deploy", lambda *a, **k: (_ for _ in ()).throw(AssertionError("redeployed")))

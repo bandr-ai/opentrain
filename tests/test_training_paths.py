@@ -71,8 +71,8 @@ def test_one_serve_command_for_modal_runpod_and_this_machine(monkeypatch):
         assert cmd[cmd.index("--tool-call-parser") + 1] == "qwen3_coder"  # the model's parser, not hermes
         assert json.loads(cmd[cmd.index("--default-chat-template-kwargs") + 1]) == {"enable_thinking": False}
         assert "--api-key" not in cmd  # added where it runs, from that place's secret
-    assert modal_cmd[modal_cmd.index("--max-lora-rank") + 1] == "64"
-    assert "v1=/vol/adapters/v1" in modal_cmd and "v2=/vol/adapters/v2" in modal_cmd
+    assert modal_cmd[modal_cmd.index("--max-lora-rank") + 1] == str(models.RUNTIME_MAX_RANK)
+    assert "--enable-lora" in modal_cmd and "--lora-modules" not in modal_cmd  # adapters load by name, at runtime
     assert "--enforce-eager" not in modal_cmd and "--enforce-eager" in pod
     assert pod[pod.index("--host") + 1] == "127.0.0.1" and pod[pod.index("--port") + 1] == "8001"
     assert "v1=/work/adapters/v1" in pod and pod[pod.index("--max-lora-rank") + 1] == "16"

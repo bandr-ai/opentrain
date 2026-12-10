@@ -43,7 +43,7 @@ def test_estimate_is_cents_for_a_small_job(tmp_path, monkeypatch):
     assert 0.05 < est < 0.5
 
 
-def test_endpoint_deploys_once_and_again_for_a_new_adapter(tmp_path, monkeypatch):
+def test_endpoint_deploys_once_and_a_new_adapter_needs_no_redeploy(tmp_path, monkeypatch):
     monkeypatch.setenv("OPENTRAIN_MODAL_STATE", str(tmp_path / "modal.json"))
     monkeypatch.setenv("OPENTRAIN_AUTH_FILE", str(tmp_path / "auth.json"))
     monkeypatch.delenv(mb.KEY_ENV, raising=False)
@@ -54,7 +54,9 @@ def test_endpoint_deploys_once_and_again_for_a_new_adapter(tmp_path, monkeypatch
     mb.endpoint("Qwen/Qwen2.5-0.5B-Instruct")
     assert calls == [{}]  # already deployed
     v = mb.endpoint("Qwen/Qwen2.5-0.5B-Instruct", "modal-job-1", 16)
-    assert v.model == "modal-job-1" and calls == [{}, {"modal-job-1": 16}]
+    assert v.model == "modal-job-1" and calls == [{}]  # the server loads it by name on its first request
+    rec = json.loads((tmp_path / "modal.json").read_text())["Qwen/Qwen2.5-0.5B-Instruct"]
+    assert rec["adapters"] == {"modal-job-1": 16} and rec["runtime_adapters"] is True
     key = json.loads((tmp_path / "auth.json").read_text())[mb.KEY_ID]["key"]
     assert key.startswith("ot-")  # generated once, kept in the auth store
 

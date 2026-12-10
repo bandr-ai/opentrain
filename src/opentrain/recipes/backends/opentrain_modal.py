@@ -42,6 +42,12 @@ MODE = os.environ.get("OT_MODAL_MODE", "train")
 VOLUME = "opentrain"
 HF_CACHE = "opentrain-hf-cache"
 ADAPTERS = "/vol/adapters"
+ADAPTER_REFRESH_S = 20
+
+
+def _runtime_adapter_env(adapters_dir: str) -> dict[str, str]:
+    """Mirrors ``opentrain.recipes.models.runtime_adapter_env`` (this file runs on Modal without OpenTrain)."""
+    return {"VLLM_ALLOW_RUNTIME_LORA_UPDATING": "True", "VLLM_LORA_RESOLVER_CACHE_DIR": adapters_dir}
 TRITON_CACHE = "/vol/triton-cache"
 
 VLLM_CACHE = "opentrain-vllm-cache"
@@ -442,7 +448,7 @@ if MODE == "serve":
         modal.Image.from_registry("nvidia/cuda:12.9.0-devel-ubuntu22.04", add_python="3.12")
         .entrypoint([])
         .uv_pip_install(*SERVE_PACKAGES)
-        .env({**SAFE_ENV, "OT_MODAL_MODE": "serve", "OT_SERVE_BASE": BASE,
+        .env({**SAFE_ENV, **_runtime_adapter_env(ADAPTERS), "OT_MODAL_MODE": "serve", "OT_SERVE_BASE": BASE,
               "OT_SERVE_GPU": os.environ.get("OT_SERVE_GPU", "L4"),
               "OT_SERVE_ADAPTERS": json.dumps(ADAPTER_RANKS),
               # the whole ``vllm serve`` command, from ``models.serve_command``; base64: Modal writes image env
@@ -463,4 +469,21 @@ if MODE == "serve":
             raise RuntimeError("OT_SERVE_CMD_B64 is empty: deploy the server through OpenTrain")
         if os.environ.get("OPENTRAIN_SERVE_KEY"):
             cmd += ["--api-key", os.environ["OPENTRAIN_SERVE_KEY"]]
+        os.makedirs(ADAPTERS, exist_ok=True)  # the resolver refuses to start without its folder
         subprocess.Popen(cmd)
+
+        def refresh_adapters() -> None:
+            """A container sees the volume as it was when it started: reload it now and then, so a model
+            trained while this server is up is found by name like the rest."""
+            import time as _time
+
+            while True:
+                _time.sleep(ADAPTER_REFRESH_S)
+                try:
+                    vol.reload()
+                except Exception:  # noqa: BLE001 - e.g. a file open mid-load; the next round catches up
+                    pass
+
+        import threading
+
+        threading.Thread(target=refresh_adapters, daemon=True).start()

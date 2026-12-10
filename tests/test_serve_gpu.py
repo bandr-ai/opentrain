@@ -68,8 +68,8 @@ def test_endpoint_redeploys_when_the_gpu_changes(modal_state):
     mb.endpoint(SMALL, gpu=["L4"])
     mb.endpoint(SMALL)  # no preference: the deployed server keeps its GPU
     assert deployed == [({}, ["L4"])]
-    mb.endpoint(SMALL, "job-1", 16)  # a new adapter redeploys on the GPU it is on
-    assert deployed[-1] == ({"job-1": 16}, ["L4"])
+    mb.endpoint(SMALL, "job-1", 16)  # a new adapter loads at runtime: no redeploy
+    assert deployed == [({}, ["L4"])]
     mb.endpoint(SMALL, gpu=["L40S"])
     assert deployed[-1] == ({"job-1": 16}, ["L40S"])  # moved, adapters kept
     assert any("from L4 to L40S: it restarts" in s for s in said)
