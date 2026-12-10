@@ -46,6 +46,21 @@ def ngrams(text: str, n: int = N) -> set[tuple[str, ...]]:
     return {tuple(w[i:i + n]) for i in range(len(w) - n + 1)}
 
 
+BOILERPLATE_SHARE = 0.2
+"""An n-gram found in at least this share of a dataset's rows is its template (a shared instruction, a format
+line), not content: overlap on it says nothing about one row leaking into another."""
+
+
+def boilerplate(texts: list[str], n: int = N) -> set[tuple[str, ...]]:
+    """The n-grams that at least ``BOILERPLATE_SHARE`` of ``texts`` (and at least five of them) contain."""
+    counts: dict[tuple[str, ...], int] = {}
+    for t in texts:
+        for g in ngrams(t, n):
+            counts[g] = counts.get(g, 0) + 1
+    floor = max(5, BOILERPLATE_SHARE * len(texts))
+    return {g for g, c in counts.items() if c >= floor}
+
+
 def contaminated(state: Path, training_text: str) -> list[dict[str, Any]]:
     """Held-out tasks whose instruction or reference solution appears in the training text."""
     from opentrain.data.tasks import HeldoutStore

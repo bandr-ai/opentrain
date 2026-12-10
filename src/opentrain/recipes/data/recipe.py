@@ -241,15 +241,18 @@ def _decontaminate_rows(rows: list[Row], heldout: list[tuple[str, str]]) -> list
     held-out prompt or reference whose 13-grams are covered 50% or more by training rows takes every row that
     shares one of them out; a short held-out prompt takes out rows whose prompt equals it, normalized."""
     from opentrain.data.datasets import norm_text, prompt_text
-    from opentrain.kernel.integrity import OVERLAP, ngrams
+    from opentrain.kernel.integrity import OVERLAP, boilerplate, ngrams
 
+    lines = [json.dumps({"messages": ex.get("messages") or []}, ensure_ascii=False) for _, ex in rows]
+    template = boilerplate([*lines, *(p for p, _ in heldout)])  # a shared instruction is not a leak
     held: list[tuple[set, str]] = []
     for prompt, ref in heldout:
         for label, text in (("prompt", prompt), ("reference", ref or "")):
-            g = ngrams(text)
+            full = ngrams(text)
+            g = full - template
             if len(g) >= 3:
                 held.append((g, ""))
-            elif label == "prompt" and norm_text(text):
+            elif label == "prompt" and len(full) < 3 and norm_text(text):
                 held.append((set(), norm_text(text)))
     index: dict[tuple, list[int]] = {}
     for i, (g, _) in enumerate(held):
@@ -259,8 +262,7 @@ def _decontaminate_rows(rows: list[Row], heldout: list[tuple[str, str]]) -> list
     touched: dict[int, dict[tuple, list[int]]] = {}  # held-out text -> its grams found in training -> rows
     equal: set[int] = set()
     for n, (_, ex) in enumerate(rows):
-        line = json.dumps({"messages": ex.get("messages") or []}, ensure_ascii=False)
-        for x in ngrams(line):
+        for x in ngrams(lines[n]) - template:
             for i in index.get(x, ()):
                 touched.setdefault(i, {}).setdefault(x, []).append(n)
         msgs = ex.get("messages") or []
