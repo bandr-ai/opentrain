@@ -62,9 +62,13 @@ async def _serve(host: str, port: int, password: str, register: bool, default: P
     stop = asyncio.Event()
     hub.stop_event = stop
     loop = asyncio.get_running_loop()
-    for sig in (signal.SIGINT, signal.SIGTERM):
+    def on_signal(sig: signal.Signals) -> None:  # a stop that is not a restart leaves a trace in the log
+        logging.getLogger("opentrain").info("stopping: got %s", sig.name)
+        stop.set()
+
+    for sig in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
         try:
-            loop.add_signal_handler(sig, stop.set)
+            loop.add_signal_handler(sig, on_signal, sig)
         except NotImplementedError:
             pass
     try:
@@ -95,8 +99,23 @@ def run(host: str = "127.0.0.1", port: int = service.DEFAULT_PORT, *, password: 
                 print(f"opentrain: {exc}", file=sys.stderr)
                 return 1
             time.sleep(0.5)
+    from opentrain.app import trace_capture
+
+    try:  # the long-lived process: CLI commands exit too soon to finish an upload
+        trace_capture.start()
+    except OSError:
+        print("OpenTrain capture unavailable: state directory is not writable", file=sys.stderr)
+    import faulthandler
+
+    faulthandler.enable()  # a native crash prints its stack to the server log instead of vanishing
+    log = logging.getLogger("opentrain")
     try:
         asyncio.run(_serve(host, port, password, register, default, lock))
+    except BaseException as exc:  # SystemExit from a callback ends the loop without a word: say what and where
+        log.error("server stopped by %s: %s", type(exc).__name__, exc, exc_info=True)
+        raise
     finally:
+        log.info("server process exiting")
+        trace_capture.stop(wait=10)  # before interpreter shutdown: unsent uploads stay queued, no RuntimeError
         lock.release()
     return 0

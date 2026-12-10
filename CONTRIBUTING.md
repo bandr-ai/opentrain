@@ -64,7 +64,8 @@ Small PRs, one concern each, with a description that matches the code and names 
 | `OPENTRAIN_EVAL_DEADLINE` | Seconds a whole dataset eval may take; default a cold start plus each round of rows |
 | `OPENTRAIN_TURN_TOKENS` | Most tokens one model turn may produce in the agent loop; default 8192 |
 | `OPENTRAIN_QUESTION_WINDOW` | Seconds before a question marked safe (`auto_ok`) goes with its recommendation; default 600 |
-| `OPENTRAIN_MIN_HELDOUT` | Fewest sealed tasks a promotion may be decided on |
+| `OPENTRAIN_MIN_HELDOUT` | Fewest sealed tasks (or held-out rows graded for both sides) a promotion may be decided on; default 30 |
+| `OPENTRAIN_HELDOUT_EVALS` | Held-out evals one model may have on one dataset as it is now; default 3 |
 | `OPENTRAIN_JUDGE_MODEL` | Model behind judged tasks and judge graders; default `claude-code/sonnet` |
 | `OPENTRAIN_CONFIG` / `OPENTRAIN_CONFIG_CONTENT` | Config file path, or its JSON content inline (permissions, providers, model) |
 | `OPENTRAIN_FAKE_BACKEND=1` | Enable the simulated trainer (tests and demos; trains nothing) |

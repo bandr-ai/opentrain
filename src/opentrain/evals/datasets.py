@@ -15,11 +15,14 @@ judge errored) is ungraded: it keeps its error, has no score, and is left out of
 rate, counted on its own. A cancelled eval is not saved: its rows are not a result.
 
 The gate (``decide``) compares a candidate with the baseline on the held-out rows both graded: it must
-score at least ``MIN_GAIN`` higher, must not lose rows the baseline passed (unless the Trainfile allows
-regressions), needs enough graded rows to mean anything, and its training data must not contain held-out
-text.
+score at least ``MIN_GAIN`` higher with the 95% interval of the paired gain (bootstrap over rows) above 0,
+must not lose rows the baseline passed (unless the Trainfile allows regressions), needs enough graded rows
+to mean anything (``OPENTRAIN_MIN_HELDOUT``), and its training data must not contain held-out text.
 
-Each held-out eval records a hash of the held-out rows; evals over different rows never compare. The
+Each held-out eval records a hash of the held-out rows and the system prompt, and the inference settings
+(max_tokens, thinking); evals that differ in any of them never compare. The eval that speaks for a model
+is its first full one (``latest``), and a model has at most ``OPENTRAIN_HELDOUT_EVALS`` held-out evals on a
+dataset as it is now: no best of many. The
 first held-out eval also seals the dataset (``<state>/heldout/datasets/<name>.seal.json``): from then on
 its held-out rows and its grader are fixed for the agent (changing the grader takes the person, in the app).
 """
@@ -40,7 +43,7 @@ from pathlib import Path
 from typing import Any
 
 from opentrain.data.datasets import DatasetError, Datasets, norm_text, prompt_of, prompt_text, reference_of, with_system
-from opentrain.evals.graders import Grade, GraderError, fingerprint, grade, is_script
+from opentrain.evals.graders import DEFAULT_JUDGE, Grade, GraderError, fingerprint, grade, is_script
 from opentrain.kernel.budget import BudgetExceeded, Meter
 from opentrain.kernel.complete import (
     THINK_OPEN,
@@ -100,6 +103,25 @@ def approve_grader(state: Path, dataset: str, spec: dict[str, Any], directory: P
         p.write_text(json.dumps(rec))
 
 
+def pin_judge(state: Path, dataset: str, judge_model: str | None) -> None:
+    """Before a held-out eval: a judge grader that names no model is pinned to the one about to judge, so the
+    judge is part of the grader from then on (another chat's model never grades the next eval)."""
+    ds = Datasets(state)
+    spec = ds.meta(dataset).get("grader") or {"type": "judge"}
+    if spec.get("type") == "judge" and not spec.get("model"):
+        ds.update_meta(dataset, grader={**spec, "model": judge_model or DEFAULT_JUDGE})
+
+
+HELDOUT_EVALS = 3
+
+
+def heldout_eval_cap() -> int:
+    """Held-out evals one model may have on one dataset as it is now (``OPENTRAIN_HELDOUT_EVALS``)."""
+    import os
+
+    return int(os.environ.get("OPENTRAIN_HELDOUT_EVALS", str(HELDOUT_EVALS)))
+
+
 def _seal(state: Path, directory: Path, dataset: str, spec: dict[str, Any]) -> None:
     """Record the grader at the first held-out eval; after that a script grader must be the one recorded,
     sandbox or not: a script swapped in between evals could read held-out answers and leak them in its
@@ -155,17 +177,37 @@ def stall_seconds(max_tokens: int) -> float:
     return max(STALL_SECONDS, max_tokens / 10)
 
 
+def admit(state: Path, directory: Path, dataset: str, split: str = "heldout") -> dict[str, Any]:
+    """What an eval of ``dataset`` runs with, fixed when it is started: the inference settings, the grader (and
+    its fingerprint), the system prompt and the held-out rows' hash."""
+    ds = Datasets(state)
+    meta = ds.meta(dataset)
+    spec = meta.get("grader") or {"type": "judge"}
+    # How every model answers this dataset, recorded with each eval: the base and a trained version get
+    # the same settings, so a change in score or tokens is the model's, not the settings'.
+    return {"inference": settings(meta.get("inference")), "grader": spec, "grader_fp": fingerprint(spec, directory),
+            "system": meta.get("system"), "heldout_sha": ds.heldout_hash(dataset) if split == "heldout" else None}
+
+
 def run(state: Path, directory: Path, dataset: str, target: str, *, split: str = "heldout", limit: int | None = None,
         judge_model: str | None = None, budget: Meter | None = None,
         progress: Callable[[int, int], None] | None = None, cancelled: Callable[[], bool] | None = None,
-        ids: list[str] | None = None, batched: bool | None = None) -> dict[str, Any]:
+        ids: list[str] | None = None, batched: bool | None = None,
+        admitted: dict[str, Any] | None = None) -> dict[str, Any]:
     """Answer and grade ``target`` on the dataset's rows and save the eval. An open model on Modal answers every
     row in one batch (``batched``: None picks that when it can, False sends rows to its server one request
     each); any other model gets ``concurrency`` requests at once. Either way the answers are graded here, and
     the eval stops early (nothing saved) when it is cancelled, its server is down or stops answering, or it runs
-    past its deadline."""
+    past its deadline. It runs with ``admitted`` (``admit`` when it was started): a job that waited runs with what
+    was admitted, and fails if the grader, system prompt or held-out rows changed while it waited."""
     ds = Datasets(state)
-    meta = ds.meta(dataset)
+    now = admit(state, directory, dataset, split)
+    changed = [what for key, what in (("grader_fp", "grader"), ("system", "system prompt"),
+                                      ("heldout_sha", "held-out rows")) if admitted and admitted[key] != now[key]]
+    if changed:
+        raise DatasetError(f"{dataset} changed after this eval was admitted (its {', '.join(changed)}); start it "
+                           "again so it runs on the dataset as it is now")
+    conf = admitted or now
     rows = ds.heldout_rows(dataset) if split == "heldout" else ds.rows(dataset)
     if ids:
         want = set(ids)
@@ -177,18 +219,13 @@ def run(state: Path, directory: Path, dataset: str, target: str, *, split: str =
         rows = rows[: int(limit)]  # held-out: the same first rows for every model, so they compare
     if not rows:
         raise DatasetError(f"{dataset} has no {split} rows to evaluate")
-    spec = meta.get("grader") or {"type": "judge"}
+    spec, held_sha, inference = conf["grader"], conf["heldout_sha"], conf["inference"]
     plan = batch_target(target, state) if batched is not False else None
     if batched and plan is None:
         raise DatasetError(f"{target} cannot be answered in one batch: that is for open models on Modal (modal/<id>, "
                            "a version trained there or registered with `ship register`); leave batched unset")
-    held_sha = None
     if split == "heldout":
         _seal(state, directory, dataset, spec)
-        held_sha = ds.heldout_hash(dataset)
-    # How every model answers this dataset, recorded with each eval: the base and a trained version get
-    # the same settings, so a change in score or tokens is the model's, not the settings'.
-    inference = dict(meta.get("inference") or {})
     max_tokens = int(inference.get("max_tokens") or 2048)
     eid = "eval_" + time.strftime("%Y%m%d%H%M%S") + "_" + uuid.uuid4().hex[:6]
     lock = threading.Lock()
@@ -241,7 +278,7 @@ def run(state: Path, directory: Path, dataset: str, target: str, *, split: str =
         return out
 
     def ask(row: dict[str, Any]) -> Completion:
-        return complete(target, prompt_of(with_system(row, meta.get("system"))), state=state, max_tokens=max_tokens,
+        return complete(target, prompt_of(with_system(row, conf["system"])), state=state, max_tokens=max_tokens,
                         thinking=inference.get("thinking"), probe=False)
 
     def why_stop(deadline: float, stall: float | None) -> str | None:
@@ -274,7 +311,7 @@ def run(state: Path, directory: Path, dataset: str, target: str, *, split: str =
     why: str | None = None
     try:
         if plan:
-            convs = [prompt_of(with_system(r, meta.get("system"))) for r in rows]
+            convs = [prompt_of(with_system(r, conf["system"])) for r in rows]
             for p in plan["prompts"]:
                 convs = [with_prompt(p, c) for c in convs]
             deadline = t0 + deadline_seconds(len(rows), BATCH_ROWS, max_tokens)
@@ -459,21 +496,39 @@ def list_evals(state: Path, dataset: str | None = None, target: str | None = Non
     return out
 
 
-def latest(state: Path, dataset: str, target: str) -> dict[str, Any] | None:
-    """The held-out eval that speaks for ``target``: the newest of those grading the most rows, so a
-    quick eval on a few rows (or one where many rows errored) never replaces a full one at the gate."""
+def settings(inference: dict[str, Any] | None) -> dict[str, Any]:
+    """How a model answered: the same for every model an eval compares (older evals recorded none: the defaults)."""
+    inference = inference or {}
+    return {"max_tokens": int(inference.get("max_tokens") or 2048), "thinking": bool(inference.get("thinking"))}
+
+
+def _describe(s: dict[str, Any]) -> str:
+    return f"max_tokens {s['max_tokens']}, thinking {'on' if s['thinking'] else 'off'}"
+
+
+def comparable(state: Path, dataset: str, target: str) -> list[dict[str, Any]]:
+    """``target``'s held-out evals on ``dataset`` as it is now, oldest first: the grader it has now, its
+    held-out rows and system prompt now (older evals carry no hash) and its inference settings now. Any other
+    eval measured something else."""
     try:
-        grader = Datasets(state).meta(dataset).get("grader") or {"type": "judge"}
-        rows_now = Datasets(state).heldout_hash(dataset)
+        meta = Datasets(state).meta(dataset)
+        grader, rows_now = meta.get("grader") or {"type": "judge"}, Datasets(state).heldout_hash(dataset)
     except DatasetError:
-        grader = rows_now = None
-    recs = [get(state, e["id"]) for e in list_evals(state, dataset, target) if e["split"] == "heldout"]
-    # only evals graded the way the dataset grades now, on the held-out rows it has now (older evals carry
-    # no hash): a changed grader or changed rows make older scores incomparable
-    held = [r for r in recs if (grader is None or _same_grader(r.get("grader"), grader))
-            and r.get("heldout_sha") in (None, rows_now)]
-    # a cancelled run (saved by older versions) is not a result
-    held = [r for r in held if not any(x.get("error") == "cancelled" for x in r["rows"])]
+        meta, grader, rows_now = {}, None, None
+    now = settings(meta.get("inference"))
+    recs = sorted((get(state, e["id"]) for e in list_evals(state, dataset, target) if e["split"] == "heldout"),
+                  key=lambda r: r["time"])
+    return [r for r in recs if (grader is None or _same_grader(r.get("grader"), grader))
+            and r.get("heldout_sha") in (None, rows_now) and settings(r.get("inference")) == now
+            # a cancelled run (saved by older versions) is not a result
+            and not any(x.get("error") == "cancelled" for x in r["rows"])]
+
+
+def latest(state: Path, dataset: str, target: str) -> dict[str, Any] | None:
+    """The held-out eval that speaks for ``target``: the first of those grading the most rows. It is fixed
+    once made: running the same eval again until a lucky draw never replaces it, and a quick eval on a few
+    rows (or one where many rows errored) never stands in for a full one at the gate."""
+    held = comparable(state, dataset, target)
     if not held:
         return None
     n = lambda r: r["summary"].get("graded", r["summary"]["rows"])  # noqa: E731
@@ -484,6 +539,22 @@ def latest(state: Path, dataset: str, target: str) -> dict[str, Any] | None:
 def _same_grader(a: dict[str, Any] | None, b: dict[str, Any]) -> bool:
     strip = lambda g: {k: v for k, v in (g or {"type": "judge"}).items() if k != "source"}  # noqa: E731
     return strip(a) == strip(b)
+
+
+def _missing(state: Path, dataset: str, target: str, role: str) -> str:
+    """Why ``target`` has no eval the gate can use, naming what differs when it was evaluated another way."""
+    try:
+        now = settings(Datasets(state).meta(dataset).get("inference"))
+    except DatasetError:
+        now = None
+    other = [settings(get(state, e["id"]).get("inference")) for e in list_evals(state, dataset, target)
+             if e["split"] == "heldout"]
+    if now is not None and other and now not in other:
+        return (f"{role} {target} was evaluated on {dataset} with {_describe(other[0])}, and {dataset} now answers "
+                f"with {_describe(now)}: scores under different settings do not compare. Re-evaluate {target} "
+                "(dataset_eval) so both answer the same way.")
+    return (f"{role} {target} has no held-out eval on {dataset} under its current grader, rows and system prompt "
+            "yet (re-evaluate it after any of those changed)")
 
 
 def contamination(state: Path, dataset: str, training_file: Path) -> list[dict[str, Any]]:
@@ -516,20 +587,20 @@ def contamination(state: Path, dataset: str, training_file: Path) -> list[dict[s
 
 def decide(state: Path, dataset: str, candidate: str, baseline: str, *, allow_regressions: bool = False,
            min_rows: int | None = None, min_gain: float = MIN_GAIN) -> dict[str, Any]:
+    from opentrain.evals.gate import noise_hint
+    from opentrain.evals.harness.decisions.stats import bootstrap
     from opentrain.kernel.integrity import min_heldout
 
     need = min_rows if min_rows is not None else min_heldout()
     cand, base = latest(state, dataset, candidate), latest(state, dataset, baseline)
     reasons: list[str] = []
     if cand is None:
-        return {"promote": False, "reasons": [f"{candidate} has no held-out eval on {dataset} under its current "
-                                              "grader yet"]}
+        return {"promote": False, "reasons": [_missing(state, dataset, candidate, "the candidate")]}
     if base is None:
-        return {"promote": False, "reasons": [f"the baseline {baseline} has no held-out eval on {dataset} under its "
-                                              "current grader yet (re-evaluate it after a grader change)"]}
+        return {"promote": False, "reasons": [_missing(state, dataset, baseline, "the baseline")]}
     if cand.get("heldout_sha") != base.get("heldout_sha"):
         return {"promote": False, "reasons": [f"{candidate} and {baseline} were evaluated on different held-out rows "
-                                              f"of {dataset}; re-evaluate both on the rows it has now"]}
+                                              f"or system prompts of {dataset}; re-evaluate both on what it has now"]}
     c_rows = {r["id"]: r for r in cand["rows"]}
     b_rows = {r["id"]: r for r in base["rows"]}
     both = set(c_rows) & set(b_rows)
@@ -544,19 +615,28 @@ def decide(state: Path, dataset: str, candidate: str, baseline: str, *, allow_re
     # a row that errored only for the baseline says nothing about either model: compare the rows both graded
     errored = sorted(i for i in both if c_rows[i].get("error") or b_rows[i].get("error"))
     common = sorted(both - set(errored))
-    if len(common) < need:
-        reasons.append(f"only {len(common)} held-out rows graded for both (need {need})"
-                       + (f"; {len(errored)} more errored on one side, fix that and re-evaluate" if errored else ""))
     c_mean = statistics.fmean(c_rows[i]["score"] for i in common) if common else 0.0
     b_mean = statistics.fmean(b_rows[i]["score"] for i in common) if common else 0.0
+    # paired: the gain on each row both graded, and the 95% interval of its mean (bootstrap over rows)
+    low, high = bootstrap([c_rows[i]["score"] - b_rows[i]["score"] for i in common])
+    hint = noise_hint(len(common), b_mean, c_mean - b_mean, "held-out rows",
+                      "add held-out rows (a new dataset with heldout=1; evaluate both there)", floor=need)
+    if len(common) < need:
+        reasons.append(f"only {len(common)} held-out rows graded for both (need {need})"
+                       + (f"; {len(errored)} more errored on one side, fix that and re-evaluate" if errored else "")
+                       + f"; {hint}")
     regressed = [i for i in common if b_rows[i]["passed"] and not c_rows[i]["passed"]]
     fixed = [i for i in common if c_rows[i]["passed"] and not b_rows[i]["passed"]]
     if c_mean - b_mean < min_gain:
         reasons.append(f"{candidate} scores {c_mean:.3f} against {baseline} at {b_mean:.3f}: a gain under "
                        f"{min_gain:.2f}")
+    elif low <= 0 and len(common) >= need:
+        reasons.append(f"{candidate} scores {c_mean:.3f} against {baseline} at {b_mean:.3f}, but the gain's 95% "
+                       f"interval ({low:+.3f} to {high:+.3f}) includes no gain: it may be noise; {hint}")
     if regressed and not allow_regressions:
         reasons.append(f"{len(regressed)} rows regressed")
     return {"promote": not reasons, "reasons": reasons, "rows": len(common), "errored": len(errored),
             "candidate": candidate,
             "baseline": baseline, "candidate_score": round(c_mean, 4), "baseline_score": round(b_mean, 4),
+            "gain_interval": [low, high], "settings": settings(cand.get("inference")),
             "fixed": fixed, "regressed": regressed, "candidate_eval": cand["id"], "baseline_eval": base["id"]}
