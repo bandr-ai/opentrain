@@ -144,6 +144,21 @@ class Ledger:
                           **({"key": key} if key else {}), "at": datetime.now(UTC).isoformat()})
             self.settle(rid, round(float(usd), 6))
 
+    def correct(self, key: str, usd: float, what: str, run_id: str | None = None) -> None:
+        """Set the one correction under ``key`` to ``usd`` in all: it stands for the total, not an addition,
+        so asking again with the same amount changes nothing and a new amount replaces the old one."""
+        with self._locked():
+            held = next((e for e in self._entries() if e.get("key") == key and e["op"] == "reserve"), None)
+            if held is None:
+                if not usd:
+                    return
+                held = {"id": uuid.uuid4().hex[:12]}
+                self._append({"op": "reserve", "id": held["id"], "usd": 0.0, "what": what, "run_id": run_id,
+                              "key": key, "at": datetime.now(UTC).isoformat()})
+            last = next((e for e in reversed(self._entries()) if e["op"] == "settle" and e["id"] == held["id"]), None)
+            if last is None or last["usd"] != round(float(usd), 6):
+                self.settle(held["id"], round(float(usd), 6))
+
     def settle_job(self, job_id: str) -> float:
         """A job ended without settling what it held (the server restarted under it): its open reservations
         are settled at what they held, the most it could have spent. Returns the dollars settled."""
