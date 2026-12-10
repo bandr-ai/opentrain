@@ -131,8 +131,14 @@ class Ledger:
         if not usd:
             return
         with self._locked():
-            if key is not None and any(e.get("key") == key for e in self._entries()):
-                return
+            if key is not None:
+                entries = self._entries()
+                held = next((e for e in entries if e.get("key") == key and e["op"] == "reserve"), None)
+                if held is not None:
+                    # charged before; a write that failed between its two lines left it unsettled: finish it
+                    if not any(e["op"] in ("settle", "release") and e["id"] == held["id"] for e in entries):
+                        self.settle(held["id"], round(float(usd), 6))
+                    return
             rid = uuid.uuid4().hex[:12]
             self._append({"op": "reserve", "id": rid, "usd": 0.0, "what": what, "run_id": run_id,
                           **({"key": key} if key else {}), "at": datetime.now(UTC).isoformat()})

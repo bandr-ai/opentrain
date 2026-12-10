@@ -390,3 +390,23 @@ def test_a_deploy_that_returned_is_still_stopped_at_its_timeout_after_a_restart(
     assert resume(jobs, j)
     assert jobs.done.wait(15)
     assert (tmp_path / "stopped").exists()
+
+
+def test_a_keyed_charge_that_failed_between_its_two_writes_is_finished_on_retry(tmp_path, monkeypatch):
+    """The reserve carrying the key was written, the settle was not: a retry must record it, not skip it."""
+    led = Ledger(tmp_path, Budget(dollars=20, period_days=None, text="$20 a run"))
+    real, calls = Ledger.settle, []
+
+    def once_broken(self, rid, usd):
+        calls.append(rid)
+        if len(calls) == 1:
+            raise OSError("disk full")
+        return real(self, rid, usd)
+
+    monkeypatch.setattr(Ledger, "settle", once_broken)
+    with pytest.raises(OSError):
+        led.charge(2, "correction", key="bill:job1")
+    led.charge(2, "correction", key="bill:job1")
+    assert led.committed() == 2.0
+    led.charge(2, "correction", key="bill:job1")  # done: never twice
+    assert led.committed() == 2.0
