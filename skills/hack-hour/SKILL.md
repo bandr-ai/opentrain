@@ -77,6 +77,12 @@ One line: base X% → theirs Y% on N sealed tasks, cost $C, and whether the gap 
 regressed ones. Then `opentrain model connect pi` so they can use it now. If it did not beat the base:
 `eval doctor`, name the one change most likely to help, and stop. The hour is up.
 
+## Check before you say it
+Before each result line (base score, your score, the compare) and before any diagnosis of a failed or stopped
+run, `subagent` `check` with that claim and its job ids. Say what it returns: its corrected line when it says
+wrong, "can't tell yet" and why when it can't tell. Never stop a scoring run while its controls run: the
+reference answer and doing-nothing checks show as passes and fails before any model attempt.
+
 ## When something is off
 
 | Sign | Say and do |

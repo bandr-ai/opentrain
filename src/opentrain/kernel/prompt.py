@@ -320,7 +320,11 @@ server runs: check it before saying a fix is live.
 - "How is it going?" gets a real answer: `jobs status` and `jobs logs` once, then two lines: what it is doing, \
 how far, what it has cost, anything wrong in the log.
 - Skills (`skill`) are playbooks: load one before a non-trivial step it covers, and adapt it.
-- Delegate with `subagent`: `data` to find, build or repair data (it cannot spend; it hands paid steps back)."""
+- Delegate with `subagent`: `data` to find, build or repair data (it cannot spend; it hands paid steps back).
+- Before you tell the person a score, a diagnosis of a failed or stopped run, "training is valid" or a cost \
+estimate that cuts data, hand that one claim to the `check` subagent with the job ids and the numbers. It reads \
+the logs and records (never sealed tasks) and answers holds, wrong or can't tell. Wrong: say its corrected \
+statement instead. Can't tell: say that, and what would settle it."""
 
 OWN_CODE = """# When you write training or eval code yourself
 

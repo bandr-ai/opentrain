@@ -513,7 +513,8 @@ def tools() -> list[Tool]:
              "research/after-failure, and read it before running that playbook.",
              schema({"name": {"type": "string"}}, ["name"]), _skill, title=lambda a: a["name"]),
         Tool("subagent", "Hand a self-contained job to a subagent (data: mine and repair tasks; research: "
-             " recipes from papers, best started with research_recipes, which writes its brief). "
+             " recipes from papers, best started with research_recipes, which writes its brief; check: whether a "
+             "score, diagnosis or estimate holds, from the logs and records). "
              "It runs in its own session and returns its final report. Pass session_id to follow up.",
              schema({"agent": {"type": "string"}, "prompt": {"type": "string"}, "description": {"type": "string"},
                      "session_id": {"type": "string"}}, ["agent", "prompt"]),
