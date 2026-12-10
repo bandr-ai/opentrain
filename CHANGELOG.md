@@ -6,6 +6,30 @@ says so here.
 
 ## [Unreleased]
 
+### A job's result is true, and the agent learns why it ended
+- `job_command` carries `pipefail` into scripts it runs (`bash run.sh` with `python train.py | tail -5` no longer
+  exits 0 on a crash), and a log that ends in a traceback cut short (frames without the "Traceback" header, a
+  lone `ValueError: …` last line, the OOM killer's `Killed`) counts as a crash.
+- A metered command job (`usd_per_hour` or `cost_command`) is stopped at a ceiling with headroom (half again its
+  `cost_usd`, at least $0.50 more, never past the budget left), the agent is warned once at 80% of it with the
+  job's progress, and the job fails with "stopped at its cost ceiling ($X of $Y) at <progress>; raise cost_usd…".
+  A timeout fails the same way. Both used to end as a bare "cancelled".
+- Detached or deployed provider work (`modal deploy`, `modal run --detach`, `sky launch`) no longer ends
+  "succeeded, Exit code 0" at its timeout or ceiling: it fails with that reason, and a cancel ends as cancelled
+  ("cancelled by the person" or "by the agent (job_stop)"). For Modal, the app's state is read every minute; an
+  app that stopped on its own ends the job, saying its outcome was not seen.
+- Failure kinds: HTTP status codes count only in an HTTP context ("step 401/500" is not auth), and a known crash,
+  out-of-memory or refusal anywhere in the log wins over a later ordinary line. The job-ended message puts the
+  cause and fix before the log tail.
+- A sampling or eval job where nothing was graded fails ("nothing was graded: none of 3 attempts got a verdict
+  (how they ended: …)") instead of succeeding with "0/0 graded". A dataset eval's errored rows count as ungraded.
+- Local jobs get the running-job warnings backend jobs had: quiet for 15 minutes, a NaN loss in the log, cost past
+  the estimate. The warning carries the log tail.
+- `job_command` runs with the known-crash settings (`VLLM_USE_FLASHINFER_SAMPLER=0`, hub kernels off) unless the
+  user set them; a Modal app whose image runs vLLM or transformers without them is named at launch with the
+  `.env(...)` line to add, and the FlashInfer and hub-kernel fixes give that line too.
+- A paid job with no cost signal says its cost is an estimate.
+
 ### The held-out seal holds
 - A command or python grader scoring held-out rows runs in a tighter sandbox (macOS `sandbox-exec`, Linux
   `bwrap`): no network and no writes outside a scratch folder of its own, so it cannot copy the prompts and
