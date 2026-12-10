@@ -34,15 +34,16 @@ def test_sections_that_do_not_apply_are_left_out(tmp_path, monkeypatch):
     monkeypatch.setattr("shutil.which", lambda name: None)
     plain = prompt.build(_project(tmp_path))
     assert "# Coding work" not in plain and "load `goal/coding` first" in plain
-    assert "COLD START IS NOT A HANG" not in plain and "modal container stop" not in plain
+    assert "is not a hang" not in plain and "modal container stop" not in plain
     assert "claude-code/*" not in plain
     coding = prompt.build(_project(tmp_path / "c", **{"traces/index.jsonl": "{}\n"}))
     assert "# Coding work" in coding  # the project has the person's traces
     assert "# Coding work" in prompt.build(_project(tmp_path / "k"), kind="coding")
     monkeypatch.setattr(prompt, "_connected", lambda iid: iid == "modal")
     gpu = prompt.build(_project(tmp_path / "g"))
-    assert "COLD START IS NOT A HANG" in gpu and "modal container stop" in gpu
+    assert "is not a hang" in gpu and "modal container stop" in gpu
     assert len(plain) < len(prompt.DEFAULT)
+    assert len(prompt.DEFAULT) / 4 < 4500  # every section on: about 6.4k tokens before 2026-12-10
 
 
 def test_the_prompt_is_the_same_turn_after_turn(tmp_path):
@@ -91,6 +92,38 @@ def test_the_facts_are_worked_out_once_per_chat(tmp_path, monkeypatch):
 
 def test_rules_for_the_agents_own_code_and_the_turn_state():
     text = prompt.DEFAULT
-    for rule in ("STALE LIBRARY KNOWLEDGE", "LOST WEIGHTS", "NEVER COMPILE FLASH-ATTENTION", "NO PLACEHOLDERS",
-                 "`[Now: ...]`", "holds $2.00, expected about $0.80", "check it against the real inputs"):
+    for rule in ("renamed or removed", "disk is gone when the job ends", "Do not compile flash-attention",
+                 "No placeholders", "`[Now: ...]`", "holds $2.00, expected about $0.80",
+                 "check it against the real inputs", "`status report`"):
         assert rule in text, rule
+
+
+def test_what_the_model_reads_names_each_call_once_and_no_internal_names(tmp_path):
+    """The prompt, every skill, the environment and every verb's schema, as the model reads them: no call
+    named twice (`tasks tasks repo_env`) and no operation the model cannot call (`goal_set`, `dataset_train`)."""
+    import json
+    import re
+    from pathlib import Path
+
+    from opentrain import ot
+    from opentrain.kernel import autonomy, context
+    from opentrain.kernel.skills import Skills
+    from opentrain.kernel.tools import artifacts, coding, data, general, ops, research, train
+
+    root = Path(__file__).resolve().parents[1]
+    tools = {t.name: t for m in (general, ops, data, train, coding, artifacts, research) for t in m.tools()}
+    pol = {"budget": 10, "trainer": "tinker", "base_model": "m", "heldout": 0.2, "eval_cap": 3}
+    project = types.SimpleNamespace(directory=tmp_path, state=tmp_path / ".opentrain", info=lambda: {"policy": pol})
+    texts = {"prompt": ot.speak(prompt.DEFAULT), "skills index": ot.speak(Skills(root).index()),
+             "environment": context.environment(project), "autonomy": autonomy.SYSTEM + autonomy.NUDGE}
+    texts.update({f"skill {sk.name}": ot.speak(sk.body) for sk in Skills(root).all().values()})
+    for verb, (about, acts) in ot.VERBS.items():
+        t = ot.build_verb(verb, about, {a: tools[n] for a, n in acts.items() if n in tools})
+        texts[f"verb {verb}"] = t.description + "\n" + json.dumps(t.schema)
+    twice = re.compile(r"\b(" + "|".join(ot.VERBS) + r") \1 [a-z_]+")
+    actions = {a for _, acts in ot.VERBS.values() for a in acts}
+    internal = sorted((n for n in ot.SAY if "_" in n and n not in actions), key=len, reverse=True)
+    leak = re.compile(r"(?<![\w/.-])(" + "|".join(internal) + r")(?![\w])")
+    for where, text in texts.items():
+        assert not twice.search(text), f"{where}: {twice.search(text).group(0)}"
+        assert not leak.search(text), f"{where}: {leak.search(text).group(0)}"

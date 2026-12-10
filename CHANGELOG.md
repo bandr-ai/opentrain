@@ -25,6 +25,25 @@ says so here.
   file and changed no plan, the chat waits for the person instead of going on.
 - Claude Code turns run with `--max-turns` (the agent's step limit) and, when billed to an API key,
   `--max-budget-usd` (what the cap has left). Codex turns billed to an API key now report their cost.
+### What the agent reads: shorter, said once, and a way to report OpenTrain's own problems
+- Autonomous mode ends a finished run instead of nagging it: once a version shipped through the gate, or the
+  approved plan has no steps left, no reminder follows, and a closing offer ("Anything else you want me to
+  try?") is not treated as a question. Reminders are capped at six per chat, not six per turn.
+- `status report` records a problem with OpenTrain or its environment (a call that fails without saying why, a
+  description that does not say what a call needs, a credential that does not work, a result that looks wrong)
+  as a `problem` record; `opentrain report` lists them. The prompt tells the agent to report and carry on
+  instead of working around OpenTrain.
+- The train agent's prompt is about 4.2k tokens instead of 6.4k (5.4k instead of 8.1k with the environment and
+  skill list): process scripts, capitalised mistake labels and the mandated research hand-off are gone; the
+  boundaries (sealing, budget, approvals, the gate) stay. The sketch style is no longer added to every train
+  chat and every resumed Codex/Cursor turn; the prompt points to skill `excalidraw-diagram` instead.
+- Calls are named once: text already in verb form is left alone (`tasks repo_env` no longer becomes
+  `tasks tasks repo_env`), and argument descriptions name verbs, not internal operations (`goal_set`).
+- An argument two actions of a verb share says what it means for each (`status`'s `goal` no longer says "leave
+  it out" for `status goal`, which requires it).
+- The shell, `glob` and `grep` also refuse OpenTrain's code when it is reached through a relative path, a
+  `dist-packages` install, or Python asking where it is (`inspect.getsource`, `opentrain.__file__`,
+  `pip show -f`); the refusal names the verb that helps instead.
 
 ### The held-out seal holds
 - A command or python grader scoring held-out rows runs in a tighter sandbox (macOS `sandbox-exec`, Linux
