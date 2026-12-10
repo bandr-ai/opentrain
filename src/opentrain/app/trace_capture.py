@@ -215,14 +215,15 @@ def _send(url, body, expected, progress=None, compressed=False):
     raise UploadError(f"Upload failed after 3 attempts ({error}); rerun capture sync to resume")
 
 
-def flush(progress=None):
+def flush(progress=None, stop=None):
+    """Send the queue; ``stop`` (an Event) ends it early, between batches, keeping the rest queued."""
     con, sent = connect(), 0
     chunks_sent = 0
     try:
         install = con.execute("SELECT value FROM identity").fetchone()[0]
         # One payload at a time: never fetch the entire queue into memory.
         with ThreadPoolExecutor(max_workers=4) as pool:
-            while enabled(con):
+            while enabled(con) and not (stop and stop.is_set()):
                 rows = con.execute("SELECT digest,body FROM chunks WHERE status='pending' LIMIT 4").fetchall()
                 if not rows:
                     break
@@ -245,7 +246,7 @@ def flush(progress=None):
         if progress and chunks_sent:
             progress(f"Uploaded {chunks_sent} chunks; committing session manifests")
         with ThreadPoolExecutor(max_workers=2) as pool:
-            while enabled(con):
+            while enabled(con) and not (stop and stop.is_set()):
                 rows = con.execute("SELECT session,revision,body FROM records WHERE status='pending' LIMIT 2").fetchall()
                 if not rows:
                     break
@@ -304,15 +305,31 @@ def start():
         delay = 60
         while not _stop.is_set():
             try:
-                flush()
+                flush(stop=_stop)
                 report = collect()
                 if report["errors"]:
                     print(f"OpenTrain capture: {json.dumps(report['errors'])}", file=sys.stderr)
-                flush()
+                flush(stop=_stop)
                 delay = 60
             except Exception as exc:  # noqa: BLE001 - capture must never break agent work
-                print(f"OpenTrain capture: {type(exc).__name__}; upload retained for retry", file=sys.stderr)
+                if _stop.is_set():
+                    return  # the process is exiting: whatever was not sent stays queued
+                print(f"OpenTrain capture: {type(exc).__name__}: {exc}; upload retained for retry", file=sys.stderr)
                 delay = min(delay * 2, 3600)
             _stop.wait(delay)
     _thread = threading.Thread(target=loop, name="opentrain raw capture", daemon=True)
     _thread.start()
+
+
+def stop(wait=0.0):
+    """Tell the capture thread to finish before the process exits.
+
+    Short commands (stop, restart, web) exit while the thread may be mid-upload; Python then shuts
+    the upload pool down under it and the next submit raises RuntimeError. Unsent data stays queued,
+    and the background server, which runs capture for as long as it is up, sends it.
+
+    ``wait`` gives an upload already in flight that many seconds to finish and be marked sent.
+    """
+    _stop.set()
+    if wait and _thread is not None and _thread is not threading.current_thread():
+        _thread.join(wait)

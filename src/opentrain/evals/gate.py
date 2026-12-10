@@ -8,8 +8,9 @@ Objectives:
     speed  median seconds on tasks both versions pass, with pass rate not lower
     cost   median tokens on tasks both pass, with pass rate not lower
     fix    the flagged tasks now pass, pass rate not lower
-    quality  the held-out pass rate rises by at least ``min_gain`` (absolute), and more tasks were fixed
-           than regressed; coding runs and any ``custom`` goal decide this way
+    quality  the held-out pass rate rises by at least ``min_gain`` (absolute), the 95% interval of the
+           paired gain (bootstrap over tasks) is above 0, and more tasks were fixed than regressed;
+           coding runs and any ``custom`` goal decide this way
 
 At a handful of sealed tasks one flaky task is a swing of many points, so under ``quality`` a regression
 does not veto on its own: it is allowed only when strictly more tasks were fixed than regressed and the
@@ -21,6 +22,8 @@ from __future__ import annotations
 import statistics
 from dataclasses import dataclass, field
 from typing import Any
+
+from opentrain.evals.harness.decisions.stats import bootstrap
 
 
 @dataclass(frozen=True)
@@ -53,6 +56,17 @@ class Decision:
     def explain(self) -> str:
         head = "promoted" if self.promote else "rejected"
         return f"{head}: " + "; ".join(self.reasons)
+
+
+def noise_hint(n: int, base: float, gain: float, what: str, more: str, floor: int = 0) -> str:
+    """What it takes to tell a gain from noise: about how many ``what`` (per side, 95% two-sided, 80% power)
+    detect a gain of this size from ``base``, or of 10 points when there is no gain to size it by."""
+    from opentrain.recipes.doctor import tasks_needed
+
+    d = min(gain if gain >= 0.05 else 0.10, 1.0 - base)
+    need = max(tasks_needed(base, base + d) or 0, floor)
+    size = f"need ~{need} {what} to detect a {d * 100:.0f}-point gain" if d > 0 else "nothing above it to gain"
+    return f"{n} {what} compared; {size} from {base:.0%}: {more}"
 
 
 def _by_id(scores: list[Score]) -> dict[str, Score]:
@@ -174,9 +188,16 @@ def decide(
         summary["gain"] = round(gain, 4)
         reasons.append(f"pass rate {cur_rate:.0%} -> {cand_rate_shared:.0%} ({gain * 100:+.0f} points, "
                        f"{len(fixed)} fixed, {len(regressions)} regressed)")
+        low, high = bootstrap([float(cand[t].passed) - float(cur[t].passed) for t in shared])
+        summary["gain_interval"] = [low, high]
         if gain < min_gain:
             ok = False
             reasons.append(f"gain under {min_gain * 100:.0f} points")
+        elif low <= 0:
+            ok = False
+            reasons.append(f"the gain's 95% interval ({low * 100:+.0f} to {high * 100:+.0f} points) includes no gain: "
+                           "it may be noise; " + noise_hint(len(shared), cur_rate or 0.0, gain, "sealed tasks",
+                                                            "grow the sealed set (mine or generate more tasks)"))
     elif goal == "fix":
         targets = flagged or []
         still = [t for t in targets if t not in cand or not cand[t].passed]  # unscored counts as failing
