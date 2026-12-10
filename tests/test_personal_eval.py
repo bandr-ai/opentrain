@@ -116,11 +116,11 @@ def test_report_says_which_tracks_can_be_trusted(tmp_path):
     assert "Focus not set" in r["verdict"] and r["cutoffs"]
 
 
-def _tasks(state, tmp_path, repo, n, *, start=0, sealed=False):
+def _tasks(state, tmp_path, repo, n, *, start=0, sealed=False, prefix=None):
     from opentrain.data.tasks import Controls, HeldoutStore, Store, Task, task_toml
 
     for i in range(start, start + n):
-        tid = f"{repo.strip('/')}-{i}"
+        tid = f"{prefix or repo.strip('/')}-{i}"
         t = Task(tid, "do it", repo, "a" * 40, "b" * 40, "pytest -q", ("tests/test_x.py",),
                  created_at=(T0 + timedelta(days=i)).isoformat())
         f = tmp_path / "build" / tid
@@ -178,6 +178,46 @@ def test_equal_balance_adds_the_mean_of_per_repo_pass_rates(tmp_path):
     pe.set_focus(state, balance="equal")
     out = pe.repo_scores(state, scores)
     assert out["macro_pass_rate"] == 0.5  # pooled would say 0.8: four of five tasks are big's
+
+
+def test_two_repos_with_one_folder_name_are_scored_apart(tmp_path):
+    from opentrain.data.tasks import repo_identity
+    from opentrain.evals.gate import Score
+
+    state = _state(tmp_path)
+    company, personal = _repo(tmp_path, "work/company/sdk"), _repo(tmp_path, "work/personal/sdk")
+    _tasks(state, tmp_path, str(company), 2, sealed=True, prefix="company")
+    _tasks(state, tmp_path, str(personal), 1, sealed=True, prefix="personal")
+    pe.set_focus(state, balance="equal")
+    out = pe.repo_scores(state, [Score("company-0", False), Score("company-1", False), Score("personal-0", True)])
+    a, b = f"sdk ({repo_identity(str(company))[-6:]})", f"sdk ({repo_identity(str(personal))[-6:]})"
+    assert out == {"pass_rate_by_repo": {a: 0.0, b: 1.0}, "macro_pass_rate": 0.5}  # pooled into one "sdk": 0.33
+
+
+def test_store_mix_keeps_two_repos_with_one_folder_name_apart(tmp_path):
+    from opentrain.data.tasks import repo_identity, store_mix
+
+    state = _state(tmp_path)
+    company, personal = _repo(tmp_path, "work/company/sdk"), _repo(tmp_path, "work/personal/sdk")
+    _tasks(state, tmp_path, str(company), 2, sealed=True, prefix="company")
+    _tasks(state, tmp_path, str(company), 3, start=2, prefix="company")
+    _tasks(state, tmp_path, str(personal), 1, prefix="personal")
+    by_repo = store_mix(state)["by_repo"]
+    assert by_repo == {f"sdk ({repo_identity(str(company))[-6:]})": {"sealed": 2, "training": 3},
+                       f"sdk ({repo_identity(str(personal))[-6:]})": {"sealed": 0, "training": 1}}
+
+
+def test_equal_balance_caps_two_repos_with_one_folder_name_apart(tmp_path):
+    from opentrain.data.tasks import repo_identity, split_store
+
+    state = _state(tmp_path)
+    company, personal = _repo(tmp_path, "work/company/sdk"), _repo(tmp_path, "work/personal/sdk")
+    _tasks(state, tmp_path, str(company), 20, prefix="company")
+    _tasks(state, tmp_path, str(personal), 4, prefix="personal")
+    pe.set_focus(state, balance="equal")
+    r = split_store(state, 0.5)
+    assert r["balance"]["share_per_repo"] == 6  # half of 24 tasks over two repos, not one "sdk" with 24
+    assert r["balance"]["held_back"] == {f"sdk ({repo_identity(str(company))[-6:]})": 4}
 
 
 def test_balance_is_set_through_the_focus_step(tmp_path):
