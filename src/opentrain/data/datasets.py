@@ -182,6 +182,11 @@ def reference_of(row: dict[str, Any]) -> str | None:
     return msgs[-1]["content"] if msgs and msgs[-1]["role"] == "assistant" else None
 
 
+def reference_hash(row: dict[str, Any]) -> str:
+    """The row's reference as a short hash: a training-row eval records it, so a later relabel shows."""
+    return _sha(reference_of(row))[:16]
+
+
 def prompt_text(row: dict[str, Any]) -> str:
     return "\n\n".join(m["content"] for m in prompt_of(row) if m["role"] != "system")
 
@@ -556,6 +561,87 @@ def search_github(query: str | list[str], limit: int = 8, fetch=None) -> list[di
             for r in list(merged.values())[: int(limit)]]
 
 
+def format_of(raw: dict[str, Any]) -> dict[str, Any]:
+    """Whether a source row imports as a training row as it is: ``prompt+answer`` (or chat turns that end in
+    an answer), ``prompt only`` (it needs labels), ``preference`` (chosen/rejected), else ``unclear``; with the
+    columns that would be read."""
+    try:
+        r = normalize(raw)
+    except DatasetError as exc:
+        kind = "preference" if "preference" in str(exc) else "unclear"
+        return {"match": kind, "importable": False, "columns": sorted(raw)[:12]}
+    convo = isinstance(raw.get("messages") or raw.get("conversations") or raw.get("conversation"), list)
+    ik = None if convo else (_pick(raw, PROMPT_KEYS) or "?")
+    ok = None if convo else _pick(raw, ANSWER_KEYS, exclude=ik)
+    labelled = reference_of(r) is not None
+    out: dict[str, Any] = {"match": "prompt+answer" if labelled else "prompt only", "importable": labelled}
+    out["columns"] = "chat turns" if convo else {"prompt": ik, **({"answer": ok} if ok else {})}
+    return out
+
+
+def _first_row(dataset: str, fetch) -> dict[str, Any]:
+    """One row of a Hugging Face dataset (its train split when it has one), for a search result's sample."""
+    q = urllib.parse.quote
+    splits = (fetch(f"{HF_ROWS}/splits?dataset={q(dataset)}") or {}).get("splits") or []
+    if not splits:
+        raise DatasetError("no viewable rows")
+    s = next((x for x in splits if x.get("split") == "train"), splits[0])
+    page = fetch(f"{HF_ROWS}/first-rows?dataset={q(dataset)}&config={q(s['config'])}&split={q(s['split'])}") or {}
+    rows = page.get("rows") or []
+    if not rows:
+        raise DatasetError("no viewable rows")
+    return rows[0]["row"]
+
+
+def _human_bytes(n: Any) -> str | None:
+    if not isinstance(n, (int, float)) or n <= 0:
+        return None
+    for unit in ("B", "KB", "MB", "GB"):
+        if n < 1024 or unit == "GB":
+            return f"{n:.0f} {unit}" if unit == "B" else f"{n:.1f} {unit}"
+        n /= 1024
+    return None
+
+
+def rank_candidates(queries: list[str], found: dict[str, list[dict[str, Any]]], limit: int = 8, fetch=None,
+                    samples: int = 5) -> list[dict[str, Any]]:
+    """Search results from every source as one ranked list: relevance to the queries first (in quarter steps),
+    then whether a row imports as prompt and answer, then usage. Each has its license, size, and, for the best
+    ``samples`` Hugging Face ones, one sample row with its format match (fetched side by side, bounded)."""
+    import math
+
+    fetch = fetch or (lambda url: _get_json(url, timeout=SEARCH_TIMEOUT))
+    terms = [_terms(x) for x in queries] or [[]]
+    pool: list[dict[str, Any]] = []
+    for src, items in found.items():
+        for r in items if isinstance(items, list) else []:
+            if not isinstance(r, dict) or not r.get("id"):
+                continue
+            rel = r.get("relevance")
+            if rel is None:  # Kaggle and GitHub: the same measure, on the title and description
+                probe = {"id": r["id"], "_tags": r.get("topics") or [], "about": f"{r.get('title') or ''} {r.get('about') or ''}"}
+                rel = int(max(_relevance(probe, t) for t in terms) * 4 + 0.5) / 4
+            use = math.log10((r.get("downloads") or 0) + 1) + math.log10((r.get("likes") or r.get("votes")
+                                                                         or r.get("stars") or 0) + 1)
+            pool.append({"source": src, "id": r["id"], "relevance": rel, "license": r.get("license") or "none declared",
+                         "size": r.get("size") or _human_bytes(r.get("bytes")), "downloads": r.get("downloads"),
+                         **({"gated": r["gated"]} if r.get("gated") else {}),
+                         "about": (r.get("about") or r.get("title") or "")[:200], "_use": use})
+    pool.sort(key=lambda c: (c["relevance"], c["_use"]), reverse=True)
+    pool = pool[: max(limit, 1) * 2]
+    look = [c for c in pool if c["source"] == "hf" and not c.get("gated")][:samples]
+    got, failed = _parallel({c["id"]: c["id"] for c in look}, lambda d: _first_row(d, fetch), SEARCH_TIMEOUT * 1.5)
+    for c in look:
+        if c["id"] in got and isinstance(got[c["id"]], dict):
+            c["format"] = format_of(got[c["id"]])
+            c["sample"] = _cells(got[c["id"]], 160)
+        else:
+            c["format"] = {"match": "unknown", "why": (failed.get(c["id"]) or "no rows")[:120]}
+    fit = {True: 2, None: 1, False: 0}
+    pool.sort(key=lambda c: (c["relevance"], fit[(c.get("format") or {}).get("importable")], c["_use"]), reverse=True)
+    return [{k: v for k, v in c.items() if not k.startswith("_") and v is not None} for c in pool[:limit]]
+
+
 def peek_kaggle(dataset: str, fetch=None) -> dict[str, Any]:
     """Before importing a Kaggle dataset: license, size, description, tags and its files (no key needed)."""
     if not re.fullmatch(r"[\w.-]+/[\w.-]+", dataset or ""):
@@ -874,15 +960,20 @@ class Datasets:
                 "skipped": skipped, "errors": errors, "counts": meta["counts"],
                 **({"moved_to_heldout": moved} if moved else {})}
 
-    def label(self, name: str, row_id: str, answer: str) -> None:
-        """Set the reference answer of a training row (a teacher's or the user's)."""
+    def label(self, name: str, row_id: str, answer: str, *, by: str = "agent", how: str = "edit") -> None:
+        """Set the reference answer of a training row (a teacher's, ``how="teacher"``, or one written by hand).
+        The row keeps the reference it came with (``original_reference``, None when it had none) and a
+        history of who labelled it and when (``labels``)."""
         rows = self.rows(name)
         for r in rows:
             if r["id"] == row_id:
+                if "original_reference" not in r:
+                    r["original_reference"] = reference_of(r)
                 if r["messages"][-1]["role"] == "assistant":
                     r["messages"][-1]["content"] = answer
                 else:
                     r["messages"].append({"role": "assistant", "content": answer})
+                r["labels"] = [*(r.get("labels") or []), {"by": by, "how": how, "at": time.time()}][-20:]
                 break
         else:
             raise DatasetError(f"no training row {row_id} in {name}")
@@ -918,22 +1009,93 @@ class Datasets:
         (self.sealed / f"{name}.jsonl").unlink(missing_ok=True)
         (self.sealed / f"{name}.seal.json").unlink(missing_ok=True)
 
-    def training_file(self, name: str, out: Path, exclude: Iterable[str] = ()) -> dict[str, Any]:
-        """Write the labelled training rows (less ``exclude``: a ladder's dev slice) as chat examples; returns the
-        manifest."""
-        sealed = self.heldout_rows(name)
-        held, held_keys = {r["id"] for r in sealed} | set(exclude), {prompt_key(r) for r in sealed}
-        system = self.meta(name).get("system")
-        rows = [with_system(r, system) for r in self.rows(name) if reference_of(r) is not None and r["id"] not in held
-                and prompt_key(r) not in held_keys]
-        if not rows:
+    def training_file(self, name: str, out: Path, recipe: Any = None, *, grade: Any = None,
+                      exclude: Iterable[str] = (), directory: Path | None = None) -> dict[str, Any]:
+        """Write the training set through a data recipe (``recipes.data.recipe``, ``kind="dataset"``; default:
+        the ``clean`` preset) and return its manifest: what the recipe was, its hash, what each step dropped and
+        why (with a few training ids, never held-out ones), and rows per dataset. The recipe's ``mix`` names
+        other datasets to draw from. Rows with no answer, and rows whose prompt is a held-out row's, never go
+        in. ``grade(row, answer, reference) -> bool | None`` is the grader the grading steps use (and the rejection
+        step, to grade a sample again when its verdict is stale). ``directory`` is the project, where a python or
+        command grader's code lives: a saved verdict is trusted only while that code is unchanged. ``exclude``:
+        row ids of ``name`` kept out (a ladder's dev slice)."""
+        from opentrain.recipes.data.recipe import DataRecipe, apply
+
+        recipe = recipe if isinstance(recipe, DataRecipe) else DataRecipe.parse(recipe, "dataset")
+        names = [name, *[n for n in (recipe.mix or {}) if n != name]]
+        rows: list[tuple[str, dict[str, Any]]] = []
+        heldout: list[tuple[str, str]] = []
+        held_keys: set[str] = set()
+        for n in names:
+            if not self.exists(n):
+                raise DatasetError(f"the data recipe mixes in {n!r}, which is not a dataset"
+                                   + (f"; have: {', '.join(self.names())}" if self.names() else ""))
+            sealed = self.heldout_rows(n)
+            held_keys |= {prompt_key(r) for r in sealed}
+            heldout += [(prompt_text(r), reference_of(r) or "") for r in sealed]
+            system = self.meta(n).get("system")
+            rows += [(n, with_system(r, system)) for r in self.rows(n)]
+        sealed_twins = [r for r in rows if prompt_key(r[1]) in held_keys]
+        rows = [r for r in rows if prompt_key(r[1]) not in held_keys]  # never trained on, whatever the recipe
+        skip = set(exclude)
+        rows = [r for r in rows if not (r[0] == name and r[1]["id"] in skip)]
+
+        def samples(eval_ids: list[str]) -> dict[tuple[str, str], list[dict[str, Any]]]:
+            """Each sampled answer, its verdict and whether that verdict is current: graded with the dataset's
+            grader as it is now (its spec and its code), against the reference the row has now. An eval saved
+            with no grader fingerprint (older versions) is stale."""
+            from opentrain.evals.datasets import answers, get
+            from opentrain.evals.graders import fingerprint
+
+            out: dict[tuple[str, str], list[dict[str, Any]]] = {}
+            for eid in eval_ids:
+                rec = get(self.state, eid)
+                if rec["split"] != "train":
+                    raise DatasetError(f"{eid} is a held-out eval; rejection sampling uses training-row evals "
+                                       "(dataset_eval split=train)")
+                was = rec.get("grader_fingerprint")
+                same = was is not None and was == fingerprint(
+                    self.meta(rec["dataset"]).get("grader") or {"type": "judge"}, directory)
+                now = {r["id"]: reference_hash(r) for r in self.rows(rec["dataset"])}
+                seen = {r["id"]: r for r in rec["rows"]}
+                for a in answers(self.state, eid):
+                    r = seen.get(a["id"]) or {}
+                    out.setdefault((rec["dataset"], a["id"]), []).append(
+                        {"answer": a.get("answer"), "passed": r.get("passed"), "by": rec["target"], "eval": eid,
+                         "current": same and r.get("ref") is not None and r.get("ref") == now.get(a["id"])})
+            return out
+
+        spec = self.meta(name).get("grader") or {"type": "judge"}
+
+        # a stale sample is graded again where that is cheap: this dataset's own grader, run locally
+        ctx = {"name": name, "heldout": heldout, "grade": grade, "samples": samples,
+               "regrade": {name} if grade is not None and spec.get("type") in LOCAL_GRADERS else set(),
+               "require": ("labelled", lambda ex: reference_of(ex) is not None,
+                           "no answer yet (label it with a teacher, or sample answers and add a rejection step)")}
+        try:
+            kept, report = apply(recipe, rows, ctx)
+        except ValueError as exc:
+            raise DatasetError(f"data recipe: {exc}") from None
+        if sealed_twins:  # counted only: which held-out row each one matched is never said
+            report["steps"].insert(0, {"step": "sealed", "dropped": len(sealed_twins),
+                                       "why": "the same prompt as a held-out row"})
+        if not kept and not any(reference_of(r) is not None for _, r in rows) and "rejection" not in str(recipe.filters):
             raise DatasetError(f"{name} has no labelled training rows (every row needs a reference answer)")
+        if not kept:
+            took = "; ".join(f"{s['step']} dropped {s['dropped']}" for s in report["steps"] if s.get("dropped"))
+            raise DatasetError(f"{name}'s data recipe left no training rows ({took or 'no rows with answers'}); every "
+                               "row needs a reference answer, and a step that drops everything needs changing")
         out.parent.mkdir(parents=True, exist_ok=True)
         with open(out, "w") as f:
-            for r in rows:
+            for _, r in kept:
                 f.write(json.dumps({"messages": r["messages"]}, ensure_ascii=False) + "\n")
-        return {"dataset": name, "rows": [r["id"] for r in rows], "examples": len(rows), "tasks": [],
-                "sha256": hashlib.sha256(out.read_bytes()).hexdigest()}
+        ids = [r["id"] if s == name else f"{s}/{r['id']}" for s, r in kept]
+        return {"dataset": name, "rows": ids, "examples": len(kept), "tasks": [],
+                "sha256": hashlib.sha256(out.read_bytes()).hexdigest(), "recipe": report["recipe"],
+                "recipe_hash": report["recipe_hash"], "recipe_steps": report["steps"], "sources": report["out"]}
+
+
+LOCAL_GRADERS = ("exact", "contains", "regex", "json", "number", "command", "python")
 
 
 def _side(row_id: str, seed: int) -> float:

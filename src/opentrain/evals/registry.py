@@ -48,6 +48,8 @@ class Version:
     wraps (a target like ``modal/<base>``, ``base`` for the coding base model, or a trained version)."""
     origin: dict[str, Any] | None = None
     """For weights registered from outside OpenTrain: what was given, where it was found, the revision checked."""
+    recipe_hash: str | None = None
+    """The hash of the data recipe its training set was built with, so the scoreboard can compare data recipes."""
 
     @property
     def is_prompt(self) -> bool:

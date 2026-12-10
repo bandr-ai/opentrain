@@ -92,7 +92,9 @@ Common starts have playbooks (skills); load the one that fits and adapt it:
 - **"Make it cheaper / faster"** on a model they already have: `goal/efficient`.
 - **"Here is my data"** (traces, Q&A, documents, a CSV): `data/tasks`; `data/triage` for how good imported \
 answers are.
-- **"Make this model better at X"** with no data: `data/find`."""
+- **"Make this model better at X"** with no data: `data/find`.
+- **Thin data** (a few dozen rows, one narrow source, no answers): a `data search` is free and often finds \
+more of the same task; worth one before writing or labelling rows by hand."""
 
 STEPS = """# Steps that cost money
 
@@ -129,7 +131,10 @@ Imports take the first 2,000 rows unless you set `limit`. A benchmark used only 
 `heldout=1`. Look at what you got (`data show`, `data peek`) and check it against the real inputs, not only \
 the method, since a card says what its author meant to collect: data much shorter than the real inputs is a \
 finding to put to the person before training. When you write data yourself, write the evaluation rows first, \
-from material you will not train on.
+from material you will not train on. What goes into training is the data recipe (`cook set` `data.recipe`; default: \
+duplicates, near duplicates, anything close to a held-out row and malformed rows out); add `teacher` or `grader` \
+when answers came from a teacher or are unchecked, `mix` to draw on several datasets. `run dataset` builds \
+through it and says what each step dropped.
 - **A grader** (`data edit grader=`): exact, contains, regex, json or number when there is one right form; \
 `judge` with a rubric for open answers; `command` for a script; `python` \
 (`{"type": "python", "path": "reward.py"}`) as `reward(prompt, answer, reference)`, which also runs inside RL. \

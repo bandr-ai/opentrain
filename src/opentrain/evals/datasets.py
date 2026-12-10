@@ -200,6 +200,8 @@ def run(state: Path, directory: Path, dataset: str, target: str, *, split: str =
     the eval stops early (nothing saved) when it is cancelled, its server is down or stops answering, or it runs
     past its deadline. It runs with ``admitted`` (``admit`` when it was started): a job that waited runs with what
     was admitted, and fails if the grader, system prompt or held-out rows changed while it waited."""
+    from opentrain.data.datasets import reference_hash
+
     ds = Datasets(state)
     now = admit(state, directory, dataset, split)
     changed = [what for key, what in (("grader_fp", "grader"), ("system", "system prompt"),
@@ -256,6 +258,8 @@ def run(state: Path, directory: Path, dataset: str, target: str, *, split: str =
             g: Grade = grade(spec, prompt_text(row), c.text, reference_of(row), directory=directory,
                              default_model=judge_model, heldout_state=state if split == "heldout" else None)
             out.update(score=round(g.score, 4), passed=g.passed, reason=g.reason, cost=c.cost + g.cost)
+            if split == "train":  # the reference this verdict was graded against, so a later edit makes it stale
+                out["ref"] = reference_hash(row)
         except ServerDown as exc:
             down.append(str(exc))
             out.update(score=None, passed=None, error=str(exc)[:300])
@@ -362,12 +366,19 @@ def run(state: Path, directory: Path, dataset: str, target: str, *, split: str =
     # what an answer costs in tokens (reasoning included): for goals like "same accuracy, fewer tokens"
     summary["mean_tokens"] = round(statistics.fmean(toks), 1) if toks else None
     summary["mean_tokens_passed"] = round(statistics.fmean(passed_toks), 1) if passed_toks else None
+    if split == "train" and fingerprint(spec, directory) != conf["grader_fp"]:
+        # the grader's code changed while rows were graded: which code gave which verdict is unknown, so none is saved
+        raise DatasetError(f"{dataset}'s grader code changed while this eval ran; start it again so every verdict "
+                           "comes from one version of the grader")
     record = {"id": eid, "dataset": dataset, "target": target, "split": split, "grader": spec, "time": time.time(),
               "inference": {"max_tokens": int(inference.get("max_tokens") or 2048),
                             "thinking": bool(inference.get("thinking"))},
               "answered": "one batch on Modal" if plan else f"{workers} requests at a time",
               "summary": summary, **({"heldout_sha": held_sha} if held_sha else {}),
+              # the grader's code as well as its spec: a reward file edited in place makes these verdicts stale
+              **({"grader_fingerprint": conf["grader_fp"]} if split == "train" else {}),  # the code that graded
               "rows": [{k: r.get(k) for k in ("id", "score", "passed", "seconds", "tokens", "error")}
+                       | ({"ref": r["ref"]} if "ref" in r else {})
                        | ({"reason": r.get("reason")} if split != "heldout" else {}) for r in results]}
     _dir(state).mkdir(parents=True, exist_ok=True)
     (_dir(state) / f"{eid}.json").write_text(json.dumps(record, indent=1))
@@ -560,27 +571,32 @@ def _missing(state: Path, dataset: str, target: str, role: str) -> str:
 def contamination(state: Path, dataset: str, training_file: Path) -> list[dict[str, Any]]:
     """Held-out rows whose prompt or reference appears (13-gram overlap >= 50%) in the training file, and
     short held-out prompts (too few words for 13-grams) that some training prompt equals, normalized."""
-    from opentrain.kernel.integrity import OVERLAP, ngrams
+    from opentrain.kernel.integrity import OVERLAP, boilerplate, ngrams
 
     if not training_file.exists():
         return []
     text = training_file.read_text(errors="replace")
+    held_rows = Datasets(state).heldout_rows(dataset)
     train = ngrams(text)
-    prompts = set()
+    prompts, train_prompts = set(), []
     for line in text.splitlines():
         try:
             msgs = json.loads(line).get("messages") or []
         except (ValueError, AttributeError):
             continue
-        prompts.add(norm_text(prompt_text({"messages": msgs})))
+        train_prompts.append(prompt_text({"messages": msgs}))
+        prompts.add(norm_text(train_prompts[-1]))
         prompts.update(norm_text(m.get("content") or "") for m in msgs if m.get("role") == "user")
+    # an instruction most prompts share is not a leak: learned from prompts only, ignored only in held-out prompts
+    template = boilerplate([*train_prompts, *(prompt_text(r) for r in held_rows)])
     out = []
-    for r in Datasets(state).heldout_rows(dataset):
+    for r in held_rows:
         for label, text in (("prompt", prompt_text(r)), ("reference", reference_of(r) or "")):
-            g = ngrams(text)
+            full = ngrams(text)
+            g = full - template if label == "prompt" else full
             if len(g) >= 3 and train and len(g & train) / len(g) >= OVERLAP:
                 out.append({"id": r["id"], "what": label})
-            elif label == "prompt" and len(g) < 3 and norm_text(text) and norm_text(text) in prompts:
+            elif label == "prompt" and len(full) < 3 and norm_text(text) and norm_text(text) in prompts:
                 out.append({"id": r["id"], "what": label})
     return out
 
