@@ -134,7 +134,13 @@ class EventLog:
 
 
 def slug(base: str) -> str:
-    return re.sub(r"[^a-z0-9]+", "-", base.lower()).strip("-")[:40]
+    """The same as ``modal_backend._slug``: a long name is cut and ends in a short hash of the whole name."""
+    s = re.sub(r"[^a-z0-9]+", "-", base.lower()).strip("-")
+    if len(s) <= 40:
+        return s
+    import hashlib
+
+    return f"{s[:32].rstrip('-')}-{hashlib.sha256(base.encode()).hexdigest()[:7]}"
 
 
 # Every image runs with these: known crashes on Modal GPUs, turned off once here instead of fixed per run.

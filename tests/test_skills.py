@@ -26,9 +26,9 @@ VOCAB = {"failing_check", "tool_errors", "model_error", "out_of_tokens", "mean_t
 
 
 def _tools():
-    from opentrain.kernel.tools import artifacts, coding, data, general, ops, research, train
+    from opentrain.kernel.tools import artifacts, coding, data, general, ladder, ops, research, train
 
-    return [t for m in (general, ops, data, train, coding, artifacts, research) for t in m.tools()]
+    return [t for m in (general, ops, data, ladder, train, coding, artifacts, research) for t in m.tools()]
 
 
 def _params(tools) -> set[str]:
@@ -168,25 +168,24 @@ def test_a_verb_call_that_cannot_resolve_still_counts_toward_stopping_the_turn()
     assert guard.stop and stopped
 
 
-def test_sketch_style_is_shared_context_and_honors_project_override(tmp_path, monkeypatch):
+def test_the_sketch_style_is_a_skill_loaded_when_pages_are_made_not_in_every_prompt(tmp_path, monkeypatch):
+    """The style (~480 tokens) rode in every train chat's system prompt, and again on every resumed Codex or
+    Cursor turn, whether or not a page was made. The prompt points to it; a project's own version wins."""
     from types import SimpleNamespace
 
-    from opentrain.kernel.context import artifact_style, system_prompt
+    from opentrain.kernel import prompt
+    from opentrain.kernel.context import system_prompt
+    from opentrain.kernel.skills import Skills
 
     monkeypatch.setattr('opentrain.kernel.context.environment', lambda _: 'test environment')
     project = SimpleNamespace(directory=tmp_path)
-    agent = SimpleNamespace(name='train', prompt='Help with training')
-    text = system_prompt(project, agent)
-    assert '# Shared artifact style (excalidraw-diagram)' in text
-    assert 'native sketch renderer' in text
-    assert 'An overview is not spending approval' in text
-    # Personal style overrides apply to both first and resumed provider turns.
+    text = system_prompt(project, SimpleNamespace(name='train', prompt='Help with training'))
+    assert 'native sketch renderer' not in text and 'excalidraw-diagram' in text  # listed among the skills
+    assert '`excalidraw-diagram`' in prompt.DEFAULT
     folder = tmp_path / '.opentrain/skills/excalidraw-diagram'
     folder.mkdir(parents=True)
     (folder / 'SKILL.md').write_text('---\nname: excalidraw-diagram\n---\nUse my project sketch preference.')
-    assert 'Use my project sketch preference.' in artifact_style(project, agent)
-    assert 'Use my project sketch preference.' in system_prompt(project, agent)
-    assert artifact_style(project, SimpleNamespace(name='data')) == ''
+    assert 'Use my project sketch preference.' in Skills(tmp_path).get('excalidraw-diagram').body
 
 
 def test_every_playbook_names_calls_the_agent_can_make():
@@ -240,6 +239,24 @@ def test_every_verb_schema_lists_exactly_its_own_actions():
     for verb, (_, actions) in ot.VERBS.items():
         if verb in reg.tools:
             assert reg.tools[verb].schema["properties"]["action"]["enum"] == list(actions), verb
+
+
+def test_an_argument_two_actions_share_says_what_it_means_for_each():
+    """`status goal` takes a required `goal`; its schema once carried `init`'s "leave it out" for it alone, and
+    `eval version`'s required `version` read as `doctor`'s optional one (2026-12-10 audit)."""
+    from opentrain import ot
+    from opentrain.kernel.tool import Registry
+
+    reg = Registry()
+    reg.add(*_tools())
+    ot.register(reg)
+    goal = reg.tools["status"].schema["properties"]["goal"]["description"]
+    assert goal.startswith("init: ") and "goal*" in goal and "goal_set" not in goal
+    version = reg.tools["eval"].schema["properties"]["version"]["description"]
+    assert "doctor: " in version and "version*" in version
+    assert "train" in reg.tools["run"].schema["properties"]["smoke"]["description"]
+    repo = reg.tools["tasks"].schema["properties"]["repo"]["description"]
+    assert "repo_env*" in repo and "tasks repo_env" not in repo  # an action's name is not spoken as a call
 
 
 def test_an_operation_with_its_own_sub_steps_reaches_them_through_its_verb():

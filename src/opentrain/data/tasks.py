@@ -21,10 +21,11 @@ import contextlib
 import functools
 import hashlib
 import json
+import math
 import shutil
 import threading
 import tomllib
-from collections.abc import Iterator
+from collections.abc import Iterable, Iterator
 from dataclasses import asdict, dataclass, field
 from datetime import UTC
 from pathlib import Path
@@ -40,6 +41,16 @@ def repo_identity(path: str) -> str:
     renamed folder is the same project, and two unrelated repos called ``api`` are not. A folder that is
     gone or is not a repo falls back to its name."""
     return _identity(str(path)) or Path(path).name
+
+
+def repo_names(paths: Iterable[str]) -> dict[str, str]:
+    """Repo identity -> a name to show: the folder's name, with the end of the identity added when two
+    different repos share it ("sdk (ab12cd)"). Tally by identity, show these names."""
+    names: dict[str, str] = {}
+    for p in paths:
+        names.setdefault(repo_identity(p), Path(p).name)
+    taken = list(names.values())
+    return {k: (n if taken.count(n) == 1 else f"{n} ({k[-6:]})") for k, n in names.items()}
 
 
 @functools.cache  # keyed by a path string; a miss forks git
@@ -272,6 +283,33 @@ def is_judged_task(t: Task) -> bool:
     return is_judged(t.test_command)
 
 
+def task_source(t: Task) -> str:
+    """Where a task came from: "generated" (a planted bug), "commit" (a repo's history) or "session"."""
+    if t.start_patch:
+        return "generated"
+    return "commit" if (t.source_session or "").startswith("commit-") else "session"
+
+
+def store_mix(state: Path) -> dict[str, Any]:
+    """What the stores hold now: training and sealed tasks by source and by repo. Counts only."""
+    from collections import Counter
+
+    out: dict[str, Any] = {"by_source": {}}
+    by_repo: dict[str, dict[str, int]] = {}  # by repo identity: two repos with one folder name stay apart
+    paths: list[str] = []
+    for side, store in (("training", Store(state)), ("sealed", HeldoutStore(state))):
+        tasks = list(store)
+        out[side] = len(tasks)
+        out["by_source"][side] = dict(Counter(task_source(t) for t in tasks).most_common())
+        for t in tasks:
+            paths.append(t.repo)
+            row = by_repo.setdefault(repo_identity(t.repo), {"sealed": 0, "training": 0})
+            row[side] += 1
+    names = repo_names(paths)
+    out["by_repo"] = {names[k]: v for k, v in sorted(by_repo.items(), key=lambda kv: -kv[1]["sealed"] - kv[1]["training"])}
+    return out
+
+
 def split_store(state: Path, fraction: float, cutoff: str | None = None) -> dict[str, Any]:
     """Seal the newest ``fraction`` of each repo's test-checked tasks (by when the work happened).
 
@@ -280,6 +318,11 @@ def split_store(state: Path, fraction: float, cutoff: str | None = None) -> dict
     counts is decided by tests. Tasks already sealed stay sealed: a task the evaluator has seen is never
     handed to the trainer, even if the split moves. A task a model has already attempted or trained on
     stays a training task for good.
+
+    With the person's focus set to ``balance: equal`` (opentrain.evals.personal), no repo seals more than
+    its equal share of the sealed set (``fraction`` of all tasks, split evenly over the repos): a repo with
+    many tasks cannot dominate the score. Its newest tasks are sealed first; tasks already sealed above the
+    share stay sealed.
     """
     with store_lock(state):
         return _split(state, fraction, cutoff)
@@ -302,11 +345,7 @@ def _split(state: Path, fraction: float, cutoff: str | None) -> dict[str, Any]:
     used = used_for_training(state)
     moved = frozen = 0
     cutoffs: dict[str, str] = {}
-    names: dict[str, str] = {}
-    for t in list(train) + list(held):
-        names.setdefault(repo_identity(t.repo), Path(t.repo).name)
-    taken = list(names.values())
-    names = {k: (n if taken.count(n) == 1 else f"{n} ({k[-6:]})") for k, n in names.items()}
+    names = repo_names(t.repo for t in list(train) + list(held))
     # One seal for every track of the personal eval (opentrain.evals.personal): each repo's cutoff is set
     # once and shared, so a task, a trace and a row from the same work always land on the same side.
     from opentrain.evals.personal import ensure_cutoffs
@@ -315,22 +354,38 @@ def _split(state: Path, fraction: float, cutoff: str | None) -> dict[str, Any]:
     given = datetime.fromisoformat(cutoff) if cutoff else None
     seal = {} if given else ensure_cutoffs(state, {r: [w for _, w in items] for r, items in eligible.items()},
                                            fraction, names)
+    from opentrain.evals.personal import spec
+
+    share = None
+    if spec(state).get("balance") == "equal" and eligible:
+        share = max(1, math.ceil(fraction * sum(len(v) for v in eligible.values()) / len(eligible)))
+    held_back: dict[str, int] = {}
     for repo, items in sorted(eligible.items()):
         fixed = given or seal.get(repo)
         sp = split_by_date(items, fraction, fixed)
         cutoffs[names.get(repo, repo)] = str(sp.cutoff)
-        for tid in sp.heldout:
+        fresh = []
+        for tid in sp.heldout:  # oldest first
             if tid in train:
                 if tid in used:
                     frozen += 1  # a model has already seen it: it can never test anything again
                     continue
-                train.move_to(tid, held)
-                moved += 1
+                fresh.append(tid)
+        if share is not None:
+            room = max(0, share - sum(1 for tid, _ in items if tid in held))
+            if len(fresh) > room:
+                held_back[names.get(repo, repo)] = len(fresh) - room
+                fresh = fresh[len(fresh) - room:]  # the newest
+        for tid in fresh:
+            train.move_to(tid, held)
+            moved += 1
     # "cutoff" stays a single date (the earliest) as before; "cutoffs" has one per repo
     out = {"train": len(train.ids()), "heldout": len(held.ids()), "moved": moved,
            "cutoff": min(cutoffs.values()) if cutoffs else None, "cutoffs": cutoffs}
     if frozen:
         out["kept_in_training"] = frozen
+    if share is not None:
+        out["balance"] = {"share_per_repo": share, **({"held_back": held_back} if held_back else {})}
     return out
 
 

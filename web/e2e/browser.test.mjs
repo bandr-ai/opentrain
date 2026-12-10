@@ -95,14 +95,19 @@ test("a chat's Data, Metrics and Runs tabs open, with no page errors", async () 
   await p.close();
 });
 
-test("Settings: the project's rules as a form, connections by purpose, no page errors", async () => {
+test("Settings: the project's rules as a form (no model picker), saved to the Trainfile, connections by purpose", async () => {
   const p = await browser.newPage();
   const errors = [];
   p.on("pageerror", (e) => errors.push(String(e)));
   await p.goto(page(A, "#/settings"));
-  await until(async () => (await p.getByText("Scores per run").count()) > 0);
+  await until(async () => (await p.getByText("Scoring limit").count()) > 0);
+  for (const rule of ["Budget", "Your data", "Sealed tasks"]) assert.ok((await p.getByText(rule, { exact: true }).count()) > 0, rule);
+  assert.equal(await p.getByText("Base model", { exact: true }).count(), 0); // each chat picks its own model
+  await p.getByLabel("Scores per chat").fill("5");
+  await p.getByRole("button", { name: /^Save/ }).click();
+  await until(async () => (await api(A, "GET", "/api/settings")).settings.some((s) => s.key === "eval cap" && s.value === "5"));
   await p.getByRole("button", { name: "Connections" }).click();
-  await until(async () => (await p.getByText("Where training runs").count()) > 0);
+  await until(async () => (await p.getByRole("heading", { name: "Training", exact: true }).count()) > 0);
   assert.deepEqual(errors, []);
   await p.close();
 });

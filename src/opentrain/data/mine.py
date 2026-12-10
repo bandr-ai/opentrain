@@ -627,25 +627,35 @@ def mine_one(v: YieldVerdict, state: Path, timeout: float = 900, *, judged: bool
 
 
 def mine_all(verdicts: list[YieldVerdict], state: Path, include_repairable: bool = False,
-             timeout: float = 900) -> dict[str, Any]:
+             timeout: float = 900, say: Any = None, progress: Any = None) -> dict[str, Any]:
     """Mine every eligible session into the store; one row per session with its outcome and reason.
 
     Sessions the yield judge skipped are recorded with its reason. A session that errors is
-    recorded as an error and the rest carry on: one odd repo must not cost the whole batch.
+    recorded as an error and the rest carry on: one odd repo must not cost the whole batch. ``say`` gets
+    one line per session tried; ``progress(done, total)`` is called after each.
     """
     rows: list[dict[str, Any]] = []
+    todo = []
     for v in verdicts:
-        base = {"session_id": v.session.session_id, **({"repo": v.repo.root} if v.repo.root else {})}
-        if not (v.verified or (include_repairable and v.repairable)):
+        if v.verified or (include_repairable and v.repairable):
+            todo.append(v)
+        else:
+            base = {"session_id": v.session.session_id, **({"repo": v.repo.root} if v.repo.root else {})}
             rows.append({**base, "outcome": "skipped", "reason": v.skip, "detail": v.detail})
-            continue
+    for k, v in enumerate(todo, 1):
+        base = {"session_id": v.session.session_id, **({"repo": v.repo.root} if v.repo.root else {})}
         try:
-            rows.append({**base, **mine_one(v, state, timeout)})
+            row = {**base, **mine_one(v, state, timeout)}
         except MineError as exc:
-            rows.append({**base, "outcome": "rejected", "reason": exc.reason, "detail": exc.detail})
+            row = {**base, "outcome": "rejected", "reason": exc.reason, "detail": exc.detail}
         except Exception as exc:  # noqa: BLE001 - report, never crash the batch
-            rows.append({**base, "outcome": "rejected", "reason": "error",
-                         "detail": f"{type(exc).__name__}: {exc}"[:500]})
+            row = {**base, "outcome": "rejected", "reason": "error", "detail": f"{type(exc).__name__}: {exc}"[:500]}
+        rows.append(row)
+        if say:
+            where = f" in {Path(v.repo.root).name}" if v.repo.root else ""
+            say(f"  session {v.session.session_id[:12]}{where}: {row['outcome']} ({row.get('reason', '')})")
+        if progress:
+            progress(k, len(todo))
     outcomes = Counter(r["outcome"] for r in rows)
     return {
         "sessions": len(rows),

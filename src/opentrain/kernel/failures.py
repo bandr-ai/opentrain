@@ -1,8 +1,9 @@
 """Why a job failed, what to do about it, and when a full run must wait for a smoke run.
 
-A failed training, sampling or eval job is read once, from its own log and error: the newest line that
-matches a known sign names the kind of failure, and each kind has one fixed note (what to change, and to
-reproduce cheaply before paying for the full run again). Nothing here guesses past the evidence: a log that
+A failed training, sampling or eval job is read once, from its own error and then its log: a known crash,
+out-of-memory or a refusal anywhere names the kind of failure (a later "step 503" or a retry warning does not hide
+it); otherwise the newest line that matches a known sign does. Each kind has one fixed note (what to change, and
+to reproduce cheaply before paying for the full run again). Nothing here guesses past the evidence: a log that
 matches no sign is ``other``, with the generic note.
 
 ``SMOKE_STEPS``: a smoke run is the real run with only its length cut (same GPU, batch and sequence length),
@@ -23,8 +24,22 @@ SMOKE_STEPS = 5
 QUIET_MINUTES = 15
 """A running job with no new step, loss or progress for this long gets a warning."""
 
-# Newest matching line wins; within a line, the first kind listed here does. Patterns are case-insensitive.
+SAFE_ENV = {"VLLM_USE_FLASHINFER_SAMPLER": "0", "USE_HUB_KERNELS": "0", "HF_HUB_DISABLE_KERNELS": "1"}
+"""Known crashes turned off: FlashInfer's sampler (its JIT compile crashed vLLM at start on Modal GPUs) and
+Hugging Face "hub kernels" (rate-limited or refused as untrusted at model load). OpenTrain's own images set these
+(``SAFE_ENV`` in recipes/backends/opentrain_modal.py, the RunPod pod env); ``job_command`` sets them for the
+command, but a Modal image the agent's script builds runs in its own container and needs ``.env(...)``."""
+SAFE_ENV_CODE = ".env(" + repr(SAFE_ENV) + ")"
+
+_HTTP = r"(?:HTTP(?:/[\d.]+| ?Error)?|status(?: code)?|response|error(?: code)?|returned|got)\W{0,3}"
+"""HTTP status codes count only in an HTTP context: "step 401/500" or "checkpoint at step 503" is not a status."""
+
+# The kinds in DECISIVE win wherever they appear (error first, then log); otherwise the newest matching line wins.
+# Within a line, and among decisive kinds, the first kind listed here does. Patterns are case-insensitive.
 SIGNS: list[tuple[str, str]] = [
+    # the job was stopped by its own limits: the error says so, and that is the cause
+    ("ceiling", r"stopped at its cost ceiling"),
+    ("ungraded", r"nothing was graded"),
     # known crashes with a known fix: listed first so they win over the generic kinds below
     ("flashinfer", r"flashinfer.*(?:error|fail|jit|compile|abort)|(?:error|fail).*flashinfer|"
                    r"sampling_from_probs|top_k_top_p_sampling_from_probs"),
@@ -32,23 +47,28 @@ SIGNS: list[tuple[str, str]] = [
                     r"(?:untrusted|not trusted).*kernel|kernel.*(?:untrusted|not trusted|429|rate.?limit)"),
     ("server_crash", r"crashed while starting|failed during startup|Runner failed with exception"),
     ("oom", r"out of memory|OutOfMemoryError|CUBLAS_STATUS_ALLOC_FAILED|exit(?:ed)? (?:with )?code 137|"
-            r"\bOOM\b|Killed.*memory|memory limit"),
+            r"\bOOM\b|Killed.*memory|memory limit|^Killed$|\b\d+ Killed\s"),
     ("refused", r"BudgetExceeded|over (?:the )?budget|budget (?:is )?(?:spent|exceeded)|budget's? .*(?:spent|limit)|"
                 r"refused by the (?:server|plan|budget|gate)|plan is waiting|removed this step|sealed (?:task|row)"),
-    ("auth", r"\b40[13]\b|unauthori[sz]ed|forbidden|permission denied|invalid (?:api )?key|authentication|"
+    ("auth", _HTTP + r"40[13]\b|\b40[13] (?:Unauthori[sz]ed|Forbidden|Client Error)|unauthori[sz]ed|forbidden|"
+             r"permission denied|invalid (?:api )?key|authentication|"
              r"error code: 1010|gated repo|access to model .* is restricted"),
     ("import", r"ModuleNotFoundError|ImportError|cannot import name|has no attribute|unexpected keyword argument|"
                r"No matching distribution|version (?:conflict|mismatch)|requires [\w.-]+\s*[<>=]="),
     ("data", r"KeyError|JSONDecodeError|no training (?:set|rows|examples)|empty (?:dataset|training set)|"
              r"column|could not render|missing (?:field|key|messages)|ValueError: .*(?:format|shape|field)"),
-    ("timeout", r"timed? ?out|Timeout|FunctionTimeoutError|time cap|deadline exceeded|max(?:imum)? runtime"),
+    ("timeout", r"stopped at its timeout|timed? ?out|Timeout|FunctionTimeoutError|time cap|deadline exceeded|"
+                r"max(?:imum)? runtime"),
     ("cold_start", r"did not come up|waiting for the model|never answered|cold start|no attempt reached the model|"
                    r"not among \["),
-    ("infrastructure", r"connection (?:reset|refused|aborted)|ECONNRESET|Name or service not known|"
-                       r"\b50[234]\b|Service Unavailable|preempt|container (?:exited|failed)|worker (?:died|lost)|"
+    ("infrastructure", r"connection (?:reset|refused|aborted)|ECONNRESET|Name or service not known|" +
+                       _HTTP + r"50[0234]\b|\b50[234] (?:Server Error|Bad Gateway|Service Unavailable|Gateway)|"
+                       r"Bad Gateway|Service Unavailable|preempt|container (?:exited|failed)|worker (?:died|lost)|"
                        r"server restarted"),
 ]
 _SIGNS = [(kind, re.compile(rx, re.IGNORECASE)) for kind, rx in SIGNS]
+DECISIVE = {"ceiling", "ungraded", "flashinfer", "hub_kernels", "server_crash", "oom", "refused"}
+"""Kinds that are the cause wherever they show: a retry warning or a step counter after them is not."""
 
 OOM_LADDER = [
     "halve `device_batch` in the run's settings (4 → 2 → 1): accumulation keeps the effective batch the same",
@@ -61,12 +81,19 @@ OOM_LADDER = [
 each would make the run that succeeds a run of something else."""
 
 FIXES: dict[str, str] = {
+    "ceiling": "It was stopped at its cost ceiling before it finished. Raise cost_usd (the plan step's estimate "
+               "too, if the person must approve it) and run it again, or resume it from its last save.",
+    "ungraded": "Nothing was graded, so nothing about the model was measured. Read how one attempt ended "
+                "(attempt_show, or the job's log): a setup, verifier or connection problem, not the model. Fix "
+                "that and run again.",
     "flashinfer": "vLLM's FlashInfer sampler crashed (it compiles on first use and fails on some GPUs). Set "
-                  "VLLM_USE_FLASHINFER_SAMPLER=0 in the job's environment and run again; OpenTrain's own images "
-                  "already set it, so this came from a custom script or image.",
+                  "VLLM_USE_FLASHINFER_SAMPLER=0 where vLLM runs and run again. job_command sets it for the "
+                  "command itself, but a Modal (or other remote) image runs in its own container: add "
+                  f"`{SAFE_ENV_CODE}` to the image your script builds. OpenTrain's own images already set it.",
     "hub_kernels": "transformers tried to fetch Hugging Face \"hub kernels\" at model load and was rate-limited or "
                    "refused one as untrusted. They are not needed: set USE_HUB_KERNELS=0 and HF_HUB_DISABLE_KERNELS=1 "
-                   "in the job's environment and run again; OpenTrain's own images already set both.",
+                   "where the model loads and run again. job_command sets them for the command itself; a Modal (or "
+                   f"other remote) image needs `{SAFE_ENV_CODE}`. OpenTrain's own images already set both.",
     "oom": "Out of memory. Work down the ladder, one rung per smoke run: " + "; then ".join(OOM_LADDER) + ".",
     "refused": "The server refused it (budget, the plan, sealed data). A refusal does not change on retry: say what "
                "was refused and why, and change the plan with the person if the work needs it.",
@@ -94,25 +121,36 @@ CHEAP_FIRST = " Reproduce it cheaply (a smoke run) before paying for the full ru
 
 
 def classify(lines: list[str], error: str | None = None) -> dict[str, str]:
-    """``{kind, evidence, fix}`` for a failed job: the newest log line (or the error) that matches a sign."""
-    for line in [*(error or "").splitlines()[::-1], *lines[::-1]]:
-        for kind, rx in _SIGNS:
-            if line.strip() and rx.search(line):
-                return {"kind": kind, "evidence": line.strip()[:300], "fix": _fix(kind)}
+    """``{kind, evidence, fix}`` for a failed job. The error is read before the log. In each, a decisive kind
+    (a known crash, out of memory, a refusal, the job's own limit) wins wherever it is; otherwise the newest
+    line that matches a sign does."""
+    for source in ((error or "").splitlines(), lines):
+        hits = []  # (rank, line), newest line first
+        for line in reversed(source):
+            rank = next((i for i, (_, rx) in enumerate(_SIGNS) if line.strip() and rx.search(line)), None)
+            if rank is not None:
+                hits.append((rank, line))
+        if hits:
+            decisive = [h for h in hits if _SIGNS[h[0]][0] in DECISIVE]
+            rank, line = min(decisive, key=lambda h: h[0]) if decisive else hits[0]
+            kind = _SIGNS[rank][0]
+            return {"kind": kind, "evidence": line.strip()[:300], "fix": _fix(kind)}
     tail = next((ln.strip() for ln in [*(error or "").splitlines()[::-1], *lines[::-1]] if ln.strip()), "")
     return {"kind": "other", "evidence": tail[:300], "fix": _fix("other")}
 
 
 def _fix(kind: str) -> str:
-    return FIXES[kind] + ("" if kind in ("refused", "auth", "server_crash", "flashinfer", "hub_kernels")
+    return FIXES[kind] + ("" if kind in ("refused", "auth", "server_crash", "flashinfer", "hub_kernels", "ceiling",
+                                         "ungraded")
                           else CHEAP_FIRST)
 
 
-def note(failure: dict[str, str] | None) -> str | None:
-    """The lines the agent gets with a failed job's reminder."""
+def note(failure: dict[str, str] | None, said: str = "") -> str | None:
+    """The lines the agent gets with a failed job's reminder (the evidence left out when ``said`` already has it)."""
     if not failure:
         return None
-    return f"Failure: {failure['kind'].replace('_', ' ')}. Evidence: {failure['evidence']}\nFix: {failure['fix']}"
+    evidence = "" if failure["evidence"] and failure["evidence"] in said else f" Evidence: {failure['evidence']}"
+    return f"Failure: {failure['kind'].replace('_', ' ')}.{evidence}\nFix: {failure['fix']}"
 
 
 # ------------------------------------------------------------------ smoke runs
@@ -213,13 +251,28 @@ def warnings(job: dict[str, Any], status: dict[str, Any], now: float | None = No
         if math.isfinite(head) and tail > head * 1.2:
             out.append({"kind": "loss_rising", "text": f"loss rising: {head:.3f} at the start → {tail:.3f} lately"})
     est, cost = job.get("estimate_usd"), status.get("cost_usd") or job.get("cost_usd")
-    if isinstance(est, (int, float)) and est > 0 and isinstance(cost, (int, float)) and cost > est * 1.25:
+    # a job with a cost ceiling is warned as it nears the ceiling instead (job_command), not here
+    if (not job.get("ceiling_usd") and isinstance(est, (int, float)) and est > 0 and isinstance(cost, (int, float))
+            and cost > est * 1.25):
         out.append({"kind": "over_estimate", "text": f"cost ${cost:.2f} is past its estimate ${est:.2f}"})
     saved, every = status.get("last_save_at"), status.get("save_every_s")
     if isinstance(saved, (int, float)) and isinstance(every, (int, float)) and now - saved > 2 * every:
         out.append({"kind": "saves_stopped", "text": f"no save for {int((now - saved) // 60)} min (every "
                                                     f"{int(every // 60)} min expected)"})
     return out
+
+
+def where(job: dict[str, Any]) -> str:
+    """How far a job got, for a message: "at 174 of 213 (82%)", or that it reported none."""
+    detail = (job.get("detail") or "").strip()
+    detail = "" if detail in ("cancelling",) else detail
+    p = job.get("progress")
+    pct = f"{p:.0%}" if isinstance(p, (int, float)) else ""
+    if detail and pct:
+        return f"at {detail} ({pct})"
+    if detail or pct:
+        return f"at {detail or pct}"
+    return "before it reported any progress"
 
 
 # ------------------------------------------------------------------ logs a person or an agent can read
@@ -249,19 +302,27 @@ def clean(lines: list[str]) -> list[str]:
 
 _TRACEBACK = re.compile(r"Traceback \(most recent call last\)|EngineCore (?:failed|encountered a fatal error)|"
                         r"Engine core initialization failed|RuntimeError: Engine core|CUDA error:|"
-                        r"Segmentation fault|core dumped|Fatal Python error")
+                        r"Segmentation fault|core dumped|Fatal Python error|terminate called after throwing|"
+                        # a traceback whose header was cut off (`| tail -5`): its frames still show
+                        r"^\s*File \"[^\"]+\", line \d+|"
+                        # the kernel's OOM killer, as bash reports it ("line 3: 4242 Killed   python train.py")
+                        r"^Killed$|\b\d+ Killed\s")
 _EXC = re.compile(r"^(?:[\w.]+\.)?[A-Z]\w*(?:Error|Exception|Exit|Interrupt|Fault)\b.*")
+_LAST_EXC = re.compile(r"^(?:[\w.]+\.)?[A-Z]\w*(?:Error|Exception): (?!\s*[-\d.e]+\s*$)\S")
+"""Python's last traceback line alone ("ValueError: bad shape"), not a metric ("MeanSquaredError: 0.12")."""
 
 
 def crash_in_log(lines: list[str], window: int = 40) -> str | None:
     """The exception a log ends in, or None. A job whose process exited 0 can still have crashed: a script that
     catches its own error, or one piped through ``tee``. Only a crash near the end counts (within ``window``
-    non-empty lines), so a retried error earlier in a run that then went on is not mistaken for the outcome."""
+    non-empty lines), so a retried error earlier in a run that then went on is not mistaken for the outcome. A
+    tail cut short (``| tail -5``) still counts: frames without their header, a lone last exception line, or
+    the OOM killer's ``Killed``."""
     tail = [x for x in clean(lines) if x.strip()][-window:]
     starts = [i for i, x in enumerate(tail) if _TRACEBACK.search(x)]
     if not starts:
-        return None
+        last = next((x.strip() for x in reversed(tail[-2:]) if _LAST_EXC.match(x.strip())), None)
+        return last[:300] if last else None
     after = tail[starts[-1]:]
     exc = next((x.strip() for x in reversed(after) if _EXC.match(x.strip())), None)
     return (exc or after[0].strip())[:300]
-
