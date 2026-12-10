@@ -4,8 +4,10 @@ way to stop it.
 Three pieces:
 
 * A registry (``<data home>/gpus.json``) of what OpenTrain itself started: a Modal training app, a
-  RunPod pod, a deployed serving app. It is written when the thing starts and cleared when OpenTrain
-  stops it, so after a crash it says what may still be running and which job it belonged to.
+  RunPod pod, a deployed serving app, and a Modal app an agent's command job started (``ModalWatch``),
+  each with its job and project. It is written when the thing starts and cleared when OpenTrain
+  stops it, so after a crash it says what may still be running and which job it belonged to. Servers
+  of every OpenTrain process on this machine write it, so each change is made under a file lock.
 * ``inventory``: what is running now, asked of each provider (free calls: ``modal app list``, RunPod's
   ``GET /v2/pods``) plus local processes (training workers, local servers, samplers), with the price
   per hour where it is known.
@@ -19,6 +21,7 @@ Nothing here starts anything. Provider facts and lifecycles: docs/providers/.
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import signal
@@ -26,12 +29,11 @@ import subprocess
 import sys
 import threading
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any
 
-_lock = threading.Lock()
 TERMINAL = ("succeeded", "failed", "cancelled")
 
 
@@ -66,6 +68,21 @@ def _path() -> Path:
     return Path(os.environ.get("OPENTRAIN_GPUS_FILE") or data_home() / "gpus.json")
 
 
+@contextlib.contextmanager
+def locked(path: Path) -> Iterator[None]:
+    """One writer at a time for a small state file, across threads and processes (two servers on one
+    machine): flock is per open file, so it keeps two threads of one process apart too."""
+    import fcntl
+
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with open(path.with_name(path.name + ".lock"), "w") as fh:
+        fcntl.flock(fh, fcntl.LOCK_EX)
+        try:
+            yield
+        finally:
+            fcntl.flock(fh, fcntl.LOCK_UN)
+
+
 def registry() -> dict[str, dict[str, Any]]:
     try:
         return json.loads(_path().read_text())
@@ -85,7 +102,7 @@ def remember(provider: str, kind: str, rid: str, **info: Any) -> None:
     """Record that OpenTrain started ``rid`` (before anything can go wrong with it)."""
     if not rid:
         return
-    with _lock:
+    with locked(_path()):
         d = registry()
         d[rid] = {"provider": provider, "kind": kind, "since": time.time(), **info}
         _write(d)
@@ -94,10 +111,77 @@ def remember(provider: str, kind: str, rid: str, **info: Any) -> None:
 def forget(rid: str | None) -> None:
     if not rid:
         return
-    with _lock:
+    with locked(_path()):
         d = registry()
         if d.pop(rid, None) is not None:
             _write(d)
+
+
+def _mark(rid: str, **info: Any) -> None:
+    with locked(_path()):
+        d = registry()
+        if rid in d:
+            d[rid].update(info)
+            _write(d)
+
+
+class ModalWatch:
+    """The Modal apps a command job starts, whatever the agent named them: the workspace's app list (a free
+    call) is read before the command runs, and every app that appears while it runs is put down to the job,
+    unless another job claimed it first. Apps named ``opentrain-*`` are OpenTrain's own and tracked where they
+    start. Only the Modal workspace and environment this process uses are seen."""
+
+    EVERY = 60.0
+
+    def __init__(self, job_id: str, state_dir: str, usd_per_hour: float | None = None,
+                 log: Callable[[str], None] = lambda _: None):
+        self.job_id, self.state_dir, self.usd_per_hour, self.log = job_id, state_dir, usd_per_hour, log
+        self.before: set[str] | None = None
+        self.claimed: list[str] = []
+        self.checked = 0.0
+
+    def start(self) -> ModalWatch:
+        apps = _modal_apps()
+        self.before = {a.get("app_id") for a in apps} if apps is not None else None
+        self.checked = time.time()
+        return self
+
+    def check(self, force: bool = False) -> list[str]:
+        """Claim the apps that appeared since the start (at most once a minute unless ``force``)."""
+        if self.before is None or (not force and time.time() - self.checked < self.EVERY):
+            return []
+        self.checked = time.time()
+        apps = _modal_apps() or []
+        reg = registry()
+        new = []
+        for a in apps:
+            aid, name = a.get("app_id") or "", a.get("description") or ""
+            if not aid or aid in self.before or aid in self.claimed or name.startswith("opentrain-"):
+                continue
+            if reg.get(aid, {}).get("job_id") not in (None, self.job_id):
+                continue  # another job's command started it
+            self.claimed.append(aid)
+            new.append(aid)
+            if a.get("state") not in ("stopped", "stopping"):
+                remember("modal", "command", aid, name=name, job_id=self.job_id, state_dir=self.state_dir,
+                         usd_per_hour=self.usd_per_hour)
+            self.log(f"Modal app {name or aid} [{aid}] was started by this job: `opentrain gpus` lists it, and its "
+                     "real bill replaces the estimate")
+        return new
+
+    def finish(self) -> list[str]:
+        """The job ended: claim what is left, and say which of its apps still run (leftovers until stopped)."""
+        self.check(force=True)
+        if not self.claimed:
+            return []
+        apps = {a.get("app_id"): a for a in _modal_apps() or []}
+        up = [aid for aid in self.claimed if aid in apps and apps[aid].get("state") not in ("stopped", "stopping")]
+        for aid in self.claimed:
+            _mark(aid, ended=time.time())
+        if up:
+            self.log(f"the job ended, but Modal app(s) it started are still up and bill to this job until they stop: {', '.join(up)}. "
+                     "Stop them with gpu_stop (or `opentrain gpus --stop`) unless they should keep running")
+        return up
 
 
 # ---------------------------------------------------------------- stopping, per provider
@@ -270,9 +354,13 @@ def _job_over(entry: dict[str, Any]) -> bool | None:
     """True when the job a registry entry belongs to is over (or its worker is gone); None if unknown."""
     from opentrain.recipes.backends import JobStore, pid_alive
 
+    if entry.get("ended"):
+        return True
     state, jid = entry.get("state_dir"), entry.get("job_id")
     if not state or not jid:
         return None
+    if entry.get("kind") == "command":  # a job of the project's own record, not a trainer's job file
+        return _project_job_over(Path(state), jid)
     try:
         job = JobStore(Path(state)).load(jid)
     except (KeyError, OSError, ValueError):
@@ -280,36 +368,69 @@ def _job_over(entry: dict[str, Any]) -> bool | None:
     return job.get("state") in TERMINAL or not pid_alive(job.get("pid"))
 
 
+def _project_job_over(state: Path, jid: str) -> bool | None:
+    """Whether a job in a project's record is over (read-only; the server may have it open)."""
+    import sqlite3
+
+    db = state / "opentrain.db"
+    if not db.exists():
+        return True
+    try:
+        con = sqlite3.connect(f"file:{db}?mode=ro", uri=True, timeout=5)
+        try:
+            row = con.execute("SELECT data FROM object WHERE kind='job' AND id=?", (jid,)).fetchone()
+        finally:
+            con.close()
+    except sqlite3.Error:
+        return None
+    return row is None or json.loads(row[0]).get("state") in TERMINAL
+
+
 def _modal_items(apps: list[dict[str, Any]], reg: dict[str, dict[str, Any]]) -> list[Running]:
     from opentrain.recipes.backends import modal_backend as mb
 
-    by_slug = {f"opentrain-serve-{mb._slug(base)}": base for base in mb._deployments()}
+    deployments = mb._deployments()
+    by_name = {mb.app_name(base): base for base in deployments}
     items = []
     for a in apps:
         name = a.get("description") or ""
-        if not name.startswith("opentrain-") or a.get("state") in ("stopped", "stopping"):
+        entry = reg.get(a.get("app_id", ""), {})
+        if a.get("state") in ("stopped", "stopping"):
             continue
+        if not name.startswith("opentrain-") and not entry:
+            continue  # not OpenTrain's, and no job of OpenTrain's started it: none of its business
         try:
             tasks = int(a.get("tasks") or 0)
         except (TypeError, ValueError):
             tasks = 0
-        entry = reg.get(a.get("app_id", ""), {})
         serving = name.startswith("opentrain-serve-")
+        command = entry.get("kind") == "command"
+        extra: dict[str, Any] = {"created_at": a.get("created_at"), "modal_state": a.get("state")}
         if serving:
-            base = by_slug.get(name)
+            base = by_name.get(name)
             per_h = round(tasks * mb.rate(mb.serving_gpu(base)) * 3600, 2) if (base and tasks) else (0.0 if not tasks else None)
             state = "running" if tasks else "idle"
             detail = (f"{base or name}: {tasks} container(s) up" if tasks else
                       f"{base or name}: scaled to zero (deployed, costs nothing until a request)")
+            extra["projects"] = mb.users(name)
+        elif command:
+            per_h = entry.get("usd_per_hour") if tasks else 0.0
+            state = "running" if tasks else "idle"
+            detail = (f"started by job {entry.get('job_id')}'s command, {tasks} container(s) up"
+                      + ("" if per_h is not None else "; its rate is unknown (the job's bill shows what it cost)"))
         else:
             per_h = entry.get("usd_per_hour")
             state = "running" if tasks else "starting"
             detail = f"training app, {tasks} container(s)"
-        item = Running("modal", "serving" if serving else "training", a.get("app_id", ""), name, state,
-                       usd_per_hour=per_h, job_id=entry.get("job_id"), tracked=bool(entry), detail=detail,
-                       extra={"created_at": a.get("created_at"), "modal_state": a.get("state")})
+        if entry.get("state_dir"):
+            extra["project"] = entry["state_dir"]
+        item = Running("modal", "serving" if serving else ("command" if command else "training"),
+                       a.get("app_id", ""), name, state, usd_per_hour=per_h, job_id=entry.get("job_id"),
+                       tracked=bool(entry), detail=detail, extra=extra)
         if entry and not serving and _job_over(entry):
             item.orphan = True
+            if command:
+                item.detail += "; its job is over, so nothing should be using it"
         items.append(item)
     return items
 
@@ -329,7 +450,8 @@ def _runpod_items(pods: list[dict[str, Any]], reg: dict[str, dict[str, Any]]) ->
                        usd_per_hour=per_h, job_id=entry.get("job_id"), tracked=bool(entry),
                        detail=f"{(p.get('gpu') or {}).get('id', '?')} · {status}"
                               + (" · deletes itself after 15 idle minutes" if serving else ""),
-                       extra={"created_at": p.get("createdAt")})
+                       extra={"created_at": p.get("createdAt"),
+                              **({"project": entry["state_dir"]} if entry.get("state_dir") else {})})
         if entry and not serving and _job_over(entry):
             item.orphan = True
         items.append(item)
@@ -408,7 +530,8 @@ def inventory(*, providers: tuple[str, ...] = ("modal", "runpod", "local")) -> t
 
 def reconcile(*, stop_orphans: bool = True, log: Callable[[str], None] = lambda _: None) -> list[str]:
     """At server start: stop the training GPUs whose job is over (they bill for nothing), drop registry
-    entries the provider no longer has, and say what else is up. Never stops a serving app."""
+    entries the provider no longer has, and say what else is up. Never stops a serving app, nor an app an
+    agent's command started (it is flagged as a leftover instead: the agent may have meant it to stay up)."""
     lines: list[str] = []
     items, notes = inventory()
     seen = {i.id for i in items}
@@ -417,10 +540,13 @@ def reconcile(*, stop_orphans: bool = True, log: Callable[[str], None] = lambda 
                 n.startswith(entry["provider"]) for n in notes):
             forget(rid)  # the provider says it is gone
     for it in items:
-        if it.orphan and stop_orphans:
+        if it.orphan and it.kind == "command":  # an agent's own app: flagged, never stopped behind its back
+            lines.append(f"LEFTOVER: Modal app {it.name} [{it.id}] was started by job {it.job_id}, which is over, "
+                         f"and is still {it.state}. `opentrain gpus --stop` stops it")
+        elif it.orphan and stop_orphans:
             ok, msg = stop(it)
             lines.append(f"stopped a leftover {it.provider} training GPU (job {it.job_id} is over): {msg}" if ok else msg)
-        elif it.billing and it.state != "unknown" and it.kind in ("training", "serving") and it.provider in ("modal", "runpod"):
+        elif it.billing and it.state != "unknown" and it.kind in ("training", "serving", "command") and it.provider in ("modal", "runpod"):
             price = f" (${it.usd_per_hour:.2f}/h)" if isinstance(it.usd_per_hour, (int, float)) else ""
             lines.append(f"{it.provider} {it.kind} {it.name} is up{price}: {it.detail}")
     for line in lines:
@@ -440,6 +566,8 @@ def format_table(items: list[Running], notes: list[str]) -> str:
             price = (f"${it.usd_per_hour:.2f}/h" if isinstance(it.usd_per_hour, (int, float))
                      else ("per token" if it.provider in ("tinker", "fireworks") else "?"))
             flag = " LEFTOVER" if it.orphan else ""
+            shared = it.extra.get("projects") or []
+            flag += f" (serves {len(shared)} projects)" if len(shared) > 1 else ""
             rows.append(f"  {it.provider:<9} {it.kind:<9} {it.state:<8} {price:>10}  {it.name} [{it.id}]"
                         f"{' job ' + it.job_id if it.job_id else ''}{flag}\n      {it.detail}")
         billing = [i for i in items if i.billing and isinstance(i.usd_per_hour, (int, float))]
@@ -467,7 +595,9 @@ def cmd(args: Any) -> int:
             continue  # its machine is listed on its own line and stopped there
         ok, msg = stop(it, how="stopped with `opentrain gpus --stop`")
         failed += not ok
-        print(("  ok    " if ok else "  FAILED ") + msg)
+        shared = it.extra.get("projects") or []
+        print(("  ok    " if ok else "  FAILED ") + msg
+              + (f" (it served {len(shared)} projects: {', '.join(shared)})" if len(shared) > 1 else ""))
     if failed:
         print("\nSome could not be stopped. Check the provider's console; docs/providers/ says how.")
     return 1 if failed else 0

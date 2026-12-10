@@ -6,6 +6,130 @@ says so here.
 
 ## [Unreleased]
 
+### A chat picks its GPUs, like its model
+- `cook trainer serve_gpu=... train_gpu=...` sets this chat's serving and training GPUs; the Trainfile's `serve gpu`
+  and `train gpu` are only the defaults for new chats and the command line, and are never rewritten. A deployed
+  Modal server moves onto the chat's serving GPU at once; Before and After are scored on it (the evaluator gets
+  it with the chat's model). Outside a chat, a server keeps the GPU it is on unless the Trainfile names one.
+
+### The recipe ladder runs, not just reads
+- `run ladder` climbs a dataset's recipes cheapest first: the base with a hand-written prompt and GEPA (at
+  once), then SFT, then OPD, rejection sampling or RL where the recipe has them. Each rung is an ordinary job,
+  scored on a dev slice of training rows kept out of every rung's training; the climb stops when a rung meets
+  the goal, when the next rung's estimate is more than the cap has left, or when a training rung does not beat
+  the best so far beyond noise (paired bootstrap). Only the winner is scored on the held-out rows; the gate
+  stays `ship promote`.
+- The ladder is one plan step (new kind `ladder`) whose estimate caps every rung, approved once; the step shows
+  each rung's result. The chat is woken once per rung with a table (rung, dev score and interval, cost,
+  minutes, decision) instead of once per job. Each rung is a row in the recipe ledger (`split: dev`, left out
+  of the scoreboard).
+- `run dataset` refuses SFT before a scored prompt version on the dataset (where the base model can be called),
+  and OPD, rejection sampling or RL before a scored SFT run, unless `skip_reason` says why; the reason is kept
+  with the job, the plan step and the ledger row.
+### One approval is enough, and every GPU a job starts is seen
+- `opentrain run --yes` approves the plan too (as its help said), so the first paid step no longer waits for
+  an approval nobody can give. A plan set in such a run is approved at once, recorded as `opentrain run --yes`.
+- Every refusal from the plan or a permission names its gate (`plan gate`, `plan scope`, `plan spend limit`,
+  `permission gate`) and the one action that clears it. An unattended run without `--yes` is told nobody can
+  approve, instead of "wait for the person".
+- A job that failed twice the same way, in a chat nobody answers (autonomous mode, `--yes`), may run again
+  once its input changes (other arguments, an edited script: command jobs record a fingerprint). Unchanged,
+  it is refused; after three such refusals autonomous mode turns off and the agent is told to sum up, instead
+  of the chat stalling silently.
+- A proposal's approval (its grant) is kept in the project's record, so a server restart no longer forgets it.
+- Modal apps a `job_command` starts, whatever their name, are put down to that job (the workspace's app list
+  before and while it runs): `opentrain gpus` lists them with their rate, flags them LEFTOVER once their job
+  is over (never stopped behind the agent's back), `gpus --stop` stops them, and the billing reconcile
+  replaces the job's estimate with what Modal charged for them. An app that outlives its job stays billed
+  to the job until it stops: the budget gets each hour as Modal bills it, and the job's cost is final only
+  once every app it started has stopped and its last hour is billed.
+  The ledger keeps one correction per job, set to the latest bill less the estimate, so a retry or a
+  larger bill after a failed job write never charges an earlier correction twice.
+- The serving state and the GPU registry are changed under a file lock and replaced atomically, so two
+  servers adding adapters to one base no longer drop each other's. The agent's `gpu_stop all=true` stops
+  only its own project's GPUs and leaves a server other projects used in the last six hours running unless
+  named; `opentrain gpus --stop` says when a server it stops served several projects.
+- A base model name longer than 40 characters gets a short hash in its server's app name, so two such
+  models no longer share a server. Shorter names keep theirs; a server already deployed under a cut name is
+  reported as gone and needs `serving_start` once.
+### What the agent reads: shorter, said once, and a way to report OpenTrain's own problems
+- Autonomous mode ends a finished run instead of nagging it: once a version shipped through the gate, or the
+  approved plan has no steps left, no reminder follows, and a closing offer ("Anything else you want me to
+  try?") is not treated as a question. Reminders are capped at six per chat, not six per turn.
+- `status report` records a problem with OpenTrain or its environment (a call that fails without saying why, a
+  description that does not say what a call needs, a credential that does not work, a result that looks wrong)
+  as a `problem` record; `opentrain report` lists them. The prompt tells the agent to report and carry on
+  instead of working around OpenTrain.
+- The train agent's prompt is about 4.2k tokens instead of 6.4k (5.4k instead of 8.1k with the environment and
+  skill list): process scripts, capitalised mistake labels and the mandated research hand-off are gone; the
+  boundaries (sealing, budget, approvals, the gate) stay. The sketch style is no longer added to every train
+  chat and every resumed Codex/Cursor turn; the prompt points to skill `excalidraw-diagram` instead.
+- Calls are named once: text already in verb form is left alone (`tasks repo_env` no longer becomes
+  `tasks tasks repo_env`), and argument descriptions name verbs, not internal operations (`goal_set`).
+- An argument two actions of a verb share says what it means for each (`status`'s `goal` no longer says "leave
+  it out" for `status goal`, which requires it).
+- The shell, `glob` and `grep` also refuse OpenTrain's code when it is reached through a relative path, a
+  `dist-packages` install, or Python asking where it is (`inspect.getsource`, `opentrain.__file__`,
+  `pip show -f`); the refusal names the verb that helps instead.
+### The agent's own model costs less and cannot run away
+- Anthropic engine: the conversation is cached, not only the system prompt (a rolling cache breakpoint on the
+  newest message), so each step reads the history from cache instead of paying for it again.
+- The `[Now: ...]` state line is stored on the message that starts its turn and never moved, so a new turn (a
+  job waking the agent) no longer rewrites earlier messages and breaks the cache.
+- Cache reads and writes are priced per model (Opus 5.5 reads at $0.20/M, Sonnet 5.5 at $0.10/M; Fireworks at
+  half the input price), not at a flat tenth of input.
+- OpenAI-compatible engines send the chat's id as `user` (and Fireworks' `x-session-affinity` header), so a
+  provider that caches prompts keeps a chat on one machine.
+- Compaction starts in time: its trigger counts the system prompt and tool definitions, and not thinking
+  signatures. A transcript too long for one summary call is summarised in parts instead of losing its middle.
+  The summary calls are recorded on the chat's cost, and a failed one is tried once more.
+- A chat's spend on its own model has a cap: `OPENTRAIN_AGENT_USD_CAP`, else `agent_usd_cap` in
+  `opentrain.jsonc`, else the larger of $50 and the Trainfile budget (`0`/`off`: none). The agent sees its spend
+  against the cap in every state line; at the cap the chat stops with a note naming both figures.
+- After 8 turns in a row that started without the person (job results, reminders) and started no job, wrote no
+  file and changed no plan, the chat waits for the person instead of going on.
+- Claude Code turns run with `--max-turns` (the agent's step limit) and, when billed to an API key,
+  `--max-budget-usd` (what the cap has left). Codex turns billed to an API key now report their cost.
+### Each chat picks what it post-trains; Settings holds only the rules
+- The base model and trainer belong to the chat, not the project. `trainer_set` (`cook trainer`) records them on
+  the chat and never rewrites the Trainfile; recipe, cost, sampling, training and prompt optimisation refuse
+  until the chat has picked. The agent's context no longer calls the base model a rule it cannot change.
+- A new `models` line limits which base models a chat may pick (`any` by default).
+- A Trainfile is looked for up to the project's git root only, never in the home folder: `~/Trainfile` no
+  longer governs every project under it. Settings says so and offers to copy it in. "Edit as text" writes the
+  same file the form reads.
+- A promote rule that mentions regressing blocks regressions unless it says they are allowed ("never let a task
+  regress" used to allow them; "do not allow regressions" and "never allow regressions" now block them too).
+- A `models` list that leaves out the command line's default base model is valid without a `base model` line;
+  the command line then trains the first listed model.
+- Held-out scoring (`eval_request`) runs the chat's own base model and trainer in the evaluator process, not the
+  Trainfile's, and refuses until the chat has picked them.
+- Settings > This project: budget (amount, period, spent so far), data (ask first / allowed), sealed share
+  (with counts) and scoring limit, as real controls. Shorter text across Settings.
+
+### The gate ships gains, not noise
+- The dataset gate and the coding gate (goal quality) promote only when the 95% interval of the paired gain
+  (bootstrap over the rows, or tasks, both graded) is above 0, on top of the 5-point bar. 3/5 against 2/5
+  no longer ships. The fewest rows or sealed tasks a promotion may be decided on (`OPENTRAIN_MIN_HELDOUT`)
+  goes from 5 to 30, and a refusal says about how many would detect the gain at hand.
+- A held-out eval counts only against one made with the same inference settings (max_tokens, thinking) and
+  the same system prompt (now part of the held-out hash); the gate names what differs. The eval that speaks
+  for a model is its first full one, not the newest, and a model gets at most 3 held-out evals per dataset as
+  it is now (`OPENTRAIN_HELDOUT_EVALS`), counting evals still running; one that fails or is cancelled
+  gives its slot back. An eval runs with the inference settings, grader, system prompt and held-out rows
+  it was started with; if the grader, system prompt or held-out rows change before it runs, it fails and says
+  to start it again. Held-out results are aggregate only: `dataset_eval` no longer returns
+  failing held-out ids, `evals eval_id=` shows a held-out eval's summary only, and `dataset_promote` counts
+  fixed and regressed rows instead of naming them.
+- `dataset_promote` with a baseline weaker than what is live also gates against what is live.
+- A command grader that exits 0 without printing a score gives no verdict (the row is ungraded) instead of a
+  pass; `"exit_code": true` declares a grader that passes by exit code. `contains` with an option-letter
+  reference fails an answer naming other option letters ("A B C D" for "B"). A judge reply with no score is
+  ungraded, not a 0, and a judge grader that names no model is pinned to the model of its first held-out eval.
+- Setting a grader, and the first held-out eval, try it on a few rows first: a grader that passes an empty
+  answer or another row's reference, or fails the row's own reference, is refused (judges are not tried).
+- The doctor reads dataset evals too, so its noise and regression rules speak about datasets.
+
 ### The held-out seal holds
 - A command or python grader scoring held-out rows runs in a tighter sandbox (macOS `sandbox-exec`, Linux
   `bwrap`): no network and no writes outside a scratch folder of its own, so it cannot copy the prompts and

@@ -70,7 +70,8 @@ def test_hf_import_needs_a_dataset(live):
     assert "required" in str(e.value)
 
 
-def test_try_and_versions_and_gate(live):
+def test_try_and_versions_and_gate(live, monkeypatch):
+    monkeypatch.setenv("OPENTRAIN_MIN_HELDOUT", "5")  # the plumbing, on a few held-out rows
     c = live.client(live.proj)
     ScriptedProvider.register("web-try", [["hello there"]])
     r = c.post("/api/try", {"model": "scripted/web-try", "prompt": "hi"})
@@ -186,6 +187,9 @@ def test_an_outside_agent_gets_the_tools_and_the_rules(live):
     content = "".join(json.dumps({"question": f"q{i}", "answer": "yes"}) + "\n" for i in range(30))
     c.post("/api/dataset/oa/upload", {"filename": "oa.jsonl", "content": content})
     r = c.post("/api/outside/call", {"name": "cook", "input": {"action": "recipe", "name": "oa"}})
+    assert r["is_error"] and "has not picked the model" in r["output"]  # what to post-train is the chat's call
+    c.post("/api/outside/call", {"name": "trainer_set", "input": {"base_model": "Qwen/Qwen3-8B"}})  # each chat picks its model
+    r = c.post("/api/outside/call", {"name": "cook", "input": {"action": "recipe", "name": "oa"}})
     assert not r["is_error"] and "\"plan\"" in r["output"]
     r = c.post("/api/outside/call", {"name": "status", "input": {"action": "goal", "goal": "answer yes reliably"}})
     assert not r["is_error"]
@@ -194,8 +198,8 @@ def test_an_outside_agent_gets_the_tools_and_the_rules(live):
     assert s[0]["metadata"]["goal"] == "answer yes reliably"  # the chat's own goal
     assert not (live.proj / "Trainfile").exists() or "answer yes" not in (live.proj / "Trainfile").read_text()
     parts = [p for m in c.get(f"/api/session/{s[0]['id']}/message") for p in m["parts"] if p["type"] == "tool"]
-    assert [p["tool"]["name"] for p in parts] == ["dataset_recipe", "goal_set"]
-    assert all(p["tool"]["state"] == "completed" for p in parts)
+    assert [p["tool"]["name"] for p in parts] == ["dataset_recipe", "trainer_set", "dataset_recipe", "goal_set"]
+    assert [p["tool"]["state"] for p in parts] == ["error", "completed", "completed", "completed"]
 
 
 def test_a_job_an_outside_agent_starts_wakes_no_model(live):
@@ -237,7 +241,11 @@ def test_an_outside_agent_picks_the_trainer_and_model(live):
     c = live.client(live.proj)
     r = c.post("/api/outside/call", {"name": "trainer_set", "input": {"trainer": "modal", "base_model": "Qwen/Qwen3.5-4B"}})
     assert not r["is_error"], r["output"]
-    text = (live.proj / "Trainfile").read_text()
-    assert "trainer         modal" in text and "base model      Qwen/Qwen3.5-4B" in text and "budget" in text
+    assert not (live.proj / "Trainfile").exists()  # the choice is the chat's: the project's Trainfile is the person's
+    pol = c.post("/api/outside/call", {"name": "status", "input": {}})["output"]
+    assert '"trainer": "modal"' in pol and '"base_model": "Qwen/Qwen3.5-4B"' in pol, pol[:400]
+    (live.proj / "Trainfile").write_text("budget  $5 a week\nmodels  Qwen/Qwen3.5-9B\nbase model  Qwen/Qwen3.5-9B\n")
+    r = c.post("/api/outside/call", {"name": "trainer_set", "input": {"base_model": "Qwen/Qwen3.5-4B"}})
+    assert r["is_error"] and "not an allowed model" in r["output"]
     r = c.post("/api/outside/call", {"name": "trainer_set", "input": {"trainer": "fake"}})
     assert r["is_error"]

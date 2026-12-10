@@ -5,6 +5,7 @@ import json
 import pytest
 
 from opentrain.kernel import trainfile
+from opentrain.kernel.tool import ToolError
 from opentrain.recipes.backends import modal_backend as mb
 
 SMALL = "Qwen/Qwen3.5-4B"
@@ -91,23 +92,34 @@ def test_project_gpu_reads_the_trainfile(tmp_path):
 
     state = tmp_path / ".opentrain"
     state.mkdir()
-    assert project_gpu(state, SMALL) == ["L40S", "A100-80GB", "H100"]  # left out: by model size
+    assert project_gpu(state, SMALL) is None  # left out: no preference, a deployed server keeps the GPU a chat chose
     trainfile.set_value(tmp_path, "serve gpu", "H100")
     assert project_gpu(state, SMALL) == ["H100"]
     assert project_gpu(None, SMALL) is None
 
 
-def test_the_agent_sets_it_and_the_server_moves(tmp_path, modal_state):
+def test_a_chat_picks_its_gpus_and_the_server_moves(tmp_path, modal_state):
+    """C: the serving and training GPUs are the chat's pick, like its model; the Trainfile's lines are defaults."""
     import types
 
-    from opentrain.kernel.tools.train import trainer_set
+    from opentrain.kernel.project import Project
+    from opentrain.kernel.tools.train import _with_train_gpu, trainer_set
 
     _, deployed, _ = modal_state
-    trainfile.set_values(tmp_path, {"trainer": "modal", "base model": SMALL})
+    (tmp_path / "Trainfile").write_text(f"trainer  modal\nbase model  {SMALL}\nserve gpu  L4\n")
+    project = Project(tmp_path, state=tmp_path / ".opentrain")
+    project.state.mkdir(parents=True, exist_ok=True)
+    sid = project.create_session(metadata={"model": {"trainer": "modal", "base_model": SMALL}})["id"]
+    other = project.create_session(metadata={"model": {"trainer": "modal", "base_model": SMALL}})["id"]
+    ctx = types.SimpleNamespace(project=project, session_id=sid)
     mb.endpoint(SMALL, gpu=["L4"])
-    ctx = types.SimpleNamespace(project=types.SimpleNamespace(directory=tmp_path, state=tmp_path / ".opentrain"))
-    out = trainer_set(ctx, serve_gpu="L40S")
-    assert "serve gpu L40S" in out.output and "moved from L4" in out.output
-    assert deployed[-1] == ({}, ["L40S"])
-    out = trainer_set(ctx, serve_gpu="auto")
-    assert trainfile.for_project(tmp_path).serve_gpu is None and "by model size" in out.output
+    out = trainer_set(ctx, serve_gpu="L40S", train_gpu="H100")
+    assert "moved from L4" in out.output and deployed[-1] == ({}, ["L40S"])
+    assert trainfile.for_chat(project, sid).serve_gpus == ["L40S"]
+    assert _with_train_gpu(ctx, None, None) == {"gpu": ["H100"]}
+    assert trainfile.for_chat(project, other).serve_gpus == ["L4"]  # another chat keeps the default
+    assert "serve gpu  L4" in (tmp_path / "Trainfile").read_text()  # the person's file is never rewritten
+    trainer_set(ctx, serve_gpu="auto")
+    assert trainfile.for_chat(project, sid).serve_gpu is None  # by model size, over the default
+    with pytest.raises(ToolError, match="serve gpu"):
+        trainer_set(ctx, serve_gpu="A100")

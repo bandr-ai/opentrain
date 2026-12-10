@@ -77,8 +77,9 @@ def _now() -> str:
 
 
 def project_gpu(state: Path | None, base: str) -> list[str] | None:
-    """The GPUs the project owning ``state`` serves ``base`` on: its Trainfile's ``serve gpu``, else picked
-    by model size. None without a project (or with a Trainfile that does not parse): no preference."""
+    """The GPUs the project owning ``state`` serves ``base`` on outside a chat: its Trainfile's ``serve gpu``.
+    None when it names none, without a project, or with a Trainfile that does not parse: no preference, so a
+    deployed server keeps the GPU a chat put it on and a new one is placed by model size."""
     if state is None:
         return None
     from opentrain.kernel.home import repo_of
@@ -86,7 +87,8 @@ def project_gpu(state: Path | None, base: str) -> list[str] | None:
     from opentrain.recipes.backends.modal_backend import serve_gpu
 
     try:
-        return serve_gpu(base, for_project(repo_of(state)).serve_gpus)
+        gpus = for_project(repo_of(state)).serve_gpus  # outside a chat: the Trainfile's default, else no preference,
+        return serve_gpu(base, gpus) if gpus else None  # so a server a chat placed keeps its GPU
     except (TrainfileError, OSError):
         return None
 

@@ -31,9 +31,19 @@ def _gpu_stop(ctx: ToolContext, id: str = "", all: bool = False) -> Any:  # noqa
     items, notes = inventory()
     targets = [i for i in items if i.kind != "worker" and (
         (all and (i.billing or i.provider in ("modal", "runpod"))) or id in (i.id, i.name))]
+    left = []
+    if not id:  # `all` is this project's: another project's GPU, or a server it shares, is stopped only by name
+        mine = str(ctx.project.state)
+        for it in list(targets):
+            theirs = [p for p in _projects(it) if p != mine]
+            if theirs:
+                targets.remove(it)
+                left.append({"name": it.name, "id": it.id, "used_by": theirs})
     if not targets:
-        raise ToolError(f"nothing running matches {id!r}" if id else "nothing OpenTrain started is running"
-                        + (f" ({'; '.join(notes)})" if notes else ""))
+        raise ToolError((f"nothing running matches {id!r}" if id else "nothing this project started is running")
+                        + (f" ({'; '.join(notes)})" if notes else "")
+                        + (f". Left running, because other projects use them: {left}. Stopping one stops it for "
+                           "them too: name it (id) only if the person asked for exactly that" if left else ""))
     done = []
     for it in targets:
         ok, msg = stop(it, how="stopped by the agent on the person's request")
@@ -41,8 +51,19 @@ def _gpu_stop(ctx: ToolContext, id: str = "", all: bool = False) -> Any:  # noqa
     after, _ = inventory(providers=tuple({t.provider for t in targets if t.provider in ("modal", "runpod")}) or ("local",))
     still = [i.name for i in after if i.billing and any(i.id == t.id for t in targets)]
     return {"stopped": done, "still_billing": still,
+            **({"left_running": left, "left_note": "used by other projects; stopping one stops it for them too, so "
+                "name it (id) only if the person asked for exactly that"} if left else {}),
             "note": ("A stopped serving app stays stopped: no job redeploys it until serving_start." if not still else
                      "Some are still up: say so plainly, do not tell the person they are off.")}
+
+
+def _projects(item: Any) -> list[str]:
+    """The projects (state folders) an item belongs to: the one that started it, or those a server serves."""
+    if item.kind == "serving" and item.provider == "modal":
+        from opentrain.recipes.backends.modal_backend import users
+
+        return users(item.name)
+    return [item.extra["project"]] if item.extra.get("project") else []
 
 
 WARMUP_SECONDS = 600
@@ -57,7 +78,7 @@ def _serving_start(ctx: ToolContext, base_model: str) -> Any:
 
     _plan_step(ctx, "serve")  # a billing server is a paid step: it needs the person's go-ahead like any other
     srv = _server(ctx)
-    gpus = modal_backend.serve_gpu(base_model, trainfile.for_project(ctx.project.directory).serve_gpus)
+    gpus = modal_backend.serve_gpu(base_model, trainfile.for_chat(ctx.project, ctx.session_id).serve_gpus)
     hold = round(modal_backend.rate(gpus) * WARMUP_SECONDS, 4)
     try:
         rid = srv.ledger.reserve(hold, f"serving {base_model} on Modal (its first start)", srv.run.run_id)
@@ -69,6 +90,7 @@ def _serving_start(ctx: ToolContext, base_model: str) -> Any:
         srv.ledger.release(rid)  # nothing deployed: nothing can bill
         raise
     srv.ledger.settle(rid, hold)  # its first start is counted; jobs that use it hold their own serving time
+    modal_backend.used_by(base_model, str(ctx.project.state))
     return {"deployed": base_model, "base_url": ep.base_url, "budget_usd": hold,
             "note": f"Deployed. It starts a container on the first request and bills while one is up; it scales to "
                     f"zero after a few idle minutes. ${hold:.2f} (a cold start and its idle minutes) is counted "
@@ -128,12 +150,14 @@ def refused(command: str) -> str | None:
 
 def tools() -> list[Tool]:
     return [
-        Tool("gpus", "What OpenTrain has running on a GPU now (Modal training and serving apps, RunPod pods, local "
-             "servers), whether each is billing, and its price per hour. Ask this before saying anything is off.",
+        Tool("gpus", "What OpenTrain has running on a GPU now (Modal training and serving apps, Modal apps a "
+             "job_command started, RunPod pods, local servers), whether each is billing, its price per hour, and "
+             "LEFTOVER when its job is over. Ask this before saying anything is off.",
              schema(), _gpus, title=lambda a: "what is running"),
-        Tool("gpu_stop", "Stop something OpenTrain runs on a GPU, by `id` or name from `gpus`, or all=true. A Modal "
-             "app is stopped as a whole (never one container, which Modal replaces) and checked; a stopped serving "
-             "app stays stopped until serving_start. Only on the person's request or with their agreement.",
+        Tool("gpu_stop", "Stop something OpenTrain runs on a GPU, by `id` or name from `gpus`, or all=true (this "
+             "project's only: a server other projects use too is left running unless named). A Modal app is stopped "
+             "as a whole (never one container, which Modal replaces) and checked; a stopped serving app stays "
+             "stopped until serving_start. Only on the person's request or with their agreement.",
              schema({"id": {"type": "string"}, "all": {"type": "boolean"}}), _gpu_stop,
              title=lambda a: "stop " + (a.get("id") or "everything")),
         Tool("serving_start", "Deploy the Modal server for a base model again after it was stopped. It bills while a "

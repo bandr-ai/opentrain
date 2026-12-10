@@ -9,6 +9,7 @@ from __future__ import annotations
 import asyncio
 import json
 import re
+import threading
 from pathlib import Path
 from typing import Any
 
@@ -38,7 +39,7 @@ def _err(fn):
 def _tf(ctx: ToolContext):
     from opentrain.kernel import trainfile
 
-    return trainfile.for_project(ctx.project.directory)
+    return trainfile.for_chat(ctx.project, getattr(ctx, "session_id", None))
 
 
 def _engine_model(ctx: ToolContext) -> str:
@@ -220,6 +221,7 @@ def dataset_edit(ctx: ToolContext, name: str, description: str | None = None, sy
                             "OpenTrain app, or make a new dataset with the grader you want.")
         grader = {k: v for k, v in grader.items() if k != "source"}  # a python grader's code lives in its file
         _err(check)(grader, ctx.project.directory)
+        _controls(ctx, name, grader)
         _err(ds.update_meta)(name, grader=grader)
         out["grader"] = describe(grader)
     if inference is not None:  # how every model answers this dataset in evals: {thinking, max_tokens}
@@ -237,6 +239,27 @@ def dataset_edit(ctx: ToolContext, name: str, description: str | None = None, sy
         _err(ds.label)(name, rid, answer)
     out["counts"] = ds.meta(name)["counts"]
     return out
+
+
+def _controls(ctx: ToolContext, name: str, spec: dict[str, Any]) -> None:
+    """Refuse a grader that passes an empty or a wrong answer, or fails a reference, on a few rows (local and
+    free; a judge is not tried). Training rows first; held-out rows only when too few have a reference, graded
+    in the confined sandbox and never named."""
+    from opentrain.data.datasets import prompt_text, reference_of
+    from opentrain.evals.graders import controls
+
+    ds = _ds(ctx)
+    cases = [(r["id"], prompt_text(r), reference_of(r)) for r in _err(ds.rows)(name) if reference_of(r) is not None][:3]
+    held = None
+    if len(cases) < 2:
+        held = ctx.project.state
+        cases = [("a held-out row", prompt_text(r), reference_of(r)) for r in ds.heldout_rows(name)
+                 if reference_of(r) is not None][:3]
+    problems = controls(spec, cases, directory=ctx.project.directory, heldout_state=held)
+    if problems:
+        raise ToolError(f"this grader fails its controls on {name}: " + "; ".join(problems) + ". A grader must fail "
+                        "an empty or wrong answer and pass the reference, or every score it gives means nothing. "
+                        "Fix it (dataset_grade tries one answer) and set it again.")
 
 
 def dataset_label(ctx: ToolContext, name: str, teacher: str | None = None, only_missing: bool = True,
@@ -329,36 +352,76 @@ def _model_ok(ctx: ToolContext, model: str) -> None:
         raise ToolError(str(exc)) from None
 
 
+_HELDOUT_SLOTS = threading.Lock()
+
+
+def _heldout_slot_free(ctx: ToolContext, name: str, model: str, now: dict[str, Any]) -> None:
+    """Refuse a held-out eval past the cap. Saved results count, and so do held-out evals of the same model and
+    settings still running or queued: each would reveal a score when it ends. One that fails or is cancelled
+    saves no result and shows no score, so its slot comes back."""
+    from opentrain.evals.datasets import comparable, heldout_eval_cap, latest
+
+    made, cap = comparable(ctx.project.state, name, model), heldout_eval_cap()
+    going = [j for j in ctx.project.services["jobs"].list(active=True)
+             if j.get("kind") == "eval" and j.get("split") == "heldout" and j.get("dataset") == name
+             and j.get("target") == model and j.get("settings") == now]
+    if len(made) + len(going) < cap:
+        return
+    if not made:
+        raise ToolError(f"{model} already has {len(going)} held-out eval(s) on {name} running ({going[0]['id']}); "
+                        f"the most is {cap}. Wait for it: the first full one is what the gate uses. To learn "
+                        "more meanwhile, evaluate on training rows (split=train).")
+    raise ToolError(f"{model} already has {len(made)} held-out evals on {name} as it is now"
+                    + (f" and {len(going)} running" if going else "")
+                    + f" (the most is {cap}); the gate uses the first full one "
+                    f"({latest(ctx.project.state, name, model)['id']}), so another run changes nothing. To learn "
+                    "more, evaluate on training rows (split=train).")
+
+
 def dataset_eval(ctx: ToolContext, name: str, model: str, limit: int | None = None,
                  split: str = "heldout", ids: list[str] | None = None) -> ToolResult:
-    from opentrain.evals.datasets import run
+    from opentrain.evals.datasets import admit, run
 
     if split not in ("heldout", "train"):
         raise ToolError("split is heldout or train")
     if ids and split != "train":
         raise ToolError("ids pick training rows (split=train); held-out rows are not yours to pick")
-    _err(_ds(ctx).meta)(name)
+    meta = _err(_ds(ctx).meta)(name)
     _model_ok(ctx, model)
-    meter = _meter(ctx, f"eval {model} on {name}")
     state, directory, judge = ctx.project.state, ctx.project.directory, _engine_model(ctx)
+    if split == "heldout":
+        from opentrain.evals.datasets import pin_judge
+
+        if not _evaluated(ctx, name):  # the grader is fixed from the first held-out eval: check it first
+            _controls(ctx, name, meta.get("grader") or {"type": "judge"})
+        pin_judge(state, name, judge)
+    meter = _meter(ctx, f"eval {model} on {name}")
+    admitted = _err(admit)(state, directory, name, split)  # what the job runs with, however long it waits
+    now = admitted["inference"]
 
     def work(job: JobContext) -> Any:
         job.progress(0.0, f"running {model} on {split} rows of {name}")
         rec = run(state, directory, name, model, split=split, limit=limit, ids=ids, judge_model=judge,
-                  budget=meter,  # each row is reserved before it runs and settled after: none goes unrecorded
+                  admitted=admitted, budget=meter,  # each row is reserved before it runs and settled after: none goes unrecorded
                   progress=lambda d, n: job.progress(d / n, f"{d}/{n} rows"),
                   cancelled=lambda: job.cancel_event.is_set())
-        return {"eval": rec["id"], "model": model, "dataset": name, "split": split, **rec["summary"],
-                "failed_ids": [r["id"] for r in rec["rows"] if r["passed"] is False][:40]}
+        out = {"eval": rec["id"], "model": model, "dataset": name, "split": split, **rec["summary"]}
+        if split == "train":  # held-out results are aggregate only: which rows fail is part of the seal
+            out["failed_ids"] = [r["id"] for r in rec["rows"] if r["passed"] is False][:40]
+        return out
 
     def summary(r: Any) -> str:
         return (f"{r['model']} on {r['dataset']} ({r['split']}): mean score {r['mean_score']:.3f}, "
                 f"{r['passed']}/{r['graded']} graded rows passed, {r['errors']} rows errored (not counted), "
                 f"${r['cost_usd']:.2f}. Eval id {r['eval']}.")
 
-    job = ctx.project.services["jobs"].start_local(ctx.session_id, "eval", f"eval {model} on {name}", work,
-                                                   summarize=summary)
-    ctx.project.store.update("job", job["id"], {"dataset": name, "target": model, "split": split})
+    with _HELDOUT_SLOTS:  # counted and started together: two calls at once cannot both take the last slot
+        if split == "heldout":
+            _heldout_slot_free(ctx, name, model, now)
+        job = ctx.project.services["jobs"].start_local(ctx.session_id, "eval", f"eval {model} on {name}", work,
+                                                       summarize=summary)
+        ctx.project.store.update("job", job["id"], {"dataset": name, "target": model, "split": split,
+                                                    "settings": now})
     return ToolResult(f"Started job {job['id']} (evaluating {model} on {name}, {split}). You will get a system "
                       "reminder with the score when it ends. Do not poll.", title=f"eval {model}",
                       metadata={"job_id": job["id"]})
@@ -371,8 +434,10 @@ def evals_list(ctx: ToolContext, dataset: str | None = None, eval_id: str | None
         from opentrain.evals.datasets import answers
 
         rec = _err(get)(ctx.project.state, eval_id)
-        out = {k: rec[k] for k in ("id", "dataset", "target", "split", "summary", "rows")}
-        if rec["split"] == "train":  # training rows are yours to read: show each answer next to its score
+        out = {k: rec[k] for k in ("id", "dataset", "target", "split", "summary")}
+        if rec["split"] == "heldout":  # aggregate only: which held-out rows pass is part of the seal
+            out["rows"] = "held-out rows are sealed: only the summary is shown"
+        else:  # training rows are yours to read: show each answer next to its score
             said = {a["id"]: a.get("answer") for a in answers(ctx.project.state, eval_id)}
             out["rows"] = [{**r, "answer": (said.get(r["id"]) or "")[:1500]} for r in rec["rows"]]
         return out
@@ -424,7 +489,7 @@ def model_try(ctx: ToolContext, model: str, prompt: str, system: str | None = No
 # ---------------------------------------------------------------------- training and the gate
 
 
-def build_training_set(ctx: ToolContext, name: str) -> dict[str, Any]:
+def build_training_set(ctx: ToolContext, name: str, exclude: list[str] | None = None) -> dict[str, Any]:
     from opentrain.evals.datasets import contamination
     from opentrain.kernel.runspace import training_set
     from opentrain.kernel.tools.train import _server
@@ -432,7 +497,7 @@ def build_training_set(ctx: ToolContext, name: str) -> dict[str, Any]:
     state = ctx.project.state
     out, mpath = training_set(state, _server(ctx).run.run_id)  # this chat's own training set
     out.parent.mkdir(parents=True, exist_ok=True)
-    manifest = _err(_ds(ctx).training_file)(name, out)
+    manifest = _err(_ds(ctx).training_file)(name, out, exclude or ())
     leaks = contamination(state, name, out)
     if leaks:
         out.unlink(missing_ok=True)
@@ -442,15 +507,55 @@ def build_training_set(ctx: ToolContext, name: str) -> dict[str, Any]:
     return manifest
 
 
+CHEAPER = {"sft": ("prompt",), "opd": ("prompt", "sft"), "rejection": ("prompt", "sft"), "rl": ("prompt", "sft")}
+"""The rungs tried first on a dataset, with the same base model, before each training method (where the recipe
+has them): ``prompt`` only where the base model can be called."""
+
+
+def tried(ctx: ToolContext, name: str) -> set[str]:
+    """Methods scored on ``name`` with the Trainfile's base model: a prompt version or a trained version with an
+    eval on the dataset (dev or held-out)."""
+    from opentrain.evals.datasets import list_evals
+    from opentrain.evals.registry import Registry
+
+    state, base = ctx.project.state, _tf(ctx).base_model
+    scored = {e["target"] for e in list_evals(state, name)}
+    made = {j["version"]: j.get("method") for j in ctx.project.store.find("job") if j.get("version")}
+    return {"prompt" if v.is_prompt else made.get(v.version) or "sft" for v in Registry(state).versions()
+            if v.dataset == name and v.base_model == base and v.version in scored}
+
+
+def untried(ctx: ToolContext, name: str, method: str, plan: list[str]) -> list[str]:
+    """The cheaper rungs the recipe has for ``name`` that were never tried before ``method``."""
+    need = [m for m in CHEAPER.get(method, ()) if m in plan]
+    have = tried(ctx, name) if need else set()
+    return [m for m in need if m not in have]
+
+
+def refuse_untried(ctx: ToolContext, name: str, method: str, plan: list[str], skip_reason: str | None) -> None:
+    missing = untried(ctx, name, method, plan)
+    if missing and not (skip_reason or "").strip():
+        raise ToolError(
+            f"Not started: {method} costs more than {' and '.join(missing)}, which no scored run on {name} with "
+            f"{_tf(ctx).base_model} has tried. Climb from the cheapest: `run ladder` on {name} tries them in order "
+            f"and stops at the first good enough; or `run dataset` with method {missing[0]}. If the person asked "
+            f"for {method} directly, or you measured why the cheaper rungs cannot work, pass skip_reason quoting "
+            "that: it is recorded with the run and shown in the plan.")
+
+
 async def dataset_train(ctx: ToolContext, name: str, epochs: int | None = None, lora_rank: int | None = None,
                         learning_rate: float | None = None, method: str | None = None,
-                        settings: dict[str, Any] | None = None, smoke: bool = False) -> ToolResult:
+                        settings: dict[str, Any] | None = None, smoke: bool = False, skip_reason: str | None = None,
+                        exclude: list[str] | None = None) -> ToolResult:
+    """``exclude``: training rows kept out of training (a ladder's dev slice); not an argument the agent sees."""
     from opentrain.kernel.tools.train import job_start
 
     if (method or recipe_for(ctx, name, None, settings)["method"]) == "prompt":
-        return await prompt_optimize(ctx, name, settings or {})
-    manifest = await asyncio.to_thread(build_training_set, ctx, name)
+        return await prompt_optimize(ctx, name, settings or {}, exclude=exclude)
     r = recipe_for(ctx, name, method)
+    if not smoke:  # a smoke run is a check of a few cents; the real run is the one that climbs
+        refuse_untried(ctx, name, r["method"], r["plan"], skip_reason)
+    manifest = await asyncio.to_thread(build_training_set, ctx, name, exclude)
     epochs = epochs or r["epochs"]
     lora_rank = lora_rank or r["lora_rank"]
     learning_rate = learning_rate or r["learning_rate"]
@@ -463,6 +568,8 @@ async def dataset_train(ctx: ToolContext, name: str, epochs: int | None = None, 
     if jid:
         ctx.project.store.update("job", jid, {"dataset": name, "title": f"{r['method']} on {name}",
                                               "method": r["method"],
+                                              **({"skip_reason": skip_reason.strip()[:300]}
+                                                 if (skip_reason or "").strip() else {}),
                                               "recipe": {**r, "epochs": epochs, "lora_rank": lora_rank,
                                                          "learning_rate": learning_rate, "extra": extra}})
     res.output = (f"{manifest['examples']} examples from {name}; recipe: {r['why']} (used: rank {lora_rank}, "
@@ -479,6 +586,9 @@ def prompt_model(tf: Any) -> str | None:
 
 def recipe_for(ctx: ToolContext, name: str, method: str | None = None,
                settings: dict[str, Any] | None = None) -> dict[str, Any]:
+    from opentrain.kernel.tools.train import need_model
+
+    need_model(ctx)
     from opentrain.data.datasets import reference_of
     from opentrain.recipes.defaults import recipe, task_kind
 
@@ -595,6 +705,9 @@ def dataset_recipe(ctx: ToolContext, name: str, method: str | None = None, epoch
 
 def recipe_cost(ctx: ToolContext, name: str, r: dict[str, Any]) -> dict[str, Any]:
     """What training with this recipe would cost on the Trainfile's trainer (nothing is uploaded)."""
+    from opentrain.kernel.tools.train import need_model
+
+    need_model(ctx)
     import tempfile
 
     from opentrain.kernel.plugs import TrainSpec
@@ -635,8 +748,13 @@ def prompt_done(state: Path, dataset: str) -> bool:
     return any(v.is_prompt and v.dataset == dataset for v in Registry(state).versions())
 
 
-async def prompt_optimize(ctx: ToolContext, name: str, settings: dict[str, Any]) -> ToolResult:
-    """The ``prompt`` method: GEPA on training rows, the result registered as a prompt version."""
+async def prompt_optimize(ctx: ToolContext, name: str, settings: dict[str, Any],
+                          exclude: list[str] | None = None) -> ToolResult:
+    """The ``prompt`` method: GEPA on training rows (less ``exclude``), the result registered as a prompt version.
+    ``settings.max_usd`` caps what GEPA may spend below the budget left."""
+    from opentrain.kernel.tools.train import need_model
+
+    need_model(ctx)
     import time
 
     from opentrain.evals.registry import Registry
@@ -652,7 +770,7 @@ async def prompt_optimize(ctx: ToolContext, name: str, settings: dict[str, Any])
     est = estimate(int(x["budget"]), int(x["minibatch"]), x["model"], x["reflection_model"])
     from opentrain.kernel.budget import BudgetExceeded, budget_left
 
-    left = budget_left(ctx.project, ctx.session_id)
+    left = min(budget_left(ctx.project, ctx.session_id), float(x.get("max_usd") or float("inf")))
     if est["usd"] > left:
         raise ToolError(f"prompt optimization is estimated at ${est['usd']:.2f}; the budget has ${left:.2f} left")
     await ctx.ask("spend", [f"~${est['usd']:.2f} optimizing a prompt on {name}"], metadata={"dataset": name, **est})
@@ -670,7 +788,7 @@ async def prompt_optimize(ctx: ToolContext, name: str, settings: dict[str, Any])
             res = optimize(state, directory, name, task_model=x["model"], reflection_model=x["reflection_model"],
                            seed_prompt=x.get("system"), budget=int(x["budget"]), minibatch=int(x["minibatch"]),
                            val_rows=int(x["val_rows"]), judge_model=judge, max_usd=left,
-                           cancelled=job.cancel_event.is_set, log=job.log)
+                           cancelled=job.cancel_event.is_set, log=job.log, exclude=exclude)
         except BaseException as exc:  # what it spent before failing is unknown: count the estimate it held
             ledger.settle(rid, est["usd"])
             if isinstance(exc, PromptOptError):
@@ -750,19 +868,26 @@ def best_prompt_version(state: Path, dataset: str, exclude: str | None = None) -
 def gate_and_promote(state: Path, v: Any, baseline: str | None, *, allow_regressions: bool,
                      where: str = "") -> dict[str, Any] | None:
     """The dataset gate for version ``v``, the one rule the agent and the web app both promote by: it must beat
-    the baseline (``baseline``, else what is live, else the best prompt-only version) and, when it was trained,
-    the best prompt-only version too. Records the verdict and promotes a pass. None when there is nothing to
-    compare with."""
+    the baseline (``baseline``, else what is live, else the best prompt-only version), what is live whatever
+    baseline was named, and, when it was trained, the best prompt-only version too. Records the verdict and
+    promotes a pass. None when there is nothing to compare with."""
     from opentrain.evals.datasets import decide
     from opentrain.evals.registry import Registry
 
     reg = Registry(state)
     cur = reg.current()
+    live = cur.version if cur and cur.version != v.version else None
     bar = None if v.is_prompt else best_prompt_version(state, v.dataset, exclude=v.version)
-    base = baseline or (cur.version if cur and cur.version != v.version else None) or bar
+    base = baseline or live or bar
     if not base:
         return None
     d = decide(state, v.dataset, v.version, base, allow_regressions=allow_regressions)
+    if live and live != base:  # a weaker baseline named by hand never lets a version past what is live
+        b2 = decide(state, v.dataset, v.version, live, allow_regressions=allow_regressions)
+        d["live"] = {"version": live, "score": b2.get("baseline_score"), "beaten": b2["promote"]}
+        if not b2["promote"]:
+            d["promote"] = False
+            d["reasons"] = [*d["reasons"], f"does not beat the live {live}: " + "; ".join(b2["reasons"])]
     if bar and bar != base:  # training must beat the best prompt-only version too, not just the bare base
         b2 = decide(state, v.dataset, v.version, bar, allow_regressions=True)
         d["prompt_bar"] = {"version": bar, "score": b2.get("baseline_score"), "beaten": b2["promote"]}
@@ -789,6 +914,9 @@ def dataset_promote(ctx: ToolContext, version: str, baseline: str | None = None)
     if d is None:
         raise ToolError("nothing is live to compare with: name a baseline model you evaluated on the same dataset "
                         "(for example the base model's endpoint or the engine model)")
+    for k in ("fixed", "regressed", "ungraded_for_candidate"):  # held-out rows are counted, never named
+        if isinstance(d.get(k), list):
+            d = {**d, k: len(d[k])}
     try:
         d["ledger"] = ledger_row(ctx, v, d["baseline"], (d.get("prompt_bar") or {}).get("version"))
     except Exception as exc:  # noqa: BLE001 - the gate's decision stands even if the ledger cannot be written
@@ -830,7 +958,8 @@ def ledger_row(ctx: ToolContext, v: Any, baseline: str, bar: str | None = None) 
                              "base_model": v.base_model, "baseline": b, **p,
                              "candidate_score": cand["summary"]["mean_score"],
                              "baseline_score": base["summary"]["mean_score"],
-                             "cost_usd": cost, "minutes": minutes})
+                             "cost_usd": cost, "minutes": minutes,
+                             **({"skip_reason": job["skip_reason"]} if job.get("skip_reason") else {})})
         out = out or row
     return out
 
@@ -910,7 +1039,8 @@ def tools() -> list[Tool]:
             ["name", "rows"]), dataset_add),
         T("dataset_edit", "Change a dataset: description, system prompt, grader ({type: exact|contains|regex|json|"
           "number|judge|command|python, rubric, pattern, model, command, path, threshold}; python: a .py file "
-          "with reward(prompt, answer, reference) -> 0..1, which also runs inside RL), remove rows by id, set reference "
+          "with reward(prompt, answer, reference) -> 0..1, which also runs inside RL; command: prints a 0-1 score, "
+          "or set exit_code: true; a grader that passes an empty or wrong answer is refused), remove rows by id, set reference "
           "answers ({row_id: answer}), or set `inference` ({thinking: bool, max_tokens}): how every model answers "
           "this dataset in evals, the same for the base and each trained version.",
           S({"name": {"type": "string"}, "description": {"type": "string"}, "system": {"type": "string"},
@@ -924,9 +1054,9 @@ def tools() -> list[Tool]:
           dataset_label, permission=lambda a: [] if str(a.get("teacher") or "").startswith("claude-code/")
           else [("spend", f"labelling {a['name']}")]),
         T("dataset_eval", "Job: run a model (provider/model, or a trained version like v3) on a dataset's held-out "
-          "rows and grade every answer. Returns scores per row id, never held-out content. Use it for the "
-          "baseline before training and for every new version; compare models on full held-out evals (the gate "
-          "uses each model's eval covering the most rows). split=train is a quick look you may read: limit "
+          "rows and grade every answer. Held-out results are aggregate only (no row ids, no content), and a model "
+          "gets at most 3 held-out evals per dataset as it is now. Use it for the baseline before training and "
+          "for every new version; the gate uses each model's first full held-out eval. split=train is a quick look you may read: limit "
           "samples across the set, ids picks rows (e.g. a batch you just added), and evals eval_id= shows "
           "each answer. Score versions on the same tasks with the same settings, or the comparison means nothing; ungraded attempts (infrastructure) are not the model failing, and a surprising win gets the same checks as a loss.",
           S({"name": {"type": "string"}, "model": {"type": "string"}, "limit": {"type": "integer"},
@@ -934,7 +1064,8 @@ def tools() -> list[Tool]:
              "ids": {"type": "array", "items": {"type": "string"}}}, ["name", "model"]),
           dataset_eval, permission=lambda a: [] if str(a.get("model") or "").startswith("claude-code/")
           else [("spend", f"eval {a['model']}")]),
-        T("evals", "Past evals (a dataset's, or one eval's per-row scores; on split=train also each answer).",
+        T("evals", "Past evals (a dataset's, or one eval's per-row scores and answers on split=train; a held-out "
+          "eval shows its summary only).",
           S({"dataset": {"type": "string"}, "eval_id": {"type": "string"}}), evals_list),
         T("dataset_grade", "Grade an answer you give with the dataset's grader, against a training row "
           "(row_id) or a prompt and reference. Check a grader or a reward on controls before spending: the "
@@ -950,11 +1081,16 @@ def tools() -> list[Tool]:
           "reflection_model, budget in metric calls (0: no GEPA, measure settings.system as written), minibatch, system = "
           "the seed) and registers a prompt version. "
           "`settings` overrides the method's own (steps, samples, rounds, teacher, max_new_tokens...). Checks "
-          "held-out contamination, then asks before uploading and spending. Before it: the pre-flight is in the plan step (model, data and split, input length, metric, where it runs, minutes with the cold start, cost) and nothing on it is a guess; one run first, more only after it gets past its first steps.",
+          "held-out contamination, then asks before uploading and spending. Before it: the pre-flight is in the plan step (model, data and split, input length, metric, where it runs, minutes with the cold start, cost) and nothing on it is a guess; one run first, more only after it gets past its first steps. "
+          "sft needs a scored prompt version on the dataset first (where the base can be called), and opd, "
+          "rejection and rl a scored sft run too, unless skip_reason says why not (`run ladder` climbs them in order).",
           S({"name": {"type": "string"}, "method": {"type": "string", "enum": ["prompt", "sft", "rejection", "opd", "rl"]},
              "epochs": {"type": "integer"}, "lora_rank": {"type": "integer"}, "learning_rate": {"type": "number"},
              "settings": obj, "smoke": {"type": "boolean", "description": "about 5 steps on the same GPU, batch "
-                                        "and sequence length first, a few cents; needed after two failed runs"}},
+                                        "and sequence length first, a few cents; needed after two failed runs"},
+             "skip_reason": {"type": "string", "description": "why the cheaper rungs are skipped: the person's own "
+                             "words when they asked for this method (\"just do RL\"), or what was measured; "
+                             "recorded with the run"}},
             ["name"]), dataset_train, permission=lambda a: []),
         T("prompt_version", "A version that is a model with a hand-written system prompt (system), or a file such as "
           "the repo's CLAUDE.md (path): the cheap baseline training must beat. model: a target (modal/<base>), "

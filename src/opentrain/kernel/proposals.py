@@ -35,7 +35,9 @@ class Proposals:
         self.project = project
         self.store = project.store
         self.waiting: dict[str, asyncio.Future] = {}
-        self.grants: dict[str, dict[str, Any]] = {}  # session id -> the approved step's grant
+        # session id -> the approved step's grant; kept in the store so a restart does not forget an approval
+        self.grants: dict[str, dict[str, Any]] = {
+            g["session_id"]: g for g in self.store.find("grant") if g.get("session_id") and g.get("until", 0) > time.time()}
         for p in self.store.find("proposal"):  # proposals orphaned by a restart
             if p.get("status") == "pending":
                 self.store.update("proposal", p["id"], {"status": "cancelled"})
@@ -81,9 +83,15 @@ class Proposals:
         """The person approved a step (a proposal, or a plan page's go-ahead): its gated actions need no
         further asking, and its spending up to about ``cap_usd``. ``kinds``: the plan kinds of job it covers
         (none named: the first kind it is used for). A newer approval replaces an older one."""
-        self.grants[sid] = {"source": source, "needs": [n for n in needs if n in GRANTABLE],
-                            "cap_usd": float(cap_usd or 0.0), "spent_usd": 0.0, "until": time.time() + seconds,
-                            "kinds": list(kinds or [])}
+        self.grants[sid] = {"id": f"grant-{sid}", "session_id": sid, "source": source,
+                            "needs": [n for n in needs if n in GRANTABLE], "cap_usd": float(cap_usd or 0.0),
+                            "spent_usd": 0.0, "until": time.time() + seconds, "kinds": list(kinds or [])}
+        self.save(sid)
+
+    def save(self, sid: str) -> None:
+        """Write the session's grant to the store (it replaces the last one), as a plan's approval is kept."""
+        if (g := self.grants.get(sid)) is not None:
+            self.store.create("grant", g)
 
     @staticmethod
     def harmless(p: dict[str, Any]) -> bool:
@@ -142,6 +150,7 @@ class Proposals:
                 if g["spent_usd"] + usd > g["cap_usd"] * SPEND_SLACK + 0.05:
                     return False
                 g["spent_usd"] += usd
+                self.save(sid)
         return True
 
 

@@ -131,7 +131,8 @@ def test_judge_grader_uses_model():
     ScriptedProvider.register("judge", [["SCORE: 8 | close enough"], ["nonsense"]])
     g = graders.grade({"type": "judge", "model": "scripted/judge"}, "p", "a", "b")
     assert g.passed and g.score == pytest.approx(0.8) and "close" in g.reason
-    assert not graders.grade({"type": "judge", "model": "scripted/judge"}, "p", "a", "b").passed
+    with pytest.raises(graders.GraderError, match="no score"):  # no verdict: ungraded, not a 0
+        graders.grade({"type": "judge", "model": "scripted/judge"}, "p", "a", "b")
 
 
 def test_eval_run_and_gate(tmp_path):

@@ -21,6 +21,7 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import Any
 
 GOALS = ("speed", "fix", "cost", "quality")
 """Goals with a built-in recipe for coding-agent work. Any other goal is written in plain words
@@ -28,8 +29,8 @@ GOALS = ("speed", "fix", "cost", "quality")
 RUNTIMES = {"claude -p": "claude", "claude": "claude", "codex exec": "codex", "codex": "codex", "direct": "direct"}
 PERIODS = {"run": None, "day": 1, "week": 7, "month": 30}
 
-KEYS = ("goal", "budget", "promote", "runtime", "trainer", "framework", "base model", "data", "watch", "serve",
-        "serve gpu", "train gpu", "heldout", "eval cap", "provider")
+KEYS = ("goal", "budget", "promote", "runtime", "trainer", "framework", "base model", "models", "data", "watch",
+        "serve", "serve gpu", "train gpu", "heldout", "eval cap", "provider")
 NAMES = {"sealed": "heldout", "scores per run": "eval cap"}
 """Plain names a person writes, for settings whose internal names are older: both are accepted."""
 SHOWN = {v: k for k, v in NAMES.items()}
@@ -37,8 +38,9 @@ SHOWN = {v: k for k, v in NAMES.items()}
 EXPLAIN = {
     "goal": "What the promotion gate weighs besides the pass rate: speed (time per task), cost (tokens), fix, or plain words. In the app each chat has its own goal.",
     "budget": "The most OpenTrain may spend, GPU time and model calls together. It stops at this line.",
-    "base model": "The open model that gets trained.",
-    "trainer": "Where training and serving run: modal, runpod, tinker, river or fireworks.",
+    "base model": "For the command line only: the model it trains. In the app each chat picks its own, from its goal.",
+    "models": "Which base models a chat may post-train: any, or a list separated by commas.",
+    "trainer": "For the command line only: where it trains (modal, runpod, tinker, river or fireworks). Chats pick their own.",
     "framework": "Whose training loop runs on the trainer: left out, the trainer's own; on modal also trl, art or skyrl.",
     "heldout": "Share of your tasks kept sealed: used only to score models, never trained on.",
     "eval cap": "How many times one chat may score a model on the sealed tasks (so nothing is tuned to them).",
@@ -47,11 +49,11 @@ EXPLAIN = {
     "runtime": "What runs the coding agent during attempts: claude, codex or direct.",
     "provider": "For the direct runtime: an OpenAI-compatible URL or a named provider.",
     "serve": "Where a trained version answers.",
-    "serve gpu": "The GPU that serves the model for scoring and use (Modal, RunPod): one name or a fallback list, e.g. L40S or H100. Left out: picked by model size.",
-    "train gpu": "The GPU that trains (Modal, RunPod): one name or a fallback list, e.g. H100. On Modal an H100 named here is that GPU exactly, never upgraded to an H200. Left out: picked by model size and method.",
+    "serve gpu": "The default GPU that serves a chat's model for scoring and use (Modal, RunPod): one name or a fallback list, e.g. L40S or H100. A chat may pick its own. Left out: picked by model size.",
+    "train gpu": "The default GPU that trains (Modal, RunPod): one name or a fallback list, e.g. H100. A chat may pick its own. On Modal an H100 named here is that GPU exactly, never upgraded to an H200. Left out: picked by model size and method.",
     "watch": "Start a run by itself when this happens.",
 }
-ORDER = ("goal", "budget", "base model", "trainer", "heldout", "eval cap", "promote", "data", "runtime",
+ORDER = ("goal", "budget", "base model", "trainer", "models", "heldout", "eval cap", "promote", "data", "runtime",
          "provider", "serve", "serve gpu", "train gpu", "watch")
 
 HEAD = """\
@@ -71,8 +73,7 @@ def render(raw: dict[str, str]) -> str:
     return "\n".join(out)
 
 
-DEFAULT = render({"budget": "$20 a week",
-                  "base model": "Qwen/Qwen3-8B", "trainer": "tinker", "heldout": "30%", "eval cap": "8",
+DEFAULT = render({"budget": "$20 a week", "heldout": "30%", "eval cap": "8",
                   "promote": "beats current on held-out, no task regresses", "data": "local until I approve"})
 
 
@@ -93,8 +94,8 @@ def ready_trainer() -> str:
 
 
 def default_text() -> str:
-    """``DEFAULT`` with the trainer that can run here."""
-    return re.sub(r"(?m)^(trainer\s+)tinker$", lambda m: m.group(1) + ready_trainer(), DEFAULT)
+    """``DEFAULT``: the project's rules only. What to post-train is each chat's choice, not the project's."""
+    return DEFAULT
 
 
 class TrainfileError(ValueError):
@@ -134,6 +135,11 @@ class Trainfile:
     framework: str = ""
     """Whose training loop runs on the trainer (``opentrain.recipes.frameworks``); empty: the trainer's own."""
     base_model: str = "Qwen/Qwen3-8B"
+    allowed_models: tuple[str, ...] = ()
+    """Base models a chat may train; empty: any."""
+    chosen: bool = True
+    """False in a chat that has not picked what it post-trains yet (``for_chat``): the trainer and base model
+    above are then only the command line's defaults, and paid work refuses until the chat picks."""
     data: str = "local until I approve"
     heldout_fraction: float = 0.3
     eval_cap: int = 8
@@ -151,8 +157,7 @@ class Trainfile:
 
     @property
     def uploads_need_approval(self) -> bool:
-        low = self.data.lower().strip()
-        return low not in {"may leave", "may leave this machine"}
+        return not data_may_leave(self.data)
 
     @property
     def serve_gpus(self) -> list[str] | None:
@@ -166,7 +171,32 @@ class Trainfile:
 
     @property
     def allow_regressions(self) -> bool:
-        return "no task regresses" not in self.promote.lower() and "no regress" not in self.promote.lower()
+        return regressions_allowed(self.promote)
+
+    def allows(self, base_model: str) -> bool:
+        """Whether a chat may train ``base_model`` (a trainer suffix such as ``:peft:65536`` is ignored)."""
+        if not self.allowed_models:
+            return True
+        bare = base_model.split(":")[0].lower()
+        return any(m.split(":")[0].lower() == bare for m in self.allowed_models)
+
+
+def data_may_leave(text: str) -> bool:
+    """Only a plain yes lets data leave; anything else keeps it here until the person approves."""
+    low = " ".join(text.lower().split())
+    return low in {"may leave", "may leave this machine", "allowed", "can leave", "can leave this machine"}
+
+
+def regressions_allowed(text: str) -> bool:
+    """A promote rule allows regressions only when it says so. Any other mention of regressing blocks them, so
+    'never let a task regress' and 'no task regresses' both block; a rule that does not mention it allows them."""
+    low = " ".join(text.lower().split())
+    if re.search(r"\b(not|never|no|don't|dont|without|nothing)\b[^,;.]*\ballow\w*\s+(\w+\s+)?regress"
+                 r"|regress\w*\s+(is|are)\s+(not|never)\b", low):
+        return False
+    if re.search(r"regress\w*\s+(is\s+|are\s+)?(allowed|ok|fine)|may regress|allow\w*\s+(\w+\s+)?regress", low):
+        return True
+    return "regress" not in low
 
 
 def _budget(text: str) -> Budget:
@@ -273,6 +303,12 @@ def parse(text: str, path: str | None = None) -> Trainfile:
     if raw.get("train gpu"):
         gpu_list(raw["train gpu"])
         kw["train_gpu"] = raw["train gpu"].strip()
+    if "models" in raw:
+        items = tuple(x.strip() for x in raw["models"].split(",") if x.strip())
+        if not items:
+            raise TrainfileError("models needs 'any' or a list of base models separated by commas")
+        if not (len(items) == 1 and items[0].lower() == "any"):
+            kw["allowed_models"] = items
     if "heldout" in raw:
         m = re.match(r"(\d+(?:\.\d+)?)\s*%?", raw["heldout"])
         if not m:
@@ -288,13 +324,41 @@ def parse(text: str, path: str | None = None) -> Trainfile:
         kw["eval_cap"] = int(m.group(1))
     if "watch" in raw:
         kw["watch"] = _watch(raw["watch"])
-    return Trainfile(**kw)
+    tf = Trainfile(**kw)
+    if "base model" in raw and not tf.allows(tf.base_model):  # the built-in default is only the CLI's
+        raise TrainfileError(f"base model {tf.base_model!r} is not one of the allowed models ({raw['models']})")
+    return tf
+
+
+def _scope(p: Path) -> list[Path]:
+    """The folders whose Trainfile governs ``p``: ``p`` and its parents up to its git repo's root, never the
+    home folder or above (a Trainfile in ~ would quietly govern every project under it). Outside a repo: ``p``."""
+    home = Path.home().resolve()
+    out: list[Path] = []
+    for d in (p, *p.parents):
+        if out and (d == home or d in home.parents):
+            break
+        out.append(d)
+        if (d / ".git").exists():
+            return out
+    return out[:1]
 
 
 def find(start: Path | None = None) -> Path | None:
     p = (start or Path.cwd()).resolve()
-    for d in (p, *p.parents):
+    for d in _scope(p):
         if (d / "Trainfile").is_file():
+            return d / "Trainfile"
+    return None
+
+
+def ignored(start: Path) -> Path | None:
+    """A Trainfile above the project's scope (such as ~/Trainfile) that earlier versions obeyed and this one
+    does not: shown in Settings so the person can copy it in."""
+    p = Path(start).resolve()
+    scope = set(_scope(p))
+    for d in (p, *p.parents):
+        if d not in scope and (d / "Trainfile").is_file():
             return d / "Trainfile"
     return None
 
@@ -302,7 +366,61 @@ def find(start: Path | None = None) -> Path | None:
 def for_project(directory: Path) -> Trainfile:
     """The Trainfile governing ``directory``, or the defaults. Never looks at the process's cwd."""
     path = find(Path(directory))
-    return parse(path.read_text(), str(path)) if path else parse(default_text())
+    tf = parse(path.read_text(), str(path)) if path else parse(default_text())
+    if "trainer" not in tf.raw:  # the command line's default: the trainer that can run here
+        from dataclasses import replace
+
+        tf = replace(tf, trainer=ready_trainer())
+    if "base model" not in tf.raw and not tf.allows(tf.base_model):  # the default must keep the models rule too
+        from dataclasses import replace
+
+        tf = replace(tf, base_model=tf.allowed_models[0])
+    return tf
+
+
+def chat_choice(project: Any, session_id: str | None) -> dict[str, str]:
+    """The trainer, base model and GPUs a chat chose (a subagent shares its parent's); empty before it chooses.
+    A GPU of ``auto`` means picked by model size, whatever the Trainfile's default."""
+    if not session_id:
+        return {}
+    try:
+        s = project.session(session_id) or {}
+        if s.get("parent_id"):
+            try:
+                s = project.session(s["parent_id"]) or s
+            except KeyError:
+                pass
+    except KeyError:
+        return {}
+    got = (s.get("metadata") or {}).get("model") or {}
+    return {k: str(v) for k, v in got.items() if k in ("trainer", "base_model", "serve_gpu", "train_gpu") and v}
+
+
+def for_chat(project: Any, session_id: str | None) -> Trainfile:
+    """The project's rules (budget, sealed share, gate, data, allowed models) with this chat's own trainer, base
+    model and GPUs (each GPU left unpicked is the Trainfile's default). What to post-train is decided in the chat, from its goal: until it picks (``trainer_set``), ``chosen`` is
+    False. Without a chat (the command line) the Trainfile's own lines apply."""
+    from dataclasses import replace
+
+    tf = for_project(project.directory)
+    if not session_id:
+        return tf
+    pick = chat_choice(project, session_id)
+    base = pick.get("base_model")
+    trainer = pick.get("trainer", tf.trainer)
+    gpus = {k: (None if pick[k].lower() in AUTO_GPU else pick[k]) for k in ("serve_gpu", "train_gpu") if k in pick}
+    if not base or not tf.allows(base):  # not picked, or no longer allowed since it was
+        return replace(tf, trainer=trainer, chosen=False, **gpus)
+    return replace(tf, trainer=trainer, base_model=base, **gpus)
+
+
+AUTO_GPU = ("auto", "default", "by size", "by model size")
+"""A chat's GPU choice that means: picked by model size (it overrides the Trainfile's default)."""
+
+
+NOT_CHOSEN = ("this chat has not picked the model it post-trains. Decide it from the goal (what calls the model, "
+              "its size and speed budget, the trainer that is set up: `cook backends`), say it in the plan, then "
+              "`cook trainer base_model=... trainer=...`")
 
 
 def load(path: Path | None = None) -> Trainfile:

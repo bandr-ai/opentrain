@@ -8,7 +8,9 @@ description: Hack Hour, or any "my own coding model in an hour". One fixed path 
 A fixed path, not a plan to invent. One go-ahead, then run it to the end, one line per step with the clock.
 The model is Qwen/Qwen3.5-4B. Where it trains and serves is the person's choice, not this skill's: the Trainfile
 from `opentrain web --hack` proposes the GPU account already set up on their machine (Modal or RunPod) and an
-L40S to serve on; the plan states it with its price, and `trainer set` switches it. Billed to their own account.
+L40S to serve on. Those are defaults: this chat picks them first with `cook trainer` (base_model, trainer,
+serve_gpu, train_gpu), the plan states them with their price, and `cook trainer` again switches them for this
+chat only. Billed to their own account.
 A server that scaled to zero takes a few minutes to start (a cold start, not a hang). All their sessions are the training data; tasks from their
 own commits that training has not seen are the score; pi is the agent everywhere (practice, score, use), always
 with thinking off.
@@ -30,6 +32,8 @@ the first mining result, and whenever the person asks why a task looks the way i
 ## 0:00 Ready (1 min)
 `status`. Needed: a GPU account (Modal or RunPod), Docker running, at least one repo with a test suite among the repos their
 sessions worked in. Missing → say the one fix, wait.
+Then `cook trainer` with the Trainfile's proposal (base_model Qwen/Qwen3.5-4B, its trainer and serve gpu): nothing
+paid runs until this chat has picked.
 
 ## 0:01 Their sessions (4 min, free)
 `traces scan`, then `traces import`. One line: sessions, requests that changed code, which repos.
@@ -38,7 +42,7 @@ the Data tab.
 
 ## 0:05 The plan and one go-ahead
 `cook estimate` for SFT on the proposed trainer, then `plan set`, each step with its estimate. Say where it
-trains and serves and what that costs as a proposal; if they want another provider or GPU, `trainer set` and
+trains and serves and what that costs as a proposal; if they want another provider or GPU, `cook trainer` and
 estimate again before the go-ahead:
 1. `train` "SFT on all your sessions" (LoRA rank 32, lr 1e-4, 1 epoch),
 2. `tasks` "Tasks from your commits, the eval chosen from ones the training data has not seen" (Docker, free),

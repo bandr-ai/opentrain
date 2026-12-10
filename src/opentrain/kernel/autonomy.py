@@ -9,7 +9,9 @@ In it:
 - a question takes the agent's recommended answer at once;
 - when the agent stops with approved steps left, or ends its reply by asking the person something, it is told
   to make the call and carry on: once, and again only while it keeps asking (``Runner.AUTO_NUDGES`` times a
-  turn at most). An answer in words to the reminder is a decision and ends the turn.
+  chat at most, not per turn). An answer in words to the reminder is a
+  decision and ends the turn. Finished work is left alone: once a version shipped through the gate, or the
+  approved plan has no steps left, the run ends there, and a closing offer ("Anything else?") is not a question.
 
 What it never changes: the Trainfile budget is enforced by the ledger, so no step spends past it, and every
 decision taken this way is recorded with ``by: autonomous`` so the person can see what was decided for them.
@@ -17,6 +19,7 @@ decision taken this way is recorded with ``by: autonomous`` so the person can se
 
 from __future__ import annotations
 
+import fnmatch
 from typing import Any
 
 APPROVED = "approved automatically (autonomous mode)"
@@ -45,6 +48,28 @@ def is_on(project: Any, sid: str | None) -> bool:
     except KeyError:
         return False
     return bool((s.get("metadata") or {}).get("autonomous"))
+
+
+YES = "approved automatically (opentrain run --yes)"
+
+
+def approver(project: Any, sid: str | None) -> str | None:
+    """Who approves for the person when nobody is there to: ``autonomous`` (autonomous mode), ``opentrain run
+    --yes`` (an unattended run told to approve every ask that spends), or None: the person decides."""
+    if is_on(project, sid):
+        return "autonomous"
+    if not sid:
+        return None
+    from opentrain.kernel.plan import root_session
+
+    for s in {sid, root_session(project, sid)}:
+        try:
+            meta = (project.session(s) or {}).get("metadata") or {}
+        except KeyError:
+            continue
+        if meta.get("unattended") and any(fnmatch.fnmatchcase("spend", a) for a in meta.get("auto_approve") or []):
+            return "opentrain run --yes"
+    return None
 
 
 def set_mode(project: Any, sid: str, on: bool) -> dict[str, Any]:
@@ -82,14 +107,14 @@ def settle_waiting(project: Any, sid: str) -> dict[str, int]:
     return out
 
 
-def approve_plan(project: Any, sid: str) -> bool:
+def approve_plan(project: Any, sid: str, by: str = "autonomous") -> bool:
     """Approve the chat's plan if it waits for approval. True when it did."""
     from opentrain.kernel.plan import _record, approve
 
     rec = _record(project, sid)
     if rec is None or rec.get("approved"):
         return False
-    approve(project, sid, by="autonomous")
+    approve(project, sid, by=by)
     return True
 
 

@@ -496,7 +496,10 @@ class RunService:
             runner = self._base_runner()
             runner.instructions, runner.name = version.system_prompt, version.model_name
             return runner
-        return specialist_runner(version, state=self.state)
+        from opentrain.recipes.backends.modal_backend import serve_gpu
+
+        # served on the GPU this run's Trainfile names (the chat's pick in a scoring process), as the base was
+        return specialist_runner(version, state=self.state, gpus=serve_gpu(version.base_model, self.tf.serve_gpus))
 
     def _base_runner(self):
         """The untrained student (the Trainfile's base model) on its trainer's serving, as a coding agent."""

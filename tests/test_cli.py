@@ -26,7 +26,7 @@ def test_run_unattended_denies_asks(live, asking):
     ScriptedProvider.register("cli2", [[{"tool": "shell", "input": {"command": "echo hi"}}], ["could not run it"]])
     r = _run(live, "run", "--model", "scripted/cli2", "run echo")
     assert r.returncode == 0
-    assert "✗ shell" in r.stderr and "not allowed" in r.stderr
+    assert "✗ shell" in r.stderr and "nobody can give it" in r.stderr
 
 
 def test_run_yes_approves(live):
