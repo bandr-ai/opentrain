@@ -41,12 +41,10 @@ def sealed(project: Any, p: Path) -> bool:
     return False
 
 
-OWN_SOURCE = ("OpenTrain's own code is not your input: on 2026-12-08 agents spent half their calls reading it. "
-              "What you need is in the tools: each verb's description lists its actions and their arguments, "
-              "`ot help <verb>` prints them, a refused call says what it needs, and `jobs logs` leads with a "
-              "crash and its known fix. If a verb fails without saying why or truly cannot do the job, report it "
-              "with `status report` (what you called, what you saw) and carry on with what you can; for work the "
-              "verbs do not cover, use `run command` with your own script.")
+OWN_SOURCE = ("Reading OpenTrain's source is blocked. To use a verb, `ot help <verb>` lists its actions and "
+              "arguments, and `jobs logs` starts with a crash and its known fix. If an error or refusal does not "
+              "say what to do, record it with `status report` (what you called, what you saw), then go on another "
+              "way, for example your own script with `run command`.")
 
 # Python that finds or prints a module's code (``inspect.getsource(opentrain...)``,
 # ``cat $(python -c "import opentrain; print(opentrain.__file__)")/...``): refused when it names opentrain
