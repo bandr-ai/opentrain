@@ -461,7 +461,7 @@ def model_try(ctx: ToolContext, model: str, prompt: str, system: str | None = No
 # ---------------------------------------------------------------------- training and the gate
 
 
-def build_training_set(ctx: ToolContext, name: str) -> dict[str, Any]:
+def build_training_set(ctx: ToolContext, name: str, exclude: list[str] | None = None) -> dict[str, Any]:
     from opentrain.evals.datasets import contamination
     from opentrain.kernel.runspace import training_set
     from opentrain.kernel.tools.train import _server
@@ -469,7 +469,7 @@ def build_training_set(ctx: ToolContext, name: str) -> dict[str, Any]:
     state = ctx.project.state
     out, mpath = training_set(state, _server(ctx).run.run_id)  # this chat's own training set
     out.parent.mkdir(parents=True, exist_ok=True)
-    manifest = _err(_ds(ctx).training_file)(name, out)
+    manifest = _err(_ds(ctx).training_file)(name, out, exclude or ())
     leaks = contamination(state, name, out)
     if leaks:
         out.unlink(missing_ok=True)
@@ -479,15 +479,55 @@ def build_training_set(ctx: ToolContext, name: str) -> dict[str, Any]:
     return manifest
 
 
+CHEAPER = {"sft": ("prompt",), "opd": ("prompt", "sft"), "rejection": ("prompt", "sft"), "rl": ("prompt", "sft")}
+"""The rungs tried first on a dataset, with the same base model, before each training method (where the recipe
+has them): ``prompt`` only where the base model can be called."""
+
+
+def tried(ctx: ToolContext, name: str) -> set[str]:
+    """Methods scored on ``name`` with the Trainfile's base model: a prompt version or a trained version with an
+    eval on the dataset (dev or held-out)."""
+    from opentrain.evals.datasets import list_evals
+    from opentrain.evals.registry import Registry
+
+    state, base = ctx.project.state, _tf(ctx).base_model
+    scored = {e["target"] for e in list_evals(state, name)}
+    made = {j["version"]: j.get("method") for j in ctx.project.store.find("job") if j.get("version")}
+    return {"prompt" if v.is_prompt else made.get(v.version) or "sft" for v in Registry(state).versions()
+            if v.dataset == name and v.base_model == base and v.version in scored}
+
+
+def untried(ctx: ToolContext, name: str, method: str, plan: list[str]) -> list[str]:
+    """The cheaper rungs the recipe has for ``name`` that were never tried before ``method``."""
+    need = [m for m in CHEAPER.get(method, ()) if m in plan]
+    have = tried(ctx, name) if need else set()
+    return [m for m in need if m not in have]
+
+
+def refuse_untried(ctx: ToolContext, name: str, method: str, plan: list[str], skip_reason: str | None) -> None:
+    missing = untried(ctx, name, method, plan)
+    if missing and not (skip_reason or "").strip():
+        raise ToolError(
+            f"Not started: {method} costs more than {' and '.join(missing)}, which no scored run on {name} with "
+            f"{_tf(ctx).base_model} has tried. Climb from the cheapest: `run ladder` on {name} tries them in order "
+            f"and stops at the first good enough; or `run dataset` with method {missing[0]}. If the person asked "
+            f"for {method} directly, or you measured why the cheaper rungs cannot work, pass skip_reason quoting "
+            "that: it is recorded with the run and shown in the plan.")
+
+
 async def dataset_train(ctx: ToolContext, name: str, epochs: int | None = None, lora_rank: int | None = None,
                         learning_rate: float | None = None, method: str | None = None,
-                        settings: dict[str, Any] | None = None, smoke: bool = False) -> ToolResult:
+                        settings: dict[str, Any] | None = None, smoke: bool = False, skip_reason: str | None = None,
+                        exclude: list[str] | None = None) -> ToolResult:
+    """``exclude``: training rows kept out of training (a ladder's dev slice); not an argument the agent sees."""
     from opentrain.kernel.tools.train import job_start
 
     if (method or recipe_for(ctx, name, None, settings)["method"]) == "prompt":
-        return await prompt_optimize(ctx, name, settings or {})
-    manifest = await asyncio.to_thread(build_training_set, ctx, name)
+        return await prompt_optimize(ctx, name, settings or {}, exclude=exclude)
     r = recipe_for(ctx, name, method)
+    if not smoke:  # a smoke run is a check of a few cents; the real run is the one that climbs
+        refuse_untried(ctx, name, r["method"], r["plan"], skip_reason)
+    manifest = await asyncio.to_thread(build_training_set, ctx, name, exclude)
     epochs = epochs or r["epochs"]
     lora_rank = lora_rank or r["lora_rank"]
     learning_rate = learning_rate or r["learning_rate"]
@@ -500,6 +540,8 @@ async def dataset_train(ctx: ToolContext, name: str, epochs: int | None = None, 
     if jid:
         ctx.project.store.update("job", jid, {"dataset": name, "title": f"{r['method']} on {name}",
                                               "method": r["method"],
+                                              **({"skip_reason": skip_reason.strip()[:300]}
+                                                 if (skip_reason or "").strip() else {}),
                                               "recipe": {**r, "epochs": epochs, "lora_rank": lora_rank,
                                                          "learning_rate": learning_rate, "extra": extra}})
     res.output = (f"{manifest['examples']} examples from {name}; recipe: {r['why']} (used: rank {lora_rank}, "
@@ -672,8 +714,10 @@ def prompt_done(state: Path, dataset: str) -> bool:
     return any(v.is_prompt and v.dataset == dataset for v in Registry(state).versions())
 
 
-async def prompt_optimize(ctx: ToolContext, name: str, settings: dict[str, Any]) -> ToolResult:
-    """The ``prompt`` method: GEPA on training rows, the result registered as a prompt version."""
+async def prompt_optimize(ctx: ToolContext, name: str, settings: dict[str, Any],
+                          exclude: list[str] | None = None) -> ToolResult:
+    """The ``prompt`` method: GEPA on training rows (less ``exclude``), the result registered as a prompt version.
+    ``settings.max_usd`` caps what GEPA may spend below the budget left."""
     import time
 
     from opentrain.evals.registry import Registry
@@ -689,7 +733,7 @@ async def prompt_optimize(ctx: ToolContext, name: str, settings: dict[str, Any])
     est = estimate(int(x["budget"]), int(x["minibatch"]), x["model"], x["reflection_model"])
     from opentrain.kernel.budget import BudgetExceeded, budget_left
 
-    left = budget_left(ctx.project, ctx.session_id)
+    left = min(budget_left(ctx.project, ctx.session_id), float(x.get("max_usd") or float("inf")))
     if est["usd"] > left:
         raise ToolError(f"prompt optimization is estimated at ${est['usd']:.2f}; the budget has ${left:.2f} left")
     await ctx.ask("spend", [f"~${est['usd']:.2f} optimizing a prompt on {name}"], metadata={"dataset": name, **est})
@@ -707,7 +751,7 @@ async def prompt_optimize(ctx: ToolContext, name: str, settings: dict[str, Any])
             res = optimize(state, directory, name, task_model=x["model"], reflection_model=x["reflection_model"],
                            seed_prompt=x.get("system"), budget=int(x["budget"]), minibatch=int(x["minibatch"]),
                            val_rows=int(x["val_rows"]), judge_model=judge, max_usd=left,
-                           cancelled=job.cancel_event.is_set, log=job.log)
+                           cancelled=job.cancel_event.is_set, log=job.log, exclude=exclude)
         except BaseException as exc:  # what it spent before failing is unknown: count the estimate it held
             ledger.settle(rid, est["usd"])
             if isinstance(exc, PromptOptError):
@@ -877,7 +921,8 @@ def ledger_row(ctx: ToolContext, v: Any, baseline: str, bar: str | None = None) 
                              "base_model": v.base_model, "baseline": b, **p,
                              "candidate_score": cand["summary"]["mean_score"],
                              "baseline_score": base["summary"]["mean_score"],
-                             "cost_usd": cost, "minutes": minutes})
+                             "cost_usd": cost, "minutes": minutes,
+                             **({"skip_reason": job["skip_reason"]} if job.get("skip_reason") else {})})
         out = out or row
     return out
 
@@ -999,11 +1044,16 @@ def tools() -> list[Tool]:
           "reflection_model, budget in metric calls (0: no GEPA, measure settings.system as written), minibatch, system = "
           "the seed) and registers a prompt version. "
           "`settings` overrides the method's own (steps, samples, rounds, teacher, max_new_tokens...). Checks "
-          "held-out contamination, then asks before uploading and spending. Before it: the pre-flight is in the plan step (model, data and split, input length, metric, where it runs, minutes with the cold start, cost) and nothing on it is a guess; one run first, more only after it gets past its first steps.",
+          "held-out contamination, then asks before uploading and spending. Before it: the pre-flight is in the plan step (model, data and split, input length, metric, where it runs, minutes with the cold start, cost) and nothing on it is a guess; one run first, more only after it gets past its first steps. "
+          "sft needs a scored prompt version on the dataset first (where the base can be called), and opd, "
+          "rejection and rl a scored sft run too, unless skip_reason says why not (`run ladder` climbs them in order).",
           S({"name": {"type": "string"}, "method": {"type": "string", "enum": ["prompt", "sft", "rejection", "opd", "rl"]},
              "epochs": {"type": "integer"}, "lora_rank": {"type": "integer"}, "learning_rate": {"type": "number"},
              "settings": obj, "smoke": {"type": "boolean", "description": "about 5 steps on the same GPU, batch "
-                                        "and sequence length first, a few cents; needed after two failed runs"}},
+                                        "and sequence length first, a few cents; needed after two failed runs"},
+             "skip_reason": {"type": "string", "description": "why the cheaper rungs are skipped: the person's own "
+                             "words when they asked for this method (\"just do RL\"), or what was measured; "
+                             "recorded with the run"}},
             ["name"]), dataset_train, permission=lambda a: []),
         T("prompt_version", "A version that is a model with a hand-written system prompt (system), or a file such as "
           "the repo's CLAUDE.md (path): the cheap baseline training must beat. model: a target (modal/<base>), "

@@ -26,9 +26,9 @@ VOCAB = {"failing_check", "tool_errors", "model_error", "out_of_tokens", "mean_t
 
 
 def _tools():
-    from opentrain.kernel.tools import artifacts, coding, data, general, ops, research, train
+    from opentrain.kernel.tools import artifacts, coding, data, general, ladder, ops, research, train
 
-    return [t for m in (general, ops, data, train, coding, artifacts, research) for t in m.tools()]
+    return [t for m in (general, ops, data, ladder, train, coding, artifacts, research) for t in m.tools()]
 
 
 def _params(tools) -> set[str]:
