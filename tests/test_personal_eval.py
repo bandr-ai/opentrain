@@ -114,3 +114,84 @@ def test_report_says_which_tracks_can_be_trusted(tmp_path):
     assert set(r["tracks"]) >= {"tasks", "files", "command"}
     assert r["tracks"]["files"]["sealed"] == 3 and r["tracks"]["files"]["trust"] == "too small"
     assert "Focus not set" in r["verdict"] and r["cutoffs"]
+
+
+def _tasks(state, tmp_path, repo, n, *, start=0, sealed=False):
+    from opentrain.data.tasks import Controls, HeldoutStore, Store, Task, task_toml
+
+    for i in range(start, start + n):
+        tid = f"{repo.strip('/')}-{i}"
+        t = Task(tid, "do it", repo, "a" * 40, "b" * 40, "pytest -q", ("tests/test_x.py",),
+                 created_at=(T0 + timedelta(days=i)).isoformat())
+        f = tmp_path / "build" / tid
+        f.mkdir(parents=True)
+        (f / "task.toml").write_text(task_toml(t))
+        (f / "instruction.md").write_text(t.instruction)
+        (HeldoutStore(state) if sealed else Store(state)).add(f, Controls(True, False))
+
+
+def test_pooled_split_lets_one_repo_dominate_and_the_report_says_so(tmp_path):
+    from opentrain.data.tasks import split_store
+
+    state = _state(tmp_path)
+    _tasks(state, tmp_path, "/big", 40)
+    _tasks(state, tmp_path, "/small", 4)
+    r = split_store(state, 0.3)
+    assert r["heldout"] == 13 and "balance" not in r  # 12 from big, 1 from small
+    rep = pe.report(state)
+    assert rep["tracks"]["tasks"]["repos"]["big"] == {"sealed": 12, "training": 28}
+    assert rep["tracks"]["tasks"]["repos"]["small"] == {"sealed": 1, "training": 3}
+    assert rep["tracks"]["tasks"]["balance"] == "pooled"
+    assert "12 of 13 sealed tasks are from big" in rep["verdict"] and "balance equal" in rep["verdict"]
+
+
+def test_equal_balance_caps_each_repos_share_and_never_unseals(tmp_path):
+    from opentrain.data.tasks import HeldoutStore, split_store
+
+    state = _state(tmp_path)
+    _tasks(state, tmp_path, "/big", 40)
+    _tasks(state, tmp_path, "/small", 4)
+    _tasks(state, tmp_path, "/old", 10, sealed=True)  # sealed before the balance was set: stays sealed
+    _tasks(state, tmp_path, "/old", 2, start=10)
+    pe.set_focus(state, about="all repos matter the same", balance="equal")
+    r = split_store(state, 0.3)
+    share = r["balance"]["share_per_repo"]
+    assert share == 6  # 30% of 56 tasks over 3 repos
+    held = HeldoutStore(state).ids()
+    big = sorted((t for t in held if t.startswith("big-")), key=lambda t: int(t.split("-")[1]))
+    assert big == [f"big-{i}" for i in range(34, 40)]  # its newest six, no more
+    assert r["balance"]["held_back"] == {"big": 6, "old": 2} and sum(t.startswith("small-") for t in held) == 1
+    assert sum(t.startswith("old-") for t in held) == 10  # over its share already: nothing moved back or added
+    rep = pe.report(state)
+    assert rep["focus"]["balance"] == "equal" and "sealed tasks are from" not in rep["verdict"]
+
+
+def test_equal_balance_adds_the_mean_of_per_repo_pass_rates(tmp_path):
+    from opentrain.evals.gate import Score
+
+    state = _state(tmp_path)
+    _tasks(state, tmp_path, "/big", 4, sealed=True)
+    _tasks(state, tmp_path, "/small", 1, sealed=True)
+    scores = [Score("big-0", True), Score("big-1", True), Score("big-2", True), Score("big-3", True),
+              Score("small-0", False), Score("big-9", False, graded=False)]
+    assert pe.repo_scores(state, scores) == {"pass_rate_by_repo": {"big": 1.0, "small": 0.0}}
+    pe.set_focus(state, balance="equal")
+    out = pe.repo_scores(state, scores)
+    assert out["macro_pass_rate"] == 0.5  # pooled would say 0.8: four of five tasks are big's
+
+
+def test_balance_is_set_through_the_focus_step(tmp_path):
+    from types import SimpleNamespace
+
+    import pytest
+
+    from opentrain.kernel.tool import ToolError
+    from opentrain.kernel.tools.coding import personal_eval
+
+    state = _state(tmp_path)
+    ctx = SimpleNamespace(project=SimpleNamespace(state=state))
+    out = personal_eval(ctx, step="focus", balance="equal")
+    assert out["focus"]["balance"] == "equal" and pe.spec(state)["balance"] == "equal"
+    with pytest.raises(ToolError, match="balance is one of"):
+        personal_eval(ctx, step="focus", balance="weighted")
+    assert pe.spec(state)["balance"] == "equal"
