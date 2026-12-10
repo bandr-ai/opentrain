@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import asyncio
+from pathlib import Path
+from typing import Any
 
 from aiohttp import web
 
@@ -539,21 +541,45 @@ async def chat_runs(request: web.Request):
 
 @routes.get("/api/settings")
 async def settings_get(request: web.Request):
-    """The project's Trainfile, setting by setting: its plain name, what it means and its value."""
+    """The project's rules (its Trainfile), setting by setting, with what has been spent in the budget's window, how
+    many tasks are sealed, and a Trainfile above the project that no longer applies. No model: each chat picks its own."""
     from opentrain.kernel import trainfile
 
     p = project_of(request)
     path = trainfile.find(p.directory)
     text = path.read_text() if path else trainfile.default_text()
     try:
-        raw, error = trainfile.parse(text, str(path) if path else None).raw, None
+        tf, error = trainfile.parse(text, str(path) if path else None), None
+        raw = tf.raw
     except trainfile.TrainfileError as exc:
-        raw, error = {}, str(exc)
-    keys = [k for k in trainfile.ORDER if k != "goal" and (k in raw or k in ("budget", "base model", "trainer",
-                                                                             "heldout", "eval cap", "promote", "data"))]
+        tf, raw, error = None, {}, str(exc)
+    keys = [k for k in trainfile.ORDER if k != "goal" and (k in raw or k in ("budget", "heldout", "eval cap", "promote",
+                                                                             "data"))]
+    extra = await asyncio.to_thread(_settings_facts, p, tf)
+    ign = trainfile.ignored(p.directory)
     return ok({"path": str(path) if path else None, "exists": bool(path), "error": error, "text": text,
+               "target": str(path or Path(p.directory) / "Trainfile"),
+               "ignored": {"path": str(ign), "text": ign.read_text()} if ign and not path else None,
                "settings": [{"key": k, "name": trainfile.SHOWN.get(k, k), "explain": trainfile.EXPLAIN.get(k, ""),
-                             "value": raw.get(k, "")} for k in keys]})
+                             "value": raw.get(k, "")} for k in keys], **extra})
+
+
+def _settings_facts(p: Any, tf: Any) -> dict[str, Any]:
+    out: dict[str, Any] = {"spent": None, "sealed": None}
+    try:
+        from opentrain.data.tasks import HeldoutStore, Store
+
+        out["sealed"] = {"sealed": len(HeldoutStore(p.state).ids()), "training": len(Store(p.state).ids())}
+    except Exception:  # noqa: BLE001 - counts are a help; the form works without them
+        pass
+    if tf is not None:
+        try:
+            from opentrain.kernel.budget import Ledger
+
+            out["spent"] = round(Ledger(p.state, tf.budget).committed(None), 2)
+        except Exception:  # noqa: BLE001
+            pass
+    return out
 
 
 @routes.post("/api/settings")
@@ -563,6 +589,15 @@ async def settings_set(request: web.Request):
 
     b = await body_of(request)
     p = project_of(request)
+    if isinstance(b.get("text"), str):  # the whole file, from "Edit as text": the same file the form edits
+        path = trainfile.find(p.directory) or Path(p.directory) / "Trainfile"
+        text = b["text"] if b["text"].endswith("\n") else b["text"] + "\n"
+        try:
+            trainfile.parse(text, str(path))
+        except trainfile.TrainfileError as exc:
+            raise ApiError(400, str(exc)) from None
+        path.write_text(text)
+        return ok({"trainfile": str(path), "policy": p.info().get("policy")})
     values = {str(k): str(v) for k, v in (b.get("values") or {}).items()}
     if "trainer" in values:
         from opentrain.recipes.backends import BACKENDS

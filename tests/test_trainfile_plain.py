@@ -52,3 +52,65 @@ def test_removing_a_setting_takes_its_sentence_with_it(tmp_path):
     trainfile.set_values(tmp_path, {"data": ""})
     text = (tmp_path / "Trainfile").read_text()
     assert text.startswith("# mine") and "Whether your data" not in text and "data" not in trainfile.parse(text).raw
+
+
+def test_a_rule_that_mentions_regressing_blocks_regressions():
+    from opentrain.kernel.trainfile import regressions_allowed
+
+    assert not regressions_allowed("beats current on held-out, no task regresses")
+    assert not regressions_allowed("never let a task regress")
+    assert regressions_allowed("beats current on held-out")
+    assert regressions_allowed("beats current, regressions allowed")
+
+
+def test_a_trainfile_in_home_does_not_govern_projects_under_it(tmp_path, monkeypatch):
+    from opentrain.kernel import trainfile
+
+    monkeypatch.setattr(trainfile.Path, "home", classmethod(lambda cls: tmp_path))
+    (tmp_path / "Trainfile").write_text("budget  $1 a week\n")
+    proj = tmp_path / "work" / "proj"
+    proj.mkdir(parents=True)
+    assert trainfile.find(proj) is None
+    assert trainfile.ignored(proj) == tmp_path / "Trainfile"
+    (tmp_path / "work" / ".git").mkdir()  # inside a repo: its root's Trainfile governs
+    (tmp_path / "work" / "Trainfile").write_text("budget  $2 a week\n")
+    assert trainfile.find(proj) == tmp_path / "work" / "Trainfile"
+
+
+def test_allowed_models_must_include_the_starting_one():
+    import pytest
+
+    from opentrain.kernel.trainfile import TrainfileError, parse
+
+    tf = parse("base model  Qwen/Qwen3-8B\nmodels  Qwen/Qwen3-8B, Qwen/Qwen3-32B\n")
+    assert tf.allows("Qwen/Qwen3-32B") and not tf.allows("meta-llama/Llama-3.1-8B-Instruct")
+    assert parse("models  any\n").allows("anything/at-all")
+    with pytest.raises(TrainfileError, match="not one of the allowed"):
+        parse("base model  Qwen/Qwen3-8B\nmodels  Qwen/Qwen3-32B\n")
+
+
+def test_an_allowlist_without_the_cli_default_still_lets_a_chat_pick_an_allowed_model(tmp_path):
+    from opentrain.kernel.project import Project
+    from opentrain.kernel.trainfile import for_chat, for_project, parse
+
+    tf = parse("models  Qwen/Qwen3.5-4B\n")  # rules only: no base model line, and the default is not listed
+    assert tf.allowed_models == ("Qwen/Qwen3.5-4B",)
+    (tmp_path / "Trainfile").write_text("models  Qwen/Qwen3.5-4B\n")
+    assert for_project(tmp_path).base_model == "Qwen/Qwen3.5-4B"  # the command line keeps to the list too
+    project = Project(tmp_path, state=tmp_path / "state")
+    sid = project.create_session(metadata={"model": {"trainer": "runpod", "base_model": "Qwen/Qwen3.5-4B"}})["id"]
+    chat = for_chat(project, sid)
+    assert chat.chosen and (chat.trainer, chat.base_model) == ("runpod", "Qwen/Qwen3.5-4B")
+
+
+def test_a_rule_that_forbids_regressions_is_not_read_as_allowing_them():
+    from opentrain.kernel.trainfile import parse, regressions_allowed
+
+    assert not parse("promote  do not allow regressions\n").allow_regressions
+    for rule in ("do not allow regressions", "never allow regressions", "don't allow any regressions",
+                 "beats current, does not allow task regressions", "regressions are not allowed",
+                 "regressions not allowed"):
+        assert not regressions_allowed(rule), rule
+    for rule in ("allow regressions", "beats current, allow regressions", "allows a regression",
+                 "regressions are ok", "a task may regress"):
+        assert regressions_allowed(rule), rule
