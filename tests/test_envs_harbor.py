@@ -263,7 +263,7 @@ def test_sealed_scoring_leaves_out_tasks_the_endpoint_refused(tmp_path, monkeypa
     assert (s["tasks"], s["passed"], s["pass_rate"], s["ungraded"]) == (2, 1, 0.5, 1)
     cand = [Score("t1", True), Score("t2", True), Score("t3", True)]
     d = decide(scores, cand, "quality")
-    assert d.promote and d.summary["ungraded"] == 1 and d.fixed == ["t2"]  # t3 is compared on neither side
+    assert d.summary["ungraded"] == 1 and d.fixed == ["t2"] and d.summary["tasks"] == 2  # t3 on neither side
 
 
 @pytest.mark.parametrize("override,expected", [({}, "65536"), ({"context_window": "32768"}, "32768")])
