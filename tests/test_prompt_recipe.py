@@ -48,7 +48,8 @@ def _wait(c, out):
     return res["result"]
 
 
-def test_gepa_makes_a_prompt_version_that_is_scored_gated_and_ledgered(live, fake):
+def test_gepa_makes_a_prompt_version_that_is_scored_gated_and_ledgered(live, fake, monkeypatch):
+    monkeypatch.setenv("OPENTRAIN_MIN_HELDOUT", "5")  # the plumbing, on a few held-out rows
     c = live.client(live.proj)
     c.post("/api/outside/call", {"name": "trainer_set", "input": {"base_model": "Qwen/Qwen3-8B"}})  # each chat picks its model
     rows = "".join(json.dumps({"question": f"item {i}", "answer": f"yes-{i}"}) + "\n" for i in range(60))
