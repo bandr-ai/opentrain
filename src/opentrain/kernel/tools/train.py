@@ -861,7 +861,7 @@ def _job_command(ctx: ToolContext, **kw: Any) -> ToolResult:
 
 
 def job_stop(ctx: ToolContext, job_id: str) -> Any:
-    j = _jobs(ctx).cancel(job_id)
+    j = _jobs(ctx).cancel(job_id, by="the agent (job_stop)")
     return {"id": j["id"], "state": j["state"], "detail": j.get("detail")}
 
 
@@ -1199,10 +1199,14 @@ def tools() -> list[Tool]:
           "it ends. A paid one (cost_usd or usd_per_hour) must be an approved plan step of kind `command`. Progress: "
           "progress_regex on its log lines (two groups done/total, or one group with `total`), or progress_files, a "
           "glob of files it writes, with `total`. log_path: a file it writes its log to, shown live. cost_command: when "
-          "the bill can be read (a gateway's usage, the provider's CLI), the real cost replaces the estimate.",
+          "the bill can be read (a gateway's usage, the provider's CLI), the real cost replaces the estimate. The "
+          "command runs with known crashes turned off (FlashInfer's sampler, hub kernels); a Modal image your script "
+          "builds does not inherit that, so give it `.env(...)` with the same settings.",
           S({"title": {"type": "string", "description": "a few words, shown in Live and Runs"},
              "command": {"type": "string"}, "workdir": {"type": "string"},
-             "cost_usd": {"type": "number", "description": "the approved estimate; reserved from the budget"},
+             "cost_usd": {"type": "number", "description": "the approved estimate; reserved from the budget. A "
+                          "metered job (usd_per_hour or cost_command) is stopped at a ceiling with headroom above "
+                          "it, and you are warned at 80% of that"},
              "usd_per_hour": {"type": "number", "description": "for a cost that grows with time (a GPU): metered"},
              "timeout_minutes": {"type": "number", "description": "stop it after this long. Required, with "
                                  "cost_usd, for a command that starts billed provider work (modal run or deploy, "
