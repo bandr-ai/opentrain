@@ -182,6 +182,11 @@ def reference_of(row: dict[str, Any]) -> str | None:
     return msgs[-1]["content"] if msgs and msgs[-1]["role"] == "assistant" else None
 
 
+def reference_hash(row: dict[str, Any]) -> str:
+    """The row's reference as a short hash: a training-row eval records it, so a later relabel shows."""
+    return _sha(reference_of(row))[:16]
+
+
 def prompt_text(row: dict[str, Any]) -> str:
     return "\n\n".join(m["content"] for m in prompt_of(row) if m["role"] != "system")
 
@@ -1006,7 +1011,8 @@ class Datasets:
         the ``clean`` preset) and return its manifest: what the recipe was, its hash, what each step dropped and
         why (with a few training ids, never held-out ones), and rows per dataset. The recipe's ``mix`` names
         other datasets to draw from. Rows with no answer, and rows whose prompt is a held-out row's, never go
-        in. ``grade(row, answer, reference) -> bool | None`` is the grader the grading steps use."""
+        in. ``grade(row, answer, reference) -> bool | None`` is the grader the grading steps use (and the rejection
+        step, to grade a sample again when its verdict is stale)."""
         from opentrain.recipes.data.recipe import DataRecipe, apply
 
         recipe = recipe if isinstance(recipe, DataRecipe) else DataRecipe.parse(recipe, "dataset")
@@ -1027,7 +1033,9 @@ class Datasets:
         rows = [r for r in rows if prompt_key(r[1]) not in held_keys]  # never trained on, whatever the recipe
 
         def samples(eval_ids: list[str]) -> dict[tuple[str, str], list[dict[str, Any]]]:
-            from opentrain.evals.datasets import answers, get
+            """Each sampled answer, its verdict and whether that verdict is current: graded with the dataset's
+            grader as it is now, against the reference the row has now."""
+            from opentrain.evals.datasets import _same_grader, answers, get
 
             out: dict[tuple[str, str], list[dict[str, Any]]] = {}
             for eid in eval_ids:
@@ -1035,13 +1043,21 @@ class Datasets:
                 if rec["split"] != "train":
                     raise DatasetError(f"{eid} is a held-out eval; rejection sampling uses training-row evals "
                                        "(dataset_eval split=train)")
-                passed = {r["id"]: r.get("passed") for r in rec["rows"]}
+                same = _same_grader(rec.get("grader"), self.meta(rec["dataset"]).get("grader") or {"type": "judge"})
+                now = {r["id"]: reference_hash(r) for r in self.rows(rec["dataset"])}
+                seen = {r["id"]: r for r in rec["rows"]}
                 for a in answers(self.state, eid):
+                    r = seen.get(a["id"]) or {}
                     out.setdefault((rec["dataset"], a["id"]), []).append(
-                        {"answer": a.get("answer"), "passed": passed.get(a["id"]), "by": rec["target"], "eval": eid})
+                        {"answer": a.get("answer"), "passed": r.get("passed"), "by": rec["target"], "eval": eid,
+                         "current": same and r.get("ref") is not None and r.get("ref") == now.get(a["id"])})
             return out
 
+        spec = self.meta(name).get("grader") or {"type": "judge"}
+
+        # a stale sample is graded again where that is cheap: this dataset's own grader, run locally
         ctx = {"name": name, "heldout": heldout, "grade": grade, "samples": samples,
+               "regrade": {name} if grade is not None and spec.get("type") in LOCAL_GRADERS else set(),
                "require": ("labelled", lambda ex: reference_of(ex) is not None,
                            "no answer yet (label it with a teacher, or sample answers and add a rejection step)")}
         try:
@@ -1065,6 +1081,9 @@ class Datasets:
         return {"dataset": name, "rows": ids, "examples": len(kept), "tasks": [],
                 "sha256": hashlib.sha256(out.read_bytes()).hexdigest(), "recipe": report["recipe"],
                 "recipe_hash": report["recipe_hash"], "recipe_steps": report["steps"], "sources": report["out"]}
+
+
+LOCAL_GRADERS = ("exact", "contains", "regex", "json", "number", "command", "python")
 
 
 def _side(row_id: str, seed: int) -> float:

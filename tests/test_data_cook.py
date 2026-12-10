@@ -177,6 +177,31 @@ def test_rejection_keeps_the_sampled_answers_that_pass(tmp_path):
         build(ds, tmp_path, "r", {"filters": ["rejection:nope"]})
 
 
+def test_rejection_does_not_trust_a_verdict_graded_against_an_older_reference_or_grader(tmp_path):
+    ds = dsm.Datasets(tmp_path)
+    ds.add("r", [{"prompt": f"say {i}", "completion": "done"} for i in range(2)], heldout=0.0)
+    ds.update_meta("r", grader={"type": "exact"})
+    first, other = (r["id"] for r in ds.rows("r"))
+    ScriptedProvider.register("good", [])  # answers "done" to everything
+    e = evals.run(tmp_path, tmp_path, "r", "scripted/good", split="train")
+    assert all(x["passed"] for x in e["rows"])
+    ds.label("r", first, "corrected answer")
+    recipe = {"filters": [f"rejection:{e['id']}"]}
+    # a local grader grades the sample again against the reference the row has now: "done" fails it
+    m, msgs = build(ds, tmp_path, "r", recipe, grade=exact())
+    assert m["rows"] == [f"{other}~1"] and [x[-1]["content"] for x in msgs] == ["done"]
+    # with no grader to hand the stale sample is not used: the row keeps its corrected reference
+    m, msgs = build(ds, tmp_path, "r", recipe)
+    rej = next(s for s in m["recipe_steps"] if s["step"].startswith("rejection"))
+    assert "1 sampled answers not used: graded against an older reference or grader" in rej["why"]
+    assert sorted(x[-1]["content"] for x in msgs) == ["corrected answer", "done"]
+    # a changed grader makes every verdict stale
+    ds.update_meta("r", grader={"type": "contains"})
+    m, msgs = build(ds, tmp_path, "r", recipe)
+    rej = next(s for s in m["recipe_steps"] if s["step"].startswith("rejection"))
+    assert "2 sampled answers not used" in rej["why"] and sorted(m["rows"]) == sorted([first, other])
+
+
 def test_the_mix_draws_from_several_datasets_by_weight_with_a_seed(tmp_path):
     ds = dsm.Datasets(tmp_path)
     ds.add("a", [{"prompt": f"alpha {i}", "completion": "x"} for i in range(40)], heldout=0.0)

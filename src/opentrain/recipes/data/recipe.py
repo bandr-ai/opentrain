@@ -429,15 +429,25 @@ def teacher(rows: list[Row], arg: str | None, ctx: dict[str, Any]) -> tuple[list
 def rejection(rows: list[Row], arg: str | None, ctx: dict[str, Any]) -> tuple[list[Row], str]:
     """Rejection sampling as a data step: ``rejection:<eval id>,<eval id>`` names training-row evals (each a
     sample of a model's answers, graded). A sampled row becomes one row per distinct passing answer; a row
-    sampled with no passing answer goes; a row never sampled keeps its reference."""
+    sampled with no passing answer goes; a row never sampled keeps its reference. A sample graded against an
+    older reference or grader is graded again where ``ctx["regrade"]`` names its source, else not used."""
     ids = [x.strip() for x in (arg or "").split(",") if x.strip()]
     if not ids:
         raise ValueError("rejection names the samples to use: rejection:<eval id> (dataset_eval split=train "
                          "answers), several separated by commas")
     samples = ctx["samples"](ids) if ctx.get("samples") else {}
+    by_id = {(src, ex.get("id")): ex for src, ex in rows}
+    stale = [(k, s) for k, got in samples.items() if k in by_id for s in got if s.get("current") is False]
+    again = [(k, s) for k, s in stale if k[0] in (ctx.get("regrade") or ())]
+    verdicts = _grade_all([(by_id[k], s.get("answer") or "", _answer(by_id[k])) for k, s in again], ctx) \
+        if again else []
+    for (_, s), v in zip(again, verdicts):
+        s["passed"], s["current"] = v, True
+    unused = sum(s.get("current") is False for _, s in stale)
+    samples = {k: [s for s in got if s.get("current") is not False] for k, got in samples.items()}
     out: list[Row] = []
     for src, ex in rows:
-        got = samples.get((src, ex.get("id")))
+        got = samples.get((src, ex.get("id"))) or None  # every sample stale: as if never sampled
         if got is None:
             out.append((src, ex))
             continue
@@ -451,7 +461,8 @@ def rejection(rows: list[Row], arg: str | None, ctx: dict[str, Any]) -> tuple[li
                 out.append((src, {"id": f"{ex.get('id')}~{len(seen)}", "messages": [
                     *prompt, {"role": "assistant", "content": text}], "sampled": {"by": s.get("by"),
                                                                                   "eval": s.get("eval")}}))
-    return out, "sampled, and no sampled answer passed"
+    return out, "sampled, and no sampled answer passed" + (
+        f" ({unused} sampled answers not used: graded against an older reference or grader)" if unused else "")
 
 
 FILTERS: dict[str, Callable[..., tuple[list[Row], str]]] = {

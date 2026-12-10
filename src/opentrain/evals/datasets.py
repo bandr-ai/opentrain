@@ -94,6 +94,8 @@ def run(state: Path, directory: Path, dataset: str, target: str, *, split: str =
         judge_model: str | None = None, budget: Meter | None = None,
         progress: Callable[[int, int], None] | None = None, cancelled: Callable[[], bool] | None = None,
         ids: list[str] | None = None) -> dict[str, Any]:
+    from opentrain.data.datasets import reference_hash
+
     ds = Datasets(state)
     meta = ds.meta(dataset)
     rows = ds.heldout_rows(dataset) if split == "heldout" else ds.rows(dataset)
@@ -144,6 +146,8 @@ def run(state: Path, directory: Path, dataset: str, target: str, *, split: str =
             g: Grade = grade(spec, prompt_text(row), c.text, reference_of(row), directory=directory,
                              default_model=judge_model, heldout_state=state if split == "heldout" else None)
             out.update(score=round(g.score, 4), passed=g.passed, reason=g.reason, cost=c.cost + g.cost)
+            if split == "train":  # the reference this verdict was graded against, so a later edit makes it stale
+                out["ref"] = reference_hash(row)
         except ServerDown as exc:
             down.append(str(exc))
             out.update(score=None, passed=None, error=str(exc)[:300])
@@ -192,6 +196,7 @@ def run(state: Path, directory: Path, dataset: str, target: str, *, split: str =
                             "thinking": bool(inference.get("thinking"))},
               "summary": summary, **({"heldout_sha": held_sha} if held_sha else {}),
               "rows": [{k: r.get(k) for k in ("id", "score", "passed", "seconds", "tokens", "error")}
+                       | ({"ref": r["ref"]} if "ref" in r else {})
                        | ({"reason": r.get("reason")} if split != "heldout" else {}) for r in results]}
     _dir(state).mkdir(parents=True, exist_ok=True)
     (_dir(state) / f"{eid}.json").write_text(json.dumps(record, indent=1))
