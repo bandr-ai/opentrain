@@ -886,6 +886,8 @@ def _wait(ep: Endpoint, t_end: float, start: float, say, urllib_request, log: Se
                 break
             time.sleep(1)
     tail = log.evidence() if log and log.tail else "(nothing: the server printed no log lines)"
+    if log and log.crash:
+        raise ModalError(f"{ep.base_url}: the server crashed while starting; its last lines:\n{tail}")
     raise ModalError(f"{ep.base_url}: the server's last lines:\n{tail}\n"
                      f"{ep.base_url} did not come up: {last}")
 

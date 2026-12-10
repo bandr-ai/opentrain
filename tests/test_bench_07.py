@@ -73,3 +73,26 @@ def test_a_model_name_no_request_can_reach_is_refused_before_a_job_starts(tmp_pa
     for ok in ("modal/Qwen/Qwen3.5-4B", "fireworks/accounts/fireworks/models/glm-5p3", "anthropic/claude-haiku-4-5",
                "claude-code/haiku", "tinker/Qwen/Qwen3-8B", "scripted/s"):
         check_target(ok)
+
+
+def test_a_short_look_that_times_out_does_not_mark_a_starting_server_down(monkeypatch):
+    """`eval try` waits 2 minutes; a cold start takes longer. Marking the server down then failed the next
+    eval at once with "server down" for ten minutes, while the server was coming up fine."""
+    from opentrain.kernel import complete as cm
+
+    ep = types.SimpleNamespace(base_url="https://x.modal.run/v1", api_key_env=None, model="base")
+
+    def wait_ready(ep, timeout=None):
+        raise RuntimeError("https://x.modal.run/v1 did not come up: The read operation timed out")
+
+    monkeypatch.setattr(cm, "_host", lambda name: types.SimpleNamespace(endpoint=lambda base: ep,
+                                                                         wait_ready=wait_ready))
+    cm._down.clear()
+    msgs = [{"role": "user", "content": "hi"}]
+    with pytest.raises(cm.CompletionError, match="still starting") as e:
+        cm._hosted("modal", "Qwen/Qwen3.5-4B", msgs, 16, 30, 0.0, None, 120)
+    assert not isinstance(e.value, cm.ServerDown) and ep.base_url not in cm._down
+    with pytest.raises(cm.ServerDown):  # a job that waited as long as it takes: that server is down
+        cm._hosted("modal", "Qwen/Qwen3.5-4B", msgs, 16, 30, 0.0, None, None)
+    assert ep.base_url in cm._down
+    cm._down.clear()
