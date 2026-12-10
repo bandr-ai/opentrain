@@ -58,7 +58,7 @@ def test_an_eval_stopped_by_the_budget_still_charges_the_rows_it_paid_for(tmp_pa
 
     state = tmp_path / "state"
     Datasets(state).add("d", [{"prompt": f"q{i}", "completion": "a"} for i in range(5)], heldout=1.0)
-    monkeypatch.setattr(evals, "WORKERS", 1)
+    monkeypatch.setenv("OPENTRAIN_EVAL_CONCURRENCY", "1")
     monkeypatch.setattr(evals, "complete", lambda *a, **k: Completion(text="a", seconds=0.1, cost=1.0))
     monkeypatch.setattr(evals, "grade", lambda *a, **k: Grade(score=1.0, passed=True))
     led = Ledger(state, Budget(2.5, 7, "$2.50 a week"))

@@ -232,11 +232,11 @@ def test_an_eval_stops_at_once_when_the_models_server_never_starts(tmp_path, mon
     ds.add("d", _rows(60), heldout=0.5)
     t0 = time.time()
     with pytest.raises(cm.CompletionError, match="did not start.*stopped instead of waiting on every row"):
-        evals.run(tmp_path, tmp_path, "d", "modal/org/base")
-    assert len(starts) <= evals.WORKERS and time.time() - t0 < 5
+        evals.run(tmp_path, tmp_path, "d", "modal/org/base", batched=False)
+    assert len(starts) == 1 and time.time() - t0 < 5  # one readiness check for the job, not one per row
     with pytest.raises(cm.ServerDown):  # the next eval does not wait again either
         cm.complete("modal/org/base", [{"role": "user", "content": "hi"}])
-    assert len(starts) <= evals.WORKERS
+    assert len(starts) == 1
 
 
 def test_bench_bugs_dates_grade_exactly_max_tokens_is_kept_and_a_dataset_has_a_card(tmp_path):

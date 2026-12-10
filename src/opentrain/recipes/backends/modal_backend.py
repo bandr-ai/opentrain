@@ -935,5 +935,57 @@ def _wait(ep: Endpoint, t_end: float, start: float, say, urllib_request, log: Se
                      f"{ep.base_url} did not come up: {last}")
 
 
+# ------------------------------------------------------------------ batched evals
+
+
+def eval_gpus(base: str) -> list[str]:
+    """GPUs for a batched eval: the ones that serve ``base``."""
+    return serve_gpu(base)
+
+
+def eval_estimate(base: str, rows: int, max_tokens: int) -> float:
+    """Dollars a batched eval may cost, to hold from the budget: a cold start and the answers at a rule-of-thumb
+    batched throughput (most answers stop well before ``max_tokens``), on the dearest GPU it may get."""
+    p = max(params_b(base) or 8, 0.5)
+    seconds = 600 + rows * max_tokens * 0.6 / (3000 / max(1.0, p / 2))
+    return round(seconds * rate(eval_gpus(base)), 4)
+
+
+def batch_generate(spec: dict[str, Any], conversations: list[list[dict[str, str]]], *, timeout_s: int):
+    """Run ``opentrain_modal.generate`` in an ephemeral app and yield its events (``batch_gen.run``'s), after
+    an ``app`` event naming the app, so the caller can stop it (``stop_app``) if it stops answering. Leaving
+    the generator stops the app."""
+    if missing_modules("modal"):
+        raise ModalError("missing modal: pip install 'opentrain-cli[modal]'")
+    ok, why = configured()
+    if not ok:
+        raise ModalError(f"Modal is not set up: {why}")
+    from opentrain.serve.gpus import forget, remember
+
+    gpus = eval_gpus(spec["base"])
+    limit = min(24 * 3600, -(-int(timeout_s) // 1800) * 1800)  # whole half hours: the image carries it, keep few
+    mod = load_app(OT_MODAL_MODE="eval", OT_EVAL_GPU=json.dumps(gpus), OT_EVAL_TIMEOUT_S=str(limit))
+    with mod.app.run():
+        app_id = mod.app.app_id
+        remember("modal", "eval", app_id, name="opentrain-eval", usd_per_hour=round(rate(gpus) * 3600, 2))
+        try:
+            yield {"event": "app", "app_id": app_id, "gpus": gpus}
+            yield from mod.generate.remote_gen(spec, conversations)
+        finally:
+            forget(app_id)
+
+
+def volume_file(path: str) -> bytes | None:
+    """A file on the ``opentrain`` volume (``adapters/x/adapter_config.json``), or None when it is not there."""
+    import modal
+
+    try:
+        return b"".join(modal.Volume.from_name("opentrain").read_file(path.lstrip("/")))
+    except Exception as exc:  # noqa: BLE001 - the SDK raises several types for a missing file
+        if "not found" in str(exc).lower() or "no such" in str(exc).lower() or type(exc).__name__ == "NotFoundError":
+            return None
+        raise ModalError(f"could not read {path} on the opentrain volume: {exc}") from None
+
+
 if __name__ == "__main__":
     raise SystemExit(worker_main(sys.argv[1:], run))

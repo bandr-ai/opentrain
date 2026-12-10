@@ -85,10 +85,10 @@ VERBS: dict[str, tuple[str, dict[str, str]]] = {
               "compare": "eval_comparison", "try": "model_try", "personal": "personal_eval",
               "doctor": "run_doctor"}),
     "ship": ("Ship through the gate, which decides: `propose` a scored coding version, `promote` one trained on "
-             "a dataset; `versions`, `use` (what serving answers with), `export` (open formats), `history` "
-             "(past runs, spend, gate decisions)",
+             "a dataset; `versions`, `register` (weights trained outside OpenTrain as a version), `use` (what "
+             "serving answers with), `export` (open formats), `history` (past runs, spend, gate decisions)",
              {"propose": "version_propose", "promote": "dataset_promote", "versions": "versions",
-              "use": "version_use", "export": "export", "history": "record_query"}),
+              "register": "version_register", "use": "version_use", "export": "export", "history": "record_query"}),
     "gpus": ("What OpenTrain runs on a GPU now and what it bills; stop it (`stop`), deploy a stopped server "
              "again (`serve`, with the person's go-ahead), restart this OpenTrain server (`restart`)",
              {"list": "gpus", "stop": "gpu_stop", "serve": "serving_start", "restart": "server_restart"}),
