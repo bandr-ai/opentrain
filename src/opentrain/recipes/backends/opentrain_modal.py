@@ -71,11 +71,12 @@ VLLM = os.environ.get("OT_VLLM", "")
 if MODE in ("train", "serve") and not VLLM:
     raise RuntimeError("OT_VLLM is not set: deploy and run this app through OpenTrain (modal_backend sets it)")
 TORCH, TRANSFORMERS = "2.14.0", "5.22.2"
+SERVE_TRANSFORMERS = os.environ.get("OT_TRANSFORMERS") or TRANSFORMERS  # the setting serve_transformers, else the pin
 TRAIN_PACKAGES = (f"torch=={TORCH}", "torchvision==0.29.0", "pillow==13.0.0", f"transformers=={TRANSFORMERS}",
                   "peft==0.22.0", "trl==1.19.0", "datasets==5.2.0", "accelerate==1.16.0",
                   "fla-core==0.6.1")
 LOOP_PACKAGES = (f"vllm=={VLLM}", f"transformers=={TRANSFORMERS}", "peft==0.22.0")
-SERVE_PACKAGES = (f"vllm=={VLLM}", f"transformers=={TRANSFORMERS}")
+SERVE_PACKAGES = (f"vllm=={VLLM}", f"transformers=={SERVE_TRANSFORMERS}")
 
 # The CPU cores and memory (MiB) each function asks for next to its GPU: what ``modal_backend.CPU_RATE`` prices.
 CPU, MEMORY = 2.0, 16384
@@ -450,7 +451,8 @@ if MODE == "serve":
         .uv_pip_install(*SERVE_PACKAGES)
         .env({**SAFE_ENV, **_runtime_adapter_env(ADAPTERS), "OT_MODAL_MODE": "serve", "OT_SERVE_BASE": BASE,
               "OT_SERVE_GPU": os.environ.get("OT_SERVE_GPU", "L4"),
-              "OT_SERVE_ADAPTERS": json.dumps(ADAPTER_RANKS),
+              "OT_SERVE_ADAPTERS": json.dumps(ADAPTER_RANKS), "OT_TRANSFORMERS": SERVE_TRANSFORMERS,
+              "OT_SERVE_SCALEDOWN": os.environ.get("OT_SERVE_SCALEDOWN", "180"),
               # the whole ``vllm serve`` command, from ``models.serve_command``; base64: Modal writes image env
               # into a Dockerfile ENV line, which strips the backslashes in nested JSON
               "OT_SERVE_CMD_B64": os.environ.get("OT_SERVE_CMD_B64", "")})

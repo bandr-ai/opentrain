@@ -182,7 +182,25 @@ def materialize(folder: Path, dest_root: Path) -> Path:
     test_sh = dest / "tests" / "test.sh"
     if meta.get("repo") and test_sh.exists():
         test_sh.write_text(_container_test_sh(test_sh.read_text(), meta, phase_seconds(dest, "verifier")))
+    _set_agent_seconds(dest)
     return dest
+
+
+def _set_agent_seconds(dest: Path) -> None:
+    """Setting ``eval_agent_seconds``: the time each attempt gets, in this run's copy of the task only (the sealed
+    task keeps its own). A slower GPU needs more time for the same number of turns; Before and After must use the
+    same value, so the job log names it."""
+    from opentrain.kernel import settings
+
+    secs = settings.get("eval_agent_seconds")
+    toml = dest / "task.toml"
+    if not secs or not toml.exists():
+        return
+    text = toml.read_text()
+    new = re.sub(r"(\[agent\][^\[]*?timeout_sec\s*=\s*)[0-9.]+", lambda m: f"{m.group(1)}{float(secs)}", text, count=1,
+                 flags=re.S)
+    if new != text:
+        toml.write_text(new)
 
 
 TEST_MARGIN = 30.0

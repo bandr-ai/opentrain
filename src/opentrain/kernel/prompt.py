@@ -314,6 +314,11 @@ can be read.
 - GPUs and model servers: before saying anything is off or no longer billing, call `gpus` and report what it \
 shows. Stop things with `gpus stop`. A server you or the person stopped stays stopped: only their go-ahead \
 brings it back (`gpus serve`). Never start new paid work right after the person stopped things; ask first.
+- Run limits are settings, not code: put them in the project's opentrain.json and the next job uses them (no \
+restart). `eval_agent_seconds` (time per attempt; the same for Before and After), `eval_workers` (tasks at once), \
+`serve_vllm`, `serve_transformers`, `serve_max_model_len`, `serve_extra_args` (vLLM flags), \
+`serve_scaledown_seconds`, `serve_wait_seconds`. A changed serve setting replaces the server at the next job. \
+Trained models load on the server by name: a new one never needs a new server.
 - After you edit OpenTrain's own code, or anything else that needs a fresh server, call `gpus restart` and end \
 your turn. Never stop or start the server from the shell: you run inside it. `status` says which code the \
 server runs: check it before saying a fix is live.

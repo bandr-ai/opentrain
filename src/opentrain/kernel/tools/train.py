@@ -908,6 +908,13 @@ def job_stop(ctx: ToolContext, job_id: str) -> Any:
 # ---------------------------------------------------------------------- evals and versions
 
 
+def _project_root(state) -> str | None:
+    """The project folder, so the evaluator reads that project's opentrain.json settings (kernel/settings)."""
+    from opentrain.kernel.settings import project_root
+
+    return project_root(state)
+
+
 def evaluate_in_process(state: Path, version: str, run_id: str | None, job: JobContext | None = None,
                         where: str = "local") -> Any:
     """Run the evaluator as its own process; only scores come back."""
@@ -922,7 +929,8 @@ def evaluate_in_process(state: Path, version: str, run_id: str | None, job: JobC
     import threading
 
     proc = subprocess.Popen(argv, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, start_new_session=True,
-                            env={**os.environ, "OPENTRAIN_EVAL_WHERE": where})
+                            env={**os.environ, "OPENTRAIN_EVAL_WHERE": where,
+                                 **({"OPENTRAIN_PROJECT_ROOT": root} if (root := _project_root(state)) else {})})
     tail: list[str] = []
 
     def pump() -> None:  # the evaluator's progress lines reach the job log as they happen

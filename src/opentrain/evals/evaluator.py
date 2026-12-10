@@ -83,12 +83,12 @@ def _why(task_id: str, error: str) -> str:
 
 
 def eval_workers() -> int:
-    """Sealed tasks scored at once (``OPENTRAIN_EVAL_WORKERS``, default 6): each runs in its own box."""
-    import os
+    """Sealed tasks scored at once (setting ``eval_workers``, default 6): each runs in its own box."""
+    from opentrain.kernel import settings
 
     try:
-        return max(1, int(os.environ.get("OPENTRAIN_EVAL_WORKERS", "6")))
-    except ValueError:
+        return max(1, int(settings.get("eval_workers")))
+    except (TypeError, ValueError):
         return 6
 
 
@@ -152,7 +152,11 @@ class Evaluator:
         work.mkdir(mode=0o700)
         try:
             known = self.check_tasks(task_ids, work=work)  # already done before the model was started: a no-op
-            say(f"starting pi with {runner.name}")
+            from opentrain.kernel import settings
+
+            secs, source = settings.where("eval_agent_seconds")
+            say(f"starting pi with {runner.name}; each attempt gets "
+                + (f"{int(secs)} s ({source})" if secs else "its task's own time limit"))
             tasks = self._set_aside(tasks, known, say)
             res = harbor.run([self.heldout.folder(t.task_id) for t in tasks], agent="pi", env=self.where, work=work,
                              model=ep.model, base_url=container_url(ep.base_url, self.where), api_key_env=key_env,

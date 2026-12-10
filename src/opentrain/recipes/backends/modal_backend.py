@@ -601,14 +601,43 @@ def modal_serve_command(base: str, adapters: dict[str, int] | None = None) -> li
     base model on its GPUs and nothing else, and a newly trained model never redeploys it. ``adapters`` is kept
     for callers and records only. ``OT_SERVE_EAGER=1`` skips CUDA graphs: it starts faster and generates far
     slower."""
-    return serve_command(base, runtime_adapters=True, eager=os.environ.get("OT_SERVE_EAGER") == "1")
+    from opentrain.kernel import settings
+
+    cmd = serve_command(base, runtime_adapters=True, eager=os.environ.get("OT_SERVE_EAGER") == "1",
+                        max_len=settings.get("serve_max_model_len"))
+    return cmd + [str(a) for a in settings.get("serve_extra_args") or []]
+
+
+def serve_versions() -> tuple[str, str | None]:
+    """The vLLM and transformers versions the server image installs: the settings ``serve_vllm`` and
+    ``serve_transformers`` when set, else OpenTrain's tested pins (transformers None: the app's own pin)."""
+    from opentrain.kernel import settings
+
+    return settings.get("serve_vllm") or SERVE_VLLM, settings.get("serve_transformers")
+
+
+def serve_signature(base: str, gpus: list[str]) -> str:
+    """What a deployed server was built from: its command, versions, GPUs and idle window. A server whose
+    signature differs from what the settings ask for now is replaced at the next job (its containers stopped)."""
+    import hashlib
+
+    from opentrain.kernel import settings
+
+    doc = {"cmd": modal_serve_command(base), "versions": serve_versions(), "gpus": gpus,
+           "scaledown": settings.get("serve_scaledown_seconds")}
+    return hashlib.sha256(json.dumps(doc, sort_keys=True).encode()).hexdigest()[:16]
 
 
 def deploy(base: str, adapters: dict[str, int] | None = None, gpu: str | list[str] | None = None) -> str:
     """Deploy (or redeploy) the serving app for ``base`` with these adapters on ``gpu`` (``serve_gpu``:
     None picks by model size); return its base URL."""
     gpus = serve_gpu(base, gpu)
-    env = {**os.environ, "OT_MODAL_MODE": "serve", "OT_SERVE_BASE": base, "OT_VLLM": SERVE_VLLM,
+    from opentrain.kernel import settings
+
+    vllm, transformers = serve_versions()
+    env = {**os.environ, "OT_MODAL_MODE": "serve", "OT_SERVE_BASE": base, "OT_VLLM": vllm,
+           **({"OT_TRANSFORMERS": transformers} if transformers else {}),
+           "OT_SERVE_SCALEDOWN": str(settings.get("serve_scaledown_seconds")),
            "OT_SERVE_ADAPTERS": "{}", "OT_SERVE_GPU": json.dumps(gpus),  # adapters load at runtime: same image
            "OPENTRAIN_SERVE_KEY": serving_key(),
            "OT_SERVE_CMD_B64": base64.b64encode(json.dumps(modal_serve_command(base, adapters)).encode()).decode()}
@@ -727,8 +756,14 @@ def endpoint(base: str, adapter: str | None = None, rank: int = 32, gpu: str | l
             want[adapter] = rank  # recorded only: the server loads it by name, no redeploy
         gpus = serve_gpu(base, gpu) if gpu else (cur.get("gpu") or serve_gpu(base))
         moving = bool(cur.get("url") and cur.get("gpu") and gpus != cur["gpu"])
-        # A server deployed before adapters loaded at runtime names its adapters at start: replace it once.
-        outdated = bool(cur.get("url")) and not cur.get("runtime_adapters")
+        # A server built from other settings (another vLLM, flags or idle window; or one deployed before adapters
+        # loaded at runtime) is replaced, its old containers stopped.
+        signature = serve_signature(base, gpus)
+        outdated = bool(cur.get("url")) and (not cur.get("runtime_adapters") or cur.get("signature") != signature)
+        if outdated and not moving:
+            from opentrain.kernel.progress import say as _say
+
+            _say(f"the {base} server was built from other settings: it is replaced (a cold start)")
         if not cur.get("url") or outdated or moving:
             from opentrain.kernel.progress import say
 
@@ -743,7 +778,8 @@ def endpoint(base: str, adapter: str | None = None, rank: int = 32, gpu: str | l
                 _retire_containers(base, say)
             _ready_drop(base)
             _live[base] = (time.time(), url)
-            d[base] = {"url": url, "adapters": want, "gpu": gpus, "deployed": time.time(), "runtime_adapters": True}
+            d[base] = {"url": url, "adapters": want, "gpu": gpus, "deployed": time.time(), "runtime_adapters": True,
+                       "signature": signature}
             _save_deployments(d)
             cur = d[base]
         elif want != (cur.get("adapters") or {}):
@@ -751,12 +787,13 @@ def endpoint(base: str, adapter: str | None = None, rank: int = 32, gpu: str | l
             _save_deployments(d)
             cur = d[base]
         _gpu_of[base] = cur.get("gpu") or gpus
+    from opentrain.kernel import settings
     from opentrain.kernel.progress import note_server
     from opentrain.recipes.models import request_extra
 
-    idle = int(os.environ.get("OT_SERVE_SCALEDOWN", "180"))
+    idle = int(settings.get("serve_scaledown_seconds"))
     note_server(f"the {base} server on Modal stays up {idle // 60} min {idle % 60} s after its last request, then "
-                f"scales to zero (up to ${rate(_gpu_of[base]) * 3600:.2f}/h while up; OT_SERVE_SCALEDOWN sets the "
+                f"scales to zero (up to ${rate(_gpu_of[base]) * 3600:.2f}/h while up; the setting serve_scaledown_seconds sets the "
                 "wait). `opentrain gpus` shows it; `opentrain gpus --stop` stops it now")
     return Endpoint(base_url=cur["url"] + "/v1", model=adapter or "base", api_key_env=KEY_ENV,
                     extra=request_extra(base) or None)
@@ -907,7 +944,7 @@ def _stamped(line: str) -> tuple[float | None, str]:
         return None, line
 
 
-def wait_ready(ep: Endpoint, timeout: float = 1500) -> None:
+def wait_ready(ep: Endpoint, timeout: float | None = None) -> None:
     """Block until a scaled-to-zero endpoint answers ``/models`` (cold start), or raise. Skipped for
     an endpoint seen ready in the last minute (it scales down after minutes of idle, not seconds).
     While it waits, the server's own log streams into the job log; a startup crash ends the wait at once,
@@ -918,6 +955,10 @@ def wait_ready(ep: Endpoint, timeout: float = 1500) -> None:
 
     if time.time() - _ready.get((ep.base_url, ep.model), 0) < 60:
         return
+    if timeout is None:
+        from opentrain.kernel import settings
+
+        timeout = float(settings.get("serve_wait_seconds"))
     start = time.time()
     t_end = start + timeout
     base = next((b for b, d in _deployments().items() if ep.base_url.startswith(d.get("url") or "\0")), None)
