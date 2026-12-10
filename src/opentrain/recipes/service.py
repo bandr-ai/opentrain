@@ -567,6 +567,30 @@ class RunService:
         ev.save_scores(version, scores)
         return scores
 
+    def t_version_register(self, source: str, base_model: str | None = None, kind: str = "auto",
+                           dataset: str | None = None) -> Any:
+        """Weights made outside OpenTrain as a version: checked to be there first, with where they came from
+        recorded, so `eval dataset` and the gate work on them like on a version trained here."""
+        from opentrain.evals.registry import RegistryError, resolve_outside
+
+        if dataset:
+            from opentrain.data.datasets import DatasetError, Datasets
+
+            try:
+                Datasets(self.state).meta(dataset)
+            except DatasetError as exc:
+                raise ToolError(str(exc)) from None
+        try:
+            found = resolve_outside(source, base_model, kind)
+        except RegistryError as exc:
+            raise ToolError(str(exc)) from None
+        v = Registry(self.state).add_outside(found, dataset=dataset)
+        self.run.add("checkpoint", version=v.version, checkpoint=v.checkpoint, origin=v.origin)
+        what = "LoRA adapter" if found["origin"]["kind"] == "adapter" else "model"
+        return {"version": v.version, "base_model": v.base_model, "checkpoint": v.checkpoint, "origin": v.origin,
+                "next": f"{what} registered as {v.version}: `eval dataset` with model {v.version} scores it on a "
+                        "dataset's held-out rows (in one batch on Modal); then the gate compares it like any version"}
+
     def t_eval_request(self, version: str) -> Any:
         from opentrain.evals.personal import repo_scores
 
