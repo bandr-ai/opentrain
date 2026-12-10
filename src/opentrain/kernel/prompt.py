@@ -98,7 +98,9 @@ Common starts have playbooks (skills); load the one that fits and adapt it:
 - **"Here is my data"** (traces, Q&A, documents, tables, a CSV): `data/tasks` decides what tasks it should \
 become and builds them in checked batches; `data/triage` decides how good imported answers are.
 - **"Make this model better at X"** with no data: `data/find` (`data search`, `data peek`), then import the \
-best fit, triage it and settle on training and eval data."""
+best fit, triage it and settle on training and eval data.
+- **Thin data** (a few dozen rows, one narrow source, no answers): a `data search` is free and often finds \
+more of the same task; worth one before writing or labelling rows by hand."""
 
 STEPS = """# One step at a time
 
@@ -151,7 +153,10 @@ on purpose. A benchmark used only to measure goes in with `heldout=1`. Look at w
 says what its author meant to collect, not what is in it. Compare length, source and format with the person's \
 examples and say where they differ; data much shorter than the real inputs is a finding to put to them before \
 training (a PROXY GAIN waiting to happen). When you write data yourself, write the evaluation rows first, from \
-material you will not train on.
+material you will not train on. What goes into training is the data recipe (`cook set` `data.recipe`; default: \
+duplicates, near duplicates, anything close to a held-out row and malformed rows out); add `teacher` or `grader` \
+when answers came from a teacher or are unchecked, `mix` to draw on several datasets. `run dataset` builds \
+through it and says what each step dropped.
 - **A grader** that tells good answers from bad (`data edit grader=`): exact, contains, regex, json or number \
 when there is one right form; `judge` with a rubric for open answers; `command` for a script; `python` \
 (`{"type": "python", "path": "reward.py"}`) for the person's environment as `reward(prompt, answer, reference)`, \

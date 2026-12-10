@@ -650,8 +650,16 @@ def attempt_show(ctx: ToolContext, task_id: str, index: int | None = None) -> An
 
 def data_build(ctx: ToolContext, task_ids: list[str] | None = None, traces: str = "auto",
                recipe: dict[str, Any] | None = None) -> Any:
-    from opentrain.recipes.recipe import used
+    from opentrain.recipes.recipe import declared_data, used
 
+    if recipe is None:  # the data recipe this run declared with cook set, when it fits coding data
+        from opentrain.recipes.data.recipe import DataRecipe
+
+        declared = declared_data(ctx.project, ctx.session_id)
+        try:
+            recipe = DataRecipe.parse(declared).to_dict() if declared else None
+        except ValueError:
+            recipe = None
     r = _refuse(_server(ctx).t_data_build)(task_ids, traces, recipe)
     used(ctx.project, ctx.session_id, "data", {
         "examples": r.get("examples"), "from_solved_tasks": r.get("from_teacher"), "from_traces": r.get("from_traces"),
@@ -671,6 +679,17 @@ def recipe_set(ctx: ToolContext, data: dict[str, Any] | None = None, training: d
 
     if not data and not training:
         raise ToolError("give the data recipe, the training recipe, or both")
+    if data and data.get("recipe") is not None:  # the steps themselves: checked now, used by run dataset/build
+        from opentrain.recipes.data.recipe import DataRecipe
+
+        try:
+            dr = DataRecipe.parse(data["recipe"], "dataset")
+        except ValueError as exc:
+            try:
+                dr = DataRecipe.parse(data["recipe"])
+            except ValueError:
+                raise ToolError(f"data.recipe: {exc}") from None
+        data = {**data, "recipe": dr.to_dict(), "recipe_hash": dr.hash()}
     if data:
         intend(ctx.project, ctx.session_id, "data", data)
     if training:
@@ -1106,10 +1125,13 @@ def tools() -> list[Tool]:
           S({"task_id": {"type": "string"}, "index": {"type": "integer"}}, ["task_id"]), attempt_show),
         T("recipe_set", "Write this run's recipes as you mean them: `data` (what the training set is made of and "
           "why: a short name, the sources, what is left out and why, the size you aim for) and/or `training` (how "
-          "the model learns: name, method, base model, the settings that matter and why). Each chat is one run with "
-          "its own recipes; set them when you choose them and again when you change them. What data_build and "
-          "job_start actually used is recorded beside them by those tools.",
-          S({"data": {"type": "object", "description": "e.g. {name, why, sources, leave_out, aim}"},
+          "the model learns: name, method, base model, the settings that matter and why). `data.recipe` is the data "
+          "recipe's steps, which training then uses: {preset} (a dataset: clean, graded, teacher_checked) or "
+          "{filters: [dedup, near_dedup:0.9, decontaminate, format, min_chars:N, max_chars:N, grader, teacher, "
+          "rejection:<train eval ids>], mix: {dataset: weight}, seed}. Each chat is one run with "
+          "its own recipes; set them when you choose them and again when you change them. What run dataset, data_build and "
+          "job_start actually used is recorded beside them by those tools, with the recipe's hash.",
+          S({"data": {"type": "object", "description": "e.g. {name, why, sources, leave_out, aim, recipe}"},
              "training": {"type": "object", "description": "e.g. {name, why, method, base_model, settings}"}}),
           recipe_set, title=lambda a: "recipes"),
         T("data_build", "SFT can use imported sessions without mined tasks: task_ids=[] selects traces only. "

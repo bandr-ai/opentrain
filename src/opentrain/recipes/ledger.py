@@ -5,7 +5,7 @@
 A row is written whenever a version goes through a gate (``dataset_promote``, ``version_propose``): the
 dataset or goal, the task kind, the method (``prompt``, ``sft``, ``rl``...), the base model, the baseline
 it was scored against, the held-out score difference with its paired 95% bootstrap interval, and what the
-version cost to make (dollars, minutes).
+version cost to make (dollars, minutes), and the hash of the data recipe it was trained on (``recipe_hash``).
 
 ``scoreboard`` reads it back per dataset: the best recipe by gain per dollar, and each run's regret (the
 best gain minus its gain), with whether that regret is within noise (its interval reaches the best gain).
@@ -65,7 +65,7 @@ def scoreboard(state: Path) -> dict[str, Any]:
             regret = round(best_gain - r["delta"], 4)
             runs.append({"version": r.get("version"), "method": r.get("method"), "baseline": r.get("baseline"),
                          "delta": r["delta"], "ci": r.get("ci"), "cost_usd": r.get("cost_usd"),
-                         "minutes": r.get("minutes"), "regret": regret,
+                         "minutes": r.get("minutes"), "recipe_hash": r.get("recipe_hash"), "regret": regret,
                          "regret_within_noise": regret == 0 or (r.get("ci") or [0, 0])[1] >= best_gain})
         out[key] = {"best_by_gain_per_dollar": None if best is None else {
                         "version": best.get("version"), "method": best.get("method"), "delta": best["delta"],

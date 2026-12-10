@@ -41,6 +41,8 @@ class Version:
     """Instructions that go in front of every request to this version (evals, serving, coding attempts).
     A ``prompt`` version (``backend == "prompt"``) is nothing else: ``checkpoint`` names the model it
     wraps (a target like ``modal/<base>``, ``base`` for the coding base model, or a trained version)."""
+    recipe_hash: str | None = None
+    """The hash of the data recipe its training set was built with, so the scoreboard can compare data recipes."""
 
     @property
     def is_prompt(self) -> bool:

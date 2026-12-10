@@ -371,7 +371,8 @@ class Jobs:
             if v and j.get("dataset"):
                 from opentrain.evals.registry import Registry
 
-                Registry(self.project.state).update(v, dataset=j["dataset"])
+                Registry(self.project.state).update(v, dataset=j["dataset"],
+                                                    **({"recipe_hash": j["recipe_hash"]} if j.get("recipe_hash") else {}))
                 note = (f"Checkpoint registered as {v} (not live), trained on dataset {j['dataset']}. Next: "
                         f"dataset_eval {j['dataset']} with model {v}, then dataset_promote {v}.")
             else:
