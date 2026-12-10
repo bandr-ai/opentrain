@@ -16,18 +16,13 @@ export const AGENT_KINDS = [
   { id: "research", name: "Deep Research agent" },
 ];
 
-const KIND_KEY = "opentrain.agent-kind";
-
 /** The budgets home offers before the first chat; any other amount is set in Settings. */
 const BUDGETS = ["$5 a week", "$20 a week", "$50 a week"];
 
-function savedKind(): string {
-  try { return localStorage.getItem(KIND_KEY) || ""; } catch { return ""; }
-}
-
-export function Dock({ models, about, setAbout, kinds, placeholder }: {
+export function Dock({ models, about, setAbout, kinds, kind: fixedKind, placeholder }: {
   models: ModelCard[]; about: string; setAbout?: (id: string) => void; kinds?: boolean;
-  placeholder?: string;
+  /** the kind this project is about (Hack Hour: coding): chosen for the person, not remembered from an old chat */
+  kind?: string; placeholder?: string;
 }) {
   const { reloadSessions, sessions, board, reloadBoard } = useApp();
   const firstTime = !!kinds && board !== null && !sessions.some((x) => !x.parent_id);
@@ -39,14 +34,12 @@ export function Dock({ models, about, setAbout, kinds, placeholder }: {
   const commands = useCommands();
   const [model, setModel] = useState("");
   const [autonomous, setAutonomous] = useAutonomousDefault();
-  const [kind, setKindState] = useState(() => (kinds ? savedKind() : ""));
-  const setKind = (k: string) => {
-    setKindState(k);
-    try { localStorage.setItem(KIND_KEY, k); } catch { /* a convenience only */ }
-  };
+  // coding unless the person picks another kind for this chat; never carried over from an earlier visit
+  const [picked, setKind] = useState("");
+  const kind = kinds ? (fixedKind || picked || "coding") : "";
 
   const start = async (text: string) => {
-    const metadata = { ...(about ? { about } : {}), ...(kinds && kind ? { kind } : {}),
+    const metadata = { ...(about ? { about } : {}), ...(kinds && kind && kind !== "any" ? { kind } : {}),
       ...(autonomous ? { autonomous: true } : {}) };
     const s = await api.post<Session>("/api/session", {
       ...(model ? { model } : {}), ...(Object.keys(metadata).length ? { metadata } : {}),
@@ -66,7 +59,7 @@ export function Dock({ models, about, setAbout, kinds, placeholder }: {
           <div className="rv-dock-row">
             {kinds ? (
               <>
-                <PillMenu label="What you're training" options={[{ id: "", name: "Any agent" }, ...AGENT_KINDS]} value={kind}
+                <PillMenu label="What you're training" prefix="Training: " options={[...AGENT_KINDS, { id: "any", name: "Any agent" }]} value={kind}
                   onChange={setKind} extra={{ name: "+ Something else", run: () => fillComposer("Train an agent that ") }} />
                 {firstTime && budgetNow && (
                   <PillMenu label="The most training jobs may spend" options={budgets} value={budgetNow} onChange={setBudget}
@@ -89,8 +82,8 @@ export function Dock({ models, about, setAbout, kinds, placeholder }: {
 
 /** A small menu that opens above its pill, not the browser's own select: the native menu jumps to cover the
  *  button and looks nothing like the rest of the bar. */
-function PillMenu({ label, options, value, onChange, extra }: {
-  label: string; options: { id: string; name: string }[]; value: string; onChange: (id: string) => void;
+function PillMenu({ label, prefix = "", options, value, onChange, extra }: {
+  label: string; prefix?: string; options: { id: string; name: string }[]; value: string; onChange: (id: string) => void;
   extra?: { name: string; run: () => void };
 }) {
   const root = useRef<HTMLDivElement>(null);
@@ -110,7 +103,7 @@ function PillMenu({ label, options, value, onChange, extra }: {
     <div ref={root} className="rv-about">
       <button type="button" className={`rv-about-btn${value ? " on" : ""}`} aria-haspopup="listbox" aria-expanded={open}
         aria-label={`${label}: ${current.name}`} title={label} onClick={() => setOpen(!open)}>
-        <span className="mp-name">{current.name}</span>
+        <span className="mp-name">{prefix}{current.name}</span>
         <span className="mp-caret" aria-hidden="true">▾</span>
       </button>
       {open && (

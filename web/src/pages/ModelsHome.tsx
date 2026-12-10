@@ -17,12 +17,16 @@ const TEMPLATES = [
   { key: "describe", title: "Describe it", line: "Say what it should get better at. The agent works out the rest.", Glyph: GlyphCaret, text: "Make a new model that " },
 ];
 
+/** The one start in a project made with `opentrain web --hack`: its message loads the Hack Hour playbook. */
+const HACK = { key: "hack", title: "Hack Hour", line: "Your own coding model in an hour: Qwen3.5-4B trained on your sessions, scored before and after on tasks from your own commits.",
+  Glyph: GlyphTerminal, text: "Hack Hour: make my own coding model" };
+
 const start = (kind: string, name: string, n: number) => kind === "coding"
   ? `Start my coding model: score the base model on the ${n} sealed coding tasks, then plan a first post-training run on my coding history.`
   : `Start a model from ${name}: score the base model on its ${n} held-out rows, then plan a first post-training run.`;
 
 export default function ModelsHome() {
-  const { sessions, needsYou, plans, jobs } = useApp();
+  const { sessions, needsYou, plans, jobs, board } = useApp();
   const running = jobs.filter((j) => j.state === "running");
   const res = useModels();
   const all = res.data?.models ?? [];
@@ -112,7 +116,7 @@ export default function ModelsHome() {
 
         {!models.length && res.data && (
           <section className="rv-starts" aria-label="Start a model">
-            {TEMPLATES.map(({ key, title, line, Glyph, text }) => {
+            {(board?.hack ? [HACK] : TEMPLATES).map(({ key, title, line, Glyph, text }) => {
               const sealed = key === "coding" ? codingReady : undefined;
               return (
                 <button key={key} className="rv-start"
@@ -128,7 +132,7 @@ export default function ModelsHome() {
         )}
 
       </div>
-      <Dock models={all} about={about} kinds />
+      <Dock models={all} about={about} kinds kind={board?.hack ? "coding" : undefined} />
     </div>
   );
 }

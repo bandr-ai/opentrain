@@ -187,7 +187,7 @@ def board(state: Path, directory: Path, *, dataset: str | None = None, jobs: lis
 
     return {
         "project": {"name": directory.name, "directory": str(directory)},
-        "goal": objective, "trainfile": tf_path.exists(),
+        "goal": objective, "trainfile": tf_path.exists(), "hack": hack_project(tf_path),
         "policy": {"trainer": tf.trainer, "base_model": tf.base_model},
         "budget": budget,
         "datasets": summaries, "dataset": name, "focus": focus,
@@ -247,3 +247,11 @@ def grid(state: Path, dataset: str, *, reveal: bool = False, targets: list[str] 
             row.update(texts.get(i) or {})
         rows.append(row)
     return {"dataset": dataset, "columns": cols, "rows": rows, "revealed": reveal}
+
+
+def hack_project(tf_path: Path) -> bool:
+    """A Trainfile written by ``opentrain web --hack`` (its first line says so): home then offers Hack Hour."""
+    try:
+        return tf_path.read_text().lstrip().startswith("# Hack Hour")
+    except OSError:
+        return False

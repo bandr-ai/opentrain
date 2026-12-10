@@ -385,6 +385,8 @@ export type Board = {
   project: { name: string; directory: string };
   goal: string;
   trainfile: boolean;
+  /** the Trainfile came from `opentrain web --hack`: home offers Hack Hour */
+  hack?: boolean;
   policy: { trainer: string; base_model: string };
   budget: { spent_usd: number; reserved_usd?: number; remaining_usd: number; limit_usd: number; text: string };
   datasets: DatasetSummary[];
