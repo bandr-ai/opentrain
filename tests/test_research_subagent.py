@@ -143,7 +143,7 @@ def test_research_subagent_reads_files_the_table_and_the_main_agent_gets_the_row
     by = [(t["name"], t["state"]) for t in tools]
     assert by[0] == ("research_search", "completed") and by[1] == ("paper_read", "completed")
     assert by[2] == ("paper_read", "error") and "already read" in tools[2]["error"]
-    assert by[3] == ("job_start", "error") and "research agent cannot use" in tools[3]["error"]
+    assert by[3] == ("job_start", "error") and "research agent may not" in tools[3]["error"]
     assert by[4] == ("recipes_report", "error") and "url" in tools[4]["error"]
     assert by[5] == ("recipes_report", "completed")
     assert len(read) == 1 and searched  # the repeat never reached the network

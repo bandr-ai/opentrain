@@ -45,6 +45,13 @@ MODE = os.environ.get("OT_MODAL_MODE", "train")
 VOLUME = "opentrain"
 HF_CACHE = "opentrain-hf-cache"
 ADAPTERS = "/vol/adapters"
+ADAPTER_REFRESH_S = 20
+
+
+def _runtime_adapter_env(adapters_dir: str) -> dict[str, str]:
+    """Mirrors ``opentrain.recipes.models.runtime_adapter_env`` (this file runs on Modal without OpenTrain)."""
+    return {"VLLM_ALLOW_RUNTIME_LORA_UPDATING": "True", "VLLM_LORA_RESOLVER_CACHE_DIR": adapters_dir}
+TRITON_CACHE = "/vol/triton-cache"
 
 VLLM_CACHE = "opentrain-vllm-cache"
 
@@ -60,14 +67,19 @@ vllm_mounts = {**mounts, "/root/.cache/vllm": modal.Volume.from_name(VLLM_CACHE,
 # defines the same images. The rest are exact versions resolved together for Linux and Python 3.12 against that
 # vLLM (vllm 0.34.0 pins torch 2.14.0, torchvision 0.29.0, transformers >=5.16.1,<5.23). Unpinned packages drift
 # between a smoke run and the real one; bump these on purpose, all at once. "started" reports what loaded.
+# fla-core: the Triton kernels for Qwen3.5's gated-DeltaNet layers (most of its layers). Without it transformers
+# runs them on a plain-PyTorch fallback ("The fast path is not available ...") and training is far slower.
+# causal-conv1d is left out: it ships only as source that needs nvcc; only the small short convolution stays on torch.
 VLLM = os.environ.get("OT_VLLM", "")
 if MODE in ("train", "serve", "eval") and not VLLM:
     raise RuntimeError("OT_VLLM is not set: deploy and run this app through OpenTrain (modal_backend sets it)")
 TORCH, TRANSFORMERS = "2.14.0", "5.22.2"
+SERVE_TRANSFORMERS = os.environ.get("OT_TRANSFORMERS") or TRANSFORMERS  # the setting serve_transformers, else the pin
 TRAIN_PACKAGES = (f"torch=={TORCH}", "torchvision==0.29.0", "pillow==13.0.0", f"transformers=={TRANSFORMERS}",
-                  "peft==0.22.0", "trl==1.19.0", "datasets==5.2.0", "accelerate==1.16.0")
+                  "peft==0.22.0", "trl==1.19.0", "datasets==5.2.0", "accelerate==1.16.0",
+                  "fla-core==0.6.1")
 LOOP_PACKAGES = (f"vllm=={VLLM}", f"transformers=={TRANSFORMERS}", "peft==0.22.0")
-SERVE_PACKAGES = (f"vllm=={VLLM}", f"transformers=={TRANSFORMERS}")
+SERVE_PACKAGES = (f"vllm=={VLLM}", f"transformers=={SERVE_TRANSFORMERS}")
 
 # The CPU cores and memory (MiB) each function asks for next to its GPU: what ``modal_backend.CPU_RATE`` prices.
 CPU, MEMORY = 2.0, 16384
@@ -183,10 +195,17 @@ if MODE == "train":
         events: queue.Queue = queue.Queue()
         t0 = time.time()
         keep = EventLog(job_id)
+        # Triton's compiled kernels and fla's autotune picks (cache_results is on by default) land here, on the
+        # volume, so only the first run on a GPU type pays the ~3.5 min compile; vol.commit() at saves persists it
+        os.environ.setdefault("TRITON_CACHE_DIR", TRITON_CACHE)
+        os.makedirs(TRITON_CACHE, exist_ok=True)
         import torch
+        from transformers.utils.import_utils import is_flash_linear_attention_available
 
         yield keep({"event": "started", "gpu": torch.cuda.get_device_name(0) if torch.cuda.is_available() else "cpu",
-                    "versions": {p: pkg_version(p) for p in ("torch", "transformers", "peft", "trl")}})
+                    "versions": {p: pkg_version(p) for p in ("torch", "transformers", "peft", "trl")},
+                    # whether linear-attention layers (Qwen3.5's gated DeltaNet) run on fla's kernels or the slow fallback
+                    "linear_attention": "fla kernels" if is_flash_linear_attention_available() else "torch fallback (slow)"})
 
         def work() -> None:
             try:
@@ -202,8 +221,10 @@ if MODE == "train":
                 # warmup_steps under 1 is a ratio of the steps: transformers 5 dropped warmup_ratio
                 config = SFTConfig(
                     output_dir=_saves_of(job_id), num_train_epochs=spec["epochs"],
-                    per_device_train_batch_size=int(extra.get("device_batch", 4)),
-                    gradient_accumulation_steps=max(1, spec["batch_size"] // int(extra.get("device_batch", 4))),
+                    # one piece per pass by default: with a ~248k vocabulary the output scores of a single 16k-token
+                    # piece take ~16 GB, so 4 at once ran out of memory on 80 GB; accumulation keeps the batch the same
+                    per_device_train_batch_size=int(extra.get("device_batch", 1)),
+                    gradient_accumulation_steps=max(1, spec["batch_size"] // int(extra.get("device_batch", 1))),
                     learning_rate=spec["learning_rate"], lr_scheduler_type="cosine", warmup_steps=0.05,
                     max_length=spec["max_tokens"], bf16=True, logging_steps=1, save_strategy="no",
                     save_total_limit=every["keep"], report_to="none", seed=int(extra.get("seed", 0)),
@@ -434,9 +455,10 @@ if MODE == "serve":
         modal.Image.from_registry("nvidia/cuda:12.9.0-devel-ubuntu22.04", add_python="3.12")
         .entrypoint([])
         .uv_pip_install(*SERVE_PACKAGES)
-        .env({**SAFE_ENV, "OT_MODAL_MODE": "serve", "OT_SERVE_BASE": BASE,
+        .env({**SAFE_ENV, **_runtime_adapter_env(ADAPTERS), "OT_MODAL_MODE": "serve", "OT_SERVE_BASE": BASE,
               "OT_SERVE_GPU": os.environ.get("OT_SERVE_GPU", "L4"),
-              "OT_SERVE_ADAPTERS": json.dumps(ADAPTER_RANKS),
+              "OT_SERVE_ADAPTERS": json.dumps(ADAPTER_RANKS), "OT_TRANSFORMERS": SERVE_TRANSFORMERS,
+              "OT_SERVE_SCALEDOWN": os.environ.get("OT_SERVE_SCALEDOWN", "180"),
               # the whole ``vllm serve`` command, from ``models.serve_command``; base64: Modal writes image env
               # into a Dockerfile ENV line, which strips the backslashes in nested JSON
               "OT_SERVE_CMD_B64": os.environ.get("OT_SERVE_CMD_B64", "")})
@@ -455,7 +477,24 @@ if MODE == "serve":
             raise RuntimeError("OT_SERVE_CMD_B64 is empty: deploy the server through OpenTrain")
         if os.environ.get("OPENTRAIN_SERVE_KEY"):
             cmd += ["--api-key", os.environ["OPENTRAIN_SERVE_KEY"]]
+        os.makedirs(ADAPTERS, exist_ok=True)  # the resolver refuses to start without its folder
         subprocess.Popen(cmd)
+
+        def refresh_adapters() -> None:
+            """A container sees the volume as it was when it started: reload it now and then, so a model
+            trained while this server is up is found by name like the rest."""
+            import time as _time
+
+            while True:
+                _time.sleep(ADAPTER_REFRESH_S)
+                try:
+                    vol.reload()
+                except Exception:  # noqa: BLE001 - e.g. a file open mid-load; the next round catches up
+                    pass
+
+        import threading
+
+        threading.Thread(target=refresh_adapters, daemon=True).start()
 
 
 if MODE == "eval":

@@ -50,8 +50,8 @@ def split_windows(row: dict[str, Any], max_tokens: int,
                 high = mid - 1
         if low == start:
             if skipped is None:
-                raise ValueError(f"one message (or a tool call with its result) is longer than max_tokens={max_tokens}; "
-                                 "raise max_tokens or shorten that message; nothing was truncated")
+                raise ValueError(f"one message/tool unit exceeds max_tokens={max_tokens}; "
+                                 "raise max_tokens or explicitly shorten the source; no tokens were truncated")
             unit = units[start]
             if unit[0]["role"] == "user":
                 latest_user = unit[0]

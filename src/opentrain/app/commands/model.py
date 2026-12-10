@@ -70,7 +70,7 @@ def cmd_model_ls(args) -> int:
 def cmd_model_use(args) -> int:
     from opentrain.evals.registry import Registry, RegistryError
     from opentrain.recipes.backends.fake import SIMULATED
-    from opentrain.serve.serving import ServingError, endpoint_for, start_local_server, use_version
+    from opentrain.serve.serving import ServingError, endpoint_for, project_gpu, start_local_server, use_version
 
     d = ensure(args.state)
     try:
@@ -82,7 +82,7 @@ def cmd_model_use(args) -> int:
             print(f"Started   local server pid {pid} at {ep.base_url} (model {ep.model}); log in "
                   f"{d / 'serving'}")
         else:
-            endpoint_for(v)
+            endpoint_for(v, project_gpu(d, v.base_model))
         use_version(d, v.version, why=args.why)
     except (RegistryError, ServingError) as e:
         print(e, file=sys.stderr)

@@ -98,7 +98,10 @@ def check(trainer: str, spec: TrainSpec) -> None:
         if int(s.get("max_new_tokens") or 0) >= limit:
             raise ValueError(f"max_new_tokens {s['max_new_tokens']} leaves no room for a prompt in the sampler's "
                              f"{limit}-token context (max_tokens); raise max_tokens or lower max_new_tokens")
-    if trainer not in ("tinker", "fake") and spec.method == "sft" and Path(spec.data).is_file():
+    # OpenTrain's own loop on a GPU (modal, runpod: gpu_train.trace_tokens) honors train: false and windows
+    # long sessions; local TRL does not yet
+    own_gpu = trainer in ("modal", "runpod") and cap.framework == "own"
+    if trainer not in ("tinker", "fake") and not own_gpu and spec.method == "sft" and Path(spec.data).is_file():
         for line in Path(spec.data).read_text().splitlines():
             if not line.strip():
                 continue

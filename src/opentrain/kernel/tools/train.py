@@ -79,7 +79,7 @@ def _metered(job: JobContext, tf: Any, served: bool) -> Any:
         return lambda: None
     from opentrain.recipes.backends.modal_backend import app_name, rate, serve_gpu, used_by
 
-    gpus = serve_gpu(tf.base_model)
+    gpus = serve_gpu(tf.base_model, tf.serve_gpus)
     used_by(tf.base_model, str(job.jobs.project.state))  # a stop elsewhere can say this project uses it
     job.note(serving_app=app_name(tf.base_model), billing="modal", gpu=gpus,
              model=tf.base_model, usd_per_hour=round(rate(gpus) * 3600, 2))
@@ -116,7 +116,7 @@ def plan_set(ctx: ToolContext, recipe: str, steps: list[dict[str, Any]], goal: s
 def plan_show(ctx: ToolContext) -> Any:
     from opentrain.kernel.plan import show
 
-    return show(ctx.project, ctx.session_id) or {"plan": None, "note": "this chat has no plan yet; set one with plan_set"}
+    return show(ctx.project, ctx.session_id) or {"plan": None, "note": "no plan yet in this chat: plan_set"}
 
 
 def _refuse(fn):
@@ -220,11 +220,12 @@ def project_status(project: Any, session_id: str | None = None) -> dict[str, Any
     from opentrain.kernel.tools.data import summarize
 
     return {
-        "trainfile": str(tf_path) if tf_path else "none (defaults apply; `status init` writes one)",
+        "trainfile": str(tf_path) if tf_path else "none (defaults apply; the init tool writes one)",
         "policy": {"budget": tf.budget.describe(), "promote": tf.promote, "trainer": tf.trainer,
                    "base_model": tf.base_model if tf.chosen else None, "runtime": tf.runtime, "heldout": tf.heldout_fraction,
                    "eval_cap": tf.eval_cap, "provider": tf.provider,
-                   "allowed_models": list(tf.allowed_models) or "any"},
+                   "allowed_models": list(tf.allowed_models) or "any",
+                   "serve_gpu": tf.serve_gpu or "by model size", "train_gpu": tf.train_gpu or "by model size"},
         **({} if tf.chosen else {"model": "not chosen yet: " + trainfile.NOT_CHOSEN}),
         "budget": {"committed_usd": round(ledger.committed(run_id), 4),
                    "reserved_usd": round(ledger.reserved(run_id), 4), "remaining_usd": round(left(ledger, run_id), 4)},
@@ -306,7 +307,7 @@ def goal_set(ctx: ToolContext, goal: str) -> ToolResult:
 
     goal = " ".join(goal.split())
     if not goal:
-        raise ToolError("goal is empty: give the chat's goal in the person's words")
+        raise ToolError("say the goal in words")
     if not ctx.session_id:
         raise ToolError("a goal belongs to a chat; there is no chat here")
     sid = root_session(ctx.project, ctx.session_id)
@@ -335,14 +336,15 @@ def problem_report(ctx: ToolContext, kind: str, seen: str, tool: str | None = No
                       title=f"report: {kind}")
 
 
-def trainer_set(ctx: ToolContext, trainer: str | None = None, base_model: str | None = None) -> ToolResult:
-    """This chat's trainer and base model. The project's Trainfile (its default for new chats, its allowed models,
-    budget and gate) is the person's and does not change."""
+def trainer_set(ctx: ToolContext, trainer: str | None = None, base_model: str | None = None,
+                serve_gpu: str | None = None, train_gpu: str | None = None) -> ToolResult:
+    """This chat's trainer, base model and GPUs. The project's Trainfile (its defaults for new chats, its allowed
+    models, budget and gate) is the person's and does not change."""
     from opentrain.kernel import trainfile
     from opentrain.recipes.backends import BACKENDS, get_backend
 
-    if not trainer and not base_model:
-        raise ToolError("give trainer, base_model or both")
+    if not trainer and not base_model and serve_gpu is None and train_gpu is None:
+        raise ToolError("give trainer, base_model, serve_gpu, train_gpu or several")
     tf = trainfile.for_chat(ctx.project, ctx.session_id)
     pick = dict(trainfile.chat_choice(ctx.project, ctx.session_id))
     said = []
@@ -360,13 +362,52 @@ def trainer_set(ctx: ToolContext, trainer: str | None = None, base_model: str | 
         facts = _resolve_model(base_model, trainer or tf.trainer)
         pick["base_model"] = base_model
         said.append(f"base model {base_model}{f' ({facts})' if facts else ''}")
+    for key, value in (("serve_gpu", serve_gpu), ("train_gpu", train_gpu)):
+        if value is None:
+            continue
+        v = " ".join(value.split())
+        if v.lower() in trainfile.AUTO_GPU or not v:
+            pick[key] = "auto"
+            said.append(f"{key.replace('_', ' ')} by model size")
+            continue
+        try:
+            trainfile.gpu_list(v)
+        except trainfile.TrainfileError as exc:
+            raise ToolError(str(exc).replace("serve gpu", key.replace("_", " "))) from None
+        pick[key] = v
+        if key == "train_gpu":
+            said.append(f"train gpu {v}")
     s = ctx.project.session(ctx.session_id)
     root = s.get("parent_id") or s["id"]
     ctx.project.store.update("session", root, {"metadata": {"model": pick}})
+    if serve_gpu is not None:
+        said.append(_serve_gpu_moved(ctx))
     return ToolResult("This chat now uses " + " and ".join(said) + " (the project default is unchanged). "
                       "dataset_recipe shows the new cost.", title="trainer")
 
 
+def _serve_gpu_moved(ctx: ToolContext) -> str:
+    """After this chat picked its serving GPU: move a deployed Modal server onto it now (a rolling redeploy: same
+    URL, the containers restart). A RunPod pod moves on its next request; a stopped server stays stopped."""
+    from opentrain.kernel import trainfile
+    from opentrain.recipes.backends import modal_backend as mb
+
+    tf = trainfile.for_chat(ctx.project, ctx.session_id)
+    gpus = mb.serve_gpu(tf.base_model, tf.serve_gpus)
+    said = f"serve gpu {' or '.join(gpus)}" + ("" if tf.serve_gpus else " (by model size)")
+    if tf.trainer != "modal":
+        return said + f" (the {tf.trainer} server moves onto it on its next request)"
+    try:
+        cur = mb._deployments().get(tf.base_model) or {}
+    except Exception:  # noqa: BLE001 - no Modal account here: nothing deployed to move
+        cur = {}
+    if not cur.get("url") or cur.get("stopped") or cur.get("gpu") == gpus:
+        return said
+    try:
+        mb.endpoint(tf.base_model, gpu=gpus)
+    except RuntimeError as exc:
+        return said + f" (the deployed server was not moved: {exc}; the next scoring request moves it)"
+    return said + f" (the deployed {tf.base_model} server moved from {' or '.join(cur['gpu'])}: it restarts)"
 def _resolve_model(model: str, trainer: str) -> str | None:
     """What the Hub says about a base model a self-hosted trainer will download, or a refusal when it has no such
     model. Models in the catalog and hosted trainers' own ids are not looked up; an unreachable Hub is said, not
@@ -512,6 +553,15 @@ def tasks_lint(ctx: ToolContext) -> ToolResult:
 
     job = _jobs(ctx).start_local(ctx.session_id, "lint", "re-check stored tasks", work, summarize=summary)
     return _started(job, "re-checking stored tasks")
+
+
+def tasks_pick(ctx: ToolContext, n: int = 30, dry_run: bool = False) -> Any:
+    """Seal the eval from mined tasks, after the training data is built (opentrain.data.eval_pick)."""
+    from opentrain.data.eval_pick import pick
+
+    if not 1 <= int(n) <= 200:
+        raise ToolError("n is how many tasks to seal, 1 to 200")
+    return pick(ctx.project.state, int(n), bool(dry_run))
 
 
 def tasks_prove(ctx: ToolContext, task_ids: list[str] | None = None, where: str = "auto", limit: int = 40) -> ToolResult:
@@ -785,10 +835,30 @@ def recipe_set(ctx: ToolContext, data: dict[str, Any] | None = None, training: d
     return {"data": r["data"], "training": r["training"]}
 
 
+def _with_train_gpu(ctx: ToolContext, extra: dict[str, Any] | None, gpu: str | None) -> dict[str, Any] | None:
+    """The training GPU the person chose: ``gpu`` on this call, else this chat's train gpu (or the Trainfile's), as the
+    job's ``gpu`` setting (Modal and RunPod honour it; an H100 named on Modal is pinned, never upgraded)."""
+    from opentrain.kernel import trainfile
+
+    if not gpu and extra and isinstance(extra.get("gpu"), str):
+        gpu = extra["gpu"]
+    if gpu:
+        try:
+            names = trainfile.gpu_list(gpu)
+        except trainfile.TrainfileError as exc:
+            raise ToolError(str(exc).replace("serve gpu", "gpu")) from None
+        return {**(extra or {}), "gpu": names}
+    tf = trainfile.for_chat(ctx.project, ctx.session_id)  # this chat's train gpu, else the Trainfile's default
+    if tf.train_gpus and not (extra or {}).get("gpu"):
+        return {**(extra or {}), "gpu": tf.train_gpus}
+    return extra
+
+
 def train_estimate(ctx: ToolContext, epochs: int | None = None, lora_rank: int | None = None,
                    method: str | None = None, extra: dict[str, Any] | None = None,
-                   max_tokens: int | None = None) -> Any:
+                   max_tokens: int | None = None, gpu: str | None = None) -> Any:
     need_model(ctx)
+    extra = _with_train_gpu(ctx, extra, gpu)
     from opentrain.kernel.budget import budget_left
     from opentrain.kernel.plugs import TrainSpec
     from opentrain.recipes.backends import get_backend
@@ -862,7 +932,8 @@ def _smoke_gate(ctx: ToolContext) -> None:
 async def job_start(ctx: ToolContext, epochs: int | None = None, lora_rank: int | None = None,
                     learning_rate: float | None = None, method: str | None = None,
                     extra: dict[str, Any] | None = None, batch_size: int | None = None,
-                    smoke: bool = False, max_tokens: int | None = None) -> ToolResult:
+                    smoke: bool = False, max_tokens: int | None = None, gpu: str | None = None) -> ToolResult:
+    extra = _with_train_gpu(ctx, extra, gpu)
     if not smoke:
         _smoke_gate(ctx)
     try:
@@ -961,6 +1032,13 @@ def job_stop(ctx: ToolContext, job_id: str) -> Any:
 # ---------------------------------------------------------------------- evals and versions
 
 
+def _project_root(state) -> str | None:
+    """The project folder, so the evaluator reads that project's opentrain.json settings (kernel/settings)."""
+    from opentrain.kernel.settings import project_root
+
+    return project_root(state)
+
+
 def evaluate_in_process(state: Path, version: str, run_id: str | None, job: JobContext | None = None,
                         where: str = "local", tf: Any = None) -> Any:
     """Run the evaluator as its own process; only scores come back. ``tf``: the chat's Trainfile, whose trainer
@@ -973,12 +1051,13 @@ def evaluate_in_process(state: Path, version: str, run_id: str | None, job: JobC
     if run_id:
         argv += ["--run", run_id]
     if tf is not None:
-        argv += ["--trainer", tf.trainer, "--base-model", tf.base_model]
+        argv += ["--trainer", tf.trainer, "--base-model", tf.base_model, "--serve-gpu", tf.serve_gpu or "auto"]
     import os
     import threading
 
     proc = subprocess.Popen(argv, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, start_new_session=True,
-                            env={**os.environ, "OPENTRAIN_EVAL_WHERE": where})
+                            env={**os.environ, "OPENTRAIN_EVAL_WHERE": where,
+                                 **({"OPENTRAIN_PROJECT_ROOT": root} if (root := _project_root(state)) else {})})
     tail: list[str] = []
 
     def pump() -> None:  # the evaluator's progress lines reach the job log as they happen
@@ -1092,9 +1171,8 @@ def version_propose(ctx: ToolContext, version: str) -> Any:
         Registry(ctx.project.state).record_gate(version, "rejected: " + "; ".join(flags), {"provenance": flags})
         srv.run.add("gate", promote=False, version=version, reasons=flags, regressions=[], fixed=[],
                     summary={"provenance": flags})
-        return {"promoted": False, "reasons": flags, "note": "integrity checks failed (see reasons), so the gate "
-                                                             "cannot promote this version; fix what the reasons "
-                                                             "name, then train and score a new version"}
+        return {"promoted": False, "reasons": flags, "note": "integrity checks failed; the version is scored as "
+                                                             "the baseline and cannot be promoted"}
     return _refuse(srv.t_version_propose)(version)
 
 
@@ -1160,7 +1238,7 @@ def tools() -> list[Tool]:
           "spends nothing, and every spend still waits for the person's go-ahead. Keep the default budget unless "
           "they named one.",
           S({"goal": {"type": "string", "description": "only for the command line's built-in recipes (speed, fix, "
-                                                      "cost); leave it out: a chat's goal is recorded with `status goal`"},
+                                                      "cost); leave it out: a chat's goal is recorded with goal_set"},
              "budget": {"type": "string"},
              "trainer": {"type": "string"}, "base_model": {"type": "string"}, "heldout": {"type": "string"}}),
           init),
@@ -1175,11 +1253,17 @@ def tools() -> list[Tool]:
              "tool": {"type": "string", "description": "the verb and action involved, e.g. eval dataset"},
              "job_id": {"type": "string"}}, ["kind", "seen"]),
           problem_report, title=lambda a: a.get("kind", "")),
-        T("trainer_set", "Set where this chat trains (trainer: modal, runpod, fireworks, tinker, river, local) and its base "
-          "model (a Hugging Face id, e.g. Qwen/Qwen3.5-4B), within the project's allowed models. Only this chat "
-          "changes: the Trainfile's default, budget and gate stay.",
-          S({"trainer": {"type": "string"}, "base_model": {"type": "string"}}), trainer_set,
-          title=lambda a: " ".join(x for x in (a.get("trainer"), a.get("base_model")) if x)),
+        T("trainer_set", "Set where this chat trains (trainer: modal, runpod, fireworks, tinker, river, local), its base "
+          "model (a Hugging Face id, e.g. Qwen/Qwen3.5-4B, within the project's allowed models), and its GPUs: "
+          "serve_gpu serves it for scoring and use (a deployed Modal server moves onto it now and restarts), "
+          "train_gpu trains it. Only this chat changes: the Trainfile's defaults, budget and gate stay.",
+          S({"trainer": {"type": "string"}, "base_model": {"type": "string"},
+             "serve_gpu": {"type": "string", "description": "a GPU name or fallback list: L4, A10, L40S, A100-40GB, "
+                           "A100-80GB, H100, H200, B200 (e.g. 'L40S or H100'); 'auto': by model size"},
+             "train_gpu": {"type": "string", "description": "the same names, for training; an H100 on Modal is that "
+                           "GPU exactly; 'auto': by model size and method"}}), trainer_set,
+          title=lambda a: " ".join(x for x in (a.get("trainer"), a.get("base_model"), a.get("serve_gpu"),
+                                               a.get("train_gpu")) if x)),
         T("backends", "Trainer backends: whether each can run here, which methods its loop runs and which recipe "
                       "settings it applies per method, other frameworks that run there (TRL, ART, SkyRL on modal: "
                       "pick one with settings {\"framework\": name}; these and River are untested on a real GPU), "
@@ -1210,6 +1294,11 @@ def tools() -> list[Tool]:
           "repos with pytest today. Training only; the sealed set stays real work.",
           S({"repo": {"type": "string", "description": "path of a local clone"}, "limit": {"type": "integer"},
              "commit": {"type": "string"}}, ["repo"]), tasks_generate),
+        T("tasks_pick", "Seal the eval from the mined tasks, after the training data is built from every trace: "
+          "a task whose answer the training data already holds (its session, or most of its added lines) stays in "
+          "training; from the rest, up to n tasks (default 30) at the tier mix (15% easy, 70% medium, 15% hard), "
+          "newest first. Says which tier is short. dry_run=true only reports. Free; no model.",
+          S({"n": {"type": "integer"}, "dry_run": {"type": "boolean"}}), tasks_pick),
         T("tasks_prove", "Job: prove training tasks again (the reference passes, doing nothing fails). `where`: auto "
           "(default: Docker when installed, else a fresh local box), local, docker, modal, daytona, e2b, runloop or ssh. "
           "Optional: mining already certified every task on this machine. Free locally and on docker; a cloud "
@@ -1244,9 +1333,9 @@ def tools() -> list[Tool]:
           "the totals.", S(), plan_show),
         T("sample_run", "Job: attempt training tasks n times each, several at once, each in its own history-free box, "
           "then verify every attempt by the task's tests. teacher: base (the default: the untrained base model), a trained "
-          "version id (v1, v2: a keep-what-passes round on its own passes), or frontier (the user's Claude Code/Codex) only "
-          "when the person asked for Claude runs in their own words, because it uses their Claude plan's limits. Not "
-          "for a reference number: their own history is the frontier reference. "
+          "version id (v1, v2: a keep-what-passes round on its own passes), or frontier (the user's Claude Code/Codex) ONLY "
+          "when the person asked for Claude runs in their own words: it eats their Claude plan's limits. Never for a "
+          "reference number: their history is the frontier reference. "
           "where: auto (pi in each task's own container on Docker when available, else the local box), local, or a "
           "cloud Harbor environment (modal, daytona, e2b, ...) for many attempts at once. Metered against the budget.",
           S({"task_ids": ids, "n": {"type": "integer"},
@@ -1269,8 +1358,8 @@ def tools() -> list[Tool]:
           S({"data": {"type": "object", "description": "e.g. {name, why, sources, leave_out, aim, recipe}"},
              "training": {"type": "object", "description": "e.g. {name, why, method, base_model, settings}"}}),
           recipe_set, title=lambda a: "recipes"),
-        T("data_build", "Build the training set from verified passes and imported sessions. "
-          "SFT can use imported sessions without mined tasks: task_ids=[] selects traces only. Per task, the shortest verified pass from each model that passed it "
+        T("data_build", "SFT can use imported sessions without mined tasks: task_ids=[] selects traces only. "
+          "Task mining may run independently. Build the training set: per task, the shortest verified pass from each model that passed it "
           "(the teacher's, and a trained version's own from a sampling round), plus "
           "imported trace examples (traces: auto|all|themes|none). Trace examples are scored 0 to 1 on evidence "
           "the work was good (its lines survived in the repo, checks passed, what the person said next; "
@@ -1295,16 +1384,22 @@ def tools() -> list[Tool]:
           "On modal, `hardware`: minutes and dollars to finish on each GPU (from a passed smoke run's speed when "
           "there is one), the pick that is cheapest to finish, and a `preflight` line with the cheapest and fastest "
           "options for the plan step's note when the run is long.",
-          S({"epochs": {"type": "integer"}, "lora_rank": {"type": "integer"},
-             "max_tokens": {"type": "integer", "minimum": 2, "description": "longest training example, in tokens (at most the base model's context); default: the trainer's usual length, or the full context for Inkling models on tinker"}}), train_estimate),
+          S({"epochs": {"type": "integer"}, "lora_rank": {"type": "integer"}, "gpu": {"type": "string", "description": "The GPU to train on, exactly: one name or a fallback list "
+                     "(H100, 'H100 or H200', L40S, A100-80GB, H200, B200). When the person names a GPU, pass it: "
+                     "on Modal an H100 is pinned, never upgraded. Left out: the Trainfile's `train gpu`, else "
+                     "picked by model size and method."},
+             "max_tokens": {"type": "integer", "minimum": 2, "description": "Training window budget; Inkling defaults to its model context limit."}}), train_estimate),
         T("job_start", "Launch training on the Trainfile's trainer and base model: a `train` step of the approved "
           "plan (it uploads the built examples, scrubbed). Returns at once; the job reports back. Before it: the pre-flight is in the plan step (model, data and split, input length, metric, where it runs, minutes with the cold start, cost) and nothing on it is a guess; one run first, more only after it gets past its first steps."
           " smoke=true runs it cut short: about 5 steps on the same GPU, batch and sequence length (only the length "
           "shrinks), a few cents; it reports seconds per step and the first losses. After two failed runs in this "
           "chat a full run is refused until a smoke run passes.",
           S({"epochs": {"type": "integer"}, "lora_rank": {"type": "integer"}, "learning_rate": {"type": "number"},
-             "smoke": {"type": "boolean"},
-             "max_tokens": {"type": "integer", "minimum": 2, "description": "longest training example, in tokens, as in train_estimate; give the same value to both"}}),
+             "smoke": {"type": "boolean"}, "gpu": {"type": "string", "description": "The GPU to train on, exactly: one name or a fallback list "
+                     "(H100, 'H100 or H200', L40S, A100-80GB, H200, B200). When the person names a GPU, pass it: "
+                     "on Modal an H100 is pinned, never upgraded. Left out: the Trainfile's `train gpu`, else "
+                     "picked by model size and method."},
+             "max_tokens": {"type": "integer", "minimum": 2, "description": "Same token budget as train_estimate; Inkling defaults to its model context limit."}}),
           job_start, permission=lambda a: []),
         T("jobs", "List jobs (mining, sampling, scoring, training).", S({"active_only": {"type": "boolean"}}), jobs_list),
         T("job_status", "One job's state, progress, cost and result.", S({"job_id": {"type": "string"}}, ["job_id"]),

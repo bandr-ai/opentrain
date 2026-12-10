@@ -118,7 +118,7 @@ def _modal_packages() -> dict[str, list[str]]:
 
     app = (Path(caps.__file__).parent / "opentrain_modal.py").read_text()
     torch_v, tf_v = re.search(r'TORCH, TRANSFORMERS = "([^"]+)", "([^"]+)"', app).groups()
-    fill = {"{TORCH}": torch_v, "{TRANSFORMERS}": tf_v, "{VLLM}": SERVE_VLLM}
+    fill = {"{TORCH}": torch_v, "{TRANSFORMERS}": tf_v, "{SERVE_TRANSFORMERS}": tf_v, "{VLLM}": SERVE_VLLM}
     out = {}
     for name in ("TRAIN_PACKAGES", "LOOP_PACKAGES", "SERVE_PACKAGES"):
         body = re.search(rf"{name} = \((.*?)\)\n", app, re.S).group(1)

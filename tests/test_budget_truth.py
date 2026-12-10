@@ -158,9 +158,9 @@ def test_starting_a_model_server_needs_a_plan_step_and_holds_its_first_start(tmp
     ctx = SimpleNamespace(project=project, session_id=sid)
     deployed = []
     monkeypatch.setattr(modal_backend, "serving_start",
-                        lambda base: deployed.append(base) or SimpleNamespace(base_url="https://x.modal.run/v1"))
+                        lambda base, gpu=None: deployed.append(base) or SimpleNamespace(base_url="https://x.modal.run/v1"))
     monkeypatch.setattr(modal_backend, "rate", lambda gpu: 0.001)
-    monkeypatch.setattr(modal_backend, "serve_gpu", lambda base: ["A10G"])
+    monkeypatch.setattr(modal_backend, "serve_gpu", lambda base, choice=None: ["A10G"])
     with pytest.raises(ToolError, match="plan"):
         ops._serving_start(ctx, "Qwen/Q")
     assert not deployed
@@ -169,7 +169,7 @@ def test_starting_a_model_server_needs_a_plan_step_and_holds_its_first_start(tmp
     assert deployed == ["Qwen/Q"] and out["budget_usd"] == 0.6
     assert _ledger(project).committed() == 0.6
 
-    def broken(base):
+    def broken(base, gpu=None):
         raise RuntimeError("modal deploy failed")
     monkeypatch.setattr(modal_backend, "serving_start", broken)
     with pytest.raises(RuntimeError):
@@ -395,7 +395,7 @@ def test_a_deploy_that_returned_is_still_stopped_at_its_timeout_after_a_restart(
 def test_a_keyed_charge_that_failed_between_its_two_writes_is_finished_on_retry(tmp_path, monkeypatch):
     """The reserve carrying the key was written, the settle was not: a retry must record it, not skip it."""
     led = Ledger(tmp_path, Budget(dollars=20, period_days=None, text="$20 a run"))
-    real, calls = Ledger.settle, []
+    real, calls = Ledger._settle, []  # the settle write itself (charge holds the lock around it)
 
     def once_broken(self, rid, usd):
         calls.append(rid)
@@ -403,10 +403,33 @@ def test_a_keyed_charge_that_failed_between_its_two_writes_is_finished_on_retry(
             raise OSError("disk full")
         return real(self, rid, usd)
 
-    monkeypatch.setattr(Ledger, "settle", once_broken)
+    monkeypatch.setattr(Ledger, "_settle", once_broken)
     with pytest.raises(OSError):
         led.charge(2, "correction", key="bill:job1")
     led.charge(2, "correction", key="bill:job1")
     assert led.committed() == 2.0
     led.charge(2, "correction", key="bill:job1")  # done: never twice
     assert led.committed() == 2.0
+
+
+def test_a_line_still_being_written_is_not_read(tmp_path):
+    """CI, 2026-12-10: a reservation read the ledger while an eval thread was appending its settle line."""
+    led = Ledger(tmp_path, Budget(10.0, None, "$10"))
+    rid = led.reserve(1.0, "a step")
+    with led.path.open("a") as fh:
+        fh.write('{"op": "settle", "id": "')  # half a line: its writer has not finished
+    assert led.remaining() == 9.0 and rid
+
+
+def test_threads_reserving_and_settling_at_once_read_whole_lines(tmp_path):
+    from concurrent.futures import ThreadPoolExecutor
+
+    led = Ledger(tmp_path, Budget(1000.0, None, "$1000"))
+
+    def step(i: int) -> None:
+        rid = led.reserve(0.01, f"row {i}")
+        led.settle(rid, 0.005)
+
+    with ThreadPoolExecutor(max_workers=12) as pool:
+        list(pool.map(step, range(600)))  # raises if any read saw half a line
+    assert led.remaining() == pytest.approx(1000.0 - 600 * 0.005)

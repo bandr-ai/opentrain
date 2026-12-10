@@ -65,7 +65,7 @@ export function ChatData({ sid }: { sid: string }) {
         <TabPages sid={sid} tab="data" />
       {sampling.slice(0, 3).map((j) => <section className="now-card" key={j.id}><h2>{j.title}</h2>
         <p>{measured(j)?.passed ?? 0} verified passing attempts · dataset eligibility is applied separately</p>
-        <p className="small muted">These are candidates. The counts below are what went into the built training set.</p>
+        <p className="small muted">These are candidates, not the number of retained training examples. Dataset counts below come from the built training set.</p>
       </section>)}
         <div className="quiet"><Monkey size={56} mood="sleeping" />
           <p>Nothing here yet: this chat has not started on data.</p>
@@ -82,11 +82,11 @@ export function ChatData({ sid }: { sid: string }) {
         <p className="faint small">This chat's data recipe and training set, the tasks it uses and how its models did on them.</p>
       </header>
       <RecipeCard title="This run's data recipe" part={recipes?.data}
-        empty="Not chosen yet. The agent writes it when it decides what this run trains on; what the training set build actually used shows beside it." />
+        empty="Not chosen yet. The agent writes it when it decides what this run trains on; what data_build actually used shows beside it." />
       <TabPages sid={sid} tab="data" />
       {sampling.slice(0, 3).map((j) => <section className="now-card" key={j.id}><h2>{j.title}</h2>
         <p>{measured(j)?.passed ?? 0} verified passing attempts · dataset eligibility is applied separately</p>
-        <p className="small muted">These are candidates. The counts below are what went into the built training set.</p>
+        <p className="small muted">These are candidates, not the number of retained training examples. Dataset counts below come from the built training set.</p>
       </section>)}
       {nothing ? (
         <div className="quiet"><Monkey size={56} mood="sleeping" /><p>No data yet. Ask the agent to read your coding history and make tasks from it.</p></div>

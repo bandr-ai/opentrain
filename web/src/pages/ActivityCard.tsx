@@ -11,7 +11,7 @@ export function ActivityCard({ job, compact = false }: { job: Job; compact?: boo
   const monitor = job.kind === "command" && job.pid != null;
   const known = job.progress != null;
   const elapsed = job.time?.started ? dur((job.time.ended ?? now) - job.time.started) : "";
-  const status = job.detail === "cancelling" ? "Stopping" : running ? monitor ? "Following a process" : "Running" : job.state === "succeeded" ? "Completed" : job.state;
+  const status = job.detail === "cancelling" ? "Stopping" : running ? monitor ? "Process tracked" : "Running" : job.state === "succeeded" ? "Completed" : job.state;
   if (compact) return <div className="job-reference">
     <Icon name={monitor ? "terminal" : "activity"} />
     <div><a href={`#/jobs/${job.id}`}>{job.title}</a><span>{status}{known ? ` · ${pct(job.progress)}` : ""}</span></div>
@@ -19,11 +19,11 @@ export function ActivityCard({ job, compact = false }: { job: Job; compact?: boo
   </div>;
   return <article className="activity-card">
     <header><span className="activity-emblem"><Icon name={monitor ? "terminal" : "activity"} /></span>
-      <div><h2>{monitor ? "Followed process" : job.title}</h2><span className="activity-status">{status}</span></div>
+      <div><h2>{monitor ? "Process monitor" : job.title}</h2><span className="activity-status">{status}</span></div>
       <span className="activity-time">{elapsed}</span></header>
     {running && !known && <div className="activity-unknown">
-      <span className="unknown-mark" aria-hidden="true">?</span><div><h3>{monitor ? "No task results here" : "Progress is not reported"}</h3>
-        <p>{monitor ? "OpenTrain follows this process but cannot see which tasks it finished; its log shows how far it got." : "This job has not said how far along it is yet."}</p></div>
+      <span className="unknown-mark" aria-hidden="true">?</span><div><h3>{monitor ? "Results are not connected" : "Progress is not reported"}</h3>
+        <p>{monitor ? "Tracking a process does not tell us which tasks finished." : "This worker has not supplied a completion count."}</p></div>
     </div>}
     {known && <div className="activity-measured"><strong>{pct(job.progress)}</strong><span>reported progress</span>
       <div className="observed-progress" role="progressbar" aria-label="Reported progress" aria-valuenow={Math.round(job.progress! * 100)} aria-valuemin={0} aria-valuemax={100}><i style={{ width: `${job.progress! * 100}%` }} /></div></div>}

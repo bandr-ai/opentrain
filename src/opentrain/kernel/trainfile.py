@@ -30,7 +30,7 @@ RUNTIMES = {"claude -p": "claude", "claude": "claude", "codex exec": "codex", "c
 PERIODS = {"run": None, "day": 1, "week": 7, "month": 30}
 
 KEYS = ("goal", "budget", "promote", "runtime", "trainer", "framework", "base model", "models", "data", "watch",
-        "serve", "heldout", "eval cap", "provider")
+        "serve", "serve gpu", "train gpu", "heldout", "eval cap", "provider")
 NAMES = {"sealed": "heldout", "scores per run": "eval cap"}
 """Plain names a person writes, for settings whose internal names are older: both are accepted."""
 SHOWN = {v: k for k, v in NAMES.items()}
@@ -49,10 +49,12 @@ EXPLAIN = {
     "runtime": "What runs the coding agent during attempts: claude, codex or direct.",
     "provider": "For the direct runtime: an OpenAI-compatible URL or a named provider.",
     "serve": "Where a trained version answers.",
+    "serve gpu": "The default GPU that serves a chat's model for scoring and use (Modal, RunPod): one name or a fallback list, e.g. L40S or H100. A chat may pick its own. Left out: picked by model size.",
+    "train gpu": "The default GPU that trains (Modal, RunPod): one name or a fallback list, e.g. H100. A chat may pick its own. On Modal an H100 named here is that GPU exactly, never upgraded to an H200. Left out: picked by model size and method.",
     "watch": "Start a run by itself when this happens.",
 }
 ORDER = ("goal", "budget", "base model", "trainer", "models", "heldout", "eval cap", "promote", "data", "runtime",
-         "provider", "serve", "watch")
+         "provider", "serve", "serve gpu", "train gpu", "watch")
 
 HEAD = """\
 # What OpenTrain may do for you in this project. Change it here or in Settings in the app.
@@ -143,6 +145,11 @@ class Trainfile:
     eval_cap: int = 8
     watch: Watch | None = None
     serve: str | None = None
+    serve_gpu: str | None = None
+    """The GPU(s) that serve the model, in order of preference (``L40S or H100``); None: picked by model size.
+    ``serve_gpus`` gives the list."""
+    train_gpu: str | None = None
+    """The GPU(s) that train, in order of preference (``H100``); None: picked by model size and method."""
     provider: str | None = None
     """For the direct runtime: an OpenAI-compatible base URL or a named provider."""
     path: str | None = None
@@ -151,6 +158,16 @@ class Trainfile:
     @property
     def uploads_need_approval(self) -> bool:
         return not data_may_leave(self.data)
+
+    @property
+    def serve_gpus(self) -> list[str] | None:
+        """``serve gpu`` as Modal's GPU names in order of preference; None when it is left out."""
+        return gpu_list(self.serve_gpu) if self.serve_gpu else None
+
+    @property
+    def train_gpus(self) -> list[str] | None:
+        """``train gpu`` as Modal's GPU names in order of preference; None when it is left out."""
+        return gpu_list(self.train_gpu) if self.train_gpu else None
 
     @property
     def allow_regressions(self) -> bool:
@@ -193,6 +210,28 @@ def _budget(text: str) -> Budget:
             period = days
             break
     return Budget(float(m.group(1)), period, text.strip())
+
+
+def gpu_list(text: str) -> list[str]:
+    """``L40S or H100`` / ``H100, A100-80GB`` / ``l40s`` -> Modal's GPU names, checked against the ones
+    OpenTrain can price (``modal_backend.RATES``)."""
+    from opentrain.recipes.backends.modal_backend import RATES
+
+    known = {k.upper(): k for k in RATES}
+    out: list[str] = []
+    for part in re.split(r"\s*(?:,|/|\bor\b|\bthen\b)\s*", text.strip(), flags=re.I):
+        part = part.strip()
+        if not part:
+            continue
+        name = known.get(part.upper().removeprefix("NVIDIA").strip().replace(" ", "-"))
+        if name is None:
+            raise TrainfileError(f"serve gpu: {part!r} is not a GPU OpenTrain knows. Known: {', '.join(RATES)} "
+                                 "(one name, or a fallback list like 'L40S or H100')")
+        if name not in out:
+            out.append(name)
+    if not out:
+        raise TrainfileError("serve gpu needs a GPU name, like L40S, or a fallback list like 'L40S or H100'")
+    return out
 
 
 def _watch(text: str) -> Watch:
@@ -258,6 +297,12 @@ def parse(text: str, path: str | None = None) -> Trainfile:
                       ("serve", "serve"), ("provider", "provider")):
         if key in raw:
             kw[attr] = raw[key]
+    if raw.get("serve gpu"):
+        gpu_list(raw["serve gpu"])
+        kw["serve_gpu"] = raw["serve gpu"].strip()
+    if raw.get("train gpu"):
+        gpu_list(raw["train gpu"])
+        kw["train_gpu"] = raw["train gpu"].strip()
     if "models" in raw:
         items = tuple(x.strip() for x in raw["models"].split(",") if x.strip())
         if not items:
@@ -334,7 +379,8 @@ def for_project(directory: Path) -> Trainfile:
 
 
 def chat_choice(project: Any, session_id: str | None) -> dict[str, str]:
-    """The trainer and base model a chat chose (a subagent shares its parent's); empty before it chooses."""
+    """The trainer, base model and GPUs a chat chose (a subagent shares its parent's); empty before it chooses.
+    A GPU of ``auto`` means picked by model size, whatever the Trainfile's default."""
     if not session_id:
         return {}
     try:
@@ -347,12 +393,12 @@ def chat_choice(project: Any, session_id: str | None) -> dict[str, str]:
     except KeyError:
         return {}
     got = (s.get("metadata") or {}).get("model") or {}
-    return {k: str(v) for k, v in got.items() if k in ("trainer", "base_model") and v}
+    return {k: str(v) for k, v in got.items() if k in ("trainer", "base_model", "serve_gpu", "train_gpu") and v}
 
 
 def for_chat(project: Any, session_id: str | None) -> Trainfile:
-    """The project's rules (budget, sealed share, gate, data, allowed models) with this chat's own trainer and base
-    model. What to post-train is decided in the chat, from its goal: until it picks (``trainer_set``), ``chosen`` is
+    """The project's rules (budget, sealed share, gate, data, allowed models) with this chat's own trainer, base
+    model and GPUs (each GPU left unpicked is the Trainfile's default). What to post-train is decided in the chat, from its goal: until it picks (``trainer_set``), ``chosen`` is
     False. Without a chat (the command line) the Trainfile's own lines apply."""
     from dataclasses import replace
 
@@ -362,9 +408,14 @@ def for_chat(project: Any, session_id: str | None) -> Trainfile:
     pick = chat_choice(project, session_id)
     base = pick.get("base_model")
     trainer = pick.get("trainer", tf.trainer)
+    gpus = {k: (None if pick[k].lower() in AUTO_GPU else pick[k]) for k in ("serve_gpu", "train_gpu") if k in pick}
     if not base or not tf.allows(base):  # not picked, or no longer allowed since it was
-        return replace(tf, trainer=trainer, chosen=False)
-    return replace(tf, trainer=trainer, base_model=base)
+        return replace(tf, trainer=trainer, chosen=False, **gpus)
+    return replace(tf, trainer=trainer, base_model=base, **gpus)
+
+
+AUTO_GPU = ("auto", "default", "by size", "by model size")
+"""A chat's GPU choice that means: picked by model size (it overrides the Trainfile's default)."""
 
 
 NOT_CHOSEN = ("this chat has not picked the model it post-trains. Decide it from the goal (what calls the model, "

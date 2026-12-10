@@ -182,3 +182,18 @@ def test_the_web_app_signs_in_to_runpod(live, monkeypatch):
     assert c.get("/api/integration/runpod/login/req1") == {"connected": False, "hint": None}
     assert c.get("/api/integration/runpod/login/req1")["connected"]
     assert credentials.get("runpod")["key"] == "rpa_webkey123"
+
+
+def test_a_chosen_train_gpu_list_launches_and_is_priced(keys, tmp_path, monkeypatch):
+    """``train gpu`` arrives as a list (``_with_train_gpu``): the pod asks for those GPUs, the estimate prices them."""
+    data = tmp_path / "t.jsonl"
+    data.write_text(json.dumps({"messages": [{"role": "user", "content": "q " * 60},
+                                             {"role": "assistant", "content": "a " * 100}]}))
+    b = get_backend("runpod", tmp_path)
+    monkeypatch.setattr(b, "available", lambda: (True, "ok"))
+    monkeypatch.setattr(b.store, "spawn", lambda *a, **k: None)
+    spec = lambda g: TrainSpec(base_model="Qwen/Qwen3-1.7B", data=data, method="sft", extra={"gpu": g})  # noqa: E731
+    job = b.launch(spec(["H100"]))
+    assert json.loads(b.store.path(job).read_text())["gpu"] == ["H100"]
+    h100, l4 = b.estimate(spec(["H100"])), b.estimate(spec(["L4"]))
+    assert h100 / l4 == pytest.approx(rb.HOURLY["H100"] / rb.HOURLY["L4"], rel=0.05)

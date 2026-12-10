@@ -6,8 +6,9 @@ the verifier and no model or person writes an answer. Python first; each modifie
 exact source position, so the diff is the bug and nothing else.
 
 A generated task starts from the repo at a commit with the bug applied (``Task.start_patch``); its answer is
-the reverse patch; its tests are the repo's tests that caught the bug. They are training tasks: the sealed
-set stays real work.
+the reverse patch; its tests are the repo's tests that caught the bug. Their tier is easy (one edit, and the
+failing tests are named): Qwen3.5-4B passed 7 of 10 even with two bugs per task. They fill the easy slice of
+the eval (``data/eval_pick.py``) and are the bulk of the RL pool; medium and hard stay real work.
 """
 
 from __future__ import annotations
@@ -338,7 +339,7 @@ def generate(repo: str | Path, out_dir: Path, *, commit: str = "HEAD", limit: in
                 base_commit=commit, reference_commit=commit, test_command=cmd, test_files=(),
                 family=bug.file.split("/", 1)[0] if "/" in bug.file else "root",
                 source_session=f"generated:{bug.modifier}", created_at=when, start_patch=bug.patch,
-                meta={"source": "generated", "modifier": bug.modifier, "file": bug.file, "function": bug.function,
+                meta={"source": "generated", "tier": "easy", "modifier": bug.modifier, "file": bug.file, "function": bug.function,
                       "verifier": "tests", "caught_by": fails[:8]},
             )
             folder = write_task(task, out_dir, reverse_patch(bug.patch))

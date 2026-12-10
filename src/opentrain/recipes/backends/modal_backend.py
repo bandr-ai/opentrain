@@ -43,7 +43,7 @@ from typing import Any
 from opentrain.kernel.plugs import Endpoint, JobStatus, TrainSpec
 from opentrain.recipes.backends import JobStore, check, missing_modules, spec_from_dict, spec_to_dict, worker_main
 from opentrain.recipes.frameworks import external, framework_of
-from opentrain.recipes.models import SERVE_VLLM, serve_command
+from opentrain.recipes.models import RUNTIME_MAX_RANK, SERVE_VLLM, serve_command
 
 APP_FILE = Path(__file__).with_name("opentrain_modal.py")
 KEY_ENV = "OPENTRAIN_MODAL_KEY"
@@ -246,10 +246,20 @@ def steps_for(spec: TrainSpec, usd: float, smoke: dict[str, Any] | None = None) 
     return n
 
 
-def serve_gpu(model: str) -> list[str]:
+def serve_gpu(model: str, choice: str | list[str] | None = None) -> list[str]:
+    """The GPUs that serve ``model``, in order of preference: ``choice`` when given (the Trainfile's
+    ``serve gpu``: a list, or text like ``L40S or H100``), else picked by size. Up to 4B: the L40S first,
+    for fast token output per dollar (agent evals on an L4 wrote ~3x slower and timed out); the L4 stays
+    selectable by name."""
+    if choice:
+        if isinstance(choice, str):
+            from opentrain.kernel.trainfile import gpu_list
+
+            return gpu_list(choice)
+        return list(choice)
     p = params_b(model) or 8
     if p <= 4:
-        return ["L4", "A10", "L40S"]
+        return ["L40S", "A100-80GB", "H100"]
     if p <= 14:
         return ["L40S", "A100-80GB", "H100"]
     return ["H200", "H100"]
@@ -286,7 +296,7 @@ def configured() -> tuple[bool, str]:
             (m.group(1) for m in re.finditer(r"^\[(.+?)\]\s*$((?:\n(?!\[).*)*)", text, re.M)
              if re.search(r"^active\s*=\s*true", m.group(2), re.M)), None)
         return True, f"~/.modal.toml{f' (profile {prof})' if prof else ''}"
-    return False, "not signed in: run `modal setup`, or connect Modal in Settings with token_id:token_secret"
+    return False, "not signed in: run `modal setup`, or /connect modal with token_id:token_secret"
 
 
 def load_app(**env: str):
@@ -364,8 +374,13 @@ def job_gpus(spec: TrainSpec) -> list[str]:
     fw = external(framework_of(spec, "modal"))
     if fw:
         return fw.gpus(spec)
-    if spec.extra.get("gpu"):
-        return [spec.extra["gpu"]]
+    if spec.extra.get("gpu"):  # the person's choice (``train gpu`` or job_start's gpu): one name or a list
+        g = spec.extra["gpu"]
+        if isinstance(g, str):
+            from opentrain.kernel.trainfile import gpu_list
+
+            return gpu_list(g)
+        return list(g)
     return loop_gpu(spec.base_model, spec.method, spec.extra.get("teacher"))
 
 
@@ -423,7 +438,9 @@ def run(store: JobStore, job: dict[str, Any]) -> None:
         fn = mod.train
     else:
         rows = [sft_row(r) if spec.method == "sft" else prompt_completion(r) for r in _rows(spec.data)]
-        mod = load_app(OT_MODAL_MODE="train", OT_TRAIN_GPU=json.dumps(gpus), OT_LOOP_GPU=json.dumps(gpus))
+        # a GPU the person named is that GPU: Modal may otherwise run an H100 request on an H200 ("H100!" pins it)
+        ask = [g + "!" if g == "H100" and spec.extra.get("gpu") else g for g in gpus]
+        mod = load_app(OT_MODAL_MODE="train", OT_TRAIN_GPU=json.dumps(ask), OT_LOOP_GPU=json.dumps(ask))
         fn = mod.train if spec.method == "sft" else mod.train_loop
     store.log(jid, f"{len(rows)} examples; {spec.method} on {spec.base_model}"
                    f"{f' with {fw.name}' if fw else ''}; LoRA rank {spec.lora_rank}; GPU {' or '.join(gpus)}")
@@ -440,9 +457,12 @@ def run(store: JobStore, job: dict[str, Any]) -> None:
         now = time.time()
         if ev["event"] == "started":
             st["started"] = now
-            st["gpu"] = device_gpu(ev["gpu"]) or st["gpu"]
+            dev = device_gpu(ev["gpu"]) or st["gpu"]
+            # Modal's own H100 -> H200 upgrade bills as the H100 that was asked for
+            st["gpu"] = "H100" if dev == "H200" and "H100" in gpus and "H200" not in gpus else dev
             st["per_s"] = rate(st["gpu"])
-            store.log(jid, f"container up on {ev['gpu']}: {ev['versions']}")
+            store.log(jid, f"container up on {ev['gpu']}: {ev['versions']}"
+                           + (f"; linear attention: {ev['linear_attention']}" if ev.get("linear_attention") else ""))
             store.update(jid, detail=f"loading {spec.base_model} on {ev['gpu']}", device=ev["gpu"],
                          usd_per_hour=round(st["per_s"] * 3600, 2))
         cost = round((now - st["started"]) * st["per_s"], 4) if st["started"] else 0.0
@@ -678,19 +698,22 @@ def serving_stopped(app: str, how: str) -> str | None:
             return None
         d[base] = {"stopped": time.time(), "stopped_how": how}
         _live.pop(base, None)
+        _gpu_of.pop(base, None)
         _ready_drop(base)
         _save_deployments(d)
         return base
 
 
-def serving_start(base: str) -> Endpoint:
-    """Deploy the serving app for ``base`` again after it was stopped (it bills while a container is up)."""
+def serving_start(base: str, gpu: str | list[str] | None = None) -> Endpoint:
+    """Deploy the serving app for ``base`` again after it was stopped (it bills while a container is up),
+    on ``gpu`` (see ``endpoint``)."""
     with _state():
         d = _deployments()
         if d.pop(base, None) is not None:
             _save_deployments(d)
         _live.pop(base, None)
-    return endpoint(base)
+        _gpu_of.pop(base, None)
+    return endpoint(base, gpu=gpu)
 
 
 def _ready_drop(base: str) -> None:
@@ -709,20 +732,53 @@ def serving_key() -> str:
 
 def modal_serve_command(base: str, adapters: dict[str, int] | None = None) -> list[str]:
     """The server's ``vllm serve`` command on Modal (the API key is added in the container, from its secret).
-    ``OT_SERVE_EAGER=1`` skips CUDA graphs: it starts faster and generates far slower."""
-    return serve_command(base, adapters={n: (f"/vol/adapters/{n}", r) for n, r in (adapters or {}).items()},
-                         eager=os.environ.get("OT_SERVE_EAGER") == "1")
+    It names no adapter: every adapter on the volume loads by name on its first request, so the server is the
+    base model on its GPUs and nothing else, and a newly trained model never redeploys it. ``adapters`` is kept
+    for callers and records only. ``OT_SERVE_EAGER=1`` skips CUDA graphs: it starts faster and generates far
+    slower."""
+    from opentrain.kernel import settings
+
+    cmd = serve_command(base, runtime_adapters=True, eager=os.environ.get("OT_SERVE_EAGER") == "1",
+                        max_len=settings.get("serve_max_model_len"))
+    return cmd + [str(a) for a in settings.get("serve_extra_args") or []]
 
 
-def deploy(base: str, adapters: dict[str, int] | None = None) -> str:
-    """Deploy (or redeploy) the serving app for ``base`` with these adapters; return its base URL."""
-    env = {**os.environ, "OT_MODAL_MODE": "serve", "OT_SERVE_BASE": base, "OT_VLLM": SERVE_VLLM,
-           "OT_SERVE_ADAPTERS": json.dumps(adapters or {}), "OT_SERVE_GPU": json.dumps(serve_gpu(base)),
+def serve_versions() -> tuple[str, str | None]:
+    """The vLLM and transformers versions the server image installs: the settings ``serve_vllm`` and
+    ``serve_transformers`` when set, else OpenTrain's tested pins (transformers None: the app's own pin)."""
+    from opentrain.kernel import settings
+
+    return settings.get("serve_vllm") or SERVE_VLLM, settings.get("serve_transformers")
+
+
+def serve_signature(base: str, gpus: list[str]) -> str:
+    """What a deployed server was built from: its command, versions, GPUs and idle window. A server whose
+    signature differs from what the settings ask for now is replaced at the next job (its containers stopped)."""
+    import hashlib
+
+    from opentrain.kernel import settings
+
+    doc = {"cmd": modal_serve_command(base), "versions": serve_versions(), "gpus": gpus,
+           "scaledown": settings.get("serve_scaledown_seconds")}
+    return hashlib.sha256(json.dumps(doc, sort_keys=True).encode()).hexdigest()[:16]
+
+
+def deploy(base: str, adapters: dict[str, int] | None = None, gpu: str | list[str] | None = None) -> str:
+    """Deploy (or redeploy) the serving app for ``base`` with these adapters on ``gpu`` (``serve_gpu``:
+    None picks by model size); return its base URL."""
+    gpus = serve_gpu(base, gpu)
+    from opentrain.kernel import settings
+
+    vllm, transformers = serve_versions()
+    env = {**os.environ, "OT_MODAL_MODE": "serve", "OT_SERVE_BASE": base, "OT_VLLM": vllm,
+           **({"OT_TRANSFORMERS": transformers} if transformers else {}),
+           "OT_SERVE_SCALEDOWN": str(settings.get("serve_scaledown_seconds")),
+           "OT_SERVE_ADAPTERS": "{}", "OT_SERVE_GPU": json.dumps(gpus),  # adapters load at runtime: same image
            "OPENTRAIN_SERVE_KEY": serving_key(),
            "OT_SERVE_CMD_B64": base64.b64encode(json.dumps(modal_serve_command(base, adapters)).encode()).decode()}
     from opentrain.kernel.progress import say
 
-    say(f"deploying the {base} server on Modal ({' or '.join(serve_gpu(base))}); the first time builds its image")
+    say(f"deploying the {base} server on Modal ({' or '.join(gpus)}); the first time builds its image")
     p = subprocess.run([sys.executable, "-m", "modal", "deploy", str(APP_FILE)], env=env, capture_output=True,
                        text=True, timeout=1800)
     if p.returncode != 0:
@@ -739,6 +795,17 @@ def deploy(base: str, adapters: dict[str, int] | None = None) -> str:
 
 
 _live: dict[str, tuple[float, str | None]] = {}
+_gpu_of: dict[str, list[str]] = {}
+"""The GPUs each base's server was deployed on, as ``endpoint`` last saw it (prices its answers)."""
+
+
+def serving_gpu(base: str) -> list[str]:
+    """The GPUs the deployed server for ``base`` runs on (its record), else what a new one would get."""
+    if base not in _gpu_of:
+        rec = _deployments().get(base) or {}
+        if rec.get("gpu"):
+            _gpu_of[base] = rec["gpu"]
+    return _gpu_of.get(base) or serve_gpu(base)
 
 
 def _live_url(base: str) -> str | None:
@@ -779,9 +846,38 @@ def app_name(base: str) -> str:
     return f"opentrain-serve-{_slug(base)}"
 
 
-def endpoint(base: str, adapter: str | None = None, rank: int = 32) -> Endpoint:
+def _retire_containers(base: str, say, *, graceful: bool = True) -> int:
+    """Stop the running containers of ``base``'s serving app, so the next request starts the deployment just
+    made. ``graceful``: each finishes the requests it is answering first. Returns how many were asked to stop;
+    0 when there were none or Modal could not be asked (the wait then notices a server that answers without
+    the new model)."""
+    app = f"opentrain-serve-{_slug(base)}"
+    try:
+        p = subprocess.run([sys.executable, "-m", "modal", "container", "list", "--json"], capture_output=True,
+                           text=True, timeout=60, stdin=subprocess.DEVNULL)
+        rows = json.loads(p.stdout or "[]") if p.returncode == 0 else []
+    except (OSError, subprocess.TimeoutExpired, ValueError):
+        rows = []
+    ids = [r.get("Container ID") for r in rows if isinstance(r, dict) and r.get("App Name") == app]
+    stopped = 0
+    for cid in filter(None, ids):
+        cmd = [sys.executable, "-m", "modal", "container", "stop", "-y", cid] + (["--graceful"] if graceful else [])
+        try:
+            q = subprocess.run(cmd, capture_output=True, text=True, timeout=60, stdin=subprocess.DEVNULL)
+        except (OSError, subprocess.TimeoutExpired):
+            continue
+        stopped += q.returncode == 0
+    if stopped:
+        say(f"stopped {stopped} container(s) of the previous {base} server, so the next request starts the new one "
+            "(a cold start, a few minutes)")
+    return stopped
+
+
+def endpoint(base: str, adapter: str | None = None, rank: int = 32, gpu: str | list[str] | None = None) -> Endpoint:
     """The endpoint answering for ``base`` (``adapter=None``) or for one adapter on it, deploying
-    or redeploying its app first when needed."""
+    or redeploying its app first when needed. ``gpu``: the GPU(s) the project wants it served on
+    (``serve_gpu(base, trainfile.serve_gpus)``); a server on other GPUs is redeployed onto them. None: no
+    preference, so a deployed server keeps its GPU and a new one is placed by model size."""
     serving_key()
     with _state():
         d = _deployments()
@@ -801,20 +897,50 @@ def endpoint(base: str, adapter: str | None = None, rank: int = 32) -> Endpoint:
                 "ask the person first, then call serving_start (it bills while a container is up).")
         want = dict(cur.get("adapters") or {})
         if adapter:
-            want[adapter] = rank
-        if not cur.get("url") or want != (cur.get("adapters") or {}):
-            url = deploy(base, want)
+            if int(rank) > RUNTIME_MAX_RANK:
+                raise ModalError(f"adapter {adapter} has rank {rank}; the server loads adapters up to rank "
+                                 f"{RUNTIME_MAX_RANK}. Train at rank {RUNTIME_MAX_RANK} or lower.")
+            want[adapter] = rank  # recorded only: the server loads it by name, no redeploy
+        gpus = serve_gpu(base, gpu) if gpu else (cur.get("gpu") or serve_gpu(base))
+        moving = bool(cur.get("url") and cur.get("gpu") and gpus != cur["gpu"])
+        # A server built from other settings (another vLLM, flags or idle window; or one deployed before adapters
+        # loaded at runtime) is replaced, its old containers stopped.
+        signature = serve_signature(base, gpus)
+        outdated = bool(cur.get("url")) and (not cur.get("runtime_adapters") or cur.get("signature") != signature)
+        if outdated and not moving:
+            from opentrain.kernel.progress import say as _say
+
+            _say(f"the {base} server was built from other settings: it is replaced (a cold start)")
+        if not cur.get("url") or outdated or moving:
+            from opentrain.kernel.progress import say
+
+            if moving:
+                say(f"moving the {base} server from {' or '.join(cur['gpu'])} to {' or '.join(gpus)}: it restarts")
+            redeploy = bool(cur.get("url"))
+            url = deploy(base, want, gpus)
+            if redeploy:
+                # A container of the previous deployment that is still warm keeps answering, and every request
+                # (the readiness check's too) keeps it warm: on 2026-12-10 the base-only server answered
+                # "is v1 there?" for 25 minutes and the deployment with v1 never started.
+                _retire_containers(base, say)
+            _ready_drop(base)
             _live[base] = (time.time(), url)
-            d[base] = {"url": url, "adapters": want, "gpu": serve_gpu(base), "deployed": time.time(),
-                       **({"users": cur["users"]} if cur.get("users") else {})}
+            d[base] = {"url": url, "adapters": want, "gpu": gpus, "deployed": time.time(), "runtime_adapters": True,
+                       "signature": signature, **({"users": cur["users"]} if cur.get("users") else {})}
             _save_deployments(d)
             cur = d[base]
+        elif want != (cur.get("adapters") or {}):
+            d[base] = {**cur, "adapters": want}
+            _save_deployments(d)
+            cur = d[base]
+        _gpu_of[base] = cur.get("gpu") or gpus
+    from opentrain.kernel import settings
     from opentrain.kernel.progress import note_server
     from opentrain.recipes.models import request_extra
 
-    idle = int(os.environ.get("OT_SERVE_SCALEDOWN", "180"))
+    idle = int(settings.get("serve_scaledown_seconds"))
     note_server(f"the {base} server on Modal stays up {idle // 60} min {idle % 60} s after its last request, then "
-                f"scales to zero (up to ${rate(serve_gpu(base)) * 3600:.2f}/h while up; OT_SERVE_SCALEDOWN sets the "
+                f"scales to zero (up to ${rate(_gpu_of[base]) * 3600:.2f}/h while up; the setting serve_scaledown_seconds sets the "
                 "wait). `opentrain gpus` shows it; `opentrain gpus --stop` stops it now")
     return Endpoint(base_url=cur["url"] + "/v1", model=adapter or "base", api_key_env=KEY_ENV,
                     extra=request_extra(base) or None)
@@ -828,13 +954,17 @@ def answering(base: str):
     t0 = time.time()
     peak = [_inflight["n"]]
     try:
-        yield lambda: round((time.time() - t0) * rate(serve_gpu(base)[0]) / max(1, peak[0]), 6)
+        yield lambda: round((time.time() - t0) * rate(serving_gpu(base)[0]) / max(1, peak[0]), 6)
     finally:
         with _lock:
             _inflight["n"] -= 1
 
 
 _ready: dict[tuple[str, str], float] = {}
+STALE_RETIRE_S = 60.0
+"""A server answering without the model asked for this long has its containers stopped (once)."""
+STALE_GIVE_UP_S = 300.0
+"""...and after this long the wait gives up and says why, instead of waiting out a cold start's 25 minutes."""
 _waiters: dict[str, int] = {}  # jobs in this process waiting for each base's server to come up
 
 
@@ -961,7 +1091,7 @@ def _stamped(line: str) -> tuple[float | None, str]:
         return None, line
 
 
-def wait_ready(ep: Endpoint, timeout: float = 1500) -> None:
+def wait_ready(ep: Endpoint, timeout: float | None = None) -> None:
     """Block until a scaled-to-zero endpoint answers ``/models`` (cold start), or raise. Skipped for
     an endpoint seen ready in the last minute (it scales down after minutes of idle, not seconds).
     While it waits, the server's own log streams into the job log; a startup crash ends the wait at once,
@@ -972,6 +1102,10 @@ def wait_ready(ep: Endpoint, timeout: float = 1500) -> None:
 
     if time.time() - _ready.get((ep.base_url, ep.model), 0) < 60:
         return
+    if timeout is None:
+        from opentrain.kernel import settings
+
+        timeout = float(settings.get("serve_wait_seconds"))
     start = time.time()
     t_end = start + timeout
     base = next((b for b, d in _deployments().items() if ep.base_url.startswith(d.get("url") or "\0")), None)
@@ -989,11 +1123,38 @@ def wait_ready(ep: Endpoint, timeout: float = 1500) -> None:
                 _waiters[base] = max(0, _waiters.get(base, 1) - 1)
 
 
+def _load_adapter(ep: Endpoint, urllib_request) -> tuple[str, str]:
+    """Ask the server for one token from adapter ``ep.model``, which makes vLLM load it from the volume.
+    ("ready", ""), ("missing", why): not found (yet) where this container looks, or ("broken", why): found but
+    vLLM refused it (a wrong base model, a rank above the server's limit, modules it cannot serve)."""
+    from opentrain import USER_AGENT
+
+    body = json.dumps({"model": ep.model, "prompt": "ok", "max_tokens": 1}).encode()
+    req = urllib_request.Request(f"{ep.base_url}/completions", data=body, method="POST",
+                                 headers={"Authorization": f"Bearer {serving_key()}", "User-Agent": USER_AGENT,
+                                          "Content-Type": "application/json"})
+    try:
+        with urllib_request.urlopen(req, timeout=120) as r:  # noqa: S310 - our own server
+            r.read()
+        return "ready", ""
+    except Exception as exc:  # noqa: BLE001 - HTTP errors carry vLLM's reason in their body
+        code = getattr(exc, "code", None)
+        try:
+            detail = exc.read().decode()[:300] if hasattr(exc, "read") else str(exc)
+        except Exception:  # noqa: BLE001
+            detail = str(exc)
+        if code == 400:
+            return "broken", detail
+        return "missing", f"{ep.model}: HTTP {code or '-'} {detail[:200]}"
+
+
 def _wait(ep: Endpoint, t_end: float, start: float, say, urllib_request, log: ServerLog | None = None, *,
           base: str | None = None) -> None:
     from opentrain.kernel.progress import cancelled, check
 
     last, said = "", 0.0
+    stale_since: float | None = None  # when the server first answered without ``ep.model``
+    retired = False
     while time.time() < t_end:
         if cancelled():  # stop asking: every request keeps the GPU starting or awake
             say(f"cancelled while waiting for the model ({int(time.time() - start)}s)")
@@ -1020,6 +1181,33 @@ def _wait(ep: Endpoint, t_end: float, start: float, say, urllib_request, log: Se
                     say(f"model ready after {int(time.time() - start)}s")
                     return
                 last = f"{ep.model} not among {names}"
+                if ep.model != "base" and "base" in names:
+                    # The base is up; an adapter loads on its first request. Ask for one token to load it now.
+                    state, why = _load_adapter(ep, urllib_request)
+                    if state == "ready":
+                        _ready[(ep.base_url, ep.model)] = time.time()
+                        say(f"model ready after {int(time.time() - start)}s ({ep.model} loaded on the server)")
+                        return
+                    if state == "broken":
+                        raise ModalError(f"the {ep.model} adapter is on the server's volume but vLLM could not load "
+                                         f"it: {why}") from None
+                    last = why
+                # Up and answering, but the model is not there: the adapter is not on the volume this container
+                # sees yet, or a container of an older deployment is answering. It stays warm as long as it is
+                # asked, so waiting longer never helps.
+                stale_since = stale_since or time.time()
+                if base and not retired and time.time() - stale_since >= STALE_RETIRE_S:
+                    retired = True
+                    _retire_containers(base, say, graceful=False)
+                if time.time() - stale_since >= STALE_GIVE_UP_S:
+                    raise ModalError(
+                        f"{ep.base_url} is up but cannot serve {ep.model} after {int(time.time() - stale_since)}s "
+                        f"({last}){' even after its containers were stopped' if retired else ''}. Either the adapter "
+                        f"is not at /vol/adapters/{ep.model} on the opentrain volume, or a container of an older "
+                        "deployment is answering. `opentrain gpus --stop` stops the server; the next approved job "
+                        "deploys it again.") from None
+        except ModalError:
+            raise
         except Exception as exc:  # noqa: BLE001 - cold starts surface as several error types
             last = str(exc)
             code = getattr(exc, "code", None)

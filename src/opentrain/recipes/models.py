@@ -80,7 +80,7 @@ CATALOG: tuple[Model, ...] = (
                 "yourself needs a vLLM nightly, so OpenTrain trains and serves it on Tinker.",
           source="https://thinkingmachines.ai/model-card/inkling-2-mini/", tinker_id="thinkingmachines/Inkling-2-Mini"),
     Model("Qwen/Qwen3.5-4B", "Qwen3.5 4B", "small", 4, 4, "qwen3_coder", "qwen3",
-          trainers=("modal", "runpod", "tinker"), context=32768,
+          trainers=("modal", "runpod", "tinker"), context=65536,  # native 262144; 64K fits agent evals' long turns
           notes="Cheapest self-hosted student; trains on one L40S.",
           source="https://recipes.vllm.ai/Qwen/Qwen3.5-4B.md", tinker_id="Qwen/Qwen3.5-4B"),
     Model("Qwen/Qwen3.5-9B", "Qwen3.5 9B", "small", 9, 9, "qwen3_coder", "qwen3",
@@ -203,22 +203,38 @@ def refusal(model_id: str, trainer: str) -> str | None:
 
 
 LORA_RANKS = (8, 16, 32, 64, 128, 256, 512)
+RUNTIME_MAX_LORAS = 4
+"""Adapters a runtime-loading server holds in one batch (Before and After of a run, with room to spare)."""
+RUNTIME_MAX_RANK = 64
+"""The largest adapter rank a runtime-loading server takes; OpenTrain trains rank 32 by default."""
+
+
+def runtime_adapter_env(adapters_dir: str) -> dict[str, str]:
+    """The vLLM settings that load an adapter by name from ``adapters_dir/<name>`` on its first request
+    (vLLM's ``lora_filesystem_resolver``; it checks the adapter's base model against the one served)."""
+    return {"VLLM_ALLOW_RUNTIME_LORA_UPDATING": "True", "VLLM_LORA_RESOLVER_CACHE_DIR": adapters_dir}
 
 
 def serve_command(model_id: str, *, adapters: dict[str, tuple[str, int]] | None = None, host: str = "0.0.0.0",
                   port: int = 8000, max_len: int | None = None, eager: bool = False,
-                  served_name: str = "base") -> list[str]:
+                  served_name: str = "base", runtime_adapters: bool = False) -> list[str]:
     """The ``vllm serve`` command every self-hosted server runs (Modal, RunPod, this machine), so a model is
     served the same way wherever it runs: its tool-call and reasoning parsers with thinking off by default
     (``vllm_tool_args``), its context, vLLM's generation defaults rather than the model's, and each adapter
     ``{name: (path, rank)}`` under its name, ``--max-lora-rank`` rounded up to a size vLLM accepts. The API
-    key is not part of it: each place adds ``--api-key`` from its own secret."""
+    key is not part of it: each place adds ``--api-key`` from its own secret.
+
+    ``runtime_adapters``: no adapter is named at start; the server loads any adapter by name on its first request
+    (vLLM's filesystem resolver, ``RUNTIME_ADAPTER_ENV``), so a newly trained model never needs a new server."""
     cmd = ["vllm", "serve", model_id, "--served-model-name", served_name, "--host", host, "--port", str(port),
-           "--max-model-len", str(max_len or serve_context(model_id)), "--generation-config", "vllm"]
+           "--max-model-len", str(max_len or serve_context(model_id)), "--generation-config", "vllm",
+           "--enable-prefix-caching"]  # asked by name: vLLM leaves it off for some hybrid models (Qwen3.5)
     if eager:  # skips CUDA graphs: starts faster, generates slower
         cmd.append("--enforce-eager")
     cmd += vllm_tool_args(model_id)
-    if adapters:
+    if runtime_adapters:
+        cmd += ["--enable-lora", "--max-loras", str(RUNTIME_MAX_LORAS), "--max-lora-rank", str(RUNTIME_MAX_RANK)]
+    elif adapters:
         top = max(int(rank) for _, rank in adapters.values())
         rank = next((r for r in LORA_RANKS if r >= top), LORA_RANKS[-1])
         cmd += ["--enable-lora", "--max-loras", str(min(8, len(adapters))), "--max-lora-rank", str(rank),

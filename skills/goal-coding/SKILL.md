@@ -42,8 +42,8 @@ it exactly that, never a measured score.
 ## SFT does not depend on task mining
 
 For SFT on the person's recorded sessions, examples come directly from `traces import` and
-`run build`. SFT needs no model attempts, mined tasks, generated bugs or container proving: start it
-without them.
+`run build`. No model-generated task attempts or mined tasks are required to train. Do not make
+all task mining, bug generation or container proving prerequisites for standalone SFT.
 
 If before/after task evaluation is requested, freeze its sealed split and exclude its source sessions
 before building the training data. After that boundary is fixed, train while remaining environment

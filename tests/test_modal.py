@@ -16,7 +16,7 @@ def test_sizes_pick_gpus():
     assert mb.train_gpu("Qwen/Qwen3-4B-Instruct-2507")[0] == "L40S"
     assert mb.train_gpu("Qwen/Qwen3-14B")[0] == "H100"
     assert mb.device_gpu("NVIDIA A100-SXM4-80GB") == "A100-80GB" and mb.device_gpu("NVIDIA L40S") == "L40S"
-    assert mb.serve_gpu("Qwen/Qwen2.5-1.5B-Instruct")[0] == "L4"
+    assert mb.serve_gpu("Qwen/Qwen2.5-1.5B-Instruct")[0] == "L40S"
     with pytest.raises(mb.ModalError):
         mb.train_gpu("meta-llama/Llama-3.3-70B-Instruct")
 
@@ -43,18 +43,20 @@ def test_estimate_is_cents_for_a_small_job(tmp_path, monkeypatch):
     assert 0.05 < est < 0.5
 
 
-def test_endpoint_deploys_once_and_again_for_a_new_adapter(tmp_path, monkeypatch):
+def test_endpoint_deploys_once_and_a_new_adapter_needs_no_redeploy(tmp_path, monkeypatch):
     monkeypatch.setenv("OPENTRAIN_MODAL_STATE", str(tmp_path / "modal.json"))
     monkeypatch.setenv("OPENTRAIN_AUTH_FILE", str(tmp_path / "auth.json"))
     monkeypatch.delenv(mb.KEY_ENV, raising=False)
     calls = []
-    monkeypatch.setattr(mb, "deploy", lambda base, adapters: calls.append(dict(adapters)) or "https://x--y.modal.run")
+    monkeypatch.setattr(mb, "deploy", lambda base, adapters, gpu=None: calls.append(dict(adapters)) or "https://x--y.modal.run")
     base = mb.endpoint("Qwen/Qwen2.5-0.5B-Instruct")
     assert base.model == "base" and base.base_url == "https://x--y.modal.run/v1" and base.api_key_env == mb.KEY_ENV
     mb.endpoint("Qwen/Qwen2.5-0.5B-Instruct")
     assert calls == [{}]  # already deployed
     v = mb.endpoint("Qwen/Qwen2.5-0.5B-Instruct", "modal-job-1", 16)
-    assert v.model == "modal-job-1" and calls == [{}, {"modal-job-1": 16}]
+    assert v.model == "modal-job-1" and calls == [{}]  # the server loads it by name on its first request
+    rec = json.loads((tmp_path / "modal.json").read_text())["Qwen/Qwen2.5-0.5B-Instruct"]
+    assert rec["adapters"] == {"modal-job-1": 16} and rec["runtime_adapters"] is True
     key = json.loads((tmp_path / "auth.json").read_text())[mb.KEY_ID]["key"]
     assert key.startswith("ot-")  # generated once, kept in the auth store
 

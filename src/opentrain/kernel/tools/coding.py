@@ -227,7 +227,7 @@ def themes_set(ctx, themes: list[dict[str, Any]]) -> Any:
                     "chosen": old.get(name, {}).get("chosen", bool(t.get("chosen", False)))})
     path.write_text(json.dumps(out, indent=1))
     return {"themes": out, "note": "They show on the data card as evidence. Train against a trainable theme seen in "
-                                   "5+ sessions (themes_choose) and say so in a line, without asking (skill data/diagnose)."}
+                                   "5+ sessions (themes_choose) and say so in a line; ask nothing (data/diagnose)."}
 
 
 def themes(ctx) -> Any:
@@ -253,7 +253,7 @@ def themes_choose(ctx, names: list[str]) -> Any:
 def tasks_from_history(ctx, repos: list[str] | None = None, limit: int = 200, author: str | None = None,
                        since: str | None = None, rewrite: bool = False, verifier: str = "tests",
                        checks: list[str] | None = None, max_lines: int | None = None,
-                       retry: bool = False) -> ToolResult:
+                       retry: bool = False, seal: bool = True) -> ToolResult:
     from opentrain.data.history import MAX_LINES, main_repos
 
     srv = _server(ctx)
@@ -280,7 +280,10 @@ def tasks_from_history(ctx, repos: list[str] | None = None, limit: int = 200, au
         r = mine_history(state, list(repos), author=author, since=since, limit=max(1, min(int(limit), 1000)),
                          rewrite_with="claude-code/sonnet" if rewrite else None, verifier=verifier,
                          checks=checks, max_lines=int(max_lines or MAX_LINES), retry=retry, say=job.log)
-        split = split_store(state, tf.heldout_fraction)
+        # seal=False: every task stays in training until `tasks pick` chooses the eval (Hack Hour)
+        split = split_store(state, tf.heldout_fraction) if seal else {"skipped": "seal=false; use tasks pick"}
+        from opentrain.data.tier import mix
+
         run.add("data", source="history", repos=list(repos), accepted=r["accepted"], rejected=r["rejected"],
                 reasons=r["reasons"], split=split)
         by_verifier = dict(Counter(x.get("verifier", "tests") for x in r["rows"] if x.get("outcome") == "accepted"))
@@ -288,7 +291,7 @@ def tasks_from_history(ctx, repos: list[str] | None = None, limit: int = 200, au
                 "repos": [Path(x).name for x in repos], "split": split, "runners_learned": learned,
                 "rejections": report(r["rows"]), "rejections_log": str(state / REJECTIONS),
                 "train": len(Store(state).ids()), "heldout": len(HeldoutStore(state).ids()),
-                "personal_eval": personal_report(state)}
+                "tiers": mix(state), "personal_eval": personal_report(state)}
 
     def summary(r: Any) -> str:
         top = ", ".join(f"{v} {k}" for k, v in list(r["reasons"].items())[:3])
@@ -989,7 +992,7 @@ def tools() -> list[Tool]:
              "where": {"type": "string", "description": "an extra dataset-viewer row filter, e.g. "
                        "\"programming_language\"='python'"},
              "include_unresolved": {"type": "boolean"}, "kaggle": {"type": "string"},
-             "file": {"type": "string", "description": "Kaggle: which file (`data peek` with kaggle= lists them)"}}),
+             "file": {"type": "string", "description": "Kaggle: which file (dataset_peek kaggle= lists them)"}}),
           coding_data_import,
           permission=lambda a: [("download", a.get("dataset") or f"kaggle:{a['kaggle']}")]
           if a.get("dataset") or a.get("kaggle") else []),
@@ -1016,7 +1019,9 @@ def tools() -> list[Tool]:
           S({"repos": strs, "limit": {"type": "integer"}, "author": {"type": "string"},
              "since": {"type": "string"}, "rewrite": {"type": "boolean"}, "max_lines": {"type": "integer"},
              "verifier": {"type": "string", "enum": ["tests", "auto", "judge"]}, "checks": strs,
-             "retry": {"type": "boolean"}}),
+             "retry": {"type": "boolean"},
+             "seal": {"type": "boolean", "description": "refresh the sealed split by date after mining (default "
+                      "true); false keeps every task in training until `tasks pick` chooses the eval"}}),
           tasks_from_history,
           permission=lambda a: [("upload", "claude-code/sonnet: commit diffs")] if a.get("rewrite") else []),
         T("repo_env", "How one repo runs its tests here, and why its commits were rejected for the environment: "

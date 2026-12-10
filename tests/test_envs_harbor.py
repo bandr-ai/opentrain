@@ -84,7 +84,9 @@ def test_materialize_adds_the_snapshot_and_makes_the_task_self_contained(tmp_pat
     with tarfile.open(out / "environment" / "repo.tar") as tar:
         assert "m.py" in tar.getnames()
     assert "ADD repo.tar" in (out / "environment" / "Dockerfile").read_text()
-    assert "if ( pytest -q ); then" in (out / "tests" / "test.sh").read_text()
+    test_sh = (out / "tests" / "test.sh").read_text()
+    assert "if ( _ot_cap 870 bash -c 'pytest -q' ); then" in test_sh  # capped under the 900 s verifier
+    assert "timeout -k 10" in test_sh
     assert not (out / "controls.json").exists()
 
 
@@ -304,3 +306,40 @@ def test_an_endpoint_refusal_is_never_a_model_failure(tmp_path):
     assert "maximum context length" in by["refused"].error
     assert by["solved"].passed and by["solved"].error is None
     assert by["failed"].graded and not by["failed"].passed and by["failed"].error is None
+
+
+def test_a_task_script_that_caps_its_own_tests_is_not_capped_again():
+    """Tasks written since Dec 10 run ``limit bash -c '<cmd>'`` themselves. Wrapping the command again put a
+    shell function inside that quoted string, so the reference answer itself scored 0 on every task."""
+    cmd = ".venv/bin/python -m pytest -q tests/test_a.py"
+    text = ("#!/usr/bin/env bash\nset -u\n"
+            "limit() { if command -v timeout >/dev/null 2>&1; then timeout -k 10 840 \"$@\"; else \"$@\"; fi; }\n"
+            f"if limit bash -c '{cmd}'; then echo 1 > r; else echo 0 > r; fi\n")
+    out = harbor._container_test_sh(text, {"test_command": cmd, "repo": "/Users/me/repo"})
+    assert "_ot_cap" not in out
+    assert f"limit bash -c '{cmd}'" in out
+
+
+def test_the_reaper_and_job_timeout_follow_a_raised_agent_cap(tmp_path, monkeypatch):
+    """eval_agent_seconds=2400 raises the agent cap in the run's copy; no box is removed before agent + tests."""
+    monkeypatch.setenv("OPENTRAIN_EVAL_AGENT_SECONDS", "2400")
+    monkeypatch.setattr(harbor.shutil, "which", lambda name: "/usr/bin/" + name)
+
+    def copy(f, root):
+        d = root / Path(f).name
+        d.mkdir(parents=True)
+        (d / "task.toml").write_text("[agent]\ntimeout_sec = 900.0\n\n[verifier]\ntimeout_sec = 600.0\n")
+        harbor._set_agent_seconds(d)
+        return d
+
+    monkeypatch.setattr(harbor, "materialize", copy)
+    seen = {}
+
+    def fake(cmd, work, limit, **kw):
+        seen.update(limit=limit, per_trial=kw["per_trial"])
+        return 0, ""
+
+    monkeypatch.setattr(harbor, "_execute", fake)
+    harbor.run([tmp_path / "t1"], env="docker", work=tmp_path / "w", concurrent=1)
+    assert seen["per_trial"] == 2400 + 600 + harbor.OVERDUE_GRACE
+    assert seen["limit"] == harbor.job_timeout(1, 1, 2400 + 600)

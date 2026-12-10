@@ -61,6 +61,14 @@ def _opentrain_home(tmp_path_factory, monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def _no_modal_containers(monkeypatch):
+    """No test stops real Modal containers: a redeploy's retirement of the old ones is recorded, not run."""
+    from opentrain.recipes.backends import modal_backend
+
+    monkeypatch.setattr(modal_backend, "_retire_containers", lambda base, say, graceful=True: 0)
+
+
+@pytest.fixture(autouse=True)
 def _offline_model_hub(monkeypatch):
     """Tests never ask the Hugging Face Hub about a model: it is unreachable unless a test fakes it."""
     from opentrain.recipes import models

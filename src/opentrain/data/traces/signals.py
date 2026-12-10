@@ -18,7 +18,7 @@ from collections import Counter
 from dataclasses import asdict, dataclass
 from typing import Any
 
-from opentrain.data.traces import EDIT_KINDS, Trace
+from opentrain.data.traces import EDIT_KINDS, Step, Trace
 
 CORRECTION = re.compile(
     r"^\s*(no\b|nope\b|wrong\b|stop\b|wait\b|undo\b|revert\b)"
@@ -29,6 +29,15 @@ CORRECTION = re.compile(
     re.IGNORECASE,
 )
 INTERRUPTED = re.compile(r"^\[Request interrupted", re.IGNORECASE)
+
+
+def _said(s: Step) -> str:
+    """What the person said at this step: their prompt, or the interrupt marker, which the Claude Code reader
+    keeps as a system step ("[Request interrupted by user]") so it never reads as a prompt. "" otherwise."""
+    text = s.text.strip()
+    if s.source == "user" or (s.source == "system" and not s.sidechain and INTERRUPTED.search(text)):
+        return text
+    return ""
 _TEST = re.compile(r"(?<![\w-])(pytest|py\.test|unittest|tox|(npm|pnpm|yarn|bun)( run)? test|vitest|jest|go test|"
                    r"cargo test|make (test|check)|rspec|phpunit|mvn test|gradlew? test|dotnet test|tsc\b|ruff|eslint|"
                    r"mypy|pyright)")
@@ -82,8 +91,7 @@ def moments(trace: Trace) -> list[Moment]:
         errors = 0
 
     for s in trace.steps:
-        if s.source == "user" and s.text.strip():
-            text = s.text.strip()
+        if text := _said(s):
             if req >= 0:
                 flush()
                 base = dict(trace=trace.trace_id, agent=trace.agent, request=req, prompt=_clip(prompt),
@@ -131,9 +139,12 @@ def outcomes(trace: Trace) -> list[dict[str, Any]]:
     reqs: list[dict[str, Any]] = []
     cur: dict[str, Any] | None = None
     last_edit_seen = False
+    subs: dict[str, list[Step]] = {}  # a subagent's work counts for the request that started it, as it is trained
     for s in trace.steps:
-        if s.source == "user" and s.text.strip():
-            text = s.text.strip()
+        if s.source == "agent" and s.sidechain and s.agent_id:
+            subs.setdefault(s.agent_id, []).append(s)
+    for s in trace.steps:
+        if text := _said(s):
             if cur is not None:
                 cur["interrupted"] = cur["interrupted"] or bool(INTERRUPTED.search(text))
                 cur["pushback"] = bool(CORRECTION.search(text[:300])) and not INTERRUPTED.search(text)
@@ -146,7 +157,10 @@ def outcomes(trace: Trace) -> list[dict[str, Any]]:
             continue
         if cur is None or s.source != "agent" or s.sidechain:
             continue
-        for t in s.tools:
+        calls = [t for t in s.tools if t.kind == "task" and t.args.get("agent_id") in subs]
+        tools = [t for t in s.tools if t not in calls]  # the order traces_sft.inline_subagents trains them in
+        tools += [x for t in calls for st in subs[str(t.args["agent_id"])] for x in st.tools]
+        for t in tools:
             cmd = t.args.get("command")
             cmd = " ".join(map(str, cmd)) if isinstance(cmd, list) else (cmd or "")
             if changes_files(t):

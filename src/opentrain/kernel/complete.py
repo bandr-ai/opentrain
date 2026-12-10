@@ -80,7 +80,7 @@ def complete(target: str, messages: list[dict[str, str]], *, state: Path | None 
             inner = VERSION.match(v.checkpoint)
             if v.checkpoint == "base" or (inner and inner.group(1) == v.version):
                 raise CompletionError(f"{v.version} wraps {v.checkpoint!r}, which does not answer chat requests; "
-                                      "score it with `eval version`")
+                                      "score it with eval_request")
             return complete(v.checkpoint, messages, state=state, max_tokens=max_tokens, timeout=timeout,
                             thinking=thinking, ready_timeout=ready_timeout, probe=probe)
         return _version(state, m.group(1), messages, max_tokens, timeout, t0, thinking, probe)
@@ -96,7 +96,7 @@ def complete(target: str, messages: list[dict[str, str]], *, state: Path | None 
         return _openai(ep, target, messages, max_tokens, timeout, t0, thinking=thinking)
     if provider in HOSTS:
         return _hosted(provider, target.split("/", 1)[1], messages, max_tokens, timeout, t0, thinking, ready_timeout,
-                       probe)
+                       probe, state=state)
     return _provider(target, messages, max_tokens, t0)
 
 
@@ -239,7 +239,7 @@ def with_prompt(prompt: str | None, messages: list[dict[str, str]]) -> list[dict
 def _version(state: Path, version: str, messages, max_tokens, timeout, t0, thinking: bool | None = None,
              probe: bool = True) -> Completion:
     from opentrain.evals.registry import Registry, RegistryError
-    from opentrain.serve.serving import ServingError, endpoint_for
+    from opentrain.serve.serving import ServingError, endpoint_for, project_gpu
 
     try:
         v = Registry(state).get(version)
@@ -248,7 +248,7 @@ def _version(state: Path, version: str, messages, max_tokens, timeout, t0, think
     if v.checkpoint.startswith("fireworks-sampler://"):
         return _fireworks(v, messages, max_tokens, timeout, t0)
     try:
-        ep = endpoint_for(v)
+        ep = endpoint_for(v, project_gpu(state, v.base_model))
     except ServingError as exc:
         raise CompletionError(str(exc)) from None
     host = next((h for h in HOSTS if v.backend == h or v.checkpoint.startswith(f"{h}://")), None)
@@ -285,10 +285,13 @@ def _host(name: str):
 
 
 def _hosted(host: str, base: str, messages, max_tokens, timeout, t0, thinking: bool | None = None,
-            ready_timeout: float | None = None, probe: bool = True) -> Completion:
-    """``modal/<id>`` or ``runpod/<id>``: an open model served on your own GPU account (started on first use)."""
+            ready_timeout: float | None = None, probe: bool = True, state: Path | None = None) -> Completion:
+    """``modal/<id>`` or ``runpod/<id>``: an open model served on your own GPU account (started on first use),
+    on the GPU the project's Trainfile names (``serve gpu``), else wherever its server already runs."""
+    from opentrain.serve.serving import project_gpu
+
     try:
-        ep = _host(host).endpoint(base)
+        ep = _host(host).endpoint(base, gpu=project_gpu(state, base))
     except RuntimeError as exc:
         raise CompletionError(str(exc)) from None
     return _openai(ep, f"{host}/{base}", messages, max_tokens, timeout, t0, host=(host, base), thinking=thinking,
@@ -307,7 +310,7 @@ def _openai(ep, label: str, messages, max_tokens, timeout, t0, host: tuple[str, 
     if ep.api_key_env:
         key = os.environ.get(ep.api_key_env)
         if not key:
-            raise CompletionError(f"{label} is served by an endpoint that needs {ep.api_key_env}; connect it in Settings or set {ep.api_key_env}")
+            raise CompletionError(f"{label} is served by an endpoint that needs {ep.api_key_env}; /connect it")
         headers["Authorization"] = f"Bearer {key}"
     body = {"model": ep.model, "messages": messages, "max_tokens": max_tokens, "temperature": 0}
     mod = _host(host[0]) if host else None

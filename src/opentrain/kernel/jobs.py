@@ -479,9 +479,9 @@ class Jobs:
                 Registry(self.project.state).update(v, dataset=j["dataset"],
                                                     **({"recipe_hash": j["recipe_hash"]} if j.get("recipe_hash") else {}))
                 note = (f"Checkpoint registered as {v} (not live), trained on dataset {j['dataset']}. Next: "
-                        f"`eval dataset` on {j['dataset']} with model {v}, then `ship promote` {v}.")
+                        f"dataset_eval {j['dataset']} with model {v}, then dataset_promote {v}.")
             else:
-                note = f"Checkpoint registered as {v} (not live). Next: `eval version` {v}, then `ship propose` {v}."
+                note = f"Checkpoint registered as {v} (not live). Next: eval_request {v}, then version_propose {v}."
             self._notify(job_id, note if v else None)
             return True
         return False
@@ -567,7 +567,7 @@ class Jobs:
                          "model was measured.")
         elif measured:
             lines.append(f"Measured outcome: {measured['passed']}/{measured['graded']} graded attempts passed; "
-                         f"{measured['ungraded']} ungraded. Only graded attempts say how the model did, not the job's state.")
+                         f"{measured['ungraded']} ungraded. Execution status is not a model pass verdict.")
         if summary:
             lines.append(summary)
         if j["state"] == "succeeded" and (where := weights_line(self.project.state, j.get("result"), j.get("version"))):

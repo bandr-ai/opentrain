@@ -128,8 +128,8 @@ class Questions:
             raise KeyError(f"no pending question {qid}")
         if rejected:
             self.project.store.update("question", qid, {"status": "rejected"})
-            self.waiting[qid].set_exception(ToolError("the person dismissed the question without answering; make "
-                                                      "the call yourself and say what you chose"))
+            self.waiting[qid].set_exception(ToolError("the user dismissed the question; decide sensibly or ask "
+                                                      "in your reply"))
         else:
             answers = [list(map(str, a)) for a in (answers or [])]
             self.project.store.update("question", qid, {"status": "answered", "answers": answers,

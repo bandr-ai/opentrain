@@ -145,13 +145,47 @@ def _window_tokens(tok, msgs: list[dict[str, Any]], kw: dict[str, Any], max_toke
             turns.append((before, through))
     if not turns:  # every assistant turn masked: nothing to learn from this window
         return []
-    out = [encode(full, [(len(b), len(t)) for b, t in turns])] if stable else \
-        [encode(t, [(len(b), len(t))]) for b, t in turns]
+    spans = None if stable else chatml_spans(full, msgs, trained)
+    if stable:
+        out = [encode(full, [(len(b), len(t)) for b, t in turns])]
+    elif spans is not None:  # one render, each turn found in it: no per-turn copies of the conversation
+        out = [encode(full, spans)]
+    else:
+        out = [encode(t, [(len(b), len(t))]) for b, t in turns]
     out = [ex for ex in out if any(x != -100 for x in ex["labels"][1:])]  # truncation can cut every answer
     if not out:
         raise ValueError(f"every assistant turn of this example starts after max_tokens ({max_tokens}); "
                          "raise max_tokens or shorten the conversation")
     return out
+
+
+def chatml_spans(full: str, msgs: list[dict[str, Any]], trained: list[bool] | None = None) -> list[tuple[int, int]] | None:
+    """The trained assistant turns' character spans in one ChatML render of the whole conversation, or None.
+
+    Qwen3.5's template renders the last assistant turn with an empty ``<think></think>`` block and earlier
+    turns without one, so no turn's own render is a prefix of the full one and ``trace_tokens`` fell back to
+    one example per turn, each repeating the conversation before it: on 255 coding sessions that was 19.6M
+    tokens to train 1.6M (5.96M rendered once). Here each ``<|im_start|>assistant`` block of the full render
+    is matched, in order, to its assistant message; the loss covers the block's text through ``<|im_end|>``,
+    so every turn is still trained once. ``trained``: which messages carry loss (default: not marked
+    ``train: false``). None (fall back) when the blocks and messages do not line up."""
+    head, end = "<|im_start|>assistant\n", "<|im_end|>"
+    if trained is None:
+        trained = [m.get("train", True) is not False for m in msgs]
+    assistants = [i for i, m in enumerate(msgs) if m.get("role") == "assistant"]
+    if full.count(head) != len(assistants):
+        return None
+    spans, pos = [], 0
+    for i in assistants:
+        a = full.find(head, pos)
+        b = full.find(end, a + len(head))
+        if a < 0 or b < 0:
+            return None
+        if trained[i]:
+            spans.append((a + len(head), b + len(end)))
+        pos = b + len(end)
+    return spans
+
 
 
 def windowed(tok, rows: list[dict[str, Any]], max_tokens: int, log: Callable[[str], None]) -> list[dict[str, Any]]:

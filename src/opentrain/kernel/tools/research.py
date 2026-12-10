@@ -250,7 +250,7 @@ def tools() -> list[Tool]:
         T("paper_read", "Read one paper cheaply: without `sections`, its title, abstract, code links and outline "
           "(section names and sizes); then call again with `sections` (words from the outline: \"method\", "
           "\"ablation\", \"limitations\", \"4.2\") for only those. arXiv ids or URLs, Hugging Face paper URLs; "
-          "OpenReview forums when OpenReview allows it. Ask only for the sections you need.",
+          "OpenReview forums when OpenReview allows it. Never read a whole paper.",
           S({"paper": {"type": "string"}, "sections": strs}, ["paper"]), paper_read),
         T("page_read", "Read the start of one web page as text: a model card, a dataset card, a repository's "
           "README (training settings are often there). For the research subagent.",

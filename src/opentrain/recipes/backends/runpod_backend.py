@@ -152,7 +152,7 @@ def browser_login(*, open_browser: bool = True, timeout: float = 600, say=print)
 def _api(method: str, path: str, body: dict | None = None, *, timeout: float = 60) -> tuple[int, Any]:
     key = api_key()
     if not key:
-        raise RunPodError(f"no RunPod key: connect RunPod in Settings, or set {KEY_ENV}")
+        raise RunPodError(f"no RunPod key: /connect runpod or set {KEY_ENV}")
     req = urllib.request.Request(API + path, method=method, data=json.dumps(body).encode() if body else None,
                                  headers={"Authorization": f"Bearer {key}", "Content-Type": "application/json"})
     try:
@@ -174,6 +174,17 @@ def serving_key() -> str:
                                                                      lambda: "ot-" + secrets.token_urlsafe(24))
     os.environ[SERVE_KEY_ENV] = key
     return key
+
+
+def _job_gpus(spec: TrainSpec) -> list[str]:
+    """The GPUs a training pod may land on: the person's choice (``train gpu`` or job_start's gpu, one name or a
+    list), else one sized for OpenTrain's loop. Launch and estimate use the same list."""
+    from opentrain.recipes.backends.modal_backend import loop_gpu
+
+    g = spec.extra.get("gpu")
+    if g:
+        return list(g) if isinstance(g, (list, tuple)) else [g]
+    return loop_gpu(spec.base_model, spec.method, spec.extra.get("teacher"))
 
 
 def create_pod(name: str, gpus: list[str], *, log=print, clouds=("COMMUNITY", "SECURE")) -> dict[str, Any]:
@@ -206,7 +217,7 @@ def create_pod(name: str, gpus: list[str], *, log=print, clouds=("COMMUNITY", "S
                 if code == 402:
                     raise RunPodError("RunPod says the account balance is too low to start a pod")
                 if code == 401:
-                    raise RunPodError("RunPod refused the key (401): check the RunPod key in Settings")
+                    raise RunPodError("RunPod refused the key (401): check /connect runpod")
                 refusals.append(f"{gid}/{cloud.lower()}: {code} {str((out or {}).get('error') or out)[:120]}")
     raise RunPodError("no RunPod GPU available: " + "; ".join(refusals))
 
@@ -286,29 +297,26 @@ class RunPodBackend:
 
     def available(self) -> tuple[bool, str]:
         if not api_key():
-            return False, f"connect RunPod in Settings (or set {KEY_ENV})"
+            return False, f"connect a key: /connect runpod (or set {KEY_ENV})"
         return True, "ready: GPU pods on your RunPod account (sft, rejection, opd, rl)"
 
     def estimate(self, spec: TrainSpec) -> float:
         check("runpod", spec)
-        from opentrain.recipes.backends.modal_backend import _rows, gpu_seconds, loop_gpu
+        from opentrain.recipes.backends.modal_backend import _rows, gpu_seconds
 
-        gpus = loop_gpu(spec.base_model, spec.method, spec.extra.get("teacher"))
+        gpus = _job_gpus(spec)
         seconds = gpu_seconds(spec, _rows(spec.data)) + 300  # the 10 GB image pull, on top of Modal's startup
         # the pod lands on whichever GPU has capacity: price the dearest, so the budget's hold covers it
         return round(seconds / 3600 * max(HOURLY.get(g, 2.0) for g in gpus) * 1.3, 4)
 
     def launch(self, spec: TrainSpec) -> str:
         check("runpod", spec)
-        from opentrain.recipes.backends.modal_backend import loop_gpu
-
         ok, why = self.available()
         if not ok:
             raise RuntimeError(f"runpod backend unavailable: {why}")
         if not Path(spec.data).is_file():
             raise FileNotFoundError(f"training data {spec.data} does not exist")
-        gpus = [spec.extra["gpu"]] if spec.extra.get("gpu") else loop_gpu(spec.base_model, spec.method,
-                                                                          spec.extra.get("teacher"))
+        gpus = _job_gpus(spec)
         job = self.store.new(self.name, spec, detail=f"creating a RunPod pod ({gpus[0]})", gpu=gpus)
         self.store.spawn("opentrain.recipes.backends.runpod_backend", job["job_id"],
                          env={KEY_ENV: api_key() or "", SERVE_KEY_ENV: serving_key()})
@@ -478,11 +486,13 @@ def _extra(base: str) -> dict | None:
     return request_extra(base) or None
 
 
-def endpoint(base: str, adapter: str | None = None, rank: int = 32) -> Endpoint:
-    """The pod serving ``base`` (and ``adapter``), creating it or adding the adapter when needed."""
+def endpoint(base: str, adapter: str | None = None, rank: int = 32, gpu: str | list[str] | None = None) -> Endpoint:
+    """The pod serving ``base`` (and ``adapter``), creating it or adding the adapter when needed. ``gpu``: the
+    GPU(s) the project wants it served on (Modal's names, ``modal_backend.serve_gpu``); a pod on another GPU
+    is replaced. None: no preference (a running pod stays; a new one is placed by model size)."""
     from opentrain.kernel.progress import note_server
 
-    ep = _endpoint(base, adapter, rank)
+    ep = _endpoint(base, adapter, rank, gpu)
     idle = int(os.environ.get("OPENTRAIN_RUNPOD_IDLE", "900"))
     note_server(f"the RunPod pod serving {base} stays up until {idle // 60} idle minutes pass, then deletes itself "
                 f"(${hourly(base):.2f}/h while up; OPENTRAIN_RUNPOD_IDLE sets the wait). `opentrain gpus --stop` "
@@ -490,13 +500,20 @@ def endpoint(base: str, adapter: str | None = None, rank: int = 32) -> Endpoint:
     return ep
 
 
-def _endpoint(base: str, adapter: str | None, rank: int) -> Endpoint:
+def _endpoint(base: str, adapter: str | None, rank: int, gpu: str | list[str] | None = None) -> Endpoint:
     from opentrain.recipes.backends.modal_backend import serve_gpu
 
+    gpus = serve_gpu(base, gpu)
     serving_key()
     with _lock:
         cur = _pods().get(base)
         health = _alive(cur) if cur else None
+        if health and gpu and cur.get("gpu") and cur["gpu"] not in gpus:
+            from opentrain.kernel.progress import say
+
+            say(f"moving the {base} server from {cur['gpu']} to {' or '.join(gpus)}: it restarts on a new pod")
+            delete_pod(cur["id"], log=say)
+            health = None
         want = dict((cur or {}).get("adapters") or {}) if health else {}
         if adapter:
             want[adapter] = rank
@@ -507,7 +524,7 @@ def _endpoint(base: str, adapter: str | None, rank: int) -> Endpoint:
             from opentrain.kernel.progress import cancelled, say
             from opentrain.serve.gpus import remember
 
-            cur = create_pod(f"opentrain-serve-{base.split('/')[-1]}", serve_gpu(base), log=say)
+            cur = create_pod(f"opentrain-serve-{base.split('/')[-1]}", gpus, log=say)
             remember("runpod", "serving", cur["id"], name=f"opentrain-serve-{base.split('/')[-1]}", base=base,
                      usd_per_hour=cur["hourly"])
             try:

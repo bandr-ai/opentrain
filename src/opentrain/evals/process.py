@@ -21,6 +21,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--run")
     ap.add_argument("--trainer", help="the chat's trainer (default: the Trainfile's)")
     ap.add_argument("--base-model", help="the chat's base model (default: the Trainfile's)")
+    ap.add_argument("--serve-gpu", help="the chat's serving GPU; 'auto': by model size (default: the Trainfile's)")
     a = ap.parse_args(argv)
     from opentrain.kernel.experiments import Observer
     from opentrain.kernel.progress import observing, reporting
@@ -31,11 +32,22 @@ def main(argv: list[str] | None = None) -> int:
     observer = Observer(lambda exp: print("OPENTRAIN_PROGRESS " + json.dumps(exp), file=sys.stderr, flush=True))
     try:
         with (reporting(None), observing(observer)):  # the job log, line by line
-            srv = Server(state, "evaluator", a.run, _trainfile(state, a.trainer, a.base_model))
+            srv = Server(state, "evaluator", a.run, _trainfile(state, a.trainer, a.base_model, a.serve_gpu))
             out = srv.t_eval_request(a.version)
     except ToolError as exc:
         observer({"event": "settled"})
         print(json.dumps({"error": str(exc)}))
+        return 2
+    except Exception as exc:  # noqa: BLE001 - only the serving errors below may say what they are
+        from opentrain.recipes.backends.modal_backend import ModalError
+        from opentrain.serve.serving import ServingError
+
+        if not isinstance(exc, (ModalError, ServingError)):
+            raise  # anything else may carry task content: it stays inside, as "evaluator diagnostic" lines
+        # OpenTrain's own message about its model server (it cannot start, or answers with the wrong models):
+        # no task text is in it, and without it a failed eval says nothing (2026-12-10, After, 25 minutes).
+        observer({"event": "settled"})
+        print(json.dumps({"error": f"the model server: {exc}"}))
         return 2
     keep = {k: out[k] for k in out if k != "per_task"}
     keep["per_task"] = [{"task_id": t["task_id"], "passed": t["passed"], "graded": t.get("graded", True), "seconds": t["seconds"]}
@@ -44,8 +56,9 @@ def main(argv: list[str] | None = None) -> int:
     return 0
 
 
-def _trainfile(state: Path, trainer: str | None, base_model: str | None):
-    """The project's rules with the chat's trainer and base model: the model scored is the one the chat trains."""
+def _trainfile(state: Path, trainer: str | None, base_model: str | None, serve_gpu: str | None = None):
+    """The project's rules with the chat's trainer, base model and serving GPU: the model scored is the one the chat
+    trains, on the GPU it picked, so Before and After are served alike."""
     from dataclasses import replace
 
     from opentrain.kernel.home import repo_of
@@ -54,6 +67,10 @@ def _trainfile(state: Path, trainer: str | None, base_model: str | None):
 
     tf = for_project(repo_of(state))
     tf = replace(tf, trainer=trainer or tf.trainer, base_model=base_model or tf.base_model)
+    if serve_gpu:
+        from opentrain.kernel.trainfile import AUTO_GPU
+
+        tf = replace(tf, serve_gpu=None if serve_gpu.lower() in AUTO_GPU else serve_gpu)
     if not tf.allows(tf.base_model):
         raise ToolError(f"base model {tf.base_model!r} is not one of the allowed models in the Trainfile "
                         f"({', '.join(tf.allowed_models)}). Pick an allowed one with `cook trainer`.")

@@ -174,11 +174,15 @@ def read(loc: str) -> Trace | None:
     path = Path(loc)
     recs = _records(path)
     results: dict[str, tuple[dict, object]] = {}
+    spawned: dict[str, str] = {}  # an Agent/Task call's id -> the subagent it started (its log's agentId)
     for r, _ in recs:
         if r.get("type") == "user":
+            run = r.get("toolUseResult")
             for b in _content(r):
                 if b.get("type") == "tool_result" and isinstance(b.get("tool_use_id"), str):
                     results[b["tool_use_id"]] = (b, _ts(r))
+                    if isinstance(run, dict) and isinstance(run.get("agentId"), str):
+                        spawned[b["tool_use_id"]] = run["agentId"]
 
     trace = Trace(trace_id=path.stem, agent=NAME, path=str(path), cwd=None, started_at=None, ended_at=None)
     last_msg_id: str | None = None
@@ -234,6 +238,8 @@ def read(loc: str) -> Trace | None:
                 res, res_at = results.get(str(b.get("id")), (None, None))
                 for t in tool_uses(b):
                     t.started_at = at
+                    if t.kind == "task" and str(b.get("id")) in spawned:
+                        t.args["agent_id"] = spawned[str(b.get("id"))]
                     if res is not None:
                         t.output = _result_text(res)
                         t.is_error = bool(res.get("is_error"))
@@ -250,7 +256,8 @@ def read(loc: str) -> Trace | None:
             prev.tools.extend(tools)
             continue
         last_msg_id = msg_id
-        trace.steps.append(Step("agent", "\n\n".join(texts), tools=tools, at=at, model=model, sidechain=side))
+        trace.steps.append(Step("agent", "\n\n".join(texts), tools=tools, at=at, model=model, sidechain=side,
+                                agent_id=r.get("agentId") if side and isinstance(r.get("agentId"), str) else None))
     return finish(trace)
 
 

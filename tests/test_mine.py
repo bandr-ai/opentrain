@@ -104,13 +104,20 @@ def test_noop_passing_command_is_narrowed_to_the_changed_tests(tmp_path, writer,
 
 
 def test_change_no_test_detects_is_rejected_with_reason(tmp_path, writer, repo):
-    _commit(repo, {"app.py": "def f():\n    # one, as before\n    return 1\n"})
+    _commit(repo, {"app.py": "def f():\n    one = 1\n    return one\n"})
     v = yield_.judge(_session(writer, tmp_path, repo))
     report = mine.mine_all([v], _state(tmp_path))
     row = report["rows"][0]
     assert row["outcome"] == "rejected"
     assert row["reason"] == "controls failed: noop passes"
     assert Store(_state(tmp_path)).ids() == []
+
+
+def test_a_comment_only_answer_is_rejected_before_any_test_runs(tmp_path, writer, repo):
+    _commit(repo, {"app.py": "def f():\n    # one, as before\n    return 1\n"})
+    v = yield_.judge(_session(writer, tmp_path, repo))
+    row = mine.mine_all([v], _state(tmp_path))["rows"][0]
+    assert (row["outcome"], row["reason"]) == ("rejected", "answer changes no behaviour")
 
 
 def test_broken_environment_is_rejected_as_environment(tmp_path, writer, repo):
@@ -509,7 +516,7 @@ def test_interface_hints_include_new_imported_signatures_without_bodies(repo):
     })
     reference = git(repo, 'rev-parse', 'HEAD').strip()
     hints = required_interfaces(str(repo), base, reference, ['tests/test_new.py'])
-    assert 'util.sanitize(value: str, *, strict: bool=False)' in hints
+    assert 'util.sanitize(value: str, *, strict: bool=...)' in hints
     assert 'replace' not in hints and 'secret' not in hints
 
 
@@ -542,7 +549,10 @@ def test_commit_instruction_links_real_request_and_seals_its_session(tmp_path, r
     (traces / 'sessions.jsonl').write_text(json.dumps(row) + '\n')
     result = link_session_instruction(state, 'linked')
     assert result['linked_sessions'] == ['real-session']
-    assert HeldoutStore(state).get('linked').instruction.startswith('Please add a greeting')
+    text = HeldoutStore(state).get('linked').instruction
+    # added under the commit's own description, never in place of it
+    assert text.startswith('commit message fallback\n\nWhat the developer asked for while making this change:')
+    assert 'Please add a greeting that trims the name.' in text and '`greetings.greet_user(name)`' in text
     ctx = type('Ctx', (), {'project': type('Project', (), {'state': state})()})()
     assert 'real-session' in coding._sealed_sessions(ctx)
 

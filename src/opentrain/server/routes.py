@@ -26,7 +26,10 @@ async def prompt(request: web.Request):
     sid = request.match_info["sid"]
     if not b.get("decided"):  # typed in the chat: it answers any decision this chat's pages are waiting on
         from opentrain.app import artifacts
+        from opentrain.kernel.plan import approve_in_words
 
+        if approve_in_words(project_of(request), sid, text):
+            text += "\n\n(The person approved the plan by typing this: run its steps now.)"
         closed = artifacts.answer_in_words(project_of(request).state, sid, text)
         if closed:
             text += f"\n\n(This answers the open decision on {', '.join(closed)}: they wrote it instead of picking an option.)"

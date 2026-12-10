@@ -74,12 +74,13 @@ def approver(project: Any, sid: str | None) -> str | None:
 
 def set_mode(project: Any, sid: str, on: bool) -> dict[str, Any]:
     """Turn the mode on or off for a chat; turning it on settles everything already waiting on the person."""
-    from opentrain.kernel.plan import root_session
+    from opentrain.kernel.plan import reopen_if_autonomous, root_session
 
     root = root_session(project, sid)
     session = project.store.update("session", root, {"metadata": {"autonomous": bool(on)}})
     settled = settle_waiting(project, sid) if on else {}
-    return {"session": session, "settled": settled}
+    reopened = False if on else reopen_if_autonomous(project, root)
+    return {"session": session, "settled": settled, "plan_reopened": reopened}
 
 
 def settle_waiting(project: Any, sid: str) -> dict[str, int]:

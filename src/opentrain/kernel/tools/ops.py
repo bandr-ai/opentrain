@@ -71,19 +71,21 @@ WARMUP_SECONDS = 600
 
 
 def _serving_start(ctx: ToolContext, base_model: str) -> Any:
+    from opentrain.kernel import trainfile
     from opentrain.kernel.budget import BudgetExceeded
     from opentrain.kernel.tools.train import _plan_step, _server
     from opentrain.recipes.backends import modal_backend
 
     _plan_step(ctx, "serve")  # a billing server is a paid step: it needs the person's go-ahead like any other
     srv = _server(ctx)
-    hold = round(modal_backend.rate(modal_backend.serve_gpu(base_model)) * WARMUP_SECONDS, 4)
+    gpus = modal_backend.serve_gpu(base_model, trainfile.for_chat(ctx.project, ctx.session_id).serve_gpus)
+    hold = round(modal_backend.rate(gpus) * WARMUP_SECONDS, 4)
     try:
         rid = srv.ledger.reserve(hold, f"serving {base_model} on Modal (its first start)", srv.run.run_id)
     except BudgetExceeded as exc:
         raise ToolError(f"no budget left to start the server: {exc}") from None
     try:
-        ep = modal_backend.serving_start(base_model)
+        ep = modal_backend.serving_start(base_model, gpus)
     except BaseException:
         srv.ledger.release(rid)  # nothing deployed: nothing can bill
         raise
@@ -134,7 +136,7 @@ _REFUSED = [
     (re.compile(r"\bopentrain\s+(stop|web|serve)\b|opentrain\.server\b|server\.service\s+import\s+ensure"
                 r"|\b(pkill|killall)\b[^|;&]*opentrain"),
      "the OpenTrain server cannot be stopped or started from your shell: you run inside it, so stopping it ends "
-     "your turn, and a new server exits at once while the old one still holds the project. Use server_restart."),
+     "your turn, and a server started before the old one has let go of the home exits at once. Use server_restart."),
 ]
 
 
