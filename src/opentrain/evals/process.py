@@ -19,6 +19,8 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--state", required=True)
     ap.add_argument("--version", required=True)
     ap.add_argument("--run")
+    ap.add_argument("--trainer", help="the chat's trainer (default: the Trainfile's)")
+    ap.add_argument("--base-model", help="the chat's base model (default: the Trainfile's)")
     a = ap.parse_args(argv)
     from opentrain.kernel.experiments import Observer
     from opentrain.kernel.progress import observing, reporting
@@ -29,7 +31,7 @@ def main(argv: list[str] | None = None) -> int:
     observer = Observer(lambda exp: print("OPENTRAIN_PROGRESS " + json.dumps(exp), file=sys.stderr, flush=True))
     try:
         with (reporting(None), observing(observer)):  # the job log, line by line
-            srv = Server(state, "evaluator", a.run)
+            srv = Server(state, "evaluator", a.run, _trainfile(state, a.trainer, a.base_model))
             out = srv.t_eval_request(a.version)
     except ToolError as exc:
         observer({"event": "settled"})
@@ -40,6 +42,22 @@ def main(argv: list[str] | None = None) -> int:
                         for t in out.get("per_task", [])]
     print(json.dumps(keep))
     return 0
+
+
+def _trainfile(state: Path, trainer: str | None, base_model: str | None):
+    """The project's rules with the chat's trainer and base model: the model scored is the one the chat trains."""
+    from dataclasses import replace
+
+    from opentrain.kernel.home import repo_of
+    from opentrain.kernel.trainfile import for_project
+    from opentrain.recipes.service import ToolError
+
+    tf = for_project(repo_of(state))
+    tf = replace(tf, trainer=trainer or tf.trainer, base_model=base_model or tf.base_model)
+    if not tf.allows(tf.base_model):
+        raise ToolError(f"base model {tf.base_model!r} is not one of the allowed models in the Trainfile "
+                        f"({', '.join(tf.allowed_models)}). Pick an allowed one with `cook trainer`.")
+    return tf
 
 
 if __name__ == "__main__":

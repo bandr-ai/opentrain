@@ -99,15 +99,18 @@ def task_kind(grader: dict[str, Any] | None, references: list[str] | None = None
 
 
 def _params_b(model: str) -> float:
-    m = re.search(r"(\d+(?:\.\d+)?)\s*[bB](?![a-zA-Z])", model.split("/")[-1])
-    return float(m.group(1)) if m else 8.0
+    from opentrain.recipes.models import size_b
+
+    return size_b(model) or 8.0
 
 
 def recipe(kind: str, rows: int, base_model: str, *, labelled: int | None = None, method: str | None = None,
            grader: dict[str, Any] | None = None, trainer: str | None = None, prompt_model: str | None = None,
-           reflection_model: str | None = None) -> dict[str, Any]:
+           reflection_model: str | None = None, priors: list[dict[str, Any]] | None = None) -> dict[str, Any]:
     """The settings for one run, and why. ``method`` defaults to the plan's first step. ``prompt_model`` is
-    how the base model is called for inference (``modal/<base>``): with one, the plan starts with ``prompt``."""
+    how the base model is called for inference (``modal/<base>``): with one, the plan starts with ``prompt``.
+    ``priors``: past results for this task kind and model size (``ledger.priors``); when one of this method
+    gained for certain (its interval above zero) with other settings, the recipe starts from those."""
     p = _params_b(base_model)
     graded_here = (grader or {}).get("type") in GRADED_HERE
     teacher = teacher_for(base_model, trainer)
@@ -127,7 +130,7 @@ def recipe(kind: str, rows: int, base_model: str, *, labelled: int | None = None
     if method not in METHODS:
         raise ValueError(f"unknown method {method!r}; one of {', '.join(METHODS)}")
     gen = 512 if kind == "reason" else 384 if kind == "answer" else 96
-    steps = max(20, min(100, rows // 4))
+    steps = max(20, min(100, -(-2 * rows // 16)))  # about two passes over the prompts, 16 a step
     extra: dict[str, Any] = {}
     batch = 8
     if method == "rejection":
@@ -147,7 +150,17 @@ def recipe(kind: str, rows: int, base_model: str, *, labelled: int | None = None
         extra["grader"] = grader
     if method == "opd" and not teacher:
         raise ValueError(f"no same-family teacher known for {base_model}; pass extra.teacher, or use sft")
+    learned = _learned(priors or [], method, {"learning_rate": lr, "lora_rank": rank, "epochs": epochs,
+                                               "steps": extra.get("steps")})
+    if learned:
+        lr, rank, epochs = (learned["use"].get(k, v) for k, v in (("learning_rate", lr), ("lora_rank", rank),
+                                                                  ("epochs", epochs)))
+        if "steps" in learned["use"]:
+            extra["steps"] = learned["use"]["steps"]
     before = []
+    if p == 8.0 and _size_unknown(base_model):
+        before.append(f"{base_model}'s size is unknown (not in the catalog, not read from Hugging Face, none in its "
+                      "name): settings assume 8B; trainer_set reads it from the Hub")
     if labelled is not None and labelled < rows and method in ("sft", "rejection", "rl"):
         before.append(f"distil: {rows - labelled} training rows have no answer; label them with a strong model first "
                       "(dataset_label), then check a few by hand")
@@ -166,11 +179,44 @@ def recipe(kind: str, rows: int, base_model: str, *, labelled: int | None = None
         if_not.insert(0, "distil from the best baseline's answers: a strong teacher's outputs are often better "
                          "targets than hand-written ones")
     shown = ", ".join(f"{k} {v}" for k, v in extra.items() if k not in ("grader", "temperature"))
-    return {"kind": kind, "about": KINDS.get(kind, kind), "method": method, "method_about": METHODS[method],
+    seen = [r for r in priors or [] if str(r.get("method") or "").split(":")[0] == method]
+    return {**({"learned": learned["said"]} if learned else
+               {"learned": f"{len(seen)} past runs of {method} on similar work; none gained for certain with "
+                           "other settings, so these are the defaults"} if seen else {}),"kind": kind, "about": KINDS.get(kind, kind), "method": method, "method_about": METHODS[method],
             "plan": plan, "epochs": epochs, "lora_rank": rank, "learning_rate": lr, "batch_size": batch,
             "extra": extra, "before": before, "if_it_does_not_beat_the_baseline": if_not,
             "why": f"{kind} task, {rows} rows, {p:g}B base, {method}: rank {rank}, lr {lr:g}"
-                   + (f", {epochs} epochs" if method == "sft" else f", {shown}")}
+                   + (f", {epochs} epochs" if method == "sft" else f", {shown}")
+                   + (f"; {learned['said']}" if learned else "")}
+
+
+def _size_unknown(base_model: str) -> bool:
+    from opentrain.recipes.models import size_b
+
+    return size_b(base_model) is None
+
+
+def _learned(priors: list[dict[str, Any]], method: str, defaults: dict[str, Any]) -> dict[str, Any] | None:
+    """The settings to start from when past runs of ``method`` say so: the run with the highest certain gain (95%
+    interval above zero), if it trained with other settings than ``defaults``. ``{"use": {...}, "said": text}``."""
+    runs = [r for r in priors if str(r.get("method") or "").split(":")[0] == method and r.get("recipe")]
+    sure = [r for r in runs if (r.get("ci") or [0, 0])[0] > 0]
+    if not sure:
+        return None
+    best = max(sure, key=lambda r: r["ci"][0])
+    keys = ("learning_rate", "lora_rank", "epochs") if method == "sft" else ("learning_rate", "lora_rank", "steps")
+    use = {k: best["recipe"][k] for k in keys if best["recipe"].get(k) is not None and best["recipe"][k] != defaults.get(k)}
+    if not use:
+        return None
+    gained = sum(1 for r in runs if (r.get("ci") or [0, 0])[0] > 0)
+    where = best.get("dataset") or best.get("goal") or "another project"
+    cost = f", ${best['cost_usd']:.2f}" if isinstance(best.get("cost_usd"), (int, float)) else ""
+    said = (f"based on {len(runs)} past runs ({gained} with a certain gain): "
+            + ", ".join(f"{k.replace('_', ' ')} {v:g}" if isinstance(v, float) else f"{k.replace('_', ' ')} {v}"
+                        for k, v in use.items())
+            + f" instead of the default, from {best.get('base_model')} on {where} (+{best['delta']:.3f}, 95% "
+              f"interval {best['ci'][0]:.3f} to {best['ci'][1]:.3f}{cost})")
+    return {"use": use, "said": said}
 
 
 def _prompt_recipe(kind: str, rows: int, base_model: str, plan: list[str], prompt_model: str | None,

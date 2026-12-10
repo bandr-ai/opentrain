@@ -21,6 +21,9 @@ for serving, bakes into the image so the container defines the same function):
   name, behind ``--api-key`` (the key comes in a secret). The command is ``models.serve_command``'s, built by
   ``modal_backend.deploy`` (``OT_SERVE_CMD_B64``), the same one RunPod and this machine run. It scales to zero
   after ``OT_SERVE_SCALEDOWN`` idle seconds.
+* eval (``OT_MODAL_MODE=eval``): ``generate`` loads the model (and one adapter) in vLLM once and answers every
+  row of an eval in batches (``batch_gen.run``), yielding the answers in parts; ``OT_EVAL_GPU`` picks the GPUs
+  and ``OT_EVAL_TIMEOUT_S`` the time limit (the eval's own deadline). Grading stays where the eval runs.
 
 Docs relied on (read 2026-11-26, pins re-read 2026-12-08): Modal's vLLM example (CUDA 12.9 devel base image,
 HF cache volume, a volume on /root/.cache/vllm for vLLM's compile cache), https://modal.com/docs/examples/vllm_inference;
@@ -58,7 +61,7 @@ vllm_mounts = {**mounts, "/root/.cache/vllm": modal.Volume.from_name(VLLM_CACHE,
 # vLLM (vllm 0.34.0 pins torch 2.14.0, torchvision 0.29.0, transformers >=5.16.1,<5.23). Unpinned packages drift
 # between a smoke run and the real one; bump these on purpose, all at once. "started" reports what loaded.
 VLLM = os.environ.get("OT_VLLM", "")
-if MODE in ("train", "serve") and not VLLM:
+if MODE in ("train", "serve", "eval") and not VLLM:
     raise RuntimeError("OT_VLLM is not set: deploy and run this app through OpenTrain (modal_backend sets it)")
 TORCH, TRANSFORMERS = "2.14.0", "5.22.2"
 TRAIN_PACKAGES = (f"torch=={TORCH}", "torchvision==0.29.0", "pillow==13.0.0", f"transformers=={TRANSFORMERS}",
@@ -131,7 +134,13 @@ class EventLog:
 
 
 def slug(base: str) -> str:
-    return re.sub(r"[^a-z0-9]+", "-", base.lower()).strip("-")[:40]
+    """The same as ``modal_backend._slug``: a long name is cut and ends in a short hash of the whole name."""
+    s = re.sub(r"[^a-z0-9]+", "-", base.lower()).strip("-")
+    if len(s) <= 40:
+        return s
+    import hashlib
+
+    return f"{s[:32].rstrip('-')}-{hashlib.sha256(base.encode()).hexdigest()[:7]}"
 
 
 # Every image runs with these: known crashes on Modal GPUs, turned off once here instead of fixed per run.
@@ -155,6 +164,8 @@ if MODE == "train":
                         "/root/algorithm.py")
         .add_local_file(os.path.join(os.path.dirname(os.path.abspath(__file__)), "checkpoints.py"),
                         "/root/checkpoints.py")
+        .add_local_file(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "data",
+                                     "windows.py"), "/root/windows.py")
     )
 
     @app.function(image=train_image, gpu=gpus("OT_TRAIN_GPU", "L40S"), timeout=TRAIN_TIMEOUT_S, cpu=CPU,
@@ -239,10 +250,11 @@ if MODE == "train":
                     from transformers import AutoTokenizer
 
                     sys.path.insert(0, "/root")
-                    from gpu_train import trace_tokens
+                    from gpu_train import windowed
 
                     tok = AutoTokenizer.from_pretrained(spec["base_model"])
-                    data = Dataset.from_list([ex for r in rows for ex in trace_tokens(tok, r, spec["max_tokens"])])
+                    data = Dataset.from_list(windowed(tok, rows, spec["max_tokens"],
+                                                      lambda note: events.put({"event": "log", "note": note})))
                 trainer = SFTTrainer(model=spec["base_model"], args=config, train_dataset=data, peft_config=lora,
                                      callbacks=[Report(), saves])
                 resume = checkpoints.latest(_saves_of(extra["resume_from"])) if extra.get("resume_from") else None
@@ -279,6 +291,7 @@ if MODE == "train":
         .add_local_file(os.path.join(HERE, "gpu_train.py"), "/root/gpu_train.py")
         .add_local_file(os.path.join(HERE, "algorithm.py"), "/root/algorithm.py")
         .add_local_file(os.path.join(HERE, "checkpoints.py"), "/root/checkpoints.py")
+        .add_local_file(os.path.join(os.path.dirname(HERE), "data", "windows.py"), "/root/windows.py")
         .add_local_file(os.path.join(os.path.dirname(os.path.dirname(HERE)), "evals", "graders.py"), "/root/graders.py")
     )
 
@@ -443,3 +456,30 @@ if MODE == "serve":
         if os.environ.get("OPENTRAIN_SERVE_KEY"):
             cmd += ["--api-key", os.environ["OPENTRAIN_SERVE_KEY"]]
         subprocess.Popen(cmd)
+
+
+if MODE == "eval":
+    app = modal.App("opentrain-eval")
+    eval_image = (
+        modal.Image.from_registry("nvidia/cuda:12.9.0-devel-ubuntu22.04", add_python="3.12")
+        .entrypoint([])
+        .uv_pip_install(*SERVE_PACKAGES)
+        # the mode, GPUs and time limit go in the image too, so the container defines the same function (as serve)
+        .env({**SAFE_ENV, "VLLM_ENABLE_V1_MULTIPROCESSING": "0", "OT_MODAL_MODE": "eval",
+              "OT_EVAL_GPU": os.environ.get("OT_EVAL_GPU", "L4"),
+              "OT_EVAL_TIMEOUT_S": os.environ.get("OT_EVAL_TIMEOUT_S", str(3 * 3600))})
+        .add_local_file(os.path.join(os.path.dirname(os.path.abspath(__file__)), "batch_gen.py"), "/root/batch_gen.py")
+    )
+
+    @app.function(image=eval_image, gpu=gpus("OT_EVAL_GPU", "L4"), cpu=CPU, memory=MEMORY, volumes=vllm_mounts,
+                  timeout=int(os.environ.get("OT_EVAL_TIMEOUT_S") or 3 * 3600), secrets=_secrets())
+    def generate(spec: dict, conversations: list):
+        import sys
+        from importlib.metadata import version as pkg_version
+
+        sys.path.insert(0, "/root")
+        import batch_gen
+
+        yield {"event": "started", "gpu": _gpu_name(),
+               "versions": {p: pkg_version(p) for p in ("vllm", "transformers")}}
+        yield from batch_gen.run(spec, conversations)

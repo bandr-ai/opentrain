@@ -58,7 +58,7 @@ def test_an_eval_stopped_by_the_budget_still_charges_the_rows_it_paid_for(tmp_pa
 
     state = tmp_path / "state"
     Datasets(state).add("d", [{"prompt": f"q{i}", "completion": "a"} for i in range(5)], heldout=1.0)
-    monkeypatch.setattr(evals, "WORKERS", 1)
+    monkeypatch.setenv("OPENTRAIN_EVAL_CONCURRENCY", "1")
     monkeypatch.setattr(evals, "complete", lambda *a, **k: Completion(text="a", seconds=0.1, cost=1.0))
     monkeypatch.setattr(evals, "grade", lambda *a, **k: Grade(score=1.0, passed=True))
     led = Ledger(state, Budget(2.5, 7, "$2.50 a week"))
@@ -193,9 +193,9 @@ def test_a_command_that_starts_paid_provider_work_needs_a_cost_and_a_timeout(tmp
 def test_an_approved_plan_does_not_cover_a_kind_it_never_listed(tmp_path):
     project, sid = _project(tmp_path)
     _approved(project, sid, [{"kind": "eval", "label": "Score the base", "estimate_usd": 1.0}])
-    with pytest.raises(plan.PlanError, match="Revise the plan"):
+    with pytest.raises(plan.PlanError, match="revise the plan"):
         plan.require(project, sid, "train")
-    with pytest.raises(plan.PlanError, match="Revise the plan"):
+    with pytest.raises(plan.PlanError, match="revise the plan"):
         plan.require(project, sid, "train", smoke=True)
 
 
@@ -207,7 +207,7 @@ def test_spending_past_the_plan_estimate_needs_a_new_approval(tmp_path):
     plan.link(project, sid, step, job["id"])
     assert plan.require(project, sid, "eval")  # $2.90 is inside $2 x 1.5: a rerun may go ahead
     project.store.update("job", job["id"], {"cost_usd": 3.2})
-    with pytest.raises(plan.PlanError, match="ask the person to approve it again"):
+    with pytest.raises(plan.PlanError, match="the person approves it again"):
         plan.require(project, sid, "eval")
 
 
@@ -260,15 +260,15 @@ def test_a_bill_whose_ledger_write_failed_is_corrected_on_the_next_reconcile_onc
                                        "time": {"started": h13, "ended": h13 + 3600}})
     rows = [{"object_id": "ap-1", "description": "opentrain-serve-x", "interval_start": "2026-12-01T13:00:00",
              "cost": "2.51"}]
-    real = Ledger.charge
+    real = Ledger.correct
 
     def broken(self, *a, **k):
         raise OSError("disk full")
 
-    monkeypatch.setattr(Ledger, "charge", broken)
+    monkeypatch.setattr(Ledger, "correct", broken)
     assert billing.reconcile(project, now=h13 + 7200, report=lambda **kw: rows) == 0
     assert project.store.get("job", job["id"])["cost_source"] == "estimate"  # still to be corrected
-    monkeypatch.setattr(Ledger, "charge", real)
+    monkeypatch.setattr(Ledger, "correct", real)
     assert billing.reconcile(project, now=h13 + 7200, report=lambda **kw: rows) == 1
     assert _ledger(project).committed() == 2.51
     # the ledger was written but marking the job failed: the retry does not charge the correction twice

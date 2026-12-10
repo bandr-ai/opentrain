@@ -126,8 +126,9 @@ def optimize(state: Path, directory: Path, dataset: str, *, task_model: str, ref
              seed_prompt: str | None = None, budget: int = DEFAULTS["budget"], minibatch: int = DEFAULTS["minibatch"],
              val_rows: int = DEFAULTS["val_rows"], judge_model: str | None = None, max_usd: float | None = None,
              cancelled: Callable[[], bool] | None = None, log: Callable[[str], None] | None = None,
-             seed: int = 0) -> dict[str, Any]:
-    """Run GEPA on ``dataset``'s training rows and return the best prompt with its validation scores."""
+             seed: int = 0, exclude: list[str] | None = None) -> dict[str, Any]:
+    """Run GEPA on ``dataset``'s training rows (less ``exclude``, a ladder's dev slice) and return the best prompt
+    with its validation scores."""
     try:
         import gepa
     except ImportError:
@@ -135,7 +136,7 @@ def optimize(state: Path, directory: Path, dataset: str, *, task_model: str, ref
                              "'opentrain-cli[prompt]'), then try again") from None
     ds = Datasets(state)
     try:
-        meta, rows = ds.meta(dataset), ds.rows(dataset)
+        meta, rows = ds.meta(dataset), [r for r in ds.rows(dataset) if r["id"] not in set(exclude or ())]
     except DatasetError as exc:
         raise PromptOptError(str(exc)) from None
     train, val = split(rows, val_rows, seed)

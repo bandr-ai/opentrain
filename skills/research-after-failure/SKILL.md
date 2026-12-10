@@ -15,7 +15,8 @@ When its findings point at how the agent behaves (loops, endless search, edits t
 audit the trajectories with skill train/trajectory-audit before researching. Then check by hand: a key,
 the endpoint, out_of_tokens or model_error attempts, no edited files, a grader that passes nothing, sealed
 tasks too few (a gap of one or two tasks is noise). Read two or three failed attempts (`tasks attempt`) and
-the job's numbers (loss, steps, examples). If it is setup, fix it; do not research. Research when the run
+the job's numbers (loss, steps, examples). If it is setup, fix it: when the error is new to you,
+`research search` it (GitHub issues, docs) to find the fix; this skill's recipe research is for when the run
 worked and the result is still flat or worse.
 
 ## 2. Say the failure as a question (one or two lines)

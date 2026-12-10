@@ -137,16 +137,20 @@ class RunService:
                          "instruction": t.instruction[:300], "test_command": t.test_command})
         return {"tasks": rows, "heldout_count": len(HeldoutStore(self.state).ids())}
 
-    def t_tasks_mine(self, include_repairable: bool = False) -> Any:
-        from opentrain.evals.runners import mine_step
-
-        lines: list[str] = []
+    def t_tasks_mine(self, include_repairable: bool = False, say: Any = None, progress: Any = None) -> Any:
+        """``say`` gets every line as it happens (the job's log); ``progress(fraction, detail)`` the job's bar.
+        Counts are this run's; ``store`` holds the stores' totals by source and by repo."""
         from opentrain.data.mine import REJECTIONS, report
         from opentrain.evals.personal import report as personal_report
+        from opentrain.evals.runners import mine_step
 
-        out = mine_step(self.state, self.tf, self.run, lines.append, include_repairable)
-        return {"log": lines, "train": len(out["train"]), "heldout": len(out["heldout"]),
-                "reasons": out["report"]["reasons"], "rejections": report(out["report"]["rows"]),
+        out = mine_step(self.state, self.tf, self.run, say or (lambda line: None), include_repairable,
+                        progress=progress)
+        r = out["report"]
+        return {"sessions": r["sessions"], "new_tasks": len(out["new"]), "new_sealed": len(out["new_sealed"]),
+                "already_in_store": r["kept"], "rejected": r["rejected"], "rejected_reasons": out["rejected"],
+                "skipped": r["skipped"], "skipped_reasons": out["skipped"], "store": out["store"],
+                "split": out["split"], "rejections": report(r["rows"]),
                 "rejections_log": str(self.state / REJECTIONS), "personal_eval": personal_report(self.state)}
 
     def t_sample_run(self, task_ids: list[str] | None = None, n: int = 4, teacher: str = "base",
@@ -320,15 +324,19 @@ class RunService:
     def t_train_launch(self, epochs: int | None = None, lora_rank: int | None = None,
                        learning_rate: float | None = None, method: str | None = None,
                        extra: dict[str, Any] | None = None, batch_size: int | None = None,
-                       smoke: bool = False, max_tokens: int | None = None) -> Any:
+                       smoke: bool = False, max_tokens: int | None = None,
+                       measured: dict[str, Any] | None = None) -> Any:
+        """``measured``: what a passed smoke run of these settings measured (its ``seconds_per_step`` and ``gpu``);
+        a trainer that can (``quote``) prices the run from it instead of its throughput estimate."""
         from opentrain.data.tasks import store_lock
 
         with store_lock(self.state):
-            return self._train_launch(epochs, lora_rank, learning_rate, method, extra, batch_size, smoke, max_tokens)
+            return self._train_launch(epochs, lora_rank, learning_rate, method, extra, batch_size, smoke, max_tokens,
+                                      measured)
 
     def _train_launch(self, epochs: int | None, lora_rank: int | None, learning_rate: float | None,
                       method: str | None, extra: dict[str, Any] | None, batch_size: int | None,
-                      smoke: bool, max_tokens: int | None) -> Any:
+                      smoke: bool, max_tokens: int | None, measured: dict[str, Any] | None = None) -> Any:
         from opentrain.kernel.runspace import training_set
         from opentrain.recipes.backends import get_backend
 
@@ -369,8 +377,13 @@ class RunService:
         too_long = fits(self.tf.trainer, spec)
         if too_long:
             raise ToolError(too_long)
+        note = None
         try:
-            est = backend.estimate(spec)
+            if hasattr(backend, "quote"):
+                q = backend.quote(spec, measured)
+                est, note = q["usd"], q["note"]
+            else:
+                est = backend.estimate(spec)
         except (ValueError, RuntimeError) as exc:
             raise ToolError(str(exc)) from None
         try:
@@ -387,7 +400,8 @@ class RunService:
         self.run.add("job", job_id=job_id, backend=self.tf.trainer, framework=framework_of(spec, self.tf.trainer),
                      state="launched", estimate_usd=est,
                      reservation=rid, spec={k: str(v) for k, v in asdict(spec).items()}, data_snapshot=snapshot)
-        return {"job_id": job_id, "estimate_usd": est, **({"smoke": True} if smoke else {}),
+        return {"job_id": job_id, "estimate_usd": est, **({"estimate": note} if note else {}),
+                **({"smoke": True} if smoke else {}),
                 **({"resumes": resumed} if resumed else {})}
 
     def _resume_from(self, spec: TrainSpec, snapshot: Any) -> str | None:
@@ -563,9 +577,35 @@ class RunService:
         ev.save_scores(version, scores)
         return scores
 
+    def t_version_register(self, source: str, base_model: str | None = None, kind: str = "auto",
+                           dataset: str | None = None) -> Any:
+        """Weights made outside OpenTrain as a version: checked to be there first, with where they came from
+        recorded, so `eval dataset` and the gate work on them like on a version trained here."""
+        from opentrain.evals.registry import RegistryError, resolve_outside
+
+        if dataset:
+            from opentrain.data.datasets import DatasetError, Datasets
+
+            try:
+                Datasets(self.state).meta(dataset)
+            except DatasetError as exc:
+                raise ToolError(str(exc)) from None
+        try:
+            found = resolve_outside(source, base_model, kind)
+        except RegistryError as exc:
+            raise ToolError(str(exc)) from None
+        v = Registry(self.state).add_outside(found, dataset=dataset)
+        self.run.add("checkpoint", version=v.version, checkpoint=v.checkpoint, origin=v.origin)
+        what = "LoRA adapter" if found["origin"]["kind"] == "adapter" else "model"
+        return {"version": v.version, "base_model": v.base_model, "checkpoint": v.checkpoint, "origin": v.origin,
+                "next": f"{what} registered as {v.version}: `eval dataset` with model {v.version} scores it on a "
+                        "dataset's held-out rows (in one batch on Modal); then the gate compares it like any version"}
+
     def t_eval_request(self, version: str) -> Any:
+        from opentrain.evals.personal import repo_scores
+
         scores = self._scores(version)
-        return {**summarise(scores), "per_task": [asdict(s) for s in scores]}
+        return {**summarise(scores), **repo_scores(self.state, scores), "per_task": [asdict(s) for s in scores]}
 
     def t_version_propose(self, version: str) -> Any:
         from opentrain.data.certify import lint
@@ -613,7 +653,7 @@ class RunService:
 
     def _ledger(self, v, baseline: str, cand: list, base: list) -> None:
         """One recipe-ledger row for a coding version gated against its baseline (graded tasks both had)."""
-        from opentrain.recipes.ledger import paired, record
+        from opentrain.recipes.ledger import paired, record, trained_with
 
         try:
             p = paired({s.task_id: float(s.passed) for s in cand if s.graded},
@@ -621,7 +661,7 @@ class RunService:
             spend = [e["data"] for e in self.run.events() if e["kind"] == "spend"]
             record(self.state, {"version": v.version, "goal": self.tf.goal or "coding", "task_kind": "coding",
                                 "method": "prompt:" + str((v.serving or {}).get("how")) if v.is_prompt else "train",
-                                "base_model": v.base_model, "baseline": baseline, **p,
+                                "base_model": v.base_model, **trained_with(self.state, v), "baseline": baseline, **p,
                                 "cost_usd": (v.serving or {}).get("cost_usd", round(sum(float(s.get("usd") or 0)
                                                                                         for s in spend), 4)),
                                 "minutes": (v.serving or {}).get("minutes")})

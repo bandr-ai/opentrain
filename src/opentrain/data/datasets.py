@@ -1010,14 +1010,15 @@ class Datasets:
         (self.sealed / f"{name}.seal.json").unlink(missing_ok=True)
 
     def training_file(self, name: str, out: Path, recipe: Any = None, *, grade: Any = None,
-                      directory: Path | None = None) -> dict[str, Any]:
+                      exclude: Iterable[str] = (), directory: Path | None = None) -> dict[str, Any]:
         """Write the training set through a data recipe (``recipes.data.recipe``, ``kind="dataset"``; default:
         the ``clean`` preset) and return its manifest: what the recipe was, its hash, what each step dropped and
         why (with a few training ids, never held-out ones), and rows per dataset. The recipe's ``mix`` names
         other datasets to draw from. Rows with no answer, and rows whose prompt is a held-out row's, never go
         in. ``grade(row, answer, reference) -> bool | None`` is the grader the grading steps use (and the rejection
         step, to grade a sample again when its verdict is stale). ``directory`` is the project, where a python or
-        command grader's code lives: a saved verdict is trusted only while that code is unchanged."""
+        command grader's code lives: a saved verdict is trusted only while that code is unchanged. ``exclude``:
+        row ids of ``name`` kept out (a ladder's dev slice)."""
         from opentrain.recipes.data.recipe import DataRecipe, apply
 
         recipe = recipe if isinstance(recipe, DataRecipe) else DataRecipe.parse(recipe, "dataset")
@@ -1036,6 +1037,8 @@ class Datasets:
             rows += [(n, with_system(r, system)) for r in self.rows(n)]
         sealed_twins = [r for r in rows if prompt_key(r[1]) in held_keys]
         rows = [r for r in rows if prompt_key(r[1]) not in held_keys]  # never trained on, whatever the recipe
+        skip = set(exclude)
+        rows = [r for r in rows if not (r[0] == name and r[1]["id"] in skip)]
 
         def samples(eval_ids: list[str]) -> dict[tuple[str, str], list[dict[str, Any]]]:
             """Each sampled answer, its verdict and whether that verdict is current: graded with the dataset's

@@ -158,3 +158,60 @@ def test_subagents_follow_their_parents_mode(live):
     p = live.hub.project(live.proj)
     child = p.create_session(title="sub", agent="train", parent_id=s["id"])
     assert autonomy.is_on(p, child["id"])
+
+
+def test_an_offer_of_more_after_the_work_is_done_is_not_nagged(live):
+    """2026-12-10 audit: "Shipped v2. Anything else you want me to try?" got six reminders a turn. A closing
+    offer of more work is not a question anyone is waiting on."""
+    c, s = _session(live, "a10", [["Shipped v2. Anything else you want me to try?"]] * 20, **AUTO)
+    _run(c, s["id"], "go")
+    _run(c, s["id"], "and now?")
+    assert _synthetic(c, s["id"]) == []
+    assert len(ScriptedProvider.named("a10").requests) == 2
+
+
+def _fake_promote(live):
+    from opentrain.kernel.tool import Tool, schema
+
+    p = live.hub.project(live.proj)
+    p.services["tools"].add(Tool("dataset_promote", "Gate.", schema({"version": {"type": "string"}}, ["version"]),
+                                 lambda ctx, version: {"promote": True, "version": version}))
+    return p
+
+
+def test_a_ship_ends_the_run_even_with_plan_steps_left(live):
+    from opentrain.kernel.plan import approve, set_plan
+
+    c, s = _session(live, "a11", [[{"tool": "dataset_promote", "input": {"version": "v2"}}],
+                                  ["Shipped v2. Should I also run the RL step?"]] + [["x?"]] * 10, **AUTO)
+    p = _fake_promote(live)
+    set_plan(p, s["id"], "sft", [STEP, {**STEP, "label": "RL if SFT falls short"}])
+    approve(p, s["id"])
+    _run(c, s["id"], "go")
+    assert _synthetic(c, s["id"]) == []
+    assert len(ScriptedProvider.named("a11").requests) == 2
+
+
+def test_reminders_are_capped_per_chat_not_per_turn(live):
+    from opentrain.kernel.plan import approve, set_plan
+
+    c, s = _session(live, "a12", [["Should I start training now?"]] * 40, **AUTO)
+    p, _ = _register(live, live.proj)
+    set_plan(p, s["id"], "sft", [STEP])
+    approve(p, s["id"])
+    _run(c, s["id"], "go")
+    _run(c, s["id"], "go on")
+    _run(c, s["id"], "go on")
+    assert 2 <= len(_synthetic(c, s["id"])) <= 6
+
+
+
+def test_a_plan_with_no_steps_left_ends_the_run(live):
+    from opentrain.kernel.plan import approve, set_plan
+
+    c, s = _session(live, "a14", [["SFT was enough. Should I also try RL?"]] * 10, **AUTO)
+    p, _ = _register(live, live.proj)
+    plan = set_plan(p, s["id"], "sft", [STEP])
+    approve(p, s["id"], skip=[st["id"] for st in plan["steps"]])  # every step dropped: nothing left to run
+    _run(c, s["id"], "go")
+    assert _synthetic(c, s["id"]) == []

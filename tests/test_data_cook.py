@@ -333,6 +333,7 @@ def test_the_declared_data_recipe_is_the_one_training_uses_and_it_is_recorded(li
     monkeypatch.setenv("OPENTRAIN_FAKE_BACKEND", "1")
     (live.proj / "Trainfile").write_text("trainer      fake\nbase model   Qwen/Qwen2.5-0.5B-Instruct\n")
     c = live.client(live.proj)
+    c.post("/api/outside/call", {"name": "trainer_set", "input": {"base_model": "Qwen/Qwen2.5-0.5B-Instruct"}})  # each chat picks its model
     rows = [{"question": words(i), "answer": f"a{i}"} for i in range(60)]
     rows += [{"question": words(i) + " again", "answer": f"a{i}"} for i in range(5)]  # near copies
     c.post("/api/dataset/cook/upload", {"filename": "cook.jsonl", "content": "".join(json.dumps(r) + "\n" for r in rows)})

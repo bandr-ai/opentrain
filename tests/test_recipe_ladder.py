@@ -1,0 +1,205 @@
+"""The recipe ladder: cheapest rung first, decided on a dev slice of training rows, stopped by the goal, the cap
+or noise; dearer methods refused until the cheaper ones were tried. The fake trainer and scripted models only:
+nothing is paid, nothing trains."""
+
+from __future__ import annotations
+
+import json
+import re
+from types import SimpleNamespace
+
+import pytest
+
+from opentrain.kernel import complete as complete_mod
+from opentrain.kernel.complete import Completion
+from opentrain.recipes import ladder as L
+
+KEY = "Reply with yes- and the number."
+
+
+# ---------------------------------------------------------------------- the rules
+
+
+def test_rungs_follow_cost_order_and_the_recipe():
+    assert L.rungs(["prompt", "sft", "opd", "rejection"]) == ["prompt", "gepa", "sft", "opd", "rejection"]
+    assert L.rungs(["sft"]) == ["sft"]  # the base cannot be called: no prompt rungs
+    assert L.rungs(["prompt", "sft", "rl"], ["rl", "prompt"]) == ["prompt", "rl"]
+    with pytest.raises(L.LadderError, match="rl is not a rung"):
+        L.rungs(["prompt", "sft"], ["rl"])
+
+
+def test_the_dev_slice_is_stable_and_leaves_rows_to_train_on():
+    ids = [f"r{i}" for i in range(100)]
+    dev = L.dev_slice(ids)
+    assert len(dev) == 25 and dev == L.dev_slice(list(reversed(ids)))
+    with pytest.raises(L.LadderError, match="too few to train on"):
+        L.dev_slice(ids[:20])
+
+
+def test_the_goal_and_the_decisions():
+    assert L.goal_from("80% exact match on held-out") == 0.8 and L.goal_from("mean score 0.85") == 0.85
+    assert L.goal_from("the person is happy") is None
+    noise = {"rows": 20, "delta": 0.02, "ci": [-0.05, 0.1]}
+    gain = {"rows": 20, "delta": 0.3, "ci": [0.15, 0.45]}
+    assert L.judge("prompt", 0.5, noise, "base", 0.9)[1:] == (False, False)  # a prompt rung never stops the climb
+    assert L.judge("sft", 0.5, noise, "v2", 0.9)[1:] == (False, True)  # a training rung within noise does
+    assert L.judge("sft", 0.8, gain, "v2", 0.9)[1:] == (True, False)
+    assert L.judge("sft", 0.95, gain, "v2", 0.9)[1:] == (True, True)
+    assert L.fits("sft", 5.0, 1.0) and L.fits("sft", None, 9.0) and L.fits("sft", 0.5, 1.0) is None
+
+
+# ---------------------------------------------------------------------- the ladder on a live server
+
+
+def _provider(reflect: str):
+    def fake(ref, messages, max_tokens, t0):
+        """``fake/task`` answers right only when its system prompt says how; ``fake/reflect`` proposes ``reflect``."""
+        system = "\n".join(m["content"] for m in messages if m["role"] == "system")
+        user = next(m["content"] for m in messages if m["role"] != "system")
+        if ref == "fake/reflect":
+            return Completion(text=f"```\n{reflect}\n```", seconds=0.0, cost=0.001)
+        n = re.search(r"\d+", user)
+        return Completion(text=f"yes-{n.group(0)}" if KEY in system and n else "no", seconds=0.0, cost=0.0001)
+    return fake
+
+
+def _trained(state, version, messages, max_tokens, timeout, t0, thinking, probe=True):
+    """A version the fake trainer made: it learned the task."""
+    n = re.search(r"\d+", messages[-1]["content"])
+    return Completion(text=f"yes-{n.group(0)}", seconds=0.0, cost=0.0)
+
+
+@pytest.fixture
+def ladder(live, monkeypatch):
+    pytest.importorskip("gepa")
+    from opentrain.kernel.tools import ladder as ladder_tool
+
+    monkeypatch.setenv("OPENTRAIN_FAKE_BACKEND", "1")
+    monkeypatch.setenv("OPENTRAIN_MIN_HELDOUT", "5")
+    monkeypatch.setattr(ladder_tool, "POLL", 0.05)
+    monkeypatch.setattr(complete_mod, "_version", _trained)
+    (live.proj / "Trainfile").write_text("trainer      fake\nbase model   Qwen/Qwen2.5-0.5B-Instruct\n"
+                                         "budget       $20 a week\n")
+    c = live.client(live.proj)
+    rows = "".join(json.dumps({"question": f"item {i}", "answer": f"yes-{i}"}) + "\n" for i in range(80))
+    c.post("/api/dataset/yn/upload", {"filename": "yn.jsonl", "content": rows})
+    c.patch("/api/dataset/yn", {"grader": {"type": "exact"}})
+    c.post("/api/outside/call", {"name": "trainer_set", "input": {"base_model": "Qwen/Qwen2.5-0.5B-Instruct"}})  # each chat picks its model
+    project = live.hub.project(live.proj)
+    sid = project.services["runner"].outside_session()
+
+    def plan(kind: str, usd: float) -> None:
+        _call(c, "plan_set", recipe="ladder", steps=[{"kind": kind, "label": f"{kind} on yn", "estimate_usd": usd}])
+        c.post(f"/api/session/{sid}/plan/approve", {})
+
+    return SimpleNamespace(c=c, project=project, sid=sid, plan=plan)
+
+
+def _call(c, tool, **inp):
+    r = c.post("/api/outside/call", {"name": tool, "input": inp})
+    assert not r["is_error"], r["output"]
+    out = r["output"]
+    return json.loads(out) if out.lstrip().startswith(("{", "[")) else out
+
+
+def _climb(t, **inp):
+    out = _call(t.c, "run", action="ladder", name="yn", model="fake/task", settings={"gepa": {"budget": 30,
+                "reflection_model": "fake/reflect"}}, **inp)
+    jid = out.split("job ")[1].split(":")[0]
+    job = json.loads(t.c.post("/api/outside/call", {"name": "job_wait", "input": {"job_id": jid,
+                                                                                    "timeout": 120}})["output"])
+    assert job["state"] == "succeeded", job
+    return job["result"], jid
+
+
+def _methods(t) -> list[str]:
+    return [j.get("method") for j in t.project.store.find("job") if j.get("kind") == "train"]
+
+
+def _said(t) -> list[str]:
+    return [p.get("text") or "" for p in t.project.store.find("part", session_id=t.sid) if p.get("type") == "text"]
+
+
+def test_the_ladder_stops_at_the_prompt_when_it_meets_the_goal(ladder, monkeypatch):
+    monkeypatch.setattr(complete_mod, "_provider", _provider(KEY))
+    ladder.plan("ladder", 2.0)
+    res, jid = _climb(ladder, system=KEY, goal=0.9)
+    assert res["winner"]["rung"] == "prompt" and res["stopped"] == "prompt meets the goal 0.9"
+    assert "sft" not in _methods(ladder)  # nothing was trained
+    by = {r["rung"]: r for r in res["rungs"]}
+    assert by["base"]["score"] == 0.0 and by["prompt"]["score"] == 1.0 and by["prompt"]["vs"]["ci"][0] > 0
+    h = res["heldout"]
+    assert h["gate_would_pass"] and h["candidate_score"] == 1.0 and h["baseline_score"] == 0.0
+    # decisions were made on training rows only, and only the winner and the base were scored on held-out rows
+    from opentrain.evals.datasets import list_evals
+
+    held = {e["target"] for e in list_evals(ladder.project.state, "yn") if e["split"] == "heldout"}
+    assert held == {"fake/task", res["winner"]["version"]}
+    # one plan step, its result read from the ladder's job; each rung in the ledger, out of the scoreboard
+    step = next(s for s in _call(ladder.c, "plan_show")["steps"] if s["kind"] == "ladder")
+    assert step["job_id"] == jid and {r["rung"] for r in step["rungs"]} >= {"base", "prompt", "gepa"}
+    from opentrain.recipes import ledger
+
+    dev = [r for r in ledger.rows_of(ladder.project.state) if r.get("ladder") == jid]
+    assert {r["method"] for r in dev} == {"prompt", "gepa"} and all(r["split"] == "dev" for r in dev)
+    assert "yn" not in ledger.scoreboard(ladder.project.state)
+    # the rungs' own jobs did not each wake the chat: the ladder spoke for them
+    assert not [s for s in _said(ladder) if s.startswith("Job ") and "(eval:" in s]
+    assert any(s.startswith(f"Job {jid} (ladder") and "prompt meets the goal" in s for s in _said(ladder))
+
+
+def test_the_ladder_climbs_to_sft_when_the_prompt_falls_short(ladder, monkeypatch):
+    monkeypatch.setattr(complete_mod, "_provider", _provider("Be brief."))
+    ladder.plan("ladder", 2.0)
+    res, jid = _climb(ladder, system="Be brief.", goal=0.9, rungs=["prompt", "gepa", "sft"])
+    by = {r["rung"]: r for r in res["rungs"]}
+    assert by["prompt"]["decision"].startswith("within noise") and by["gepa"]["decision"].startswith("within noise")
+    assert res["winner"]["rung"] == "sft" and by["sft"]["score"] == 1.0 and res["heldout"]["gate_would_pass"]
+    assert _methods(ladder).count("sft") == 1
+    # the SFT rung trained without the dev slice it was judged on
+    dev = set(ladder.project.store.get("job", jid)["dev_ids"])
+    sft = next(j for j in ladder.project.store.find("job") if j.get("method") == "sft")
+    from opentrain.data.datasets import Datasets
+    from opentrain.kernel.runspace import training_set
+
+    rows = Datasets(ladder.project.state).rows("yn")
+    trained = set(json.loads(training_set(ladder.project.state, sft["run_id"])[1].read_text())["rows"])
+    assert sft["under"] == jid and len(dev) == max(12, len(rows) // 4) and by["sft"]["rows"] == len(dev)
+    assert not trained & dev and len(trained) == len(rows) - len(dev)
+    # the agent was woken when the prompt rungs ended, with the table, before SFT started
+    woke = [s for s in _said(ladder) if "starting sft" in s]
+    assert len(woke) == 1 and "rung | version | dev score" in woke[0] and "within noise" in woke[0]
+
+
+def test_the_ladder_stops_before_a_rung_it_cannot_afford(ladder, monkeypatch):
+    from opentrain.recipes.backends.fake import FakeBackend
+
+    monkeypatch.setattr(complete_mod, "_provider", _provider("Be brief."))
+    monkeypatch.setattr(FakeBackend, "estimate", lambda self, spec: 5.0)
+    ladder.plan("ladder", 1.0)
+    res, _ = _climb(ladder, system="Be brief.", goal=0.9, rungs=["prompt", "gepa", "sft"])
+    assert res["stopped"].startswith("sft is estimated at $5.00, more than the $")
+    assert "sft" not in _methods(ladder) and res["winner"] is None and "heldout" not in res
+
+
+def test_a_dearer_method_waits_for_the_cheaper_ones_unless_the_person_asked(ladder, monkeypatch):
+    from opentrain.kernel.tools import data as D
+
+    monkeypatch.setattr(complete_mod, "_provider", _provider(KEY))
+    ladder.plan("train", 1.0)
+    r = ladder.c.post("/api/outside/call", {"name": "dataset_train", "input": {"name": "yn", "method": "rejection"}})
+    assert r["is_error"] and "Not started: rejection costs more than sft" in r["output"]
+    assert "rejection" not in _methods(ladder)
+    out = _call(ladder.c, "dataset_train", name="yn", method="rejection", skip_reason="the person said: just do RL")
+    jid = re.search(r"job (\w+)", out).group(1)
+    assert ladder.project.store.get("job", jid)["skip_reason"] == "the person said: just do RL"
+    step = next(s for s in _call(ladder.c, "plan_show")["steps"] if s.get("job_id") == jid)
+    assert step["skip_reason"] == "the person said: just do RL"
+    # SFT needs a scored prompt version where the base can be called; one made and scored counts as tried
+    ctx = SimpleNamespace(project=ladder.project)
+    assert D.untried(ctx, "yn", "sft", ["prompt", "sft"]) == ["prompt"]
+    v = _call(ladder.c, "prompt_version", model="fake/task", system=KEY, dataset="yn")["version"]
+    from opentrain.evals.datasets import run
+
+    run(ladder.project.state, ladder.project.directory, "yn", v, split="train", limit=5)
+    assert D.untried(ctx, "yn", "sft", ["prompt", "sft"]) == []

@@ -1,8 +1,8 @@
 """The four training recipes, run on one GPU (Modal, RunPod) or a CPU (tests): SFT, rejection
 sampling, on-policy distillation and RL.
 
-This file is shipped to the GPU as it stands, with ``algorithm.py``, ``checkpoints.py`` and ``graders.py``
-next to it, so it imports only the standard library, ``algorithm`` and ``checkpoints`` at the top; torch, transformers and peft are imported inside, and vLLM only when it
+This file is shipped to the GPU as it stands, with ``algorithm.py``, ``checkpoints.py``, ``windows.py`` and
+``graders.py`` next to it, so it imports only the standard library and those at the top; torch, transformers and peft are imported inside, and vLLM only when it
 is installed (it samples ~10x faster than ``generate``; without it, sampling falls back to
 transformers, which is what the CPU tests use).
 
@@ -42,9 +42,11 @@ from typing import Any
 
 try:  # the package (opentrain.recipes.backends), or loose files next to each other on a GPU
     from opentrain.recipes.backends import algorithm, checkpoints
+    from opentrain.recipes.data.windows import split_windows
 except ImportError:
     import algorithm
     import checkpoints
+    from windows import split_windows
 
 # The method constants and the sampling recipes live in ``algorithm``; these names stay importable here.
 METHODS, DEFAULTS, settings = algorithm.METHODS, algorithm.DEFAULTS, algorithm.settings
@@ -81,17 +83,47 @@ def completion_ids(tokenizer, prompt: list[dict[str, Any]], answer: str,
     return p, a
 
 
-def trace_tokens(tok, row: dict[str, Any], max_tokens: int) -> list[dict[str, list[int]]]:
+def trace_tokens(tok, row: dict[str, Any], max_tokens: int,
+                 skipped: list[dict[str, Any]] | None = None) -> list[dict[str, list[int]]]:
     """Training examples (``input_ids``, ``labels`` = -100 except on assistant tokens) for one agent
-    trace, or for a prompt-completion pair whose answer calls tools.
+    trace or whole session, or for a prompt-completion pair whose answer calls tools.
 
-    One example per trace, with the loss on every assistant turn, when the chat template renders
+    A conversation longer than ``max_tokens`` is split at message boundaries into windows that each fit
+    (``windows.split_windows``, as on Tinker): every assistant turn is trained once, in a window that carries
+    the system prompt and the latest user message before it. Nothing is truncated. A single turn too long for
+    any window is left out whole and recorded in ``skipped`` (without ``skipped``, refused).
+
+    Assistant turns marked ``train: false`` (a masked session: requests that changed no file, repeated calls)
+    stay in as context and get no loss; a window with every turn masked gives no example.
+
+    One example per window, with the loss on every assistant turn, when the chat template renders
     earlier turns the same way once later ones are added (Qwen3.5, Qwen3.8). Templates that rewrite
-    history (Qwen3 drops old reasoning) get one example per assistant turn instead: the conversation
-    up to it, rendered as the model will see it, then that turn.
+    history (Qwen3 drops old reasoning) get one example per assistant turn instead: the window up to it,
+    rendered as the model will see it, then that turn.
     """
     msgs = row.get("messages") or [*row["prompt"], *row["completion"]]
+    if not any(m.get("role") == "assistant" for m in msgs):
+        raise ValueError("a training example must have an assistant turn")
     kw = {"tools": row["tools"]} if row.get("tools") else {}
+
+    def count(r: dict[str, Any]) -> int:
+        text = tok.apply_chat_template(_unmasked(r["messages"]), tokenize=False, **kw)
+        return len(tok(text, add_special_tokens=False)["input_ids"])
+
+    out = []
+    for w in split_windows({**row, "messages": msgs}, max_tokens, count, skipped):
+        out += _window_tokens(tok, w["messages"], kw, max_tokens)
+    return out
+
+
+def _unmasked(msgs: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """The messages as the chat template expects them: without OpenTrain's ``train`` flag."""
+    return [{k: v for k, v in m.items() if k != "train"} for m in msgs]
+
+
+def _window_tokens(tok, msgs: list[dict[str, Any]], kw: dict[str, Any], max_tokens: int) -> list[dict[str, list[int]]]:
+    trained = [m.get("train", True) is not False for m in msgs]  # ``train: false`` turns are context, not targets
+    msgs = _unmasked(msgs)
 
     def encode(text: str, spans: list[tuple[int, int]]) -> dict[str, list[int]]:
         enc = tok(text, add_special_tokens=False, return_offsets_mapping=True)
@@ -108,16 +140,29 @@ def trace_tokens(tok, row: dict[str, Any], max_tokens: int) -> list[dict[str, li
         through = tok.apply_chat_template(msgs[: i + 1], tokenize=False, **kw)
         if not through.startswith(before) or len(through) <= len(before):
             raise ValueError(f"cannot find assistant turn {i} in the rendered conversation")
-        turns.append((before, through))
         stable = stable and full.startswith(through)
-    if not turns:
-        raise ValueError("a training example must have an assistant turn")
+        if trained[i]:
+            turns.append((before, through))
+    if not turns:  # every assistant turn masked: nothing to learn from this window
+        return []
     out = [encode(full, [(len(b), len(t)) for b, t in turns])] if stable else \
         [encode(t, [(len(b), len(t))]) for b, t in turns]
     out = [ex for ex in out if any(x != -100 for x in ex["labels"][1:])]  # truncation can cut every answer
     if not out:
         raise ValueError(f"every assistant turn of this example starts after max_tokens ({max_tokens}); "
                          "raise max_tokens or shorten the conversation")
+    return out
+
+
+def windowed(tok, rows: list[dict[str, Any]], max_tokens: int, log: Callable[[str], None]) -> list[dict[str, Any]]:
+    """``trace_tokens`` over many rows, saying how many windows they became and which turns were too long."""
+    skipped: list[dict[str, Any]] = []
+    out = [ex for r in rows for ex in trace_tokens(tok, r, max_tokens, skipped)]
+    log(f"{len(rows)} conversations -> {len(out)} training examples in windows of at most {max_tokens} tokens; "
+        "nothing truncated")
+    if skipped:
+        log(f"left out {len(skipped)} turn(s) too long for any {max_tokens}-token window, each with its results "
+            f"(largest {max(t['tokens'] for t in skipped)} tokens); raise max_tokens to train them")
     return out
 
 
@@ -485,10 +530,11 @@ def run(spec: dict[str, Any], rows: list[dict[str, Any]], out_dir: str, emit: Ca
     # before vLLM and the model take the GPU, and a run with none left stops here
     s = settings(spec)
     tok = load_tokenizer(spec["base_model"])
-    items = []
+    items = [{"trace": ex} for ex in windowed(tok, [r for r in rows if multi_turn(r)],
+                                              int(spec.get("max_tokens") or 8192), log)] \
+        if any(multi_turn(r) for r in rows) else []
     for r in rows:
         if multi_turn(r):
-            items += [{"trace": ex} for ex in trace_tokens(tok, r, int(spec.get("max_tokens") or 8192))]
             continue
         ref = (r["completion"][-1].get("content") or "") if r.get("completion") else ""
         p, a = completion_ids(tok, r["prompt"], ref, thinking=bool(s.get("thinking")))

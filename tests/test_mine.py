@@ -274,8 +274,59 @@ def test_the_mining_step_builds_verified_tasks_and_seals_part_of_them(tmp_path, 
     lines: list[str] = []
     out = runners.mine_step(state, trainfile.parse("heldout  40%"), run, lines.append, sources=["claude-code"])
     assert out["report"]["accepted"] == 1 and len(out["heldout"]) == 1  # one task: the split holds it out
-    assert any("1 verified tasks, 1 held out" in x for x in lines)
+    assert any("1 new tasks (1 sealed)" in x for x in lines), lines
     export(state, tmp_path / "out")
+
+
+def _stored(state, tid, repo="/elsewhere/api", day=1, sealed=False, source="commit-0123456789ab"):
+    """A task an earlier job put in the store (from a repo's history unless ``source`` says otherwise)."""
+    from opentrain.data.tasks import Task, task_toml
+
+    t = Task(tid, "do it", repo, "a" * 40, "b" * 40, "pytest -q", ("tests/test_x.py",), source_session=source,
+             created_at=(T0 + timedelta(days=day)).isoformat())
+    f = state.parent / "build" / tid
+    f.mkdir(parents=True)
+    (f / "task.toml").write_text(task_toml(t))
+    (f / "instruction.md").write_text(t.instruction)
+    (HeldoutStore(state) if sealed else Store(state)).add(f, Controls(True, False))
+
+
+def test_the_mining_step_counts_this_runs_work_not_the_whole_store(tmp_path, writer, repo, monkeypatch):
+    """Tasks earlier jobs mined from commits are store totals, never this run's results; every line reaches
+    ``say`` as it happens, and progress follows sessions judged, then tasks certified."""
+    from opentrain.data.traces.readers import claude_code
+    from opentrain.evals import runners
+    from opentrain.kernel import trainfile
+    from opentrain.kernel.record import RunRecord
+    from opentrain.kernel.state import ensure
+
+    monkeypatch.setattr(claude_code, "roots", lambda: [tmp_path / "logs"])
+    _bugfix(repo)
+    _session(writer, tmp_path, repo, files=("app.py", "util.py"))
+    _session(writer, tmp_path, repo, sid="s2", command="ls", text="what is here")  # never ran tests: skipped
+    state = ensure(tmp_path / "state")
+    for i in range(4):
+        _stored(state, f"old-{i}", day=i, sealed=i == 3)
+    run = RunRecord(state).open("test", {})
+    lines: list[str] = []
+    steps: list[tuple] = []
+    out = runners.mine_step(state, trainfile.parse("heldout  40%"), run, lines.append, sources=["claude-code"],
+                            progress=lambda f, d: steps.append((f, d)))
+    # one task from one session in its repo: too few to seal any (a repo needs two)
+    assert len(out["new"]) == 1 and out["new_sealed"] == []
+    this_run = next(x for x in lines if x.startswith("This run:"))
+    assert "1 new tasks (0 sealed)" in this_run and "0 rejected" in this_run
+    assert any("1 of 2 sessions skipped" in x for x in lines), lines
+    assert any(x.startswith("  session s1") and "accepted" in x for x in lines), lines
+    store = next(x for x in lines if x.startswith("Store:"))
+    assert out["store"]["training"] + out["store"]["sealed"] == 5
+    assert "commit" in store and "session" in store
+    assert out["store"]["by_source"]["sealed"].get("commit", 0) >= 1
+    assert out["store"]["by_repo"][repo.name] == {"sealed": 0, "training": 1}
+    details = [d for _, d in steps if d]
+    assert "judged 2/2 sessions" in details and details[-1] == "certified 1/1 tasks"
+    fractions = [f for f, _ in steps if f is not None]
+    assert fractions == sorted(fractions) and fractions[-1] == 1.0
 
 
 def test_subshell_cd_is_kept_in_the_command():
@@ -504,3 +555,55 @@ def test_stored_instruction_names_the_new_interfaces_the_tests_call(tmp_path, wr
     assert row["outcome"] == "accepted", row
     text = Store(state).get(row["task_id"]).instruction
     assert text.startswith("make f return 2") and "`util.g()`" in text
+
+
+def test_the_mining_job_streams_its_lines_and_progress_to_the_job(tmp_path, monkeypatch):
+    """Each line the miner says reaches the job's log while it runs, not only in the result at the end."""
+    import threading
+    from types import SimpleNamespace
+
+    from opentrain.evals import runners
+    from opentrain.kernel import trainfile
+    from opentrain.kernel.jobs import JobContext
+    from opentrain.kernel.state import ensure
+    from opentrain.kernel.tools import train
+    from opentrain.recipes.service import RunService
+
+    state = ensure(tmp_path / "state")
+    srv = RunService(state, "trainer", None, trainfile.parse("heldout  40%"))
+    seen: list[list[str]] = []
+
+    class Jobs:
+        def __init__(self):
+            self.lines, self.patches, self.done = [], [], threading.Event()
+            self.store = SimpleNamespace(update=lambda kind, jid, patch: self.patches.append(patch))
+
+        def append_log(self, _id, line):
+            self.lines.append(line)
+
+        def start_local(self, sid, kind, title, fn, **kw):
+            def run():
+                self.result = kw["summarize"](fn(JobContext(self, "job_m")))
+                self.done.set()
+            threading.Thread(target=run, daemon=True).start()
+            return {"id": "job_m"}
+
+    jobs = Jobs()
+
+    def fake_step(state_, tf, run, say, include_repairable=False, progress=None, **_):
+        say("Found       2 sessions (claude-code 2) in 1 folders")
+        seen.append(list(jobs.lines))  # already in the job's log while the step is still running
+        progress(0.5, "certified 1/2 tasks")
+        return {"train": [], "heldout": [], "new": [], "new_sealed": [], "rejected": {}, "skipped": {"no tests run": 2},
+                "store": {"training": 0, "sealed": 0, "by_source": {"training": {}, "sealed": {}}, "by_repo": {}},
+                "split": {}, "report": {"sessions": 2, "kept": 0, "rejected": 0, "skipped": 2, "rows": []}}
+
+    monkeypatch.setattr(runners, "mine_step", fake_step)
+    monkeypatch.setattr(train, "_server", lambda ctx: srv)
+    monkeypatch.setattr(train, "_sft_ready_alongside", lambda ctx: "")
+    ctx = SimpleNamespace(project=SimpleNamespace(state=state, services={"jobs": jobs}), session_id="s")
+    train.tasks_mine(ctx)
+    assert jobs.done.wait(10)
+    assert seen == [["Found       2 sessions (claude-code 2) in 1 folders"]]
+    assert {"progress": 0.5, "detail": "certified 1/2 tasks"} in jobs.patches
+    assert "This run: 0 new tasks (0 sealed) from 2 sessions" in jobs.result and "2 sessions skipped" in jobs.result

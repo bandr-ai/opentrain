@@ -62,15 +62,10 @@ class ModalError(RuntimeError):
 
 
 def params_b(model: str) -> float | None:
-    """Billions of parameters (all of them: what has to fit in memory). The model table's figure when the
-    model is in it, else read from the name (``Qwen3-8B`` -> 8, ``30B-A3B`` -> 30)."""
-    from opentrain.recipes.models import get as catalog_model
+    """Billions of parameters (all of them: what has to fit in memory), see ``models.size_b``."""
+    from opentrain.recipes.models import size_b
 
-    known = catalog_model(model.split(":")[0])
-    if known:
-        return known.total_b
-    m = re.search(r"(\d+(?:\.\d+)?)\s*[bB](?![a-zA-Z])", model.split("/")[-1])
-    return float(m.group(1)) if m else None
+    return size_b(model)
 
 
 def train_gpu(model: str) -> list[str]:
@@ -101,42 +96,154 @@ def loop_gpu(model: str, method: str, teacher: str | None = None) -> list[str]:
                      "use a smaller student or teacher")
 
 
-def gpu_seconds(spec: TrainSpec, rows: list[dict[str, Any]]) -> float:
-    """A rough duration. Throughputs are rules of thumb for LoRA on one GPU (training ~8k tokens/s
-    for a 1B model; sampling ~1.5k tokens/s with vLLM in eager mode with a LoRA, as measured on RL
-    runs), scaled by model size; startup is image + weights."""
+SETUP_S = {"sft": 180, "loop": 360}
+"""Seconds before the first step, on top of the GPU's start-up (``hardware.STARTUP_MIN``): the model and
+tokenizer loading, and for the sampling methods vLLM starting next to the policy."""
+PAD = 1.1
+"""The budget holds the estimate plus 10%; the job reports the real cost and stops early (keeping its
+adapter) if it runs past what the budget had left."""
+
+
+def breakdown(spec: TrainSpec, rows: list[dict[str, Any]]) -> dict[str, Any]:
+    """Where the run's GPU time goes, on its first-choice GPU, start-up aside: steps, tokens sampled and trained,
+    and seconds for each. Throughputs are rules of thumb for LoRA on one L40S-class GPU: training ~8k tokens/s
+    for a 1B model, scaled by size; sampling ~1.5k tokens/s with vLLM in eager mode with a LoRA (measured on RL
+    runs), which batches the group's answers, so it slows only with the square root of size past 4B. A smoke
+    run's measured speed replaces all of it (``quote``)."""
     from opentrain.recipes.backends.gpu_train import settings
 
     p = max(params_b(spec.base_model) or 8, 0.5)
-    train_tps, sample_tps = 8000 / p, 1500 / max(1.0, p / 2)
-    prompt = sum(len(json.dumps(r.get("messages", [])[:-1])) / 4 for r in rows) / max(1, len(rows))
-    answer = sum(len(str(r.get("messages", [{}])[-1].get("content", ""))) / 4 for r in rows) / max(1, len(rows))
+    train_tps, sample_tps = 8000 / p, 1500 / max(1.0, p / 4) ** 0.5
+    n_rows = max(1, len(rows))
+    prompt = sum(len(json.dumps(r.get("messages", [])[:-1])) / 4 for r in rows) / n_rows
+    out: dict[str, Any] = {"model_b": p, "train_tokens_per_s": round(train_tps), "sampled_tokens": 0,
+                           "sample_s": 0.0, "teacher_s": 0.0}
     if spec.method == "sft":
-        return 240 + len(rows) * (prompt + answer) * spec.epochs / train_tps
+        tokens, examples, too_long = sft_tokens(rows, spec.max_tokens)
+        trained = tokens * spec.epochs
+        return {**out, "setup_s": SETUP_S["sft"], "examples": examples,
+                **({"turns_too_long": too_long} if too_long else {}),
+                "steps": max(1, -(-examples * spec.epochs // max(1, spec.batch_size))),
+                "trained_tokens": round(trained), "train_s": trained / train_tps}
     s = settings({"method": spec.method, "extra": spec.extra})
     gen = int(s["max_new_tokens"]) * 0.6  # most answers stop before the cap
+    out.update(setup_s=SETUP_S["loop"], sample_tokens_per_s=round(sample_tps))
     if spec.method == "rejection":
-        n = len(rows) * int(s["samples"]) * int(s["rounds"])
-        kept = len(rows) * int(s["keep"]) * int(s["rounds"])
-        return 420 + n * gen / sample_tps + kept * (prompt + gen) / train_tps
-    n = int(s["steps"]) * int(s["prompts_per_step"]) * int(s["samples"])
-    seconds = 420 + n * gen / sample_tps + n * (prompt + gen) * 2 / train_tps
+        rounds, keep = int(s["rounds"]), min(int(s["samples"]), int(s["keep"]))
+        n = len(rows) * int(s["samples"]) * rounds
+        trained = len(rows) * keep * rounds * (prompt + gen)
+        steps = rounds * -(-len(rows) * keep // max(1, spec.batch_size))
+    else:
+        steps = int(s["steps"])
+        n = steps * int(s["prompts_per_step"]) * int(s["samples"])
+        # one optimizer step over each batch (no reference pass); distillation adds a no-grad student pass
+        trained = n * (prompt + gen) * (4 / 3 if spec.method == "opd" else 1)
+    out.update(steps=steps, answers_sampled=n, sampled_tokens=round(n * gen), sample_s=n * gen / sample_tps,
+               trained_tokens=round(trained), train_s=trained / train_tps)
     if spec.method == "opd":
         t = max(params_b(s.get("teacher") or "") or 8, 0.5)
-        seconds += 120 + n * (prompt + gen) / (24000 / t)
-    return seconds
+        out.update(setup_s=out["setup_s"] + 120, teacher_s=n * (prompt + gen) / (24000 / t))
+    return out
 
 
-def finish_options(spec: TrainSpec, smoke: dict[str, Any] | None = None) -> list[dict[str, Any]]:
-    """Minutes and dollars to finish ``spec`` on each GPU this run may use (``opentrain.recipes.hardware``). A passed
-    smoke run's seconds per step, measured on its GPU, replaces the throughput estimate."""
+def whole(row: dict[str, Any]) -> bool:
+    """A row trained as a whole conversation (``gpu_train.trace_tokens``): an agent trace, a session, a mask."""
+    return is_trace(row) or (row.get("meta") or {}).get("kind") == "session" or any(
+        m.get("train", True) is False for m in row.get("messages") or [])
+
+
+def sft_tokens(rows: list[dict[str, Any]], max_tokens: int) -> tuple[int, int, int]:
+    """(tokens, examples, turns left out) SFT trains on, at about 4 characters a token: a conversation longer than
+    ``max_tokens`` counts as the windows the GPU splits it into (``windows.split_windows``), each with its context,
+    and a turn too long for any window as left out, as it will be."""
+    from opentrain.recipes.data.windows import split_windows
+
+    def approx(r: dict[str, Any]) -> int:
+        return len(json.dumps(r.get("messages") or [])) // 4
+
+    tokens = examples = 0
+    skipped: list[dict[str, Any]] = []
+    for r in rows:
+        if whole(r):
+            ws = split_windows(r, max_tokens, approx, skipped)
+            tokens, examples = tokens + sum(approx(w) for w in ws), examples + len(ws)
+        else:
+            tokens, examples = tokens + approx(r), examples + 1
+    return tokens, examples, len(skipped)
+
+
+def gpu_seconds(spec: TrainSpec, rows: list[dict[str, Any]]) -> float:
+    """A rough duration on the first-choice GPU, model loading included (``breakdown``)."""
+    b = breakdown(spec, rows)
+    return b["setup_s"] + b["sample_s"] + b["train_s"] + b["teacher_s"]
+
+
+def quote(spec: TrainSpec, smoke: dict[str, Any] | None = None, rows: list[dict[str, Any]] | None = None
+          ) -> dict[str, Any]:
+    """What the run should cost, and why: the time breakdown, minutes and dollars on each GPU Modal may run it on
+    (``opentrain.recipes.hardware``), and the dollars the budget holds. Modal starts it on the first of those GPUs
+    with capacity, so the hold is that GPU's price for its own time, plus ``PAD``; each other GPU is priced for its
+    own time too (a faster one costs more per hour and finishes sooner), and the dearest is named. A run that lands
+    on a dearer GPU and passes what the budget has left stops early, keeping its adapter. A passed smoke run of the
+    same settings
+    (``smoke``: its ``seconds_per_step`` and ``gpu``) replaces the throughput estimate with measured speed, for
+    every method."""
     from opentrain.recipes import hardware
 
-    rows = _rows(spec.data)
-    steps = max(1, -(-len(rows) * spec.epochs // max(1, spec.batch_size))) if spec.method == "sft" else None
+    rows = _rows(spec.data) if rows is None else rows
+    if spec.method != "sft" and not external(framework_of(spec, "modal")) and any(
+            is_trace(r) or r.get("tools") or any(m.get("tool_calls") for m in r.get("messages") or []) for r in rows):
+        raise ValueError(f"{spec.method} samples single-turn answers; this training set has agent traces or tool "
+                         "calls, which train with sft (or rebuild the set from single-turn rows)")
+    b = breakdown(spec, rows)
+    gpus = job_gpus(spec)
     sps = (smoke or {}).get("seconds_per_step")
-    return hardware.options(spec.base_model, spec.method, gpu_seconds(spec, rows), measured_on=(smoke or {}).get("gpu"),
-                            sec_per_step=sps if steps else None, steps=steps, teacher=spec.extra.get("teacher"))
+    opts = hardware.options(spec.base_model, spec.method, b["sample_s"] + b["train_s"] + b["teacher_s"],
+                            gpus=gpus, setup_s=b["setup_s"], measured_on=(smoke or {}).get("gpu"),
+                            sec_per_step=sps, steps=b["steps"])
+    dearest = max(opts, key=lambda o: o["usd"])
+    first = next(o for o in opts if o["gpu"] == gpus[0])
+    usd = round(first["usd"] * PAD, 4)
+    work = f"{b['steps']} steps at {sps} s/step, measured by the smoke run" if sps else _work_line(spec, b)
+    note = (f"{spec.method} on {spec.base_model}: {work}; on {first['gpu']} (Modal's first choice) "
+            f"~{first['minutes']:.0f} min including ~{first['startup_min'] + b['setup_s'] / 60:.0f} min start-up, "
+            f"${first['usd']:.2f}; holds ${usd:.2f} (+{round((PAD - 1) * 100)}%)"
+            + (f"; up to ${dearest['usd']:.2f} if Modal runs it on {dearest['gpu']}" if dearest is not first else "")
+            + ".")
+    return {"usd": usd, "gpus": gpus, "minutes": first["minutes"], "steps": b["steps"],
+            "basis": "measured by the smoke run" if sps else "throughput rules of thumb (a smoke run measures it)",
+            "breakdown": {k: round(v) if isinstance(v, float) else v for k, v in b.items()}, "options": opts,
+            "note": note}
+
+
+def _work_line(spec: TrainSpec, b: dict[str, Any]) -> str:
+    train = f"~{b['trained_tokens'] / 1e6:.2f}M tokens trained (~{b['train_s'] / 60:.0f} min)"
+    if spec.method == "sft":
+        left = (f"; {b['turns_too_long']} turns too long for any {spec.max_tokens}-token window are left out"
+                if b.get("turns_too_long") else "")
+        return f"{b['examples']} examples (long sessions split into windows), {b['steps']} steps, {train}{left}"
+    s = spec.extra
+    shape = (f"{b['steps']} steps x {s.get('prompts_per_step', 16)} prompts x {s.get('samples', 8)} samples"
+             if spec.method in ("rl", "opd") else f"{b['steps']} training steps")
+    out = (f"{shape} = {b['answers_sampled']} answers, ~{b['sampled_tokens'] / 1e6:.2f}M tokens sampled "
+           f"(~{b['sample_s'] / 60:.0f} min), {train}")
+    return out + (f", teacher ~{b['teacher_s'] / 60:.0f} min" if b["teacher_s"] else "")
+
+
+def steps_for(spec: TrainSpec, usd: float, smoke: dict[str, Any] | None = None) -> int:
+    """The most RL or distillation steps whose hold fits in ``usd`` (the cost is linear in steps)."""
+    from dataclasses import replace
+
+    rows = _rows(spec.data)
+
+    def at(n: int) -> float:
+        return quote(replace(spec, extra={**spec.extra, "steps": n}), smoke, rows)["usd"]
+
+    one, per = at(1), (at(101) - at(1)) / 100
+    n = max(0, int((usd - one) / per) + 1) if per > 0 and usd >= one else 0
+    while n and at(n) > usd:  # the prices are rounded to cents: step back past the edge
+        n -= 1
+    return n
 
 
 def serve_gpu(model: str) -> list[str]:
@@ -210,13 +317,12 @@ class ModalBackend:
         return (True, f"ready ({how})") if ok else (False, how)
 
     def estimate(self, spec: TrainSpec) -> float:
-        """GPU seconds at list price, padded 20-30%: see ``gpu_seconds``. The job reports the real cost."""
+        """The dollars the budget holds for the run: see ``quote``. The job reports the real cost."""
+        return self.quote(spec)["usd"]
+
+    def quote(self, spec: TrainSpec, smoke: dict[str, Any] | None = None) -> dict[str, Any]:
         check("modal", spec)
-        rows = _rows(spec.data)
-        # Modal may run it on any GPU in the list: price the dearest, so the budget's hold covers the run
-        gpu = job_gpus(spec)
-        pad = 1.2 if spec.method == "sft" else 1.3
-        return round(gpu_seconds(spec, rows) * rate(gpu) * pad, 4)
+        return quote(spec, smoke)
 
     def launch(self, spec: TrainSpec) -> str:
         check("modal", spec)
@@ -274,10 +380,9 @@ def is_trace(row: dict[str, Any]) -> bool:
 
 def sft_row(row: dict[str, Any]) -> dict[str, Any]:
     """What the Modal trainer gets for one example: a prompt-completion pair (loss on the answer),
-    or, for an agent trace, the whole conversation (loss on every assistant turn)."""
-    if any(not m.get("train", True) for m in row.get("messages", [])):
-        raise ValueError("masked session training requires trainer tinker; Modal does not support per-message masks")
-    if is_trace(row):
+    or, for an agent trace or a masked session, the whole conversation (loss on every assistant turn not
+    marked ``train: false``; see ``gpu_train.trace_tokens``)."""
+    if whole(row):
         from opentrain.recipes.backends.tinker import hf_messages
 
         out: dict[str, Any] = {"messages": hf_messages(row["messages"])}
@@ -525,7 +630,37 @@ def _deployments() -> dict[str, Any]:
 def _save_deployments(d: dict[str, Any]) -> None:
     path = _deployments_path()
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(d, indent=1))
+    tmp = path.with_name(f"{path.name}.{os.getpid()}.{threading.get_ident()}.tmp")
+    tmp.write_text(json.dumps(d, indent=1))
+    tmp.replace(path)  # a reader never sees half a file
+
+
+def _state():
+    """Held while the deployments file is read, changed and written (a deploy included), across threads and
+    server processes: two servers adding adapters to one base each read the other's before deploying."""
+    from opentrain.serve.gpus import locked
+
+    return locked(_deployments_path())
+
+
+SHARED_FOR = 6 * 3600
+"""A project that used a server this recently still counts as using it: stopping it stops that project's server."""
+
+
+def used_by(base: str, project: str) -> None:
+    """Record that ``project`` (its state folder) uses the server for ``base``, so a stop can say whose it is."""
+    with _state():
+        d = _deployments()
+        if not (d.get(base) or {}).get("stopped"):  # before its first deploy too: the deploy keeps it
+            d.setdefault(base, {}).setdefault("users", {})[project] = time.time()
+            _save_deployments(d)
+
+
+def users(app: str, since: float | None = None) -> list[str]:
+    """The projects that used the serving app ``app`` in the last ``SHARED_FOR`` seconds."""
+    since = since if since is not None else time.time() - SHARED_FOR
+    entry = next((v for b, v in _deployments().items() if app_name(b) == app), None) or {}
+    return sorted(p for p, t in (entry.get("users") or {}).items() if t >= since)
 
 
 class ServerStopped(ModalError):
@@ -533,12 +668,12 @@ class ServerStopped(ModalError):
     account. Nothing redeploys it on its own: a server someone stopped must not come back billing."""
 
 
-def serving_stopped(app_name: str, how: str) -> str | None:
-    """Record that the serving app ``app_name`` was stopped on purpose, so no job redeploys it unasked.
+def serving_stopped(app: str, how: str) -> str | None:
+    """Record that the serving app ``app`` was stopped on purpose, so no job redeploys it unasked.
     Returns its base model (None when the app is not one OpenTrain deployed here)."""
-    with _lock:
+    with _state():
         d = _deployments()
-        base = next((b for b in d if f"opentrain-serve-{_slug(b)}" == app_name), None)
+        base = next((b for b in d if app_name(b) == app), None)
         if base is None:
             return None
         d[base] = {"stopped": time.time(), "stopped_how": how}
@@ -550,7 +685,7 @@ def serving_stopped(app_name: str, how: str) -> str | None:
 
 def serving_start(base: str) -> Endpoint:
     """Deploy the serving app for ``base`` again after it was stopped (it bills while a container is up)."""
-    with _lock:
+    with _state():
         d = _deployments()
         if d.pop(base, None) is not None:
             _save_deployments(d)
@@ -559,7 +694,7 @@ def serving_start(base: str) -> Endpoint:
 
 
 def _ready_drop(base: str) -> None:
-    for key in [k for k in _ready if f"opentrain-serve-{_slug(base)}" in k[0]]:
+    for key in [k for k in _ready if app_name(base) in k[0]]:
         _ready.pop(key, None)
 
 
@@ -596,7 +731,7 @@ def deploy(base: str, adapters: dict[str, int] | None = None) -> str:
     say("deployed; the server starts on the first request (weights download once per account)")
     import modal
 
-    name = f"opentrain-serve-{_slug(base)}"
+    name = app_name(base)
     try:
         return modal.Function.from_name(name, "serve").get_web_url().rstrip("/")
     except Exception as exc:  # noqa: BLE001 - the SDK raises several types here
@@ -619,7 +754,7 @@ def _live_url(base: str) -> str | None:
     except ImportError:
         return "unknown"
     try:
-        url: str | None = modal.Function.from_name(f"opentrain-serve-{_slug(base)}", "serve").get_web_url().rstrip("/")
+        url: str | None = modal.Function.from_name(app_name(base), "serve").get_web_url().rstrip("/")
     except NotFoundError:
         url = None
     except Exception:  # noqa: BLE001 - a network problem is not proof the app is gone
@@ -629,14 +764,26 @@ def _live_url(base: str) -> str | None:
 
 
 def _slug(base: str) -> str:
-    return re.sub(r"[^a-z0-9]+", "-", base.lower()).strip("-")[:40]
+    """The base model as an app-name part. A long name is cut and ends in a short hash of the whole name, so two
+    models that share their first 40 characters never get the same server."""
+    s = re.sub(r"[^a-z0-9]+", "-", base.lower()).strip("-")
+    if len(s) <= 40:
+        return s
+    import hashlib
+
+    return f"{s[:32].rstrip('-')}-{hashlib.sha256(base.encode()).hexdigest()[:7]}"
+
+
+def app_name(base: str) -> str:
+    """The Modal app that serves ``base``: one per base model in a Modal account and environment."""
+    return f"opentrain-serve-{_slug(base)}"
 
 
 def endpoint(base: str, adapter: str | None = None, rank: int = 32) -> Endpoint:
     """The endpoint answering for ``base`` (``adapter=None``) or for one adapter on it, deploying
     or redeploying its app first when needed."""
     serving_key()
-    with _lock:
+    with _state():
         d = _deployments()
         cur = d.get(base) or {}
         if cur.get("stopped"):
@@ -658,7 +805,8 @@ def endpoint(base: str, adapter: str | None = None, rank: int = 32) -> Endpoint:
         if not cur.get("url") or want != (cur.get("adapters") or {}):
             url = deploy(base, want)
             _live[base] = (time.time(), url)
-            d[base] = {"url": url, "adapters": want, "gpu": serve_gpu(base), "deployed": time.time()}
+            d[base] = {"url": url, "adapters": want, "gpu": serve_gpu(base), "deployed": time.time(),
+                       **({"users": cur["users"]} if cur.get("users") else {})}
             _save_deployments(d)
             cur = d[base]
     from opentrain.kernel.progress import note_server
@@ -703,9 +851,9 @@ def _stop_after_cancel(base: str, say) -> None:
         return
     from opentrain.serve.gpus import modal_stop
 
-    ok, msg = modal_stop(f"opentrain-serve-{_slug(base)}")
+    ok, msg = modal_stop(app_name(base))
     if ok:
-        with _lock:
+        with _state():
             d = _deployments()
             if d.pop(base, None) is not None:
                 _save_deployments(d)
@@ -827,7 +975,7 @@ def wait_ready(ep: Endpoint, timeout: float = 1500) -> None:
     start = time.time()
     t_end = start + timeout
     base = next((b for b, d in _deployments().items() if ep.base_url.startswith(d.get("url") or "\0")), None)
-    log = ServerLog(f"opentrain-serve-{_slug(base)}", say, since=start).start() if base else None
+    log = ServerLog(app_name(base), say, since=start).start() if base else None
     if base:
         with _lock:
             _waiters[base] = _waiters.get(base, 0) + 1
@@ -890,6 +1038,58 @@ def _wait(ep: Endpoint, t_end: float, start: float, say, urllib_request, log: Se
         raise ModalError(f"{ep.base_url}: the server crashed while starting; its last lines:\n{tail}")
     raise ModalError(f"{ep.base_url}: the server's last lines:\n{tail}\n"
                      f"{ep.base_url} did not come up: {last}")
+
+
+# ------------------------------------------------------------------ batched evals
+
+
+def eval_gpus(base: str) -> list[str]:
+    """GPUs for a batched eval: the ones that serve ``base``."""
+    return serve_gpu(base)
+
+
+def eval_estimate(base: str, rows: int, max_tokens: int) -> float:
+    """Dollars a batched eval may cost, to hold from the budget: a cold start and the answers at a rule-of-thumb
+    batched throughput (most answers stop well before ``max_tokens``), on the dearest GPU it may get."""
+    p = max(params_b(base) or 8, 0.5)
+    seconds = 600 + rows * max_tokens * 0.6 / (3000 / max(1.0, p / 2))
+    return round(seconds * rate(eval_gpus(base)), 4)
+
+
+def batch_generate(spec: dict[str, Any], conversations: list[list[dict[str, str]]], *, timeout_s: int):
+    """Run ``opentrain_modal.generate`` in an ephemeral app and yield its events (``batch_gen.run``'s), after
+    an ``app`` event naming the app, so the caller can stop it (``stop_app``) if it stops answering. Leaving
+    the generator stops the app."""
+    if missing_modules("modal"):
+        raise ModalError("missing modal: pip install 'opentrain-cli[modal]'")
+    ok, why = configured()
+    if not ok:
+        raise ModalError(f"Modal is not set up: {why}")
+    from opentrain.serve.gpus import forget, remember
+
+    gpus = eval_gpus(spec["base"])
+    limit = min(24 * 3600, -(-int(timeout_s) // 1800) * 1800)  # whole half hours: the image carries it, keep few
+    mod = load_app(OT_MODAL_MODE="eval", OT_EVAL_GPU=json.dumps(gpus), OT_EVAL_TIMEOUT_S=str(limit))
+    with mod.app.run():
+        app_id = mod.app.app_id
+        remember("modal", "eval", app_id, name="opentrain-eval", usd_per_hour=round(rate(gpus) * 3600, 2))
+        try:
+            yield {"event": "app", "app_id": app_id, "gpus": gpus}
+            yield from mod.generate.remote_gen(spec, conversations)
+        finally:
+            forget(app_id)
+
+
+def volume_file(path: str) -> bytes | None:
+    """A file on the ``opentrain`` volume (``adapters/x/adapter_config.json``), or None when it is not there."""
+    import modal
+
+    try:
+        return b"".join(modal.Volume.from_name("opentrain").read_file(path.lstrip("/")))
+    except Exception as exc:  # noqa: BLE001 - the SDK raises several types for a missing file
+        if "not found" in str(exc).lower() or "no such" in str(exc).lower() or type(exc).__name__ == "NotFoundError":
+            return None
+        raise ModalError(f"could not read {path} on the opentrain volume: {exc}") from None
 
 
 if __name__ == "__main__":

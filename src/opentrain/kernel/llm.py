@@ -37,6 +37,7 @@ class Request:
     tools: list[ToolSpec] = field(default_factory=list)
     max_tokens: int = 8192
     tool_choice: str = "auto"  # "auto" | "none"
+    session: str = ""  # the chat it belongs to: providers that route by it keep its cache on one machine
 
 
 @dataclass
@@ -106,14 +107,18 @@ class Model:
     input_price: float = 0.0  # $ per million tokens
     output_price: float = 0.0
     reasoning: bool = False
+    cache_read_price: float | None = None  # $ per million tokens; None: a tenth of the input price
+    cache_write_price: float | None = None  # None: 1.25x the input price (Anthropic's 5-minute write)
 
     @property
     def ref(self) -> str:
         return f"{self.provider}/{self.id}"
 
     def price(self, u: Usage) -> float:
+        read = self.input_price * 0.1 if self.cache_read_price is None else self.cache_read_price
+        write = self.input_price * 1.25 if self.cache_write_price is None else self.cache_write_price
         return (u.input * self.input_price + u.output * self.output_price
-                + u.cache_read * self.input_price * 0.1 + u.cache_write * self.input_price * 1.25) / 1e6
+                + u.cache_read * read + u.cache_write * write) / 1e6
 
 
 def parse_ref(ref: str) -> tuple[str, str]:
