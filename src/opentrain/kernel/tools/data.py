@@ -305,6 +305,16 @@ def _charge(ctx: ToolContext, usd: float, what: str) -> None:
         ledger.settle(rid, usd)
 
 
+def _model_ok(ctx: ToolContext, model: str) -> None:
+    """A model name no request can be sent to is refused now, with what to pass, not after a job starts."""
+    from opentrain.kernel.complete import CompletionError, check_target
+
+    try:
+        check_target(model, ctx.project.state)
+    except CompletionError as exc:
+        raise ToolError(str(exc)) from None
+
+
 def dataset_eval(ctx: ToolContext, name: str, model: str, limit: int | None = None,
                  split: str = "heldout", ids: list[str] | None = None) -> ToolResult:
     from opentrain.evals.datasets import run
@@ -314,6 +324,7 @@ def dataset_eval(ctx: ToolContext, name: str, model: str, limit: int | None = No
     if ids and split != "train":
         raise ToolError("ids pick training rows (split=train); held-out rows are not yours to pick")
     _err(_ds(ctx).meta)(name)
+    _model_ok(ctx, model)
     check, _ = _budget_guard(ctx)
     state, directory, judge = ctx.project.state, ctx.project.directory, _engine_model(ctx)
 
@@ -379,6 +390,7 @@ def dataset_grade(ctx: ToolContext, name: str, answer: str, row_id: str | None =
 
 
 def model_try(ctx: ToolContext, model: str, prompt: str, system: str | None = None) -> Any:
+    _model_ok(ctx, model)
     from opentrain.kernel.complete import CompletionError, complete
 
     msgs = ([{"role": "system", "content": system}] if system else []) + [{"role": "user", "content": prompt}]
