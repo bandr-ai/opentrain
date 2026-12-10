@@ -179,7 +179,7 @@ class ModalWatch:
         for aid in self.claimed:
             _mark(aid, ended=time.time())
         if up:
-            self.log(f"the job ended, but Modal app(s) it started are still up and may bill: {', '.join(up)}. "
+            self.log(f"the job ended, but Modal app(s) it started are still up and bill to this job until they stop: {', '.join(up)}. "
                      "Stop them with gpu_stop (or `opentrain gpus --stop`) unless they should keep running")
         return up
 
