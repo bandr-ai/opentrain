@@ -6,6 +6,40 @@ says so here.
 
 ## [Unreleased]
 
+### Training recipes: honest quotes, a memory across projects, any model, weights you can take away
+- RL and distillation quotes on Modal are much lower and say why. The Qwen3-4B, 400-row reasoning RL run
+  quoted $16-17.50 is now $2.02: about two passes over the prompts (50 steps, was 100), a sampler that slows
+  with the square root of model size past 4B (was half speed per 2B), training tokens counted once, the GPU
+  Modal tries first priced for its own time (was the dearest GPU's rate on the first GPU's time), and a 10% pad
+  (was 30%). RunPod's quote shares the time estimate ($2.32 for the same run).
+- The quote shows its breakdown (steps, answers, tokens sampled and trained, minutes, start-up, the dearest GPU)
+  in `dataset_recipe`, the launch estimate and the launch result. A passed smoke run of the same method now
+  prices the full run from its measured seconds per step for every method, not only SFT.
+- An RL or distillation recipe quoted above the budget left gets the most steps that fit, and says so ("steps
+  cut from 50 to 34 so the run fits the $1.50 the budget has left"). Steps the agent sets are not cut. The
+  steps are fitted with the agent's own settings (samples, prompts per step, teacher, epochs) already in the
+  recipe, the same way in `cook recipe` and `dataset_train`; when not even 10 steps fit, `dataset_train`
+  refuses with that reason instead of launching a run the budget hold would stop.
+- The recipe ledger records the full recipe (method, epochs, rank, learning rate, batch size, max length, seed,
+  steps, samples), the trainer, the base model's size and the training data (hash, data recipe hash, rows), and
+  keeps a machine-wide copy in the OpenTrain home. `dataset_recipe` starts from past runs of similar work (same
+  task kind and method, a model half to twice the size) when one gained for certain with other settings, and
+  says "based on N past runs: ...". `ledger.priors(task_kind, model_size, method)` reads them.
+- Whole-session SFT works on Modal and RunPod (it was refused at the estimate: "whole-session SFT with masking
+  and lossless windows currently requires trainer tinker"). Turns marked `train: false` by the coding data
+  filters are context, not targets, and a session longer than max_tokens is split at message boundaries into
+  windows, as on Tinker (`recipes/data/windows.py`): each trained turn once, with the system prompt and the
+  latest user message, nothing truncated, a turn too long for any window left out and logged. The job log
+  says how many windows the sessions became; the estimate counts the windowed tokens. Trainers that cannot
+  honour masks (local, Fireworks, the TRL/ART/SkyRL loops) refuse at the estimate and say where they train.
+  RL or distillation on agent traces is refused before launch.
+- Any Hugging Face model: `trainer_set` reads a base model not in the catalog from the Hub (architecture, size,
+  text or vision, context, chat template, thinking), caches it in the OpenTrain home, and refuses an id the Hub
+  does not have. Recipes and GPU sizing use that size instead of guessing 8B from a name without one.
+- `export` with `version` downloads that version's LoRA adapter from the Modal volume (or a local folder) into
+  `<out>/weights/<version>`; `push_to` uploads it to a Hugging Face model repo (private by default) after the
+  person's approval. The finished-job message says how.
+- `backends` marks TRL, ART, SkyRL and River as untested on a real GPU.
 ### Dataset evals: one batch on Modal, no hangs, any model
 - An open model on Modal (`modal/<id>`, a version trained there or registered from outside) is answered in one
   batch: one Modal function loads vLLM once (the pinned version) and answers every row with `LLM.chat`, with
