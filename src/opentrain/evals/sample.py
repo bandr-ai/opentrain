@@ -80,23 +80,31 @@ def canary_tasks(state: Path) -> list[Task]:
     return [store.get(i) for i in sorted(store.ids()) if i not in held][:CANARY_TASKS]
 
 
-def behave(tasks: list[Task], runner: AgentRunner, *, timeout: float = 600, workers: int = CANARY_TASKS) -> list[Any]:
+def behave(tasks: list[Task], runner: AgentRunner, *, timeout: float = 600, workers: int = CANARY_TASKS,
+           log: Any = None, who: str = "") -> list[Any]:
     """How ``runner`` behaves on ``tasks``: one attempt each in a fresh worktree, as a ``Score`` with its tool
     calls, turns and whether it edited (``behavior.metrics``). No verifier runs and nothing is saved: this is the
     canary, a cheap look at behaviour, not a score and not training data."""
     from opentrain.evals.gate import Score
     from opentrain.recipes.data.behavior import metrics
 
+    say = log or (lambda _: None)
+
     def one(task: Task) -> Score:
+        say(f"quick check · {who or 'model'} · {task.task_id}: started (up to {timeout / 60:.0f} min)")
         with fresh_checkout(task) as ws:
             try:
                 att = runner.attempt(task.instruction, ws, task_id=task.task_id, timeout=timeout)
-            except Exception:  # noqa: BLE001 - a crashing runner says nothing about behaviour
+            except Exception as exc:  # noqa: BLE001 - a crashing runner says nothing about behaviour
+                say(f"quick check · {who or 'model'} · {task.task_id}: could not run ({type(exc).__name__})")
                 return Score(task.task_id, False, 0.0, graded=False)
         from opentrain.evals.evaluator import infra_error
 
+        m = metrics(att.messages, att.patch)
+        say(f"quick check · {who or 'model'} · {task.task_id}: {'edited files' if m['edited'] else 'no edits'} · "
+            f"{m['tool_calls']} tool calls · ended {att.end_reason or '?'} · {att.seconds:.0f}s")
         return Score(task.task_id, False, round(att.seconds, 3), graded=att.graded and not infra_error(att.error),
-                     task_digest=task.digest(), **metrics(att.messages, att.patch))
+                     task_digest=task.digest(), **m)
 
     return _run_all(one, tasks, max(1, min(workers, len(tasks) or 1)))
 

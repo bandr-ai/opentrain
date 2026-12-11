@@ -655,14 +655,23 @@ class RunService:
             saved = []
         base = [s for s in saved if digests.get(s.task_id) == s.task_digest and s.graded]
         todo = [t for t in tasks if t.task_id not in {s.task_id for s in base}]
+        from opentrain.kernel.progress import log_line
+
+        log_line(f"quick check before the sealed eval: {version} on {len(tasks)} training tasks, beside the base"
+                 + (f" (the base's {len(base)} are saved from before)" if base and not todo else ""))
         if todo:
             base_runner = self._base_runner()
             with self._serving(base_runner, f"serving {base_name} for the canary"):
-                base += behave(todo, base_runner)
+                base += behave(todo, base_runner, log=log_line, who="base")
             write_json(path, [asdict(s) for s in base])
-        cand = behave(tasks, runner)
+        cand = behave(tasks, runner, log=log_line, who=version)
         probe = compare(base, cand, keys=("median_tool_calls", "edit_share"))
         self.run.add("behavior_probe", model=version, pool="training", tasks=len(tasks), **probe)
+        if probe.get("shared_tasks"):
+            b, c = probe["base"], probe["candidate"]
+            log_line(f"quick check done: {version} edited files in {c['edit_share']:.0%} of attempts (base "
+                     f"{b['edit_share']:.0%}), median {c['median_tool_calls']} tool calls (base {b['median_tool_calls']})"
+                     + ("; the sealed eval is not started" if probe["collapsed"] else "; starting the sealed eval"))
         if not probe["shared_tasks"]:
             raise ToolError(f"the canary could not run: none of {len(tasks)} training-task attempts by {version} and "
                             "the base reached a model (see the job log). The sealed eval was not started; check the "

@@ -241,7 +241,7 @@ def _canary_service(tmp_path, monkeypatch, base_edits, cand_edits, base_calls=12
     monkeypatch.setattr(sample, "canary_tasks", lambda state: tasks)
     runs = []
 
-    def behave(ts, runner):
+    def behave(ts, runner, **_):
         runs.append(runner.name)
         edits, calls = (base_edits, base_calls) if runner.name == "base" else (cand_edits, cand_calls)
         return [Score(t.task_id, False, 10.0, task_digest=t.digest(), tool_calls=calls, edited=i < edits)
@@ -369,3 +369,24 @@ def test_only_the_person_can_waive_the_data_check(tmp_path):
     store.create("inbox", {"session_id": "ses_a", "text": "train anyway", "synthetic": False,
                            "time": {"created": _time.time() + 1}})
     _data_check_gate(ctx, check, "the person said: train anyway")  # their word: it goes on
+
+
+def test_the_quick_check_logs_each_attempt_as_it_ends(tmp_path, monkeypatch):
+    """The quick check runs for minutes before the sealed eval: each attempt says when it starts and how it went,
+    so the job log never sits silent."""
+    from opentrain.evals import sample
+    from opentrain.kernel.plugs import Attempt
+
+    @contextmanager
+    def checkout(task):
+        yield tmp_path
+
+    monkeypatch.setattr(sample, "fresh_checkout", checkout)
+    runner = types.SimpleNamespace(attempt=lambda *a, **k: Attempt(
+        "t1", "v2", None, 12.0, messages=[{"role": "assistant", "tool_calls": [
+            {"function": {"name": "edit", "arguments": "{}"}}]}], end_reason="finished"))
+    lines: list[str] = []
+    task = types.SimpleNamespace(task_id="repo-gen-1", instruction="fix it", digest=lambda: "d")
+    sample.behave([task], runner, log=lines.append, who="v2")
+    assert lines[0].startswith("quick check · v2 · repo-gen-1: started")
+    assert "edited files · 1 tool calls · ended finished · 12s" in lines[1]

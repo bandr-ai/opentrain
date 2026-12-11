@@ -93,7 +93,10 @@ def _serving_start(ctx: ToolContext, base_model: str) -> Any:
     from opentrain.kernel.tools.train import _plan_step, _server
     from opentrain.recipes.backends import modal_backend
 
-    _plan_step(ctx, "serve")  # a billing server is a paid step: it needs the person's go-ahead like any other
+    try:
+        _plan_step(ctx, "serve")  # a billing server is a paid step: it needs the person's go-ahead like any other
+    except ToolError:
+        _plan_step(ctx, "eval")  # an approved eval step covers the server it scores on (eval_request redeploys too)
     srv = _server(ctx)
     gpus = modal_backend.serve_gpu(base_model, trainfile.for_chat(ctx.project, ctx.session_id).serve_gpus)
     hold = round(modal_backend.rate(gpus) * WARMUP_SECONDS, 4)

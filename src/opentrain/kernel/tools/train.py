@@ -1253,6 +1253,10 @@ def evaluate_in_process(state: Path, version: str, run_id: str | None, job: JobC
             line = line.rstrip()
             tail.append("evaluator diagnostic" if line and not line.startswith("OPENTRAIN_PROGRESS ") else "")
             tail[:] = tail[-100:]
+            if job is not None and line.startswith("OPENTRAIN_LOG "):
+                job.log(line[len("OPENTRAIN_LOG "):])
+                tail[-1] = ""
+                continue
             if job is not None and line.startswith("OPENTRAIN_PROGRESS "):
                 try:
                     job.record_experiment(json.loads(line[len("OPENTRAIN_PROGRESS "):]))
