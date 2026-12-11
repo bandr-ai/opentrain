@@ -119,10 +119,18 @@ def breakdown(spec: TrainSpec, rows: list[dict[str, Any]]) -> dict[str, Any]:
     out: dict[str, Any] = {"model_b": p, "train_tokens_per_s": round(train_tps), "sampled_tokens": 0,
                            "sample_s": 0.0, "teacher_s": 0.0}
     if spec.method == "sft":
-        tokens, examples, too_long = sft_tokens(rows, spec.max_tokens)
+        from opentrain.recipes.backends.gpu_train import is_heldout
+
+        held = [r for r in rows if is_heldout(r)]
+        tokens, examples, too_long = sft_tokens([r for r in rows if not is_heldout(r)], spec.max_tokens)
         trained = tokens * spec.epochs
+        # held-out rows never train: a forward pass over them at each epoch's end, about a third of a training step's
+        # work per token (no backward)
+        evaluated = sft_tokens(held, spec.max_tokens)[0] * spec.epochs if held else 0
         return {**out, "setup_s": SETUP_S["sft"], "examples": examples,
                 **({"turns_too_long": too_long} if too_long else {}),
+                **({"heldout_rows": len(held), "eval_tokens": round(evaluated), "eval_s": evaluated / (3 * train_tps)}
+                   if held else {}),
                 "steps": max(1, -(-examples * spec.epochs // max(1, spec.batch_size))),
                 "trained_tokens": round(trained), "train_s": trained / train_tps}
     s = settings({"method": spec.method, "extra": spec.extra})
@@ -175,7 +183,7 @@ def sft_tokens(rows: list[dict[str, Any]], max_tokens: int) -> tuple[int, int, i
 def gpu_seconds(spec: TrainSpec, rows: list[dict[str, Any]]) -> float:
     """A rough duration on the first-choice GPU, model loading included (``breakdown``)."""
     b = breakdown(spec, rows)
-    return b["setup_s"] + b["sample_s"] + b["train_s"] + b["teacher_s"]
+    return b["setup_s"] + b["sample_s"] + b["train_s"] + b["teacher_s"] + b.get("eval_s", 0.0)
 
 
 def quote(spec: TrainSpec, smoke: dict[str, Any] | None = None, rows: list[dict[str, Any]] | None = None
@@ -198,7 +206,8 @@ def quote(spec: TrainSpec, smoke: dict[str, Any] | None = None, rows: list[dict[
     b = breakdown(spec, rows)
     gpus = job_gpus(spec)
     sps = (smoke or {}).get("seconds_per_step")
-    opts = hardware.options(spec.base_model, spec.method, b["sample_s"] + b["train_s"] + b["teacher_s"],
+    work_s = b["sample_s"] + b["train_s"] + b["teacher_s"] + b.get("eval_s", 0.0)
+    opts = hardware.options(spec.base_model, spec.method, work_s,
                             gpus=gpus, setup_s=b["setup_s"], measured_on=(smoke or {}).get("gpu"),
                             sec_per_step=sps, steps=b["steps"])
     dearest = max(opts, key=lambda o: o["usd"])
@@ -217,7 +226,8 @@ def quote(spec: TrainSpec, smoke: dict[str, Any] | None = None, rows: list[dict[
 
 
 def _work_line(spec: TrainSpec, b: dict[str, Any]) -> str:
-    train = f"~{b['trained_tokens'] / 1e6:.2f}M tokens trained (~{b['train_s'] / 60:.0f} min)"
+    train = f"~{b['trained_tokens'] / 1e6:.2f}M tokens trained (~{b['train_s'] / 60:.0f} min)" + (
+        f", {b['heldout_rows']} held-out rows evaluated each epoch (~{b['eval_s'] / 60:.0f} min)" if b.get("eval_s") else "")
     if spec.method == "sft":
         left = (f"; {b['turns_too_long']} turns too long for any {spec.max_tokens}-token window are left out"
                 if b.get("turns_too_long") else "")
@@ -403,8 +413,20 @@ def sft_row(row: dict[str, Any]) -> dict[str, Any]:
         out: dict[str, Any] = {"messages": hf_messages(row["messages"])}
         if row.get("tools"):
             out["tools"] = row["tools"]
-        return out
+        return {**out, **_split_of(row)}
     return prompt_completion(row)
+
+
+def _split_of(row: dict[str, Any]) -> dict[str, Any]:
+    """A held-out row keeps its mark (``meta.split``) on the way to the trainer, which measures its loss and never
+    trains on it (``gpu_train.split_heldout``), and an episode keeps ``meta.kind`` (the windowing never splits one
+    into cold windows); the rest of ``meta`` stays here."""
+    from opentrain.recipes.backends.gpu_train import HELDOUT, is_heldout
+
+    meta = {"split": HELDOUT} if is_heldout(row) else {}
+    if (row.get("meta") or {}).get("kind") in ("request", "episode"):  # one request: traces_sft.REQUEST_KINDS
+        meta["kind"] = row["meta"]["kind"]
+    return {"meta": meta} if meta else {}
 
 
 def prompt_completion(row: dict[str, Any]) -> dict[str, Any]:
@@ -418,7 +440,7 @@ def prompt_completion(row: dict[str, Any]) -> dict[str, Any]:
     out = {"prompt": msgs[:-1], "completion": msgs[-1:]}
     if row.get("tools"):
         out["tools"] = row["tools"]
-    return out
+    return {**out, **_split_of(row)}
 
 
 FOLLOW_SILENCE = 3 * 3600  # following by polling: give up after this long with no new event
@@ -432,8 +454,13 @@ def run(store: JobStore, job: dict[str, Any]) -> None:
     gpus = job.get("gpu") or job_gpus(spec)
     gpus = [gpus] if isinstance(gpus, str) else gpus
     fw = external(framework_of(spec, "modal"))
-    if fw:  # another framework's loop: its runner reads the rows as they are
+    held = 0
+    if fw:  # another framework's loop: its runner reads the rows as they are, less the held-out ones
+        from opentrain.recipes.backends.gpu_train import is_heldout
+
         rows = _rows(spec.data)
+        held = sum(1 for r in rows if is_heldout(r))
+        rows = [r for r in rows if not is_heldout(r)]
         mod = load_app(OT_MODAL_MODE="framework", OT_FW=json.dumps(fw.image()), OT_FW_GPU=json.dumps(gpus))
         fn = mod.train
     else:
@@ -444,6 +471,12 @@ def run(store: JobStore, job: dict[str, Any]) -> None:
         fn = mod.train if spec.method == "sft" else mod.train_loop
     store.log(jid, f"{len(rows)} examples; {spec.method} on {spec.base_model}"
                    f"{f' with {fw.name}' if fw else ''}; LoRA rank {spec.lora_rank}; GPU {' or '.join(gpus)}")
+    if held:
+        store.log(jid, f"left out {held} held-out rows: {fw.name} does not measure held-out loss, and they never train")
+    # agent traces for OpenTrain's own SFT are tokenized into windows on a CPU container first (``prepare``), cached
+    # on the volume, so the GPU starts on ready examples and gets only the key
+    windows = windows_key(rows, spec) if not fw and spec.method == "sft" and any("messages" in r for r in rows) \
+        else None
     st: dict[str, Any] = {"gpu": gpus[0], "per_s": rate(gpus), "started": None, "seen": 0, "app": None}
 
     def handle(ev: dict[str, Any]) -> bool:
@@ -462,7 +495,8 @@ def run(store: JobStore, job: dict[str, Any]) -> None:
             st["gpu"] = "H100" if dev == "H200" and "H100" in gpus and "H200" not in gpus else dev
             st["per_s"] = rate(st["gpu"])
             store.log(jid, f"container up on {ev['gpu']}: {ev['versions']}"
-                           + (f"; linear attention: {ev['linear_attention']}" if ev.get("linear_attention") else ""))
+                           + (f"; linear attention: {ev['linear_attention']}" if ev.get("linear_attention") else "")
+                           + (f"; {sft_line(ev['sft'])}" if ev.get("sft") else ""))
             store.update(jid, detail=f"loading {spec.base_model} on {ev['gpu']}", device=ev["gpu"],
                          usd_per_hour=round(st["per_s"] * 3600, 2))
         cost = round((now - st["started"]) * st["per_s"], 4) if st["started"] else 0.0
@@ -479,6 +513,9 @@ def run(store: JobStore, job: dict[str, Any]) -> None:
         elif ev["event"] == "log":
             store.log(jid, ev["note"])
             store.update(jid, detail=f"{ev['note']} · {gpu}", cost_usd=cost)
+            if "heldout_loss" in ev:  # an epoch's held-out loss: kept in the job, one entry per epoch
+                st["heldout"] = [*st.get("heldout", []), {"epoch": ev.get("epoch"), "loss": ev["heldout_loss"]}]
+                store.update(jid, heldout_loss=ev["heldout_loss"], heldout_losses=st["heldout"])
         elif ev["event"] == "checkpoint":  # a resumable save on the volume: what a failed run can go on from
             from opentrain.recipes.backends.checkpoints import save_record, saved_note
 
@@ -522,7 +559,11 @@ def run(store: JobStore, job: dict[str, Any]) -> None:
                 remember("modal", "training", st["app"], name="opentrain-train", job_id=jid,
                          state_dir=str(store.root.parent), usd_per_hour=round(st["per_s"] * 3600, 2))
                 store.update(jid, modal_app=st["app"])
-                for ev in fn.remote_gen(jid, spec_to_dict(spec), rows):
+                sent, payload = spec_to_dict(spec), rows
+                if windows:
+                    _prepare(store, jid, mod, windows, sent, rows)
+                    sent, payload = {**sent, "windows": windows}, []
+                for ev in fn.remote_gen(jid, sent, payload):
                     if handle(ev) or cancelled():
                         break
                 else:
@@ -538,6 +579,57 @@ def run(store: JobStore, job: dict[str, Any]) -> None:
         _follow(store, jid, st, handle, cancelled)
     finally:
         release(st, store, jid)
+
+
+def windows_key(rows: list[dict[str, Any]], spec: TrainSpec) -> str:
+    """Where ``prepare`` keeps these rows' training windows on the volume: a hash of the rows as sent, the base model
+    (its tokenizer and chat template), ``max_tokens`` and the windowing code shipped to Modal, so a change to any of
+    them windows again and nothing else does."""
+    import hashlib
+
+    h = hashlib.sha256()
+    here = Path(__file__).parent
+    for f in (here / "gpu_train.py", here.parent / "data" / "windows.py"):
+        h.update(f.read_bytes())
+    h.update(json.dumps([spec.base_model, spec.max_tokens]).encode())
+    for r in rows:
+        h.update(json.dumps(r, sort_keys=True).encode() + b"\n")
+    return h.hexdigest()[:32]
+
+
+def _prepare(store: JobStore, jid: str, mod, key: str, spec: dict[str, Any], rows: list[dict[str, Any]]) -> None:
+    """Tokenize and window the rows on a CPU container (``opentrain_modal.prepare``) unless the volume already holds
+    them; then the GPU starts. Its failure ends the job before any GPU is paid for."""
+    try:
+        cached = volume_file(f"windows/{key}/done.json")
+    except ModalError:
+        cached = None
+    if cached:
+        info = json.loads(cached)
+        store.log(jid, f"training windows already on the volume (windows/{key}): {_counts(info)}; not tokenized again")
+        return
+    store.log(jid, f"tokenizing {len(rows)} conversations into windows on a CPU container, before the GPU starts")
+    store.update(jid, detail=f"tokenizing {len(rows)} conversations (CPU, no GPU yet)")
+    try:
+        info = mod.prepare.remote(key, spec, rows)
+    except Exception as exc:  # noqa: BLE001 - nothing ran on a GPU: the job ends here, said plainly
+        raise ModalError(f"tokenizing the training data failed: {type(exc).__name__}: {exc}") from None
+    for note in info.get("notes") or []:
+        store.log(jid, note)
+    store.log(jid, f"windows ready in {info.get('seconds')}s on CPU: {_counts(info)}, {info.get('tokens')} tokens "
+                   f"(windows/{key})")
+
+
+def _counts(info: dict[str, Any]) -> str:
+    held = info.get("heldout") or 0
+    return f"{info.get('train')} training examples" + (f", {held} held out" if held else "")
+
+
+def sft_line(o: dict[str, Any]) -> str:
+    """The SFT knobs a container started with, for the job log."""
+    on = lambda v: "on" if v else "off"  # noqa: E731
+    return (f"sft: liger {on(o.get('liger'))}, gradient checkpointing {on(o.get('gradient_checkpointing'))}, "
+            f"device batch {o.get('device_batch')}, windows {o.get('windows')}")
 
 
 def release(st: dict[str, Any], store: JobStore, jid: str) -> None:

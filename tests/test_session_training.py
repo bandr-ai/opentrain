@@ -88,7 +88,8 @@ def test_inkling_trains_at_its_context_by_default():
     assert training_token_cap(inkling, 'tinker', 32768) == 32768
     with pytest.raises(ValueError, match='context limit'):
         training_token_cap(inkling, 'tinker', 70000)
-    assert training_token_cap('Qwen/Qwen3-8B', 'modal') == 16384
+    assert training_token_cap('Qwen/Qwen3-8B', 'modal') == 16384  # 32k only for a set of requests (test_trace_cut)
+    assert training_token_cap('Qwen/Qwen3-8B', 'runpod') == 16384
 
 
 def test_session_validation_split_never_leaks_parts():
@@ -134,12 +135,8 @@ def test_trainfile_unknown_data_rule_fails_closed():
     assert not Trainfile(data='may leave').uploads_need_approval
 
 
-def test_partial_credit_uses_final_summary_not_traceback():
-    from opentrain.recipes.data.behavior import pytest_credit
-
-    assert pytest_credit('assert "24 passed"\n===== 1 failed, 24 passed in 2.0s =====') == 24 / 25
-    assert pytest_credit('environment failed to start') is None
-    assert pytest_credit('1 failed in 0.1s') == 0
+# Partial credit and the behavior check are tested in tests/test_eval_signal.py (fail-before credit, the check
+# decided while every task runs).
 
 
 def test_unsupported_backend_refuses_session_before_launch(tmp_path):

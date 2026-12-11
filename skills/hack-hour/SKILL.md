@@ -32,9 +32,9 @@ the first generation result, and whenever the person asks why a task looks the w
   on it would measure memory. `tasks pick` decides this, after the training data is built.
 - **The eval is frozen once the base is scored.** Tasks proved later go to the training pool.
 - **The only model on the tasks is the teacher, through `tasks teach`**: Claude, never on a sealed task. The
-  default teacher is `auto`: Claude through pi when an Anthropic API key is stored (billed per token), else
-  Claude Code on a stored subscription token, else their own signed-in Claude Code on this machine
-  (`claude-local`: no token, nothing to ask). Both Claude Code ways cost no API charge; they use their plan's
+  default teacher is `auto`: their own signed-in Claude Code on this machine (`claude-local`: no token, nothing
+  to ask, about 25 s a task), else Claude through pi when an Anthropic API key is stored (billed per token), else
+  Claude Code on a stored subscription token (in a container: minutes a task). Both Claude Code ways cost no API charge; they use their plan's
   limits, 3 attempts at a time, and stop at the limit. An open model on their Modal account (`modal:<id>`) is the other choice. Never Codex.
   **Do not read sealed tasks** (the score would mean nothing). No model writes or rewrites a task in this hour:
   tasks, levels and checks are decided by code, from git and the tests.
@@ -61,64 +61,66 @@ the Data tab.
 `cook estimate` for SFT on the proposed trainer, then `plan set`, each step with its estimate. Say where it
 trains and serves and what that costs as a proposal; if they want another provider or GPU, `cook trainer` and
 estimate again before the go-ahead:
-1. `tasks` "Short tasks from your repos, the eval chosen from ones the training data has not seen" (free),
-2. `teach` "A teacher solves your training tasks; tasks it never solves leave the eval" (price from
-   `tasks teach levels="1,2" estimate=true` once tasks exist, or say the per-task price now). With Claude Code
-   signed in on this machine the teacher is their own Claude Code (no charge, nothing to ask); without it, as
-   in Ready above,
-3. `train` "SFT on the teacher's passes and your verified requests" (LoRA rank 32, lr 1e-4, 1 epoch),
-4. `eval` "Score the base on your eval" (pi, Docker, the model served on their GPU account),
-5. `eval` "Score yours on the same tasks".
+1. `train` "v1: SFT on your verified requests, started now" (LoRA rank 32, lr 1e-4, 2 epochs, unless they asked
+   for another number),
+2. `tasks` "Short tasks from your repos; the eval is chosen from ones v1's data has not seen" (free),
+3. `eval` "Score the base on your eval" (pi, Docker, the model served on their GPU account),
+4. `teach` "Your Claude Code solves the other tasks, beside the rest" (their plan, no charge),
+5. `train` "v2: the same, plus the teacher's passes",
+6. `eval` "Score v1, then v2, on the same tasks".
 
-Wait for the go-ahead. After it, run every step without asking again.
+Wait for the go-ahead. After it, run every step without asking again. Nothing waits for a step it does not need,
+and no running job is paused or stopped to add data: more data goes into the next version.
 
-## 0:06 Two lanes at once
-Start both; they do not wait on each other until the pick.
+## 0:06 v1 trains first (Lane A)
+`run build` with traces only (default filters), then `run train` at once. Their verified requests are all v1 has;
+it starts before any task exists, so it trains while the tasks are made. One line of the build's diagnostics:
+examples, the share ending in a verified edit, trained edit and write calls, what was left out, by reason. The
+build freezes v1's data: the eval is picked around it (`tasks pick` reads what training holds), so no task whose
+answer v1 saw is ever sealed.
 
-**Lane A, sessions.** `run build` with traces only (default filters), so the pick can see what training holds.
-One line of its diagnostics: examples, the share ending in a verified edit, what was left out, by reason.
+## 0:06 Tasks (Lane B, beside v1)
+`tasks generate` on every repo with a pytest suite their sessions worked in, all started at once, one job per repo
+(levels "1,2", about 12 min, the repos side by side). One
+line when each ends: tasks by level, drops by reason. Not commit mining: mined commits (level 3) are too big for a
+4B model in a few minutes.
+When generation ends:
+1. `tasks teach` levels "1,2" limit 0: the teacher only grades the eval candidates (about 3 min on their own Claude
+   Code), so a task no one can solve is never sealed.
+2. `tasks pick` levels "1,2" (n 15). One line: sealed by level, how many were left out because v1's data holds
+   their answer, and how many training tasks were set aside for sharing a file with a sealed task. Under 10
+   sealed: say the score will be a rough read.
+3. Then, at once and without waiting on each other: the teacher (Lane C), and the score. v1 already trained:
+   `eval version` v1, which scores the base beside it on the same containers (one run, both numbers). v1 still
+   training: `eval version` version "base" now, and v1 the moment its training ends.
 
-**Lane B, tasks.** `tasks generate` on every repo with a pytest suite their sessions worked in (levels "1,2",
-about 10 min each): one copy of the repo at HEAD, level 1 generated bugs and level 2 small commits from the
-last 300 undone, each kept only when its tests catch it. One line when each ends: tasks by level, drops by
-reason. Not commit mining: mined commits (level 3) are too big for a 4B model in a few minutes.
+## Teacher (Lane C, beside the base score)
+`tasks teach` levels "1,2" k 1 limit 200: every remaining training task, one try each, on their own Claude Code
+(about 20 s a task, 3 at a time). It never touches a sealed task. One line when it ends: solved of taught, time.
+"plan limit reached": go on with the passes so far. A pass whose every change was made through the shell
+(`sed -i`, a script) is not training data (the build says how many it left out).
 
-## Teacher (when both lanes are done)
-`tasks teach` levels "1,2" (k 1, limit 30: one try on 30 tasks keeps the teacher near half an hour), as a job: the eval candidates are graded only (no trace kept), the other
-training tasks are taught and their passes kept (none on a candidate's file). One line: solved k'/k on training
-tasks, unsolvable eval candidates, cost against the estimate. "plan limit reached" (Claude Code on their
-plan): say how many were done, go on with those passes, and teach the rest after the limit resets
-(`tasks teach` again skips tasks already decided).
+## v2 (when the teacher ends)
+`run build` again: their verified requests and the teacher's passes. One line of its diagnostics, the same as
+v1's, plus the mix by source. Then `run train` for v2. If v1 is still training, v2 starts when it ends; never stop
+v1 for it.
 
-## Pick the eval, then train
-`tasks pick` levels "1,2" (n 15). One line: sealed by level against the target (about 7 level 2, 8 level 1;
-a short level is filled from the other: say so), how many were left out because the training data holds
-their answer, and how many training tasks were set aside because they share a file with a sealed task. Under
-10 sealed tasks: say the score will be a rough read. Unsolvable and weak-verifier tasks are never sealed.
+## Score v1, then v2
+`eval version` each new version as soon as it is trained, on the same sealed tasks (same `where`). First a canary:
+the version and the base on five training tasks (never sealed), edit rate and tool calls compared. If the version
+edits less than half as often or takes less than half the steps, the sealed eval is not started (no eval is
+used): say the canary's numbers and the build's trained edit and write calls, and go on with the next version.
+Otherwise the evaluator rechecks container controls and scores: 1 attempt per task, every task started at once;
+inside the sealed run a five-task behavior check against the base stops the attempts not yet done only if it
+flags. If the base has no score yet, it is scored beside the version on the same containers. Then `eval compare`
+(before = base).
 
-Then `run build` again (the teacher's passes and their verified requests). Inspect its diagnostics: examples,
-the share ending in a verified edit (verified_edit_share), median assistant turns, loss tokens on edits vs tool
-work vs talk, the mix (examples and loss tokens by source), follow-ups, how many are windowed. One line of it. Then `run train`. Training refuses a set under 30
-examples or under 60% ending in a verified edit, before any GPU: say the numbers and the fix (teach more
-training tasks, or generate on another repo); train anyway only if the person agrees, with
-`override_data_check` and their reason. When the job ends: steps, loss, cost.
+## Result
+One line per version: base X% → v1 Y% → v2 Z% on N sealed tasks, cost $C, and whether each gap is bigger than
+chance at this N (train/post-train references/eval.md). Then the same by level. Fixed tasks next to regressed
+ones. Then `opentrain model connect pi` with the better version. If neither beat the base: `eval doctor`, name
+the one change most likely to help, and stop.
 
-## Base score (while SFT trains)
-`eval version` version "base". When it ends: base X of N, by level, with how many were ungraded
-(infrastructure, not the model). If more than a third are ungraded, stop and `eval doctor`: that is setup.
-
-## 0:40 Score theirs
-`eval version` the new version on the same sealed tasks (same `where`). First a canary: the new version and the
-base on five training tasks (never sealed), edit rate and tool calls compared. If the new version edits less
-than half as often or takes less than half the steps, the sealed eval is not started (no eval is used): say the
-canary's numbers and go back to the data check. Otherwise the evaluator rechecks container controls and scores.
-Then `eval compare` (before = base).
-
-## 0:50 Result
-One line: base X% → theirs Y% on N sealed tasks, cost $C, and whether the gap is bigger than chance at this N
-(train/post-train references/eval.md). Then the same by level. Fixed tasks next to
-regressed ones. Then `opentrain model connect pi` so they can use it now. If it did not beat the base:
-`eval doctor`, name the one change most likely to help, and stop. The hour is up.
 
 ## Check before you say it
 Before the hour's final result (the compare of base and your model), a score that surprises you, and any
@@ -137,7 +139,7 @@ reference answer and doing-nothing checks show as passes and fails before any mo
 | Most drops are `tests fail on clean code` | The tests cannot run here (or are flaky): name the repo and what to install |
 | Few level 2 tasks | Their commits are big or their tests do not cover them; level 1 fills the eval, say so |
 | Teacher solves few training tasks | The instructions are too thin or the tests too strict: say the count; more level 1 tasks with the error shown is the fix |
-| Data check refuses | Say verified share and count; teach more tasks or generate on another repo, then build again |
+| Few examples or a low verified share | Say verified share and count; teaching more tasks or generating on another repo helps; training still runs |
 | Attempts end with no edit | The model stopped early: count them in the result, they are model failures, not setup |
 
 ## After the hour (not in it)

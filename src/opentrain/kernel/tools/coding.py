@@ -3,8 +3,9 @@ went wrong, and turn them (and the repos they touched) into tasks and training e
 
 Imported traces live under ``.opentrain/traces/``: ``index.jsonl`` (one line per trace: agent, repo,
 when, how many requests and edits, its moments), ``examples.jsonl`` (one training example per usable
-request, in the trained model's tool format, credentials scrubbed) and ``moments.jsonl`` (where a
-trace went wrong). ``themes.json`` holds what the agent named from those moments and which ones the
+request, in the trained model's tool format, credentials scrubbed), ``episodes.jsonl`` (one request per
+row, a follow-up with the requests it follows as untrained context: what training uses), ``sessions.jsonl`` (whole sessions, kept for linking tasks to the
+prompts behind them) and ``moments.jsonl`` (where a trace went wrong). ``themes.json`` holds what the agent named from those moments and which ones the
 person chose to fix.
 """
 
@@ -56,7 +57,7 @@ def import_traces(state: Path | None, sources: list[str] | None = None, since: s
     from opentrain.data.traces.readers import read_all
     from opentrain.data.traces.scrub import scrub_trace
     from opentrain.data.traces.signals import moments
-    from opentrain.recipes.data.traces_sft import examples, session_examples, work_root
+    from opentrain.recipes.data.traces_sft import episode_examples, examples, session_examples, work_root
 
     progress(None, "reading every agent's logs on this machine")
     traces, unreadable = read_all(sources, since=since)
@@ -67,7 +68,7 @@ def import_traces(state: Path | None, sources: list[str] | None = None, since: s
     one_shot = [t for t in traces if t.one_shot]
     traces = [t for t in traces if not t.one_shot]  # scripts' `claude -p` calls and quick questions: not work
     index, exs, skipped, moms = [], [], Counter(), []
-    sessions = []
+    sessions, episodes = [], []
     seen = set()
     ended = Counter()
     for i, t in enumerate(traces):
@@ -80,6 +81,7 @@ def import_traces(state: Path | None, sources: list[str] | None = None, since: s
             continue
         seen.add(identity)
         sessions.extend(session_examples(t))
+        episodes.extend(episode_examples(t))
         repo = work_root(t)
         good, bad = examples(t)
         for ex in good:
@@ -105,6 +107,7 @@ def import_traces(state: Path | None, sources: list[str] | None = None, since: s
         _write_jsonl(d / "index.jsonl", index)
         _write_jsonl(d / "examples.jsonl", exs)
         _write_jsonl(d / "sessions.jsonl", sessions)
+        _write_jsonl(d / "episodes.jsonl", episodes)
         _write_jsonl(d / "moments.jsonl", moms)
         progress(None, "scoring each request: did its work survive, did checks pass, what you said next")
         rescore(state)
@@ -115,7 +118,9 @@ def import_traces(state: Path | None, sources: list[str] | None = None, since: s
             "by_agent": dict(Counter(r["agent"] for r in index)),
             "coding_by_agent": dict(Counter(r["agent"] for r in coding)),
             "coding_traces": len(coding), "repos": len({r["repo"] for r in coding if r["repo"]}),
-            "examples": len(exs), "skipped_requests": dict(skipped.most_common(8)),
+            "examples": len(exs), "episodes": len(episodes),
+            "verified_episodes": sum(e["meta"]["tier"] == "verified" for e in episodes),
+            "skipped_requests": dict(skipped.most_common(8)),
             "moments": dict(Counter(m["kind"] for m in moms))}
 
 
@@ -1043,30 +1048,138 @@ def tools() -> list[Tool]:
 
 
 def request_training_examples(state: Path, **kwargs) -> tuple[list[dict[str, Any]], dict[str, int]]:
-    """The person's own requests to train on, one example per request (``traces_sft.request_rows``): only
-    requests that changed code and were seen to work, each ending at its last edit or passing check; a follow-up
-    with the requests it follows as untrained context. Held back, left out and low-scoring requests are decided
-    first (``trace_examples``); a follow-up is checked again with its context, so a sealed task's answer never
-    comes in as context."""
+    """The person's own requests to train on, one example per request: only requests that changed code and were
+    seen to work (``traces_sft.left_out``); a follow-up with the requests it follows as untrained context, verified
+    only on its own work. Held back, left out and low-scoring requests are decided first (``trace_examples``); a
+    follow-up's context is checked too, so a sealed task's answer never comes in as context.
+
+    From ``traces/episodes.jsonl`` (``traces_sft.episode_examples``: shell reads and writes as the tools they
+    stand for, ending at the agent's own closing reply after its last work, a follow-up's context built at
+    import), in the student's format, without long ones and repeats (``traces_sft.episode_rows``); the data
+    recipe's request steps (``min_calls``, ``max_prose``, ``tiers``...) trim and pick from those. Traces imported
+    before episodes existed have no such file: then each request from ``traces/examples.jsonl``, cut to its last
+    verified work, a follow-up's context from ``traces/sessions.jsonl`` (``traces_sft.request_rows``)."""
     from opentrain.data.tasks import repo_identity
-    from opentrain.recipes.data.traces_sft import request_rows
+    from opentrain.recipes.data.traces_sft import episode_rows, request_rows
 
     held = kwargs.pop("held", None) or HeldBack(state)
-    rows, dropped = trace_examples(state, held=held, **kwargs)
-    sessions = state / "traces" / "sessions.jsonl"  # traces imported before sessions were kept: no follow-ups
-    kept, cut = request_rows(rows, _read_jsonl(sessions) if sessions.exists() else None)
-    out = []
-    for ex in kept:
-        m = ex["meta"]
-        if m.get("follows"):
-            when = datetime.fromisoformat(m["at"]) if m.get("at") else None
-            if when and not when.tzinfo:
-                when = when.replace(tzinfo=UTC)
-            why = held.reason(m.get("trace"), repo_identity(m["repo"]) if m.get("repo") else None, when, ex)
-            if why:
-                cut[f"follow-up context: {why}"] = cut.get(f"follow-up context: {why}", 0) + 1
-                continue
-        out.append(ex)
+    if (state / "traces" / "episodes.jsonl").exists():
+        rows, dropped = session_training_examples(state, unit="episode", held=held, **kwargs)
+        out, cut = episode_rows(rows)
+    else:
+        rows, dropped = trace_examples(state, held=held, **kwargs)
+        sessions = state / "traces" / "sessions.jsonl"  # traces imported before sessions were kept: no follow-ups
+        kept, cut = request_rows(rows, _read_jsonl(sessions) if sessions.exists() else None)
+        out = []
+        for ex in kept:
+            m = ex["meta"]
+            if m.get("follows"):
+                when = datetime.fromisoformat(m["at"]) if m.get("at") else None
+                if when and not when.tzinfo:
+                    when = when.replace(tzinfo=UTC)
+                why = held.reason(m.get("trace"), repo_identity(m["repo"]) if m.get("repo") else None, when, ex)
+                if why:
+                    cut[f"follow-up context: {why}"] = cut.get(f"follow-up context: {why}", 0) + 1
+                    continue
+            out.append(ex)
     for why, n in cut.items():
         dropped[why] = dropped.get(why, 0) + n
     return out, dropped
+
+
+UNDECIDED = "no quality decision (not among the imported examples; import the traces again)"
+
+
+def session_training_examples(state: Path, **kwargs) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+    """Apply request decisions to the imported trace rows. Sealed material is removed; weak work is context only.
+
+    ``unit`` is ``episode`` (default: ``traces/episodes.jsonl``, one standalone request per row) or ``session``
+    (``traces/sessions.jsonl``, every request of a session in one row, earlier ones as context). Traces imported
+    before episodes existed have no episodes file and train as sessions until they are imported again.
+
+    A request with no decision (no row of its own in ``traces/examples.jsonl``, so no quality score and no
+    choice of the person's) is left out like a low-scoring one whenever a score floor, ``themes_only`` or ``top``
+    is in effect (the default floor is): it was never shown to be good work."""
+    import copy
+
+    from opentrain.data.tasks import repo_identity
+    from opentrain.data.traces.quality import DEFAULT_MIN_SCORE
+
+    held = kwargs.pop("held", None)
+    chat_cap = kwargs.pop("max_chat_fraction", None)
+    unit = kwargs.pop("unit", "episode")
+    if unit not in ("episode", "session"):
+        raise ValueError("unit is episode or session")
+    note: dict[str, Any] = {}
+    path = state / "traces" / ("episodes.jsonl" if unit == "episode" else "sessions.jsonl")
+    if unit == "episode" and not path.exists():
+        path = state / "traces" / "sessions.jsonl"
+        if path.exists():
+            note = {"warning": "imported before episodes: training on whole sessions; re-import traces for episodes"}
+    if not path.exists():
+        kept, dropped = trace_examples(state, **kwargs)
+        return kept, {**dropped, "warning": "re-import traces for whole-session training"}
+    held = held or HeldBack(state)
+    review: list[dict[str, Any]] = []
+    _, dropped = trace_examples(state, review=review, held=held, **kwargs)
+    decisions = {r["key"]: r for r in review if not r["ex"].get("meta", {}).get("repaired")}
+    floor = DEFAULT_MIN_SCORE if kwargs.get("min_score") is None else float(kwargs["min_score"])
+    undecided = UNDECIDED if (floor > 0 or kwargs.get("themes_only") or kwargs.get("top") is not None) else None
+    out = []
+    for original in _read_jsonl(path):
+        if held.whole_session(original["meta"]["trace"]):
+            continue  # before the copy: a held-back session is dropped whole
+        row = copy.deepcopy(original)
+        meta = row["meta"]
+        messages = row["messages"]
+        repo = repo_identity(meta["repo"]) if meta.get("repo") else None
+        part, spans = [messages[0]], []
+
+        def flush(row=row, meta=meta, messages=messages):
+            nonlocal part, spans
+            if any(m.get("role") == "assistant" and m.get("train", True) for m in part):
+                out.append({**row, "messages": part, "meta": {**meta, "requests": spans, "edits": any(s.get("edits") for s in spans)}})
+            part, spans = [messages[0]], []
+
+        for request in meta["requests"]:
+            chunk = messages[request["start"]:request["end"]]
+            decision = decisions.get(request["key"])
+            at = request.get("at")
+            when = datetime.fromisoformat(at) if at else None
+            if when and not when.tzinfo:
+                when = when.replace(tzinfo=UTC)
+            if held.reason(meta["trace"], repo, when, {"messages": chunk}) or (decision and decision["sealed"]):
+                flush()
+                continue
+            if (decision and decision["out"]) or (decision is None and undecided):
+                if decision is None and any(m["role"] == "assistant" and m.get("train", True) for m in chunk):
+                    dropped[undecided] = dropped.get(undecided, 0) + 1
+                for m in chunk:
+                    if m["role"] == "assistant":
+                        m["train"] = False
+            start = len(part)
+            part.extend(chunk)
+            spans.append({**request, "start": start, "end": len(part)})
+        flush()
+    if chat_cap is not None:
+        if not 0 <= float(chat_cap) <= 1:
+            raise ValueError("max_chat_fraction must be between 0 and 1")
+        chat, other = [], 0
+        for row in out:
+            for request in row["meta"]["requests"]:
+                chunk = row["messages"][request["start"]:request["end"]]
+                if not any(m["role"] == "assistant" and m.get("train", True) for m in chunk):
+                    continue
+                if request.get("tag") == "chat":
+                    chat.append(chunk)
+                else:
+                    other += 1
+        limit = len(chat) if chat_cap == 1 else int(other * chat_cap / (1 - chat_cap))
+        for chunk in chat[limit:]:
+            for message in chunk:
+                if message["role"] == "assistant":
+                    message["train"] = False
+        dropped["chat requests masked by cap"] = max(0, len(chat) - limit)
+        out = [row for row in out if any(m["role"] == "assistant" and m.get("train", True)
+                                        for m in row["messages"])]
+    return out, {**dropped, **note}

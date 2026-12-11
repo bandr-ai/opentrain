@@ -18,20 +18,23 @@ says so here.
 - Build diagnostics add the share of examples ending in a verified edit (passing check, commit, a teacher's
   verified pass: read from `verified: true`), loss tokens on edits, tool work and talk, sources (session,
   teacher, other) and how many examples are windowed.
+- `train_estimate` shows those numbers too. Under 60% ending in tested work, or under 30 examples, the build and
+  the estimate add a plain warning line; training never refuses a set on them.
 - A follow-up request ("ok now do the same for dicts") that changed code and passes the same rule is kept, with
   up to 3 earlier requests of its session as context nobody trains on (each one's prompt, the edits it made and
   its last reply; at most 4000 tokens), then its own work. It counts as verified only on its own checks or
   commit. A follow-up whose earlier request was left out of its session, or is too long, is dropped; one whose
   context touches a sealed task's files is held back. Chat and investigation requests still never come in.
+  Episodes build the context at import (`traces import` again to get follow-ups from traces imported before).
 - Every request row gets pi's current system prompt and tools, no reasoning text and runtime-clipped tool
-  output. A request over 60 model turns or 32k tokens is left out (not windowed), and so is a repeat (same
-  request text, same files edited).
+  output (the recipe's `clip_outputs` then cuts them further). A request over 60 model turns of its own work, or
+  over 32k tokens once `clip_outputs:500` has cut it, is left out (not windowed), and so is a repeat (same request
+  text, a follow-up's context prompts included, and same files edited; a verified one is kept).
+- A request with no quality decision (no row of its own among the imported examples) is left out while a score
+  floor, `themes_only` or `top` applies (the default floor does); it used to skip all three.
 - The person's requests are at most half of the examples and of the loss tokens when there are teacher passes
   (recipe `traces.max_share`, default 0.5; verified ones are kept first). Diagnostics report the mix (examples
   and loss tokens by source), follow-ups and how many requests the cap left out.
-- Training (`run train`, smoke runs too) refuses a coding SFT set under 30 examples or under 60% ending in a
-  verified edit, before anything is asked or spent; `override_data_check` with a reason trains anyway and
-  records the reason.
 - Before the sealed eval of a trained version, a canary runs it and the base on five training tasks (never
   sealed) and compares edit rate and tool calls. Less than half of the base's on either: the sealed eval is not
   started and no eval is used. The base's canary is kept. This replaces the five-sealed-task behavior check.

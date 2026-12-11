@@ -198,8 +198,9 @@ def test_sealed_scoring_in_containers_keeps_numbers_and_private_transcripts(tmp_
 
     scores = Evaluator(state, 4, where="docker")._score_all(Runner())
     assert [(s.task_id, s.passed, s.seconds, s.tokens) for s in scores] == [("t1", True, 7.5, 5)]
-    assert seen["work"].parent == HeldoutStore(state).root and seen["work"].exists()
-    assert seen["work"].stat().st_mode & 0o077 == 0
+    # the attempts' folder sits apart from the controls' trials, inside heldout/, private
+    assert seen["work"].parent.parent == HeldoutStore(state).root and seen["work"].exists()
+    assert seen["work"].stat().st_mode & 0o077 == 0 and seen["work"].parent.stat().st_mode & 0o077 == 0
 
 
 def test_a_trial_the_endpoint_or_box_failed_is_ungraded_never_a_zero():

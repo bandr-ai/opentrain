@@ -238,6 +238,9 @@ def test_build_sft_writes_chat_jsonl_and_refuses_heldout(task, tmp_path):
     good = ScriptedRunner([(2, True)]).attempt("ignored", Path(task.repo), task_id="t1", timeout=1)
     good.passed = True
     good.messages[2]["seconds"] = 1.5
+    w = call("write_file", path="app.py", content="def f():\n    return 2\n")  # a pass with no edit call is not data
+    good.messages[4:4] = [{"role": "assistant", "content": "", "tool_calls": [w]},
+                          {"role": "tool", "tool_call_id": w["id"], "content": "wrote app.py"}]
     manifest = build_sft({"t1": good}, state, run=run, scaffold="opentrain")
 
     lines = (state / "data" / "train.jsonl").read_text().splitlines()
@@ -275,7 +278,9 @@ def test_evaluator_returns_scores_only_and_enforces_the_cap(task, tmp_path):
     run = RunRecord(state).open("test", {})
     ev = Evaluator(state, cap=1)
     scores = ev.request(ScriptedRunner([(2, True)]), "v1", run)
-    assert scores == [Score("t1", True, 2.0, 10, partial_credit=1.0, end_reason="finished",
+    # no record of which tests fail before the agent starts (local scoring proves nothing in a container), so
+    # partial credit is unknown, never the share of all tests passing
+    assert scores == [Score("t1", True, 2.0, 10, partial_credit=None, end_reason="finished",
                             tool_calls=2, assistant_turns=2, edited=True, ended_done=False)]
     event = run.last("eval")["data"]
     assert event["request"] == 1 and event["pass_rate"] == 1.0
@@ -284,7 +289,7 @@ def test_evaluator_returns_scores_only_and_enforces_the_cap(task, tmp_path):
         ev.request(ScriptedRunner([(1, True)]), "v1", run)
 
     base = ev.baseline(ScriptedRunner([(3, False)]), "base:Qwen/Qwen3-8B")
-    assert base == [Score("t1", False, 3.0, 10, partial_credit=0.0, end_reason="finished",
+    assert base == [Score("t1", False, 3.0, 10, partial_credit=None, end_reason="finished",
                           tool_calls=3, assistant_turns=3, edited=False, ended_done=False)]
     assert ev.scores_for("base:Qwen/Qwen3-8B") == base and ev.scores_for("nope") is None
     assert (state / "heldout" / "scores").is_dir()

@@ -221,3 +221,24 @@ def test_cancellation_preserves_finalized_trials_even_if_end_event_was_not_read(
     with observing(observer), reporting(None, lambda: True), pytest.raises(Cancelled):
         harbor.run([tmp_path / "t1", tmp_path / "t2"], work=tmp_path)
     assert [r["outcome"] for r in observer.data["attempts"]] == ["passed", "cancelled"]
+
+
+def test_batches_of_an_announced_run_fill_one_list_instead_of_replacing_it():
+    observer = ex.Observer(lambda exp: None)
+    observer({"event": "begin", "tasks": ["t1", "t2", "t3", "t4"], "n": 1, "outer": True})
+    assert ex.counts(observer.data)["queued"] == 4  # every task shows from the start
+    observer({"event": "begin", "tasks": ["t1", "t2"], "n": 1})  # the first batch's own Harbor run
+    observer(ev("start", "t1", "a"))
+    observer(ev("end", "t1", "a", reward=1))
+    observer(ev("start", "t2", "b"))
+    observer({"event": "settled"})  # the batch settles; t2 was still running when its Harbor run ended
+    c = ex.counts(observer.data)
+    assert (len(observer.data["attempts"]), c["passed"], c["active"], c["queued"], c["unreported"]) == (4, 1, 1, 2, 0)
+    observer({"event": "begin", "tasks": ["t3", "t4"], "n": 1})
+    observer(ev("start", "t3", "c"))
+    assert ex.counts(observer.data)["passed"] == 1  # the first batch's pass stays listed
+    observer({"event": "settled", "outer": True})
+    c = ex.counts(observer.data)
+    assert (c["passed"], c["queued"], c["unreported"]) == (1, 0, 3) and "ended" in observer.data
+    observer({"event": "begin", "tasks": ["t3"], "n": 1})  # after the run ends, a new begin starts afresh
+    assert len(observer.data["attempts"]) == 1

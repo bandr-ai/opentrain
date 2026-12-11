@@ -106,12 +106,16 @@ export default function ModelsHome() {
               </a>
             );
           })}
-          <button className="rv-start" onClick={() => fillComposer("Make a new model that ")}>
-            <span className="rv-start-ico"><GlyphClimb size={26} /></span>
-            <span className="rv-start-title">New model</span>
-            <span className="rv-muted rv-small">Say what it should get better at. The agent works out the rest.</span>
-            <span className="rv-start-go">Start <span aria-hidden="true">→</span></span>
-          </button>
+          {/* once a model exists, the other starts stay one click away: Hack Hour, a dataset, or a description
+              ("Coding, my way" is the coding model already shown) */}
+          {TEMPLATES.filter((t) => t.key !== "coding").map(({ key, title, line, Glyph, text }) => (
+            <button key={key} className="rv-start" onClick={() => fillComposer(text)}>
+              <span className="rv-start-ico"><Glyph size={26} /></span>
+              <span className="rv-start-title">{title}</span>
+              <span className="rv-muted rv-small">{line}</span>
+              <span className="rv-start-go">Start <span aria-hidden="true">→</span></span>
+            </button>
+          ))}
         </div>}
 
         {!models.length && res.data && (

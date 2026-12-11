@@ -50,7 +50,8 @@ def main(argv: list[str] | None = None) -> int:
         print(json.dumps({"error": f"the model server: {exc}"}))
         return 2
     keep = {k: out[k] for k in out if k != "per_task"}
-    keep["per_task"] = [{"task_id": t["task_id"], "passed": t["passed"], "graded": t.get("graded", True), "seconds": t["seconds"]}
+    keep["per_task"] = [{"task_id": t["task_id"], "passed": t["passed"], "graded": t.get("graded", True), "seconds": t["seconds"],
+                         "attempts": t.get("attempts", 1), "pass_frac": t.get("pass_frac")}
                         for t in out.get("per_task", [])]
     print(json.dumps(keep))
     return 0

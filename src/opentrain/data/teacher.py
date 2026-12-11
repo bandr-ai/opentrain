@@ -19,8 +19,9 @@ machine, and is graded by the task's own tests:
   would keep for that folder is not kept, so teacher runs never show up as the person's own sessions.
 - ``modal:<Hugging Face id>``: an open model served on the person's Modal account, the same way the student
   is served for scoring.
-- ``auto`` (default): ``claude`` when an Anthropic key is set, else ``claude-code`` when a subscription token is,
-  else ``claude-local`` when Claude Code is installed here.
+- ``auto`` (default): ``claude-local`` when Claude Code is installed here (about 25 s a task against minutes in a
+  container, and nothing billed), else ``claude`` when an Anthropic key is set, else ``claude-code`` when a
+  subscription token is.
 
 Two uses, kept apart:
 
@@ -94,6 +95,11 @@ LOCAL_TOOLS = "Read,Edit,Write,Bash,Glob,Grep"
 LOCAL_OFF = CLAUDE_CODE_OFF + ",TodoWrite"
 """Denied besides, in case the person's settings allow them."""
 LOCAL_MODEL = "sonnet"
+LOCAL_HABITS = ("Read files with the Read tool. Change files only with the Edit or Write tool: never through a shell "
+                "command (sed -i, a python or other script that writes a file, cat > or a redirect, patch). Run the "
+                "tests with Bash after your change.")
+"""Appended to the local teacher's system prompt: a pass is training data, and a change made through the shell
+is never trained (``traces_sft.teacher_pass``), so a pass that edits that way teaches nothing."""
 TEACHER_DIR = "ot-teacher"
 """The folder (in the system's temp folder) every local teacher attempt runs in."""
 _NOT_PASSED = ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT")
@@ -145,12 +151,12 @@ def parse(spec: str | None) -> Teacher:
     ``claude-local`` (``claude-local:<model id>``) or ``modal:<Hugging Face id>``."""
     s = (spec or "auto").strip()
     if s == "auto":
+        if claude_cli():  # the fast one: no container to build, no API charge
+            return Teacher("claude-local", f"claude-local:{LOCAL_MODEL}")
         if anthropic_key():
             return Teacher("anthropic", DEFAULT_CLAUDE)
         if subscription_token():
             return Teacher("claude-code", "claude-code")
-        if claude_cli():
-            return Teacher("claude-local", f"claude-local:{LOCAL_MODEL}")
         raise NoTeacher(NO_TEACHER)
     if s in ("claude", "anthropic"):
         return Teacher("anthropic", DEFAULT_CLAUDE)
@@ -536,7 +542,8 @@ def local_attempt(task: Any, folder: Path, teacher: Teacher, trial_dir: Path, ca
             cmd = [claude_cli() or "claude", "-p", task.instruction, "--output-format", "stream-json", "--verbose",
                    "--model", model, "--permission-mode", "bypassPermissions", "--session-id", sid,
                    "--no-session-persistence", "--strict-mcp-config", "--tools", LOCAL_TOOLS,
-                   "--allowedTools", LOCAL_TOOLS, "--disallowedTools", LOCAL_OFF]
+                   "--allowedTools", LOCAL_TOOLS, "--disallowedTools", LOCAL_OFF,
+                   "--append-system-prompt", LOCAL_HABITS]
             env = _task_env({k: v for k, v in os.environ.items() if k not in _NOT_PASSED}, ws, agent / "bin")
             timed_out = stopped = False
             try:
@@ -602,12 +609,14 @@ def local_attempt(task: Any, folder: Path, teacher: Teacher, trial_dir: Path, ca
 
 
 def run_local(state: Path, ids: list[str], teacher: Teacher, work: Path, attempts: int, concurrent: int,
-              say: Any = None, cancelled: Any = None) -> list[Any]:
+              say: Any = None, cancelled: Any = None, sealed: bool = False, done: Any = None) -> list[Any]:
     """``attempts`` local Claude Code attempts on each task, ``concurrent`` at a time, task by task. Once one
-    is stopped by the plan's limit no new attempt starts (those already running finish)."""
+    is stopped by the plan's limit no new attempt starts (those already running finish). Each attempt reports to
+    the job's live list as Harbor's do (every task listed from the start), and ``done(trial)`` as it finishes."""
     from concurrent.futures import ThreadPoolExecutor
 
-    from opentrain.kernel.progress import carry
+    from opentrain.kernel.progress import cancelled as job_cancelled
+    from opentrain.kernel.progress import carry, event
 
     say = say or (lambda line: None)
     store = Store(state)
@@ -618,10 +627,17 @@ def run_local(state: Path, ids: list[str], teacher: Teacher, work: Path, attempt
         tid, i = job
         if stop.is_set() or (cancelled and cancelled()):
             return None  # stopped: no new attempt starts
-        tr = local_attempt(store.get(tid), store.folder(tid), teacher, work / f"{tid}__{i}-{uuid.uuid4().hex[:6]}",
-                           cancelled=cancelled)
+        ident = f"{tid}__{i}-{uuid.uuid4().hex[:6]}"
+        event({"event": "start", "id": ident, "task": tid, "at": time.time()})
+        event({"event": "agent-start", "id": ident, "task": tid, "at": time.time()})
+        tr = local_attempt(store.get(tid), store.folder(tid), teacher, work / ident, cancelled=cancelled)
         if tr is None:
+            event({"event": "cancel", "id": ident, "task": tid, "at": time.time()})
             return None
+        event({"event": "end", "id": ident, "task": tid, "at": time.time(), "reward": tr.reward,
+               "error_type": tr.error_type})
+        if done:
+            done(tr)
         if plan_limited(tr):
             stop.set()
         say(f"{tid} #{i + 1}: " + ("passed" if tr.passed else "failed" if tr.graded else tr.error or "ungraded")
@@ -630,8 +646,15 @@ def run_local(state: Path, ids: list[str], teacher: Teacher, work: Path, attempt
 
     if not jobs:
         return []
-    with ThreadPoolExecutor(max_workers=max(1, min(concurrent, len(jobs)))) as pool:
-        return [tr for tr in pool.map(carry(one), jobs) if tr is not None]
+    event({"event": "begin", "tasks": list(ids), "n": attempts, "sealed": sealed})
+    try:
+        with ThreadPoolExecutor(max_workers=max(1, min(concurrent, len(jobs)))) as pool:
+            out = [tr for tr in pool.map(carry(one), jobs) if tr is not None]
+    except BaseException:
+        event({"event": "settled", "cancelled": job_cancelled()})
+        raise
+    event({"event": "settled", "cancelled": bool(cancelled and cancelled())})
+    return out
 
 
 def claude_code_messages(trial_dir: Path | None) -> tuple[list[dict[str, Any]], str | None]:
@@ -660,18 +683,21 @@ def claude_code_messages(trial_dir: Path | None) -> tuple[list[dict[str, Any]], 
 
 def teach(state: Path, task_ids: list[str], teacher: Teacher, k: int = ATTEMPTS, *,
           eval_candidates: list[str] | tuple[str, ...] = (), where: str = "docker", concurrent: int = 8,
-          endpoint: Any = None, say: Any = None, cancelled: Any = None) -> dict[str, Any]:
+          endpoint: Any = None, say: Any = None, cancelled: Any = None, progress: Any = None) -> dict[str, Any]:
     """``k`` teacher attempts on each training task (traces kept) and on each eval candidate (only graded).
 
     Returns per-task solved k'/k, the counts by verdict for each group, how attempts ended and what the agent
     reported spending. ``endpoint``: the served model, for a Modal teacher. Claude Code runs a few tasks at a
     time (``claude-local`` on this machine, whatever ``where`` says); when its plan's limit stops an attempt no
     new one starts, the tasks it never reached are left undecided (taught by the next run) and ``plan_limit``
-    says so."""
+    says so. ``progress(done, passed)``: called as attempts finish, for the job's counter."""
     from opentrain.evals import harbor
     from opentrain.evals.sample import _next_index, attempts_dir, save_attempt, trial_attempt
+    from opentrain.kernel.progress import cancelled as job_cancelled
+    from opentrain.kernel.progress import event
 
     say = say or (lambda line: None)
+    progress = progress or (lambda done, passed: None)
     if not 1 <= int(k) <= 8:
         raise TeacherError("k (attempts per task) must be between 1 and 8")
     cand = list(dict.fromkeys(eval_candidates))
@@ -692,6 +718,7 @@ def teach(state: Path, task_ids: list[str], teacher: Teacher, k: int = ATTEMPTS,
     tokens = [0, 0]
     reached_model = 0
     limited = [False]
+    finished = [0, 0]  # attempts finished, passed: across batches and groups, for the job's counter
     out: dict[str, Any] = {"teacher": teacher.model, "k": k, "where": where, "per_task": {}}
 
     def attempt(ids: list[str], work: Path, sealed: bool) -> tuple[list[Any], list[str]]:
@@ -700,10 +727,11 @@ def teach(state: Path, task_ids: list[str], teacher: Teacher, k: int = ATTEMPTS,
         if not cc:
             res = harbor.run([store.folder(i) for i in ids], env=where, work=work, attempts=k, concurrent=concurrent,
                              sealed=sealed, **({} if sealed else {"say": say}), **conn)
+            count(res.trials)
             return res.trials, ids
         trials: list[Any] = []
 
-        def keep(batch: list[Any]) -> None:
+        def keep(batch: list[Any], counted: bool = False) -> None:
             for tr in batch:
                 for cred in (tr.trial_dir.rglob(".credentials.json") if tr.trial_dir else ()):
                     cred.unlink(missing_ok=True)  # Claude Code's login never stays in the job folder
@@ -712,17 +740,37 @@ def teach(state: Path, task_ids: list[str], teacher: Teacher, k: int = ATTEMPTS,
                     ended["plan_limit"] += 1
                     continue
                 trials.append(tr)
+            if not counted:
+                count(batch)
 
         if local:
-            keep(run_local(state, ids, teacher, work, k, concurrent, None if sealed else say, cancelled=cancelled))
-        for n in range(0, len(ids) if not local else 0, CLAUDE_CODE_BATCH):
-            if limited[0] or (cancelled and cancelled()):
-                break
-            res = harbor.run([store.folder(i) for i in ids[n:n + CLAUDE_CODE_BATCH]], env=where, work=work,
-                             attempts=k, concurrent=concurrent, sealed=sealed, **({} if sealed else {"say": say}),
-                             **conn)
-            keep(res.trials)
+            keep(run_local(state, ids, teacher, work, k, concurrent, None if sealed else say, cancelled=cancelled,
+                           sealed=sealed, done=lambda tr: count([tr])), counted=True)
+            return trials, [i for i in ids if any(tr.task_id == i for tr in trials)]
+        # One live list for the whole run: every task shows from the start, and each batch's own Harbor run
+        # fills its rows instead of replacing the list (kernel.experiments.Observer, "outer")
+        event({"event": "begin", "tasks": list(ids), "n": k, "sealed": sealed, "outer": True})
+        try:
+            for n in range(0, len(ids), CLAUDE_CODE_BATCH):
+                if limited[0] or (cancelled and cancelled()):
+                    break
+                res = harbor.run([store.folder(i) for i in ids[n:n + CLAUDE_CODE_BATCH]], env=where, work=work,
+                                 attempts=k, concurrent=concurrent, sealed=sealed,
+                                 **({} if sealed else {"say": say}), **conn)
+                keep(res.trials)
+        except BaseException:
+            event({"event": "settled", "outer": True, "cancelled": job_cancelled()})
+            raise
+        event({"event": "settled", "outer": True})
         return trials, [i for i in ids if any(tr.task_id == i for tr in trials)]
+
+    counting = threading.Lock()  # the local teacher reports each attempt from its own thread
+
+    def count(batch: list[Any]) -> None:
+        with counting:
+            finished[0] += len(batch)
+            finished[1] += sum(bool(tr.passed) for tr in batch)
+            progress(*finished)
 
     def tally(trials: list[Any]) -> dict[str, list[int]]:
         nonlocal cost, reached_model

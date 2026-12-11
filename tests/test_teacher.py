@@ -47,6 +47,7 @@ def state(tmp_path):
 
 @pytest.fixture
 def key(monkeypatch):
+    monkeypatch.setattr(teach_mod, "claude_cli", lambda: None)  # a key and no Claude Code here: Claude via pi
     monkeypatch.setattr(teach_mod, "anthropic_key", lambda: "sk-ant-test-key")
 
 
@@ -289,6 +290,7 @@ def _fake_claude_code(monkeypatch, outcomes: dict[str, list], seen: list) -> Non
 
 @pytest.fixture
 def token(monkeypatch):
+    monkeypatch.setattr(teach_mod, "claude_cli", lambda: None)  # a token and no Claude Code here: claude-code
     monkeypatch.setattr(teach_mod, "anthropic_key", lambda: None)
     monkeypatch.setattr(teach_mod, "subscription_token", lambda: "sk-ant-oat01-test-token")
 
@@ -304,6 +306,15 @@ def test_auto_picks_the_api_key_then_the_subscription_then_says_how_to_set_eithe
     with pytest.raises(teach_mod.NoTeacher, match="service anthropic.*claude setup-token.*claude_subscription.*modal:"):
         teach_mod.parse("auto")
     assert teach_mod.parse("claude-code:claude-opus-5-5").model == "claude-code:claude-opus-5-5"
+
+
+def test_auto_prefers_the_local_claude_code_over_a_key_or_a_token(monkeypatch):
+    """Hack Hour fast: on Dec 11 the token's Docker teacher took 4.6 min a task, the local one about 25 s."""
+    monkeypatch.setattr(teach_mod, "claude_cli", lambda: "/usr/local/bin/claude")
+    monkeypatch.setattr(teach_mod, "anthropic_key", lambda: "sk-ant-key")
+    monkeypatch.setattr(teach_mod, "subscription_token", lambda: "tok")
+    assert teach_mod.parse("auto").kind == "claude-local"
+    assert teach_mod.parse("claude-code").kind == "claude-code"  # asked for by name, still the container
 
 
 def test_claude_code_passes_become_pi_rows_on_the_subscription_token(state, token, monkeypatch):
@@ -557,6 +568,7 @@ def test_a_local_claude_code_attempt_is_graded_by_the_tasks_tests_and_a_pass_bec
         assert a[a.index("--tools") + 1] == "Read,Edit,Write,Bash,Glob,Grep" and "--strict-mcp-config" in a
         assert {"Task", "Agent", "WebFetch", "WebSearch", "TodoWrite"} <= set(a[a.index("--disallowedTools") + 1]
                                                                               .split(","))
+        assert "Edit or Write tool" in a[a.index("--append-system-prompt") + 1]  # passes it can train on
         assert not c["api_key"] and c["stdin"] == ""  # the plan, never the API key; stdin closed
     assert len({c["cwd"] for c in calls}) == 3 and not any(Path(c["cwd"]).exists() for c in calls)
     projects = local_claude.home / "projects"  # Claude Code's record of these runs is gone
@@ -626,6 +638,66 @@ def test_traces_import_skips_a_session_run_in_the_teachers_folder(monkeypatch, t
 
     assert is_opentrain(trace(str(root / "ot-t1-abc" / "repo")))
     assert not is_opentrain(trace(str(tmp_path / "work" / "ot-teacher-notes")))
+
+
+def test_claude_codes_batches_show_as_one_live_list_and_count_as_they_finish(state, token, monkeypatch):
+    import time
+
+    from opentrain.kernel import experiments as ex
+    from opentrain.kernel.progress import event, observing
+
+    ids = [f"t{i}" for i in range(1, 8)]
+    for i, tid in enumerate(ids, 1):
+        _add(state, tid, day=i)
+    seen: list = []
+    _fake_claude_code(monkeypatch, {t: [(1.0 if t != "t5" else 0.0, "ok")] for t in ids}, seen)
+    fake = harbor.run
+    sizes: list = []
+
+    def run(folders, **kw):  # as harbor.run reports: its own begin and settled around each batch
+        names = [Path(f).name for f in folders]
+        event({"event": "begin", "tasks": names, "n": kw["attempts"], "sealed": kw.get("sealed", False)})
+        sizes.append(len(observer.data["attempts"]))
+        res = fake(folders, **kw)
+        for tr in res.trials:
+            event({"event": "end", "id": tr.task_id, "task": tr.task_id, "at": time.time(), "reward": tr.reward})
+        event({"event": "settled"})
+        return res
+
+    monkeypatch.setattr(harbor, "run", run)
+    observer, counted = ex.Observer(lambda exp: None), []
+    with observing(observer):
+        teach_mod.teach(state, ids, teach_mod.parse("claude-code"), k=1, progress=lambda *a: counted.append(a))
+    assert sizes == [7, 7, 7]  # every batch fills the one list of all seven tasks
+    c = ex.counts(observer.data)
+    assert (c["passed"], c["failed"], c["queued"], c["unreported"]) == (6, 1, 0, 0)
+    assert counted == [(3, 3), (6, 5), (7, 6)]  # the job's counter moves after each batch
+
+
+def test_the_local_teacher_fills_the_live_list_and_the_counter_as_each_attempt_ends(state, local_claude,
+                                                                                    monkeypatch):
+    from opentrain.kernel import experiments as ex
+    from opentrain.kernel.progress import observing
+
+    for i in (1, 2):
+        _add(state, f"fix{i}", day=i, instruction=f"add() subtracts; make it add ({i})", **local_claude.task)
+    monkeypatch.setenv("FAKE_CLAUDE_MODE", "fix")
+    observer, counted, seen = ex.Observer(lambda e: None), [], []
+    real = ex.Observer.__call__
+
+    def watch(self, event):  # every task listed before the first attempt ends
+        if event.get("event") == "end" and self.data:
+            seen.append(len(self.data["attempts"]))
+        real(self, event)
+
+    monkeypatch.setattr(ex.Observer, "__call__", watch)
+    with observing(observer):
+        teach_mod.teach(state, ["fix1", "fix2"], teach_mod.parse("claude-local"), k=1,
+                        progress=lambda *a: counted.append(a))
+    assert seen and all(n == 2 for n in seen)
+    c = ex.counts(observer.data)
+    assert (c["passed"], c["queued"], c["unreported"]) == (2, 0, 0) and "ended" in observer.data
+    assert sorted(counted) == [(1, 1), (2, 2)]
 
 
 def test_the_local_teacher_runs_with_the_tasks_own_venv_like_its_container(tmp_path):
