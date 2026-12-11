@@ -195,6 +195,25 @@ def subscription_token() -> str | None:
     return env_for(TOKEN_SERVICE, TOKEN_ENV)
 
 
+def _task_env(env: dict[str, str], ws: Path, shims: Path) -> dict[str, str]:
+    """The task's own environment for a teacher that runs on this machine, as its container has it: the copy's
+    virtualenv first on PATH, and ``python`` naming its Python. Without it Claude spends its first steps on this
+    machine's setup (``python`` not found, no pytest, looking for the venv), and those steps become training data
+    for a model that will never see them (the eval runs in the task's container)."""
+    venvs = [v for v in [ws / ".venv", *sorted(ws.glob("*/.venv"))] if (v / "bin" / "python").exists()]
+    if not venvs:
+        return env
+    shims.mkdir(parents=True, exist_ok=True)
+    for name in ("python", "python3", "pytest"):  # a script, not a link: a venv's python finds its venv by its path
+        target = venvs[0] / "bin" / name
+        shim = shims / name
+        if target.exists() and not shim.exists():
+            shim.write_text(f'#!/bin/sh\nexec "{target}" "$@"\n')
+            shim.chmod(0o755)
+    path = [str(shims), *(str(v / "bin") for v in venvs), env.get("PATH", "")]
+    return {**env, "PATH": os.pathsep.join(p for p in path if p), "VIRTUAL_ENV": str(venvs[0])}
+
+
 def claude_cli() -> str | None:
     """The person's own Claude Code on this machine (``claude`` on PATH), or None."""
     return shutil.which("claude")
@@ -518,7 +537,7 @@ def local_attempt(task: Any, folder: Path, teacher: Teacher, trial_dir: Path, ca
                    "--model", model, "--permission-mode", "bypassPermissions", "--session-id", sid,
                    "--no-session-persistence", "--strict-mcp-config", "--tools", LOCAL_TOOLS,
                    "--allowedTools", LOCAL_TOOLS, "--disallowedTools", LOCAL_OFF]
-            env = {k: v for k, v in os.environ.items() if k not in _NOT_PASSED}
+            env = _task_env({k: v for k, v in os.environ.items() if k not in _NOT_PASSED}, ws, agent / "bin")
             timed_out = stopped = False
             try:
                 proc = subprocess.Popen(wrap(cmd), cwd=ws, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
