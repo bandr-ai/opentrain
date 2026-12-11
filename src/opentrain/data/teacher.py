@@ -641,18 +641,21 @@ def claude_code_messages(trial_dir: Path | None) -> tuple[list[dict[str, Any]], 
 
 def teach(state: Path, task_ids: list[str], teacher: Teacher, k: int = ATTEMPTS, *,
           eval_candidates: list[str] | tuple[str, ...] = (), where: str = "docker", concurrent: int = 8,
-          endpoint: Any = None, say: Any = None, cancelled: Any = None) -> dict[str, Any]:
+          endpoint: Any = None, say: Any = None, cancelled: Any = None, progress: Any = None) -> dict[str, Any]:
     """``k`` teacher attempts on each training task (traces kept) and on each eval candidate (only graded).
 
     Returns per-task solved k'/k, the counts by verdict for each group, how attempts ended and what the agent
     reported spending. ``endpoint``: the served model, for a Modal teacher. Claude Code runs a few tasks at a
     time (``claude-local`` on this machine, whatever ``where`` says); when its plan's limit stops an attempt no
     new one starts, the tasks it never reached are left undecided (taught by the next run) and ``plan_limit``
-    says so."""
+    says so. ``progress(done, passed)``: called as attempts finish, for the job's counter."""
     from opentrain.evals import harbor
     from opentrain.evals.sample import _next_index, attempts_dir, save_attempt, trial_attempt
+    from opentrain.kernel.progress import cancelled as job_cancelled
+    from opentrain.kernel.progress import event
 
     say = say or (lambda line: None)
+    progress = progress or (lambda done, passed: None)
     if not 1 <= int(k) <= 8:
         raise TeacherError("k (attempts per task) must be between 1 and 8")
     cand = list(dict.fromkeys(eval_candidates))
@@ -673,6 +676,7 @@ def teach(state: Path, task_ids: list[str], teacher: Teacher, k: int = ATTEMPTS,
     tokens = [0, 0]
     reached_model = 0
     limited = [False]
+    finished = [0, 0]  # attempts finished, passed: across batches and groups, for the job's counter
     out: dict[str, Any] = {"teacher": teacher.model, "k": k, "where": where, "per_task": {}}
 
     def attempt(ids: list[str], work: Path, sealed: bool) -> tuple[list[Any], list[str]]:
@@ -681,6 +685,7 @@ def teach(state: Path, task_ids: list[str], teacher: Teacher, k: int = ATTEMPTS,
         if not cc:
             res = harbor.run([store.folder(i) for i in ids], env=where, work=work, attempts=k, concurrent=concurrent,
                              sealed=sealed, **({} if sealed else {"say": say}), **conn)
+            count(res.trials)
             return res.trials, ids
         trials: list[Any] = []
 
@@ -693,17 +698,32 @@ def teach(state: Path, task_ids: list[str], teacher: Teacher, k: int = ATTEMPTS,
                     ended["plan_limit"] += 1
                     continue
                 trials.append(tr)
+            count(batch)
 
         if local:
             keep(run_local(state, ids, teacher, work, k, concurrent, None if sealed else say, cancelled=cancelled))
-        for n in range(0, len(ids) if not local else 0, CLAUDE_CODE_BATCH):
-            if limited[0] or (cancelled and cancelled()):
-                break
-            res = harbor.run([store.folder(i) for i in ids[n:n + CLAUDE_CODE_BATCH]], env=where, work=work,
-                             attempts=k, concurrent=concurrent, sealed=sealed, **({} if sealed else {"say": say}),
-                             **conn)
-            keep(res.trials)
+            return trials, [i for i in ids if any(tr.task_id == i for tr in trials)]
+        # One live list for the whole run: every task shows from the start, and each batch's own Harbor run
+        # fills its rows instead of replacing the list (kernel.experiments.Observer, "outer")
+        event({"event": "begin", "tasks": list(ids), "n": k, "sealed": sealed, "outer": True})
+        try:
+            for n in range(0, len(ids), CLAUDE_CODE_BATCH):
+                if limited[0] or (cancelled and cancelled()):
+                    break
+                res = harbor.run([store.folder(i) for i in ids[n:n + CLAUDE_CODE_BATCH]], env=where, work=work,
+                                 attempts=k, concurrent=concurrent, sealed=sealed,
+                                 **({} if sealed else {"say": say}), **conn)
+                keep(res.trials)
+        except BaseException:
+            event({"event": "settled", "outer": True, "cancelled": job_cancelled()})
+            raise
+        event({"event": "settled", "outer": True})
         return trials, [i for i in ids if any(tr.task_id == i for tr in trials)]
+
+    def count(batch: list[Any]) -> None:
+        finished[0] += len(batch)
+        finished[1] += sum(bool(tr.passed) for tr in batch)
+        progress(*finished)
 
     def tally(trials: list[Any]) -> dict[str, list[int]]:
         nonlocal cost, reached_model

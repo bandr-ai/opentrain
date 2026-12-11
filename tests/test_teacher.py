@@ -626,3 +626,37 @@ def test_traces_import_skips_a_session_run_in_the_teachers_folder(monkeypatch, t
 
     assert is_opentrain(trace(str(root / "ot-t1-abc" / "repo")))
     assert not is_opentrain(trace(str(tmp_path / "work" / "ot-teacher-notes")))
+
+
+def test_claude_codes_batches_show_as_one_live_list_and_count_as_they_finish(state, token, monkeypatch):
+    import time
+
+    from opentrain.kernel import experiments as ex
+    from opentrain.kernel.progress import event, observing
+
+    ids = [f"t{i}" for i in range(1, 8)]
+    for i, tid in enumerate(ids, 1):
+        _add(state, tid, day=i)
+    seen: list = []
+    _fake_claude_code(monkeypatch, {t: [(1.0 if t != "t5" else 0.0, "ok")] for t in ids}, seen)
+    fake = harbor.run
+    sizes: list = []
+
+    def run(folders, **kw):  # as harbor.run reports: its own begin and settled around each batch
+        names = [Path(f).name for f in folders]
+        event({"event": "begin", "tasks": names, "n": kw["attempts"], "sealed": kw.get("sealed", False)})
+        sizes.append(len(observer.data["attempts"]))
+        res = fake(folders, **kw)
+        for tr in res.trials:
+            event({"event": "end", "id": tr.task_id, "task": tr.task_id, "at": time.time(), "reward": tr.reward})
+        event({"event": "settled"})
+        return res
+
+    monkeypatch.setattr(harbor, "run", run)
+    observer, counted = ex.Observer(lambda exp: None), []
+    with observing(observer):
+        teach_mod.teach(state, ids, teach_mod.parse("claude-code"), k=1, progress=lambda *a: counted.append(a))
+    assert sizes == [7, 7, 7]  # every batch fills the one list of all seven tasks
+    c = ex.counts(observer.data)
+    assert (c["passed"], c["failed"], c["queued"], c["unreported"]) == (6, 1, 0, 0)
+    assert counted == [(3, 3), (6, 5), (7, 6)]  # the job's counter moves after each batch

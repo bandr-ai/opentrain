@@ -158,12 +158,16 @@ class Observer:
         self.publish = publish
         self.data: dict[str, Any] | None = None
         self.names: list[str] = []
+        self.outer = False  # a caller announced the whole run, then runs it in batches (the Claude Code teacher)
 
     def __call__(self, event: dict[str, Any]) -> None:
         import copy
 
         kind = event.get("event")
         if kind == "begin":
+            if self.outer and self.data is not None and set(event["tasks"]) <= set(self.names):
+                return  # one batch of the announced run: its rows are already listed, queued
+            self.outer = bool(event.get("outer"))
             self.names = event["tasks"]
             self.data = snapshot(self.names, event["n"], sealed=bool(event.get("sealed")))
         elif self.data is None:
@@ -171,6 +175,9 @@ class Observer:
         elif kind == "heartbeat":
             self.data["heartbeat"] = time.time()
         elif kind == "settled":
+            if self.outer and not event.get("outer"):
+                return  # one batch settled; the rest of the run stays queued, not unreported
+            self.outer = False
             finish(self.data, bool(event.get("cancelled")))
         elif not apply(self.data, event, self.names):
             return
