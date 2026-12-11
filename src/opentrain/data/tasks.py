@@ -147,9 +147,13 @@ class Task:
     start_patch: str = ""
     """A change applied on top of ``base_commit`` to make the starting state (a generated bug); empty for
     tasks from real work. Kept as ``environment/start.patch``; the answer reverses it."""
+    instruction_source: str = ""
+    """Whose words the instruction is: "session" (the person's own request in the session that made the change)
+    or "commit" (the commit message or pull request); empty for generated tasks and tasks mined before it was kept."""
 
     def digest(self) -> str:
-        body = json.dumps({k: v for k, v in asdict(self).items() if k not in ("meta", "timeout")}, sort_keys=True)
+        body = json.dumps({k: v for k, v in asdict(self).items() if k not in ("meta", "timeout", "instruction_source")},
+                          sort_keys=True)
         return hashlib.sha256(body.encode()).hexdigest()[:16]
 
 
@@ -187,6 +191,8 @@ def task_toml(t: Task, timeout: float | None = None) -> str:
     ]
     if t.start_patch:
         lines.append(f"start_patch = {_toml_str('environment/start.patch')}")
+    if t.instruction_source:
+        lines.append(f"instruction_source = {_toml_str(t.instruction_source)}")
     return "\n".join(lines) + "\n"
 
 
@@ -209,6 +215,7 @@ def read_task(folder: Path) -> Task:
         created_at=data.get("created_at") or None,
         meta=json.loads(meta_path.read_text()) if meta_path.exists() else {},
         start_patch=(folder / data["start_patch"]).read_text() if data.get("start_patch") else "",
+        instruction_source=data.get("instruction_source") or "",
     )
 
 

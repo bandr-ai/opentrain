@@ -6,6 +6,23 @@ says so here.
 
 ## [Unreleased]
 
+### Good tasks and teacher traces
+- A task from a commit whose coding session is linked now takes the person's own request from that session as
+  its instruction (verbatim, scrubbed), in place of the commit message; the commit message stays when nothing
+  links, when every linked request leans on the chat before it ("no so why was it slow?") or fails the
+  instruction check. task.toml's `[opentrain]` records `instruction_source` (`session` or `commit`). No model
+  rewrites anything.
+- `tasks teach`: a teacher model attempts training tasks k times (default 2) in pi, in each task's container as
+  the eval runs it, graded by the task's tests, as a job with k/n progress, priced first (`estimate=true`),
+  held against the budget and covered by a `teach` plan step. Teacher: Claude through pi on the person's own
+  Anthropic key (default; no key says how to add one), `anthropic/<model id>`, or `modal:<Hugging Face id>`
+  served on their Modal account. Passing attempts are saved as pi-format attempts that `run build` takes
+  (`from_teacher`), each with its task id and verifier result. Each task gets solved k'/k in meta.json.
+- Before the eval is picked, `tasks teach` checks the eval candidates (what `tasks pick` would seal, with a
+  margin) for solvability only: graded, then deleted, never written as traces. Each task's meta.json gets
+  `teacher_solved` (k'/k) and `unsolvable` (every attempt graded, none passed) for the eval pick to read. Works on
+  generated tasks (with a start patch) too. Sealed tasks are refused outright.
+
 ### A chat picks its GPUs, like its model
 - `cook trainer serve_gpu=... train_gpu=...` sets this chat's serving and training GPUs; the Trainfile's `serve gpu`
   and `train gpu` are only the defaults for new chats and the command line, and are never rewritten. A deployed

@@ -58,11 +58,11 @@ VERBS: dict[str, tuple[str, dict[str, str]]] = {
                 "show": "trace_show", "moments": "moments", "themes": "themes", "themes_set": "themes_set",
                 "themes_choose": "themes_choose"}),
     "tasks": ("Verified coding tasks, each with a check that runs the repo's tests: mined from sessions and "
-              "commits or generated from covered code, proved by controls, the newest sealed",
+              "commits or generated from covered code, proved by controls, solved by a teacher, the newest sealed",
               {"mine": "tasks_mine", "from_history": "tasks_from_history", "generate": "tasks_generate",
                "prove": "tasks_prove", "pick": "tasks_pick", "list": "tasks_list", "show": "task_show", "add": "task_add",
                "lint": "tasks_lint", "rewrite": "tasks_rewrite", "repo_env": "repo_env",
-               "attempt": "attempt_show"}),
+               "attempt": "attempt_show", "teach": "tasks_teach"}),
     "cook": ("Choose and write this run's recipes: the data recipe (what the training set is made of) and the "
              "training recipe (method, base model, settings), cheapest rung first. `recipe`: the tested defaults "
              "and price for a dataset; `estimate`: what training on the current data costs; `students`, "

@@ -24,6 +24,8 @@ KINDS = {
     "sample_frontier": "Claude (or Codex) solves a few training tasks, only because you asked (uses your Claude plan's limits)",
     "sample_base": "the untrained base model tries training tasks",
     "sample_version": "a trained version tries training tasks (a keep-what-passes round)",
+    "teach": "a teacher model (Claude on your Anthropic key, or an open model on your Modal account) solves training "
+             "tasks: its passes become training data, and eval candidates it never solves leave the eval",
     "eval": "score a model on the sealed tasks",
     "train": "train on a cluster (SFT or another method)",
     "ladder": "climb the recipe ladder (`run ladder`): prompt, GEPA, SFT, then RL, cheapest first, stopping when one "

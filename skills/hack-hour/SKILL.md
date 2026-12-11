@@ -1,6 +1,6 @@
 ---
 name: goal/hack-hour
-description: Hack Hour, or any "my own coding model in an hour". One fixed path on the person's laptop: SFT Qwen3.5-4B on all their own sessions while mining verified tasks from their commits, seal an eval of tasks the training data has not seen (easy, medium, hard), score before and after with pi, and connect the model to pi. Use when they ask for their own coding model from their coding history, say Hack Hour, or started with `opentrain web --hack`.
+description: Hack Hour, or any "my own coding model in an hour". One fixed path on the person's laptop: mine verified tasks from their commits, let a teacher solve the training ones, SFT Qwen3.5-4B on the teacher's passes and all their own sessions, seal an eval of tasks the training data has not seen (easy, medium, hard), score before and after with pi, and connect the model to pi. Use when they ask for their own coding model from their coding history, say Hack Hour, or started with `opentrain web --hack`.
 ---
 
 # goal/hack-hour
@@ -26,9 +26,10 @@ the first mining result, and whenever the person asks why a task looks the way i
   the training data already holds (its session, or most of the lines it adds) never goes in the eval: scoring
   on it would measure memory. `tasks pick` decides this, after the training data is built.
 - **The eval is frozen once the base is scored.** Tasks proved later go to the training pool.
-- **Do not run Claude or Codex on the tasks** (it uses the person's Claude plan limits), **and do not read
-  sealed tasks** (the score would mean nothing). No model writes or rewrites a task in this hour: tasks, tiers
-  and checks are decided by code, from git and the tests.
+- **The only model on the tasks is the teacher, through `tasks teach`**: Claude through pi on the person's own
+  Anthropic key (or an open model on their Modal account), never Claude Code or Codex (plan limits), never on a
+  sealed task. **Do not read sealed tasks** (the score would mean nothing). No model writes or rewrites a task:
+  tasks, tiers and checks are decided by code, from git and the tests.
 - **A pass counts if the tests pass and the tests were not touched.** A different fix from the person's is fine.
 - **Add no steps beyond the ones below** (the hour has no room).
 
@@ -47,27 +48,31 @@ the Data tab.
 `cook estimate` for SFT on the proposed trainer, then `plan set`, each step with its estimate. Say where it
 trains and serves and what that costs as a proposal; if they want another provider or GPU, `cook trainer` and
 estimate again before the go-ahead:
-1. `train` "SFT on all your sessions" (LoRA rank 32, lr 1e-4, 1 epoch),
-2. `tasks` "Tasks from your commits, the eval chosen from ones the training data has not seen" (Docker, free),
+1. `teach` "A teacher solves your training tasks; tasks it never solves leave the eval" (price from
+   `tasks teach estimate=true`; Claude needs their Anthropic key: no key → `ask key` service anthropic),
+2. `train` "SFT on the teacher's passes and all your sessions" (LoRA rank 32, lr 1e-4, 1 epoch),
 3. `eval` "Score the base on your eval" (pi, Docker, the model served on their GPU account),
 4. `eval` "Score yours on the same tasks".
 
 Wait for the go-ahead. After it, run every step without asking again.
 
 ## 0:06 Two lanes at once
-Start both; they do not wait on each other until the pick.
-
-**Lane A, SFT.** `run build` with traces only (default filters). Inspect its diagnostics: source shares,
-request tags, turn lengths, and what was cut, inlined or translated (MCP calls, subagents, web searches).
-Then `run train`. When the job ends: steps, loss, cost.
+**Lane A, sessions.** `run build` with traces only (default filters), so the pick can see what training holds.
+Inspect its diagnostics: source shares, request tags, turn lengths, and what was cut, inlined or translated.
 
 **Lane B, tasks.** `tasks from_history` on every repo their sessions worked in, with `seal=false`, as a job:
-newest commits and small merged PRs first, each certified in a temporary copy of the repo on this Mac. One line when it ends: tasks by tier, rejections by reason.
+newest commits and small merged PRs first, each certified in a temporary copy of the repo on this Mac. One line when it ends: tasks by tier, rejections by reason, how many instructions are their session request.
 
-## Pick the eval (as soon as both the build and the mining are done)
+## Teacher (when both lanes are done)
+`tasks teach` (eval_n 30, k 2), as a job: the eval candidates are graded only (no trace kept), the other
+training tasks are taught and their passes kept. One line: solved k'/k on training tasks, unsolvable eval
+candidates, cost against the estimate.
+
+## Pick the eval, then train
 `tasks pick` (n 30). One line: sealed tasks by tier against the target (15% easy, 70% medium, 15% hard), how
-many were left out because the training data holds their answer, and which tier is short (say it; never fill a
-tier with generated bugs). Under 15 sealed tasks: say the score will be a rough read.
+many were left out because the training data holds their answer, how many as unsolvable by the teacher, and
+which tier is short (say it; never fill a tier with generated bugs). Under 15 sealed tasks: say the score will
+be a rough read. Then `run build` again (the teacher's passes and the sessions) and `run train`.
 
 ## Base score (while SFT trains)
 `eval version` version "base". When it ends: base X of N, by tier, with how many were ungraded

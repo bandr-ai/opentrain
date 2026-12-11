@@ -244,15 +244,7 @@ def sample_harbor(tasks: list[Task], endpoint: Any, n: int, state: Path, *, wher
                      instructions=instructions)
     out: list[Attempt] = []
     for tr in res.trials:
-        ex = tr.example("pi")
-        end = tr.end_reason() if tr.error else ("finished" if ex else "stopped")
-        if not tr.graded and end not in ("model_error", "crashed", "environment"):
-            end = "environment"  # missing/invalid verdict is never a graded model failure
-        att = Attempt(task_id=tr.task_id, model=name or endpoint.model, passed=tr.passed if tr.graded else None,
-                      seconds=tr.seconds or 0.0,
-                      tokens_in=tr.tokens_in or 0, tokens_out=tr.tokens_out or 0, cost_usd=tr.cost_usd or 0.0,
-                      messages=ex["messages"] if ex else [], error=tr.error, end_reason=end,
-                      settings={"scaffold": "pi", "where": where, "trial": str(tr.trial_dir or "")})
+        att = trial_attempt(tr, name or endpoint.model, where)
         save_attempt(state, att, _next_index(attempts_dir(state) / tr.task_id))
         if run:
             run.add("attempt", task_id=att.task_id, model=att.model, passed=att.passed, seconds=att.seconds,
@@ -262,6 +254,19 @@ def sample_harbor(tasks: list[Task], endpoint: Any, n: int, state: Path, *, wher
     say(f"{sum(a.passed is True for a in out)} of {len(out) - ungraded} passed"
         + (f"; {ungraded} ungraded (the endpoint or the box failed, not the model)" if ungraded else ""))
     return out
+
+
+def trial_attempt(tr: Any, model: str, where: str) -> Attempt:
+    """One Harbor trial of pi as an Attempt: graded by the task's own tests, its trajectory in pi's format."""
+    ex = tr.example("pi")
+    end = tr.end_reason() if tr.error else ("finished" if ex else "stopped")
+    if not tr.graded and end not in ("model_error", "crashed", "environment"):
+        end = "environment"  # missing/invalid verdict is never a graded model failure
+    return Attempt(task_id=tr.task_id, model=model, passed=tr.passed if tr.graded else None,
+                   seconds=tr.seconds or 0.0,
+                   tokens_in=tr.tokens_in or 0, tokens_out=tr.tokens_out or 0, cost_usd=tr.cost_usd or 0.0,
+                   messages=ex["messages"] if ex else [], error=tr.error, end_reason=end,
+                   settings={"scaffold": "pi", "where": where, "trial": str(tr.trial_dir or "")})
 
 
 def _run_all(one, jobs, workers: int):
