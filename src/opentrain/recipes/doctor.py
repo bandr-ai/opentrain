@@ -395,7 +395,7 @@ def rule_overfit(s: Signals) -> Finding | None:
          "fixed": len(c.fixed), "diff_low": round(c.low, 3), "diff_high": round(c.high, 3)},
         "Fewer epochs (or a lower learning rate), decontaminate the training set against the sealed tasks, and check "
         "the tasks' pass-to-pass tests still run; then train and score again.",
-        c.regressed[:5], PRIORITY["overfit"] + (0 if c.noise else 8) + len(c.regressed) / max(c.tasks, 1))
+        [], PRIORITY["overfit"] + (0 if c.noise else 8) + len(c.regressed) / max(c.tasks, 1))
 
 
 def rule_noise(s: Signals) -> Finding | None:
@@ -636,18 +636,21 @@ def gather(project: Any, session_id: str, version: str | None = None) -> tuple[S
     elif ev:
         m = re.match(r"score (\S+) on", ev.get("title") or "")
         s.version = version or (m.group(1) if m else None)
-        s.scores = {t["task_id"]: bool(t["passed"]) for t in ev["result"].get("per_task") or []}
+        s.scores = {t["task_id"]: bool(t["passed"]) for t in ev["result"].get("per_task") or []
+                    if t.get("graded", True) and t.get("passed") is not None}  # ungraded: in neither count
         seen["eval_job"] = ev["id"]
     elif version:
         from opentrain.web.api import version_scores
 
         s.version = version
-        s.scores = {t: bool(r.get("passed")) for t, r in version_scores(state, version).items()} or None
+        s.scores = {t: bool(r["passed"]) for t, r in version_scores(state, version).items()
+                    if r.get("passed") is not None} or None
     if s.version and s.version != "base" and not seen.get("dataset"):
         try:
             from opentrain.web.api import version_scores
 
-            s.base = {t: bool(r.get("passed")) for t, r in version_scores(state, "base").items()} or None
+            s.base = {t: bool(r["passed"]) for t, r in version_scores(state, "base").items()
+                      if r.get("passed") is not None} or None
         except Exception:  # noqa: BLE001 - no base score: the comparison rules stay quiet
             s.base = None
     seen["version"] = s.version

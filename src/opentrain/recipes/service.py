@@ -68,17 +68,6 @@ def _unit(data: Path) -> str | None:
     return _manifest(data).get("unit")
 
 
-def data_check(data: Path, override: str | None = None) -> str | None:
-    """Why a coding training set (built by ``run build``) must not be trained on (``diagnostics.check``), read
-    from the file itself. A dataset's training set (``run dataset``) is not a coding set: no check."""
-    from opentrain.recipes.data.diagnostics import check, report
-
-    if _manifest(data).get("format") != "openai-chat-tools":
-        return None
-    rows = [json.loads(ln) for ln in data.read_text().splitlines() if ln.strip()] if data.exists() else []
-    return check(report(rows), override)
-
-
 def _freeze_training_data(state: Path, data: Path, manifest: Path, run_id: str) -> tuple[Path, dict[str, Any]]:
     """A copy of the training set and its manifest for this job alone, with the hashes of the data and of
     the held-out set at launch. A later data_build replaces data/train.jsonl; the job, the version it
@@ -134,6 +123,33 @@ def _edited(att: Any) -> bool:
                for m in att.messages or [] for c in m.get("tool_calls") or [])
 
 
+class _SerialRun:
+    """A run record written from two scoring threads at once (a version and the base beside it): its events are
+    a hash chain appended read-then-write, so writes take turns."""
+
+    def __init__(self, run: Any):
+        import threading
+
+        self._run, self._lock = run, threading.Lock()
+
+    def add(self, *a: Any, **k: Any) -> Any:
+        with self._lock:
+            return self._run.add(*a, **k)
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._run, name)
+
+
+def _sealed_event(e: dict[str, Any]) -> dict[str, Any]:
+    """A run event as the chat may read it: an eval's per-task rows (which held-out task passed or failed) are
+    left out, its counts and aggregate behavior kept. Which tasks fail could steer data and task choice toward
+    the sealed set."""
+    if e.get("kind") != "eval" or not isinstance(e.get("data"), dict) or "scores" not in e["data"]:
+        return e
+    data = {k: v for k, v in e["data"].items() if k != "scores"}
+    return {**e, "data": {**data, "per_task": "withheld: held-out task ids stay with the evaluator"}}
+
+
 class RunService:
     def __init__(self, state: Path, role: str, run_id: str | None, tf: Trainfile | None = None):
         self.state, self.role = state, role
@@ -146,7 +162,7 @@ class RunService:
 
     def t_record_query(self, run_id: str | None = None, last: int = 5) -> Any:
         if run_id:
-            return self.record.get(run_id).events()
+            return [_sealed_event(e) for e in self.record.get(run_id).events()]
         out = []
         for i, r in enumerate(self.record.runs()):
             if i >= last:
@@ -333,6 +349,10 @@ class RunService:
         m = build_sft(chosen, self.state, training_set(self.state, self.run.run_id)[0], run=self.run, extra=extra,
                       recipe=dr)
         out = {k: m[k] for k in ("file", "examples", "sha256", "skipped", "diagnostics")}
+        from opentrain.recipes.data.diagnostics import warnings
+
+        if warns := warnings(m["diagnostics"] or {}):  # information only: training never refuses on these
+            out["warnings"] = warns
         out["recipe_hash"], out["recipe_steps"], out["sources"] = m["recipe_hash"], m["recipe_steps"], m["sources"]
         # Count what is in the file, after the recipe's filters and dedup, by where each row came from.
         kept = m.get("sources") or {}
@@ -356,20 +376,18 @@ class RunService:
                        learning_rate: float | None = None, method: str | None = None,
                        extra: dict[str, Any] | None = None, batch_size: int | None = None,
                        smoke: bool = False, max_tokens: int | None = None,
-                       measured: dict[str, Any] | None = None, override_data_check: str | None = None) -> Any:
+                       measured: dict[str, Any] | None = None) -> Any:
         """``measured``: what a passed smoke run of these settings measured (its ``seconds_per_step`` and ``gpu``);
-        a trainer that can (``quote``) prices the run from it instead of its throughput estimate.
-        ``override_data_check``: the reason to train on a set that fails the data check (``data_check``)."""
+        a trainer that can (``quote``) prices the run from it instead of its throughput estimate."""
         from opentrain.data.tasks import store_lock
 
         with store_lock(self.state):
             return self._train_launch(epochs, lora_rank, learning_rate, method, extra, batch_size, smoke, max_tokens,
-                                      measured, override_data_check)
+                                      measured)
 
     def _train_launch(self, epochs: int | None, lora_rank: int | None, learning_rate: float | None,
                       method: str | None, extra: dict[str, Any] | None, batch_size: int | None,
-                      smoke: bool, max_tokens: int | None, measured: dict[str, Any] | None = None,
-                      override_data_check: str | None = None) -> Any:
+                      smoke: bool, max_tokens: int | None, measured: dict[str, Any] | None = None) -> Any:
         from opentrain.kernel.runspace import training_set
         from opentrain.recipes.backends import get_backend
 
@@ -380,12 +398,6 @@ class RunService:
         leaked = used & set(HeldoutStore(self.state).ids())
         if leaked or not manifest.exists():
             raise ToolError("the training set is stale (built before the held-out split changed); run data_build again")
-        if (method or "sft") == "sft" and self.tf.trainer != "fake":  # the fake trainer trains nothing
-            why = data_check(data, override_data_check)
-            if why:
-                raise ToolError(why)
-            if override_data_check and data_check(data):
-                self.run.add("note", what="trained on a set that fails the data check", reason=override_data_check.strip())
         backend = get_backend(self.tf.trainer, self.state)
         ok, why = backend.available()
         if not ok:
@@ -614,17 +626,31 @@ class RunService:
         if version == baseline_name(self.tf, reg):
             raise ToolError(f"{version} is the live version; its scores are the baseline and are not re-requested here")
         ev = Evaluator(self.state, self.tf.eval_cap)
+        name = f"base:{self.tf.base_model}"
+        beside = None
         try:
             ev.check_tasks()  # before the model starts: the checks never call it
             v = reg.get(version)
             runner = self._runner_for(v)
             with self._serving(runner, f"serving {version} for its held-out score"):
                 if not v.is_prompt and ev.requests_used(self.run) < ev.cap:  # at the cap, request refuses first
-                    self._canary(runner, version)
-                scores = ev.request(runner, f"opentrain/{version}", self.run)
+                    self._canary(runner, version)  # training tasks first: a broken model never reaches the sealed set
+                baseline = ev.scores_for(name)
+                if baseline is None:  # no base score yet: score it at the same time, on the same containers
+                    ev.share = 2
+                    beside = self._score_base_beside(name)
+                scores = ev.request(runner, f"opentrain/{version}", self.run,
+                                    behavior_baseline=baseline if baseline is not None else beside["ev"].live,
+                                    data_stats=self._data_stats(v))
         except (EvalCapReached, EvalBroken) as exc:
+            self._join_base(beside)
             raise ToolError(str(exc)) from None
+        except BaseException:
+            self._join_base(beside)
+            raise
         ev.save_scores(version, scores)
+        self.last_probe = ev.last_probe
+        self.base_beside = self._join_base(beside)
         return scores
 
     def _canary(self, runner: Any, version: str) -> dict[str, Any] | None:
@@ -669,10 +695,66 @@ class RunService:
                 f"{version} failed the canary, so the sealed eval was not started (no eval was used). On "
                 f"{probe['shared_tasks']} training tasks it edited files in {c['edit_share']:.0%} of attempts "
                 f"(base {b['edit_share']:.0%}) with a median of {c['median_tool_calls']} tool calls (base "
-                f"{b['median_tool_calls']}): it stops before doing the work. Look at the training set's data check "
+                f"{b['median_tool_calls']}): it stops before doing the work. Look at the training set "
                 "(`run build` diagnostics: share ending in a verified edit, loss on talk vs edits), fix the data, "
                 "train again, then score the new version.")
         return probe
+
+    def _score_base_beside(self, name: str) -> dict[str, Any]:
+        """Score the base model in a thread beside a version's score (the version's behavior check reads the base's
+        attempts as they land). Its attempts stay out of the job's attempt record, which follows the version; its
+        progress lines go to the job log."""
+        import threading
+
+        from opentrain.kernel.progress import carry, observing, say
+
+        if not isinstance(self.run, _SerialRun):
+            self.run = _SerialRun(self.run)
+        base_ev = Evaluator(self.state, self.tf.eval_cap, share=2)
+        out: dict[str, Any] = {"ev": base_ev, "name": name}
+        say(f"{name} has no score on these sealed tasks yet: scoring it at the same time, sharing the containers")
+
+        def work() -> None:
+            try:
+                with observing(None):
+                    runner = self._base_runner()
+                    with self._serving(runner, f"serving {name} for its held-out score"):
+                        scores = base_ev.request(runner, name, self.run)
+                base_ev.save_scores(name, scores)
+                out["scores"] = scores
+            except BaseException as exc:  # noqa: BLE001 - reported beside the version's score, never lost
+                out["error"] = str(exc) or type(exc).__name__
+                base_ev.live.failed(out["error"])
+
+        out["thread"] = threading.Thread(target=carry(work), daemon=True, name="score base beside")
+        out["thread"].start()
+        return out
+
+    @staticmethod
+    def _join_base(beside: dict[str, Any] | None) -> dict[str, Any] | None:
+        """Wait for the base scored beside a version (its containers must not outlive the evaluator process);
+        its summary, or why it failed."""
+        if not beside:
+            return None
+        from opentrain.kernel.progress import check
+
+        while beside["thread"].is_alive():
+            beside["thread"].join(2.0)
+            check()
+        if "scores" in beside:
+            return {"name": beside["name"], **summarise(beside["scores"])}
+        return {"name": beside["name"], "error": beside.get("error") or "did not finish"}
+
+    def _data_stats(self, version: Any) -> dict[str, Any] | None:
+        """How the version's training data behaves (tool calls per episode, edit share), from the training set
+        frozen when its job launched, for the behavior check's "trained on X, did Y"."""
+        if getattr(version, "is_prompt", False) or not getattr(version, "run_id", None):
+            return None
+        from opentrain.kernel.integrity import _snapshot
+        from opentrain.recipes.data.behavior import data_stats
+
+        snap = _snapshot(self.state, version.run_id)
+        return data_stats(snap.get("data")) if snap else None
 
     def t_version_register(self, source: str, base_model: str | None = None, kind: str = "auto",
                            dataset: str | None = None) -> Any:
@@ -701,8 +783,16 @@ class RunService:
     def t_eval_request(self, version: str) -> Any:
         from opentrain.evals.personal import repo_scores
 
+        self.last_probe, self.base_beside = None, None
         scores = self._scores(version)
-        return {**summarise(scores), **repo_scores(self.state, scores), "per_task": [asdict(s) for s in scores]}
+        out = {**summarise(scores), **repo_scores(self.state, scores), "per_task": [asdict(s) for s in scores]}
+        if self.last_probe:  # aggregates only: the check's medians and shares, never task ids
+            out["behavior_check"] = {k: self.last_probe[k] for k in (
+                "shared_tasks", "base", "candidate", "data", "collapsed", "trained_vs_did", "inconclusive")
+                if k in self.last_probe}
+        if self.base_beside:
+            out["base_scored_beside"] = {k: v for k, v in self.base_beside.items() if k != "per_task"}
+        return out
 
     def t_version_propose(self, version: str) -> Any:
         from opentrain.data.certify import lint
@@ -753,8 +843,8 @@ class RunService:
         from opentrain.recipes.ledger import paired, record, trained_with
 
         try:
-            p = paired({s.task_id: float(s.passed) for s in cand if s.graded},
-                       {s.task_id: float(s.passed) for s in base if s.graded})
+            p = paired({s.task_id: gate_mod.rate(s) for s in cand if s.graded},
+                       {s.task_id: gate_mod.rate(s) for s in base if s.graded})
             spend = [e["data"] for e in self.run.events() if e["kind"] == "spend"]
             record(self.state, {"version": v.version, "goal": self.tf.goal or "coding", "task_kind": "coding",
                                 "method": "prompt:" + str((v.serving or {}).get("how")) if v.is_prompt else "train",

@@ -138,11 +138,12 @@ def test_data_is_quiet_when_the_version_is_better_or_the_loss_never_fell():
     assert D.rule_data(flat_loss) is None
 
 
-def test_a_real_drop_is_overfit_and_names_the_regressed_tasks():
+def test_a_real_drop_is_overfit_and_counts_the_regressed_tasks_without_naming_them():
     base = scores(30, 40)
     s = D.Signals(version="v1", base=base, scores=scores(10, 40))
     f = D.rule_overfit(s)
-    assert f.kind == "overfit" and f.evidence["regressed"] == 20 and f.tasks
+    # which sealed tasks regressed never reaches the chat (it would steer data toward them): the count does
+    assert f.kind == "overfit" and f.evidence["regressed"] == 20 and f.tasks == []
     assert "epochs" in f.next_step and "decontaminate" in f.next_step and "pass-to-pass" in f.next_step
     assert D.rule_noise(s) is None and D.rule_data(s) is None
     assert D.diagnose(s)[0].rule == "regressed"

@@ -1,5 +1,5 @@
 """The person's own sessions as coding SFT: one request per example, only verified code changes, each cut to
-end at its last verified work; a data check before any GPU; a five-task canary before the sealed eval.
+end at its last verified work; build diagnostics (information only); a five-task canary before the sealed eval.
 
 The fixtures follow the shapes of the Dec 10 rehearsal's rows (data/runs/*/train.jsonl, traces/*.jsonl): a chat
 request, an investigation, a request that edits, passes its tests and commits, a follow-up that leans on the
@@ -162,16 +162,6 @@ def test_teacher_rows_count_as_verified_by_a_generic_flag():
     assert not diagnostics.verified_edit(_row("teacher", edit=False))
 
 
-def test_data_check_refuses_too_few_or_unverified_and_takes_an_override():
-    few = diagnostics.report([_row("teacher")] * 5)
-    assert "only 5 examples" in diagnostics.check(few)
-    mostly_talk = diagnostics.report([_row("traces")] * 20 + [_row("traces", verified=False)] * 20)
-    why = diagnostics.check(mostly_talk)
-    assert "50% of examples end in a verified edit" in why and "override_data_check" in why
-    assert diagnostics.check(diagnostics.report([_row("traces")] * 30)) is None
-    assert diagnostics.check(few, override="the person wants a format smoke test on 5 rows") is None
-
-
 def _service(tmp_path, trainer="modal"):
     from opentrain.kernel.record import RunRecord
     from opentrain.recipes.service import RunService
@@ -194,29 +184,25 @@ def _training_set(srv, rows):
     return data
 
 
-def test_training_refuses_a_set_that_fails_the_data_check_before_any_gpu(tmp_path, monkeypatch):
+def test_training_never_refuses_a_small_or_unverified_set(tmp_path, monkeypatch):
+    """The build's numbers (verified share, size) are information only: training goes on to the trainer."""
     from opentrain.recipes import backends
     from opentrain.recipes.service import ToolError
 
     srv = _service(tmp_path)
-    _training_set(srv, [_row("traces", verified=False)] * 40)
+    rows = [_row("traces", verified=False)] * 5
+    warns = diagnostics.warnings(diagnostics.report(rows))
+    assert warns == ["only 0% of examples end in tested work (tests passed after the last edit, or committed); "
+                     "teacher runs (tasks teach) would raise that",
+                     "only 5 examples: training on so few may not change the model"]
+    assert diagnostics.warnings(diagnostics.report([_row("traces")] * 30)) == []
+    _training_set(srv, rows)
     asked = []
     monkeypatch.setattr(backends, "get_backend", lambda *a: asked.append(a) or types.SimpleNamespace(
         available=lambda: (False, "stub")))
-    with pytest.raises(ToolError, match="fails the data check"):
-        srv.t_train_launch()
-    assert not asked  # refused before the trainer was even looked up
-    with pytest.raises(ToolError, match="unavailable: stub"):  # with a reason, it goes on to the trainer
-        srv.t_train_launch(override_data_check="the person asked for a quick format check")
-    notes = [e["data"] for e in srv.run.events() if e["kind"] == "note"]
-    assert notes and notes[-1]["reason"] == "the person asked for a quick format check"
-    # a dataset's training set (run dataset) is not a coding set: the check does not apply
-    _training_set(srv, [{"messages": [{"role": "user", "content": "q"}, {"role": "assistant", "content": "a"}]}])
-    from opentrain.kernel.runspace import training_set
-
-    training_set(srv.state, srv.run.run_id)[1].write_text(json.dumps({"tasks": [], "dataset": "qa"}))
     with pytest.raises(ToolError, match="unavailable: stub"):
         srv.t_train_launch()
+    assert asked
 
 
 def test_request_sets_train_at_32k_by_default(tmp_path):
@@ -340,6 +326,7 @@ def test_build_trains_requests_not_sessions_and_reports_the_check(tmp_path, monk
     srv = RunService(state, "trainer", None, tf=Trainfile(trainer="fake"))
     built = srv.t_data_build([], traces="all")
     assert built["examples"] == 1 and built["from_traces"] == 1
+    assert built["warnings"] == ["only 1 examples: training on so few may not change the model"]  # shown, not a stop
     assert built["traces_left_out"]["leans on earlier chat (a follow-up that makes no sense alone)"] == 1
     d = built["diagnostics"]
     assert d["verified_edit_share"] == 1 and d["source_groups"]["session"] == 1 and d["windowed"] == 0

@@ -653,6 +653,9 @@ class Proof:
     reference: bool | None
     noop: bool | None
     detail: str = ""
+    fail_before: dict[str, Any] | None = None
+    """The tests that fail when nothing was done (from the do-nothing run's pytest summary) and how many ran, so
+    partial credit counts only those (``behavior.fail_before``). None when that run does not name them."""
 
     @property
     def ok(self) -> bool:
@@ -671,8 +674,21 @@ def prove(folders: list[Path], *, env: str = "docker", work: Path, concurrent: i
         detail = "; ".join(x for x in ((r and r.error) or "", (n and n.error) or "") if x)
         out[tid] = Proof(reference=r.passed if r and r.graded else None,
                          noop=n.passed if n and n.graded else None,
-                         detail=re.sub(r"\s+", " ", detail)[:300])
+                         detail=re.sub(r"\s+", " ", detail)[:300], fail_before=_fail_before(n))
     return out
+
+
+def _fail_before(trial: Trial | None) -> dict[str, Any] | None:
+    """What the do-nothing attempt's tests named as failing; None when it did not fail graded, or named nothing."""
+    from opentrain.recipes.data.behavior import fail_before
+
+    if trial is None or not trial.graded or trial.passed or trial.trial_dir is None:
+        return None
+    out = trial.trial_dir / "verifier" / "test-stdout.txt"
+    try:
+        return fail_before(out.read_text(errors="replace")) if out.exists() else None
+    except OSError:
+        return None
 
 
 def _execute(command: list[str], work: Path, limit: float, *, sealed: bool = False, say=None, extra_secret: str = "",

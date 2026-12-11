@@ -46,7 +46,7 @@ SUPPORTED = ("shell", "read", "write", "edit", "patch", "search", "web")
 # Mac-only command. The trained model runs in a container with one repo at its working directory, so such
 # replies stay as context (the rest of the session needs them) but are not trained: trained on, the model
 # learned to go looking for this machine's folders inside the container.
-OUTSIDE = re.compile(r"(?<![\w.])~(?:/|(?![\w.-]))|/Users/|/home/|/private/|/var/folders|/tmp/|/opt/homebrew|"
+OUTSIDE = re.compile(r"(?<![\w.])~(?:/|(?![\w.-]))|/Users/|/home/|/private/|/var/folders|/opt/homebrew|"
                      r"\b(?:osascript|pbcopy|pbpaste|launchctl|screencapture|brew|mdfind)\b")
 _UP = re.compile(r"(?<![\w.-])(\.\.(?:/[^\s'\";|&)]*)?)")
 _CD_IN = re.compile(r"(?:^|&&|;|\|\|)\s*cd\s+(['\"]?)([^\s'\";|&]+)\1")
@@ -237,7 +237,20 @@ def relative_command(cmd: str, root: str | None) -> str:
         cmd = re.sub(rf"^\s*cd\s+(['\"]?){r}/?\1\s*(&&|;)\s*", "", cmd)
         cmd = re.sub(rf"(['\"]?){r}/", r"\1", cmd)
         cmd = re.sub(rf"(?<![\w./-]){r}(?=$|[\s'\";|&)])", ".", cmd)
-    return _home(cmd)
+    return _home(_scratch(cmd))
+
+
+# A temp folder is a scratch space every box has (pi's container too): an agent's own scratchpad under
+# /private/tmp or macOS's per-user /var/folders/.../T/ becomes plain /tmp, and /tmp is not "outside".
+_SCRATCH = [(re.compile(r"/private/tmp/claude-\d+/[^/\s'\"]+/[^/\s'\"]+/scratchpad/"), "/tmp/"),
+            (re.compile(r"/private/tmp/"), "/tmp/"),
+            (re.compile(r"/(?:private/)?var/folders/[^/\s'\"]+/[^/\s'\"]+/T/"), "/tmp/")]
+
+
+def _scratch(text: str) -> str:
+    for pattern, to in _SCRATCH:
+        text = pattern.sub(to, text)
+    return text
 
 
 def _home(text: str) -> str:
@@ -360,8 +373,234 @@ def failed_action(t: ToolUse) -> bool:
     return False
 
 
-def translate(t: ToolUse, cwd: str | None) -> list[tuple[str, dict[str, Any], str]]:
-    """(tool, arguments, result) for the runtime, for one tool use of any agent."""
+# ---------------------------------------------------------------- shell commands as the tools they stand for
+#
+# Codex (and any agent without a read or write tool) reads with `sed -n`, `cat`, `nl -ba | sed -n` and writes
+# with heredocs, `sed -i` and inline scripts. The trained model has read and write tools, and learning the
+# shell habit is what sent it poking around instead of fixing things. So a command that is exactly a read or a
+# whole-file write becomes that tool; a command that edits files some other way (``sed -i``, ``perl -pi``, a
+# script that writes) stays as bash but is never trained, since without the file before the change no exact
+# edit can be built; and an inline script that only reads is context too, unless it just prints one file.
+
+_LEAD_CD = re.compile(r"^\s*cd\s+(\"[^\"]+\"|'[^']+'|[^\s;&|]+)\s*&&\s*")
+_SAFE_PATH = re.compile(r"^[\w.~/@+-][\w.~/@+,=-]*$")
+_SED_RANGE = re.compile(r"^(\d+)(?:,(\d+|\$))?p$")
+_NUMBERED_PIPE = re.compile(r"^(?:nl\s+-ba|cat\s+-n)\s+(\S+)\s*\|\s*sed\s+-n\s+(['\"]?)(\d+(?:,(?:\d+|\$))?p)\2\s*$")
+_HEREDOC_WRITE = [
+    re.compile(r"^cat\s+>\s*(\S+)\s+<<(-?)\s*(['\"]?)(\w+)\3[ \t]*\n(.*?\n)?\4[ \t]*\n?$", re.DOTALL),
+    re.compile(r"^cat\s+<<(-?)\s*(['\"]?)(\w+)\2\s*>\s*(\S+)[ \t]*\n(.*?\n)?\3[ \t]*\n?$", re.DOTALL),
+]
+_PATCH_IN_SHELL = re.compile(r"^(?:apply_patch|applypatch)\s+<<-?\s*(['\"]?)(\w+)\1[ \t]*\n(.*?)\n\2[ \t]*\n?$",
+                             re.DOTALL)
+_INLINE = re.compile(r"(?:^|[\s;&|(])(?:uv\s+run\s+)?(?:[\w.~/-]*/)?(?:python3?(?:\.\d+)?|node|ruby|perl|bun|deno)\s+"
+                     r"(?:-[\w-]+\s+)*(?:-[ce]\b|-\s*<<|<<)")
+_SCRIPT_WRITES = re.compile(r"open\([^)\n]*,\s*(?:mode\s*=\s*)?['\"](?:w|a|x|r\+|w\+|a\+)b?['\"]|\.write_text\(|"
+                            r"\.write_bytes\(|writeFileSync|\bwriteFile\(|appendFileSync|shutil\.(?:copy\w*|move)\(|"
+                            r"os\.(?:remove|rename|replace|unlink)\(|\.unlink\(|\.rename\(|File\.write\(")
+_SCRIPT_TARGET = re.compile(r"open\(\s*(?:r?f?)(['\"])([^'\"\n{}]+)\1\s*,\s*(?:mode\s*=\s*)?['\"](?:w|a|x|w\+|a\+)b?['\"]|"
+                            r"Path\(\s*(?:r?)(['\"])([^'\"\n{}]+)\3\s*\)\.write_(?:text|bytes)\(")
+_IN_PLACE = re.compile(r"\bsed\s+(?:-[a-zA-Z]+\s+)*-[a-zA-Z]*i|\bperl\s+(?:-[a-zA-Z]+\s+)*-[a-zA-Z]*i|\bgit\s+apply\b|"
+                       r"\bpatch\s+-p|\bapply_patch\b")
+_CAT_TEE = re.compile(r"\bcat\s*>>?\s*(['\"]?)([^\s'\";|&)<]+)\1|\btee\s+(?:-a\s+)?(['\"]?)([^\s'\";|&)<-][^\s'\";|&)<]*)\3")
+_REDIRECT = re.compile(r"(?<![\d&<>])>>?\s*(['\"]?)([^\s'\";|&)<]+\.(?:py|pyi|js|jsx|ts|tsx|mjs|cjs|json|toml|ya?ml|md|"
+                       r"txt|cfg|ini|sh|go|rs|rb|java|kt|c|h|cc|cpp|hpp|css|scss|html|sql|swift|lua|vue|svelte))\1(?![\w.])")
+_HEREDOC_BODY = re.compile(r"<<-?\s*(['\"]?)(\w+)\1([^\n]*)\n.*?\n\s*\2[ \t]*(?=\n|$)", re.DOTALL)
+
+
+def _strip_heredocs(cmd: str) -> str:
+    """A command with its heredoc bodies taken out: what the shell itself runs (a ``>`` inside a Python body
+    is a comparison, not a redirect)."""
+    return _HEREDOC_BODY.sub(lambda m: "<<" + m.group(2) + m.group(3), cmd)
+
+
+def shell_writes(cmd: str) -> tuple[bool, list[str] | None]:
+    """Whether a shell command writes files other than through a translatable form, and where: the targets it
+    names (``cat > f``, ``tee f``, ``> f.py``, a script's ``open('f', 'w')``), or None when it cannot be told
+    (``sed -i``, ``git apply``, a script writing to a computed path)."""
+    outer = _strip_heredocs(cmd)
+    if _IN_PLACE.search(outer):
+        return True, None
+    targets: list[str] = [m.group(2) or m.group(4) for m in _CAT_TEE.finditer(outer)]
+    targets += [m.group(2) for m in _REDIRECT.finditer(outer)]
+    writes = bool(targets)
+    if _INLINE.search(cmd) and _SCRIPT_WRITES.search(cmd):
+        named = [m.group(2) or m.group(4) for m in _SCRIPT_TARGET.finditer(cmd)]
+        if len(named) < len(_SCRIPT_WRITES.findall(cmd)):
+            return True, None
+        targets += named
+        writes = True
+    return writes, targets if writes else []
+
+
+_PRINT_ONE_FILE = re.compile(
+    r"^(?:\s*(?:import\s+pathlib|from\s+pathlib\s+import\s+Path)\s*\n)*\s*print\(\s*(?:"
+    r"(?:pathlib\.)?Path\(\s*(['\"])(?P<a>[^'\"\n]+)\1\s*\)\.read_text\([^)]*\)|"
+    r"open\(\s*(['\"])(?P<b>[^'\"\n]+)\3\s*(?:,\s*['\"]r['\"])?\s*\)\.read\(\))\s*(?:,\s*end\s*=\s*['\"]['\"])?\s*\)\s*$")
+_PY_SCRIPT = [re.compile(r"^python3?(?:\.\d+)?\s+-\s*<<-?\s*(['\"]?)(\w+)\1[ \t]*\n(.*?)\n\2[ \t]*\n?$", re.DOTALL),
+              re.compile(r"^python3?(?:\.\d+)?\s+-c\s+(['\"])(.*)\1\s*$", re.DOTALL)]
+_NUM_PREFIX = re.compile(r"^ *\d+(?:\t|→)", re.MULTILINE)
+
+
+def strip_line_numbers(text: str) -> str:
+    """``cat -n`` / ``nl -ba`` output (and Claude Code's Read, ``   12→line``) as the file's own lines: pi's
+    read returns the text without numbers. Left alone unless every non-empty line carries a number."""
+    lines = text.split("\n")
+    body = [ln for ln in lines if ln.strip() and not ln.startswith(("... [", "[..."))]
+    if not body or not all(_NUM_PREFIX.match(ln) for ln in body):
+        return text
+    return "\n".join(_NUM_PREFIX.sub("", ln, count=1) for ln in lines)
+
+
+def _plain_path(token: str) -> bool:
+    return bool(_SAFE_PATH.match(token)) and not token.startswith("-")
+
+
+def _shell_read(cmd: str) -> tuple[str, int | None, int | None, bool] | None:
+    """A command that is exactly a read of one file: (path, offset, limit, numbered output), 1-based like pi's
+    read. ``cat f``, ``cat -n f``, ``nl -ba f``, ``head [-n] N f``, ``sed -n 'a,bp' f``, ``nl -ba f | sed -n
+    'a,bp'``. ``tail`` is not: where its lines start depends on a length the log never recorded."""
+    m = _NUMBERED_PIPE.match(cmd)
+    if m:
+        if not _plain_path(m.group(1)):
+            return None
+        rng = _SED_RANGE.match(m.group(3))
+        return (m.group(1), *_range(rng), True) if rng else None
+    if any(c in re.sub(r"'\d+,\$p'", "", cmd) for c in "|;&<>$`*?\n(){}"):
+        return None
+    try:
+        tok = shlex.split(cmd)
+    except ValueError:
+        return None
+    if not tok or not _plain_path(tok[-1]):
+        return None
+    path, head = tok[-1], tok[:-1]
+    if head == ["cat"]:
+        return path, None, None, False
+    if head in (["cat", "-n"], ["nl", "-ba"]):
+        return path, None, None, True
+    if head and head[0] == "head":
+        rest = head[1:]
+        if not rest:
+            return path, None, 10, False
+        if rest[0] == "-n" and len(rest) == 2:
+            n = rest[1]
+        elif len(rest) == 1 and rest[0].startswith("-n"):
+            n = rest[0][2:]
+        elif len(rest) == 1 and rest[0].startswith("-"):
+            n = rest[0][1:]
+        else:
+            return None
+        return (path, None, int(n), False) if n.isdigit() and int(n) > 0 else None
+    if len(head) == 3 and head[:2] == ["sed", "-n"]:
+        rng = _SED_RANGE.match(head[2])
+        return (path, *_range(rng), False) if rng else None
+    return None
+
+
+def _range(m: re.Match[str]) -> tuple[int | None, int | None]:
+    a = int(m.group(1))
+    b = m.group(2)
+    if b is None:
+        return (a if a > 1 else None), 1
+    if b == "$":
+        return (a if a > 1 else None), None
+    lim = int(b) - a + 1
+    return (a if a > 1 else None), max(lim, 1)
+
+
+def _shell_write(cmd: str) -> tuple[str, str] | None:
+    """``cat > f <<'EOF' ... EOF`` (or ``cat <<'EOF' > f``) and nothing else: (path, content). An unquoted
+    delimiter whose body the shell would expand (``$``, backticks, backslashes) is not a faithful write."""
+    for i, rx in enumerate(_HEREDOC_WRITE):
+        m = rx.match(cmd)
+        if not m:
+            continue
+        if i == 0:
+            path, dash, quote, body = m.group(1), m.group(2), m.group(3), m.group(5) or ""
+        else:
+            dash, quote, path, body = m.group(1), m.group(2), m.group(4), m.group(5) or ""
+        path = path.strip("\"'")
+        if dash or not _plain_path(path) or (not quote and re.search(r"[$`\\]", body)):
+            return None
+        return path, body
+    return None
+
+
+def _py_reads_one_file(cmd: str) -> str | None:
+    """An inline Python script that only prints one file (``print(Path(p).read_text())``): that path."""
+    for i, rx in enumerate(_PY_SCRIPT):
+        m = rx.match(cmd)
+        if m:
+            body = m.group(3) if i == 0 else m.group(2)
+            p = _PRINT_ONE_FILE.match(body.strip())
+            if p:
+                return p.group("a") or p.group("b")
+    return None
+
+
+def shell_kind(cmd: str) -> tuple[str, dict[str, Any] | None]:
+    """What a shell command does, for training: ``read`` / ``write`` (a faithful read_file / write_file, with
+    its arguments), ``patch`` (an apply_patch heredoc), ``edit`` (writes files some other way: kept as bash,
+    never trained, counts as a code change), ``script`` (an inline script: kept as bash, never trained) or
+    ``bash`` (anything else: stays a trained shell call)."""
+    body = cmd.strip()
+    base = None
+    m = _LEAD_CD.match(body)
+    if m:
+        base, body = m.group(1).strip("\"'"), body[m.end():].strip()
+    p = _PATCH_IN_SHELL.match(body)
+    if p:
+        return "patch", {"patch": p.group(3), "base": base}
+    w = _shell_write(body)
+    if w:
+        return "write", {"path": w[0], "content": w[1], "base": base}
+    r = _shell_read(body)
+    if r:
+        return "read", {"path": r[0], "offset": r[1], "limit": r[2], "numbered": r[3], "base": base}
+    one = _py_reads_one_file(body)
+    if one:
+        return "read", {"path": one, "offset": None, "limit": None, "numbered": False, "py": True, "base": base}
+    writes, targets = shell_writes(cmd)
+    if writes:
+        return "edit", {"targets": targets, "base": base}
+    if _INLINE.search(cmd):
+        return "script", None
+    return "bash", None
+
+
+def _shell_path(path: str, base: str | None, t: ToolUse, cwd: str | None) -> str | None:
+    """A path a shell command named, relative to the repository, or None when it cannot be placed inside it."""
+    if not cwd:
+        return None
+    path = os.path.expanduser(path)
+    if not os.path.isabs(path):
+        wd = t.args.get("workdir") or t.args.get("cwd")
+        start = wd if isinstance(wd, str) and os.path.isabs(wd) else cwd
+        if base:
+            start = os.path.join(start, os.path.expanduser(base))
+        path = os.path.join(start, path)
+    try:
+        rel = _rel(os.path.normpath(path), cwd)
+    except Skip:
+        return None
+    return None if rel in (".", "") else rel
+
+
+def _outside(target: str, base: str | None, t: ToolUse, cwd: str | None) -> bool:
+    """Whether a file a shell command writes is outside the repository (a scratch file, ``$TMP/x``)."""
+    if target.startswith("$") or target.startswith(("/tmp/", "/private/", "/var/", "/dev/")):
+        return True
+    path = os.path.expanduser(target)
+    if not os.path.isabs(path) and not (base and os.path.isabs(os.path.expanduser(base))):
+        return False  # relative to the working folder: in the repository
+    return cwd is not None and _shell_path(target, base, t, cwd) is None
+
+
+def translate_call(t: ToolUse, cwd: str | None) -> tuple[list[tuple[str, dict[str, Any], str]], str]:
+    """(tool, arguments, result) for the runtime, for one tool use of any agent, and how it was carried:
+    ``tool`` (the agent's own tool, mapped), ``bash``, ``read`` / ``write`` / ``patch`` (a shell command
+    turned into that tool), or ``edit`` / ``script`` (a shell command kept as bash that must not be trained:
+    ``UNTRAINED``)."""
     out = _home(clip(clean_output(t.output or "")))
     if t.kind == "shell":
         cmd = t.args.get("command")
@@ -369,13 +608,63 @@ def translate(t: ToolUse, cwd: str | None) -> list[tuple[str, dict[str, Any], st
         if not isinstance(cmd, str) or not cmd.strip():
             raise Skip("a shell call with no command")
         code = t.exit_code if t.exit_code is not None else (1 if t.is_error else 0)
-        return [("bash", {"command": relative_command(cmd, cwd)}, f"exit code {code}\n{out}")]
+        how, a = shell_kind(cmd)
+        if how in ("read", "write", "patch") and a is not None and code == 0 and not t.is_error:
+            if how == "patch":
+                try:
+                    calls = patch_calls(a["patch"])
+                    calls = [(n, {**x, "path": _shell_path(x["path"], a["base"], t, cwd) or "\0"} if "path" in x else x)
+                             for n, x in calls]
+                except Skip:
+                    calls = []
+                if calls and all(x.get("path") != "\0" for _, x in calls):
+                    return [(n, x, out or "done") for n, x in calls], "patch"
+                how = "edit"
+            else:
+                path = _shell_path(a["path"], a["base"], t, cwd)
+                if path and how == "write":
+                    return [("write_file", {"path": path, "content": a["content"]}, "written")], "write"
+                if path and how == "read":
+                    text = strip_line_numbers(out) if a["numbered"] else out
+                    if a.get("py") and text.endswith("\n"):
+                        text = text[:-1]
+                    args = {"path": path, **{k: a[k] for k in ("offset", "limit") if a[k] is not None}}
+                    return [("read_file", args, text)], "read"
+                if how == "write":
+                    how, a = "edit", {"targets": [a["path"]], "base": a["base"]}
+                else:
+                    how = "bash"
+        elif how in ("read", "patch", "write"):  # the command failed: kept as the bash call it was
+            if how == "write":
+                how, a = "edit", {"targets": [a["path"]], "base": a["base"]}
+            else:
+                how = "edit" if how == "patch" else "bash"
+        if how == "edit" and a and a.get("targets") is not None and all(
+                _outside(x, a.get("base"), t, cwd) for x in a["targets"]):
+            # writes only scratch files outside the repository: not a code change. An inline script stays
+            # context; another command (a test run saving its log to /tmp) is ordinary bash.
+            how = "script" if _INLINE.search(cmd) else "bash"
+        return [("bash", {"command": relative_command(cmd, cwd)}, f"exit code {code}\n{out}")], how
+    return translate(t, cwd), "tool"
+
+
+UNTRAINED = ("edit", "script")
+"""How a shell call was carried (``translate_call``) when the reply making it must stay context only."""
+CHANGES = ("write", "patch", "edit")
+"""Shell calls that change files (``translate_call``): code changes even when made through the shell."""
+
+
+def translate(t: ToolUse, cwd: str | None) -> list[tuple[str, dict[str, Any], str]]:
+    """(tool, arguments, result) for the runtime, for one tool use of any agent."""
+    if t.kind == "shell":
+        return translate_call(t, cwd)[0]
+    out = _home(clip(clean_output(t.output or "")))
     if t.kind == "read":
         args = {"path": _rel(str(t.args.get("path") or ""), cwd)}
         for k in ("offset", "limit"):
             if isinstance(t.args.get(k), int):
                 args[k] = t.args[k]
-        return [("read_file", args, out)]
+        return [("read_file", args, strip_line_numbers(out))]
     if t.kind == "write":
         return [("write_file", {"path": _rel(str(t.args.get("path") or ""), cwd),
                                 "content": str(t.args.get("content") or "")}, out or "written")]
@@ -506,7 +795,9 @@ def example(prompt: str, steps: list[Step], cwd: str | None, scaffold: str | Non
             if BOOKKEEPING.match(t.name) or id(t) in cut:
                 continue
             failed = failed or failed_action(t)
-            for name, args, result in translate(t, cwd):
+            translated, how = translate_call(t, cwd)
+            failed = failed or how in UNTRAINED
+            for name, args, result in translated:
                 kind, cargs, out, code = _canonical(name, args, result)
                 tool, targs = sc.call(kind, cargs)
                 cid = f"call_{n}" if sc.name == "pi" else f"call_{n + 1}"
@@ -660,11 +951,113 @@ def request_tag(prompt: str, steps: list[Step]) -> str:
     return "investigate" if tools else "chat"
 
 
+def _render_request(trace: Trace, i: int, prompt: str, steps: list[Step], root: str | None, sc: Any
+                    ) -> tuple[list[dict[str, Any]], list[ToolUse], list[tuple[ToolUse, str]], dict[int, str]]:
+    """One request as the scaffold's messages (the user's prompt, then the agent's turns and results), the
+    tool uses it kept, how each was carried (``translate_call``), and what each reply with calls did, by its
+    index in the messages (``_mark``). ``Skip`` when it cannot be expressed.
+    A reply with a failed action, an untranslatable shell edit or an inline script is context only; so is
+    every reply when no call recorded any output, and a reply that reaches outside the repository."""
+    part = [sc.user(_home(prompt))]
+    pending: list[str] = []
+    carried: list[tuple[ToolUse, str]] = []
+    marks: dict[int, str] = {}
+    cut = _cut(steps)
+    for step in steps:
+        text = step.text.strip()
+        # Cursor may log a vendor's reasoning summary as an ordinary message.
+        if trace.agent == "cursor" and re.match(r"^\*\*[^*]+\*\*\s+I['’]m (?:focused|thinking)", text):
+            text = ""
+        if text:
+            pending.append(_home(text))
+        calls, results = [], []
+        failed = False
+        did: list[str] = []
+        for tool in step.tools:
+            if BOOKKEEPING.match(tool.name) or id(tool) in cut:
+                continue
+            failed = failed or failed_action(tool)
+            translated, how = translate_call(tool, root)
+            carried.append((tool, how))
+            did.append(_mark(tool, how))
+            failed = failed or how in UNTRAINED
+            for name, args, result in translated:
+                kind, cargs, output, code = _canonical(name, args, result)
+                name, args = sc.call(kind, cargs)
+                cid = f"request_{i}_call_{len(part)}_{len(calls)}"
+                calls.append({"id": cid, "type": "function", "function": {
+                    "name": name, "arguments": sc.arguments(args)}})
+                results.append({"role": "tool", "tool_call_id": cid,
+                                "content": sc.result(kind, args, output, code)})
+        if calls:
+            marks[len(part)] = ("failed" if "failed" in did else "work" if "work" in did
+                                else "aside" if all(d == "aside" for d in did) else "other")
+            part.append({"role": "assistant", "content": "\n\n".join(pending), "tool_calls": calls,
+                         **({"train": False} if failed else {})})
+            part.extend(results)
+            pending = []
+    if pending:
+        part.append({"role": "assistant", "content": "\n\n".join(pending)})
+    tools = [t for step in steps for t in step.tools if not BOOKKEEPING.match(t.name) and id(t) not in cut]
+    empty = bool(tools) and all(not (t.output or "").strip() or (t.output or "").strip() == "(no output)"
+                                for t in tools)
+    if empty:
+        for m in part:
+            if m["role"] == "assistant":
+                m["train"] = False
+    mask_outside(part)
+    return part, tools, carried, marks
+
+
+_ASIDE = re.compile(r"^\s*(?:cd\s+\S+\s*&&\s*)?(?:git\s+(?:status|diff|log|show|add|commit|push|branch|rev-parse|"
+                    r"remote|fetch)|gh\s+pr\s+(?:create|view)|ls|pwd|cat|head|tail|wc|rg|grep|find|tree|echo|which|"
+                    r"nl|sed\s+-n)\b")
+
+
+def _mark(t: ToolUse, how: str) -> str:
+    """What one call did, for where a request's work ends: ``work`` (a change that went through, or a check
+    after which tests, a linter or a type checker passed), ``failed`` (a change or a check that failed),
+    ``aside`` (reading around or committing: a read, a search, ``git status/diff/commit``...) or ``other``."""
+    from opentrain.data.traces import EDIT_KINDS
+    from opentrain.data.traces.signals import _TEST
+
+    cmd = t.args.get("command")
+    cmd = " ".join(map(str, cmd)) if isinstance(cmd, list) else str(cmd or "")
+    ok = not (t.is_error or t.exit_code not in (None, 0)) and not failed_action(t)
+    if t.kind in EDIT_KINDS or how in CHANGES:
+        return "work" if ok else "failed"
+    if t.kind == "shell" and _TEST.search(cmd):
+        return "work" if ok else "failed"
+    if t.kind in ("read", "search") or how == "read" or (t.kind == "shell" and how == "bash" and _ASIDE.match(cmd)):
+        return "aside"
+    return "other"
+
+
+def end_at_work(part: list[dict[str, Any]], marks: dict[int, str]) -> tuple[list[dict[str, Any]], int]:
+    """A request's messages without the calls after its last work (``_mark``: the last change that went through
+    or passing check) when they only read around or commit, keeping the closing reply: the model learns to stop
+    when the work is done and say so, not to wander. The calls are kept when any of them is other work (a
+    failed check, running the program...), and so is a request with no work or no closing reply. Also how many
+    calls were cut."""
+    work = [j for j, m in marks.items() if m == "work"]
+    if not work or not part or part[-1].get("role") != "assistant" or part[-1].get("tool_calls"):
+        return part, 0
+    j = max(work) + 1
+    while j < len(part) and part[j].get("role") == "tool":
+        j += 1
+    tail = part[j:-1]
+    if not tail or any(marks.get(k) != "aside" for k in range(j, len(part) - 1) if part[k].get("role") == "assistant"):
+        return part, 0
+    return [*part[:j], part[-1]], sum(len(m.get("tool_calls") or []) for m in tail)
+
+
 def session_examples(trace: Trace, scaffold: str | None = None) -> list[Example]:
     """Replay consecutive supported requests, without manufacturing an ending.
 
     Unsupported requests are hard boundaries: subsequent work must not train against a history
     with missing actions. Request offsets are exclusive and include the user's message.
+
+    Not what training uses by default any more: ``episode_examples`` (one standalone request per row).
     """
     from opentrain.data.traces import changes_files
     from opentrain.data.traces.signals import outcomes
@@ -695,49 +1088,11 @@ def session_examples(trace: Trace, scaffold: str | None = None) -> list[Example]
         if not prompt:
             flush()
             continue
-        part = [sc.user(_home(prompt))]
-        pending: list[str] = []
         try:
-            cut = _cut(steps)
-            for step in steps:
-                text = step.text.strip()
-                # Cursor may log a vendor's reasoning summary as an ordinary message.
-                if trace.agent == "cursor" and re.match(r"^\*\*[^*]+\*\*\s+I['’]m (?:focused|thinking)", text):
-                    text = ""
-                if text:
-                    pending.append(_home(text))
-                calls, results = [], []
-                failed = False
-                for tool in step.tools:
-                    if BOOKKEEPING.match(tool.name) or id(tool) in cut:
-                        continue
-                    failed = failed or failed_action(tool)
-                    for name, args, result in translate(tool, root):
-                        kind, cargs, output, code = _canonical(name, args, result)
-                        name, args = sc.call(kind, cargs)
-                        cid = f"request_{i}_call_{len(part)}_{len(calls)}"
-                        calls.append({"id": cid, "type": "function", "function": {
-                            "name": name, "arguments": sc.arguments(args)}})
-                        results.append({"role": "tool", "tool_call_id": cid,
-                                        "content": sc.result(kind, args, output, code)})
-                if calls:
-                    part.append({"role": "assistant", "content": "\n\n".join(pending), "tool_calls": calls,
-                                 **({"train": False} if failed else {})})
-                    part.extend(results)
-                    pending = []
-            if pending:
-                part.append({"role": "assistant", "content": "\n\n".join(pending)})
+            part, tools, _, _ = _render_request(trace, i, prompt, steps, root, sc)
         except Skip:
             flush()
             continue
-        tools = [t for step in steps for t in step.tools if not BOOKKEEPING.match(t.name) and id(t) not in cut]
-        empty = bool(tools) and all(not (t.output or "").strip() or (t.output or "").strip() == "(no output)"
-                                    for t in tools)
-        if empty:
-            for m in part:
-                if m["role"] == "assistant":
-                    m["train"] = False
-        mask_outside(part)
         start = len(messages) + 1
         messages.extend(part)
         spans.append({"request": i, "key": f"{trace.trace_id}:{i}", "start": start,
@@ -816,12 +1171,28 @@ def is_edit(fn: dict[str, Any]) -> bool:
     if fn.get("name") in EDIT_TOOLS:
         return True
     cmd = _command(fn) if fn.get("name") == "bash" else ""
-    return bool(cmd) and bool(SHELL_EDIT.search(cmd)) and not OUTSIDE.search(cmd)
+    return bool(cmd) and bool(SHELL_EDIT.search(cmd)) and not OUTSIDE.search(cmd) and not _TMP.search(cmd)
+
+
+_TMP = re.compile(r"(?<![\w.~-])/tmp/")
+"""A scratch file (``relative_command`` turns an agent's own scratchpad into /tmp): not a code change, though /tmp
+is no longer "outside" for masking."""
+_TOOL_ERROR = re.compile(r"^\s*(?:error\b|failed\b|could not\b|cannot\b|no such file|not found\b)|<tool_use_error>",
+                         re.IGNORECASE)
+
+
+def _edit_worked(m: dict[str, Any], fn: dict[str, Any], result: str) -> bool:
+    """Whether an edit call did change the file: a shell edit exited 0; an edit or write tool's result is not an
+    error, and its reply was not made context only for a failed action (``failed_action``: the scaffold's result
+    text may not say it failed)."""
+    if fn.get("name") == "bash":
+        return _passed(result)
+    return not _TOOL_ERROR.search(result or "") and m.get("train", True) is not False
 
 
 def last_work(messages: list[dict[str, Any]]) -> int | None:
-    """The index of the last assistant message that edits a file or runs a check (tests, a linter, a type
-    checker) that passes: where the request's own work ends."""
+    """The index of the last assistant message that edits a file (and the edit worked: a failed edit is not
+    work) or runs a check (tests, a linter, a type checker) that passes: where the request's own work ends."""
     from opentrain.data.traces.signals import _TEST
 
     results = {m.get("tool_call_id"): _text(m.get("content")) for m in messages if m.get("role") == "tool"}
@@ -831,8 +1202,9 @@ def last_work(messages: list[dict[str, Any]]) -> int | None:
             continue
         for c in m.get("tool_calls") or []:
             fn = c.get("function") or {}
-            if is_edit(fn) or (fn.get("name") == "bash" and _TEST.search(_command(fn))
-                               and _passed(results.get(c.get("id"), ""))):
+            result = results.get(c.get("id"), "")
+            if (is_edit(fn) and _edit_worked(m, fn, result)) or (
+                    fn.get("name") == "bash" and _TEST.search(_command(fn)) and _passed(result)):
                 last = i
     return last
 
@@ -862,6 +1234,16 @@ def verified(outcome: dict[str, Any] | None) -> bool:
     return bool(outcome) and (outcome.get("checks") == "passed" or bool(outcome.get("committed")))
 
 
+def edited(ex: Example) -> bool:
+    """Whether a request example changed code: ``meta.edits`` when its builder recorded it
+    (``episode_examples``: each shell write placed inside or outside the repository, failed ones not counted),
+    else any call that ``is_edit``."""
+    meta = ex.get("meta") or {}
+    if meta.get("kind") in ("request", "episode") and isinstance(meta.get("edits"), bool):
+        return meta["edits"]
+    return any(is_edit(c.get("function") or {}) for m in ex.get("messages") or [] for c in m.get("tool_calls") or [])
+
+
 def left_out(ex: Example) -> str | None:
     """Why one request example is not trained on, or None. Kept: it changed code; its checks passed, it was
     committed or it ended well (``traces.signals.outcomes``); the person did not stop it or push back; and it
@@ -870,7 +1252,7 @@ def left_out(ex: Example) -> str | None:
     o = meta.get("outcome")
     if not o:
         return "no outcome recorded (import the traces again)"
-    edits = any(is_edit(c.get("function") or {}) for m in ex.get("messages") or [] for c in m.get("tool_calls") or [])
+    edits = edited(ex)
     if not o.get("changed_code", edits) or not edits:
         return "changed no code"
     if o.get("interrupted") or o.get("pushback"):
@@ -904,3 +1286,109 @@ def request_rows(rows: list[Example]) -> tuple[list[Example], dict[str, int]]:
         ex["meta"] = {**meta, "kind": "request", "verified": verified(meta.get("outcome"))}
         keep.append(ex)
     return keep, dict(dropped)
+
+
+# ---------------------------------------------------------------- episodes: one standalone request per row
+
+def is_followup(prompt: str, first: bool = False) -> bool:
+    """A prompt that only makes sense after the chat before it: ``leans_on_chat`` (one rule for every build of
+    the person's requests). A standalone example cannot carry the earlier chat, so these are left out."""
+    return leans_on_chat(prompt, first)
+
+
+def work_outcome(carried: list[tuple[ToolUse, str]]) -> dict[str, Any]:
+    """How one request's own work ended, from its calls as trained: whether it changed code (shell writes
+    and patches included when they succeeded, read-only scripts not), whether it committed after its last
+    edit, and the checks after its last edit."""
+    from opentrain.data.traces import EDIT_KINDS
+    from opentrain.data.traces.signals import _TEST
+
+    changed = committed = False
+    checks: str | None = None
+    for t, how in carried:
+        cmd = t.args.get("command")
+        cmd = " ".join(map(str, cmd)) if isinstance(cmd, list) else (cmd or "")
+        ok = not (t.is_error or t.exit_code not in (None, 0))
+        if (t.kind in EDIT_KINDS and not t.is_error) or (how in CHANGES and ok):
+            # a later change undoes what an earlier commit or check vouched for
+            changed, committed, checks = True, False, None
+            continue
+        if t.kind == "shell" and isinstance(cmd, str):
+            if "git commit" in cmd and ok:
+                committed = True
+            if _TEST.search(cmd) and changed:
+                checks = "passed" if ok else "failed"
+    return {"changed_code": changed, "committed": committed, "checks": checks}
+
+
+def episode_examples(trace: Trace, scaffold: str | None = None, skipped: list[dict[str, Any]] | None = None
+                     ) -> list[Example]:
+    """One row per request, standalone: the system prompt, that request's prompt and the agent's work on it,
+    ending with its reply. No earlier request rides along (they cost tokens and train nothing); a follow-up
+    that leans on the earlier chat (``leans_on_chat``) is left out instead. Calls after the last work that only
+    read around or commit are cut, the closing reply kept (``end_at_work``). ``meta.kind`` is ``request`` (what
+    the build's diagnostics and the trainer read, like ``request_rows``), with the request's own outcome
+    (``work_outcome`` over the trace's pushback and interrupt), its tool-call count, and its tier: ``verified``
+    (checks passed after the last edit, or committed; also ``meta.verified``) or ``unverified``. Which episodes
+    are kept is the data recipe's job (``recipe.min_calls``, ``ended_well``, ``edits_only``, ``tiers``...).
+    ``skipped`` gets each request left out here, with why."""
+    from opentrain.data.traces.signals import outcomes
+    from opentrain.recipes.scaffolds import get
+
+    sc = get(scaffold) if scaffold else get()
+    in_repo = work_root(trace)
+    root = in_repo or trace.cwd
+    info = request_info(trace)
+    ends = outcomes(trace)
+    rows: list[Example] = []
+
+    def skip(i: int, why: str) -> None:
+        if skipped is not None:
+            skipped.append({"trace": trace.trace_id, "agent": trace.agent, "request": i, "reason": why})
+
+    for i, (prompt, steps) in enumerate(requests(trace)):
+        prompt = clean_prompt(prompt)
+        if not prompt:
+            skip(i, "no prompt")
+            continue
+        if leans_on_chat(prompt, i == 0):
+            skip(i, "a follow-up that leans on the earlier chat")
+            continue
+        try:
+            part, tools, carried, marks = _render_request(trace, i, prompt, steps, root, sc)
+        except Skip as exc:
+            skip(i, str(exc))
+            continue
+        calls = sum(len(m.get("tool_calls") or []) for m in part)
+        if not calls:
+            skip(i, "no tool use")
+            continue
+        if part[-1]["role"] != "assistant" or part[-1].get("tool_calls"):
+            skip(i, "ends without a reply")
+            continue
+        o = ends[i] if i < len(ends) else {}
+        outcome = {**o, **work_outcome(carried)}
+        outcome["ended_well"] = bool(outcome["changed_code"] and not outcome.get("pushback")
+                                     and not outcome.get("interrupted") and outcome["checks"] != "failed")
+        tier = "verified" if outcome["checks"] == "passed" or outcome["committed"] else "unverified"
+        part, cut = end_at_work(part, marks)
+        calls -= cut
+        at = info[i].get("at", "") if i < len(info) else ""
+        msgs = [{"role": "system", "content": sc.system()}, *part]
+        shell = {h: sum(1 for _, x in carried if x == h) for h in ("bash", "read", "write", "patch", "edit", "script")}
+        rows.append({"messages": msgs, "tools": sc.tools, "scaffold": sc.name, "meta": {
+            "kind": "request", "trace": trace.trace_id, "request": i, "key": f"{trace.trace_id}:{i}",
+            "agent": trace.agent, "repo": root or "", "in_repo": bool(in_repo),
+            "at": trace.started_at.isoformat() if trace.started_at else "", "request_at": at,
+            "outcome": outcome, "calls": calls, "edits": outcome["changed_code"], "tier": tier,
+            "verified": tier == "verified", **({"cut_after_work": cut} if cut else {}),
+            "shell": {k: v for k, v in shell.items() if v},
+            "requests": [{"request": i, "key": f"{trace.trace_id}:{i}", "start": 1, "end": len(msgs), "at": at,
+                          "edits": outcome["changed_code"], "tag": request_tag(prompt, steps),
+                          "subagents": len({s.agent_id for s in steps if s.agent_id}), "outcome": outcome}]}})
+    return rows
+
+
+REQUEST_KINDS = ("request", "episode")
+"""``meta.kind`` of one standalone request per row: ``request`` (``episode_examples``, ``request_rows``), and
+``episode`` on rows imported before the two builds shared a name."""

@@ -44,7 +44,11 @@ def stop_requested() -> bool:
 def load(argv: list[str]) -> tuple[dict[str, Any], list[dict[str, Any]], str]:
     spec = json.loads(Path(argv[1]).read_text())
     rows = [json.loads(line) for line in Path(argv[2]).read_text().splitlines() if line.strip()]
-    return spec, rows, argv[3]
+    # held-out rows (``meta.split == "heldout"``) never train; these runners measure no held-out loss
+    kept = [r for r in rows if (r.get("meta") or {}).get("split") != "heldout"]
+    if len(kept) < len(rows):
+        log(f"left out {len(rows) - len(kept)} held-out rows: they never train")
+    return spec, kept, argv[3]
 
 
 def settings(spec: dict[str, Any]) -> dict[str, Any]:

@@ -1023,7 +1023,7 @@ def train_estimate(ctx: ToolContext, epochs: int | None = None, lora_rank: int |
     srv = _server(ctx)
     tf = srv.tf
     from opentrain.kernel.runspace import training_set
-    from opentrain.recipes.service import data_check, training_token_cap
+    from opentrain.recipes.service import training_token_cap
 
     data = training_set(ctx.project.state, tf_run_id(ctx))[0]
     cap = training_token_cap(tf.base_model, tf.trainer, max_tokens, data=data)
@@ -1035,10 +1035,18 @@ def train_estimate(ctx: ToolContext, epochs: int | None = None, lora_rank: int |
                            "budget_remaining_usd": round(budget_left(ctx.project, ctx.session_id), 2),
                            "uploads": f"{examples} redacted training examples" if tf.trainer not in ("local", "fake")
                            else "nothing (trains on this machine)"}
-    if examples and (method or "sft") == "sft" and tf.trainer != "fake":
-        why = data_check(data)
-        if why:
-            out["data_check"] = why
+    if examples and (method or "sft") == "sft":  # what the set holds, as information: nothing is refused on it
+        from opentrain.recipes.service import _manifest
+
+        d = _manifest(data).get("diagnostics") or {}
+        info = {k: d[k] for k in ("verified_edits", "verified_edit_share", "loss_tokens_approx", "source_groups",
+                                  "windowed") if k in d}
+        if info:
+            out["data"] = info
+        from opentrain.recipes.data.diagnostics import warnings
+
+        if d and (warns := warnings(d)):
+            out["data_warnings"] = warns  # shown, never blocking
     framework, settings = split_choice(extra, getattr(tf, "framework", ""))
     if examples and ok:
         kw = {k: v for k, v in {"epochs": epochs, "lora_rank": lora_rank, "method": method,
@@ -1091,8 +1099,7 @@ def _smoke_gate(ctx: ToolContext) -> None:
 async def job_start(ctx: ToolContext, epochs: int | None = None, lora_rank: int | None = None,
                     learning_rate: float | None = None, method: str | None = None,
                     extra: dict[str, Any] | None = None, batch_size: int | None = None,
-                    smoke: bool = False, max_tokens: int | None = None, gpu: str | None = None,
-                    override_data_check: str | None = None) -> ToolResult:
+                    smoke: bool = False, max_tokens: int | None = None, gpu: str | None = None) -> ToolResult:
     extra = _with_train_gpu(ctx, extra, gpu)
     if not smoke:
         _smoke_gate(ctx)
@@ -1104,8 +1111,6 @@ async def job_start(ctx: ToolContext, epochs: int | None = None, lora_rank: int 
         raise ToolError(f"trainer {est['trainer']} is not available here: {est['backend_detail']}")
     if not est.get("examples"):
         raise ToolError("no training set; run data_build from imported traces (no tasks required), or sample_run then data_build")
-    if est.get("data_check") and not (override_data_check or "").strip():
-        raise ToolError(est["data_check"])  # before anyone is asked to approve a spend
     step = _plan_step(ctx, "train", smoke=smoke)
     remote = est["trainer"] not in ("local", "fake")
     if remote:
@@ -1117,8 +1122,7 @@ async def job_start(ctx: ToolContext, epochs: int | None = None, lora_rank: int 
     await ctx.ask("job.start", [est["trainer"]], metadata={"base_model": est["base_model"]})
     srv = await asyncio.to_thread(_server, ctx)
     r = await asyncio.to_thread(_refuse(srv.t_train_launch), epochs, lora_rank, learning_rate, method, extra,
-                                batch_size, smoke, max_tokens, None if smoke else est.get("measured"),
-                                override_data_check)
+                                batch_size, smoke, max_tokens, None if smoke else est.get("measured"))
     title = f"{'smoke run: ' if smoke else ''}{est['base_model']} on {est['trainer']}"
     job = _jobs(ctx).track_backend(ctx.session_id, r["job_id"], est["trainer"], title, srv.run.run_id,
                                    r.get("estimate_usd"), smoke=smoke)
@@ -1130,7 +1134,7 @@ async def job_start(ctx: ToolContext, epochs: int | None = None, lora_rank: int 
         "method": method or "sft", "base_model": est["base_model"], "trainer": est["trainer"],
         "framework": (est.get("trainer_runs") or {}).get("framework"), "epochs": epochs,
         "lora_rank": lora_rank, "learning_rate": learning_rate, "batch_size": batch_size,
-        "max_tokens": est["max_tokens"], "data_check_override": override_data_check or None,
+        "max_tokens": est["max_tokens"],
         "settings": extra or None, "examples": est.get("examples"), "estimate_usd": r.get("estimate_usd"),
         "job_id": job["id"]})
     why = f" Estimate: {r['estimate']}" if r.get("estimate") else ""
@@ -1145,13 +1149,26 @@ def jobs_list(ctx: ToolContext, active_only: bool = False) -> Any:
                                    "error")} for j in _jobs(ctx).list(active=active_only)[:20]]
 
 
+def _sealed_result(j: dict[str, Any]) -> Any:
+    """A held-out eval's result as the chat sees it: counts and aggregate behavior, never which task ids passed or
+    failed (the chat picks data and tasks; knowing the failing sealed tasks would steer it toward them). The
+    per-task rows stay in the job store, the score files and the person's pages."""
+    r = j.get("result")
+    if j.get("kind") != "eval" or not isinstance(r, dict) or "per_task" not in r:
+        return r
+    return {**{k: v for k, v in r.items() if k != "per_task"},
+            "per_task": "withheld: which held-out tasks passed stays with the evaluator (counts above)"}
+
+
 def job_status(ctx: ToolContext, job_id: str) -> Any:
     j = _jobs(ctx).get(job_id)
     if j.get("backend_job") and j["state"] not in ("succeeded", "failed", "cancelled"):
         _jobs(ctx).refresh(job_id)
         j = _jobs(ctx).get(job_id)
-    return {k: j.get(k) for k in ("id", "kind", "title", "state", "progress", "detail", "cost_usd", "estimate_usd",
-                                  "version", "error", "result", "time")}
+    out = {k: j.get(k) for k in ("id", "kind", "title", "state", "progress", "detail", "cost_usd", "estimate_usd",
+                                 "version", "error", "result", "time")}
+    out["result"] = _sealed_result(j)
+    return out
 
 
 async def job_wait(ctx: ToolContext, job_id: str, timeout: int = 600) -> Any:
@@ -1203,9 +1220,10 @@ def _project_root(state) -> str | None:
 
 
 def evaluate_in_process(state: Path, version: str, run_id: str | None, job: JobContext | None = None,
-                        where: str = "local", tf: Any = None) -> Any:
+                        where: str = "local", tf: Any = None, env: dict[str, str] | None = None) -> Any:
     """Run the evaluator as its own process; only scores come back. ``tf``: the chat's Trainfile, whose trainer
-    and base model the evaluator uses (else the project's)."""
+    and base model the evaluator uses (else the project's). ``env``: the evaluator's own settings
+    (``OPENTRAIN_EVAL_ATTEMPTS``, ``OPENTRAIN_EVAL_BEHAVIOR_CHECK``)."""
     import json
     import subprocess
     import sys
@@ -1219,7 +1237,7 @@ def evaluate_in_process(state: Path, version: str, run_id: str | None, job: JobC
     import threading
 
     proc = subprocess.Popen(argv, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, start_new_session=True,
-                            env={**os.environ, "OPENTRAIN_EVAL_WHERE": where,
+                            env={**os.environ, **(env or {}), "OPENTRAIN_EVAL_WHERE": where,
                                  **({"OPENTRAIN_PROJECT_ROOT": root} if (root := _project_root(state)) else {})})
     tail: list[str] = []
 
@@ -1277,14 +1295,21 @@ def _next_after_score(state: Any, version: str, r: dict) -> str:
         base = version_scores(state, "base")
     except Exception:  # noqa: BLE001 - no base score is not an error here
         base = {}
-    mine = {t["task_id"]: t["passed"] for t in r.get("per_task", []) if t.get("graded", True)}
-    both = [t for t in mine if t in base and base[t].get("graded", True)]
+    from opentrain.evals.gate import Score, rate
+
+    def one(row: dict) -> float:  # pass@1 of a task: the share of its attempts that passed
+        return rate(Score(row.get("task_id", ""), bool(row.get("passed")), pass_frac=row.get("pass_frac")))
+
+    # graded on both sides only: an ungraded task (endpoint or box failed) is in neither count
+    mine = {t["task_id"]: t for t in r.get("per_task", []) if t.get("graded", True) and t.get("passed") is not None}
+    both = [t for t in mine if t in base and base[t].get("passed") is not None]
     if not both:
         return f"Next: score the base on the same tasks to compare, then eval_comparison {version}."
-    pa, pb = sum(1 for t in both if base[t]["passed"]), sum(1 for t in both if mine[t])
+    pa, pb = sum(one(base[t]) for t in both) / len(both), sum(one(mine[t]) for t in both) / len(both)
+    head = f"Base {pa:.0%} → {version} {pb:.0%} pass@1 on the {len(both)} graded tasks both have"
     if pb > pa:
-        return f"Base {pa}/{len(both)} → {version} {pb}/{len(both)}. Next: eval_comparison, version_propose {version}."
-    return (f"Base {pa}/{len(both)} → {version} {pb}/{len(both)}: not better. Next: eval_comparison, then run_doctor "
+        return f"{head}. Next: eval_comparison, version_propose {version}."
+    return (f"{head}: not better. Next: eval_comparison, then run_doctor "
             f"(version {version}) to rule out the setup, the format, the budget and noise; only when it finds none of "
             "those, skill research/after-failure before the next run.")
 
@@ -1297,26 +1322,39 @@ def run_doctor(ctx: ToolContext, version: str | None = None) -> Any:
     return doctor.report(doctor.diagnose(signals), seen)
 
 
-def eval_request(ctx: ToolContext, version: str, where: str = "auto") -> ToolResult:
+def eval_request(ctx: ToolContext, version: str, where: str = "auto", behavior_check: bool = True,
+                 attempts: int | None = None) -> ToolResult:
     need_model(ctx)
     srv = _server(ctx)
     state, run_id = ctx.project.state, srv.run.run_id
     where = _where(where, "base")
     step = _plan_step(ctx, "eval", about="base" if version == "base" else "version")
+    env = {"OPENTRAIN_EVAL_BEHAVIOR_CHECK": "1" if behavior_check else "0"}
+    if attempts:
+        env["OPENTRAIN_EVAL_ATTEMPTS"] = str(max(1, min(int(attempts), 8)))
 
     def work(job: JobContext) -> Any:
         job.progress(None, f"scoring {version} on held-out tasks (evaluator process, {where})")
         stop = _metered(job, srv.tf, True)
         try:
-            return evaluate_in_process(state, version, run_id, job, where=where, tf=srv.tf)
+            return evaluate_in_process(state, version, run_id, job, where=where, tf=srv.tf, env=env)
         finally:
             stop()
 
     def summary(r: Any) -> str:
-        failed = [t["task_id"] for t in r.get("per_task", []) if not t["passed"]]
-        head = (f"{version}: {r.get('passed')}/{r.get('tasks')} held-out tasks passed, median "
-                f"{r.get('median_seconds')}s. Failed ids: {', '.join(failed[:20]) or 'none'}. ")
-        return head + _next_after_score(state, version, r)
+        # counts and aggregate behavior only: which held-out tasks failed never reaches the chat
+        from opentrain.evals.evaluator import headline
+
+        head = headline(version, r)
+        if r.get("median_seconds") is not None:
+            head += f" Median {r['median_seconds']}s on passing tasks."
+        check = r.get("behavior_check") or {}
+        if check.get("trained_vs_did"):
+            head += f" Behavior: {check['trained_vs_did']}."
+        if (b := r.get("base_scored_beside")):
+            head += " " + (headline("Base (scored alongside)", b) if not b.get("error")
+                           else f"Base (scored alongside) did not finish: {str(b['error'])[:200]}.")
+        return head + " " + _next_after_score(state, version, r)
 
     job = _jobs(ctx).start_local(ctx.session_id, "eval", f"score {version} on held-out", work,
                                  run_id=srv.run.run_id, summarize=summary)
@@ -1594,10 +1632,7 @@ def tools() -> list[Tool]:
                      "(H100, 'H100 or H200', L40S, A100-80GB, H200, B200). When the person names a GPU, pass it: "
                      "on Modal an H100 is pinned, never upgraded. Left out: the Trainfile's `train gpu`, else "
                      "picked by model size and method."},
-             "max_tokens": {"type": "integer", "minimum": 2, "description": "longest training example, in tokens, as in train_estimate; give the same value to both"},
-             "override_data_check": {"type": "string", "description": "Only when the person agreed: the reason to "
-                                     "train on a set that fails the data check (too few examples, or under 60% "
-                                     "ending in a verified edit). Recorded with the job."}}),
+             "max_tokens": {"type": "integer", "minimum": 2, "description": "longest training example, in tokens, as in train_estimate; give the same value to both"}}),
           job_start, permission=lambda a: []),
         T("jobs", "List jobs (mining, sampling, scoring, training).", S({"active_only": {"type": "boolean"}}), jobs_list),
         T("job_status", "One job's state, progress, cost and result.", S({"job_id": {"type": "string"}}, ["job_id"]),
@@ -1636,12 +1671,17 @@ def tools() -> list[Tool]:
             ["title"]), _job_command),
         T("job_stop", "Cancel a job.", S({"job_id": {"type": "string"}}, ["job_id"]), job_stop,
           permission=lambda a: [("job.stop", a["job_id"])]),
-        T("eval_request", "Job: the evaluator scores a version on held-out tasks (pass/fail and time per task id, "
-          "never content). Capped per run. version='base' scores the untrained base model (Trainfile base_model, "
-          "served on the modal or runpod trainer) as the small-model baseline. where: auto (pi in each sealed task's own "
-          "container on Docker when available, the same way attempts run, so base and trained are scored alike), local, "
-          "or a cloud Harbor environment."
-          " Score versions on the same tasks with the same settings, or the comparison means nothing; ungraded attempts (infrastructure) are not the model failing, and a surprising win gets the same checks as a loss.", S({"version": {"type": "string"}, "where": {"type": "string"}}, ["version"]),
+        T("eval_request", "Job: the evaluator scores a version on held-out tasks (counts, pass rate and aggregate "
+          "behavior; never content, and never which held-out tasks failed). Capped per run. version='base' scores the "
+          "untrained base model (Trainfile base_model, served on the modal or runpod trainer) as the small-model "
+          "baseline; a version requested before base has a score gets base scored at the same time. where: auto (pi in "
+          "each sealed task's own container on Docker when available, the same way attempts run, so base and trained "
+          "are scored alike), local, or a cloud Harbor environment. attempts: tries per task (default 2 in containers; "
+          "each is one more container); the pass rate is pass@1 averaged over attempts, which the gate compares. "
+          "behavior_check: false skips the five-task behavior check (recorded)."
+          " Score versions on the same tasks with the same settings, or the comparison means nothing; ungraded attempts (infrastructure) are not the model failing, and a surprising win gets the same checks as a loss.",
+          S({"version": {"type": "string"}, "where": {"type": "string"}, "behavior_check": {"type": "boolean"},
+             "attempts": {"type": "integer"}}, ["version"]),
           eval_request),
         T("version_propose", "Submit a scored version to the promotion gate. The gate decides and deploys.",
           S({"version": {"type": "string"}}, ["version"]), version_propose,

@@ -469,9 +469,14 @@ def eval_comparison(state: Path, *, before: str = "base", after: str, id: str | 
     if not a:
         raise ArtifactError(f"no held-out scores for {before!r} yet: score it first")
     tasks = sorted(set(a) | set(b))
-    both = [t for t in tasks if t in a and t in b]
+    # graded on both sides only: a task the endpoint or the box failed (passed None) is in neither count
+    both = [t for t in tasks if t in a and t in b and a[t]["passed"] is not None and b[t]["passed"] is not None]
     pa = sum(1 for t in both if a[t]["passed"])
     pb = sum(1 for t in both if b[t]["passed"])
+
+    def mean_rate(s: dict) -> float:  # pass@1 averaged over each task's attempts, as the gate compares
+        return sum(s[t]["pass_frac"] if s[t].get("pass_frac") is not None else float(s[t]["passed"])
+                   for t in both) / max(len(both), 1)
     fixed = [t for t in both if b[t]["passed"] and not a[t]["passed"]]
     broke = [t for t in both if a[t]["passed"] and not b[t]["passed"]]
     n = max(len(both), 1)
@@ -480,18 +485,20 @@ def eval_comparison(state: Path, *, before: str = "base", after: str, id: str | 
         v = s.get(t, {}).get("seconds")
         return f"{v:.0f}s" if isinstance(v, (int, float)) else "-"
 
-    mark = lambda s, t: "pass" if s.get(t, {}).get("passed") else ("fail" if t in s else "-")  # noqa: E731
+    mark = lambda s, t: ("-" if t not in s else "ungraded" if s[t].get("passed") is None  # noqa: E731
+                         else "pass" if s[t]["passed"] else "fail")
     order = broke + fixed + [t for t in both if t not in fixed and t not in broke]
     verdict = ("better" if pb > pa and not broke else "worse" if pb < pa else
                "mixed" if broke and fixed else "the same")
     blocks = [
         {"type": "stats", "items": [
-            {"label": before, "value": f"{pa}/{len(both)}", "note": f"{pa / n:.0%} of held-out tasks"},
-            {"label": after, "value": f"{pb}/{len(both)}", "note": f"{pb / n:.0%} of held-out tasks"},
+            {"label": before, "value": f"{pa}/{len(both)}", "note": f"{mean_rate(a):.0%} pass@1 on graded held-out tasks"},
+            {"label": after, "value": f"{pb}/{len(both)}", "note": f"{mean_rate(b):.0%} pass@1 on graded held-out tasks"},
             {"label": "fixed", "value": len(fixed), "note": "failed before, pass now"},
             {"label": "regressed", "value": len(broke), "note": "passed before, fail now"}]},
         {"type": "chart", "kind": "bar", "title": "Held-out pass rate", "unit": "%", "max": 100,
-         "series": [{"name": "pass rate", "points": [[before, round(pa / n * 100)], [after, round(pb / n * 100)]]}]},
+         "series": [{"name": "pass rate", "points": [[before, round(mean_rate(a) * 100)],
+                                                     [after, round(mean_rate(b) * 100)]]}]},
         {"type": "table", "columns": ["task", before, after, f"{before} time", f"{after} time"],
          "rows": [[t, mark(a, t), mark(b, t), secs(a, t), secs(b, t)] for t in order[:200]]},
         {"type": "text", "text": "Regressions are listed first. The held-out tasks stay sealed: their content and the "
@@ -514,8 +521,9 @@ def eval_comparison(state: Path, *, before: str = "base", after: str, id: str | 
                 "tasks can be chance.")
     blocks.insert(0, {"type": "callout", "tone": tone, "title": f"{after} is {verdict}", "text": say})
     if len(both) < len(tasks):
-        blocks.insert(2, {"type": "text", "text": f"{len(tasks) - len(both)} task(s) were scored for only one of the "
-                                                  "two and are not counted."})
+        blocks.insert(2, {"type": "text", "text": f"{len(tasks) - len(both)} task(s) were not graded for both (scored "
+                                                  "for only one, or the endpoint or the box failed) and are not "
+                                                  "counted."})
     return save(state, kind="eval_comparison", id=id or f"eval-{_slug(before)}-vs-{_slug(after)}", source="opentrain",
                 title=f"{after} vs {before}: {verdict}",
                 summary=f"{after} passes {pb}/{len(both)} held-out tasks, {before} {pa}/{len(both)}; "

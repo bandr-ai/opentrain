@@ -55,7 +55,8 @@ estimate again before the go-ahead:
 2. `teach` "A teacher solves your training tasks; tasks it never solves leave the eval" (price from
    `tasks teach levels="1,2" estimate=true` once tasks exist, or say the per-task price now; Claude needs their
    Anthropic key: no key → `ask key` service anthropic),
-3. `train` "SFT on the teacher's passes and your verified requests" (LoRA rank 32, lr 1e-4, 1 epoch),
+3. `train` "SFT on the teacher's passes and your verified requests" (LoRA rank 32, lr 1e-4, 2 epochs, unless they
+   asked for another number),
 4. `eval` "Score the base on your eval" (pi, Docker, the model served on their GPU account),
 5. `eval` "Score yours on the same tasks".
 
@@ -85,10 +86,9 @@ their answer, and how many training tasks were set aside because they share a fi
 
 Then `run build` again (the teacher's passes and their verified requests). Inspect its diagnostics: examples,
 the share ending in a verified edit (verified_edit_share), median assistant turns, loss tokens on edits vs tool
-work vs talk, sources, how many are windowed. One line of it. Then `run train`. Training refuses a set under 30
-examples or under 60% ending in a verified edit, before any GPU: say the numbers and the fix (teach more
-training tasks, or generate on another repo); train anyway only if the person agrees, with
-`override_data_check` and their reason. When the job ends: steps, loss, cost.
+work vs talk, sources, how many are windowed. One line of it. Then `run train`. A small set or a low verified
+share is a warning in the build and the estimate, not a stop: say it, and that teaching more training tasks or
+generating on another repo would help, then train. When the job ends: steps, loss, cost.
 
 ## Base score (while SFT trains)
 `eval version` version "base". When it ends: base X of N, by level, with how many were ungraded
@@ -98,8 +98,11 @@ training tasks, or generate on another repo); train anyway only if the person ag
 `eval version` the new version on the same sealed tasks (same `where`). First a canary: the new version and the
 base on five training tasks (never sealed), edit rate and tool calls compared. If the new version edits less
 than half as often or takes less than half the steps, the sealed eval is not started (no eval is used): say the
-canary's numbers and go back to the data check. Otherwise the evaluator rechecks container controls and scores.
-Then `eval compare` (before = base).
+canary's numbers and go back to the build diagnostics. Otherwise the evaluator rechecks container controls and scores:
+2 attempts per task, every task started at once, the gate on the mean pass rate; inside the sealed run a five-task
+behavior check against the base and the training data stops the attempts not yet done only if it flags. If the
+base has no score yet, it is scored beside the new version on the same containers. Then `eval compare`
+(before = base).
 
 ## 0:50 Result
 One line: base X% → theirs Y% on N sealed tasks, cost $C, and whether the gap is bigger than chance at this N
@@ -124,7 +127,7 @@ reference answer and doing-nothing checks show as passes and fails before any mo
 | Most drops are `tests fail on clean code` | The tests cannot run here (or are flaky): name the repo and what to install |
 | Few level 2 tasks | Their commits are big or their tests do not cover them; level 1 fills the eval, say so |
 | Teacher solves few training tasks | The instructions are too thin or the tests too strict: say the count; more level 1 tasks with the error shown is the fix |
-| Data check refuses | Say verified share and count; teach more tasks or generate on another repo, then build again |
+| Few examples or a low verified share | Say verified share and count; teaching more tasks or generating on another repo helps; training still runs |
 | Attempts end with no edit | The model stopped early: count them in the result, they are model failures, not setup |
 
 ## After the hour (not in it)

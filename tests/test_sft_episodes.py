@@ -1,0 +1,500 @@
+"""Episodes: one standalone request per training row, with shell reads and writes as the tools they stand for,
+long outputs and prose cut back, near duplicates and over-represented sessions out, and a held-out split."""
+from __future__ import annotations
+
+import copy
+import json
+
+import pytest
+
+from opentrain.data.traces import Step, ToolUse, Trace
+from opentrain.recipes.data import recipe as R
+from opentrain.recipes.data.traces_sft import (
+    episode_examples,
+    is_followup,
+    shell_kind,
+    strip_line_numbers,
+    translate_call,
+)
+
+
+def sh(cmd, out="", code=0, **kw):
+    return ToolUse("x", "exec_command", "shell", {"command": cmd, **kw}, out, exit_code=code)
+
+
+@pytest.fixture(autouse=True)
+def repo(monkeypatch):
+    monkeypatch.setattr("opentrain.recipes.data.traces_sft.work_root", lambda _: "/repo")
+
+
+# ---------------------------------------------------------------- shell translation
+
+
+@pytest.mark.parametrize("cmd,path,offset,limit", [
+    ("cat src/a.py", "src/a.py", None, None),
+    ("sed -n '10,40p' src/a.py", "src/a.py", 10, 31),
+    ("sed -n 1,20p a.py", "a.py", None, 20),
+    ("sed -n '30,$p' a.py", "a.py", 30, None),
+    ("head -n 20 a.py", "a.py", None, 20),
+    ("head -20 a.py", "a.py", None, 20),
+    ("nl -ba src/a.py | sed -n '5,9p'", "src/a.py", 5, 5),
+    ("cat -n a.py", "a.py", None, None),
+])
+def test_simple_shell_reads_become_read_file(cmd, path, offset, limit):
+    calls, how = translate_call(sh(cmd, "body"), "/repo")
+    assert how == "read"
+    name, args, _ = calls[0]
+    assert name == "read_file" and args["path"] == path
+    assert args.get("offset") == offset and args.get("limit") == limit
+
+
+def test_numbered_reads_lose_their_numbers_like_pis_read():
+    calls, _ = translate_call(sh("nl -ba a.py | sed -n '5,6p'", "     5\tfoo\n     6\t    bar"), "/repo")
+    assert calls[0][2] == "foo\n    bar"
+    assert strip_line_numbers("not\nnumbered") == "not\nnumbered"
+
+
+def test_absolute_and_workdir_paths_land_in_the_repo():
+    calls, how = translate_call(sh("cat /repo/src/a.py", "x"), "/repo")
+    assert how == "read" and calls[0][1]["path"] == "src/a.py"
+    calls, how = translate_call(sh("sed -n '1,5p' a.py", "x", workdir="/repo/pkg"), "/repo")
+    assert calls[0][1]["path"] == "pkg/a.py"
+    calls, how = translate_call(sh("cat /etc/hosts", "x"), "/repo")  # outside the repo: stays bash
+    assert how == "bash" and calls[0][0] == "bash"
+
+
+@pytest.mark.parametrize("cmd", ["tail -n 5 a.py", "cat a.py b.py", "sed -n '1,5p' a.py | grep x", "rg foo",
+                                 "ls src", "git status", "pytest -q", "find . -name '*.py'"])
+def test_everything_else_stays_trained_bash(cmd):
+    assert shell_kind(cmd)[0] == "bash"
+
+
+def test_failed_reads_stay_bash():
+    calls, how = translate_call(sh("cat missing.py", "cat: missing.py: No such file", 1), "/repo")
+    assert how == "bash" and calls[0][0] == "bash"
+
+
+def test_heredoc_writes_become_write_file():
+    for cmd in ("cat > src/new.py <<'EOF'\nprint('$HOME')\nEOF", "cat <<'EOF' > src/new.py\nprint('$HOME')\nEOF"):
+        calls, how = translate_call(sh(cmd), "/repo")
+        assert how == "write"
+        assert calls == [("write_file", {"path": "src/new.py", "content": "print('$HOME')\n"}, "written")]
+    # unquoted delimiter: the shell expands $HOME, so the file is not what the log shows
+    assert shell_kind("cat > a.py <<EOF\nprint('$HOME')\nEOF")[0] == "edit"
+    assert shell_kind("cat > a.py <<EOF\nprint(1)\nEOF")[0] == "write"
+
+
+def test_apply_patch_through_the_shell_becomes_edits():
+    cmd = "apply_patch <<'EOF'\n*** Begin Patch\n*** Update File: a.py\n@@\n-x = 1\n+x = 2\n*** End Patch\nEOF"
+    calls, how = translate_call(sh(cmd, "Success"), "/repo")
+    assert how == "patch" and calls[0][0] == "edit_file" and calls[0][1]["path"] == "a.py"
+
+
+@pytest.mark.parametrize("cmd", [
+    "sed -i 's/a/b/' x.py", "sed -i '' -e 's/a/b/' x.py", "perl -pi -e 's/a/b/' x.py", "cat >> a.py <<'EOF'\nx\nEOF",
+    "python - <<'PY'\nfrom pathlib import Path\nPath('a.py').write_text('x')\nPY",
+    "python3 -c \"open('a.py', 'w').write('x')\"", "node -e \"require('fs').writeFileSync('a.js', 'x')\"",
+    "echo x > config.json", "git apply fix.diff",
+])
+def test_shell_edits_are_context_only_code_changes(cmd):
+    calls, how = translate_call(sh(cmd), "/repo")
+    assert how == "edit" and calls[0][0] == "bash"
+
+
+def test_writes_to_scratch_files_are_not_code_changes():
+    calls, how = translate_call(sh("pytest -q > /tmp/out.txt"), "/repo")
+    assert how == "bash"
+    assert translate_call(sh("cat > /tmp/notes.md <<'EOF'\nx\nEOF"), "/repo")[1] == "bash"
+    assert translate_call(sh("cat > $S/notes.md <<'EOF'\nx\nEOF"), "/repo")[1] == "bash"
+    script = "python3 - <<'PY'\nopen('/tmp/r.json', 'w').write('x')\nif 1 > 0.5: pass\nPY"
+    assert translate_call(sh(script), "/repo")[1] == "script"
+    assert translate_call(sh("python3 - <<'PY'\nopen(p, 'w').write('x')\nPY"), "/repo")[1] == "edit"  # unknown target
+    assert translate_call(sh("cat > /repo/src/a.py <<EOF\nx = $Y\nEOF"), "/repo")[1] == "edit"
+    assert translate_call(sh(".venv/bin/python - <<'PY'\nprint(1)\nPY"), "/repo")[1] == "script"
+
+
+def test_inline_scripts_are_context_unless_they_print_one_file():
+    one = "python - <<'PY'\nfrom pathlib import Path\nprint(Path('src/a.py').read_text())\nPY"
+    calls, how = translate_call(sh(one, "body\n"), "/repo")
+    assert how == "read" and calls[0][1] == {"path": "src/a.py"} and calls[0][2] == "body"
+    assert shell_kind("python3 -c \"print(open('a.py').read())\"")[0] == "read"
+    assert shell_kind("python - <<'PY'\nimport json\nprint(json.load(open('a.json'))['x'])\nPY")[0] == "script"
+    assert shell_kind("node -e \"console.log(1)\"")[0] == "script"
+
+
+# ---------------------------------------------------------------- follow-ups
+
+
+@pytest.mark.parametrize("prompt", ["yes do it", "continue", "ok", "now that too", "same for the tests",
+                                    "do what you suggested", "option 2", "go with the second one", "Yes, please.",
+                                    "fix it", "and the other one?"])
+def test_followups_are_detected(prompt):
+    assert is_followup(prompt)
+
+
+@pytest.mark.parametrize("prompt", ["fix the crash in parser.py when the input is empty",
+                                    "Add a --dry-run flag to the CLI so it prints what it would delete",
+                                    "why is test_load_config failing?", "rename getUser to fetchUser everywhere",
+                                    "The upload page returns a 500 when the file is larger than 10MB; find out why "
+                                    "and fix it, with a test"])
+def test_standalone_prompts_are_kept(prompt):
+    # one rule with the request build (traces_sft.leans_on_chat): a short prompt stands alone only as the first
+    # request of its session
+    assert not is_followup(prompt, first=True)
+
+
+# ---------------------------------------------------------------- the builder
+
+
+def _work(n_reads=5, test_out=("3 passed", 0), commit=False, final="Fixed the empty-input crash."):
+    steps = [Step("agent", "", [sh(f"sed -n '1,20p' src/m{i}.py", f"line {i}")]) for i in range(n_reads)]
+    steps.append(Step("agent", "Patching.", [ToolUse("p", "apply_patch", "patch", {
+        "patch": "*** Begin Patch\n*** Update File: src/p.py\n@@\n-x = 1\n+x = 2\n*** End Patch"}, "ok")]))
+    if test_out:
+        steps.append(Step("agent", "", [sh("pytest -q", test_out[0], test_out[1])]))
+    if commit:
+        steps.append(Step("agent", "", [sh("git commit -am fix", "[main abc] fix")]))
+    if final:
+        steps.append(Step("agent", final))
+    return steps
+
+
+def test_each_request_is_its_own_standalone_row():
+    trace = Trace("t1", "codex", "/log", "/repo", None, None, steps=[
+        Step("user", "fix the crash in parser.py when the input is empty"), *_work(),
+        Step("user", "yes do it"), *_work(),
+        Step("user", "rename getUser to fetchUser everywhere in the client code and keep the old name as an alias"),
+        *_work(test_out=None, commit=True),
+    ])
+    skipped = []
+    rows = episode_examples(trace, skipped=skipped)
+    assert [r["meta"]["request"] for r in rows] == [0, 2]
+    assert skipped[0]["reason"].startswith("a follow-up")
+    first, second = rows
+    users = [m for m in first["messages"] if m["role"] == "user"]
+    assert len(users) == 1 and first["messages"][0]["role"] == "system"
+    assert "rename" not in json.dumps(first["messages"]) and "parser.py" not in json.dumps(second["messages"])
+    meta = first["meta"]
+    assert meta["kind"] == "request" and meta["calls"] == 7 and meta["edits"] is True and meta["verified"]
+    assert meta["tier"] == "verified" and meta["outcome"]["checks"] == "passed"
+    assert meta["shell"] == {"read": 5, "bash": 1}
+    assert second["meta"]["tier"] == "verified" and second["meta"]["outcome"]["committed"]
+    assert first["messages"][-1] == {"role": "assistant", "content": "Fixed the empty-input crash."}
+    names = [c["function"]["name"] for m in first["messages"] for c in m.get("tool_calls") or []]
+    assert names == ["read"] * 5 + ["edit", "bash"]
+    assert meta["requests"][0]["start"] == 1 and meta["requests"][0]["end"] == len(first["messages"])
+
+
+def test_tiers_outcomes_and_shell_edits():
+    trace = Trace("t2", "codex", "/log", "/repo", None, None, steps=[
+        Step("user", "fix the crash in parser.py when the input is empty"), *_work(test_out=None),
+        Step("user", "make load_config accept a missing file and return the default settings when the file is absent"),
+        *_work(test_out=("1 failed", 1)),
+        Step("user", "bump the version in pyproject.toml to 2.0 and update the changelog with the new entries"),
+        Step("agent", "", [sh("sed -n '1,5p' pyproject.toml", "x")]),
+        Step("agent", "Bumping.", [sh("sed -i 's/1.0/2.0/' pyproject.toml")]),
+        Step("agent", "Done."),
+        Step("user", "no, that's wrong, revert it"),
+    ])
+    rows = episode_examples(trace)
+    unverified, failing, shell_edit = rows
+    assert unverified["meta"]["tier"] == "unverified" and unverified["meta"]["outcome"]["ended_well"]
+    assert failing["meta"]["outcome"]["checks"] == "failed" and not failing["meta"]["outcome"]["ended_well"]
+    assert shell_edit["meta"]["edits"] is True  # a sed -i is a code change
+    assert shell_edit["meta"]["outcome"]["pushback"] and not shell_edit["meta"]["outcome"]["ended_well"]
+    act = [m for m in shell_edit["messages"] if m.get("tool_calls")]
+    assert act[0].get("train", True) is True and act[1]["train"] is False  # the sed -i turn is context only
+
+
+def test_a_read_only_python_heredoc_is_not_an_edit():
+    trace = Trace("t3", "codex", "/log", "/repo", None, None, steps=[
+        Step("user", "explain what load_config does with a missing file"),
+        Step("agent", "", [sh("python - <<'PY'\nimport json\nprint(json.load(open('c.json')))\nPY", "{}")]),
+        Step("agent", "It returns defaults."),
+    ])
+    row = episode_examples(trace)[0]
+    assert row["meta"]["edits"] is False and row["meta"]["shell"] == {"script": 1}
+    assert row["messages"][2]["train"] is False
+
+
+def test_requests_without_a_reply_or_tools_are_left_out():
+    trace = Trace("t4", "codex", "/log", "/repo", None, None, steps=[
+        Step("user", "what does the parser in parser.py do with empty input?"), Step("agent", "It raises."),
+        Step("user", "fix the crash in parser.py when the input is empty, and add a test for that case"),
+        *_work(final=None),
+    ])
+    skipped = []
+    assert episode_examples(trace, skipped=skipped) == []
+    assert [s["reason"] for s in skipped] == ["no tool use", "ends without a reply"]
+
+
+# ---------------------------------------------------------------- the recipe's episode steps
+
+
+def _episode(trace="t", request=0, calls=6, tier="verified", prompt="fix parser.py", first="a", ended_well=True,
+             edits=True, prose="ok"):
+    msgs = [{"role": "system", "content": "s"}, {"role": "user", "content": [{"type": "text", "text": prompt}]}]
+    for i in range(calls):
+        cid = f"c{i}"
+        msgs += [{"role": "assistant", "content": "", "tool_calls": [{"id": cid, "type": "function", "function": {
+            "name": "bash", "arguments": json.dumps({"command": f"{first} {i}"})}}]},
+                 {"role": "tool", "tool_call_id": cid, "content": "out"}]
+    msgs.append({"role": "assistant", "content": prose})
+    return ("traces", {"messages": msgs, "meta": {"kind": "episode", "trace": trace, "request": request, "calls": calls,
+                                                  "tier": tier, "edits": edits, "in_repo": True,
+                                                  "outcome": {"ended_well": ended_well}}})
+
+
+def test_default_recipe_keeps_long_good_episodes_verified_first():
+    rows = [_episode(request=0, tier="unverified", first="u"), _episode(request=1, calls=3, first="s"),
+            _episode(request=2, first="v"), _episode(request=3, ended_well=False, first="b"),
+            _episode(request=4, edits=False, first="n")]
+    kept, report = R.apply(R.DataRecipe.parse(None), rows)
+    assert [ex["meta"]["request"] for _, ex in kept] == [2, 0]
+    assert all(ex["meta"]["split"] == "train" for _, ex in kept)  # fewer than 20 episodes: none held out
+    only, _ = R.apply(R.DataRecipe.parse({"filters": [*R.DEFAULT_FILTERS[:-2], "tiers:verified"]}), [
+        _episode(request=0, tier="unverified", first="u"), _episode(request=2, first="v")])
+    assert [ex["meta"]["request"] for _, ex in only] == [2]
+    assert R.DataRecipe.parse({"filters": ["min_calls:10"]}).filters == ["min_calls:10"]
+    with pytest.raises(ValueError):
+        R.DataRecipe.parse({"filters": ["min_calls"]}, kind="dataset")
+
+
+def test_sessions_pass_the_episode_steps_untouched():
+    msgs = [{"role": "system", "content": "s"}, {"role": "user", "content": "r"},
+            {"role": "assistant", "content": "x" * 2000}, {"role": "tool", "tool_call_id": "a", "content": "y" * 9000}]
+    row = ("traces", {"messages": msgs, "meta": {"kind": "session", "requests": []}})
+    before = copy.deepcopy(row)
+    for f in ("min_calls", "dedup_episodes", "max_per_trace", "clip_outputs", "max_prose", "tiers", "heldout_split"):
+        kept, _ = R.FILTERS[f]([row], None, {})
+        assert kept == [before]
+
+
+def test_near_identical_episodes_keep_the_verified_one():
+    a = _episode(request=0, tier="unverified", prompt="Fix  parser.py")
+    b = _episode(request=1, tier="verified", prompt="fix parser.py")
+    c = _episode(request=2, prompt="fix parser.py", first="other")
+    kept, _ = R.dedup_episodes([a, b, c], None, {})
+    assert [ex["meta"]["request"] for _, ex in kept] == [1, 2]
+
+
+def test_at_most_n_per_session_verified_then_longest():
+    rows = [_episode(request=i, calls=5 + i, tier="verified" if i in (0, 1) else "unverified", first=str(i))
+            for i in range(6)] + [_episode(trace="other", request=0, first="o")]
+    kept, _ = R.max_per_trace(rows, "3", {})
+    assert [(ex["meta"]["trace"], ex["meta"]["request"]) for _, ex in kept] == [("t", 0), ("t", 1), ("t", 5),
+                                                                                 ("other", 0)]
+
+
+def test_clip_outputs_keeps_head_and_tail():
+    text = "\n".join(f"line {i:04d}" for i in range(1000))
+    out = R.trim_output(text, 1800)
+    assert len(out) <= 1850 and out.startswith("line 0000") and out.endswith("line 0999")
+    assert "lines cut ...]" in out
+    assert R.trim_output("short", 1800) == "short"
+    one = R.trim_output("x" * 5000, 1800)
+    assert "characters cut" in one and len(one) < 1900
+    row = _episode()
+    row[1]["messages"][3]["content"] = text
+    R.clip_outputs([row], "100", {})
+    assert len(row[1]["messages"][3]["content"]) <= 400
+
+
+def test_long_prose_is_context_only():
+    row = _episode(prose="p" * 900)
+    row[1]["messages"][2]["content"] = "Checking the parser first."
+    kept, _ = R.max_prose([row], None, {})
+    msgs = kept[0][1]["messages"]
+    # the closing reply may run to 3x the cap, so the model still learns to finish
+    assert msgs[-1].get("train", True) is True and msgs[2].get("train", True) is True
+    row = _episode(prose="p" * 1700)
+    row[1]["messages"][2]["content"] = "c" * 600  # a long note between actions
+    kept, _ = R.max_prose([row], None, {})
+    msgs = kept[0][1]["messages"]
+    assert msgs[-1]["train"] is False and msgs[2]["train"] is False
+
+
+def test_heldout_split_is_by_whole_session_and_deterministic():
+    rows = [_episode(trace=f"t{i // 2}", request=i % 2, first=str(i)) for i in range(60)]
+    R.heldout_split(rows, "0.2", {})
+    split = {(ex["meta"]["trace"], ex["meta"]["request"]): ex["meta"]["split"] for _, ex in rows}
+    held = [k for k, v in split.items() if v == "heldout"]
+    assert held and len(held) < 60
+    for t in {k[0] for k in held}:
+        assert split[(t, 0)] == split[(t, 1)] == "heldout"
+    again = [_episode(trace=f"t{i // 2}", request=i % 2, first=str(i)) for i in range(60)]
+    R.heldout_split(list(reversed(again)), "0.2", {})
+    assert {(ex["meta"]["trace"], ex["meta"]["request"]): ex["meta"]["split"] for _, ex in again} == split
+    few = [_episode(trace=f"t{i}", first=str(i)) for i in range(19)]
+    R.heldout_split(few, "0.5", {})
+    assert all(ex["meta"]["split"] == "train" for _, ex in few)
+    twenty = [_episode(trace=f"t{i}", first=str(i)) for i in range(20)]
+    R.heldout_split(twenty, "0.0001", {})
+    assert sum(ex["meta"]["split"] == "heldout" for _, ex in twenty) == 1
+
+
+# ---------------------------------------------------------------- the coding path
+
+
+def test_import_writes_episodes_and_training_uses_them(tmp_path, monkeypatch):
+    from opentrain.data.tasks import HeldoutStore
+    from opentrain.kernel.tools import coding
+
+    trace = Trace("t9", "codex", "/log", "/repo", None, None, steps=[
+        Step("user", "fix the crash in parser.py when the input is empty"), *_work(),
+        Step("user", "continue"), *_work(),
+    ])
+    monkeypatch.setattr("opentrain.data.traces.readers.read_all", lambda *a, **k: ([trace], []))
+    monkeypatch.setattr("opentrain.evals.tracks.is_opentrain", lambda t: False)
+    monkeypatch.setattr(coding, "rescore", lambda state: {})
+    HeldoutStore(tmp_path)
+    summary = coding.import_traces(tmp_path)
+    assert summary["episodes"] == 1 and summary["verified_episodes"] == 1
+    assert (tmp_path / "traces" / "sessions.jsonl").exists()  # still written: tasks link to the prompts in it
+    monkeypatch.setattr(coding, "trace_examples", lambda state, review=None, **kw: ([], {}))
+    rows, _ = coding.session_training_examples(tmp_path)
+    assert len(rows) == 1 and rows[0]["meta"]["kind"] == "request"
+    assert sum(m["role"] == "user" for m in rows[0]["messages"]) == 1
+    sessions, _ = coding.session_training_examples(tmp_path, unit="session")
+    assert sessions[0]["meta"]["kind"] == "session"
+    (tmp_path / "traces" / "episodes.jsonl").unlink()  # imported before episodes: sessions, with a warning
+    rows, dropped = coding.session_training_examples(tmp_path)
+    assert rows[0]["meta"]["kind"] == "session" and "re-import" in dropped["warning"]
+
+
+def test_scratch_paths_become_tmp_and_stay_trainable():
+    from opentrain.recipes.data.traces_sft import reaches_outside, relative_command
+
+    cmd = relative_command("pytest -q > /private/tmp/claude-501/-Users-x-proj/abc/scratchpad/log.txt", "/r")
+    assert cmd == "pytest -q > /tmp/log.txt"
+    assert relative_command("cat /var/folders/ab/cd12/T/out", "/r") == "cat /tmp/out"
+    msg = {"role": "assistant", "tool_calls": [{"function": {"name": "bash", "arguments": {"command": cmd}}}]}
+    assert not reaches_outside(msg)
+    far = {"role": "assistant", "tool_calls": [{"function": {"name": "bash",
+                                                             "arguments": {"command": "ls /Users/me/other"}}}]}
+    assert reaches_outside(far)
+
+
+def test_failed_shell_edit_is_not_a_code_change():
+    from opentrain.recipes.data.traces_sft import work_outcome
+
+    bad = sh("sed -i 's/a/b/' src/x.py", "sed: can't read src/x.py", code=2)
+    assert work_outcome([(bad, "edit")])["changed_code"] is False
+    good = sh("sed -i 's/a/b/' src/x.py")
+    assert work_outcome([(good, "edit")])["changed_code"] is True
+
+
+def test_commit_before_a_later_edit_does_not_verify():
+    from opentrain.recipes.data.traces_sft import work_outcome
+
+    edit, commit = sh("sed -i 's/a/b/' src/x.py"), sh("git commit -am fix")
+    assert work_outcome([(edit, "edit"), (commit, "bash")])["committed"] is True
+    later = sh("sed -i 's/b/c/' src/x.py")
+    out = work_outcome([(edit, "edit"), (commit, "bash"), (later, "edit")])
+    assert out["committed"] is False and out["checks"] is None
+
+
+def test_an_episode_too_long_is_left_out_not_split_cold():
+    from opentrain.recipes.backends.gpu_train import too_long_note, trace_tokens
+
+    class Tok:  # one token per character, ChatML-like render
+        def apply_chat_template(self, messages, tokenize=True, add_generation_prompt=False, **kw):
+            text = "".join(f"<|im_start|>{m['role']}\n{m.get('content') or ''}<|im_end|>\n" for m in messages)
+            return [ord(c) % 250 for c in text] if tokenize else text
+
+        def __call__(self, text, add_special_tokens=False, **kw):
+            return {"input_ids": [ord(c) % 250 for c in text]}
+
+        def encode(self, text, add_special_tokens=False):
+            return [ord(c) % 250 for c in text]
+
+    msgs = [{"role": "system", "content": "s"}, {"role": "user", "content": "fix it"},
+            {"role": "assistant", "content": "a" * 300}, {"role": "user", "content": "more"},
+            {"role": "assistant", "content": "b" * 300}]
+    skipped: list = []
+    row = {"messages": msgs, "meta": {"kind": "episode", "trace": "t1"}}
+    assert trace_tokens(Tok(), row, 400, skipped) == []
+    assert skipped and skipped[0]["episode"]
+    assert "never split" in too_long_note(skipped, 400)
+
+
+def test_modal_trains_whole_episodes_at_32k_by_default(tmp_path):
+    from opentrain.recipes.service import training_token_cap
+
+    data = tmp_path / "train.jsonl"  # a set of requests (manifest unit: request), as run build writes for traces
+    data.write_text("")
+    data.with_name("manifest.json").write_text(json.dumps({"unit": "request"}))
+    assert training_token_cap("Qwen/Qwen3.5-4B", "modal", data=data) == 32768
+    assert training_token_cap("Qwen/Qwen3.5-4B", "modal", 16384, data=data) == 16384
+
+
+# ---------------------------------------------------------------- merged with the request build (feat/trace-cut)
+
+
+def test_calls_after_the_last_work_that_only_commit_are_cut_and_the_reply_kept():
+    trace = Trace("t5", "codex", "/log", "/repo", None, None, steps=[
+        Step("user", "fix the crash in parser.py when the input is empty and add a regression test for it"),
+        *_work(commit=True, final="Fixed it and committed."),
+    ])
+    row = episode_examples(trace)[0]
+    names = [c["function"]["name"] for m in row["messages"] for c in m.get("tool_calls") or []]
+    assert names == ["read"] * 5 + ["edit", "bash"]  # ends at the passing check: the commit is cut
+    assert row["messages"][-1] == {"role": "assistant", "content": "Fixed it and committed."}
+    meta = row["meta"]
+    assert meta["cut_after_work"] == 1 and meta["calls"] == 7 and meta["verified"] and meta["outcome"]["committed"]
+
+
+def test_a_failed_check_or_edit_after_the_work_keeps_the_ending():
+    steps = _work(final=None)
+    steps += [Step("agent", "", [sh("sed -i 's/x/y/' src/p.py", "sed: can't read", 2)]),
+              Step("agent", "", [sh("git status", "clean")]), Step("agent", "Done, tests pass.")]
+    trace = Trace("t6", "codex", "/log", "/repo", None, None, steps=[
+        Step("user", "fix the crash in parser.py when the input is empty and add a regression test for it"), *steps])
+    row = episode_examples(trace)[0]
+    names = [c["function"]["name"] for m in row["messages"] for c in m.get("tool_calls") or []]
+    assert names[-2:] == ["bash", "bash"] and "cut_after_work" not in row["meta"]
+
+
+def test_a_failed_edit_is_never_the_last_work():
+    from opentrain.recipes.data.traces_sft import last_work
+
+    def call(i, name, args):
+        return {"role": "assistant", "content": "", "tool_calls": [
+            {"id": i, "function": {"name": name, "arguments": json.dumps(args)}}]}
+
+    msgs = [{"role": "system", "content": "s"}, {"role": "user", "content": "u"},
+            call("a", "edit", {"path": "a.py"}), {"role": "tool", "tool_call_id": "a", "content": "edited"},
+            call("b", "bash", {"command": "sed -i 's/a/b/' a.py"}),
+            {"role": "tool", "tool_call_id": "b", "content": "sed: a.py: No such file\nCommand exited with code 1"},
+            {**call("c", "edit", {"path": "b.py"}), "train": False},
+            {"role": "tool", "tool_call_id": "c", "content": "Successfully replaced text in b.py."}]
+    assert last_work(msgs) == 2
+
+
+def test_the_build_trains_episodes_as_requests_with_the_diagnostics_fields(tmp_path, monkeypatch):
+    from opentrain.data.tasks import HeldoutStore
+    from opentrain.kernel.tools import coding
+    from opentrain.recipes.data import diagnostics
+
+    long = "fix the crash in parser.py when the input is empty and add a regression test for it"
+    trace = Trace("t10", "codex", "/log", "/repo", None, None, steps=[
+        Step("user", long), *_work(),
+        Step("user", "make load_config accept a missing file and return the default settings when it is absent"),
+        *_work(test_out=None),  # changed code, no check and no commit: unverified, but it ended well
+        Step("user", "explain what the importer does with rows that have no id and where that is tested"),
+        Step("agent", "", [sh("rg -n importer src", "src/i.py:1")]), Step("agent", "It skips them."),
+    ])
+    monkeypatch.setattr("opentrain.data.traces.readers.read_all", lambda *a, **k: ([trace], []))
+    monkeypatch.setattr("opentrain.evals.tracks.is_opentrain", lambda t: False)
+    monkeypatch.setattr(coding, "rescore", lambda state: {})
+    HeldoutStore(tmp_path)
+    coding.import_traces(tmp_path)
+    monkeypatch.setattr(coding, "trace_examples", lambda state, review=None, **kw: ([], {}))
+    rows, dropped = coding.request_training_examples(tmp_path)
+    assert [r["meta"]["request"] for r in rows] == [0, 1]
+    assert all(r["meta"]["kind"] == "request" for r in rows)
+    assert [r["meta"]["verified"] for r in rows] == [True, False]
+    assert dropped == {"changed no code": 1}
+    for r in rows:
+        r["meta"]["source"] = "traces"  # as run build marks them
+    assert diagnostics.verified_edit(rows[0]) and not diagnostics.verified_edit(rows[1])

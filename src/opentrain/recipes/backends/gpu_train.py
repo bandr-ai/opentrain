@@ -106,14 +106,18 @@ def trace_tokens(tok, row: dict[str, Any], max_tokens: int,
     if not any(m.get("role") == "assistant" for m in msgs):
         raise ValueError("a training example must have an assistant turn")
     kw = {"tools": row["tools"]} if row.get("tools") else {}
-
-    def count(r: dict[str, Any]) -> int:
-        text = tok.apply_chat_template(_unmasked(r["messages"]), tokenize=False, **kw)
-        return len(tok(text, add_special_tokens=False)["input_ids"])
-
+    count = _counter(tok, kw)
     whole = {**row, "messages": msgs}
+    size = count(whole)
+    if size > max_tokens and (row.get("meta") or {}).get("kind") in ("request", "episode"):
+        # An episode is one task's work: a later window would start cold, with every file read and search
+        # before it gone, and teach naming files never seen. Too long for one window: left out whole.
+        if skipped is None:
+            raise ValueError(f"an episode of {size} tokens does not fit max_tokens={max_tokens}")
+        skipped.append({"trace": (row.get("meta") or {}).get("trace", ""), "tokens": size, "episode": True})
+        return []
     out = []
-    for w in [whole] if count(whole) <= max_tokens else split_windows(whole, max_tokens, count, skipped):
+    for w in [whole] if size <= max_tokens else split_windows(whole, max_tokens, count, skipped):
         out += _window_tokens(tok, w["messages"], kw, max_tokens)
     return out
 
@@ -123,36 +127,142 @@ def _unmasked(msgs: list[dict[str, Any]]) -> list[dict[str, Any]]:
     return [{k: v for k, v in m.items() if k != "train"} for m in msgs]
 
 
+CHATML_START = "<|im_start|>"
+_PROVED: Any = None  # tokenizer -> whether counting per ChatML message proved exact on it (weakly held)
+
+
+def _proved() -> Any:
+    global _PROVED
+    if _PROVED is None:
+        import weakref
+
+        _PROVED = weakref.WeakKeyDictionary()
+    return _PROVED
+
+
+def _proof(tok) -> bool | None:
+    try:
+        return _proved().get(tok)
+    except TypeError:  # a tokenizer that cannot be weakly referenced: proved again for each conversation
+        return None
+
+
+def _prove(tok, ok: bool) -> None:
+    try:
+        _proved()[tok] = ok
+    except TypeError:
+        pass
+
+
+def _splits_at(tok, marker: str) -> bool:
+    """Whether ``marker`` is an atomic special token of ``tok`` that tokenization never merges across: then the
+    text before and after it are tokenized independently, and a render's token count is the sum of its pieces'."""
+    if getattr(tok, "split_special_tokens", False):
+        return False
+    dec = getattr(tok, "added_tokens_decoder", None)
+    if not isinstance(dec, dict):
+        return False
+    for t in dec.values():
+        if getattr(t, "content", None) == marker:
+            return bool(getattr(t, "special", False)) and not any(
+                getattr(t, k, False) for k in ("lstrip", "rstrip", "single_word"))
+    return False
+
+
+def _counter(tok, kw: dict[str, Any]) -> Callable[[dict[str, Any]], int]:
+    """``count(window)``: the tokens of a window as the chat template renders it, exactly.
+
+    ``split_windows`` asks for many windows of one conversation (a binary search per window), and each used to be
+    tokenized whole: most of the time windowing took. With a ChatML tokenizer whose ``<|im_start|>`` is an atomic
+    special token (Qwen), the count is the sum over the render's pieces between those tokens, and a piece is
+    tokenized once per conversation: every later window that holds the same message reuses its count. The split
+    is checked once per tokenizer against a whole tokenization; any other tokenizer counts the whole render."""
+    def whole(text: str) -> int:
+        return len(tok(text, add_special_tokens=False)["input_ids"])
+
+    proof = _proof(tok)
+    fast = _splits_at(tok, CHATML_START) if proof is None else proof
+    unproved = [fast and proof is None]
+    seen: dict[str, int] = {}
+
+    def count(r: dict[str, Any]) -> int:
+        nonlocal fast
+        text = tok.apply_chat_template(_unmasked(r["messages"]), tokenize=False, **kw)
+        if not fast:
+            return whole(text)
+        parts = text.split(CHATML_START)
+        n = len(parts) - 1
+        for p in parts:
+            if p not in seen:
+                seen[p] = whole(p) if p else 0
+            n += seen[p]
+        if unproved[0]:  # the first count with this tokenizer: prove the split on a real render
+            exact = whole(text)
+            fast, unproved[0] = exact == n, False
+            _prove(tok, fast)
+            return exact
+        return n
+
+    return count
+
+
+def _labelled(ids: list[int], offsets, spans: list[tuple[int, int]]) -> list[int]:
+    """Each token's id where its first character falls in one of ``spans`` (character ranges), else -100.
+    The spans are merged and searched (the same answer as testing every span for every token, without the
+    tokens x turns loop over a 16k-token window)."""
+    from bisect import bisect_right
+
+    merged: list[list[int]] = []
+    for a, b in sorted(s for s in spans if s[0] < s[1]):
+        if merged and a <= merged[-1][1]:
+            merged[-1][1] = max(merged[-1][1], b)
+        else:
+            merged.append([a, b])
+    starts = [a for a, _ in merged]
+    out = []
+    for t, (s, _) in zip(ids, offsets):
+        k = bisect_right(starts, s) - 1
+        out.append(t if k >= 0 and s < merged[k][1] else -100)
+    return out
+
+
 def _window_tokens(tok, msgs: list[dict[str, Any]], kw: dict[str, Any], max_tokens: int) -> list[dict[str, list[int]]]:
     trained = [m.get("train", True) is not False for m in msgs]  # ``train: false`` turns are context, not targets
     msgs = _unmasked(msgs)
+    assistants = [i for i, m in enumerate(msgs) if m.get("role") == "assistant"]
+    if not any(trained[i] for i in assistants):  # every assistant turn masked: nothing to learn from this window
+        return []
 
     def encode(text: str, spans: list[tuple[int, int]]) -> dict[str, list[int]]:
         enc = tok(text, add_special_tokens=False, return_offsets_mapping=True)
         ids = list(enc["input_ids"])
-        labels = [t if any(a <= s < b for a, b in spans) else -100 for t, (s, _) in zip(ids, enc["offset_mapping"])]
+        labels = _labelled(ids, enc["offset_mapping"], spans)
         return {"input_ids": ids[:max_tokens], "labels": labels[:max_tokens]}
 
-    full = tok.apply_chat_template(msgs, tokenize=False, **kw)
-    turns, stable = [], True
-    for i, m in enumerate(msgs):
-        if m.get("role") != "assistant":
-            continue
+    def turn(i: int) -> tuple[str, str]:
         before = tok.apply_chat_template(msgs[:i], tokenize=False, add_generation_prompt=True, **kw)
         through = tok.apply_chat_template(msgs[: i + 1], tokenize=False, **kw)
         if not through.startswith(before) or len(through) <= len(before):
             raise ValueError(f"cannot find assistant turn {i} in the rendered conversation")
-        stable = stable and full.startswith(through)
-        if trained[i]:
-            turns.append((before, through))
-    if not turns:  # every assistant turn masked: nothing to learn from this window
-        return []
+        return before, through
+
+    # Each turn rendered alone repeats the conversation before it (quadratic in turns), so turns are rendered only
+    # until the template proves unstable (Qwen3.5: at the first one); ChatML then finds every turn in ``full``.
+    full = tok.apply_chat_template(msgs, tokenize=False, **kw)
+    rendered: dict[int, tuple[str, str]] = {}
+    stable = True
+    for i in assistants:
+        rendered[i] = turn(i)
+        stable = full.startswith(rendered[i][1])
+        if not stable:
+            break
     spans = None if stable else chatml_spans(full, msgs, trained)
     if stable:
-        out = [encode(full, [(len(b), len(t)) for b, t in turns])]
+        out = [encode(full, [(len(b), len(t)) for b, t in (rendered[i] for i in assistants if trained[i])])]
     elif spans is not None:  # one render, each turn found in it: no per-turn copies of the conversation
         out = [encode(full, spans)]
     else:
+        turns = [rendered[i] if i in rendered else turn(i) for i in assistants if trained[i]]
         out = [encode(t, [(len(b), len(t))]) for b, t in turns]
     out = [ex for ex in out if any(x != -100 for x in ex["labels"][1:])]  # truncation can cut every answer
     if not out:
@@ -191,11 +301,20 @@ def chatml_spans(full: str, msgs: list[dict[str, Any]],
 
 
 def too_long_note(skipped: list[dict[str, Any]], max_tokens: int) -> str:
-    """What was left out because a single turn did not fit any window: said out loud, never truncated."""
-    biggest = max(t["tokens"] for t in skipped)
-    return (f"left out {len(skipped)} turn(s) too long for any {max_tokens}-token window, each with its results "
-            f"(largest {biggest} tokens, in {len({t['trace'] for t in skipped})} session(s)); nothing was truncated. "
-            "Raise max_tokens to train them.")
+    """What was left out because it did not fit: a turn too long for any window, or a whole episode (which is
+    never split into cold windows). Said out loud, never truncated."""
+    notes = []
+    episodes = [t for t in skipped if t.get("episode")]
+    turns = [t for t in skipped if not t.get("episode")]
+    if turns:
+        notes.append(f"left out {len(turns)} turn(s) too long for any {max_tokens}-token window, each with its "
+                     f"results (largest {max(t['tokens'] for t in turns)} tokens, in "
+                     f"{len({t['trace'] for t in turns})} session(s))")
+    if episodes:
+        notes.append(f"left out {len(episodes)} episode(s) longer than {max_tokens} tokens (largest "
+                     f"{max(t['tokens'] for t in episodes)}): an episode is never split, a later window would start "
+                     "without the files it read")
+    return "; ".join(notes) + "; nothing was truncated. Raise max_tokens to train them."
 
 
 def windowed(tok, rows: list[dict[str, Any]], max_tokens: int, log: Callable[[str], None]) -> list[dict[str, Any]]:
@@ -207,6 +326,83 @@ def windowed(tok, rows: list[dict[str, Any]], max_tokens: int, log: Callable[[st
     if skipped:
         log(too_long_note(skipped, max_tokens))
     return out
+
+
+HELDOUT = "heldout"
+
+
+def is_heldout(row: dict[str, Any]) -> bool:
+    """A row kept out of training (``meta.split == "heldout"``): only its loss is measured, after each epoch."""
+    return (row.get("meta") or {}).get("split") == HELDOUT
+
+
+def split_heldout(rows: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """(rows to train on, held-out rows), each without its ``meta``: a held-out row never reaches training."""
+    train: list[dict[str, Any]] = []
+    held: list[dict[str, Any]] = []
+    for r in rows:
+        (held if is_heldout(r) else train).append({k: v for k, v in r.items() if k != "meta"})
+    if held and not train:
+        raise ValueError(f"all {len(held)} rows are held out (meta.split = heldout): nothing left to train on")
+    return train, held
+
+
+def heldout_note(epoch: int, loss: float) -> str:
+    return f"epoch {epoch} held-out loss {loss:.4f}"
+
+
+def prepare_windows(tok, rows: list[dict[str, Any]], max_tokens: int,
+                    log: Callable[[str], None]) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """(training examples, held-out examples) as ``input_ids`` + ``labels``: ``windowed`` over each split."""
+    train, held = split_heldout(rows)
+    out = windowed(tok, train, max_tokens, log)
+    return out, (windowed(tok, held, max_tokens, lambda note: log(f"held out: {note}")) if held else [])
+
+
+def flag(v: Any, default: bool = True) -> bool:
+    """A recipe switch (``extra.liger``): a bool, or what a Trainfile writes for one ("off", "false", "0", "no")."""
+    if v is None:
+        return default
+    if isinstance(v, str):
+        return v.strip().lower() not in ("0", "false", "no", "off", "")
+    return bool(v)
+
+
+def sft_options(spec: dict[str, Any], liger_installed: bool = True) -> dict[str, Any]:
+    """The SFT trainer's speed knobs, from the recipe's ``extra``: ``liger`` (Liger's Triton kernels for RMSNorm,
+    SwiGLU and RoPE; default on, when installed), ``gradient_checkpointing`` (default on) and ``device_batch``
+    (pieces per forward pass, default 1; the rest of ``batch_size`` is gradient accumulation)."""
+    extra = spec.get("extra") or {}
+    return {"liger": flag(extra.get("liger")) and liger_installed,
+            "gradient_checkpointing": flag(extra.get("gradient_checkpointing")),
+            "device_batch": max(1, int(extra.get("device_batch") or 1))}
+
+
+def sft_config_kwargs(spec: dict[str, Any], output_dir: str, keep: int, *, heldout: bool,
+                      liger_installed: bool = True) -> dict[str, Any]:
+    """TRL ``SFTConfig`` arguments for OpenTrain's SFT on Modal (a pure function, so tests see them without a GPU).
+
+    Liger: TRL 1.19 already scores the labelled positions through its own fused LM head (no full logits), and
+    refuses Liger's fused linear cross-entropy; ``use_liger_kernel`` adds Liger's layer kernels only, so
+    ``fused_linear_cross_entropy`` is set off here as TRL would. Held-out rows: evaluated at each epoch's end,
+    one piece at a time."""
+    extra = spec.get("extra") or {}
+    o = sft_options(spec, liger_installed)
+    db = o["device_batch"]
+    kw: dict[str, Any] = dict(
+        output_dir=output_dir, num_train_epochs=spec["epochs"],
+        # one piece per pass by default (``device_batch``); accumulation keeps the batch the same
+        per_device_train_batch_size=db, gradient_accumulation_steps=max(1, int(spec["batch_size"]) // db),
+        # warmup_steps under 1 is a ratio of the steps: transformers 5 dropped warmup_ratio
+        learning_rate=spec["learning_rate"], lr_scheduler_type="cosine", warmup_steps=0.05,
+        max_length=spec["max_tokens"], bf16=True, logging_steps=1, save_strategy="no",
+        save_total_limit=keep, report_to="none", seed=int(extra.get("seed", 0)),
+        gradient_checkpointing=o["gradient_checkpointing"], use_liger_kernel=o["liger"])
+    if o["liger"]:
+        kw["liger_kernel_config"] = {"fused_linear_cross_entropy": False}
+    if heldout:
+        kw.update(eval_strategy="epoch", per_device_eval_batch_size=1)
+    return kw
 
 
 def multi_turn(row: dict[str, Any]) -> bool:
@@ -485,6 +681,29 @@ class Policy:
         self._stepped()
         return total
 
+    def heldout_loss(self, items: list[dict[str, Any]]) -> float:
+        """Cross-entropy per labelled token over held-out items (traces, or prompt-completion pairs), no gradient:
+        the same loss ``masked_step`` trains on, measured on rows that never train."""
+        import torch
+
+        self.model.eval()
+        total, n = 0.0, 0
+        try:
+            with torch.no_grad():
+                for x in items:
+                    ex = x["trace"] if "trace" in x else _as_trace(x)
+                    labels = torch.tensor(ex["labels"][1:], device=self.device)
+                    keep = (labels != -100).nonzero()[:, 0]
+                    if not len(keep):
+                        continue
+                    ids = torch.tensor([ex["input_ids"]], device=self.device)
+                    logits = self.model(input_ids=ids).logits[0, :-1][keep].float()
+                    total += float(torch.nn.functional.cross_entropy(logits, labels[keep], reduction="sum"))
+                    n += len(keep)
+        finally:
+            self.model.train()
+        return total / max(1, n)
+
     def set_lr(self, lr: float) -> None:
         for g in self.opt.param_groups:
             g["lr"] = lr
@@ -573,15 +792,25 @@ def run(spec: dict[str, Any], rows: list[dict[str, Any]], out_dir: str, emit: Ca
     # before vLLM and the model take the GPU, and a run with none left stops here
     s = settings(spec)
     tok = load_tokenizer(spec["base_model"])
-    items = [{"trace": ex} for ex in windowed(tok, [r for r in rows if multi_turn(r)],
-                                              int(spec.get("max_tokens") or 8192), log)] \
-        if any(multi_turn(r) for r in rows) else []
-    for r in rows:
-        if multi_turn(r):
-            continue
-        ref = (r["completion"][-1].get("content") or "") if r.get("completion") else ""
-        p, a = completion_ids(tok, r["prompt"], ref, thinking=bool(s.get("thinking")))
-        items.append({"prompt": r["prompt"], "text": text_of(r["prompt"]), "reference": ref, "p": p, "a": a})
+    rows, held_rows = split_heldout(rows)
+    if held_rows and method != "sft":
+        log(f"left out {len(held_rows)} held-out rows: {method} measures no held-out loss, and they never train")
+        held_rows = []
+
+    def as_items(rows: list[dict[str, Any]], say: Callable[[str], None]) -> list[dict[str, Any]]:
+        items = [{"trace": ex} for ex in windowed(tok, [r for r in rows if multi_turn(r)],
+                                                  int(spec.get("max_tokens") or 8192), say)] \
+            if any(multi_turn(r) for r in rows) else []
+        for r in rows:
+            if multi_turn(r):
+                continue
+            ref = (r["completion"][-1].get("content") or "") if r.get("completion") else ""
+            p, a = completion_ids(tok, r["prompt"], ref, thinking=bool(s.get("thinking")))
+            items.append({"prompt": r["prompt"], "text": text_of(r["prompt"]), "reference": ref, "p": p, "a": a})
+        return items
+
+    items = as_items(rows, log)
+    held = as_items(held_rows, lambda note: log(f"held out: {note}")) if held_rows else []
     if method != "sft":
         limit, max_new = sampler_len(spec, s), int(s["max_new_tokens"])
         items, dropped = fit_prompts(items, limit, max_new)
@@ -616,7 +845,7 @@ def run(spec: dict[str, Any], rows: list[dict[str, Any]], out_dir: str, emit: Ca
     s = pol.s
     if start and method in ("rl", "opd"):  # the steps already taken are not taken again
         s["steps"] = max(0, int(s["steps"]) - start)
-    summary = _sft(pol, items, s, emit, grade, rng, t0, start=start) if method == "sft" else \
+    summary = _sft(pol, items, s, emit, grade, rng, t0, start=start, held=held) if method == "sft" else \
         algorithm.run(method, pol, items, emit, grade, rng, t0)
     if pol.stop.reason == "time_cap":
         pol.checkpoint()
@@ -659,26 +888,36 @@ _emit_step, _batches, _grade_groups = algorithm.emit_step, algorithm.batches, al
 _rejection, _rl, _opd = algorithm.rejection, algorithm.rl, algorithm.opd
 
 
-def _sft(pol, items, s, emit, grade, rng, t0, start: int = 0):
+def _sft(pol, items, s, emit, grade, rng, t0, start: int = 0, held: list[dict[str, Any]] | None = None):
     """SFT over ``epochs``. ``start``: steps a resumed run already took. The same seed gives the same
-    batches, so those are skipped, not trained again."""
+    batches, so those are skipped, not trained again. ``held``: held-out items, whose loss is measured (never
+    trained) at the end of each epoch this run trained in."""
     epochs, bs, lr = int(pol.spec["epochs"]), int(pol.spec["batch_size"]), float(pol.spec["learning_rate"])
     per = math.ceil(len(items) / bs)
     total, step = per * epochs, 0
-    for _ in range(epochs):
+    losses = []
+    for epoch in range(1, epochs + 1):
+        trained = stopped = False
         for b in _batches(items, bs, rng):
             if step < start:
                 step += 1
                 continue
             if pol.stop():
+                stopped = True
                 break
             pol.set_lr(cosine(step, total, lr))
             traces, plain = [x["trace"] for x in b if "trace" in x], [x for x in b if "trace" not in x]
             loss = pol.masked_step(traces + [_as_trace(x) for x in plain]) if traces else \
                 pol.step([(x["p"], x["a"]) for x in plain], [1.0] * len(plain))
             step += 1
+            trained = True
             _emit_step(emit, t0, step, total, loss)
-    return {"method": "sft", "steps": step}
+        if held and trained and not stopped:
+            h = pol.heldout_loss(held)
+            losses.append({"epoch": epoch, "loss": h})
+            emit({"event": "log", "note": heldout_note(epoch, h), "epoch": epoch, "heldout_loss": h,
+                  "seconds": round(time.time() - t0, 1)})
+    return {"method": "sft", "steps": step, **({"heldout_losses": losses} if losses else {})}
 
 
 def _as_trace(x: dict[str, Any]) -> dict[str, list[int]]:

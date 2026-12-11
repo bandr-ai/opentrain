@@ -18,9 +18,8 @@ says so here.
 - Build diagnostics add the share of examples ending in a verified edit (passing check, commit, a teacher's
   verified pass: read from `verified: true`), loss tokens on edits, tool work and talk, sources (session,
   teacher, other) and how many examples are windowed.
-- Training (`run train`, smoke runs too) refuses a coding SFT set under 30 examples or under 60% ending in a
-  verified edit, before anything is asked or spent; `override_data_check` with a reason trains anyway and
-  records the reason.
+- `train_estimate` shows those numbers too. Under 60% ending in tested work, or under 30 examples, the build and
+  the estimate add a plain warning line; training never refuses a set on them.
 - Before the sealed eval of a trained version, a canary runs it and the base on five training tasks (never
   sealed) and compares edit rate and tool calls. Less than half of the base's on either: the sealed eval is not
   started and no eval is used. The base's canary is kept. This replaces the five-sealed-task behavior check.

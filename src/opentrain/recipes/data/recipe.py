@@ -26,11 +26,17 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Any
 
-DEFAULT_FILTERS = ["dedup", "decontaminate", "drop_tool_loops", "max_turns:80", "in_repo", "edits_only", "ended_well"]
+DEFAULT_FILTERS = ["dedup", "decontaminate", "drop_tool_loops", "max_turns:80", "in_repo", "edits_only", "ended_well",
+                   "min_calls:5", "dedup_episodes", "max_per_trace:8", "clip_outputs:500", "max_prose:550", "tiers",
+                   "heldout_split:0.05"]
+"""The steps from ``min_calls`` on act on the person's requests built by ``traces_sft.episode_examples`` only
+(``meta.kind`` ``request``, or ``episode`` from before the name was shared, with a ``tier``): every other row (a
+teacher's or a sample's attempt, a session, a request from an import before episodes) passes them untouched."""
 SOURCES = ("attempts", "traces", "public")
 DATASET_FILTERS = ["dedup", "near_dedup:0.9", "decontaminate", "format"]
 """A dataset's default recipe: exact and near duplicates out, nothing close to a held-out row, well-formed rows."""
-CODING_ONLY = {"drop_tool_loops", "edits_only"}
+CODING_ONLY = {"drop_tool_loops", "edits_only", "min_calls", "dedup_episodes", "max_per_trace", "clip_outputs",
+               "max_prose", "tiers", "heldout_split"}
 DATASET_ONLY = {"format", "min_chars", "grader", "teacher", "rejection"}
 
 
@@ -302,7 +308,7 @@ def drop_tool_loops(rows: list[Row], arg: str | None, ctx: dict[str, Any]) -> tu
                 key = f"{fn.get('name')}|{fn.get('arguments')}|{results.get(c.get('id'))}"
                 counts[key] = counts.get(key, 0) + 1
                 if counts[key] >= limit:
-                    if (ex.get("meta") or {}).get("kind") == "session":
+                    if (ex.get("meta") or {}).get("kind") in ("session", "request", "episode"):
                         m["train"] = False
                     else:
                         return True
@@ -330,8 +336,9 @@ def edits_only(rows: list[Row], arg: str | None, ctx: dict[str, Any]) -> tuple[l
     or write, or a shell command that writes a file in the repo). A whole session is kept
     when any of its requests changes a file, and then only those requests are trained on: the others (a
     question, a status check, "what's my wifi password") stay in as context the model reads, never as
-    turns it learns to produce."""
-    from opentrain.recipes.data.traces_sft import is_edit
+    turns it learns to produce. A request built by ``traces_sft.episode_examples`` is kept when its own work
+    changed code (``meta.edits``: shell writes such as ``sed -i`` count, a read-only script does not)."""
+    from opentrain.recipes.data.traces_sft import REQUEST_KINDS, is_edit
 
     keep: list[Row] = []
     for s, ex in rows:
@@ -350,6 +357,9 @@ def edits_only(rows: list[Row], arg: str | None, ctx: dict[str, Any]) -> tuple[l
                         if m.get("role") == "assistant":
                             m["train"] = False
             keep.append((s, ex))
+        elif meta.get("kind") in REQUEST_KINDS and "edits" in meta:
+            if meta["edits"]:  # its own work, shell writes counted too (traces_sft.work_outcome)
+                keep.append((s, ex))
         elif meta.get("edits") or any(is_edit(c.get("function") or {})
                                       for m in ex.get("messages") or [] for c in m.get("tool_calls") or []):
             keep.append((s, ex))
@@ -369,7 +379,7 @@ def ended_well(rows: list[Row], arg: str | None, ctx: dict[str, Any]) -> tuple[l
     and the last tests after the last edit did not fail (``traces.signals.outcomes``). A request-level
     example that did not goes. In a session such a request stays as context (the model reads it, never
     learns to produce it), and a session with no request left to learn from goes. Examples recorded with no
-    outcome stay."""
+    outcome stay. An episode is judged on its own request's outcome."""
     keep: list[Row] = []
     for s, ex in rows:
         meta = ex.get("meta") or {}
@@ -390,6 +400,180 @@ def ended_well(rows: list[Row], arg: str | None, ctx: dict[str, Any]) -> tuple[l
         elif not meta.get("outcome") or meta["outcome"].get("ended_well"):
             keep.append((s, ex))
     return keep, "did not end well (pushed back, stopped, or tests failing)"
+
+
+# ---------------------------------------------------------------- filters for episodes (one request per row)
+
+TOKEN_CHARS = 3.6
+"""Characters per token, roughly, for budgets given in tokens."""
+
+
+def _is_episode(ex: dict[str, Any]) -> bool:
+    """One of the person's requests as its own row (``traces_sft.REQUEST_KINDS``) built by
+    ``traces_sft.episode_examples`` (it carries a ``tier``). A request cut by ``request_rows`` from traces imported
+    before episodes existed passes these steps untouched, as it trained before."""
+    from opentrain.recipes.data.traces_sft import REQUEST_KINDS
+
+    meta = ex.get("meta") or {}
+    return meta.get("kind") in REQUEST_KINDS and "tier" in meta
+
+
+def _calls(ex: dict[str, Any]) -> int:
+    meta = ex.get("meta") or {}
+    if isinstance(meta.get("calls"), int):
+        return meta["calls"]
+    return sum(len(m.get("tool_calls") or []) for m in ex.get("messages") or [])
+
+
+def min_calls(rows: list[Row], arg: str | None, ctx: dict[str, Any]) -> tuple[list[Row], str]:
+    """An episode with fewer than ``arg`` (default 5) tool calls: a one-line fix teaches little about the long
+    runs the model is evaluated on."""
+    n = int(arg or 5)
+    return [(s, ex) for s, ex in rows if not _is_episode(ex) or _calls(ex) >= n], f"fewer than {n} tool calls"
+
+
+def _first_calls(ex: dict[str, Any], n: int = 3) -> list[str]:
+    out = []
+    for m in ex.get("messages") or []:
+        for c in m.get("tool_calls") or []:
+            fn = c.get("function") or {}
+            out.append(f"{fn.get('name')}|{fn.get('arguments')}")
+            if len(out) >= n:
+                return out
+    return out
+
+
+def dedup_episodes(rows: list[Row], arg: str | None, ctx: dict[str, Any]) -> tuple[list[Row], str]:
+    """Near-identical episodes: the same prompt (case and spacing ignored) starting with the same calls. The
+    verified one is kept, else the first."""
+    order = sorted(range(len(rows)), key=lambda i: (rows[i][1].get("meta") or {}).get("tier") != "verified")
+    seen: set[str] = set()
+    drop: set[int] = set()
+    for i in order:
+        ex = rows[i][1]
+        if not _is_episode(ex):
+            continue
+        key = hashlib.sha256(json.dumps([" ".join(_user(ex).lower().split()), _first_calls(ex)]).encode()).hexdigest()
+        if key in seen:
+            drop.add(i)
+        seen.add(key)
+    return [r for i, r in enumerate(rows) if i not in drop], "the same prompt and first calls as another episode"
+
+
+def max_per_trace(rows: list[Row], arg: str | None, ctx: dict[str, Any]) -> tuple[list[Row], str]:
+    """At most ``arg`` (default 8) episodes from one session, verified first, then the longest: one long
+    session must not make up the person's whole style."""
+    n = int(arg or 8)
+    by: dict[str, list[int]] = {}
+    for i, (_, ex) in enumerate(rows):
+        if _is_episode(ex):
+            by.setdefault(str((ex.get("meta") or {}).get("trace")), []).append(i)
+    drop: set[int] = set()
+    for idx in by.values():
+        ranked = sorted(idx, key=lambda i: ((rows[i][1].get("meta") or {}).get("tier") != "verified",
+                                            -_calls(rows[i][1]), i))
+        drop.update(ranked[n:])
+    return [r for i, r in enumerate(rows) if i not in drop], f"more than {n} episodes from one session"
+
+
+def trim_output(text: str, limit: int) -> str:
+    """A tool output cut to about ``limit`` characters: its first and last lines, with how many were cut
+    between them (``[... N lines cut ...]``). One huge line is cut by characters instead."""
+    if len(text) <= limit:
+        return text
+    lines = text.split("\n")
+    half = limit // 2
+    head: list[str] = []
+    used = 0
+    for ln in lines:
+        if used + len(ln) + 1 > half:
+            break
+        head.append(ln)
+        used += len(ln) + 1
+    tail: list[str] = []
+    used = 0
+    for ln in reversed(lines[len(head):]):
+        if used + len(ln) + 1 > half:
+            break
+        tail.insert(0, ln)
+        used += len(ln) + 1
+    cut = len(lines) - len(head) - len(tail)
+    if not head and not tail or cut <= 0:
+        return f"{text[:half]}\n[... {len(text) - 2 * half} characters cut ...]\n{text[-half:]}"
+    return "\n".join([*head, f"[... {cut} lines cut ...]", *tail])
+
+
+def clip_outputs(rows: list[Row], arg: str | None, ctx: dict[str, Any]) -> tuple[list[Row], str]:
+    """Every tool output in an episode cut to about ``arg`` tokens (default 500), head and tail kept: long
+    outputs were most of the tokens and none of the learning. Nothing is dropped."""
+    limit = round(int(arg or 500) * TOKEN_CHARS)
+    for _, ex in rows:
+        if not _is_episode(ex):
+            continue
+        for m in ex.get("messages") or []:
+            if m.get("role") == "tool" and isinstance(m.get("content"), str):
+                m["content"] = trim_output(m["content"], limit)
+    return rows, f"(tool outputs cut to about {limit} characters; nothing dropped)"
+
+
+def max_prose(rows: list[Row], arg: str | None, ctx: dict[str, Any]) -> tuple[list[Row], str]:
+    """In an episode, a reply whose text runs over ``arg`` characters (default 550, about 150 tokens) becomes
+    context only: a short note between actions is learned, an essay to the person is not. The episode's
+    closing reply (text, no tool call) may run to three times that, so the model still learns how to finish
+    and hand back. An episode with nothing left to learn goes."""
+    n = int(arg or 550)
+    keep: list[Row] = []
+    for s, ex in rows:
+        if not _is_episode(ex):
+            keep.append((s, ex))
+            continue
+        msgs = ex.get("messages") or []
+        last = max((i for i, m in enumerate(msgs) if m.get("role") == "assistant"), default=-1)
+        for i, m in enumerate(msgs):
+            c = m.get("content")
+            text = c if isinstance(c, str) else "".join(p.get("text", "") for p in c or [] if isinstance(p, dict))
+            limit = 3 * n if i == last and not m.get("tool_calls") else n
+            if m.get("role") == "assistant" and len(text.strip()) > limit:
+                m["train"] = False
+        if any(m.get("role") == "assistant" and m.get("train", True) is not False for m in msgs):
+            keep.append((s, ex))
+    return keep, f"nothing left to learn once replies over {n} characters are context only"
+
+
+def tiers(rows: list[Row], arg: str | None, ctx: dict[str, Any]) -> tuple[list[Row], str]:
+    """Verified episodes (checks passed after the last edit, or committed) first, then unverified ones.
+    ``tiers:verified`` keeps only the verified."""
+    if arg not in (None, "", "verified", "all"):
+        raise ValueError("tiers takes nothing (both tiers, verified first) or verified (tiers:verified)")
+    out = [(s, ex) for s, ex in rows if arg != "verified" or not _is_episode(ex)
+           or (ex.get("meta") or {}).get("tier") == "verified"]
+    out.sort(key=lambda r: _is_episode(r[1]) and (r[1].get("meta") or {}).get("tier") != "verified")
+    return out, "not verified (no checks passed after the last edit, no commit)"
+
+
+HELDOUT_MIN_ROWS = 20
+
+
+def heldout_split(rows: list[Row], arg: str | None, ctx: dict[str, Any]) -> tuple[list[Row], str]:
+    """Mark about ``arg`` (default 0.05) of the episodes ``meta.split = "heldout"`` and the rest ``"train"``,
+    by whole sessions (a hash of the trace id, so the same session always lands on the same side and no
+    session is on both). With at least 20 episodes at least one is held out; with fewer, none."""
+    frac = float(arg if arg not in (None, "") else 0.05)
+    if not 0 <= frac < 1:
+        raise ValueError("heldout_split takes a fraction between 0 and 1, e.g. heldout_split:0.05")
+    eps = [ex for _, ex in rows if _is_episode(ex)]
+
+    def h(trace: str) -> float:
+        return int(hashlib.sha256(f"heldout:{trace}".encode()).hexdigest()[:12], 16) / 16 ** 12
+
+    traces = sorted({str((ex.get("meta") or {}).get("trace")) for ex in eps}, key=h)
+    held = {t for t in traces if h(t) < frac} if len(eps) >= HELDOUT_MIN_ROWS and frac > 0 else set()
+    if len(eps) >= HELDOUT_MIN_ROWS and frac > 0 and not held and len(traces) > 1:
+        held = {traces[0]}
+    for ex in eps:
+        ex["meta"]["split"] = "heldout" if str(ex["meta"].get("trace")) in held else "train"
+    n = sum(ex["meta"]["split"] == "heldout" for ex in eps)
+    return rows, f"(marked {n} of {len(eps)} episodes held out by session; nothing dropped)"
 
 
 # ---------------------------------------------------------------- filters for a dataset's rows
@@ -502,6 +686,8 @@ FILTERS: dict[str, Callable[..., tuple[list[Row], str]]] = {
     "dedup": dedup, "near_dedup": near_dedup, "decontaminate": decontaminate, "drop_tool_loops": drop_tool_loops,
     "max_turns": max_turns, "max_chars": max_chars, "edits_only": edits_only, "format": fmt, "min_chars": min_chars,
     "grader": grader, "teacher": teacher, "rejection": rejection, "in_repo": in_repo, "ended_well": ended_well,
+    "min_calls": min_calls, "dedup_episodes": dedup_episodes, "max_per_trace": max_per_trace,
+    "clip_outputs": clip_outputs, "max_prose": max_prose, "tiers": tiers, "heldout_split": heldout_split,
 }
 
 

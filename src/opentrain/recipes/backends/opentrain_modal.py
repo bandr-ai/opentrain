@@ -75,9 +75,12 @@ if MODE in ("train", "serve", "eval") and not VLLM:
     raise RuntimeError("OT_VLLM is not set: deploy and run this app through OpenTrain (modal_backend sets it)")
 TORCH, TRANSFORMERS = "2.14.0", "5.22.2"
 SERVE_TRANSFORMERS = os.environ.get("OT_TRANSFORMERS") or TRANSFORMERS  # the setting serve_transformers, else the pin
+# liger-kernel: Triton kernels for Qwen3.5's RMSNorm, SwiGLU and RoPE (``use_liger_kernel``, ``extra.liger``). Its fused
+# linear cross-entropy stays off: TRL 1.19 refuses it and already scores only the labelled positions with its own
+# fused LM head.
 TRAIN_PACKAGES = (f"torch=={TORCH}", "torchvision==0.29.0", "pillow==13.0.0", f"transformers=={TRANSFORMERS}",
                   "peft==0.22.0", "trl==1.19.0", "datasets==5.2.0", "accelerate==1.16.0",
-                  "fla-core==0.6.1")
+                  "fla-core==0.6.1", "liger-kernel==0.8.6")
 LOOP_PACKAGES = (f"vllm=={VLLM}", f"transformers=={TRANSFORMERS}", "peft==0.22.0")
 SERVE_PACKAGES = (f"vllm=={VLLM}", f"transformers=={SERVE_TRANSFORMERS}")
 
@@ -92,6 +95,13 @@ def _cap(env: str, default_h: float) -> int:
 
 TRAIN_TIMEOUT_S = _cap("OT_TRAIN_TIMEOUT_S", 6)
 LOOP_TIMEOUT_S = _cap("OT_LOOP_TIMEOUT_S", 12)
+
+
+WINDOWS = "/vol/windows"
+"""Agent traces tokenized into training windows by ``prepare`` (a CPU container, before the GPU starts), one folder
+per key (``modal_backend.windows_key``: the rows, the tokenizer, ``max_tokens`` and the windowing code), so a rerun
+of the same data never tokenizes again."""
+PREPARE_TIMEOUT_S = 3600
 
 
 def _saves_of(job_id: str) -> str:
@@ -199,37 +209,61 @@ if MODE == "train":
         # volume, so only the first run on a GPU type pays the ~3.5 min compile; vol.commit() at saves persists it
         os.environ.setdefault("TRITON_CACHE_DIR", TRITON_CACHE)
         os.makedirs(TRITON_CACHE, exist_ok=True)
+        import importlib.util
+
+        import gpu_train
         import torch
         from transformers.utils.import_utils import is_flash_linear_attention_available
 
+        liger_installed = importlib.util.find_spec("liger_kernel") is not None
+        opts = gpu_train.sft_options(spec, liger_installed)
         yield keep({"event": "started", "gpu": torch.cuda.get_device_name(0) if torch.cuda.is_available() else "cpu",
-                    "versions": {p: pkg_version(p) for p in ("torch", "transformers", "peft", "trl")},
+                    "versions": {p: pkg_version(p) for p in ("torch", "transformers", "peft", "trl")
+                                 + (("liger-kernel",) if liger_installed else ())},
                     # whether linear-attention layers (Qwen3.5's gated DeltaNet) run on fla's kernels or the slow fallback
-                    "linear_attention": "fla kernels" if is_flash_linear_attention_available() else "torch fallback (slow)"})
+                    "linear_attention": "fla kernels" if is_flash_linear_attention_available() else "torch fallback (slow)",
+                    # what this run trains with, so the job log says it (the next run's speed is measured against it)
+                    "sft": {**opts, "windows": "precomputed on CPU" if spec.get("windows") else
+                            "in this container" if any("messages" in r for r in rows) else "none (prompt-completion)"}})
 
         def work() -> None:
             try:
-                from datasets import Dataset
+                from datasets import Dataset, load_from_disk
                 from peft import LoraConfig
                 from transformers import TrainerCallback
                 from trl import SFTConfig, SFTTrainer
 
-                data = Dataset.from_list(rows, on_mixed_types="use_json")
                 extra = spec.get("extra") or {}
                 every = checkpoints.plan(extra)
+
+                def note(text: str) -> None:
+                    events.put({"event": "log", "note": text})
+
+                held = None
+                if spec.get("windows"):  # tokenized and windowed by ``prepare`` before this GPU started
+                    where = f"{WINDOWS}/{spec['windows']}"
+                    if not os.path.isdir(f"{where}/train"):
+                        vol.reload()
+                    data = load_from_disk(f"{where}/train")
+                    held = load_from_disk(f"{where}/heldout") if os.path.isdir(f"{where}/heldout") else None
+                    note(f"{len(data)} training examples{f' and {len(held)} held out' if held else ''}, windowed "
+                         "before the GPU started")
+                elif any("messages" in r for r in rows):
+                    # Agent traces: one example per trace, loss on every assistant turn (not only the last).
+                    from transformers import AutoTokenizer
+
+                    tok = AutoTokenizer.from_pretrained(spec["base_model"])
+                    train_ex, held_ex = gpu_train.prepare_windows(tok, rows, spec["max_tokens"], note)
+                    data = Dataset.from_list(train_ex)
+                    held = Dataset.from_list(held_ex) if held_ex else None
+                else:
+                    train_rows, held_rows = gpu_train.split_heldout(rows)
+                    data = Dataset.from_list(train_rows, on_mixed_types="use_json")
+                    held = Dataset.from_list(held_rows, on_mixed_types="use_json") if held_rows else None
                 # saves on the volume, next to where the adapter lands; the trainer keeps the newest few
-                # warmup_steps under 1 is a ratio of the steps: transformers 5 dropped warmup_ratio
-                config = SFTConfig(
-                    output_dir=_saves_of(job_id), num_train_epochs=spec["epochs"],
-                    # one piece per pass by default: with a ~248k vocabulary the output scores of a single 16k-token
-                    # piece take ~16 GB, so 4 at once ran out of memory on 80 GB; accumulation keeps the batch the same
-                    per_device_train_batch_size=int(extra.get("device_batch", 1)),
-                    gradient_accumulation_steps=max(1, spec["batch_size"] // int(extra.get("device_batch", 1))),
-                    learning_rate=spec["learning_rate"], lr_scheduler_type="cosine", warmup_steps=0.05,
-                    max_length=spec["max_tokens"], bf16=True, logging_steps=1, save_strategy="no",
-                    save_total_limit=every["keep"], report_to="none", seed=int(extra.get("seed", 0)),
-                    gradient_checkpointing=True,
-                )
+                config = SFTConfig(**gpu_train.sft_config_kwargs(spec, _saves_of(job_id), every["keep"],
+                                                                 heldout=held is not None,
+                                                                 liger_installed=liger_installed))
 
                 def saved(step: int) -> None:
                     vol.commit()
@@ -242,10 +276,8 @@ if MODE == "train":
                     checkpoints.Deadline(TRAIN_TIMEOUT_S, started=t0), on_saved=saved,
                     on_cap=lambda step: (capped.append(step),
                                          events.put({"event": "log", "note": "near the time cap: saving and stopping"})))
-                from gpu_train import lora_targets
-
                 lora = LoraConfig(r=spec["lora_rank"], lora_alpha=2 * spec["lora_rank"], lora_dropout=0.0,
-                                  target_modules=lora_targets(extra), task_type="CAUSAL_LM")
+                                  target_modules=gpu_train.lora_targets(extra), task_type="CAUSAL_LM")
 
                 class Report(TrainerCallback):
                     checked = [0.0]
@@ -263,21 +295,14 @@ if MODE == "train":
                         if "loss" in logs:
                             events.put({"event": "step", "step": state.global_step, "total": state.max_steps,
                                         "loss": logs["loss"], "seconds": round(time.time() - t0, 1)})
+                        if "eval_loss" in logs:  # the held-out rows, at an epoch's end (``eval_strategy="epoch"``)
+                            epoch = int(round(state.epoch or 0))
+                            events.put({"event": "log", "note": gpu_train.heldout_note(epoch, logs["eval_loss"]),
+                                        "epoch": epoch, "heldout_loss": logs["eval_loss"],
+                                        "seconds": round(time.time() - t0, 1)})
 
-                if any("messages" in r for r in rows):
-                    # Agent traces: one example per trace, loss on every assistant turn (not only the last).
-                    import sys
-
-                    from transformers import AutoTokenizer
-
-                    sys.path.insert(0, "/root")
-                    from gpu_train import windowed
-
-                    tok = AutoTokenizer.from_pretrained(spec["base_model"])
-                    data = Dataset.from_list(windowed(tok, rows, spec["max_tokens"],
-                                                      lambda note: events.put({"event": "log", "note": note})))
-                trainer = SFTTrainer(model=spec["base_model"], args=config, train_dataset=data, peft_config=lora,
-                                     callbacks=[Report(), saves])
+                trainer = SFTTrainer(model=spec["base_model"], args=config, train_dataset=data, eval_dataset=held,
+                                     peft_config=lora, callbacks=[Report(), saves])
                 resume = checkpoints.latest(_saves_of(extra["resume_from"])) if extra.get("resume_from") else None
                 if resume:
                     events.put({"event": "log", "note": f"resuming from the save at step {resume[0]}"})
@@ -300,6 +325,45 @@ if MODE == "train":
             yield keep(ev)
             if ev["event"] in ("done", "error"):
                 return
+
+    # Tokenizing and windowing agent traces takes minutes of CPU (7.7 min of a paid H100 on 417 sessions, 2026-12-11),
+    # so it runs here, on CPU only, before the GPU starts; the result is kept on the volume under its key, so the
+    # same data, tokenizer and windowing code is never tokenized twice. ``train`` reads it with ``spec["windows"]``.
+    @app.function(image=train_image, timeout=PREPARE_TIMEOUT_S, cpu=CPU, memory=MEMORY, volumes=mounts,
+                  secrets=_secrets())
+    def prepare(key: str, spec: dict, rows: list[dict]) -> dict:
+        import sys
+        import time
+
+        sys.path.insert(0, "/root")
+        import gpu_train
+
+        where = f"{WINDOWS}/{key}"
+        if os.path.exists(f"{where}/done.json"):
+            with open(f"{where}/done.json") as f:
+                return {**json.load(f), "cached": True}
+        from datasets import Dataset
+        from transformers import AutoTokenizer
+
+        t0, notes = time.time(), []
+        tok = AutoTokenizer.from_pretrained(spec["base_model"])
+        train_ex, held_ex = gpu_train.prepare_windows(tok, rows, int(spec["max_tokens"]), notes.append)
+        tmp = f"{where}.tmp-{os.getpid()}-{int(t0)}"
+        Dataset.from_list(train_ex).save_to_disk(f"{tmp}/train")
+        if held_ex:
+            Dataset.from_list(held_ex).save_to_disk(f"{tmp}/heldout")
+        info = {"key": key, "train": len(train_ex), "heldout": len(held_ex), "notes": notes,
+                "tokens": sum(len(x["input_ids"]) for x in train_ex), "seconds": round(time.time() - t0, 1)}
+        with open(f"{tmp}/done.json", "w") as f:
+            json.dump(info, f)
+        if not os.path.exists(where):
+            os.rename(tmp, where)
+        else:  # another job with the same key finished first: the same contents
+            import shutil
+
+            shutil.rmtree(tmp, ignore_errors=True)
+        vol.commit()
+        return {**info, "cached": False}
 
     # Rejection sampling, on-policy distillation and RL: ``gpu_train`` (shipped with ``graders``),
     # sampling with vLLM in the same container, on the serving image's CUDA stack.
