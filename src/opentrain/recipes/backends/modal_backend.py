@@ -148,7 +148,7 @@ def breakdown(spec: TrainSpec, rows: list[dict[str, Any]]) -> dict[str, Any]:
 
 def whole(row: dict[str, Any]) -> bool:
     """A row trained as a whole conversation (``gpu_train.trace_tokens``): an agent trace, a session, a mask."""
-    return is_trace(row) or (row.get("meta") or {}).get("kind") == "session" or any(
+    return "advantage" in row or is_trace(row) or (row.get("meta") or {}).get("kind") == "session" or any(
         m.get("train", True) is False for m in row.get("messages") or [])
 
 
@@ -403,6 +403,8 @@ def sft_row(row: dict[str, Any]) -> dict[str, Any]:
         out: dict[str, Any] = {"messages": hf_messages(row["messages"])}
         if row.get("tools"):
             out["tools"] = row["tools"]
+        if "advantage" in row:  # agent RL: the attempt's weight
+            out["advantage"] = float(row["advantage"])
         return out
     return prompt_completion(row)
 
@@ -441,7 +443,10 @@ def run(store: JobStore, job: dict[str, Any]) -> None:
         # a GPU the person named is that GPU: Modal may otherwise run an H100 request on an H200 ("H100!" pins it)
         ask = [g + "!" if g == "H100" and spec.extra.get("gpu") else g for g in gpus]
         mod = load_app(OT_MODAL_MODE="train", OT_TRAIN_GPU=json.dumps(ask), OT_LOOP_GPU=json.dumps(ask))
-        fn = mod.train if spec.method == "sft" else mod.train_loop
+        # OpenTrain's own loop for the sampling methods, and for SFT that needs it: weighted transcripts (agent
+        # RL) or a start from an earlier adapter; TRL's trainer for plain SFT
+        own = spec.method != "sft" or spec.extra.get("own_loop") or spec.extra.get("init_from")
+        fn = mod.train_loop if own else mod.train
     store.log(jid, f"{len(rows)} examples; {spec.method} on {spec.base_model}"
                    f"{f' with {fw.name}' if fw else ''}; LoRA rank {spec.lora_rank}; GPU {' or '.join(gpus)}")
     st: dict[str, Any] = {"gpu": gpus[0], "per_s": rate(gpus), "started": None, "seen": 0, "app": None}
