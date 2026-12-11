@@ -1259,9 +1259,24 @@ def evaluate_in_process(state: Path, version: str, run_id: str | None, job: JobC
                                  **({"OPENTRAIN_PROJECT_ROOT": root} if (root := _project_root(state)) else {})})
     tail: list[str] = []
 
+    def stop_meter():
+        pass
+
+    metering = False
+
     def pump() -> None:  # the evaluator's progress lines reach the job log as they happen
+        nonlocal stop_meter, metering
         for line in proc.stderr or []:
             line = line.rstrip()
+            if job is not None and line == "OPENTRAIN_EVAL_PHASE validation":
+                job.progress(None, "Checking task containers before the model starts")
+                job.log("Checking task containers: the reference fix must pass and doing nothing must fail. "
+                        "Checks are cached per task content and environment. No model is called in this step.")
+            elif job is not None and line == "OPENTRAIN_EVAL_PHASE model":
+                job.progress(None, "Starting the model and scoring held-out tasks")
+                if not metering and tf is not None:
+                    stop_meter = _metered(job, tf, True)
+                    metering = True
             tail.append("evaluator diagnostic" if line and not line.startswith("OPENTRAIN_PROGRESS ") else "")
             tail[:] = tail[-100:]
             if job is not None and line.startswith("OPENTRAIN_PROGRESS "):
@@ -1276,18 +1291,22 @@ def evaluate_in_process(state: Path, version: str, run_id: str | None, job: JobC
     reader.start()
     import time as _time
 
-    while proc.poll() is None:  # the evaluator prints one JSON line at the end, so stdout cannot fill up
-        if job is not None and job.cancel_event.is_set():
-            import signal
+    try:
+        while proc.poll() is None:  # the evaluator prints one JSON line at the end, so stdout cannot fill up
+            if job is not None and job.cancel_event.is_set():
+                import signal
 
-            os.killpg(proc.pid, signal.SIGTERM)
-            try:
-                proc.wait(timeout=3)
-            except subprocess.TimeoutExpired:
-                os.killpg(proc.pid, signal.SIGKILL)
-                proc.wait()
-            job.check()
-        _time.sleep(1)
+                os.killpg(proc.pid, signal.SIGTERM)
+                try:
+                    proc.wait(timeout=3)
+                except subprocess.TimeoutExpired:
+                    os.killpg(proc.pid, signal.SIGKILL)
+                    proc.wait()
+                job.check()
+            _time.sleep(1)
+    finally:
+        reader.join(timeout=5)
+        stop_meter()
     out = proc.stdout.read() if proc.stdout else ""
     reader.join(timeout=5)
     err = "\n".join(tail)
@@ -1354,11 +1373,7 @@ def eval_request(ctx: ToolContext, version: str, where: str = "auto", behavior_c
 
     def work(job: JobContext) -> Any:
         job.progress(None, f"scoring {version} on held-out tasks (evaluator process, {where})")
-        stop = _metered(job, srv.tf, True)
-        try:
-            return evaluate_in_process(state, version, run_id, job, where=where, tf=srv.tf, env=env)
-        finally:
-            stop()
+        return evaluate_in_process(state, version, run_id, job, where=where, tf=srv.tf, env=env)
 
     def summary(r: Any) -> str:
         # counts and aggregate behavior only: which held-out tasks failed never reaches the chat
