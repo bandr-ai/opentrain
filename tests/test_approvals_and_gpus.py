@@ -364,3 +364,43 @@ def test_the_agents_stop_all_leaves_a_server_another_project_uses(monkeypatch, t
     assert stopped == []
     out = _gpu_stop(ctx, id="ap-serve")  # named on purpose: stopped
     assert stopped == ["ap-serve"] and out["stopped"][0]["stopped"]
+
+
+def test_a_server_another_chats_eval_is_using_is_not_stopped_even_by_name(monkeypatch, tmp_path):
+    """One chat asking to stop the shared server must not cut another chat's eval off mid-run: while that eval
+    holds its lease the agent's stop refuses, by name too; once the eval ends the same stop goes through."""
+    from opentrain.kernel.tools.ops import _gpu_stop
+
+    serve = {"app_id": "ap-serve", "description": mb.app_name("Qwen/Q"), "state": "deployed", "tasks": "1"}
+    monkeypatch.setattr(gpus, "_modal_apps", lambda: [serve])
+    monkeypatch.setattr(gpus, "_runpod_pods", lambda: None)
+    monkeypatch.setattr(gpus, "_processes", lambda: [])
+    stopped: list[str] = []
+    monkeypatch.setattr(gpus, "modal_stop", lambda a, **k: (stopped.append(a), (True, "stopped"))[1])
+    monkeypatch.setattr(gpus, "modal_gone", lambda app_id, timeout=30.0: True)
+    ctx = types.SimpleNamespace(project=types.SimpleNamespace(state=tmp_path / ".opentrain"))
+    with mb.lease("Qwen/Q", "/projects/other/.opentrain", "job_eval"):
+        assert mb.leases(mb.app_name("Qwen/Q")) == {"job_eval": "/projects/other/.opentrain"}
+        with pytest.raises(ToolError, match="in_use_by_evals"):
+            _gpu_stop(ctx, id="ap-serve")
+        assert stopped == []
+    assert mb.leases(mb.app_name("Qwen/Q")) == {}
+    out = _gpu_stop(ctx, id="ap-serve")
+    assert stopped == ["ap-serve"] and out["stopped"][0]["stopped"]
+
+
+def test_a_chats_own_eval_does_not_block_its_own_stop(monkeypatch, tmp_path):
+    from opentrain.kernel.tools.ops import _gpu_stop
+
+    serve = {"app_id": "ap-serve", "description": mb.app_name("Qwen/Q"), "state": "deployed", "tasks": "1"}
+    monkeypatch.setattr(gpus, "_modal_apps", lambda: [serve])
+    monkeypatch.setattr(gpus, "_runpod_pods", lambda: None)
+    monkeypatch.setattr(gpus, "_processes", lambda: [])
+    stopped: list[str] = []
+    monkeypatch.setattr(gpus, "modal_stop", lambda a, **k: (stopped.append(a), (True, "stopped"))[1])
+    monkeypatch.setattr(gpus, "modal_gone", lambda app_id, timeout=30.0: True)
+    mine = tmp_path / ".opentrain"
+    ctx = types.SimpleNamespace(project=types.SimpleNamespace(state=mine))
+    with mb.lease("Qwen/Q", str(mine), "job_eval"):
+        _gpu_stop(ctx, id="ap-serve")
+    assert stopped == ["ap-serve"]

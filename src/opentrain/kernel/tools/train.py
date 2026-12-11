@@ -1354,12 +1354,20 @@ def eval_request(ctx: ToolContext, version: str, where: str = "auto") -> ToolRes
         fresh = modal_backend.allow_redeploy(srv.tf.base_model)
 
     def work(job: JobContext) -> Any:
+        import contextlib
+
         if fresh:
             job.log(fresh)
         job.progress(None, f"scoring {version} on held-out tasks (evaluator process, {where})")
         stop = _metered(job, srv.tf, True)
+        held = contextlib.nullcontext()
+        if srv.tf.trainer == "modal":  # a stop from another chat refuses while this eval uses the shared server
+            from opentrain.recipes.backends import modal_backend
+
+            held = modal_backend.lease(srv.tf.base_model, str(state), job.job_id)
         try:
-            return evaluate_in_process(state, version, run_id, job, where=where, tf=srv.tf)
+            with held:
+                return evaluate_in_process(state, version, run_id, job, where=where, tf=srv.tf)
         finally:
             stop()
 

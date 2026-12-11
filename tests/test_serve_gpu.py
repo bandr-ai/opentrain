@@ -157,7 +157,7 @@ def test_an_approved_eval_deploys_a_new_server_after_a_stop(modal_state):
     with pytest.raises(mb.ServerStopped):
         mb.endpoint(SMALL, gpu=["L4"])
     why = mb.allow_redeploy(SMALL)
-    assert why and "new one" in why
+    assert why and why.startswith(f"deploying a fresh {SMALL} server for this eval") and "min ago" in why
     mb.endpoint(SMALL, gpu=["L4"])
     assert len(deployed) == 2
     assert mb.allow_redeploy(SMALL) is None  # a live server is left alone
