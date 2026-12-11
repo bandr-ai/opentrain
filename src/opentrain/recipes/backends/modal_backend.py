@@ -1053,7 +1053,8 @@ def _stop_after_cancel(base: str, say) -> None:
 
 STARTUP_CRASH = ("failed during startup", "Runner failed with exception", "Engine core initialization failed",
                  "EngineCore failed", "EngineCore encountered a fatal error", "RuntimeError: Engine core",
-                 "CUDA error:", "Fatal Python error", "torch.OutOfMemoryError", "CUDA out of memory")
+                 "CUDA error:", "Fatal Python error", "torch.OutOfMemoryError", "CUDA out of memory",
+                 'File "/usr/local/bin/vllm"', "vLLM exited with code")
 """What a server prints when it dies before it serves: Modal's own words when the function dies, and vLLM's when
 its engine dies inside a function that stays up (the 2026-12-08 FlashInfer crash looked like a slow cold start
 for 25 minutes a request)."""

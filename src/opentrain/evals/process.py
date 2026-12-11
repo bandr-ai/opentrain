@@ -31,7 +31,11 @@ def main(argv: list[str] | None = None) -> int:
     state = Path(a.state)
     observer = Observer(lambda exp: print("OPENTRAIN_PROGRESS " + json.dumps(exp), file=sys.stderr, flush=True))
     try:
-        with (reporting(None), observing(observer)):  # the job log, line by line
+        from opentrain.kernel.progress import log_line
+
+        # the job log, line by line: what the scoring code says (the model server's own log while it starts, a
+        # crash), never task content, crosses back on its own prefix; nothing else of this process's stderr does
+        with (reporting(log_line), observing(observer)):
             srv = Server(state, "evaluator", a.run, _trainfile(state, a.trainer, a.base_model, a.serve_gpu))
             out = srv.t_eval_request(a.version)
     except ToolError as exc:
