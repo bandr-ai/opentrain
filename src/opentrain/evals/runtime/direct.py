@@ -141,6 +141,24 @@ def turn_tokens() -> int:
         return 8192
 
 
+LOOP_REPEATS = 6
+"""The same call with the same result this many times in a row: the model is stuck, not working."""
+
+
+def _looping(messages: list[dict[str, Any]]) -> bool:
+    """Whether the last ``LOOP_REPEATS`` steps were one identical tool call, each answered identically."""
+    steps: list[tuple[str, str]] = []
+    i = len(messages) - 1
+    while i >= 0 and len(steps) < LOOP_REPEATS:
+        m = messages[i]
+        if m.get("role") == "assistant" and m.get("tool_calls"):
+            results = [str(x.get("content")) for x in messages[i + 1:] if x.get("role") == "tool"][:len(m["tool_calls"])]
+            steps.append((json.dumps([(c["function"]["name"], c["function"]["arguments"]) for c in m["tool_calls"]]),
+                          "\n".join(results)))
+        i -= 1
+    return len(steps) == LOOP_REPEATS and len(set(steps)) == 1
+
+
 class DirectRunner:
     """Runs one model through the tool loop on one task. Does not verify (see ``AgentRunner``)."""
 
@@ -225,6 +243,11 @@ class DirectRunner:
 
     def _bash(self, workspace: Path, command: str, timeout: float) -> str:
         env = ws_mod.box_env()  # no credentials in the agent's shell
+        from opentrain.data.teacher import _task_env
+
+        # the task's own virtualenv first on PATH, `python` naming it: as the teacher had it when it wrote the
+        # training data, and as the task's container has it in the sealed eval
+        env = _task_env(env, workspace, workspace.parent / f".{workspace.name}-bin")
         if self.endpoint.api_key_env:
             env.pop(self.endpoint.api_key_env, None)  # the agent's shell never sees the model key
         from opentrain.kernel.sandbox import wrap
@@ -403,6 +426,11 @@ class DirectRunner:
                     finished = finished or fn["name"] == "finish"
                 if finished:
                     out.end_reason = "finished"
+                    break
+                if _looping(messages):
+                    out.end_reason = "looping"
+                    out.error = (f"stopped: the same tool call came back with the same result {LOOP_REPEATS} times "
+                                 "in a row")
                     break
             else:
                 out.error = f"stopped after {self.max_steps} steps without finishing"

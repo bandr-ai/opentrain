@@ -654,7 +654,7 @@ class RunService:
         if hasattr(runner, "scaffold"):
             runner.scaffold = sc
         base_name = f"base:{self.tf.base_model}"
-        path = self.state / "canary" / f"{file_stem(base_name)}-{sc.name}.json"
+        path = self.state / "canary" / f"{file_stem(base_name)}-{sc.name}-venv.json"  # runs before the task venv was on PATH are not comparable
         digests = {t.task_id: t.digest() for t in tasks}
         try:
             saved = [Score(**s) for s in json.loads(path.read_text())]

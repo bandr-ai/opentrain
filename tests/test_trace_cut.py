@@ -432,3 +432,26 @@ def test_the_quick_check_picks_solved_tasks_across_repos(tmp_path, monkeypatch):
     monkeypatch.setattr(sample, "load_attempts", lambda state, ids: [Attempt(i, "t", True, 1.0) for i in solved])
     monkeypatch.setattr(sample, "CANARY_TASKS", 3)
     assert [t.task_id for t in sample.canary_tasks(tmp_path)] == ["a-3", "b-1", "a-4"]
+
+
+def test_the_direct_runner_stops_a_model_stuck_repeating_itself_and_gives_it_the_task_venv(tmp_path):
+    """A model sending the same command for the same answer is stuck: it stops after LOOP_REPEATS, not at the
+    step cap. Its shell has the task's .venv first, as the teacher and the task's container do."""
+    from opentrain.evals.runtime import direct
+    from opentrain.evals.runtime.direct import DirectRunner
+    from opentrain.kernel.plugs import Endpoint
+
+    venv = tmp_path / "repo" / ".venv" / "bin"
+    venv.mkdir(parents=True)
+    (venv / "python").write_text("#!/bin/sh\necho venv-python\n")
+    (venv / "python").chmod(0o755)
+    ws = tmp_path / "repo"
+    import subprocess
+    subprocess.run(["git", "init", "-q"], cwd=ws)
+    step = {"choices": [{"message": {"content": "", "tool_calls": [{"id": "c", "function": {
+        "name": "bash", "arguments": '{"command":"python"}'}}]}}]}
+    r = DirectRunner(Endpoint(base_url="http://x", model="m"), scaffold="pi", max_steps=60)
+    r.complete = lambda messages, left: step
+    att = r.attempt("fix it", ws, task_id="t", timeout=60)
+    assert att.end_reason == "looping" and att.tool_calls == direct.LOOP_REPEATS
+    assert "venv-python" in [m["content"] for m in att.messages if m["role"] == "tool"][0]
