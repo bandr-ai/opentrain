@@ -4,18 +4,15 @@ import { ago, money } from "../ui";
 import { caption, Climb, current, useModels } from "./Climb";
 import { fillComposer } from "./Composer";
 import { Dock } from "./Dock";
-import { ClimbHero, GlyphCaret, GlyphClimb, GlyphTable, GlyphTerminal } from "./Glyphs";
+import { ClimbHero, GlyphClimb, GlyphTerminal } from "./Glyphs";
 import { planPending } from "./Plan";
 
 // Home: every model the project is building, each as its climb on its own sealed tasks, what is waiting on the
 // person, one line saying what is running (the live view is on Jobs), and the chat bar. Starting a new model is a chat.
 
-const TEMPLATES = [
-  { key: "coding", title: "Coding, from my history", line: "Reads your coding sessions and seals tasks from them.", Glyph: GlyphTerminal,
-    text: "Build my own coding model from my coding history: seal tasks from it, score the base model, post-train it, and score it again on the same tasks." },
-  { key: "dataset", title: "From a dataset", line: "Bring examples and a way to check answers.", Glyph: GlyphTable, text: "Make a new model from this dataset: " },
-  { key: "describe", title: "Describe it", line: "Say what it should get better at. The agent works out the rest.", Glyph: GlyphCaret, text: "Make a new model that " },
-];
+/** The one start: a coding model from the person's own history. Anything else is said in the chat. */
+const START = { title: "My coding model", line: "Trained on your coding sessions, scored before and after on tasks from your own commits.",
+  text: "Make my own coding model from my coding history." };
 
 const start = (kind: string, name: string, n: number) => kind === "coding"
   ? `Start my coding model: score the base model on the ${n} sealed coding tasks, then plan a first post-training run on my coding history.`
@@ -43,7 +40,7 @@ export default function ModelsHome() {
             <h1>Your models</h1>
             <p>{!res.data ? "Loading…" : models.length
               ? `${models.length} model${models.length === 1 ? "" : "s"}. ${climbed} ${climbed === 1 ? "has" : "have"} climbed past ${climbed === 1 ? "its" : "their"} base model. Each line is the score on that model's own sealed tasks.`
-              : "No models yet. Pick a start below, or just tell the agent what it should get better at."}</p>
+              : "No models yet. Start your coding model below, or tell the agent what you want."}</p>
           </div>
           {res.data && <ClimbHero />}
         </header>
@@ -112,23 +109,18 @@ export default function ModelsHome() {
 
         {!models.length && res.data && (
           <section className="rv-starts" aria-label="Start a model">
-            {TEMPLATES.map(({ key, title, line, Glyph, text }) => {
-              const sealed = key === "coding" ? codingReady : undefined;
-              return (
-                <button key={key} className="rv-start"
-                  onClick={() => sealed ? (setAbout(sealed.id), fillComposer(start(sealed.kind, sealed.name, sealed.tasks))) : fillComposer(text)}>
-                  <span className="rv-start-ico"><Glyph size={26} /></span>
-                  <span className="rv-start-title">{title}</span>
-                  <span className="rv-muted rv-small">{line}</span>
-                  <span className="rv-start-go">Start <span aria-hidden="true">→</span></span>
-                </button>
-              );
-            })}
+            <button className="rv-start"
+              onClick={() => codingReady ? (setAbout(codingReady.id), fillComposer(start(codingReady.kind, codingReady.name, codingReady.tasks))) : fillComposer(START.text)}>
+              <span className="rv-start-ico"><GlyphTerminal size={26} /></span>
+              <span className="rv-start-title">{START.title}</span>
+              <span className="rv-muted rv-small">{START.line}</span>
+              <span className="rv-start-go">Start <span aria-hidden="true">→</span></span>
+            </button>
           </section>
         )}
 
       </div>
-      <Dock models={all} about={about} kinds />
+      <Dock models={all} about={about} />
     </div>
   );
 }

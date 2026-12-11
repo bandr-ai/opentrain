@@ -134,7 +134,8 @@
 /* the chat bar */
 .rv-dock { position: sticky; bottom: 0; margin-top: auto; padding: 12px 32px 18px; background: var(--bg); border-top: 1px solid var(--line); z-index: 2; }
 .rv-dock-in { max-width: 820px; margin: 0 auto; display: flex; flex-direction: column; gap: 10px; }
-.rv-dock-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.rv-dock-row { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 8px; }
+.rv-dock-row .rv-about { margin-left: 0; }
 .rv-dock .composer { border-radius: 16px; border-color: var(--line-strong); background: var(--raised); }
 .rv-dock .composer textarea { border-radius: 16px; }
 .rv-dock .prompt-mark { display: none; }
