@@ -474,9 +474,14 @@ class Policy:
             keep = (labels != -100).nonzero()[:, 0]
             if not len(keep):
                 continue
+            # an example's ``advantage`` (agent RL: the attempt's reward less its task's mean) weights its
+            # tokens: above the mean pushes its turns up, below pushes them down; plain SFT is 1
+            weight = float(ex.get("advantage", 1.0))
+            if weight == 0.0:
+                continue
             ids = torch.tensor([ex["input_ids"]], device=self.device)
             logits = self.model(input_ids=ids).logits[0, :-1][keep].float()
-            loss = torch.nn.functional.cross_entropy(logits, labels[keep], reduction="sum") / tokens
+            loss = weight * torch.nn.functional.cross_entropy(logits, labels[keep], reduction="sum") / tokens
             loss.backward()
             total += float(loss.detach())
         torch.nn.utils.clip_grad_norm_(self.params, 1.0)
@@ -573,9 +578,15 @@ def run(spec: dict[str, Any], rows: list[dict[str, Any]], out_dir: str, emit: Ca
     # before vLLM and the model take the GPU, and a run with none left stops here
     s = settings(spec)
     tok = load_tokenizer(spec["base_model"])
-    items = [{"trace": ex} for ex in windowed(tok, [r for r in rows if multi_turn(r)],
-                                              int(spec.get("max_tokens") or 8192), log)] \
-        if any(multi_turn(r) for r in rows) else []
+    items = []
+    if any(multi_turn(r) for r in rows):
+        traced = [r for r in rows if multi_turn(r)]
+        if any("advantage" in r for r in traced):  # agent RL: each window keeps its attempt's advantage
+            for r in traced:
+                for ex in windowed(tok, [r], int(spec.get("max_tokens") or 8192), log):
+                    items.append({"trace": {**ex, "advantage": float(r.get("advantage", 1.0))}})
+        else:
+            items = [{"trace": ex} for ex in windowed(tok, traced, int(spec.get("max_tokens") or 8192), log)]
     for r in rows:
         if multi_turn(r):
             continue
@@ -613,6 +624,10 @@ def run(spec: dict[str, Any], rows: list[dict[str, Any]], out_dir: str, emit: Ca
         start = pol.restore(found[1])
         pol.saves["cadence"].mark(start)
         log(f"resumed from the save at step {start}")
+    elif (spec.get("extra") or {}).get("init_dir"):  # agent RL: this step starts from the last step's adapter
+        pol.restore(spec["extra"]["init_dir"])
+        pol.done = 0
+        log(f"started from the adapter at {spec['extra']['init_dir']}")
     s = pol.s
     if start and method in ("rl", "opd"):  # the steps already taken are not taken again
         s["steps"] = max(0, int(s["steps"]) - start)

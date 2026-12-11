@@ -153,3 +153,29 @@ def test_a_run_stops_and_saves_before_its_time_limit(tmp_path, monkeypatch):
     assert summary["stopped_at_cap"] and summary["step"] == 1
     assert (tmp_path / "adapter_config.json").exists()  # the adapter is there, not lost
     assert checkpoints.latest(str(tmp_path / "checkpoints"))[0] == 1
+
+
+def test_agent_rl_weights_each_transcript_by_its_advantage_and_starts_from_the_last_adapter(tmp_path):
+    """One agent-RL step on Modal: transcripts carry their advantage (pass above the task's mean pushes up,
+    fail pushes down, zero is skipped), and the step starts from the previous step's adapter."""
+    from peft import get_peft_model_state_dict  # noqa: F401
+    from safetensors.torch import load_file
+
+    first, second = tmp_path / "a", tmp_path / "b"
+    rows = [{**sft_row(_trace(n)), "advantage": adv} for n, adv in (("a", 0.5), ("b", -0.5), ("c", 0.0))]
+    assert rows[1]["advantage"] == -0.5  # sft_row keeps it
+    spec = {**_spec("sft"), "max_tokens": 8192, "batch_size": 3}
+    gpu_train.run(spec, rows, str(first), lambda e: None)
+    logs: list[str] = []
+    gpu_train.run({**spec, "extra": {**spec["extra"], "init_dir": str(first)}}, rows, str(second),
+                  lambda e: logs.append(e.get("note", "")))
+    assert any("started from the adapter" in line for line in logs)
+    a, b = load_file(str(first / "adapter_model.safetensors")), load_file(str(second / "adapter_model.safetensors"))
+    assert any(not torch.equal(a[k], b[k]) for k in a)  # it moved on from the first adapter
+
+    # a batch whose advantages are all zero trains nothing: the adapter is the one it started from
+    zero = tmp_path / "z"
+    gpu_train.run({**spec, "extra": {**spec["extra"], "init_dir": str(first)}},
+                  [{**r, "advantage": 0.0} for r in rows], str(zero), lambda e: None)
+    z = load_file(str(zero / "adapter_model.safetensors"))
+    assert all(torch.equal(a[k], z[k]) for k in a)

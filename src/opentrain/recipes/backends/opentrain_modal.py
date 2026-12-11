@@ -341,6 +341,9 @@ if MODE == "train":
                 extra = dict(spec.get("extra") or {})
                 if extra.get("resume_from"):  # go on from that job's newest save on the volume
                     extra["resume_dir"] = _saves_of(extra["resume_from"])
+                if extra.get("init_from"):  # start from that job's finished adapter (agent RL's last step)
+                    vol.reload()
+                    extra["init_dir"] = f"{ADAPTERS}/{extra['init_from']}"
                 summary = gpu_train.run({**spec, "extra": extra}, rows, out, events.put,
                                         gpu_train.grader_fn(extra.get("grader")), should_stop=keep.stop_requested,
                                         time_cap_s=LOOP_TIMEOUT_S - (time.time() - t0),
