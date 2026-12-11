@@ -283,16 +283,47 @@ def _decontaminate_rows(rows: list[Row], heldout: list[tuple[str, str]]) -> list
 
 def decontaminate(rows: list[Row], arg: str | None, ctx: dict[str, Any]) -> tuple[list[Row], str]:
     """No example whose request repeats a sealed task's instruction (6-word overlap), whatever its source. For
-    a dataset's rows: none that overlaps a held-out row (the 13-gram check), reported as a count only."""
-    from opentrain.recipes.research import leaks
+    a dataset's rows: none that overlaps a held-out row (the 13-gram check), reported as a count only. The
+    words every generated task shares are left out of the match (``_own_part``)."""
+    from opentrain.recipes.research import _shingles
 
     if "heldout" in ctx:
         return _decontaminate_rows(rows, ctx["heldout"]), "overlaps a held-out row (13-gram check)"
     sealed = ctx.get("sealed_texts") or []
     if not sealed:
         return rows, "repeats a sealed task"
-    return [(s, ex) for s, ex in rows if not leaks([_user({"messages": [m]})[:4000] for m in ex.get("messages", [])
-                                         if m.get("role") == "user"], sealed)], "repeats a sealed task"
+    sealed = [_own_part(t) for t in sealed]
+    common = _common_grams(sealed)
+    grams = [g for g in (_shingles(t) - common for t in sealed) if g]
+
+    def repeats(ex: dict) -> bool:
+        q = set().union(*(_shingles(_own_part(_user({"messages": [m]})[:4000])) for m in ex.get("messages", [])
+                          if m.get("role") == "user"))
+        return any(q & g for g in grams)
+
+    return [(s, ex) for s, ex in rows if not repeats(ex)], "repeats a sealed task"
+
+
+def _own_part(text: str) -> str:
+    """A task's request without the words every generated task shares (its fixed opening line and the
+    "The failure:" label): a training task repeats them by construction, so they say nothing about a leak. What is
+    left to match is the task's own part: the failing tests, the error, a replayed commit's request."""
+    from opentrain.data.synth import INSTRUCTION_HEAD
+
+    return (text or "").replace(INSTRUCTION_HEAD, " ").replace("The failure:", " ")
+
+
+def _common_grams(sealed: list[str]) -> set[str]:
+    """Word runs in half or more of three or more sealed texts: another template's boilerplate, not one task."""
+    from opentrain.recipes.research import _shingles
+
+    if len(sealed) < 3:
+        return set()
+    counts: dict[str, int] = {}
+    for t in sealed:
+        for g in _shingles(t):
+            counts[g] = counts.get(g, 0) + 1
+    return {g for g, c in counts.items() if c * 2 >= len(sealed)}
 
 
 def drop_tool_loops(rows: list[Row], arg: str | None, ctx: dict[str, Any]) -> tuple[list[Row], str]:
