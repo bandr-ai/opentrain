@@ -346,7 +346,7 @@ class Evaluator:
         if used >= self.cap:
             raise EvalCapReached(f"run {run.run_id} has used its {self.cap} eval requests (eval cap in the Trainfile)")
         if not self.heldout.ids():
-            raise ValueError("there are no held-out tasks; run the split first")
+            raise ValueError("there are no sealed tasks to score on yet: mine tasks first (`tasks mine` or `tasks from_history`; the newest are sealed)")
         probe = None
         if behavior_baseline is not None:
             from opentrain.recipes.data.behavior import compare

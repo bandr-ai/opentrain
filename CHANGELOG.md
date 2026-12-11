@@ -12,6 +12,13 @@ says so here.
   Modal server moves onto the chat's serving GPU at once; Before and After are scored on it (the evaluator gets
   it with the chat's model). Outside a chat, a server keeps the GPU it is on unless the Trainfile names one.
 
+### Plain messages
+- About 100 messages the agent or the person reads were rewritten to say what happened and what to do next:
+  refusals, reminders, job notes, tool and argument descriptions, skills, slash commands, CLI and API errors
+  and app copy. Gone: incident history, internal names the reader cannot call (`/connect`, `job_start`,
+  `data_build`), shouted rules and a scolding prompt heading. Wording only; no behaviour changes.
+- A test scans the prompt, skills, slash commands, tool and verb descriptions, message constants and raised
+  messages for incident dates, bench and PR references, doubled words, scolding and shouting.
 ### A dataset's training set is cooked by a declared data recipe
 - `run dataset` builds its training set through a data recipe, the same `DataRecipe` coding data uses, now
   with a `dataset` kind. Default (`clean`): exact duplicates, near duplicates (`near_dedup:0.9`, word

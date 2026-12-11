@@ -80,7 +80,7 @@ def complete(target: str, messages: list[dict[str, str]], *, state: Path | None 
             inner = VERSION.match(v.checkpoint)
             if v.checkpoint == "base" or (inner and inner.group(1) == v.version):
                 raise CompletionError(f"{v.version} wraps {v.checkpoint!r}, which does not answer chat requests; "
-                                      "score it with eval_request")
+                                      "score it with `eval version`")
             return complete(v.checkpoint, messages, state=state, max_tokens=max_tokens, timeout=timeout,
                             thinking=thinking, ready_timeout=ready_timeout, probe=probe)
         return _version(state, m.group(1), messages, max_tokens, timeout, t0, thinking, probe)
@@ -116,7 +116,7 @@ def _hosted_endpoint(target: str, state: Path | None) -> tuple[Any, str, tuple[s
         if state is None:
             return None
         from opentrain.evals.registry import Registry, RegistryError
-        from opentrain.serve.serving import ServingError, endpoint_for
+        from opentrain.serve.serving import ServingError, endpoint_for, project_gpu
 
         try:
             v = Registry(state).get(m.group(1))
@@ -131,14 +131,17 @@ def _hosted_endpoint(target: str, state: Path | None) -> tuple[Any, str, tuple[s
         if host is None or v.checkpoint.startswith("fireworks-sampler://"):
             return None
         try:
-            return endpoint_for(v), v.version, (host, v.base_model)
+            # the GPU the rows will ask for (``_version``), so the wait never deploys a server they then move
+            return endpoint_for(v, project_gpu(state, v.base_model)), v.version, (host, v.base_model)
         except ServingError as exc:
             raise CompletionError(str(exc)) from None
     host, _, base = (target or "").partition("/")
     if host not in HOSTS or not base:
         return None
     try:
-        return _host(host).endpoint(base), target, (host, base)
+        from opentrain.serve.serving import project_gpu
+
+        return _host(host).endpoint(base, gpu=project_gpu(state, base)), target, (host, base)
     except RuntimeError as exc:
         raise CompletionError(str(exc)) from None
 
@@ -310,7 +313,7 @@ def _openai(ep, label: str, messages, max_tokens, timeout, t0, host: tuple[str, 
     if ep.api_key_env:
         key = os.environ.get(ep.api_key_env)
         if not key:
-            raise CompletionError(f"{label} is served by an endpoint that needs {ep.api_key_env}; /connect it")
+            raise CompletionError(f"{label} is served by an endpoint that needs {ep.api_key_env}; connect it in Settings or set {ep.api_key_env}")
         headers["Authorization"] = f"Bearer {key}"
     body = {"model": ep.model, "messages": messages, "max_tokens": max_tokens, "temperature": 0}
     mod = _host(host[0]) if host else None

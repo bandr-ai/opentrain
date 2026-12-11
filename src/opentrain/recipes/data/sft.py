@@ -145,7 +145,7 @@ def build_sft(chosen: dict[str, Attempt] | list[Attempt], state: Path, out: Path
 
     diagnostics = data_report([ex for _, ex in labelled])
     if labelled and diagnostics["invented_endings"] / len(labelled) > .05:
-        raise ValueError("more than 5% of training examples have invented endings; re-import traces")
+        raise ValueError("more than 5% of training examples have no final reply of their own (OpenTrain wrote one in); import the traces again (`traces import`) and rebuild")
     rows = [json.dumps(ex, sort_keys=True) for _, ex in labelled]
     out.parent.mkdir(parents=True, exist_ok=True)
     body = "".join(r + "\n" for r in rows)

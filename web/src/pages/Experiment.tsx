@@ -24,9 +24,9 @@ export function measured(job: Job) {
 
 export function Outcome({ job }: { job: Job }) {
   const m = measured(job);
-  if (!m) return <span className="muted">{job.kind === "train" ? "Model improvement requires evaluation" : "No measured result yet"}</span>;
+  if (!m) return <span className="muted">{job.kind === "train" ? "Score the trained model to see whether it improved" : "No measured result yet"}</span>;
   return <span className="experiment-outcome">
-    <b>{m.graded ? `${m.passed}/${m.graded} graded attempts passed` : "Model quality not measured"}</b>
+    <b>{m.graded ? `${m.passed}/${m.graded} graded attempts passed` : "No attempt graded yet"}</b>
     {m.ungraded > 0 && <span> · {m.ungraded} ungraded</span>}
     {m.missing > 0 && <span> · {m.missing} unreported</span>}
     {m.cancelled > 0 && <span> · {m.cancelled} cancelled</span>}
@@ -57,7 +57,7 @@ export function ExperimentCard({ job, compact = false }: { job: Job; compact?: b
   const queued = rows.filter((r) => r.stage === "queued").length;
   const age = exp ? Math.max(0, now - exp.last_activity) : null;
   const stale = running && (!connected || (exp && now - exp.heartbeat > 20));
-  const title = job.state === "succeeded" ? "Execution completed" : job.state === "failed" ? "Execution failed" : job.state === "cancelled" ? "Cancelled" : job.detail === "cancelling" ? "Stopping…" : "Running";
+  const title = job.state === "succeeded" ? "Finished" : job.state === "failed" ? "Failed" : job.state === "cancelled" ? "Cancelled" : job.detail === "cancelling" ? "Stopping…" : "Running";
   const result = measured(job);
   if (compact) return <div className="job-reference">
     <Icon name="activity" /><div><a href={`#/jobs/${job.id}`}>{job.title}</a>
@@ -91,27 +91,27 @@ export function ExperimentCard({ job, compact = false }: { job: Job; compact?: b
             {running && !["queued", "finished", "cancelled", "unreported"].includes(r.stage) && <span className="attempt-age">{dur(Math.max(0, now - r.since))}</span>}
             <span className="disclosure-caret">▸</span>
           </summary>
-          <div className="attempt-evidence"><p>{r.reason ? `Verdict source: ${r.reason.replace(/_/g, " ")}.` : "No final verdict yet."}</p>
+          <div className="attempt-evidence"><p>{r.reason ? `Decided by: ${r.reason.replace(/_/g, " ")}.` : "No final verdict yet."}</p>
           {!exp.sealed && <button className="btn sm ghost" onClick={() => setTask(r.task)}>Inspect task & attempts ↗</button>}
           <span className="small muted">Observed {new Date(r.since * 1000).toLocaleTimeString()}</span></div>
         </details>)}
         {rows.length > limit && <button className="btn sm ghost" onClick={() => setLimit(limit + 50)}>Show {Math.min(50, rows.length - limit)} more attempts</button>}
       </div>
       {running && <p className={`experiment-freshness ${stale ? "warn" : "muted"}`}>
-        {stale ? "Updates disconnected" : age != null && age >= 60 ? "No recent progress" : "Updates connected"}
+        {stale ? "Live updates lost" : age != null && age >= 60 ? "No recent progress" : "Live updates on"}
         {age != null && <> · last progress {dur(age)} ago</>}
       </p>}
     </> : <div className="activity-unknown"><span className="unknown-mark" aria-hidden="true">{job.state === "failed" ? "!" : "?"}</span>
-      <div><h3>{job.state === "failed" ? "No result recorded" : "Progress unavailable"}</h3><p>{job.state === "failed" ? "Execution failed before a measured result was saved." : "This run has no connected attempt data."}</p></div></div>}
+      <div><h3>{job.state === "failed" ? "No result recorded" : "Progress unavailable"}</h3><p>{job.state === "failed" ? "The job failed before it recorded a result; its log below says why." : "This job does not report progress attempt by attempt."}</p></div></div>}
     <footer className="experiment-foot"><span>{job.time?.started ? `${dur((job.time.ended ?? now) - job.time.started)} elapsed` : ""}</span><span className="grow" />
       {!running && job.session_id && <button className="btn sm ghost" onClick={() => api.post(`/api/session/${job.session_id}/prompt`, {
-        text: `Retry experiment ${job.id} (${job.title}) as a new execution, preserving the previous results. Check its recorded failure and the approved plan and budget before starting.`,
+        text: `Run job ${job.id} (${job.title}) again as a new job, keeping the earlier results. Read why it failed and check the approved plan and budget first.`,
       }).then(() => toast("Retry requested in the conversation")).catch(toastError)}>Request retry</button>}
       {running && <button className="btn sm ghost" disabled={job.detail === "cancelling"} onClick={() => api.post(`/api/job/${job.id}/cancel`).catch(toastError)}>Stop</button>}
     </footer>
     <details className="experiment-diagnostics" onToggle={(e) => setShowLogs(e.currentTarget.open)}><summary>Run details & log</summary>
       <p>{experimentCost(job)}</p>{job.error && <p className="err">{job.error}</p>}
-      <pre className="logs">{logs.lines.length ? logs.lines.join("\n") : "No diagnostic output received."}</pre>
+      <pre className="logs">{logs.lines.length ? logs.lines.join("\n") : "This job wrote no log lines."}</pre>
     </details>
     {task && <TaskModal id={task} onClose={() => setTask(null)} />}
   </section>;

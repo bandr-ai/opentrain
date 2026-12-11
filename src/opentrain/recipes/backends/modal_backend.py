@@ -296,7 +296,7 @@ def configured() -> tuple[bool, str]:
             (m.group(1) for m in re.finditer(r"^\[(.+?)\]\s*$((?:\n(?!\[).*)*)", text, re.M)
              if re.search(r"^active\s*=\s*true", m.group(2), re.M)), None)
         return True, f"~/.modal.toml{f' (profile {prof})' if prof else ''}"
-    return False, "not signed in: run `modal setup`, or /connect modal with token_id:token_secret"
+    return False, "not signed in: run `modal setup`, or connect Modal in Settings with token_id:token_secret"
 
 
 def load_app(**env: str):

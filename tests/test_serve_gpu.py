@@ -123,3 +123,26 @@ def test_a_chat_picks_its_gpus_and_the_server_moves(tmp_path, modal_state):
     assert trainfile.for_chat(project, sid).serve_gpu is None  # by model size, over the default
     with pytest.raises(ToolError, match="serve gpu"):
         trainer_set(ctx, serve_gpu="A100")
+
+def test_an_evals_readiness_wait_starts_the_server_on_the_gpu_its_rows_ask_for(tmp_path, modal_state):
+    """``prepare`` waits once before an eval's rows; it must deploy on the Trainfile's ``serve gpu``, as the rows
+    do, or the first row moves the server it just started (a redeploy and a second cold start)."""
+    from opentrain.kernel import complete
+
+    _, deployed, _ = modal_state
+    (tmp_path / "Trainfile").write_text(f"trainer  modal\nbase model  {SMALL}\nserve gpu  L4\n")
+    state = tmp_path / ".opentrain"
+    state.mkdir()
+    complete._hosted_endpoint(f"modal/{SMALL}", state)
+    assert deployed == [({}, ["L4"])]
+
+
+def test_a_whole_model_from_the_hub_serves_on_the_projects_gpu(modal_state):
+    """A version registered as ``hf://<id>`` on Modal is served as a base model, on the GPU its eval asks for."""
+    from opentrain.evals.registry import Version
+    from opentrain.serve.serving import endpoint_for
+
+    _, deployed, _ = modal_state
+    v = Version("v1", None, "acme/coder-4b", "modal", "hf://acme/coder-4b", {}, {}, "", "")
+    endpoint_for(v, ["L4"])
+    assert deployed == [({}, ["L4"])]

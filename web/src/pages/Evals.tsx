@@ -141,7 +141,7 @@ export function RunEvalModal({ dataset, onClose, model: initialModel }: { datase
         <label className="field"><span>At most</span><input className="input" type="number" value={limit} onChange={(e) => setLimit(e.target.value)} placeholder={`all ${n}`} /></label>
       </div>
       <p className="small muted" style={{ margin: 0 }}>
-        {paid ? "This model is billed per token; the cost counts against your Trainfile budget and the eval stops if it would go over." :
+        {paid ? "This model is billed per token; the cost counts against this project's budget and the eval stops if it would go over." :
           chosen.startsWith("claude-code/") ? "Runs on your Claude Code login: no API spend." : ""}
         {split === "heldout" && " Answers on held-out rows stay sealed: you see per-row scores, not the rows."}
       </p>
