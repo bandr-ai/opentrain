@@ -646,8 +646,15 @@ class RunService:
         if not tasks:
             self.run.add("behavior_probe", model=version, pool="training", skipped="no training tasks")
             return None
+        from opentrain.recipes.scaffolds import DEFAULT, get
+
+        # both run in the agent the sealed eval serves them in (pi) and training data is written for: a model
+        # trained on pi's tools, measured with other tools, calls ones that are not there and never edits
+        sc = get(DEFAULT)
+        if hasattr(runner, "scaffold"):
+            runner.scaffold = sc
         base_name = f"base:{self.tf.base_model}"
-        path = self.state / "canary" / f"{file_stem(base_name)}.json"
+        path = self.state / "canary" / f"{file_stem(base_name)}-{sc.name}.json"
         digests = {t.task_id: t.digest() for t in tasks}
         try:
             saved = [Score(**s) for s in json.loads(path.read_text())]
@@ -661,6 +668,8 @@ class RunService:
                  + (f" (the base's {len(base)} are saved from before)" if base and not todo else ""))
         if todo:
             base_runner = self._base_runner()
+            if hasattr(base_runner, "scaffold"):
+                base_runner.scaffold = sc
             with self._serving(base_runner, f"serving {base_name} for the canary"):
                 base += behave(todo, base_runner, log=log_line, who="base")
             write_json(path, [asdict(s) for s in base])

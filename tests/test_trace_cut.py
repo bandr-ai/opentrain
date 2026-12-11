@@ -390,3 +390,29 @@ def test_the_quick_check_logs_each_attempt_as_it_ends(tmp_path, monkeypatch):
     sample.behave([task], runner, log=lines.append, who="v2")
     assert lines[0].startswith("quick check · v2 · repo-gen-1: started")
     assert "edited files · 1 tool calls · ended finished · 12s" in lines[1]
+
+
+def test_the_direct_runner_speaks_pi_when_asked(tmp_path):
+    """A model trained on pi's tools is measured with pi's tools: its prompt, read/bash/edit/write and results."""
+    from opentrain.evals.runtime.direct import DirectRunner
+    from opentrain.kernel.plugs import Endpoint
+
+    (tmp_path / "a.py").write_text("x = 1\n")
+    calls = iter([
+        {"choices": [{"message": {"content": "", "tool_calls": [{"id": "c1", "function": {
+            "name": "edit", "arguments": '{"path":"a.py","edits":[{"oldText":"x = 1","newText":"x = 2"}]}'}}]}}]},
+        {"choices": [{"message": {"content": "", "tool_calls": [{"id": "c2", "function": {
+            "name": "bash", "arguments": '{"command":"cat a.py"}'}}]}}]},
+        {"choices": [{"message": {"content": "Done."}}]},
+    ])
+    r = DirectRunner(Endpoint(base_url="http://x", model="m"), scaffold="pi")
+    sent = []
+    r.complete = lambda messages, left: sent.append(messages[:2]) or next(calls)
+    import subprocess
+    subprocess.run(["git", "init", "-q"], cwd=tmp_path)
+    att = r.attempt("fix it", tmp_path, task_id="t", timeout=60)
+    assert "running inside pi" in sent[0][0]["content"]
+    assert (tmp_path / "a.py").read_text() == "x = 2\n"
+    results = [m["content"] for m in att.messages if m["role"] == "tool"]
+    assert results[0] == "Successfully replaced 1 block(s) in a.py." and results[1] == "x = 2\n"
+    assert att.end_reason == "stopped"
