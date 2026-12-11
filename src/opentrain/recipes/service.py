@@ -31,6 +31,9 @@ class ToolError(Exception):
 
 
 
+MODAL_MAX_TOKENS = 32768
+
+
 def training_token_cap(base_model: str, trainer: str, requested: int | None = None) -> int:
     """Use Inkling's actual training context by default; keep other backends' established default."""
     import re
@@ -41,6 +44,9 @@ def training_token_cap(base_model: str, trainer: str, requested: int | None = No
     model = get(base_model.split(":")[0])
     limit = int(peft.group(1)) if peft else (model.context if model else None)
     default = limit if trainer == "tinker" and base_model.startswith("thinkingmachines/") and limit else TrainSpec.max_tokens
+    if trainer == "modal" and requested is None:
+        # own GPU trainer: 32k fits a 4B LoRA step on one GPU, and most whole episodes fit without a cold window
+        default = min(MODAL_MAX_TOKENS, limit) if limit else MODAL_MAX_TOKENS
     value = default if requested is None else requested
     if not isinstance(value, int) or isinstance(value, bool) or value < 2:
         raise ValueError("max_tokens must be an integer of at least 2")

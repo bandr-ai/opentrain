@@ -88,7 +88,8 @@ def test_inkling_trains_at_its_context_by_default():
     assert training_token_cap(inkling, 'tinker', 32768) == 32768
     with pytest.raises(ValueError, match='context limit'):
         training_token_cap(inkling, 'tinker', 70000)
-    assert training_token_cap('Qwen/Qwen3-8B', 'modal') == 16384
+    assert training_token_cap('Qwen/Qwen3-8B', 'modal') == 32768  # whole episodes, no cold windows
+    assert training_token_cap('Qwen/Qwen3-8B', 'runpod') == 16384
 
 
 def test_session_validation_split_never_leaks_parts():

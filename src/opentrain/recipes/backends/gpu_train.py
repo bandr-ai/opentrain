@@ -108,8 +108,16 @@ def trace_tokens(tok, row: dict[str, Any], max_tokens: int,
     kw = {"tools": row["tools"]} if row.get("tools") else {}
     count = _counter(tok, kw)
     whole = {**row, "messages": msgs}
+    size = count(whole)
+    if size > max_tokens and (row.get("meta") or {}).get("kind") == "episode":
+        # An episode is one task's work: a later window would start cold, with every file read and search
+        # before it gone, and teach naming files never seen. Too long for one window: left out whole.
+        if skipped is None:
+            raise ValueError(f"an episode of {size} tokens does not fit max_tokens={max_tokens}")
+        skipped.append({"trace": (row.get("meta") or {}).get("trace", ""), "tokens": size, "episode": True})
+        return []
     out = []
-    for w in [whole] if count(whole) <= max_tokens else split_windows(whole, max_tokens, count, skipped):
+    for w in [whole] if size <= max_tokens else split_windows(whole, max_tokens, count, skipped):
         out += _window_tokens(tok, w["messages"], kw, max_tokens)
     return out
 
@@ -293,11 +301,20 @@ def chatml_spans(full: str, msgs: list[dict[str, Any]],
 
 
 def too_long_note(skipped: list[dict[str, Any]], max_tokens: int) -> str:
-    """What was left out because a single turn did not fit any window: said out loud, never truncated."""
-    biggest = max(t["tokens"] for t in skipped)
-    return (f"left out {len(skipped)} turn(s) too long for any {max_tokens}-token window, each with its results "
-            f"(largest {biggest} tokens, in {len({t['trace'] for t in skipped})} session(s)); nothing was truncated. "
-            "Raise max_tokens to train them.")
+    """What was left out because it did not fit: a turn too long for any window, or a whole episode (which is
+    never split into cold windows). Said out loud, never truncated."""
+    notes = []
+    episodes = [t for t in skipped if t.get("episode")]
+    turns = [t for t in skipped if not t.get("episode")]
+    if turns:
+        notes.append(f"left out {len(turns)} turn(s) too long for any {max_tokens}-token window, each with its "
+                     f"results (largest {max(t['tokens'] for t in turns)} tokens, in "
+                     f"{len({t['trace'] for t in turns})} session(s))")
+    if episodes:
+        notes.append(f"left out {len(episodes)} episode(s) longer than {max_tokens} tokens (largest "
+                     f"{max(t['tokens'] for t in episodes)}): an episode is never split, a later window would start "
+                     "without the files it read")
+    return "; ".join(notes) + "; nothing was truncated. Raise max_tokens to train them."
 
 
 def windowed(tok, rows: list[dict[str, Any]], max_tokens: int, log: Callable[[str], None]) -> list[dict[str, Any]]:

@@ -368,3 +368,53 @@ def test_scratch_paths_become_tmp_and_stay_trainable():
     far = {"role": "assistant", "tool_calls": [{"function": {"name": "bash",
                                                              "arguments": {"command": "ls /Users/me/other"}}}]}
     assert reaches_outside(far)
+
+
+def test_failed_shell_edit_is_not_a_code_change():
+    from opentrain.recipes.data.traces_sft import work_outcome
+
+    bad = sh("sed -i 's/a/b/' src/x.py", "sed: can't read src/x.py", code=2)
+    assert work_outcome([(bad, "edit")])["changed_code"] is False
+    good = sh("sed -i 's/a/b/' src/x.py")
+    assert work_outcome([(good, "edit")])["changed_code"] is True
+
+
+def test_commit_before_a_later_edit_does_not_verify():
+    from opentrain.recipes.data.traces_sft import work_outcome
+
+    edit, commit = sh("sed -i 's/a/b/' src/x.py"), sh("git commit -am fix")
+    assert work_outcome([(edit, "edit"), (commit, "bash")])["committed"] is True
+    later = sh("sed -i 's/b/c/' src/x.py")
+    out = work_outcome([(edit, "edit"), (commit, "bash"), (later, "edit")])
+    assert out["committed"] is False and out["checks"] is None
+
+
+def test_an_episode_too_long_is_left_out_not_split_cold():
+    from opentrain.recipes.backends.gpu_train import too_long_note, trace_tokens
+
+    class Tok:  # one token per character, ChatML-like render
+        def apply_chat_template(self, messages, tokenize=True, add_generation_prompt=False, **kw):
+            text = "".join(f"<|im_start|>{m['role']}\n{m.get('content') or ''}<|im_end|>\n" for m in messages)
+            return [ord(c) % 250 for c in text] if tokenize else text
+
+        def __call__(self, text, add_special_tokens=False, **kw):
+            return {"input_ids": [ord(c) % 250 for c in text]}
+
+        def encode(self, text, add_special_tokens=False):
+            return [ord(c) % 250 for c in text]
+
+    msgs = [{"role": "system", "content": "s"}, {"role": "user", "content": "fix it"},
+            {"role": "assistant", "content": "a" * 300}, {"role": "user", "content": "more"},
+            {"role": "assistant", "content": "b" * 300}]
+    skipped: list = []
+    row = {"messages": msgs, "meta": {"kind": "episode", "trace": "t1"}}
+    assert trace_tokens(Tok(), row, 400, skipped) == []
+    assert skipped and skipped[0]["episode"]
+    assert "never split" in too_long_note(skipped, 400)
+
+
+def test_modal_trains_whole_episodes_at_32k_by_default():
+    from opentrain.recipes.service import training_token_cap
+
+    assert training_token_cap("Qwen/Qwen3.5-4B", "modal") == 32768
+    assert training_token_cap("Qwen/Qwen3.5-4B", "modal", 16384) == 16384

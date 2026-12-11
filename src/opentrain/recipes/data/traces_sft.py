@@ -1098,7 +1098,8 @@ def is_followup(prompt: str) -> bool:
 
 def work_outcome(carried: list[tuple[ToolUse, str]]) -> dict[str, Any]:
     """How one request's own work ended, from its calls as trained: whether it changed code (shell writes
-    and patches included, read-only scripts not), whether it committed, and the checks after its last edit."""
+    and patches included when they succeeded, read-only scripts not), whether it committed after its last
+    edit, and the checks after its last edit."""
     from opentrain.data.traces import EDIT_KINDS
     from opentrain.data.traces.signals import _TEST
 
@@ -1108,8 +1109,9 @@ def work_outcome(carried: list[tuple[ToolUse, str]]) -> dict[str, Any]:
         cmd = t.args.get("command")
         cmd = " ".join(map(str, cmd)) if isinstance(cmd, list) else (cmd or "")
         ok = not (t.is_error or t.exit_code not in (None, 0))
-        if (t.kind in EDIT_KINDS and not t.is_error) or how in CHANGES:
-            changed, checks = True, None
+        if (t.kind in EDIT_KINDS and not t.is_error) or (how in CHANGES and ok):
+            # a later change undoes what an earlier commit or check vouched for
+            changed, committed, checks = True, False, None
             continue
         if t.kind == "shell" and isinstance(cmd, str):
             if "git commit" in cmd and ok:

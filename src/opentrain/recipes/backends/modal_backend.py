@@ -419,10 +419,14 @@ def sft_row(row: dict[str, Any]) -> dict[str, Any]:
 
 def _split_of(row: dict[str, Any]) -> dict[str, Any]:
     """A held-out row keeps its mark (``meta.split``) on the way to the trainer, which measures its loss and never
-    trains on it (``gpu_train.split_heldout``); the rest of ``meta`` stays here."""
+    trains on it (``gpu_train.split_heldout``), and an episode keeps ``meta.kind`` (the windowing never splits one
+    into cold windows); the rest of ``meta`` stays here."""
     from opentrain.recipes.backends.gpu_train import HELDOUT, is_heldout
 
-    return {"meta": {"split": HELDOUT}} if is_heldout(row) else {}
+    meta = {"split": HELDOUT} if is_heldout(row) else {}
+    if (row.get("meta") or {}).get("kind") == "episode":
+        meta["kind"] = "episode"
+    return {"meta": meta} if meta else {}
 
 
 def prompt_completion(row: dict[str, Any]) -> dict[str, Any]:
