@@ -747,3 +747,160 @@ def session_examples(trace: Trace, scaffold: str | None = None) -> list[Example]
                       "outcome": ends[i] if i < len(ends) else {}})
     flush()
     return rows
+
+
+# ---------------------------------------------------------------- one request as one training example
+#
+# The model is evaluated on one instruction, worked alone to an edit and a passing check, then finished. A
+# whole chat session (questions, status checks, explanations to the person, "now?") does not look like that,
+# and trained on it the model learned to stop early and talk (the Dec 10 rehearsal: base edited files in 86%
+# of sealed attempts, the session-trained model in 22%). So the person's traces train one request at a time,
+# only requests that changed code and were seen to work, each cut to end at its last verified work.
+
+EDIT_TOOLS = {"edit", "write", "edit_file", "write_file"}
+
+_REPLY = re.compile(
+    r"^\W*(?:yes|yeah|yep|yup|no|nope|ok|okay|k|sure|so|and|but|also|then|now|again|wait|continue|go on|go ahead|"
+    r"do (?:it|that|this|those|them|both)|let'?s do|lets do|same|both|that|this|it|those|these|them|how'?s|hows|"
+    r"what about|alright|cool|great|perfect|nice|thanks|thx|good|fine|right)\b|^\W*\d[.)]\s", re.IGNORECASE)
+_REFERS = re.compile(
+    r"\b(?:as (?:i|you|we) (?:said|discussed|mentioned)|like (?:u|you) said|you (?:said|suggested|mentioned)|"
+    r"as discussed|(?:same )?as before|the above|what you (?:said|found|suggested)|"
+    r"(?:your|that|this) (?:plan|suggestion|recommendation|idea|approach|option|list)|options? (?:\d+|[a-d]))\b"
+    r"|\[Assistant quote\]", re.IGNORECASE)
+FOLLOW_UP_WORDS = 12
+"""A later request in a session shorter than this ("run it", "now fix the other one too") leans on the chat
+before it: on its own it is not something a model could act on."""
+
+
+def leans_on_chat(prompt: str, first: bool) -> bool:
+    """Whether a request only makes sense after the chat before it: it points back ("as you said", "your
+    plan", "option 2"), or it is a later request of its session that answers the agent ("yes", "no so...",
+    "ok now...", "do it", "2. ...") or is too short to stand alone (under ``FOLLOW_UP_WORDS`` words). A keyword check:
+    it drops some requests that would have stood alone, which is the safe side."""
+    text = " ".join(clean_prompt(prompt).split())
+    words = len(text.split())
+    if words < 3 or _REFERS.search(text):
+        return True
+    return not first and (words < FOLLOW_UP_WORDS or bool(_REPLY.match(text)))
+
+
+def _text(content: Any) -> str:
+    if isinstance(content, str):
+        return content
+    return "".join(p.get("text", "") for p in content or [] if isinstance(p, dict))
+
+
+def _passed(result: str) -> bool:
+    """Whether a shell result (either scaffold's format) says the command exited 0."""
+    m = re.match(r"exit code (-?\d+)\n", result)
+    if m:
+        return m.group(1) == "0"
+    return not re.search(r"Command exited with code -?\d+\s*$", result)
+
+
+def _command(fn: dict[str, Any]) -> str:
+    try:
+        args = json.loads(fn.get("arguments") or "{}")
+    except ValueError:
+        return ""
+    return str(args.get("command") or "") if isinstance(args, dict) else ""
+
+
+def is_edit(fn: dict[str, Any]) -> bool:
+    """Whether a tool call (``{"name", "arguments"}``) changes a file in the repository: an edit or write tool, or
+    a shell command that writes files (``sed -i``, a heredoc into python, ``cat >``: ``traces.SHELL_EDIT``) and
+    does not reach outside the repository (a log written to /tmp is not a code change)."""
+    from opentrain.data.traces import SHELL_EDIT
+
+    if fn.get("name") in EDIT_TOOLS:
+        return True
+    cmd = _command(fn) if fn.get("name") == "bash" else ""
+    return bool(cmd) and bool(SHELL_EDIT.search(cmd)) and not OUTSIDE.search(cmd)
+
+
+def last_work(messages: list[dict[str, Any]]) -> int | None:
+    """The index of the last assistant message that edits a file or runs a check (tests, a linter, a type
+    checker) that passes: where the request's own work ends."""
+    from opentrain.data.traces.signals import _TEST
+
+    results = {m.get("tool_call_id"): _text(m.get("content")) for m in messages if m.get("role") == "tool"}
+    last = None
+    for i, m in enumerate(messages):
+        if m.get("role") != "assistant":
+            continue
+        for c in m.get("tool_calls") or []:
+            fn = c.get("function") or {}
+            if is_edit(fn) or (fn.get("name") == "bash" and _TEST.search(_command(fn))
+                               and _passed(results.get(c.get("id"), ""))):
+                last = i
+    return last
+
+
+def cut_to_work(ex: Example) -> Example:
+    """The example ending at its last edit or passing check (with its results), then the scaffold's finish
+    ("Done."). What came after (the explanation to the person, a commit, reading around) is cut, so the model
+    learns to finish when the work is done, not to write a report. ``Skip`` when there is no such step."""
+    from opentrain.recipes.scaffolds import get
+
+    msgs = ex["messages"]
+    i = last_work(msgs)
+    if i is None:
+        raise Skip("no edit or passing check to end on")
+    j = i + 1
+    while j < len(msgs) and msgs[j].get("role") == "tool":
+        j += 1
+    sc = get(ex.get("scaffold") or "pi")
+    calls = sum(len(m.get("tool_calls") or []) for m in msgs[:j])
+    out = {k: v for k, v in ex.items() if k != "invented_ending"}  # the finish is ours on purpose, not a gap
+    out["messages"] = [*msgs[:j], sc.finish("Done.", calls + 1)]
+    return out
+
+
+def verified(outcome: dict[str, Any] | None) -> bool:
+    """A request whose work was checked: its checks passed after the last edit, or it was committed."""
+    return bool(outcome) and (outcome.get("checks") == "passed" or bool(outcome.get("committed")))
+
+
+def left_out(ex: Example) -> str | None:
+    """Why one request example is not trained on, or None. Kept: it changed code; its checks passed, it was
+    committed or it ended well (``traces.signals.outcomes``); the person did not stop it or push back; and it
+    stands alone (``leans_on_chat``)."""
+    meta = ex.get("meta") or {}
+    o = meta.get("outcome")
+    if not o:
+        return "no outcome recorded (import the traces again)"
+    edits = any(is_edit(c.get("function") or {}) for m in ex.get("messages") or [] for c in m.get("tool_calls") or [])
+    if not o.get("changed_code", edits) or not edits:
+        return "changed no code"
+    if o.get("interrupted") or o.get("pushback"):
+        return "stopped or pushed back by the person"
+    if not (verified(o) or o.get("ended_well")):
+        return "no passing check, commit or good ending"
+    user = next((_text(m.get("content")) for m in ex.get("messages") or [] if m.get("role") == "user"), "")
+    if leans_on_chat(user, str(meta.get("request", "0")) == "0"):
+        return "leans on earlier chat (a follow-up that makes no sense alone)"
+    return None
+
+
+def request_rows(rows: list[Example]) -> tuple[list[Example], dict[str, int]]:
+    """The person's request examples to train on, each cut to its last verified work (``cut_to_work``) and
+    marked ``meta.kind = "request"`` and ``meta.verified``; and how many were dropped, by reason."""
+    from collections import Counter
+
+    keep: list[Example] = []
+    dropped: Counter = Counter()
+    for ex in rows:
+        why = left_out(ex)
+        if why is None:
+            try:
+                ex = cut_to_work(ex)
+            except Skip as exc:
+                why = str(exc)
+        if why:
+            dropped[why] += 1
+            continue
+        meta = ex.get("meta") or {}
+        ex["meta"] = {**meta, "kind": "request", "verified": verified(meta.get("outcome"))}
+        keep.append(ex)
+    return keep, dict(dropped)

@@ -14,6 +14,10 @@ def split_windows(row: dict[str, Any], max_tokens: int,
     An indivisible oversized unit (one turn and its results that cannot fit even alone) is never
     handed to a renderer that would cut off its ending. Without ``skipped`` it is refused; with it,
     the unit is left out whole and recorded there, so the caller can report it and train the rest.
+
+    A window that stops before the conversation's real end gets no loss on its last assistant turn (it stays as
+    context): trained on, the model would learn to stop where a window happened to be cut, not where the work
+    was done.
     """
     messages = row["messages"]
     system = [m for m in messages if m["role"] == "system"]
@@ -60,6 +64,11 @@ def split_windows(row: dict[str, Any], max_tokens: int,
             start += 1
             continue
         result = window(low)
+        if low < len(units):  # cut here by length, not the end: its last turn must not teach stopping
+            msgs = result["messages"]
+            last = max(i for i, m in enumerate(msgs) if m["role"] != "tool")
+            if msgs[last]["role"] == "assistant":
+                msgs[last] = {**msgs[last], "train": False}
         if any(m["role"] == "assistant" and m.get("train", True) for m in result["messages"]):
             out.append(result)
         for unit in units[start:low]:

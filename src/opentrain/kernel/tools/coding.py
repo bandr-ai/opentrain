@@ -771,7 +771,8 @@ def trace_examples(state: Path, *, themes_only: bool = False, min_score: float |
             dropped[why] += 1
         else:
             row = {kk: v for kk, v in ex.items() if kk != "meta"}
-            row["meta"] = {"key": k, "quality": q["score"], "chosen": choice == "in", "repaired": bool(m.get("repaired"))}
+            row["meta"] = {"key": k, "quality": q["score"], "chosen": choice == "in", "repaired": bool(m.get("repaired")),
+                           **{f: m[f] for f in ("trace", "request", "outcome", "in_repo") if f in m}}
             keep.append(row)
     keep.sort(key=lambda r: (not r["meta"]["chosen"], -r["meta"]["quality"]))
     if top is not None and len(keep) > int(top):
@@ -1039,74 +1040,14 @@ def tools() -> list[Tool]:
 
 
 
-def session_training_examples(state: Path, **kwargs) -> tuple[list[dict[str, Any]], dict[str, Any]]:
-    """Apply request decisions to sessions. Sealed material is removed; weak work is context only."""
-    import copy
+def request_training_examples(state: Path, **kwargs) -> tuple[list[dict[str, Any]], dict[str, int]]:
+    """The person's own requests to train on, one example per request (``traces_sft.request_rows``): only
+    requests that changed code and were seen to work, that stand alone, each ending at its last edit or passing
+    check. Held back, left out and low-scoring requests are decided first (``trace_examples``)."""
+    from opentrain.recipes.data.traces_sft import request_rows
 
-    from opentrain.data.tasks import repo_identity
-
-    chat_cap = kwargs.pop("max_chat_fraction", None)
-    path = state / "traces" / "sessions.jsonl"
-    if not path.exists():
-        kept, dropped = trace_examples(state, **kwargs)
-        return kept, {**dropped, "warning": "re-import traces for whole-session training"}
-    held = HeldBack(state)
-    review: list[dict[str, Any]] = []
-    _, dropped = trace_examples(state, review=review, held=held, **kwargs)
-    decisions = {r["key"]: r for r in review if not r["ex"].get("meta", {}).get("repaired")}
-    out = []
-    for original in _read_jsonl(path):
-        if held.whole_session(original["meta"]["trace"]):
-            continue  # before the copy: a held-back session is dropped whole
-        row = copy.deepcopy(original)
-        meta = row["meta"]
-        messages = row["messages"]
-        repo = repo_identity(meta["repo"]) if meta.get("repo") else None
-        part, spans = [messages[0]], []
-
-        def flush(row=row, meta=meta, messages=messages):
-            nonlocal part, spans
-            if any(m.get("role") == "assistant" and m.get("train", True) for m in part):
-                out.append({**row, "messages": part, "meta": {**meta, "requests": spans, "edits": any(s.get("edits") for s in spans)}})
-            part, spans = [messages[0]], []
-
-        for request in meta["requests"]:
-            chunk = messages[request["start"]:request["end"]]
-            decision = decisions.get(request["key"])
-            at = request.get("at")
-            when = datetime.fromisoformat(at) if at else None
-            if when and not when.tzinfo:
-                when = when.replace(tzinfo=UTC)
-            if held.reason(meta["trace"], repo, when, {"messages": chunk}) or (decision and decision["sealed"]):
-                flush()
-                continue
-            if decision and decision["out"]:
-                for m in chunk:
-                    if m["role"] == "assistant":
-                        m["train"] = False
-            start = len(part)
-            part.extend(chunk)
-            spans.append({**request, "start": start, "end": len(part)})
-        flush()
-    if chat_cap is not None:
-        if not 0 <= float(chat_cap) <= 1:
-            raise ValueError("max_chat_fraction must be between 0 and 1")
-        chat, other = [], 0
-        for row in out:
-            for request in row["meta"]["requests"]:
-                chunk = row["messages"][request["start"]:request["end"]]
-                if not any(m["role"] == "assistant" and m.get("train", True) for m in chunk):
-                    continue
-                if request.get("tag") == "chat":
-                    chat.append(chunk)
-                else:
-                    other += 1
-        limit = len(chat) if chat_cap == 1 else int(other * chat_cap / (1 - chat_cap))
-        for chunk in chat[limit:]:
-            for message in chunk:
-                if message["role"] == "assistant":
-                    message["train"] = False
-        dropped["chat requests masked by cap"] = max(0, len(chat) - limit)
-        out = [row for row in out if any(m["role"] == "assistant" and m.get("train", True)
-                                        for m in row["messages"])]
-    return out, dropped
+    rows, dropped = trace_examples(state, **kwargs)
+    kept, cut = request_rows(rows)
+    for why, n in cut.items():
+        dropped[why] = dropped.get(why, 0) + n
+    return kept, dropped

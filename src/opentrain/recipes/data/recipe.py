@@ -55,8 +55,8 @@ class DataRecipe:
                 raise ValueError(f"unknown data recipe {name!r}; proven ones: {', '.join(presets)}")
             d = {**presets[name]["recipe"], **{k: v for k, v in d.items() if k != "preset"}}
         tr = d.get("traces") or {}
-        if not isinstance(tr, dict) or set(tr) - {"min_score", "top", "max_chat_fraction"}:
-            raise ValueError("traces takes {min_score: 0..1, top: N, max_chat_fraction: 0..1}")
+        if not isinstance(tr, dict) or set(tr) - {"min_score", "top"}:
+            raise ValueError("traces takes {min_score: 0..1, top: N}")
         traces: dict[str, Any] = {}
         if tr.get("min_score") is not None:
             ms = float(tr["min_score"])
@@ -67,11 +67,6 @@ class DataRecipe:
             if int(tr["top"]) < 1:
                 raise ValueError("traces.top is at least 1")
             traces["top"] = int(tr["top"])
-        if tr.get("max_chat_fraction") is not None:
-            cap = float(tr["max_chat_fraction"])
-            if not 0 <= cap <= 1:
-                raise ValueError("traces.max_chat_fraction is between 0 and 1")
-            traces["max_chat_fraction"] = cap
         filters = d.get("filters", list(DATASET_FILTERS if kind == "dataset" else DEFAULT_FILTERS))
         if not isinstance(filters, list):
             raise ValueError("filters is a list, e.g. [\"dedup\", \"decontaminate\"]")
@@ -331,11 +326,13 @@ def max_chars(rows: list[Row], arg: str | None, ctx: dict[str, Any]) -> tuple[li
 
 
 def edits_only(rows: list[Row], arg: str | None, ctx: dict[str, Any]) -> tuple[list[Row], str]:
-    """Coding work only. A request-level example is kept when it changes a file. A whole session is kept
+    """Coding work only. A request-level example is kept when it changes a file (``traces_sft.is_edit``: an edit
+    or write, or a shell command that writes a file in the repo). A whole session is kept
     when any of its requests changes a file, and then only those requests are trained on: the others (a
     question, a status check, "what's my wifi password") stay in as context the model reads, never as
     turns it learns to produce."""
-    names = {"edit", "write", "edit_file", "write_file"}
+    from opentrain.recipes.data.traces_sft import is_edit
+
     keep: list[Row] = []
     for s, ex in rows:
         meta = ex.get("meta") or {}
@@ -353,7 +350,7 @@ def edits_only(rows: list[Row], arg: str | None, ctx: dict[str, Any]) -> tuple[l
                         if m.get("role") == "assistant":
                             m["train"] = False
             keep.append((s, ex))
-        elif meta.get("edits") or any(c.get("function", {}).get("name") in names
+        elif meta.get("edits") or any(is_edit(c.get("function") or {})
                                       for m in ex.get("messages") or [] for c in m.get("tool_calls") or []):
             keep.append((s, ex))
     return keep, "changes no file"

@@ -31,8 +31,10 @@ class ToolError(Exception):
 
 
 
-def training_token_cap(base_model: str, trainer: str, requested: int | None = None) -> int:
-    """Use Inkling's actual training context by default; keep other backends' established default."""
+def training_token_cap(base_model: str, trainer: str, requested: int | None = None, data: Path | None = None) -> int:
+    """Use Inkling's actual training context by default; keep other backends' established default. A training
+    set of one-request examples (``data``'s manifest says ``unit: request``) defaults to
+    ``REQUEST_MAX_TOKENS`` (32k), capped at the model's context: most requests then train whole."""
     import re
 
     from opentrain.recipes.models import get
@@ -41,12 +43,40 @@ def training_token_cap(base_model: str, trainer: str, requested: int | None = No
     model = get(base_model.split(":")[0])
     limit = int(peft.group(1)) if peft else (model.context if model else None)
     default = limit if trainer == "tinker" and base_model.startswith("thinkingmachines/") and limit else TrainSpec.max_tokens
+    if data is not None and _unit(data) == "request":
+        from opentrain.recipes.data.diagnostics import REQUEST_MAX_TOKENS
+
+        default = max(default, min(REQUEST_MAX_TOKENS, limit or REQUEST_MAX_TOKENS))
     value = default if requested is None else requested
     if not isinstance(value, int) or isinstance(value, bool) or value < 2:
         raise ValueError("max_tokens must be an integer of at least 2")
     if limit and value > limit:
         raise ValueError(f"max_tokens={value} exceeds {base_model}'s context limit of {limit}")
     return value
+
+
+def _manifest(data: Path) -> dict[str, Any]:
+    try:
+        m = json.loads(data.with_name("manifest.json").read_text())
+    except (OSError, ValueError):
+        return {}
+    return m if isinstance(m, dict) else {}
+
+
+def _unit(data: Path) -> str | None:
+    """What one example of a built training set is (``request`` for the person's requests), from its manifest."""
+    return _manifest(data).get("unit")
+
+
+def data_check(data: Path, override: str | None = None) -> str | None:
+    """Why a coding training set (built by ``run build``) must not be trained on (``diagnostics.check``), read
+    from the file itself. A dataset's training set (``run dataset``) is not a coding set: no check."""
+    from opentrain.recipes.data.diagnostics import check, report
+
+    if _manifest(data).get("format") != "openai-chat-tools":
+        return None
+    rows = [json.loads(ln) for ln in data.read_text().splitlines() if ln.strip()] if data.exists() else []
+    return check(report(rows), override)
 
 
 def _freeze_training_data(state: Path, data: Path, manifest: Path, run_id: str) -> tuple[Path, dict[str, Any]]:
@@ -279,7 +309,7 @@ class RunService:
         default 0.5, best first), "all" (every one, whatever its score), "themes" (only requests a chosen theme
         points at), or "none". Teacher passes on training tasks always come first."""
         from opentrain.evals.sample import load_attempts, shortest_per_model
-        from opentrain.kernel.tools.coding import public_examples, session_training_examples
+        from opentrain.kernel.tools.coding import public_examples, request_training_examples
         from opentrain.recipes.data.recipe import DataRecipe
         from opentrain.recipes.data.sft import build_sft
 
@@ -289,9 +319,8 @@ class RunService:
             raise ToolError(str(exc)) from None
         chosen = shortest_per_model(load_attempts(self.state, task_ids))
         floor = 0.0 if traces == "all" else dr.traces.get("min_score")
-        extra, dropped = ([], {}) if traces == "none" else session_training_examples(
-            self.state, themes_only=traces == "themes", min_score=floor, top=dr.traces.get("top"),
-            max_chat_fraction=dr.traces.get("max_chat_fraction"))
+        extra, dropped = ([], {}) if traces == "none" else request_training_examples(
+            self.state, themes_only=traces == "themes", min_score=floor, top=dr.traces.get("top"))
         public = public_examples(self.state) if traces != "none" and (dr.mix or {}).get("public", 0) > 0 else []
         for ex in extra:
             ex.setdefault("meta", {})["source"] = "traces"
@@ -327,18 +356,20 @@ class RunService:
                        learning_rate: float | None = None, method: str | None = None,
                        extra: dict[str, Any] | None = None, batch_size: int | None = None,
                        smoke: bool = False, max_tokens: int | None = None,
-                       measured: dict[str, Any] | None = None) -> Any:
+                       measured: dict[str, Any] | None = None, override_data_check: str | None = None) -> Any:
         """``measured``: what a passed smoke run of these settings measured (its ``seconds_per_step`` and ``gpu``);
-        a trainer that can (``quote``) prices the run from it instead of its throughput estimate."""
+        a trainer that can (``quote``) prices the run from it instead of its throughput estimate.
+        ``override_data_check``: the reason to train on a set that fails the data check (``data_check``)."""
         from opentrain.data.tasks import store_lock
 
         with store_lock(self.state):
             return self._train_launch(epochs, lora_rank, learning_rate, method, extra, batch_size, smoke, max_tokens,
-                                      measured)
+                                      measured, override_data_check)
 
     def _train_launch(self, epochs: int | None, lora_rank: int | None, learning_rate: float | None,
                       method: str | None, extra: dict[str, Any] | None, batch_size: int | None,
-                      smoke: bool, max_tokens: int | None, measured: dict[str, Any] | None = None) -> Any:
+                      smoke: bool, max_tokens: int | None, measured: dict[str, Any] | None = None,
+                      override_data_check: str | None = None) -> Any:
         from opentrain.kernel.runspace import training_set
         from opentrain.recipes.backends import get_backend
 
@@ -349,6 +380,12 @@ class RunService:
         leaked = used & set(HeldoutStore(self.state).ids())
         if leaked or not manifest.exists():
             raise ToolError("the training set is stale (built before the held-out split changed); run data_build again")
+        if (method or "sft") == "sft" and self.tf.trainer != "fake":  # the fake trainer trains nothing
+            why = data_check(data, override_data_check)
+            if why:
+                raise ToolError(why)
+            if override_data_check and data_check(data):
+                self.run.add("note", what="trained on a set that fails the data check", reason=override_data_check.strip())
         backend = get_backend(self.tf.trainer, self.state)
         ok, why = backend.available()
         if not ok:
@@ -362,13 +399,15 @@ class RunService:
                                    "method": method, "extra": settings if extra is not None else None,
                                    "batch_size": batch_size}.items()
                  if v is not None}}
+        manifest_data = data  # the built set beside its manifest, before the job's frozen copy
         data, snapshot = _freeze_training_data(self.state, data, manifest, self.run.run_id)
         name = f"opentrain-{self.run.run_id}"
         if smoke:  # the real run cut short: same GPU, batch and sequence length, a few steps
             data, kw = _smoke_cut(data, kw)
             name += "-smoke"
         spec = TrainSpec(base_model=self.tf.base_model, data=data, name=name, framework=framework,
-                         max_tokens=training_token_cap(self.tf.base_model, self.tf.trainer, max_tokens), **kw)
+                         max_tokens=training_token_cap(self.tf.base_model, self.tf.trainer, max_tokens, data=manifest_data),
+                         **kw)
         resumed = None if smoke else self._resume_from(spec, snapshot)  # a smoke run always starts fresh
         if resumed:
             from dataclasses import replace
@@ -577,16 +616,63 @@ class RunService:
         ev = Evaluator(self.state, self.tf.eval_cap)
         try:
             ev.check_tasks()  # before the model starts: the checks never call it
-            runner = self._runner_for(reg.get(version))
+            v = reg.get(version)
+            runner = self._runner_for(v)
             with self._serving(runner, f"serving {version} for its held-out score"):
-                baseline = ev.scores_for(f"base:{self.tf.base_model}")
-                if baseline is None:
-                    raise ToolError("score base first so the five-task behavior check can compare the same tasks")
-                scores = ev.request(runner, f"opentrain/{version}", self.run, behavior_baseline=baseline)
+                if not v.is_prompt and ev.requests_used(self.run) < ev.cap:  # at the cap, request refuses first
+                    self._canary(runner, version)
+                scores = ev.request(runner, f"opentrain/{version}", self.run)
         except (EvalCapReached, EvalBroken) as exc:
             raise ToolError(str(exc)) from None
         ev.save_scores(version, scores)
         return scores
+
+    def _canary(self, runner: Any, version: str) -> dict[str, Any] | None:
+        """Before the sealed eval of a trained version: the version and the base on the same few training tasks
+        (``sample.canary_tasks``, never sealed), compared on edit rate and steps (``behavior.compare``). When the
+        version edits less than half as often, or takes less than half the steps, the sealed eval is not started:
+        it would only measure a broken model and use one of the run's evals. The base's canary is kept and reused."""
+        from opentrain.evals.gate import Score
+        from opentrain.evals.sample import behave, canary_tasks
+        from opentrain.evals.scores import file_stem
+        from opentrain.kernel.state import write_json
+        from opentrain.recipes.data.behavior import compare
+
+        tasks = canary_tasks(self.state)
+        if not tasks:
+            self.run.add("behavior_probe", model=version, pool="training", skipped="no training tasks")
+            return None
+        base_name = f"base:{self.tf.base_model}"
+        path = self.state / "canary" / f"{file_stem(base_name)}.json"
+        digests = {t.task_id: t.digest() for t in tasks}
+        try:
+            saved = [Score(**s) for s in json.loads(path.read_text())]
+        except (OSError, ValueError, TypeError):
+            saved = []
+        base = [s for s in saved if digests.get(s.task_id) == s.task_digest and s.graded]
+        todo = [t for t in tasks if t.task_id not in {s.task_id for s in base}]
+        if todo:
+            base_runner = self._base_runner()
+            with self._serving(base_runner, f"serving {base_name} for the canary"):
+                base += behave(todo, base_runner)
+            write_json(path, [asdict(s) for s in base])
+        cand = behave(tasks, runner)
+        probe = compare(base, cand, keys=("median_tool_calls", "edit_share"))
+        self.run.add("behavior_probe", model=version, pool="training", tasks=len(tasks), **probe)
+        if not probe["shared_tasks"]:
+            raise ToolError(f"the canary could not run: none of {len(tasks)} training-task attempts by {version} and "
+                            "the base reached a model (see the job log). The sealed eval was not started; check the "
+                            "endpoint and try eval_request again.")
+        if probe["collapsed"]:
+            b, c = probe["base"], probe["candidate"]
+            raise ToolError(
+                f"{version} failed the canary, so the sealed eval was not started (no eval was used). On "
+                f"{probe['shared_tasks']} training tasks it edited files in {c['edit_share']:.0%} of attempts "
+                f"(base {b['edit_share']:.0%}) with a median of {c['median_tool_calls']} tool calls (base "
+                f"{b['median_tool_calls']}): it stops before doing the work. Look at the training set's data check "
+                "(`run build` diagnostics: share ending in a verified edit, loss on talk vs edits), fix the data, "
+                "train again, then score the new version.")
+        return probe
 
     def t_version_register(self, source: str, base_model: str | None = None, kind: str = "auto",
                            dataset: str | None = None) -> Any:

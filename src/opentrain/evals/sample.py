@@ -67,6 +67,40 @@ def attempt_task(task: Task, runner: AgentRunner, *, timeout: float = 900, test_
     return att
 
 
+CANARY_TASKS = 5
+
+
+def canary_tasks(state: Path) -> list[Task]:
+    """The training tasks the canary runs on (never sealed ones): the first ``CANARY_TASKS`` by id, so every
+    version and the base are compared on the same ones."""
+    from opentrain.data.tasks import Store
+
+    store = Store(state)
+    held = HeldoutStore(state)
+    return [store.get(i) for i in sorted(store.ids()) if i not in held][:CANARY_TASKS]
+
+
+def behave(tasks: list[Task], runner: AgentRunner, *, timeout: float = 600, workers: int = CANARY_TASKS) -> list[Any]:
+    """How ``runner`` behaves on ``tasks``: one attempt each in a fresh worktree, as a ``Score`` with its tool
+    calls, turns and whether it edited (``behavior.metrics``). No verifier runs and nothing is saved: this is the
+    canary, a cheap look at behaviour, not a score and not training data."""
+    from opentrain.evals.gate import Score
+    from opentrain.recipes.data.behavior import metrics
+
+    def one(task: Task) -> Score:
+        with fresh_checkout(task) as ws:
+            try:
+                att = runner.attempt(task.instruction, ws, task_id=task.task_id, timeout=timeout)
+            except Exception:  # noqa: BLE001 - a crashing runner says nothing about behaviour
+                return Score(task.task_id, False, 0.0, graded=False)
+        from opentrain.evals.evaluator import infra_error
+
+        return Score(task.task_id, False, round(att.seconds, 3), graded=att.graded and not infra_error(att.error),
+                     task_digest=task.digest(), **metrics(att.messages, att.patch))
+
+    return _run_all(one, tasks, max(1, min(workers, len(tasks) or 1)))
+
+
 def describe(att: Attempt) -> str:
     """One line on how an attempt went: the result, how it ended and what it changed (no task content)."""
     lines = len([x for x in (att.patch or "").splitlines() if x[:1] in "+-" and x[:3] not in ("+++", "---")])

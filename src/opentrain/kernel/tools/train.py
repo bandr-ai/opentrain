@@ -866,12 +866,11 @@ def train_estimate(ctx: ToolContext, epochs: int | None = None, lora_rank: int |
 
     srv = _server(ctx)
     tf = srv.tf
-    from opentrain.recipes.service import training_token_cap
-
-    cap = training_token_cap(tf.base_model, tf.trainer, max_tokens)
     from opentrain.kernel.runspace import training_set
+    from opentrain.recipes.service import data_check, training_token_cap
 
     data = training_set(ctx.project.state, tf_run_id(ctx))[0]
+    cap = training_token_cap(tf.base_model, tf.trainer, max_tokens, data=data)
     examples = sum(1 for ln in data.read_text().splitlines() if ln.strip()) if data.exists() else 0
     backend = get_backend(tf.trainer, ctx.project.state)
     ok, why = backend.available()
@@ -880,6 +879,10 @@ def train_estimate(ctx: ToolContext, epochs: int | None = None, lora_rank: int |
                            "budget_remaining_usd": round(budget_left(ctx.project, ctx.session_id), 2),
                            "uploads": f"{examples} redacted training examples" if tf.trainer not in ("local", "fake")
                            else "nothing (trains on this machine)"}
+    if examples and (method or "sft") == "sft" and tf.trainer != "fake":
+        why = data_check(data)
+        if why:
+            out["data_check"] = why
     framework, settings = split_choice(extra, getattr(tf, "framework", ""))
     if examples and ok:
         kw = {k: v for k, v in {"epochs": epochs, "lora_rank": lora_rank, "method": method,
@@ -932,7 +935,8 @@ def _smoke_gate(ctx: ToolContext) -> None:
 async def job_start(ctx: ToolContext, epochs: int | None = None, lora_rank: int | None = None,
                     learning_rate: float | None = None, method: str | None = None,
                     extra: dict[str, Any] | None = None, batch_size: int | None = None,
-                    smoke: bool = False, max_tokens: int | None = None, gpu: str | None = None) -> ToolResult:
+                    smoke: bool = False, max_tokens: int | None = None, gpu: str | None = None,
+                    override_data_check: str | None = None) -> ToolResult:
     extra = _with_train_gpu(ctx, extra, gpu)
     if not smoke:
         _smoke_gate(ctx)
@@ -944,6 +948,8 @@ async def job_start(ctx: ToolContext, epochs: int | None = None, lora_rank: int 
         raise ToolError(f"trainer {est['trainer']} is not available here: {est['backend_detail']}")
     if not est.get("examples"):
         raise ToolError("no training set; run data_build from imported traces (no tasks required), or sample_run then data_build")
+    if est.get("data_check") and not (override_data_check or "").strip():
+        raise ToolError(est["data_check"])  # before anyone is asked to approve a spend
     step = _plan_step(ctx, "train", smoke=smoke)
     remote = est["trainer"] not in ("local", "fake")
     if remote:
@@ -955,7 +961,8 @@ async def job_start(ctx: ToolContext, epochs: int | None = None, lora_rank: int 
     await ctx.ask("job.start", [est["trainer"]], metadata={"base_model": est["base_model"]})
     srv = await asyncio.to_thread(_server, ctx)
     r = await asyncio.to_thread(_refuse(srv.t_train_launch), epochs, lora_rank, learning_rate, method, extra,
-                                batch_size, smoke, max_tokens, None if smoke else est.get("measured"))
+                                batch_size, smoke, max_tokens, None if smoke else est.get("measured"),
+                                override_data_check)
     title = f"{'smoke run: ' if smoke else ''}{est['base_model']} on {est['trainer']}"
     job = _jobs(ctx).track_backend(ctx.session_id, r["job_id"], est["trainer"], title, srv.run.run_id,
                                    r.get("estimate_usd"), smoke=smoke)
@@ -967,7 +974,7 @@ async def job_start(ctx: ToolContext, epochs: int | None = None, lora_rank: int 
         "method": method or "sft", "base_model": est["base_model"], "trainer": est["trainer"],
         "framework": (est.get("trainer_runs") or {}).get("framework"), "epochs": epochs,
         "lora_rank": lora_rank, "learning_rate": learning_rate, "batch_size": batch_size,
-        "max_tokens": est["max_tokens"],
+        "max_tokens": est["max_tokens"], "data_check_override": override_data_check or None,
         "settings": extra or None, "examples": est.get("examples"), "estimate_usd": r.get("estimate_usd"),
         "job_id": job["id"]})
     why = f" Estimate: {r['estimate']}" if r.get("estimate") else ""
@@ -1401,7 +1408,10 @@ def tools() -> list[Tool]:
                      "(H100, 'H100 or H200', L40S, A100-80GB, H200, B200). When the person names a GPU, pass it: "
                      "on Modal an H100 is pinned, never upgraded. Left out: the Trainfile's `train gpu`, else "
                      "picked by model size and method."},
-             "max_tokens": {"type": "integer", "minimum": 2, "description": "longest training example, in tokens, as in train_estimate; give the same value to both"}}),
+             "max_tokens": {"type": "integer", "minimum": 2, "description": "longest training example, in tokens, as in train_estimate; give the same value to both"},
+             "override_data_check": {"type": "string", "description": "Only when the person agreed: the reason to "
+                                     "train on a set that fails the data check (too few examples, or under 60% "
+                                     "ending in a verified edit). Recorded with the job."}}),
           job_start, permission=lambda a: []),
         T("jobs", "List jobs (mining, sampling, scoring, training).", S({"active_only": {"type": "boolean"}}), jobs_list),
         T("job_status", "One job's state, progress, cost and result.", S({"job_id": {"type": "string"}}, ["job_id"]),

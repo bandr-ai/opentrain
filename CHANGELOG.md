@@ -6,6 +6,25 @@ says so here.
 
 ## [Unreleased]
 
+### Coding SFT on your own sessions: one verified request at a time
+- `run build` trains the person's traces one request per example, not whole sessions. A request is kept when it
+  changed code (an edit or write, or a shell command that writes a file in the repo), its checks passed, it was
+  committed or it ended well, the person did not stop it or push back, and it stands alone (a later request that
+  answers the agent, points back at the chat or is under 12 words is a follow-up and is left out). Chat and
+  investigation requests are dropped, not masked. Each kept request ends at its last edit or passing check,
+  then `Done.`: the explanation to the person and anything after is cut. `traces.max_chat_fraction` is gone.
+- Such a set trains at 32k tokens by default (capped at the model's context). A longer request is windowed;
+  a window that stops before the request's real end has no loss on its last turn, so no window teaches stopping.
+- Build diagnostics add the share of examples ending in a verified edit (passing check, commit, a teacher's
+  verified pass: read from `verified: true`), loss tokens on edits, tool work and talk, sources (session,
+  teacher, other) and how many examples are windowed.
+- Training (`run train`, smoke runs too) refuses a coding SFT set under 30 examples or under 60% ending in a
+  verified edit, before anything is asked or spent; `override_data_check` with a reason trains anyway and
+  records the reason.
+- Before the sealed eval of a trained version, a canary runs it and the base on five training tasks (never
+  sealed) and compares edit rate and tool calls. Less than half of the base's on either: the sealed eval is not
+  started and no eval is used. The base's canary is kept. This replaces the five-sealed-task behavior check.
+
 ### A chat picks its GPUs, like its model
 - `cook trainer serve_gpu=... train_gpu=...` sets this chat's serving and training GPUs; the Trainfile's `serve gpu`
   and `train gpu` are only the defaults for new chats and the command line, and are never rewritten. A deployed

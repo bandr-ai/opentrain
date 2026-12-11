@@ -163,7 +163,9 @@ def build_sft(chosen: dict[str, Attempt] | list[Attempt], state: Path, out: Path
         trace_sources.append({"trace": meta["trace"], "repo": meta.get("repo") or "",
                               "latest_at": latest.isoformat() if latest else None})
     out.write_text(body)
+    kinds = {(ex.get("meta") or {}).get("kind") for _, ex in labelled}
     manifest = {"format": "openai-chat-tools", "scaffold": target, "file": str(out), "sha256": _sha(body),
+                **({"unit": "request"} if "request" in kinds and "session" not in kinds else {}),
                 "examples": len(rows), "trace_sources": trace_sources, "diagnostics": diagnostics, "system_prompt_sha256": _sha(get(target).system())[:16], "tasks": included,
                 "skipped": skipped, "from_traces": converted,
                 **({"recipe": report["recipe"], "recipe_hash": report["recipe_hash"], "recipe_steps": report["steps"],
