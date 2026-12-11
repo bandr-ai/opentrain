@@ -782,8 +782,8 @@ def sample_run(ctx: ToolContext, task_ids: list[str] | None = None, n: int = 4, 
     return _started(job, "sampling", ctx)
 
 
-def tasks_teach(ctx: ToolContext, teacher: str = "auto", k: int = 2, task_ids: list[str] | None = None,
-                limit: int = 50, eval_n: int | None = None, where: str = "auto", estimate: bool = False,
+def tasks_teach(ctx: ToolContext, teacher: str = "auto", k: int = 1, task_ids: list[str] | None = None,
+                limit: int = 30, eval_n: int | None = None, where: str = "auto", estimate: bool = False,
                 levels: str = "") -> Any:
     """A teacher model attempts training tasks in each task's container, as the eval runs it
     (opentrain.data.teacher): its passes become training traces in pi's format, and eval candidates are checked
@@ -1542,9 +1542,9 @@ def tools() -> list[Tool]:
           S({"teacher": {"type": "string", "description": "auto (default), claude, anthropic/<model id>, "
                                                          "claude-code, claude-code:<model id>, or "
                                                          "modal:<Hugging Face id>"},
-             "k": {"type": "integer", "description": "attempts per task (default 2)"},
+             "k": {"type": "integer", "description": "attempts per task (default 1)"},
              "task_ids": {**ids, "description": "only these training tasks (no eval candidates are checked then)"},
-             "limit": {"type": "integer", "description": "most training tasks to teach, newest first (default 50)"},
+             "limit": {"type": "integer", "description": "most training tasks to teach, newest first (default 30)"},
              "eval_n": {"type": "integer", "description": "the eval size `tasks pick` will seal (default 15 with "
                                                          "levels, else 30): its candidates are checked, never "
                                                          "taught; 0 checks none"},

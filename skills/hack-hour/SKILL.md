@@ -80,7 +80,7 @@ last 300 undone, each kept only when its tests catch it. One line when each ends
 reason. Not commit mining: mined commits (level 3) are too big for a 4B model in a few minutes.
 
 ## Teacher (when both lanes are done)
-`tasks teach` levels "1,2" (k 2), as a job: the eval candidates are graded only (no trace kept), the other
+`tasks teach` levels "1,2" (k 1, limit 30: one try on 30 tasks keeps the teacher near half an hour), as a job: the eval candidates are graded only (no trace kept), the other
 training tasks are taught and their passes kept (none on a candidate's file). One line: solved k'/k on training
 tasks, unsolvable eval candidates, cost against the estimate. "plan limit reached" (Claude Code on their
 subscription): say how many were done, go on with those passes, and teach the rest after the limit resets
