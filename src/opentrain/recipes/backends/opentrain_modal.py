@@ -478,15 +478,35 @@ if MODE == "serve":
         if os.environ.get("OPENTRAIN_SERVE_KEY"):
             cmd += ["--api-key", os.environ["OPENTRAIN_SERVE_KEY"]]
         os.makedirs(ADAPTERS, exist_ok=True)  # the resolver refuses to start without its folder
-        subprocess.Popen(cmd)
+        proc = subprocess.Popen(cmd)
+
+        def up() -> bool:
+            import urllib.request
+
+            try:
+                with urllib.request.urlopen("http://127.0.0.1:8000/health", timeout=5) as r:
+                    return r.status == 200
+            except Exception:  # noqa: BLE001 - not listening yet
+                return False
 
         def refresh_adapters() -> None:
             """A container sees the volume as it was when it started: reload it now and then, so a model
-            trained while this server is up is found by name like the rest."""
+            trained while this server is up is found by name like the rest. Not before vLLM is up: a reload
+            remounts the volume, and vLLM checks the adapters folder while it starts (it refused to start when a
+            reload landed then). A vLLM that exits ends the container, so Modal starts a new one, not a
+            container that holds the port open with no server behind it until the startup timeout."""
             import time as _time
 
+            while not up():
+                if proc.poll() is not None:
+                    print(f"vLLM exited with code {proc.returncode} while starting; ending this container", flush=True)
+                    os._exit(1)
+                _time.sleep(2)
             while True:
                 _time.sleep(ADAPTER_REFRESH_S)
+                if proc.poll() is not None:
+                    print(f"vLLM exited with code {proc.returncode}; ending this container", flush=True)
+                    os._exit(1)
                 try:
                     vol.reload()
                 except Exception:  # noqa: BLE001 - e.g. a file open mid-load; the next round catches up
