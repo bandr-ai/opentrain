@@ -561,7 +561,24 @@ def tasks_pick(ctx: ToolContext, n: int = 30, dry_run: bool = False) -> Any:
 
     if not 1 <= int(n) <= 200:
         raise ToolError("n is how many tasks to seal, 1 to 200")
-    return pick(ctx.project.state, int(n), bool(dry_run))
+    out = pick(ctx.project.state, int(n), bool(dry_run))
+    if not dry_run:
+        out["pieces"] = _pieces_after_pick(ctx.project.state)
+    return out
+
+
+def _pieces_after_pick(state: Path) -> dict[str, Any]:
+    """The repair pieces (``data.pieces``) of the tasks, written as the dataset ``pieces`` once the eval is sealed:
+    the pool's pieces train, the sealed tasks' pieces are held out. Code only, seconds; a failure is reported in
+    the pick's result and does not undo the pick."""
+    from opentrain.data import pieces
+
+    try:
+        res = pieces.build(state)
+    except Exception as exc:  # noqa: BLE001 - the eval is sealed either way; RL on pieces is what cannot start
+        return {"error": f"{type(exc).__name__}: {exc}"[:300]}
+    return {"dataset": res["dataset"], "train": {s: c["train"] for s, c in res["pieces"].items()},
+            "heldout": {s: c["heldout"] for s, c in res["pieces"].items()}, "skipped": len(res["skipped"])}
 
 
 def tasks_prove(ctx: ToolContext, task_ids: list[str] | None = None, where: str = "auto", limit: int = 40) -> ToolResult:
@@ -1298,7 +1315,9 @@ def tools() -> list[Tool]:
         T("tasks_pick", "Seal the eval from the mined tasks, after the training data is built from every trace: "
           "a task whose answer the training data already holds (its session, or most of its added lines) stays in "
           "training; from the rest, up to n tasks (default 30) at the tier mix (15% easy, 70% medium, 15% hard), "
-          "newest first. Says which tier is short. dry_run=true only reports. Free; no model.",
+          "newest first. Says which tier is short. Then it writes the dataset `pieces`: every task cut into find the "
+          "file, find the function and fix it (single-turn, scored exactly), the pool's pieces to train, the sealed "
+          "tasks' pieces held out. dry_run=true only reports. Free; no model.",
           S({"n": {"type": "integer"}, "dry_run": {"type": "boolean"}}), tasks_pick),
         T("tasks_prove", "Job: prove training tasks again (the reference passes, doing nothing fails). `where`: auto "
           "(default: Docker when installed, else a fresh local box), local, docker, modal, daytona, e2b, runloop or ssh. "

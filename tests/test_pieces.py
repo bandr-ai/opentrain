@@ -192,3 +192,25 @@ def test_rl_refuses_a_stage_with_no_rows():
     with pytest.raises(ValueError, match="no training rows for stage patch"):
         algorithm.run("rl", pol, [{"p": [1], "text": "q", "reference": json.dumps({"stage": "file"})}],
                       lambda e: None, lambda p, a, r: 1.0, random.Random(0), 0.0)
+
+
+def test_the_reward_passes_the_graders_controls_so_the_dataset_eval_starts(project: Path):
+    """An eval refuses a grader that fails a row's own reference or passes an empty or another row's answer."""
+    from opentrain.data.datasets import Datasets, prompt_text, reference_of
+    from opentrain.evals.graders import controls
+
+    pieces.build(project)
+    rows = Datasets(project).rows("pieces")
+    cases = [(r["id"], prompt_text(r), reference_of(r)) for r in rows]
+    assert controls(pieces.grader(), cases) == []
+
+
+def test_the_eval_pick_writes_the_pieces_dataset(project: Path):
+    from opentrain.data.datasets import Datasets
+    from opentrain.kernel.tools.train import _pieces_after_pick
+
+    out = _pieces_after_pick(project)
+    assert out["dataset"] == "pieces" and out["train"] == {"file": 1, "function": 1, "fix": 1}
+    counts = Datasets(project).meta("pieces")["counts"]
+    assert (counts["train"], counts["heldout"]) == (3, 2)
+    assert "error" in _pieces_after_pick(project / "no-tasks-here")  # reported, the pick is not undone

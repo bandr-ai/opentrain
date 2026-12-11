@@ -1,6 +1,6 @@
 ---
 name: goal/hack-hour
-description: Hack Hour, or any "my own coding model in an hour". One fixed path on the person's laptop: SFT Qwen3.5-4B on all their own sessions while mining verified tasks from their commits, seal an eval of tasks the training data has not seen (easy, medium, hard), score before and after with pi, and connect the model to pi. Use when they ask for their own coding model from their coding history, say Hack Hour, or started with `opentrain web --hack`.
+description: Hack Hour, or any "my own coding model in an hour". One fixed path on the person's laptop: mine verified tasks from their own repos and commits (linked to their sessions), seal an eval of real work, cut the rest into repair pieces (find the file, find the function, fix it), RL Qwen3.5-4B on those pieces in that order, score before and after on the held-out pieces and on the sealed tasks with pi, and connect the model to pi. Use when they ask for their own coding model from their coding history, say Hack Hour, or started with `opentrain web --hack`.
 ---
 
 # goal/hack-hour
@@ -13,22 +13,35 @@ from `opentrain web --hack` proposes the GPU account already set up on their mac
 L40S to serve on. Those are defaults: this chat picks them first with `cook trainer` (base_model, trainer,
 serve_gpu, train_gpu), the plan states them with their price, and `cook trainer` again switches them for this
 chat only. Billed to their own account.
-A server that scaled to zero takes a few minutes to start (a cold start, not a hang). All their sessions are the training data; tasks from their
-own commits that training has not seen are the score; pi is the agent everywhere (practice, score, use), always
-with thinking off.
+A server that scaled to zero takes a few minutes to start (a cold start, not a hang). Their sessions link their
+requests to their commits; tasks from their own repos are what the model practises on and is scored on; pi is the
+agent for every full-task score, always with thinking off.
 
 What the tasks are, how a tier is decided, and why a task is rejected: `references/tasks.md`. Read it before
 the first mining result, and whenever the person asks why a task looks the way it does.
 
+## Why pieces, not whole tasks
+
+A whole task is minutes of tool calls per attempt in Docker; RL on that gets a few steps in an hour, too few to
+move. So the training tasks are cut into **repair pieces** (`data/pieces.py`), each a single answer checked
+exactly against the task's own answer, no Docker, seconds per attempt:
+
+1. **find the file**: the failing tests' code and the repo's source files; name the file with the bug,
+2. **find the function**: plus that file (or its signatures when long); name the function,
+3. **fix it**: plus that function; one call of pi's edit tool, which must restore the code exactly.
+
+They train in that order (localize before patching: SWE-Ladder, SoRFT). A guessed path or name scores 0. Fix
+pieces exist only for generated bugs, the one kind with a single exact answer.
+
 ## Rules
 
-- **Train on every session; protect the eval instead.** SFT uses all their traces. A mined task whose answer
-  the training data already holds (its session, or most of the lines it adds) never goes in the eval: scoring
-  on it would measure memory. `tasks pick` decides this, after the training data is built.
+- **The sealed eval is real work and never trains.** `tasks pick` seals it and writes the dataset `pieces` at
+  once: the pool's pieces train, the sealed tasks' pieces are held out, and a pool task with a held-out task's
+  file and function is left out.
 - **The eval is frozen once the base is scored.** Tasks proved later go to the training pool.
 - **Do not run Claude or Codex on the tasks** (it uses the person's Claude plan limits), **and do not read
-  sealed tasks** (the score would mean nothing). No model writes or rewrites a task in this hour: tasks, tiers
-  and checks are decided by code, from git and the tests.
+  sealed tasks or held-out pieces** (the score would mean nothing). No model writes or rewrites a task in this
+  hour: tasks, tiers, pieces and checks are decided by code, from git and the tests.
 - **A pass counts if the tests pass and the tests were not touched.** A different fix from the person's is fine.
 - **Add no steps beyond the ones below** (the hour has no room).
 
@@ -39,50 +52,62 @@ Then `cook trainer` with the Trainfile's proposal (base_model Qwen/Qwen3.5-4B, i
 paid runs until this chat has picked.
 
 ## 0:01 Their sessions (4 min, free)
-`traces scan`, then `traces import`. One line: sessions, requests that changed code, which repos.
-`traces score` (no judge). One line: how many go in, how many out and the top reason; they can flip any row in
-the Data tab.
+`traces scan`, then `traces import`. One line: sessions, requests that changed code, which repos. The sessions
+are not trained on in this path: they give each commit its request in the person's own words.
 
 ## 0:05 The plan and one go-ahead
-`cook estimate` for SFT on the proposed trainer, then `plan set`, each step with its estimate. Say where it
-trains and serves and what that costs as a proposal; if they want another provider or GPU, `cook trainer` and
-estimate again before the go-ahead:
-1. `train` "SFT on all your sessions" (LoRA rank 32, lr 1e-4, 1 epoch),
-2. `tasks` "Tasks from your commits, the eval chosen from ones the training data has not seen" (Docker, free),
-3. `eval` "Score the base on your eval" (pi, Docker, the model served on their GPU account),
-4. `eval` "Score yours on the same tasks".
+`plan set`, each step with its estimate (`cook recipe` `pieces` method rl gives the training price once the
+pieces exist; before that, say "about $1–3 of GPU"):
+1. `tasks` "Tasks from your commits and bugs planted in your code; the eval sealed from your real work" (Docker, free),
+2. `eval` "Score the base on the held-out pieces and on your eval" (Modal batch; pi in Docker),
+3. `run` "RL on the pieces: find the file, then the function, then the fix" (GPU, about 25 minutes),
+4. `eval` "Score yours on the same pieces and the same eval".
 
 Wait for the go-ahead. After it, run every step without asking again.
 
-## 0:06 Two lanes at once
-Start both; they do not wait on each other until the pick.
+## 0:06 Tasks (both at once, as jobs)
+- `tasks from_history` on every repo their sessions worked in, with `seal=false`: newest commits and small
+  merged PRs first, each certified in a temporary copy of the repo on this Mac.
+- `tasks generate` on each of those repos (limit 60): bugs planted in functions their tests cover, kept only
+  when the tests catch them. These are the bulk of the training pool and the only fix pieces.
 
-**Lane A, SFT.** `run build` with traces only (default filters). Inspect its diagnostics: source shares,
-request tags, turn lengths, and what was cut, inlined or translated (MCP calls, subagents, web searches).
-Then `run train`. When the job ends: steps, loss, cost.
+One line each when they end: tasks by tier, rejections by reason; generated kept of tried.
 
-**Lane B, tasks.** `tasks from_history` on every repo their sessions worked in, with `seal=false`, as a job:
-newest commits and small merged PRs first, each certified in a temporary copy of the repo on this Mac. One line when it ends: tasks by tier, rejections by reason.
+## Pick the eval and cut the pieces (as soon as both jobs are done)
+`tasks pick` (n 30). One line: sealed tasks by tier against the target (15% easy, 70% medium, 15% hard), which
+tier is short (say it; never fill a tier with generated bugs). Under 15 sealed tasks: say the score will be a
+rough read. Its result holds `pieces`: one line with training and held-out pieces per stage. No training pieces
+in a stage → leave that stage out of the run. A `pieces.error` → say it and stop: there is nothing to train.
 
-## Pick the eval (as soon as both the build and the mining are done)
-`tasks pick` (n 30). One line: sealed tasks by tier against the target (15% easy, 70% medium, 15% hard), how
-many were left out because the training data holds their answer, and which tier is short (say it; never fill a
-tier with generated bugs). Under 15 sealed tasks: say the score will be a rough read.
+## Base scores (three at once)
+- `eval dataset` `pieces` split=train limit 90, model `<trainer>/Qwen/Qwen3.5-4B`: the base's pass rate **per
+  stage** (row ids end in `-file`, `-function`, `-fix`; `evals` with its eval_id shows them). Readable, it is
+  training data. This decides the stages, next.
+- `eval dataset` `pieces` (held-out), same model: the before number on pieces.
+- `eval version` version "base": the before number on the sealed tasks (pi, Docker). If more than a third are
+  ungraded, stop and `eval doctor`: that is setup.
 
-## Base score (while SFT trains)
-`eval version` version "base". When it ends: base X of N, by tier, with how many were ungraded
-(infrastructure, not the model). If more than a third are ungraded, stop and `eval doctor`: that is setup.
+## RL (as soon as the per-stage base is in)
+Keep a stage when the base passes it **under 90%** (above that there is nothing to learn); a stage the base
+passes **under 5%** gives GRPO no signal: keep it only if another stage is left, last, and say it is likely flat.
+`run dataset` name `pieces`, method `rl`, skip_reason "Hack Hour: RL on repair pieces is the fixed path",
+settings `{"stages": [["file", 8], ["function", 6], ["fix", 6]], "prompts_per_step": 8, "samples": 8,
+"max_new_tokens": 512}` with only the kept stages, in that order. The budget may shrink the steps; every stage
+shrinks with it. While it runs: one line per stage change (reward at the stage's first and last step).
 
-## 0:40 Score theirs
-`eval version` the new version on the same sealed tasks (same `where`). The evaluator rechecks container
-controls, runs the five-task behavior check and stops on collapse before spending on the rest. Then
-`eval compare` (before = base).
+## 0:45 Score theirs
+`eval dataset` `pieces` (held-out) with the new version, then `eval version` the new version on the same sealed
+tasks (same `where`). The evaluator rechecks container controls, runs the five-task behavior check and stops on
+collapse before spending on the rest. Then `eval compare` (before = base).
 
-## 0:50 Result
-One line: base X% → theirs Y% on N sealed tasks, cost $C, and whether the gap is bigger than chance at this N
-(train/post-train references/eval.md). Then the same by tier: easy, medium, hard. Fixed tasks next to
-regressed ones. Then `opentrain model connect pi` so they can use it now. If it did not beat the base:
-`eval doctor`, name the one change most likely to help, and stop. The hour is up.
+## 0:55 Result
+Two lines:
+- pieces: base X% → theirs Y% on N held-out pieces (what it practised),
+- tasks: base X% → theirs Y% on N sealed tasks, cost $C (whether the practice carried over to whole tasks).
+
+Say whether each gap is bigger than chance at its N (train/post-train references/eval.md), then the tasks by
+tier, fixed tasks next to regressed ones. Then `opentrain model connect pi` so they can use it now. If it did
+not beat the base: `eval doctor`, name the one change most likely to help, and stop. The hour is up.
 
 ## Check before you say it
 Before the hour's final result (the compare of base and your model), a score that surprises you, and any
@@ -96,11 +121,14 @@ reference answer and doing-nothing checks show as passes and fails before any mo
 | Sign | Say and do |
 |---|---|
 | Under 15 sealed tasks | The score is a rough read; keep going, and say mining more commits is the first step after the hour |
-| Most tasks left out as seen in training | Their commits were written by the agents we trained on; say it, the eval is what is left |
 | A tier is empty or short | Name it; the overall score still stands, the tier line says "too few to tell" |
 | Most rejections are `instruction` | Their commit messages are terse; the session link fills most. Say it, do not rewrite with a model |
 | Most rejections are `environment` | The tests cannot run here: name the repo and what to install |
+| No generated tasks kept | Their tests do not catch planted bugs (or do not run here): no fix pieces; train file and function only |
+| Base passes every stage at 90%+ | Nothing for RL to learn on these pieces: say it, skip training, report the base score |
+| Reward flat through a stage | Every group scored the same (all right or all wrong): the stage gave no signal; say it |
+| Pieces up, tasks flat | It learned the pieces, not yet the whole task in pi: say both, that is the honest result |
 | Attempts end with no edit | The model stopped early: count them in the result, they are model failures, not setup |
 
 ## After the hour (not in it)
-RFT on the pool (keep what passes), RL on the pool, mining more repos, web search in the box.
+SFT on their sessions, RL on whole tasks in pi, a teacher on the failed pieces, mining more repos.
