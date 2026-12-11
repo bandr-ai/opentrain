@@ -242,7 +242,8 @@ def relative_command(cmd: str, root: str | None) -> str:
 
 # A temp folder is a scratch space every box has (pi's container too): an agent's own scratchpad under
 # /private/tmp or macOS's per-user /var/folders/.../T/ becomes plain /tmp, and /tmp is not "outside".
-_SCRATCH = [(re.compile(r"/private/tmp/claude-\d+/[^/\s'\"]+/[^/\s'\"]+/scratchpad/"), "/tmp/"),
+_SCRATCH = [(re.compile(r"/(?:private/)?tmp/claude-\d+/[^/\s'\"]+/[^/\s'\"]+/(?:scratchpad/?)?"), "/tmp/"),
+            (re.compile(r"/(?:private/)?tmp/claude-\d+/[^/\s'\"]+/?"), "/tmp/"),
             (re.compile(r"/private/tmp/"), "/tmp/"),
             (re.compile(r"/(?:private/)?var/folders/[^/\s'\"]+/[^/\s'\"]+/T/"), "/tmp/")]
 
@@ -255,6 +256,7 @@ def _scratch(text: str) -> str:
 
 def _home(text: str) -> str:
     """The home folder written as ``~`` (``/Users/me/x`` -> ``~/x``, ``/Users/me`` -> ``~``)."""
+    text = _scratch(text)  # an agent's scratch folder names the machine and its user: plain /tmp
     if not HOME or HOME == "/":
         return text
     return re.sub(re.escape(HOME) + r"(?![\w.-])", "~", text)

@@ -655,3 +655,11 @@ def test_the_same_follow_up_after_other_requests_is_no_repeat_and_length_is_meas
     big["messages"] += [{"role": "assistant", "content": "y" * 140_000}]  # too long however outputs are cut
     kept, dropped = traces_sft.episode_rows([big])
     assert not kept and dropped == {"longer than 32768 tokens": 1}
+
+
+def test_no_agent_scratch_path_survives_anywhere():
+    from opentrain.recipes.data.traces_sft import _home
+
+    out = _home("S=/tmp/claude-501/-Users-me-Desktop-p/d1f3-e64e/scratchpad; cat /private/tmp/claude-501/-Users-me/ab/"
+                "scratchpad/b.txt /tmp/claude-501/-Users-me/ab/tasks/t.output")
+    assert "claude-501" not in out and "-Users-" not in out
