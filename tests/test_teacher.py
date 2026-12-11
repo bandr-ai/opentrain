@@ -697,3 +697,24 @@ def test_the_local_teacher_fills_the_live_list_and_the_counter_as_each_attempt_e
     c = ex.counts(observer.data)
     assert (c["passed"], c["queued"], c["unreported"]) == (2, 0, 0) and "ended" in observer.data
     assert sorted(counted) == [(1, 1), (2, 2)]
+
+
+def test_the_local_teacher_runs_with_the_tasks_own_venv_like_its_container(tmp_path):
+    """On this machine `python` may not exist and pytest lives only in the task's venv: the local teacher gets
+    the venv first on PATH and a `python`, so its passes hold no steps spent on this machine's setup."""
+    import os
+    import subprocess
+    import sys
+
+    from opentrain.data.teacher import _task_env
+
+    ws = tmp_path / "ws"
+    sub = ws / "api" / ".venv" / "bin"
+    sub.mkdir(parents=True)
+    (sub / "python").symlink_to(sys.executable)
+    env = _task_env({"PATH": "/usr/bin:/bin"}, ws, tmp_path / "shims")
+    assert env["PATH"].split(os.pathsep)[:2] == [str(tmp_path / "shims"), str(sub)]
+    assert env["VIRTUAL_ENV"] == str(ws / "api" / ".venv")
+    out = subprocess.run(["python", "-c", "print('ok')"], env=env, capture_output=True, text=True)
+    assert out.stdout.strip() == "ok"
+    assert _task_env({"PATH": "/usr/bin"}, tmp_path / "none", tmp_path / "s2") == {"PATH": "/usr/bin"}
