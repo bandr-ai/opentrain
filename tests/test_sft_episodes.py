@@ -236,8 +236,9 @@ def _episode(trace="t", request=0, calls=6, tier="verified", prompt="fix parser.
     msgs = [{"role": "system", "content": "s"}, {"role": "user", "content": [{"type": "text", "text": prompt}]}]
     for i in range(calls):
         cid = f"c{i}"
+        name = "edit" if edits and i == calls - 1 else "bash"  # the change is made with the edit tool, as pi does
         msgs += [{"role": "assistant", "content": "", "tool_calls": [{"id": cid, "type": "function", "function": {
-            "name": "bash", "arguments": json.dumps({"command": f"{first} {i}"})}}]},
+            "name": name, "arguments": json.dumps({"command": f"{first} {i}"})}}]},
                  {"role": "tool", "tool_call_id": cid, "content": "out"}]
     msgs.append({"role": "assistant", "content": prose})
     return ("traces", {"messages": msgs, "meta": {"kind": "episode", "trace": trace, "request": request, "calls": calls,
@@ -298,6 +299,26 @@ def test_clip_outputs_keeps_head_and_tail():
     row[1]["messages"][3]["content"] = text
     R.clip_outputs([row], "100", {})
     assert len(row[1]["messages"][3]["content"]) <= 400
+
+
+def test_a_request_whose_edits_are_all_context_only_is_not_an_edit():
+    """Laxman's review of #125: a shell edit marked the row as changing code while its turn was context only, so
+    the model learned "read, run things, stop". Only an edit a trained reply makes counts, and a long note never
+    hides a reply that edits."""
+    from opentrain.recipes.data.traces_sft import edited
+
+    shell_only = _episode()
+    edit = next(m for m in shell_only[1]["messages"] if (m.get("tool_calls") or [{}])[0].get("function", {})
+                .get("name") == "edit")
+    edit["train"] = False  # a sed -i, kept as context only
+    kept, report = R.apply(R.DataRecipe.parse({"filters": ["edits_only"]}), [shell_only, _episode(request=1)])
+    assert [ex["meta"]["request"] for _, ex in kept] == [1] and not edited(shell_only[1])
+    long_edit = _episode()
+    edit = next(m for m in long_edit[1]["messages"] if m.get("tool_calls") and
+                m["tool_calls"][0]["function"]["name"] == "edit")
+    edit["content"] = "n" * 900
+    R.max_prose([long_edit], "550", {})
+    assert edit.get("train", True) is not False and edited(long_edit[1])
 
 
 def test_clip_outputs_keeps_file_reads_whole():

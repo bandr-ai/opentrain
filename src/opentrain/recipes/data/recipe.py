@@ -377,8 +377,9 @@ def edits_only(rows: list[Row], arg: str | None, ctx: dict[str, Any]) -> tuple[l
     when any of its requests changes a file, and then only those requests are trained on: the others (a
     question, a status check, "what's my wifi password") stay in as context the model reads, never as
     turns it learns to produce. A request built by ``traces_sft.episode_examples`` is kept when its own work
-    changed code (``meta.edits``: shell writes such as ``sed -i`` count, a read-only script does not)."""
-    from opentrain.recipes.data.traces_sft import REQUEST_KINDS, is_edit
+    changed code and a reply it trains on makes the edit (``traces_sft.edited``): a request whose only edits were
+    shell writes (context only) would teach reading and running, then stopping."""
+    from opentrain.recipes.data.traces_sft import REQUEST_KINDS, edited, is_edit
 
     keep: list[Row] = []
     for s, ex in rows:
@@ -398,7 +399,7 @@ def edits_only(rows: list[Row], arg: str | None, ctx: dict[str, Any]) -> tuple[l
                             m["train"] = False
             keep.append((s, ex))
         elif meta.get("kind") in REQUEST_KINDS and "edits" in meta:
-            if meta["edits"]:  # its own work, shell writes counted too (traces_sft.work_outcome)
+            if edited(ex):  # its own work changed code, and the model trains on that edit
                 keep.append((s, ex))
         elif meta.get("edits") or any(is_edit(c.get("function") or {})
                                       for m in ex.get("messages") or [] for c in m.get("tool_calls") or []):
@@ -584,7 +585,10 @@ def max_prose(rows: list[Row], arg: str | None, ctx: dict[str, Any]) -> tuple[li
     """In an episode, a reply whose text runs over ``arg`` characters (default 550, about 150 tokens) becomes
     context only: a short note between actions is learned, an essay to the person is not. The episode's
     closing reply (text, no tool call) may run to three times that, so the model still learns how to finish
-    and hand back. An episode with nothing left to learn goes."""
+    and hand back. A reply that makes an edit or write call is never made context only: the edit is what the
+    row is for. An episode with nothing left to learn goes."""
+    from opentrain.recipes.data.traces_sft import EDIT_TOOLS
+
     n = int(arg or 550)
     keep: list[Row] = []
     for s, ex in rows:
@@ -597,7 +601,8 @@ def max_prose(rows: list[Row], arg: str | None, ctx: dict[str, Any]) -> tuple[li
             c = m.get("content")
             text = c if isinstance(c, str) else "".join(p.get("text", "") for p in c or [] if isinstance(p, dict))
             limit = 3 * n if i == last and not m.get("tool_calls") else n
-            if m.get("role") == "assistant" and len(text.strip()) > limit:
+            edits = any((c.get("function") or {}).get("name") in EDIT_TOOLS for c in m.get("tool_calls") or [])
+            if m.get("role") == "assistant" and len(text.strip()) > limit and not edits:
                 m["train"] = False
         if any(m.get("role") == "assistant" and m.get("train", True) is not False for m in msgs):
             keep.append((s, ex))

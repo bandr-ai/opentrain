@@ -1236,13 +1236,23 @@ def verified(outcome: dict[str, Any] | None) -> bool:
     return bool(outcome) and (outcome.get("checks") == "passed" or bool(outcome.get("committed")))
 
 
+def trains_edit(ex: Example) -> bool:
+    """Whether a reply the model is trained on (not context only) makes an edit or write call. A shell edit
+    (``sed -i``, a script) stays context only, so a row whose only changes were made that way teaches reading
+    and running things, then stopping: the model never learns the edit."""
+    return any(m.get("role") == "assistant" and m.get("train", True) is not False
+               and any((c.get("function") or {}).get("name") in EDIT_TOOLS for c in m.get("tool_calls") or [])
+               for m in ex.get("messages") or [])
+
+
 def edited(ex: Example) -> bool:
-    """Whether a request example changed code: ``meta.edits`` when its builder recorded it
-    (``episode_examples``: each shell write placed inside or outside the repository, failed ones not counted),
-    else any call that ``is_edit`` (a follow-up's from its own prompt on: its context is not its work)."""
+    """Whether a request example changed code in a way it trains: ``meta.edits`` when its builder recorded it
+    (``episode_examples``: each shell write placed inside or outside the repository, failed ones not counted)
+    and a trained reply makes that edit (``trains_edit``), else any call that ``is_edit`` (a follow-up's from its
+    own prompt on: its context is not its work)."""
     meta = ex.get("meta") or {}
     if meta.get("kind") in ("request", "episode") and isinstance(meta.get("edits"), bool):
-        return meta["edits"]
+        return meta["edits"] and trains_edit(ex)
     msgs = ex.get("messages") or []
     if meta.get("follows"):
         msgs = msgs[max(i for i, m in enumerate(msgs) if m.get("role") == "user"):]
