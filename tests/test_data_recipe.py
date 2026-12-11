@@ -59,3 +59,21 @@ def test_a_bad_recipe_is_refused_with_what_is_allowed():
     with pytest.raises(ValueError, match="mix weights"):
         DataRecipe.parse({"mix": {"web": 1}})
     assert DataRecipe.parse(None).hash() == DataRecipe.parse({}).hash()
+
+
+def test_decontaminate_ignores_the_line_every_generated_task_shares_but_still_drops_a_sealed_twin():
+    from opentrain.data.synth import instruction
+
+    def task(test, err):
+        return instruction([f"tests/{test}"], f"E   {err}")
+
+    sealed = [task("test_store.py::test_head_returns_latest", "AssertionError: assert None == 3"),
+              task("test_replay.py::test_norm_strips_spaces", "AssertionError: assert 'a b' == 'ab'"),
+              task("test_cost.py::test_cost_settings_default", "KeyError: 'gpu'")]
+    own = task("test_loop.py::test_resume_after_crash", "AssertionError: assert 0 == 2")
+    twin = task("test_store.py::test_head_returns_latest", "AssertionError: assert None == 3")
+    rows = [("attempts", ex(own)), ("attempts", ex(twin))]
+    kept, report = apply(DataRecipe.parse({"filters": ["decontaminate"]}), rows, {"sealed_texts": sealed})
+    assert [r[1]["messages"][1]["content"][0]["text"] for r in kept] == [own]
+    kept, _ = apply(DataRecipe.parse({"filters": ["decontaminate"]}), rows[:1], {"sealed_texts": sealed[:1]})
+    assert len(kept) == 1   # one sealed task: its opening line alone still matches nothing

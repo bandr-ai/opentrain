@@ -349,10 +349,6 @@ class RunService:
         m = build_sft(chosen, self.state, training_set(self.state, self.run.run_id)[0], run=self.run, extra=extra,
                       recipe=dr)
         out = {k: m[k] for k in ("file", "examples", "sha256", "skipped", "diagnostics")}
-        from opentrain.recipes.data.diagnostics import warnings
-
-        if warns := warnings(m["diagnostics"] or {}):  # information only: training never refuses on these
-            out["warnings"] = warns
         out["recipe_hash"], out["recipe_steps"], out["sources"] = m["recipe_hash"], m["recipe_steps"], m["sources"]
         # Count what is in the file, after the recipe's filters and dedup, by where each row came from.
         kept = m.get("sources") or {}

@@ -146,3 +146,19 @@ def test_a_whole_model_from_the_hub_serves_on_the_projects_gpu(modal_state):
     v = Version("v1", None, "acme/coder-4b", "modal", "hf://acme/coder-4b", {}, {}, "", "")
     endpoint_for(v, ["L4"])
     assert deployed == [({}, ["L4"])]
+
+
+def test_an_approved_eval_deploys_a_new_server_after_a_stop(modal_state):
+    """A stopped server is never brought back by a background request, but an approved eval step may deploy a
+    new one: `allow_redeploy` forgets the stop, says so, and the next endpoint deploys afresh."""
+    _, deployed, _ = modal_state
+    mb.endpoint(SMALL, gpu=["L4"])
+    mb.serving_stopped(f"opentrain-serve-{mb._slug(SMALL)}", "stopped with `opentrain gpus --stop`")
+    with pytest.raises(mb.ServerStopped):
+        mb.endpoint(SMALL, gpu=["L4"])
+    why = mb.allow_redeploy(SMALL)
+    assert why and "new one" in why
+    mb.endpoint(SMALL, gpu=["L4"])
+    assert len(deployed) == 2
+    assert mb.allow_redeploy(SMALL) is None  # a live server is left alone
+

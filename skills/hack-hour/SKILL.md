@@ -33,8 +33,9 @@ the first generation result, and whenever the person asks why a task looks the w
 - **The eval is frozen once the base is scored.** Tasks proved later go to the training pool.
 - **The only model on the tasks is the teacher, through `tasks teach`**: Claude, never on a sealed task. The
   default teacher is `auto`: Claude through pi when an Anthropic API key is stored (billed per token), else
-  Claude Code on their Claude subscription (no API charge; it uses their plan's limits, 3 attempts at a time,
-  and stops at the limit). An open model on their Modal account (`modal:<id>`) is the other choice. Never Codex.
+  Claude Code on a stored subscription token, else their own signed-in Claude Code on this machine
+  (`claude-local`: no token, nothing to ask). Both Claude Code ways cost no API charge; they use their plan's
+  limits, 3 attempts at a time, and stop at the limit. An open model on their Modal account (`modal:<id>`) is the other choice. Never Codex.
   **Do not read sealed tasks** (the score would mean nothing). No model writes or rewrites a task in this hour:
   tasks, levels and checks are decided by code, from git and the tests.
 - **A pass counts if the tests pass and the tests were not touched.** A different fix from the person's is fine.
@@ -43,6 +44,11 @@ the first generation result, and whenever the person asks why a task looks the w
 ## 0:00 Ready (1 min)
 `status`. Needed: a GPU account (Modal or RunPod), Docker running, at least one repo with a test suite among the repos their
 sessions worked in. Missing → say the one fix, wait.
+Teacher, before any price: Claude Code installed here (`claude` on PATH, signed in) → nothing to ask: `auto` runs
+their own Claude Code on their plan. Only when there is no Claude Code, no Anthropic key and no subscription token
+(`tasks teach estimate=true` says "No teacher can run yet") → ask in one line "Install Claude Code and sign in (no
+extra cost), or an Anthropic API key?", then wait, or `ask key` service anthropic. Never drop the teacher over the
+budget: on their plan it costs nothing.
 Then `cook trainer` with the Trainfile's proposal (base_model Qwen/Qwen3.5-4B, its trainer and serve gpu): nothing
 paid runs until this chat has picked.
 
@@ -57,10 +63,9 @@ trains and serves and what that costs as a proposal; if they want another provid
 estimate again before the go-ahead:
 1. `tasks` "Short tasks from your repos, the eval chosen from ones the training data has not seen" (free),
 2. `teach` "A teacher solves your training tasks; tasks it never solves leave the eval" (price from
-   `tasks teach levels="1,2" estimate=true` once tasks exist, or say the per-task price now). The teacher needs
-   one of: an Anthropic API key (`ask key` service anthropic), or, for most people, who have only a Claude
-   subscription, its token (`ask key` service claude_subscription: they run `claude setup-token` in a
-   terminal and paste the token it prints). Neither → ask which, in one line,
+   `tasks teach levels="1,2" estimate=true` once tasks exist, or say the per-task price now). With Claude Code
+   signed in on this machine the teacher is their own Claude Code (no charge, nothing to ask); without it, as
+   in Ready above,
 3. `train` "SFT on the teacher's passes and your verified requests" (LoRA rank 32, lr 1e-4, 2 epochs, unless they
    asked for another number),
 4. `eval` "Score the base on your eval" (pi, Docker, the model served on their GPU account),
@@ -83,7 +88,7 @@ reason. Not commit mining: mined commits (level 3) are too big for a 4B model in
 `tasks teach` levels "1,2" (k 1, limit 30: one try on 30 tasks keeps the teacher near half an hour), as a job: the eval candidates are graded only (no trace kept), the other
 training tasks are taught and their passes kept (none on a candidate's file). One line: solved k'/k on training
 tasks, unsolvable eval candidates, cost against the estimate. "plan limit reached" (Claude Code on their
-subscription): say how many were done, go on with those passes, and teach the rest after the limit resets
+plan): say how many were done, go on with those passes, and teach the rest after the limit resets
 (`tasks teach` again skips tasks already decided).
 
 ## Pick the eval, then train

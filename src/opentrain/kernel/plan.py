@@ -271,6 +271,10 @@ def require(project: Any, sid: str, kind: str, smoke: bool = False, about: str |
                         f"than its ${shown.get('estimate_usd') or 0.0:.2f} estimate allows (x{SPEND_SLACK:g} + $0.05). "
                         f"To clear it: {again}, with what the rest really costs")
     of_kind = [s for s in rec["steps"] if s["kind"] == kind]
+    if not of_kind and proposal is not None:
+        # the plan has no step of this kind, but the person approved this very job through `propose`: that is
+        # their go-ahead for it, shown in the plan as an added step with its cap
+        return _proposal_step(project, sid, _record(project, sid) or rec, kind, proposal)
     if not of_kind:
         raise PlanError(f"Not run (plan scope): the approved plan has no step of this kind ({kind}: "
                         f"{KINDS.get(kind, kind)}), so the approval does not cover it. To clear it: {again}, with "

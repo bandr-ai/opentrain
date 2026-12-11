@@ -316,11 +316,14 @@ def verdict(code: int, out: str, level: int = 1) -> tuple[str | None, list[str]]
     return None, fails
 
 
+INSTRUCTION_HEAD = "These tests fail and should pass. Find the bug in the code and fix it; do not change the tests."
+
+
 def instruction(fails: list[str], output: str, show_error: bool = True) -> str:
     """What a person would write after seeing the failure: which tests fail and (``show_error``) how. No hint
     at the fix."""
     err = [ln.strip() for ln in output.splitlines() if re.match(r"\s*E\s+", ln)][:6] if show_error else []
-    lines = ["These tests fail and should pass. Find the bug in the code and fix it; do not change the tests.", ""]
+    lines = [INSTRUCTION_HEAD, ""]
     lines += [f"- {f}" for f in fails[:8]]
     if err:
         lines += ["", "The failure:", "```", *[re.sub(r"^E\s+", "", e) for e in err], "```"]

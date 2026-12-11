@@ -185,17 +185,12 @@ def _training_set(srv, rows):
 
 
 def test_training_never_refuses_a_small_or_unverified_set(tmp_path, monkeypatch):
-    """The build's numbers (verified share, size) are information only: training goes on to the trainer."""
+    """No threshold on the build's numbers (verified share, size): training goes on to the trainer."""
     from opentrain.recipes import backends
     from opentrain.recipes.service import ToolError
 
     srv = _service(tmp_path)
     rows = [_row("traces", verified=False)] * 5
-    warns = diagnostics.warnings(diagnostics.report(rows))
-    assert warns == ["only 0% of examples end in tested work (tests passed after the last edit, or committed); "
-                     "teacher runs (tasks teach) would raise that",
-                     "only 5 examples: training on so few may not change the model"]
-    assert diagnostics.warnings(diagnostics.report([_row("traces")] * 30)) == []
     _training_set(srv, rows)
     asked = []
     monkeypatch.setattr(backends, "get_backend", lambda *a: asked.append(a) or types.SimpleNamespace(

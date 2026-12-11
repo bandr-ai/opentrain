@@ -140,22 +140,3 @@ def validation_split(rows: list[dict[str, Any]], fraction: float = .05, seed: in
     n = min(len(keys) - 1, max(1, round(len(keys) * fraction))) if fraction and len(keys) >= 2 else 0
     held = set(keys[:n])
     return [r for r in rows if key(r) not in held], [r for r in rows if key(r) in held]
-
-
-FEW_EXAMPLES = 30
-"""Under this many examples a warning says training may not change the model. Information only: nothing refuses."""
-LOW_VERIFIED_SHARE = 0.6
-"""Under this share of examples ending in tested work a warning says so. Information only: nothing refuses."""
-
-
-def warnings(diagnostics: dict[str, Any]) -> list[str]:
-    """Plain warning lines about a built set (``report``), shown at build and estimate time. Never blocking."""
-    n = int(diagnostics.get("examples") or 0)
-    share = float(diagnostics.get("verified_edit_share") or 0)
-    out = []
-    if n and share < LOW_VERIFIED_SHARE:
-        out.append(f"only {share:.0%} of examples end in tested work (tests passed after the last edit, or "
-                   "committed); teacher runs (tasks teach) would raise that")
-    if n < FEW_EXAMPLES:
-        out.append(f"only {n} examples: training on so few may not change the model")
-    return out

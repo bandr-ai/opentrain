@@ -437,8 +437,8 @@ async def projects_list(request: web.Request):
         out = []
         for pj in projects():
             n, recent = recent_chats(Path(pj["state"]))
-            if not n and pj["state"] != cur:
-                continue  # a folder that was only looked at, never chatted in
+            if not n and pj["state"] != cur and not (Path(pj.get("root") or "/nonexistent") / "Trainfile").is_file():
+                continue  # a folder that was only looked at, never chatted in (one `opentrain web` set up stays)
             out.append({"name": pj.get("name"), "root": pj.get("root"), "opened": pj.get("opened"),
                         "git": (Path(pj.get("root") or "") / ".git").exists(), "chats": n, "recent": recent,
                         "current": pj["state"] == cur})

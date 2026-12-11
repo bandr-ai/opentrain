@@ -1,6 +1,7 @@
 """Teacher attempts: a strong model solves training tasks in the eval's own scaffold, graded by each task's tests.
 
-The teacher runs in each task's own container (Harbor), graded by the task's own tests:
+The teacher runs in each task's own container (Harbor), or for ``claude-local`` in a fresh copy of it on this
+machine, and is graded by the task's own tests:
 
 - ``claude``: Claude through pi, the agent the eval and the trained model use (same tools and settings, thinking
   off), on the person's own Anthropic API key (``anthropic/<model id>`` names another Claude model). Billed to
@@ -10,9 +11,16 @@ The teacher runs in each task's own container (Harbor), graded by the task's own
   their plan's limits, so it runs 3 attempts at a time and stops when the plan's limit is reached. Its passes
   are translated from Claude Code's session log into pi's tools (``recipes.data.traces_sft``), so they train
   like pi's own.
+- ``claude-local`` (``claude-local:<model id>``): the person's own Claude Code, already installed and signed in
+  on this machine (``claude`` on PATH), run with ``claude -p`` in a fresh copy of each task's starting state (a
+  temp folder under ``ot-teacher``, built as the local box builds it) and graded there by the task's own tests.
+  No token and no question: it uses their login and their plan's limits, 3 attempts at a time, and stops at the
+  limit like ``claude-code``. Its transcript is translated into pi's tools the same way; the session Claude Code
+  would keep for that folder is not kept, so teacher runs never show up as the person's own sessions.
 - ``modal:<Hugging Face id>``: an open model served on the person's Modal account, the same way the student
   is served for scoring.
-- ``auto`` (default): ``claude`` when an Anthropic key is set, else ``claude-code`` when a subscription token is.
+- ``auto`` (default): ``claude`` when an Anthropic key is set, else ``claude-code`` when a subscription token is,
+  else ``claude-local`` when Claude Code is installed here.
 
 Two uses, kept apart:
 
@@ -32,9 +40,14 @@ from __future__ import annotations
 
 import json
 import math
+import os
 import re
 import shutil
+import signal
+import subprocess
 import tempfile
+import threading
+import time
 import uuid
 from collections import Counter
 from dataclasses import dataclass
@@ -59,10 +72,15 @@ HOW_TOKEN = ("the person runs `claude setup-token` in a terminal, then `ask key`
              "chat)")
 NO_TOKEN = (f"No Claude subscription token, so Claude Code cannot be the teacher. To set it: {HOW_TOKEN}. Or use "
             "an Anthropic API key: teacher=claude.")
-NO_TEACHER = ("No teacher can run yet: there is no Anthropic API key and no Claude subscription token. Ask the "
-              "person, in one line, which they have: an Anthropic API key (`ask key` with service anthropic; billed "
-              f"per token), or a Claude subscription ({HOW_TOKEN}; it uses their plan's limits, no API charge). Or "
+NO_TEACHER = ("No teacher can run yet: there is no Anthropic API key, no Claude subscription token, and Claude Code "
+              "is not installed on this machine (`claude` is not on PATH). Ask the person, in one line, which they "
+              "have: Claude Code (they install it from https://claude.com/claude-code and sign in; then nothing else "
+              "is needed and it uses their plan's limits, no API charge), an Anthropic API key (`ask key` with "
+              f"service anthropic; billed per token), or a Claude subscription token ({HOW_TOKEN}). Or "
               "teacher=modal:<Hugging Face id>, an open model on their Modal account.")
+NO_CLI = ("Claude Code is not installed on this machine (`claude` is not on PATH), so teacher=claude-local cannot "
+          "run. The person installs it from https://claude.com/claude-code and signs in once; or use "
+          "teacher=claude-code (a subscription token) or teacher=claude (an Anthropic API key).")
 
 CLAUDE_CODE_CONCURRENT = 3
 """Claude Code attempts at once: a subscription has a rate limit, and one plan runs them all."""
@@ -71,6 +89,16 @@ CLAUDE_CODE_BATCH = 3
 CLAUDE_CODE_OFF = "Task,Agent,WebFetch,WebSearch,NotebookEdit"
 """Claude Code tools the trained model has no counterpart for: a subagent's or a web call's work cannot be
 translated into pi's tools, so the attempt would be lost as training data."""
+LOCAL_TOOLS = "Read,Edit,Write,Bash,Glob,Grep"
+"""The only tools the local Claude Code gets: each has a pi counterpart, so a pass translates whole."""
+LOCAL_OFF = CLAUDE_CODE_OFF + ",TodoWrite"
+"""Denied besides, in case the person's settings allow them."""
+LOCAL_MODEL = "sonnet"
+TEACHER_DIR = "ot-teacher"
+"""The folder (in the system's temp folder) every local teacher attempt runs in."""
+_NOT_PASSED = ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT")
+"""Left out of the local Claude Code's environment: an API key would bill per token instead of the plan, and the
+markers of a Claude Code session OpenTrain itself may be running in would make it refuse to start."""
 PLAN_LIMIT = re.compile(r"usage limit|rate.?limit|limit reached|\b429\b|too many requests|out of (?:extra )?usage",
                         re.I)
 """What Claude Code (and Harbor's reading of it) says when the plan's limit stops it."""
@@ -93,10 +121,15 @@ class TeacherError(ValueError):
 @dataclass(frozen=True)
 class Teacher:
     kind: str
-    """``anthropic``, ``claude-code`` or ``modal``."""
+    """``anthropic``, ``claude-code``, ``claude-local`` or ``modal``."""
     model: str
-    """pi's model (``anthropic/claude-sonnet-5-5``), ``claude-code`` (``claude-code:<model id>``), or the Hugging
-    Face id served on Modal."""
+    """pi's model (``anthropic/claude-sonnet-5-5``), ``claude-code`` (``claude-code:<model id>``), ``claude-local``
+    (``claude-local:<model id>``), or the Hugging Face id served on Modal."""
+
+    @property
+    def on_plan(self) -> bool:
+        """Claude Code on the person's Claude plan: no API charge, a few at a time, stopped by the plan's limit."""
+        return self.kind in ("claude-code", "claude-local")
 
     @property
     def name(self) -> str:
@@ -104,26 +137,38 @@ class Teacher:
 
 
 class NoTeacher(TeacherError):
-    """``auto`` found neither an Anthropic key nor a Claude subscription token."""
+    """``auto`` found no Anthropic key, no Claude subscription token and no Claude Code on this machine."""
 
 
 def parse(spec: str | None) -> Teacher:
-    """``auto`` (default), ``claude``, ``anthropic/<model id>``, ``claude-code`` (``claude-code:<model id>``) or
-    ``modal:<Hugging Face id>``."""
+    """``auto`` (default), ``claude``, ``anthropic/<model id>``, ``claude-code`` (``claude-code:<model id>``),
+    ``claude-local`` (``claude-local:<model id>``) or ``modal:<Hugging Face id>``."""
     s = (spec or "auto").strip()
     if s == "auto":
         if anthropic_key():
             return Teacher("anthropic", DEFAULT_CLAUDE)
         if subscription_token():
             return Teacher("claude-code", "claude-code")
+        if claude_cli():
+            return Teacher("claude-local", f"claude-local:{LOCAL_MODEL}")
         raise NoTeacher(NO_TEACHER)
     if s in ("claude", "anthropic"):
         return Teacher("anthropic", DEFAULT_CLAUDE)
+    if s in ("claude-local", "claude_local", "local"):
+        return Teacher("claude-local", f"claude-local:{LOCAL_MODEL}")
+    picked = None
     if s in ("claude-code", "claude_code", "claudecode", "subscription"):
-        return Teacher("claude-code", "claude-code")
-    for sep in (":", "/"):  # claude-code:<model> or claude-code/<model>: Claude Code on the subscription, never the API
-        if s.startswith("claude-code" + sep) and s[len("claude-code") + 1:].strip():
-            return Teacher("claude-code", "claude-code:" + s[len("claude-code") + 1:].strip().removeprefix("anthropic/"))
+        picked = Teacher("claude-code", "claude-code")
+    for kind in ("claude-code", "claude-local"):  # <kind>:<model> or <kind>/<model>: Claude Code, never the API
+        for sep in (":", "/"):
+            if picked is None and s.startswith(kind + sep) and s[len(kind) + 1:].strip():
+                picked = Teacher(kind, f"{kind}:" + s[len(kind) + 1:].strip().removeprefix("anthropic/"))
+    if picked is not None:
+        if picked.kind == "claude-code" and not subscription_token() and claude_cli():
+            # no token, but Claude Code is signed in here: the same model on the person's own login, nothing to ask
+            model = picked.model.partition(":")[2] or LOCAL_MODEL
+            return Teacher("claude-local", f"claude-local:{model}")
+        return picked
     if s.startswith("claude-"):
         s = "anthropic/" + s
     if s.startswith("anthropic/") and len(s) > len("anthropic/"):
@@ -132,7 +177,8 @@ def parse(spec: str | None) -> Teacher:
         return Teacher("modal", s[len("modal:"):].strip())
     raise TeacherError(f"teacher {spec!r} is not one OpenTrain can run: use auto (default), claude ({DEFAULT_CLAUDE} "
                        "on the person's Anthropic key), anthropic/<model id>, claude-code (Claude Code on their "
-                       "Claude subscription; claude-code:<model id>), or modal:<Hugging Face id> (an open model "
+                       "Claude subscription; claude-code:<model id>), claude-local (their own signed-in Claude Code "
+                       "on this machine; claude-local:<model id>), or modal:<Hugging Face id> (an open model "
                        "served on their Modal account)")
 
 
@@ -147,6 +193,27 @@ def subscription_token() -> str | None:
     from opentrain.kernel.credentials import env_for
 
     return env_for(TOKEN_SERVICE, TOKEN_ENV)
+
+
+def claude_cli() -> str | None:
+    """The person's own Claude Code on this machine (``claude`` on PATH), or None."""
+    return shutil.which("claude")
+
+
+def teacher_root() -> Path:
+    """Where local teacher attempts run: ``ot-teacher`` in the system's temp folder (its real path, so the paths
+    Claude Code reports match the folder it runs in)."""
+    return Path(tempfile.gettempdir()).resolve() / TEACHER_DIR
+
+
+def under_teacher_root(path: str | Path | None) -> bool:
+    """Whether ``path`` is inside a local teacher attempt's folder: a session there is OpenTrain's, not the
+    person's."""
+    if not path:
+        return False
+    p = str(path)
+    roots = {str(teacher_root()), str(Path(tempfile.gettempdir()) / TEACHER_DIR)}
+    return any(p == r or p.startswith(r + "/") for r in roots)
 
 
 def agent_seconds(state: Path, ids: list[str]) -> float:
@@ -202,9 +269,10 @@ def estimate(teacher: Teacher, attempts: int, concurrent: int = 8, *, seconds: f
     tasks' mean agent cap (``agent_seconds``); ``state``: where earlier runs' measured cost is kept."""
     if attempts <= 0:
         return {"usd": 0.0, "attempts": 0, "basis": "nothing to attempt"}
-    if teacher.kind == "claude-code":
+    if teacher.on_plan:
+        how = "your own Claude Code on this machine" if teacher.kind == "claude-local" else "Claude Code"
         return {"usd": 0.0, "per_attempt_usd": 0.0, "attempts": attempts,
-                "basis": f"{attempts} attempts through Claude Code, {CLAUDE_CODE_CONCURRENT} at a time: uses your "
+                "basis": f"{attempts} attempts through {how}, {CLAUDE_CODE_CONCURRENT} at a time: uses your "
                          "Claude plan's usage limits, no API charge. If the plan's limit is reached the job stops and "
                          "says how many were done"}
     if teacher.kind == "anthropic":
@@ -307,7 +375,8 @@ def checked(state: Path, task_id: str, teacher: Teacher) -> bool:
     if task_id not in store:
         return False
     entry = (store.get(task_id).meta or {}).get("teacher") or {}
-    return entry.get("model") == teacher.model and entry.get("verdict") in ("solved", "unsolvable")
+    same = {teacher.model} | ({"claude-local"} if teacher.model == f"claude-local:{LOCAL_MODEL}" else set())
+    return entry.get("model") in same and entry.get("verdict") in ("solved", "unsolvable")  # "claude-local": sonnet
 
 
 def connection(state: Path, teacher: Teacher, where: str, endpoint: Any = None) -> dict[str, Any]:
@@ -323,6 +392,10 @@ def connection(state: Path, teacher: Teacher, where: str, endpoint: Any = None) 
         if not key:
             raise TeacherError(NO_KEY)
         return {"agent": "pi", "model": teacher.model, "secrets_env": {KEY_ENV: key}}
+    if teacher.kind == "claude-local":
+        if not claude_cli():
+            raise TeacherError(NO_CLI)
+        return {}
     if teacher.kind == "claude-code":
         token = subscription_token()
         if not token:
@@ -356,6 +429,12 @@ def plan_limited(tr: Any) -> bool:
         lines = log.read_text(errors="replace").splitlines()[-50:] if log and log.exists() else []
     except OSError:
         return False
+    return limit_in(lines)
+
+
+def limit_in(lines: list[str]) -> bool:
+    """Whether Claude Code's stream-json output ends at the plan's limit: its final result or error event, or an
+    API error on a reply, says so."""
     for line in lines:
         try:
             e = json.loads(line)
@@ -369,6 +448,171 @@ def plan_limited(tr: Any) -> bool:
         if (final or api_error) and PLAN_LIMIT.search(json.dumps(e)[:4000]):
             return True
     return False
+
+
+def forget_session(cwd: Path, session_id: str) -> list[Path]:
+    """Delete what Claude Code keeps of a local teacher session: its project folder for ``cwd`` (a fresh temp
+    folder, so nothing of the person's is in it), the session's log wherever it went, and its file history. The
+    person's own sessions are never touched. Returns what was removed."""
+    from opentrain.data.traces.readers._util import env_dir, home
+
+    base = env_dir("CLAUDE_CONFIG_DIR", home() / ".claude")
+    projects = base / "projects"
+    found = [projects / re.sub(r"[^A-Za-z0-9]", "-", str(cwd))]
+    if projects.is_dir():
+        for log in projects.glob(f"*/{session_id}.jsonl"):
+            found += [log, log.with_suffix("")]
+    found += [base / "file-history" / session_id, base / "session-env" / session_id]
+    gone = []
+    for p in found:
+        if p.is_dir():
+            shutil.rmtree(p, ignore_errors=True)
+        elif p.is_file():
+            p.unlink(missing_ok=True)
+        else:
+            continue
+        gone.append(p)
+    return gone
+
+
+def _usage(result: dict[str, Any]) -> tuple[int, int, float]:
+    """Tokens in and out, and the API-price figure, from Claude Code's final result event."""
+    u = result.get("usage") if isinstance(result.get("usage"), dict) else {}
+    tin = sum(int(u.get(k) or 0) for k in ("input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens"))
+    return tin, int(u.get("output_tokens") or 0), float(result.get("total_cost_usd") or 0.0)
+
+
+def local_attempt(task: Any, folder: Path, teacher: Teacher, trial_dir: Path, cancelled: Any = None) -> Any:
+    """One attempt by the person's own signed-in Claude Code (``claude -p``) on a fresh copy of the task's starting
+    state under ``teacher_root()``, built as the local box builds it (``workspace.checkout``: the repo at the base
+    commit, a generated task's start patch, its environment), then graded there by the task's own tests
+    (``workspace.run_tests``: test files restored from the task, fail-to-pass and pass-to-pass when recorded).
+
+    No token is set or read: Claude Code runs with this process's environment, so it uses the person's login.
+    The trial folder is laid out as Harbor's claude-code agent leaves one (``agent/claude-code.txt``, the stream;
+    ``agent/sessions/projects/<cwd>/<session>.jsonl``, the session log), so ``plan_limited`` and
+    ``claude_code_messages`` read it the same way. The temp folder and Claude Code's own record of the session
+    are deleted before this returns."""
+    from opentrain.data import workspace
+    from opentrain.evals.harbor import Trial, phase_seconds
+    from opentrain.kernel.sandbox import wrap
+
+    root = teacher_root()
+    root.mkdir(parents=True, exist_ok=True)
+    agent = trial_dir / "agent"
+    agent.mkdir(parents=True, exist_ok=True)
+    cap = phase_seconds(folder, "agent")
+    sid = str(uuid.uuid4())
+    model = teacher.model.partition(":")[2] or LOCAL_MODEL
+    started = time.monotonic()
+
+    def trial(reward: float | None, error: str | None = None, error_type: str | None = None,
+              usage: tuple[int, int, float] = (0, 0, 0.0)) -> Any:
+        return Trial(task.task_id, reward, round(time.monotonic() - started, 1), error=error, trial_dir=trial_dir,
+                     tokens_in=usage[0], tokens_out=usage[1], cost_usd=usage[2], error_type=error_type)
+
+    try:
+        with workspace.checkout(task, root=root) as ws:
+            ws = ws.resolve()
+            cmd = [claude_cli() or "claude", "-p", task.instruction, "--output-format", "stream-json", "--verbose",
+                   "--model", model, "--permission-mode", "bypassPermissions", "--session-id", sid,
+                   "--no-session-persistence", "--strict-mcp-config", "--tools", LOCAL_TOOLS,
+                   "--allowedTools", LOCAL_TOOLS, "--disallowedTools", LOCAL_OFF]
+            env = {k: v for k, v in os.environ.items() if k not in _NOT_PASSED}
+            timed_out = stopped = False
+            try:
+                proc = subprocess.Popen(wrap(cmd), cwd=ws, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                                        stderr=subprocess.PIPE, text=True, start_new_session=True)
+                deadline = time.monotonic() + cap
+                while True:  # wait in short steps, so a stopped job ends its running attempts at once
+                    try:
+                        out, err = proc.communicate(timeout=2)
+                        break
+                    except subprocess.TimeoutExpired:
+                        stopped = bool(cancelled and cancelled())
+                        if not stopped and time.monotonic() < deadline:
+                            continue
+                        timed_out = not stopped
+                        try:
+                            os.killpg(proc.pid, signal.SIGKILL)
+                        except ProcessLookupError:
+                            pass
+                        out, err = proc.communicate()
+                        break
+            finally:
+                forget_session(ws, sid)  # never one of the person's own sessions, in `traces import` or `claude -r`
+            (agent / "claude-code.txt").write_text(out or "")
+            if stopped:
+                return None  # the job was stopped: this attempt says nothing about the task
+            events = []
+            for line in (out or "").splitlines():
+                try:
+                    e = json.loads(line)
+                except ValueError:
+                    continue
+                if isinstance(e, dict):
+                    events.append(e)
+            # the session log Claude Code would have kept: the instruction, then its turns as they streamed
+            log = agent / "sessions" / "projects" / re.sub(r"[^A-Za-z0-9]", "-", str(ws)) / f"{sid}.jsonl"
+            log.parent.mkdir(parents=True, exist_ok=True)
+            first = {"type": "user", "message": {"role": "user", "content": task.instruction}}
+            log.write_text("".join(json.dumps({**e, "sessionId": sid, "cwd": str(ws)}) + "\n" for e in
+                                   [first, *(e for e in events if e.get("type") in ("user", "assistant"))]))
+            result = next((e for e in reversed(events) if e.get("type") == "result"), None)
+            usage = _usage(result) if result else (0, 0, 0.0)
+            if timed_out:
+                return trial(0.0, f"Claude Code ran past the task's agent cap ({cap:.0f} s)", "AgentTimeoutError",
+                             usage)
+            if limit_in((out or "").splitlines()[-50:]) or (result is None and PLAN_LIMIT.search((err or "")[-2000:])):
+                return trial(None, f"plan limit: {str((result or {}).get('result') or err)[:300]}",
+                             "ApiUsageLimitError", usage)
+            if result is None:
+                return trial(None, f"Claude Code exited ({proc.returncode}) without a result: "
+                                   f"{(err or out or '').strip()[-300:]}", None, usage)
+            if result.get("is_error"):
+                return trial(None, f"Claude Code: {str(result.get('result') or result.get('subtype'))[:300]}",
+                             "ApiError", usage)
+            verdict = workspace.run_tests(task, ws, task.timeout)
+            (trial_dir / "verifier").mkdir(exist_ok=True)
+            (trial_dir / "verifier" / "output.txt").write_text(verdict.output)
+            return trial(1.0 if verdict.passed else 0.0, usage=usage)
+    except workspace.WorkspaceError as exc:
+        return trial(None, f"could not build the task's starting state: {exc}", "SandboxBuildFailedError")
+    except OSError as exc:  # claude could not be started
+        return trial(None, f"could not run Claude Code: {exc}", None)
+
+
+def run_local(state: Path, ids: list[str], teacher: Teacher, work: Path, attempts: int, concurrent: int,
+              say: Any = None, cancelled: Any = None) -> list[Any]:
+    """``attempts`` local Claude Code attempts on each task, ``concurrent`` at a time, task by task. Once one
+    is stopped by the plan's limit no new attempt starts (those already running finish)."""
+    from concurrent.futures import ThreadPoolExecutor
+
+    from opentrain.kernel.progress import carry
+
+    say = say or (lambda line: None)
+    store = Store(state)
+    stop = threading.Event()
+    jobs = [(tid, i) for tid in ids for i in range(attempts)]
+
+    def one(job: tuple[str, int]) -> Any:
+        tid, i = job
+        if stop.is_set() or (cancelled and cancelled()):
+            return None  # stopped: no new attempt starts
+        tr = local_attempt(store.get(tid), store.folder(tid), teacher, work / f"{tid}__{i}-{uuid.uuid4().hex[:6]}",
+                           cancelled=cancelled)
+        if tr is None:
+            return None
+        if plan_limited(tr):
+            stop.set()
+        say(f"{tid} #{i + 1}: " + ("passed" if tr.passed else "failed" if tr.graded else tr.error or "ungraded")
+            + f" ({tr.seconds:.0f} s)")
+        return tr
+
+    if not jobs:
+        return []
+    with ThreadPoolExecutor(max_workers=max(1, min(concurrent, len(jobs)))) as pool:
+        return [tr for tr in pool.map(carry(one), jobs) if tr is not None]
 
 
 def claude_code_messages(trial_dir: Path | None) -> tuple[list[dict[str, Any]], str | None]:
@@ -397,13 +641,14 @@ def claude_code_messages(trial_dir: Path | None) -> tuple[list[dict[str, Any]], 
 
 def teach(state: Path, task_ids: list[str], teacher: Teacher, k: int = ATTEMPTS, *,
           eval_candidates: list[str] | tuple[str, ...] = (), where: str = "docker", concurrent: int = 8,
-          endpoint: Any = None, say: Any = None) -> dict[str, Any]:
+          endpoint: Any = None, say: Any = None, cancelled: Any = None) -> dict[str, Any]:
     """``k`` teacher attempts on each training task (traces kept) and on each eval candidate (only graded).
 
     Returns per-task solved k'/k, the counts by verdict for each group, how attempts ended and what the agent
     reported spending. ``endpoint``: the served model, for a Modal teacher. Claude Code runs a few tasks at a
-    time; when its plan's limit stops an attempt no new one starts, the tasks it never reached are left
-    undecided (taught by the next run) and ``plan_limit`` says so."""
+    time (``claude-local`` on this machine, whatever ``where`` says); when its plan's limit stops an attempt no
+    new one starts, the tasks it never reached are left undecided (taught by the next run) and ``plan_limit``
+    says so."""
     from opentrain.evals import harbor
     from opentrain.evals.sample import _next_index, attempts_dir, save_attempt, trial_attempt
 
@@ -414,7 +659,10 @@ def teach(state: Path, task_ids: list[str], teacher: Teacher, k: int = ATTEMPTS,
     train = [i for i in dict.fromkeys(task_ids) if i not in set(cand)]
     check_training(state, train + cand)
     conn = connection(state, teacher, where, endpoint)
-    cc = teacher.kind == "claude-code"
+    cc = teacher.on_plan
+    local = teacher.kind == "claude-local"
+    if local:
+        where = "local"
     if cc:
         concurrent = min(concurrent, CLAUDE_CODE_CONCURRENT)
     store = Store(state)
@@ -434,14 +682,10 @@ def teach(state: Path, task_ids: list[str], teacher: Teacher, k: int = ATTEMPTS,
             res = harbor.run([store.folder(i) for i in ids], env=where, work=work, attempts=k, concurrent=concurrent,
                              sealed=sealed, **({} if sealed else {"say": say}), **conn)
             return res.trials, ids
-        trials, reached = [], []
-        for n in range(0, len(ids), CLAUDE_CODE_BATCH):
-            if limited[0]:
-                break
-            batch = ids[n:n + CLAUDE_CODE_BATCH]
-            res = harbor.run([store.folder(i) for i in batch], env=where, work=work, attempts=k,
-                             concurrent=concurrent, sealed=sealed, **({} if sealed else {"say": say}), **conn)
-            for tr in res.trials:
+        trials: list[Any] = []
+
+        def keep(batch: list[Any]) -> None:
+            for tr in batch:
                 for cred in (tr.trial_dir.rglob(".credentials.json") if tr.trial_dir else ()):
                     cred.unlink(missing_ok=True)  # Claude Code's login never stays in the job folder
                 if plan_limited(tr):
@@ -449,8 +693,17 @@ def teach(state: Path, task_ids: list[str], teacher: Teacher, k: int = ATTEMPTS,
                     ended["plan_limit"] += 1
                     continue
                 trials.append(tr)
-            reached += [i for i in batch if any(tr.task_id == i for tr in trials)]
-        return trials, reached
+
+        if local:
+            keep(run_local(state, ids, teacher, work, k, concurrent, None if sealed else say, cancelled=cancelled))
+        for n in range(0, len(ids) if not local else 0, CLAUDE_CODE_BATCH):
+            if limited[0] or (cancelled and cancelled()):
+                break
+            res = harbor.run([store.folder(i) for i in ids[n:n + CLAUDE_CODE_BATCH]], env=where, work=work,
+                             attempts=k, concurrent=concurrent, sealed=sealed, **({} if sealed else {"say": say}),
+                             **conn)
+            keep(res.trials)
+        return trials, [i for i in ids if any(tr.task_id == i for tr in trials)]
 
     def tally(trials: list[Any]) -> dict[str, list[int]]:
         nonlocal cost, reached_model
@@ -478,7 +731,8 @@ def teach(state: Path, task_ids: list[str], teacher: Teacher, k: int = ATTEMPTS,
 
     done = 0
     if train:
-        say(f"teacher {teacher.model}: {len(train)} training tasks × {k} in {where}; passes are kept as training traces")
+        say(f"teacher {teacher.model}: {len(train)} training tasks × {k} "
+            f"{'on this machine' if local else 'in ' + where}; passes are kept as training traces")
         trials, reached = attempt(train, root, False)
         saved = 0
         untranslated: Counter = Counter()
@@ -489,6 +743,8 @@ def teach(state: Path, task_ids: list[str], teacher: Teacher, k: int = ATTEMPTS,
             if cc:  # Claude Code's own tools, translated into pi's: the student's format
                 att.messages, why = claude_code_messages(tr.trial_dir)
                 att.settings["agent"] = "claude-code"
+                if not tr.error:
+                    att.end_reason = "finished"
                 if why:
                     att.settings["not_trainable"] = why
                     if att.passed:
