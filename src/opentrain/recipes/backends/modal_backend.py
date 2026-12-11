@@ -704,6 +704,27 @@ def serving_stopped(app: str, how: str) -> str | None:
         return base
 
 
+def allow_redeploy(base: str) -> str | None:
+    """An approved step that needs ``base`` served (an eval in the approved plan) may deploy a new server when
+    the last one was stopped or is gone from the account: the approval covers the serving it needs. Forgets
+    the stopped or vanished deployment, so the next ``endpoint`` deploys a fresh one; says why, or None."""
+    with _state():
+        d = _deployments()
+        cur = d.get(base) or {}
+        if cur.get("stopped"):
+            why = f"the last {base} server was stopped ({cur.get('stopped_how') or 'on request'}): a new one is deployed"
+        elif cur.get("url") and _live_url(base) not in (cur["url"], "unknown"):
+            why = f"the last {base} server is gone from this Modal account: a new one is deployed"
+        else:
+            return None
+        d.pop(base, None)
+        _save_deployments(d)
+        _live.pop(base, None)
+        _gpu_of.pop(base, None)
+        _ready_drop(base)
+        return why
+
+
 def serving_start(base: str, gpu: str | list[str] | None = None) -> Endpoint:
     """Deploy the serving app for ``base`` again after it was stopped (it bills while a container is up),
     on ``gpu`` (see ``endpoint``)."""

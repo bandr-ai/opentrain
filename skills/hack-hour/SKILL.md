@@ -43,6 +43,7 @@ the first generation result, and whenever the person asks why a task looks the w
 ## 0:00 Ready (1 min)
 `status`. Needed: a GPU account (Modal or RunPod), Docker running, at least one repo with a test suite among the repos their
 sessions worked in. Missing → say the one fix, wait.
+Teacher, before any price: no Anthropic key and no Claude subscription token stored → ask in one line "Claude subscription (no extra cost: run `claude setup-token` and paste it) or an Anthropic API key?", then `ask key` (service claude_subscription or anthropic). Most people have the subscription: offer it first. Never drop the teacher over the budget: on the subscription it costs nothing.
 Then `cook trainer` with the Trainfile's proposal (base_model Qwen/Qwen3.5-4B, its trainer and serve gpu): nothing
 paid runs until this chat has picked.
 

@@ -345,3 +345,27 @@ def test_build_trains_requests_not_sessions_and_reports_the_check(tmp_path, monk
     assert d["verified_edit_share"] == 1 and d["source_groups"]["session"] == 1 and d["windowed"] == 0
     manifest = json.loads(Path(built["file"]).with_name("manifest.json").read_text())
     assert manifest["unit"] == "request"
+
+
+def test_only_the_person_can_waive_the_data_check(tmp_path):
+    """2026-12-11: in autonomous mode the agent passed override_data_check itself and trained on 25% verified
+    edits. The override now counts only after the person has written in the chat since the first refusal."""
+    import time as _time
+    from types import SimpleNamespace
+
+    from opentrain.kernel.store import Store
+    from opentrain.kernel.tool import ToolError
+    from opentrain.kernel.tools.train import _data_check_gate
+
+    store = Store(tmp_path / ".opentrain")
+    store.create("session", {"id": "ses_a", "title": "a", "metadata": {"autonomous": True}})
+    ctx = SimpleNamespace(session_id="ses_a", project=SimpleNamespace(
+        store=store, session=lambda sid: store.get("session", sid)))
+    check = "Not trained: 25% of examples end in a verified edit (needs 60%)."
+    with pytest.raises(ToolError, match="25%"):
+        _data_check_gate(ctx, check, None)
+    with pytest.raises(ToolError, match="the person's call"):
+        _data_check_gate(ctx, check, "I think it is fine")  # the agent alone cannot waive it
+    store.create("inbox", {"session_id": "ses_a", "text": "train anyway", "synthetic": False,
+                           "time": {"created": _time.time() + 1}})
+    _data_check_gate(ctx, check, "the person said: train anyway")  # their word: it goes on

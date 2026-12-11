@@ -1122,8 +1122,8 @@ async def job_start(ctx: ToolContext, epochs: int | None = None, lora_rank: int 
         raise ToolError(f"trainer {est['trainer']} is not available here: {est['backend_detail']}")
     if not est.get("examples"):
         raise ToolError("no training set; run data_build from imported traces (no tasks required), or sample_run then data_build")
-    if est.get("data_check") and not (override_data_check or "").strip():
-        raise ToolError(est["data_check"])  # before anyone is asked to approve a spend
+    if est.get("data_check"):  # before anyone is asked to approve a spend
+        _data_check_gate(ctx, est["data_check"], override_data_check)
     step = _plan_step(ctx, "train", smoke=smoke)
     remote = est["trainer"] not in ("local", "fake")
     if remote:
@@ -1315,14 +1315,40 @@ def run_doctor(ctx: ToolContext, version: str | None = None) -> Any:
     return doctor.report(doctor.diagnose(signals), seen)
 
 
+def _data_check_gate(ctx: ToolContext, check: str, override: str | None) -> None:
+    """A training set that fails the data check trains only on the person's own word, never the agent's alone
+    (autonomous mode included): it taught a 4B model to stop early on 2026-12-10. The first refusal is noted
+    on the chat; an override counts only once the person has written in the chat after it."""
+    meta = (ctx.project.session(ctx.session_id) or {}).get("metadata") or {}
+    since = meta.get("data_check_refused_at")
+    if not since:
+        since = time.time()
+        ctx.project.store.update("session", ctx.session_id, {"metadata": {**meta, "data_check_refused_at": since}})
+    if not (override or "").strip():
+        raise ToolError(check)
+    spoke = any(not i.get("synthetic") and ((i.get("time") or {}).get("created") or 0) > since
+                for i in ctx.project.store.find("inbox", session_id=ctx.session_id))
+    if not spoke:
+        raise ToolError(f"{check} Training anyway is the person's call, not yours (autonomous mode does not cover "
+                        "it): tell them in one line the numbers and the choice (teach more tasks first, or train "
+                        "on this set as it is), end your turn, and pass override_data_check only after they say so.")
+
+
 def eval_request(ctx: ToolContext, version: str, where: str = "auto") -> ToolResult:
     need_model(ctx)
     srv = _server(ctx)
     state, run_id = ctx.project.state, srv.run.run_id
     where = _where(where, "base")
     step = _plan_step(ctx, "eval", about="base" if version == "base" else "version")
+    fresh = None
+    if srv.tf.trainer == "modal":  # the approved eval step covers the server it needs, a new one if the last was stopped
+        from opentrain.recipes.backends import modal_backend
+
+        fresh = modal_backend.allow_redeploy(srv.tf.base_model)
 
     def work(job: JobContext) -> Any:
+        if fresh:
+            job.log(fresh)
         job.progress(None, f"scoring {version} on held-out tasks (evaluator process, {where})")
         stop = _metered(job, srv.tf, True)
         try:
