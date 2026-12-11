@@ -78,7 +78,7 @@ request, or "same rule as faa_grpo/muse/build.py" inside a full description, are
 ## Solvable by a teacher
 
 `tasks teach` runs a teacher (Claude through pi on the person's own key, their own signed-in Claude Code on
-this machine, or an open model on their Modal account) k times (default 2) on each task, graded by the task's
+this machine, or an open model on their Modal account) k times (default 1) on each task, graded by the task's
 tests. On training
 tasks its passes are kept as training traces. On eval candidates (before `tasks pick`) it only grades: their
 attempts are deleted, never kept. A task with no passing graded attempt is `unsolvable`, and `tasks pick` leaves
