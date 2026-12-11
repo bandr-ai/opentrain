@@ -153,6 +153,10 @@ def mine_step(state: Path, tf: Trainfile, run: Run, say: Say, include_repairable
     top = lambda d: ", ".join(f"{v} {k}" for k, v in list(d.items())[:4])  # noqa: E731
     say(f"This run:   {len(new)} new tasks ({len(sealed)} sealed), {report['kept']} already in the store, "
         f"{report['rejected']} rejected" + (f" ({top(rejected)})" if rejected else ""))
+    if new or report["verifiers"]["flaky"]:
+        from opentrain.data.mine import verifier_line
+
+        say(f"            {verifier_line(report['verifiers'])}")
     if skipped:
         say(f"            {report['skipped']} of {len(sessions)} sessions skipped ({top(skipped)})")
     mix = store_mix(state)

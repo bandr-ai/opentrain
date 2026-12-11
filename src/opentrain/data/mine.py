@@ -408,12 +408,29 @@ def _in_container(task: Task) -> str:
     return container_command(task.test_command, task.repo)
 
 
+_GRADE_PY = """\
+import json, re, sys
+want = json.load(open(sys.argv[1]))
+out = open(sys.argv[2], errors="replace").read()
+ok = {m.group(1).strip() for m in re.finditer(r"^PASSED (.+)$", out, re.M)}
+f2p, p2p = want.get("fail_to_pass") or [], want.get("pass_to_pass") or []
+miss = [t for t in f2p + p2p if t not in ok]
+print(f"graded on {len(f2p)} fail-to-pass and {len(p2p)} pass-to-pass tests: "
+      + (f"{len(miss)} did not pass ({', '.join(miss[:5])})" if miss else "all passed"))
+sys.exit(1 if miss else 0)
+"""
+
+
 def _test_sh(task: Task, deleted: list[str]) -> str:
+    from opentrain.data.workspace import PYTEST_REPORT
+
     removes = "".join(f"rm -f {shlex.quote(f)}\n" for f in deleted)
+    cmd = shlex.quote(_in_container(task))
     return f"""\
 #!/usr/bin/env bash
-# Verifier: put the test files in place as they stood at the reference commit, run the test
-# command, and score by its exit code alone.
+# Verifier: put the test files in place as they stood at the reference commit and run the test command.
+# With tests/expected.json (pytest tasks whose controls recorded them) it passes when every fail-to-pass test
+# passes and no pass-to-pass test breaks; without it, by the exit code alone.
 set -u
 HERE="$(cd "$(dirname "$0")" && pwd)"
 cd "${{APP_DIR:-/app}}"
@@ -421,8 +438,29 @@ if [ -d "$HERE/files" ]; then cp -R "$HERE/files/." .; fi
 {removes}mkdir -p /logs/verifier
 # A hard stop inside the box: Harbor's verifier cap can leave a hung test running (Dec 9: 74 min on 900 s).
 limit() {{ if command -v timeout >/dev/null 2>&1; then timeout -k 10 {_test_limit(task)} "$@"; else "$@"; fi; }}
-if limit bash -c {shlex.quote(_in_container(task))}; then echo 1 > /logs/verifier/reward.txt; else echo 0 > /logs/verifier/reward.txt; fi
+if [ -f "$HERE/expected.json" ] && command -v python3 >/dev/null 2>&1; then
+  export PYTEST_ADDOPTS="${{PYTEST_ADDOPTS:-}} {PYTEST_REPORT}"
+  limit bash -c {cmd} > /logs/verifier/test-output.txt 2>&1
+  cat /logs/verifier/test-output.txt
+  if python3 - "$HERE/expected.json" /logs/verifier/test-output.txt <<'GRADE'
+{_GRADE_PY}GRADE
+  then echo 1 > /logs/verifier/reward.txt; else echo 0 > /logs/verifier/reward.txt; fi
+elif limit bash -c {cmd}; then echo 1 > /logs/verifier/reward.txt; else echo 0 > /logs/verifier/reward.txt; fi
 """
+
+
+def refresh_test_sh(folder: Path) -> None:
+    """Rewrite a stored task's ``tests/test.sh`` in the current form (tasks from before per-test grading have
+    one that reads only the exit code). The deleted test files are the ones it does not ship."""
+    task = read_task(folder)
+    sh = folder / "tests" / "test.sh"
+    if not sh.exists() or is_judged(task.test_command):
+        return
+    deleted = [f for f in task.test_files if not (folder / "tests" / "files" / f).exists()]
+    if task.start_patch:  # generated tasks bring no reference tests of their own: nothing is removed
+        deleted = []
+    sh.write_text(_test_sh(task, deleted))
+    sh.chmod(0o755)
 
 
 def _test_limit(task: Task) -> int:
@@ -655,6 +693,8 @@ def _patch(folder: Path) -> str:
 
 
 def _rejection(c: Controls) -> tuple[str, str]:
+    if c.flaky:
+        return "flaky", c.detail
     if c.detail.startswith("environment"):
         return "environment", c.detail
     if c.detail.startswith("patch"):
@@ -670,7 +710,8 @@ def _evidence(c: Controls, runs: dict[str, Any]) -> str:
     """The end of the output of the run that decided the rejection: the reference when it failed, else
     the control that passed when it should not have. Rejected tasks are never stored, so this is the only
     place the real cause survives (a missing module, a wrong command, an assertion)."""
-    key = "reference" if not c.reference else "noop" if c.noop is not False else "wrong"
+    key = ("reference" if not c.reference else "reference (repeat)" if c.flaky else "noop" if c.noop is not False
+           else "wrong")
     o = runs.get(key)
     return f"[{key}] {o.tail}" if o is not None and getattr(o, "tail", "") else ""
 
@@ -744,6 +785,15 @@ def mine_one(v: YieldVerdict, state: Path, timeout: float = 900, *, judged: bool
                 controls, runs = run_controls(read_task(folder), _patch(folder), timeout)
                 command = deselect
         row: dict[str, Any] = {"task_id": tid, "controls": controls.detail, "seconds": controls.seconds}
+        if controls.fail_to_pass is not None:
+            row["fail_to_pass"], row["pass_to_pass"] = len(controls.fail_to_pass), len(controls.pass_to_pass or [])
+        if controls.weak:
+            row["weak"] = controls.weak
+        setup = getattr(runs.get("reference"), "setup", None)
+        if setup:  # how the box made the environment: what the container and the eval must reproduce
+            meta = json.loads((folder / "meta.json").read_text())
+            meta["environment"] = setup
+            (folder / "meta.json").write_text(json.dumps(meta, indent=2))
         if narrowed_from:
             row["narrowed_from"] = narrowed_from
         if deselected:
@@ -789,6 +839,7 @@ def mine_all(verdicts: list[YieldVerdict], state: Path, include_repairable: bool
             progress(k, len(todo))
     outcomes = Counter(r["outcome"] for r in rows)
     return {
+        "verifiers": verifier_counts(rows),
         "sessions": len(rows),
         "accepted": outcomes["accepted"],
         "kept": outcomes["kept"],
@@ -797,6 +848,25 @@ def mine_all(verdicts: list[YieldVerdict], state: Path, include_repairable: bool
         "reasons": dict(Counter(r["reason"] for r in rows if r["outcome"] in ("rejected", "skipped")).most_common()),
         "rows": rows,
     }
+
+
+def verifier_counts(rows: list[dict[str, Any]]) -> dict[str, int]:
+    """How this run's new tasks are graded: per test (with their fail-to-pass and pass-to-pass totals) or by
+    exit code; how many are weak (train only) and how many were rejected as flaky."""
+    new = [r for r in rows if r.get("outcome") == "accepted"]
+    per_test = [r for r in new if "fail_to_pass" in r]
+    return {"per_test": len(per_test), "exit_code": len(new) - len(per_test),
+            "fail_to_pass": sum(r["fail_to_pass"] for r in per_test),
+            "pass_to_pass": sum(r["pass_to_pass"] for r in per_test),
+            "weak": sum(1 for r in new if r.get("weak")),
+            "flaky": sum(1 for r in rows if r.get("outcome") == "rejected" and r.get("reason") == "flaky")}
+
+
+def verifier_line(counts: dict[str, int]) -> str:
+    """``verifier_counts`` in one line for the mining summary."""
+    return (f"verifiers: {counts['per_test']} graded per test (F2P {counts['fail_to_pass']}, "
+            f"P2P {counts['pass_to_pass']}), {counts['exit_code']} by exit code; {counts['weak']} weak (train only, "
+            f"never sealed); {counts['flaky']} flaky (rejected)")
 
 
 REJECTIONS = "mining/rejections.jsonl"
@@ -851,7 +921,7 @@ def report(rows: list[dict[str, Any]], samples: int = 2, tail: int = 600) -> dic
         for why, rs in sorted(reasons.items(), key=lambda kv: -len(kv[1])):
             out[repo][why] = {"count": len(rs), "examples": [
                 {k: v for k, v in {"commit": x.get("commit"), "session_id": x.get("session_id"),
-                                   "command": x.get("command"), "detail": (x.get("detail") or "")[:200],
+                                   "command": x.get("command"), "detail": (x.get("detail") or "")[:500],
                                    "output": (x.get("output") or "")[-tail:]}.items() if v}
                 for x in rs[:samples]]}
     return out

@@ -39,8 +39,21 @@ it lacked.
 
 If doing nothing passes, the command is narrowed to the changed test files once and certified again.
 A run that cannot start (timeout, exit 126/127, a missing module the repo does not provide, "no tests
-ran") is `environment`, never a valid failure. `tasks lint` reruns the controls on every stored task;
-environments drift, so lint before trusting an eval.
+ran") is `environment`, never a valid failure. The reference runs 3 times; runs that disagree reject the
+task as `flaky`.
+
+For pytest the controls also record per-test outcomes (SWE-bench style): fail-to-pass tests (fail with no
+change, pass with the reference) and pass-to-pass tests (pass with both). Answers are then graded on those
+tests: every fail-to-pass test passes and no pass-to-pass test breaks. Other runners are graded by exit
+code (the controls detail says so). When no fail-to-pass test fails on an assertion with no change (the
+test file only fails to import a name that does not exist yet), the verifier is `weak`: the task trains
+but is never sealed. The controls detail and the summary line give F2P/P2P counts, weak and flaky.
+
+Each repo's environment is made once per repo and lockfile (uv: `uv sync --frozen` with the extras that
+hold pytest; node: the lockfile's install), cached, and cloned into every box; what was run is kept in the
+task's `meta.json` (`environment`) and the container's Dockerfile runs the same sync. `tasks lint` reruns
+the controls on every stored task (environments drift, so lint before trusting an eval) and gives older
+tasks their per-test fields.
 
 ## Seal
 
@@ -71,9 +84,10 @@ does the instruction ask for what the patch does, and is the test command sane?
 | `no repo state` | the folder is gone or not git; `tasks from_history` on the clone instead |
 | `no reference` | nothing: uncommitted work cannot be replayed |
 | `no test command` | nothing, or note the repo's command for later |
-| `environment` | `tasks repo_env` shows the output: install what is missing in the repo's clone, or set the runner it really uses; then mine again (these are retried). Never accept |
+| `environment` | the detail ends with "To fix:" when the piece is known (the extra that declares a missing module, the compose service to start, a sync that failed and its error); run that, or set the runner with `tasks repo_env`; then mine again (these are retried). Never accept |
+| `flaky` | nothing: the reference's own runs disagreed |
 | `controls failed: noop passes` / `wrong passes` | nothing: the tests do not check the change |
-| `controls failed: reference fails` | read the output: a wrong command or a missing service is the environment (fix it as above); an assertion that flips between runs is flaky, drop it; never edit the tests |
+| `controls failed: reference fails` | read the output: a wrong command or a missing service is the environment (fix it as above); never edit the tests |
 | `reference patch does not apply` | nothing: the recorded change does not fit its own base (a rebase, binary files) |
 | `error` | a miner bug: report it with the session id |
 
