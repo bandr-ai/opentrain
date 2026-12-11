@@ -671,9 +671,11 @@ class RunService:
             if hasattr(base_runner, "scaffold"):
                 base_runner.scaffold = sc
             with self._serving(base_runner, f"serving {base_name} for the canary"):
-                base += behave(todo, base_runner, log=log_line, who="base")
+                base += behave(todo, base_runner, log=log_line, who="base",
+                               keep=self.state / "canary" / "attempts" / file_stem(base_name))
             write_json(path, [asdict(s) for s in base])
-        cand = behave(tasks, runner, log=log_line, who=version)
+        cand = behave(tasks, runner, log=log_line, who=version, keep=self.state / "canary" / "attempts" / version)
+        log_line(f"quick-check transcripts: canary/attempts/{version}/ (training tasks, readable)")
         probe = compare(base, cand, keys=("median_tool_calls", "edit_share"))
         self.run.add("behavior_probe", model=version, pool="training", tasks=len(tasks), **probe)
         if probe.get("shared_tasks"):

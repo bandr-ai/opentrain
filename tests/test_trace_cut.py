@@ -416,3 +416,19 @@ def test_the_direct_runner_speaks_pi_when_asked(tmp_path):
     results = [m["content"] for m in att.messages if m["role"] == "tool"]
     assert results[0] == "Successfully replaced 1 block(s) in a.py." and results[1] == "x = 2\n"
     assert att.end_reason == "stopped"
+
+
+def test_the_quick_check_picks_solved_tasks_across_repos(tmp_path, monkeypatch):
+    """Tasks nobody solved, all from one repo, say nothing about a model: the check takes solved ones, by repo."""
+    from opentrain.evals import sample
+    from opentrain.kernel.plugs import Attempt
+
+    tasks = {f"a-{i}": types.SimpleNamespace(task_id=f"a-{i}", repo="/r/a") for i in range(6)}
+    tasks |= {f"b-{i}": types.SimpleNamespace(task_id=f"b-{i}", repo="/r/b") for i in range(3)}
+    monkeypatch.setattr("opentrain.data.tasks.Store", lambda state: types.SimpleNamespace(
+        ids=lambda: list(tasks), get=tasks.__getitem__))
+    monkeypatch.setattr(sample, "HeldoutStore", lambda state: set())
+    solved = ["a-3", "a-4", "b-1", "b-2"]
+    monkeypatch.setattr(sample, "load_attempts", lambda state, ids: [Attempt(i, "t", True, 1.0) for i in solved])
+    monkeypatch.setattr(sample, "CANARY_TASKS", 3)
+    assert [t.task_id for t in sample.canary_tasks(tmp_path)] == ["a-3", "b-1", "a-4"]
