@@ -566,10 +566,22 @@ def heldout_split(rows: list[Row], arg: str | None, ctx: dict[str, Any]) -> tupl
     def h(trace: str) -> float:
         return int(hashlib.sha256(f"heldout:{trace}".encode()).hexdigest()[:12], 16) / 16 ** 12
 
-    traces = sorted({str((ex.get("meta") or {}).get("trace")) for ex in eps}, key=h)
-    held = {t for t in traces if h(t) < frac} if len(eps) >= HELDOUT_MIN_ROWS and frac > 0 else set()
-    if len(eps) >= HELDOUT_MIN_ROWS and frac > 0 and not held and len(traces) > 1:
-        held = {traces[0]}
+    from collections import Counter
+
+    size = Counter(str((ex.get("meta") or {}).get("trace")) for ex in eps)
+    traces = sorted(size, key=h)
+    held: set[str] = set()
+    if len(eps) >= HELDOUT_MIN_ROWS and frac > 0 and len(traces) > 1:
+        # whole sessions in hash order, up to about frac of the episodes: never one big session's worth of data
+        target, taken = max(1, round(frac * len(eps))), 0
+        for t in traces:
+            if taken + size[t] <= target:
+                held.add(t)
+                taken += size[t]
+        if not held:  # every session is bigger than the target: the smallest, if it is not far over
+            smallest = min(traces, key=lambda t: (size[t], h(t)))
+            if size[smallest] <= 2 * target:
+                held = {smallest}
     for ex in eps:
         ex["meta"]["split"] = "heldout" if str(ex["meta"].get("trace")) in held else "train"
     n = sum(ex["meta"]["split"] == "heldout" for ex in eps)

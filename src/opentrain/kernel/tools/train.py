@@ -1322,14 +1322,15 @@ def run_doctor(ctx: ToolContext, version: str | None = None) -> Any:
     return doctor.report(doctor.diagnose(signals), seen)
 
 
-def eval_request(ctx: ToolContext, version: str, where: str = "auto", behavior_check: bool = True,
+def eval_request(ctx: ToolContext, version: str, where: str = "auto", behavior_check: bool | None = None,
                  attempts: int | None = None) -> ToolResult:
     need_model(ctx)
     srv = _server(ctx)
     state, run_id = ctx.project.state, srv.run.run_id
     where = _where(where, "base")
     step = _plan_step(ctx, "eval", about="base" if version == "base" else "version")
-    env = {"OPENTRAIN_EVAL_BEHAVIOR_CHECK": "1" if behavior_check else "0"}
+    # only set when asked: an OPENTRAIN_EVAL_BEHAVIOR_CHECK=0 the person exported stays in force otherwise
+    env = {} if behavior_check is None else {"OPENTRAIN_EVAL_BEHAVIOR_CHECK": "1" if behavior_check else "0"}
     if attempts:
         env["OPENTRAIN_EVAL_ATTEMPTS"] = str(max(1, min(int(attempts), 8)))
 

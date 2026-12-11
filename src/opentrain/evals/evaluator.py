@@ -96,14 +96,14 @@ def eval_workers() -> int:
 
 
 def eval_attempts(where: str = "docker") -> int:
-    """Attempts per sealed task (``OPENTRAIN_EVAL_ATTEMPTS``; default 2 in task containers, 1 for the direct local
-    runner). Each attempt is one more container, so the cost of a score grows with it; the pass rate is the mean
-    over attempts (pass@1), which one lucky or unlucky attempt moves half as much."""
+    """Attempts per sealed task (``OPENTRAIN_EVAL_ATTEMPTS``, or ``eval_request attempts``; default 1). Each attempt
+    is one more container, so the cost of a score grows with it; with more than one the pass rate is the mean over
+    attempts (pass@1)."""
     raw = os.environ.get("OPENTRAIN_EVAL_ATTEMPTS")
     try:
-        return max(1, min(int(raw), 8)) if raw else (1 if where == "local" else 2)
+        return max(1, min(int(raw), 8)) if raw else 1
     except ValueError:
-        return 1 if where == "local" else 2
+        return 1
 
 
 def behavior_check_on() -> bool:
@@ -291,7 +291,8 @@ class Probe:
                 return self.result
             out = {**extra, **compare(base, cand, self.data)}
             if cand and sum(s.graded for s in cand) * 2 < len(cand):
-                out.update({"continue": False, "why": "probe attempts did not run"})
+                # mostly ungraded is the box or the endpoint, never the model: carry on (EvalBroken catches outages)
+                out.update({"continue": True, "inconclusive": "most probe attempts were not graded (setup, not the model)"})
             elif not out["shared_tasks"]:
                 out.update({"continue": True, "inconclusive": "no probe task was graded for both base and candidate"})
             self.result = out
@@ -336,6 +337,8 @@ class Evaluator:
 
         protocol = {"where": self.where, "timeout": self.timeout, "test_timeout": self.test_timeout,
                     "scaffold": "pi" if self.where != "local" else "direct", "thinking": "off"}
+        if self.attempts != 1:  # scores at a different attempt count are not compared as if they matched
+            protocol["attempts"] = self.attempts
         digest = hashlib.sha256(json.dumps(protocol, sort_keys=True).encode()).hexdigest()[:16]
         tasks_by_id = {t.task_id: t for t in tasks}
         return [replace(s, task_digest=tasks_by_id[s.task_id].digest(), protocol_digest=digest) for s in scores]
@@ -693,7 +696,7 @@ class Evaluator:
         return self._fingerprint(tasks, scores)
 
     def requests_used(self, run: Run) -> int:
-        return sum(1 for e in run.events() if e["kind"] == "eval")
+        return sum(1 for e in run.events() if e["kind"] in ("eval", "eval_stopped"))
 
     def _wait_probe(self, probe: Probe) -> dict[str, Any]:
         """The check's verdict once the base's attempts on the probe tasks are in (it may still be scoring)."""
@@ -745,9 +748,9 @@ class Evaluator:
             run.add("behavior_probe", model=model_name, **verdict)
             if not verdict["continue"]:
                 self.live.done(scores)
-                run.add("eval", model=model_name, runner=runner.name, request=used + 1, cap=self.cap,
+                # its own kind and no saved score file: partial scores must never read as the version's eval
+                run.add("eval_stopped", model=model_name, runner=runner.name, request=used + 1, cap=self.cap,
                         scores=[asdict(s) for s in scores], stopped_after_probe=True, **{**summarise(scores), **k})
-                self.save_scores(model_name, scores)
                 raise EvalBroken(f"stopped before full evaluation: {_flagged(verdict)}; {len(scores)} tasks were "
                                  "scored before it stopped (the rest never ran)")
         self.live.done(scores)

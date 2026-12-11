@@ -144,7 +144,7 @@ def _sealed_event(e: dict[str, Any]) -> dict[str, Any]:
     """A run event as the chat may read it: an eval's per-task rows (which held-out task passed or failed) are
     left out, its counts and aggregate behavior kept. Which tasks fail could steer data and task choice toward
     the sealed set."""
-    if e.get("kind") != "eval" or not isinstance(e.get("data"), dict) or "scores" not in e["data"]:
+    if e.get("kind") not in ("eval", "eval_stopped") or not isinstance(e.get("data"), dict) or "scores" not in e["data"]:
         return e
     data = {k: v for k, v in e["data"].items() if k != "scores"}
     return {**e, "data": {**data, "per_task": "withheld: held-out task ids stay with the evaluator"}}
@@ -637,6 +637,10 @@ class RunService:
                     self._canary(runner, version)  # training tasks first: a broken model never reaches the sealed set
                 baseline = ev.scores_for(name)
                 if baseline is None:  # no base score yet: score it at the same time, on the same containers
+                    if ev.requests_used(self.run) + 2 > ev.cap:
+                        # both requests are counted before either starts: two threads must not both pass the cap
+                        raise ToolError(f"scoring {version} needs base scored too (2 eval requests) and the run's "
+                                        f"eval cap ({ev.cap}) leaves fewer; raise eval_cap or score base first")
                     ev.share = 2
                     beside = self._score_base_beside(name)
                 scores = ev.request(runner, f"opentrain/{version}", self.run,

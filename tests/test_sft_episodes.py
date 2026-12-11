@@ -498,3 +498,17 @@ def test_the_build_trains_episodes_as_requests_with_the_diagnostics_fields(tmp_p
     for r in rows:
         r["meta"]["source"] = "traces"  # as run build marks them
     assert diagnostics.verified_edit(rows[0]) and not diagnostics.verified_edit(rows[1])
+
+
+def test_heldout_never_takes_a_big_session_from_a_small_build():
+    rows = [_episode(trace=t, request=i, first=f"{t}{i}") for t, n in (("a", 8), ("b", 8), ("c", 6)) for i in range(n)]
+    R.heldout_split(rows, None, {})
+    held = sum(ex["meta"]["split"] == "heldout" for _, ex in rows)
+    assert held == 0  # target ~1 episode, the smallest session holds 6: no split rather than 27% of the data
+
+
+def test_request_rows_keep_their_kind_through_the_heldout_split():
+    from opentrain.recipes.backends.gpu_train import split_heldout
+
+    train, held = split_heldout([{"messages": [], "meta": {"kind": "request", "trace": "x", "split": "train"}}])
+    assert train == [{"messages": [], "meta": {"kind": "request"}}] and held == []

@@ -337,11 +337,16 @@ def is_heldout(row: dict[str, Any]) -> bool:
 
 
 def split_heldout(rows: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
-    """(rows to train on, held-out rows), each without its ``meta``: a held-out row never reaches training."""
+    """(rows to train on, held-out rows): a held-out row never reaches training. ``meta`` goes, except a request
+    row's ``kind``, which the windowing reads (a request is never split into cold windows)."""
     train: list[dict[str, Any]] = []
     held: list[dict[str, Any]] = []
     for r in rows:
-        (held if is_heldout(r) else train).append({k: v for k, v in r.items() if k != "meta"})
+        out = {k: v for k, v in r.items() if k != "meta"}
+        kind = (r.get("meta") or {}).get("kind")
+        if kind in ("request", "episode"):
+            out["meta"] = {"kind": kind}
+        (held if is_heldout(r) else train).append(out)
     if held and not train:
         raise ValueError(f"all {len(held)} rows are held out (meta.split = heldout): nothing left to train on")
     return train, held

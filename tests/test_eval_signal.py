@@ -188,9 +188,9 @@ def test_the_web_pages_count_graded_tasks_only():
 # ---------------------------------------------------------------- 3. k attempts
 
 
-def test_attempts_default_to_two_in_containers_and_are_configurable(tmp_path, monkeypatch):
+def test_attempts_default_to_one_and_are_configurable(tmp_path, monkeypatch):
     monkeypatch.delenv("OPENTRAIN_EVAL_ATTEMPTS", raising=False)
-    assert eval_attempts("docker") == 2 and eval_attempts("local") == 1
+    assert eval_attempts("docker") == 1 and eval_attempts("local") == 1
     monkeypatch.setenv("OPENTRAIN_EVAL_ATTEMPTS", "3")
     assert eval_attempts("docker") == 3 and Evaluator(tmp_path, 1, where="docker").attempts == 3
 
@@ -268,8 +268,11 @@ def test_a_flagged_behavior_check_stops_the_attempts_still_running(tmp_path, mon
         ev.request(Runner(), "v1", run, behavior_baseline=baseline)
     assert len(calls) == 1 and sorted(calls[0][0]) == ids and calls[0][1] == 2  # every task started at once
     assert set(run.last("behavior_probe")["data"]["collapsed"]) >= {"median_tool_calls", "edit_share"}
-    ev_event = run.last("eval")["data"]
+    # a stopped eval is its own kind, never read as the version's score, and saves no score file
+    assert run.last("eval") is None
+    ev_event = run.last("eval_stopped")["data"]
     assert ev_event["stopped_after_probe"] and len(ev_event["scores"]) == 5
+    assert ev.scores_for("v1") is None and ev.requests_used(run) == 1
 
 
 def test_the_check_waits_for_a_base_still_being_scored():
@@ -416,3 +419,15 @@ def test_live_scores_are_safe_across_threads():
     for t in threads:
         t.join()
     assert live.on([str(i) for i in range(20)]) is not None
+
+
+def test_a_mostly_ungraded_probe_is_inconclusive_not_a_stop():
+    from opentrain.evals.evaluator import LiveScores, Probe
+
+    ids = [f"t{i}" for i in range(5)]
+    base = LiveScores([Score(i, False, 100, tool_calls=40, edited=True) for i in ids])
+    p = Probe(base, None)
+    p.ids = ids
+    p.got = {i: Score(i, False, graded=i == "t0") for i in ids}
+    out = p.decide()
+    assert out is None or out["continue"] is True

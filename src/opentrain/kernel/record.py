@@ -33,6 +33,7 @@ KINDS = (
     "behavior_probe", # five-task behavior comparison, decided while the full evaluation runs
     "behavior_probe_skipped",  # the behavior check was turned off for an eval request
     "eval",          # pass/fail and time per held-out task
+    "eval_stopped",  # an eval the behavior check stopped: partial scores, never a version's score
     "attempt",       # one sampled attempt on a training task (sample_harbor)
     "gate",          # promoted or not, and why
     "note",          # anything the engine wants the next run to know
