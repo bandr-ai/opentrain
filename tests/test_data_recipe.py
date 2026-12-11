@@ -35,6 +35,18 @@ def test_each_filter_drops_what_it_names_and_reports_it():
     assert report["out"] == {"traces": 1} and len(report["recipe_hash"]) == 12
 
 
+def test_generated_tasks_opening_sentence_alone_does_not_make_a_pass_repeat_a_sealed_task():
+    from opentrain.data.synth import instruction
+
+    sealed = [instruction([f"tests/test_eval.py::test_balance_is_set_through_the_focus_step_{i}"], "")
+              for i in ("one", "two", "three")]
+    other = ("attempts", ex(instruction(["tests/test_cache.py::test_entries_expire_after_their_time_to_live"], "")))
+    twin = ("attempts", ex(instruction(["tests/test_eval.py::test_balance_is_set_through_the_focus_step_two"], "")))
+    kept, report = apply(DataRecipe.parse({"filters": ["decontaminate"]}), [other, twin], {"sealed_texts": sealed})
+    # the shared opening matches every generated task; only the task's own failing tests can repeat a sealed one
+    assert kept == [other] and report["steps"][1]["dropped"] == 1
+
+
 def test_the_mix_samples_each_source_to_its_weight():
     rows = [("traces", ex(f"t{i}")) for i in range(40)] + [("public", ex(f"p{i}")) for i in range(100)]
     kept, report = apply(DataRecipe.parse({"filters": [], "mix": {"traces": 0.8, "public": 0.2}}), rows)

@@ -287,18 +287,34 @@ def _decontaminate_rows(rows: list[Row], heldout: list[tuple[str, str]]) -> list
     return [r for n, r in enumerate(rows) if n not in drop]
 
 
+TEMPLATE_TASKS = 3
+"""``decontaminate``: a 6-word run found in this many sealed tasks is shared template text, not one task's own."""
+
+
 def decontaminate(rows: list[Row], arg: str | None, ctx: dict[str, Any]) -> tuple[list[Row], str]:
     """No example whose request repeats a sealed task's instruction (6-word overlap), whatever its source. For
     a dataset's rows: none that overlaps a held-out row (the 13-gram check), reported as a count only."""
-    from opentrain.recipes.research import leaks
+    from collections import Counter
+
+    from opentrain.recipes.research import _shingles
 
     if "heldout" in ctx:
         return _decontaminate_rows(rows, ctx["heldout"]), "overlaps a held-out row (13-gram check)"
-    sealed = ctx.get("sealed_texts") or []
-    if not sealed:
+
+    # A run of words in many sealed tasks is a template every generated task shares ("These tests fail and should
+    # pass ..."): it would match every pass on a generated task, so only what a task itself says is compared.
+    sealed = [_shingles(t) for t in ctx.get("sealed_texts") or []]
+    common = {g for g, c in Counter(g for s in sealed for g in s).items() if c >= TEMPLATE_TASKS}
+    sealed = [s - common for s in sealed]
+    if not any(sealed):
         return rows, "repeats a sealed task"
-    return [(s, ex) for s, ex in rows if not leaks([_user({"messages": [m]})[:4000] for m in ex.get("messages", [])
-                                         if m.get("role") == "user"], sealed)], "repeats a sealed task"
+
+    def repeats(ex: dict[str, Any]) -> bool:
+        q = set().union(*(_shingles(_user({"messages": [m]})[:4000]) for m in ex.get("messages", [])
+                          if m.get("role") == "user")) - common
+        return any(q & s for s in sealed)
+
+    return [(s, ex) for s, ex in rows if not repeats(ex)], "repeats a sealed task"
 
 
 def drop_tool_loops(rows: list[Row], arg: str | None, ctx: dict[str, Any]) -> tuple[list[Row], str]:
