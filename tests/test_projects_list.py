@@ -33,6 +33,9 @@ def test_the_projects_route_lists_every_project_and_marks_this_one(live, tmp_pat
     other.store.close()
     (tmp_path / "looked-at").mkdir()
     Project(tmp_path / "looked-at").store.close()  # opened once, never chatted in: not listed
+    (tmp_path / "set-up").mkdir()
+    (tmp_path / "set-up" / "Trainfile").write_text("goal  my own coding model\n")
+    Project(tmp_path / "set-up").store.close()  # `opentrain web` set it up: listed before its first chat
     c = live.client(live.proj)
     c.post("/api/session", {"title": "here"})
     got = {p["name"]: p for p in c.get("/api/projects")["projects"]}
@@ -40,6 +43,7 @@ def test_the_projects_route_lists_every_project_and_marks_this_one(live, tmp_pat
     assert got["notes"]["chats"] == 1 and not got["notes"]["current"] and got["notes"]["git"] is False
     assert got["notes"]["recent"][0]["title"] == "a note"
     assert "looked-at" not in got
+    assert got["set-up"]["chats"] == 0 and not got["set-up"]["current"]
 
 
 def test_folder_suggestions_follow_what_was_typed(live, tmp_path):

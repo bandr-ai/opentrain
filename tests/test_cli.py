@@ -47,7 +47,7 @@ def test_plain_web_sets_a_new_project_up_for_a_coding_model(live):
     r = _run(live, "web", "--no-open")  # no flag: every project starts ready for a coding model
     text = (live.proj / "Trainfile").read_text()
     assert "Qwen/Qwen3.5-4B" in text and "$30 per chat" in text and "Hack Hour" not in text
-    assert "GPU account" in r.stdout and "Docker" in r.stdout and "My coding model" in r.stdout
+    assert "GPU account" in r.stdout and "Docker" in r.stdout and "Hack Hour" in r.stdout
     (live.proj / "Trainfile").write_text("budget  $5 per chat\n")
     _run(live, "web", "--no-open")  # the person's own Trainfile is never replaced
     assert (live.proj / "Trainfile").read_text() == "budget  $5 per chat\n"
@@ -100,3 +100,16 @@ def test_hack_hour_writes_a_ready_trainfile_once(tmp_path):
     assert trainfile.parse(hack_trainfile()).trainer in ("modal", "runpod")
     names = [w for w, _, _ in hack_checks(tmp_path)]
     assert any("Docker" in n for n in names) and any("GPU account" in n for n in names)
+
+
+def test_web_checks_say_how_to_install_modal_when_the_trainfile_trains_there(tmp_path, monkeypatch):
+    from opentrain.app.commands import top
+
+    (tmp_path / "Trainfile").write_text(top.hack_trainfile("modal"))
+    monkeypatch.setattr(top, "modal_installed", lambda: False)
+    row = next(c for c in top.hack_checks(tmp_path) if "modal package" in c[0])
+    assert row[1] is False and "uv pip install modal" in row[2] and "opentrain-cli[modal]" in row[2]
+    monkeypatch.setattr(top, "modal_installed", lambda: True)
+    assert next(c for c in top.hack_checks(tmp_path) if "modal package" in c[0])[1] is True
+    (tmp_path / "Trainfile").write_text(top.hack_trainfile("runpod"))
+    assert not [c for c in top.hack_checks(tmp_path) if "modal package" in c[0]]

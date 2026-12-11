@@ -4,15 +4,22 @@ import { ago, money } from "../ui";
 import { caption, Climb, current, useModels } from "./Climb";
 import { fillComposer } from "./Composer";
 import { Dock } from "./Dock";
-import { ClimbHero, GlyphClimb, GlyphTerminal } from "./Glyphs";
+import { ClimbHero, GlyphCaret, GlyphClimb, GlyphTable, GlyphTerminal } from "./Glyphs";
 import { planPending } from "./Plan";
 
 // Home: every model the project is building, each as its climb on its own sealed tasks, what is waiting on the
 // person, one line saying what is running (the live view is on Jobs), and the chat bar. Starting a new model is a chat.
 
-/** The one start: a coding model from the person's own history. Anything else is said in the chat. */
-const START = { title: "My coding model", line: "Trained on your coding sessions, scored before and after on tasks from your own commits.",
-  text: "Make my own coding model from my coding history." };
+// The starts: Hack Hour (a coding model from the person's history in an hour, one fixed path), coding on their own
+// terms, a dataset, or a description. Each one only fills the chat bar.
+const TEMPLATES = [
+  { key: "hack", title: "Hack Hour", line: "Your own coding model in an hour: trained on your coding sessions, scored before and after on short tasks from your repos.",
+    Glyph: GlyphClimb, text: "Hack Hour: make my own coding model from my coding history." },
+  { key: "coding", title: "Coding, my way", line: "Train on my coding: pick the repos, the data and the method with the agent.", Glyph: GlyphTerminal,
+    text: "Train on my coding: " },
+  { key: "dataset", title: "From a dataset", line: "Bring examples and a way to check answers.", Glyph: GlyphTable, text: "Make a new model from this dataset: " },
+  { key: "describe", title: "Describe it", line: "Say what it should get better at. The agent works out the rest.", Glyph: GlyphCaret, text: "Make a new model that " },
+];
 
 const start = (kind: string, name: string, n: number) => kind === "coding"
   ? `Start my coding model: score the base model on the ${n} sealed coding tasks, then plan a first post-training run on my coding history.`
@@ -40,7 +47,7 @@ export default function ModelsHome() {
             <h1>Your models</h1>
             <p>{!res.data ? "Loading…" : models.length
               ? `${models.length} model${models.length === 1 ? "" : "s"}. ${climbed} ${climbed === 1 ? "has" : "have"} climbed past ${climbed === 1 ? "its" : "their"} base model. Each line is the score on that model's own sealed tasks.`
-              : "No models yet. Start your coding model below, or tell the agent what you want."}</p>
+              : "No models yet. Pick a start below, or just tell the agent what it should get better at."}</p>
           </div>
           {res.data && <ClimbHero />}
         </header>
@@ -109,13 +116,18 @@ export default function ModelsHome() {
 
         {!models.length && res.data && (
           <section className="rv-starts" aria-label="Start a model">
-            <button className="rv-start"
-              onClick={() => codingReady ? (setAbout(codingReady.id), fillComposer(start(codingReady.kind, codingReady.name, codingReady.tasks))) : fillComposer(START.text)}>
-              <span className="rv-start-ico"><GlyphTerminal size={26} /></span>
-              <span className="rv-start-title">{START.title}</span>
-              <span className="rv-muted rv-small">{START.line}</span>
-              <span className="rv-start-go">Start <span aria-hidden="true">→</span></span>
-            </button>
+            {TEMPLATES.map(({ key, title, line, Glyph, text }) => {
+              const sealed = key === "hack" ? codingReady : undefined;
+              return (
+                <button key={key} className="rv-start"
+                  onClick={() => sealed ? (setAbout(sealed.id), fillComposer(start(sealed.kind, sealed.name, sealed.tasks))) : fillComposer(text)}>
+                  <span className="rv-start-ico"><Glyph size={26} /></span>
+                  <span className="rv-start-title">{title}</span>
+                  <span className="rv-muted rv-small">{line}</span>
+                  <span className="rv-start-go">Start <span aria-hidden="true">→</span></span>
+                </button>
+              );
+            })}
           </section>
         )}
 

@@ -126,32 +126,6 @@ def test_real_inkling_renderer_masks_exact_answer_tokens(tools):
     assert weights() == 0
 
 
-def test_request_override_masks_context_and_sealed_request_is_cut(tmp_path, monkeypatch):
-    from opentrain.data.tasks import HeldoutStore
-    from opentrain.kernel.tools import coding
-
-    HeldoutStore(tmp_path)
-    messages = [{'role': 'system', 'content': 's'}]
-    requests = []
-    for i in range(3):
-        start = len(messages)
-        messages += [{'role': 'user', 'content': f'request {i}'}, {'role': 'assistant', 'content': f'answer {i}'}]
-        requests.append({'key': f's:{i}', 'request': i, 'start': start, 'end': len(messages)})
-    path = tmp_path / 'traces'
-    path.mkdir()
-    (path / 'sessions.jsonl').write_text(json.dumps({'messages': messages, 'meta': {
-        'trace': 's', 'kind': 'session', 'requests': requests}}) + '\n')
-    def decisions(state, review, **kwargs):
-        review.extend([{'key': f's:{i}', 'ex': {'meta': {}}, 'out': 'out' if i < 2 else None,
-                        'sealed': i == 1} for i in range(3)])
-        return [], {}
-    monkeypatch.setattr(coding, 'trace_examples', decisions)
-    rows, _ = coding.session_training_examples(tmp_path)
-    assert len(rows) == 1  # first part only had masked assistant messages
-    assert 'request 1' not in json.dumps(rows)
-    assert rows[0]['messages'][1]['content'] == 'request 2'
-
-
 def test_trainfile_unknown_data_rule_fails_closed():
     from opentrain.kernel.trainfile import Trainfile
 
@@ -166,28 +140,6 @@ def test_partial_credit_uses_final_summary_not_traceback():
     assert pytest_credit('assert "24 passed"\n===== 1 failed, 24 passed in 2.0s =====') == 24 / 25
     assert pytest_credit('environment failed to start') is None
     assert pytest_credit('1 failed in 0.1s') == 0
-
-
-def test_behavior_collapse_stops_before_remaining_tasks(tmp_path, monkeypatch):
-    from opentrain.evals.evaluator import EvalBroken, Evaluator
-    from opentrain.evals.gate import Score
-    from opentrain.kernel.record import RunRecord
-
-    ev = Evaluator(tmp_path, cap=2)
-    monkeypatch.setattr(ev.heldout, 'ids', lambda: [str(i) for i in range(8)])
-    baseline = [Score(str(i), False, 100, tool_calls=40, edited=True) for i in range(8)]
-    calls = []
-    def score(runner, ids=None):
-        calls.append(ids)
-        return [Score(i, False, 5, tool_calls=1, edited=False) for i in ids]
-    monkeypatch.setattr(ev, '_score_all', score)
-    run = RunRecord(tmp_path).open('test', {})
-    runner = type('Runner', (), {'name': 'candidate'})()
-    with pytest.raises(EvalBroken, match='stopped before full evaluation'):
-        ev.request(runner, 'v1', run, behavior_baseline=baseline)
-    assert len(calls) == 1 and len(calls[0]) == 5
-    assert ev.requests_used(run) == 1
-    assert run.last('behavior_probe')['data']['collapsed']
 
 
 def test_unsupported_backend_refuses_session_before_launch(tmp_path):

@@ -8,7 +8,8 @@ A task is a Harbor-format folder. For a coding task mined from a session:
     <id>/tests/test.sh    the verifier: overlay the reference's test files, run the test command
     <id>/tests/files/     those test files, as they stood at the reference commit
     <id>/solution/solve.sh + solution.patch   the reference answer (non-test changes only)
-    <id>/controls.json    the verifier controls: reference passes, doing nothing fails
+    <id>/controls.json    the verifier controls: reference passes, doing nothing fails; for pytest, the
+                          fail-to-pass and pass-to-pass tests (also in tests/expected.json, for test.sh)
 
 Training tasks live in ``.opentrain/tasks``; held-out tasks in ``.opentrain/heldout``, which only
 the evaluator reads. ``Store.add`` refuses a task whose controls have not passed: a verifier that
@@ -109,14 +110,28 @@ class Controls:
     """A known-wrong answer passes. Must be False when checked; None when there was none to try."""
     seconds: float | None = None
     detail: str = ""
+    fail_to_pass: list[str] | None = None
+    """pytest tasks: the tests that fail with no change and pass with the reference. None: not recorded
+    (not pytest, no per-test outcomes, or controls from before they were recorded); grading then uses the
+    exit code."""
+    pass_to_pass: list[str] | None = None
+    """pytest tasks: the tests that pass both with no change and with the reference (must not break)."""
+    weak: str = ""
+    """Why the verifier is weak, or "": no fail-to-pass test fails on behaviour with no change (the noop
+    fails only because a name the tests import does not exist yet). Weak tasks may train; they are never
+    sealed for the eval."""
+    flaky: str = ""
+    """Why the reference is flaky, or "": its repeated runs disagreed. A flaky task is rejected."""
 
     @property
     def valid(self) -> bool:
-        return self.reference and self.noop is False and self.wrong is not True
+        return self.reference and self.noop is False and self.wrong is not True and not self.flaky
 
     def reason(self) -> str:
         if not self.reference:
             return "the reference answer fails its own verifier"
+        if self.flaky:
+            return "flaky: " + self.flaky
         if self.noop is None:
             return "doing nothing was inconclusive: " + (self.detail or "not run")
         if self.noop:
@@ -124,6 +139,28 @@ class Controls:
         if self.wrong:
             return "a known-wrong answer passes the verifier"
         return "controls passed"
+
+
+def write_controls(folder: Path, controls: Controls) -> None:
+    """Store a task's controls: ``controls.json``, and for the container's test.sh the tests it grades on
+    (``tests/expected.json``, removed when none are recorded)."""
+    (folder / "controls.json").write_text(json.dumps(asdict(controls), indent=2))
+    expected = folder / "tests" / "expected.json"
+    if controls.fail_to_pass:
+        expected.parent.mkdir(parents=True, exist_ok=True)
+        expected.write_text(json.dumps({"fail_to_pass": controls.fail_to_pass,
+                                        "pass_to_pass": controls.pass_to_pass or []}, indent=2))
+    elif expected.exists():
+        expected.unlink()
+
+
+def read_controls(folder: Path) -> Controls | None:
+    p = folder / "controls.json"
+    if not p.exists():
+        return None
+    data = json.loads(p.read_text())
+    known = Controls.__dataclass_fields__
+    return Controls(**{k: v for k, v in data.items() if k in known})
 
 
 @dataclass(frozen=True)
@@ -147,9 +184,17 @@ class Task:
     start_patch: str = ""
     """A change applied on top of ``base_commit`` to make the starting state (a generated bug); empty for
     tasks from real work. Kept as ``environment/start.patch``; the answer reverses it."""
+    fail_to_pass: tuple[str, ...] = ()
+    """From the task's controls (pytest): the tests an answer must make pass. Empty: graded by exit code."""
+    pass_to_pass: tuple[str, ...] = ()
+    """From the task's controls (pytest): the tests an answer must not break."""
+    instruction_source: str = ""
+    """Whose words the instruction is: "session" (the person's own request in the session that made the change)
+    or "commit" (the commit message or pull request); empty for generated tasks and tasks mined before it was kept."""
 
     def digest(self) -> str:
-        body = json.dumps({k: v for k, v in asdict(self).items() if k not in ("meta", "timeout")}, sort_keys=True)
+        skip = ("meta", "timeout", "fail_to_pass", "pass_to_pass", "instruction_source")  # grading tests come from the controls
+        body = json.dumps({k: v for k, v in asdict(self).items() if k not in skip}, sort_keys=True)
         return hashlib.sha256(body.encode()).hexdigest()[:16]
 
 
@@ -187,6 +232,16 @@ def task_toml(t: Task, timeout: float | None = None) -> str:
     ]
     if t.start_patch:
         lines.append(f"start_patch = {_toml_str('environment/start.patch')}")
+    if t.instruction_source:
+        lines.append(f"instruction_source = {_toml_str(t.instruction_source)}")
+    meta = t.meta or {}
+    if meta.get("level"):  # 1 generated bug, 2 a small commit undone at HEAD, 3 a mined commit
+        lines.append(f"level = {int(meta['level'])}")
+        knobs = {k: v for k, v in (meta.get("knobs") or {}).items() if isinstance(v, (bool, int, str))}
+        if knobs:
+            vals = {k: str(v).lower() if isinstance(v, bool) else str(v) if isinstance(v, int) else _toml_str(v)
+                    for k, v in knobs.items()}
+            lines.append("knobs = { " + ", ".join(f"{k} = {v}" for k, v in vals.items()) + " }")
     return "\n".join(lines) + "\n"
 
 
@@ -194,6 +249,10 @@ def read_task(folder: Path) -> Task:
     doc = tomllib.loads((folder / "task.toml").read_text())
     data = doc["opentrain"]
     meta_path = folder / "meta.json"
+    try:  # only the grading tests are read here; the controls themselves are Store.controls
+        ctl = json.loads((folder / "controls.json").read_text()) if (folder / "controls.json").exists() else {}
+    except ValueError:
+        ctl = {}
     return Task(
         task_id=data["task_id"],
         instruction=(folder / "instruction.md").read_text(),
@@ -209,6 +268,9 @@ def read_task(folder: Path) -> Task:
         created_at=data.get("created_at") or None,
         meta=json.loads(meta_path.read_text()) if meta_path.exists() else {},
         start_patch=(folder / data["start_patch"]).read_text() if data.get("start_patch") else "",
+        fail_to_pass=tuple(ctl.get("fail_to_pass") or ()),
+        pass_to_pass=tuple(ctl.get("pass_to_pass") or ()),
+        instruction_source=data.get("instruction_source") or "",
     )
 
 
@@ -240,8 +302,7 @@ class Store:
         return read_task(self.folder(task_id))
 
     def controls(self, task_id: str) -> Controls | None:
-        p = self.folder(task_id) / "controls.json"
-        return Controls(**json.loads(p.read_text())) if p.exists() else None
+        return read_controls(self.folder(task_id))
 
     def add(self, folder: Path, controls: Controls) -> Task:
         """Accept a built task folder, only if its verifier passed its controls."""
@@ -255,7 +316,7 @@ class Store:
             tmp = self.root / f".{task.task_id}.adding"  # appears whole or not at all
             shutil.rmtree(tmp, ignore_errors=True)
             shutil.copytree(folder, tmp)
-            (tmp / "controls.json").write_text(json.dumps(asdict(controls), indent=2))
+            write_controls(tmp, controls)
             if dest.exists():
                 shutil.rmtree(dest)
             tmp.rename(dest)
@@ -277,14 +338,30 @@ class HeldoutStore(Store):
         self.root.chmod(0o700)
 
 
+class WithheldStore(Store):
+    """Training tasks set aside because they target a file a sealed task targets (``eval_pick.withhold``): the
+    trainer never gets them, and the evaluator does not score them."""
+
+    subdir = "withheld"
+
+
 def is_judged_task(t: Task) -> bool:
     from opentrain.evals.judge import is_judged
 
     return is_judged(t.test_command)
 
 
+def is_weak(store: Store, task_id: str) -> bool:
+    """The task's verifier is weak (``Controls.weak``): it may train, never be sealed."""
+    c = store.controls(task_id)
+    return bool(c and c.weak)
+
+
 def task_source(t: Task) -> str:
-    """Where a task came from: "generated" (a planted bug), "commit" (a repo's history) or "session"."""
+    """Where a task came from: "generated" (a planted bug), "replay" (a small commit undone at HEAD), "commit"
+    (a repo's history) or "session"."""
+    if (t.meta or {}).get("source") == "replay":
+        return "replay"
     if t.start_patch:
         return "generated"
     return "commit" if (t.source_session or "").startswith("commit-") else "session"
@@ -315,7 +392,7 @@ def split_store(state: Path, fraction: float, cutoff: str | None = None) -> dict
 
     The split is per repo, so the sealed tasks come from the same codebases the model trains on (one
     global cut by date would put whole repos on one side). Judged tasks are never sealed: a score that
-    counts is decided by tests. Tasks already sealed stay sealed: a task the evaluator has seen is never
+    counts is decided by tests; nor are tasks with a weak verifier (``Controls.weak``). Tasks already sealed stay sealed: a task the evaluator has seen is never
     handed to the trainer, even if the split moves. A task a model has already attempted or trained on
     stays a training task for good.
 
@@ -337,8 +414,8 @@ def _split(state: Path, fraction: float, cutoff: str | None) -> dict[str, Any]:
     train, held = Store(state), HeldoutStore(state)
     by_repo: dict[str, list[tuple[str, datetime]]] = defaultdict(list)
     for t in list(train) + list(held):
-        if (is_judged_task(t) or t.start_patch) and t.task_id in train:
-            continue  # judged and generated tasks train only: the sealed set is real work decided by tests
+        if (is_judged_task(t) or t.start_patch or is_weak(train, t.task_id)) and t.task_id in train:
+            continue  # judged, generated and weak tasks train only: the sealed set is real work decided by tests
         when = datetime.fromisoformat(t.created_at) if t.created_at else datetime.min
         when = when if when.tzinfo else when.replace(tzinfo=UTC)
         by_repo[repo_identity(t.repo)].append((t.task_id, when))

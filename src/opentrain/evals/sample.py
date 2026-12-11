@@ -67,6 +67,40 @@ def attempt_task(task: Task, runner: AgentRunner, *, timeout: float = 900, test_
     return att
 
 
+CANARY_TASKS = 5
+
+
+def canary_tasks(state: Path) -> list[Task]:
+    """The training tasks the canary runs on (never sealed ones): the first ``CANARY_TASKS`` by id, so every
+    version and the base are compared on the same ones."""
+    from opentrain.data.tasks import Store
+
+    store = Store(state)
+    held = HeldoutStore(state)
+    return [store.get(i) for i in sorted(store.ids()) if i not in held][:CANARY_TASKS]
+
+
+def behave(tasks: list[Task], runner: AgentRunner, *, timeout: float = 600, workers: int = CANARY_TASKS) -> list[Any]:
+    """How ``runner`` behaves on ``tasks``: one attempt each in a fresh worktree, as a ``Score`` with its tool
+    calls, turns and whether it edited (``behavior.metrics``). No verifier runs and nothing is saved: this is the
+    canary, a cheap look at behaviour, not a score and not training data."""
+    from opentrain.evals.gate import Score
+    from opentrain.recipes.data.behavior import metrics
+
+    def one(task: Task) -> Score:
+        with fresh_checkout(task) as ws:
+            try:
+                att = runner.attempt(task.instruction, ws, task_id=task.task_id, timeout=timeout)
+            except Exception:  # noqa: BLE001 - a crashing runner says nothing about behaviour
+                return Score(task.task_id, False, 0.0, graded=False)
+        from opentrain.evals.evaluator import infra_error
+
+        return Score(task.task_id, False, round(att.seconds, 3), graded=att.graded and not infra_error(att.error),
+                     task_digest=task.digest(), **metrics(att.messages, att.patch))
+
+    return _run_all(one, tasks, max(1, min(workers, len(tasks) or 1)))
+
+
 def describe(att: Attempt) -> str:
     """One line on how an attempt went: the result, how it ended and what it changed (no task content)."""
     lines = len([x for x in (att.patch or "").splitlines() if x[:1] in "+-" and x[:3] not in ("+++", "---")])
@@ -244,15 +278,7 @@ def sample_harbor(tasks: list[Task], endpoint: Any, n: int, state: Path, *, wher
                      instructions=instructions)
     out: list[Attempt] = []
     for tr in res.trials:
-        ex = tr.example("pi")
-        end = tr.end_reason() if tr.error else ("finished" if ex else "stopped")
-        if not tr.graded and end not in ("model_error", "crashed", "environment"):
-            end = "environment"  # missing/invalid verdict is never a graded model failure
-        att = Attempt(task_id=tr.task_id, model=name or endpoint.model, passed=tr.passed if tr.graded else None,
-                      seconds=tr.seconds or 0.0,
-                      tokens_in=tr.tokens_in or 0, tokens_out=tr.tokens_out or 0, cost_usd=tr.cost_usd or 0.0,
-                      messages=ex["messages"] if ex else [], error=tr.error, end_reason=end,
-                      settings={"scaffold": "pi", "where": where, "trial": str(tr.trial_dir or "")})
+        att = trial_attempt(tr, name or endpoint.model, where)
         save_attempt(state, att, _next_index(attempts_dir(state) / tr.task_id))
         if run:
             run.add("attempt", task_id=att.task_id, model=att.model, passed=att.passed, seconds=att.seconds,
@@ -262,6 +288,19 @@ def sample_harbor(tasks: list[Task], endpoint: Any, n: int, state: Path, *, wher
     say(f"{sum(a.passed is True for a in out)} of {len(out) - ungraded} passed"
         + (f"; {ungraded} ungraded (the endpoint or the box failed, not the model)" if ungraded else ""))
     return out
+
+
+def trial_attempt(tr: Any, model: str, where: str) -> Attempt:
+    """One Harbor trial of pi as an Attempt: graded by the task's own tests, its trajectory in pi's format."""
+    ex = tr.example("pi")
+    end = tr.end_reason() if tr.error else ("finished" if ex else "stopped")
+    if not tr.graded and end not in ("model_error", "crashed", "environment"):
+        end = "environment"  # missing/invalid verdict is never a graded model failure
+    return Attempt(task_id=tr.task_id, model=model, passed=tr.passed if tr.graded else None,
+                   seconds=tr.seconds or 0.0,
+                   tokens_in=tr.tokens_in or 0, tokens_out=tr.tokens_out or 0, cost_usd=tr.cost_usd or 0.0,
+                   messages=ex["messages"] if ex else [], error=tr.error, end_reason=end,
+                   settings={"scaffold": "pi", "where": where, "trial": str(tr.trial_dir or "")})
 
 
 def _run_all(one, jobs, workers: int):

@@ -43,17 +43,20 @@ async def test_trace_only_sft_launches_with_no_tasks_while_mining_runs(tmp_path,
         assert await asyncio.to_thread(started.wait, 2)
         traces = project.state / 'traces'
         traces.mkdir()
-        row = {'messages': [{'role': 'user', 'content': 'fix the return value'},
-                            {'role': 'assistant', 'content': 'def f(): return 2'}],
-               'meta': {'kind': 'session', 'trace': 's', 'repo': str(tmp_path),
-                        'requests': [{'request': 0, 'key': 's:0', 'start': 0, 'end': 2,
-                                      'at': '2026-01-01T00:00:00+00:00'}]}}
-        # Include the ordinary system turn expected by session replay metadata.
-        row['messages'].insert(0, {'role': 'system', 'content': 'coding assistant'})
-        row['meta']['requests'][0].update(start=1, end=3)
-        (traces / 'sessions.jsonl').write_text(json.dumps(row) + '\n')
+        edit = {'id': 'c1', 'type': 'function', 'function': {'name': 'edit', 'arguments': json.dumps(
+            {'path': 'f.py', 'edits': [{'oldText': 'return 1', 'newText': 'return 2'}]})}}
+        row = {'messages': [{'role': 'system', 'content': 'coding assistant'},
+                            {'role': 'user', 'content': 'fix the return value of f in f.py so it returns 2'},
+                            {'role': 'assistant', 'content': '', 'tool_calls': [edit]},
+                            {'role': 'tool', 'tool_call_id': 'c1', 'content': 'ok'},
+                            {'role': 'assistant', 'content': 'Fixed.'}],
+               'scaffold': 'pi',
+               'meta': {'trace': 's', 'request': '0', 'repo': str(tmp_path), 'at': '2026-01-01T00:00:00+00:00',
+                        'outcome': {'changed_code': True, 'checks': 'passed', 'committed': False,
+                                    'ended_well': True, 'pushback': False, 'interrupted': False}}}
+        (traces / 'examples.jsonl').write_text(json.dumps(row) + '\n')
         srv = RunService(project.state, 'trainer', None, tf=Trainfile(trainer='fake'))
-        built = await asyncio.to_thread(srv.t_data_build, [])
+        built = await asyncio.to_thread(srv.t_data_build, [], 'all')
         assert built['examples'] == 1 and built['from_teacher'] == 0
         launched = await asyncio.to_thread(srv.t_train_launch, 1)
         assert launched['job_id']

@@ -17,7 +17,8 @@ def _ex(user: str) -> dict:
         {"role": "assistant", "content": "", "tool_calls": [
             {"id": "c0", "type": "function", "function": {"name": "edit", "arguments": json.dumps({"path": "a.py"})}}]},
         {"role": "tool", "tool_call_id": "c0", "content": "ok"},
-        {"role": "assistant", "content": "done"}]}
+        {"role": "assistant", "content": "done"}],
+        "meta": {"trace": "t", "request": "0", "outcome": {"changed_code": True, "checks": "passed", "ended_well": True}}}
 
 
 def test_dedup_never_makes_the_teacher_count_negative(tmp_path):

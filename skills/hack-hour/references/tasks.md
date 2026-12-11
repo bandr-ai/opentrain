@@ -1,6 +1,27 @@
-# The tasks in Hack Hour
+# The tasks
 
-Read when the first mining result comes in, or when the person asks why a task is easy, hard or rejected.
+Read when the first generation result comes in, or when the person asks why a task looks the way it does.
+
+## Levels
+
+The hour uses levels 1 and 2 only. Both start from the repo at HEAD (one environment per repo), give the agent
+300 s, and are kept only when the tests the task names pass on clean code three times and fail with the change
+(`data/synth.py`, `data/replay.py`):
+- **Level 1, a generated bug**: one small edit to a function the tests cover (flip a comparison, drop a line,
+  return None ...). The instruction lists the failing tests; about half also show the failure output. About a
+  quarter hold two bugs in one file, each caught on its own, so fixing one is not enough. Dropped: a bug that
+  fails more than 10 tests (a crash) or fails only at collection or import.
+- **Level 2, a small commit undone**: a commit from the last 300 whose code change is at most 3 non-test Python
+  files and 60 added lines, reverse-applied at HEAD. The answer is the commit's change. The instruction is their
+  own request from the session that made it when one links, else the commit message, then "The tests that
+  check it:" with the test names (no error output). Its tests are the test files the commit touched, else the
+  ones naming the functions it changed; at least one must fail on an assertion without the change.
+- **Level 3, a mined commit** (the rest of this file): the repo at the commit's parent. Not used in the hour.
+
+The eval (`tasks pick` levels "1,2", n 15): about 7 level 2 and 8 level 1, one task per function, files
+spread, never chosen by any model's score. Once picked, the split is file-disjoint: training tasks that target
+a sealed task's file are set aside, and later generation leaves those files alone. Tasks whose tests fail
+only at import, or that no teacher solved, are never sealed.
 
 ## Where a task comes from
 
@@ -9,16 +30,18 @@ task. The box is the repo at the commit's parent (the PR's base); the answer is 
 check is its tests, which must fail before it and pass after it. The tests are put back in place at grading, so
 a model that edits them gains nothing.
 
-The instruction is people's words only, never a model's, built in this order (`data/history.py`):
+The instruction is people's words only, never a model's. When the session that made the commit is linked, it is
+the person's own request from that session, verbatim and scrubbed (`instruction_source = "session"` in
+task.toml): the commit message was written for reviewers, the request is what they asked an agent to do. A
+request that only makes sense with the chat before it ("no so why was it slow?", "yes make the pr") is not used.
+Otherwise (`instruction_source = "commit"`) it is built in this order (`data/history.py`):
 1. the whole commit message, subject and body (a merged PR: its title and description), without hashes, links,
    lines narrating the testing ("Adds a regression test...", "Verified on ...") and any line quoting the answer;
 2. what GitHub holds for it, read with their own `gh` login (`data/github.py`): for "Address PR 127 review
    findings", the review comments on that PR made before the commit on the files it changes; for "#N" (an issue), the
    issue's text; otherwise the description of the PR it shipped in, if that PR is small (a big PR's description
    is about other work);
-3. their own requests from the session that made the commit (any agent), added under the commit's description,
-   never replacing it; left out when they fail the check below ("like u said");
-4. what the hidden tests need that no description says (`recipes/data/interfaces.py`): new names the tests
+3. what the hidden tests need (added to a session request too) that no description says (`recipes/data/interfaces.py`): new names the tests
    call, patch (`monkeypatch.setattr("pkg.store._id_of", ...)`) or pass as a new keyword, with signatures; and
    exact text the tests compare against that only the answer introduces ("The tests check for this exact
    text"). Test inputs and text already in the code are never listed.
@@ -51,6 +74,15 @@ instruction (without the GitHub and session parts it could not get):
 
 A detailed message (25 words or more besides the pointer) is kept: "per review on #N: ..." followed by the
 request, or "same rule as faa_grpo/muse/build.py" inside a full description, are context.
+
+## Solvable by a teacher
+
+`tasks teach` runs a teacher (Claude through pi on the person's own key, their own signed-in Claude Code on
+this machine, or an open model on their Modal account) k times (default 1) on each task, graded by the task's
+tests. On training
+tasks its passes are kept as training traces. On eval candidates (before `tasks pick`) it only grades: their
+attempts are deleted, never kept. A task with no passing graded attempt is `unsolvable`, and `tasks pick` leaves
+it out of the eval (it tests the task, not the model). The teacher never touches a sealed task.
 
 ## The eval never holds two tasks with one answer
 

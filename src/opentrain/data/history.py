@@ -14,8 +14,10 @@ The instruction is built from people's words only, never a model's, in this orde
    how it was tested, and any line that quotes the answer's code;
 2. what GitHub holds for it (:mod:`opentrain.data.github`): the review comments a "address PR 127 review"
    commit answers, the description of a PR or issue it names, or of the small PR it shipped in;
-3. the person's own requests from the coding session that made the change, when one is linked
-   (:func:`link_session_instruction`): added, never replacing the commit's own description;
+3. the person's own request from the coding session that made the change, when one is linked
+   (:func:`link_session_instruction`): it replaces all of the above (the commit message was written for
+   reviewers; the request is what the person asked an agent to do), unless it only makes sense with the chat
+   before it ("no so why was it slow?"); ``instruction_source`` in task.toml says which one a task has;
 4. what the hidden tests need that no description says (:mod:`opentrain.recipes.data.interfaces`): the new
    names they call or patch, and the exact text they check.
 
@@ -333,35 +335,23 @@ MAX_SESSION_WORDS = 400
 """The person's session requests kept in an instruction, at most (a pasted log is not the request)."""
 
 
-def link_session_instruction(state: Path, task_id: str) -> dict[str, Any]:
-    """Add the person's own requests from the coding session that made the commit to its instruction.
+def session_requests(state: Path, repo: str, lines: set[str], when: str = "") -> list[tuple[str, str, str, str, bool]]:
+    """The person's imported requests whose edits made these added lines: (at, trace, request key, prompt
+    cleaned and scrubbed, whether it opened its session).
 
-    Match committed added lines to imported request edits, conservatively: at least three meaningful lines,
-    at least half of the request's additions present in the commit, in the same repository and before the
-    commit. The requests are added under the commit's own description, never in place of it (the commit says
-    what was finally done; the requests say what was wanted). When the added words would fail the instruction
-    check ("like u said", a path that is not there), the task keeps its instruction without them and says so.
-    """
-    import json
-
-    from opentrain.data.instruction_check import _CONTRACT, check, strip_answer
-    from opentrain.data.tasks import HeldoutStore, Store, repo_identity
+    Conservative: at least three of the lines, at least half of the request's additions, in the same
+    repository and (``when``: the commit's time) before the commit."""
+    from opentrain.data.tasks import repo_identity
     from opentrain.data.traces.quality import added_lines
+    from opentrain.data.traces.scrub import scrub
     from opentrain.kernel.tools.coding import _read_jsonl
+    from opentrain.recipes.data.traces_sft import clean_prompt
 
-    store = next((s for s in (Store(state), HeldoutStore(state)) if task_id in s), None)
-    if store is None:
-        return {}
-    task = store.get(task_id)
-    patch = _git(task.repo, "diff", "--unified=0", task.base_commit, task.reference_commit)
-    lines = {ln[1:].strip() for ln in patch.splitlines() if ln.startswith("+") and not ln.startswith("+++")
-             and len(ln[1:].strip()) >= 8}
-    when = _git(task.repo, "show", "-s", "--format=%aI", task.reference_commit).strip()
     cutoff = datetime.fromisoformat(when) if when else None
     matched = []
     for row in _read_jsonl(state / "traces" / "sessions.jsonl"):
         meta = row.get("meta") or {}
-        if not meta.get("repo") or repo_identity(meta["repo"]) != repo_identity(task.repo):
+        if not meta.get("repo") or repo_identity(meta["repo"]) != repo_identity(repo):
             continue
         for req in meta.get("requests", []):
             if req.get("at") and cutoff:
@@ -378,37 +368,83 @@ def link_session_instruction(state: Path, task_id: str) -> dict[str, Any]:
             prompt = chunk[0].get("content", "")
             if isinstance(prompt, list):
                 prompt = "".join(p.get("text", "") for p in prompt)
+            prompt = scrub(clean_prompt(prompt))
             if prompt.strip():
-                matched.append((req.get("at", ""), meta["trace"], req["key"], prompt.strip()))
+                matched.append((req.get("at", ""), meta["trace"], req["key"], prompt.strip(), req.get("request") == 0))
+    return matched
+
+
+def link_session_instruction(state: Path, task_id: str) -> dict[str, Any]:
+    """Make the person's own request, from the coding session that made the commit, the task's instruction.
+
+    Match committed added lines to imported request edits, conservatively: at least three meaningful lines,
+    at least half of the request's additions present in the commit, in the same repository and before the
+    commit. The requests that read on their own (:func:`opentrain.data.mine.leans_on_chat`) become the
+    instruction, verbatim and scrubbed like every imported prompt, in place of the commit message: the commit
+    was written for reviewers, the request is what the person asked an agent to do. The commit message stays
+    when nothing links, when every linked request leans on the chat before it ("no so why was it slow?"), or
+    when the request fails the instruction check; the reason is kept in meta.json. No model rewrites anything.
+    ``instruction_source`` in task.toml says which it is (``session`` or ``commit``).
+    """
+    import dataclasses
+    import json
+
+    from opentrain.data.instruction_check import check, strip_answer
+    from opentrain.data.mine import leans_on_chat
+    from opentrain.data.tasks import HeldoutStore, Store, read_task, task_toml
+
+    store = next((s for s in (Store(state), HeldoutStore(state)) if task_id in s), None)
+    if store is None:
+        return {}
+    task = store.get(task_id)
+    patch = _git(task.repo, "diff", "--unified=0", task.base_commit, task.reference_commit)
+    lines = {ln[1:].strip() for ln in patch.splitlines() if ln.startswith("+") and not ln.startswith("+++")
+             and len(ln[1:].strip()) >= 8}
+    when = _git(task.repo, "show", "-s", "--format=%aI", task.reference_commit).strip()
+    matched = session_requests(state, task.repo, lines, when)
     if not matched:
         return {}
     matched = sorted(set(matched))
-    prompts = list(dict.fromkeys(m[3] for m in matched))
-    words = "\n\n".join(prompts)
-    if len(words.split()) > MAX_SESSION_WORDS:
-        words = " ".join(words.split()[:MAX_SESSION_WORDS]) + " ..."
-    words = strip_answer(words, task.repo, task.base_commit, task.reference_commit, task.test_files)
-    folder = store.folder(task_id)
-    current = (folder / "instruction.md").read_text()
-    m = _CONTRACT.search(current)
-    head = current[:m.start()] if m else current
     result: dict[str, Any] = {"linked_sessions": sorted({m[1] for m in matched}),
                               "linked_requests": [m[2] for m in matched]}
-    combined = f"{head.rstrip()}\n\nWhat the developer asked for while making this change:\n\n{words}"
-    combined += _interfaces(task, combined)
-    _, problems = check(combined, task.repo, task.base_commit, task.reference_commit, task.test_files)
-    if problems or not words.strip():
-        result["session_words"] = "not added: " + ("; ".join(problems) or "nothing left after the leak check")
+    asks, leaning = [], []
+    for m in matched:
+        why = leans_on_chat(m[3], m[4])
+        if why:
+            leaning.append(f"{m[2]}: {why}")
+        elif m[3] not in asks:
+            asks.append(m[3])
+    folder = store.folder(task_id)
+    current = (folder / "instruction.md").read_text()
+    words = ""
+    if asks:
+        words = "\n\n".join(asks)
+        if len(words.split()) > MAX_SESSION_WORDS:
+            words = " ".join(words.split()[:MAX_SESSION_WORDS]) + " ..."
+        words = strip_answer(words, task.repo, task.base_commit, task.reference_commit, task.test_files)
+    if not asks:
+        result["session_words"] = "not used, kept the commit message: every linked request leans on the chat " \
+                                  "before it (" + "; ".join(leaning)[:300] + ")"
     else:
-        original = folder / "instruction.original.md"
-        if not original.exists():
-            original.write_text(current)
-        (folder / "instruction.md").write_text(combined)
-        result["session_words"] = "added"
+        text = words + _interfaces(task, words)
+        text, problems = check(text, task.repo, task.base_commit, task.reference_commit, task.test_files)
+        if problems or not words.strip():
+            result["session_words"] = "not used, kept the commit message: " + (
+                "; ".join(problems) or "nothing left after the leak check")
+        else:
+            original = folder / "instruction.original.md"
+            if not original.exists():
+                original.write_text(current)
+            (folder / "instruction.md").write_text(text)
+            (folder / "task.toml").write_text(task_toml(dataclasses.replace(read_task(folder),
+                                                                            instruction_source="session")))
+            result["session_words"] = "used as the instruction"
+            if leaning:
+                result["session_requests_left_out"] = leaning
     meta_path = folder / "meta.json"
     metadata = json.loads(meta_path.read_text()) if meta_path.exists() else {}
-    if result["session_words"] == "added":
-        metadata["instruction_source"] = f"{metadata.get('instruction_source', 'commit message')} + session"
+    if result["session_words"] == "used as the instruction":
+        metadata["instruction_source"] = "session request"
     metadata.update(result)
     meta_path.write_text(json.dumps(metadata, indent=2))
     return result

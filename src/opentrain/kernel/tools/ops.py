@@ -39,11 +39,19 @@ def _gpu_stop(ctx: ToolContext, id: str = "", all: bool = False) -> Any:  # noqa
             if theirs:
                 targets.remove(it)
                 left.append({"name": it.name, "id": it.id, "used_by": theirs})
+    mine = str(ctx.project.state)
+    for it in list(targets):  # even by name: a server another chat's eval is using right now stays up
+        busy = _busy(it, mine)
+        if busy:
+            targets.remove(it)
+            left.append({"name": it.name, "id": it.id, "in_use_by_evals": busy})
     if not targets:
         raise ToolError((f"nothing running matches {id!r}" if id else "nothing this project started is running")
                         + (f" ({'; '.join(notes)})" if notes else "")
-                        + (f". Left running, because other projects use them: {left}. Stopping one stops it for "
-                           "them too: name it (id) only if the person asked for exactly that" if left else ""))
+                        + (f". Left running, because other projects use them: {left}. An eval in another chat that "
+                           "is using one right now (in_use_by_evals) keeps it up until that eval ends; otherwise "
+                           "stopping one stops it for them too: name it (id) only if the person asked for exactly "
+                           "that" if left else ""))
     done = []
     for it in targets:
         ok, msg = stop(it, how="stopped by the agent on the person's request")
@@ -55,6 +63,15 @@ def _gpu_stop(ctx: ToolContext, id: str = "", all: bool = False) -> Any:  # noqa
                 "name it (id) only if the person asked for exactly that"} if left else {}),
             "note": ("A stopped serving app stays stopped: no job redeploys it until serving_start." if not still else
                      "Some are still up: say so plainly, do not tell the person they are off.")}
+
+
+def _busy(item: Any, mine: str) -> dict[str, str]:
+    """Jobs of other projects using this serving app right now (job id -> project): stopping it would cut them off."""
+    if item.kind == "serving" and item.provider == "modal":
+        from opentrain.recipes.backends.modal_backend import leases
+
+        return {j: p for j, p in leases(item.name).items() if p != mine}
+    return {}
 
 
 def _projects(item: Any) -> list[str]:

@@ -376,13 +376,34 @@ def hack_checks(directory: Path) -> list[tuple[str, bool, str]]:
 
     from opentrain.evals.harbor import docker_ready
 
-    return [("Docker (runs every attempt in its own container)", docker_ready(),
-             "install Docker Desktop and start it"),
-            ("uv (runs Harbor and the trainer)", bool(shutil.which("uvx")), "curl -LsSf https://astral.sh/uv/install.sh | sh"),
-            ("a GPU account to train and serve the model (Modal or RunPod; billed to you)", hack_provider() is not None,
-             "connect one in Settings (`modal setup`, or a RunPod API key), then restart the server"),
-            ("a git repo with tests in this folder or below", any(directory.glob("*/.git")) or (directory / ".git").exists(),
-             "run this in the folder that holds your repos")]
+    checks = [("Docker (runs every attempt in its own container)", docker_ready(),
+               "install Docker Desktop and start it"),
+              ("uv (runs Harbor and the trainer)", bool(shutil.which("uvx")), "curl -LsSf https://astral.sh/uv/install.sh | sh"),
+              ("a GPU account to train and serve the model (Modal or RunPod; billed to you)", hack_provider() is not None,
+               "connect one in Settings (`modal setup`, or a RunPod API key), then restart the server"),
+              ("a git repo with tests in this folder or below", any(directory.glob("*/.git")) or (directory / ".git").exists(),
+               "run this in the folder that holds your repos")]
+    if _trainer(directory) == "modal":
+        checks.append(("the modal package in this OpenTrain install (the Trainfile trains on Modal)",
+                       modal_installed(), "`uv pip install modal` in OpenTrain's environment, or reinstall with the "
+                       "modal extra: `uv tool install --force \"opentrain-cli[modal]\"`; then restart the server"))
+    return checks
+
+
+def modal_installed() -> bool:
+    import importlib.util
+
+    return importlib.util.find_spec("modal") is not None
+
+
+def _trainer(directory: Path) -> str | None:
+    """The trainer the folder's Trainfile names, or None when there is none (or it does not parse)."""
+    from opentrain.kernel import trainfile
+
+    try:
+        return trainfile.parse((directory / "Trainfile").read_text()).trainer
+    except Exception:  # noqa: BLE001 - a check must never fail the command
+        return None
 
 
 def cmd_web(a: argparse.Namespace) -> int:
@@ -400,7 +421,7 @@ def cmd_web(a: argparse.Namespace) -> int:
               "change it in the Trainfile or Settings)")
     for what, ready, fix in hack_checks(directory):
         print(f"  {'ok ' if ready else 'TODO'} {what}" + ("" if ready else f": {fix}"))
-    print('In the app: "My coding model", then Start')
+    print('In the app: "Hack Hour", then Start')
     c = _client(directory, a.server, a.password)
     page = f"/?directory={urllib.parse.quote(str(directory))}"
     if link := _person_link(c, f"/?directory={directory}"):  # this machine's server: the person's own link

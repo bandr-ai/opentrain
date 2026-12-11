@@ -747,3 +747,305 @@ def session_examples(trace: Trace, scaffold: str | None = None) -> list[Example]
                       "outcome": ends[i] if i < len(ends) else {}})
     flush()
     return rows
+
+
+# ---------------------------------------------------------------- one request as one training example
+#
+# The model is evaluated on one instruction, worked alone to an edit and a passing check, then finished. A
+# whole chat session (questions, status checks, explanations to the person, "now?") does not look like that,
+# and trained on it the model learned to stop early and talk (the Dec 10 rehearsal: base edited files in 86%
+# of sealed attempts, the session-trained model in 22%). So the person's traces train one request at a time,
+# only requests that changed code and were seen to work, each cut to end at its last verified work.
+
+EDIT_TOOLS = {"edit", "write", "edit_file", "write_file"}
+
+_REPLY = re.compile(
+    r"^\W*(?:yes|yeah|yep|yup|no|nope|ok|okay|k|sure|so|and|but|also|then|now|again|wait|continue|go on|go ahead|"
+    r"do (?:it|that|this|those|them|both)|let'?s do|lets do|same|both|that|this|it|those|these|them|how'?s|hows|"
+    r"what about|alright|cool|great|perfect|nice|thanks|thx|good|fine|right)\b|^\W*\d[.)]\s", re.IGNORECASE)
+_REFERS = re.compile(
+    r"\b(?:as (?:i|you|we) (?:said|discussed|mentioned)|like (?:u|you) said|you (?:said|suggested|mentioned)|"
+    r"as discussed|(?:same )?as before|the above|what you (?:said|found|suggested)|"
+    r"(?:your|that|this) (?:plan|suggestion|recommendation|idea|approach|option|list)|options? (?:\d+|[a-d]))\b"
+    r"|\[Assistant quote\]", re.IGNORECASE)
+FOLLOW_UP_WORDS = 12
+"""A later request in a session shorter than this ("run it", "now fix the other one too") leans on the chat
+before it: on its own it is not something a model could act on."""
+
+
+def leans_on_chat(prompt: str, first: bool) -> bool:
+    """Whether a request only makes sense after the chat before it: it points back ("as you said", "your
+    plan", "option 2"), or it is a later request of its session that answers the agent ("yes", "no so...",
+    "ok now...", "do it", "2. ...") or is too short to stand alone (under ``FOLLOW_UP_WORDS`` words). A keyword check:
+    it drops some requests that would have stood alone, which is the safe side."""
+    text = " ".join(clean_prompt(prompt).split())
+    words = len(text.split())
+    if words < 3 or _REFERS.search(text):
+        return True
+    return not first and (words < FOLLOW_UP_WORDS or bool(_REPLY.match(text)))
+
+
+def _text(content: Any) -> str:
+    if isinstance(content, str):
+        return content
+    return "".join(p.get("text", "") for p in content or [] if isinstance(p, dict))
+
+
+def _passed(result: str) -> bool:
+    """Whether a shell result (either scaffold's format) says the command exited 0."""
+    m = re.match(r"exit code (-?\d+)\n", result)
+    if m:
+        return m.group(1) == "0"
+    return not re.search(r"Command exited with code -?\d+\s*$", result)
+
+
+def _command(fn: dict[str, Any]) -> str:
+    try:
+        args = json.loads(fn.get("arguments") or "{}")
+    except ValueError:
+        return ""
+    return str(args.get("command") or "") if isinstance(args, dict) else ""
+
+
+def is_edit(fn: dict[str, Any]) -> bool:
+    """Whether a tool call (``{"name", "arguments"}``) changes a file in the repository: an edit or write tool, or
+    a shell command that writes files (``sed -i``, a heredoc into python, ``cat >``: ``traces.SHELL_EDIT``) and
+    does not reach outside the repository (a log written to /tmp is not a code change)."""
+    from opentrain.data.traces import SHELL_EDIT
+
+    if fn.get("name") in EDIT_TOOLS:
+        return True
+    cmd = _command(fn) if fn.get("name") == "bash" else ""
+    return bool(cmd) and bool(SHELL_EDIT.search(cmd)) and not OUTSIDE.search(cmd)
+
+
+def last_work(messages: list[dict[str, Any]]) -> int | None:
+    """The index of the last assistant message that edits a file or runs a check (tests, a linter, a type
+    checker) that passes: where the request's own work ends."""
+    from opentrain.data.traces.signals import _TEST
+
+    results = {m.get("tool_call_id"): _text(m.get("content")) for m in messages if m.get("role") == "tool"}
+    last = None
+    for i, m in enumerate(messages):
+        if m.get("role") != "assistant":
+            continue
+        for c in m.get("tool_calls") or []:
+            fn = c.get("function") or {}
+            if is_edit(fn) or (fn.get("name") == "bash" and _TEST.search(_command(fn))
+                               and _passed(results.get(c.get("id"), ""))):
+                last = i
+    return last
+
+
+def cut_to_work(ex: Example) -> Example:
+    """The example ending at its last edit or passing check (with its results), then the scaffold's finish
+    ("Done."). What came after (the explanation to the person, a commit, reading around) is cut, so the model
+    learns to finish when the work is done, not to write a report. ``Skip`` when there is no such step."""
+    from opentrain.recipes.scaffolds import get
+
+    msgs = ex["messages"]
+    i = last_work(msgs)
+    if i is None:
+        raise Skip("no edit or passing check to end on")
+    j = i + 1
+    while j < len(msgs) and msgs[j].get("role") == "tool":
+        j += 1
+    sc = get(ex.get("scaffold") or "pi")
+    calls = sum(len(m.get("tool_calls") or []) for m in msgs[:j])
+    out = {k: v for k, v in ex.items() if k != "invented_ending"}  # the finish is ours on purpose, not a gap
+    out["messages"] = [*msgs[:j], sc.finish("Done.", calls + 1)]
+    return out
+
+
+def verified(outcome: dict[str, Any] | None) -> bool:
+    """A request whose work was checked: its checks passed after the last edit, or it was committed."""
+    return bool(outcome) and (outcome.get("checks") == "passed" or bool(outcome.get("committed")))
+
+
+LEANS = "leans on earlier chat (a follow-up that makes no sense alone)"
+CONTEXT_REQUESTS = 3
+"""Most earlier requests of its session a follow-up gets as context."""
+CONTEXT_MAX_TOKENS = 4000
+"""Most tokens (about 4 characters each) of earlier requests a follow-up gets as context; a nearer request that
+does not fit leaves the older ones out, and when even the one just before does not fit, the follow-up goes."""
+MAX_TURNS = 60
+"""A request with more model turns than this is left out, not windowed: long ones teach wandering."""
+_THINKING = re.compile(r"<(think|thinking|reasoning)>.*?</\1>\s*", re.DOTALL)
+
+
+def left_out(ex: Example, follow_ups: bool = False) -> str | None:
+    """Why one request example is not trained on, or None. Kept: it changed code; its checks passed, it was
+    committed or it ended well (``traces.signals.outcomes``); the person did not stop it or push back; and it
+    stands alone (``leans_on_chat``). With ``follow_ups``, a follow-up is not left out here: ``request_rows``
+    gives it the requests it follows as context."""
+    meta = ex.get("meta") or {}
+    o = meta.get("outcome")
+    if not o:
+        return "no outcome recorded (import the traces again)"
+    edits = any(is_edit(c.get("function") or {}) for m in ex.get("messages") or [] for c in m.get("tool_calls") or [])
+    if not o.get("changed_code", edits) or not edits:
+        return "changed no code"
+    if o.get("interrupted") or o.get("pushback"):
+        return "stopped or pushed back by the person"
+    if not (verified(o) or o.get("ended_well")):
+        return "no passing check, commit or good ending"
+    if not follow_ups and follows(ex):
+        return LEANS
+    return None
+
+
+def follows(ex: Example) -> bool:
+    """Whether a request example is a follow-up (``leans_on_chat``)."""
+    meta = ex.get("meta") or {}
+    user = next((_text(m.get("content")) for m in ex.get("messages") or [] if m.get("role") == "user"), "")
+    return leans_on_chat(user, str(meta.get("request", "0")) == "0")
+
+
+def session_requests(sessions: list[Example]) -> dict[str, list[dict[str, Any]]]:
+    """Each request of the imported sessions (``traces/sessions.jsonl``), by ``trace:request``: its messages
+    (the prompt, then the agent's work, already in the trained model's format)."""
+    out: dict[str, list[dict[str, Any]]] = {}
+    for row in sessions:
+        meta = row.get("meta") or {}
+        msgs = row.get("messages") or []
+        for span in meta.get("requests") or []:
+            out[f"{meta.get('trace')}:{span.get('request')}"] = msgs[span.get("start", 0):span.get("end", 0)]
+    return out
+
+
+def _approx_tokens(value: Any) -> int:
+    return len(value if isinstance(value, str) else json.dumps(value, ensure_ascii=False)) // 4
+
+
+def _short(msgs: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """An earlier request as context only (``train: false``): its prompt, the edits it made (calls and results),
+    and its last reply to the person. Reading around and tests are left out."""
+    user = next((dict(m) for m in msgs if m.get("role") == "user"), None)
+    if user is None:
+        return []
+    calls = [c for m in msgs if m.get("role") == "assistant" for c in m.get("tool_calls") or []
+             if is_edit(c.get("function") or {})]
+    ids = {c.get("id") for c in calls}
+    reply = next((_THINKING.sub("", _text(m.get("content"))).strip() for m in reversed(msgs)
+                  if m.get("role") == "assistant" and _text(m.get("content")).strip()), "")
+    out = [user]
+    if calls:
+        out.append({"role": "assistant", "content": "", "tool_calls": calls, "train": False})
+        out += [{**m, "train": False} for m in msgs if m.get("role") == "tool" and m.get("tool_call_id") in ids]
+    out.append({"role": "assistant", "content": reply or "Done.", "train": False})
+    return out
+
+
+def with_context(ex: Example, requests_by_key: dict[str, list[dict[str, Any]]]) -> Example:
+    """A follow-up with the requests of its session it follows put before it as context, nothing of them
+    trained (``_short``): up to ``CONTEXT_REQUESTS`` of them, nearest first, within ``CONTEXT_MAX_TOKENS``.
+    ``Skip`` when the request just before it is missing (it could not be translated) or too long."""
+    meta = ex.get("meta") or {}
+    trace, i = meta.get("trace"), int(meta.get("request") or 0)
+    context: list[dict[str, Any]] = []
+    used, follows_on = 0, []
+    for j in range(i - 1, max(-1, i - 1 - CONTEXT_REQUESTS), -1):
+        msgs = requests_by_key.get(f"{trace}:{j}")
+        part = _short(msgs) if msgs else []
+        n = _approx_tokens(part)
+        if not part or used + n > CONTEXT_MAX_TOKENS:
+            if not context:
+                raise Skip("a follow-up whose earlier request was left out of its session (a tool the model "
+                           "lacks)" if not part else f"a follow-up whose earlier request is over "
+                           f"{CONTEXT_MAX_TOKENS} tokens of context")
+            break
+        context, used = part + context, used + n
+        follows_on.insert(0, j)
+    if not context:
+        raise Skip(LEANS)  # the first request of its session: nothing to show
+    msgs = ex["messages"]
+    return {**ex, "messages": [msgs[0], *context, *msgs[1:]], "meta": {**meta, "follows": follows_on}}
+
+
+def student_format(ex: Example) -> Example:
+    """The example exactly as the student is served and scored (pi, thinking off): the scaffold's current
+    system prompt and tools (rows imported before pi's capture changed get the new ones), no reasoning text,
+    and every tool output clipped as the runtime clips it (``clip``)."""
+    from opentrain.evals.runtime.direct import MAX_OUTPUT
+    from opentrain.recipes.scaffolds import get
+
+    sc = get(ex.get("scaffold") or "pi")
+    msgs = []
+    for m in ex.get("messages") or []:
+        if m.get("role") == "system":
+            m = {"role": "system", "content": sc.system()}
+        elif m.get("role") == "assistant":
+            m = {k: v for k, v in m.items() if k not in ("reasoning_content", "reasoning", "thinking")}
+            if isinstance(m.get("content"), str):
+                m["content"] = _THINKING.sub("", m["content"])
+        elif m.get("role") == "tool" and isinstance(m.get("content"), str) and len(m["content"]) > MAX_OUTPUT + 200:
+            m = {**m, "content": clip(m["content"])}
+        msgs.append(m)
+    return {**ex, "messages": msgs, "tools": sc.tools, "scaffold": sc.name}
+
+
+def edited_paths(ex: Example) -> frozenset[str]:
+    """The files a request's trained turns edit or write (its own work, not its context's)."""
+    out = set()
+    for m in ex.get("messages") or []:
+        if m.get("role") != "assistant" or m.get("train", True) is False:
+            continue
+        for c in m.get("tool_calls") or []:
+            fn = c.get("function") or {}
+            if fn.get("name") in EDIT_TOOLS | {"edit", "write"}:
+                try:
+                    path = json.loads(fn.get("arguments") or "{}").get("path")
+                except (ValueError, AttributeError):
+                    path = None
+                if path:
+                    out.add(str(path).removeprefix("./"))
+    return frozenset(out)
+
+
+def _instruction(ex: Example) -> str:
+    users = [_text(m.get("content")) for m in ex.get("messages") or [] if m.get("role") == "user"]
+    return " ".join(clean_prompt(users[-1]).lower().split()) if users else ""
+
+
+def request_rows(rows: list[Example], sessions: list[Example] | None = None) -> tuple[list[Example], dict[str, int]]:
+    """The person's request examples to train on, each cut to its last verified work (``cut_to_work``) and
+    marked ``meta.kind = "request"`` and ``meta.verified`` (its own work only); and how many were dropped, by
+    reason. With ``sessions`` (the imported sessions), a follow-up that passes the same rule comes in with the
+    requests it follows as untrained context (``with_context``, ``meta.follows``). Left out too: a request longer
+    than ``MAX_TURNS`` model turns or ``diagnostics.REQUEST_MAX_TOKENS``, and a repeat (same request text and same
+    files edited as one kept before)."""
+    from collections import Counter
+
+    from opentrain.recipes.data.diagnostics import REQUEST_MAX_TOKENS
+
+    by_key = session_requests(sessions) if sessions is not None else None
+    keep: list[Example] = []
+    dropped: Counter = Counter()
+    seen: set[tuple[str, frozenset[str]]] = set()
+    for ex in rows:
+        why = left_out(ex, follow_ups=by_key is not None)
+        try:
+            if why is None and by_key is not None and follows(ex):
+                ex = with_context(ex, by_key)
+            if why is None:
+                ex = student_format(cut_to_work(ex))
+        except Skip as exc:
+            why = str(exc)
+        if why is None:
+            turns = sum(m.get("role") == "assistant" for m in ex["messages"])
+            key = (_instruction(ex), edited_paths(ex))
+            if turns > MAX_TURNS:
+                why = f"longer than {MAX_TURNS} model turns"
+            elif _approx_tokens(ex["messages"]) > REQUEST_MAX_TOKENS:
+                why = f"longer than {REQUEST_MAX_TOKENS} tokens"
+            elif key in seen:
+                why = "the same request and files as another kept one"
+            else:
+                seen.add(key)
+        if why:
+            dropped[why] += 1
+            continue
+        meta = ex.get("meta") or {}
+        ex["meta"] = {**meta, "kind": "request", "verified": verified(meta.get("outcome"))}
+        keep.append(ex)
+    return keep, dict(dropped)

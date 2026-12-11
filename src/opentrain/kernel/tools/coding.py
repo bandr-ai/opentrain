@@ -295,9 +295,11 @@ def tasks_from_history(ctx, repos: list[str] | None = None, limit: int = 200, au
 
     def summary(r: Any) -> str:
         top = ", ".join(f"{v} {k}" for k, v in list(r["reasons"].items())[:3])
+        from opentrain.data.mine import verifier_line
+
         return (f"{r['accepted']} new short tasks from {r['tried']} commits in {', '.join(r['repos'])} "
-                f"(rejected: {top or 'none'}). Store: {r['train']} training, {r['heldout']} sealed. "
-                f"{r['personal_eval']['verdict']}")
+                f"(rejected: {top or 'none'}); {verifier_line(r['verifiers'])}. "
+                f"Store: {r['train']} training, {r['heldout']} sealed. {r['personal_eval']['verdict']}")
 
     job = _jobs(ctx).start_local(ctx.session_id, "mine", f"tasks from {len(repos)} repos' history", work,
                                  run_id=run.run_id, summarize=summary)
@@ -771,7 +773,8 @@ def trace_examples(state: Path, *, themes_only: bool = False, min_score: float |
             dropped[why] += 1
         else:
             row = {kk: v for kk, v in ex.items() if kk != "meta"}
-            row["meta"] = {"key": k, "quality": q["score"], "chosen": choice == "in", "repaired": bool(m.get("repaired"))}
+            row["meta"] = {"key": k, "quality": q["score"], "chosen": choice == "in", "repaired": bool(m.get("repaired")),
+                           **{f: m[f] for f in ("trace", "request", "outcome", "in_repo", "repo", "at") if f in m}}
             keep.append(row)
     keep.sort(key=lambda r: (not r["meta"]["chosen"], -r["meta"]["quality"]))
     if top is not None and len(keep) > int(top):
@@ -1039,74 +1042,31 @@ def tools() -> list[Tool]:
 
 
 
-def session_training_examples(state: Path, **kwargs) -> tuple[list[dict[str, Any]], dict[str, Any]]:
-    """Apply request decisions to sessions. Sealed material is removed; weak work is context only."""
-    import copy
-
+def request_training_examples(state: Path, **kwargs) -> tuple[list[dict[str, Any]], dict[str, int]]:
+    """The person's own requests to train on, one example per request (``traces_sft.request_rows``): only
+    requests that changed code and were seen to work, each ending at its last edit or passing check; a follow-up
+    with the requests it follows as untrained context. Held back, left out and low-scoring requests are decided
+    first (``trace_examples``); a follow-up is checked again with its context, so a sealed task's answer never
+    comes in as context."""
     from opentrain.data.tasks import repo_identity
+    from opentrain.recipes.data.traces_sft import request_rows
 
-    chat_cap = kwargs.pop("max_chat_fraction", None)
-    path = state / "traces" / "sessions.jsonl"
-    if not path.exists():
-        kept, dropped = trace_examples(state, **kwargs)
-        return kept, {**dropped, "warning": "re-import traces for whole-session training"}
-    held = HeldBack(state)
-    review: list[dict[str, Any]] = []
-    _, dropped = trace_examples(state, review=review, held=held, **kwargs)
-    decisions = {r["key"]: r for r in review if not r["ex"].get("meta", {}).get("repaired")}
+    held = kwargs.pop("held", None) or HeldBack(state)
+    rows, dropped = trace_examples(state, held=held, **kwargs)
+    sessions = state / "traces" / "sessions.jsonl"  # traces imported before sessions were kept: no follow-ups
+    kept, cut = request_rows(rows, _read_jsonl(sessions) if sessions.exists() else None)
     out = []
-    for original in _read_jsonl(path):
-        if held.whole_session(original["meta"]["trace"]):
-            continue  # before the copy: a held-back session is dropped whole
-        row = copy.deepcopy(original)
-        meta = row["meta"]
-        messages = row["messages"]
-        repo = repo_identity(meta["repo"]) if meta.get("repo") else None
-        part, spans = [messages[0]], []
-
-        def flush(row=row, meta=meta, messages=messages):
-            nonlocal part, spans
-            if any(m.get("role") == "assistant" and m.get("train", True) for m in part):
-                out.append({**row, "messages": part, "meta": {**meta, "requests": spans, "edits": any(s.get("edits") for s in spans)}})
-            part, spans = [messages[0]], []
-
-        for request in meta["requests"]:
-            chunk = messages[request["start"]:request["end"]]
-            decision = decisions.get(request["key"])
-            at = request.get("at")
-            when = datetime.fromisoformat(at) if at else None
+    for ex in kept:
+        m = ex["meta"]
+        if m.get("follows"):
+            when = datetime.fromisoformat(m["at"]) if m.get("at") else None
             if when and not when.tzinfo:
                 when = when.replace(tzinfo=UTC)
-            if held.reason(meta["trace"], repo, when, {"messages": chunk}) or (decision and decision["sealed"]):
-                flush()
+            why = held.reason(m.get("trace"), repo_identity(m["repo"]) if m.get("repo") else None, when, ex)
+            if why:
+                cut[f"follow-up context: {why}"] = cut.get(f"follow-up context: {why}", 0) + 1
                 continue
-            if decision and decision["out"]:
-                for m in chunk:
-                    if m["role"] == "assistant":
-                        m["train"] = False
-            start = len(part)
-            part.extend(chunk)
-            spans.append({**request, "start": start, "end": len(part)})
-        flush()
-    if chat_cap is not None:
-        if not 0 <= float(chat_cap) <= 1:
-            raise ValueError("max_chat_fraction must be between 0 and 1")
-        chat, other = [], 0
-        for row in out:
-            for request in row["meta"]["requests"]:
-                chunk = row["messages"][request["start"]:request["end"]]
-                if not any(m["role"] == "assistant" and m.get("train", True) for m in chunk):
-                    continue
-                if request.get("tag") == "chat":
-                    chat.append(chunk)
-                else:
-                    other += 1
-        limit = len(chat) if chat_cap == 1 else int(other * chat_cap / (1 - chat_cap))
-        for chunk in chat[limit:]:
-            for message in chunk:
-                if message["role"] == "assistant":
-                    message["train"] = False
-        dropped["chat requests masked by cap"] = max(0, len(chat) - limit)
-        out = [row for row in out if any(m["role"] == "assistant" and m.get("train", True)
-                                        for m in row["messages"])]
+        out.append(ex)
+    for why, n in cut.items():
+        dropped[why] = dropped.get(why, 0) + n
     return out, dropped

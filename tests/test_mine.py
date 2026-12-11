@@ -59,6 +59,15 @@ def _bugfix(repo):
     })
 
 
+def _behaviour_fix(repo):
+    """The reference makes f return 2; a test checks it (fails on an assertion before), another keeps passing."""
+    _commit(repo, {
+        "app.py": "def f():\n    return 2\n",
+        "tests/test_app.py": "from app import f\n\ndef test_f():\n    assert f() == 2\n\n"
+                             "def test_callable():\n    assert callable(f)\n",
+    })
+
+
 def test_bugfix_session_becomes_an_accepted_task(tmp_path, writer, repo):
     _bugfix(repo)
     v = yield_.judge(_session(writer, tmp_path, repo, command=f"cd {repo} && CI=1 {PYTEST} 2>&1 | tail -5",
@@ -78,6 +87,12 @@ def test_bugfix_session_becomes_an_accepted_task(tmp_path, writer, repo):
     c = store.controls(task.task_id)
     assert c.reference and not c.noop and c.wrong is False, c
     assert "withheld" in c.detail
+    # the test file imports util.g, which does not exist before the change: the noop fails only at collection,
+    # so the verifier checks that a name exists, not behaviour. Accepted for training, marked weak.
+    assert c.fail_to_pass == ["tests/test_app.py::test_f", "tests/test_app.py::test_g"] and c.pass_to_pass == []
+    assert "fail to import or collect" in c.weak and "weak:" in c.detail
+    assert row["weak"] == c.weak and row["fail_to_pass"] == 2
+    assert task.fail_to_pass == ("tests/test_app.py::test_f", "tests/test_app.py::test_g")
 
     folder = store.folder(task.task_id)
     for rel in ("task.toml", "instruction.md", "environment/Dockerfile", "tests/test.sh",
@@ -274,14 +289,15 @@ def test_the_mining_step_builds_verified_tasks_and_seals_part_of_them(tmp_path, 
 
     monkeypatch.setattr(claude_code, "roots", lambda: [tmp_path / "logs"])
 
-    _bugfix(repo)
-    _session(writer, tmp_path, repo, files=("app.py", "util.py"))
+    _behaviour_fix(repo)
+    _session(writer, tmp_path, repo)
     state = ensure(tmp_path / "state")
     run = RunRecord(state).open("test", {})
     lines: list[str] = []
     out = runners.mine_step(state, trainfile.parse("heldout  40%"), run, lines.append, sources=["claude-code"])
     assert out["report"]["accepted"] == 1 and len(out["heldout"]) == 1  # one task: the split holds it out
     assert any("1 new tasks (1 sealed)" in x for x in lines), lines
+    assert any("verifiers: 1 graded per test (F2P 1, P2P 1), 0 by exit code; 0 weak" in x for x in lines), lines
     export(state, tmp_path / "out")
 
 
@@ -440,8 +456,10 @@ def test_codex_session_becomes_an_accepted_task(tmp_path, repo, agent_home):
     assert any("1 codex" in x for x in lines), lines
     row = result["report"]["rows"][0]
     assert row["outcome"] == "accepted", row
-    assert result["heldout"] == [row["task_id"]]  # the one task is the newest: sealed
-    folder = HeldoutStore(state).folder(row["task_id"])
+    # the newest task, but its tests import util.g, which does not exist before the change: a weak verifier
+    # trains and is never sealed
+    assert row["weak"] and result["heldout"] == []
+    folder = Store(state).folder(row["task_id"])
     assert (folder / "instruction.md").read_text().startswith("make f return 2\n\nThe tests will call these interfaces:")
 
 
@@ -520,10 +538,9 @@ def test_interface_hints_include_new_imported_signatures_without_bodies(repo):
     assert 'replace' not in hints and 'secret' not in hints
 
 
-def test_commit_instruction_links_real_request_and_seals_its_session(tmp_path, repo):
-    from opentrain.data.history import link_session_instruction
+def _linked_task(tmp_path, repo, prompt: str, request: int = 0):
+    """A task from a commit, sealed, and an imported session whose request wrote that commit's code."""
     from opentrain.data.tasks import Task, task_toml
-    from opentrain.kernel.tools import coding
 
     base = git(repo, 'rev-parse', 'HEAD').strip()
     body = 'def greet_user(name):\n    cleaned = name.strip()\n    greeting = "Hello " + cleaned\n    return greeting\n'
@@ -531,30 +548,62 @@ def test_commit_instruction_links_real_request_and_seals_its_session(tmp_path, r
     reference = git(repo, 'rev-parse', 'HEAD').strip()
     state = _state(tmp_path)
     task = Task('linked', 'commit message fallback', str(repo), base, reference, 'pytest',
-                test_files=('tests/test_greetings.py',), source_session='commit-' + reference[:12])
+                test_files=('tests/test_greetings.py',), source_session='commit-' + reference[:12],
+                instruction_source='commit')
     folder = state / 'source'
     folder.mkdir()
     (folder / 'task.toml').write_text(task_toml(task))
     (folder / 'instruction.md').write_text(task.instruction)
-    (folder / 'meta.json').write_text('{}')
+    (folder / 'meta.json').write_text('{"instruction_source": "commit message"}')
     HeldoutStore(state).add(folder, Controls(True, False))
     traces = state / 'traces'
     traces.mkdir()
     row = {'messages': [{'role': 'system', 'content': 's'},
-                        {'role': 'user', 'content': 'Please add a greeting that trims the name.'},
+                        {'role': 'user', 'content': prompt},
                         {'role': 'assistant', 'content': '', 'tool_calls': [{'function': {'name': 'write',
                             'arguments': json.dumps({'path': 'greetings.py', 'content': body})}}]}],
            'meta': {'kind': 'session', 'trace': 'real-session', 'repo': str(repo),
-                    'requests': [{'start': 1, 'end': 3, 'key': 'real-session:0', 'request': 0}]}}
+                    'requests': [{'start': 1, 'end': 3, 'key': f'real-session:{request}', 'request': request}]}}
     (traces / 'sessions.jsonl').write_text(json.dumps(row) + '\n')
+    return state
+
+
+def test_commit_instruction_becomes_the_linked_request_and_seals_its_session(tmp_path, repo):
+    from opentrain.data.history import link_session_instruction
+    from opentrain.kernel.tools import coding
+
+    state = _linked_task(tmp_path, repo, 'Please add a greeting that trims the name. token sk-ant-api03-'
+                         + 'x' * 40)
     result = link_session_instruction(state, 'linked')
-    assert result['linked_sessions'] == ['real-session']
-    text = HeldoutStore(state).get('linked').instruction
-    # added under the commit's own description, never in place of it
-    assert text.startswith('commit message fallback\n\nWhat the developer asked for while making this change:')
-    assert 'Please add a greeting that trims the name.' in text and '`greetings.greet_user(name)`' in text
+    assert result['linked_sessions'] == ['real-session'] and result['session_words'] == 'used as the instruction'
+    task = HeldoutStore(state).get('linked')
+    # the person's own request, verbatim and scrubbed, in place of the commit message (no model in between)
+    assert task.instruction.startswith('Please add a greeting that trims the name.')
+    assert 'commit message fallback' not in task.instruction and 'sk-ant-api03' not in task.instruction
+    assert '`greetings.greet_user(name)`' in task.instruction  # what the hidden tests call is still said
+    assert task.instruction_source == 'session' and task.meta['instruction_source'] == 'session request'
     ctx = type('Ctx', (), {'project': type('Project', (), {'state': state})()})()
     assert 'real-session' in coding._sealed_sessions(ctx)
+
+
+def test_a_linked_follow_up_that_leans_on_the_chat_keeps_the_commit_message(tmp_path, repo):
+    from opentrain.data.history import link_session_instruction
+
+    state = _linked_task(tmp_path, repo, 'no so why was it so slow? can you go deep into it?', request=4)
+    result = link_session_instruction(state, 'linked')
+    assert result['linked_sessions'] == ['real-session']  # still linked: the eval pick keeps it apart
+    assert result['session_words'].startswith('not used, kept the commit message: every linked request leans')
+    task = HeldoutStore(state).get('linked')
+    assert task.instruction == 'commit message fallback' and task.instruction_source == 'commit'
+
+
+def test_a_task_mined_from_a_session_says_its_instruction_is_the_session(tmp_path, writer, repo):
+    _bugfix(repo)
+    v = yield_.judge(_session(writer, tmp_path, repo))
+    state = _state(tmp_path)
+    row = mine.mine_all([v], state)["rows"][0]
+    assert row["outcome"] == "accepted", row
+    assert Store(state).get(row["task_id"]).instruction_source == "session"
 
 
 def test_stored_instruction_names_the_new_interfaces_the_tests_call(tmp_path, writer, repo):

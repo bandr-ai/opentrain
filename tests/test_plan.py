@@ -223,3 +223,22 @@ def test_an_approved_proposal_is_the_go_ahead_for_its_step(tmp_path):
     assert plan.require(p, "ses_a", "command") == step  # the same approval, not a new step each call
     with pytest.raises(plan.PlanError, match=r"\(plan gate\).*set the plan"):
         plan.require(p, "ses_b", "command")  # another chat's approval covers nothing here
+
+
+def test_an_approved_proposal_counts_when_the_plan_is_already_approved(tmp_path):
+    """2026-12-11: the plan was approved, the agent proposed a step the plan did not list (redeploy the model
+    server), the person approved it, and the call was still refused as "plan scope". Their yes runs it."""
+    import time as _time
+
+    p = _project(tmp_path)
+    p.services = {"proposals": SimpleNamespace(grants={})}
+    plan.set_plan(p, "ses_a", "own-model", STEPS)
+    plan.approve(p, "ses_a", by="test")
+    with pytest.raises(plan.PlanError, match=r"\(plan scope\)"):
+        plan.require(p, "ses_a", "serve")
+    p.services["proposals"].grants["ses_a"] = {"source": "prp_000abc123456", "needs": ["serve", "spend"],
+                                               "kinds": ["serve"], "cap_usd": 0.6, "spent_usd": 0.0,
+                                               "until": _time.time() + 60}
+    step = plan.require(p, "ses_a", "serve")
+    added = next(s for s in plan.show(p, "ses_a")["steps"] if s["id"] == step)
+    assert added["kind"] == "serve" and added["note"] == "approved through a proposal"

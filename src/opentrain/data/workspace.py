@@ -13,6 +13,7 @@ task folder is the isolated path (``opentrain lint --harbor``).
 from __future__ import annotations
 
 import contextlib
+import dataclasses
 import hashlib
 import os
 import re
@@ -23,7 +24,7 @@ import tempfile
 import threading
 import time
 from collections.abc import Callable, Iterator
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 from opentrain.data.tasks import Task
@@ -73,6 +74,11 @@ class Verdict:
     timed_out: bool = False
     over_memory: bool = False
     """Killed for using more than ``MEMORY_MB`` (all its processes together)."""
+    tests: dict[str, str] | None = None
+    """Per-test outcomes of a pytest run (node id -> ``passed``, ``failed``, ``error``, ...), read from its
+    short summary; None when the command is not pytest or printed no summary."""
+    setup: dict[str, str] = field(default_factory=dict)
+    """What the box did to its environment before the run, by project folder (``prepare_env``)."""
 
 
 def _git(repo: str | Path, *args: str, check: bool = True, input: str | None = None) -> str:
@@ -83,23 +89,28 @@ def _git(repo: str | Path, *args: str, check: bool = True, input: str | None = N
 
 
 @contextlib.contextmanager
-def checkout(task: Task, keep: bool = False) -> Iterator[Path]:
+def checkout(task: Task, keep: bool = False, setup: dict[str, str] | None = None,
+             root: Path | None = None) -> Iterator[Path]:
     """A throwaway copy of the task's repo at ``base_commit``, with no history.
 
     The files at the base commit are exported (``git archive``) into a new repository holding one
     commit. A worktree of the real repo would share its whole history, and the answer is in it: ``git
     log --all`` lists the very commit the task was made from and ``git show`` prints its diff. Here
     the only commit is the starting point, so ``git diff`` still shows what an attempt changed.
+    ``setup``, when given, is filled with what ``prepare_env`` did; ``root``: the folder the temp folder goes
+    in (the system's temp folder by default).
     """
     if not Path(task.repo).is_dir():
         raise WorkspaceError(f"repo {task.repo} is not on this machine")
-    tmp = Path(tempfile.mkdtemp(prefix=f"ot-{task.task_id[:12]}-"))
+    tmp = Path(tempfile.mkdtemp(prefix=f"ot-{task.task_id[:12]}-", dir=root))
     ws = tmp / "repo"
     try:
         export(task.repo, task.base_commit, ws)
         if task.start_patch:
             apply_start(ws, task.start_patch)
-        prepare_env(Path(task.repo), ws, python="venv/bin/python" in (task.test_command or ""))
+        done = prepare_env(Path(task.repo), ws, python="venv/bin/python" in (task.test_command or ""))
+        if setup is not None:
+            setup.update(done)
         yield ws
     finally:
         if not keep:
@@ -203,9 +214,13 @@ def _project_dirs(ws: Path, marker: str, depth: int = 3) -> list[str]:
 def prepare_env(repo: Path, ws: Path, timeout: float = 900, python: bool = False) -> dict[str, str]:
     """Make the box able to run its tests, the way a per-repo image would (built once, reused).
 
-    - A uv project (``uv.lock``) gets its own ``.venv`` in the box from ``uv sync`` with every extra and
-      the dev group: fast from uv's cache, and complete even when the person's own venv was synced
-      without the test tools.
+    - A uv project (``uv.lock``) gets its own ``.venv`` in the box: its dependencies synced once per repo and
+      lockfile into OpenTrain's cache (``uv_cache``), cloned in, then ``uv sync`` installs the project itself.
+      The extras that hold pytest and the dev group come with it, so it is complete even when the person's
+      own venv was synced without the test tools.
+
+    Returns what was done per project folder: the exact command, or why it failed (recorded on the task, so a
+    rejection for the environment can name the missing piece).
     - A JavaScript project with a lockfile and no ``node_modules`` in the person's clone gets one
       installed once per lockfile into OpenTrain's cache and cloned into each box.
     - A Python project with no venv of its own (no ``.venv``/``venv`` in the person's clone and no
@@ -220,21 +235,20 @@ def prepare_env(repo: Path, ws: Path, timeout: float = 900, python: bool = False
     skip = {f"{d}/{v}" if d else v for d in uv_dirs for v in (".venv", "venv")}
     link_env(repo, ws, skip=skip)
     for d in uv_dirs:
-        extras = _pytest_extras(ws / d / "pyproject.toml")
-        cmd = ["uv", "sync", "--frozen", "--quiet", *[x for e in extras for x in ("--extra", e)]]
+        cmd = uv_sync_command(ws / d, repo / d)
+        built, why = uv_cache(repo, ws / d, cmd, timeout)
+        if built is not None:
+            _box_copy(built, ws / d / ".venv")
+            _relink_venv(ws / d / ".venv", built)
+            # the cached env has every dependency; this installs the project (and workspace members) from the box
+            r = _run(cmd, ws / d, timeout, {"UV_PROJECT_ENVIRONMENT": ".venv"})
+            if r.returncode == 0:
+                done[d or "."] = " ".join(cmd)
+                continue
+            why = (r.stderr or r.stdout).strip() + " (installing the project; its dependencies are in place)"
+        done[d or "."] = f"`{' '.join(cmd)}` failed: {why.strip()[-300:]}"
         own = repo / d / ".venv"
-        if (own / "pyvenv.cfg").is_file():  # the Python the person's own venv uses, so wheels exist for it
-            ver = re.search(r"^version(?:_info)?\s*=\s*(\d+\.\d+)", (own / "pyvenv.cfg").read_text(), re.M)
-            if ver:
-                cmd += ["--python", ver.group(1)]
-        r = subprocess.run(cmd, cwd=ws / d, capture_output=True, text=True, timeout=timeout,
-                           env={**os.environ, "UV_PROJECT_ENVIRONMENT": ".venv"})
-        if r.returncode == 0:
-            done[d or "."] = "uv sync"
-            continue
-        done[d or "."] = f"uv sync failed: {r.stderr.strip()[-300:]}"
         if own.is_dir() and not (ws / d / ".venv").exists():  # fall back to a copy of the person's own venv
-            shutil.rmtree(ws / d / ".venv", ignore_errors=True)
             _box_copy(own, ws / d / ".venv")
             done[d or "."] += "; using a copy of the repo's own .venv"
     if python:
@@ -243,23 +257,88 @@ def prepare_env(repo: Path, ws: Path, timeout: float = 900, python: bool = False
                 continue
             built, why = python_cache(ws / d, timeout)
             if built is None:
-                done[d or "."] = f"python env failed: {why}"
+                done[d or "."] = f"python env from the project's manifests failed: {why}"
                 continue
             _box_copy(built, ws / d / ".venv")
+            _relink_venv(ws / d / ".venv", built)
             _add_source_paths(ws / d)
-            done[d or "."] = "python env from the project's manifests"
+            done[d or "."] = "python env from the project's manifests (uv venv + uv pip install of its declared deps)"
     for lock, cmd in LOCKS.items():
         for d in _project_dirs(ws, lock):
             dest = ws / d / "node_modules"
             if dest.exists() or not shutil.which(cmd[0]) or not (ws / d / "package.json").is_file():
                 continue
-            built = node_cache(ws / d, lock, cmd, timeout)
+            built, why = node_cache(ws / d, lock, cmd, timeout)
             if built is not None:
                 _box_copy(built, dest)
-                done[d or "."] = " ".join(cmd[:2])
+                done[d or "."] = " ".join(cmd)
             else:
-                done[d or "."] = f"{cmd[0]} install failed"
+                done[d or "."] = f"`{' '.join(cmd)}` failed: {why.strip()[-300:]}"
     return done
+
+
+def uv_sync_command(project: Path, own: Path | None = None) -> list[str]:
+    """How a uv project's environment is made, here and in its container (``envs.detect``): ``uv sync`` from
+    the lockfile with the extras that hold pytest, on the Python the person's own venv uses (so wheels exist
+    for it)."""
+    extras = _pytest_extras(project / "pyproject.toml")
+    cmd = ["uv", "sync", "--frozen", "--quiet", *[x for e in extras for x in ("--extra", e)]]
+    cfg = (own / ".venv" / "pyvenv.cfg") if own is not None else None
+    if cfg is not None and cfg.is_file():
+        ver = re.search(r"^version(?:_info)?\s*=\s*(\d+\.\d+)", cfg.read_text(), re.M)
+        if ver:
+            cmd += ["--python", ver.group(1)]
+    return cmd
+
+
+def uv_cache(repo: Path, project: Path, cmd: list[str], timeout: float) -> tuple[Path | None, str]:
+    """A uv project's dependencies, synced once per repo and lockfile (and sync command) into OpenTrain's
+    cache and cloned into every box of that repo: every task of a commit range that shares a lockfile shares
+    one environment, and a sync that fails is tried once, not once per box. The project itself and its
+    workspace members are left out (each box installs its own); path dependencies are copied in, not linked
+    to the first box. (path, "") or (None, why it could not be built)."""
+    from opentrain.data.tasks import repo_identity
+
+    blob = repo_identity(str(repo)).encode() + " ".join(cmd).encode()
+    for f in ("pyproject.toml", "uv.lock", ".python-version"):
+        if (project / f).is_file():
+            blob += b"|" + (project / f).read_bytes()
+    key = hashlib.sha256(blob).hexdigest()[:16]
+
+    def build(home: Path) -> str | None:
+        r = _run([*cmd, "--no-install-workspace", "--no-editable"], project, timeout,
+                 {"UV_PROJECT_ENVIRONMENT": str(home / ".venv")})
+        if r.returncode != 0:
+            return f"$ {' '.join(cmd)}\n{r.stdout}{r.stderr}"
+        return None
+
+    return _cached_build(f"uv-{key}", ".venv", build)
+
+
+def _run(cmd: list[str], cwd: Path, timeout: float, env: dict[str, str] | None = None) -> subprocess.CompletedProcess:
+    try:
+        return subprocess.run(cmd, cwd=cwd, capture_output=True, text=True, timeout=timeout,
+                              env={**os.environ, **(env or {})})
+    except (subprocess.TimeoutExpired, OSError) as exc:
+        return subprocess.CompletedProcess(cmd, 1, "", f"{type(exc).__name__}: {exc}")
+
+
+def _relink_venv(venv: Path, built: Path) -> None:
+    """Point a copied venv's scripts at the copy: their ``#!`` line names the venv they were installed in, so
+    ``.venv/bin/pytest`` in a box would otherwise run the cached venv's Python and miss what the box adds."""
+    old, new = str(built).encode(), str(venv).encode()
+    for f in (venv / "bin").glob("*"):
+        try:
+            if f.is_symlink() or not f.is_file() or f.stat().st_size > 64_000:
+                continue
+            data = f.read_bytes()
+        except OSError:
+            continue
+        if old in data[:1024]:
+            mode = f.stat().st_mode
+            f.unlink()  # a clone shares blocks with the cache until written: write a new file, never into it
+            f.write_bytes(data.replace(old, new))
+            f.chmod(mode)
 
 
 PY_MANIFESTS = ("pyproject.toml", "setup.py", "setup.cfg", "requirements.txt")
@@ -416,8 +495,9 @@ def _pytest_extras(pyproject: Path) -> list[str]:
         return []
 
 
-def node_cache(project: Path, lock: str, cmd: list[str], timeout: float) -> Path | None:
-    """``node_modules`` installed once for this package.json + lockfile, kept in OpenTrain's cache."""
+def node_cache(project: Path, lock: str, cmd: list[str], timeout: float) -> tuple[Path | None, str]:
+    """``node_modules`` installed once for this package.json + lockfile, kept in OpenTrain's cache;
+    (its path, "") or (None, why it could not be built)."""
     key = hashlib.sha256((project / "package.json").read_bytes() + (project / lock).read_bytes()).hexdigest()[:16]
 
     def build(home: Path) -> str | None:
@@ -433,7 +513,7 @@ def node_cache(project: Path, lock: str, cmd: list[str], timeout: float) -> Path
             return r.stdout + r.stderr or f"{cmd[0]} install made no node_modules"
         return None
 
-    return _cached_build(f"node-{key}", "node_modules", build)[0]
+    return _cached_build(f"node-{key}", "node_modules", build)
 
 
 def _cached_build(name: str, product: str, build: Callable[[Path], str | None]) -> tuple[Path | None, str]:
@@ -545,7 +625,56 @@ def overlay_tests(task: Task, workspace: Path) -> None:
         dest.write_bytes(content.stdout)
 
 
+PYTEST_REPORT = "-rfEsxXp"
+"""Added to every pytest run (``PYTEST_ADDOPTS``): its short summary then lists each test's outcome
+(``PASSED``/``FAILED``/``ERROR`` and the node id), which the controls and the grade read. No output of
+passing tests is added."""
+_IS_PYTEST = re.compile(r"(?<![\w-])(py\.?test)(?![\w-])")
+_SUMMARY = re.compile(r"^(PASSED|FAILED|ERROR|XFAIL|XPASS) (\S+?::[^\s\[]*(?:\[.*?\])?|\S+)(?: - (.*))?$", re.M)
+_IMPORT_FAIL = re.compile(r"^(ImportError|ModuleNotFoundError)\b")
+
+
+def is_pytest(command: str | None) -> bool:
+    return bool(_IS_PYTEST.search(command or ""))
+
+
+def pytest_outcomes(output: str) -> dict[str, str] | None:
+    """Each test's outcome from a pytest short summary: ``passed``, ``failed`` (an assertion or other error in
+    the test body), ``error`` (setup/teardown errors, a whole file that failed to collect, and failures that
+    are only an ImportError: the test never got to check behaviour), ``xfailed``, ``xpassed``. None when there
+    is no summary to read."""
+    out: dict[str, str] = {}
+    for m in _SUMMARY.finditer(output or ""):
+        word, node, msg = m.group(1), m.group(2).strip(), (m.group(3) or "").strip()
+        if word == "FAILED" and "::" in node and not _IMPORT_FAIL.match(msg):
+            out[node] = "failed"
+        elif word in ("FAILED", "ERROR"):
+            out.setdefault(node, "error")
+        else:
+            out[node] = {"PASSED": "passed", "XFAIL": "xfailed", "XPASS": "xpassed"}[word]
+    return out or None
+
+
+def missing_tests(tests: dict[str, str] | None, fail_to_pass: tuple[str, ...], pass_to_pass: tuple[str, ...]) -> list[str]:
+    """The fail-to-pass and pass-to-pass tests that did not pass (all of them when no outcomes were read)."""
+    want = [*fail_to_pass, *pass_to_pass]
+    return [t for t in want if (tests or {}).get(t) != "passed"]
+
+
+def _passed_lines_dropped(output: str, tests: dict[str, str] | None) -> str:
+    """The output without its ``PASSED <test>`` lines (a long list that would push the failures out of the
+    kept tail)."""
+    if not tests:
+        return output
+    kept = [ln for ln in output.splitlines(keepends=True) if not ln.startswith("PASSED ")]
+    n = sum(1 for v in tests.values() if v == "passed")
+    return "".join(kept) + (f"({n} PASSED lines left out)\n" if n else "")
+
+
 def run_tests(task: Task, workspace: Path, timeout: float = 900) -> Verdict:
+    """Run the task's tests in ``workspace``. The verdict is the exit code, except for a pytest task whose
+    controls recorded its fail-to-pass and pass-to-pass tests: then it passes when every one of those passes
+    (SWE-bench's rule), whatever else the run does."""
     from opentrain.evals.judge import is_judged, verdict
 
     if is_judged(task.test_command):  # no tests in the repo: checks plus a judge (opentrain.evals.judge)
@@ -553,6 +682,9 @@ def run_tests(task: Task, workspace: Path, timeout: float = 900) -> Verdict:
     overlay_tests(task, workspace)
     start = time.monotonic()
     env = box_env({"CI": "1", "PYTHONDONTWRITEBYTECODE": "1"})
+    pytest = is_pytest(task.test_command)
+    if pytest:
+        env["PYTEST_ADDOPTS"] = f"{env.get('PYTEST_ADDOPTS', '')} {PYTEST_REPORT}".strip()
     # A linked .venv may hold an editable install pointing at the main clone. Putting the
     # worktree's own source first makes the tests import the code under test, not the user's copy.
     own = [str(p) for p in (workspace / "src", workspace) if p.is_dir()]
@@ -564,7 +696,15 @@ def run_tests(task: Task, workspace: Path, timeout: float = 900) -> Verdict:
     out, timed_out, over_memory = _watch(proc, timeout)
     secs = time.monotonic() - start
     code = None if (timed_out or over_memory) else proc.returncode
-    return Verdict(code == 0, code, round(secs, 2), (out or "")[-4000:], timed_out, over_memory)
+    tests = pytest_outcomes(out) if pytest else None
+    out = _passed_lines_dropped(out or "", tests)
+    passed = code == 0
+    if task.fail_to_pass and code is not None:
+        missing = missing_tests(tests, task.fail_to_pass, task.pass_to_pass)
+        passed = not missing
+        out += (f"\ngraded on {len(task.fail_to_pass)} fail-to-pass and {len(task.pass_to_pass)} pass-to-pass tests: "
+                + (f"{len(missing)} did not pass ({', '.join(missing[:5])})" if missing else "all passed") + "\n")
+    return Verdict(passed, code, round(secs, 2), out[-4000:], timed_out, over_memory, tests)
 
 
 MEMORY_MB = int(os.environ.get("OPENTRAIN_TEST_MEMORY_MB", "2048"))
@@ -612,9 +752,10 @@ def _watch(proc: subprocess.Popen, timeout: float) -> tuple[str, bool, bool]:
 
 def verify(task: Task, patch: str, timeout: float = 900) -> Verdict:
     """Apply ``patch`` to a fresh checkout at the base commit and run the verifier on it."""
-    with checkout(task) as ws:
+    setup: dict[str, str] = {}
+    with checkout(task, setup=setup) as ws:
         try:
             apply_patch(ws, patch)
         except WorkspaceError as exc:
-            return Verdict(False, None, 0.0, str(exc))
-        return run_tests(task, ws, timeout)
+            return Verdict(False, None, 0.0, str(exc), setup=setup)
+        return dataclasses.replace(run_tests(task, ws, timeout), setup=setup)

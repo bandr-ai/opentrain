@@ -339,36 +339,14 @@ class Evaluator:
     def requests_used(self, run: Run) -> int:
         return sum(1 for e in run.events() if e["kind"] == "eval")
 
-    def request(self, runner: AgentRunner, model_name: str, run: Run, *,
-                behavior_baseline: list[Score] | None = None) -> list[Score]:
+    def request(self, runner: AgentRunner, model_name: str, run: Run) -> list[Score]:
         """Score ``runner`` on every held-out task. Counts against this run's eval cap."""
         used = self.requests_used(run)
         if used >= self.cap:
             raise EvalCapReached(f"run {run.run_id} has used its {self.cap} eval requests (eval cap in the Trainfile)")
         if not self.heldout.ids():
             raise ValueError("there are no sealed tasks to score on yet: mine tasks first (`tasks mine` or `tasks from_history`; the newest are sealed)")
-        probe = None
-        if behavior_baseline is not None:
-            from opentrain.recipes.data.behavior import compare
-
-            usable = {s.task_id for s in behavior_baseline if s.graded and s.tool_calls is not None}
-            ids = set(sorted(usable & set(self.heldout.ids()))[:5])
-            if len(ids) < min(5, len(self.heldout.ids())):
-                raise EvalBroken("re-score base first: the behavior check needs five comparable tasks with transcripts")
-            scores = self._score_all(runner, ids)
-            probe = compare([s for s in behavior_baseline if s.task_id in ids], scores)
-            run.add("behavior_probe", model=model_name, **probe)
-            if not probe["continue"] or probe["shared_tasks"] != len(ids):
-                run.add("eval", model=model_name, runner=runner.name, request=used + 1, cap=self.cap,
-                        scores=[asdict(s) for s in scores], stopped_after_probe=True, **summarise(scores))
-                self.save_scores(model_name, scores)
-                raise EvalBroken("stopped before full evaluation: behavior collapsed or probe attempts did not run; "
-                                 + ", ".join(probe["collapsed"]))
-            rest = set(self.heldout.ids()) - ids
-            if rest:
-                scores += self._score_all(runner, rest)
-        else:
-            scores = self._score_all(runner)
+        scores = self._score_all(runner)
         extra = {"set_aside": self.excluded} if self.excluded else {}
         run.add("eval", model=model_name, runner=runner.name, request=used + 1, cap=self.cap,
                 scores=[asdict(s) for s in scores], **summarise(scores), **extra)

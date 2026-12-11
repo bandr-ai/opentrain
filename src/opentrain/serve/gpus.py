@@ -593,8 +593,15 @@ def cmd(args: Any) -> int:
     for it in targets:
         if it.kind == "worker":
             continue  # its machine is listed on its own line and stopped there
+        cut = {}
+        if it.kind == "serving" and it.provider == "modal":
+            from opentrain.recipes.backends.modal_backend import leases
+
+            cut = leases(it.name)
         ok, msg = stop(it, how="stopped with `opentrain gpus --stop`")
         failed += not ok
+        if ok and cut:
+            print(f"  note  {len(cut)} running eval(s) were using it and will fail: {', '.join(sorted(set(cut.values())))}")
         shared = it.extra.get("projects") or []
         print(("  ok    " if ok else "  FAILED ") + msg
               + (f" (it served {len(shared)} projects: {', '.join(shared)})" if len(shared) > 1 else ""))

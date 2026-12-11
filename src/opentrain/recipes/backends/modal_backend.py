@@ -676,6 +676,40 @@ def used_by(base: str, project: str) -> None:
             _save_deployments(d)
 
 
+def _ago(seconds: float) -> str:
+    m = max(0, int(seconds // 60))
+    return f"{m} min" if m < 120 else (f"{m // 60} h" if m < 2880 else f"{m // 1440} days")
+
+
+LEASE_FOR = 12 * 3600
+"""An eval's lease older than this is from a server that died mid-job: it no longer protects the server."""
+
+
+@contextmanager
+def lease(base: str, project: str, job_id: str):
+    """Held while a job sends requests to the shared server for ``base``: a stop asked from another chat
+    refuses while any is held (``leases``), so one chat cannot cut another's eval off mid-run."""
+    with _state():
+        d = _deployments()
+        d.setdefault(base, {}).setdefault("leases", {})[job_id] = {"project": project, "at": time.time()}
+        d[base].setdefault("users", {})[project] = time.time()
+        _save_deployments(d)
+    try:
+        yield
+    finally:
+        with _state():
+            d = _deployments()
+            if (d.get(base) or {}).get("leases", {}).pop(job_id, None) is not None:
+                _save_deployments(d)
+
+
+def leases(app: str) -> dict[str, str]:
+    """The jobs using the serving app ``app`` right now: job id -> its project (state folder)."""
+    entry = next((v for b, v in _deployments().items() if app_name(b) == app), None) or {}
+    now = time.time()
+    return {j: v["project"] for j, v in (entry.get("leases") or {}).items() if now - float(v.get("at", 0)) < LEASE_FOR}
+
+
 def users(app: str, since: float | None = None) -> list[str]:
     """The projects that used the serving app ``app`` in the last ``SHARED_FOR`` seconds."""
     since = since if since is not None else time.time() - SHARED_FOR
@@ -702,6 +736,29 @@ def serving_stopped(app: str, how: str) -> str | None:
         _ready_drop(base)
         _save_deployments(d)
         return base
+
+
+def allow_redeploy(base: str) -> str | None:
+    """An approved step that needs ``base`` served (an eval in the approved plan) may deploy a new server when
+    the last one was stopped or is gone from the account: the approval covers the serving it needs. Forgets
+    the stopped or vanished deployment, so the next ``endpoint`` deploys a fresh one; says why, or None."""
+    with _state():
+        d = _deployments()
+        cur = d.get(base) or {}
+        if cur.get("stopped"):
+            ago = _ago(time.time() - float(cur["stopped"]))
+            why = (f"deploying a fresh {base} server for this eval: the shared one on this Modal account was stopped "
+                   f"{ago} ago ({cur.get('stopped_how') or 'on request'}), maybe from another chat")
+        elif cur.get("url") and _live_url(base) not in (cur["url"], "unknown"):
+            why = f"deploying a fresh {base} server for this eval: the last one is gone from this Modal account"
+        else:
+            return None
+        d.pop(base, None)
+        _save_deployments(d)
+        _live.pop(base, None)
+        _gpu_of.pop(base, None)
+        _ready_drop(base)
+        return why
 
 
 def serving_start(base: str, gpu: str | list[str] | None = None) -> Endpoint:

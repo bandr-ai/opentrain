@@ -37,7 +37,7 @@ def summary(scores):
             "done_share": sum(bool(s.ended_done) for s in known) / len(known) if known else None}
 
 
-def compare(base, candidate):
+def compare(base, candidate, keys=("median_tool_calls", "median_seconds", "edit_share")):
     # Both sides must describe exactly the same tasks that actually ran.
     common = {s.task_id for s in base if s.graded} & {s.task_id for s in candidate if s.graded}
     by_base = {s.task_id: s for s in base}
@@ -49,7 +49,7 @@ def compare(base, candidate):
                    by_base[t].protocol_digest != by_candidate[t].protocol_digest)}
     a = summary([s for s in base if s.task_id in common])
     b = summary([s for s in candidate if s.task_id in common])
-    collapsed = [k for k in ("median_tool_calls", "median_seconds", "edit_share")
+    collapsed = [k for k in keys
                  if a[k] is not None and b[k] is not None and a[k] > 0 and b[k] < .5 * a[k]]
     return {"shared_tasks": len(common), "base": a, "candidate": b, "collapsed": collapsed,
             "continue": bool(common) and not collapsed}

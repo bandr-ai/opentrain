@@ -108,7 +108,11 @@ def detect(repo: str | Path, commit: str, test_command: str | None = None) -> To
         venv = f"{home}/.venv"
         pip = f"uv pip install --python {venv}/bin/python -q"
         if pre + "uv.lock" in files:
-            sync = f"UV_PROJECT_ENVIRONMENT={venv} uv sync"
+            # the same sync as the local box (``workspace.uv_sync_command``): with the extras that hold pytest
+            from opentrain.data.workspace import pytest_extras
+
+            extras = pytest_extras(_show(repo, commit, pre + "pyproject.toml")) if pre + "pyproject.toml" in files else []
+            sync = f"UV_PROJECT_ENVIRONMENT={venv} uv sync" + "".join(f" --extra {e}" for e in extras)
             # A project in a subfolder may depend on a path outside it (``../..``): the manifests-only layer
             # cannot resolve that before the repo is copied in, so the one sync after the copy does it all.
             early = [] if sub else [at(f"{sync} --frozen --no-install-project")]

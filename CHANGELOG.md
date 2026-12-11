@@ -6,6 +6,98 @@ says so here.
 
 ## [Unreleased]
 
+### Coding SFT on your own sessions: one verified request at a time
+- `run build` trains the person's traces one request per example, not whole sessions. A request is kept when it
+  changed code (an edit or write, or a shell command that writes a file in the repo), its checks passed, it was
+  committed or it ended well, the person did not stop it or push back, and it stands alone (a later request that
+  answers the agent, points back at the chat or is under 12 words is a follow-up: see below). Chat and
+  investigation requests are dropped, not masked. Each kept request ends at its last edit or passing check,
+  then `Done.`: the explanation to the person and anything after is cut. `traces.max_chat_fraction` is gone.
+- Such a set trains at 32k tokens by default (capped at the model's context). A longer example is windowed;
+  a window that stops before the request's real end has no loss on its last turn, so no window teaches stopping.
+- Build diagnostics add the share of examples ending in a verified edit (passing check, commit, a teacher's
+  verified pass: read from `verified: true`), loss tokens on edits, tool work and talk, sources (session,
+  teacher, other) and how many examples are windowed.
+- A follow-up request ("ok now do the same for dicts") that changed code and passes the same rule is kept, with
+  up to 3 earlier requests of its session as context nobody trains on (each one's prompt, the edits it made and
+  its last reply; at most 4000 tokens), then its own work. It counts as verified only on its own checks or
+  commit. A follow-up whose earlier request was left out of its session, or is too long, is dropped; one whose
+  context touches a sealed task's files is held back. Chat and investigation requests still never come in.
+- Every request row gets pi's current system prompt and tools, no reasoning text and runtime-clipped tool
+  output. A request over 60 model turns or 32k tokens is left out (not windowed), and so is a repeat (same
+  request text, same files edited).
+- The person's requests are at most half of the examples and of the loss tokens when there are teacher passes
+  (recipe `traces.max_share`, default 0.5; verified ones are kept first). Diagnostics report the mix (examples
+  and loss tokens by source), follow-ups and how many requests the cap left out.
+- Training (`run train`, smoke runs too) refuses a coding SFT set under 30 examples or under 60% ending in a
+  verified edit, before anything is asked or spent; `override_data_check` with a reason trains anyway and
+  records the reason.
+- Before the sealed eval of a trained version, a canary runs it and the base on five training tasks (never
+  sealed) and compares edit rate and tool calls. Less than half of the base's on either: the sealed eval is not
+  started and no eval is used. The base's canary is kept. This replaces the five-sealed-task behavior check.
+### Verifiers graded per test, environments made once per repo
+- Mining records pytest's per-test outcomes: `fail_to_pass` and `pass_to_pass` in `controls.json` (and
+  `tests/expected.json` for the container's test.sh). Answers are graded on them when recorded (every
+  fail-to-pass test passes, no pass-to-pass test breaks), else by exit code as before.
+- A task whose noop only fails to import or collect its tests is marked `weak`: it trains, it is never sealed.
+- The reference runs 3 times; disagreement rejects the task as `flaky`.
+- A uv project's environment is synced once per repo and lockfile into OpenTrain's cache and cloned into each
+  box (a failing sync is tried once); the setup is kept in the task's `meta.json` and the Dockerfile syncs the
+  same extras. `environment` rejections end with "To fix:" (the extra declaring a missing module, the compose
+  service to start, the failed sync and its error); sqlite path errors are no longer called a missing service.
+- `tasks lint` stores the controls of tasks that still hold, so older tasks get the new fields.
+### Good tasks and teacher traces
+- A task from a commit whose coding session is linked now takes the person's own request from that session as
+  its instruction (verbatim, scrubbed), in place of the commit message; the commit message stays when nothing
+  links, when every linked request leans on the chat before it ("no so why was it slow?") or fails the
+  instruction check. task.toml's `[opentrain]` records `instruction_source` (`session` or `commit`). No model
+  rewrites anything.
+- `tasks teach`: a teacher model attempts training tasks k times (default 2) in pi, in each task's container as
+  the eval runs it, graded by the task's tests, as a job with k/n progress, priced first (`estimate=true`),
+  held against the budget and covered by a `teach` plan step. Teacher: Claude through pi on the person's own
+  Anthropic key (default; no key says how to add one), `anthropic/<model id>`, or `modal:<Hugging Face id>`
+  served on their Modal account. Passing attempts are saved as pi-format attempts that `run build` takes
+  (`from_teacher`), each with its task id and verifier result. Each task gets solved k'/k in meta.json.
+- Before the eval is picked, `tasks teach` checks the eval candidates (what `tasks pick` would seal, with a
+  margin) for solvability only: graded, then deleted, never written as traces. Each task's meta.json gets
+  `teacher_solved` (k'/k) and `unsolvable` (every attempt graded, none passed) for the eval pick to read. Works on
+  generated tasks (with a start patch) too. Sealed tasks are refused outright.
+- `tasks teach` can run Claude Code on the person's Claude subscription: `teacher=claude-code`
+  (`claude-code:<model id>`), Harbor's claude-code agent in each task's container on a token from
+  `claude setup-token`, stored with `ask key` service `claude_subscription` and passed only to that Harbor run
+  (never exported, redacted from logs). Its passes are translated from Claude Code's session log into pi's tools
+  and train like other teacher passes; a pass with a step pi cannot express is kept as an attempt but not
+  trained, with the reason. No API charge: 3 attempts at a time, and when the plan's usage or rate limit stops an
+  attempt no new one starts and the job says "plan limit reached: X of N tasks done" (the rest stay undecided for
+  the next run).
+- `tasks teach` can run the person's own signed-in Claude Code on this machine, with no token and no question:
+  `teacher=claude-local` (`claude-local:<model id>`, default sonnet). Each attempt runs `claude -p` (Read, Edit,
+  Write, Bash, Glob and Grep only; no subagents, web or MCP) in a fresh copy of the task's starting state under
+  `ot-teacher` in the temp folder, built as the local box builds it, and is graded there by the task's own tests
+  (test files restored from the task, fail-to-pass and pass-to-pass when recorded). Passes become pi rows the
+  same way as `claude-code`'s; 3 at a time, the same plan-limit stop, no API charge, no Docker needed. Claude
+  Code keeps no session of these runs (and any it left for the temp folder is deleted), and `traces import`
+  skips sessions whose folder is under `ot-teacher`, so teacher runs never count as the person's own work.
+- The default teacher is `auto`: Claude through pi when an Anthropic key is set, else Claude Code when a
+  subscription token is stored, else the person's own Claude Code when `claude` is on PATH, else it says what
+  to set (the estimate then prices both).
+- The teacher's price scales with the tasks' agent cap (a 5 min level 1/2 task is about a third of a 15 min
+  mined one), and after a paid run the measured cost per attempt is kept and used by later estimates; the
+  estimate says which basis it used.
+- `opentrain web` lists a TODO with the install command when the Trainfile trains on Modal and the `modal`
+  package is missing from this install.
+### Short coding tasks in three levels
+- `tasks generate` makes levels 1 and 2 (`levels`, default "1,2") from one environment at HEAD: level 1, generated
+  bugs (half show the failure output, a quarter hold two bugs in one file; bugs failing more than 10 tests or only at
+  import are dropped); level 2, small real commits (at most 3 non-test Python files and 60 added lines) undone at HEAD, kept when
+  the tests pass clean three times and fail on an assertion without the change. Checks run 4 at a time with a 10 min
+  cap; agents get 300 s on these tasks. Level, knobs and drop reasons are recorded and reported per level.
+- `tasks pick levels="1,2"` seals about 7 level 2 and 8 level 1 tasks of 15, one per function, files spread, and sets
+  aside every training task that targets a sealed task's file; later generation leaves those files alone. Tasks whose
+  tests fail only at import, or that no teacher solved, are never sealed.
+- Fixed: checking bugs could read a stale `.pyc` when a bug of the same size was written and undone within a second,
+  so caught bugs were sometimes reported as not caught (and the reverse).
+
 ### A chat picks its GPUs, like its model
 - `cook trainer serve_gpu=... train_gpu=...` sets this chat's serving and training GPUs; the Trainfile's `serve gpu`
   and `train gpu` are only the defaults for new chats and the command line, and are never rewritten. A deployed

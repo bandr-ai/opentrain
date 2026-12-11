@@ -80,7 +80,7 @@ LINE = {"ask": "ask the person: a question, an approval with its price, an API k
         "research": "recipes and fixes from papers, model and dataset cards, the web",
         "data": "find the best public datasets, import, shape, grade, label, data card",
         "traces": "the person's own coding-agent logs: import, score, what goes wrong",
-        "tasks": "verified coding tasks: mine, generate, prove, seal",
+        "tasks": "verified coding tasks: mine, generate, prove, teach, seal",
         "cook": "write the data recipe and training recipe, with their price",
         "run": "run a recipe step as a job: train, build, sample, prompt version, command",
         "jobs": "list, status, logs (crash and fix first), wait, stop",

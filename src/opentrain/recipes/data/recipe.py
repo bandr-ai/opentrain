@@ -41,7 +41,9 @@ class DataRecipe:
     seed: int = 0
     traces: dict[str, Any] = field(default_factory=dict)
     """Which of the person's trace examples come in, by quality score (``traces.quality``): ``min_score``
-    (default 0.5) and ``top`` (keep only the best N). Examples the person chose in the Data tab always come in."""
+    (default 0.5) and ``top`` (keep only the best N). Examples the person chose in the Data tab always come in.
+    ``max_share``: most of the examples and loss tokens they may be beside teacher passes (default 0.5,
+    ``diagnostics.cap_sessions``)."""
 
     @classmethod
     def parse(cls, d: dict[str, Any] | None, kind: str = "coding") -> DataRecipe:
@@ -55,8 +57,8 @@ class DataRecipe:
                 raise ValueError(f"unknown data recipe {name!r}; proven ones: {', '.join(presets)}")
             d = {**presets[name]["recipe"], **{k: v for k, v in d.items() if k != "preset"}}
         tr = d.get("traces") or {}
-        if not isinstance(tr, dict) or set(tr) - {"min_score", "top", "max_chat_fraction"}:
-            raise ValueError("traces takes {min_score: 0..1, top: N, max_chat_fraction: 0..1}")
+        if not isinstance(tr, dict) or set(tr) - {"min_score", "top", "max_share"}:
+            raise ValueError("traces takes {min_score: 0..1, top: N, max_share: 0..1}")
         traces: dict[str, Any] = {}
         if tr.get("min_score") is not None:
             ms = float(tr["min_score"])
@@ -67,11 +69,11 @@ class DataRecipe:
             if int(tr["top"]) < 1:
                 raise ValueError("traces.top is at least 1")
             traces["top"] = int(tr["top"])
-        if tr.get("max_chat_fraction") is not None:
-            cap = float(tr["max_chat_fraction"])
-            if not 0 <= cap <= 1:
-                raise ValueError("traces.max_chat_fraction is between 0 and 1")
-            traces["max_chat_fraction"] = cap
+        if tr.get("max_share") is not None:
+            share = float(tr["max_share"])
+            if not 0 < share <= 1:
+                raise ValueError("traces.max_share is above 0 and at most 1 (1: no cap)")
+            traces["max_share"] = share
         filters = d.get("filters", list(DATASET_FILTERS if kind == "dataset" else DEFAULT_FILTERS))
         if not isinstance(filters, list):
             raise ValueError("filters is a list, e.g. [\"dedup\", \"decontaminate\"]")
@@ -281,16 +283,47 @@ def _decontaminate_rows(rows: list[Row], heldout: list[tuple[str, str]]) -> list
 
 def decontaminate(rows: list[Row], arg: str | None, ctx: dict[str, Any]) -> tuple[list[Row], str]:
     """No example whose request repeats a sealed task's instruction (6-word overlap), whatever its source. For
-    a dataset's rows: none that overlaps a held-out row (the 13-gram check), reported as a count only."""
-    from opentrain.recipes.research import leaks
+    a dataset's rows: none that overlaps a held-out row (the 13-gram check), reported as a count only. The
+    words every generated task shares are left out of the match (``_own_part``)."""
+    from opentrain.recipes.research import _shingles
 
     if "heldout" in ctx:
         return _decontaminate_rows(rows, ctx["heldout"]), "overlaps a held-out row (13-gram check)"
     sealed = ctx.get("sealed_texts") or []
     if not sealed:
         return rows, "repeats a sealed task"
-    return [(s, ex) for s, ex in rows if not leaks([_user({"messages": [m]})[:4000] for m in ex.get("messages", [])
-                                         if m.get("role") == "user"], sealed)], "repeats a sealed task"
+    sealed = [_own_part(t) for t in sealed]
+    common = _common_grams(sealed)
+    grams = [g for g in (_shingles(t) - common for t in sealed) if g]
+
+    def repeats(ex: dict) -> bool:
+        q = set().union(*(_shingles(_own_part(_user({"messages": [m]})[:4000])) for m in ex.get("messages", [])
+                          if m.get("role") == "user"))
+        return any(q & g for g in grams)
+
+    return [(s, ex) for s, ex in rows if not repeats(ex)], "repeats a sealed task"
+
+
+def _own_part(text: str) -> str:
+    """A task's request without the words every generated task shares (its fixed opening line and the
+    "The failure:" label): a training task repeats them by construction, so they say nothing about a leak. What is
+    left to match is the task's own part: the failing tests, the error, a replayed commit's request."""
+    from opentrain.data.synth import INSTRUCTION_HEAD
+
+    return (text or "").replace(INSTRUCTION_HEAD, " ").replace("The failure:", " ")
+
+
+def _common_grams(sealed: list[str]) -> set[str]:
+    """Word runs in half or more of three or more sealed texts: another template's boilerplate, not one task."""
+    from opentrain.recipes.research import _shingles
+
+    if len(sealed) < 3:
+        return set()
+    counts: dict[str, int] = {}
+    for t in sealed:
+        for g in _shingles(t):
+            counts[g] = counts.get(g, 0) + 1
+    return {g for g, c in counts.items() if c * 2 >= len(sealed)}
 
 
 def drop_tool_loops(rows: list[Row], arg: str | None, ctx: dict[str, Any]) -> tuple[list[Row], str]:
@@ -331,11 +364,13 @@ def max_chars(rows: list[Row], arg: str | None, ctx: dict[str, Any]) -> tuple[li
 
 
 def edits_only(rows: list[Row], arg: str | None, ctx: dict[str, Any]) -> tuple[list[Row], str]:
-    """Coding work only. A request-level example is kept when it changes a file. A whole session is kept
+    """Coding work only. A request-level example is kept when it changes a file (``traces_sft.is_edit``: an edit
+    or write, or a shell command that writes a file in the repo). A whole session is kept
     when any of its requests changes a file, and then only those requests are trained on: the others (a
     question, a status check, "what's my wifi password") stay in as context the model reads, never as
     turns it learns to produce."""
-    names = {"edit", "write", "edit_file", "write_file"}
+    from opentrain.recipes.data.traces_sft import is_edit
+
     keep: list[Row] = []
     for s, ex in rows:
         meta = ex.get("meta") or {}
@@ -353,7 +388,7 @@ def edits_only(rows: list[Row], arg: str | None, ctx: dict[str, Any]) -> tuple[l
                         if m.get("role") == "assistant":
                             m["train"] = False
             keep.append((s, ex))
-        elif meta.get("edits") or any(c.get("function", {}).get("name") in names
+        elif meta.get("edits") or any(is_edit(c.get("function") or {})
                                       for m in ex.get("messages") or [] for c in m.get("tool_calls") or []):
             keep.append((s, ex))
     return keep, "changes no file"
