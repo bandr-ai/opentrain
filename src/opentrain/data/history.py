@@ -391,11 +391,7 @@ def link_session_instruction(state: Path, task_id: str) -> dict[str, Any]:
 
     from opentrain.data.instruction_check import check, strip_answer
     from opentrain.data.mine import leans_on_chat
-    from opentrain.data.tasks import HeldoutStore, Store, read_task, repo_identity, task_toml
-    from opentrain.data.traces.quality import added_lines
-    from opentrain.data.traces.scrub import scrub
-    from opentrain.kernel.tools.coding import _read_jsonl
-    from opentrain.recipes.data.traces_sft import clean_prompt
+    from opentrain.data.tasks import HeldoutStore, Store, read_task, task_toml
 
     store = next((s for s in (Store(state), HeldoutStore(state)) if task_id in s), None)
     if store is None:
