@@ -119,10 +119,11 @@ def parse(spec: str | None) -> Teacher:
         raise NoTeacher(NO_TEACHER)
     if s in ("claude", "anthropic"):
         return Teacher("anthropic", DEFAULT_CLAUDE)
-    if s == "claude-code":
+    if s in ("claude-code", "claude_code", "claudecode", "subscription"):
         return Teacher("claude-code", "claude-code")
-    if s.startswith("claude-code:") and s[len("claude-code:"):].strip():
-        return Teacher("claude-code", "claude-code:" + s[len("claude-code:"):].strip().removeprefix("anthropic/"))
+    for sep in (":", "/"):  # claude-code:<model> or claude-code/<model>: Claude Code on the subscription, never the API
+        if s.startswith("claude-code" + sep) and s[len("claude-code") + 1:].strip():
+            return Teacher("claude-code", "claude-code:" + s[len("claude-code") + 1:].strip().removeprefix("anthropic/"))
     if s.startswith("claude-"):
         s = "anthropic/" + s
     if s.startswith("anthropic/") and len(s) > len("anthropic/"):

@@ -412,3 +412,12 @@ def test_the_estimate_scales_with_the_tasks_agent_time_then_uses_what_was_measur
     assert est["usd"] == pytest.approx(2.5) and "measured, the average of 2 earlier attempts" in est["basis"]
     half = teach_mod.estimate(who, 10, seconds=teach_mod.agent_seconds(state, ["easy1"]) / 2, state=state)
     assert half["usd"] == pytest.approx(1.25) and "scaled to" in half["basis"]
+
+
+def test_a_claude_code_teacher_is_never_priced_or_run_as_the_api():
+    """`claude-code/<model>` (a slash, as an agent may write it) is Claude Code on the subscription, like `claude-code:`."""
+    for spec in ("claude-code", "claude-code:claude-sonnet-5-5", "claude-code/claude-sonnet-5-5"):
+        t = teach_mod.parse(spec)
+        assert t.kind == "claude-code", spec
+        assert not t.model.startswith("anthropic/")
+    assert teach_mod.parse("claude-sonnet-5-5").kind == "anthropic"
