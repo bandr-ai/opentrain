@@ -247,6 +247,8 @@ def test_a_long_masked_session_trains_on_modal_in_windows(tmp_path, monkeypatch)
     assert windows and all("you are a coding agent" in "".join(chr(t) for t in ex["input_ids"]) for ex in examples)
     skipped: list = []
     assert trace_tokens(tok, mb.sft_row(row), 60, skipped) == [] and skipped  # one turn alone is too long: said
+    windowed(tok, [mb.sft_row(row)], 60, logs.append)
+    assert "in 1 session(s)); nothing was truncated" in logs[-1]
 
 
 def test_trainers_that_cannot_honour_masks_refuse_at_the_estimate(tmp_path, monkeypatch):

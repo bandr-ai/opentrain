@@ -247,3 +247,4 @@ def grid(state: Path, dataset: str, *, reveal: bool = False, targets: list[str] 
             row.update(texts.get(i) or {})
         rows.append(row)
     return {"dataset": dataset, "columns": cols, "rows": rows, "revealed": reveal}
+

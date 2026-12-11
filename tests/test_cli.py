@@ -42,6 +42,17 @@ def test_run_json_and_slash_commands(live):
     assert "message.created" in types and "part.delta" in types
 
 
+def test_plain_web_sets_a_new_project_up_for_a_coding_model(live):
+    (live.proj / "Trainfile").unlink(missing_ok=True)
+    r = _run(live, "web", "--no-open")  # no flag: every project starts ready for a coding model
+    text = (live.proj / "Trainfile").read_text()
+    assert "Qwen/Qwen3.5-4B" in text and "$30 per chat" in text and "Hack Hour" not in text
+    assert "GPU account" in r.stdout and "Docker" in r.stdout and "My coding model" in r.stdout
+    (live.proj / "Trainfile").write_text("budget  $5 per chat\n")
+    _run(live, "web", "--no-open")  # the person's own Trainfile is never replaced
+    assert (live.proj / "Trainfile").read_text() == "budget  $5 per chat\n"
+
+
 def test_web_link_signs_in_and_serves_the_dashboard(live):
     r = _run(live, "web", "--no-open")
     link = next(w for w in r.stdout.split() if w.startswith("http"))
@@ -84,7 +95,7 @@ def test_hack_hour_writes_a_ready_trainfile_once(tmp_path):
 
     for provider in ("modal", "runpod"):  # the GPU account set up here is proposed, never Tinker
         t = trainfile.parse(hack_trainfile(provider))
-        assert t.trainer == provider and t.base_model == "Qwen/Qwen3.5-4B" and t.budget.describe() == "$30 a day"
+        assert t.trainer == provider and t.base_model == "Qwen/Qwen3.5-4B" and t.budget.describe() == "$30 per chat"
         assert t.serve_gpus == ["L40S"]
     assert trainfile.parse(hack_trainfile()).trainer in ("modal", "runpod")
     names = [w for w, _, _ in hack_checks(tmp_path)]

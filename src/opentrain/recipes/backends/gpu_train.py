@@ -99,7 +99,8 @@ def trace_tokens(tok, row: dict[str, Any], max_tokens: int,
     One example per window, with the loss on every assistant turn, when the chat template renders
     earlier turns the same way once later ones are added (Qwen3.5, Qwen3.8). Templates that rewrite
     history (Qwen3 drops old reasoning) get one example per assistant turn instead: the window up to it,
-    rendered as the model will see it, then that turn.
+    rendered as the model will see it, then that turn, unless the window is ChatML, where each turn is found
+    in one render of the whole window (``chatml_spans``).
     """
     msgs = row.get("messages") or [*row["prompt"], *row["completion"]]
     if not any(m.get("role") == "assistant" for m in msgs):
@@ -110,8 +111,9 @@ def trace_tokens(tok, row: dict[str, Any], max_tokens: int,
         text = tok.apply_chat_template(_unmasked(r["messages"]), tokenize=False, **kw)
         return len(tok(text, add_special_tokens=False)["input_ids"])
 
+    whole = {**row, "messages": msgs}
     out = []
-    for w in split_windows({**row, "messages": msgs}, max_tokens, count, skipped):
+    for w in [whole] if count(whole) <= max_tokens else split_windows(whole, max_tokens, count, skipped):
         out += _window_tokens(tok, w["messages"], kw, max_tokens)
     return out
 
@@ -159,7 +161,8 @@ def _window_tokens(tok, msgs: list[dict[str, Any]], kw: dict[str, Any], max_toke
     return out
 
 
-def chatml_spans(full: str, msgs: list[dict[str, Any]], trained: list[bool] | None = None) -> list[tuple[int, int]] | None:
+def chatml_spans(full: str, msgs: list[dict[str, Any]],
+                 trained: list[bool] | None = None) -> list[tuple[int, int]] | None:
     """The trained assistant turns' character spans in one ChatML render of the whole conversation, or None.
 
     Qwen3.5's template renders the last assistant turn with an empty ``<think></think>`` block and earlier
@@ -167,8 +170,8 @@ def chatml_spans(full: str, msgs: list[dict[str, Any]], trained: list[bool] | No
     one example per turn, each repeating the conversation before it: on 255 coding sessions that was 19.6M
     tokens to train 1.6M (5.96M rendered once). Here each ``<|im_start|>assistant`` block of the full render
     is matched, in order, to its assistant message; the loss covers the block's text through ``<|im_end|>``,
-    so every turn is still trained once. ``trained``: which messages carry loss (default: not marked
-    ``train: false``). None (fall back) when the blocks and messages do not line up."""
+    so every turn is still trained once. ``trained`` (one flag per message) says which turns learn; without
+    it, a message's own ``train`` flag does. None (fall back) when the blocks and messages do not line up."""
     head, end = "<|im_start|>assistant\n", "<|im_end|>"
     if trained is None:
         trained = [m.get("train", True) is not False for m in msgs]
@@ -187,6 +190,13 @@ def chatml_spans(full: str, msgs: list[dict[str, Any]], trained: list[bool] | No
     return spans
 
 
+def too_long_note(skipped: list[dict[str, Any]], max_tokens: int) -> str:
+    """What was left out because a single turn did not fit any window: said out loud, never truncated."""
+    biggest = max(t["tokens"] for t in skipped)
+    return (f"left out {len(skipped)} turn(s) too long for any {max_tokens}-token window, each with its results "
+            f"(largest {biggest} tokens, in {len({t['trace'] for t in skipped})} session(s)); nothing was truncated. "
+            "Raise max_tokens to train them.")
+
 
 def windowed(tok, rows: list[dict[str, Any]], max_tokens: int, log: Callable[[str], None]) -> list[dict[str, Any]]:
     """``trace_tokens`` over many rows, saying how many windows they became and which turns were too long."""
@@ -195,8 +205,7 @@ def windowed(tok, rows: list[dict[str, Any]], max_tokens: int, log: Callable[[st
     log(f"{len(rows)} conversations -> {len(out)} training examples in windows of at most {max_tokens} tokens; "
         "nothing truncated")
     if skipped:
-        log(f"left out {len(skipped)} turn(s) too long for any {max_tokens}-token window, each with its results "
-            f"(largest {max(t['tokens'] for t in skipped)} tokens); raise max_tokens to train them")
+        log(too_long_note(skipped, max_tokens))
     return out
 
 

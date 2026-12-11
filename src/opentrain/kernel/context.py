@@ -56,7 +56,7 @@ def environment(project: Any) -> str:
     elif info.get("policy_error"):
         lines.append(f"Trainfile problem: {info['policy_error']}")
     else:
-        lines.append("No Trainfile yet: the defaults apply until the user writes one (`status init` writes one).")
+        lines.append("No Trainfile yet: the defaults apply until one is written (`status init` writes it).")
     return "\n".join(lines)
 
 

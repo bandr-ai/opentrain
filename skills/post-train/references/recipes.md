@@ -122,11 +122,11 @@ on-policy step per batch, lr 4e-5, 16 prompts x 8 samples, temperature 1.0. For 
 | Support tickets → 4 labels, Qwen2.5-0.5B, 54 train / 24 sealed | SFT rank 16, lr 2e-4, 4 epochs, batch 8 | 42% → 96-100%, $0.02 of training; two evals of the same version differ by one row |
 | MedQA (USMLE MCQ), Qwen3.5-4B, 270 train / 100 sealed | SFT rank 32, lr 1e-4, 3 epochs | 76% → 70%: letter-only answers teach format, not medicine; 3 epochs overfit |
 | same | SFT rank 32, lr 5e-5, 1 epoch | 75%: no gain, not promoted |
-| GSM8K RL, Qwen3.5-0.8B, 241 train / 89 sealed | GRPO | base 55.1%; RL did not finish in budget (setup bugs, since fixed); a 3-step smoke moved reward 19% → 25% |
-| Coding, one laptop, 39 sessions | mining | 12 coding sessions, 1 task accepted after certification: why generated tasks and commit history exist |
+| GSM8K RL, Qwen3.5-0.8B, 241 train / 89 sealed | GRPO | base 55.1%; RL did not finish within its budget; a 3-step smoke moved reward 19% → 25% |
+| Coding, one laptop, 39 sessions | mining | 12 coding sessions, 1 task accepted after certification: sessions alone yield few tasks, so add commit history and generated tasks |
 
-No coding training run is in docs/RECIPES.md yet. Until one is, every coding setting above is a
-starting point, sweep it; add the first measured run there.
+No coding training run has been measured here yet, so every coding setting above is a starting point,
+sweep it.
 
 ## Sources
 

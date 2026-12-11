@@ -148,7 +148,7 @@ def runner() -> tuple[list[str], dict[str, str]]:
         raise FireworksError("Fireworks needs uv on PATH (https://docs.astral.sh/uv/) to run its SDK on Python 3.12")
     key = api_key()
     if not key:
-        raise FireworksError(f"no Fireworks key: /connect fireworks or set {KEY_ENV}")
+        raise FireworksError(f"no Fireworks key: connect Fireworks in Settings, or set {KEY_ENV}")
     cmd = [uv, "run", "--quiet", "--no-project", "--python", PYTHON,
            "--with", SDK, "--with", "transformers", "--with", "jinja2", "python"]
     return cmd, {KEY_ENV: key, "PYTHONPATH": str(_shim()), "TOKENIZERS_PARALLELISM": "false",
@@ -165,7 +165,7 @@ class FireworksBackend:
         if not shutil.which("uv"):
             return False, "install uv (https://docs.astral.sh/uv/): the Fireworks SDK runs on Python 3.12 through it"
         if not api_key():
-            return False, f"connect a key: /connect fireworks (or set {KEY_ENV})"
+            return False, f"connect Fireworks in Settings (or set {KEY_ENV})"
         return True, ("ready: serverless LoRA on " + ", ".join(MODELS)
                       + "; small models need trainer modal")
 

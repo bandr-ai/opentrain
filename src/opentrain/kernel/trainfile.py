@@ -73,7 +73,7 @@ def render(raw: dict[str, str]) -> str:
     return "\n".join(out)
 
 
-DEFAULT = render({"budget": "$20 a week", "heldout": "30%", "eval cap": "8",
+DEFAULT = render({"budget": "$20 per chat", "heldout": "30%", "eval cap": "8",
                   "promote": "beats current on held-out, no task regresses", "data": "local until I approve"})
 
 
@@ -110,8 +110,9 @@ class Budget:
     text: str
 
     def describe(self) -> str:
-        per = "run" if self.period_days is None else {1: "day", 7: "week", 30: "month"}[self.period_days]
-        return f"${self.dollars:g} a {per}"
+        if self.period_days is None:  # a run is one chat: its own budget
+            return f"${self.dollars:g} per chat"
+        return f"${self.dollars:g} a {({1: 'day', 7: 'week', 30: 'month'})[self.period_days]}"
 
 
 @dataclass(frozen=True)
@@ -128,7 +129,7 @@ class Trainfile:
     held-out pass rate): see ``objective``."""
     objective: str = ""
     """The goal in the user's words."""
-    budget: Budget = field(default_factory=lambda: Budget(20.0, 7, "$20 a week"))
+    budget: Budget = field(default_factory=lambda: Budget(20.0, None, "$20 per chat"))
     promote: str = "beats current on held-out, no task regresses"
     runtime: str = "claude"
     trainer: str = "tinker"

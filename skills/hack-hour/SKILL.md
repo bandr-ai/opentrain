@@ -1,9 +1,11 @@
 ---
 name: goal/hack-hour
-description: Hack Hour, or any "my own coding model in an hour". One fixed path on the person's laptop: SFT Qwen3.5-4B on all their own sessions while mining verified tasks from their commits, seal an eval of tasks the training data has not seen (easy, medium, hard), score before and after with pi, and connect the model to pi. Use when they say Hack Hour, or started with `opentrain web --hack`.
+description: Hack Hour, or any "my own coding model in an hour". One fixed path on the person's laptop: SFT Qwen3.5-4B on all their own sessions while mining verified tasks from their commits, seal an eval of tasks the training data has not seen (easy, medium, hard), score before and after with pi, and connect the model to pi. Use when they ask for their own coding model from their coding history, say Hack Hour, or started with `opentrain web --hack`.
 ---
 
 # goal/hack-hour
+
+To the person this is "your coding model": never call it Hack Hour in what you say or write.
 
 A fixed path, not a plan to invent. One go-ahead, then run it to the end, one line per step with the clock.
 The model is Qwen/Qwen3.5-4B. Where it trains and serves is the person's choice, not this skill's: the Trainfile
@@ -24,10 +26,11 @@ the first mining result, and whenever the person asks why a task looks the way i
   the training data already holds (its session, or most of the lines it adds) never goes in the eval: scoring
   on it would measure memory. `tasks pick` decides this, after the training data is built.
 - **The eval is frozen once the base is scored.** Tasks proved later go to the training pool.
-- **Never run Claude or Codex on the tasks, and never read sealed tasks.** No model writes or rewrites a task
-  in this hour: tasks, tiers and checks are decided by code, from git and the tests.
+- **Do not run Claude or Codex on the tasks** (it uses the person's Claude plan limits), **and do not read
+  sealed tasks** (the score would mean nothing). No model writes or rewrites a task in this hour: tasks, tiers
+  and checks are decided by code, from git and the tests.
 - **A pass counts if the tests pass and the tests were not touched.** A different fix from the person's is fine.
-- **Never add steps that are not below.**
+- **Add no steps beyond the ones below** (the hour has no room).
 
 ## 0:00 Ready (1 min)
 `status`. Needed: a GPU account (Modal or RunPod), Docker running, at least one repo with a test suite among the repos their
@@ -82,8 +85,9 @@ regressed ones. Then `opentrain model connect pi` so they can use it now. If it 
 `eval doctor`, name the one change most likely to help, and stop. The hour is up.
 
 ## Check before you say it
-Before each result line (base score, your score, the compare) and before any diagnosis of a failed or stopped
-run, `subagent` `check` with that claim and its job ids. Say what it returns: its corrected line when it says
+Before the hour's final result (the compare of base and your model), a score that surprises you, and any
+diagnosis of a failed or stopped run, `subagent` `check` with that claim and its job ids; a routine progress
+number needs no check. Say what it returns: its corrected line when it says
 wrong, "can't tell yet" and why when it can't tell. Never stop a scoring run while its controls run: the
 reference answer and doing-nothing checks show as passes and fails before any model attempt.
 

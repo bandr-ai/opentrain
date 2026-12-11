@@ -13,7 +13,7 @@ The instruction is people's words only, never a model's, built in this order (`d
 1. the whole commit message, subject and body (a merged PR: its title and description), without hashes, links,
    lines narrating the testing ("Adds a regression test...", "Verified on ...") and any line quoting the answer;
 2. what GitHub holds for it, read with their own `gh` login (`data/github.py`): for "Address PR 127 review
-   findings", the review comments on that PR made before the commit on the files it changes; for "#149", the
+   findings", the review comments on that PR made before the commit on the files it changes; for "#N" (an issue), the
    issue's text; otherwise the description of the PR it shipped in, if that PR is small (a big PR's description
    is about other work);
 3. their own requests from the session that made the commit (any agent), added under the commit's description,
@@ -49,7 +49,7 @@ instruction (without the GitHub and session parts it could not get):
   to add, "like u said",
 - is cut off mid-sentence or under 3 words.
 
-A detailed message (25 words or more besides the pointer) is kept: "per review on #47: ..." followed by the
+A detailed message (25 words or more besides the pointer) is kept: "per review on #N: ..." followed by the
 request, or "same rule as faa_grpo/muse/build.py" inside a full description, are context.
 
 ## The eval never holds two tasks with one answer
