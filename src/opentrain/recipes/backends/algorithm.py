@@ -34,6 +34,7 @@ The methods:
 
 from __future__ import annotations
 
+import json
 import math
 import time
 from collections.abc import Callable
@@ -152,17 +153,54 @@ def rejection(pol, items, s, emit, grade, rng, t0):
     return {"method": "rejection", "steps": step, "rounds": history}
 
 
+def stage_of(x: dict[str, Any]) -> str | None:
+    """An item's stage: its own ``stage``, else the ``stage`` in its JSON reference (``data.pieces`` rows)."""
+    if x.get("stage"):
+        return str(x["stage"])
+    try:
+        ref = json.loads(x.get("reference") or "")
+    except ValueError:
+        return None
+    return ref.get("stage") if isinstance(ref, dict) else None
+
+
+def schedule(stages: list, steps: int) -> list[str]:
+    """``stages`` (``[[name, steps], ...]``, run in that order) as one stage name per step. When the run has
+    fewer ``steps`` than the stages ask for (the budget fitted it), every stage shrinks in proportion and
+    keeps at least one step, so a later stage is never dropped."""
+    want = [(str(name), max(1, int(n))) for name, n in stages]
+    total = sum(n for _, n in want)
+    if steps < total:
+        want = [(name, max(1, round(n * steps / total))) for name, n in want]
+    return [name for name, n in want for _ in range(n)]
+
+
 def rl(pol, items, s, emit, grade, rng, t0):
+    """GRPO. ``s["stages"]`` (optional, ``[[stage, steps], ...]``): train one stage's items at a time, in order
+    (localize, then fix: SWE-Ladder's order), instead of all items mixed."""
     steps, n, k = int(s["steps"]), int(s["prompts_per_step"]), int(s["samples"])
     lr = float(pol.spec["learning_rate"])
-    pool: list = []
+    plan = schedule(s["stages"], steps) if s.get("stages") else None
+    by_stage: dict[str, list] = {}
+    if plan:
+        for x in items:
+            by_stage.setdefault(stage_of(x) or "", []).append(x)
+        missing = sorted({st for st in plan if not by_stage.get(st)})
+        if missing:
+            raise ValueError(f"no training rows for stage {', '.join(missing)} (stages in the data: "
+                             f"{', '.join(sorted(k for k in by_stage if k)) or 'none'})")
+        steps = len(plan)
+    pools: dict[str, list] = {}
     rewards_seen = []
     for step in range(steps):
         if pol.stop():
             break
+        stage = plan[step] if plan else ""
+        source = by_stage[stage] if plan else items
+        pool = pools.get(stage, [])
         if len(pool) < n:
-            pool += batches(items, len(items), rng)[0]
-        batch, pool = pool[:n], pool[n:]
+            pool += batches(source, len(source), rng)[0]
+        batch, pools[stage] = pool[:n], pool[n:]
         groups = pol.sample([x["p"] for x in batch], k, float(s["temperature"]), int(s["max_new_tokens"]))
         seqs, advs, rs = [], [], []
         for x, graded in zip(batch, grade_groups(pol, batch, groups, grade)):
@@ -181,8 +219,9 @@ def rl(pol, items, s, emit, grade, rng, t0):
         pol.set_lr(cosine(step, steps, lr, warmup=0.0))
         loss = pol.step(seqs, advs) if seqs else 0.0
         emit_step(emit, t0, step + 1, steps, loss, reward=round(reward, 4),
-                  note=f"{len(seqs)} samples with signal")
+                  note=f"{len(seqs)} samples with signal", **({"stage": stage} if plan else {}))
     return {"method": "rl", "steps": len(rewards_seen),
+            **({"stages": [[st, plan.count(st)] for st in dict.fromkeys(plan)]} if plan else {}),
             **({"reward_first": rewards_seen[0], "reward_last": rewards_seen[-1]} if rewards_seen else {})}
 
 

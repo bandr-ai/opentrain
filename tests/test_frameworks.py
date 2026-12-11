@@ -87,7 +87,7 @@ def test_algorithm_imports_only_the_standard_library():
     tree = ast.parse((ROOT / "backends/algorithm.py").read_text())
     names = {a.name.split(".")[0] for n in ast.walk(tree) if isinstance(n, ast.Import) for a in n.names}
     names |= {n.module.split(".")[0] for n in ast.walk(tree) if isinstance(n, ast.ImportFrom) and n.module}
-    assert names <= {"__future__", "math", "time", "collections", "typing"}, names
+    assert names <= {"__future__", "json", "math", "time", "collections", "typing"}, names
 
 
 def test_gpu_train_keeps_the_names_other_modules_import():
