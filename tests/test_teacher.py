@@ -417,8 +417,9 @@ def test_the_estimate_scales_with_the_tasks_agent_time_then_uses_what_was_measur
     assert half["usd"] == pytest.approx(1.25) and "scaled to" in half["basis"]
 
 
-def test_a_claude_code_teacher_is_never_priced_or_run_as_the_api():
+def test_a_claude_code_teacher_is_never_priced_or_run_as_the_api(monkeypatch):
     """`claude-code/<model>` (a slash, as an agent may write it) is Claude Code on the subscription, like `claude-code:`."""
+    monkeypatch.setattr(teach_mod, "claude_cli", lambda: None)
     for spec in ("claude-code", "claude-code:claude-sonnet-5-5", "claude-code/claude-sonnet-5-5"):
         t = teach_mod.parse(spec)
         assert t.kind == "claude-code", spec
@@ -445,6 +446,9 @@ open(os.path.join(proj, sid + ".jsonl"), "w").write("{}\n")
 def say(e):
     print(json.dumps(e), flush=True)
 say({"type": "system", "subtype": "init", "session_id": sid, "cwd": cwd})
+if "SLOW" in prompt:
+    import time
+    time.sleep(60)
 if "LIMIT" in prompt:
     say({"type": "result", "subtype": "success", "is_error": True, "result": "Claude AI usage limit reached|1765450800",
          "session_id": sid})
@@ -517,14 +521,17 @@ def local_claude(tmp_path, monkeypatch):
 def test_with_only_claude_code_installed_auto_is_the_local_claude_code_with_nothing_to_ask(state, local_claude):
     from opentrain.kernel.tools import train
 
-    assert teach_mod.parse("auto") == teach_mod.Teacher("claude-local", "claude-local")
+    assert teach_mod.parse("auto") == teach_mod.Teacher("claude-local", "claude-local:sonnet")  # the model shows
+    # asked for Claude Code with a model but no token stored: the same model on the person's own login
+    assert teach_mod.parse("claude-code:opus") == teach_mod.Teacher("claude-local", "claude-local:opus")
+    assert teach_mod.parse("claude-code") == teach_mod.Teacher("claude-local", "claude-local:sonnet")
     assert teach_mod.parse("claude-local:claude-opus-5-5").model == "claude-local:claude-opus-5-5"
     assert teach_mod.parse("claude-local/claude-opus-5-5") == teach_mod.parse("claude-local:claude-opus-5-5")
     for i in range(1, 3):
         _add(state, f"t{i}", day=i, **local_claude.task)
     ctx = SimpleNamespace(project=SimpleNamespace(state=state), session_id="s")
     r = train.tasks_teach(ctx, eval_n=0, k=2, estimate=True)  # no Docker check: it runs on this machine
-    assert r["teacher"] == "claude-local" and r["where"] == "local" and r["estimate_usd"] == 0
+    assert r["teacher"] == "claude-local:sonnet" and r["where"] == "local" and r["estimate_usd"] == 0
     assert "your own Claude Code on this machine" in r["estimate"] and "no API charge" in r["estimate"]
 
 
@@ -586,6 +593,24 @@ def test_the_local_claude_codes_plan_limit_stops_new_attempts(state, local_claud
     assert r["plan_limit"].startswith("plan limit reached: 1 of 4 tasks done")
     assert r["ended"]["plan_limit"] == 1 and r["per_task"] == {"t1": "1/1"}
     assert all("teacher" not in Store(state).get(t).meta for t in ("t2", "t3", "t4"))
+
+
+def test_stopping_the_local_teacher_ends_its_running_attempts_at_once(state, local_claude):
+    """2026-12-11: stopped teacher jobs sat on "Stopping..." for minutes while their attempts ran on. A stop now
+    kills the running Claude Code attempts, starts no new one, and counts nothing against the tasks."""
+    import threading
+    import time
+
+    ids = ["s1", "s2", "s3", "s4"]
+    for i, tid in enumerate(ids, 1):
+        _add(state, tid, day=i, instruction="fix add SLOW", **local_claude.task)
+    stop = threading.Event()
+    threading.Timer(1.5, stop.set).start()
+    t0 = time.monotonic()
+    r = teach_mod.teach(state, ids, teach_mod.parse("claude-local"), k=1, concurrent=2, cancelled=stop.is_set)
+    assert time.monotonic() - t0 < 15  # not the 60 s each attempt would take
+    assert len(local_claude.calls()) == 2  # only the two that were running; s3 and s4 never started
+    assert r["per_task"] == {} and all("teacher" not in Store(state).get(t).meta for t in ids)
 
 
 def test_traces_import_skips_a_session_run_in_the_teachers_folder(monkeypatch, tmp_path):

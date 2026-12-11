@@ -880,7 +880,8 @@ def tasks_teach(ctx: ToolContext, teacher: str = "auto", k: int = 1, task_ids: l
                     endpoint = modal_backend.endpoint(who.model, gpu=gpus)
                     modal_backend.wait_ready(endpoint)
                 r = teach_mod.teach(state, train_ids, who, k, eval_candidates=cand, where=where,
-                                    concurrent=concurrent, endpoint=endpoint, say=job.log)
+                                    concurrent=concurrent, endpoint=endpoint, say=job.log,
+                                    cancelled=job.cancel_event.is_set)
         except teach_mod.TeacherError as exc:
             raise RuntimeError(str(exc)) from None
         finally:

@@ -150,18 +150,25 @@ def parse(spec: str | None) -> Teacher:
         if subscription_token():
             return Teacher("claude-code", "claude-code")
         if claude_cli():
-            return Teacher("claude-local", "claude-local")
+            return Teacher("claude-local", f"claude-local:{LOCAL_MODEL}")
         raise NoTeacher(NO_TEACHER)
     if s in ("claude", "anthropic"):
         return Teacher("anthropic", DEFAULT_CLAUDE)
-    if s in ("claude-code", "claude_code", "claudecode", "subscription"):
-        return Teacher("claude-code", "claude-code")
     if s in ("claude-local", "claude_local", "local"):
-        return Teacher("claude-local", "claude-local")
+        return Teacher("claude-local", f"claude-local:{LOCAL_MODEL}")
+    picked = None
+    if s in ("claude-code", "claude_code", "claudecode", "subscription"):
+        picked = Teacher("claude-code", "claude-code")
     for kind in ("claude-code", "claude-local"):  # <kind>:<model> or <kind>/<model>: Claude Code, never the API
         for sep in (":", "/"):
-            if s.startswith(kind + sep) and s[len(kind) + 1:].strip():
-                return Teacher(kind, f"{kind}:" + s[len(kind) + 1:].strip().removeprefix("anthropic/"))
+            if picked is None and s.startswith(kind + sep) and s[len(kind) + 1:].strip():
+                picked = Teacher(kind, f"{kind}:" + s[len(kind) + 1:].strip().removeprefix("anthropic/"))
+    if picked is not None:
+        if picked.kind == "claude-code" and not subscription_token() and claude_cli():
+            # no token, but Claude Code is signed in here: the same model on the person's own login, nothing to ask
+            model = picked.model.partition(":")[2] or LOCAL_MODEL
+            return Teacher("claude-local", f"claude-local:{model}")
+        return picked
     if s.startswith("claude-"):
         s = "anthropic/" + s
     if s.startswith("anthropic/") and len(s) > len("anthropic/"):
@@ -368,7 +375,8 @@ def checked(state: Path, task_id: str, teacher: Teacher) -> bool:
     if task_id not in store:
         return False
     entry = (store.get(task_id).meta or {}).get("teacher") or {}
-    return entry.get("model") == teacher.model and entry.get("verdict") in ("solved", "unsolvable")
+    same = {teacher.model} | ({"claude-local"} if teacher.model == f"claude-local:{LOCAL_MODEL}" else set())
+    return entry.get("model") in same and entry.get("verdict") in ("solved", "unsolvable")  # "claude-local": sonnet
 
 
 def connection(state: Path, teacher: Teacher, where: str, endpoint: Any = None) -> dict[str, Any]:
@@ -474,7 +482,7 @@ def _usage(result: dict[str, Any]) -> tuple[int, int, float]:
     return tin, int(u.get("output_tokens") or 0), float(result.get("total_cost_usd") or 0.0)
 
 
-def local_attempt(task: Any, folder: Path, teacher: Teacher, trial_dir: Path) -> Any:
+def local_attempt(task: Any, folder: Path, teacher: Teacher, trial_dir: Path, cancelled: Any = None) -> Any:
     """One attempt by the person's own signed-in Claude Code (``claude -p``) on a fresh copy of the task's starting
     state under ``teacher_root()``, built as the local box builds it (``workspace.checkout``: the repo at the base
     commit, a generated task's start patch, its environment), then graded there by the task's own tests
@@ -511,22 +519,31 @@ def local_attempt(task: Any, folder: Path, teacher: Teacher, trial_dir: Path) ->
                    "--no-session-persistence", "--strict-mcp-config", "--tools", LOCAL_TOOLS,
                    "--allowedTools", LOCAL_TOOLS, "--disallowedTools", LOCAL_OFF]
             env = {k: v for k, v in os.environ.items() if k not in _NOT_PASSED}
-            timed_out = False
+            timed_out = stopped = False
             try:
                 proc = subprocess.Popen(wrap(cmd), cwd=ws, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                                         stderr=subprocess.PIPE, text=True, start_new_session=True)
-                try:
-                    out, err = proc.communicate(timeout=cap)
-                except subprocess.TimeoutExpired:
-                    timed_out = True
+                deadline = time.monotonic() + cap
+                while True:  # wait in short steps, so a stopped job ends its running attempts at once
                     try:
-                        os.killpg(proc.pid, signal.SIGKILL)
-                    except ProcessLookupError:
-                        pass
-                    out, err = proc.communicate()
+                        out, err = proc.communicate(timeout=2)
+                        break
+                    except subprocess.TimeoutExpired:
+                        stopped = bool(cancelled and cancelled())
+                        if not stopped and time.monotonic() < deadline:
+                            continue
+                        timed_out = not stopped
+                        try:
+                            os.killpg(proc.pid, signal.SIGKILL)
+                        except ProcessLookupError:
+                            pass
+                        out, err = proc.communicate()
+                        break
             finally:
                 forget_session(ws, sid)  # never one of the person's own sessions, in `traces import` or `claude -r`
             (agent / "claude-code.txt").write_text(out or "")
+            if stopped:
+                return None  # the job was stopped: this attempt says nothing about the task
             events = []
             for line in (out or "").splitlines():
                 try:
@@ -566,7 +583,7 @@ def local_attempt(task: Any, folder: Path, teacher: Teacher, trial_dir: Path) ->
 
 
 def run_local(state: Path, ids: list[str], teacher: Teacher, work: Path, attempts: int, concurrent: int,
-              say: Any = None) -> list[Any]:
+              say: Any = None, cancelled: Any = None) -> list[Any]:
     """``attempts`` local Claude Code attempts on each task, ``concurrent`` at a time, task by task. Once one
     is stopped by the plan's limit no new attempt starts (those already running finish)."""
     from concurrent.futures import ThreadPoolExecutor
@@ -580,9 +597,12 @@ def run_local(state: Path, ids: list[str], teacher: Teacher, work: Path, attempt
 
     def one(job: tuple[str, int]) -> Any:
         tid, i = job
-        if stop.is_set():
+        if stop.is_set() or (cancelled and cancelled()):
+            return None  # stopped: no new attempt starts
+        tr = local_attempt(store.get(tid), store.folder(tid), teacher, work / f"{tid}__{i}-{uuid.uuid4().hex[:6]}",
+                           cancelled=cancelled)
+        if tr is None:
             return None
-        tr = local_attempt(store.get(tid), store.folder(tid), teacher, work / f"{tid}__{i}-{uuid.uuid4().hex[:6]}")
         if plan_limited(tr):
             stop.set()
         say(f"{tid} #{i + 1}: " + ("passed" if tr.passed else "failed" if tr.graded else tr.error or "ungraded")
@@ -621,7 +641,7 @@ def claude_code_messages(trial_dir: Path | None) -> tuple[list[dict[str, Any]], 
 
 def teach(state: Path, task_ids: list[str], teacher: Teacher, k: int = ATTEMPTS, *,
           eval_candidates: list[str] | tuple[str, ...] = (), where: str = "docker", concurrent: int = 8,
-          endpoint: Any = None, say: Any = None) -> dict[str, Any]:
+          endpoint: Any = None, say: Any = None, cancelled: Any = None) -> dict[str, Any]:
     """``k`` teacher attempts on each training task (traces kept) and on each eval candidate (only graded).
 
     Returns per-task solved k'/k, the counts by verdict for each group, how attempts ended and what the agent
@@ -675,9 +695,9 @@ def teach(state: Path, task_ids: list[str], teacher: Teacher, k: int = ATTEMPTS,
                 trials.append(tr)
 
         if local:
-            keep(run_local(state, ids, teacher, work, k, concurrent, None if sealed else say))
+            keep(run_local(state, ids, teacher, work, k, concurrent, None if sealed else say, cancelled=cancelled))
         for n in range(0, len(ids) if not local else 0, CLAUDE_CODE_BATCH):
-            if limited[0]:
+            if limited[0] or (cancelled and cancelled()):
                 break
             res = harbor.run([store.folder(i) for i in ids[n:n + CLAUDE_CODE_BATCH]], env=where, work=work,
                              attempts=k, concurrent=concurrent, sealed=sealed, **({} if sealed else {"say": say}),
