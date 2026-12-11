@@ -51,9 +51,11 @@ sealed tasks; you see only their ids and pass/fail.
 
 ## More tasks, and tasks that run anywhere
 
-- `tasks generate` (a repo path): bugs generated in the repo's own functions, kept only when its tests
-  fail with the bug and pass without it. The instruction is the failing tests, the answer the reverse of
-  the bug. Training only: the sealed set stays real work.
+- `tasks generate` (a repo path, levels "1,2"): short tasks at one commit, kept only when its tests pass
+  without the change and fail with it. Level 1: bugs generated in the repo's own functions (instruction: the
+  failing tests). Level 2: small real commits undone at HEAD (instruction: the session request or commit
+  message, plus the tests that check it). In the default tier pick they train only; `tasks pick` with
+  levels "1,2" seals from them (the coding model in an hour).
 - `tasks prove` (optional): proves each task again, in its own container when Docker or a cloud
   environment is available, else in a fresh local box. Not needed before training or scoring on this
   machine: mining already certified every task here.

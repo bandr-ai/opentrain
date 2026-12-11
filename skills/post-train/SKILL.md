@@ -83,7 +83,7 @@ What this means here:
 - **Generated tasks are real training volume.** SWE-smith's procedurally injected bugs trained about
   as well as mirrored real PRs (8.6% vs 9.2% in a 1,000-instance ablation, inside the error bars);
   R2E-Gym's synthetic problem statements matched real issues (27.8% vs 28.0%). So `tasks generate`
-  feeds training freely; the sealed set stays real work.
+  feeds training freely; the tier eval stays real work (the coding model in an hour seals levels 1 and 2).
 - **Diversity over depth.** SWE-smith: performance rose roughly with the log of the number of repos at
   fixed trajectory count. Spread tasks across every repo the person has; cap any one task's share.
 - **Keep the reasoning text.** R2E-Gym: training with the agent's thoughts gave 34.4% vs 30.4% without.

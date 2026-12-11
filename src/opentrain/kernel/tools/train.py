@@ -555,13 +555,29 @@ def tasks_lint(ctx: ToolContext) -> ToolResult:
     return _started(job, "re-checking stored tasks")
 
 
-def tasks_pick(ctx: ToolContext, n: int = 30, dry_run: bool = False) -> Any:
-    """Seal the eval from mined tasks, after the training data is built (opentrain.data.eval_pick)."""
-    from opentrain.data.eval_pick import pick
+def tasks_pick(ctx: ToolContext, n: int | None = None, dry_run: bool = False, levels: str = "") -> Any:
+    """Seal the eval, after the training data is built (opentrain.data.eval_pick). ``levels`` ("1,2"): from
+    generated bugs and small commits undone at HEAD; empty: mined tasks at the tier mix."""
+    from opentrain.data.eval_pick import pick, pick_levels
 
-    if not 1 <= int(n) <= 200:
+    lv = _levels(levels) if levels else ()
+    n = int(n) if n else (15 if lv else 30)
+    if not 1 <= n <= 200:
         raise ToolError("n is how many tasks to seal, 1 to 200")
-    return pick(ctx.project.state, int(n), bool(dry_run))
+    if lv:
+        return pick_levels(ctx.project.state, n, lv, bool(dry_run))
+    return pick(ctx.project.state, n, bool(dry_run))
+
+
+def _levels(text: str) -> tuple[int, ...]:
+    try:
+        out = tuple(sorted({int(x) for x in str(text).replace(" ", "").split(",") if x}))
+    except ValueError:
+        out = ()
+    if not out or any(x not in (1, 2, 3) for x in out):
+        raise ToolError(f"levels must be a list like \"1,2\" of 1 (generated bugs), 2 (small commits undone at "
+                        f"HEAD) or 3 (mined commits); got {text!r}")
+    return out
 
 
 def tasks_prove(ctx: ToolContext, task_ids: list[str] | None = None, where: str = "auto", limit: int = 40) -> ToolResult:
@@ -635,9 +651,12 @@ def _prove_local(store: Any, ids: list[str], job: JobContext) -> dict[str, Any]:
     return {"where": "local", "proved": sum(r["ok"] for r in rows), "tasks": rows}
 
 
-def tasks_generate(ctx: ToolContext, repo: str, limit: int = 100, commit: str = "HEAD") -> ToolResult:
-    """Training tasks from bugs generated in one of the person's repos and caught by its own tests."""
+def tasks_generate(ctx: ToolContext, repo: str, limit: int = 100, commit: str = "HEAD", levels: str = "1,2",
+                   minutes: float = 10) -> ToolResult:
+    """Short coding tasks from one of the person's repos, all at one commit: level 1, bugs generated in functions
+    its tests cover; level 2, small real commits undone there. Kept only when its own tests catch them."""
     from opentrain.data import synth
+    from opentrain.data.eval_pick import sealed_files
     from opentrain.data.tasks import Store
 
     path = Path(repo).expanduser()
@@ -649,24 +668,39 @@ def tasks_generate(ctx: ToolContext, repo: str, limit: int = 100, commit: str = 
                       capture_output=True).returncode != 0:
         raise ToolError(f"{path.name} has no commit {commit!r} yet (a repo with no commits has no tests to catch "
                         "bugs); commit the code first, or name another repo")
+    lv = tuple(x for x in _levels(levels) if x in (1, 2))
+    if not lv:
+        raise ToolError("tasks_generate makes levels 1 and 2; level 3 (mined commits) is tasks_from_history")
     limit = max(1, min(int(limit), 500))
+    minutes = max(1.0, min(float(minutes), 120.0))
+    sealed = sealed_files(ctx.project.state, str(path))
 
     def work(job: JobContext) -> Any:
-        job.progress(None, f"generating up to {limit} bugs in {path.name}, keeping the ones its tests catch")
+        job.progress(None, f"making up to {limit} tasks per level ({', '.join(map(str, lv))}) in {path.name}")
         out = ctx.project.state / "tmp" / "generated"
+
         def counts(c: dict[str, Any]) -> None:
             job.note(counts=c)
-            job.progress(c["kept"] / limit if c["kept"] else None)
+            job.progress(c["kept"] / (limit * len(lv)) if c["kept"] else None)
 
-        r = synth.generate(path, out, commit=commit, limit=limit, say=job.log, cancelled=job.cancel_event.is_set,
+        r = synth.generate(path, out, commit=commit, limit=limit, levels=lv, minutes=minutes, exclude_files=sealed,
+                           state=ctx.project.state, say=job.log, cancelled=job.cancel_event.is_set,
                            store=Store(ctx.project.state), progress=counts)
-        return {"repo": str(path), "kept": len(r["kept"]), "tried": r["tried"], "dropped": r["dropped"],
-                "commit": r["commit"][:10]}
+        return {"repo": str(path), "kept": len(r["kept"]), "by_level": {str(k): len(v) for k, v in r["by_level"].items()},
+                "tried": r["tried"], "dropped": r["dropped"], "passed_over": r["passed_over"],
+                "commit": r["commit"][:10], "capped": r["capped"], "seconds": r["seconds"],
+                "sealed_files_left_alone": len(sealed)}
 
     def summary(r: Any) -> str:
-        why = ", ".join(f"{v} {k}" for k, v in r["dropped"].items())
-        return (f"{r['kept']} generated tasks from {Path(r['repo']).name} at {r['commit']} (training only; the sealed "
-                f"set stays real work). Tried {r['tried']} bugs" + (f"; dropped: {why}" if why else "") + ".")
+        per = ", ".join(f"{v} level {k}" for k, v in r["by_level"].items())
+        why = ", ".join(f"{v} {k}" for k, v in sorted(r["dropped"].items(), key=lambda kv: -kv[1]))
+        over = ", ".join(f"{v} {k}" for k, v in r.get("passed_over", {}).items())
+        return (f"{r['kept']} tasks from {Path(r['repo']).name} at {r['commit']} ({per}) in {r['seconds']} s; "
+                f"tried {r['tried']} candidates" + (f"; dropped: {why}" if why else "")
+                + (f"; commits passed over: {over}" if over else "")
+                + (". Stopped at the time cap: run it again with more minutes for more" if r.get("capped") else "")
+                + (f". Left alone {r['sealed_files_left_alone']} file(s) the sealed eval uses"
+                   if r.get("sealed_files_left_alone") else "") + ".")
 
     job = _jobs(ctx).start_local(ctx.session_id, "generate", f"generate tasks in {path.name}", work, summarize=summary)
     return _started(job, "generating tasks", ctx)
@@ -1289,17 +1323,24 @@ def tools() -> list[Tool]:
           "try next. Free: no model call. Run it after a job ends short of its goal, before research or more spend.",
           S({"version": {"type": "string", "description": "the scored version to compare with the base (default: "
                                                           "the latest one scored in this chat)"}}), run_doctor),
-        T("tasks_generate", "Job: training tasks from one of the person's repos by breaking functions its tests cover "
-          "(flip a comparison, swap an operator, drop a line, return None ...) and keeping only the bugs its own tests "
-          "catch. Hundreds of checked tasks per repo, in their code and style, with no model and no cost. Python "
-          "repos with pytest today. Training only; the sealed set stays real work.",
+        T("tasks_generate", "Job: short coding tasks (a few minutes each for a small model) from one of the person's "
+          "repos, all at one commit so one environment serves them. levels (default \"1,2\"): 1, bugs made in "
+          "functions its tests cover (flip a comparison, drop a line, return None ...; half show the failure output, "
+          "a quarter hold two bugs in one file); 2, small real commits (1-2 Python files, at most 30 added lines) "
+          "from the last 300 undone at HEAD, the instruction being the person's session request or the commit "
+          "message plus the tests that check it. Each kept only when its own tests pass clean three times and fail "
+          "with it on an assertion. limit: tasks per level; minutes: time cap (default 10). Files the sealed eval "
+          "uses are left alone. Python repos with pytest; no model, no cost.",
           S({"repo": {"type": "string", "description": "path of a local clone"}, "limit": {"type": "integer"},
-             "commit": {"type": "string"}}, ["repo"]), tasks_generate),
-        T("tasks_pick", "Seal the eval from the mined tasks, after the training data is built from every trace: "
-          "a task whose answer the training data already holds (its session, or most of its added lines) stays in "
-          "training; from the rest, up to n tasks (default 30) at the tier mix (15% easy, 70% medium, 15% hard), "
-          "newest first. Says which tier is short. dry_run=true only reports. Free; no model.",
-          S({"n": {"type": "integer"}, "dry_run": {"type": "boolean"}}), tasks_pick),
+             "commit": {"type": "string"}, "levels": {"type": "string"}, "minutes": {"type": "number"}}, ["repo"]),
+          tasks_generate),
+        T("tasks_pick", "Seal the eval, after the training data is built from every trace: a task whose answer the "
+          "training data already holds (its session, or most of its added lines) stays in training. levels "
+          "\"1,2\" (the coding model in an hour): up to n (default 15) from generated bugs and small commits undone "
+          "at HEAD, about 7 level 2 and 8 level 1, one per function, files spread; then every training task that "
+          "targets a sealed task's file is set aside. No levels: mined tasks at the tier mix (15% easy, 70% medium, "
+          "15% hard), n default 30, newest first. Says what is short. dry_run=true only reports. Free; no model.",
+          S({"n": {"type": "integer"}, "dry_run": {"type": "boolean"}, "levels": {"type": "string"}}), tasks_pick),
         T("tasks_prove", "Job: prove training tasks again (the reference passes, doing nothing fails). `where`: auto "
           "(default: Docker when installed, else a fresh local box), local, docker, modal, daytona, e2b, runloop or ssh. "
           "Optional: mining already certified every task on this machine. Free locally and on docker; a cloud "

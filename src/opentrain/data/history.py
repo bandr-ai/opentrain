@@ -333,35 +333,20 @@ MAX_SESSION_WORDS = 400
 """The person's session requests kept in an instruction, at most (a pasted log is not the request)."""
 
 
-def link_session_instruction(state: Path, task_id: str) -> dict[str, Any]:
-    """Add the person's own requests from the coding session that made the commit to its instruction.
+def session_requests(state: Path, repo: str, lines: set[str], when: str = "") -> list[tuple[str, str, str, str]]:
+    """The person's imported requests whose edits made these added lines: (at, trace, request key, prompt).
 
-    Match committed added lines to imported request edits, conservatively: at least three meaningful lines,
-    at least half of the request's additions present in the commit, in the same repository and before the
-    commit. The requests are added under the commit's own description, never in place of it (the commit says
-    what was finally done; the requests say what was wanted). When the added words would fail the instruction
-    check ("like u said", a path that is not there), the task keeps its instruction without them and says so.
-    """
-    import json
-
-    from opentrain.data.instruction_check import _CONTRACT, check, strip_answer
-    from opentrain.data.tasks import HeldoutStore, Store, repo_identity
+    Conservative: at least three of the lines, at least half of the request's additions, in the same
+    repository and (``when``: the commit's time) before the commit."""
+    from opentrain.data.tasks import repo_identity
     from opentrain.data.traces.quality import added_lines
     from opentrain.kernel.tools.coding import _read_jsonl
 
-    store = next((s for s in (Store(state), HeldoutStore(state)) if task_id in s), None)
-    if store is None:
-        return {}
-    task = store.get(task_id)
-    patch = _git(task.repo, "diff", "--unified=0", task.base_commit, task.reference_commit)
-    lines = {ln[1:].strip() for ln in patch.splitlines() if ln.startswith("+") and not ln.startswith("+++")
-             and len(ln[1:].strip()) >= 8}
-    when = _git(task.repo, "show", "-s", "--format=%aI", task.reference_commit).strip()
     cutoff = datetime.fromisoformat(when) if when else None
     matched = []
     for row in _read_jsonl(state / "traces" / "sessions.jsonl"):
         meta = row.get("meta") or {}
-        if not meta.get("repo") or repo_identity(meta["repo"]) != repo_identity(task.repo):
+        if not meta.get("repo") or repo_identity(meta["repo"]) != repo_identity(repo):
             continue
         for req in meta.get("requests", []):
             if req.get("at") and cutoff:
@@ -380,6 +365,32 @@ def link_session_instruction(state: Path, task_id: str) -> dict[str, Any]:
                 prompt = "".join(p.get("text", "") for p in prompt)
             if prompt.strip():
                 matched.append((req.get("at", ""), meta["trace"], req["key"], prompt.strip()))
+    return matched
+
+
+def link_session_instruction(state: Path, task_id: str) -> dict[str, Any]:
+    """Add the person's own requests from the coding session that made the commit to its instruction.
+
+    Match committed added lines to imported request edits, conservatively: at least three meaningful lines,
+    at least half of the request's additions present in the commit, in the same repository and before the
+    commit. The requests are added under the commit's own description, never in place of it (the commit says
+    what was finally done; the requests say what was wanted). When the added words would fail the instruction
+    check ("like u said", a path that is not there), the task keeps its instruction without them and says so.
+    """
+    import json
+
+    from opentrain.data.instruction_check import _CONTRACT, check, strip_answer
+    from opentrain.data.tasks import HeldoutStore, Store
+
+    store = next((s for s in (Store(state), HeldoutStore(state)) if task_id in s), None)
+    if store is None:
+        return {}
+    task = store.get(task_id)
+    patch = _git(task.repo, "diff", "--unified=0", task.base_commit, task.reference_commit)
+    lines = {ln[1:].strip() for ln in patch.splitlines() if ln.startswith("+") and not ln.startswith("+++")
+             and len(ln[1:].strip()) >= 8}
+    when = _git(task.repo, "show", "-s", "--format=%aI", task.reference_commit).strip()
+    matched = session_requests(state, task.repo, lines, when)
     if not matched:
         return {}
     matched = sorted(set(matched))
