@@ -12,6 +12,7 @@ from opentrain.recipes.data import recipe as R
 from opentrain.recipes.data.traces_sft import (
     episode_examples,
     is_followup,
+    py_replace,
     shell_kind,
     strip_line_numbers,
     translate_call,
@@ -723,3 +724,34 @@ def test_a_teacher_pass_trains_its_edits_not_its_shell_rewrites():
     trained = [json.loads(m["tool_calls"][0]["function"]["arguments"]).get("command")
                for m in row["messages"] if m.get("tool_calls") and m.get("train", True) is not False]
     assert trained == ["uv run pytest -q", None]  # the test run and the edit; the sed -i is context
+
+
+def test_a_python_script_that_replaces_text_becomes_the_edit_it_makes():
+    """Most code changes in these sessions were `python3 - <<'EOF'` scripts doing s.replace(old, new): kept as
+    untrained bash they left ~490 requests with no edit to learn. A script that only replaces literal text in the
+    file it reads becomes that edit; the command after it stays a bash call of its own."""
+    q = "'" * 3
+    script = (f"cd /repo && python3 - <<'EOF'\nfrom pathlib import Path\np = Path('src/a.py'); s = p.read_text()\n"
+              f"def rep(a, b):\n    global s\n    assert s.count(a) == 1, a\n    s = s.replace(a, b)\n"
+              f"rep({q}return a - b{q}, {q}return a + b{q})\np.write_text(s)\nprint('ok')\nEOF\nuv run pytest -q")
+    calls, how = translate_call(sh(script, "ok\n1 passed"), "/repo")
+    assert how == "patch"
+    assert calls[0][:2] == ("edit_file", {"path": "src/a.py", "old_string": "return a - b",
+                                          "new_string": "return a + b"})
+    assert calls[1][0] == "bash" and calls[1][1]["command"].endswith("uv run pytest -q")
+    one = "python3 - <<'PY' && pytest -q\np='a.py'; s=open(p).read()\nopen(p,'w').write(s.replace('-', '+'))\nPY"
+    calls, how = translate_call(sh(one, "ok"), "/repo")
+    assert how == "patch" and [c[0] for c in calls] == ["edit_file", "bash"]
+
+
+def test_a_script_that_computes_its_change_stays_an_untrained_script():
+    regex = "python3 - <<'E'\nimport re\np='a.py'; s=open(p).read(); open(p,'w').write(re.sub('a', 'b', s))\nE"
+    other = "python3 - <<'E'\ns=open('a.py').read(); open('b.py','w').write(s.replace('-', '+'))\nE"
+    piped = "python3 - <<'E' | tail -3\np='a.py'; s=open(p).read(); open(p,'w').write(s.replace('-', '+'))\nE"
+    scratch = "python3 - <<'E'\np='/tmp/x.py'; s=open(p).read(); open(p,'w').write(s.replace('-', '+'))\nE"
+    expanded = "python3 - <<E\np='a.py'; s=open(p).read(); open(p,'w').write(s.replace('$X', '+'))\nE"
+    for cmd in (regex, other, piped, expanded):
+        assert py_replace(cmd) is None, cmd
+    assert translate_call(sh(scratch, ""), "/repo")[1] != "patch"
+    assert translate_call(sh(regex.replace("re.sub('a', 'b', s)", "s.replace('a','b')"), "", code=1),
+                          "/repo")[1] != "patch"  # the script failed: nothing says the edit happened

@@ -570,6 +570,200 @@ def shell_kind(cmd: str) -> tuple[str, dict[str, Any] | None]:
     return "bash", None
 
 
+# ---------------------------------------------------------------- python scripts that replace text, as edits
+#
+# Agents without a good edit tool (and Claude Code, often) change a file with a python heredoc that reads it,
+# replaces exact text and writes it back. That is exactly an edit: the file, the old text, the new text. When a
+# script does nothing else (literal strings only, the file it read is the file it writes) it becomes those edit
+# calls, so the model learns the edit tool instead of the script. A command after the script (`&& pytest -q`)
+# stays a bash call of its own. Anything the script computes (a loop, a regex, an f-string) keeps it a script.
+
+_PY_HEREDOC = re.compile(
+    r"^(?:cd\s+(\"[^\"]+\"|'[^']+'|[^\s;&|]+)\s*(?:&&|;)\s*)?"
+    r"(?:uv\s+run\s+)?(?:[\w.~/-]*/)?python(?:3(?:\.\d+)?)?(?:\s+-[IuBE]+)*\s+-\s*<<-?\s*(['\"]?)(\w+)\2"
+    r"[ \t]*(?:&&[ \t]*([^\n|>]*\S))?[ \t]*\n(.*?)\n\3[ \t]*(?:\n|$)(.*)$", re.DOTALL)
+_REST = re.compile(r"^\s*(?:&&|;)?\s*(.*\S)\s*$", re.DOTALL)
+
+
+class _NotLiteral(Exception):
+    pass
+
+
+def _py_replacements(src: str) -> list[tuple[str, str, str]] | None:
+    """(file, old, new) for each replacement a script makes, in order, when it only reads named files, replaces
+    literal text in them and writes them back; else None."""
+    import ast
+
+    try:
+        tree = ast.parse(src)
+    except SyntaxError:
+        return None
+    strs: dict[str, str] = {}      # a name bound to a literal string
+    paths: dict[str, str] = {}     # a name bound to a file's path (a string or a Path)
+    texts: dict[str, str] = {}     # a name holding a file's text -> that file
+    helpers: dict[str, str] = {}   # rep(old, new): a function replacing in a global text -> that text's name
+    edits: list[tuple[str, str, str]] = []
+    written: set[str] = set()
+
+    def lit(n: Any) -> str:
+        if isinstance(n, ast.Constant) and isinstance(n.value, str):
+            return n.value
+        if isinstance(n, ast.Name) and n.id in strs:
+            return strs[n.id]
+        if isinstance(n, ast.BinOp) and isinstance(n.op, ast.Add):
+            return lit(n.left) + lit(n.right)
+        raise _NotLiteral
+
+    def path_of(n: Any) -> str:
+        if isinstance(n, ast.Name) and n.id in paths:
+            return paths[n.id]
+        if isinstance(n, ast.Call) and _fname(n) == "Path" and len(n.args) == 1 and not n.keywords:
+            return lit(n.args[0])
+        return lit(n)
+
+    def read_of(n: Any) -> str | None:  # p.read_text() / open(p).read() / Path("f").read_text()
+        if not (isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute) and not n.args):
+            return None
+        o = n.func.value
+        if n.func.attr == "read_text":
+            return path_of(o)
+        if n.func.attr == "read" and isinstance(o, ast.Call) and _fname(o) == "open" and o.args:
+            if len(o.args) > 1 and lit(o.args[1]) not in ("r", "rt"):
+                raise _NotLiteral
+            return path_of(o.args[0])
+        return None
+
+    def replaced(n: Any) -> str | None:  # t.replace(a, b) chains on a text: record each, return the text's file
+        if isinstance(n, ast.Name) and n.id in texts:
+            return texts[n.id]
+        if isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute) and n.func.attr == "replace":
+            f = replaced(n.func.value)
+            if f is None or len(n.args) not in (2, 3) or n.keywords:
+                raise _NotLiteral
+            if len(n.args) == 3 and not (isinstance(n.args[2], ast.Constant) and n.args[2].value == 1):
+                raise _NotLiteral
+            edits.append((f, lit(n.args[0]), lit(n.args[1])))
+            return f
+        return None
+
+    def write(n: Any) -> bool:  # p.write_text(t) / open(p, "w").write(t)
+        if not (isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute) and len(n.args) == 1):
+            return False
+        o, arg = n.func.value, n.args[0]
+        if n.func.attr == "write_text":
+            target = path_of(o)
+        elif n.func.attr == "write" and isinstance(o, ast.Call) and _fname(o) == "open" and len(o.args) == 2:
+            if lit(o.args[1]) != "w":
+                raise _NotLiteral
+            target = path_of(o.args[0])
+        else:
+            return False
+        if replaced(arg) != target:
+            raise _NotLiteral
+        written.add(target)
+        return True
+
+    try:
+        for node in tree.body:
+            if isinstance(node, (ast.Import, ast.ImportFrom, ast.Assert, ast.Pass)):
+                continue
+            if isinstance(node, ast.FunctionDef):
+                g = [x for st in node.body if isinstance(st, ast.Global) for x in st.names]
+                args = [a.arg for a in node.args.args]
+                body = [st for st in node.body if not isinstance(st, (ast.Global, ast.Assert, ast.Expr))
+                        or (isinstance(st, ast.Expr) and not isinstance(st.value, ast.Constant))]
+                if len(g) != 1 or len(args) < 2 or len(body) != 1 or not isinstance(body[0], ast.Assign):
+                    return None
+                v = body[0].value  # s = s.replace(a, b[, n])
+                if not (isinstance(v, ast.Call) and isinstance(v.func, ast.Attribute) and v.func.attr == "replace"
+                        and isinstance(v.func.value, ast.Name) and v.func.value.id == g[0]
+                        and [getattr(x, "id", None) for x in v.args[:2]] == args[:2]):
+                    return None
+                helpers[node.name] = g[0]
+                continue
+            if isinstance(node, ast.Assign) and len(node.targets) == 1 and isinstance(node.targets[0], ast.Name):
+                name, v = node.targets[0].id, node.value
+                f = read_of(v)
+                if f is not None:
+                    texts[name] = f
+                    continue
+                if isinstance(v, ast.Call) and _fname(v) == "Path":
+                    paths[name] = path_of(v)
+                    continue
+                f = replaced(v) if not (isinstance(v, ast.Name) and v.id not in texts) else None
+                if f is not None:
+                    texts[name] = f
+                    continue
+                val = lit(v)
+                strs[name] = val
+                if re.fullmatch(r"[\w.~/@+-]+\.\w{1,6}", val):
+                    paths[name] = val
+                continue
+            if isinstance(node, ast.Expr) and isinstance(node.value, ast.Call):
+                c = node.value
+                if _fname(c) == "print":
+                    continue
+                if _fname(c) in helpers and isinstance(c.func, ast.Name):
+                    t = helpers[c.func.id]
+                    if t not in texts or len(c.args) < 2:
+                        return None
+                    edits.append((texts[t], lit(c.args[0]), lit(c.args[1])))
+                    continue
+                if write(c):
+                    continue
+                return None
+            if isinstance(node, ast.With) and len(node.items) == 1 and len(node.body) == 1:
+                it, st = node.items[0], node.body[0]
+                ctx = it.context_expr
+                if (isinstance(ctx, ast.Call) and _fname(ctx) == "open" and len(ctx.args) == 2
+                        and lit(ctx.args[1]) == "w" and isinstance(it.optional_vars, ast.Name)
+                        and isinstance(st, ast.Expr) and isinstance(st.value, ast.Call)
+                        and isinstance(st.value.func, ast.Attribute) and st.value.func.attr == "write"
+                        and getattr(st.value.func.value, "id", None) == it.optional_vars.id
+                        and len(st.value.args) == 1):
+                    target = path_of(ctx.args[0])
+                    if replaced(st.value.args[0]) != target:
+                        return None
+                    written.add(target)
+                    continue
+            return None
+    except _NotLiteral:
+        return None
+    edits = [(f, a, b) for f, a, b in edits if f in written and a and a != b]
+    if not edits or {f for f, _, _ in edits} != written:
+        return None
+    return edits
+
+
+def _fname(c: Any) -> str | None:
+    f = getattr(c, "func", None)
+    return getattr(f, "id", None) or getattr(f, "attr", None)
+
+
+def py_replace(cmd: str) -> tuple[str | None, list[tuple[str, str, str]], str] | None:
+    """A python heredoc that only replaces literal text in named files: (the folder it ran in, the
+    (file, old, new) replacements, the command after it or ""), else None."""
+    m = _PY_HEREDOC.match(cmd.strip())
+    if not m:
+        return None
+    base, chained, body, after = m.group(1), m.group(4), m.group(5), m.group(6)
+    rest = [chained] if chained else []  # `python3 - <<'EOF' && pytest -q` runs pytest after the script
+    if after.strip():
+        r = _REST.match(after)
+        if not r or r.group(1).startswith(("|", ">")):
+            return None  # its output piped or redirected: the script is part of a bigger command
+        rest.append(r.group(1))
+    rest = " && ".join(rest) if len(rest) < 2 else None
+    if rest is None:
+        return None
+    if not m.group(2) and re.search(r"[$`\\]", body):
+        return None  # an unquoted heredoc: the shell expanded this text before python saw it
+    edits = _py_replacements(body)
+    if not edits:
+        return None
+    return (base.strip("\"'") if base else None), edits, rest or ""
+
+
 def _shell_path(path: str, base: str | None, t: ToolUse, cwd: str | None) -> str | None:
     """A path a shell command named, relative to the repository, or None when it cannot be placed inside it."""
     if not cwd:
@@ -611,6 +805,10 @@ def translate_call(t: ToolUse, cwd: str | None) -> tuple[list[tuple[str, dict[st
             raise Skip("a shell call with no command")
         code = t.exit_code if t.exit_code is not None else (1 if t.is_error else 0)
         how, a = shell_kind(cmd)
+        if how in ("edit", "script") and code == 0 and not t.is_error:
+            conv = _replace_calls(cmd, t, cwd, out, code)
+            if conv:
+                return conv, "patch"
         if how in ("read", "write", "patch") and a is not None and code == 0 and not t.is_error:
             if how == "patch":
                 try:
@@ -648,6 +846,25 @@ def translate_call(t: ToolUse, cwd: str | None) -> tuple[list[tuple[str, dict[st
             how = "script" if _INLINE.search(cmd) else "bash"
         return [("bash", {"command": relative_command(cmd, cwd)}, f"exit code {code}\n{out}")], how
     return translate(t, cwd), "tool"
+
+
+def _replace_calls(cmd: str, t: ToolUse, cwd: str | None, out: str, code: int) -> list[tuple[str, dict[str, Any], str]]:
+    """A text-replacing python script (``py_replace``) as edit calls on files inside the repository, then the
+    command that ran after it as bash with the call's output; [] when it cannot be carried that way."""
+    r = py_replace(cmd)
+    if r is None:
+        return []
+    base, edits, rest = r
+    calls: list[tuple[str, dict[str, Any], str]] = []
+    for f, old, new in edits:
+        path = _shell_path(f, base, t, cwd)
+        if not path:
+            return []  # a scratch file or one outside the repository: not this repository's code
+        calls.append(("edit_file", {"path": path, "old_string": old, "new_string": new}, "edited"))
+    if rest:
+        lead = f"cd {shlex.quote(base)} && " if base else ""
+        calls.append(("bash", {"command": relative_command(lead + rest, cwd)}, f"exit code {code}\n{out}"))
+    return calls
 
 
 UNTRAINED = ("edit", "script")
