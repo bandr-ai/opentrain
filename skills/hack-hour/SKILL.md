@@ -80,7 +80,8 @@ build freezes v1's data: the eval is picked around it (`tasks pick` reads what t
 answer v1 saw is ever sealed.
 
 ## 0:06 Tasks (Lane B, beside v1)
-`tasks generate` on every repo with a pytest suite their sessions worked in (levels "1,2", about 10 min each). One
+`tasks generate` on every repo with a pytest suite their sessions worked in, all started at once, one job per repo
+(levels "1,2", about 12 min, the repos side by side). One
 line when each ends: tasks by level, drops by reason. Not commit mining: mined commits (level 3) are too big for a
 4B model in a few minutes.
 When generation ends:
@@ -89,7 +90,9 @@ When generation ends:
 2. `tasks pick` levels "1,2" (n 15). One line: sealed by level, how many were left out because v1's data holds
    their answer, and how many training tasks were set aside for sharing a file with a sealed task. Under 10
    sealed: say the score will be a rough read.
-3. Then two jobs at once: `eval version` version "base" (while v1 trains or right after), and the teacher (Lane C).
+3. Then, at once and without waiting on each other: the teacher (Lane C), and the score. v1 already trained:
+   `eval version` v1, which scores the base beside it on the same containers (one run, both numbers). v1 still
+   training: `eval version` version "base" now, and v1 the moment its training ends.
 
 ## Teacher (Lane C, beside the base score)
 `tasks teach` levels "1,2" k 1 limit 200: every remaining training task, one try each, on their own Claude Code
