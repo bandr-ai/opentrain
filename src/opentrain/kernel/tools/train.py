@@ -982,13 +982,26 @@ def jobs_list(ctx: ToolContext, active_only: bool = False) -> Any:
                                    "error")} for j in _jobs(ctx).list(active=active_only)[:20]]
 
 
+def _sealed_result(j: dict[str, Any]) -> Any:
+    """A held-out eval's result as the chat sees it: counts and aggregate behavior, never which task ids passed or
+    failed (the chat picks data and tasks; knowing the failing sealed tasks would steer it toward them). The
+    per-task rows stay in the job store, the score files and the person's pages."""
+    r = j.get("result")
+    if j.get("kind") != "eval" or not isinstance(r, dict) or "per_task" not in r:
+        return r
+    return {**{k: v for k, v in r.items() if k != "per_task"},
+            "per_task": "withheld: which held-out tasks passed stays with the evaluator (counts above)"}
+
+
 def job_status(ctx: ToolContext, job_id: str) -> Any:
     j = _jobs(ctx).get(job_id)
     if j.get("backend_job") and j["state"] not in ("succeeded", "failed", "cancelled"):
         _jobs(ctx).refresh(job_id)
         j = _jobs(ctx).get(job_id)
-    return {k: j.get(k) for k in ("id", "kind", "title", "state", "progress", "detail", "cost_usd", "estimate_usd",
-                                  "version", "error", "result", "time")}
+    out = {k: j.get(k) for k in ("id", "kind", "title", "state", "progress", "detail", "cost_usd", "estimate_usd",
+                                 "version", "error", "result", "time")}
+    out["result"] = _sealed_result(j)
+    return out
 
 
 async def job_wait(ctx: ToolContext, job_id: str, timeout: int = 600) -> Any:
@@ -1040,9 +1053,10 @@ def _project_root(state) -> str | None:
 
 
 def evaluate_in_process(state: Path, version: str, run_id: str | None, job: JobContext | None = None,
-                        where: str = "local", tf: Any = None) -> Any:
+                        where: str = "local", tf: Any = None, env: dict[str, str] | None = None) -> Any:
     """Run the evaluator as its own process; only scores come back. ``tf``: the chat's Trainfile, whose trainer
-    and base model the evaluator uses (else the project's)."""
+    and base model the evaluator uses (else the project's). ``env``: the evaluator's own settings
+    (``OPENTRAIN_EVAL_ATTEMPTS``, ``OPENTRAIN_EVAL_BEHAVIOR_CHECK``)."""
     import json
     import subprocess
     import sys
@@ -1056,7 +1070,7 @@ def evaluate_in_process(state: Path, version: str, run_id: str | None, job: JobC
     import threading
 
     proc = subprocess.Popen(argv, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, start_new_session=True,
-                            env={**os.environ, "OPENTRAIN_EVAL_WHERE": where,
+                            env={**os.environ, **(env or {}), "OPENTRAIN_EVAL_WHERE": where,
                                  **({"OPENTRAIN_PROJECT_ROOT": root} if (root := _project_root(state)) else {})})
     tail: list[str] = []
 
@@ -1114,14 +1128,21 @@ def _next_after_score(state: Any, version: str, r: dict) -> str:
         base = version_scores(state, "base")
     except Exception:  # noqa: BLE001 - no base score is not an error here
         base = {}
-    mine = {t["task_id"]: t["passed"] for t in r.get("per_task", []) if t.get("graded", True)}
-    both = [t for t in mine if t in base and base[t].get("graded", True)]
+    from opentrain.evals.gate import Score, rate
+
+    def one(row: dict) -> float:  # pass@1 of a task: the share of its attempts that passed
+        return rate(Score(row.get("task_id", ""), bool(row.get("passed")), pass_frac=row.get("pass_frac")))
+
+    # graded on both sides only: an ungraded task (endpoint or box failed) is in neither count
+    mine = {t["task_id"]: t for t in r.get("per_task", []) if t.get("graded", True) and t.get("passed") is not None}
+    both = [t for t in mine if t in base and base[t].get("passed") is not None]
     if not both:
         return f"Next: score the base on the same tasks to compare, then eval_comparison {version}."
-    pa, pb = sum(1 for t in both if base[t]["passed"]), sum(1 for t in both if mine[t])
+    pa, pb = sum(one(base[t]) for t in both) / len(both), sum(one(mine[t]) for t in both) / len(both)
+    head = f"Base {pa:.0%} → {version} {pb:.0%} pass@1 on the {len(both)} graded tasks both have"
     if pb > pa:
-        return f"Base {pa}/{len(both)} → {version} {pb}/{len(both)}. Next: eval_comparison, version_propose {version}."
-    return (f"Base {pa}/{len(both)} → {version} {pb}/{len(both)}: not better. Next: eval_comparison, then run_doctor "
+        return f"{head}. Next: eval_comparison, version_propose {version}."
+    return (f"{head}: not better. Next: eval_comparison, then run_doctor "
             f"(version {version}) to rule out the setup, the format, the budget and noise; only when it finds none of "
             "those, skill research/after-failure before the next run.")
 
@@ -1134,26 +1155,39 @@ def run_doctor(ctx: ToolContext, version: str | None = None) -> Any:
     return doctor.report(doctor.diagnose(signals), seen)
 
 
-def eval_request(ctx: ToolContext, version: str, where: str = "auto") -> ToolResult:
+def eval_request(ctx: ToolContext, version: str, where: str = "auto", behavior_check: bool = True,
+                 attempts: int | None = None) -> ToolResult:
     need_model(ctx)
     srv = _server(ctx)
     state, run_id = ctx.project.state, srv.run.run_id
     where = _where(where, "base")
     step = _plan_step(ctx, "eval", about="base" if version == "base" else "version")
+    env = {"OPENTRAIN_EVAL_BEHAVIOR_CHECK": "1" if behavior_check else "0"}
+    if attempts:
+        env["OPENTRAIN_EVAL_ATTEMPTS"] = str(max(1, min(int(attempts), 8)))
 
     def work(job: JobContext) -> Any:
         job.progress(None, f"scoring {version} on held-out tasks (evaluator process, {where})")
         stop = _metered(job, srv.tf, True)
         try:
-            return evaluate_in_process(state, version, run_id, job, where=where, tf=srv.tf)
+            return evaluate_in_process(state, version, run_id, job, where=where, tf=srv.tf, env=env)
         finally:
             stop()
 
     def summary(r: Any) -> str:
-        failed = [t["task_id"] for t in r.get("per_task", []) if not t["passed"]]
-        head = (f"{version}: {r.get('passed')}/{r.get('tasks')} held-out tasks passed, median "
-                f"{r.get('median_seconds')}s. Failed ids: {', '.join(failed[:20]) or 'none'}. ")
-        return head + _next_after_score(state, version, r)
+        # counts and aggregate behavior only: which held-out tasks failed never reaches the chat
+        from opentrain.evals.evaluator import headline
+
+        head = headline(version, r)
+        if r.get("median_seconds") is not None:
+            head += f" Median {r['median_seconds']}s on passing tasks."
+        check = r.get("behavior_check") or {}
+        if check.get("trained_vs_did"):
+            head += f" Behavior: {check['trained_vs_did']}."
+        if (b := r.get("base_scored_beside")):
+            head += " " + (headline("Base (scored alongside)", b) if not b.get("error")
+                           else f"Base (scored alongside) did not finish: {str(b['error'])[:200]}.")
+        return head + " " + _next_after_score(state, version, r)
 
     job = _jobs(ctx).start_local(ctx.session_id, "eval", f"score {version} on held-out", work,
                                  run_id=srv.run.run_id, summarize=summary)
@@ -1440,12 +1474,17 @@ def tools() -> list[Tool]:
             ["title"]), _job_command),
         T("job_stop", "Cancel a job.", S({"job_id": {"type": "string"}}, ["job_id"]), job_stop,
           permission=lambda a: [("job.stop", a["job_id"])]),
-        T("eval_request", "Job: the evaluator scores a version on held-out tasks (pass/fail and time per task id, "
-          "never content). Capped per run. version='base' scores the untrained base model (Trainfile base_model, "
-          "served on the modal or runpod trainer) as the small-model baseline. where: auto (pi in each sealed task's own "
-          "container on Docker when available, the same way attempts run, so base and trained are scored alike), local, "
-          "or a cloud Harbor environment."
-          " Score versions on the same tasks with the same settings, or the comparison means nothing; ungraded attempts (infrastructure) are not the model failing, and a surprising win gets the same checks as a loss.", S({"version": {"type": "string"}, "where": {"type": "string"}}, ["version"]),
+        T("eval_request", "Job: the evaluator scores a version on held-out tasks (counts, pass rate and aggregate "
+          "behavior; never content, and never which held-out tasks failed). Capped per run. version='base' scores the "
+          "untrained base model (Trainfile base_model, served on the modal or runpod trainer) as the small-model "
+          "baseline; a version requested before base has a score gets base scored at the same time. where: auto (pi in "
+          "each sealed task's own container on Docker when available, the same way attempts run, so base and trained "
+          "are scored alike), local, or a cloud Harbor environment. attempts: tries per task (default 2 in containers; "
+          "each is one more container); the pass rate is pass@1 averaged over attempts, which the gate compares. "
+          "behavior_check: false skips the five-task behavior check (recorded)."
+          " Score versions on the same tasks with the same settings, or the comparison means nothing; ungraded attempts (infrastructure) are not the model failing, and a surprising win gets the same checks as a loss.",
+          S({"version": {"type": "string"}, "where": {"type": "string"}, "behavior_check": {"type": "boolean"},
+             "attempts": {"type": "integer"}}, ["version"]),
           eval_request),
         T("version_propose", "Submit a scored version to the promotion gate. The gate decides and deploys.",
           S({"version": {"type": "string"}}, ["version"]), version_propose,

@@ -325,8 +325,13 @@ def _score_row(task_id: str, row: Any) -> dict[str, Any] | None:
     if not isinstance(row, dict):
         return None
     passed = row.get("passed", row.get("pass", row.get("ok")))
-    return {"task_id": task_id, "passed": passed if isinstance(passed, bool) else None,
-            "seconds": _num(row.get("seconds")), "tokens": _num(row.get("tokens"))}
+    if row.get("graded") is False:  # the endpoint or the box failed: no verdict, never a fail
+        passed = None
+    out = {"task_id": task_id, "passed": passed if isinstance(passed, bool) else None,
+           "seconds": _num(row.get("seconds")), "tokens": _num(row.get("tokens"))}
+    if _num(row.get("pass_frac")) is not None and out["passed"] is not None:
+        out["pass_frac"] = _num(row.get("pass_frac"))  # pass@1 over the task's attempts
+    return out
 
 
 def normalize_scores(obj: Any) -> dict[str, dict[str, Any]]:
@@ -405,10 +410,13 @@ def score_summary(scores: dict[str, dict[str, Any]]) -> dict[str, Any]:
     rows = list(scores.values())
     judged = [r for r in rows if r["passed"] is not None]
     passed = [r for r in judged if r["passed"]]
+    # pass@1 averaged over each task's attempts (one attempt: pass or fail), over graded tasks only
+    rates = [r["pass_frac"] if r.get("pass_frac") is not None else float(r["passed"]) for r in judged]
     return {
-        "tasks": len(rows),
+        "tasks": len(judged),
         "passed": len(passed),
-        "pass_rate": round(len(passed) / len(judged), 4) if judged else None,
+        "ungraded": len(rows) - len(judged),
+        "pass_rate": round(sum(rates) / len(rates), 4) if judged else None,
         "median_seconds": _median([r["seconds"] for r in passed if r["seconds"] is not None]),
     }
 

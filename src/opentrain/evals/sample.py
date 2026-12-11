@@ -60,9 +60,8 @@ def attempt_task(task: Task, runner: AgentRunner, *, timeout: float = 900, test_
             att.error = att.error or verdict.output[:300]
             return att
         att.passed = verdict.passed
-        from opentrain.recipes.data.behavior import pytest_credit
-
-        att.settings["partial_credit"] = pytest_credit(verdict.output)
+        # Partial credit is the evaluator's, over the tests that failed before the agent started
+        # (behavior.fail_before_credit), never the share of all tests passing: kept for it here.
         att.settings["verifier_output"] = verdict.output
     return att
 

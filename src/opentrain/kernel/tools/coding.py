@@ -3,8 +3,9 @@ went wrong, and turn them (and the repos they touched) into tasks and training e
 
 Imported traces live under ``.opentrain/traces/``: ``index.jsonl`` (one line per trace: agent, repo,
 when, how many requests and edits, its moments), ``examples.jsonl`` (one training example per usable
-request, in the trained model's tool format, credentials scrubbed) and ``moments.jsonl`` (where a
-trace went wrong). ``themes.json`` holds what the agent named from those moments and which ones the
+request, in the trained model's tool format, credentials scrubbed), ``episodes.jsonl`` (one standalone
+request per row: what training uses), ``sessions.jsonl`` (whole sessions, kept for linking tasks to the
+prompts behind them) and ``moments.jsonl`` (where a trace went wrong). ``themes.json`` holds what the agent named from those moments and which ones the
 person chose to fix.
 """
 
@@ -56,7 +57,7 @@ def import_traces(state: Path | None, sources: list[str] | None = None, since: s
     from opentrain.data.traces.readers import read_all
     from opentrain.data.traces.scrub import scrub_trace
     from opentrain.data.traces.signals import moments
-    from opentrain.recipes.data.traces_sft import examples, session_examples, work_root
+    from opentrain.recipes.data.traces_sft import episode_examples, examples, session_examples, work_root
 
     progress(None, "reading every agent's logs on this machine")
     traces, unreadable = read_all(sources, since=since)
@@ -67,7 +68,7 @@ def import_traces(state: Path | None, sources: list[str] | None = None, since: s
     one_shot = [t for t in traces if t.one_shot]
     traces = [t for t in traces if not t.one_shot]  # scripts' `claude -p` calls and quick questions: not work
     index, exs, skipped, moms = [], [], Counter(), []
-    sessions = []
+    sessions, episodes = [], []
     seen = set()
     ended = Counter()
     for i, t in enumerate(traces):
@@ -80,6 +81,7 @@ def import_traces(state: Path | None, sources: list[str] | None = None, since: s
             continue
         seen.add(identity)
         sessions.extend(session_examples(t))
+        episodes.extend(episode_examples(t))
         repo = work_root(t)
         good, bad = examples(t)
         for ex in good:
@@ -105,6 +107,7 @@ def import_traces(state: Path | None, sources: list[str] | None = None, since: s
         _write_jsonl(d / "index.jsonl", index)
         _write_jsonl(d / "examples.jsonl", exs)
         _write_jsonl(d / "sessions.jsonl", sessions)
+        _write_jsonl(d / "episodes.jsonl", episodes)
         _write_jsonl(d / "moments.jsonl", moms)
         progress(None, "scoring each request: did its work survive, did checks pass, what you said next")
         rescore(state)
@@ -115,7 +118,9 @@ def import_traces(state: Path | None, sources: list[str] | None = None, since: s
             "by_agent": dict(Counter(r["agent"] for r in index)),
             "coding_by_agent": dict(Counter(r["agent"] for r in coding)),
             "coding_traces": len(coding), "repos": len({r["repo"] for r in coding if r["repo"]}),
-            "examples": len(exs), "skipped_requests": dict(skipped.most_common(8)),
+            "examples": len(exs), "episodes": len(episodes),
+            "verified_episodes": sum(e["meta"]["tier"] == "verified" for e in episodes),
+            "skipped_requests": dict(skipped.most_common(8)),
             "moments": dict(Counter(m["kind"] for m in moms))}
 
 
@@ -1040,13 +1045,25 @@ def tools() -> list[Tool]:
 
 
 def session_training_examples(state: Path, **kwargs) -> tuple[list[dict[str, Any]], dict[str, Any]]:
-    """Apply request decisions to sessions. Sealed material is removed; weak work is context only."""
+    """Apply request decisions to the imported trace rows. Sealed material is removed; weak work is context only.
+
+    ``unit`` is ``episode`` (default: ``traces/episodes.jsonl``, one standalone request per row) or ``session``
+    (``traces/sessions.jsonl``, every request of a session in one row, earlier ones as context). Traces imported
+    before episodes existed have no episodes file and train as sessions until they are imported again."""
     import copy
 
     from opentrain.data.tasks import repo_identity
 
     chat_cap = kwargs.pop("max_chat_fraction", None)
-    path = state / "traces" / "sessions.jsonl"
+    unit = kwargs.pop("unit", "episode")
+    if unit not in ("episode", "session"):
+        raise ValueError("unit is episode or session")
+    note: dict[str, Any] = {}
+    path = state / "traces" / ("episodes.jsonl" if unit == "episode" else "sessions.jsonl")
+    if unit == "episode" and not path.exists():
+        path = state / "traces" / "sessions.jsonl"
+        if path.exists():
+            note = {"warning": "imported before episodes: training on whole sessions; re-import traces for episodes"}
     if not path.exists():
         kept, dropped = trace_examples(state, **kwargs)
         return kept, {**dropped, "warning": "re-import traces for whole-session training"}
@@ -1109,4 +1126,4 @@ def session_training_examples(state: Path, **kwargs) -> tuple[list[dict[str, Any
         dropped["chat requests masked by cap"] = max(0, len(chat) - limit)
         out = [row for row in out if any(m["role"] == "assistant" and m.get("train", True)
                                         for m in row["messages"])]
-    return out, dropped
+    return out, {**dropped, **note}

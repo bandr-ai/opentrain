@@ -12,6 +12,9 @@ Objectives:
            paired gain (bootstrap over tasks) is above 0, and more tasks were fixed than regressed;
            coding runs and any ``custom`` goal decide this way
 
+The pass rate is pass@1 averaged over each task's attempts (``rate``): with two attempts a task that passed once
+counts 0.5, so one unlucky attempt moves the score half as much.
+
 At a handful of sealed tasks one flaky task is a swing of many points, so under ``quality`` a regression
 does not veto on its own: it is allowed only when strictly more tasks were fixed than regressed and the
 gain still clears ``min_gain``. Every regression is still listed.
@@ -41,8 +44,22 @@ class Score:
     assistant_turns: int | None = None
     edited: bool | None = None
     ended_done: bool | None = None
-    """False when the attempt never reached a verdict about the model (the endpoint refused it, the box never
+    attempts: int = 1
+    """Attempts run on the task. With more than one, ``passed`` is pass@k (any graded attempt passed) and
+    ``pass_frac`` the share of graded attempts that passed (pass@1 for this task)."""
+    pass_frac: float | None = None
+    """``graded``: False when no attempt reached a verdict about the model (the endpoint refused it, the box never
     came up). Ungraded tasks are left out of every comparison, never counted as fails."""
+
+
+def rate(s: Score) -> float:
+    """A task's pass@1: the share of its graded attempts that passed (1.0 or 0.0 with one attempt)."""
+    return s.pass_frac if s.pass_frac is not None else float(s.passed)
+
+
+SWING = 0.5
+"""A task counts as fixed or regressed when its pass@1 moves by more than this: with one attempt a pass turning
+into a fail; with two, 2/2 to 0/2 but not 2/2 to 1/2, which one unlucky attempt makes."""
 
 
 @dataclass
@@ -123,11 +140,12 @@ def decide(
     if mismatched:
         return Decision(False, ["tasks or evaluation settings changed; re-score base"],
                         summary={"incomparable_tasks": mismatched})
-    regressions = [t for t in shared if cur[t].passed and not cand[t].passed]
-    fixed = [t for t in shared if not cur[t].passed and cand[t].passed]
-    cur_rate = sum(cur[t].passed for t in shared) / len(shared) if shared else None
-    cand_rate = sum(s.passed for s in cand.values()) / len(cand)
-    cand_rate_shared = sum(cand[t].passed for t in shared) / len(shared) if shared else cand_rate
+    # pass@1 per task, averaged over its attempts: the mean, not one lucky or unlucky attempt, decides
+    regressions = [t for t in shared if rate(cur[t]) - rate(cand[t]) > SWING]
+    fixed = [t for t in shared if rate(cand[t]) - rate(cur[t]) > SWING]
+    cur_rate = sum(rate(cur[t]) for t in shared) / len(shared) if shared else None
+    cand_rate = sum(rate(s) for s in cand.values()) / len(cand)
+    cand_rate_shared = sum(rate(cand[t]) for t in shared) / len(shared) if shared else cand_rate
 
     summary: dict[str, Any] = {
         "tasks": len(cand),
@@ -188,7 +206,7 @@ def decide(
         summary["gain"] = round(gain, 4)
         reasons.append(f"pass rate {cur_rate:.0%} -> {cand_rate_shared:.0%} ({gain * 100:+.0f} points, "
                        f"{len(fixed)} fixed, {len(regressions)} regressed)")
-        low, high = bootstrap([float(cand[t].passed) - float(cur[t].passed) for t in shared])
+        low, high = bootstrap([rate(cand[t]) - rate(cur[t]) for t in shared])
         summary["gain_interval"] = [low, high]
         if gain < min_gain:
             ok = False

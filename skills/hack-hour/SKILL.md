@@ -47,7 +47,7 @@ the Data tab.
 `cook estimate` for SFT on the proposed trainer, then `plan set`, each step with its estimate. Say where it
 trains and serves and what that costs as a proposal; if they want another provider or GPU, `cook trainer` and
 estimate again before the go-ahead:
-1. `train` "SFT on all your sessions" (LoRA rank 32, lr 1e-4, 1 epoch),
+1. `train` "SFT on all your sessions" (LoRA rank 32, lr 1e-4, 2 epochs, unless they asked for another number),
 2. `tasks` "Tasks from your commits, the eval chosen from ones the training data has not seen" (Docker, free),
 3. `eval` "Score the base on your eval" (pi, Docker, the model served on their GPU account),
 4. `eval` "Score yours on the same tasks".

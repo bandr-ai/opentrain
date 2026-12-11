@@ -160,34 +160,8 @@ def test_trainfile_unknown_data_rule_fails_closed():
     assert not Trainfile(data='may leave').uploads_need_approval
 
 
-def test_partial_credit_uses_final_summary_not_traceback():
-    from opentrain.recipes.data.behavior import pytest_credit
-
-    assert pytest_credit('assert "24 passed"\n===== 1 failed, 24 passed in 2.0s =====') == 24 / 25
-    assert pytest_credit('environment failed to start') is None
-    assert pytest_credit('1 failed in 0.1s') == 0
-
-
-def test_behavior_collapse_stops_before_remaining_tasks(tmp_path, monkeypatch):
-    from opentrain.evals.evaluator import EvalBroken, Evaluator
-    from opentrain.evals.gate import Score
-    from opentrain.kernel.record import RunRecord
-
-    ev = Evaluator(tmp_path, cap=2)
-    monkeypatch.setattr(ev.heldout, 'ids', lambda: [str(i) for i in range(8)])
-    baseline = [Score(str(i), False, 100, tool_calls=40, edited=True) for i in range(8)]
-    calls = []
-    def score(runner, ids=None):
-        calls.append(ids)
-        return [Score(i, False, 5, tool_calls=1, edited=False) for i in ids]
-    monkeypatch.setattr(ev, '_score_all', score)
-    run = RunRecord(tmp_path).open('test', {})
-    runner = type('Runner', (), {'name': 'candidate'})()
-    with pytest.raises(EvalBroken, match='stopped before full evaluation'):
-        ev.request(runner, 'v1', run, behavior_baseline=baseline)
-    assert len(calls) == 1 and len(calls[0]) == 5
-    assert ev.requests_used(run) == 1
-    assert run.last('behavior_probe')['data']['collapsed']
+# Partial credit and the behavior check are tested in tests/test_eval_signal.py (fail-before credit, the check
+# decided while every task runs).
 
 
 def test_unsupported_backend_refuses_session_before_launch(tmp_path):

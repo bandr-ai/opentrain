@@ -118,7 +118,7 @@ def test_modal_functions_ask_for_the_cpu_and_memory_the_cost_model_prices():
     cpu, mem = re.search(r"CPU, MEMORY = ([\d.]+), (\d+)", APP).groups()
     assert float(cpu) == modal_backend.CPU_CORES and int(mem) == modal_backend.MEMORY_GIB * 1024
     assert modal_backend.CPU_RATE == pytest.approx(0.0000131 * float(cpu) + 0.00000222 * int(mem) / 1024)
-    assert APP.count("@app.function(") == APP.count("cpu=CPU") == APP.count("memory=MEMORY") == 5
+    assert APP.count("@app.function(") == APP.count("cpu=CPU") == APP.count("memory=MEMORY") == 6  # prepare: windows on CPU
     # vLLM's compile cache persists for every function that runs vLLM
     assert '"/root/.cache/vllm"' in APP and APP.count("volumes=vllm_mounts") == 4
     assert "12 * 3600" not in APP and APP.count("timeout=LOOP_TIMEOUT_S") == 2
