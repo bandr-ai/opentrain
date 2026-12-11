@@ -20,20 +20,24 @@ export default function ChatView({ sid }: { sid: string }) {
   const { artifacts, needsYou } = useApp();
   const [fromChat, setFromChat] = useState<string[]>([]);
   const [tab, setTab] = useState<string>("live");
+  // a job's page (one per train or score run) is listed in Runs: it takes a tab only while it is the one open
+  const [jobPage, setJobPage] = useState<string | null>(null);
   const [pane, setPane] = useState<"chat" | "panel">("chat");
 
   const pages = useMemo(() => {
     const ids = [...fromChat, ...(artifacts || []).filter((a) => a.session_id === sid).map((a) => a.id)];
     const uniq = Array.from(new Set(ids));
     // a page the agent put in one of the chat's tabs shows inside that tab, not as a tab of its own
-    return uniq.map((id) => (artifacts || []).find((a) => a.id === id)).filter((a): a is NonNullable<typeof a> => !!a && !a.tab && a.kind !== "canonical_plan");
-  }, [fromChat, artifacts, sid]);
+    return uniq.map((id) => (artifacts || []).find((a) => a.id === id)).filter((a): a is NonNullable<typeof a> => !!a && !a.tab && a.kind !== "canonical_plan"
+      && (a.kind !== "experiment" || a.id === jobPage));
+  }, [fromChat, artifacts, sid, jobPage]);
 
   const onPages = useCallback((ids: string[]) => {
     setFromChat((cur) => (cur.join(" ") === ids.join(" ") ? cur : ids));
   }, []);
   const onOpen = useCallback((id: string) => {
     const a = (artifacts || []).find((x) => x.id === id);
+    if (a?.kind === "experiment") setJobPage(id);
     setTab(a?.tab || id);
     setPane("panel");
   }, [artifacts]);

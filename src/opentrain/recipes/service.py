@@ -333,7 +333,7 @@ class RunService:
             dr = DataRecipe.parse(recipe)
         except ValueError as exc:
             raise ToolError(str(exc)) from None
-        chosen = shortest_per_model(load_attempts(self.state, task_ids))
+        chosen = shortest_per_model([a for a in load_attempts(self.state, task_ids) if dr.keeps(a)])
         floor = 0.0 if traces == "all" else dr.traces.get("min_score")
         extra, dropped = ([], {}) if traces == "none" else request_training_examples(
             self.state, themes_only=traces == "themes", min_score=floor, top=dr.traces.get("top"))
@@ -672,8 +672,15 @@ class RunService:
         if not tasks:
             self.run.add("behavior_probe", model=version, pool="training", skipped="no training tasks")
             return None
+        from opentrain.recipes.scaffolds import DEFAULT, get
+
+        # both run in the agent the sealed eval serves them in (pi) and training data is written for: a model
+        # trained on pi's tools, measured with other tools, calls ones that are not there and never edits
+        sc = get(DEFAULT)
+        if hasattr(runner, "scaffold"):
+            runner.scaffold = sc
         base_name = f"base:{self.tf.base_model}"
-        path = self.state / "canary" / f"{file_stem(base_name)}.json"
+        path = self.state / "canary" / f"{file_stem(base_name)}-{sc.name}.json"
         digests = {t.task_id: t.digest() for t in tasks}
         try:
             saved = [Score(**s) for s in json.loads(path.read_text())]
@@ -681,14 +688,27 @@ class RunService:
             saved = []
         base = [s for s in saved if digests.get(s.task_id) == s.task_digest and s.graded]
         todo = [t for t in tasks if t.task_id not in {s.task_id for s in base}]
+        from opentrain.kernel.progress import log_line
+
+        log_line(f"quick check before the sealed eval: {version} on {len(tasks)} training tasks, beside the base"
+                 + (f" (the base's {len(base)} are saved from before)" if base and not todo else ""))
         if todo:
             base_runner = self._base_runner()
+            if hasattr(base_runner, "scaffold"):
+                base_runner.scaffold = sc
             with self._serving(base_runner, f"serving {base_name} for the canary"):
-                base += behave(todo, base_runner)
+                base += behave(todo, base_runner, log=log_line, who="base",
+                               keep=self.state / "canary" / "attempts" / file_stem(base_name))
             write_json(path, [asdict(s) for s in base])
-        cand = behave(tasks, runner)
+        cand = behave(tasks, runner, log=log_line, who=version, keep=self.state / "canary" / "attempts" / version)
+        log_line(f"quick-check transcripts: canary/attempts/{version}/ (training tasks, readable)")
         probe = compare(base, cand, keys=("median_tool_calls", "edit_share"))
         self.run.add("behavior_probe", model=version, pool="training", tasks=len(tasks), **probe)
+        if probe.get("shared_tasks"):
+            b, c = probe["base"], probe["candidate"]
+            log_line(f"quick check done: {version} edited files in {c['edit_share']:.0%} of attempts (base "
+                     f"{b['edit_share']:.0%}), median {c['median_tool_calls']} tool calls (base {b['median_tool_calls']})"
+                     + ("; the sealed eval is not started" if probe["collapsed"] else "; starting the sealed eval"))
         if not probe["shared_tasks"]:
             raise ToolError(f"the canary could not run: none of {len(tasks)} training-task attempts by {version} and "
                             "the base reached a model (see the job log). The sealed eval was not started; check the "

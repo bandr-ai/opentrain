@@ -1,7 +1,7 @@
 import { ActivityCard } from "./ActivityCard";
 import { ExperimentCard } from "./Experiment";
 import { useEffect, useRef, useState } from "react";
-import { Job } from "../api";
+import { api, Board, Job } from "../api";
 import { useApp } from "../App";
 import { money, pct } from "../ui";
 
@@ -148,7 +148,15 @@ function Bar({ frac, hot, n = 20 }: { frac: number; hot?: boolean; n?: number })
 export function UsageStrip({ sid }: { sid: string; jobs?: Job[] }) {
   const { sessions, board } = useApp();
   const s = sessions.find((x) => x.id === sid);
-  const b = board?.budget;
+  // the app's board is the project's; this chat's budget is its own run's, so ask for it by chat (again as the
+  // board refreshes, since a job's spend moves it)
+  const [mine, setMine] = useState<Board["budget"] | null>(null);
+  useEffect(() => {
+    let live = true;
+    api.get<Board>(`/api/board?session_id=${encodeURIComponent(sid)}`).then((x) => live && setMine(x.budget)).catch(() => {});
+    return () => { live = false; };
+  }, [sid, board]);
+  const b = mine;
   const ctx = s?.context;
   const full = ctx?.window ? Math.min(1, ctx.used / ctx.window) : null;
   const pulse = useBump(ctx?.used || 0);
@@ -165,7 +173,7 @@ export function UsageStrip({ sid }: { sid: string; jobs?: Job[] }) {
         <div className="usage-c">
           <b>{money(b.remaining_usd)}</b>
           <Bar frac={b.limit_usd ? spent / b.limit_usd : 0} />
-          <span>left of {money(b.limit_usd)} budget</span>
+          <span>left of {money(b.limit_usd)} budget · {money(b.spent_usd)} spent{b.reserved_usd ? ` · ${money(b.reserved_usd)} held for running jobs` : ""}</span>
         </div>
       )}
     </div>

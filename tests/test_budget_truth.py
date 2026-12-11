@@ -433,3 +433,21 @@ def test_threads_reserving_and_settling_at_once_read_whole_lines(tmp_path):
     with ThreadPoolExecutor(max_workers=12) as pool:
         list(pool.map(step, range(600)))  # raises if any read saw half a line
     assert led.remaining() == pytest.approx(1000.0 - 600 * 0.005)
+
+
+def test_an_approved_eval_step_covers_starting_the_server_it_scores_on(tmp_path, monkeypatch):
+    """A plan with only an eval step (the server was stopped since): starting the server is part of that step,
+    not a new paid step the person must approve again."""
+    from opentrain.kernel.tools import ops
+    from opentrain.recipes.backends import modal_backend
+
+    project, sid = _project(tmp_path, "$20 a week")
+    ctx = SimpleNamespace(project=project, session_id=sid)
+    deployed = []
+    monkeypatch.setattr(modal_backend, "serving_start",
+                        lambda base, gpu=None: deployed.append(base) or SimpleNamespace(base_url="https://x.modal.run/v1"))
+    monkeypatch.setattr(modal_backend, "rate", lambda gpu: 0.001)
+    monkeypatch.setattr(modal_backend, "serve_gpu", lambda base, choice=None: ["A10G"])
+    _approved(project, sid, [{"kind": "eval", "label": "Score v2", "estimate_usd": 2.0}])
+    ops._serving_start(ctx, "Qwen/Q")
+    assert deployed == ["Qwen/Q"]

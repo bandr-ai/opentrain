@@ -133,3 +133,14 @@ def carry(fn: Callable[..., Any]) -> Callable[..., Any]:
             _servers.reset(token)
 
     return run
+
+
+LOG_PREFIX = "OPENTRAIN_LOG "
+
+
+def log_line(text: str) -> None:
+    """A content-free line for the running job's log from the evaluator process (training-task ids and counts,
+    never a sealed task's content): the server copies lines with this prefix into the job log as they come."""
+    import sys
+
+    print(LOG_PREFIX + " ".join(str(text).split())[:300], file=sys.stderr, flush=True)
