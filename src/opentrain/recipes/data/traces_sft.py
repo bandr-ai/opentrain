@@ -1448,14 +1448,12 @@ def guard(rows: list[Example]) -> tuple[list[Example], dict[str, int]]:
     from collections import Counter
 
     from opentrain.recipes.data.diagnostics import REQUEST_MAX_TOKENS
-    from opentrain.recipes.data.recipe import CLIP_OUTPUT_TOKENS, TOKEN_CHARS, trim_output
+    from opentrain.recipes.data.recipe import CLIP_OUTPUT_TOKENS, TOKEN_CHARS, clipped
 
     clip_chars = round(CLIP_OUTPUT_TOKENS * TOKEN_CHARS)
 
     def tokens(ex: Example) -> int:
-        return _approx_tokens([{**m, "content": trim_output(m["content"], clip_chars)}
-                               if m.get("role") == "tool" and isinstance(m.get("content"), str) else m
-                               for m in ex["messages"]])
+        return _approx_tokens(clipped(ex["messages"], clip_chars))
 
     dropped: Counter = Counter()
     drop: set[int] = set()

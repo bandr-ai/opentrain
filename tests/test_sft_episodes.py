@@ -300,6 +300,18 @@ def test_clip_outputs_keeps_head_and_tail():
     assert len(row[1]["messages"][3]["content"]) <= 400
 
 
+def test_clip_outputs_keeps_file_reads_whole():
+    """A file the model read is the code its next edit changes: cutting it trains edits to lines it never saw."""
+    text = "\n".join(f"line {i:04d}" for i in range(1000))
+    row = _episode()
+    row[1]["messages"][2]["tool_calls"][0]["function"]["name"] = "read"
+    row[1]["messages"][3]["content"] = text  # c0's output: a read
+    row[1]["messages"][5]["content"] = text  # c1's output: a bash command
+    R.clip_outputs([row], "100", {})
+    assert row[1]["messages"][3]["content"] == text
+    assert len(row[1]["messages"][5]["content"]) <= 400
+
+
 def test_long_prose_is_context_only():
     row = _episode(prose="p" * 900)
     row[1]["messages"][2]["content"] = "Checking the parser first."

@@ -554,17 +554,30 @@ def trim_output(text: str, limit: int) -> str:
     return "\n".join([*head, f"[... {cut} lines cut ...]", *tail])
 
 
+KEEP_WHOLE = frozenset({"read"})
+"""Tools whose output ``clip_outputs`` never cuts: a file the model read is the code its next edit changes, and pi
+shows it whole at eval time. Training on an edit to lines it never saw teaches guessing."""
+
+
+def clipped(messages: list[dict[str, Any]], limit: int) -> list[dict[str, Any]]:
+    """``messages`` with each tool output over ``limit`` characters cut to its head and tail, except the output of
+    a ``KEEP_WHOLE`` call (a file read). Copies the messages it changes; the rest are the same objects."""
+    names = {c.get("id"): (c.get("function") or {}).get("name") for m in messages if m.get("role") == "assistant"
+             for c in m.get("tool_calls") or []}
+    return [{**m, "content": trim_output(m["content"], limit)}
+            if m.get("role") == "tool" and isinstance(m.get("content"), str) and len(m["content"]) > limit
+            and names.get(m.get("tool_call_id")) not in KEEP_WHOLE else m for m in messages]
+
+
 def clip_outputs(rows: list[Row], arg: str | None, ctx: dict[str, Any]) -> tuple[list[Row], str]:
     """Every tool output in an episode cut to about ``arg`` tokens (default ``CLIP_OUTPUT_TOKENS``), head and
-    tail kept: long outputs were most of the tokens and none of the learning. Nothing is dropped."""
+    tail kept, except a file read's (``KEEP_WHOLE``): long command and test outputs were most of the tokens and
+    none of the learning. Nothing is dropped."""
     limit = round(int(arg or CLIP_OUTPUT_TOKENS) * TOKEN_CHARS)
     for _, ex in rows:
-        if not _is_episode(ex):
-            continue
-        for m in ex.get("messages") or []:
-            if m.get("role") == "tool" and isinstance(m.get("content"), str):
-                m["content"] = trim_output(m["content"], limit)
-    return rows, f"(tool outputs cut to about {limit} characters; nothing dropped)"
+        if _is_episode(ex):
+            ex["messages"] = clipped(ex.get("messages") or [], limit)
+    return rows, f"(command and test outputs cut to about {limit} characters, file reads kept whole; nothing dropped)"
 
 
 def max_prose(rows: list[Row], arg: str | None, ctx: dict[str, Any]) -> tuple[list[Row], str]:
