@@ -39,7 +39,14 @@ INTEGRATIONS: dict[str, tuple[str, str, str, str]] = {
     "huggingface": ("Hugging Face", "trainer", "HF_TOKEN", "https://huggingface.co/settings/tokens"),
     "kaggle": ("Kaggle (datasets)", "data", "KAGGLE_KEY", "https://www.kaggle.com/settings"),
     "prime": ("Prime Intellect", "trainer", "PRIME_API_KEY", "https://app.primeintellect.ai"),
+    "claude_subscription": ("Claude subscription token", "provider", "CLAUDE_CODE_OAUTH_TOKEN", ""),
 }
+
+HINTS = {"claude_subscription": "Run `claude setup-token` in a terminal and paste the token it prints."}
+"""How to get a credential that no web page hands out, shown with the secure field."""
+NOT_EXPORTED = {"claude_subscription"}
+"""Stored but never put in this process's environment: the Claude subscription token goes only to the Harbor run
+of the Claude Code teacher, so the agent, workers and Claude Code chats started from here never see it."""
 
 # Suggested open models for rented GPUs (Modal, RunPod): text models vLLM serves with LoRA. Suggestions, not the
 # limit: any Hugging Face id works there, read from the Hub when it is set (``recipes.models.resolve``).
@@ -145,7 +152,7 @@ def load_into_env() -> list[str]:
     overriding what is already set). Workers and Modal secrets started later inherit them."""
     done = []
     for iid, (_, _, var, _) in INTEGRATIONS.items():
-        if os.environ.get(var):
+        if os.environ.get(var) or iid in NOT_EXPORTED:
             continue
         stored = credentials.get(iid)
         if stored and stored.get("key"):
@@ -176,6 +183,8 @@ def connect(iid: str, key: str) -> dict[str, Any]:
 
 
 def _export(iid: str, key: str) -> None:
+    if iid in NOT_EXPORTED:
+        return
     if iid == "modal":  # one stored value, two variables
         tid, sec = re.split(r"[:\s]+", key, maxsplit=1)
         os.environ["MODAL_TOKEN_ID"], os.environ["MODAL_TOKEN_SECRET"] = tid, sec
@@ -215,6 +224,8 @@ PURPOSE = {
     "fireworks": ("compute", "One API key. Chats run on Fireworks models, and text fine-tunes run on its serverless trainer."),
     "prime": ("compute", "GPUs on Prime Intellect."),
     "anthropic": ("models", "Claude by API key: the agent or a judge, billed per token."),
+    "claude_subscription": ("models", "Claude Code as the task teacher on your Claude plan, no API charge "
+                                      "(`claude setup-token` prints it)."),
     "openai": ("models", "OpenAI by API key, billed per token."),
     "openrouter": ("models", "Many hosted models through one key."),
     "together": ("models", "Hosted open models."),

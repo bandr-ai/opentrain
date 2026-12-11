@@ -1237,17 +1237,32 @@ def verified(outcome: dict[str, Any] | None) -> bool:
 def edited(ex: Example) -> bool:
     """Whether a request example changed code: ``meta.edits`` when its builder recorded it
     (``episode_examples``: each shell write placed inside or outside the repository, failed ones not counted),
-    else any call that ``is_edit``."""
+    else any call that ``is_edit`` (a follow-up's from its own prompt on: its context is not its work)."""
     meta = ex.get("meta") or {}
     if meta.get("kind") in ("request", "episode") and isinstance(meta.get("edits"), bool):
         return meta["edits"]
-    return any(is_edit(c.get("function") or {}) for m in ex.get("messages") or [] for c in m.get("tool_calls") or [])
+    msgs = ex.get("messages") or []
+    if meta.get("follows"):
+        msgs = msgs[max(i for i, m in enumerate(msgs) if m.get("role") == "user"):]
+    return any(is_edit(c.get("function") or {}) for m in msgs for c in m.get("tool_calls") or [])
 
 
-def left_out(ex: Example) -> str | None:
+LEANS = "leans on earlier chat (a follow-up that makes no sense alone)"
+CONTEXT_REQUESTS = 3
+"""Most earlier requests of its session a follow-up gets as context."""
+CONTEXT_MAX_TOKENS = 4000
+"""Most tokens (about 4 characters each) of earlier requests a follow-up gets as context; a nearer request that
+does not fit leaves the older ones out, and when even the one just before does not fit, the follow-up goes."""
+MAX_TURNS = 60
+"""A request with more model turns than this is left out, not windowed: long ones teach wandering."""
+_THINKING = re.compile(r"<(think|thinking|reasoning)>.*?</\1>\s*", re.DOTALL)
+
+
+def left_out(ex: Example, follow_ups: bool = False) -> str | None:
     """Why one request example is not trained on, or None. Kept: it changed code; its checks passed, it was
     committed or it ended well (``traces.signals.outcomes``); the person did not stop it or push back; and it
-    stands alone (``leans_on_chat``)."""
+    stands alone (``leans_on_chat``). With ``follow_ups``, a follow-up is not left out here: ``request_rows``
+    gives it the requests it follows as context."""
     meta = ex.get("meta") or {}
     o = meta.get("outcome")
     if not o:
@@ -1259,32 +1274,229 @@ def left_out(ex: Example) -> str | None:
         return "stopped or pushed back by the person"
     if not (verified(o) or o.get("ended_well")):
         return "no passing check, commit or good ending"
-    user = next((_text(m.get("content")) for m in ex.get("messages") or [] if m.get("role") == "user"), "")
-    if leans_on_chat(user, str(meta.get("request", "0")) == "0"):
-        return "leans on earlier chat (a follow-up that makes no sense alone)"
+    if not follow_ups and not meta.get("follows") and follows(ex):
+        return LEANS
     return None
 
 
-def request_rows(rows: list[Example]) -> tuple[list[Example], dict[str, int]]:
+def follows(ex: Example) -> bool:
+    """Whether a request example is a follow-up (``leans_on_chat``); one that already carries the requests it
+    follows as context (``meta.follows``) is."""
+    meta = ex.get("meta") or {}
+    if meta.get("follows"):
+        return True
+    user = next((_text(m.get("content")) for m in ex.get("messages") or [] if m.get("role") == "user"), "")
+    return leans_on_chat(user, str(meta.get("request", "0")) == "0")
+
+
+def session_requests(sessions: list[Example]) -> dict[str, list[dict[str, Any]]]:
+    """Each request of the imported sessions (``traces/sessions.jsonl``), by ``trace:request``: its messages
+    (the prompt, then the agent's work, already in the trained model's format)."""
+    out: dict[str, list[dict[str, Any]]] = {}
+    for row in sessions:
+        meta = row.get("meta") or {}
+        msgs = row.get("messages") or []
+        for span in meta.get("requests") or []:
+            out[f"{meta.get('trace')}:{span.get('request')}"] = msgs[span.get("start", 0):span.get("end", 0)]
+    return out
+
+
+def _approx_tokens(value: Any) -> int:
+    return len(value if isinstance(value, str) else json.dumps(value, ensure_ascii=False)) // 4
+
+
+def _short(msgs: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """An earlier request as context only (``train: false``): its prompt, the edits it made (calls and results),
+    and its last reply to the person. Reading around and tests are left out."""
+    user = next((dict(m) for m in msgs if m.get("role") == "user"), None)
+    if user is None:
+        return []
+    calls = [c for m in msgs if m.get("role") == "assistant" for c in m.get("tool_calls") or []
+             if is_edit(c.get("function") or {})]
+    ids = {c.get("id") for c in calls}
+    reply = next((_THINKING.sub("", _text(m.get("content"))).strip() for m in reversed(msgs)
+                  if m.get("role") == "assistant" and _text(m.get("content")).strip()), "")
+    out = [user]
+    if calls:
+        out.append({"role": "assistant", "content": "", "tool_calls": calls, "train": False})
+        out += [{**m, "train": False} for m in msgs if m.get("role") == "tool" and m.get("tool_call_id") in ids]
+    out.append({"role": "assistant", "content": reply or "Done.", "train": False})
+    return out
+
+
+def with_context(ex: Example, requests_by_key: dict[str, list[dict[str, Any]]]) -> Example:
+    """A follow-up with the requests of its session it follows put before it as context, nothing of them
+    trained (``_short``): up to ``CONTEXT_REQUESTS`` of them, nearest first, within ``CONTEXT_MAX_TOKENS``.
+    ``Skip`` when the request just before it is missing (it could not be translated) or too long."""
+    meta = ex.get("meta") or {}
+    trace, i = meta.get("trace"), int(meta.get("request") or 0)
+    context: list[dict[str, Any]] = []
+    used, follows_on = 0, []
+    for j in range(i - 1, max(-1, i - 1 - CONTEXT_REQUESTS), -1):
+        msgs = requests_by_key.get(f"{trace}:{j}")
+        part = _short(msgs) if msgs else []
+        n = _approx_tokens(part)
+        if not part or used + n > CONTEXT_MAX_TOKENS:
+            if not context:
+                raise Skip("a follow-up whose earlier request was left out of its session (a tool the model "
+                           "lacks)" if not part else f"a follow-up whose earlier request is over "
+                           f"{CONTEXT_MAX_TOKENS} tokens of context")
+            break
+        context, used = part + context, used + n
+        follows_on.insert(0, j)
+    if not context:
+        raise Skip(LEANS)  # the first request of its session: nothing to show
+    msgs = ex["messages"]
+    return {**ex, "messages": [msgs[0], *context, *msgs[1:]], "meta": {**meta, "follows": follows_on}}
+
+
+def student_format(ex: Example) -> Example:
+    """The example exactly as the student is served and scored (pi, thinking off): the scaffold's current
+    system prompt and tools (rows imported before pi's capture changed get the new ones), no reasoning text,
+    and every tool output clipped as the runtime clips it (``clip``)."""
+    from opentrain.evals.runtime.direct import MAX_OUTPUT
+    from opentrain.recipes.scaffolds import get
+
+    sc = get(ex.get("scaffold") or "pi")
+    msgs = []
+    for m in ex.get("messages") or []:
+        if m.get("role") == "system":
+            m = {"role": "system", "content": sc.system()}
+        elif m.get("role") == "assistant":
+            m = {k: v for k, v in m.items() if k not in ("reasoning_content", "reasoning", "thinking")}
+            if isinstance(m.get("content"), str):
+                m["content"] = _THINKING.sub("", m["content"])
+        elif m.get("role") == "tool" and isinstance(m.get("content"), str) and len(m["content"]) > MAX_OUTPUT + 200:
+            m = {**m, "content": clip(m["content"])}
+        msgs.append(m)
+    return {**ex, "messages": msgs, "tools": sc.tools, "scaffold": sc.name}
+
+
+def edited_paths(ex: Example) -> frozenset[str]:
+    """The files a request's trained turns edit or write (its own work, not its context's)."""
+    out = set()
+    for m in ex.get("messages") or []:
+        if m.get("role") != "assistant" or m.get("train", True) is False:
+            continue
+        for c in m.get("tool_calls") or []:
+            fn = c.get("function") or {}
+            if fn.get("name") in EDIT_TOOLS | {"edit", "write"}:
+                try:
+                    path = json.loads(fn.get("arguments") or "{}").get("path")
+                except (ValueError, AttributeError):
+                    path = None
+                if path:
+                    out.add(str(path).removeprefix("./"))
+    return frozenset(out)
+
+
+def _instruction(ex: Example) -> str:
+    """A request's prompt, normalized; a follow-up's with the prompts it follows ("continue" after one request
+    is not a repeat of "continue" after another)."""
+    users = [_text(m.get("content")) for m in ex.get("messages") or [] if m.get("role") == "user"]
+    return "\n".join(" ".join(clean_prompt(u).lower().split()) for u in users)
+
+
+def request_rows(rows: list[Example], sessions: list[Example] | None = None) -> tuple[list[Example], dict[str, int]]:
     """The person's request examples to train on, each cut to its last verified work (``cut_to_work``) and
-    marked ``meta.kind = "request"`` and ``meta.verified``; and how many were dropped, by reason."""
+    marked ``meta.kind = "request"`` and ``meta.verified`` (its own work only); and how many were dropped, by
+    reason. With ``sessions`` (the imported sessions), a follow-up that passes the same rule comes in with the
+    requests it follows as untrained context (``with_context``, ``meta.follows``). Left out too: a request longer
+    than ``MAX_TURNS`` model turns or ``diagnostics.REQUEST_MAX_TOKENS``, and a repeat (same request text and same
+    files edited as one kept before)."""
     from collections import Counter
 
+
+    by_key = session_requests(sessions) if sessions is not None else None
     keep: list[Example] = []
     dropped: Counter = Counter()
     for ex in rows:
-        why = left_out(ex)
-        if why is None:
-            try:
-                ex = cut_to_work(ex)
-            except Skip as exc:
-                why = str(exc)
+        why = left_out(ex, follow_ups=by_key is not None)
+        try:
+            if why is None and by_key is not None and follows(ex):
+                ex = with_context(ex, by_key)
+            if why is None:
+                ex = student_format(cut_to_work(ex))
+        except Skip as exc:
+            why = str(exc)
         if why:
             dropped[why] += 1
             continue
         meta = ex.get("meta") or {}
         ex["meta"] = {**meta, "kind": "request", "verified": verified(meta.get("outcome"))}
         keep.append(ex)
+    keep, cut = guard(keep)
+    dropped.update(cut)
+    return keep, dict(dropped)
+
+
+def own_turns(ex: Example) -> int:
+    """The model turns of a request's own work: after its prompt (a follow-up's context is not counted)."""
+    msgs = ex.get("messages") or []
+    last_user = max((i for i, m in enumerate(msgs) if m.get("role") == "user"), default=-1)
+    return sum(m.get("role") == "assistant" for m in msgs[last_user + 1:])
+
+
+def guard(rows: list[Example]) -> tuple[list[Example], dict[str, int]]:
+    """The person's request rows without the ones too long to train whole (over ``MAX_TURNS`` model turns of
+    its own work, or ``diagnostics.REQUEST_MAX_TOKENS`` with its context once the default recipe's
+    ``clip_outputs`` has cut its tool outputs: left out, never windowed) and the repeats (the same request text,
+    a follow-up's context prompts included, and the same files edited by its own work as another kept row). Of
+    repeats, a verified one is kept, else the first. Rows keep their order; also how many went, by reason."""
+    from collections import Counter
+
+    from opentrain.recipes.data.diagnostics import REQUEST_MAX_TOKENS
+    from opentrain.recipes.data.recipe import CLIP_OUTPUT_TOKENS, TOKEN_CHARS, trim_output
+
+    clip_chars = round(CLIP_OUTPUT_TOKENS * TOKEN_CHARS)
+
+    def tokens(ex: Example) -> int:
+        return _approx_tokens([{**m, "content": trim_output(m["content"], clip_chars)}
+                               if m.get("role") == "tool" and isinstance(m.get("content"), str) else m
+                               for m in ex["messages"]])
+
+    dropped: Counter = Counter()
+    drop: set[int] = set()
+    seen: set[tuple[str, frozenset[str]]] = set()
+    for i in sorted(range(len(rows)), key=lambda i: not (rows[i].get("meta") or {}).get("verified")):
+        ex = rows[i]
+        why = None
+        key = (_instruction(ex), edited_paths(ex))
+        if own_turns(ex) > MAX_TURNS:
+            why = f"longer than {MAX_TURNS} model turns"
+        elif tokens(ex) > REQUEST_MAX_TOKENS:
+            why = f"longer than {REQUEST_MAX_TOKENS} tokens"
+        elif key in seen:
+            why = "the same request and files as another kept one"
+        else:
+            seen.add(key)
+        if why:
+            dropped[why] += 1
+            drop.add(i)
+    return [ex for i, ex in enumerate(rows) if i not in drop], dict(dropped)
+
+
+def episode_rows(rows: list[Example]) -> tuple[list[Example], dict[str, int]]:
+    """The person's requests built by ``episode_examples`` to train on (``left_out``: a follow-up comes with
+    its context already), each in the student's exact format (``student_format``: pi's current system prompt
+    and tools, no reasoning, outputs clipped as the runtime clips them; the recipe's ``clip_outputs`` cuts them
+    further), without long ones and repeats (``guard``), marked ``meta.kind = "request"`` and ``meta.verified``
+    (its own work's tier); and how many were dropped, by reason."""
+    from collections import Counter
+
+    keep: list[Example] = []
+    dropped: Counter = Counter()
+    for ex in rows:
+        why = left_out(ex)
+        if why:
+            dropped[why] += 1
+            continue
+        ex = student_format(ex)
+        meta = ex["meta"]
+        ex["meta"] = {**meta, "kind": "request", "verified": meta.get("tier") == "verified"}
+        keep.append(ex)
+    keep, cut = guard(keep)
+    dropped.update(cut)
     return keep, dict(dropped)
 
 
@@ -1292,7 +1504,8 @@ def request_rows(rows: list[Example]) -> tuple[list[Example], dict[str, int]]:
 
 def is_followup(prompt: str, first: bool = False) -> bool:
     """A prompt that only makes sense after the chat before it: ``leans_on_chat`` (one rule for every build of
-    the person's requests). A standalone example cannot carry the earlier chat, so these are left out."""
+    the person's requests). Such a request trains only with the requests it follows as context
+    (``with_context``)."""
     return leans_on_chat(prompt, first)
 
 
@@ -1323,9 +1536,12 @@ def work_outcome(carried: list[tuple[ToolUse, str]]) -> dict[str, Any]:
 
 def episode_examples(trace: Trace, scaffold: str | None = None, skipped: list[dict[str, Any]] | None = None
                      ) -> list[Example]:
-    """One row per request, standalone: the system prompt, that request's prompt and the agent's work on it,
-    ending with its reply. No earlier request rides along (they cost tokens and train nothing); a follow-up
-    that leans on the earlier chat (``leans_on_chat``) is left out instead. Calls after the last work that only
+    """One row per request: the system prompt, that request's prompt and the agent's work on it, ending with its
+    reply. No earlier request rides along, except before a follow-up that leans on the earlier chat
+    (``leans_on_chat``): up to ``CONTEXT_REQUESTS`` earlier requests of the session, each its prompt, its edits
+    and its last reply, none trained (``with_context``, ``meta.follows``); a follow-up with nothing to show
+    (the first request, or the one just before it could not be rendered or is too long) is left out. Its
+    outcome and tier are its own work's only. Calls after the last work that only
     read around or commit are cut, the closing reply kept (``end_at_work``). ``meta.kind`` is ``request`` (what
     the build's diagnostics and the trainer read, like ``request_rows``), with the request's own outcome
     (``work_outcome`` over the trace's pushback and interrupt), its tool-call count, and its tier: ``verified``
@@ -1341,6 +1557,7 @@ def episode_examples(trace: Trace, scaffold: str | None = None, skipped: list[di
     info = request_info(trace)
     ends = outcomes(trace)
     rows: list[Example] = []
+    rendered: dict[str, list[dict[str, Any]]] = {}  # each request as rendered, for the follow-ups after it
 
     def skip(i: int, why: str) -> None:
         if skipped is not None:
@@ -1351,7 +1568,8 @@ def episode_examples(trace: Trace, scaffold: str | None = None, skipped: list[di
         if not prompt:
             skip(i, "no prompt")
             continue
-        if leans_on_chat(prompt, i == 0):
+        follow_up = leans_on_chat(prompt, i == 0)
+        if follow_up and i == 0:
             skip(i, "a follow-up that leans on the earlier chat")
             continue
         try:
@@ -1359,6 +1577,7 @@ def episode_examples(trace: Trace, scaffold: str | None = None, skipped: list[di
         except Skip as exc:
             skip(i, str(exc))
             continue
+        rendered[f"{trace.trace_id}:{i}"] = part
         calls = sum(len(m.get("tool_calls") or []) for m in part)
         if not calls:
             skip(i, "no tool use")
@@ -1376,7 +1595,7 @@ def episode_examples(trace: Trace, scaffold: str | None = None, skipped: list[di
         at = info[i].get("at", "") if i < len(info) else ""
         msgs = [{"role": "system", "content": sc.system()}, *part]
         shell = {h: sum(1 for _, x in carried if x == h) for h in ("bash", "read", "write", "patch", "edit", "script")}
-        rows.append({"messages": msgs, "tools": sc.tools, "scaffold": sc.name, "meta": {
+        row = {"messages": msgs, "tools": sc.tools, "scaffold": sc.name, "meta": {
             "kind": "request", "trace": trace.trace_id, "request": i, "key": f"{trace.trace_id}:{i}",
             "agent": trace.agent, "repo": root or "", "in_repo": bool(in_repo),
             "at": trace.started_at.isoformat() if trace.started_at else "", "request_at": at,
@@ -1385,7 +1604,16 @@ def episode_examples(trace: Trace, scaffold: str | None = None, skipped: list[di
             "shell": {k: v for k, v in shell.items() if v},
             "requests": [{"request": i, "key": f"{trace.trace_id}:{i}", "start": 1, "end": len(msgs), "at": at,
                           "edits": outcome["changed_code"], "tag": request_tag(prompt, steps),
-                          "subagents": len({s.agent_id for s in steps if s.agent_id}), "outcome": outcome}]}})
+                          "subagents": len({s.agent_id for s in steps if s.agent_id}), "outcome": outcome}]}}
+        if follow_up:
+            try:
+                row = with_context(row, rendered)
+            except Skip as exc:
+                skip(i, str(exc))
+                continue
+            # the request's span covers its context: what is held back or left out reads the context too
+            row["meta"]["requests"][0]["end"] = len(row["messages"])
+        rows.append(row)
     return rows
 
 

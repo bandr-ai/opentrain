@@ -10,16 +10,31 @@ says so here.
 - `run build` trains the person's traces one request per example, not whole sessions. A request is kept when it
   changed code (an edit or write, or a shell command that writes a file in the repo), its checks passed, it was
   committed or it ended well, the person did not stop it or push back, and it stands alone (a later request that
-  answers the agent, points back at the chat or is under 12 words is a follow-up and is left out). Chat and
+  answers the agent, points back at the chat or is under 12 words is a follow-up: see below). Chat and
   investigation requests are dropped, not masked. Each kept request ends at its last edit or passing check,
   then `Done.`: the explanation to the person and anything after is cut. `traces.max_chat_fraction` is gone.
-- Such a set trains at 32k tokens by default (capped at the model's context). A longer request is windowed;
+- Such a set trains at 32k tokens by default (capped at the model's context). A longer example is windowed;
   a window that stops before the request's real end has no loss on its last turn, so no window teaches stopping.
 - Build diagnostics add the share of examples ending in a verified edit (passing check, commit, a teacher's
   verified pass: read from `verified: true`), loss tokens on edits, tool work and talk, sources (session,
   teacher, other) and how many examples are windowed.
 - `train_estimate` shows those numbers too. Under 60% ending in tested work, or under 30 examples, the build and
   the estimate add a plain warning line; training never refuses a set on them.
+- A follow-up request ("ok now do the same for dicts") that changed code and passes the same rule is kept, with
+  up to 3 earlier requests of its session as context nobody trains on (each one's prompt, the edits it made and
+  its last reply; at most 4000 tokens), then its own work. It counts as verified only on its own checks or
+  commit. A follow-up whose earlier request was left out of its session, or is too long, is dropped; one whose
+  context touches a sealed task's files is held back. Chat and investigation requests still never come in.
+  Episodes build the context at import (`traces import` again to get follow-ups from traces imported before).
+- Every request row gets pi's current system prompt and tools, no reasoning text and runtime-clipped tool
+  output (the recipe's `clip_outputs` then cuts them further). A request over 60 model turns of its own work, or
+  over 32k tokens once `clip_outputs:500` has cut it, is left out (not windowed), and so is a repeat (same request
+  text, a follow-up's context prompts included, and same files edited; a verified one is kept).
+- A request with no quality decision (no row of its own among the imported examples) is left out while a score
+  floor, `themes_only` or `top` applies (the default floor does); it used to skip all three.
+- The person's requests are at most half of the examples and of the loss tokens when there are teacher passes
+  (recipe `traces.max_share`, default 0.5; verified ones are kept first). Diagnostics report the mix (examples
+  and loss tokens by source), follow-ups and how many requests the cap left out.
 - Before the sealed eval of a trained version, a canary runs it and the base on five training tasks (never
   sealed) and compares edit rate and tool calls. Less than half of the base's on either: the sealed eval is not
   started and no eval is used. The base's canary is kept. This replaces the five-sealed-task behavior check.
@@ -50,10 +65,25 @@ says so here.
   margin) for solvability only: graded, then deleted, never written as traces. Each task's meta.json gets
   `teacher_solved` (k'/k) and `unsolvable` (every attempt graded, none passed) for the eval pick to read. Works on
   generated tasks (with a start patch) too. Sealed tasks are refused outright.
+- `tasks teach` can run Claude Code on the person's Claude subscription: `teacher=claude-code`
+  (`claude-code:<model id>`), Harbor's claude-code agent in each task's container on a token from
+  `claude setup-token`, stored with `ask key` service `claude_subscription` and passed only to that Harbor run
+  (never exported, redacted from logs). Its passes are translated from Claude Code's session log into pi's tools
+  and train like other teacher passes; a pass with a step pi cannot express is kept as an attempt but not
+  trained, with the reason. No API charge: 3 attempts at a time, and when the plan's usage or rate limit stops an
+  attempt no new one starts and the job says "plan limit reached: X of N tasks done" (the rest stay undecided for
+  the next run).
+- The default teacher is `auto`: Claude through pi when an Anthropic key is set, else Claude Code when a
+  subscription token is stored, else it says how to set either (the estimate then prices both).
+- The teacher's price scales with the tasks' agent cap (a 5 min level 1/2 task is about a third of a 15 min
+  mined one), and after a paid run the measured cost per attempt is kept and used by later estimates; the
+  estimate says which basis it used.
+- `opentrain web` lists a TODO with the install command when the Trainfile trains on Modal and the `modal`
+  package is missing from this install.
 ### Short coding tasks in three levels
 - `tasks generate` makes levels 1 and 2 (`levels`, default "1,2") from one environment at HEAD: level 1, generated
   bugs (half show the failure output, a quarter hold two bugs in one file; bugs failing more than 10 tests or only at
-  import are dropped); level 2, small real commits (1-2 Python files, at most 30 added lines) undone at HEAD, kept when
+  import are dropped); level 2, small real commits (at most 3 non-test Python files and 60 added lines) undone at HEAD, kept when
   the tests pass clean three times and fail on an assertion without the change. Checks run 4 at a time with a 10 min
   cap; agents get 300 s on these tasks. Level, knobs and drop reasons are recorded and reported per level.
 - `tasks pick levels="1,2"` seals about 7 level 2 and 8 level 1 tasks of 15, one per function, files spread, and sets

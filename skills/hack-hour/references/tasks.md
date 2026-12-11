@@ -11,8 +11,8 @@ The hour uses levels 1 and 2 only. Both start from the repo at HEAD (one environ
   return None ...). The instruction lists the failing tests; about half also show the failure output. About a
   quarter hold two bugs in one file, each caught on its own, so fixing one is not enough. Dropped: a bug that
   fails more than 10 tests (a crash) or fails only at collection or import.
-- **Level 2, a small commit undone**: a commit from the last 300 whose code change is 1-2 Python files and at
-  most 30 added lines, reverse-applied at HEAD. The answer is the commit's change. The instruction is their
+- **Level 2, a small commit undone**: a commit from the last 300 whose code change is at most 3 non-test Python
+  files and 60 added lines, reverse-applied at HEAD. The answer is the commit's change. The instruction is their
   own request from the session that made it when one links, else the commit message, then "The tests that
   check it:" with the test names (no error output). Its tests are the test files the commit touched, else the
   ones naming the functions it changed; at least one must fail on an assertion without the change.

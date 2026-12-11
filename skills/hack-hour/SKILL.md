@@ -24,15 +24,19 @@ the first generation result, and whenever the person asks why a task looks the w
 
 - **Train on verified work; protect the eval instead.** SFT uses the teacher's passes and every request of
   theirs that stands alone, changed code and was seen to work (checks passed, committed, or ended well with no
-  pushback), one request per example, cut at its last edit or passing check. Chat, investigation and follow-ups
-  like "ok now do the same for X" are left out. A task whose answer
+  pushback), one request per example, cut at its last edit or passing check. A follow-up like "ok now do the
+  same for X" that passes the same rule comes in with the requests it follows as untrained context; chat and
+  investigation never do. Their requests are at most half the examples and loss tokens beside the teacher's
+  passes (`traces.max_share`). A task whose answer
   the training data already holds (its session, or most of the lines it adds) never goes in the eval: scoring
   on it would measure memory. `tasks pick` decides this, after the training data is built.
 - **The eval is frozen once the base is scored.** Tasks proved later go to the training pool.
-- **The only model on the tasks is the teacher, through `tasks teach`**: Claude through pi on the person's own
-  Anthropic key (or an open model on their Modal account), never Claude Code or Codex (plan limits), never on a
-  sealed task. **Do not read sealed tasks** (the score would mean nothing). No model writes or rewrites a task in this hour: tasks, levels
-  and checks are decided by code, from git and the tests.
+- **The only model on the tasks is the teacher, through `tasks teach`**: Claude, never on a sealed task. The
+  default teacher is `auto`: Claude through pi when an Anthropic API key is stored (billed per token), else
+  Claude Code on their Claude subscription (no API charge; it uses their plan's limits, 3 attempts at a time,
+  and stops at the limit). An open model on their Modal account (`modal:<id>`) is the other choice. Never Codex.
+  **Do not read sealed tasks** (the score would mean nothing). No model writes or rewrites a task in this hour:
+  tasks, levels and checks are decided by code, from git and the tests.
 - **A pass counts if the tests pass and the tests were not touched.** A different fix from the person's is fine.
 - **Add no steps beyond the ones below** (the hour has no room).
 
@@ -53,8 +57,10 @@ trains and serves and what that costs as a proposal; if they want another provid
 estimate again before the go-ahead:
 1. `tasks` "Short tasks from your repos, the eval chosen from ones the training data has not seen" (free),
 2. `teach` "A teacher solves your training tasks; tasks it never solves leave the eval" (price from
-   `tasks teach levels="1,2" estimate=true` once tasks exist, or say the per-task price now; Claude needs their
-   Anthropic key: no key → `ask key` service anthropic),
+   `tasks teach levels="1,2" estimate=true` once tasks exist, or say the per-task price now). The teacher needs
+   one of: an Anthropic API key (`ask key` service anthropic), or, for most people, who have only a Claude
+   subscription, its token (`ask key` service claude_subscription: they run `claude setup-token` in a
+   terminal and paste the token it prints). Neither → ask which, in one line,
 3. `train` "SFT on the teacher's passes and your verified requests" (LoRA rank 32, lr 1e-4, 2 epochs, unless they
    asked for another number),
 4. `eval` "Score the base on your eval" (pi, Docker, the model served on their GPU account),
@@ -76,7 +82,9 @@ reason. Not commit mining: mined commits (level 3) are too big for a 4B model in
 ## Teacher (when both lanes are done)
 `tasks teach` levels "1,2" (k 2), as a job: the eval candidates are graded only (no trace kept), the other
 training tasks are taught and their passes kept (none on a candidate's file). One line: solved k'/k on training
-tasks, unsolvable eval candidates, cost against the estimate.
+tasks, unsolvable eval candidates, cost against the estimate. "plan limit reached" (Claude Code on their
+subscription): say how many were done, go on with those passes, and teach the rest after the limit resets
+(`tasks teach` again skips tasks already decided).
 
 ## Pick the eval, then train
 `tasks pick` levels "1,2" (n 15). One line: sealed by level against the target (about 7 level 2, 8 level 1;
@@ -86,9 +94,10 @@ their answer, and how many training tasks were set aside because they share a fi
 
 Then `run build` again (the teacher's passes and their verified requests). Inspect its diagnostics: examples,
 the share ending in a verified edit (verified_edit_share), median assistant turns, loss tokens on edits vs tool
-work vs talk, sources, how many are windowed. One line of it. Then `run train`. A small set or a low verified
-share is a warning in the build and the estimate, not a stop: say it, and that teaching more training tasks or
-generating on another repo would help, then train. When the job ends: steps, loss, cost.
+work vs talk, the mix (examples and loss tokens by source), follow-ups, how many are windowed. One line of it.
+Then `run train`. A small set or a low verified share is a warning in the build and the estimate, not a stop: say
+it, and that teaching more training tasks or generating on another repo would help, then train. When the job
+ends: steps, loss, cost.
 
 ## Base score (while SFT trains)
 `eval version` version "base". When it ends: base X of N, by level, with how many were ungraded
@@ -99,7 +108,7 @@ generating on another repo would help, then train. When the job ends: steps, los
 base on five training tasks (never sealed), edit rate and tool calls compared. If the new version edits less
 than half as often or takes less than half the steps, the sealed eval is not started (no eval is used): say the
 canary's numbers and go back to the build diagnostics. Otherwise the evaluator rechecks container controls and scores:
-2 attempts per task, every task started at once, the gate on the mean pass rate; inside the sealed run a five-task
+1 attempt per task, every task started at once, the gate on the mean pass rate; inside the sealed run a five-task
 behavior check against the base and the training data stops the attempts not yet done only if it flags. If the
 base has no score yet, it is scored beside the new version on the same containers. Then `eval compare`
 (before = base).

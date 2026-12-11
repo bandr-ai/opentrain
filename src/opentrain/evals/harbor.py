@@ -726,7 +726,7 @@ def _execute(command: list[str], work: Path, limit: float, *, sealed: bool = Fal
     sensitive_values = [v for k, v in os.environ.items() if any(x in k.upper() for x in ("KEY", "TOKEN", "SECRET", "PASSWORD")) and len(v) > 5]
     if extra_secret:
         sensitive_values.append(extra_secret)
-    sensitive_values += [v for v in (secrets_env or {}).values() if v]
+    sensitive_values += [v for v in (secrets_env or {}).values() if v and len(v) > 5]  # not a flag like "1"
     try:
         while closed < 2 or proc.poll() is None:
             check()

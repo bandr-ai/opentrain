@@ -100,3 +100,16 @@ def test_hack_hour_writes_a_ready_trainfile_once(tmp_path):
     assert trainfile.parse(hack_trainfile()).trainer in ("modal", "runpod")
     names = [w for w, _, _ in hack_checks(tmp_path)]
     assert any("Docker" in n for n in names) and any("GPU account" in n for n in names)
+
+
+def test_web_checks_say_how_to_install_modal_when_the_trainfile_trains_there(tmp_path, monkeypatch):
+    from opentrain.app.commands import top
+
+    (tmp_path / "Trainfile").write_text(top.hack_trainfile("modal"))
+    monkeypatch.setattr(top, "modal_installed", lambda: False)
+    row = next(c for c in top.hack_checks(tmp_path) if "modal package" in c[0])
+    assert row[1] is False and "uv pip install modal" in row[2] and "opentrain-cli[modal]" in row[2]
+    monkeypatch.setattr(top, "modal_installed", lambda: True)
+    assert next(c for c in top.hack_checks(tmp_path) if "modal package" in c[0])[1] is True
+    (tmp_path / "Trainfile").write_text(top.hack_trainfile("runpod"))
+    assert not [c for c in top.hack_checks(tmp_path) if "modal package" in c[0]]

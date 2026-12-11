@@ -368,6 +368,10 @@ class RunService:
             if not public:
                 out["public_note"] = ("public trajectories are imported but not in this build: the recipe's mix "
                                       "gives public no weight (set mix.public to include them)")
+        capped = (m["diagnostics"].get("session_cap") or {}).get("left_out")
+        if capped:
+            dropped = {**dropped, f"over the {m['diagnostics']['session_cap']['max_share']:.0%} share of "
+                                  "your requests beside teacher passes": capped}
         if dropped:
             out["traces_left_out"] = dropped
         return out

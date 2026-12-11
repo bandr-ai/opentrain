@@ -9,7 +9,12 @@ from collections import Counter
 from typing import Any
 
 REQUEST_MAX_TOKENS = 32768
-"""Longest one-request example trained whole (capped at the model's context); a longer one is windowed."""
+"""Longest one-request example trained (capped at the model's context); a longer request is left out."""
+SESSION_MAX_SHARE = 0.5
+"""Most of the examples, and of the loss tokens, the person's own requests may be when there are teacher passes
+(``cap_sessions``); recipe ``traces.max_share`` changes it."""
+
+
 def _is_edit(fn: dict[str, Any]) -> bool:
     from opentrain.recipes.data.traces_sft import is_edit
 
@@ -17,8 +22,9 @@ def _is_edit(fn: dict[str, Any]) -> bool:
 
 
 def _calls(row: dict[str, Any]) -> list[dict[str, Any]]:
-    return [c.get("function") or {} for m in row.get("messages") or [] if m.get("role") == "assistant"
-            for c in m.get("tool_calls") or []]
+    """The calls of an example's trained turns (context, such as a follow-up's earlier requests, is not its work)."""
+    return [c.get("function") or {} for m in row.get("messages") or []
+            if m.get("role") == "assistant" and m.get("train", True) is not False for c in m.get("tool_calls") or []]
 
 
 def verified_edit(row: dict[str, Any]) -> bool:
@@ -37,13 +43,55 @@ def _approx_tokens(value: Any) -> int:
     return len(value if isinstance(value, str) else json.dumps(value, ensure_ascii=False)) // 4
 
 
+def loss_split(row: dict[str, Any]) -> Counter:
+    """Approximate loss tokens of one example (its trained assistant turns), on edits, other tool calls and talk."""
+    loss: Counter = Counter()
+    for m in row.get("messages") or []:
+        if m.get("role") != "assistant" or m.get("train", True) is False:
+            continue
+        content = m.get("content")
+        loss["talk"] += _approx_tokens(content if isinstance(content, str) else
+                                       "".join(p.get("text", "") for p in content or [] if isinstance(p, dict)))
+        for c in m.get("tool_calls") or []:
+            fn = c.get("function") or {}
+            loss["edit" if _is_edit(fn) else "tool"] += _approx_tokens(fn.get("arguments") or "")
+    return loss
+
+
+def cap_sessions(rows: list[tuple[str, dict[str, Any]]], share: float = SESSION_MAX_SHARE
+                 ) -> tuple[list[tuple[str, dict[str, Any]]], int]:
+    """At most ``share`` of the examples and of the loss tokens from the person's requests (source ``traces``),
+    when the set has teacher passes (source ``attempts``) to mix with: the student is scored on single tasks
+    worked alone, which is what the teacher's passes look like. Requests ending in a verified edit are kept
+    first, then in the order given (best first). With no teacher passes nothing is capped (the data check still
+    applies). Returns the rows kept, in their order, and how many requests were left out."""
+    if share >= 1 or not any(src == "attempts" for src, _ in rows):
+        return rows, 0
+    ratio = share / (1 - share)
+    others = [ex for src, ex in rows if src != "traces"]
+    max_n = ratio * len(others)
+    max_loss = ratio * sum(sum(loss_split(ex).values()) for ex in others)
+    sessions = [(i, ex) for i, (src, ex) in enumerate(rows) if src == "traces"]
+    sessions.sort(key=lambda p: not verified_edit(p[1]))
+    taken: set[int] = set()
+    n = loss = 0
+    for i, ex in sessions:
+        cost = sum(loss_split(ex).values())
+        if n + 1 <= max_n and loss + cost <= max_loss:
+            taken.add(i)
+            n, loss = n + 1, loss + cost
+    out = [r for i, r in enumerate(rows) if r[0] != "traces" or i in taken]
+    return out, len(sessions) - len(taken)
+
+
 def report(rows: list[dict[str, Any]], max_tokens: int = REQUEST_MAX_TOKENS) -> dict[str, Any]:
     turns, endings, sources = [], Counter(), Counter()
     loss = Counter()
     groups = Counter()
     verified = windowed = 0
     tags = Counter()
-    trained = masked = invented = 0
+    trained = masked = invented = follow_ups = 0
+    mix: dict[str, dict[str, int]] = {}
     for row in rows:
         meta = row.get("meta") or {}
         src = meta.get("source", "attempts")
@@ -56,15 +104,12 @@ def report(rows: list[dict[str, Any]], max_tokens: int = REQUEST_MAX_TOKENS) -> 
         turns.append(len(assistants))
         trained += sum(m.get("train", True) for m in assistants)
         masked += sum(not m.get("train", True) for m in assistants)
-        for m in assistants:
-            if m.get("train", True) is False:
-                continue
-            content = m.get("content")
-            loss["talk"] += _approx_tokens(content if isinstance(content, str) else
-                                           "".join(p.get("text", "") for p in content or [] if isinstance(p, dict)))
-            for c in m.get("tool_calls") or []:
-                fn = c.get("function") or {}
-                loss["edit" if _is_edit(fn) else "tool"] += _approx_tokens(fn.get("arguments") or "")
+        split = loss_split(row)
+        loss.update(split)
+        mix.setdefault(src, {"examples": 0, "loss_tokens": 0})
+        mix[src]["examples"] += 1
+        mix[src]["loss_tokens"] += sum(split.values())
+        follow_ups += bool(meta.get("follows"))
         last = row["messages"][-1]
         endings["tool result" if last["role"] == "tool" else "assistant reply" if last["role"] == "assistant"
                 else "user interruption"] += 1
@@ -78,6 +123,7 @@ def report(rows: list[dict[str, Any]], max_tokens: int = REQUEST_MAX_TOKENS) -> 
             "verified_edits": verified, "verified_edit_share": round(verified / len(rows), 3) if rows else 0,
             "loss_tokens_approx": {k: loss.get(k, 0) for k in ("edit", "tool", "talk")},
             "source_groups": {k: groups.get(k, 0) for k in ("session", "teacher", "other")},
+            "mix": mix, "follow_ups": follow_ups,
             "windowed": windowed, "window_tokens": max_tokens,
             "request_tags": dict(tags), "endings": dict(endings), "sources": dict(sources), "invented_endings": invented,
             "review_examples": rows[:3], "loss_weighting": "per-token, normalized across each batch"}

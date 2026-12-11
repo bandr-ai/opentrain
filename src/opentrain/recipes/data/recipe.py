@@ -47,7 +47,9 @@ class DataRecipe:
     seed: int = 0
     traces: dict[str, Any] = field(default_factory=dict)
     """Which of the person's trace examples come in, by quality score (``traces.quality``): ``min_score``
-    (default 0.5) and ``top`` (keep only the best N). Examples the person chose in the Data tab always come in."""
+    (default 0.5) and ``top`` (keep only the best N). Examples the person chose in the Data tab always come in.
+    ``max_share``: most of the examples and loss tokens they may be beside teacher passes (default 0.5,
+    ``diagnostics.cap_sessions``)."""
 
     @classmethod
     def parse(cls, d: dict[str, Any] | None, kind: str = "coding") -> DataRecipe:
@@ -61,8 +63,8 @@ class DataRecipe:
                 raise ValueError(f"unknown data recipe {name!r}; proven ones: {', '.join(presets)}")
             d = {**presets[name]["recipe"], **{k: v for k, v in d.items() if k != "preset"}}
         tr = d.get("traces") or {}
-        if not isinstance(tr, dict) or set(tr) - {"min_score", "top"}:
-            raise ValueError("traces takes {min_score: 0..1, top: N}")
+        if not isinstance(tr, dict) or set(tr) - {"min_score", "top", "max_share"}:
+            raise ValueError("traces takes {min_score: 0..1, top: N, max_share: 0..1}")
         traces: dict[str, Any] = {}
         if tr.get("min_score") is not None:
             ms = float(tr["min_score"])
@@ -73,6 +75,11 @@ class DataRecipe:
             if int(tr["top"]) < 1:
                 raise ValueError("traces.top is at least 1")
             traces["top"] = int(tr["top"])
+        if tr.get("max_share") is not None:
+            share = float(tr["max_share"])
+            if not 0 < share <= 1:
+                raise ValueError("traces.max_share is above 0 and at most 1 (1: no cap)")
+            traces["max_share"] = share
         filters = d.get("filters", list(DATASET_FILTERS if kind == "dataset" else DEFAULT_FILTERS))
         if not isinstance(filters, list):
             raise ValueError("filters is a list, e.g. [\"dedup\", \"decontaminate\"]")
@@ -406,6 +413,9 @@ def ended_well(rows: list[Row], arg: str | None, ctx: dict[str, Any]) -> tuple[l
 
 TOKEN_CHARS = 3.6
 """Characters per token, roughly, for budgets given in tokens."""
+CLIP_OUTPUT_TOKENS = 500
+"""``clip_outputs``' default, as in ``DEFAULT_FILTERS``: what the person's request rows are measured at for length
+(``traces_sft.guard``)."""
 
 
 def _is_episode(ex: dict[str, Any]) -> bool:
@@ -443,9 +453,16 @@ def _first_calls(ex: dict[str, Any], n: int = 3) -> list[str]:
     return out
 
 
+def _own(ex: dict[str, Any]) -> dict[str, Any]:
+    """An episode from its own prompt on: a follow-up's earlier requests (its context) left out."""
+    msgs = ex.get("messages") or []
+    last_user = max((i for i, m in enumerate(msgs) if m.get("role") == "user"), default=0)
+    return {"messages": msgs[last_user:]}
+
+
 def dedup_episodes(rows: list[Row], arg: str | None, ctx: dict[str, Any]) -> tuple[list[Row], str]:
-    """Near-identical episodes: the same prompt (case and spacing ignored) starting with the same calls. The
-    verified one is kept, else the first."""
+    """Near-identical episodes: the same prompt (case and spacing ignored) starting with the same calls, both
+    the episode's own (not a follow-up's context). The verified one is kept, else the first."""
     order = sorted(range(len(rows)), key=lambda i: (rows[i][1].get("meta") or {}).get("tier") != "verified")
     seen: set[str] = set()
     drop: set[int] = set()
@@ -453,7 +470,8 @@ def dedup_episodes(rows: list[Row], arg: str | None, ctx: dict[str, Any]) -> tup
         ex = rows[i][1]
         if not _is_episode(ex):
             continue
-        key = hashlib.sha256(json.dumps([" ".join(_user(ex).lower().split()), _first_calls(ex)]).encode()).hexdigest()
+        own = _own(ex)
+        key = hashlib.sha256(json.dumps([" ".join(_user(own).lower().split()), _first_calls(own)]).encode()).hexdigest()
         if key in seen:
             drop.add(i)
         seen.add(key)
@@ -504,9 +522,9 @@ def trim_output(text: str, limit: int) -> str:
 
 
 def clip_outputs(rows: list[Row], arg: str | None, ctx: dict[str, Any]) -> tuple[list[Row], str]:
-    """Every tool output in an episode cut to about ``arg`` tokens (default 500), head and tail kept: long
-    outputs were most of the tokens and none of the learning. Nothing is dropped."""
-    limit = round(int(arg or 500) * TOKEN_CHARS)
+    """Every tool output in an episode cut to about ``arg`` tokens (default ``CLIP_OUTPUT_TOKENS``), head and
+    tail kept: long outputs were most of the tokens and none of the learning. Nothing is dropped."""
+    limit = round(int(arg or CLIP_OUTPUT_TOKENS) * TOKEN_CHARS)
     for _, ex in rows:
         if not _is_episode(ex):
             continue

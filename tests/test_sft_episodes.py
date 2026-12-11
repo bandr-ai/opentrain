@@ -168,9 +168,9 @@ def test_each_request_is_its_own_standalone_row():
     ])
     skipped = []
     rows = episode_examples(trace, skipped=skipped)
-    assert [r["meta"]["request"] for r in rows] == [0, 2]
-    assert skipped[0]["reason"].startswith("a follow-up")
-    first, second = rows
+    assert [r["meta"]["request"] for r in rows] == [0, 1, 2]  # the follow-up comes with its context
+    assert not skipped and "follows" not in rows[0]["meta"] and rows[1]["meta"]["follows"] == [0]
+    first, _, second = rows
     users = [m for m in first["messages"] if m["role"] == "user"]
     assert len(users) == 1 and first["messages"][0]["role"] == "system"
     assert "rename" not in json.dumps(first["messages"]) and "parser.py" not in json.dumps(second["messages"])
@@ -336,6 +336,18 @@ def test_heldout_split_is_by_whole_session_and_deterministic():
 # ---------------------------------------------------------------- the coding path
 
 
+def _decided(state, review=None, out=(), **kw):
+    """``trace_examples`` with every imported request decided: kept, or left out when its key is in ``out``."""
+    d = state / "traces"
+    rows = [json.loads(ln) for f in ("episodes.jsonl", "sessions.jsonl") if (d / f).exists()
+            for ln in (d / f).read_text().splitlines()]
+    for k in {r["key"] for row in rows for r in row["meta"]["requests"]}:
+        if review is not None:
+            review.append({"ex": {"meta": {}}, "key": k, "quality": {"score": 1.0}, "choice": None,
+                           "out": "you left it out" if k in out else None, "sealed": False})
+    return [], {}
+
+
 def test_import_writes_episodes_and_training_uses_them(tmp_path, monkeypatch):
     from opentrain.data.tasks import HeldoutStore
     from opentrain.kernel.tools import coding
@@ -349,12 +361,13 @@ def test_import_writes_episodes_and_training_uses_them(tmp_path, monkeypatch):
     monkeypatch.setattr(coding, "rescore", lambda state: {})
     HeldoutStore(tmp_path)
     summary = coding.import_traces(tmp_path)
-    assert summary["episodes"] == 1 and summary["verified_episodes"] == 1
+    assert summary["episodes"] == 2 and summary["verified_episodes"] == 2  # "continue" comes with its context
     assert (tmp_path / "traces" / "sessions.jsonl").exists()  # still written: tasks link to the prompts in it
-    monkeypatch.setattr(coding, "trace_examples", lambda state, review=None, **kw: ([], {}))
+    monkeypatch.setattr(coding, "trace_examples", _decided)
     rows, _ = coding.session_training_examples(tmp_path)
-    assert len(rows) == 1 and rows[0]["meta"]["kind"] == "request"
+    assert len(rows) == 2 and rows[0]["meta"]["kind"] == "request"
     assert sum(m["role"] == "user" for m in rows[0]["messages"]) == 1
+    assert sum(m["role"] == "user" for m in rows[1]["messages"]) == 2 and rows[1]["meta"]["follows"] == [0]
     sessions, _ = coding.session_training_examples(tmp_path, unit="session")
     assert sessions[0]["meta"]["kind"] == "session"
     (tmp_path / "traces" / "episodes.jsonl").unlink()  # imported before episodes: sessions, with a warning
@@ -489,7 +502,7 @@ def test_the_build_trains_episodes_as_requests_with_the_diagnostics_fields(tmp_p
     monkeypatch.setattr(coding, "rescore", lambda state: {})
     HeldoutStore(tmp_path)
     coding.import_traces(tmp_path)
-    monkeypatch.setattr(coding, "trace_examples", lambda state, review=None, **kw: ([], {}))
+    monkeypatch.setattr(coding, "trace_examples", _decided)
     rows, dropped = coding.request_training_examples(tmp_path)
     assert [r["meta"]["request"] for r in rows] == [0, 1]
     assert all(r["meta"]["kind"] == "request" for r in rows)
@@ -512,3 +525,133 @@ def test_request_rows_keep_their_kind_through_the_heldout_split():
 
     train, held = split_heldout([{"messages": [], "meta": {"kind": "request", "trace": "x", "split": "train"}}])
     assert train == [{"messages": [], "meta": {"kind": "request"}}] and held == []
+
+
+# ---------------------------------------------------------------- follow-ups, format, guards, decisions
+
+
+def _follow_up_trace(trace_id="f1"):
+    return Trace(trace_id, "codex", "/log", "/repo", None, None, steps=[
+        Step("user", "fix the crash in parser.py when the input is empty"), *_work(test_out=None, commit=True),
+        Step("user", "ok now do the same for the loader"), *_work(n_reads=2, test_out=None),
+    ])
+
+
+def test_a_follow_up_episode_has_its_earlier_request_as_untrained_context_and_its_own_outcome():
+    from opentrain.recipes.data.traces_sft import episode_rows, left_out
+    from opentrain.recipes.scaffolds import get
+
+    first, fu = episode_examples(_follow_up_trace())
+    meta = fu["meta"]
+    assert meta["follows"] == [0] and meta["calls"] == 3  # its own calls: two reads and the patch
+    assert meta["tier"] == "unverified" and not meta["outcome"]["committed"]  # request 0's commit is not its own
+    users = [i for i, m in enumerate(fu["messages"]) if m["role"] == "user"]
+    assert len(users) == 2
+    context = fu["messages"][users[0] + 1:users[1]]
+    assert context and all(m.get("train") is False for m in context if m["role"] == "assistant")
+    assert "Fixed the empty-input crash." in json.dumps(context)  # the earlier request's last reply
+    assert "sed -n" not in json.dumps(context) and "src/m0.py" not in json.dumps(context)  # its reading is not shown
+    assert meta["requests"][0] == {**meta["requests"][0], "start": 1, "end": len(fu["messages"])}
+    assert left_out(fu) is None
+    fu["messages"][0]["content"] = "an older system prompt"
+    kept, dropped = episode_rows([first, fu])
+    assert [r["meta"]["request"] for r in kept] == [0, 1] and not dropped
+    assert kept[1]["meta"]["verified"] is False and kept[0]["meta"]["verified"] is True
+    assert kept[1]["messages"][0] == {"role": "system", "content": get("pi").system()}  # the student's format
+
+
+def test_a_follow_up_whose_earlier_request_does_not_fit_is_left_out(monkeypatch):
+    from opentrain.recipes.data import traces_sft
+
+    monkeypatch.setattr(traces_sft, "CONTEXT_MAX_TOKENS", 20)
+    skipped = []
+    rows = episode_examples(_follow_up_trace(), skipped=skipped)
+    assert [r["meta"]["request"] for r in rows] == [0]
+    assert "tokens of context" in skipped[0]["reason"]
+    # a follow-up first in its session has nothing to show
+    lone = Trace("f2", "codex", "/log", "/repo", None, None, steps=[Step("user", "as you said, do it"), *_work()])
+    assert episode_examples(lone, skipped=skipped) == [] and skipped[-1]["reason"].startswith("a follow-up")
+
+
+def test_near_identical_episodes_are_judged_on_their_own_prompt_not_a_follow_ups_context():
+    _, fu = episode_examples(_follow_up_trace())
+    other = copy.deepcopy(fu)
+    last = max(i for i, m in enumerate(other["messages"]) if m["role"] == "user")
+    other["messages"][last] = {"role": "user", "content": "ok now do the same for the writer"}
+    other["meta"]["request"] = 5
+    kept, _ = R.dedup_episodes([("traces", fu), ("traces", other)], None, {})
+    assert len(kept) == 2
+    kept, _ = R.dedup_episodes([("traces", fu), ("traces", copy.deepcopy(fu))], None, {})
+    assert len(kept) == 1
+
+
+def test_long_episodes_and_repeats_are_left_out_and_a_verified_repeat_is_kept(monkeypatch):
+    from opentrain.recipes.data import traces_sft
+
+    ask = "fix the crash in parser.py when the input is empty and add a regression test for it"
+    trace = Trace("g1", "codex", "/log", "/repo", None, None, steps=[
+        Step("user", ask), *_work(test_out=None), Step("user", ask), *_work(),
+    ])
+    unverified, verified = episode_examples(trace)
+    kept, dropped = traces_sft.episode_rows([unverified, verified])
+    assert [r["meta"]["request"] for r in kept] == [1]
+    assert dropped == {"the same request and files as another kept one": 1}
+    monkeypatch.setattr(traces_sft, "MAX_TURNS", 3)
+    kept, dropped = traces_sft.episode_rows(episode_examples(trace))
+    assert not kept and dropped == {"longer than 3 model turns": 2}
+
+
+def test_an_episode_with_no_quality_decision_is_left_out_while_a_floor_applies(tmp_path, monkeypatch):
+    from opentrain.data.tasks import HeldoutStore
+    from opentrain.kernel.tools import coding
+
+    trace = Trace("d1", "codex", "/log", "/repo", None, None, steps=[
+        Step("user", "fix the crash in parser.py when the input is empty"), *_work(),
+        Step("user", "make load_config accept a missing file and return the default settings when it is absent"),
+        *_work(),
+    ])
+    monkeypatch.setattr("opentrain.data.traces.readers.read_all", lambda *a, **k: ([trace], []))
+    monkeypatch.setattr("opentrain.evals.tracks.is_opentrain", lambda t: False)
+    monkeypatch.setattr(coding, "rescore", lambda state: {})
+    HeldoutStore(tmp_path)
+    coding.import_traces(tmp_path)
+
+    def only_first(state, review=None, **kw):  # request 1 has no row in examples.jsonl: no score, no choice
+        _decided(state, review, **kw)
+        if review is not None:
+            review[:] = [r for r in review if r["key"] == "d1:0"]
+        return [], {}
+
+    monkeypatch.setattr(coding, "trace_examples", only_first)
+    rows, dropped = coding.request_training_examples(tmp_path)
+    assert [r["meta"]["request"] for r in rows] == [0] and dropped[coding.UNDECIDED] == 1
+    for kw in ({"themes_only": True, "min_score": 0}, {"top": 5, "min_score": 0}):
+        rows, _ = coding.request_training_examples(tmp_path, **kw)
+        assert [r["meta"]["request"] for r in rows] == [0]
+    rows, dropped = coding.request_training_examples(tmp_path, min_score=0)  # no floor, no theme, no top
+    assert [r["meta"]["request"] for r in rows] == [0, 1] and coding.UNDECIDED not in dropped
+    monkeypatch.setattr(coding, "trace_examples", lambda s, review=None, **kw: _decided(s, review, out={"d1:1"}))
+    rows, _ = coding.request_training_examples(tmp_path)
+    assert [r["meta"]["request"] for r in rows] == [0]  # a decision to leave it out still holds
+
+
+def test_the_same_follow_up_after_other_requests_is_no_repeat_and_length_is_measured_as_clipped():
+    from opentrain.recipes.data import traces_sft
+
+    a = episode_examples(_follow_up_trace("h1"))[1]
+    other = Trace("h2", "codex", "/log", "/repo", None, None, steps=[
+        Step("user", "make load_config accept a missing file and return the default settings when it is absent"),
+        *_work(test_out=None, commit=True),
+        Step("user", "ok now do the same for the loader"), *_work(n_reads=2, test_out=None),
+    ])
+    b = episode_examples(other)[1]
+    kept, dropped = traces_sft.episode_rows([a, b])
+    assert len(kept) == 2 and not dropped  # same words, same files, but after different requests
+    big = copy.deepcopy(a)
+    tool = next(m for m in big["messages"][::-1] if m["role"] == "tool")
+    tool["content"] = "x" * 300_000  # the default recipe's clip_outputs cuts it to about 1800 characters
+    kept, dropped = traces_sft.episode_rows([big])
+    assert len(kept) == 1 and not dropped
+    big["messages"] += [{"role": "assistant", "content": "y" * 140_000}]  # too long however outputs are cut
+    kept, dropped = traces_sft.episode_rows([big])
+    assert not kept and dropped == {"longer than 32768 tokens": 1}
