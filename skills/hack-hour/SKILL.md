@@ -5,7 +5,7 @@ description: Hack Hour, or any "my own coding model in an hour". One fixed path 
 
 # goal/hack-hour
 
-To the person this is "your coding model": never call it Hack Hour in what you say or write.
+To the person this is Hack Hour, their own coding model in an hour.
 
 A fixed path, not a plan to invent. One go-ahead, then run it to the end, one line per step with the clock.
 The model is Qwen/Qwen3.5-4B. Where it trains and serves is the person's choice, not this skill's: the Trainfile

@@ -400,7 +400,7 @@ def cmd_web(a: argparse.Namespace) -> int:
               "change it in the Trainfile or Settings)")
     for what, ready, fix in hack_checks(directory):
         print(f"  {'ok ' if ready else 'TODO'} {what}" + ("" if ready else f": {fix}"))
-    print('In the app: "My coding model", then Start')
+    print('In the app: "Hack Hour", then Start')
     c = _client(directory, a.server, a.password)
     page = f"/?directory={urllib.parse.quote(str(directory))}"
     if link := _person_link(c, f"/?directory={directory}"):  # this machine's server: the person's own link

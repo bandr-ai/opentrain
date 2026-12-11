@@ -176,7 +176,7 @@
 @keyframes rv-draw { to { stroke-dashoffset: 0; } }
 @keyframes rv-pop { from { opacity: 0; transform: scale(.4); } to { opacity: 1; transform: scale(1); } }
 
-.rv-starts { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 14px; }
+.rv-starts { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 14px; }
 .rv-start { position: relative; display: flex; flex-direction: column; align-items: flex-start; gap: 6px; min-height: 212px; padding: 20px 20px 18px;
   text-align: left; font: inherit; color: var(--text); cursor: pointer; background: var(--raised); border: 1px solid var(--line); border-radius: 16px;
   overflow: hidden; transition: border-color .18s, transform .18s, box-shadow .18s; }

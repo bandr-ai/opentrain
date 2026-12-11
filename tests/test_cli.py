@@ -47,7 +47,7 @@ def test_plain_web_sets_a_new_project_up_for_a_coding_model(live):
     r = _run(live, "web", "--no-open")  # no flag: every project starts ready for a coding model
     text = (live.proj / "Trainfile").read_text()
     assert "Qwen/Qwen3.5-4B" in text and "$30 per chat" in text and "Hack Hour" not in text
-    assert "GPU account" in r.stdout and "Docker" in r.stdout and "My coding model" in r.stdout
+    assert "GPU account" in r.stdout and "Docker" in r.stdout and "Hack Hour" in r.stdout
     (live.proj / "Trainfile").write_text("budget  $5 per chat\n")
     _run(live, "web", "--no-open")  # the person's own Trainfile is never replaced
     assert (live.proj / "Trainfile").read_text() == "budget  $5 per chat\n"
