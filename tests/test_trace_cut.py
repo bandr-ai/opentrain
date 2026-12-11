@@ -321,7 +321,7 @@ def test_build_trains_requests_not_sessions_and_reports_the_check(tmp_path, monk
     srv = RunService(state, "trainer", None, tf=Trainfile(trainer="fake"))
     built = srv.t_data_build([], traces="all")
     assert built["examples"] == 1 and built["from_traces"] == 1
-    assert built["warnings"] == ["only 1 examples: training on so few may not change the model"]  # shown, not a stop
+    assert "warnings" not in built  # no threshold on size or verified share
     assert built["traces_left_out"]["leans on earlier chat (a follow-up that makes no sense alone)"] == 1
     d = built["diagnostics"]
     assert d["verified_edit_share"] == 1 and d["source_groups"]["session"] == 1 and d["windowed"] == 0
