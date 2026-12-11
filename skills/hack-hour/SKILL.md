@@ -32,9 +32,9 @@ the first generation result, and whenever the person asks why a task looks the w
   on it would measure memory. `tasks pick` decides this, after the training data is built.
 - **The eval is frozen once the base is scored.** Tasks proved later go to the training pool.
 - **The only model on the tasks is the teacher, through `tasks teach`**: Claude, never on a sealed task. The
-  default teacher is `auto`: Claude through pi when an Anthropic API key is stored (billed per token), else
-  Claude Code on a stored subscription token, else their own signed-in Claude Code on this machine
-  (`claude-local`: no token, nothing to ask). Both Claude Code ways cost no API charge; they use their plan's
+  default teacher is `auto`: their own signed-in Claude Code on this machine (`claude-local`: no token, nothing
+  to ask, about 25 s a task), else Claude through pi when an Anthropic API key is stored (billed per token), else
+  Claude Code on a stored subscription token (in a container: minutes a task). Both Claude Code ways cost no API charge; they use their plan's
   limits, 3 attempts at a time, and stop at the limit. An open model on their Modal account (`modal:<id>`) is the other choice. Never Codex.
   **Do not read sealed tasks** (the score would mean nothing). No model writes or rewrites a task in this hour:
   tasks, levels and checks are decided by code, from git and the tests.
