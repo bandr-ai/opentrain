@@ -541,7 +541,8 @@ def run(folders: list[Path], *, agent: str = "pi", env: str = "docker", work: Pa
         model: str | None = None, base_url: str | None = None, api_key_env: str | None = None,
         attempts: int = 1, concurrent: int = 4, timeout: float | None = None,
         agent_kwargs: dict[str, str] | None = None, say=None, sealed: bool = False, per_trial: float | None = None,
-        instructions: str | None = None, secrets_env: dict[str, str] | None = None) -> Run:
+        instructions: str | None = None, secrets_env: dict[str, str] | None = None,
+        build_multiplier: float | None = None) -> Run:
     """Run ``agent`` on every task in ``folders`` in ``env``; ``attempts`` tries per task.
 
     ``secrets_env``: variables Harbor gets on top of this process's environment (a key from OpenTrain's key
@@ -551,7 +552,8 @@ def run(folders: list[Path], *, agent: str = "pi", env: str = "docker", work: Pa
     ``timeout`` defaults to the time the job can take (``job_timeout``). When it runs out, the trials that
     finished are kept and the rest are missing (ungraded), instead of the whole job failing. ``per_trial``
     defaults to the longest agent + verifier caps among this run's copies of the tasks, which is what the job
-    timeout and the container reaper go by.
+    timeout and the container reaper go by. ``build_multiplier`` stretches Harbor's environment build limit (600 s):
+    a heavy repo's first image build (Dec 11: 1.47 GB, several at once) outlasted it and read as "did not run".
     """
     if env not in ENVIRONMENTS:
         raise HarborError(f"unknown environment {env!r}; one of {', '.join(ENVIRONMENTS)}")
@@ -579,6 +581,8 @@ def run(folders: list[Path], *, agent: str = "pi", env: str = "docker", work: Pa
             "-k", str(attempts), "-n", str(concurrent), "-q"]
     if model:
         args += ["-m", model]
+    if build_multiplier:
+        args += ["--environment-build-timeout-multiplier", str(build_multiplier)]
     if base_url:
         args += ["--base-url", base_url, "--api-format", "openai_chat_completions"]
     if api_key_env:
@@ -662,11 +666,17 @@ class Proof:
         return self.reference is True and self.noop is False
 
 
+PROVE_BUILD_MULTIPLIER = 3.0
+"""Controls build each task's image; a heavy one under load needs more than Harbor's 600 s (30 min here)."""
+
+
 def prove(folders: list[Path], *, env: str = "docker", work: Path, concurrent: int = 4,
           sealed: bool = False) -> dict[str, Proof]:
     """In the container: the reference must pass (oracle) and doing nothing must fail (nop)."""
-    ref = run(folders, agent="oracle", env=env, work=work, concurrent=concurrent, sealed=sealed).by_task()
-    nop = run(folders, agent="nop", env=env, work=work, concurrent=concurrent, sealed=sealed).by_task()
+    ref = run(folders, agent="oracle", env=env, work=work, concurrent=concurrent, sealed=sealed,
+              build_multiplier=PROVE_BUILD_MULTIPLIER).by_task()
+    nop = run(folders, agent="nop", env=env, work=work, concurrent=concurrent, sealed=sealed,
+              build_multiplier=PROVE_BUILD_MULTIPLIER).by_task()
     out = {}
     for f in folders:
         tid = Path(f).name

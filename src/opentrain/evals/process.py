@@ -24,14 +24,16 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--serve-gpu", help="the chat's serving GPU; 'auto': by model size (default: the Trainfile's)")
     a = ap.parse_args(argv)
     from opentrain.kernel.experiments import Observer
-    from opentrain.kernel.progress import observing, reporting
+    from opentrain.kernel.progress import log_line, observing, reporting
     from opentrain.recipes.service import RunService as Server
     from opentrain.recipes.service import ToolError
 
     state = Path(a.state)
     observer = Observer(lambda exp: print("OPENTRAIN_PROGRESS " + json.dumps(exp), file=sys.stderr, flush=True))
     try:
-        with (reporting(None), observing(observer)):  # the job log, line by line
+        # the evaluator's own progress lines (counts, pass/fail per numbered attempt, the model server's state):
+        # written to say how it went, never what a task or an answer said, so the person can follow the eval
+        with reporting(log_line), observing(observer):
             srv = Server(state, "evaluator", a.run, _trainfile(state, a.trainer, a.base_model, a.serve_gpu))
             out = srv.t_eval_request(a.version)
     except ToolError as exc:

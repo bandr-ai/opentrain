@@ -99,9 +99,56 @@ def _unfit(store: Any, t: Any) -> str | None:
     (``Controls.weak``), or no teacher could solve it (``unsolvable`` in its meta)."""
     if getattr(store.controls(t.task_id), "weak", False):
         return "its tests fail only at collection or import"
+    proof = container_proof(store, t)
+    if proof is not None and not proof.get("ok"):
+        return "its controls fail in its container"
     if (t.meta or {}).get("unsolvable") is True:
         return "no teacher solved it"
     return None
+
+
+def container_proof(store: Any, t: Any) -> dict[str, Any] | None:
+    """The task's container controls from ``tasks_generate`` / ``tasks_prove`` (``container.json``), when they ran
+    on this very task in a container (same digest, not the local box); else None."""
+    import json
+
+    try:
+        p = json.loads((store.folder(t.task_id) / "container.json").read_text())
+    except (OSError, ValueError):
+        return None
+    if p.get("where") in (None, "local") or (p.get("digest") and p["digest"] != t.digest()):
+        return None
+    if p.get("ok") is not True and p.get("reference") is None:  # never ran (a timeout): says nothing yet
+        return None
+    return p
+
+
+def seed_proofs(state: Path, tasks: list[Any], store: Any) -> int:
+    """Hand the eval's check the container passes sealed tasks already have, by digest, so scoring does not build
+    and run them again (``Evaluator.check_tasks`` skips a digest it knows). Returns how many were handed over."""
+    import json
+
+    from opentrain.data.tasks import HeldoutStore
+
+    by_where: dict[str, dict[str, Any]] = {}
+    for t in tasks:
+        p = container_proof(store, t)
+        if p and p.get("ok") and p.get("digest") == t.digest():
+            by_where.setdefault(p["where"], {})[t.digest()] = {"task": t.task_id, "ok": True, "why": "",
+                                                              "fail_before": p.get("fail_before")}
+    root = HeldoutStore(state).root
+    n = 0
+    for where, new in by_where.items():
+        path = root / f"proofs-{where}.json"
+        try:
+            known = json.loads(path.read_text())
+        except (OSError, ValueError):
+            known = {}
+        known.update(new)
+        path.write_text(json.dumps(known, indent=1))
+        path.chmod(0o600)
+        n += len(new)
+    return n
 
 
 def level_of(t: Any) -> int:
@@ -182,6 +229,7 @@ def pick_levels(state: Path, n: int = 15, levels: tuple[int, ...] = (1, 2), dry_
         pools[lv].sort(key=lambda t: t.task_id)
         pools[lv].sort(key=lambda t: t.created_at or "", reverse=True)
         pools[lv].sort(key=lambda t: not (t.meta or {}).get("eval_ok", True))
+        pools[lv].sort(key=lambda t: container_proof(train, t) is None)  # proved in a container first
     already = len(held.ids())
     room = max(0, n - already)
     if 1 in levels and 2 in levels:
@@ -225,17 +273,21 @@ def pick_levels(state: Path, n: int = 15, levels: tuple[int, ...] = (1, 2), dry_
     for lv in sorted(levels, reverse=True):  # fill a short level from the other
         take(lv, room - sum(len(v) for v in chosen.values()))
     set_aside: list[str] = []
+    seeded = 0
     if not dry_run:
-        for lv in levels:
-            for t in chosen[lv]:
-                train.move_to(t.task_id, held)
+        everyone = [t for lv in levels for t in chosen[lv]]
+        seeded = seed_proofs(state, everyone, train)  # before the move: container.json travels with the folder
+        for t in everyone:
+            train.move_to(t.task_id, held)
         set_aside = withhold(state)
     return {"sealed": {str(lv): [t.task_id for t in chosen[lv]] for lv in levels},
             "counts": {str(lv): len(chosen[lv]) for lv in levels}, "target": {str(k): v for k, v in want.items()},
             "short": {str(k): v for k, v in short.items()}, "already_sealed": already,
             "eligible": {str(lv): len(v) for lv, v in pools.items()}, "seen_in_training": seen_rows,
             "left_out": left_out, "duplicates": duplicates, "set_aside_for_shared_files": set_aside,
-            "dry_run": dry_run}
+            "proved_in_container": sum(container_proof(train if dry_run else held, t) is not None
+                                       for lv in levels for t in chosen[lv]),
+            "controls_handed_to_eval": seeded, "dry_run": dry_run}
 
 
 def pick(state: Path, n: int = 30, dry_run: bool = False) -> dict[str, Any]:

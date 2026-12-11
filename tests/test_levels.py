@@ -286,3 +286,37 @@ def test_level_two_takes_up_to_three_code_files_and_sixty_added_lines(tmp_path):
     dropped: dict[str, int] = {}
     list(replay.candidates(r, head, dropped=dropped))
     assert dropped == {"not a small Python commit": 2, "no tests cover it": 1}
+
+
+def test_a_task_that_fails_its_controls_in_docker_is_never_sealed_and_a_pass_is_handed_to_the_eval(tmp_path,
+                                                                                                    monkeypatch):
+    """Dec 11: tasks kept by the Mac check failed in their container (data from a sibling repo, tests that skip
+    without torch); the eval found out only when scoring. A container failure from generation keeps a task out of
+    the sealed set, and a container pass goes with it so the eval does not build and run it again."""
+    state, out = _pool(tmp_path, monkeypatch)
+    store = Store(state)
+    l1 = out["by_level"][1]
+    bad, good = l1[0], l1[1]
+    for tid, ok in ((bad, False), (good, True)):
+        (store.folder(tid) / "container.json").write_text(json.dumps(
+            {"where": "docker", "digest": store.get(tid).digest(), "reference": ok, "noop": False, "ok": ok}))
+    r = eval_pick.pick_levels(state, n=4, dry_run=True)
+    assert {x["task_id"]: x["why"] for x in r["left_out"]}[bad] == "its controls fail in its container"
+    assert [i for v in r["sealed"].values() for i in v][0] == good  # proved ones are sealed first
+    r = eval_pick.pick_levels(state, n=4)
+    assert r["controls_handed_to_eval"] == 1
+    proofs = json.loads((HeldoutStore(state).root / "proofs-docker.json").read_text())
+    assert proofs == {HeldoutStore(state).get(good).digest(): {"task": good, "ok": True, "why": "",
+                                                               "fail_before": None}}
+
+
+def test_a_container_run_that_never_happened_says_nothing_about_the_task(tmp_path, monkeypatch):
+    state, out = _pool(tmp_path, monkeypatch)
+    store = Store(state)
+    tid = out["by_level"][1][0]
+    (store.folder(tid) / "container.json").write_text(json.dumps(
+        {"where": "docker", "digest": store.get(tid).digest(), "reference": None, "noop": None, "ok": False}))
+    assert eval_pick.container_proof(store, store.get(tid)) is None
+    (store.folder(tid) / "container.json").write_text(json.dumps(
+        {"where": "docker", "digest": "changed", "reference": False, "noop": False, "ok": False}))
+    assert eval_pick.container_proof(store, store.get(tid)) is None  # another version of the task

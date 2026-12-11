@@ -104,3 +104,50 @@ def test_a_build_can_keep_one_teach_rounds_passes_by_model_and_time(tmp_path):
     assert DataRecipe.parse({"attempts": {"since": "2026-12-11T21:30"}}).attempts["since"] > 0
     with pytest.raises(ValueError, match="attempts takes"):
         DataRecipe.parse({"attempts": {"job": "x"}})
+
+
+def _request(prompt, *turns, tier="verified", edits=True):
+    msgs = [{"role": "system", "content": "pi"}, {"role": "user", "content": prompt}]
+    for i, (name, args, out) in enumerate(turns):
+        msgs.append({"role": "assistant", "content": "", "tool_calls": [
+            {"id": f"c{i}", "type": "function", "function": {"name": name, "arguments": json.dumps(args)}}]})
+        msgs.append({"role": "tool", "tool_call_id": f"c{i}", "content": out})
+    msgs.append({"role": "assistant", "content": "Done."})
+    return ("traces", {"id": prompt[:10], "messages": msgs, "meta": {"kind": "request", "tier": tier, "edits": edits}})
+
+
+def test_a_request_that_leans_on_an_unseen_chat_is_left_out():
+    from opentrain.recipes.data.recipe import self_contained
+
+    real = _request("The slug helper keeps double spaces; make it squash them and add a test for it")
+    rows = [_request("yes do it"), _request("[assistant-quote-1] like wtf\n\n<assistant_citations>a long quoted "
+                                            "earlier reply that says a great many things</assistant_citations>"),
+            _request('bro see this [Attached image "Screenshot.png" is saved at: ~/x.png] fix it now'), real]
+    kept, _ = self_contained(rows, None, {})
+    assert kept == [real]
+
+
+def test_a_command_that_only_works_on_this_machine_is_context_not_learned():
+    from opentrain.recipes.data.recipe import host_only
+
+    row = _request("The slug helper keeps double spaces; make it squash them please",
+                   ("bash", {"command": "gh pr view 12"}, "..."),
+                   ("bash", {"command": "cat /tmp/scratch/notes.txt"}, "..."),
+                   ("bash", {"command": "uv run pytest tests/test_slug.py"}, "1 passed"))
+    (_, ex), = host_only([row], None, {})[0]
+    trained = [m["tool_calls"][0]["function"]["arguments"] for m in ex["messages"]
+               if m["role"] == "assistant" and m.get("tool_calls") and m.get("train", True) is not False]
+    assert trained == [json.dumps({"command": "uv run pytest tests/test_slug.py"})]
+
+
+def test_an_edit_of_text_the_row_never_shows_is_context_and_a_row_left_without_an_edit_goes():
+    from opentrain.recipes.data.recipe import seen_edits
+
+    edit = ("edit", {"path": "slug.py", "edits": [{"oldText": "return text.strip().lower()",
+                                                   "newText": "return ' '.join(text.split()).lower()"}]}, "ok")
+    seen = _request("The slug helper keeps double spaces; make it squash them please",
+                    ("read", {"path": "slug.py"}, "def slug(text):\n    return text.strip().lower()\n"), edit)
+    blind = _request("The slug helper keeps double spaces; make it squash them please", edit)
+    kept, _ = seen_edits([seen, blind], None, {})
+    assert kept == [seen]
+    assert all(m.get("train", True) is not False for m in seen[1]["messages"] if m["role"] == "assistant")

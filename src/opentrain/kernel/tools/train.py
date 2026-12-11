@@ -10,7 +10,9 @@ from __future__ import annotations
 
 import asyncio
 import json
+import threading
 import time
+from collections import Counter
 from pathlib import Path
 from typing import Any
 
@@ -613,11 +615,8 @@ def tasks_prove(ctx: ToolContext, task_ids: list[str] | None = None, where: str 
         except harbor.HarborError as exc:
             raise RuntimeError(f"could not prove in {where}: {exc}. where=local proves them in a fresh box on "
                                "this machine instead.") from None
-        rows = []
-        for tid, p in res.items():
-            (store.folder(tid) / "container.json").write_text(json.dumps(
-                {"where": where, "reference": p.reference, "noop": p.noop, "ok": p.ok, "detail": p.detail}))
-            rows.append({"task_id": tid, "ok": p.ok, "reference": p.reference, "noop": p.noop, "detail": p.detail})
+        rows = [{"task_id": tid, "ok": p.ok, "reference": p.reference, "noop": p.noop, "detail": p.detail}
+                for tid, p in _record_proofs(store, res, where).items()]
         return {"where": where, "proved": sum(r["ok"] for r in rows), "tasks": rows}
 
     def summary(r: Any) -> str:
@@ -629,6 +628,59 @@ def tasks_prove(ctx: ToolContext, task_ids: list[str] | None = None, where: str 
 
     job = _jobs(ctx).start_local(ctx.session_id, "prove", f"prove {len(ids)} task(s) in {where}", work, summarize=summary)
     return _started(job, "proving tasks", ctx)
+
+
+def _record_proofs(store: Any, proofs: dict[str, Any], where: str) -> dict[str, Any]:
+    """Write each task's container controls next to it (``container.json``), with the task's digest: sealing
+    reads them to leave out tasks whose environment fails, and hands the passes to the eval's check so it does
+    not build them again (``eval_pick.seed_proofs``)."""
+    for tid, p in proofs.items():
+        try:
+            digest = store.get(tid).digest()
+        except Exception:  # noqa: BLE001 - a task that cannot be read is recorded without one
+            digest = None
+        (store.folder(tid) / "container.json").write_text(json.dumps(
+            {"where": where, "digest": digest, "reference": p.reference, "noop": p.noop, "ok": p.ok,
+             "detail": p.detail, "fail_before": getattr(p, "fail_before", None)}))
+    return proofs
+
+
+_DOCKER_PROVE = threading.Lock()
+"""One repo's new tasks are proved in Docker at a time: generation runs every repo at once, and their image builds
+together overran Docker on Dec 11 (12 builds against 6 slots, every heavy one timed out)."""
+
+
+def _prove_new(ctx: ToolContext, ids: list[str], say) -> dict[str, Any] | None:
+    """Prove freshly generated tasks in their own container, as the eval will run them: the Mac check that
+    kept them runs with this machine's files, packages and services, which the container does not have (Dec 11:
+    tests reading data from a sibling repo, tests that skip without torch or Docker). None when Docker is not
+    here; the tasks stay, unproved, and the eval checks them before scoring."""
+    import shutil
+
+    from opentrain.data.tasks import Store
+    from opentrain.evals import harbor
+
+    if not ids or not shutil.which("uvx") or not harbor.docker_ready():
+        return None
+    from opentrain.evals.evaluator import control_failure
+
+    store = Store(ctx.project.state)
+    ids = [i for i in ids if i in store]
+    work = ctx.project.state / "tmp" / "harbor"
+    work.mkdir(parents=True, exist_ok=True)
+    say(f"checking {len(ids)} new task(s) in Docker: the reference must pass and doing nothing must fail there")
+    with _DOCKER_PROVE:
+        try:
+            res = harbor.prove([store.folder(i) for i in ids], env="docker", work=work, concurrent=6)
+        except harbor.HarborError as exc:
+            say(f"could not check them in Docker ({exc}); the eval checks them before scoring")
+            return {"proved": 0, "checked": 0, "error": str(exc)[:300]}
+    _record_proofs(store, res, "docker")
+    failed = Counter(control_failure(p) or "did not run" for p in res.values() if not p.ok)
+    out = {"checked": len(res), "proved": sum(p.ok for p in res.values()), "failed": dict(failed)}
+    say(f"Docker check: {out['proved']} of {out['checked']} pass"
+        + (" (" + ", ".join(f"{v} {k}" for k, v in failed.items()) + "); those are never sealed" if failed else ""))
+    return out
 
 
 def _prove_local(store: Any, ids: list[str], job: JobContext) -> dict[str, Any]:
@@ -686,7 +738,9 @@ def tasks_generate(ctx: ToolContext, repo: str, limit: int = 100, commit: str = 
         r = synth.generate(path, out, commit=commit, limit=limit, levels=lv, minutes=minutes, exclude_files=sealed,
                            state=ctx.project.state, say=job.log, cancelled=job.cancel_event.is_set,
                            store=Store(ctx.project.state), progress=counts)
+        docker = None if job.cancel_event.is_set() else _prove_new(ctx, list(r["kept"]), job.log)
         return {"repo": str(path), "kept": len(r["kept"]), "by_level": {str(k): len(v) for k, v in r["by_level"].items()},
+                "docker": docker,
                 "tried": r["tried"], "dropped": r["dropped"], "passed_over": r["passed_over"],
                 "commit": r["commit"][:10], "capped": r["capped"], "seconds": r["seconds"],
                 "sealed_files_left_alone": len(sealed)}
@@ -700,10 +754,20 @@ def tasks_generate(ctx: ToolContext, repo: str, limit: int = 100, commit: str = 
                 + (f"; commits passed over: {over}" if over else "")
                 + (". Stopped at the time cap: run it again with more minutes for more" if r.get("capped") else "")
                 + (f". Left alone {r['sealed_files_left_alone']} file(s) the sealed eval uses"
-                   if r.get("sealed_files_left_alone") else "") + ".")
+                   if r.get("sealed_files_left_alone") else "") + "." + _docker_line(r.get("docker")))
 
     job = _jobs(ctx).start_local(ctx.session_id, "generate", f"generate tasks in {path.name}", work, summarize=summary)
     return _started(job, "generating tasks", ctx)
+
+
+def _docker_line(d: dict[str, Any] | None) -> str:
+    if not d:
+        return " Not checked in Docker (Docker is not running): the eval checks sealed tasks before scoring."
+    if d.get("error"):
+        return f" The Docker check could not run ({d['error'][:120]}): the eval checks sealed tasks before scoring."
+    bad = ", ".join(f"{v} {k}" for k, v in (d.get("failed") or {}).items())
+    return (f" In Docker, {d['proved']} of {d['checked']} pass their controls"
+            + (f"; {bad}: those are never sealed." if bad else "."))
 
 
 def unreached(r: dict[str, Any]) -> None:

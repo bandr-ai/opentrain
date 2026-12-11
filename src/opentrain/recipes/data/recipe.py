@@ -27,16 +27,17 @@ from dataclasses import dataclass, field
 from typing import Any
 
 DEFAULT_FILTERS = ["dedup", "decontaminate", "drop_tool_loops", "max_turns:80", "in_repo", "edits_only", "ended_well",
-                   "min_calls:5", "dedup_episodes", "max_per_trace:8", "clip_outputs:500", "max_prose:550", "tiers",
-                   "heldout_split:0.05"]
-"""The steps from ``min_calls`` on act on the person's requests built by ``traces_sft.episode_examples`` only
+                   "self_contained", "host_only", "seen_edits", "dedup_episodes", "max_per_trace:8",
+                   "clip_outputs:500", "max_prose:550", "tiers", "heldout_split:0.05"]
+"""No ``min_calls``: a clean three-call fix is good data (Dec 12). The steps from ``self_contained`` on act on the
+person's requests built by ``traces_sft.episode_examples`` only
 (``meta.kind`` ``request``, or ``episode`` from before the name was shared, with a ``tier``): every other row (a
 teacher's or a sample's attempt, a session, a request from an import before episodes) passes them untouched."""
 SOURCES = ("attempts", "traces", "public")
 DATASET_FILTERS = ["dedup", "near_dedup:0.9", "decontaminate", "format"]
 """A dataset's default recipe: exact and near duplicates out, nothing close to a held-out row, well-formed rows."""
 CODING_ONLY = {"drop_tool_loops", "edits_only", "min_calls", "dedup_episodes", "max_per_trace", "clip_outputs",
-               "max_prose", "tiers", "heldout_split"}
+               "max_prose", "tiers", "heldout_split", "self_contained", "host_only", "seen_edits"}
 DATASET_ONLY = {"format", "min_chars", "grader", "teacher", "rejection"}
 
 
@@ -512,6 +513,123 @@ def min_calls(rows: list[Row], arg: str | None, ctx: dict[str, Any]) -> tuple[li
     return [(s, ex) for s, ex in rows if not _is_episode(ex) or _calls(ex) >= n], f"fewer than {n} tool calls"
 
 
+_QUOTED = re.compile(r"<assistant_citations>.*?(</assistant_citations>|$)|<pasted_content[^>]*>.*?(</pasted_content>|$)"
+                     r"|\[assistant-quote-\d+\]|<!--.*?-->", re.S)
+_ATTACHED = re.compile(r"\[Attached image|\[Image[:\s]|\.context/attachments/|userdata/attachments/|\.png\b|\.jpe?g\b",
+                       re.I)
+SELF_CONTAINED_WORDS = 8
+ATTACHED_WORDS = 20
+"""A request with a screenshot or attached file stays when its own words say what to do without it."""
+
+
+def _content_text(c: Any) -> str:
+    return c if isinstance(c, str) else "".join(p.get("text", "") for p in c or [] if isinstance(p, dict))
+
+
+def own_request(ex: dict[str, Any]) -> str:
+    """The person's own words in a request's prompt: quoted replies, citations and pasted blocks taken out."""
+    msgs = _own(ex)["messages"]
+    text = _content_text(msgs[0].get("content")) if msgs and msgs[0].get("role") == "user" else ""
+    return _QUOTED.sub(" ", text)
+
+
+def self_contained(rows: list[Row], arg: str | None, ctx: dict[str, Any]) -> tuple[list[Row], str]:
+    """A request the model could act on from the row alone. Out: one that leans on a screenshot or an attached
+    file the row does not hold (under ``ATTACHED_WORDS`` words of its own), and one whose own words (quotes of earlier replies and pasted blocks taken out)
+    are under ``arg`` words (default 8): "yes do it", "like wtf", "check the downloads folder" lean on a chat the
+    model never sees, and train it to act without knowing what was asked (Dec 12: 54 of 124 rows)."""
+    n = int(arg or SELF_CONTAINED_WORDS)
+    keep = []
+    for s, ex in rows:
+        if _is_episode(ex):
+            msgs = _own(ex)["messages"]
+            raw = _content_text(msgs[0].get("content")) if msgs else ""
+            words = len(own_request(ex).split())
+            if words < n or (_ATTACHED.search(raw) and words < ATTACHED_WORDS):
+                continue
+        keep.append((s, ex))
+    return keep, f"the request leans on what the row does not hold (a screenshot, an attachment, under {n} words)"
+
+
+HOST_ONLY = re.compile(
+    r"(^|[\s;&|(])(gh|cursor-agent|claude|codex|aws|gcloud|az|docker|kubectl|modal|ssh|scp|open|osascript|pbcopy|"
+    r"ps|pkill|kill|lsof|brew|curl|wget)(\s|$)"
+    r"|(^|[\s;&|(])git\s+(push|pull|fetch|clone)\b"
+    r"|(^|[\s'\"=:(])(/tmp/|/private/|/Users/|~/|\$HOME/)")
+"""Commands that reach this machine, the network or other accounts: in the eval's container they fail or mean
+nothing (Dec 12: 152 trained calls such as gh, cursor-agent, aws, docker, and 78 with host /tmp paths)."""
+
+
+def host_only(rows: list[Row], arg: str | None, ctx: dict[str, Any]) -> tuple[list[Row], str]:
+    """In a request, a reply whose bash call only works on the person's machine (``HOST_ONLY``) becomes context:
+    the row keeps what it did and saw, the model does not learn to call it. A row with nothing left goes."""
+    from opentrain.recipes.data.traces_sft import _command
+
+    keep = []
+    for s, ex in rows:
+        if _is_episode(ex):
+            for m in ex.get("messages") or []:
+                if m.get("role") != "assistant" or m.get("train", True) is False:
+                    continue
+                if any((c.get("function") or {}).get("name") == "bash"
+                       and HOST_ONLY.search(_command(c.get("function") or {}) or "") for c in m.get("tool_calls") or []):
+                    m["train"] = False
+            if not any(m.get("role") == "assistant" and m.get("train", True) is not False
+                       for m in ex.get("messages") or []):
+                continue
+        keep.append((s, ex))
+    return keep, "nothing left to learn once commands that only work on this machine are context"
+
+
+def _old_texts(args: Any) -> list[str]:
+    if isinstance(args, str):
+        try:
+            args = json.loads(args)
+        except ValueError:
+            return []
+    if not isinstance(args, dict):
+        return []
+    out = [e.get("oldText") for e in args.get("edits") or [] if isinstance(e, dict)]
+    out += [args.get("old_string")]
+    return [o for o in out if isinstance(o, str) and o.strip()]
+
+
+def _visible(old: str, seen: str) -> bool:
+    lines = [ln.strip() for ln in old.splitlines() if len(ln.strip()) >= 8]
+    if not lines:
+        return old.strip() in seen
+    return any(ln in seen for ln in lines)
+
+
+def seen_edits(rows: list[Row], arg: str | None, ctx: dict[str, Any]) -> tuple[list[Row], str]:
+    """In a request, an edit whose old text appears nowhere earlier in the row (no read, no output, no earlier
+    call shows it) becomes context: the file was read in a part of the session the row does not hold, and
+    learning it teaches the model to edit text it has not looked at (Dec 12: 45% of trained edit blocks). A row
+    left with no trained edit goes (``traces_sft.trains_edit``)."""
+    from opentrain.recipes.data.traces_sft import trains_edit
+
+    keep = []
+    for s, ex in rows:
+        if _is_episode(ex):
+            seen: list[str] = []
+            for m in ex.get("messages") or []:
+                calls = m.get("tool_calls") or []
+                if (m.get("role") == "assistant" and m.get("train", True) is not False
+                        and any((c.get("function") or {}).get("name") in ("edit", "edit_file") for c in calls)):
+                    text = "\n".join(seen)
+                    if any(not _visible(o, text) for c in calls
+                           if (c.get("function") or {}).get("name") in ("edit", "edit_file")
+                           for o in _old_texts((c.get("function") or {}).get("arguments"))):
+                        m["train"] = False
+                seen.append(_content_text(m.get("content")))
+                seen.extend(str((c.get("function") or {}).get("arguments") or "") for c in calls)  # an earlier
+                # edit's new text is text the model wrote, so a later edit of it is not blind
+            if (ex.get("meta") or {}).get("edits") and not trains_edit(ex):
+                continue
+        keep.append((s, ex))
+    return keep, "no edit left to learn once edits to text the row never shows are context"
+
+
 def _first_calls(ex: dict[str, Any], n: int = 3) -> list[str]:
     out = []
     for m in ex.get("messages") or []:
@@ -805,6 +923,7 @@ FILTERS: dict[str, Callable[..., tuple[list[Row], str]]] = {
     "grader": grader, "teacher": teacher, "rejection": rejection, "in_repo": in_repo, "ended_well": ended_well,
     "min_calls": min_calls, "dedup_episodes": dedup_episodes, "max_per_trace": max_per_trace,
     "clip_outputs": clip_outputs, "max_prose": max_prose, "tiers": tiers, "heldout_split": heldout_split,
+    "self_contained": self_contained, "host_only": host_only, "seen_edits": seen_edits,
 }
 
 

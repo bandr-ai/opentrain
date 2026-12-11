@@ -232,7 +232,8 @@ def test_requests_without_a_reply_or_tools_are_left_out():
 # ---------------------------------------------------------------- the recipe's episode steps
 
 
-def _episode(trace="t", request=0, calls=6, tier="verified", prompt="fix parser.py", first="a", ended_well=True,
+def _episode(trace="t", request=0, calls=6, tier="verified", prompt="fix parser.py so quoted fields keep their commas",
+             first="a", ended_well=True,
              edits=True, prose="ok"):
     msgs = [{"role": "system", "content": "s"}, {"role": "user", "content": [{"type": "text", "text": prompt}]}]
     for i in range(calls):
@@ -247,12 +248,13 @@ def _episode(trace="t", request=0, calls=6, tier="verified", prompt="fix parser.
                                                   "outcome": {"ended_well": ended_well}}})
 
 
-def test_default_recipe_keeps_long_good_episodes_verified_first():
+def test_default_recipe_keeps_good_episodes_short_or_long_verified_first():
+    """Dec 12: no minimum number of calls; a clean three-call fix is good data."""
     rows = [_episode(request=0, tier="unverified", first="u"), _episode(request=1, calls=3, first="s"),
             _episode(request=2, first="v"), _episode(request=3, ended_well=False, first="b"),
             _episode(request=4, edits=False, first="n")]
     kept, report = R.apply(R.DataRecipe.parse(None), rows)
-    assert [ex["meta"]["request"] for _, ex in kept] == [2, 0]
+    assert [ex["meta"]["request"] for _, ex in kept] == [1, 2, 0]
     assert all(ex["meta"]["split"] == "train" for _, ex in kept)  # fewer than 20 episodes: none held out
     only, _ = R.apply(R.DataRecipe.parse({"filters": [*R.DEFAULT_FILTERS[:-2], "tiers:verified"]}), [
         _episode(request=0, tier="unverified", first="u"), _episode(request=2, first="v")])

@@ -53,6 +53,10 @@ MAX_SET_ASIDE = 0.25  # at most this share of sealed tasks may be set aside for 
 MIN_SCORED = 5  # fewer sealed tasks than this left to score says nothing
 
 
+UNRAN = ("did not run", "noop did not run")
+"""Control failures that are about the run, not the task: never saved, so they are checked again."""
+
+
 def control_failure(proof: Any) -> str:
     """Why a sealed task's environment failed its controls, in words that name no part of the task."""
     if proof is None or proof.reference is None:
@@ -546,7 +550,10 @@ class Evaluator:
             p = proofs.get(t.task_id)
             known[t.digest()] = {"task": t.task_id, "ok": bool(p and p.ok), "why": control_failure(p),
                                  "fail_before": getattr(p, "fail_before", None) if p and p.ok else None}
-        self._save_proofs(known)
+        # a run that never happened (a timeout, a build that did not finish) says nothing about the task: it is
+        # set aside for this score but not saved, so the next score checks it again (Dec 11: saved timeouts
+        # blocked every later score of the same sealed set)
+        self._save_proofs({d: v for d, v in known.items() if v.get("ok") or v.get("why") not in UNRAN})
         ok = sum(1 for t in unchecked if known[t.digest()]["ok"])
         named = sum(1 for t in unchecked if t.fail_to_pass or known[t.digest()]["fail_before"])
         say(f"checks done: {ok} of {len(unchecked)} tasks pass them; {named} name the tests the fix must turn to "
@@ -561,9 +568,10 @@ class Evaluator:
         """Container controls already run, by task digest: a sealed task is proved once per content, not
         before every score (a changed task has a new digest and is proved again)."""
         try:
-            return json.loads(self._proofs_path().read_text())
+            known = json.loads(self._proofs_path().read_text())
         except (OSError, ValueError):
             return {}
+        return {d: v for d, v in known.items() if v.get("ok") or v.get("why") not in UNRAN}
 
     def _save_proofs(self, known: dict[str, dict[str, Any]]) -> None:
         path = self._proofs_path()
@@ -627,7 +635,7 @@ class Evaluator:
         say(f"scoring {runner.name} on {len(tasks)} sealed tasks × {k} attempt{'s' if k != 1 else ''}, "
             f"{at_once} at a time")
         event({"event": "begin", "tasks": [t.task_id for t in tasks], "n": k, "sealed": True})
-        done, lock = [0], threading.Lock()
+        done, won, lock = [0], [0], threading.Lock()
         firsts: list[str | None] = []  # how the first attempts to finish ended: an infra error's text, else None
         broken: list[str] = []
         stopped = threading.Event()
@@ -649,7 +657,9 @@ class Evaluator:
                        "reward": float(att.passed) if att.graded and att.passed is not None and not (infra_error(att.error) and not att.passed) else None,
                        "error_type": None if att.graded and not (infra_error(att.error) and not att.passed) else "InfrastructureError"})
                 done[0] += 1
-                say(f"[{done[0]}/{len(jobs)}] sealed attempt {done[0]}: {describe(att).split(': ')[0]}")
+                won[0] += bool(s.passed and s.graded)
+                say(f"[{done[0]}/{len(jobs)}] sealed attempt {done[0]}: {describe(att).split(': ')[0]} "
+                    f"({won[0]} of {done[0]} passed so far)")
                 if len(firsts) < STOP_AFTER:
                     firsts.append(att.error if infra_error(att.error) and not att.passed else None)
                     if len(firsts) == min(STOP_AFTER, len(jobs)) and all(firsts) and len(jobs) > STOP_AFTER:

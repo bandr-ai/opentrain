@@ -79,3 +79,25 @@ def test_the_base_is_served_only_after_the_checks(tmp_path, monkeypatch):
     with pytest.raises(RuntimeError):
         RunService(state, "t", None, tf)._scores("base")
     assert order == ["checks", "model"]
+
+
+def test_a_check_that_did_not_run_is_not_saved_and_runs_again(tmp_path, monkeypatch):
+    """Dec 11: image builds that timed out under load were saved as failures for good, so every later score
+    of the same sealed set refused. A run that never happened is checked again next time."""
+    state = _sealed(tmp_path)
+    calls = []
+
+    def prove(folders, **kw):
+        calls.append(sorted(f.name for f in folders))
+        first = len(calls) == 1
+        return {f.name: harbor.Proof(reference=None if first and f.name == "h0" else True,
+                                     noop=None if first and f.name == "h0" else (f.name == "h1"))
+                for f in folders}
+
+    monkeypatch.setattr(harbor, "prove", prove)
+    ev = Evaluator(state, 3, where="docker")
+    known = ev.check_tasks()
+    assert sorted(v["why"] for v in known.values()) == ["", "did not run", "doing nothing passes"]
+    known = Evaluator(state, 3, where="docker").check_tasks()
+    assert calls == [["h0", "h1", "h2"], ["h0"]]  # the timeout again, the real failure not
+    assert sorted(v["ok"] for v in known.values()) == [False, True, True]
