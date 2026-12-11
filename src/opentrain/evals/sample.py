@@ -124,6 +124,8 @@ def save_attempt(state: Path, att: Attempt, index: int) -> Path:
         from opentrain.kernel.progress import current_session
 
         att.session_id = current_session() or ""
+    if not att.created:
+        att.created = time.time()
     path = attempts_dir(state) / att.task_id / f"{index}.json"
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(asdict(att), indent=1, default=str))
@@ -139,7 +141,9 @@ def load_attempts(state: Path, task_ids: list[str] | None = None) -> list[Attemp
         if task_ids is not None and folder.name not in task_ids:
             continue
         for p in sorted(folder.glob("*.json"), key=lambda p: int(p.stem) if p.stem.isdigit() else -1):
-            out.append(Attempt(**json.loads(p.read_text())))
+            att = Attempt(**json.loads(p.read_text()))
+            att.created = att.created or p.stat().st_mtime  # saved before attempts kept their time
+            out.append(att)
     return out
 
 

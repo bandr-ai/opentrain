@@ -195,6 +195,8 @@ class Attempt:
     """The inference settings the attempt ran with (max tokens per turn, temperature, request extras)."""
     session_id: str = ""
     """The chat whose job made this attempt, so that chat's tabs show it (empty for older attempts)."""
+    created: float = 0.0
+    """When it was saved (epoch seconds; older attempts: their file's time), so a build can keep one round's."""
 
     @property
     def steps(self) -> int:

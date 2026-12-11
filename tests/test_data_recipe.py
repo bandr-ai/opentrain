@@ -65,3 +65,30 @@ def test_decontaminate_ignores_the_line_every_generated_task_shares_but_still_dr
     assert [r[1]["messages"][1]["content"][0]["text"] for r in kept] == [own]
     kept, _ = apply(DataRecipe.parse({"filters": ["decontaminate"]}), rows[:1], {"sealed_texts": sealed[:1]})
     assert len(kept) == 1   # one sealed task: its opening line alone still matches nothing
+
+
+def test_a_build_can_keep_one_teach_rounds_passes_by_model_and_time(tmp_path):
+    """A second teach round after a fix must be trainable on its own: `attempts.models` and `attempts.since`
+    keep only that round's passes; an older attempt without a saved time counts by its file's time."""
+    import json
+    import os
+
+    from opentrain.evals.sample import load_attempts, save_attempt
+    from opentrain.kernel.plugs import Attempt
+
+    old = save_attempt(tmp_path, Attempt("t1", "teacher:claude-local", True, 1.0), 0)
+    raw = json.loads(old.read_text())
+    raw.pop("created")  # written before attempts kept their time
+    old.write_text(json.dumps(raw))
+    os.utime(old, (1000.0, 1000.0))
+    save_attempt(tmp_path, Attempt("t1", "teacher:claude-local:sonnet", True, 1.0, created=5000.0), 1)
+    save_attempt(tmp_path, Attempt("t2", "teacher:claude-local:sonnet", True, 1.0, created=9000.0), 0)
+    atts = load_attempts(tmp_path)
+    assert [a.created for a in atts] == [1000.0, 5000.0, 9000.0]
+    r = DataRecipe.parse({"attempts": {"models": "teacher:claude-local:sonnet", "since": 6000}})
+    assert [(a.task_id, a.created) for a in atts if r.keeps(a)] == [("t2", 9000.0)]
+    assert all(DataRecipe.parse({}).keeps(a) for a in atts)
+    assert DataRecipe.parse({}).hash() == DataRecipe.parse({"attempts": {}}).hash()  # old recipes keep their hash
+    assert DataRecipe.parse({"attempts": {"since": "2026-12-11T21:30"}}).attempts["since"] > 0
+    with pytest.raises(ValueError, match="attempts takes"):
+        DataRecipe.parse({"attempts": {"job": "x"}})

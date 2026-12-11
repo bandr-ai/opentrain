@@ -317,7 +317,7 @@ class RunService:
             dr = DataRecipe.parse(recipe)
         except ValueError as exc:
             raise ToolError(str(exc)) from None
-        chosen = shortest_per_model(load_attempts(self.state, task_ids))
+        chosen = shortest_per_model([a for a in load_attempts(self.state, task_ids) if dr.keeps(a)])
         floor = 0.0 if traces == "all" else dr.traces.get("min_score")
         extra, dropped = ([], {}) if traces == "none" else request_training_examples(
             self.state, themes_only=traces == "themes", min_score=floor, top=dr.traces.get("top"))

@@ -1631,13 +1631,18 @@ def tools() -> list[Tool]:
           f"recipe: {{preset}} names a proven data recipe ({', '.join(PRESETS)}; the "
           "Recipes page lists them), and any other key given changes that part of it; or spell one out: "
           "{filters: [dedup, decontaminate, drop_tool_loops, max_turns:N, max_chars:N, edits_only], "
-          "mix: {attempts: w, traces: w, public: w}, traces: {min_score, top}, seed}; default filters dedup, "
+          "mix: {attempts: w, traces: w, public: w}, traces: {min_score, top}, attempts: {models: [attempt model "
+          "names, e.g. teacher:claude-local:sonnet], since: epoch seconds or ISO time}, seed}; attempts keeps only "
+          "those passes (one teach round's, without an earlier round's); default filters dedup, "
           "decontaminate, drop_tool_loops, max_turns:80. The result says what each step dropped and why, and the "
           "recipe's hash: change one thing between runs and compare.",
           S({"task_ids": ids, "traces": {"type": "string", "enum": ["auto", "all", "themes", "none"]},
              "recipe": {"type": "object", "properties": {"preset": {"type": "string", "enum": list(PRESETS)},
                                                          "filters": {"type": "array", "items": {"type": "string"}},
                                                          "mix": {"type": "object"}, "seed": {"type": "integer"},
+                                                         "attempts": {"type": "object", "properties": {
+                                                             "models": {"type": "array", "items": {"type": "string"}},
+                                                             "since": {"type": "string"}}},
                                                          "traces": {"type": "object", "properties": {
                                                              "min_score": {"type": "number"},
                                                              "top": {"type": "integer"}}}}}}),

@@ -44,6 +44,10 @@ class DataRecipe:
     (default 0.5) and ``top`` (keep only the best N). Examples the person chose in the Data tab always come in.
     ``max_share``: most of the examples and loss tokens they may be beside teacher passes (default 0.5,
     ``diagnostics.cap_sessions``)."""
+    attempts: dict[str, Any] = field(default_factory=dict)
+    """Which verified passes on training tasks come in (default: all): ``models`` (only these attempt models,
+    e.g. ``teacher:claude-local:sonnet``) and ``since`` (only attempts saved at or after this time: epoch
+    seconds or an ISO date-time), so one teach round's passes can be trained on without an earlier round's."""
 
     @classmethod
     def parse(cls, d: dict[str, Any] | None, kind: str = "coding") -> DataRecipe:
@@ -74,6 +78,15 @@ class DataRecipe:
             if not 0 < share <= 1:
                 raise ValueError("traces.max_share is above 0 and at most 1 (1: no cap)")
             traces["max_share"] = share
+        at = d.get("attempts") or {}
+        if not isinstance(at, dict) or set(at) - {"models", "since"}:
+            raise ValueError("attempts takes {models: [attempt model names], since: epoch seconds or ISO time}")
+        attempts: dict[str, Any] = {}
+        if at.get("models"):
+            ms = at["models"] if isinstance(at["models"], list) else [at["models"]]
+            attempts["models"] = sorted(str(m) for m in ms)
+        if at.get("since") not in (None, ""):
+            attempts["since"] = _epoch(at["since"])
         filters = d.get("filters", list(DATASET_FILTERS if kind == "dataset" else DEFAULT_FILTERS))
         if not isinstance(filters, list):
             raise ValueError("filters is a list, e.g. [\"dedup\", \"decontaminate\"]")
@@ -92,17 +105,40 @@ class DataRecipe:
             if bad or any(float(v) < 0 for v in mix.values()) or not any(float(v) > 0 for v in mix.values()):
                 raise ValueError(f"mix weights are non-negative, for {what}, and not all zero")
             mix = {k: float(v) for k, v in mix.items()}
-        return cls(filters=[str(f) for f in filters], mix=mix, seed=int(d.get("seed", 0)), traces=traces)
+        return cls(filters=[str(f) for f in filters], mix=mix, seed=int(d.get("seed", 0)), traces=traces,
+                   attempts=attempts)
+
+    def keeps(self, att: Any) -> bool:
+        """Whether a verified pass on a training task comes in under ``attempts``."""
+        a = self.attempts
+        return ((not a.get("models") or att.model in a["models"])
+                and (a.get("since") is None or (getattr(att, "created", 0) or 0) >= a["since"]))
 
     def to_dict(self) -> dict[str, Any]:
         """The recipe as declared and hashed."""
         body: dict[str, Any] = {"filters": self.filters, "mix": self.mix, "seed": self.seed}
         if self.traces:  # only when set, so recipes written before this field keep their hash
             body["traces"] = self.traces
+        if self.attempts:
+            body["attempts"] = self.attempts
         return body
 
     def hash(self) -> str:
         return hashlib.sha256(json.dumps(self.to_dict(), sort_keys=True).encode()).hexdigest()[:12]
+
+
+def _epoch(v: Any) -> float:
+    """Epoch seconds from a number or an ISO date-time (local time when it names no zone)."""
+    from datetime import datetime
+
+    try:
+        return float(v)
+    except (TypeError, ValueError):
+        pass
+    try:
+        return datetime.fromisoformat(str(v).replace("Z", "+00:00")).timestamp()
+    except ValueError:
+        raise ValueError(f"attempts.since is epoch seconds or an ISO date-time like 2026-12-11T21:30, not {v!r}") from None
 
 
 PRESETS: dict[str, dict[str, Any]] = {
