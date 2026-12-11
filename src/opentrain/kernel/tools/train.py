@@ -748,6 +748,119 @@ def sample_run(ctx: ToolContext, task_ids: list[str] | None = None, n: int = 4, 
     return _started(job, "sampling", ctx)
 
 
+def tasks_teach(ctx: ToolContext, teacher: str = "claude", k: int = 2, task_ids: list[str] | None = None,
+                limit: int = 50, eval_n: int = 30, where: str = "auto", estimate: bool = False) -> Any:
+    """A teacher model attempts training tasks in pi, as the eval runs it (opentrain.data.teacher): its passes
+    become training traces, and eval candidates are checked for solvability without keeping any trace."""
+    from opentrain.data import teacher as teach_mod
+    from opentrain.data.tasks import Store
+
+    state = ctx.project.state
+    try:
+        who = teach_mod.parse(teacher)
+        if not 1 <= int(k) <= 8:
+            raise teach_mod.TeacherError("k (attempts per task) must be between 1 and 8")
+        if task_ids:
+            teach_mod.check_training(state, list(task_ids))
+    except teach_mod.TeacherError as exc:
+        raise ToolError(str(exc)) from None
+    k, limit = int(k), max(0, min(int(limit), 500))
+    if task_ids:
+        cand, train_ids = [], list(dict.fromkeys(task_ids))
+    else:  # newest first; tasks this teacher already decided are not paid for twice
+        sealing = teach_mod.candidates(state, max(0, int(eval_n)))
+        cand = [i for i in sealing if not teach_mod.checked(state, i, who)]
+        pool = sorted((t for t in Store(state) if t.task_id not in set(sealing)
+                       and not teach_mod.checked(state, t.task_id, who)),
+                      key=lambda t: t.created_at or "", reverse=True)
+        train_ids = [t.task_id for t in pool][:limit]
+    attempts = (len(train_ids) + len(cand)) * k
+    where = _where(where, "teacher")
+    if where == "local":
+        raise ToolError("the teacher runs pi in each task's own container, as the eval does, and Docker is not "
+                        "available here: start Docker, or pass where=modal (or another Harbor environment you have)")
+    concurrent = 8
+    est = teach_mod.estimate(who, attempts, concurrent)
+    plan_out = {"teacher": who.model, "k": k, "training_tasks": len(train_ids), "eval_candidates": len(cand),
+                "attempts": attempts, "estimate_usd": est["usd"], "estimate": est["basis"], "where": where}
+    if estimate:
+        return {**plan_out, "next": "put a `teach` step with this estimate in the plan, then tasks teach"}
+    if not attempts:
+        raise ToolError("nothing to teach: every training task and eval candidate was already decided by this "
+                        "teacher (tasks list, tasks pick dry_run=true)")
+    if who.kind == "anthropic" and not teach_mod.anthropic_key():
+        raise ToolError(teach_mod.NO_KEY)
+    srv = _server(ctx)
+    step = _plan_step(ctx, "teach")
+    from opentrain.kernel.budget import BudgetExceeded
+
+    try:
+        rid = srv.ledger.reserve(est["usd"], f"teacher {who.model}: {attempts} attempts", srv.run.run_id)
+    except BudgetExceeded as exc:
+        raise ToolError(f"no budget for the teacher (about ${est['usd']:.2f}): {exc}. Fewer tasks (limit), fewer "
+                        "attempts (k) or a cheaper teacher would fit.") from None
+
+    def work(job: JobContext) -> Any:
+        from opentrain.kernel.progress import reporting
+
+        job.progress(0.0, f"0/{attempts} teacher attempts")
+        started, endpoint, stop, gpu_rate = time.time(), None, (lambda: None), 0.0
+        r: dict[str, Any] = {}
+        try:
+            with reporting(job.log):
+                if who.kind == "modal":
+                    from opentrain.recipes.backends import modal_backend
+
+                    gpus = modal_backend.serve_gpu(who.model)
+                    gpu_rate = modal_backend.rate(gpus)
+                    stop = job.meter(gpu_rate)
+                    endpoint = modal_backend.endpoint(who.model, gpu=gpus)
+                    modal_backend.wait_ready(endpoint)
+                r = teach_mod.teach(state, train_ids, who, k, eval_candidates=cand, where=where,
+                                    concurrent=concurrent, endpoint=endpoint, say=job.log)
+        except teach_mod.TeacherError as exc:
+            raise RuntimeError(str(exc)) from None
+        finally:
+            stop()
+            # Claude: what pi reported (a run that broke off settles at its estimate, the most it could have
+            # spent); Modal: the GPU's time at list price, cold start included
+            spent = (round(gpu_rate * (time.time() - started), 4) if gpu_rate
+                     else r["cost_usd"] if r else est["usd"])
+            srv.ledger.settle(rid, spent)
+            if spent:
+                srv.run.add("spend", usd=spent, what=f"teacher {who.model}")
+        if gpu_rate:
+            r["cost_usd"], r["cost_source"] = spent, "GPU time on Modal at list price"
+        job.cost(spent, "estimate" if gpu_rate else "reported")
+        srv.run.add("data", source="teacher", teacher=who.model, k=k, per_task=r["per_task"])
+        return {**r, "estimate_usd": est["usd"]}
+
+    def summary(r: Any) -> str:
+        parts = []
+        if r.get("training"):
+            t = r["training"]
+            parts.append(f"training tasks: solved {t['solved']} of {t['tasks']}, {len(t['unsolvable'])} unsolvable, "
+                         f"{len(t['unknown'])} undecided (attempts lost to setup); {t['traces_saved']} passing "
+                         "traces saved for `run build`")
+        if r.get("candidates"):
+            c = r["candidates"]
+            parts.append(f"eval candidates: solved {c['solved']} of {c['tasks']}, {len(c['unsolvable'])} unsolvable "
+                         f"(marked for the eval pick to leave out), {len(c['unknown'])} undecided; no trace of them was kept")
+        ends = ", ".join(f"{v} {k_}" for k_, v in r.get("ended", {}).items())
+        return (f"Teacher {r['teacher']} ×{r['k']}: " + "; ".join(parts) + f". Attempts: {ends or 'none'}. "
+                f"Cost ${r['cost_usd']:.2f} ({r['cost_source']}; estimated ${r['estimate_usd']:.2f}).")
+
+    try:
+        job = _jobs(ctx).start_local(ctx.session_id, "teach", f"teacher {who.model} ×{k} on {len(train_ids)} "
+                                     f"training tasks and {len(cand)} eval candidates", work, run_id=srv.run.run_id,
+                                     summarize=summary)
+    except BaseException:
+        srv.ledger.release(rid)
+        raise
+    _plan_link(ctx, step, job)
+    return _started(job, f"teacher {who.model}, {attempts} attempts (about ${est['usd']:.2f})", ctx)
+
+
 def attempt_show(ctx: ToolContext, task_id: str, index: int | None = None) -> Any:
     """One saved attempt on a training task: how it ended, what it changed, and its last steps. Held-out
     tasks have no saved attempts (their transcripts never exist), so they cannot be read here."""
@@ -1307,6 +1420,25 @@ def tools() -> list[Tool]:
           "training; from the rest, up to n tasks (default 30) at the tier mix (15% easy, 70% medium, 15% hard), "
           "newest first. Says which tier is short. dry_run=true only reports. Free; no model.",
           S({"n": {"type": "integer"}, "dry_run": {"type": "boolean"}}), tasks_pick),
+        T("tasks_teach", "Job: a teacher model attempts training tasks k times each in pi, in each task's own "
+          "container, as the eval runs it, graded by the task's tests. Passing attempts are saved as training traces "
+          "(`run build` takes them); each task gets solved k'/k, and one the teacher never solves is marked "
+          "unsolvable. Before `tasks pick`, it also checks the eval candidates (the tasks the pick would seal for "
+          "eval_n, with a margin) for solvability only: their attempts are graded and deleted, never kept; an "
+          "unsolvable one is marked (meta `unsolvable`) for the eval pick to leave out. Sealed tasks are refused. teacher: claude (default, through pi "
+          "on the person's own Anthropic key), anthropic/<model id>, or modal:<Hugging Face id> (an open model "
+          "served on their Modal account). estimate=true: the counts and the price only, free. Paid: needs a "
+          "`teach` step in the approved plan and is held against the budget.",
+          S({"teacher": {"type": "string", "description": "claude (default), anthropic/<model id>, or "
+                                                         "modal:<Hugging Face id>"},
+             "k": {"type": "integer", "description": "attempts per task (default 2)"},
+             "task_ids": {**ids, "description": "only these training tasks (no eval candidates are checked then)"},
+             "limit": {"type": "integer", "description": "most training tasks to teach, newest first (default 50)"},
+             "eval_n": {"type": "integer", "description": "the eval size `tasks pick` will seal (default 30): its "
+                                                         "candidates are checked, never taught; 0 checks none"},
+             "where": {"type": "string", "description": "auto (default: Docker), docker, modal, daytona, e2b, ..."},
+             "estimate": {"type": "boolean", "description": "only say what it would run and cost"}}),
+          tasks_teach, permission=lambda a: [] if a.get("estimate") else [("spend", f"teacher ×{a.get('k', 2)}")]),
         T("tasks_prove", "Job: prove training tasks again (the reference passes, doing nothing fails). `where`: auto "
           "(default: Docker when installed, else a fresh local box), local, docker, modal, daytona, e2b, runloop or ssh. "
           "Optional: mining already certified every task on this machine. Free locally and on docker; a cloud "
@@ -1314,7 +1446,7 @@ def tools() -> list[Tool]:
           S({"task_ids": {"type": "array", "items": {"type": "string"}}, "where": {"type": "string"},
              "limit": {"type": "integer"}}), tasks_prove),
         T("plan_set", "Set this chat's plan: one step per paid or long job of the recipe you chose, in order, each "
-          "{id?, kind: sample_base|sample_version|eval|train|rewrite|command|serve|sample_frontier, label (a few words), note?, "
+          "{id?, kind: sample_base|sample_version|eval|train|teach|rewrite|command|serve|sample_frontier, label (a few words), note?, "
           "estimate_usd, minutes, then?, needs?}. `needs`: what the step needs that OpenTrain cannot infer, by name "
           "(docker, modal, runpod, an ssh box, anything); a train step's trainer and where tasks run are added for "
           "you. Every need is checked when the plan is set (`readiness` in the result): ready, later (you set it "

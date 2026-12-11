@@ -384,6 +384,39 @@ def compose_instruction(prompts: list[str], first: str, before_work: int | None 
     return head + body, f"{len(asks)} prompts before the work began"
 
 
+_REACTION = re.compile(
+    r"^\W*(?:no|nope|nah|yes|yeah|yep|yup|ok|okay|k|so|but|and|also|then|now|still|again|hmm+|wait|actually|"
+    r"great|nice|cool|thanks|thank you|perfect|good|why|what about|how about|same|that|this|it|those|these|they|"
+    r"do it|go|go ahead|continue|keep going|try again|lgtm)\b", re.IGNORECASE)
+_BACKREF = re.compile(
+    r"\b(?:like|as) (?:u|you) (?:said|suggested|mentioned)\b|\b(?:you|u) (?:said|mentioned|suggested)\b"
+    r"|\bas (?:above|before|discussed)\b|\bthe (?:above|previous|last) (?:one|answer|message|step|change|fix)\b"
+    r"|\bthat (?:one|approach|way|idea)\b", re.IGNORECASE)
+STANDALONE_WORDS = 8
+"""A request after the first of its session needs at least this many words to stand on its own."""
+
+
+def leans_on_chat(text: str, first: bool) -> str | None:
+    """Why a request typed in a coding session cannot be read without the chat before it, or None.
+
+    The first request of a session starts the conversation, so it stands alone. A later one stands alone only
+    when it is long enough to say what it wants and does not open by reacting ("no so why was it slow?", "yes
+    make the pr", "ok now the tests") or point back at the chat ("like you said", "that approach")."""
+    words = text.split()
+    if not words:
+        return "empty"
+    if first:
+        return None
+    if len(words) < STANDALONE_WORDS:
+        return f"a {len(words)}-word follow-up"
+    if _REACTION.match(text):
+        return f"it reacts to the chat before it ({' '.join(words[:4])} ...)"
+    m = _BACKREF.search(text)
+    if m:
+        return f"it points back at the chat ({m.group(0)!r})"
+    return None
+
+
 def _instruction(s) -> tuple[str, str]:
     return compose_instruction(s.prompts, s.instruction, (s.extra or {}).get("prompts_before_work"))
 
@@ -628,6 +661,7 @@ def mine(verdict: YieldVerdict, out_dir: Path, test_command: str | None = None, 
         family=_family([f for f in changed if f not in test_files]),
         source_session=s.session_id,
         created_at=s.started_at.isoformat(),
+        instruction_source="commit" if s.agent == "git" else "session",
     )
     from opentrain.data.instruction_check import check
     from opentrain.data.tier import features, tier

@@ -541,8 +541,11 @@ def run(folders: list[Path], *, agent: str = "pi", env: str = "docker", work: Pa
         model: str | None = None, base_url: str | None = None, api_key_env: str | None = None,
         attempts: int = 1, concurrent: int = 4, timeout: float | None = None,
         agent_kwargs: dict[str, str] | None = None, say=None, sealed: bool = False, per_trial: float | None = None,
-        instructions: str | None = None) -> Run:
+        instructions: str | None = None, secrets_env: dict[str, str] | None = None) -> Run:
     """Run ``agent`` on every task in ``folders`` in ``env``; ``attempts`` tries per task.
+
+    ``secrets_env``: variables Harbor gets on top of this process's environment (a key from OpenTrain's key
+    store, e.g. ``ANTHROPIC_API_KEY`` for pi on Claude); never logged, and set only for this run.
 
     ``work`` holds the materialized tasks and Harbor's job folder; trajectories stay there for training.
     ``timeout`` defaults to the time the job can take (``job_timeout``). When it runs out, the trials that
@@ -603,7 +606,7 @@ def run(folders: list[Path], *, agent: str = "pi", env: str = "docker", work: Pa
     try:
         agent_cap = max((phase_seconds(tasks_root / n, "agent") for n in names), default=900.0)
         code, log = _execute(_harbor(*args), work, limit, sealed=sealed, say=say, trials_dir=work / job / "trials",
-                             extra_secret=os.environ.get(api_key_env or "", ""),
+                             extra_secret=os.environ.get(api_key_env or "", ""), secrets_env=secrets_env,
                              per_trial=per_trial + OVERDUE_GRACE if env == "docker" else None,
                              agent_seconds=agent_cap if env == "docker" and agent == "pi" else None)
     except BaseException:
@@ -674,7 +677,7 @@ def prove(folders: list[Path], *, env: str = "docker", work: Path, concurrent: i
 
 def _execute(command: list[str], work: Path, limit: float, *, sealed: bool = False, say=None, extra_secret: str = "",
              trials_dir: Path | None = None, per_trial: float | None = None,
-             agent_seconds: float | None = None) -> tuple[int, str]:
+             agent_seconds: float | None = None, secrets_env: dict[str, str] | None = None) -> tuple[int, str]:
     """Drain both pipes continuously; use lifecycle hooks, never log keywords, for stages."""
     from opentrain.kernel.progress import check, event
     from opentrain.kernel.progress import say as report
@@ -682,7 +685,7 @@ def _execute(command: list[str], work: Path, limit: float, *, sealed: bool = Fal
     report = say or report
     command = _stream_command(command)
     event_secret = secrets.token_hex(32)
-    proc = subprocess.Popen(command, env={**os.environ, "OPENTRAIN_EVENT_SECRET": event_secret}, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+    proc = subprocess.Popen(command, env={**os.environ, **(secrets_env or {}), "OPENTRAIN_EVENT_SECRET": event_secret}, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
                             errors="replace", cwd=str(work), start_new_session=True)
     lines: queue.Queue = queue.Queue(maxsize=512)
     readers = []
@@ -707,6 +710,7 @@ def _execute(command: list[str], work: Path, limit: float, *, sealed: bool = Fal
     sensitive_values = [v for k, v in os.environ.items() if any(x in k.upper() for x in ("KEY", "TOKEN", "SECRET", "PASSWORD")) and len(v) > 5]
     if extra_secret:
         sensitive_values.append(extra_secret)
+    sensitive_values += [v for v in (secrets_env or {}).values() if v]
     try:
         while closed < 2 or proc.poll() is None:
             check()

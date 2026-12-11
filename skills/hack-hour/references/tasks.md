@@ -9,16 +9,18 @@ task. The box is the repo at the commit's parent (the PR's base); the answer is 
 check is its tests, which must fail before it and pass after it. The tests are put back in place at grading, so
 a model that edits them gains nothing.
 
-The instruction is people's words only, never a model's, built in this order (`data/history.py`):
+The instruction is people's words only, never a model's. When the session that made the commit is linked, it is
+the person's own request from that session, verbatim and scrubbed (`instruction_source = "session"` in
+task.toml): the commit message was written for reviewers, the request is what they asked an agent to do. A
+request that only makes sense with the chat before it ("no so why was it slow?", "yes make the pr") is not used.
+Otherwise (`instruction_source = "commit"`) it is built in this order (`data/history.py`):
 1. the whole commit message, subject and body (a merged PR: its title and description), without hashes, links,
    lines narrating the testing ("Adds a regression test...", "Verified on ...") and any line quoting the answer;
 2. what GitHub holds for it, read with their own `gh` login (`data/github.py`): for "Address PR 127 review
    findings", the review comments on that PR made before the commit on the files it changes; for "#N" (an issue), the
    issue's text; otherwise the description of the PR it shipped in, if that PR is small (a big PR's description
    is about other work);
-3. their own requests from the session that made the commit (any agent), added under the commit's description,
-   never replacing it; left out when they fail the check below ("like u said");
-4. what the hidden tests need that no description says (`recipes/data/interfaces.py`): new names the tests
+3. what the hidden tests need (added to a session request too) that no description says (`recipes/data/interfaces.py`): new names the tests
    call, patch (`monkeypatch.setattr("pkg.store._id_of", ...)`) or pass as a new keyword, with signatures; and
    exact text the tests compare against that only the answer introduces ("The tests check for this exact
    text"). Test inputs and text already in the code are never listed.
@@ -51,6 +53,14 @@ instruction (without the GitHub and session parts it could not get):
 
 A detailed message (25 words or more besides the pointer) is kept: "per review on #N: ..." followed by the
 request, or "same rule as faa_grpo/muse/build.py" inside a full description, are context.
+
+## Solvable by a teacher
+
+`tasks teach` runs a teacher (Claude through pi on the person's own key, or an open model on their Modal
+account) k times (default 2) on each task, in pi as the eval runs it, graded by the task's tests. On training
+tasks its passes are kept as training traces. On eval candidates (before `tasks pick`) it only grades: their
+attempts are deleted, never kept. A task with no passing graded attempt is `unsolvable`, and `tasks pick` leaves
+it out of the eval (it tests the task, not the model). The teacher never touches a sealed task.
 
 ## The eval never holds two tasks with one answer
 

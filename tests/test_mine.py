@@ -538,10 +538,9 @@ def test_interface_hints_include_new_imported_signatures_without_bodies(repo):
     assert 'replace' not in hints and 'secret' not in hints
 
 
-def test_commit_instruction_links_real_request_and_seals_its_session(tmp_path, repo):
-    from opentrain.data.history import link_session_instruction
+def _linked_task(tmp_path, repo, prompt: str, request: int = 0):
+    """A task from a commit, sealed, and an imported session whose request wrote that commit's code."""
     from opentrain.data.tasks import Task, task_toml
-    from opentrain.kernel.tools import coding
 
     base = git(repo, 'rev-parse', 'HEAD').strip()
     body = 'def greet_user(name):\n    cleaned = name.strip()\n    greeting = "Hello " + cleaned\n    return greeting\n'
@@ -549,30 +548,62 @@ def test_commit_instruction_links_real_request_and_seals_its_session(tmp_path, r
     reference = git(repo, 'rev-parse', 'HEAD').strip()
     state = _state(tmp_path)
     task = Task('linked', 'commit message fallback', str(repo), base, reference, 'pytest',
-                test_files=('tests/test_greetings.py',), source_session='commit-' + reference[:12])
+                test_files=('tests/test_greetings.py',), source_session='commit-' + reference[:12],
+                instruction_source='commit')
     folder = state / 'source'
     folder.mkdir()
     (folder / 'task.toml').write_text(task_toml(task))
     (folder / 'instruction.md').write_text(task.instruction)
-    (folder / 'meta.json').write_text('{}')
+    (folder / 'meta.json').write_text('{"instruction_source": "commit message"}')
     HeldoutStore(state).add(folder, Controls(True, False))
     traces = state / 'traces'
     traces.mkdir()
     row = {'messages': [{'role': 'system', 'content': 's'},
-                        {'role': 'user', 'content': 'Please add a greeting that trims the name.'},
+                        {'role': 'user', 'content': prompt},
                         {'role': 'assistant', 'content': '', 'tool_calls': [{'function': {'name': 'write',
                             'arguments': json.dumps({'path': 'greetings.py', 'content': body})}}]}],
            'meta': {'kind': 'session', 'trace': 'real-session', 'repo': str(repo),
-                    'requests': [{'start': 1, 'end': 3, 'key': 'real-session:0', 'request': 0}]}}
+                    'requests': [{'start': 1, 'end': 3, 'key': f'real-session:{request}', 'request': request}]}}
     (traces / 'sessions.jsonl').write_text(json.dumps(row) + '\n')
+    return state
+
+
+def test_commit_instruction_becomes_the_linked_request_and_seals_its_session(tmp_path, repo):
+    from opentrain.data.history import link_session_instruction
+    from opentrain.kernel.tools import coding
+
+    state = _linked_task(tmp_path, repo, 'Please add a greeting that trims the name. token sk-ant-api03-'
+                         + 'x' * 40)
     result = link_session_instruction(state, 'linked')
-    assert result['linked_sessions'] == ['real-session']
-    text = HeldoutStore(state).get('linked').instruction
-    # added under the commit's own description, never in place of it
-    assert text.startswith('commit message fallback\n\nWhat the developer asked for while making this change:')
-    assert 'Please add a greeting that trims the name.' in text and '`greetings.greet_user(name)`' in text
+    assert result['linked_sessions'] == ['real-session'] and result['session_words'] == 'used as the instruction'
+    task = HeldoutStore(state).get('linked')
+    # the person's own request, verbatim and scrubbed, in place of the commit message (no model in between)
+    assert task.instruction.startswith('Please add a greeting that trims the name.')
+    assert 'commit message fallback' not in task.instruction and 'sk-ant-api03' not in task.instruction
+    assert '`greetings.greet_user(name)`' in task.instruction  # what the hidden tests call is still said
+    assert task.instruction_source == 'session' and task.meta['instruction_source'] == 'session request'
     ctx = type('Ctx', (), {'project': type('Project', (), {'state': state})()})()
     assert 'real-session' in coding._sealed_sessions(ctx)
+
+
+def test_a_linked_follow_up_that_leans_on_the_chat_keeps_the_commit_message(tmp_path, repo):
+    from opentrain.data.history import link_session_instruction
+
+    state = _linked_task(tmp_path, repo, 'no so why was it so slow? can you go deep into it?', request=4)
+    result = link_session_instruction(state, 'linked')
+    assert result['linked_sessions'] == ['real-session']  # still linked: the eval pick keeps it apart
+    assert result['session_words'].startswith('not used, kept the commit message: every linked request leans')
+    task = HeldoutStore(state).get('linked')
+    assert task.instruction == 'commit message fallback' and task.instruction_source == 'commit'
+
+
+def test_a_task_mined_from_a_session_says_its_instruction_is_the_session(tmp_path, writer, repo):
+    _bugfix(repo)
+    v = yield_.judge(_session(writer, tmp_path, repo))
+    state = _state(tmp_path)
+    row = mine.mine_all([v], state)["rows"][0]
+    assert row["outcome"] == "accepted", row
+    assert Store(state).get(row["task_id"]).instruction_source == "session"
 
 
 def test_stored_instruction_names_the_new_interfaces_the_tests_call(tmp_path, writer, repo):

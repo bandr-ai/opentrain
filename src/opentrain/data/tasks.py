@@ -188,9 +188,12 @@ class Task:
     """From the task's controls (pytest): the tests an answer must make pass. Empty: graded by exit code."""
     pass_to_pass: tuple[str, ...] = ()
     """From the task's controls (pytest): the tests an answer must not break."""
+    instruction_source: str = ""
+    """Whose words the instruction is: "session" (the person's own request in the session that made the change)
+    or "commit" (the commit message or pull request); empty for generated tasks and tasks mined before it was kept."""
 
     def digest(self) -> str:
-        skip = ("meta", "timeout", "fail_to_pass", "pass_to_pass")  # the grading tests come from the controls
+        skip = ("meta", "timeout", "fail_to_pass", "pass_to_pass", "instruction_source")  # grading tests come from the controls
         body = json.dumps({k: v for k, v in asdict(self).items() if k not in skip}, sort_keys=True)
         return hashlib.sha256(body.encode()).hexdigest()[:16]
 
@@ -229,6 +232,8 @@ def task_toml(t: Task, timeout: float | None = None) -> str:
     ]
     if t.start_patch:
         lines.append(f"start_patch = {_toml_str('environment/start.patch')}")
+    if t.instruction_source:
+        lines.append(f"instruction_source = {_toml_str(t.instruction_source)}")
     return "\n".join(lines) + "\n"
 
 
@@ -257,6 +262,7 @@ def read_task(folder: Path) -> Task:
         start_patch=(folder / data["start_patch"]).read_text() if data.get("start_patch") else "",
         fail_to_pass=tuple(ctl.get("fail_to_pass") or ()),
         pass_to_pass=tuple(ctl.get("pass_to_pass") or ()),
+        instruction_source=data.get("instruction_source") or "",
     )
 
 
