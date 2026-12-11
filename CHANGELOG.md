@@ -70,8 +70,17 @@ says so here.
   trained, with the reason. No API charge: 3 attempts at a time, and when the plan's usage or rate limit stops an
   attempt no new one starts and the job says "plan limit reached: X of N tasks done" (the rest stay undecided for
   the next run).
+- `tasks teach` can run the person's own signed-in Claude Code on this machine, with no token and no question:
+  `teacher=claude-local` (`claude-local:<model id>`, default sonnet). Each attempt runs `claude -p` (Read, Edit,
+  Write, Bash, Glob and Grep only; no subagents, web or MCP) in a fresh copy of the task's starting state under
+  `ot-teacher` in the temp folder, built as the local box builds it, and is graded there by the task's own tests
+  (test files restored from the task, fail-to-pass and pass-to-pass when recorded). Passes become pi rows the
+  same way as `claude-code`'s; 3 at a time, the same plan-limit stop, no API charge, no Docker needed. Claude
+  Code keeps no session of these runs (and any it left for the temp folder is deleted), and `traces import`
+  skips sessions whose folder is under `ot-teacher`, so teacher runs never count as the person's own work.
 - The default teacher is `auto`: Claude through pi when an Anthropic key is set, else Claude Code when a
-  subscription token is stored, else it says how to set either (the estimate then prices both).
+  subscription token is stored, else the person's own Claude Code when `claude` is on PATH, else it says what
+  to set (the estimate then prices both).
 - The teacher's price scales with the tasks' agent cap (a 5 min level 1/2 task is about a third of a 15 min
   mined one), and after a paid run the measured cost per attempt is kept and used by later estimates; the
   estimate says which basis it used.

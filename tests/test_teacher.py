@@ -23,12 +23,13 @@ ATIF = {"schema_version": "ATIF-v1.7", "steps": [
 
 
 def _add(state: Path, tid: str, *, day: int = 1, sealed: bool = False, meta: dict | None = None,
-         start_patch: str = "") -> None:
+         start_patch: str = "", repo: str = "/nowhere/repo", base: str = "a", ref: str = "b",
+         test_command: str = "pytest", test_files: tuple[str, ...] = (), instruction: str = "") -> None:
     folder = state / "build" / tid
     (folder / "environment").mkdir(parents=True)
-    t = Task(task_id=tid, instruction=f"do {tid}", repo="/nowhere/repo", base_commit="a", reference_commit="b",
-             test_command="pytest", created_at=f"2026-11-{day:02d}T00:00:00+00:00", instruction_source="commit",
-             start_patch=start_patch)
+    t = Task(task_id=tid, instruction=instruction or f"do {tid}", repo=repo, base_commit=base, reference_commit=ref,
+             test_command=test_command, test_files=test_files, created_at=f"2026-11-{day:02d}T00:00:00+00:00",
+             instruction_source="commit", start_patch=start_patch)
     if start_patch:
         (folder / "environment" / "start.patch").write_text(start_patch)
     (folder / "task.toml").write_text(task_toml(t))
@@ -293,6 +294,7 @@ def token(monkeypatch):
 
 
 def test_auto_picks_the_api_key_then_the_subscription_then_says_how_to_set_either(monkeypatch):
+    monkeypatch.setattr(teach_mod, "claude_cli", lambda: None)
     monkeypatch.setattr(teach_mod, "anthropic_key", lambda: "sk-ant-key")
     monkeypatch.setattr(teach_mod, "subscription_token", lambda: "tok")
     assert teach_mod.parse(None) == teach_mod.Teacher("anthropic", teach_mod.DEFAULT_CLAUDE)
@@ -386,6 +388,7 @@ def test_with_no_key_and_no_token_the_estimate_prices_both_and_says_how_to_set_t
 
     monkeypatch.setattr(teach_mod, "anthropic_key", lambda: None)
     monkeypatch.setattr(teach_mod, "subscription_token", lambda: None)
+    monkeypatch.setattr(teach_mod, "claude_cli", lambda: None)
     _add(state, "t1")
     monkeypatch.setattr(train, "_where", lambda where, teacher: "docker")
     ctx = SimpleNamespace(project=SimpleNamespace(state=state), session_id="s")
@@ -421,3 +424,180 @@ def test_a_claude_code_teacher_is_never_priced_or_run_as_the_api():
         assert t.kind == "claude-code", spec
         assert not t.model.startswith("anthropic/")
     assert teach_mod.parse("claude-sonnet-5-5").kind == "anthropic"
+
+
+# ---------------------------------------------------------------- teacher: the person's own Claude Code, here
+
+FAKE_CLAUDE = r'''#!/usr/bin/env python3
+"""A stand-in for `claude -p ... --output-format stream-json`: logs how it was run, keeps a session file as Claude
+Code would, then fixes calc.py ("fix"), does nothing ("nofix") or stops at the plan's limit (prompt says LIMIT)."""
+import json, os, re, sys
+args = sys.argv[1:]
+prompt = args[args.index("-p") + 1]
+sid = args[args.index("--session-id") + 1]
+cwd = os.getcwd()
+with open(os.environ["FAKE_CLAUDE_LOG"], "a") as f:
+    f.write(json.dumps({"cwd": cwd, "args": args, "api_key": "ANTHROPIC_API_KEY" in os.environ,
+                        "stdin": sys.stdin.read()}) + "\n")
+proj = os.path.join(os.environ["CLAUDE_CONFIG_DIR"], "projects", re.sub(r"[^A-Za-z0-9]", "-", cwd))
+os.makedirs(proj, exist_ok=True)
+open(os.path.join(proj, sid + ".jsonl"), "w").write("{}\n")
+def say(e):
+    print(json.dumps(e), flush=True)
+say({"type": "system", "subtype": "init", "session_id": sid, "cwd": cwd})
+if "LIMIT" in prompt:
+    say({"type": "result", "subtype": "success", "is_error": True, "result": "Claude AI usage limit reached|1765450800",
+         "session_id": sid})
+    sys.exit(1)
+path = os.path.join(cwd, "calc.py")
+def use(i, name, inp):
+    return {"type": "assistant", "session_id": sid, "message": {"id": "m" + i, "role": "assistant",
+            "model": "claude-sonnet-5-5", "content": [{"type": "tool_use", "id": "t" + i, "name": name, "input": inp}]}}
+def res(i, text):
+    return {"type": "user", "session_id": sid, "message": {"role": "user", "content": [
+        {"type": "tool_result", "tool_use_id": "t" + i, "content": text}]}}
+say(use("1", "Read", {"file_path": path}))
+say(res("1", open(path).read()))
+if os.environ.get("FAKE_CLAUDE_MODE") != "nofix":
+    fixed = open(path).read().replace("a - b", "a + b")
+    open(path, "w").write(fixed)
+    say(use("2", "Edit", {"file_path": path, "old_string": "a - b", "new_string": "a + b"}))
+    say(res("2", "The file " + path + " has been updated."))
+say({"type": "assistant", "session_id": sid, "message": {"id": "m3", "role": "assistant", "model": "claude-sonnet-5-5",
+     "content": [{"type": "text", "text": "Fixed add."}]}})
+say({"type": "result", "subtype": "success", "is_error": False, "result": "Fixed add.", "session_id": sid,
+     "total_cost_usd": 0.12, "usage": {"input_tokens": 10, "cache_read_input_tokens": 900, "output_tokens": 40}})
+'''
+
+
+def _git(repo: Path, *args: str) -> str:
+    import subprocess
+
+    return subprocess.run(["git", "-C", str(repo), "-c", "user.name=t", "-c", "user.email=t@t", "-c",
+                           "commit.gpgsign=false", *args], capture_output=True, text=True, check=True).stdout.strip()
+
+
+@pytest.fixture
+def local_claude(tmp_path, monkeypatch):
+    """No key and no token, a fake `claude` on PATH, its config folder and the teacher's temp root in tmp_path, and
+    a tiny repo whose add() subtracts: base (the bug) and reference (the fix) commits."""
+    import os
+    import stat
+
+    monkeypatch.setattr(teach_mod, "anthropic_key", lambda: None)
+    monkeypatch.setattr(teach_mod, "subscription_token", lambda: None)
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    fake = bin_dir / "claude"
+    fake.write_text(FAKE_CLAUDE)
+    fake.chmod(fake.stat().st_mode | stat.S_IEXEC)
+    monkeypatch.setenv("PATH", f"{bin_dir}{os.pathsep}{os.environ['PATH']}")
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path / "claude-home"))
+    monkeypatch.setenv("FAKE_CLAUDE_LOG", str(tmp_path / "claude-calls.jsonl"))
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-ant-not-for-claude-local")  # must not reach the local Claude Code
+    root = tmp_path.resolve() / "tmp" / teach_mod.TEACHER_DIR
+    monkeypatch.setattr(teach_mod, "teacher_root", lambda: root)
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    (repo / "calc.py").write_text("def add(a, b):\n    return a - b\n")
+    (repo / "test_calc.py").write_text("from calc import add\nassert add(2, 3) == 5\n")
+    _git(repo, "init", "-q", "-b", "main")
+    _git(repo, "add", "-A")
+    _git(repo, "commit", "-q", "-m", "bug")
+    base = _git(repo, "rev-parse", "HEAD")
+    (repo / "calc.py").write_text("def add(a, b):\n    return a + b\n")
+    _git(repo, "commit", "-qam", "fix")
+    task = {"repo": str(repo), "base": base, "ref": _git(repo, "rev-parse", "HEAD"),
+            "test_command": "python3 test_calc.py", "test_files": ("test_calc.py",)}
+    calls = lambda: [json.loads(x) for x in (tmp_path / "claude-calls.jsonl").read_text().splitlines()] \
+        if (tmp_path / "claude-calls.jsonl").exists() else []  # noqa: E731
+    return SimpleNamespace(task=task, root=root, calls=calls, home=tmp_path / "claude-home")
+
+
+def test_with_only_claude_code_installed_auto_is_the_local_claude_code_with_nothing_to_ask(state, local_claude):
+    from opentrain.kernel.tools import train
+
+    assert teach_mod.parse("auto") == teach_mod.Teacher("claude-local", "claude-local")
+    assert teach_mod.parse("claude-local:claude-opus-5-5").model == "claude-local:claude-opus-5-5"
+    assert teach_mod.parse("claude-local/claude-opus-5-5") == teach_mod.parse("claude-local:claude-opus-5-5")
+    for i in range(1, 3):
+        _add(state, f"t{i}", day=i, **local_claude.task)
+    ctx = SimpleNamespace(project=SimpleNamespace(state=state), session_id="s")
+    r = train.tasks_teach(ctx, eval_n=0, k=2, estimate=True)  # no Docker check: it runs on this machine
+    assert r["teacher"] == "claude-local" and r["where"] == "local" and r["estimate_usd"] == 0
+    assert "your own Claude Code on this machine" in r["estimate"] and "no API charge" in r["estimate"]
+
+
+def test_a_local_claude_code_attempt_is_graded_by_the_tasks_tests_and_a_pass_becomes_a_pi_row(state, local_claude,
+                                                                                                monkeypatch):
+    from opentrain.evals.sample import load_attempts
+    from opentrain.recipes.data.diagnostics import verified_edit
+    from opentrain.recipes.data.sft import build_sft
+
+    _add(state, "fix1", day=1, instruction="add() subtracts; make it add", **local_claude.task)
+    _add(state, "nofix1", day=2, instruction="add() subtracts; make it add (nofix)", **local_claude.task)
+    monkeypatch.setenv("FAKE_CLAUDE_MODE", "fix")
+    r = teach_mod.teach(state, ["fix1"], teach_mod.parse("auto"), k=2)
+    monkeypatch.setenv("FAKE_CLAUDE_MODE", "nofix")
+    r2 = teach_mod.teach(state, ["nofix1"], teach_mod.parse("claude-local"), k=1)
+    calls = local_claude.calls()
+    assert len(calls) == 3
+    for c in calls:  # in a fresh folder under the teacher's root, as a claude -p with pi's tools only
+        assert teach_mod.under_teacher_root(c["cwd"]) and c["cwd"].startswith(str(local_claude.root))
+        a = c["args"]
+        assert a[:2] == ["-p", a[1]] and a[a.index("--model") + 1] == "sonnet"
+        assert a[a.index("--permission-mode") + 1] == "bypassPermissions" and "--no-session-persistence" in a
+        assert a[a.index("--tools") + 1] == "Read,Edit,Write,Bash,Glob,Grep" and "--strict-mcp-config" in a
+        assert {"Task", "Agent", "WebFetch", "WebSearch", "TodoWrite"} <= set(a[a.index("--disallowedTools") + 1]
+                                                                              .split(","))
+        assert not c["api_key"] and c["stdin"] == ""  # the plan, never the API key; stdin closed
+    assert len({c["cwd"] for c in calls}) == 3 and not any(Path(c["cwd"]).exists() for c in calls)
+    projects = local_claude.home / "projects"  # Claude Code's record of these runs is gone
+    assert projects.is_dir() and not list(projects.iterdir())
+    assert r["per_task"] == {"fix1": "2/2"} and r["training"]["traces_saved"] == 2
+    assert r2["per_task"] == {"nofix1": "0/1"} and Store(state).get("nofix1").meta["unsolvable"] is True
+    assert r["cost_usd"] == 0 and "no API charge" in r["cost_source"] and "$0.24" in r["cost_source"]
+    assert r["tokens"] == {"in": 1820, "out": 80}
+    passes = [a for a in load_attempts(state) if a.passed]
+    assert len(passes) == 2 and all(a.settings["where"] == "local" and a.end_reason == "finished" for a in passes)
+    names = [c["function"]["name"] for m in passes[0].messages for c in m.get("tool_calls") or []]
+    assert names == ["read", "edit"]
+    assert json.loads(passes[0].messages[2]["tool_calls"][0]["function"]["arguments"])["path"] == "calc.py"
+    m = build_sft(passes, state)
+    row = json.loads(Path(m["file"]).read_text().splitlines()[0])
+    assert row["scaffold"] == "pi" and row["messages"][1]["content"][0]["text"] == "add() subtracts; make it add"
+    assert verified_edit(row)
+
+
+def test_the_local_claude_code_never_runs_on_a_sealed_task(state, local_claude):
+    _add(state, "open1", **local_claude.task)
+    _add(state, "sealed1", sealed=True, **local_claude.task)
+    with pytest.raises(teach_mod.TeacherError, match="refusing to run the teacher on sealed tasks"):
+        teach_mod.teach(state, ["open1", "sealed1"], teach_mod.parse("claude-local"), k=1)
+    assert local_claude.calls() == []
+
+
+def test_the_local_claude_codes_plan_limit_stops_new_attempts(state, local_claude):
+    ids = ["t1", "t2", "t3", "t4"]
+    for i, tid in enumerate(ids, 1):
+        _add(state, tid, day=i, instruction="fix add" + (" LIMIT" if tid == "t2" else ""), **local_claude.task)
+    r = teach_mod.teach(state, ids, teach_mod.parse("claude-local"), k=1, concurrent=1)
+    assert len(local_claude.calls()) == 2  # t3 and t4 never started
+    assert r["plan_limit"].startswith("plan limit reached: 1 of 4 tasks done")
+    assert r["ended"]["plan_limit"] == 1 and r["per_task"] == {"t1": "1/1"}
+    assert all("teacher" not in Store(state).get(t).meta for t in ("t2", "t3", "t4"))
+
+
+def test_traces_import_skips_a_session_run_in_the_teachers_folder(monkeypatch, tmp_path):
+    from opentrain.data.traces import Step, Trace
+    from opentrain.evals.tracks import is_opentrain
+
+    root = tmp_path / "ot-teacher"
+    monkeypatch.setattr(teach_mod, "teacher_root", lambda: root)
+
+    def trace(cwd: str) -> Trace:
+        return Trace(trace_id="s", agent="claude-code", path="x", cwd=cwd, started_at=None, ended_at=None,
+                     steps=[Step("user", "fix the parser")])
+
+    assert is_opentrain(trace(str(root / "ot-t1-abc" / "repo")))
+    assert not is_opentrain(trace(str(tmp_path / "work" / "ot-teacher-notes")))

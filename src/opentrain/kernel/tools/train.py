@@ -825,11 +825,15 @@ def tasks_teach(ctx: ToolContext, teacher: str = "auto", k: int = 2, task_ids: l
                       key=lambda t: t.created_at or "", reverse=True)
         train_ids = [t.task_id for t in pool][:limit]
     attempts = (len(train_ids) + len(cand)) * k
-    where = _where(where, "teacher")
-    if where == "local":
-        raise ToolError("the teacher runs pi in each task's own container, as the eval does, and Docker is not "
-                        "available here: start Docker, or pass where=modal (or another Harbor environment you have)")
-    concurrent = teach_mod.CLAUDE_CODE_CONCURRENT if who.kind == "claude-code" else 8
+    if who.kind == "claude-local":  # the person's own Claude Code, on a copy of each task on this machine
+        where = "local"
+    else:
+        where = _where(where, "teacher")
+        if where == "local":
+            raise ToolError("the teacher runs pi in each task's own container, as the eval does, and Docker is not "
+                            "available here: start Docker, or pass where=modal (or another Harbor environment you "
+                            "have), or use teacher=claude-local (their own Claude Code on this machine)")
+    concurrent = teach_mod.CLAUDE_CODE_CONCURRENT if who.on_plan else 8
     secs = teach_mod.agent_seconds(state, train_ids + cand)
     est = teach_mod.estimate(who, attempts, concurrent, seconds=secs, state=state)
     plan_out = {"teacher": who.model, "k": k, "training_tasks": len(train_ids), "eval_candidates": len(cand),
@@ -847,6 +851,8 @@ def tasks_teach(ctx: ToolContext, teacher: str = "auto", k: int = 2, task_ids: l
         raise ToolError(teach_mod.NO_KEY)
     if who.kind == "claude-code" and not teach_mod.subscription_token():
         raise ToolError(teach_mod.NO_TOKEN)
+    if who.kind == "claude-local" and not teach_mod.claude_cli():
+        raise ToolError(teach_mod.NO_CLI)
     srv = _server(ctx)
     step = _plan_step(ctx, "teach")
     from opentrain.kernel.budget import BudgetExceeded
@@ -1521,13 +1527,18 @@ def tools() -> list[Tool]:
           "eval_n, with a margin) for solvability only: their attempts are graded and deleted, never kept; an "
           "unsolvable one is marked (meta `unsolvable`) for the eval pick to leave out. Sealed tasks are refused. "
           "teacher: auto (default: claude when an Anthropic key is set, else claude-code when a Claude subscription "
-          "token is stored, else it says how to set either), claude (pi on the person's own Anthropic key, billed "
-          "per token), anthropic/<model id>, claude-code (Claude Code on their Claude subscription: no API charge, "
-          "3 attempts at a time, stops at the plan's limit and says how many were done; claude-code:<model id>), or "
-          "modal:<Hugging Face id> (an open model served on their Modal account). estimate=true: the counts and the "
+          "token is stored, else claude-local when Claude Code is installed on this machine, else it says what to "
+          "set), claude (pi on the person's own Anthropic key, billed per token), anthropic/<model id>, claude-code "
+          "(Claude Code in each task's container on a subscription token: no API charge, 3 attempts at a time, "
+          "stops at the plan's limit and says how many were done; claude-code:<model id>), claude-local (the "
+          "person's own signed-in Claude Code on this machine, on a fresh copy of each task, graded by its tests "
+          "here: no token, nothing to ask, no API charge, Docker not needed; same plan limit; claude-local:<model "
+          "id>, default sonnet), or modal:<Hugging Face id> (an open model served on their Modal account). "
+          "estimate=true: the counts and the "
           "price only, free. Needs a `teach` step in the approved plan and is held against the budget.",
           S({"teacher": {"type": "string", "description": "auto (default), claude, anthropic/<model id>, "
-                                                         "claude-code, claude-code:<model id>, or "
+                                                         "claude-code, claude-code:<model id>, claude-local, "
+                                                         "claude-local:<model id>, or "
                                                          "modal:<Hugging Face id>"},
              "k": {"type": "integer", "description": "attempts per task (default 2)"},
              "task_ids": {**ids, "description": "only these training tasks (no eval candidates are checked then)"},

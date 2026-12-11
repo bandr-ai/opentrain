@@ -29,7 +29,12 @@ from opentrain.data.traces.own_logs import own_prompt, own_tool
 
 
 def is_opentrain(t: Trace) -> bool:
-    """A log OpenTrain itself caused: a ``claude -p`` call or an agent chat run through OpenTrain."""
+    """A log OpenTrain itself caused: a ``claude -p`` call, an agent chat run through OpenTrain, or a local teacher
+    attempt (its folder is under the teacher's temp folder)."""
+    from opentrain.data.teacher import under_teacher_root
+
+    if under_teacher_root(t.cwd):
+        return True
     if any(own_tool(u.name) for u in t.tool_uses(main_only=False)):
         return True
     return own_prompt(t.prompts[0] if t.prompts else "")

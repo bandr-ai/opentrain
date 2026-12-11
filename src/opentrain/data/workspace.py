@@ -89,18 +89,20 @@ def _git(repo: str | Path, *args: str, check: bool = True, input: str | None = N
 
 
 @contextlib.contextmanager
-def checkout(task: Task, keep: bool = False, setup: dict[str, str] | None = None) -> Iterator[Path]:
+def checkout(task: Task, keep: bool = False, setup: dict[str, str] | None = None,
+             root: Path | None = None) -> Iterator[Path]:
     """A throwaway copy of the task's repo at ``base_commit``, with no history.
 
     The files at the base commit are exported (``git archive``) into a new repository holding one
     commit. A worktree of the real repo would share its whole history, and the answer is in it: ``git
     log --all`` lists the very commit the task was made from and ``git show`` prints its diff. Here
     the only commit is the starting point, so ``git diff`` still shows what an attempt changed.
-    ``setup``, when given, is filled with what ``prepare_env`` did.
+    ``setup``, when given, is filled with what ``prepare_env`` did; ``root``: the folder the temp folder goes
+    in (the system's temp folder by default).
     """
     if not Path(task.repo).is_dir():
         raise WorkspaceError(f"repo {task.repo} is not on this machine")
-    tmp = Path(tempfile.mkdtemp(prefix=f"ot-{task.task_id[:12]}-"))
+    tmp = Path(tempfile.mkdtemp(prefix=f"ot-{task.task_id[:12]}-", dir=root))
     ws = tmp / "repo"
     try:
         export(task.repo, task.base_commit, ws)
