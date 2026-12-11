@@ -1245,6 +1245,27 @@ def trains_edit(ex: Example) -> bool:
                for m in ex.get("messages") or [])
 
 
+SHELL_CHANGE_KINDS = frozenset({"write", "edit", "patch", "script"})
+"""``shell_kind`` results that change files or run an inline script: the habit the trained model must not learn."""
+
+
+def teacher_pass(ex: Example) -> Example | None:
+    """A teacher's pass as the model should learn it. A reply whose bash call changes files (``sed -i``, a
+    ``python - <<EOF`` that rewrites a file, ``cat > f``, apply_patch) or runs an inline script stays in as
+    context only, like the same call in the person's own sessions; reads, searches and test runs are trained.
+    None when no edit or write call is left to train on: a pass made wholly through the shell would teach
+    reading and running things, then stopping."""
+    for m in ex.get("messages") or []:
+        if m.get("role") != "assistant" or m.get("train", True) is False:
+            continue
+        for c in m.get("tool_calls") or []:
+            fn = c.get("function") or {}
+            if fn.get("name") == "bash" and shell_kind(_command(fn))[0] in SHELL_CHANGE_KINDS:
+                m["train"] = False
+                break
+    return ex if trains_edit(ex) else None
+
+
 def edited(ex: Example) -> bool:
     """Whether a request example changed code in a way it trains: ``meta.edits`` when its builder recorded it
     (``episode_examples``: each shell write placed inside or outside the repository, failed ones not counted)

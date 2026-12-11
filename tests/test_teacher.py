@@ -568,6 +568,7 @@ def test_a_local_claude_code_attempt_is_graded_by_the_tasks_tests_and_a_pass_bec
         assert a[a.index("--tools") + 1] == "Read,Edit,Write,Bash,Glob,Grep" and "--strict-mcp-config" in a
         assert {"Task", "Agent", "WebFetch", "WebSearch", "TodoWrite"} <= set(a[a.index("--disallowedTools") + 1]
                                                                               .split(","))
+        assert "Edit or Write tool" in a[a.index("--append-system-prompt") + 1]  # passes it can train on
         assert not c["api_key"] and c["stdin"] == ""  # the plan, never the API key; stdin closed
     assert len({c["cwd"] for c in calls}) == 3 and not any(Path(c["cwd"]).exists() for c in calls)
     projects = local_claude.home / "projects"  # Claude Code's record of these runs is gone

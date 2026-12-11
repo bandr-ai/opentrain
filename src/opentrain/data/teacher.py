@@ -95,6 +95,11 @@ LOCAL_TOOLS = "Read,Edit,Write,Bash,Glob,Grep"
 LOCAL_OFF = CLAUDE_CODE_OFF + ",TodoWrite"
 """Denied besides, in case the person's settings allow them."""
 LOCAL_MODEL = "sonnet"
+LOCAL_HABITS = ("Read files with the Read tool. Change files only with the Edit or Write tool: never through a shell "
+                "command (sed -i, a python or other script that writes a file, cat > or a redirect, patch). Run the "
+                "tests with Bash after your change.")
+"""Appended to the local teacher's system prompt: a pass is training data, and a change made through the shell
+is never trained (``traces_sft.teacher_pass``), so a pass that edits that way teaches nothing."""
 TEACHER_DIR = "ot-teacher"
 """The folder (in the system's temp folder) every local teacher attempt runs in."""
 _NOT_PASSED = ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT")
@@ -537,7 +542,8 @@ def local_attempt(task: Any, folder: Path, teacher: Teacher, trial_dir: Path, ca
             cmd = [claude_cli() or "claude", "-p", task.instruction, "--output-format", "stream-json", "--verbose",
                    "--model", model, "--permission-mode", "bypassPermissions", "--session-id", sid,
                    "--no-session-persistence", "--strict-mcp-config", "--tools", LOCAL_TOOLS,
-                   "--allowedTools", LOCAL_TOOLS, "--disallowedTools", LOCAL_OFF]
+                   "--allowedTools", LOCAL_TOOLS, "--disallowedTools", LOCAL_OFF,
+                   "--append-system-prompt", LOCAL_HABITS]
             env = _task_env({k: v for k, v in os.environ.items() if k not in _NOT_PASSED}, ws, agent / "bin")
             timed_out = stopped = False
             try:

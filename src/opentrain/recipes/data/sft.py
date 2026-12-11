@@ -25,6 +25,7 @@ from opentrain.evals.runtime.direct import SYSTEM_PROMPT, TOOL_NAMES, TOOLS, str
 from opentrain.kernel.plugs import Attempt
 from opentrain.kernel.record import Run
 from opentrain.kernel.state import write_json
+from opentrain.recipes.data.traces_sft import teacher_pass
 
 
 class HeldoutLeak(ValueError):
@@ -122,6 +123,10 @@ def build_sft(chosen: dict[str, Attempt] | list[Attempt], state: Path, out: Path
             ex = convert(ex, target)
         except ValueError as exc:
             skipped.append({"task_id": task_id, "reason": str(exc)})
+            continue
+        if teacher_pass(ex) is None:
+            skipped.append({"task_id": task_id, "reason": "every edit was made through the shell (sed -i, a "
+                            "script): no edit or write call is left to learn"})
             continue
         line = json.dumps(ex, sort_keys=True)
         labelled.append(("attempts", ex))

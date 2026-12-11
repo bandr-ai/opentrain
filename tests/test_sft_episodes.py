@@ -696,3 +696,30 @@ def test_no_agent_scratch_path_survives_anywhere():
     out = _home("S=/tmp/claude-501/-Users-me-Desktop-p/d1f3-e64e/scratchpad; cat /private/tmp/claude-501/-Users-me/ab/"
                 "scratchpad/b.txt /tmp/claude-501/-Users-me/ab/tasks/t.output")
     assert "claude-501" not in out and "-Users-" not in out
+
+
+def _teacher_row(*commands: str, edit: bool = False) -> dict:
+    """A teacher's pass in pi's format: bash calls, then an edit when ``edit``, then the closing reply."""
+    msgs: list[dict] = [{"role": "system", "content": "s"}, {"role": "user", "content": "fix it"}]
+    calls = [("bash", {"command": c}) for c in commands] + ([("edit", {"path": "a.py", "edits": []})] if edit else [])
+    for i, (name, args) in enumerate(calls):
+        msgs.append({"role": "assistant", "content": "", "tool_calls": [
+            {"id": f"c{i}", "type": "function", "function": {"name": name, "arguments": json.dumps(args)}}]})
+        msgs.append({"role": "tool", "tool_call_id": f"c{i}", "content": "ok"})
+    msgs.append({"role": "assistant", "content": "Fixed."})
+    return {"messages": msgs}
+
+
+def test_a_teacher_pass_trains_its_edits_not_its_shell_rewrites():
+    """v5 (Dec 11) trained on 23 Claude Code passes that changed every file with `python - <<EOF` and stopped at
+    the canary with no edits. A teacher pass gets the sessions' rule: a shell rewrite stays context, and a pass
+    with no edit left to learn is not training data."""
+    from opentrain.recipes.data.traces_sft import teacher_pass
+
+    script = "cd /app && python - <<'PY'\np='a.py'\ns=open(p).read()\nopen(p,'w').write(s.replace('-','+'))\nPY"
+    assert teacher_pass(_teacher_row("uv run pytest -q", script, "uv run pytest -q")) is None
+    assert teacher_pass(_teacher_row("sed -i 's/-/+/' a.py")) is None
+    row = teacher_pass(_teacher_row("uv run pytest -q", "sed -i 's/x/y/' b.py", edit=True))
+    trained = [json.loads(m["tool_calls"][0]["function"]["arguments"]).get("command")
+               for m in row["messages"] if m.get("tool_calls") and m.get("train", True) is not False]
+    assert trained == ["uv run pytest -q", None]  # the test run and the edit; the sed -i is context

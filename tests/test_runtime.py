@@ -238,6 +238,9 @@ def test_build_sft_writes_chat_jsonl_and_refuses_heldout(task, tmp_path):
     good = ScriptedRunner([(2, True)]).attempt("ignored", Path(task.repo), task_id="t1", timeout=1)
     good.passed = True
     good.messages[2]["seconds"] = 1.5
+    w = call("write_file", path="app.py", content="def f():\n    return 2\n")  # a pass with no edit call is not data
+    good.messages[4:4] = [{"role": "assistant", "content": "", "tool_calls": [w]},
+                          {"role": "tool", "tool_call_id": w["id"], "content": "wrote app.py"}]
     manifest = build_sft({"t1": good}, state, run=run, scaffold="opentrain")
 
     lines = (state / "data" / "train.jsonl").read_text().splitlines()
