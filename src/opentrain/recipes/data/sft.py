@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+from collections import Counter
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -141,9 +142,13 @@ def build_sft(chosen: dict[str, Attempt] | list[Attempt], state: Path, out: Path
         from opentrain.recipes.data.recipe import apply, sealed_texts
 
         labelled, report = apply(recipe, labelled, {"sealed_texts": sealed_texts(state)})
+    from opentrain.recipes.data.diagnostics import SESSION_MAX_SHARE, cap_sessions
     from opentrain.recipes.data.diagnostics import report as data_report
 
+    share = (getattr(recipe, "traces", None) or {}).get("max_share", SESSION_MAX_SHARE)
+    labelled, capped = cap_sessions(labelled, share)
     diagnostics = data_report([ex for _, ex in labelled])
+    diagnostics["session_cap"] = {"max_share": share, "left_out": capped}
     if labelled and diagnostics["invented_endings"] / len(labelled) > .05:
         raise ValueError("more than 5% of training examples have no final reply of their own (OpenTrain wrote one in); import the traces again (`traces import`) and rebuild")
     rows = [json.dumps(ex, sort_keys=True) for _, ex in labelled]
@@ -169,7 +174,7 @@ def build_sft(chosen: dict[str, Attempt] | list[Attempt], state: Path, out: Path
                 "examples": len(rows), "trace_sources": trace_sources, "diagnostics": diagnostics, "system_prompt_sha256": _sha(get(target).system())[:16], "tasks": included,
                 "skipped": skipped, "from_traces": converted,
                 **({"recipe": report["recipe"], "recipe_hash": report["recipe_hash"], "recipe_steps": report["steps"],
-                    "sources": report["out"]} if report else {})}
+                    "sources": {s: n for s, n in Counter(src for src, _ in labelled).items()}} if report else {})}
     write_json(out.with_name("manifest.json"), manifest)
     if run:
         run.add("data", **manifest)

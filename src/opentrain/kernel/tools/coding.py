@@ -774,7 +774,7 @@ def trace_examples(state: Path, *, themes_only: bool = False, min_score: float |
         else:
             row = {kk: v for kk, v in ex.items() if kk != "meta"}
             row["meta"] = {"key": k, "quality": q["score"], "chosen": choice == "in", "repaired": bool(m.get("repaired")),
-                           **{f: m[f] for f in ("trace", "request", "outcome", "in_repo") if f in m}}
+                           **{f: m[f] for f in ("trace", "request", "outcome", "in_repo", "repo", "at") if f in m}}
             keep.append(row)
     keep.sort(key=lambda r: (not r["meta"]["chosen"], -r["meta"]["quality"]))
     if top is not None and len(keep) > int(top):
@@ -1044,12 +1044,29 @@ def tools() -> list[Tool]:
 
 def request_training_examples(state: Path, **kwargs) -> tuple[list[dict[str, Any]], dict[str, int]]:
     """The person's own requests to train on, one example per request (``traces_sft.request_rows``): only
-    requests that changed code and were seen to work, that stand alone, each ending at its last edit or passing
-    check. Held back, left out and low-scoring requests are decided first (``trace_examples``)."""
+    requests that changed code and were seen to work, each ending at its last edit or passing check; a follow-up
+    with the requests it follows as untrained context. Held back, left out and low-scoring requests are decided
+    first (``trace_examples``); a follow-up is checked again with its context, so a sealed task's answer never
+    comes in as context."""
+    from opentrain.data.tasks import repo_identity
     from opentrain.recipes.data.traces_sft import request_rows
 
-    rows, dropped = trace_examples(state, **kwargs)
-    kept, cut = request_rows(rows)
+    held = kwargs.pop("held", None) or HeldBack(state)
+    rows, dropped = trace_examples(state, held=held, **kwargs)
+    sessions = state / "traces" / "sessions.jsonl"  # traces imported before sessions were kept: no follow-ups
+    kept, cut = request_rows(rows, _read_jsonl(sessions) if sessions.exists() else None)
+    out = []
+    for ex in kept:
+        m = ex["meta"]
+        if m.get("follows"):
+            when = datetime.fromisoformat(m["at"]) if m.get("at") else None
+            if when and not when.tzinfo:
+                when = when.replace(tzinfo=UTC)
+            why = held.reason(m.get("trace"), repo_identity(m["repo"]) if m.get("repo") else None, when, ex)
+            if why:
+                cut[f"follow-up context: {why}"] = cut.get(f"follow-up context: {why}", 0) + 1
+                continue
+        out.append(ex)
     for why, n in cut.items():
         dropped[why] = dropped.get(why, 0) + n
-    return kept, dropped
+    return out, dropped

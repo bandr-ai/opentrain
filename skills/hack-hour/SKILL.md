@@ -24,8 +24,10 @@ the first generation result, and whenever the person asks why a task looks the w
 
 - **Train on verified work; protect the eval instead.** SFT uses the teacher's passes and every request of
   theirs that stands alone, changed code and was seen to work (checks passed, committed, or ended well with no
-  pushback), one request per example, cut at its last edit or passing check. Chat, investigation and follow-ups
-  like "ok now do the same for X" are left out. A task whose answer
+  pushback), one request per example, cut at its last edit or passing check. A follow-up like "ok now do the
+  same for X" that passes the same rule comes in with the requests it follows as untrained context; chat and
+  investigation never do. Their requests are at most half the examples and loss tokens beside the teacher's
+  passes (`traces.max_share`). A task whose answer
   the training data already holds (its session, or most of the lines it adds) never goes in the eval: scoring
   on it would measure memory. `tasks pick` decides this, after the training data is built.
 - **The eval is frozen once the base is scored.** Tasks proved later go to the training pool.
@@ -91,7 +93,7 @@ their answer, and how many training tasks were set aside because they share a fi
 
 Then `run build` again (the teacher's passes and their verified requests). Inspect its diagnostics: examples,
 the share ending in a verified edit (verified_edit_share), median assistant turns, loss tokens on edits vs tool
-work vs talk, sources, how many are windowed. One line of it. Then `run train`. Training refuses a set under 30
+work vs talk, the mix (examples and loss tokens by source), follow-ups, how many are windowed. One line of it. Then `run train`. Training refuses a set under 30
 examples or under 60% ending in a verified edit, before any GPU: say the numbers and the fix (teach more
 training tasks, or generate on another repo); train anyway only if the person agrees, with
 `override_data_check` and their reason. When the job ends: steps, loss, cost.

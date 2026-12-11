@@ -41,7 +41,9 @@ class DataRecipe:
     seed: int = 0
     traces: dict[str, Any] = field(default_factory=dict)
     """Which of the person's trace examples come in, by quality score (``traces.quality``): ``min_score``
-    (default 0.5) and ``top`` (keep only the best N). Examples the person chose in the Data tab always come in."""
+    (default 0.5) and ``top`` (keep only the best N). Examples the person chose in the Data tab always come in.
+    ``max_share``: most of the examples and loss tokens they may be beside teacher passes (default 0.5,
+    ``diagnostics.cap_sessions``)."""
 
     @classmethod
     def parse(cls, d: dict[str, Any] | None, kind: str = "coding") -> DataRecipe:
@@ -55,8 +57,8 @@ class DataRecipe:
                 raise ValueError(f"unknown data recipe {name!r}; proven ones: {', '.join(presets)}")
             d = {**presets[name]["recipe"], **{k: v for k, v in d.items() if k != "preset"}}
         tr = d.get("traces") or {}
-        if not isinstance(tr, dict) or set(tr) - {"min_score", "top"}:
-            raise ValueError("traces takes {min_score: 0..1, top: N}")
+        if not isinstance(tr, dict) or set(tr) - {"min_score", "top", "max_share"}:
+            raise ValueError("traces takes {min_score: 0..1, top: N, max_share: 0..1}")
         traces: dict[str, Any] = {}
         if tr.get("min_score") is not None:
             ms = float(tr["min_score"])
@@ -67,6 +69,11 @@ class DataRecipe:
             if int(tr["top"]) < 1:
                 raise ValueError("traces.top is at least 1")
             traces["top"] = int(tr["top"])
+        if tr.get("max_share") is not None:
+            share = float(tr["max_share"])
+            if not 0 < share <= 1:
+                raise ValueError("traces.max_share is above 0 and at most 1 (1: no cap)")
+            traces["max_share"] = share
         filters = d.get("filters", list(DATASET_FILTERS if kind == "dataset" else DEFAULT_FILTERS))
         if not isinstance(filters, list):
             raise ValueError("filters is a list, e.g. [\"dedup\", \"decontaminate\"]")

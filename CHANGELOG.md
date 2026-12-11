@@ -10,14 +10,25 @@ says so here.
 - `run build` trains the person's traces one request per example, not whole sessions. A request is kept when it
   changed code (an edit or write, or a shell command that writes a file in the repo), its checks passed, it was
   committed or it ended well, the person did not stop it or push back, and it stands alone (a later request that
-  answers the agent, points back at the chat or is under 12 words is a follow-up and is left out). Chat and
+  answers the agent, points back at the chat or is under 12 words is a follow-up: see below). Chat and
   investigation requests are dropped, not masked. Each kept request ends at its last edit or passing check,
   then `Done.`: the explanation to the person and anything after is cut. `traces.max_chat_fraction` is gone.
-- Such a set trains at 32k tokens by default (capped at the model's context). A longer request is windowed;
+- Such a set trains at 32k tokens by default (capped at the model's context). A longer example is windowed;
   a window that stops before the request's real end has no loss on its last turn, so no window teaches stopping.
 - Build diagnostics add the share of examples ending in a verified edit (passing check, commit, a teacher's
   verified pass: read from `verified: true`), loss tokens on edits, tool work and talk, sources (session,
   teacher, other) and how many examples are windowed.
+- A follow-up request ("ok now do the same for dicts") that changed code and passes the same rule is kept, with
+  up to 3 earlier requests of its session as context nobody trains on (each one's prompt, the edits it made and
+  its last reply; at most 4000 tokens), then its own work. It counts as verified only on its own checks or
+  commit. A follow-up whose earlier request was left out of its session, or is too long, is dropped; one whose
+  context touches a sealed task's files is held back. Chat and investigation requests still never come in.
+- Every request row gets pi's current system prompt and tools, no reasoning text and runtime-clipped tool
+  output. A request over 60 model turns or 32k tokens is left out (not windowed), and so is a repeat (same
+  request text, same files edited).
+- The person's requests are at most half of the examples and of the loss tokens when there are teacher passes
+  (recipe `traces.max_share`, default 0.5; verified ones are kept first). Diagnostics report the mix (examples
+  and loss tokens by source), follow-ups and how many requests the cap left out.
 - Training (`run train`, smoke runs too) refuses a coding SFT set under 30 examples or under 60% ending in a
   verified edit, before anything is asked or spent; `override_data_check` with a reason trains anyway and
   records the reason.
