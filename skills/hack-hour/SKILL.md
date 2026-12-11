@@ -29,10 +29,12 @@ the first generation result, and whenever the person asks why a task looks the w
   the training data already holds (its session, or most of the lines it adds) never goes in the eval: scoring
   on it would measure memory. `tasks pick` decides this, after the training data is built.
 - **The eval is frozen once the base is scored.** Tasks proved later go to the training pool.
-- **The only model on the tasks is the teacher, through `tasks teach`**: Claude through pi on the person's own
-  Anthropic key (or an open model on their Modal account), never Claude Code or Codex (plan limits), never on a
-  sealed task. **Do not read sealed tasks** (the score would mean nothing). No model writes or rewrites a task in this hour: tasks, levels
-  and checks are decided by code, from git and the tests.
+- **The only model on the tasks is the teacher, through `tasks teach`**: Claude, never on a sealed task. The
+  default teacher is `auto`: Claude through pi when an Anthropic API key is stored (billed per token), else
+  Claude Code on their Claude subscription (no API charge; it uses their plan's limits, 3 attempts at a time,
+  and stops at the limit). An open model on their Modal account (`modal:<id>`) is the other choice. Never Codex.
+  **Do not read sealed tasks** (the score would mean nothing). No model writes or rewrites a task in this hour:
+  tasks, levels and checks are decided by code, from git and the tests.
 - **A pass counts if the tests pass and the tests were not touched.** A different fix from the person's is fine.
 - **Add no steps beyond the ones below** (the hour has no room).
 
@@ -53,8 +55,10 @@ trains and serves and what that costs as a proposal; if they want another provid
 estimate again before the go-ahead:
 1. `tasks` "Short tasks from your repos, the eval chosen from ones the training data has not seen" (free),
 2. `teach` "A teacher solves your training tasks; tasks it never solves leave the eval" (price from
-   `tasks teach levels="1,2" estimate=true` once tasks exist, or say the per-task price now; Claude needs their
-   Anthropic key: no key → `ask key` service anthropic),
+   `tasks teach levels="1,2" estimate=true` once tasks exist, or say the per-task price now). The teacher needs
+   one of: an Anthropic API key (`ask key` service anthropic), or, for most people, who have only a Claude
+   subscription, its token (`ask key` service claude_subscription: they run `claude setup-token` in a
+   terminal and paste the token it prints). Neither → ask which, in one line,
 3. `train` "SFT on the teacher's passes and your verified requests" (LoRA rank 32, lr 1e-4, 1 epoch),
 4. `eval` "Score the base on your eval" (pi, Docker, the model served on their GPU account),
 5. `eval` "Score yours on the same tasks".
@@ -75,7 +79,9 @@ reason. Not commit mining: mined commits (level 3) are too big for a 4B model in
 ## Teacher (when both lanes are done)
 `tasks teach` levels "1,2" (k 2), as a job: the eval candidates are graded only (no trace kept), the other
 training tasks are taught and their passes kept (none on a candidate's file). One line: solved k'/k on training
-tasks, unsolvable eval candidates, cost against the estimate.
+tasks, unsolvable eval candidates, cost against the estimate. "plan limit reached" (Claude Code on their
+subscription): say how many were done, go on with those passes, and teach the rest after the limit resets
+(`tasks teach` again skips tasks already decided).
 
 ## Pick the eval, then train
 `tasks pick` levels "1,2" (n 15). One line: sealed by level against the target (about 7 level 2, 8 level 1;

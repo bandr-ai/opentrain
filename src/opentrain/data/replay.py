@@ -1,8 +1,8 @@
 """Level 2 tasks: a small real commit from the repo's history, undone at HEAD, for the agent to redo.
 
 Mined commit tasks (level 3) start at the commit's parent: one environment per commit, and most are too big
-for a 4B model. Here the commit's code change (1-2 Python files, at most 30 added lines) is reverse-applied
-onto HEAD instead, so every task of a repo shares the one HEAD environment ``synth.generate`` prepares. A
+for a 4B model. Here the commit's code change (at most 3 non-test Python files and 60 added lines) is
+reverse-applied onto HEAD instead, so every task of a repo shares the one HEAD environment ``synth.generate`` prepares. A
 replay is kept only when its covering tests pass at HEAD three times in a row and fail with the change undone
 on an assertion (not only an import or collection error). The answer is the change, redone.
 
@@ -24,8 +24,10 @@ from opentrain.data.synth import SKIP_DIRS, TEST_PATH, _files, _git, _show
 
 HISTORY = 300
 """Commits read back from HEAD."""
-MAX_FILES = 2
-MAX_ADDED = 30
+MAX_FILES = 3
+"""Most non-test Python files a level 2 commit may change."""
+MAX_ADDED = 60
+"""Most lines it may add in them."""
 MAX_TESTS = 6
 
 

@@ -782,17 +782,24 @@ def sample_run(ctx: ToolContext, task_ids: list[str] | None = None, n: int = 4, 
     return _started(job, "sampling", ctx)
 
 
-def tasks_teach(ctx: ToolContext, teacher: str = "claude", k: int = 2, task_ids: list[str] | None = None,
+def tasks_teach(ctx: ToolContext, teacher: str = "auto", k: int = 2, task_ids: list[str] | None = None,
                 limit: int = 50, eval_n: int | None = None, where: str = "auto", estimate: bool = False,
                 levels: str = "") -> Any:
-    """A teacher model attempts training tasks in pi, as the eval runs it (opentrain.data.teacher): its passes
-    become training traces, and eval candidates are checked for solvability without keeping any trace."""
+    """A teacher model attempts training tasks in each task's container, as the eval runs it
+    (opentrain.data.teacher): its passes become training traces in pi's format, and eval candidates are checked
+    for solvability without keeping any trace."""
     from opentrain.data import teacher as teach_mod
     from opentrain.data.tasks import Store
 
     state = ctx.project.state
+    unset = None
     try:
-        who = teach_mod.parse(teacher)
+        try:
+            who = teach_mod.parse(teacher)
+        except teach_mod.NoTeacher as exc:
+            if not estimate:
+                raise
+            unset, who = str(exc), teach_mod.parse("claude")  # price both choices; the person picks one
         if not 1 <= int(k) <= 8:
             raise teach_mod.TeacherError("k (attempts per task) must be between 1 and 8")
         if task_ids:
@@ -822,10 +829,15 @@ def tasks_teach(ctx: ToolContext, teacher: str = "claude", k: int = 2, task_ids:
     if where == "local":
         raise ToolError("the teacher runs pi in each task's own container, as the eval does, and Docker is not "
                         "available here: start Docker, or pass where=modal (or another Harbor environment you have)")
-    concurrent = 8
-    est = teach_mod.estimate(who, attempts, concurrent)
+    concurrent = teach_mod.CLAUDE_CODE_CONCURRENT if who.kind == "claude-code" else 8
+    secs = teach_mod.agent_seconds(state, train_ids + cand)
+    est = teach_mod.estimate(who, attempts, concurrent, seconds=secs, state=state)
     plan_out = {"teacher": who.model, "k": k, "training_tasks": len(train_ids), "eval_candidates": len(cand),
                 "attempts": attempts, "estimate_usd": est["usd"], "estimate": est["basis"], "where": where}
+    if unset:
+        sub = teach_mod.estimate(teach_mod.parse("claude-code"), attempts)
+        return {**plan_out, "teacher": None, "estimate": f"with an Anthropic API key: {est['basis']}. With a Claude "
+                f"subscription: {sub['basis']}", "next": unset}
     if estimate:
         return {**plan_out, "next": "put a `teach` step with this estimate in the plan, then tasks teach"}
     if not attempts:
@@ -833,6 +845,8 @@ def tasks_teach(ctx: ToolContext, teacher: str = "claude", k: int = 2, task_ids:
                         "teacher (tasks list, tasks pick dry_run=true)")
     if who.kind == "anthropic" and not teach_mod.anthropic_key():
         raise ToolError(teach_mod.NO_KEY)
+    if who.kind == "claude-code" and not teach_mod.subscription_token():
+        raise ToolError(teach_mod.NO_TOKEN)
     srv = _server(ctx)
     step = _plan_step(ctx, "teach")
     from opentrain.kernel.budget import BudgetExceeded
@@ -889,8 +903,12 @@ def tasks_teach(ctx: ToolContext, teacher: str = "claude", k: int = 2, task_ids:
             c = r["candidates"]
             parts.append(f"eval candidates: solved {c['solved']} of {c['tasks']}, {len(c['unsolvable'])} unsolvable "
                          f"(marked for the eval pick to leave out), {len(c['unknown'])} undecided; no trace of them was kept")
+        if r.get("training", {}).get("passes_not_translated"):
+            why = "; ".join(f"{n} {w}" for w, n in r["training"]["passes_not_translated"].items())
+            parts.append(f"passes left out of training because a step has no pi tool: {why}")
         ends = ", ".join(f"{v} {k_}" for k_, v in r.get("ended", {}).items())
-        return (f"Teacher {r['teacher']} ×{r['k']}: " + "; ".join(parts) + f". Attempts: {ends or 'none'}. "
+        return ((f"{r['plan_limit'][0].upper()}{r['plan_limit'][1:]}. " if r.get("plan_limit") else "")
+                + f"Teacher {r['teacher']} ×{r['k']}: " + "; ".join(parts) + f". Attempts: {ends or 'none'}. "
                 f"Cost ${r['cost_usd']:.2f} ({r['cost_source']}; estimated ${r['estimate_usd']:.2f}).")
 
     try:
@@ -1455,7 +1473,7 @@ def tools() -> list[Tool]:
         T("tasks_generate", "Job: short coding tasks (a few minutes each for a small model) from one of the person's "
           "repos, all at one commit so one environment serves them. levels (default \"1,2\"): 1, bugs made in "
           "functions its tests cover (flip a comparison, drop a line, return None ...; half show the failure output, "
-          "a quarter hold two bugs in one file); 2, small real commits (1-2 Python files, at most 30 added lines) "
+          "a quarter hold two bugs in one file); 2, small real commits (at most 3 non-test Python files and 60 added lines) "
           "from the last 300 undone at HEAD, the instruction being the person's session request or the commit "
           "message plus the tests that check it. Each kept only when its own tests pass clean three times and fail "
           "with it on an assertion. limit: tasks per level; minutes: time cap (default 10). Files the sealed eval "
@@ -1475,11 +1493,15 @@ def tools() -> list[Tool]:
           "(`run build` takes them); each task gets solved k'/k, and one the teacher never solves is marked "
           "unsolvable. Before `tasks pick`, it also checks the eval candidates (the tasks the pick would seal for "
           "eval_n, with a margin) for solvability only: their attempts are graded and deleted, never kept; an "
-          "unsolvable one is marked (meta `unsolvable`) for the eval pick to leave out. Sealed tasks are refused. teacher: claude (default, through pi "
-          "on the person's own Anthropic key), anthropic/<model id>, or modal:<Hugging Face id> (an open model "
-          "served on their Modal account). estimate=true: the counts and the price only, free. Paid: needs a "
-          "`teach` step in the approved plan and is held against the budget.",
-          S({"teacher": {"type": "string", "description": "claude (default), anthropic/<model id>, or "
+          "unsolvable one is marked (meta `unsolvable`) for the eval pick to leave out. Sealed tasks are refused. "
+          "teacher: auto (default: claude when an Anthropic key is set, else claude-code when a Claude subscription "
+          "token is stored, else it says how to set either), claude (pi on the person's own Anthropic key, billed "
+          "per token), anthropic/<model id>, claude-code (Claude Code on their Claude subscription: no API charge, "
+          "3 attempts at a time, stops at the plan's limit and says how many were done; claude-code:<model id>), or "
+          "modal:<Hugging Face id> (an open model served on their Modal account). estimate=true: the counts and the "
+          "price only, free. Needs a `teach` step in the approved plan and is held against the budget.",
+          S({"teacher": {"type": "string", "description": "auto (default), claude, anthropic/<model id>, "
+                                                         "claude-code, claude-code:<model id>, or "
                                                          "modal:<Hugging Face id>"},
              "k": {"type": "integer", "description": "attempts per task (default 2)"},
              "task_ids": {**ids, "description": "only these training tasks (no eval candidates are checked then)"},

@@ -303,3 +303,23 @@ def test_a_key_request_saves_the_key_and_keeps_it_out_of_the_chat(live, monkeypa
     from opentrain.kernel.integrations import status
 
     assert status("groq")["connected"]
+
+
+def test_a_claude_subscription_token_is_asked_for_with_how_to_get_it_and_never_exported(live, monkeypatch):
+    import os
+
+    monkeypatch.delenv("CLAUDE_CODE_OAUTH_TOKEN", raising=False)
+    c, s = _start(live, "k2", [[{"tool": "key_request", "input": {"service": "claude_subscription",
+                                                                   "why": "Claude Code as the teacher"}}], ["thanks"]])
+    q = _until(lambda: c.get("/api/question"))[0]
+    assert q["questions"][0]["question"] == "Add your Claude subscription token"
+    assert "claude setup-token" in q["questions"][0]["secret"]["why"]
+    c.post(f"/api/session/{s['id']}/question/{q['id']}/key", {"key": "sk-ant-oat01-SECRET"})
+    c.post(f"/api/session/{s['id']}/wait", {"timeout": 20})
+    assert "connected" in _tools(c, s["id"])[0]["output"]
+    from opentrain.data import teacher
+    from opentrain.kernel.integrations import load_into_env, status
+
+    assert status("claude_subscription")["connected"] and teacher.subscription_token() == "sk-ant-oat01-SECRET"
+    load_into_env()
+    assert "CLAUDE_CODE_OAUTH_TOKEN" not in os.environ  # only the teacher's Harbor run gets it

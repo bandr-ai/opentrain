@@ -113,6 +113,16 @@ def test_sealed_process_diagnostics_never_reach_the_job_log(tmp_path, monkeypatc
     assert code == 0 and text == "" and logs == []
 
 
+def test_a_secret_is_redacted_from_the_log_but_a_short_flag_value_is_not(tmp_path, monkeypatch):
+    monkeypatch.setattr(harbor, "_stream_command",
+                        lambda _: [sys.executable, "-c", 'print("token sk-ant-oat01-abc in run 1 of 1")'])
+    logs = []
+    with reporting(logs.append):
+        _, text = harbor._execute([], tmp_path, 5, secrets_env={"CLAUDE_CODE_OAUTH_TOKEN": "sk-ant-oat01-abc",
+                                                                "CLAUDE_FORCE_OAUTH": "1"})
+    assert text == "token [redacted] in run 1 of 1" and "sk-ant" not in " ".join(logs)
+
+
 def test_cancellation_stops_the_streaming_process(tmp_path, monkeypatch):
     from opentrain.kernel.progress import Cancelled
 

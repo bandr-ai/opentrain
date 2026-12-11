@@ -228,3 +228,187 @@ def test_a_generated_task_with_a_start_patch_is_taught_like_any_harbor_task(stat
     r = teach_mod.teach(state, ["gen1"], teach_mod.parse("claude"))
     assert seen[0]["tasks"] == ["gen1"] and r["per_task"] == {"gen1": "2/2"}
     assert Store(state).get("gen1").meta["teacher_solved"] == "2/2" and r["training"]["traces_saved"] == 2
+
+
+# ---------------------------------------------------------------- teacher on a Claude subscription: Claude Code
+
+
+def _cc_session(edit: bool = True) -> list[dict]:
+    """A Claude Code session log as Harbor saves it for a trial: the instruction, a Read, an Edit, a last word.
+    Without ``edit`` it starts a subagent instead, which pi's tools cannot express."""
+    def rec(kind: str, content, mid: str = "", **kw) -> dict:
+        msg = {"role": kind, "content": content, **({"id": mid, "model": "claude-sonnet-5-5"} if mid else {})}
+        return {"type": kind, "sessionId": "s1", "cwd": "/app", "timestamp": "2026-12-11T10:00:00Z", "message": msg,
+                **kw}
+
+    def use(i: str, name: str, args: dict) -> dict:
+        return {"type": "tool_use", "id": i, "name": name, "input": args}
+
+    def result(i: str, text: str) -> list[dict]:
+        return [{"type": "tool_result", "tool_use_id": i, "content": text}]
+
+    out = [rec("user", "do cc1"),
+           rec("assistant", [{"type": "text", "text": "Looking."}, use("t1", "Read", {"file_path": "/app/a.py"})], "m1"),
+           rec("user", result("t1", "def f(x):\n    return x - 1\n"))]
+    if edit:
+        out += [rec("assistant", [use("t2", "Edit", {"file_path": "/app/a.py", "old_string": "x - 1",
+                                                     "new_string": "x + 1"})], "m2"),
+                rec("user", result("t2", "The file /app/a.py has been updated."))]
+    else:
+        out += [rec("assistant", [use("t2", "Task", {"description": "fix", "prompt": "fix a.py"})], "m2"),
+                rec("user", result("t2", "Done: fixed."))]
+    return out + [rec("assistant", [{"type": "text", "text": "Fixed the sign."}], "m3")]
+
+
+def _fake_claude_code(monkeypatch, outcomes: dict[str, list], seen: list) -> None:
+    """harbor.run for Claude Code: per task, each attempt is (reward, how it ended): "ok" writes a session log,
+    "task" one that used a subagent, "limit" ends at the plan's usage limit (Claude Code's own result event)."""
+    def run(folders, *, work, attempts, **kw):
+        seen.append({"tasks": [Path(f).name for f in folders], "attempts": attempts, **kw})
+        trials = []
+        for f in folders:
+            tid = Path(f).name
+            for i, (reward, how) in enumerate(outcomes[tid][:attempts]):
+                d = work / f"job{len(seen)}" / "trials" / f"{tid}__{i}"
+                logs = d / "agent" / "sessions" / "projects" / "-app"
+                logs.mkdir(parents=True)
+                (d / "agent" / "sessions" / ".credentials.json").write_text("{}")
+                if how == "limit":
+                    (d / "agent" / "claude-code.txt").write_text(json.dumps(
+                        {"type": "result", "subtype": "success", "is_error": True,
+                         "result": "Claude AI usage limit reached|1765450800"}) + "\n")
+                else:
+                    (logs / "6f1c.jsonl").write_text("\n".join(json.dumps(r) for r in _cc_session(how == "ok")))
+                trials.append(harbor.Trial(tid, reward, 60.0, trial_dir=d, tokens_in=5000, tokens_out=300,
+                                           cost_usd=0.4))
+        return harbor.Run(trials=trials)
+
+    monkeypatch.setattr(harbor, "run", run)
+
+
+@pytest.fixture
+def token(monkeypatch):
+    monkeypatch.setattr(teach_mod, "anthropic_key", lambda: None)
+    monkeypatch.setattr(teach_mod, "subscription_token", lambda: "sk-ant-oat01-test-token")
+
+
+def test_auto_picks_the_api_key_then_the_subscription_then_says_how_to_set_either(monkeypatch):
+    monkeypatch.setattr(teach_mod, "anthropic_key", lambda: "sk-ant-key")
+    monkeypatch.setattr(teach_mod, "subscription_token", lambda: "tok")
+    assert teach_mod.parse(None) == teach_mod.Teacher("anthropic", teach_mod.DEFAULT_CLAUDE)
+    monkeypatch.setattr(teach_mod, "anthropic_key", lambda: None)
+    assert teach_mod.parse("auto") == teach_mod.Teacher("claude-code", "claude-code")
+    monkeypatch.setattr(teach_mod, "subscription_token", lambda: None)
+    with pytest.raises(teach_mod.NoTeacher, match="service anthropic.*claude setup-token.*claude_subscription.*modal:"):
+        teach_mod.parse("auto")
+    assert teach_mod.parse("claude-code:claude-opus-5-5").model == "claude-code:claude-opus-5-5"
+
+
+def test_claude_code_passes_become_pi_rows_on_the_subscription_token(state, token, monkeypatch):
+    from opentrain.evals.sample import load_attempts
+    from opentrain.recipes.data.diagnostics import verified_edit
+    from opentrain.recipes.data.sft import build_sft
+
+    for i, tid in enumerate(["cc1", "cc2"], 1):
+        _add(state, tid, day=i)
+    seen: list = []
+    _fake_claude_code(monkeypatch, {"cc1": [(1.0, "ok"), (0.0, "ok")], "cc2": [(1.0, "task"), (0.0, "ok")]}, seen)
+    r = teach_mod.teach(state, ["cc1", "cc2"], teach_mod.parse("claude-code"), k=2)
+    # Harbor's claude-code agent, on the token only (forced over any API key), at most 3 at a time
+    assert seen[0]["agent"] == "claude-code" and seen[0]["model"] is None and seen[0]["concurrent"] <= 3
+    assert seen[0]["secrets_env"] == {"CLAUDE_CODE_OAUTH_TOKEN": "sk-ant-oat01-test-token", "CLAUDE_FORCE_OAUTH": "1"}
+    assert "Task" in seen[0]["agent_kwargs"]["disallowed_tools"]
+    assert r["per_task"] == {"cc1": "1/2", "cc2": "1/2"} and r["training"]["traces_saved"] == 1
+    assert list(r["training"]["passes_not_translated"]) == ["a step cannot be written in pi's tools: uses Task "
+                                                            "(task), which the trained model will not have"]
+    assert r["cost_usd"] == 0 and "no API charge" in r["cost_source"] and "$1.60" in r["cost_source"]
+    assert not list(state.rglob(".credentials.json"))  # the login never stays in the job folder
+    passes = [a for a in load_attempts(state) if a.passed]
+    good = next(a for a in passes if a.messages)
+    names = [c["function"]["name"] for m in good.messages for c in m.get("tool_calls") or []]
+    assert names == ["read", "edit"] and good.settings["agent"] == "claude-code"  # Read/Edit as pi's own tools
+    assert json.loads(good.messages[2]["tool_calls"][0]["function"]["arguments"])["path"] == "a.py"
+    assert next(a for a in passes if not a.messages).settings["not_trainable"].startswith("a step cannot")
+    m = build_sft(passes, state)  # run build takes it like any teacher pass: a verified pi row from attempts
+    row = json.loads(Path(m["file"]).read_text().splitlines()[0])
+    assert m["examples"] == 1 and row["scaffold"] == "pi" and row["messages"][1]["content"][0]["text"] == "do cc1"
+    assert verified_edit(row)  # counts as a verified edit in the build diagnostics
+
+
+def test_a_plan_limit_stops_new_attempts_and_says_how_many_were_done(state, token, monkeypatch):
+    ids = [f"t{i}" for i in range(1, 8)]
+    for i, tid in enumerate(ids, 1):
+        _add(state, tid, day=i)
+    seen: list = []
+    outcomes = {t: [(1.0, "ok")] for t in ids[:3]}
+    outcomes |= {"t4": [(1.0, "ok")], "t5": [(0.0, "limit")], "t6": [(0.0, "limit")], "t7": [(1.0, "ok")]}
+    _fake_claude_code(monkeypatch, outcomes, seen)
+    r = teach_mod.teach(state, ids, teach_mod.parse("claude-code"), k=1)
+    assert [s["tasks"] for s in seen] == [ids[:3], ids[3:6]]  # the third batch never started
+    assert r["plan_limit"].startswith("plan limit reached: 4 of 7 tasks done; run `tasks teach` again after the limit")
+    assert r["ended"]["plan_limit"] == 2 and set(r["per_task"]) == {"t1", "t2", "t3", "t4"}
+    # the limit says nothing about a task: t5-t7 stay undecided, so the next run teaches them
+    assert all("teacher" not in Store(state).get(t).meta for t in ("t5", "t6", "t7"))
+    who = teach_mod.parse("claude-code")
+    assert teach_mod.checked(state, "t4", who) and not teach_mod.checked(state, "t5", who)
+
+
+def test_a_limit_is_read_from_claude_codes_result_not_from_its_replies(tmp_path):
+    d = tmp_path / "trial"
+    (d / "agent").mkdir(parents=True)
+    log = d / "agent" / "claude-code.txt"
+    tr = harbor.Trial("t", 0.0, trial_dir=d)
+    log.write_text(json.dumps({"type": "assistant", "message": {"content": [
+        {"type": "text", "text": "The client retries on 429 and on rate limit errors."}]}}) + "\n"
+        + json.dumps({"type": "result", "subtype": "success", "is_error": False, "result": "Done."}) + "\n")
+    assert not teach_mod.plan_limited(tr)
+    log.write_text(json.dumps({"type": "result", "is_error": True, "result": "5-hour limit reached ∙ resets 3pm"}))
+    assert teach_mod.plan_limited(tr)
+    assert teach_mod.plan_limited(harbor.Trial("t", None, error="x", error_type="ApiUsageLimitError"))
+    assert not teach_mod.plan_limited(harbor.Trial("t", 1.0))
+
+
+def test_with_only_a_subscription_the_teach_estimate_is_claude_code_at_no_charge(state, token, monkeypatch):
+    from opentrain.kernel.tools import train
+
+    for i in range(1, 5):
+        _add(state, f"t{i}", day=i)
+    monkeypatch.setattr(train, "_where", lambda where, teacher: "docker")
+    ctx = SimpleNamespace(project=SimpleNamespace(state=state), session_id="s")
+    r = train.tasks_teach(ctx, eval_n=0, k=2, estimate=True)  # auto: no key, a token -> Claude Code
+    assert r["teacher"] == "claude-code" and r["estimate_usd"] == 0
+    assert "uses your Claude plan's usage limits, no API charge" in r["estimate"]
+
+
+def test_with_no_key_and_no_token_the_estimate_prices_both_and_says_how_to_set_them(state, monkeypatch):
+    from opentrain.kernel.tool import ToolError
+    from opentrain.kernel.tools import train
+
+    monkeypatch.setattr(teach_mod, "anthropic_key", lambda: None)
+    monkeypatch.setattr(teach_mod, "subscription_token", lambda: None)
+    _add(state, "t1")
+    monkeypatch.setattr(train, "_where", lambda where, teacher: "docker")
+    ctx = SimpleNamespace(project=SimpleNamespace(state=state), session_id="s")
+    r = train.tasks_teach(ctx, eval_n=0, estimate=True)
+    assert r["teacher"] is None and "Anthropic API key" in r["estimate"] and "no API charge" in r["estimate"]
+    assert "claude setup-token" in r["next"]
+    with pytest.raises(ToolError, match="No teacher can run yet"):
+        train.tasks_teach(ctx, eval_n=0)
+
+
+# ---------------------------------------------------------------- the price: sized to the tasks, then measured
+
+
+def test_the_estimate_scales_with_the_tasks_agent_time_then_uses_what_was_measured(state, key, monkeypatch, tmp_path):
+    who = teach_mod.parse("claude")
+    mined = teach_mod.estimate(who, 10, seconds=900)
+    short = teach_mod.estimate(who, 10, seconds=300)
+    assert short["usd"] == pytest.approx(mined["usd"] / 3, rel=0.02) and "5 min tasks" in short["basis"]
+    assert teach_mod.estimate(teach_mod.parse("claude-code"), 10)["usd"] == 0
+    _add(state, "easy1")
+    _fake_harbor(monkeypatch, tmp_path, {"easy1": [1.0, 0.0]})
+    teach_mod.teach(state, ["easy1"], who, k=2)  # pi reported $0.25 per attempt
+    est = teach_mod.estimate(who, 10, seconds=teach_mod.agent_seconds(state, ["easy1"]), state=state)
+    assert est["usd"] == pytest.approx(2.5) and "measured, the average of 2 earlier attempts" in est["basis"]
+    half = teach_mod.estimate(who, 10, seconds=teach_mod.agent_seconds(state, ["easy1"]) / 2, state=state)
+    assert half["usd"] == pytest.approx(1.25) and "scaled to" in half["basis"]

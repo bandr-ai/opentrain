@@ -51,10 +51,25 @@ says so here.
   margin) for solvability only: graded, then deleted, never written as traces. Each task's meta.json gets
   `teacher_solved` (k'/k) and `unsolvable` (every attempt graded, none passed) for the eval pick to read. Works on
   generated tasks (with a start patch) too. Sealed tasks are refused outright.
+- `tasks teach` can run Claude Code on the person's Claude subscription: `teacher=claude-code`
+  (`claude-code:<model id>`), Harbor's claude-code agent in each task's container on a token from
+  `claude setup-token`, stored with `ask key` service `claude_subscription` and passed only to that Harbor run
+  (never exported, redacted from logs). Its passes are translated from Claude Code's session log into pi's tools
+  and train like other teacher passes; a pass with a step pi cannot express is kept as an attempt but not
+  trained, with the reason. No API charge: 3 attempts at a time, and when the plan's usage or rate limit stops an
+  attempt no new one starts and the job says "plan limit reached: X of N tasks done" (the rest stay undecided for
+  the next run).
+- The default teacher is `auto`: Claude through pi when an Anthropic key is set, else Claude Code when a
+  subscription token is stored, else it says how to set either (the estimate then prices both).
+- The teacher's price scales with the tasks' agent cap (a 5 min level 1/2 task is about a third of a 15 min
+  mined one), and after a paid run the measured cost per attempt is kept and used by later estimates; the
+  estimate says which basis it used.
+- `opentrain web` lists a TODO with the install command when the Trainfile trains on Modal and the `modal`
+  package is missing from this install.
 ### Short coding tasks in three levels
 - `tasks generate` makes levels 1 and 2 (`levels`, default "1,2") from one environment at HEAD: level 1, generated
   bugs (half show the failure output, a quarter hold two bugs in one file; bugs failing more than 10 tests or only at
-  import are dropped); level 2, small real commits (1-2 Python files, at most 30 added lines) undone at HEAD, kept when
+  import are dropped); level 2, small real commits (at most 3 non-test Python files and 60 added lines) undone at HEAD, kept when
   the tests pass clean three times and fail on an assertion without the change. Checks run 4 at a time with a 10 min
   cap; agents get 300 s on these tasks. Level, knobs and drop reasons are recorded and reported per level.
 - `tasks pick levels="1,2"` seals about 7 level 2 and 8 level 1 tasks of 15, one per function, files spread, and sets

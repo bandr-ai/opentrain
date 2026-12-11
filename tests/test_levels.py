@@ -261,3 +261,28 @@ def test_the_tier_pick_still_skips_weak_tasks(tmp_path, monkeypatch):
     monkeypatch.setattr(Store, "controls", lambda self, tid: type("C", (), {"weak": True})())
     assert eval_pick.pick(state, n=10, dry_run=True)["easy_generated"] == 0
 
+
+
+def test_level_two_takes_up_to_three_code_files_and_sixty_added_lines(tmp_path):
+    from opentrain.data import replay
+
+    r = tmp_path / "pkg"
+    (r / "pkg").mkdir(parents=True)
+    (r / "pkg" / "__init__.py").write_text("")
+    subprocess.run(["git", "init", "-q", str(r)], check=True)
+    _commit(r, "Start")
+
+    def change(names: list[str], lines: int, msg: str) -> None:
+        for i, name in enumerate(names):
+            body = "".join(f"V{j} = {j}\n" for j in range(lines // len(names) + (i < lines % len(names))))
+            (r / "pkg" / name).write_text(((r / "pkg" / name).read_text() if (r / "pkg" / name).exists() else "")
+                                          + body)
+        _commit(r, msg)
+
+    change(["a.py", "b.py", "c.py"], 60, "three files, sixty lines")  # kept by size
+    change(["a.py", "b.py", "c.py", "d.py"], 8, "four files")  # too many files
+    change(["a.py"], 61, "sixty-one lines")  # too many lines
+    head = subprocess.run(["git", "-C", str(r), "rev-parse", "HEAD"], capture_output=True, text=True).stdout.strip()
+    dropped: dict[str, int] = {}
+    list(replay.candidates(r, head, dropped=dropped))
+    assert dropped == {"not a small Python commit": 2, "no tests cover it": 1}

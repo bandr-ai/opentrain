@@ -299,9 +299,13 @@ async def _key_request(ctx: ToolContext, service: str, why: str) -> ToolResult:
         raise ToolError(f"no service {service!r}; one of: {', '.join(INTEGRATIONS)}")
     if status(service)["connected"]:
         return ToolResult(f"{INTEGRATIONS[service][0]} is already connected.", title=f"{service} connected")
+    from opentrain.kernel.integrations import HINTS
+
     name, _, env, url = INTEGRATIONS[service]
-    q = {"question": f"Add your {name.split(' (')[0]} key", "options": ["Added"], "recommended": "Added",
-         "secret": {"service": service, "why": " ".join(str(why).split())[:300], "env": env, "url": url}}
+    label = name.split(" (")[0]
+    why = " ".join(str(why).split())[:300] + (f" {HINTS[service]}" if service in HINTS else "")
+    q = {"question": f"Add your {label}" + ("" if label.endswith(("token", "key")) else " key"), "options": ["Added"],
+         "recommended": "Added", "secret": {"service": service, "why": why.strip(), "env": env, "url": url}}
     from opentrain.kernel.questions import InTheirWords
 
     try:
@@ -471,8 +475,10 @@ def tools() -> list[Tool]:
              "never see it. Use it whenever a key is missing (a trainer, a model provider, Hugging Face). Never ask "
              "for a key in a message, and never send the person to Settings for one.",
              schema({"service": {"type": "string", "description": "anthropic, openai, openrouter, together, groq, "
-                                                                  "fireworks, tinker, modal, runpod, huggingface, kaggle "
-                                                                  "or prime"},
+                                                                  "fireworks, tinker, modal, runpod, huggingface, kaggle, "
+                                                                  "prime, or claude_subscription (a Claude "
+                                                                  "subscription token from `claude setup-token`, "
+                                                                  "for the Claude Code teacher)"},
                      "why": {"type": "string", "description": "one line: what the key unlocks for them now"}},
                     ["service", "why"]),
              _key_request, title=lambda a: f"key for {a.get('service', '?')}"),

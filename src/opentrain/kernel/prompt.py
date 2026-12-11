@@ -112,8 +112,8 @@ When the budget left (`status`) is below the next step, say so and propose the c
 the question (a free eval, fewer rows, `sft` before `rl`): only the person raises it."""
 
 CLAUDE_CODE = """`claude-code/*` models run on the person's own Claude login: no dollars, but they eat their Claude plan \
-limits. Never run them on coding tasks, and never to get a reference number, unless they asked in their own \
-words. Row checks on a dataset with them stay at 20 rows or fewer; say it uses their Claude plan's limits."""
+limits. Never run them on coding tasks (`tasks teach` excepted) or for a reference number unless they asked. \
+Row checks on a dataset with them stay at 20 rows or fewer; say it uses their Claude plan's limits."""
 
 GPU_ACCOUNTS = """`modal/<hugging face id>` and `runpod/<hugging face id>` models (and versions trained there) run on \
 the person's own GPU account: a few cents per eval, but the first call after idle waits minutes for the GPU to \
