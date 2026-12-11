@@ -295,9 +295,11 @@ def tasks_from_history(ctx, repos: list[str] | None = None, limit: int = 200, au
 
     def summary(r: Any) -> str:
         top = ", ".join(f"{v} {k}" for k, v in list(r["reasons"].items())[:3])
+        from opentrain.data.mine import verifier_line
+
         return (f"{r['accepted']} new short tasks from {r['tried']} commits in {', '.join(r['repos'])} "
-                f"(rejected: {top or 'none'}). Store: {r['train']} training, {r['heldout']} sealed. "
-                f"{r['personal_eval']['verdict']}")
+                f"(rejected: {top or 'none'}); {verifier_line(r['verifiers'])}. "
+                f"Store: {r['train']} training, {r['heldout']} sealed. {r['personal_eval']['verdict']}")
 
     job = _jobs(ctx).start_local(ctx.session_id, "mine", f"tasks from {len(repos)} repos' history", work,
                                  run_id=run.run_id, summarize=summary)

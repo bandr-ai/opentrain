@@ -534,8 +534,11 @@ def mine_history(state: Path, repos: list[str], *, author: str | None = None, si
     with ThreadPoolExecutor(max_workers=max(1, int(workers))) as pool:
         rows += list(pool.map(one, todo))
     record_rejections(state, rows, "history")
+    from opentrain.data.mine import verifier_counts
+
     outcomes = Counter(r["outcome"] for r in rows)
     return {"tried": len(rows), "accepted": outcomes["accepted"], "kept": outcomes["kept"],
+            "verifiers": verifier_counts(rows),
             "rejected": outcomes["rejected"],
             "reasons": dict(Counter(r["reason"] for r in rows if r["outcome"] == "rejected").most_common()),
             "not_tried": dict(skipped.most_common()), "rows": rows}

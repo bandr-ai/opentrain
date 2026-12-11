@@ -6,6 +6,18 @@ says so here.
 
 ## [Unreleased]
 
+### Verifiers graded per test, environments made once per repo
+- Mining records pytest's per-test outcomes: `fail_to_pass` and `pass_to_pass` in `controls.json` (and
+  `tests/expected.json` for the container's test.sh). Answers are graded on them when recorded (every
+  fail-to-pass test passes, no pass-to-pass test breaks), else by exit code as before.
+- A task whose noop only fails to import or collect its tests is marked `weak`: it trains, it is never sealed.
+- The reference runs 3 times; disagreement rejects the task as `flaky`.
+- A uv project's environment is synced once per repo and lockfile into OpenTrain's cache and cloned into each
+  box (a failing sync is tried once); the setup is kept in the task's `meta.json` and the Dockerfile syncs the
+  same extras. `environment` rejections end with "To fix:" (the extra declaring a missing module, the compose
+  service to start, the failed sync and its error); sqlite path errors are no longer called a missing service.
+- `tasks lint` stores the controls of tasks that still hold, so older tasks get the new fields.
+
 ### A chat picks its GPUs, like its model
 - `cook trainer serve_gpu=... train_gpu=...` sets this chat's serving and training GPUs; the Trainfile's `serve gpu`
   and `train gpu` are only the defaults for new chats and the command line, and are never rewritten. A deployed

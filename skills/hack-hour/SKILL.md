@@ -62,7 +62,7 @@ request tags, turn lengths, and what was cut, inlined or translated (MCP calls, 
 Then `run train`. When the job ends: steps, loss, cost.
 
 **Lane B, tasks.** `tasks from_history` on every repo their sessions worked in, with `seal=false`, as a job:
-newest commits and small merged PRs first, each certified in a temporary copy of the repo on this Mac. One line when it ends: tasks by tier, rejections by reason.
+newest commits and small merged PRs first, each certified in a temporary copy of the repo on this Mac. One line when it ends: tasks by tier, rejections by reason, how many are graded per test (F2P/P2P), weak (train only, never sealed) and flaky.
 
 ## Pick the eval (as soon as both the build and the mining are done)
 `tasks pick` (n 30). One line: sealed tasks by tier against the target (15% easy, 70% medium, 15% hard), how
@@ -99,7 +99,7 @@ reference answer and doing-nothing checks show as passes and fails before any mo
 | Most tasks left out as seen in training | Their commits were written by the agents we trained on; say it, the eval is what is left |
 | A tier is empty or short | Name it; the overall score still stands, the tier line says "too few to tell" |
 | Most rejections are `instruction` | Their commit messages are terse; the session link fills most. Say it, do not rewrite with a model |
-| Most rejections are `environment` | The tests cannot run here: name the repo and what to install |
+| Most rejections are `environment` | The tests cannot run here: name the repo and the "To fix" command the detail gives (a service to start, an extra to install) |
 | Attempts end with no edit | The model stopped early: count them in the result, they are model failures, not setup |
 
 ## After the hour (not in it)

@@ -59,6 +59,15 @@ def _bugfix(repo):
     })
 
 
+def _behaviour_fix(repo):
+    """The reference makes f return 2; a test checks it (fails on an assertion before), another keeps passing."""
+    _commit(repo, {
+        "app.py": "def f():\n    return 2\n",
+        "tests/test_app.py": "from app import f\n\ndef test_f():\n    assert f() == 2\n\n"
+                             "def test_callable():\n    assert callable(f)\n",
+    })
+
+
 def test_bugfix_session_becomes_an_accepted_task(tmp_path, writer, repo):
     _bugfix(repo)
     v = yield_.judge(_session(writer, tmp_path, repo, command=f"cd {repo} && CI=1 {PYTEST} 2>&1 | tail -5",
@@ -78,6 +87,12 @@ def test_bugfix_session_becomes_an_accepted_task(tmp_path, writer, repo):
     c = store.controls(task.task_id)
     assert c.reference and not c.noop and c.wrong is False, c
     assert "withheld" in c.detail
+    # the test file imports util.g, which does not exist before the change: the noop fails only at collection,
+    # so the verifier checks that a name exists, not behaviour. Accepted for training, marked weak.
+    assert c.fail_to_pass == ["tests/test_app.py::test_f", "tests/test_app.py::test_g"] and c.pass_to_pass == []
+    assert "fail to import or collect" in c.weak and "weak:" in c.detail
+    assert row["weak"] == c.weak and row["fail_to_pass"] == 2
+    assert task.fail_to_pass == ("tests/test_app.py::test_f", "tests/test_app.py::test_g")
 
     folder = store.folder(task.task_id)
     for rel in ("task.toml", "instruction.md", "environment/Dockerfile", "tests/test.sh",
@@ -274,14 +289,15 @@ def test_the_mining_step_builds_verified_tasks_and_seals_part_of_them(tmp_path, 
 
     monkeypatch.setattr(claude_code, "roots", lambda: [tmp_path / "logs"])
 
-    _bugfix(repo)
-    _session(writer, tmp_path, repo, files=("app.py", "util.py"))
+    _behaviour_fix(repo)
+    _session(writer, tmp_path, repo)
     state = ensure(tmp_path / "state")
     run = RunRecord(state).open("test", {})
     lines: list[str] = []
     out = runners.mine_step(state, trainfile.parse("heldout  40%"), run, lines.append, sources=["claude-code"])
     assert out["report"]["accepted"] == 1 and len(out["heldout"]) == 1  # one task: the split holds it out
     assert any("1 new tasks (1 sealed)" in x for x in lines), lines
+    assert any("verifiers: 1 graded per test (F2P 1, P2P 1), 0 by exit code; 0 weak" in x for x in lines), lines
     export(state, tmp_path / "out")
 
 
@@ -440,8 +456,10 @@ def test_codex_session_becomes_an_accepted_task(tmp_path, repo, agent_home):
     assert any("1 codex" in x for x in lines), lines
     row = result["report"]["rows"][0]
     assert row["outcome"] == "accepted", row
-    assert result["heldout"] == [row["task_id"]]  # the one task is the newest: sealed
-    folder = HeldoutStore(state).folder(row["task_id"])
+    # the newest task, but its tests import util.g, which does not exist before the change: a weak verifier
+    # trains and is never sealed
+    assert row["weak"] and result["heldout"] == []
+    folder = Store(state).folder(row["task_id"])
     assert (folder / "instruction.md").read_text().startswith("make f return 2\n\nThe tests will call these interfaces:")
 
 
