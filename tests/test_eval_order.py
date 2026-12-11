@@ -79,3 +79,42 @@ def test_the_base_is_served_only_after_the_checks(tmp_path, monkeypatch):
     with pytest.raises(RuntimeError):
         RunService(state, "t", None, tf)._scores("base")
     assert order == ["checks", "model"]
+
+
+@pytest.mark.parametrize("model_started", [False, True])
+@pytest.mark.parametrize("exit_code", [0, 1])
+def test_eval_meter_excludes_validation_and_stops_on_exit(tmp_path, monkeypatch, model_started, exit_code):
+    import io
+    import subprocess
+    import threading
+
+    from opentrain.kernel.tools import train
+
+    calls, details, logs = [], [], []
+
+    def stderr():
+        yield "OPENTRAIN_EVAL_PHASE validation\n"
+        assert calls == []  # validation can take minutes without charging GPU time
+        yield "private task text\n"
+        if model_started:
+            yield "OPENTRAIN_EVAL_PHASE model\n"
+            yield "OPENTRAIN_EVAL_PHASE model\n"  # no duplicate timer
+
+    proc = SimpleNamespace(stderr=stderr(), stdout=io.StringIO('{"graded": 3}'),
+                           poll=lambda: exit_code, returncode=exit_code)
+    monkeypatch.setattr(subprocess, "Popen", lambda *a, **k: proc)
+
+    def meter(*args):
+        calls.append("start")
+        return lambda: calls.append("stop")
+
+    monkeypatch.setattr(train, "_metered", meter)
+    job = SimpleNamespace(cancel_event=threading.Event(), progress=lambda *a: details.append(a), log=logs.append)
+    if exit_code:
+        with pytest.raises(train.ToolError):
+            train.evaluate_in_process(tmp_path, "base", None, job, tf=SimpleNamespace(trainer="modal", base_model="test", serve_gpu=None))
+    else:
+        assert train.evaluate_in_process(tmp_path, "base", None, job, tf=SimpleNamespace(trainer="modal", base_model="test", serve_gpu=None)) == {"graded": 3}
+    assert calls == (["start", "stop"] if model_started else [])
+    assert "Checking task containers" in details[0][1]
+    assert all("private task text" not in line for line in logs)

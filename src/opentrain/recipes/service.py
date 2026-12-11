@@ -613,13 +613,16 @@ class RunService:
     def _scores(self, version: str) -> list[gate_mod.Score]:
         from opentrain.evals.evaluator import EvalBroken
         from opentrain.evals.runners import baseline_name
+        from opentrain.kernel.progress import event
 
         reg = Registry(self.state)
+        event({"event": "eval_phase", "phase": "validation"})
         if version == "base":
             ev = Evaluator(self.state, self.tf.eval_cap)
             name = f"base:{self.tf.base_model}"
             try:
                 ev.check_tasks()  # before the model starts: the checks never call it
+                event({"event": "eval_phase", "phase": "model"})
                 runner = self._base_runner()
                 with self._serving(runner, f"serving {name} for its held-out score"):
                     scores = ev.request(runner, name, self.run)
@@ -635,6 +638,7 @@ class RunService:
         try:
             ev.check_tasks()  # before the model starts: the checks never call it
             v = reg.get(version)
+            event({"event": "eval_phase", "phase": "model"})
             runner = self._runner_for(v)
             with self._serving(runner, f"serving {version} for its held-out score"):
                 if not v.is_prompt and ev.requests_used(self.run) < ev.cap:  # at the cap, request refuses first

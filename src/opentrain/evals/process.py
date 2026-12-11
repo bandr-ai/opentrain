@@ -30,8 +30,16 @@ def main(argv: list[str] | None = None) -> int:
 
     state = Path(a.state)
     observer = Observer(lambda exp: print("OPENTRAIN_PROGRESS " + json.dumps(exp), file=sys.stderr, flush=True))
+
+    def observe(value):
+        if value.get("event") == "eval_phase":
+            if value.get("phase") in ("validation", "model"):
+                print("OPENTRAIN_EVAL_PHASE " + value["phase"], file=sys.stderr, flush=True)
+        else:
+            observer(value)
+
     try:
-        with (reporting(None), observing(observer)):  # the job log, line by line
+        with (reporting(None), observing(observe)):
             srv = Server(state, "evaluator", a.run, _trainfile(state, a.trainer, a.base_model, a.serve_gpu))
             out = srv.t_eval_request(a.version)
     except ToolError as exc:
