@@ -136,14 +136,15 @@ def check_training(state: Path, ids: list[str]) -> None:
         raise TeacherError(f"not training tasks: {', '.join(missing[:5])}. `tasks list` shows the training tasks.")
 
 
-def candidates(state: Path, n: int, margin: float = 1.5) -> list[str]:
+def candidates(state: Path, n: int, margin: float = 1.5, levels: tuple[int, ...] = ()) -> list[str]:
     """The tasks ``tasks pick`` would seal for an eval of ``n`` (and ``margin`` times as many, so a task found
-    unsolvable can be replaced by one already checked). Empty once the eval is sealed."""
-    from opentrain.data.eval_pick import pick
+    unsolvable can be replaced by one already checked), from ``levels`` when given. Empty once the eval is sealed."""
+    from opentrain.data.eval_pick import pick, pick_levels
 
     if n <= 0 or len(HeldoutStore(state).ids()) >= n:
         return []
-    out = pick(state, max(n, math.ceil(n * margin)), dry_run=True)
+    size = max(n, math.ceil(n * margin))
+    out = pick_levels(state, size, levels, dry_run=True) if levels else pick(state, size, dry_run=True)
     return [t for ids in out["sealed"].values() for t in ids]
 
 

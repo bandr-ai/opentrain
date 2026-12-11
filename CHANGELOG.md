@@ -51,6 +51,17 @@ says so here.
   margin) for solvability only: graded, then deleted, never written as traces. Each task's meta.json gets
   `teacher_solved` (k'/k) and `unsolvable` (every attempt graded, none passed) for the eval pick to read. Works on
   generated tasks (with a start patch) too. Sealed tasks are refused outright.
+### Short coding tasks in three levels
+- `tasks generate` makes levels 1 and 2 (`levels`, default "1,2") from one environment at HEAD: level 1, generated
+  bugs (half show the failure output, a quarter hold two bugs in one file; bugs failing more than 10 tests or only at
+  import are dropped); level 2, small real commits (1-2 Python files, at most 30 added lines) undone at HEAD, kept when
+  the tests pass clean three times and fail on an assertion without the change. Checks run 4 at a time with a 10 min
+  cap; agents get 300 s on these tasks. Level, knobs and drop reasons are recorded and reported per level.
+- `tasks pick levels="1,2"` seals about 7 level 2 and 8 level 1 tasks of 15, one per function, files spread, and sets
+  aside every training task that targets a sealed task's file; later generation leaves those files alone. Tasks whose
+  tests fail only at import, or that no teacher solved, are never sealed.
+- Fixed: checking bugs could read a stale `.pyc` when a bug of the same size was written and undone within a second,
+  so caught bugs were sometimes reported as not caught (and the reverse).
 
 ### A chat picks its GPUs, like its model
 - `cook trainer serve_gpu=... train_gpu=...` sets this chat's serving and training GPUs; the Trainfile's `serve gpu`

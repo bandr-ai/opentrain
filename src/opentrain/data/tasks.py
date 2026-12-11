@@ -234,6 +234,14 @@ def task_toml(t: Task, timeout: float | None = None) -> str:
         lines.append(f"start_patch = {_toml_str('environment/start.patch')}")
     if t.instruction_source:
         lines.append(f"instruction_source = {_toml_str(t.instruction_source)}")
+    meta = t.meta or {}
+    if meta.get("level"):  # 1 generated bug, 2 a small commit undone at HEAD, 3 a mined commit
+        lines.append(f"level = {int(meta['level'])}")
+        knobs = {k: v for k, v in (meta.get("knobs") or {}).items() if isinstance(v, (bool, int, str))}
+        if knobs:
+            vals = {k: str(v).lower() if isinstance(v, bool) else str(v) if isinstance(v, int) else _toml_str(v)
+                    for k, v in knobs.items()}
+            lines.append("knobs = { " + ", ".join(f"{k} = {v}" for k, v in vals.items()) + " }")
     return "\n".join(lines) + "\n"
 
 
@@ -330,6 +338,13 @@ class HeldoutStore(Store):
         self.root.chmod(0o700)
 
 
+class WithheldStore(Store):
+    """Training tasks set aside because they target a file a sealed task targets (``eval_pick.withhold``): the
+    trainer never gets them, and the evaluator does not score them."""
+
+    subdir = "withheld"
+
+
 def is_judged_task(t: Task) -> bool:
     from opentrain.evals.judge import is_judged
 
@@ -343,7 +358,10 @@ def is_weak(store: Store, task_id: str) -> bool:
 
 
 def task_source(t: Task) -> str:
-    """Where a task came from: "generated" (a planted bug), "commit" (a repo's history) or "session"."""
+    """Where a task came from: "generated" (a planted bug), "replay" (a small commit undone at HEAD), "commit"
+    (a repo's history) or "session"."""
+    if (t.meta or {}).get("source") == "replay":
+        return "replay"
     if t.start_patch:
         return "generated"
     return "commit" if (t.source_session or "").startswith("commit-") else "session"

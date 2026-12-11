@@ -16,6 +16,13 @@ Medium and hard are always real work (the person's commits). Easy is real work f
 commits small enough to be easy are rare. A generated bug's answer restores code that already exists, so a
 session may have written it: its fix gets the same check as a mined answer. A tier still
 short is reported and filled from the other tiers of real work; judged tasks never enter the eval.
+
+``pick_levels`` is the other way, for the coding model built in an hour: the eval comes from level 1 (generated
+bugs) and level 2 (small real commits undone at HEAD), about half each, because mined commits (level 3) are too
+big for a 4B model to show a difference. Same seen-in-training check; one task per function, spread across files;
+never chosen by how any model scored. Once picked, the split is file-disjoint: every training task that targets a
+file a sealed task targets is set aside (``WithheldStore``), and generation after the pick leaves those files
+alone (``sealed_files``).
 """
 
 from __future__ import annotations
@@ -87,6 +94,150 @@ def seen(task: Any, sessions: set[str], text: str) -> str | None:
     return None
 
 
+def _unfit(store: Any, t: Any) -> str | None:
+    """Why a task may never be sealed whatever its level: its tests fail only by collection or import
+    (``Controls.weak``), or no teacher could solve it (``unsolvable`` in its meta)."""
+    if getattr(store.controls(t.task_id), "weak", False):
+        return "its tests fail only at collection or import"
+    if (t.meta or {}).get("unsolvable") is True:
+        return "no teacher solved it"
+    return None
+
+
+def level_of(t: Any) -> int:
+    """1 a generated bug, 2 a small commit undone at HEAD, 3 a mined commit (tasks made before levels existed
+    are read from their source)."""
+    lv = (t.meta or {}).get("level")
+    if lv in (1, 2, 3):
+        return lv
+    return 1 if t.start_patch else 3
+
+
+def target_files(t: Any) -> set[str]:
+    """The code files a task asks the agent to change (tests left out)."""
+    meta = t.meta or {}
+    if meta.get("files") or meta.get("file"):
+        return set(meta.get("files") or [meta["file"]])
+    from opentrain.data.bench.gitstate import TEST_FILE
+
+    out = subprocess.run(["git", "-C", t.repo, "diff", "--name-only", "--no-renames", t.base_commit,
+                          t.reference_commit], capture_output=True, text=True).stdout.split()
+    return {f for f in out if not TEST_FILE.search(f) and f not in t.test_files}
+
+
+def sealed_files(state: Path, repo: str | None = None) -> set[str]:
+    """The files sealed tasks target (in ``repo`` when given): no training task may target them."""
+    from opentrain.data.tasks import HeldoutStore, repo_identity
+
+    want = repo_identity(repo) if repo else None
+    return {f for t in HeldoutStore(state) if want is None or repo_identity(t.repo) == want for f in target_files(t)}
+
+
+def withhold(state: Path) -> list[str]:
+    """Set aside every training task (any level) that targets a file a sealed task targets, so nothing the model
+    trains on was written against the sealed tasks' code. Returns their ids."""
+    from opentrain.data.tasks import HeldoutStore, Store, WithheldStore, repo_identity
+
+    sealed = {(repo_identity(t.repo), f) for t in HeldoutStore(state) for f in target_files(t)}
+    train, aside = Store(state), WithheldStore(state)
+    moved = []
+    for t in list(train):
+        if {(repo_identity(t.repo), f) for f in target_files(t)} & sealed:
+            train.move_to(t.task_id, aside)
+            moved.append(t.task_id)
+    return moved
+
+
+LEVEL_TWO_SHARE = 0.47
+"""Of an eval of 15: 7 level 2 tasks, 8 level 1."""
+
+
+def pick_levels(state: Path, n: int = 15, levels: tuple[int, ...] = (1, 2), dry_run: bool = False) -> dict[str, Any]:
+    """Seal up to ``n`` unseen tasks from ``levels`` (about 7 level 2 and 8 level 1 of 15; a short level is filled
+    from the other), then set aside the training tasks that share a file with them. The order inside a level is
+    fixed by the tasks themselves (newest commit first, then by id), one task per function and files taken in turn,
+    never by any model's score."""
+    from opentrain.data.tasks import HeldoutStore, Store, is_judged_task
+
+    train, held = Store(state), HeldoutStore(state)
+    sessions, text = training_index(state)
+    attempted = {p.parent.name for p in (state / "attempts").glob("*/*.json")} if (state / "attempts").is_dir() else set()
+    pools: dict[int, list[Any]] = {lv: [] for lv in levels}
+    seen_rows: list[dict[str, str]] = []
+    left_out: list[dict[str, str]] = []
+    for t in train:
+        lv = level_of(t)
+        if lv not in pools or is_judged_task(t) or t.task_id in attempted:
+            continue
+        why = seen(t, sessions, text)
+        if why:
+            seen_rows.append({"task_id": t.task_id, "why": why})
+            continue
+        why = _unfit(train, t)
+        if why:
+            left_out.append({"task_id": t.task_id, "why": why})
+            continue
+        pools[lv].append(t)
+    for lv in pools:  # the task generation marked first for its function, then newest, then by id
+        pools[lv].sort(key=lambda t: t.task_id)
+        pools[lv].sort(key=lambda t: t.created_at or "", reverse=True)
+        pools[lv].sort(key=lambda t: not (t.meta or {}).get("eval_ok", True))
+    already = len(held.ids())
+    room = max(0, n - already)
+    if 1 in levels and 2 in levels:
+        two = round(LEVEL_TWO_SHARE * room)
+        want = {lv: two if lv == 2 else room - two if lv == 1 else 0 for lv in levels}
+    else:  # one level (or an odd mix): the first takes the room, the rest fill
+        want = {lv: room if i == 0 else 0 for i, lv in enumerate(levels)}
+    taken_lines: list[set[str]] = [set(_added_lines(t)) for t in held]
+    spots = {(t.repo, f, fn) for t in held for f in target_files(t) for fn in (t.meta or {}).get("functions") or [""]}
+    files_used = {(t.repo, f) for t in held for f in target_files(t)}
+    duplicates: list[dict[str, str]] = []
+    chosen: dict[int, list[Any]] = {lv: [] for lv in levels}
+
+    def take(lv: int, count: int) -> None:
+        # files in turn: a file already holding a sealed task is used again only when no new file is left
+        added = 0
+        for allow_repeat in (False, True):
+            for t in pools[lv]:
+                if added >= count:
+                    return
+                if any(t is c for c in chosen[lv]):
+                    continue
+                files = target_files(t)
+                here = {(t.repo, f, fn) for f in files for fn in (t.meta or {}).get("functions") or [""]}
+                if here & spots or (not allow_repeat and {(t.repo, f) for f in files} & files_used):
+                    continue
+                lines = set(_added_lines(t))
+                if lines and any(o and len(lines & o) >= SEEN_SHARE * min(len(lines), len(o)) for o in taken_lines):
+                    if not any(d["task_id"] == t.task_id for d in duplicates):
+                        duplicates.append({"task_id": t.task_id, "why": "its answer is mostly another eval task's"})
+                    continue
+                taken_lines.append(lines)
+                spots.update(here)
+                files_used.update((t.repo, f) for f in files)
+                chosen[lv].append(t)
+                added += 1
+
+    for lv in levels:
+        take(lv, want[lv])
+    short = {lv: want[lv] - len(chosen[lv]) for lv in levels if len(chosen[lv]) < want[lv]}
+    for lv in sorted(levels, reverse=True):  # fill a short level from the other
+        take(lv, room - sum(len(v) for v in chosen.values()))
+    set_aside: list[str] = []
+    if not dry_run:
+        for lv in levels:
+            for t in chosen[lv]:
+                train.move_to(t.task_id, held)
+        set_aside = withhold(state)
+    return {"sealed": {str(lv): [t.task_id for t in chosen[lv]] for lv in levels},
+            "counts": {str(lv): len(chosen[lv]) for lv in levels}, "target": {str(k): v for k, v in want.items()},
+            "short": {str(k): v for k, v in short.items()}, "already_sealed": already,
+            "eligible": {str(lv): len(v) for lv, v in pools.items()}, "seen_in_training": seen_rows,
+            "left_out": left_out, "duplicates": duplicates, "set_aside_for_shared_files": set_aside,
+            "dry_run": dry_run}
+
+
 def pick(state: Path, n: int = 30, dry_run: bool = False) -> dict[str, Any]:
     """Seal up to ``n`` unseen tasks at the tier mix; return what was picked, what was seen, and the mix."""
     from opentrain.data.tasks import HeldoutStore, Store, is_judged_task
@@ -104,6 +255,8 @@ def pick(state: Path, n: int = 30, dry_run: bool = False) -> dict[str, Any]:
         why = seen(t, sessions, text)
         if why:
             seen_rows.append({"task_id": t.task_id, "why": why})
+            continue
+        if _unfit(train, t):
             continue
         if t.start_patch:
             generated.append(t)

@@ -335,6 +335,45 @@ MAX_SESSION_WORDS = 400
 """The person's session requests kept in an instruction, at most (a pasted log is not the request)."""
 
 
+def session_requests(state: Path, repo: str, lines: set[str], when: str = "") -> list[tuple[str, str, str, str, bool]]:
+    """The person's imported requests whose edits made these added lines: (at, trace, request key, prompt
+    cleaned and scrubbed, whether it opened its session).
+
+    Conservative: at least three of the lines, at least half of the request's additions, in the same
+    repository and (``when``: the commit's time) before the commit."""
+    from opentrain.data.tasks import repo_identity
+    from opentrain.data.traces.quality import added_lines
+    from opentrain.data.traces.scrub import scrub
+    from opentrain.kernel.tools.coding import _read_jsonl
+    from opentrain.recipes.data.traces_sft import clean_prompt
+
+    cutoff = datetime.fromisoformat(when) if when else None
+    matched = []
+    for row in _read_jsonl(state / "traces" / "sessions.jsonl"):
+        meta = row.get("meta") or {}
+        if not meta.get("repo") or repo_identity(meta["repo"]) != repo_identity(repo):
+            continue
+        for req in meta.get("requests", []):
+            if req.get("at") and cutoff:
+                at = datetime.fromisoformat(req["at"])
+                if not at.tzinfo:
+                    at = at.replace(tzinfo=UTC)
+                if at > cutoff:
+                    continue
+            chunk = row["messages"][req["start"]:req["end"]]
+            additions = {ln.strip() for values in added_lines({"messages": chunk}).values() for ln in values}
+            overlap = additions & lines
+            if len(overlap) < 3 or len(overlap) / max(1, len(additions)) < .5:
+                continue
+            prompt = chunk[0].get("content", "")
+            if isinstance(prompt, list):
+                prompt = "".join(p.get("text", "") for p in prompt)
+            prompt = scrub(clean_prompt(prompt))
+            if prompt.strip():
+                matched.append((req.get("at", ""), meta["trace"], req["key"], prompt.strip(), req.get("request") == 0))
+    return matched
+
+
 def link_session_instruction(state: Path, task_id: str) -> dict[str, Any]:
     """Make the person's own request, from the coding session that made the commit, the task's instruction.
 
@@ -366,30 +405,7 @@ def link_session_instruction(state: Path, task_id: str) -> dict[str, Any]:
     lines = {ln[1:].strip() for ln in patch.splitlines() if ln.startswith("+") and not ln.startswith("+++")
              and len(ln[1:].strip()) >= 8}
     when = _git(task.repo, "show", "-s", "--format=%aI", task.reference_commit).strip()
-    cutoff = datetime.fromisoformat(when) if when else None
-    matched = []
-    for row in _read_jsonl(state / "traces" / "sessions.jsonl"):
-        meta = row.get("meta") or {}
-        if not meta.get("repo") or repo_identity(meta["repo"]) != repo_identity(task.repo):
-            continue
-        for req in meta.get("requests", []):
-            if req.get("at") and cutoff:
-                at = datetime.fromisoformat(req["at"])
-                if not at.tzinfo:
-                    at = at.replace(tzinfo=UTC)
-                if at > cutoff:
-                    continue
-            chunk = row["messages"][req["start"]:req["end"]]
-            additions = {ln.strip() for values in added_lines({"messages": chunk}).values() for ln in values}
-            overlap = additions & lines
-            if len(overlap) < 3 or len(overlap) / max(1, len(additions)) < .5:
-                continue
-            prompt = chunk[0].get("content", "")
-            if isinstance(prompt, list):
-                prompt = "".join(p.get("text", "") for p in prompt)
-            prompt = scrub(clean_prompt(prompt))
-            if prompt.strip():
-                matched.append((req.get("at", ""), meta["trace"], req["key"], prompt.strip(), req.get("request") == 0))
+    matched = session_requests(state, task.repo, lines, when)
     if not matched:
         return {}
     matched = sorted(set(matched))
@@ -558,11 +574,8 @@ def mine_history(state: Path, repos: list[str], *, author: str | None = None, si
     with ThreadPoolExecutor(max_workers=max(1, int(workers))) as pool:
         rows += list(pool.map(one, todo))
     record_rejections(state, rows, "history")
-    from opentrain.data.mine import verifier_counts
-
     outcomes = Counter(r["outcome"] for r in rows)
     return {"tried": len(rows), "accepted": outcomes["accepted"], "kept": outcomes["kept"],
-            "verifiers": verifier_counts(rows),
             "rejected": outcomes["rejected"],
             "reasons": dict(Counter(r["reason"] for r in rows if r["outcome"] == "rejected").most_common()),
             "not_tried": dict(skipped.most_common()), "rows": rows}

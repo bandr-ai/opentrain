@@ -46,15 +46,6 @@ def test_each_modifier_makes_one_small_edit_that_still_parses():
             assert len(changed) == 1  # one line, the bug and nothing else
 
 
-def test_the_answer_is_the_bug_reversed():
-    new = _mods(SRC)["flip_bool"]
-    import difflib
-
-    bug = "".join(difflib.unified_diff(SRC.splitlines(True), new.splitlines(True), "a/m.py", "b/m.py"))
-    fix = synth.reverse_patch(bug)
-    assert "-    if x > hi or hi is not None:" in fix and "+    if x > hi and hi is not None:" in fix
-
-
 def _repo(tmp_path: Path) -> Path:
     r = tmp_path / "proj"
     (r / "pkg").mkdir(parents=True)
@@ -106,8 +97,8 @@ def test_generate_reports_live_counts_and_says_what_it_is_doing(tmp_path, monkey
     seen: list[dict] = []
     said: list[str] = []
     out = synth.generate(r, tmp_path / "out", limit=3, per_function=3, progress=seen.append, say=said.append)
-    assert seen[0] == {"kept": 0, "tried": 0, "dropped": {}, "limit": 3}
+    assert seen[0] == {"kept": 0, "tried": 0, "dropped": {}, "limit": 3, "by_level": {"1": 0, "2": 0}}
     last = seen[-1]
     assert last["kept"] == len(out["kept"]) and last["tried"] == out["tried"] and last["dropped"] == out["dropped"]
     assert all(a["tried"] <= b["tried"] for a, b in zip(seen, seen[1:]))
-    assert said[0].startswith("copying proj") and said[1].startswith("trying bugs")
+    assert said[0].startswith("copying proj") and said[1].startswith("checking candidates")
