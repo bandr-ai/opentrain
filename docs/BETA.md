@@ -33,7 +33,7 @@ them, stopped them, checks kept failing). Read on your machine; nothing is saved
 ## Install
 
 ```bash
-uv tool install "opentrain-cli[modal]"      # add ,tinker for Tinker
+uv tool install "opentrain-cli[modal,langs]"      # add ,tinker for Tinker
 ```
 
 ## Try it (about 15 minutes, free until you approve a paid step)

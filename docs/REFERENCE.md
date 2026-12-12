@@ -6,7 +6,7 @@ providers, the commands and what has run live.
 ## Install
 
 ```bash
-uv tool install "opentrain-cli[modal]"   # add ,tinker to train on Tinker
+uv tool install "opentrain-cli[modal,langs]"   # add ,tinker to train on Tinker
 modal setup                     # once: signs in to your Modal account
 cd your-project && opentrain web
 ```

@@ -71,6 +71,15 @@ def inline_tests_at(path: str, src: str) -> int | None:
     return None if i < 0 else i + 1
 
 
+OTHER_CODE = re.compile(r"\.(ts|tsx|js|jsx|mjs|go|rs|java)$", re.M)
+
+
+def _tree_sitter() -> bool:
+    import importlib.util
+
+    return all(importlib.util.find_spec(m) for m in ("tree_sitter", "tree_sitter_language_pack"))
+
+
 def adapter_for(path: str):
     """The language adapter that reads ``path`` (``data/lang``), or None: Python keeps its own path below, and a
     file no adapter reads is no code of ours."""
@@ -752,6 +761,10 @@ def generate(repo: str | Path, out_dir: Path, *, commit: str = "HEAD", limit: in
                          "tests to catch bugs)") from None
     when = _git(repo, "show", "-s", "--format=%cI", commit).strip() or datetime.now(UTC).isoformat()
     files = _files(repo, commit)
+    other = OTHER_CODE.search("\n".join(files))
+    if other and not _tree_sitter():
+        say(f"{Path(repo).name} has {other.group(1)} code, and tasks from it need the language extra: "
+            "install opentrain-cli[modal,langs] (Python tasks are still made)")
     name = re.sub(r"[^A-Za-z0-9._-]+", "-", Path(repo).name).strip("-") or "repo"
     kept: dict[int, list[str]] = {lv: [] for lv in levels}
     dropped: dict[str, int] = {}

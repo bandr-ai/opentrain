@@ -7,7 +7,7 @@ sessions, your tests. It ships the model only when it beats the agent you use to
 saw. The weights are open, run on your compute, and are yours.
 
 ```bash
-uv tool install "opentrain-cli[modal]"
+uv tool install "opentrain-cli[modal,langs]"
 cd your-repo && opentrain
 ```
 
