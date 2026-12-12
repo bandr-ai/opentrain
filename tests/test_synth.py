@@ -102,3 +102,51 @@ def test_generate_reports_live_counts_and_says_what_it_is_doing(tmp_path, monkey
     assert last["kept"] == len(out["kept"]) and last["tried"] == out["tried"] and last["dropped"] == out["dropped"]
     assert all(a["tried"] <= b["tried"] for a, b in zip(seen, seen[1:]))
     assert said[0].startswith("copying proj") and said[1].startswith("checking candidates")
+
+
+@pytest.mark.parametrize("layout", ["flat", "package"])
+def test_small_return_function_generates_verified_bug(tmp_path, monkeypatch, layout):
+    repo = _repo(tmp_path)
+    (repo / "pkg/util.py").write_text("def clamp(x, lo, hi):\n    return min(max(x, lo), hi)\n")
+    if layout == "flat":
+        (repo / "pkg/util.py").rename(repo / "util.py")
+        test = repo / "tests/test_util.py"
+        (repo / "util_test.py").write_text(test.read_text().replace("pkg.util", "util"))
+        test.unlink()
+    subprocess.run(["git", "add", "."], cwd=repo, check=True)
+    subprocess.run(["git", "commit", "-qm", "small helper"], cwd=repo, check=True)
+    monkeypatch.setattr(synth, "test_command", lambda project, tests:
+                        f"{sys.executable} -m pytest -q " + " ".join(tests))
+    result = synth.generate(repo, tmp_path / "out", limit=1, levels=(1,))
+    assert result["kept"]
+
+
+def test_partial_cache_recovers(tmp_path, monkeypatch):
+    from opentrain.data import workspace
+
+    monkeypatch.setattr(workspace, "ENV_CACHE", tmp_path)
+    builds = []
+
+    def build(home):
+        builds.append(home)
+        (home / "env").mkdir()
+        (home / "env/pytest").touch()
+
+    def fetch():
+        return workspace._cached_build("sample", "env", build, valid=lambda p: (p / "pytest").exists())[0]
+
+    env = fetch()
+    assert fetch() == env and len(builds) == 1
+    (env / "pytest").unlink()
+    assert fetch() == env and len(builds) == 2
+
+
+def test_sample_repository(tmp_path):
+    from opentrain.recipes.workshop_sample import create
+
+    repo = tmp_path / "sample"
+    create(repo)
+    with pytest.raises(FileExistsError):
+        create(repo)
+    subprocess.run([sys.executable, "-m", "pytest", "-q"], cwd=repo, check=True)
+    assert len(list(synth.candidates(repo, "HEAD"))) == 10

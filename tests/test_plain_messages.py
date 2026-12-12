@@ -76,6 +76,8 @@ def _python_texts() -> list[tuple[str, str]]:
     for path in sorted(PKG.rglob("*.py")):
         rel = str(path.relative_to(PKG))
         tree = ast.parse(path.read_text())
+        if rel.startswith("recipes/samples/"):  # sample repos' source code, not messages to anyone
+            continue
         for name, text in _upper_constants(tree):
             dated = DATED_CONSTANTS.search(name) and re.fullmatch(r"[\d-]+", text)
             if (rel, name) not in KNOWN and not SQL.match(text) and not dated:

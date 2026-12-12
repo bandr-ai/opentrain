@@ -497,6 +497,7 @@ class Policy:
                 loss = weight * torch.nn.functional.cross_entropy(logits, labels[keep], reduction="sum") / tokens
             loss.backward()
             total += float(loss.detach())
+            del logits, loss
         torch.nn.utils.clip_grad_norm_(self.params, 1.0)
         self.opt.step()
         self.sync()
@@ -616,6 +617,9 @@ def run(spec: dict[str, Any], rows: list[dict[str, Any]], out_dir: str, emit: Ca
             raise ValueError(f"no prompt fits the sampler's {limit}-token context with {max_new} tokens to sample; "
                              "raise max_tokens or lower max_new_tokens")
 
+    if any("advantage" in r for r in rows):
+        # Keep every window sampled from the same policy in one optimizer update.
+        spec = {**spec, "batch_size": len(items), "epochs": 1}
     pol = Policy(spec, out_dir, log, tok=tok)
     pol.stop = _stopper(should_stop, log, checkpoints.Deadline(time_cap_s, started=t0))
     pol.sync()

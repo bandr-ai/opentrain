@@ -13,8 +13,8 @@ import { planPending } from "./Plan";
 // The starts: Hack Hour (a coding model from the person's history in an hour, one fixed path), coding on their own
 // terms, a dataset, or a description. Each one only fills the chat bar.
 const TEMPLATES = [
-  { key: "hack", title: "Hack Hour", line: "Your own coding model in an hour: trained on your coding sessions, scored before and after on short tasks from your repos.",
-    Glyph: GlyphClimb, text: "Hack Hour: make my own coding model from my coding history." },
+  { key: "hack", title: "Hack Hour", line: "Build a coding gym from your repos. Train Qwen3.5-4B with test rewards on Modal and compare scores.",
+    Glyph: GlyphClimb, text: "Hack Hour: use my coding history to find repo tasks, run one RL update with test rewards on Modal, and compare Qwen3.5-4B before and after." },
   { key: "coding", title: "Coding, my way", line: "Train on my coding: pick the repos, the data and the method with the agent.", Glyph: GlyphTerminal,
     text: "Train on my coding: " },
   { key: "dataset", title: "From a dataset", line: "Bring examples and a way to check answers.", Glyph: GlyphTable, text: "Make a new model from this dataset: " },
@@ -22,7 +22,7 @@ const TEMPLATES = [
 ];
 
 const start = (kind: string, name: string, n: number) => kind === "coding"
-  ? `Start my coding model: score the base model on the ${n} sealed coding tasks, then plan a first post-training run on my coding history.`
+  ? `Hack Hour: keep my ${n} sealed tasks fixed. Run one Qwen3.5-4B RL update on Modal using repo test rewards, then compare both versions on that split.`
   : `Start a model from ${name}: score the base model on its ${n} held-out rows, then plan a first post-training run.`;
 
 export default function ModelsHome() {

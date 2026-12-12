@@ -33,12 +33,15 @@ tinker = ["tinker>=0.40", "tinker-cookbook>=0.7.1", "tml-renderers", "torch>=2.1
 local = ["torch>=2.4", "transformers>=4.57", "peft>=0.13", "trl>=1.18", "datasets>=4.7"]
 river = ["river-client>=0.24; python_version >= '3.12'"]  # River AI's hosted training, Tinker-style (needs Python 3.12+)
 modal = ["modal>=1.6"]  # train and serve on your Modal account
+# Generated tasks from JS/TS, Go, Rust and Java repos (tree-sitter finds where a bug can go).
+langs = ["tree-sitter>=0.25", "tree-sitter-language-pack>=2.1"]
 # Step 0 of every recipe: optimize the base model's system prompt (GEPA) before paying to train.
 prompt = ["gepa>=0.1.4"]
 serve-local = ["vllm"]  # Linux + CUDA only
 dev = ["pytest>=8", "pytest-asyncio>=0.24", "ruff>=0.9", "gepa>=0.1.4"]
 
 [project.scripts]
+opentrain-workshop-sample = "opentrain.recipes.workshop_sample:main"
 opentrain = "opentrain.cli:main"
 ot = "opentrain.cli:main"
 opentrain-cli = "opentrain.cli:main"  # so `uvx opentrain-cli traces` works with nothing installed

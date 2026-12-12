@@ -243,8 +243,12 @@ def _container_test_sh(text: str, meta: dict[str, Any], verifier_seconds: float 
     return text
 
 
-def _harbor(*args: str) -> list[str]:
-    return ["uvx", "--quiet", "--python", "3.12", "--from", HARBOR, "harbor", *args]
+def _harbor(*args: str, env: str = "docker") -> list[str]:
+    """Harbor through uvx; a cloud environment needs its extra (``harbor[modal]``), or Harbor refuses to start."""
+    spec = HARBOR
+    if env in ("modal", "daytona", "e2b", "runloop") and "[" not in spec and spec.startswith("harbor"):
+        spec = f"harbor[{env}]" + spec[len("harbor"):]
+    return ["uvx", "--quiet", "--python", "3.12", "--from", spec, "harbor", *args]
 
 
 def _seconds(r: dict[str, Any]) -> float | None:
@@ -605,7 +609,7 @@ def run(folders: list[Path], *, agent: str = "pi", env: str = "docker", work: Pa
     limit = timeout if timeout is not None else job_timeout(len(folders) * attempts, concurrent, per_trial)
     try:
         agent_cap = max((phase_seconds(tasks_root / n, "agent") for n in names), default=900.0)
-        code, log = _execute(_harbor(*args), work, limit, sealed=sealed, say=say, trials_dir=work / job / "trials",
+        code, log = _execute(_harbor(*args, env=env), work, limit, sealed=sealed, say=say, trials_dir=work / job / "trials",
                              extra_secret=os.environ.get(api_key_env or "", ""), secrets_env=secrets_env,
                              per_trial=per_trial + OVERDUE_GRACE if env == "docker" else None,
                              agent_seconds=agent_cap if env == "docker" and agent == "pi" else None)

@@ -93,7 +93,18 @@ def test_a_masked_turn_is_read_not_learned_and_a_long_session_is_windowed_not_cu
     assert len(examples) >= 3 and not skipped
     assert all(len(ex["input_ids"]) <= full // 3 for ex in examples)
     learned = tok.decode([t for ex in examples for t in ex["labels"] if t != -100])
-    assert all(f"ANSWER-{i}" in learned for i in range(40))  # every turn once, none cut off
+    # The last assistant at an artificial boundary is intentionally context-only.
+    import re
+
+    from opentrain.recipes.data.windows import split_windows
+
+    def count(row):
+        return len(tok(tok.apply_chat_template(row["messages"], tokenize=False), add_special_tokens=False)["input_ids"])
+
+    windows = split_windows(long, full // 3, count)
+    turns = [m for w in windows for m in w["messages"] if m["role"] == "assistant"]
+    assert [m["content"] for m in turns] == [f"ANSWER-{i}" for i in range(40)]
+    assert re.findall(r"ANSWER-\d+", learned) == [m["content"] for m in turns if m.get("train", True)]
 
 
 def test_a_sampling_method_refuses_traces_before_loading_a_model(tmp_path):
@@ -179,3 +190,18 @@ def test_agent_rl_weights_each_transcript_by_its_advantage_and_starts_from_the_l
                   [{**r, "advantage": 0.0} for r in rows], str(zero), lambda e: None)
     z = load_file(str(zero / "adapter_model.safetensors"))
     assert all(torch.equal(a[k], z[k]) for k in a)
+
+
+def test_selective_projection_matches_full_signed_update(tmp_path):
+    spec = _spec("sft")
+    torch.manual_seed(123)
+    policy = gpu_train.Policy(spec, str(tmp_path), print)
+    batch = [{"input_ids": [1, 2, 3, 4, 5], "labels": [-100, -100, 3, -100, 5], "advantage": -0.3}]
+    full = policy.masked_step(batch)
+    weights = [p.detach().clone() for p in policy.params]
+    torch.manual_seed(123)
+    sparse = gpu_train.Policy(spec.copy(), str(tmp_path), print)
+    sparse.spec["base_model"] = "Qwen/Qwen3.5-4B"  # exercise the same logits_to_keep interface on tiny Qwen
+    assert sparse.masked_step(batch) == pytest.approx(full, abs=1e-5)
+    for expected, actual in zip(weights, sparse.params, strict=True):
+        torch.testing.assert_close(actual, expected, atol=1e-5, rtol=1e-5)

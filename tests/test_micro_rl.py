@@ -1,0 +1,74 @@
+from types import SimpleNamespace
+
+import pytest
+
+from opentrain.recipes.backends.harbor_rl import advantages
+from opentrain.recipes.backends.modal_backend import sft_row
+from opentrain.recipes.backends.modal_rl import rows_for
+
+
+def test_one_turn_failure_keeps_negative_weight():
+    messages = [{"role": "user", "content": "fix"}, {"role": "assistant", "content": "done"}]
+    attempts = [SimpleNamespace(task_id="x", messages=messages, passed=v, error=None)
+                for v in (True, False, False, False, None)]
+    scored, counts = advantages(attempts)
+    assert counts["masked"] == 1
+    assert [sft_row(row)["advantage"] for row in rows_for(scored)] == [.75, -.25, -.25, -.25]
+    attempts[1].messages = messages[:1]
+    with pytest.raises(ValueError, match="missing transcript"):
+        rows_for(scored)
+
+
+def test_dedicated_server_requires_own_state(monkeypatch, tmp_path):
+    from opentrain.recipes.backends.modal_backend import app_name
+
+    monkeypatch.delenv("OPENTRAIN_MICRO_SERVE", raising=False)
+    assert app_name("Qwen/Qwen3.5-4B") == "opentrain-serve-qwen-qwen3-5-4b"
+    monkeypatch.setenv("OPENTRAIN_MICRO_SERVE", "1")
+    monkeypatch.delenv("OPENTRAIN_MODAL_STATE", raising=False)
+    with pytest.raises(ValueError):
+        app_name("Qwen/Qwen3.5-4B")
+    monkeypatch.setenv("OPENTRAIN_MODAL_STATE", str(tmp_path / "deployments.json"))
+    assert app_name("Qwen/Qwen3.5-4B") == "ot-micro-serve-qwen-qwen3-5-4b"
+
+
+def test_verified_timeout_is_a_negative_reward_but_missing_verdict_is_masked():
+    attempts = [SimpleNamespace(task_id="x", passed=v, error=err, end_reason=end)
+                for v, err, end in [(True, None, "finished"), (False, "expired", "timed_out"),
+                                    (None, "expired", "timed_out"), (False, "build failed", "environment")]]
+    scored, counts = advantages(attempts)
+    assert counts["masked"] == 2
+    assert [adv for _, adv in scored] == [0.5, -0.5]
+
+
+def test_efficiency_only_rewards_passes_and_masks_unknown_lengths():
+    attempts = [SimpleNamespace(task_id="x", passed=v, tokens_out=n, error=None)
+                for v, n in [(True, 1024), (True, 16384), (True, 0), (False, 5)]]
+    assert not advantages(attempts[:2])[0]
+    scored, counts = advantages(attempts, efficiency=0.2)
+    assert counts["masked"] == 1
+    weights = [adv for _, adv in scored]
+    assert sum(weights) == pytest.approx(0)
+    assert weights[0] > weights[1] > 0 > weights[2]
+    assert weights[0] - weights[2] == pytest.approx(0.975)
+    assert weights[1] - weights[2] == pytest.approx(0.8)
+
+
+def test_flat_round_prints_rewards_and_skips_training(monkeypatch, tmp_path):
+    from opentrain.data.tasks import Store
+    from opentrain.evals import sample
+    from opentrain.recipes.backends import modal_backend, modal_rl
+
+    monkeypatch.setattr(Store, "ids", lambda self: ["one"])
+    monkeypatch.setattr(Store, "__contains__", lambda self, i: i == "one")
+    monkeypatch.setattr(Store, "get", lambda self, i: i)
+    monkeypatch.setattr(modal_backend, "endpoint", lambda *a, **kw: None)
+    monkeypatch.setattr(modal_backend, "wait_ready", lambda ep: None)
+    attempts = [SimpleNamespace(task_id="one", passed=True, error=None, tokens_out=4096) for _ in range(2)]
+    monkeypatch.setattr(sample, "sample_harbor", lambda *a, **kw: attempts)
+    log = []
+    out = modal_rl.run(tmp_path, "Qwen/Qwen3.5-4B", log=log.append, efficiency=0.2, k=2)
+    assert out["adapter"] is None
+    assert out["steps"][0]["reward"] == 0.9
+    assert out["steps"][0]["pass_rate"] == 1
+    assert any("PASS" in line and "advantage +0.0000" in line for line in log)
