@@ -355,12 +355,19 @@ def test_end_to_end_generated_tasks_grade_one_with_the_answer_and_zero_without(t
     subprocess.run(["docker", "build", "-q", "-t", image, str(task / "environment")], check=True, capture_output=True)
     try:
         def reward(solve: bool) -> str:
-            script = ("bash /solution/solve.sh && " if solve else "") + "bash /tests/test.sh >/dev/null 2>&1; " \
-                     "cat /logs/verifier/reward.txt"
-            p = subprocess.run(["docker", "run", "--rm", "-v", f"{task / 'tests'}:/tests:ro", "-v",
-                                f"{task / 'solution'}:/solution:ro", image, "bash", "-c", script],
-                               capture_output=True, text=True, timeout=300)
-            return p.stdout.strip()
+            # copied in, not mounted: the test's temp folder need not be shared with the Docker VM
+            box = subprocess.run(["docker", "run", "-d", image, "sleep", "infinity"], capture_output=True, text=True,
+                                 check=True).stdout.strip()
+            try:
+                for d in ("tests", "solution"):
+                    subprocess.run(["docker", "cp", str(task / d), f"{box}:/{d}"], check=True, capture_output=True)
+                script = ("bash /solution/solve.sh && " if solve else "") + "bash /tests/test.sh >/dev/null 2>&1; " \
+                         "cat /logs/verifier/reward.txt"
+                p = subprocess.run(["docker", "exec", box, "bash", "-c", script], capture_output=True, text=True,
+                                   timeout=300)
+                return p.stdout.strip() or p.stderr[-800:]
+            finally:
+                subprocess.run(["docker", "rm", "-f", box], capture_output=True)
 
         assert reward(True) == "1"
         assert reward(False) == "0"
