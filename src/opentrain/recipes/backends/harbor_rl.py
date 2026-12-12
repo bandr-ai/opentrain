@@ -87,9 +87,20 @@ def transcript(att: Any) -> list[dict[str, Any]]:
     return ex["messages"] if ex else []
 
 
+def timed_out(att: Any) -> bool:
+    """The agent used its whole time without finishing: the model's failure (it looped or wandered), not the
+    infrastructure's, so it scores 0. Masking it hid most failures (2026-12-12: 40% of a step's attempts)."""
+    return att.end_reason == "timed_out" or "Agent execution timed out" in (att.error or "")
+
+
 def graded(att: Any) -> bool:
-    """Scored by the task's tests: not an infrastructure error and not left ungraded."""
-    return att.passed is not None and not att.error
+    """Scored: by the task's tests, or a 0 for an agent that ran out of time. Infrastructure errors and
+    attempts left ungraded are not."""
+    return (att.passed is not None and not att.error) or timed_out(att)
+
+
+def reward(att: Any) -> float:
+    return 0.0 if timed_out(att) else 1.0 if att.passed else 0.0
 
 
 def token_rows(messages: list[dict[str, Any]], tokenizer: Any, spec, log) -> list[tuple[list[int], list[float]]]:
@@ -125,7 +136,7 @@ def advantages(attempts: list[Any]) -> tuple[list[tuple[Any, float]], dict[str, 
     out: list[tuple[Any, float]] = []
     flat = 0
     for group in groups.values():
-        r = [1.0 if a.passed else 0.0 for a in group]
+        r = [reward(a) for a in group]
         if len(r) < 2 or max(r) - min(r) < 1e-6:
             flat += 1  # every graded attempt passed, or none did (or only one was graded): no signal
             continue

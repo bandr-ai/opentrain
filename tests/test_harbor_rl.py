@@ -270,3 +270,14 @@ def test_the_sft_estimate_counts_the_rendered_tokens(monkeypatch, tmp_path):
     assert n == len("su1a1u2a2")
     monkeypatch.setattr(tw, "rendered_tokens", lambda spec, rows, tokenizer=None: 1_000_000)
     assert tb.TinkerBackend(tmp_path / ".opentrain").estimate(spec) == 0.737  # rendered tokens x the 4B price
+
+
+def test_an_agent_that_runs_out_of_time_scores_zero_not_masked():
+    """A timeout is the model's failure (it looped): it counts as 0, so a task the model solves only sometimes
+    carries signal. Masking timeouts made 40% of a step's attempts vanish and most tasks look always-solved."""
+    attempts = [att("a", True), att("a", True),
+                att("a", False, error="Agent execution timed out after 300.0 seconds"),
+                att("a", None, error="Agent execution timed out after 300.0 seconds")]
+    scored, counts = hr.advantages(attempts)
+    assert counts == {"masked": 0, "flat_tasks": 0, "tasks": 1}
+    assert sorted(round(a, 3) for _, a in scored) == [-0.5, -0.5, 0.5, 0.5]

@@ -61,7 +61,7 @@ def run(state: Path, base_model: str, *, tasks: list[str] | None = None, log: Ca
     from opentrain.evals.sample import sample_harbor
     from opentrain.kernel.plugs import TrainSpec
     from opentrain.recipes.backends import modal_backend
-    from opentrain.recipes.backends.harbor_rl import advantages, graded
+    from opentrain.recipes.backends.harbor_rl import advantages, graded, reward as reward_of
 
     s = {**DEFAULTS, **{k: v for k, v in opts.items() if v is not None}}
     store = Store(state)
@@ -92,7 +92,7 @@ def run(state: Path, base_model: str, *, tasks: list[str] | None = None, log: Ca
                              name=f"rl-step{step}" + (f":{adapter}" if adapter else ":base"),
                              concurrent=int(s["workers"]), base_model=base_model)
         scored, counts = advantages(atts)
-        rewards = [1.0 if a.passed else 0.0 for a in atts if graded(a)]
+        rewards = [reward_of(a) for a in atts if graded(a)]
         reward = sum(rewards) / max(1, len(rewards))
         rec = {"step": step + 1, "adapter": adapter or "base", "reward": round(reward, 4), "graded": len(rewards),
                "attempts": len(atts), **counts}
