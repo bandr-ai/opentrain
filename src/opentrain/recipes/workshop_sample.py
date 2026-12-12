@@ -51,12 +51,23 @@ def create(repo: Path) -> None:
         git("commit", "-qm", f"Fix {name} edge cases covered by the regression tests")
 
 
+LANGUAGES = ("python", "typescript", "go", "rust", "java")
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("destination", type=Path)
-    destination = parser.parse_args().destination
-    create(destination)
-    print(f"Created synthetic workshop repository at {destination.resolve()}")
+    parser.add_argument("--language", choices=LANGUAGES, default="python",
+                        help="the sample's language (typescript, go, rust and java need Docker to make tasks)")
+    args = parser.parse_args()
+    if args.language == "python":
+        create(args.destination)
+    else:
+        import importlib
+
+        mod = {"typescript": "js"}.get(args.language, args.language)
+        importlib.import_module(f"opentrain.recipes.samples.{mod}").create(args.destination)
+    print(f"Created synthetic {args.language} workshop repository at {args.destination.resolve()}")
 
 
 if __name__ == "__main__":
