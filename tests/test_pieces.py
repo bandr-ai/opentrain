@@ -214,3 +214,151 @@ def test_the_eval_pick_writes_the_pieces_dataset(project: Path):
     counts = Datasets(project).meta("pieces")["counts"]
     assert (counts["train"], counts["heldout"]) == (3, 2)
     assert "error" in _pieces_after_pick(project / "no-tasks-here")  # reported, the pick is not undone
+
+
+# ---------------------------------------------------------------- pieces as pi episodes (multi-turn)
+
+from opentrain.recipes.backends import pi_env  # noqa: E402
+
+RESULTS = {"bash_error": "{output}\n\nCommand exited with code {code}", "edit": "Successfully replaced {n} block(s) in {path}.",
+           "write": "Successfully wrote to {path}"}
+AGENT = {"system": "You are pi.\n<cwd>\n{cwd}\n</cwd>", "tools": [], "results": RESULTS}
+
+
+def _call(name: str, **args) -> str:
+    body = "".join(f"<parameter={k}>\n{v if isinstance(v, str) else json.dumps(v)}\n</parameter>\n" for k, v in args.items())
+    return f"<tool_call>\n<function={name}>\n{body}</function>\n</tool_call>"
+
+
+def _episodes(project: Path) -> tuple[dict, pi_env.Repos]:
+    rows, _ = pieces.pieces(project / "tasks" / "repo-gen-1")
+    t = pieces.read_task(project / "tasks" / "repo-gen-1")
+    packed = {rows[0]["env"]["snap"]: pi_env.pack(pieces.snapshot(t.repo, t.base_commit))}
+    return {r["stage"]: {"reference": r["answer"], "env": r["env"]} for r in rows}, pi_env.Repos(packed)
+
+
+def _run(item: dict, repos: pi_env.Repos, turns: list[str], k: int = 1):
+    """Episodes where the 'model' says ``turns`` in order (text in, text out: one id per character)."""
+    said = {"n": 0}
+
+    def sample(prompts, n, temperature, max_new):
+        t = turns[min(said["n"], len(turns) - 1)]
+        said["n"] += 1
+        return [[[ord(ch) for ch in t]] for _ in prompts]
+
+    return pi_env.rollouts([item], k, sample=sample, render=lambda m: [ord(ch) for ch in json.dumps(m)],
+                           observe=lambda rs: [ord(ch) for ch in "".join(rs)],
+                           decode=lambda ids: "".join(map(chr, ids)), repos=repos, agent=AGENT,
+                           s={"max_new_tokens": 512, "temperature": 1.0}, limit=10**6)[0]
+
+
+def test_each_piece_is_a_pi_episode_that_starts_from_the_buggy_repo(project: Path):
+    items, repos = _episodes(project)
+    env = items["file"]["env"]
+    assert env["files"]["pkg/calc.py"] == BUGGY and "These tests fail" in env["instruction"]
+    msgs = pi_env.start(AGENT, env, json.loads(items["fix"]["reference"]), "/repo")
+    assert msgs[0]["content"].endswith("/repo\n</cwd>") and "Fix it." in msgs[1]["content"]
+    root = repos.episode(env)
+    assert (Path(root) / "pkg" / "calc.py").read_text() == BUGGY and (Path(root) / "tests" / "test_calc.py").exists()
+    repos.close()
+
+
+def test_find_the_file_by_searching_with_bash_and_naming_it(project: Path):
+    items, repos = _episodes(project)
+    (_, c, m, r), = _run(items["file"], repos, [_call("bash", command="grep -rn 'return None' pkg"), "It is here:\npkg/calc.py"])
+    assert r == 1.0
+    text = "".join(map(chr, c))
+    assert "pkg/calc.py:5:    return None" in text  # the bash result came back from the repo
+    assert 0 < sum(m) < len(m)  # the tool result is context, not trained
+    (_, _, _, r), = _run(items["file"], repos, ["pkg/other.py"])
+    assert r == 0.0
+    (_, _, _, r), = _run(items["file"], repos, ["pkg/made_up.py"])
+    assert r == 0.0  # a file the repo does not have scores nothing
+    (_, _, _, r), = _run(items["file"], repos, [_call("write", path="pkg/calc.py", content="x"), "pkg/calc.py"])
+    assert r == 0.0  # changing the repo while only finding the file is not the piece
+    repos.close()
+
+
+def test_find_the_function_after_reading_the_file(project: Path):
+    items, repos = _episodes(project)
+    (_, c, _, r), = _run(items["function"], repos, [_call("read", path="pkg/calc.py"), "total"])
+    assert r == 1.0 and "return None" in "".join(map(chr, c))
+    (_, _, _, r), = _run(items["function"], repos, ["biggest"])
+    assert r == 0.0
+    repos.close()
+
+
+def test_fix_with_pi_edit_is_scored_on_the_repo_afterwards(project: Path):
+    items, repos = _episodes(project)
+    edit = [{"oldText": "    return None", "newText": "    return out"}]
+    (_, c, _, r), = _run(items["fix"], repos, [_call("edit", path="pkg/calc.py", edits=edit), "Fixed."])
+    assert r == 1.0 and "Successfully replaced 1 block(s) in pkg/calc.py." in "".join(map(chr, c))
+    wrong = [{"oldText": "    return None", "newText": "    return 0"}]
+    (_, _, _, r), = _run(items["fix"], repos, [_call("edit", path="pkg/calc.py", edits=wrong), "Fixed."])
+    assert r == 0.0
+    (_, c, _, r), = _run(items["fix"], repos, [_call("edit", path="pkg/calc.py",
+                                                     edits=[{"oldText": "out", "newText": "y"}]), "Done."])
+    assert r == 0.0 and "must match exactly one place" in "".join(map(chr, c))  # pi refuses a vague oldText
+    (_, _, _, r), = _run(items["fix"], repos, [_call("bash", command="cat ../../etc/passwd"), "Done."])
+    assert r == 0.0
+    repos.close()
+
+
+def test_episodes_stop_at_the_turn_cap_and_each_starts_fresh(project: Path):
+    items, repos = _episodes(project)
+    eps = _run(items["fix"], repos, [_call("bash", command="ls")], k=3)  # never stops calling tools
+    assert len(eps) == 3 and all(r == 0.0 for *_, r in eps)
+    edit = [{"oldText": "    return None", "newText": "    return out"}]
+    _run(items["fix"], repos, [_call("edit", path="pkg/calc.py", edits=edit), "Fixed."])
+    root = repos.episode(items["fix"]["env"])
+    assert (Path(root) / "pkg" / "calc.py").read_text() == BUGGY  # one episode's edit never reaches the next
+    repos.close()
+
+
+def test_qwen_xml_and_json_tool_calls_both_parse():
+    xml = _call("edit", path="a.py", edits=[{"oldText": "a", "newText": "b"}])
+    assert pi_env.parse_calls(xml) == [("edit", {"path": "a.py", "edits": [{"oldText": "a", "newText": "b"}]})]
+    js = '<tool_call>{"name": "read", "arguments": {"path": "a.py"}}</tool_call>'
+    assert pi_env.parse_calls(js) == [("read", {"path": "a.py"})]
+    assert pi_env.parse_calls("no calls here") == []
+
+
+class EpisodePol(Pol):
+    """A policy whose episodes score by item: reward 1 for the first of every two episodes."""
+
+    def __init__(self):
+        super().__init__()
+        self.stages, self.steps = [], []
+
+    def rollouts(self, batch, k, s):
+        self.stages.append({stage for x in batch for stage in [algorithm.stage_of(x)]})
+        return [[([1, 2], [3, 4, 5, 6], [1, 0, 0, 1], float(j == 0)) for j in range(k)] for _ in batch]
+
+    def step(self, seqs, advs, tokens=None):
+        self.steps.append((seqs, advs, tokens))
+        return 0.0
+
+
+def test_rl_on_episodes_trains_only_the_models_own_tokens():
+    items = [{"reference": json.dumps({"stage": st}), "env": {"snap": "s"}, "p": [1]} for st in ("file", "fix")]
+    pol = EpisodePol()
+    s = {**algorithm.DEFAULTS["rl"], "steps": 2, "prompts_per_step": 1, "samples": 2,
+         "stages": [["file", 1], ["fix", 1]]}
+    out = algorithm.rl(pol, items, s, lambda ev: None, None, random.Random(0), 0.0)
+    assert out["stages"] == [["file", 1], ["fix", 1]] and pol.stages == [{"file"}, {"fix"}]
+    seqs, advs, tokens = pol.steps[0]
+    assert advs == [[0.5, 0.0, 0.0, 0.5], [-0.5, -0.0, -0.0, -0.5]] and tokens == 4
+
+
+def test_the_training_file_keeps_each_pieces_episode(project: Path, tmp_path: Path):
+    from opentrain.data.datasets import Datasets
+    from opentrain.recipes.backends.modal_backend import _rows, prompt_completion, with_episodes
+
+    pieces.build(project)
+    out = tmp_path / "train.jsonl"
+    Datasets(project).training_file("pieces", out)
+    rows = [prompt_completion(r) for r in _rows(out)]
+    assert rows and all(r["env"]["files"]["pkg/calc.py"] == BUGGY for r in rows)
+    spec = with_episodes({"base_model": "m"}, rows, project)
+    assert set(spec["envs"]) == {rows[0]["env"]["snap"]} and "{cwd}" in spec["agent"]["system"]
+    assert {t["function"]["name"] for t in spec["agent"]["tools"]} == {"read", "bash", "edit", "write"}

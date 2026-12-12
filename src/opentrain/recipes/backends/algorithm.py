@@ -201,8 +201,27 @@ def rl(pol, items, s, emit, grade, rng, t0):
         if len(pool) < n:
             pool += batches(source, len(source), rng)[0]
         batch, pools[stage] = pool[:n], pool[n:]
+        seqs, advs, rs, own = [], [], [], 0
+        if any(x.get("env") for x in batch):  # repair pieces as pi episodes: several turns each, tools run
+            for episodes in pol.rollouts(batch, k, s):
+                r = [g for _, _, _, g in episodes]
+                rs += r
+                mean = sum(r) / len(r)
+                if max(r) - min(r) < 1e-6:
+                    continue
+                for p, c, m, g in episodes:
+                    if c:  # the advantage on the model's own tokens only; pi's tool results are context
+                        seqs.append((p, c))
+                        advs.append([(g - mean) * w for w in m])
+                        own += sum(m)
+            reward = sum(rs) / max(1, len(rs))
+            rewards_seen.append(reward)
+            pol.set_lr(cosine(step, steps, lr, warmup=0.0))
+            loss = pol.step(seqs, advs, tokens=own) if seqs else 0.0
+            emit_step(emit, t0, step + 1, steps, loss, reward=round(reward, 4),
+                      note=f"{len(seqs)} episodes with signal", **({"stage": stage} if plan else {}))
+            continue
         groups = pol.sample([x["p"] for x in batch], k, float(s["temperature"]), int(s["max_new_tokens"]))
-        seqs, advs, rs = [], [], []
         for x, graded in zip(batch, grade_groups(pol, batch, groups, grade)):
             graded = [(c, a, shaped(g, len(c), s)) for c, a, g in graded]
             r = [g for _, _, g in graded]

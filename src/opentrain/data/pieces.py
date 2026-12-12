@@ -10,7 +10,12 @@ SWE-Ladder, arXiv 2610.33667, which found localization first, then patching, wor
 2. ``function``: the same, plus that file's code. Name the function with the bug.
 3. ``fix``: the same, plus that function's code. Fix it with one call of pi's ``edit`` tool.
 
-Each piece starts from the answer to the one before, so a later piece is the earlier one solved. The
+Each piece starts from the answer to the one before, so a later piece is the earlier one solved.
+
+Every row also carries an ``env`` (the repo snapshot it starts from, the files as the task starts them, the task
+as written): RL trains it as a pi episode on the GPU (``recipes/backends/pi_env``), with pi's tools on a copy of
+the repo, rather than as the single answer of the prompt here. The prompt stays the row's identity, and the
+single-answer form a cheap eval. Snapshots are packed once per repo and commit under ``<state>/envs``. The
 answer key comes from the task itself: the generated bug's exact place and the code before it (only
 generated tasks get a ``fix`` piece), or a real commit's changed files and functions. The reward is
 ``pieces_reward.reward`` (standard library only: it runs on the GPU in the RL loop and here in evals).
@@ -182,6 +187,71 @@ def _first_change(a: str, b: str) -> int:
     return min(len(a.splitlines()), len(b.splitlines())) + 1
 
 
+# ---------------------------------------------------------------- the repo an episode works in
+
+TEXT = re.compile(r"\.(py|pyi|md|rst|txt|toml|cfg|ini|json|ya?ml|sh|js|ts|tsx|jsx|html|css|sql)$|(^|/)"
+                  r"(Makefile|Dockerfile|README[^/]*|LICENSE)$")
+MAX_SNAPSHOT_FILE = 200_000  # bytes; larger files (data, lockfiles) stay out of the episode's repo
+
+
+def snapshot_id(repo: str, commit: str) -> str:
+    import hashlib
+
+    return hashlib.sha1(f"{Path(repo).resolve()}@{commit}".encode()).hexdigest()[:16]
+
+
+def snapshot(repo: str, commit: str) -> dict[str, str]:
+    """The repo's text files at ``commit`` (``{path: text}``): what a piece's episode can ls, grep and read."""
+    keep = []
+    for line in _git(repo, "ls-tree", "-r", "-l", commit).splitlines():
+        meta, path = line.split("\t", 1)
+        kind, size = meta.split()[1], meta.split()[3]
+        if kind == "blob" and size.isdigit() and int(size) <= MAX_SNAPSHOT_FILE and TEXT.search(path) \
+                and not SKIP_DIRS.search(path):
+            keep.append(path)
+    p = subprocess.run(["git", "-C", repo, "cat-file", "--batch"], input="".join(f"{commit}:{x}\n" for x in keep).encode(),
+                       capture_output=True, check=True)
+    out, data, pos = {}, p.stdout, 0
+    for path in keep:
+        head_end = data.index(b"\n", pos)
+        head = data[pos:head_end].split()
+        n = int(head[2]) if len(head) == 3 else 0
+        body = data[head_end + 1:head_end + 1 + n]
+        pos = head_end + 1 + n + 1
+        try:
+            out[path] = body.decode()
+        except UnicodeDecodeError:
+            continue
+    return out
+
+
+def envs_dir(state: Path) -> Path:
+    return Path(state) / "envs"
+
+
+def write_snapshots(state: Path, rows: list[dict[str, Any]], repos: dict[str, tuple[str, str]]) -> list[str]:
+    """Each snapshot the rows start from, packed once under ``<state>/envs`` (shipped with the training job)."""
+    from opentrain.recipes.backends.pi_env import pack
+
+    d = envs_dir(state)
+    d.mkdir(parents=True, exist_ok=True)
+    made = []
+    for snap in sorted({r["env"]["snap"] for r in rows if r.get("env")}):
+        f = d / f"{snap}.b64"
+        if not f.exists():
+            f.write_text(pack(snapshot(*repos[snap])))
+            made.append(snap)
+    return made
+
+
+def load_snapshots(state: Path, snaps: set[str]) -> dict[str, str]:
+    d = envs_dir(state)
+    missing = [s for s in snaps if not (d / f"{s}.b64").exists()]
+    if missing:
+        raise FileNotFoundError(f"repo snapshots {', '.join(missing)} are not in {d}: run tasks pick again")
+    return {s: (d / f"{s}.b64").read_text() for s in snaps}
+
+
 # ---------------------------------------------------------------- the pieces of one task
 
 
@@ -215,6 +285,8 @@ def pieces(folder: Path) -> tuple[list[dict[str, Any]], str]:
     why: list[str] = []
     base = {"task": t.task_id, "source": m.get("source") or "", "tier": m.get("tier") or ""}
 
+    # the episode's starting point (``pi_env``): the repo at the base commit, these files as the task starts them
+    env = {"snap": snapshot_id(t.repo, t.base_commit), "files": before, "instruction": t.instruction.strip()}
     listing = _source_files(t.repo, t.base_commit, _test_dir(t.test_command))
     if not all(f in listing for f in files):
         why.append("file: a changed file is not among the listed sources")
@@ -225,7 +297,7 @@ def pieces(folder: Path) -> tuple[list[dict[str, Any]], str]:
             "answer": json.dumps({"stage": "file", "gold": files})})
 
     if len(files) != 1:
-        return rows, "; ".join(why + ["function and fix: the change spans more than one file"])
+        return [{**r, "env": env} for r in rows], "; ".join(why + ["function and fix: the change spans more than one file"])
     f = files[0]
     code = before[f]
     funcs = [x.rsplit(".", 1)[-1] for x in (m.get("functions") or ([m["function"]] if m.get("function") else []))]
@@ -246,10 +318,10 @@ def pieces(folder: Path) -> tuple[list[dict[str, Any]], str]:
             rows.append({**base, "stage": "function", "prompt": (
                 f"{ask}\n\nThe bug is in `{f}`{how}:\n```python\n{view}\n```\n\n"
                 "Which function has the bug? Answer with its name alone on the last line."),
-                "answer": json.dumps({"stage": "function", "gold": funcs})})
+                "answer": json.dumps({"stage": "function", "gold": funcs, "path": f})})
 
     if not start or m.get("source") != "generated":
-        return rows, "; ".join(why + ["fix: only generated bugs have an exact fix to check"])
+        return [{**r, "env": env} for r in rows], "; ".join(why + ["fix: only generated bugs have an exact fix to check"])
     clean = _show(t.repo, t.base_commit, f) or ""
     line = _first_change(code, clean)
     try:
@@ -257,21 +329,22 @@ def pieces(folder: Path) -> tuple[list[dict[str, Any]], str]:
     except SyntaxError:
         node = None
     if node is None:
-        return rows, "; ".join(why + ["fix: the bug is not inside a function"])
+        return [{**r, "env": env} for r in rows], "; ".join(why + ["fix: the bug is not inside a function"])
     lines, clean_lines = code.splitlines(), clean.splitlines()
     lo, hi = node.lineno - 1 - len(node.decorator_list), node.end_lineno
     shift = len(clean_lines) - len(lines)
     buggy_fn, clean_fn = "\n".join(lines[lo:hi]), "\n".join(clean_lines[lo:hi + shift])
     if buggy_fn == clean_fn or "\n".join(lines[hi:]) != "\n".join(clean_lines[hi + shift:]):
-        return rows, "; ".join(why + ["fix: the bug reaches outside one function"])
+        return [{**r, "env": env} for r in rows], "; ".join(why + ["fix: the bug reaches outside one function"])
     shown = "\n".join(lines[max(0, lo - CONTEXT_LINES):lo] + lines[lo:hi] + lines[hi:hi + CONTEXT_LINES])
     rows.append({**base, "stage": "fix", "prompt": (
         f"{ask}\n\nThe bug is in `{node.name}` in `{f}`:\n```python\n{shown}\n```\n\n"
         "Fix it with one call of the edit tool. Reply with only its arguments as JSON:\n"
         '{"path": "<file>", "edits": [{"oldText": "<exact text to replace>", "newText": "<replacement>"}]}\n'
         "oldText must appear exactly once in the function."),
-        "answer": json.dumps({"stage": "fix", "path": f, "buggy": buggy_fn, "clean": clean_fn})})
-    return rows, "; ".join(why)
+        "answer": json.dumps({"stage": "fix", "path": f, "function": node.name, "buggy": buggy_fn,
+                              "clean": clean_fn})})
+    return [{**r, "env": env} for r in rows], "; ".join(why)
 
 
 # ---------------------------------------------------------------- the dataset
@@ -290,13 +363,15 @@ def collect(state: Path) -> dict[str, Any]:
     held = sorted(p for p in (state / "heldout").glob("*/") if (p / "task.toml").exists())
     train = sorted(p for p in (state / "tasks").glob("*/") if (p / "task.toml").exists())
     held_keys = {k for k in map(_key, held) if k}
-    out: dict[str, Any] = {"train": [], "heldout": [], "skipped": {}}
+    out: dict[str, Any] = {"train": [], "heldout": [], "skipped": {}, "repos": {}}
     for side, folders in (("heldout", held), ("train", train)):
         for folder in folders:
             if side == "train" and _key(folder) in held_keys:
                 out["skipped"][folder.name] = "shares its file and function with a held-out task"
                 continue
             try:
+                t = read_task(folder)
+                out["repos"][snapshot_id(t.repo, t.base_commit)] = (t.repo, t.base_commit)
                 rows, why = pieces(folder)
             except (OSError, ValueError, subprocess.CalledProcessError) as exc:
                 rows, why = [], f"{type(exc).__name__}: {exc}"
@@ -309,7 +384,8 @@ def collect(state: Path) -> dict[str, Any]:
 def as_rows(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """Dataset rows: the prompt, and the answer key as the reference (what the reward reads)."""
     return [{"id": f"{r['task']}-{r['stage']}", "system": SYSTEM, "prompt": r["prompt"], "answer": r["answer"],
-             "stage": r["stage"], "task": r["task"], "tier": r["tier"]} for r in rows]
+             "stage": r["stage"], "task": r["task"], "tier": r["tier"], **({"env": json.dumps(r["env"])} if r.get("env") else {})}
+            for r in rows]
 
 
 def build(state: Path, name: str = NAME) -> dict[str, Any]:
@@ -319,10 +395,11 @@ def build(state: Path, name: str = NAME) -> dict[str, Any]:
     got = collect(state)
     ds = Datasets(state)
     desc = ("Repair pieces of the project's coding tasks: find the file, find the function, fix it with one "
-            "edit. Single-turn, checked exactly against the task's own answer.")
+            "edit. Trained as pi episodes on a copy of the repo; checked exactly against the task's own answer.")
     held = ds.add(name, as_rows(got["heldout"]), description=desc, source={"type": "pieces"}, heldout=1.0)
     train = ds.add(name, as_rows(got["train"]), description=desc, source={"type": "pieces"}, heldout=0.0)
     ds.update_meta(name, grader=grader())
+    write_snapshots(state, got["train"], got["repos"])  # only training episodes run on the GPU
     count = {s: {side: sum(1 for r in got[side] if r["stage"] == s) for side in ("train", "heldout")} for s in STAGES}
     return {"dataset": name, "pieces": count, "added": {"train": train["added_train"], "heldout": held["added_heldout"]},
             "duplicates": train["duplicates"] + held["duplicates"], "skipped": got["skipped"]}

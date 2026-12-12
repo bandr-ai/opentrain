@@ -418,7 +418,25 @@ def prompt_completion(row: dict[str, Any]) -> dict[str, Any]:
     out = {"prompt": msgs[:-1], "completion": msgs[-1:]}
     if row.get("tools"):
         out["tools"] = row["tools"]
+    if row.get("env"):  # a repair piece trained as a pi episode (``pi_env``)
+        out["env"] = row["env"]
     return out
+
+
+def with_episodes(spec_dict: dict[str, Any], rows: list[dict[str, Any]], state: Path) -> dict[str, Any]:
+    """The job's spec with what pi episodes need on the GPU, when the rows are repair pieces: the repo
+    snapshots they start from and pi's own system prompt, tools and result strings. Sent with the call, not
+    saved in the job record."""
+    snaps = {r["env"]["snap"] for r in rows if r.get("env")}
+    if not snaps:
+        return spec_dict
+    from opentrain.data.pieces import load_snapshots
+    from opentrain.recipes import scaffolds
+
+    sc = scaffolds.get("pi")
+    return {**spec_dict, "envs": load_snapshots(state, snaps),
+            "agent": {"system": sc.system_template.replace("{pi_root}", sc.profile.get("pi_root", "")),
+                      "tools": sc.tools, "results": sc.profile["results"]}}
 
 
 FOLLOW_SILENCE = 3 * 3600  # following by polling: give up after this long with no new event
@@ -522,7 +540,7 @@ def run(store: JobStore, job: dict[str, Any]) -> None:
                 remember("modal", "training", st["app"], name="opentrain-train", job_id=jid,
                          state_dir=str(store.root.parent), usd_per_hour=round(st["per_s"] * 3600, 2))
                 store.update(jid, modal_app=st["app"])
-                for ev in fn.remote_gen(jid, spec_to_dict(spec), rows):
+                for ev in fn.remote_gen(jid, with_episodes(spec_to_dict(spec), rows, store.root.parent), rows):
                     if handle(ev) or cancelled():
                         break
                 else:

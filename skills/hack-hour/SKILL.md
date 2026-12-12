@@ -23,15 +23,19 @@ the first mining result, and whenever the person asks why a task looks the way i
 ## Why pieces, not whole tasks
 
 A whole task is minutes of tool calls per attempt in Docker; RL on that gets a few steps in an hour, too few to
-move. So the training tasks are cut into **repair pieces** (`data/pieces.py`), each a single answer checked
-exactly against the task's own answer, no Docker, seconds per attempt:
+move. So the training tasks are cut into **repair pieces** (`data/pieces.py`), each a short **pi episode** on the
+training GPU (`recipes/backends/pi_env.py`): pi's own system prompt and tools (read, bash, edit, write) on a copy
+of their repo with the bug in it, several turns, no Docker, no tests run, checked exactly against the task's own
+answer:
 
-1. **find the file**: the failing tests' code and the repo's source files; name the file with the bug,
-2. **find the function**: plus that file (or its signatures when long); name the function,
-3. **fix it**: plus that function; one call of pi's edit tool, which must restore the code exactly.
+1. **find the file**: the task as written; search the repo with the tools, reply with the file's path,
+2. **find the function**: told the file; read it, reply with the function's name,
+3. **fix it**: told the file and function; fix it with pi's edit tool. Scored on the file afterwards.
 
-They train in that order (localize before patching: SWE-Ladder, SoRFT). A guessed path or name scores 0. Fix
-pieces exist only for generated bugs, the one kind with a single exact answer.
+They train in that order (localize before patching: SWE-Ladder, SoRFT), in the same harness the model will be
+used in, so it practises tool calls, not plain answers. A guessed path or name scores 0, and so does changing a
+file in a find step. Only the model's own tokens train; tool results are context. Fix pieces exist only for
+generated bugs, the one kind with a single exact answer.
 
 ## Rules
 
@@ -80,10 +84,10 @@ rough read. Its result holds `pieces`: one line with training and held-out piece
 in a stage → leave that stage out of the run. A `pieces.error` → say it and stop: there is nothing to train.
 
 ## Base scores (three at once)
-- `eval dataset` `pieces` split=train limit 90, model `<trainer>/Qwen/Qwen3.5-4B`: the base's pass rate **per
-  stage** (row ids end in `-file`, `-function`, `-fix`; `evals` with its eval_id shows them). Readable, it is
-  training data. This decides the stages, next.
-- `eval dataset` `pieces` (held-out), same model: the before number on pieces.
+- `eval dataset` `pieces` split=train limit 90, model `<trainer>/Qwen/Qwen3.5-4B`: a quick single-answer read of
+  the base **per stage** (row ids end in `-file`, `-function`, `-fix`; `evals` with its eval_id shows them). It is
+  a proxy (the pieces train as pi episodes), cheap and readable: it decides the stages, next.
+- `eval dataset` `pieces` (held-out), same model: the before number on pieces, same single-answer form.
 - `eval version` version "base": the before number on the sealed tasks (pi, Docker). If more than a third are
   ungraded, stop and `eval doctor`: that is setup.
 
@@ -91,9 +95,13 @@ in a stage → leave that stage out of the run. A `pieces.error` → say it and 
 Keep a stage when the base passes it **under 90%** (above that there is nothing to learn); a stage the base
 passes **under 5%** gives GRPO no signal: keep it only if another stage is left, last, and say it is likely flat.
 `run dataset` name `pieces`, method `rl`, skip_reason "Hack Hour: RL on repair pieces is the fixed path",
-settings `{"stages": [["file", 8], ["function", 6], ["fix", 6]], "prompts_per_step": 8, "samples": 8,
-"max_new_tokens": 512}` with only the kept stages, in that order. The budget may shrink the steps; every stage
-shrinks with it. While it runs: one line per stage change (reward at the stage's first and last step).
+settings `{"stages": [["file", 6], ["function", 5], ["fix", 6]], "prompts_per_step": 4, "samples": 8,
+"max_new_tokens": 512, "max_model_len": 16384, "micro_batch": 1, "gpu": "H100"}` with only the kept stages, in
+that order (a read of a long file is ~8k tokens: the context and one sequence per pass keep it in memory). First
+the same call with `smoke: true` (a few cents): it shows seconds per step; if a step takes over 2 minutes, halve
+the stages' steps before the real run. The budget may shrink the steps; every stage shrinks with it. While it
+runs: one line per stage change. Each step logs its episodes (turns, tool calls, why they scored); the reward
+at a stage's first step is the model's rate as it enters the stage, its last step is where it climbed to.
 
 ## 0:45 Score theirs
 `eval dataset` `pieces` (held-out) with the new version, then `eval version` the new version on the same sealed
@@ -127,6 +135,7 @@ reference answer and doing-nothing checks show as passes and fails before any mo
 | No generated tasks kept | Their tests do not catch planted bugs (or do not run here): no fix pieces; train file and function only |
 | Base passes every stage at 90%+ | Nothing for RL to learn on these pieces: say it, skip training, report the base score |
 | Reward flat through a stage | Every group scored the same (all right or all wrong): the stage gave no signal; say it |
+| Episodes "named no file" or out of turns | The model kept calling tools and never answered: say it; the find steps need a shorter task |
 | Pieces up, tasks flat | It learned the pieces, not yet the whole task in pi: say both, that is the honest result |
 | Attempts end with no edit | The model stopped early: count them in the result, they are model failures, not setup |
 

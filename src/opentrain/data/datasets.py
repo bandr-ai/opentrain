@@ -1088,7 +1088,9 @@ class Datasets:
         out.parent.mkdir(parents=True, exist_ok=True)
         with open(out, "w") as f:
             for _, r in kept:
-                f.write(json.dumps({"messages": r["messages"]}, ensure_ascii=False) + "\n")
+                env = (r.get("meta") or {}).get("env")  # a repair piece's episode start (``data.pieces``)
+                f.write(json.dumps({"messages": r["messages"], **({"env": json.loads(env)} if env else {})},
+                                   ensure_ascii=False) + "\n")
         ids = [r["id"] if s == name else f"{s}/{r['id']}" for s, r in kept]
         return {"dataset": name, "rows": ids, "examples": len(kept), "tasks": [],
                 "sha256": hashlib.sha256(out.read_bytes()).hexdigest(), "recipe": report["recipe"],

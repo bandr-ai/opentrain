@@ -41,12 +41,17 @@ from collections.abc import Callable
 from typing import Any
 
 try:  # the package (opentrain.recipes.backends), or loose files next to each other on a GPU
-    from opentrain.recipes.backends import algorithm, checkpoints
+    from opentrain.recipes.backends import algorithm, checkpoints, pi_env
     from opentrain.recipes.data.windows import split_windows
 except ImportError:
     import algorithm
     import checkpoints
     from windows import split_windows
+
+    try:  # shipped only where pi episodes run (Modal's loop image)
+        import pi_env
+    except ImportError:
+        pi_env = None
 
 # The method constants and the sampling recipes live in ``algorithm``; these names stay importable here.
 METHODS, DEFAULTS, settings = algorithm.METHODS, algorithm.DEFAULTS, algorithm.settings
@@ -379,6 +384,29 @@ class Policy:
     def decode(self, ids: list[int]) -> str:
         return self.tok.decode(ids, skip_special_tokens=True)
 
+    # -- pi episodes (repair pieces with an env: ``pi_env``)
+
+    repos = None
+
+    def agent(self, agent: dict[str, Any], envs: dict[str, str]) -> None:
+        self.agent_spec, self.repos = agent, pi_env.Repos(envs)
+
+    def rollouts(self, batch: list[dict[str, Any]], k: int, s: dict[str, Any]):
+        """``k`` pi episodes per item: per item, ``(prompt ids, completion ids, mask, reward)`` per episode."""
+        tok, agent = self.tok, self.agent_spec
+
+        def observe(results: list[str]) -> list[int]:
+            text = observe_text(tok, agent, results)
+            return tok.encode(text, add_special_tokens=False)
+
+        def render(msgs):
+            return render_agent(tok, agent, msgs)
+
+        return pi_env.rollouts(batch, k, sample=self.sample, render=render, observe=observe,
+                               decode=lambda ids: tok.decode(ids, skip_special_tokens=False),
+                               repos=self.repos, agent=agent, s=s, limit=sampler_len(self.spec, self.s),
+                               log=self.log)
+
     # -- training
 
     def logprobs(self, model, seqs: list[tuple[list[int], list[int]]], grad: bool):
@@ -433,13 +461,14 @@ class Policy:
         if self.device == "cuda":
             torch.cuda.empty_cache()
 
-    def step(self, seqs: list[tuple[list[int], list[int]]], advantages: list[Any]) -> float:
+    def step(self, seqs: list[tuple[list[int], list[int]]], advantages: list[Any], tokens: int | None = None) -> float:
         """One optimizer step on ``-sum(adv * logprob) / tokens`` (token mean over the whole batch).
-        ``advantages[i]`` is a number (whole sequence) or a per-token list. SFT is advantage 1."""
+        ``advantages[i]`` is a number (whole sequence) or a per-token list. SFT is advantage 1. ``tokens``: the
+        tokens being trained, when some completion tokens are context (a pi episode's tool results)."""
         import torch
 
         self.model.train()
-        tokens = sum(len(c) for _, c in seqs) or 1
+        tokens = tokens or sum(len(c) for _, c in seqs) or 1
         total = 0.0
         self.opt.zero_grad(set_to_none=True)
         micro = int(self.s.get("micro_batch", 8))
@@ -576,10 +605,18 @@ def run(spec: dict[str, Any], rows: list[dict[str, Any]], out_dir: str, emit: Ca
     items = [{"trace": ex} for ex in windowed(tok, [r for r in rows if multi_turn(r)],
                                               int(spec.get("max_tokens") or 8192), log)] \
         if any(multi_turn(r) for r in rows) else []
+    agent = spec.get("agent") if any(r.get("env") for r in rows) else None
+    if agent and method != "rl":
+        raise ValueError("repair pieces with an env train as pi episodes, with method rl")
     for r in rows:
         if multi_turn(r):
             continue
         ref = (r["completion"][-1].get("content") or "") if r.get("completion") else ""
+        if agent and r.get("env"):  # a pi episode: its first prompt is pi's own (system, tools, the task)
+            p = render_agent(tok, agent, episode_start(agent, r["env"], ref, "/repo"))
+            items.append({"prompt": r["prompt"], "text": text_of(r["prompt"]), "reference": ref, "p": p, "a": [],
+                          "env": r["env"]})
+            continue
         p, a = completion_ids(tok, r["prompt"], ref, thinking=bool(s.get("thinking")))
         items.append({"prompt": r["prompt"], "text": text_of(r["prompt"]), "reference": ref, "p": p, "a": a})
     if method != "sft":
@@ -593,6 +630,8 @@ def run(spec: dict[str, Any], rows: list[dict[str, Any]], out_dir: str, emit: Ca
                              "raise max_tokens or lower max_new_tokens")
 
     pol = Policy(spec, out_dir, log, tok=tok)
+    if agent:
+        pol.agent(agent, spec.get("envs") or {})
     pol.stop = _stopper(should_stop, log, checkpoints.Deadline(time_cap_s, started=t0))
     pol.sync()
     every = checkpoints.plan(spec.get("extra"))
@@ -625,6 +664,37 @@ def run(spec: dict[str, Any], rows: list[dict[str, Any]], out_dir: str, emit: Ca
     stopped = {"stopped_early": True} if pol.stop.reason == "budget" else \
         {"stopped_at_cap": True, "step": pol.done} if pol.stop.reason == "time_cap" else {}
     return {**summary, **stopped, **({"resumed_from": start} if start else {}), "seconds": round(time.time() - t0, 1)}
+
+
+def episode_start(agent: dict[str, Any], env: dict[str, Any], reference: str, cwd: str) -> list[dict[str, Any]]:
+    return pi_env.start(agent, env, json.loads(reference), cwd)
+
+
+def render_agent(tok, agent: dict[str, Any], messages: list[dict[str, Any]]) -> list[int]:
+    """pi's request as token ids: its messages with its tools, ready for the model's turn (no thinking)."""
+    out = tok.apply_chat_template(messages, tools=agent["tools"], tokenize=True, add_generation_prompt=True,
+                                  enable_thinking=False)
+    if isinstance(out, dict) or hasattr(out, "input_ids"):
+        out = out["input_ids"]
+    return list(out)
+
+
+def observe_text(tok, agent: dict[str, Any], results: list[str]) -> str:
+    """What follows the model's end-of-turn token after it called tools: the chat template's rendering of the
+    tool results and the next assistant header, found by rendering a conversation with and without them."""
+    calls = [{"id": f"c{i}", "type": "function", "function": {"name": "bash", "arguments": {"command": "x"}}}
+             for i in range(len(results))]
+    head = [{"role": "system", "content": "s"}, {"role": "user", "content": "u"},
+            {"role": "assistant", "content": "", "tool_calls": calls}]
+    tools = [{"role": "tool", "tool_call_id": f"c{i}", "content": r} for i, r in enumerate(results)]
+    kw = {"tools": agent["tools"], "tokenize": False, "enable_thinking": False}
+    before = tok.apply_chat_template(head, **kw)
+    after = tok.apply_chat_template(head + tools, add_generation_prompt=True, **kw)
+    if not after.startswith(before):
+        raise ValueError("the chat template rewrites the conversation when tool results are added")
+    end = tok.eos_token or "<|im_end|>"
+    tail = before[before.rfind(end) + len(end):] if end in before else ""
+    return tail + after[len(before):]
 
 
 def _stopper(should_stop: Callable[[], bool] | None, log: Callable[[str], None], deadline=None):
