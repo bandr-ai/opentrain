@@ -149,7 +149,7 @@ def _sft_ready_alongside(ctx: ToolContext) -> str:
         from opentrain.kernel.plan import show
 
         plan = show(ctx.project, ctx.session_id)
-        if not plan or not plan.get("approved"):
+        if not plan or not plan.get("approved") or plan.get("recipe") == "Hack Hour RL":
             return ""
         jobs = ctx.project.store.find("job", session_id=ctx.session_id)
         if any(j.get("kind") == "train" for j in jobs):
@@ -736,7 +736,7 @@ def _where(where: str, teacher: str) -> str:
 
 
 def sample_run(ctx: ToolContext, task_ids: list[str] | None = None, n: int = 4, teacher: str = "base",
-               where: str = "auto") -> ToolResult:
+               where: str = "auto", hack_hour: bool = False) -> ToolResult:
     need_model(ctx)
     srv = _server(ctx)
     if not (1 <= int(n) <= 16):
@@ -753,7 +753,7 @@ def sample_run(ctx: ToolContext, task_ids: list[str] | None = None, n: int = 4, 
         try:
             with reporting(job.log):
                 r = _refuse(srv.t_sample_run)(task_ids, int(n), teacher, cancelled=job.cancel_event.is_set,
-                                              where=where)
+                                              where=where, **({"hack_hour": True} if hack_hour else {}))
         finally:
             stop()
         job.check()  # cancelled: stopped before the next attempt, and the job ends as cancelled
@@ -772,6 +772,9 @@ def sample_run(ctx: ToolContext, task_ids: list[str] | None = None, n: int = 4, 
         elif r["passed"] == 0:
             warn = " Nothing passed: read a failed attempt with attempt_show before deciding why."
         unknown = f"; {r['no_record']} left no record of what they did" if r.get("no_record") else ""
+        if r.get("practice"):
+            return (f"{r['passed']}/{r['attempts']} passed. {r['practice']['examples']} weighted RL trajectories "
+                    f"ready. Use the Hack Hour training step directly, without data_build.{cost}")
         nxt = " Passes can become training data with data_build." if r["passed"] else ""
         return (f"{r['passed']} of {r['attempts']} attempts passed ({r['teacher']}). How they ended: {ends or '?'}; "
                 f"{r.get('no_edits', 0)} made no edits{unknown}.{cost}{warn}{nxt}")
@@ -1051,6 +1054,15 @@ def train_estimate(ctx: ToolContext, epochs: int | None = None, lora_rank: int |
     from opentrain.recipes.service import data_check, training_token_cap
 
     data = training_set(ctx.project.state, tf_run_id(ctx))[0]
+    from opentrain.recipes import hack_hour
+    from opentrain.recipes.service import _manifest
+
+    practice = _manifest(data).get("format") == hack_hour.FORMAT
+    if practice:
+        if tf.trainer != "modal" or tf.base_model != hack_hour.BASE:
+            raise ToolError("This practice round requires Qwen3.5-4B on Modal.")
+        extra = {"own_loop": True, "gpu": "H100"}
+        epochs, lora_rank, max_tokens = 1, 32, 16384
     cap = training_token_cap(tf.base_model, tf.trainer, max_tokens, data=data)
     examples = sum(1 for ln in data.read_text().splitlines() if ln.strip()) if data.exists() else 0
     backend = get_backend(tf.trainer, ctx.project.state)
@@ -1060,6 +1072,9 @@ def train_estimate(ctx: ToolContext, epochs: int | None = None, lora_rank: int |
                            "budget_remaining_usd": round(budget_left(ctx.project, ctx.session_id), 2),
                            "uploads": f"{examples} redacted training examples" if tf.trainer not in ("local", "fake")
                            else "nothing (trains on this machine)"}
+    if practice:
+        out["hack_hour"] = True
+        out["uploads"] = f"{examples} weighted Qwen trajectories with code, tools and test outputs for RL on H100"
     if examples and (method or "sft") == "sft" and tf.trainer != "fake":
         why = data_check(data)
         if why:
@@ -1125,6 +1140,10 @@ async def job_start(ctx: ToolContext, epochs: int | None = None, lora_rank: int 
         est = await asyncio.to_thread(train_estimate, ctx, epochs, lora_rank, method, extra, max_tokens)
     except (ValueError, RuntimeError) as exc:  # a backend that cannot run this method says why
         raise ToolError(str(exc)) from None
+    if est.get("hack_hour"):
+        epochs, lora_rank, learning_rate, max_tokens = 1, 32, 3e-5, 16384
+        extra = {"own_loop": True, "gpu": "H100"}
+        batch_size = est["examples"]
     if not est.get("backend_available"):
         raise ToolError(f"trainer {est['trainer']} is not available here: {est['backend_detail']}")
     if not est.get("examples"):
@@ -1145,6 +1164,8 @@ async def job_start(ctx: ToolContext, epochs: int | None = None, lora_rank: int 
                                 batch_size, smoke, max_tokens, None if smoke else est.get("measured"),
                                 override_data_check)
     title = f"{'smoke run: ' if smoke else ''}{est['base_model']} on {est['trainer']}"
+    if est.get("hack_hour"):
+        title = "Hack Hour RL · " + title
     job = _jobs(ctx).track_backend(ctx.session_id, r["job_id"], est["trainer"], title, srv.run.run_id,
                                    r.get("estimate_usd"), smoke=smoke)
     ctx.project.store.update("job", job["id"], {"method": method or "sft"})  # a smoke run calibrates its method only
@@ -1253,6 +1274,10 @@ def evaluate_in_process(state: Path, version: str, run_id: str | None, job: JobC
             line = line.rstrip()
             tail.append("evaluator diagnostic" if line and not line.startswith("OPENTRAIN_PROGRESS ") else "")
             tail[:] = tail[-100:]
+            if job is not None and line.startswith("OPENTRAIN_LOG "):
+                job.log(line[len("OPENTRAIN_LOG "):])
+                tail[-1] = ""
+                continue
             if job is not None and line.startswith("OPENTRAIN_PROGRESS "):
                 try:
                     job.record_experiment(json.loads(line[len("OPENTRAIN_PROGRESS "):]))
@@ -1601,6 +1626,7 @@ def tools() -> list[Tool]:
           "where: auto (pi in each task's own container on Docker when available, else the local box), local, or a "
           "cloud Harbor environment (modal, daytona, e2b, ...) for many attempts at once. Metered against the budget.",
           S({"task_ids": ids, "n": {"type": "integer"},
+             "hack_hour": {"type": "boolean", "description": "Prepare the signed RL draft from this round. Use base, n=2 and docker."},
              "teacher": {"type": "string", "description": "base (default), a version id like v1, or frontier only when the person asked"},
              "where": {"type": "string", "description": "auto (default), local, docker, modal, daytona, e2b, runloop, ssh"}}),
           sample_run, permission=lambda a: [("spend", f"sampling ×{a.get('n', 4)}")]),

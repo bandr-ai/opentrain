@@ -148,7 +148,7 @@ def breakdown(spec: TrainSpec, rows: list[dict[str, Any]]) -> dict[str, Any]:
 
 def whole(row: dict[str, Any]) -> bool:
     """A row trained as a whole conversation (``gpu_train.trace_tokens``): an agent trace, a session, a mask."""
-    return is_trace(row) or (row.get("meta") or {}).get("kind") == "session" or any(
+    return "advantage" in row or is_trace(row) or (row.get("meta") or {}).get("kind") == "session" or any(
         m.get("train", True) is False for m in row.get("messages") or [])
 
 
@@ -196,6 +196,10 @@ def quote(spec: TrainSpec, smoke: dict[str, Any] | None = None, rows: list[dict[
         raise ValueError(f"{spec.method} samples single-turn answers; this training set has agent traces or tool "
                          "calls, which train with sft (or rebuild the set from single-turn rows)")
     b = breakdown(spec, rows)
+    weighted = spec.method == "sft" and any("advantage" in row for row in rows)
+    if weighted:
+        b["steps"] = 1
+        smoke = None  # a supervised smoke run measures a different update
     gpus = job_gpus(spec)
     sps = (smoke or {}).get("seconds_per_step")
     opts = hardware.options(spec.base_model, spec.method, b["sample_s"] + b["train_s"] + b["teacher_s"],
@@ -205,7 +209,10 @@ def quote(spec: TrainSpec, smoke: dict[str, Any] | None = None, rows: list[dict[
     first = next(o for o in opts if o["gpu"] == gpus[0])
     usd = round(first["usd"] * PAD, 4)
     work = f"{b['steps']} steps at {sps} s/step, measured by the smoke run" if sps else _work_line(spec, b)
-    note = (f"{spec.method} on {spec.base_model}: {work}; on {first['gpu']} (Modal's first choice) "
+    method = "Agent RL" if weighted else spec.method
+    if weighted:
+        work = f"{len(rows)} trajectories, one reward-weighted update"
+    note = (f"{method} on {spec.base_model}: {work}; on {first['gpu']} (Modal's first choice) "
             f"~{first['minutes']:.0f} min including ~{first['startup_min'] + b['setup_s'] / 60:.0f} min start-up, "
             f"${first['usd']:.2f}; holds ${usd:.2f} (+{round((PAD - 1) * 100)}%)"
             + (f"; up to ${dearest['usd']:.2f} if Modal runs it on {dearest['gpu']}" if dearest is not first else "")
@@ -403,6 +410,8 @@ def sft_row(row: dict[str, Any]) -> dict[str, Any]:
         out: dict[str, Any] = {"messages": hf_messages(row["messages"])}
         if row.get("tools"):
             out["tools"] = row["tools"]
+        if "advantage" in row:  # agent RL: the attempt's weight
+            out["advantage"] = float(row["advantage"])
         return out
     return prompt_completion(row)
 
@@ -441,7 +450,10 @@ def run(store: JobStore, job: dict[str, Any]) -> None:
         # a GPU the person named is that GPU: Modal may otherwise run an H100 request on an H200 ("H100!" pins it)
         ask = [g + "!" if g == "H100" and spec.extra.get("gpu") else g for g in gpus]
         mod = load_app(OT_MODAL_MODE="train", OT_TRAIN_GPU=json.dumps(ask), OT_LOOP_GPU=json.dumps(ask))
-        fn = mod.train if spec.method == "sft" else mod.train_loop
+        # OpenTrain's own loop for the sampling methods, and for SFT that needs it: weighted transcripts (agent
+        # RL) or a start from an earlier adapter; TRL's trainer for plain SFT
+        own = spec.method != "sft" or spec.extra.get("own_loop") or spec.extra.get("init_from")
+        fn = mod.train_loop if own else mod.train
     store.log(jid, f"{len(rows)} examples; {spec.method} on {spec.base_model}"
                    f"{f' with {fw.name}' if fw else ''}; LoRA rank {spec.lora_rank}; GPU {' or '.join(gpus)}")
     st: dict[str, Any] = {"gpu": gpus[0], "per_s": rate(gpus), "started": None, "seen": 0, "app": None}
@@ -827,7 +839,7 @@ def deploy(base: str, adapters: dict[str, int] | None = None, gpu: str | list[st
     from opentrain.kernel import settings
 
     vllm, transformers = serve_versions()
-    env = {**os.environ, "OT_MODAL_MODE": "serve", "OT_SERVE_BASE": base, "OT_VLLM": vllm,
+    env = {**os.environ, "OT_MODAL_MODE": "serve", "OT_SERVE_BASE": base, "OT_SERVE_APP_NAME": app_name(base), "OT_VLLM": vllm,
            **({"OT_TRANSFORMERS": transformers} if transformers else {}),
            "OT_SERVE_SCALEDOWN": str(settings.get("serve_scaledown_seconds")),
            "OT_SERVE_ADAPTERS": "{}", "OT_SERVE_GPU": json.dumps(gpus),  # adapters load at runtime: same image
@@ -900,6 +912,10 @@ def _slug(base: str) -> str:
 
 def app_name(base: str) -> str:
     """The Modal app that serves ``base``: one per base model in a Modal account and environment."""
+    if os.environ.get("OPENTRAIN_MICRO_SERVE") == "1":
+        if not os.environ.get("OPENTRAIN_MODAL_STATE"):
+            raise ValueError("use a dedicated OPENTRAIN_MODAL_STATE for the micro server")
+        return f"ot-micro-serve-{_slug(base)}"
     return f"opentrain-serve-{_slug(base)}"
 
 
@@ -908,7 +924,7 @@ def _retire_containers(base: str, say, *, graceful: bool = True) -> int:
     made. ``graceful``: each finishes the requests it is answering first. Returns how many were asked to stop;
     0 when there were none or Modal could not be asked (the wait then notices a server that answers without
     the new model)."""
-    app = f"opentrain-serve-{_slug(base)}"
+    app = app_name(base)
     try:
         p = subprocess.run([sys.executable, "-m", "modal", "container", "list", "--json"], capture_output=True,
                            text=True, timeout=60, stdin=subprocess.DEVNULL)
@@ -1053,7 +1069,8 @@ def _stop_after_cancel(base: str, say) -> None:
 
 STARTUP_CRASH = ("failed during startup", "Runner failed with exception", "Engine core initialization failed",
                  "EngineCore failed", "EngineCore encountered a fatal error", "RuntimeError: Engine core",
-                 "CUDA error:", "Fatal Python error", "torch.OutOfMemoryError", "CUDA out of memory")
+                 "CUDA error:", "Fatal Python error", "torch.OutOfMemoryError", "CUDA out of memory",
+                 'File "/usr/local/bin/vllm"', "vLLM exited with code")
 """What a server prints when it dies before it serves: Modal's own words when the function dies, and vLLM's when
 its engine dies inside a function that stays up (the 2026-12-08 FlashInfer crash looked like a slow cold start
 for 25 minutes a request)."""

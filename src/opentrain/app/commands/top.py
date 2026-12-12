@@ -333,7 +333,7 @@ def cmd_serve(a: argparse.Namespace) -> int:
 
 
 HACK_TRAINFILE = """\
-# Your own coding model: trained on your coding sessions, scored before and after on tasks from your commits.
+# Use your history to find repos and compare models on verified coding tasks.
 # Change anything here or in Settings. Where it trains and serves is a proposal: the plan says it with its
 # price before anything runs, and you can switch (trainer modal or runpod, serve gpu).
 goal         my own coding model

@@ -93,7 +93,18 @@ def test_a_masked_turn_is_read_not_learned_and_a_long_session_is_windowed_not_cu
     assert len(examples) >= 3 and not skipped
     assert all(len(ex["input_ids"]) <= full // 3 for ex in examples)
     learned = tok.decode([t for ex in examples for t in ex["labels"] if t != -100])
-    assert all(f"ANSWER-{i}" in learned for i in range(40))  # every turn once, none cut off
+    # The last assistant at an artificial boundary is intentionally context-only.
+    import re
+
+    from opentrain.recipes.data.windows import split_windows
+
+    def count(row):
+        return len(tok(tok.apply_chat_template(row["messages"], tokenize=False), add_special_tokens=False)["input_ids"])
+
+    windows = split_windows(long, full // 3, count)
+    turns = [m for w in windows for m in w["messages"] if m["role"] == "assistant"]
+    assert [m["content"] for m in turns] == [f"ANSWER-{i}" for i in range(40)]
+    assert re.findall(r"ANSWER-\d+", learned) == [m["content"] for m in turns if m.get("train", True)]
 
 
 def test_a_sampling_method_refuses_traces_before_loading_a_model(tmp_path):
@@ -153,3 +164,44 @@ def test_a_run_stops_and_saves_before_its_time_limit(tmp_path, monkeypatch):
     assert summary["stopped_at_cap"] and summary["step"] == 1
     assert (tmp_path / "adapter_config.json").exists()  # the adapter is there, not lost
     assert checkpoints.latest(str(tmp_path / "checkpoints"))[0] == 1
+
+
+def test_agent_rl_weights_each_transcript_by_its_advantage_and_starts_from_the_last_adapter(tmp_path):
+    """One agent-RL step on Modal: transcripts carry their advantage (pass above the task's mean pushes up,
+    fail pushes down, zero is skipped), and the step starts from the previous step's adapter."""
+    from peft import get_peft_model_state_dict  # noqa: F401
+    from safetensors.torch import load_file
+
+    first, second = tmp_path / "a", tmp_path / "b"
+    rows = [{**sft_row(_trace(n)), "advantage": adv} for n, adv in (("a", 0.5), ("b", -0.5), ("c", 0.0))]
+    assert rows[1]["advantage"] == -0.5  # sft_row keeps it
+    spec = {**_spec("sft"), "max_tokens": 8192, "batch_size": 3}
+    gpu_train.run(spec, rows, str(first), lambda e: None)
+    logs: list[str] = []
+    gpu_train.run({**spec, "extra": {**spec["extra"], "init_dir": str(first)}}, rows, str(second),
+                  lambda e: logs.append(e.get("note", "")))
+    assert any("started from the adapter" in line for line in logs)
+    a, b = load_file(str(first / "adapter_model.safetensors")), load_file(str(second / "adapter_model.safetensors"))
+    assert any(not torch.equal(a[k], b[k]) for k in a)  # it moved on from the first adapter
+
+    # a batch whose advantages are all zero trains nothing: the adapter is the one it started from
+    zero = tmp_path / "z"
+    gpu_train.run({**spec, "extra": {**spec["extra"], "init_dir": str(first)}},
+                  [{**r, "advantage": 0.0} for r in rows], str(zero), lambda e: None)
+    z = load_file(str(zero / "adapter_model.safetensors"))
+    assert all(torch.equal(a[k], z[k]) for k in a)
+
+
+def test_selective_projection_matches_full_signed_update(tmp_path):
+    spec = _spec("sft")
+    torch.manual_seed(123)
+    policy = gpu_train.Policy(spec, str(tmp_path), print)
+    batch = [{"input_ids": [1, 2, 3, 4, 5], "labels": [-100, -100, 3, -100, 5], "advantage": -0.3}]
+    full = policy.masked_step(batch)
+    weights = [p.detach().clone() for p in policy.params]
+    torch.manual_seed(123)
+    sparse = gpu_train.Policy(spec.copy(), str(tmp_path), print)
+    sparse.spec["base_model"] = "Qwen/Qwen3.5-4B"  # exercise the same logits_to_keep interface on tiny Qwen
+    assert sparse.masked_step(batch) == pytest.approx(full, abs=1e-5)
+    for expected, actual in zip(weights, sparse.params, strict=True):
+        torch.testing.assert_close(actual, expected, atol=1e-5, rtol=1e-5)

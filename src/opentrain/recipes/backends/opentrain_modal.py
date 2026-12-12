@@ -341,6 +341,9 @@ if MODE == "train":
                 extra = dict(spec.get("extra") or {})
                 if extra.get("resume_from"):  # go on from that job's newest save on the volume
                     extra["resume_dir"] = _saves_of(extra["resume_from"])
+                if extra.get("init_from"):  # start from that job's finished adapter (agent RL's last step)
+                    vol.reload()
+                    extra["init_dir"] = f"{ADAPTERS}/{extra['init_from']}"
                 summary = gpu_train.run({**spec, "extra": extra}, rows, out, events.put,
                                         gpu_train.grader_fn(extra.get("grader")), should_stop=keep.stop_requested,
                                         time_cap_s=LOOP_TIMEOUT_S - (time.time() - t0),
@@ -450,7 +453,7 @@ def _gpu_name() -> str:
 if MODE == "serve":
     BASE = os.environ["OT_SERVE_BASE"]
     ADAPTER_RANKS: dict[str, int] = json.loads(os.environ.get("OT_SERVE_ADAPTERS") or "{}")
-    app = modal.App(f"opentrain-serve-{slug(BASE)}")
+    app = modal.App(os.environ.get("OT_SERVE_APP_NAME") or f"opentrain-serve-{slug(BASE)}")
     serve_image = (
         modal.Image.from_registry("nvidia/cuda:12.9.0-devel-ubuntu22.04", add_python="3.12")
         .entrypoint([])
@@ -478,15 +481,35 @@ if MODE == "serve":
         if os.environ.get("OPENTRAIN_SERVE_KEY"):
             cmd += ["--api-key", os.environ["OPENTRAIN_SERVE_KEY"]]
         os.makedirs(ADAPTERS, exist_ok=True)  # the resolver refuses to start without its folder
-        subprocess.Popen(cmd)
+        proc = subprocess.Popen(cmd)
+
+        def up() -> bool:
+            import urllib.request
+
+            try:
+                with urllib.request.urlopen("http://127.0.0.1:8000/health", timeout=5) as r:
+                    return r.status == 200
+            except Exception:  # noqa: BLE001 - not listening yet
+                return False
 
         def refresh_adapters() -> None:
             """A container sees the volume as it was when it started: reload it now and then, so a model
-            trained while this server is up is found by name like the rest."""
+            trained while this server is up is found by name like the rest. Not before vLLM is up: a reload
+            remounts the volume, and vLLM checks the adapters folder while it starts (it refused to start when a
+            reload landed then). A vLLM that exits ends the container, so Modal starts a new one, not a
+            container that holds the port open with no server behind it until the startup timeout."""
             import time as _time
 
+            while not up():
+                if proc.poll() is not None:
+                    print(f"vLLM exited with code {proc.returncode} while starting; ending this container", flush=True)
+                    os._exit(1)
+                _time.sleep(2)
             while True:
                 _time.sleep(ADAPTER_REFRESH_S)
+                if proc.poll() is not None:
+                    print(f"vLLM exited with code {proc.returncode}; ending this container", flush=True)
+                    os._exit(1)
                 try:
                     vol.reload()
                 except Exception:  # noqa: BLE001 - e.g. a file open mid-load; the next round catches up

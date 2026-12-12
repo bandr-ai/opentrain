@@ -141,14 +141,40 @@ def turn_tokens() -> int:
         return 8192
 
 
+LOOP_REPEATS = 6
+"""The same call with the same result this many times in a row: the model is stuck, not working."""
+
+
+def _looping(messages: list[dict[str, Any]]) -> bool:
+    """Whether the last ``LOOP_REPEATS`` steps were one identical tool call, each answered identically."""
+    steps: list[tuple[str, str]] = []
+    i = len(messages) - 1
+    while i >= 0 and len(steps) < LOOP_REPEATS:
+        m = messages[i]
+        if m.get("role") == "assistant" and m.get("tool_calls"):
+            results = [str(x.get("content")) for x in messages[i + 1:] if x.get("role") == "tool"][:len(m["tool_calls"])]
+            steps.append((json.dumps([(c["function"]["name"], c["function"]["arguments"]) for c in m["tool_calls"]]),
+                          "\n".join(results)))
+        i -= 1
+    return len(steps) == LOOP_REPEATS and len(set(steps)) == 1
+
+
 class DirectRunner:
     """Runs one model through the tool loop on one task. Does not verify (see ``AgentRunner``)."""
 
     def __init__(self, endpoint: Endpoint, max_steps: int = 60, *, name: str | None = None,
                  temperature: float | None = 0.0, max_tokens: int | None = None, bash_timeout: float = 120,
                  request_timeout: float = 300, retries: int = 5, backoff: float = 1.0,
-                 usd_per_mtok_in: float = 0.0, usd_per_mtok_out: float = 0.0, instructions: str | None = None):
+                 usd_per_mtok_in: float = 0.0, usd_per_mtok_out: float = 0.0, instructions: str | None = None,
+                 scaffold: str | None = None):
         self.endpoint = endpoint
+        self.scaffold = None
+        """``"pi"``: speak pi's system prompt, tools (read, bash, edit, write) and results, as a model trained on
+        pi-format data is trained on and the sealed eval (pi in a container) serves it; else OpenTrain's own."""
+        if scaffold and scaffold != "opentrain":
+            from opentrain.recipes.scaffolds import get
+
+            self.scaffold = get(scaffold)
         self.instructions = instructions
         """A prompt version's text, after ``SYSTEM_PROMPT`` (in a container: before pi's task, see ``harbor.run``)."""
         self.max_steps = max_steps
@@ -178,7 +204,7 @@ class DirectRunner:
     def complete(self, messages: list[dict[str, Any]], timeout: float) -> dict[str, Any]:
         """One /chat/completions call, retried with backoff on rate limits, 5xx and dropped connections."""
         body: dict[str, Any] = {"model": self.endpoint.model, "messages": [strip_timing(m) for m in messages],
-                                "tools": TOOLS, "tool_choice": "auto"}
+                                "tools": self.scaffold.tools if self.scaffold else TOOLS, "tool_choice": "auto"}
         if self.temperature is not None:
             body["temperature"] = self.temperature
         if self.max_tokens is not None:
@@ -217,6 +243,11 @@ class DirectRunner:
 
     def _bash(self, workspace: Path, command: str, timeout: float) -> str:
         env = ws_mod.box_env()  # no credentials in the agent's shell
+        from opentrain.data.teacher import _task_env
+
+        # the task's own virtualenv first on PATH, `python` naming it: as the teacher had it when it wrote the
+        # training data, and as the task's container has it in the sealed eval
+        env = _task_env(env, workspace, workspace.parent / f".{workspace.name}-bin")
         if self.endpoint.api_key_env:
             env.pop(self.endpoint.api_key_env, None)  # the agent's shell never sees the model key
         from opentrain.kernel.sandbox import wrap
@@ -232,7 +263,47 @@ class DirectRunner:
             return f"timed out after {timeout:.0f}s and was stopped\n{clip(out or '')}"
         return f"exit code {proc.returncode}\n{clip(out or '')}"
 
-    def run_tool(self, workspace: Path, name: str, args: dict[str, Any], timeout: float) -> str:
+    def _pi_tool(self, workspace: Path, name: str, args: dict[str, Any], timeout: float) -> str:
+        """One of pi's tools, with pi's own result text (``scaffolds/pi.json``)."""
+        sc = self.scaffold
+        if name == "bash":
+            raw = self.run_tool(workspace, "bash", args, timeout, native=True)
+            head, _, body = raw.partition("\n")
+            code = int(head.split()[-1]) if head.startswith("exit code ") and head.split()[-1].lstrip("-").isdigit() else 1
+            return sc.result("shell", args, body if head.startswith("exit code ") else raw, code)
+        if name == "read":
+            path = resolve(workspace, args.get("path"))
+            if not path.is_file():
+                raise ToolError(f"{args.get('path')}: no such file")
+            lines = path.read_text(errors="replace").splitlines()
+            start = max(1, int(args.get("offset") or 1))
+            shown = lines[start - 1:start - 1 + max(1, int(args.get("limit") or 2000))]
+            return clip("\n".join(shown)) or "(empty file)"
+        if name == "write":
+            self.run_tool(workspace, "write_file", args, timeout, native=True)
+            return sc.result("write", args, "")
+        if name == "edit":
+            path = resolve(workspace, args.get("path"))
+            edits = args.get("edits")
+            if not isinstance(edits, list) or not edits:
+                raise ToolError("edits must be a non-empty list of {oldText, newText}")
+            if not path.is_file():
+                raise ToolError(f"{args.get('path')}: no such file")
+            text = path.read_text()
+            for e in edits:
+                old, new = (e or {}).get("oldText"), (e or {}).get("newText")
+                if not isinstance(old, str) or not isinstance(new, str) or not old:
+                    raise ToolError("each edit needs oldText and newText, and oldText must not be empty")
+                if text.count(old) != 1:
+                    raise ToolError(f"oldText appears {text.count(old)} times in {args['path']}; it must appear exactly once")
+                text = text.replace(old, new, 1)
+            path.write_text(text)
+            return sc.profile["results"]["edit"].format(n=len(edits), path=args["path"])
+        raise ToolError(f"unknown tool {name!r}; the tools are {', '.join(sorted(sc.tool_names))}")
+
+    def run_tool(self, workspace: Path, name: str, args: dict[str, Any], timeout: float, native: bool = False) -> str:
+        if self.scaffold is not None and not native:
+            return self._pi_tool(workspace, name, args, timeout)
         if name == "bash":
             command = args.get("command")
             if not isinstance(command, str) or not command.strip():
@@ -279,9 +350,11 @@ class DirectRunner:
     def attempt(self, instruction: str, workspace: Path, *, task_id: str, timeout: float) -> Attempt:
         start = time.monotonic()
         deadline = start + timeout
-        system = SYSTEM_PROMPT + (f"\n\n{self.instructions}" if self.instructions else "")
+        base_system = self.scaffold.system(str(workspace)) if self.scaffold else SYSTEM_PROMPT
+        system = base_system + (f"\n\n{self.instructions}" if self.instructions else "")
         messages: list[dict[str, Any]] = [{"role": "system", "content": system},
-                                          {"role": "user", "content": instruction}]
+                                          self.scaffold.user(instruction) if self.scaffold
+                                          else {"role": "user", "content": instruction}]
         out = Attempt(task_id=task_id, model=self.name, passed=None, seconds=0.0, messages=messages,
                       settings={"max_tokens": self.max_tokens, "temperature": self.temperature,
                                 **({"request": self.endpoint.extra} if self.endpoint.extra else {})})
@@ -353,6 +426,11 @@ class DirectRunner:
                     finished = finished or fn["name"] == "finish"
                 if finished:
                     out.end_reason = "finished"
+                    break
+                if _looping(messages):
+                    out.end_reason = "looping"
+                    out.error = (f"stopped: the same tool call came back with the same result {LOOP_REPEATS} times "
+                                 "in a row")
                     break
             else:
                 out.error = f"stopped after {self.max_steps} steps without finishing"

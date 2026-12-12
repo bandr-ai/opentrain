@@ -241,7 +241,7 @@ def _canary_service(tmp_path, monkeypatch, base_edits, cand_edits, base_calls=12
     monkeypatch.setattr(sample, "canary_tasks", lambda state: tasks)
     runs = []
 
-    def behave(ts, runner):
+    def behave(ts, runner, **_):
         runs.append(runner.name)
         edits, calls = (base_edits, base_calls) if runner.name == "base" else (cand_edits, cand_calls)
         return [Score(t.task_id, False, 10.0, task_digest=t.digest(), tool_calls=calls, edited=i < edits)
@@ -369,3 +369,89 @@ def test_only_the_person_can_waive_the_data_check(tmp_path):
     store.create("inbox", {"session_id": "ses_a", "text": "train anyway", "synthetic": False,
                            "time": {"created": _time.time() + 1}})
     _data_check_gate(ctx, check, "the person said: train anyway")  # their word: it goes on
+
+
+def test_the_quick_check_logs_each_attempt_as_it_ends(tmp_path, monkeypatch):
+    """The quick check runs for minutes before the sealed eval: each attempt says when it starts and how it went,
+    so the job log never sits silent."""
+    from opentrain.evals import sample
+    from opentrain.kernel.plugs import Attempt
+
+    @contextmanager
+    def checkout(task):
+        yield tmp_path
+
+    monkeypatch.setattr(sample, "fresh_checkout", checkout)
+    runner = types.SimpleNamespace(attempt=lambda *a, **k: Attempt(
+        "t1", "v2", None, 12.0, messages=[{"role": "assistant", "tool_calls": [
+            {"function": {"name": "edit", "arguments": "{}"}}]}], end_reason="finished"))
+    lines: list[str] = []
+    task = types.SimpleNamespace(task_id="repo-gen-1", instruction="fix it", digest=lambda: "d")
+    sample.behave([task], runner, log=lines.append, who="v2")
+    assert lines[0].startswith("quick check · v2 · repo-gen-1: started")
+    assert "edited files · 1 tool calls · ended finished · 12s" in lines[1]
+
+
+def test_the_direct_runner_speaks_pi_when_asked(tmp_path):
+    """A model trained on pi's tools is measured with pi's tools: its prompt, read/bash/edit/write and results."""
+    from opentrain.evals.runtime.direct import DirectRunner
+    from opentrain.kernel.plugs import Endpoint
+
+    (tmp_path / "a.py").write_text("x = 1\n")
+    calls = iter([
+        {"choices": [{"message": {"content": "", "tool_calls": [{"id": "c1", "function": {
+            "name": "edit", "arguments": '{"path":"a.py","edits":[{"oldText":"x = 1","newText":"x = 2"}]}'}}]}}]},
+        {"choices": [{"message": {"content": "", "tool_calls": [{"id": "c2", "function": {
+            "name": "bash", "arguments": '{"command":"cat a.py"}'}}]}}]},
+        {"choices": [{"message": {"content": "Done."}}]},
+    ])
+    r = DirectRunner(Endpoint(base_url="http://x", model="m"), scaffold="pi")
+    sent = []
+    r.complete = lambda messages, left: sent.append(messages[:2]) or next(calls)
+    import subprocess
+    subprocess.run(["git", "init", "-q"], cwd=tmp_path)
+    att = r.attempt("fix it", tmp_path, task_id="t", timeout=60)
+    assert "running inside pi" in sent[0][0]["content"]
+    assert (tmp_path / "a.py").read_text() == "x = 2\n"
+    results = [m["content"] for m in att.messages if m["role"] == "tool"]
+    assert results[0] == "Successfully replaced 1 block(s) in a.py." and results[1] == "x = 2\n"
+    assert att.end_reason == "stopped"
+
+
+def test_the_quick_check_picks_solved_tasks_across_repos(tmp_path, monkeypatch):
+    """Tasks nobody solved, all from one repo, say nothing about a model: the check takes solved ones, by repo."""
+    from opentrain.evals import sample
+    from opentrain.kernel.plugs import Attempt
+
+    tasks = {f"a-{i}": types.SimpleNamespace(task_id=f"a-{i}", repo="/r/a") for i in range(6)}
+    tasks |= {f"b-{i}": types.SimpleNamespace(task_id=f"b-{i}", repo="/r/b") for i in range(3)}
+    monkeypatch.setattr("opentrain.data.tasks.Store", lambda state: types.SimpleNamespace(
+        ids=lambda: list(tasks), get=tasks.__getitem__))
+    monkeypatch.setattr(sample, "HeldoutStore", lambda state: set())
+    solved = ["a-3", "a-4", "b-1", "b-2"]
+    monkeypatch.setattr(sample, "load_attempts", lambda state, ids: [Attempt(i, "t", True, 1.0) for i in solved])
+    monkeypatch.setattr(sample, "CANARY_TASKS", 3)
+    assert [t.task_id for t in sample.canary_tasks(tmp_path)] == ["a-3", "b-1", "a-4"]
+
+
+def test_the_direct_runner_stops_a_model_stuck_repeating_itself_and_gives_it_the_task_venv(tmp_path):
+    """A model sending the same command for the same answer is stuck: it stops after LOOP_REPEATS, not at the
+    step cap. Its shell has the task's .venv first, as the teacher and the task's container do."""
+    from opentrain.evals.runtime import direct
+    from opentrain.evals.runtime.direct import DirectRunner
+    from opentrain.kernel.plugs import Endpoint
+
+    venv = tmp_path / "repo" / ".venv" / "bin"
+    venv.mkdir(parents=True)
+    (venv / "python").write_text("#!/bin/sh\necho venv-python\n")
+    (venv / "python").chmod(0o755)
+    ws = tmp_path / "repo"
+    import subprocess
+    subprocess.run(["git", "init", "-q"], cwd=ws)
+    step = {"choices": [{"message": {"content": "", "tool_calls": [{"id": "c", "function": {
+        "name": "bash", "arguments": '{"command":"python"}'}}]}}]}
+    r = DirectRunner(Endpoint(base_url="http://x", model="m"), scaffold="pi", max_steps=60)
+    r.complete = lambda messages, left: step
+    att = r.attempt("fix it", ws, task_id="t", timeout=60)
+    assert att.end_reason == "looping" and att.tool_calls == direct.LOOP_REPEATS
+    assert "venv-python" in [m["content"] for m in att.messages if m["role"] == "tool"][0]

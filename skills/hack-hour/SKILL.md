@@ -1,144 +1,37 @@
 ---
 name: goal/hack-hour
-description: Hack Hour, or any "my own coding model in an hour". One fixed path on the person's laptop: make short verified tasks from their repos (generated bugs, small commits undone at HEAD), let a teacher solve the training ones, SFT Qwen3.5-4B on the teacher's passes and their own verified requests, seal an eval of tasks the training data has not seen, score before and after with pi, and connect the model to pi. Use when they ask for their own coding model from their coding history, say Hack Hour, or started with `opentrain web --hack`.
+description: Hack Hour and requests for a personal coding model in an hour. Use OpenTrain to build a small test-verified gym, run one group-relative RL update on Qwen3.5-4B on Modal and compare it with the original model.
 ---
 
-# goal/hack-hour
+# Hack Hour
 
-To the person this is Hack Hour, their own coding model in an hour.
+Use one approved plan. Show elapsed time and one line per completed step. The model learns from its own attempts. Skip teacher generation, supervised training on sessions, the dataset ladder and the generic data builder. This path requires Modal and local Docker. Leave other training workflows alone.
 
-A fixed path, not a plan to invent. One go-ahead, then run it to the end, one line per step with the clock.
-The model is Qwen/Qwen3.5-4B. Where it trains and serves is the person's choice, not this skill's: the Trainfile
-from `opentrain web --hack` proposes the GPU account already set up on their machine (Modal or RunPod) and an
-L40S to serve on. Those are defaults: this chat picks them first with `cook trainer` (base_model, trainer,
-serve_gpu, train_gpu), the plan states them with their price, and `cook trainer` again switches them for this
-chat only. Billed to their own account.
-A server that scaled to zero takes a few minutes to start (a cold start, not a hang). The teacher's passing attempts on training tasks and their own requests that changed code and were seen to work
-are the training data; short tasks from their own repos that training has not seen are the score; pi is the agent everywhere (practice, score, use), always
-with thinking off.
+## Prepare the gym
 
-What the tasks are (levels 1 and 2), and why a candidate is dropped: `references/tasks.md`. Read it before
-the first generation result, and whenever the person asks why a task looks the way it does.
+Read references/tasks.md for task provenance. Run `status`, check Docker, uv and Modal. Select `cook trainer` with base_model Qwen/Qwen3.5-4B, trainer modal, train_gpu H100 and serve_gpu L40S. Start a fresh chat for each experiment. Tell the person that prompts, code and tool outputs go to their Modal account. Use only repositories they authorize.
 
-## Rules
+Use `traces scan` and `traces import` to identify a local Python repository with pytest coverage and requests linked to commits. If no history is available, use the chosen repository. Check `tasks list` first. When needed, run `tasks generate` with repo, levels "1,2", limit 24 and minutes 6. Distinguish generated bugs from reversed commits and requests recovered from sessions. Say how many survived controls. If no usable repo exists, ask for a prepared sample repo or project.
 
-- **Train on verified work; protect the eval instead.** SFT uses the teacher's passes and every request of
-  theirs that stands alone, changed code and was seen to work (checks passed, committed, or ended well with no
-  pushback), one request per example, cut at its last edit or passing check. A follow-up like "ok now do the
-  same for X" that passes the same rule comes in with the requests it follows as untrained context; chat and
-  investigation never do. Their requests are at most half the examples and loss tokens beside the teacher's
-  passes (`traces.max_share`). A task whose answer
-  the training data already holds (its session, or most of the lines it adds) never goes in the eval: scoring
-  on it would measure memory. `tasks pick` decides this, after the training data is built.
-- **The eval is frozen once the base is scored.** Tasks proved later go to the training pool.
-- **The only model on the tasks is the teacher, through `tasks teach`**: Claude, never on a sealed task. The
-  default teacher is `auto`: Claude through pi when an Anthropic API key is stored (billed per token), else
-  Claude Code on a stored subscription token, else their own signed-in Claude Code on this machine
-  (`claude-local`: no token, nothing to ask). Both Claude Code ways cost no API charge; they use their plan's
-  limits, 3 attempts at a time, and stop at the limit. An open model on their Modal account (`modal:<id>`) is the other choice. Never Codex.
-  **Do not read sealed tasks** (the score would mean nothing). No model writes or rewrites a task in this hour:
-  tasks, levels and checks are decided by code, from git and the tests.
-- **A pass counts if the tests pass and the tests were not touched.** A different fix from the person's is fine.
-- **Add no steps beyond the ones below** (the hour has no room).
+Before any sampling, use `tasks pick` with levels "1,2", n 4, dry_run true. If this would leave too few training tasks, generate more or reduce n. Then pick once without dry_run. Preserve an existing sealed split. Never inspect sealed contents. Target four verified training tasks and four separate evaluation tasks. Report a smaller actual split. Stop if either pool is empty.
 
-## 0:00 Ready (1 min)
-`status`. Needed: a GPU account (Modal or RunPod), Docker running, at least one repo with a test suite among the repos their
-sessions worked in. Missing → say the one fix, wait.
-Teacher, before any price: Claude Code installed here (`claude` on PATH, signed in) → nothing to ask: `auto` runs
-their own Claude Code on their plan. Only when there is no Claude Code, no Anthropic key and no subscription token
-(`tasks teach estimate=true` says "No teacher can run yet") → ask in one line "Install Claude Code and sign in (no
-extra cost), or an Anthropic API key?", then wait, or `ask key` service anthropic. Never drop the teacher over the
-budget: on their plan it costs nothing.
-Then `cook trainer` with the Trainfile's proposal (base_model Qwen/Qwen3.5-4B, its trainer and serve gpu): nothing
-paid runs until this chat has picked.
+## Approve one experiment
 
-## 0:01 Their sessions (4 min, free)
-`traces scan`, then `traces import`. One line: sessions, requests that changed code, which repos.
-`traces score` (no judge). One line: how many go in, how many out and the top reason; they can flip any row in
-the Data tab.
+Use `plan set` with recipe "Hack Hour RL" and four steps in this order. Explain costs using the configured GPU rates and the budget. Separate serving and training estimates. Do not quote a fixed total or promise a score gain.
 
-## 0:05 The plan and one go-ahead
-`cook estimate` for SFT on the proposed trainer, then `plan set`, each step with its estimate. Say where it
-trains and serves and what that costs as a proposal; if they want another provider or GPU, `cook trainer` and
-estimate again before the go-ahead:
-1. `tasks` "Short tasks from your repos, the eval chosen from ones the training data has not seen" (free),
-2. `teach` "A teacher solves your training tasks; tasks it never solves leave the eval" (price from
-   `tasks teach levels="1,2" estimate=true` once tasks exist, or say the per-task price now). With Claude Code
-   signed in on this machine the teacher is their own Claude Code (no charge, nothing to ask); without it, as
-   in Ready above,
-3. `train` "SFT on the teacher's passes and your verified requests" (LoRA rank 32, lr 1e-4, 1 epoch),
-4. `eval` "Score the base on your eval" (pi, Docker, the model served on their GPU account),
-5. `eval` "Score yours on the same tasks".
+1. sample_base — two independent Qwen attempts on each of up to four training tasks, in Docker.
+2. eval — score base on the frozen evaluation.
+3. train — one signed RL update on Modal H100.
+4. eval — score the new version on the same evaluation.
 
-Wait for the go-ahead. After it, run every step without asking again.
+Wait for plan approval. Honor spending, upload, cancellation and job checks. Use `run sample` with hack_hour=true, teacher="base", n=2, where="docker". No task_ids is needed. This automatically prepares this chat's weighted RL data. Use `eval version` with version="base", where="docker" alongside sampling when resources permit. Let each job finish.
 
-## 0:06 Two lanes at once
-Start both; they do not wait on each other until the pick.
+## Show the learning signal
 
-**Lane A, sessions.** `run build` with traces only (default filters), so the pick can see what training holds.
-One line of its diagnostics: examples, the share ending in a verified edit, what was left out, by reason.
+Read the sampling job log. Show one example group with test verdicts, generated token counts, rewards and advantages. Failed attempts with valid test results earn zero. Passing attempts earn 1 minus 0.2 times min(output tokens / 8192, 1). Subtract each task's mean reward. Equal rewards contribute no update. If no group yields signal, explain why, stop and suggest a fresh experiment with different training tasks. Never substitute a teacher or train on the evaluation.
 
-**Lane B, tasks.** `tasks generate` on every repo with a pytest suite their sessions worked in (levels "1,2",
-about 10 min each): one copy of the repo at HEAD, level 1 generated bugs and level 2 small commits from the
-last 300 undone, each kept only when its tests catch it. One line when each ends: tasks by level, drops by
-reason. Not commit mining: mined commits (level 3) are too big for a 4B model in a few minutes.
+## Train and compare
 
-## Teacher (when both lanes are done)
-`tasks teach` levels "1,2" (k 1, limit 30: one try on 30 tasks keeps the teacher near half an hour), as a job: the eval candidates are graded only (no trace kept), the other
-training tasks are taught and their passes kept (none on a candidate's file). One line: solved k'/k on training
-tasks, unsolvable eval candidates, cost against the estimate. "plan limit reached" (Claude Code on their
-plan): say how many were done, go on with those passes, and teach the rest after the limit resets
-(`tasks teach` again skips tasks already decided).
+After the sampling job confirms a weighted draft, use `cook estimate` and `run train` with epochs 1, lora_rank 32, max_tokens 16384 and gpu H100. Omit method. Set learning_rate 0.00003 on train. The signed draft selects the native advantage-weighted optimizer. The backend transport calls this sft. Explain the actual reward weighting. Never run `run build` between practice and training, as it replaces the draft. Record the job ID, actual cost when known and registered version.
 
-## Pick the eval, then train
-`tasks pick` levels "1,2" (n 15). One line: sealed by level against the target (about 7 level 2, 8 level 1;
-a short level is filled from the other: say so), how many were left out because the training data holds
-their answer, and how many training tasks were set aside because they share a file with a sealed task. Under
-10 sealed tasks: say the score will be a rough read. Unsolvable and weak-verifier tasks are never sealed.
-
-Then `run build` again (the teacher's passes and their verified requests). Inspect its diagnostics: examples,
-the share ending in a verified edit (verified_edit_share), median assistant turns, loss tokens on edits vs tool
-work vs talk, the mix (examples and loss tokens by source), follow-ups, how many are windowed. One line of it. Then `run train`. Training refuses a set under 30
-examples or under 60% ending in a verified edit, before any GPU: say the numbers and the fix (teach more
-training tasks, or generate on another repo); train anyway only if the person agrees, with
-`override_data_check` and their reason. When the job ends: steps, loss, cost.
-
-## Base score (while SFT trains)
-`eval version` version "base". When it ends: base X of N, by level, with how many were ungraded
-(infrastructure, not the model). If more than a third are ungraded, stop and `eval doctor`: that is setup.
-
-## 0:40 Score theirs
-`eval version` the new version on the same sealed tasks (same `where`). First a canary: the new version and the
-base on five training tasks (never sealed), edit rate and tool calls compared. If the new version edits less
-than half as often or takes less than half the steps, the sealed eval is not started (no eval is used): say the
-canary's numbers and go back to the data check. Otherwise the evaluator rechecks container controls and scores.
-Then `eval compare` (before = base).
-
-## 0:50 Result
-One line: base X% → theirs Y% on N sealed tasks, cost $C, and whether the gap is bigger than chance at this N
-(train/post-train references/eval.md). Then the same by level. Fixed tasks next to
-regressed ones. Then `opentrain model connect pi` so they can use it now. If it did not beat the base:
-`eval doctor`, name the one change most likely to help, and stop. The hour is up.
-
-## Check before you say it
-Before the hour's final result (the compare of base and your model), a score that surprises you, and any
-diagnosis of a failed or stopped run, `subagent` `check` with that claim and its job ids; a routine progress
-number needs no check. Say what it returns: its corrected line when it says
-wrong, "can't tell yet" and why when it can't tell. Never stop a scoring run while its controls run: the
-reference answer and doing-nothing checks show as passes and fails before any model attempt.
-
-## When something is off
-
-| Sign | Say and do |
-|---|---|
-| Under 10 sealed tasks | The score is a rough read; keep going, and say generating on more repos is the first step after the hour |
-| Most tasks left out as seen in training | Their commits were written by the agents we trained on; say it, the eval is what is left |
-| A level is empty or short | Name it; the overall score still stands, the level line says "too few to tell" |
-| Most drops are `tests fail on clean code` | The tests cannot run here (or are flaky): name the repo and what to install |
-| Few level 2 tasks | Their commits are big or their tests do not cover them; level 1 fills the eval, say so |
-| Teacher solves few training tasks | The instructions are too thin or the tests too strict: say the count; more level 1 tasks with the error shown is the fix |
-| Data check refuses | Say verified share and count; teach more tasks or generate on another repo, then build again |
-| Attempts end with no edit | The model stopped early: count them in the result, they are model failures, not setup |
-
-## After the hour (not in it)
-RFT on the pool (keep what passes), RL on the pool, generating on more repos, level 3 (mined commits), web search in the box.
+After the baseline and training finish, use `eval version` with that version and where="docker". Keep canary and control checks. Use `eval compare` to show passes, regressions, ungraded attempts, timeouts and cost. Check surprising results against job IDs. Four examples are a demonstration. Do not promote automatically or claim continued improvement. If the hour ends early, show what completed and how to find the running job.

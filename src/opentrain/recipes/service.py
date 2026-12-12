@@ -186,7 +186,7 @@ class RunService:
                 "rejections_log": str(self.state / REJECTIONS), "personal_eval": personal_report(self.state)}
 
     def t_sample_run(self, task_ids: list[str] | None = None, n: int = 4, teacher: str = "base",
-                     cancelled: Any = None, where: str = "local") -> Any:
+                     cancelled: Any = None, where: str = "local", hack_hour: bool = False) -> Any:
         """``teacher``: "frontier" (the user's Claude Code or Codex, headless), "base" (the untrained base
         model: through the Trainfile's provider, else served on its trainer) or a trained version (v1, v2...),
         served the way the evaluator serves it. Attempts on training tasks only."""
@@ -196,6 +196,16 @@ class RunService:
 
         store = Store(self.state)
         ids = task_ids or store.ids()
+        if hack_hour:
+            from opentrain.kernel.runspace import training_set
+            from opentrain.recipes import hack_hour as practice
+
+            if (teacher != "base" or where != "docker" or n != 2 or self.tf.trainer != "modal"
+                    or self.tf.base_model != practice.BASE or parse_provider(self.tf.provider) is not None):
+                raise ToolError("Hack Hour requires Qwen/Qwen3.5-4B on Modal, base, Docker and n=2.")
+            if any(p.exists() for p in training_set(self.state, self.run.run_id)):
+                raise ToolError("This chat already has training data. Start a fresh Hack Hour chat.")
+            ids = practice.choose(self.state, task_ids)
         missing = [i for i in ids if i not in store]
         if missing:
             raise ToolError(f"not training tasks: {', '.join(missing[:5])}")
@@ -234,7 +244,7 @@ class RunService:
                         atts = sample_harbor([store.get(i) for i in ids], ep, n, self.state, where=where,
                                              name=getattr(runner, "name", "") or who, run=self.run,
                                              instructions=getattr(runner, "instructions", None),
-                                             base_model=self.tf.base_model)
+                                             base_model=self.tf.base_model, **({"concurrent": 2} if hack_hour else {}))
                     except HarborError as exc:
                         raise ToolError(str(exc)) from None
                 else:
@@ -243,8 +253,15 @@ class RunService:
             except BudgetExceeded as exc:
                 raise ToolError(str(exc)) from None
         gpu = charged[0]
+        practice_result = {}
+        if hack_hour:
+            from opentrain.kernel.progress import say
+
+            if cancelled and cancelled():
+                raise ToolError("Practice cancelled.")
+            practice_result = practice.draft(self.state, self.run.run_id, atts, 0.2, say)
         fr = filter_tasks(atts)
-        return {"teacher": who, "attempts": len(atts), "passed": sum(a.passed is True for a in atts),
+        return {"practice": practice_result, "teacher": who, "attempts": len(atts), "passed": sum(a.passed is True for a in atts),
                 "ungraded": sum(not a.graded for a in atts),
                 "ended": dict(Counter(a.end_reason or "?" for a in atts)),
                 "model_errors": sorted({(a.error or "")[:200] for a in atts if a.end_reason == "model_error"})[:3],
@@ -308,6 +325,11 @@ class RunService:
         """``traces``: "auto" (imported trace examples scoring at or above the recipe's ``traces.min_score``,
         default 0.5, best first), "all" (every one, whatever its score), "themes" (only requests a chosen theme
         points at), or "none". Teacher passes on training tasks always come first."""
+        from opentrain.kernel.runspace import training_set
+        from opentrain.recipes.hack_hour import FORMAT
+
+        if _manifest(training_set(self.state, self.run.run_id)[0]).get("format") == FORMAT:
+            raise ToolError("This chat has a weighted RL draft. Use run train or start a new chat for supervised training.")
         from opentrain.evals.sample import load_attempts, shortest_per_model
         from opentrain.kernel.tools.coding import public_examples, request_training_examples
         from opentrain.recipes.data.recipe import DataRecipe
@@ -403,6 +425,17 @@ class RunService:
                                    "method": method, "extra": settings if extra is not None else None,
                                    "batch_size": batch_size}.items()
                  if v is not None}}
+        from opentrain.recipes import hack_hour
+
+        meta = _manifest(data)
+        if meta.get("format") == hack_hour.FORMAT:
+            hack_hour.validate(data, meta)
+            if (self.tf.trainer != "modal" or self.tf.base_model != hack_hour.BASE or smoke
+                    or (method or "sft") != "sft" or framework not in ("", "own")):
+                raise ToolError("Use the native Modal loop with Qwen3.5-4B for this signed update.")
+            kw.update(epochs=1, lora_rank=32, learning_rate=3e-5, batch_size=meta["examples"],
+                      extra={"own_loop": True, "gpu": "H100"})
+            max_tokens = 16384
         manifest_data = data  # the built set beside its manifest, before the job's frozen copy
         data, snapshot = _freeze_training_data(self.state, data, manifest, self.run.run_id)
         name = f"opentrain-{self.run.run_id}"
@@ -646,8 +679,15 @@ class RunService:
         if not tasks:
             self.run.add("behavior_probe", model=version, pool="training", skipped="no training tasks")
             return None
+        from opentrain.recipes.scaffolds import DEFAULT, get
+
+        # both run in the agent the sealed eval serves them in (pi) and training data is written for: a model
+        # trained on pi's tools, measured with other tools, calls ones that are not there and never edits
+        sc = get(DEFAULT)
+        if hasattr(runner, "scaffold"):
+            runner.scaffold = sc
         base_name = f"base:{self.tf.base_model}"
-        path = self.state / "canary" / f"{file_stem(base_name)}.json"
+        path = self.state / "canary" / f"{file_stem(base_name)}-{sc.name}-venv.json"  # runs before the task venv was on PATH are not comparable
         digests = {t.task_id: t.digest() for t in tasks}
         try:
             saved = [Score(**s) for s in json.loads(path.read_text())]
@@ -655,14 +695,27 @@ class RunService:
             saved = []
         base = [s for s in saved if digests.get(s.task_id) == s.task_digest and s.graded]
         todo = [t for t in tasks if t.task_id not in {s.task_id for s in base}]
+        from opentrain.kernel.progress import log_line
+
+        log_line(f"quick check before the sealed eval: {version} on {len(tasks)} training tasks, beside the base"
+                 + (f" (the base's {len(base)} are saved from before)" if base and not todo else ""))
         if todo:
             base_runner = self._base_runner()
+            if hasattr(base_runner, "scaffold"):
+                base_runner.scaffold = sc
             with self._serving(base_runner, f"serving {base_name} for the canary"):
-                base += behave(todo, base_runner)
+                base += behave(todo, base_runner, log=log_line, who="base",
+                               keep=self.state / "canary" / "attempts" / file_stem(base_name))
             write_json(path, [asdict(s) for s in base])
-        cand = behave(tasks, runner)
+        cand = behave(tasks, runner, log=log_line, who=version, keep=self.state / "canary" / "attempts" / version)
+        log_line(f"quick-check transcripts: canary/attempts/{version}/ (training tasks, readable)")
         probe = compare(base, cand, keys=("median_tool_calls", "edit_share"))
         self.run.add("behavior_probe", model=version, pool="training", tasks=len(tasks), **probe)
+        if probe.get("shared_tasks"):
+            b, c = probe["base"], probe["candidate"]
+            log_line(f"quick check done: {version} edited files in {c['edit_share']:.0%} of attempts (base "
+                     f"{b['edit_share']:.0%}), median {c['median_tool_calls']} tool calls (base {b['median_tool_calls']})"
+                     + ("; the sealed eval is not started" if probe["collapsed"] else "; starting the sealed eval"))
         if not probe["shared_tasks"]:
             raise ToolError(f"the canary could not run: none of {len(tasks)} training-task attempts by {version} and "
                             "the base reached a model (see the job log). The sealed eval was not started; check the "

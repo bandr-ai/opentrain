@@ -139,3 +139,22 @@ def test_a_python_without_modal_says_so_instead_of_waiting_blind(monkeypatch):
     lines: list[str] = []
     modal_backend.ServerLog("app", lines.append)._run()
     assert len(lines) == 1 and "no `modal` package" in lines[0] and "pip install modal" in lines[0]
+
+
+def test_a_vllm_command_that_dies_while_starting_is_a_startup_crash():
+    """vLLM's CLI dying at argument parsing (2026-12-12: the adapters folder hidden by a volume reload) leaves the
+    container up with nothing on the port: its traceback ends the wait, not the startup timeout."""
+    from opentrain.recipes.backends import modal_backend
+
+    log = modal_backend.ServerLog("app", lambda _: None)
+    log.line('2026-12-12T00:41:11+05:30   File "/usr/local/bin/vllm", line 10, in <module>')
+    assert log.crash
+
+
+def test_the_evaluator_process_sends_what_the_scoring_code_says_to_the_job_log(capsys):
+    """The server's own log while it starts is said inside the evaluator process: it reaches the job log."""
+    from opentrain.kernel.progress import LOG_PREFIX, log_line, reporting, say
+
+    with reporting(log_line):
+        say("vLLM exited with code 1 while starting")
+    assert LOG_PREFIX in capsys.readouterr().err

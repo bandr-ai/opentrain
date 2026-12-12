@@ -89,7 +89,15 @@ def transcript(att: Any) -> list[dict[str, Any]]:
 
 def graded(att: Any) -> bool:
     """Scored by the task's tests: not an infrastructure error and not left ungraded."""
-    return att.passed is not None and not att.error
+    if att.passed is None:
+        return False
+    if not att.error:
+        return True
+    # trial_attempt sets passed=False only when Harbor received a valid verdict.
+    # A verified zero after an agent timeout is a learning signal.
+    from opentrain.evals.harbor import MODEL_OWN
+
+    return att.passed is False and getattr(att, "end_reason", None) in MODEL_OWN.values()
 
 
 def token_rows(messages: list[dict[str, Any]], tokenizer: Any, spec, log) -> list[tuple[list[int], list[float]]]:
@@ -113,21 +121,28 @@ def token_rows(messages: list[dict[str, Any]], tokenizer: Any, spec, log) -> lis
     return out
 
 
-def advantages(attempts: list[Any]) -> tuple[list[tuple[Any, float]], dict[str, int]]:
+def task_reward(passed: bool, tokens: int, efficiency: float) -> float:
+    """Correctness first. Optionally prefer shorter passes within the same task."""
+    if not 0 <= efficiency < 1:
+        raise ValueError("efficiency must be in [0, 1)")
+    return 1.0 - efficiency * min(tokens / 8192, 1.0) if passed else 0.0
+
+
+def advantages(attempts: list[Any], *, efficiency: float = 0.0) -> tuple[list[tuple[Any, float]], dict[str, int]]:
     """``[(attempt, advantage)]`` for the attempts that carry signal, and counts of what was left out."""
     groups: dict[str, list[Any]] = defaultdict(list)
     masked = 0
     for a in attempts:
-        if graded(a):
+        if graded(a) and not (efficiency and a.passed and not a.tokens_out):
             groups[a.task_id].append(a)
         else:
             masked += 1
     out: list[tuple[Any, float]] = []
     flat = 0
     for group in groups.values():
-        r = [1.0 if a.passed else 0.0 for a in group]
+        r = [task_reward(a.passed, a.tokens_out if efficiency else 0, efficiency) for a in group]
         if len(r) < 2 or max(r) - min(r) < 1e-6:
-            flat += 1  # every graded attempt passed, or none did (or only one was graded): no signal
+            flat += 1  # No reward variation within this task.
             continue
         mean = sum(r) / len(r)
         out += [(a, g - mean) for a, g in zip(group, r)]

@@ -77,26 +77,50 @@ def canary_tasks(state: Path) -> list[Task]:
 
     store = Store(state)
     held = HeldoutStore(state)
-    return [store.get(i) for i in sorted(store.ids()) if i not in held][:CANARY_TASKS]
+    ids = [i for i in sorted(store.ids()) if i not in held]
+    # tasks someone has solved (a verified pass), spread over the repos: a check on tasks nobody can solve, all
+    # from one repo, says nothing about whether a model works
+    solved = {a.task_id for a in load_attempts(state, ids) if a.passed}
+    pool = [i for i in ids if i in solved] or ids
+    by_repo: dict[str, list[str]] = {}
+    for i in pool:
+        by_repo.setdefault(str(store.get(i).repo), []).append(i)
+    picked: list[str] = []
+    while len(picked) < CANARY_TASKS and any(by_repo.values()):
+        for repo in sorted(by_repo):
+            if by_repo[repo] and len(picked) < CANARY_TASKS:
+                picked.append(by_repo[repo].pop(0))
+    return [store.get(i) for i in picked]
 
 
-def behave(tasks: list[Task], runner: AgentRunner, *, timeout: float = 600, workers: int = CANARY_TASKS) -> list[Any]:
+def behave(tasks: list[Task], runner: AgentRunner, *, timeout: float = 600, workers: int = CANARY_TASKS,
+           log: Any = None, who: str = "", keep: Path | None = None) -> list[Any]:
     """How ``runner`` behaves on ``tasks``: one attempt each in a fresh worktree, as a ``Score`` with its tool
     calls, turns and whether it edited (``behavior.metrics``). No verifier runs and nothing is saved: this is the
     canary, a cheap look at behaviour, not a score and not training data."""
     from opentrain.evals.gate import Score
     from opentrain.recipes.data.behavior import metrics
 
+    say = log or (lambda _: None)
+
     def one(task: Task) -> Score:
+        say(f"quick check · {who or 'model'} · {task.task_id}: started (up to {timeout / 60:.0f} min)")
         with fresh_checkout(task) as ws:
             try:
                 att = runner.attempt(task.instruction, ws, task_id=task.task_id, timeout=timeout)
-            except Exception:  # noqa: BLE001 - a crashing runner says nothing about behaviour
+            except Exception as exc:  # noqa: BLE001 - a crashing runner says nothing about behaviour
+                say(f"quick check · {who or 'model'} · {task.task_id}: could not run ({type(exc).__name__})")
                 return Score(task.task_id, False, 0.0, graded=False)
         from opentrain.evals.evaluator import infra_error
 
+        m = metrics(att.messages, att.patch)
+        if keep is not None:  # training tasks only: the transcript, so a failed check can be read, not guessed at
+            keep.mkdir(parents=True, exist_ok=True)
+            (keep / f"{task.task_id}.json").write_text(json.dumps(asdict(att), default=str))
+        say(f"quick check · {who or 'model'} · {task.task_id}: {'edited files' if m['edited'] else 'no edits'} · "
+            f"{m['tool_calls']} tool calls · ended {att.end_reason or '?'} · {att.seconds:.0f}s")
         return Score(task.task_id, False, round(att.seconds, 3), graded=att.graded and not infra_error(att.error),
-                     task_digest=task.digest(), **metrics(att.messages, att.patch))
+                     task_digest=task.digest(), **m)
 
     return _run_all(one, tasks, max(1, min(workers, len(tasks) or 1)))
 
