@@ -295,3 +295,24 @@ def test_harbor_runs_no_more_containers_than_the_machine_fits(tmp_path, monkeypa
     with pytest.raises(harbor.HarborError):  # the stand-in run produces no trials
         harbor.run([tmp_path / f"t{i}" for i in range(10)], work=tmp_path, env="docker", concurrent=8)
     assert seen["n"] == "1"  # 2 idle cores, a quarter kept for the person
+
+
+def test_a_cloud_sandbox_error_retries_once_but_a_model_timeout_never(tmp_path, monkeypatch):
+    monkeypatch.setattr(harbor.shutil, "which", lambda name: "/usr/bin/" + name)
+    monkeypatch.setattr(harbor, "materialize", lambda f, root: root / Path(f).name)
+    seen = {}
+
+    def capture(cmd, *args, **kw):
+        seen["cmd"] = cmd
+        return -1, "timeout"
+
+    monkeypatch.setattr(harbor, "_execute", capture)
+    with pytest.raises(harbor.HarborError):
+        harbor.run([tmp_path / "t1"], work=tmp_path, env="modal")
+    cmd = seen["cmd"]
+    assert cmd[cmd.index("--max-retries") + 1] == "1"
+    included = [cmd[i + 1] for i, w in enumerate(cmd) if w == "--retry-include"]
+    assert included == ["ConflictError", "EnvironmentStartTimeoutError"]
+    with pytest.raises(harbor.HarborError):
+        harbor.run([tmp_path / "t1"], work=tmp_path, env="docker")
+    assert "--max-retries" not in seen["cmd"]
