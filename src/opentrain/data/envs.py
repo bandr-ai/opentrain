@@ -142,7 +142,8 @@ def dockerfile(tc: Toolchain, start_patch: bool = False) -> str:
     if tc.manifests:
         lines.append("COPY deps/ ./")
     lines += [f"RUN {c}" for c in tc.deps]
-    lines.append("ADD repo.tar ./")
+    # copied, then unpacked: Modal's image builder (Harbor's modal environment) refuses ADD of a local archive
+    lines += ["COPY repo.tar /tmp/repo.tar", f"RUN tar -xf /tmp/repo.tar -C {APP} && rm /tmp/repo.tar"]
     lines += [f"RUN {c}" for c in tc.project]
     if start_patch:  # a generated task: its bug goes in before the baseline, so git diff shows only the fix
         lines += ["COPY start.patch /tmp/start.patch", "RUN git apply --whitespace=nowarn /tmp/start.patch "

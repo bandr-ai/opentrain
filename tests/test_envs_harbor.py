@@ -33,7 +33,7 @@ def test_a_uv_project_gets_its_lockfile_installed_before_the_code(tmp_path):
     tc = envs.detect(r, c)
     assert tc.kind == "python" and tc.manager == "uv" and tc.base_image == "python:3.13-slim-bookworm"
     df = envs.dockerfile(tc)
-    assert df.index("COPY deps/ ./") < df.index("uv sync --frozen --no-install-project") < df.index("ADD repo.tar")
+    assert df.index("COPY deps/ ./") < df.index("uv sync --frozen --no-install-project") < df.index("COPY repo.tar /tmp/repo.tar")
     assert "--all-extras" not in df  # optional extras (GPU stacks) stay out of the image
 
 
@@ -83,7 +83,7 @@ def test_materialize_adds_the_snapshot_and_makes_the_task_self_contained(tmp_pat
     out = harbor.materialize(_task(tmp_path, r, c), tmp_path / "run")
     with tarfile.open(out / "environment" / "repo.tar") as tar:
         assert "m.py" in tar.getnames()
-    assert "ADD repo.tar" in (out / "environment" / "Dockerfile").read_text()
+    assert "COPY repo.tar /tmp/repo.tar" in (out / "environment" / "Dockerfile").read_text()
     test_sh = (out / "tests" / "test.sh").read_text()
     assert "if ( _ot_cap 870 bash -c 'pytest -q' ); then" in test_sh  # capped under the 900 s verifier
     assert "timeout -k 10" in test_sh

@@ -30,7 +30,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 DEFAULTS = {"steps": 5, "per_step": 8, "k": 4, "learning_rate": 3e-5, "lora_rank": 32, "where": "docker",
-            "workers": 8, "max_tokens": 16384}
+            "workers": 8, "max_tokens": 8192}
 
 
 def rows_for(scored: list[tuple[Any, float]]) -> list[dict[str, Any]]:
@@ -81,7 +81,12 @@ def run(state: Path, base_model: str, *, tasks: list[str] | None = None, log: Ca
         if len(queue) < int(s["per_step"]):
             queue += rng.sample(pool_ids, len(pool_ids))
         batch, queue = queue[:int(s["per_step"])], queue[int(s["per_step"]):]
-        ep = modal_backend.endpoint(base_model, adapter=adapter, rank=int(s["lora_rank"]), gpu=gpu)
+        try:
+            ep = modal_backend.endpoint(base_model, adapter=adapter, rank=int(s["lora_rank"]), gpu=gpu)
+        except modal_backend.ServerStopped:  # this run was asked for: start the server it samples from
+            log(f"starting the {base_model} server on Modal")
+            modal_backend.serving_start(base_model, gpu)
+            ep = modal_backend.endpoint(base_model, adapter=adapter, rank=int(s["lora_rank"]), gpu=gpu)
         modal_backend.wait_ready(ep)
         atts = sample_harbor([store.get(i) for i in batch], ep, int(s["k"]), state, where=str(s["where"]),
                              name=f"rl-step{step}" + (f":{adapter}" if adapter else ":base"),

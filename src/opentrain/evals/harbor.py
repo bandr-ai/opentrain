@@ -36,7 +36,7 @@ from typing import Any
 from opentrain.data import envs
 from opentrain.kernel.experiments import reward_value
 
-HARBOR = os.environ.get("OPENTRAIN_HARBOR", "harbor==0.27.0")
+HARBOR = os.environ.get("OPENTRAIN_HARBOR", "harbor[modal]==0.27.0")  # [modal]: tasks can run in Modal sandboxes
 ENVIRONMENTS = ("docker", "modal", "daytona", "e2b", "runloop", "ssh")
 
 

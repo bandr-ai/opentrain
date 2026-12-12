@@ -480,7 +480,12 @@ class Policy:
             if weight == 0.0:
                 continue
             ids = torch.tensor([ex["input_ids"]], device=self.device)
-            logits = self.model(input_ids=ids).logits[0, :-1][keep].float()
+            # only the scored positions' logits: a whole long trace's logits over a ~250k vocabulary is tens of
+            # GB (an agent-RL step on a 16k-token transcript ran out of an L40S's memory)
+            try:
+                logits = self.model(input_ids=ids, logits_to_keep=keep).logits[0].float()
+            except TypeError:  # a model without logits_to_keep
+                logits = self.model(input_ids=ids).logits[0, :-1][keep].float()
             loss = weight * torch.nn.functional.cross_entropy(logits, labels[keep], reduction="sum") / tokens
             loss.backward()
             total += float(loss.detach())
