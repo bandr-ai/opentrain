@@ -1,0 +1,13 @@
+# example.com/fix/calc [example.com/fix/calc.test]
+calc/calc.go:5:2: declared and not used: unused
+{"Time":"2026-12-12T06:24:42.339890201Z","Action":"start","Package":"example.com/fix/calc"}
+{"Time":"2026-12-12T06:24:42.339906535Z","Action":"output","Package":"example.com/fix/calc","Output":"FAIL\texample.com/fix/calc [build failed]\n"}
+{"Time":"2026-12-12T06:24:42.339909451Z","Action":"fail","Package":"example.com/fix/calc","Elapsed":0}
+{"Time":"2026-12-12T06:24:42.37496601Z","Action":"start","Package":"example.com/fix/text"}
+{"Time":"2026-12-12T06:24:42.375544806Z","Action":"run","Package":"example.com/fix/text","Test":"TestShout"}
+{"Time":"2026-12-12T06:24:42.375550389Z","Action":"output","Package":"example.com/fix/text","Test":"TestShout","Output":"=== RUN   TestShout\n"}
+{"Time":"2026-12-12T06:24:42.375572931Z","Action":"output","Package":"example.com/fix/text","Test":"TestShout","Output":"--- PASS: TestShout (0.00s)\n"}
+{"Time":"2026-12-12T06:24:42.375583015Z","Action":"pass","Package":"example.com/fix/text","Test":"TestShout","Elapsed":0}
+{"Time":"2026-12-12T06:24:42.375585181Z","Action":"output","Package":"example.com/fix/text","Output":"PASS\n"}
+{"Time":"2026-12-12T06:24:42.37566039Z","Action":"output","Package":"example.com/fix/text","Output":"ok  \texample.com/fix/text\t0.001s\n"}
+{"Time":"2026-12-12T06:24:42.375665015Z","Action":"pass","Package":"example.com/fix/text","Elapsed":0.001}
