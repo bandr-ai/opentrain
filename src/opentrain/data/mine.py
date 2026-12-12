@@ -454,10 +454,27 @@ sys.exit(1 if miss else 0)
 """
 
 
+_INLINE_SH = r"""# A source file's own tests (Rust #[cfg(test)], its last part): put back as they stood at the reference.
+inline() {
+  local body head; body="$(cat "$1" 2>/dev/null; printf x)"; body="${body%x}"
+  case "$body" in
+    "#[cfg(test)]"*) head="" ;;
+    *$'\n#[cfg(test)]'*) head="${body%%$'\n'"#[cfg(test)]"*}"$'\n' ;;
+    *) head="$body"; [ -z "$head" ] || [ "${head: -1}" = $'\n' ] || head="$head"$'\n' ;;
+  esac
+  { printf '%s' "$head"; cat "$2"; } > "$1"
+}
+if [ -d "$HERE/inline" ]; then
+  while IFS= read -r -d '' t; do inline "${t#"$HERE/inline/"}" "$t"; done < <(find "$HERE/inline" -type f -print0)
+fi
+"""
+
+
 def _test_sh(task: Task, deleted: list[str]) -> str:
     from opentrain.data.workspace import PYTEST_REPORT
 
     removes = "".join(f"rm -f {shlex.quote(f)}\n" for f in deleted)
+    inline = _INLINE_SH if (task.meta or {}).get("language", "python") != "python" else ""
     cmd = shlex.quote(_in_container(task))
     return f"""\
 #!/usr/bin/env bash
@@ -468,7 +485,7 @@ set -u
 HERE="$(cd "$(dirname "$0")" && pwd)"
 cd "${{APP_DIR:-/app}}"
 if [ -d "$HERE/files" ]; then cp -R "$HERE/files/." .; fi
-{removes}mkdir -p /logs/verifier
+{removes}{inline}mkdir -p /logs/verifier
 # A hard stop inside the box: Harbor's verifier cap can leave a hung test running (Dec 9: 74 min on 900 s).
 limit() {{ if command -v timeout >/dev/null 2>&1; then timeout -k 10 {_test_limit(task)} "$@"; else "$@"; fi; }}
 if [ -f "$HERE/expected.json" ] && command -v python3 >/dev/null 2>&1; then
@@ -529,14 +546,35 @@ def write_task(task: Task, out_dir: Path, solution: str) -> Path:
     (folder / "instruction.md").write_text(task.instruction)
     # The grader puts the tests back as they stand at the base commit, so an attempt that edits a test
     # (instead of the code) gains nothing; tasks from real work do the same with the reference's tests.
+    # Another language's task also gets back what its run reads besides the tests (manifests, lockfiles, runner
+    # configs) and a Rust file's own #[cfg(test)] part: with those the frozen command's exit code is the grade.
+    from opentrain.data.synth import TEST_CONFIG, adapter_for, inline_tests_at
+
+    other = (task.meta or {}).get("language", "python") != "python"
+    changed = set((task.meta or {}).get("files") or [])  # never put back: the answer is in them
+
+    def grader_owns(rel: str) -> bool:
+        if TEST_FILE.search(rel):
+            return True
+        a = adapter_for(rel) if other else None
+        return other and (bool(TEST_CONFIG.search(rel)) or (a is not None and a.is_test(rel)))
+
     for rel in _git(task.repo, "ls-tree", "-r", "--name-only", task.base_commit).splitlines():
-        if not TEST_FILE.search(rel):
+        if rel in changed or not grader_owns(rel):
             continue
         blob = subprocess.run(["git", "-C", task.repo, "show", f"{task.base_commit}:{rel}"], capture_output=True)
         if blob.returncode == 0:
             dest = folder / "tests" / "files" / rel
             dest.parent.mkdir(parents=True, exist_ok=True)
             dest.write_bytes(blob.stdout)
+    for rel in sorted(changed) if other else []:
+        blob = subprocess.run(["git", "-C", task.repo, "show", f"{task.base_commit}:{rel}"], capture_output=True)
+        src = blob.stdout.decode(errors="replace") if blob.returncode == 0 else ""
+        cut = inline_tests_at(rel, src)
+        if cut is not None:
+            dest = folder / "tests" / "inline" / rel
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            dest.write_bytes(blob.stdout[cut:])
     (folder / "tests" / "test.sh").write_text(_test_sh(task, []))
     (folder / "solution" / "solution.patch").write_text(solution)
     (folder / "solution" / "solve.sh").write_text(_SOLVE_SH)
