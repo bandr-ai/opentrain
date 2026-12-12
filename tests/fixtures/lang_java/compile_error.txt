@@ -1,0 +1,13 @@
+[ERROR] COMPILATION ERROR : 
+[ERROR] /app/src/main/java/com/example/shelf/Money.java:[50,29] incompatible types: long cannot be converted to java.lang.String
+[ERROR] /app/src/main/java/com/example/shelf/Money.java:[53,22] incompatible types: java.lang.String cannot be converted to long
+[ERROR] Failed to execute goal org.apache.maven.plugins:maven-compiler-plugin:3.15.0:compile (default-compile) on project shelf: Compilation failure: Compilation failure: 
+[ERROR] /app/src/main/java/com/example/shelf/Money.java:[50,29] incompatible types: long cannot be converted to java.lang.String
+[ERROR] /app/src/main/java/com/example/shelf/Money.java:[53,22] incompatible types: java.lang.String cannot be converted to long
+[ERROR] -> [Help 1]
+[ERROR] 
+[ERROR] To see the full stack trace of the errors, re-run Maven with the -e switch.
+[ERROR] Re-run Maven using the -X switch to enable full debug logging.
+[ERROR] 
+[ERROR] For more information about the errors and possible solutions, please read the following articles:
+[ERROR] [Help 1] http://cwiki.apache.org/confluence/display/MAVEN/MojoFailureException

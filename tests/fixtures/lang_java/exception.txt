@@ -1,0 +1,39 @@
+[ERROR] Tests run: 7, Failures: 0, Errors: 1, Skipped: 0, Time elapsed: 0.027 s <<< FAILURE! -- in com.example.shelf.LibraryTest
+[ERROR] com.example.shelf.LibraryTest.giveBackFreesACopy -- Time elapsed: 0.007 s <<< ERROR!
+java.lang.NullPointerException: Cannot invoke "java.util.List.remove(Object)" because "out" is null
+	at com.example.shelf.LibraryTest.giveBackFreesACopy(LibraryTest.java:49)
+
+[ERROR] Errors: 
+[ERROR]   LibraryTest.giveBackFreesACopy:49 » NullPointer Cannot invoke "java.util.List.remove(Object)" because "out" is null
+[ERROR] Tests run: 11, Failures: 0, Errors: 1, Skipped: 0
+[ERROR] Failed to execute goal org.apache.maven.plugins:maven-surefire-plugin:3.2.5:test (default-test) on project shelf: 
+[ERROR] 
+[ERROR] Please refer to /app/target/surefire-reports for the individual test results.
+[ERROR] Please refer to dump files (if any exist) [date].dump, [date]-jvmRun[N].dump and [date].dumpstream.
+[ERROR] -> [Help 1]
+[ERROR] 
+[ERROR] To see the full stack trace of the errors, re-run Maven with the -e switch.
+[ERROR] Re-run Maven using the -X switch to enable full debug logging.
+[ERROR] 
+[ERROR] For more information about the errors and possible solutions, please read the following articles:
+[ERROR] [Help 1] http://cwiki.apache.org/confluence/display/MAVEN/MojoFailureException
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:noNamespaceSchemaLocation="https://maven.apache.org/surefire/maven-surefire-plugin/xsd/surefire-test-report-3.0.xsd" version="3.0" name="com.example.shelf.LibraryTest" time="0.027" tests="7" errors="1" skipped="0" failures="0">
+  <testcase name="lateFees" classname="com.example.shelf.LibraryTest" time="0.002"/>
+  <testcase name="addCopiesAccumulates" classname="com.example.shelf.LibraryTest" time="0.001"/>
+  <testcase name="giveBackFreesACopy" classname="com.example.shelf.LibraryTest" time="0.007">
+    <error message="Cannot invoke &quot;java.util.List.remove(Object)&quot; because &quot;out&quot; is null" type="java.lang.NullPointerException"><![CDATA[java.lang.NullPointerException: Cannot invoke "java.util.List.remove(Object)" because "out" is null
+	at com.example.shelf.LibraryTest.giveBackFreesACopy(LibraryTest.java:49)
+]]></error>
+  </testcase>
+  <testcase name="nothingBorrowed" classname="com.example.shelf.LibraryTest" time="0.001"/>
+  <testcase name="checkoutUntilTheShelfIsEmpty" classname="com.example.shelf.LibraryTest" time="0.001"/>
+  <testcase name="oneCopyPerMember" classname="com.example.shelf.LibraryTest" time="0.001"/>
+  <testcase name="loansOfAMember" classname="com.example.shelf.LibraryTest" time="0.0"/>
+</testsuite><?xml version="1.0" encoding="UTF-8"?>
+<testsuite xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:noNamespaceSchemaLocation="https://maven.apache.org/surefire/maven-surefire-plugin/xsd/surefire-test-report-3.0.xsd" version="3.0" name="com.example.shelf.MoneyTest" time="0.06" tests="4" errors="0" skipped="0" failures="0">
+  <testcase name="parsesAmounts" classname="com.example.shelf.MoneyTest" time="0.015"/>
+  <testcase name="rejectsBadAmounts" classname="com.example.shelf.MoneyTest" time="0.004"/>
+  <testcase name="formatsWithGroups" classname="com.example.shelf.MoneyTest" time="0.014"/>
+  <testcase name="splitsFairly" classname="com.example.shelf.MoneyTest" time="0.002"/>
+</testsuite>
