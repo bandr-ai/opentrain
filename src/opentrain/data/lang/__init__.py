@@ -5,6 +5,7 @@ from __future__ import annotations
 from opentrain.data.lang.base import Adapter, Function, Outcome
 
 ADAPTERS: dict[str, Adapter] = {}
+_loaded = False
 
 
 def register(adapter: Adapter) -> Adapter:
@@ -13,7 +14,11 @@ def register(adapter: Adapter) -> Adapter:
 
 
 def _load() -> None:
+    """Every adapter, once (one imported directly registers itself, the rest must still load)."""
+    global _loaded
     import importlib
+
+    _loaded = True
 
     for mod in ("js", "go", "rust", "java"):
         try:
@@ -24,7 +29,7 @@ def _load() -> None:
 
 
 def for_file(path: str) -> Adapter | None:
-    if not ADAPTERS:
+    if not _loaded:
         _load()
     return next((a for a in ADAPTERS.values() if path.endswith(a.extensions)), None)
 

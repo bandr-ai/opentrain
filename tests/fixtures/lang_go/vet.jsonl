@@ -1,0 +1,26 @@
+# example.com/fix/text
+# [example.com/fix/text]
+text/text.go:10:9: fmt.Sprintf format %d has arg strings.ToUpper(s) of wrong type string
+{"Time":"2026-12-12T06:24:42.439043373Z","Action":"start","Package":"example.com/fix/calc"}
+{"Time":"2026-12-12T06:24:42.43990988Z","Action":"run","Package":"example.com/fix/calc","Test":"TestMax"}
+{"Time":"2026-12-12T06:24:42.43992213Z","Action":"output","Package":"example.com/fix/calc","Test":"TestMax","Output":"=== RUN   TestMax\n"}
+{"Time":"2026-12-12T06:24:42.43995188Z","Action":"run","Package":"example.com/fix/calc","Test":"TestMax/left"}
+{"Time":"2026-12-12T06:24:42.43995438Z","Action":"output","Package":"example.com/fix/calc","Test":"TestMax/left","Output":"=== RUN   TestMax/left\n"}
+{"Time":"2026-12-12T06:24:42.439958713Z","Action":"output","Package":"example.com/fix/calc","Test":"TestMax/left","Output":"--- PASS: TestMax/left (0.00s)\n"}
+{"Time":"2026-12-12T06:24:42.43995988Z","Action":"pass","Package":"example.com/fix/calc","Test":"TestMax/left","Elapsed":0}
+{"Time":"2026-12-12T06:24:42.439962005Z","Action":"run","Package":"example.com/fix/calc","Test":"TestMax/right"}
+{"Time":"2026-12-12T06:24:42.43996363Z","Action":"output","Package":"example.com/fix/calc","Test":"TestMax/right","Output":"=== RUN   TestMax/right\n"}
+{"Time":"2026-12-12T06:24:42.43996488Z","Action":"output","Package":"example.com/fix/calc","Test":"TestMax/right","Output":"--- PASS: TestMax/right (0.00s)\n"}
+{"Time":"2026-12-12T06:24:42.439966005Z","Action":"pass","Package":"example.com/fix/calc","Test":"TestMax/right","Elapsed":0}
+{"Time":"2026-12-12T06:24:42.439967088Z","Action":"output","Package":"example.com/fix/calc","Test":"TestMax","Output":"--- PASS: TestMax (0.00s)\n"}
+{"Time":"2026-12-12T06:24:42.439968588Z","Action":"pass","Package":"example.com/fix/calc","Test":"TestMax","Elapsed":0}
+{"Time":"2026-12-12T06:24:42.439969463Z","Action":"run","Package":"example.com/fix/calc","Test":"TestAt"}
+{"Time":"2026-12-12T06:24:42.43997038Z","Action":"output","Package":"example.com/fix/calc","Test":"TestAt","Output":"=== RUN   TestAt\n"}
+{"Time":"2026-12-12T06:24:42.439971422Z","Action":"output","Package":"example.com/fix/calc","Test":"TestAt","Output":"--- PASS: TestAt (0.00s)\n"}
+{"Time":"2026-12-12T06:24:42.439972255Z","Action":"pass","Package":"example.com/fix/calc","Test":"TestAt","Elapsed":0}
+{"Time":"2026-12-12T06:24:42.439973047Z","Action":"output","Package":"example.com/fix/calc","Output":"PASS\n"}
+{"Time":"2026-12-12T06:24:42.440054464Z","Action":"output","Package":"example.com/fix/calc","Output":"ok  \texample.com/fix/calc\t0.001s\n"}
+{"Time":"2026-12-12T06:24:42.440063798Z","Action":"pass","Package":"example.com/fix/calc","Elapsed":0.001}
+{"Time":"2026-12-12T06:24:42.445882383Z","Action":"start","Package":"example.com/fix/text"}
+{"Time":"2026-12-12T06:24:42.445894425Z","Action":"output","Package":"example.com/fix/text","Output":"FAIL\texample.com/fix/text [build failed]\n"}
+{"Time":"2026-12-12T06:24:42.445900134Z","Action":"fail","Package":"example.com/fix/text","Elapsed":0}
