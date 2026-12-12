@@ -19,7 +19,7 @@ Before any sampling, use `tasks pick` with levels "1,2", n 12, dry_run true. It 
 
 Use `plan set` with recipe "Hack Hour RL" and three steps in this order. Explain costs using the configured GPU rates and the budget. Separate serving and training estimates. Do not quote a fixed total or promise a score gain.
 
-1. train — `run rl`: 4 rounds. Round 1 tries up to 16 training tasks 4 times each; this finds the tasks Qwen sometimes solves and makes the first update. Rounds 2-4 try 8 of those tasks 4 times each with the newest adapter. One LoRA update per round on an H100.
+1. train — `run rl`: 2 rounds (each round of training takes 4 to 17 minutes on Modal, so more do not fit the hour). Round 1 tries up to 16 training tasks 4 times each; this finds the tasks Qwen sometimes solves and makes the first update. Round 2 tries 8 of those tasks 4 times each with the new adapter. One LoRA update per round on an H100.
 2. eval — score base on the sealed tasks.
 3. eval — score the trained version on the same sealed tasks, at the same time as base.
 

@@ -785,7 +785,7 @@ def sample_run(ctx: ToolContext, task_ids: list[str] | None = None, n: int = 4, 
     return _started(job, "sampling", ctx)
 
 
-def rl_run(ctx: ToolContext, rounds: int = 4, tasks_per_round: int = 8, attempts: int = 4,
+def rl_run(ctx: ToolContext, rounds: int = 2, tasks_per_round: int = 8, attempts: int = 4,
            task_ids: list[str] | None = None, where: str = "modal") -> ToolResult:
     """Hack Hour: rounds of RL on Qwen3.5-4B's own attempts at training tasks, rewarded by their tests, on Modal
     (``recipes.backends.modal_rl``); the last adapter is registered as a version to evaluate."""
@@ -1695,7 +1695,7 @@ def tools() -> list[Tool]:
           "docker. Needs the plan's train step. Metered against the budget.",
           S({"rounds": {"type": "integer"}, "tasks_per_round": {"type": "integer"}, "attempts": {"type": "integer"},
              "task_ids": ids, "where": {"type": "string", "description": "modal (default) or docker"}}),
-          rl_run, permission=lambda a: [("spend", f"RL ×{a.get('rounds', 4)} rounds")]),
+          rl_run, permission=lambda a: [("spend", f"RL ×{a.get('rounds', 2)} rounds")]),
         T("attempt_show", "One saved attempt on a training task (the last, or `index`): passed or not, how it ended "
           "(finished, stopped, out_of_tokens, max_steps, timed_out, model_error, crashed), the error, its settings, "
           "the patch and its last steps. Read one whenever attempts fail and the reason is not plain from the "
