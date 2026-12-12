@@ -1,0 +1,1147 @@
+{
+ "description": "Predicted Rasch difficulty of a task from its reference patch. b_hat = intercept + sum(coef[f] * x[f]); x[f] = log1p(raw) for count features, raw 0/1 for named. Pass probability for a model with ability theta: p = sigmoid(kappa * (theta - b_hat)); kappa folds in the residual spread of true difficulty around b_hat (use kappa=1 to get the point estimate instead).",
+ "fit_on": "SWE-bench Verified, 500 tasks x 174 public submissions (SWE-bench/experiments), Rasch penalized JML, scale centered so mean task b = 0",
+ "intercept": -3.5609551435807645,
+ "coef": {
+  "files": 2.291747702596072,
+  "spread": 0.12488436394909054,
+  "named": -0.7939298303991543,
+  "added": 0.9960992472799457
+ },
+ "se_robust": {
+  "files": 0.8368838599233438,
+  "spread": 0.0612533493099126,
+  "named": 0.23935954223348205,
+  "added": 0.162857753999158
+ },
+ "transform": {
+  "files": "log1p",
+  "spread": "log1p",
+  "named": "identity",
+  "added": "log1p"
+ },
+ "residual_sd_b": 2.5545801919884537,
+ "kappa": 0.5297975460914743,
+ "full_7_feature_model": {
+  "intercept": -3.4963961005485267,
+  "coef": {
+   "files": 2.848530264998807,
+   "hunks": -0.11302376084813517,
+   "spread": 0.18983630772746407,
+   "functions": -0.7079326581223603,
+   "named": -0.7623028446474067,
+   "added": 1.0918184327967266,
+   "deleted": -0.02906143902317961
+  }
+ },
+ "features": {
+  "files": "code files changed (tests and docs excluded; docs = tier.py DOCS regex)",
+  "hunks": "number of git diff -U0 hunks in those files (deleted files contribute none)",
+  "spread": "max over files of (start of hunk - (start+count) of previous hunk) in old-file lines, -U0 header numbers; 0 if <2 hunks in every file",
+  "functions": "distinct names extracted by tier.py _NAME from -U0 hunk headers (git default funcname); at least 1 if any hunk",
+  "named": "1 if any of those names appears as a whole word in the tests (fit used test_patch text, tier.py uses full test files)",
+  "added": "'+' lines in code files",
+  "deleted": "'-' lines in code files"
+ },
+ "holdout_5fold": {
+  "pearson_b": 0.4707210185140038,
+  "spearman_b": 0.4516733307785826,
+  "cell_auc": 0.7821632153540927,
+  "within_sub_auc_mean": 0.6898156598437685,
+  "rmse_b": 2.5943093594689755
+ },
+ "rank_tier_bhat_cutoffs": {
+  "easy_if_bhat_le": -1.3043754494700268,
+  "hard_if_bhat_ge": 1.4024140194020613,
+  "note": "15%/85% quantiles of held-out b_hat on Verified"
+ },
+ "holdout_baseline_theta_only": {
+  "pearson_b": -0.07705169746606431,
+  "spearman_b": -0.04852885549983408,
+  "cell_auc": 0.7133892491292246,
+  "within_sub_auc_mean": 0.47769570181638993,
+  "rmse_b": 2.9422305506609723
+ },
+ "tier_cutoffs": {
+  "easy": "p >= 0.7",
+  "hard": "p <= 0.3",
+  "medium": "otherwise"
+ },
+ "theta_distribution": {
+  "quantiles": {
+   "0": -7.503846556386972,
+   "0.1": -2.3897660410879613,
+   "0.25": -1.0569018865600306,
+   "0.5": 0.1841774217922051,
+   "0.75": 1.5715431491448257,
+   "0.9": 2.0950547198529708,
+   "1": 2.772318196401024
+  },
+  "map_resolve_rate_to_theta_note": "theta of a model = theta of the submission with a similar Verified resolve rate; or fit theta from >=30 own pass/fail results with b fixed",
+  "examples": [
+   {
+    "submission": "20231010_rag_gpt35",
+    "model": "GPT-3.5",
+    "resolve_rate": 0.004,
+    "theta": -7.504
+   },
+   {
+    "submission": "20231010_rag_swellama13b",
+    "model": "SWE-Llama 13B",
+    "resolve_rate": 0.012,
+    "theta": -6.595
+   },
+   {
+    "submission": "20231010_rag_swellama7b",
+    "model": "SWE-Llama 7B",
+    "resolve_rate": 0.014,
+    "theta": -6.449
+   },
+   {
+    "submission": "20240402_rag_gpt4",
+    "model": "GPT-4 (1106)",
+    "resolve_rate": 0.028,
+    "theta": -5.733
+   },
+   {
+    "submission": "20231010_rag_claude2",
+    "model": "Claude 2",
+    "resolve_rate": 0.044,
+    "theta": -5.215
+   },
+   {
+    "submission": "20240402_rag_claude3opus",
+    "model": "Claude 3 Opus",
+    "resolve_rate": 0.07,
+    "theta": -4.626
+   },
+   {
+    "submission": "20250803_mini-v1.0.0_qwen2-5-coder-32b-instruct",
+    "model": "Qwen2.5-Coder 32B Instruct",
+    "resolve_rate": 0.09,
+    "theta": -4.276
+   },
+   {
+    "submission": "20240918_lingma-agent_lingma-swe-gpt-7b",
+    "model": "Lingma SWE-GPT 7b (v0918)",
+    "resolve_rate": 0.102,
+    "theta": -4.091
+   },
+   {
+    "submission": "20250720_mini-v0.0.0-claude-3-7-sonnet-20250219",
+    "model": "Claude 3.7 Sonnet",
+    "resolve_rate": 0.102,
+    "theta": -4.091
+   },
+   {
+    "submission": "20240402_sweagent_claude3opus",
+    "model": "Claude 3 Opus",
+    "resolve_rate": 0.158,
+    "theta": -3.372
+   },
+   {
+    "submission": "20241002_lingma-agent_lingma-swe-gpt-7b",
+    "model": "Lingma SWE-GPT 7b (v0925)",
+    "resolve_rate": 0.182,
+    "theta": -3.11
+   },
+   {
+    "submission": "20250720_mini-v0.0.0-Llama-4-Maverick-17B-Instruct",
+    "model": "Llama 4 Maverick Instruct",
+    "resolve_rate": 0.21,
+    "theta": -2.826
+   },
+   {
+    "submission": "20240402_sweagent_gpt4",
+    "model": "GPT-4 (1106)",
+    "resolve_rate": 0.224,
+    "theta": -2.691
+   },
+   {
+    "submission": "20250627_agentless_MCTS-Refine-7B",
+    "model": "MCTS Refine 7B",
+    "resolve_rate": 0.232,
+    "theta": -2.615
+   },
+   {
+    "submission": "20240728_sweagent_gpt4o",
+    "model": "GPT-4o",
+    "resolve_rate": 0.232,
+    "theta": -2.615
+   },
+   {
+    "submission": "20240820_epam-ai-run-gpt-4o",
+    "model": "GPT-4o",
+    "resolve_rate": 0.24,
+    "theta": -2.541
+   },
+   {
+    "submission": "20240918_lingma-agent_lingma-swe-gpt-72b",
+    "model": "Lingma SWE-GPT 72b (v0918)",
+    "resolve_rate": 0.25,
+    "theta": -2.449
+   },
+   {
+    "submission": "20240509_amazon-q-developer-agent-20240430-dev",
+    "model": "Undisclosed",
+    "resolve_rate": 0.256,
+    "theta": -2.395
+   },
+   {
+    "submission": "20241001_nfactorial",
+    "model": "Undisclosed",
+    "resolve_rate": 0.258,
+    "theta": -2.377
+   },
+   {
+    "submission": "20250807_mini-v1.7.0_gpt-oss-120b",
+    "model": "gpt-oss-120b",
+    "resolve_rate": 0.26,
+    "theta": -2.359
+   },
+   {
+    "submission": "20240615_appmap-navie_gpt4o",
+    "model": "GPT-4o",
+    "resolve_rate": 0.262,
+    "theta": -2.341
+   },
+   {
+    "submission": "20241016_epam-ai-run-gpt-4o",
+    "model": "GPT-4o",
+    "resolve_rate": 0.27,
+    "theta": -2.27
+   },
+   {
+    "submission": "20241002_lingma-agent_lingma-swe-gpt-72b",
+    "model": "Lingma SWE-GPT 72b (v0925)",
+    "resolve_rate": 0.288,
+    "theta": -2.113
+   },
+   {
+    "submission": "20241128_SWE-Fixer_Qwen2.5-7b-retriever_Qwen2.5-72b-editor_20241128",
+    "model": "Qwen2.5 (7B + 72B)",
+    "resolve_rate": 0.302,
+    "theta": -1.993
+   },
+   {
+    "submission": "20241007_nfactorial",
+    "model": "Undisclosed",
+    "resolve_rate": 0.316,
+    "theta": -1.875
+   },
+   {
+    "submission": "20241120_artemis_agent",
+    "model": "Undisclosed",
+    "resolve_rate": 0.32,
+    "theta": -1.842
+   },
+   {
+    "submission": "20240612_MASAI_gpt4o",
+    "model": "GPT-4o",
+    "resolve_rate": 0.326,
+    "theta": -1.791
+   },
+   {
+    "submission": "20250306_SWE-Fixer_Qwen2.5-7b-retriever_Qwen2.5-72b-editor",
+    "model": "Qwen2.5 (7B + 72B)",
+    "resolve_rate": 0.328,
+    "theta": -1.775
+   },
+   {
+    "submission": "20240620_sweagent_claude3.5sonnet",
+    "model": "Claude 3.5 Sonnet",
+    "resolve_rate": 0.336,
+    "theta": -1.708
+   },
+   {
+    "submission": "20250807_mini-v1.7.0_gpt-5-nano",
+    "model": "GPT 5 nano",
+    "resolve_rate": 0.348,
+    "theta": -1.609
+   },
+   {
+    "submission": "20240617_factory_code_droid",
+    "model": "Undisclosed",
+    "resolve_rate": 0.37,
+    "theta": -1.43
+   },
+   {
+    "submission": "20250725_sweagent_devstral_small_2507",
+    "model": "DevStral Small 2507",
+    "resolve_rate": 0.38,
+    "theta": -1.348
+   },
+   {
+    "submission": "20250616_Skywork-SWE-32B",
+    "model": "Qwen2.5 Coder 32B Instruct",
+    "resolve_rate": 0.38,
+    "theta": -1.348
+   },
+   {
+    "submission": "20240628_autocoderover-v20240620",
+    "model": "GPT-4o",
+    "resolve_rate": 0.384,
+    "theta": -1.316
+   },
+   {
+    "submission": "20240721_amazon-q-developer-agent-20240719-dev",
+    "model": "Undisclosed",
+    "resolve_rate": 0.388,
+    "theta": -1.283
+   },
+   {
+    "submission": "20241028_agentless-1.5_gpt4o",
+    "model": "GPT-4o",
+    "resolve_rate": 0.388,
+    "theta": -1.283
+   },
+   {
+    "submission": "20241029_epam-ai-run-claude-3-5-sonnet",
+    "model": "Claude 3.5 Sonnet",
+    "resolve_rate": 0.396,
+    "theta": -1.219
+   },
+   {
+    "submission": "20250511_sweagent_lm_32b",
+    "model": "SWE-agent-LM-32B",
+    "resolve_rate": 0.402,
+    "theta": -1.17
+   },
+   {
+    "submission": "20241022_tools_claude-3-5-haiku",
+    "model": "Claude 3.5 Haiku",
+    "resolve_rate": 0.406,
+    "theta": -1.138
+   },
+   {
+    "submission": "20240820_honeycomb",
+    "model": "Undisclosed",
+    "resolve_rate": 0.406,
+    "theta": -1.138
+   },
+   {
+    "submission": "20241113_nebius-search-open-weight-models-11-24",
+    "model": "Multiple",
+    "resolve_rate": 0.406,
+    "theta": -1.138
+   },
+   {
+    "submission": "20241016_composio_swekit",
+    "model": "Claude 3.5 Sonnet",
+    "resolve_rate": 0.406,
+    "theta": -1.138
+   },
+   {
+    "submission": "20250226_swerl_llama3_70b",
+    "model": "Llama3-SWE-RL-70B",
+    "resolve_rate": 0.412,
+    "theta": -1.089
+   },
+   {
+    "submission": "20250112_ugaiforge",
+    "model": "Undisclosed",
+    "resolve_rate": 0.416,
+    "theta": -1.057
+   },
+   {
+    "submission": "20241030_nfactorial",
+    "model": "Multiple",
+    "resolve_rate": 0.416,
+    "theta": -1.057
+   },
+   {
+    "submission": "20250806_SWE-Exp_DeepSeek-V3",
+    "model": NaN,
+    "resolve_rate": 0.42,
+    "theta": -1.025
+   },
+   {
+    "submission": "20250629_deepswerl_r2eagent",
+    "model": "DeepSWE-Preview",
+    "resolve_rate": 0.422,
+    "theta": -1.008
+   },
+   {
+    "submission": "20250214_agentless_lite_o3_mini",
+    "model": "O3 Mini",
+    "resolve_rate": 0.424,
+    "theta": -0.992
+   },
+   {
+    "submission": "20250527_amazon.nova-premier-v1.0",
+    "model": "Amazon.nova Premier v1:0",
+    "resolve_rate": 0.424,
+    "theta": -0.992
+   },
+   {
+    "submission": "20240920_solver",
+    "model": "Undisclosed",
+    "resolve_rate": 0.436,
+    "theta": -0.895
+   },
+   {
+    "submission": "20250807_mini-v1.7.0_kimi-k2-instruct",
+    "model": "Kimi K2 Instruct",
+    "resolve_rate": 0.438,
+    "theta": -0.879
+   },
+   {
+    "submission": "20250118_codeshellagent_gemini_2.0_flash_experimental",
+    "model": "Gemini 2.0 Flash (Experimental)",
+    "resolve_rate": 0.442,
+    "theta": -0.847
+   },
+   {
+    "submission": "20250726_mini-v1.0.0_o4-mini-2025-04-16",
+    "model": "o4-mini",
+    "resolve_rate": 0.45,
+    "theta": -0.782
+   },
+   {
+    "submission": "20251110_frogmini-14b",
+    "model": "Frogmini 14B 2510",
+    "resolve_rate": 0.45,
+    "theta": -0.782
+   },
+   {
+    "submission": "20240824_gru",
+    "model": "Undisclosed",
+    "resolve_rate": 0.452,
+    "theta": -0.765
+   },
+   {
+    "submission": "20240924_solver",
+    "model": "Undisclosed",
+    "resolve_rate": 0.454,
+    "theta": -0.749
+   },
+   {
+    "submission": "20250528_patchpilot_Co-PatcheR",
+    "model": "Co-PatcheR",
+    "resolve_rate": 0.46,
+    "theta": -0.7
+   },
+   {
+    "submission": "20241108_autocoderover-v2.0-claude-3-5-sonnet-20241022",
+    "model": "Claude 3.5-Sonnet-20241022",
+    "resolve_rate": 0.462,
+    "theta": -0.684
+   },
+   {
+    "submission": "20241023_emergent",
+    "model": "Multiple",
+    "resolve_rate": 0.466,
+    "theta": -0.651
+   },
+   {
+    "submission": "20250520_openhands_devstral_small",
+    "model": "DevStral Small 2505",
+    "resolve_rate": 0.468,
+    "theta": -0.635
+   },
+   {
+    "submission": "20250616_Skywork-SWE-32B+TTS_Bo8",
+    "model": "TTS(Bo8)",
+    "resolve_rate": 0.47,
+    "theta": -0.619
+   },
+   {
+    "submission": "20241106_navie-2-gpt4o-sonnet",
+    "model": "Multiple",
+    "resolve_rate": 0.472,
+    "theta": -0.602
+   },
+   {
+    "submission": "20241025_composio_swekit",
+    "model": "Multiple",
+    "resolve_rate": 0.486,
+    "theta": -0.487
+   },
+   {
+    "submission": "20241022_tools_claude-3-5-sonnet-updated",
+    "model": "Claude 3.5 Sonnet",
+    "resolve_rate": 0.49,
+    "theta": -0.454
+   },
+   {
+    "submission": "20241105_nfactorial",
+    "model": "Multiple",
+    "resolve_rate": 0.492,
+    "theta": -0.438
+   },
+   {
+    "submission": "20241125_marscode-agent-dev",
+    "model": "Undisclosed",
+    "resolve_rate": 0.5,
+    "theta": -0.371
+   },
+   {
+    "submission": "20241028_solver",
+    "model": "Undisclosed",
+    "resolve_rate": 0.5,
+    "theta": -0.371
+   },
+   {
+    "submission": "20241202_agentless-1.5_claude-3.5-sonnet-20241022",
+    "model": "Claude 3.5 Sonnet",
+    "resolve_rate": 0.508,
+    "theta": -0.305
+   },
+   {
+    "submission": "20250122_autocoderover-v2.1-claude-3-5-sonnet-20241022",
+    "model": "Claude 3.5-Sonnet-20241022",
+    "resolve_rate": 0.516,
+    "theta": -0.238
+   },
+   {
+    "submission": "20250805_openhands-Qwen3-Coder-30B-A3B-Instruct",
+    "model": NaN,
+    "resolve_rate": 0.516,
+    "theta": -0.238
+   },
+   {
+    "submission": "20241125_enginelabs",
+    "model": "Claude 3.5 Sonnet",
+    "resolve_rate": 0.518,
+    "theta": -0.221
+   },
+   {
+    "submission": "20250901_entroPO_R2E_QwenCoder30BA3B",
+    "model": "Qwen3-Coder-30B-A3B-Instruct",
+    "resolve_rate": 0.522,
+    "theta": -0.187
+   },
+   {
+    "submission": "20241212_google_jules_gemini_2.0_flash_experimental",
+    "model": "Gemini 2.0 Flash (v20241212-experimental)",
+    "resolve_rate": 0.522,
+    "theta": -0.187
+   },
+   {
+    "submission": "20241029_OpenHands-CodeAct-2.1-sonnet-20241022",
+    "model": "CodeAct v2.1 (claude-3-5-sonnet-20241022)",
+    "resolve_rate": 0.53,
+    "theta": -0.119
+   },
+   {
+    "submission": "20250120_Bracket",
+    "model": "Undisclosed",
+    "resolve_rate": 0.532,
+    "theta": -0.102
+   },
+   {
+    "submission": "20250804_codesweep_sweagent_kimi_k2_instruct",
+    "model": "Kimi K2 Instruct",
+    "resolve_rate": 0.534,
+    "theta": -0.085
+   },
+   {
+    "submission": "20250726_mini-v1.0.0_gemini-2.5-pro",
+    "model": "Gemini 2.5 Pro",
+    "resolve_rate": 0.536,
+    "theta": -0.068
+   },
+   {
+    "submission": "20251110_frogboss-32b",
+    "model": "Frogboss 32B 2510",
+    "resolve_rate": 0.536,
+    "theta": -0.068
+   },
+   {
+    "submission": "20251209_mini-v1.17.2_devstral-2512",
+    "model": "Devstral (2512)",
+    "resolve_rate": 0.538,
+    "theta": -0.051
+   },
+   {
+    "submission": "20250822_mini-v1.9.1_glm-4.5",
+    "model": "GLM 4.5",
+    "resolve_rate": 0.542,
+    "theta": -0.016
+   },
+   {
+    "submission": "20241108_devlo",
+    "model": "Claude 3.5 Sonnet",
+    "resolve_rate": 0.542,
+    "theta": -0.016
+   },
+   {
+    "submission": "20241202_amazon-q-developer-agent-20241202-dev",
+    "model": "Undisclosed",
+    "resolve_rate": 0.55,
+    "theta": 0.053
+   },
+   {
+    "submission": "20250802_mini-v1.0.0_qwen3-coder-480b-a35b-instruct",
+    "model": "Qwen3-Coder 480B/A35B Instruct",
+    "resolve_rate": 0.554,
+    "theta": 0.088
+   },
+   {
+    "submission": "20251201_mini-v1.17.1_glm-4.6",
+    "model": "GLM 4.6",
+    "resolve_rate": 0.554,
+    "theta": 0.088
+   },
+   {
+    "submission": "20241212_epam-ai-run-claude-3-5-sonnet",
+    "model": "Claude 3.5 Sonnet",
+    "resolve_rate": 0.554,
+    "theta": 0.088
+   },
+   {
+    "submission": "20260217_mini-v2.0.0_gpt-5-mini",
+    "model": "GPT 5 mini",
+    "resolve_rate": 0.562,
+    "theta": 0.158
+   },
+   {
+    "submission": "20251209_mini-v1.17.2_devstral-small-2512",
+    "model": "Devstral Small (2512)",
+    "resolve_rate": 0.564,
+    "theta": 0.175
+   },
+   {
+    "submission": "20250405_swe-rizzo_claude37",
+    "model": "Undisclosed",
+    "resolve_rate": 0.566,
+    "theta": 0.193
+   },
+   {
+    "submission": "20241208_gru",
+    "model": "Undisclosed",
+    "resolve_rate": 0.57,
+    "theta": 0.229
+   },
+   {
+    "submission": "20250924_artemis_agent_v2",
+    "model": "Claude Sonnet 4",
+    "resolve_rate": 0.57,
+    "theta": 0.229
+   },
+   {
+    "submission": "20241223_emergent",
+    "model": "Multiple",
+    "resolve_rate": 0.572,
+    "theta": 0.246
+   },
+   {
+    "submission": "20250410_cortexa",
+    "model": "Multiple",
+    "resolve_rate": 0.582,
+    "theta": 0.336
+   },
+   {
+    "submission": "20241213_devlo",
+    "model": "Undisclosed",
+    "resolve_rate": 0.582,
+    "theta": 0.336
+   },
+   {
+    "submission": "20250726_mini-v1.0.0_o3-2025-04-16",
+    "model": "o3",
+    "resolve_rate": 0.584,
+    "theta": 0.354
+   },
+   {
+    "submission": "20250629_deepswerl_r2eagent_tts",
+    "model": "TTS(Bo16)",
+    "resolve_rate": 0.588,
+    "theta": 0.391
+   },
+   {
+    "submission": "20250807_mini-v1.7.0_gpt-5-mini",
+    "model": "GPT 5 mini",
+    "resolve_rate": 0.598,
+    "theta": 0.483
+   },
+   {
+    "submission": "20251201_mini-v1.17.1_deepseek-v3.2-reasoner",
+    "model": "DeepSeek V3.2 Reasoner",
+    "resolve_rate": 0.6,
+    "theta": 0.501
+   },
+   {
+    "submission": "20250110_learn_by_interact_claude3.5",
+    "model": "Claude 3.5 Sonnet",
+    "resolve_rate": 0.602,
+    "theta": 0.52
+   },
+   {
+    "submission": "20250901_entroPO_R2E_QwenCoder30BA3B_tts",
+    "model": "Qwen3-Coder-30B-A3B-Instruct",
+    "resolve_rate": 0.604,
+    "theta": 0.538
+   },
+   {
+    "submission": "20250203_openhands_4x_scaled",
+    "model": "4x Scaled",
+    "resolve_rate": 0.608,
+    "theta": 0.576
+   },
+   {
+    "submission": "20251124_mini-v1.17.0_minimax-m2",
+    "model": "MiniMax M2",
+    "resolve_rate": 0.61,
+    "theta": 0.595
+   },
+   {
+    "submission": "20241221_codestory_midwit_claude-3-5-sonnet_swe-search",
+    "model": "swe-search",
+    "resolve_rate": 0.622,
+    "theta": 0.709
+   },
+   {
+    "submission": "20250225_sweagent_claude-3-7-sonnet",
+    "model": "Claude 3.7 Sonnet w/ Review Heavy",
+    "resolve_rate": 0.624,
+    "theta": 0.729
+   },
+   {
+    "submission": "20250110_blackboxai_agent_v1.1",
+    "model": "Undisclosed",
+    "resolve_rate": 0.628,
+    "theta": 0.768
+   },
+   {
+    "submission": "20250228_epam-ai-run-claude-3-5-sonnet",
+    "model": "Claude 3.5 Sonnet",
+    "resolve_rate": 0.628,
+    "theta": 0.768
+   },
+   {
+    "submission": "20250224_tools_claude-3-7-sonnet",
+    "model": "Claude 3.7 Sonnet",
+    "resolve_rate": 0.632,
+    "theta": 0.807
+   },
+   {
+    "submission": "20251210_mini-v1.17.2_kimi-k2-thinking",
+    "model": "Kimi K2 Thinking",
+    "resolve_rate": 0.634,
+    "theta": 0.827
+   },
+   {
+    "submission": "20250206_agentscope",
+    "model": "Claude 3.5 Sonnet",
+    "resolve_rate": 0.634,
+    "theta": 0.827
+   },
+   {
+    "submission": "20250728_zai_glm4-5",
+    "model": NaN,
+    "resolve_rate": 0.642,
+    "theta": 0.906
+   },
+   {
+    "submission": "20250503_patchpilot-v1.1-o4-mini",
+    "model": "o4-mini",
+    "resolve_rate": 0.646,
+    "theta": 0.947
+   },
+   {
+    "submission": "20250117_wandb_programmer_o1_crosscheck5",
+    "model": "o1-preview",
+    "resolve_rate": 0.646,
+    "theta": 0.947
+   },
+   {
+    "submission": "20250726_mini-v1.0.0_claude-sonnet-4-20250514",
+    "model": "Claude 4 Sonnet",
+    "resolve_rate": 0.648,
+    "theta": 0.967
+   },
+   {
+    "submission": "20250807_mini-v1.7.0_gpt-5",
+    "model": "GPT 5",
+    "resolve_rate": 0.65,
+    "theta": 0.987
+   },
+   {
+    "submission": "20250405_amazon-q-developer-agent-20250405-dev",
+    "model": "Undisclosed",
+    "resolve_rate": 0.654,
+    "theta": 1.029
+   },
+   {
+    "submission": "20250716_openhands_kimi_k2",
+    "model": "Kimi K2",
+    "resolve_rate": 0.654,
+    "theta": 1.029
+   },
+   {
+    "submission": "20250316_augment_agent_v0",
+    "model": "Undisclosed",
+    "resolve_rate": 0.654,
+    "theta": 1.029
+   },
+   {
+    "submission": "20250415_openhands",
+    "model": "Undisclosed",
+    "resolve_rate": 0.658,
+    "theta": 1.07
+   },
+   {
+    "submission": "20251120_mini-v1.15.0_gpt-5.1-2025-11-13",
+    "model": "GPT 5.1",
+    "resolve_rate": 0.66,
+    "theta": 1.091
+   },
+   {
+    "submission": "20251124_mini-v1.16.0_gpt-5.1-codex",
+    "model": "GPT 5.1 Codex",
+    "resolve_rate": 0.66,
+    "theta": 1.091
+   },
+   {
+    "submission": "20250514_aime_coder",
+    "model": "Claude 3.7 Sonnet",
+    "resolve_rate": 0.664,
+    "theta": 1.133
+   },
+   {
+    "submission": "20260217_mini-v2.0.0_claude-4-5-haiku-high",
+    "model": "Claude 4.5 Haiku",
+    "resolve_rate": 0.666,
+    "theta": 1.154
+   },
+   {
+    "submission": "20250522_sweagent_claude-4-sonnet-20250514",
+    "model": "Claude 4 Sonnet",
+    "resolve_rate": 0.666,
+    "theta": 1.154
+   },
+   {
+    "submission": "20250802_mini-v1.0.0_claude-4-opus-20250514",
+    "model": "Claude 4 Opus",
+    "resolve_rate": 0.676,
+    "theta": 1.261
+   },
+   {
+    "submission": "20250930_zai_glm4-6",
+    "model": NaN,
+    "resolve_rate": 0.682,
+    "theta": 1.327
+   },
+   {
+    "submission": "20250516_cortexa_o3",
+    "model": "Multiple",
+    "resolve_rate": 0.682,
+    "theta": 1.327
+   },
+   {
+    "submission": "20251211_mini-v1.17.2_gpt-5.2-2025-12-11",
+    "model": "GPT 5.2",
+    "resolve_rate": 0.69,
+    "theta": 1.416
+   },
+   {
+    "submission": "20250805_openhands-Qwen3-Coder-480B-A35B-Instruct",
+    "model": NaN,
+    "resolve_rate": 0.696,
+    "theta": 1.485
+   },
+   {
+    "submission": "20260217_mini-v2.0.0_deepseek-3-2-high",
+    "model": "DeepSeek V3.2",
+    "resolve_rate": 0.7,
+    "theta": 1.531
+   },
+   {
+    "submission": "20250430_zencoder_ai",
+    "model": "Multiple",
+    "resolve_rate": 0.7,
+    "theta": 1.531
+   },
+   {
+    "submission": "20250519_devlo",
+    "model": "Multiple",
+    "resolve_rate": 0.702,
+    "theta": 1.554
+   },
+   {
+    "submission": "20250610_augment_agent_v1",
+    "model": "Undisclosed",
+    "resolve_rate": 0.704,
+    "theta": 1.577
+   },
+   {
+    "submission": "20250515_Refact_Agent",
+    "model": "Multiple",
+    "resolve_rate": 0.704,
+    "theta": 1.577
+   },
+   {
+    "submission": "20250524_openhands_claude_4_sonnet",
+    "model": "Claude 4 Sonnet",
+    "resolve_rate": 0.704,
+    "theta": 1.577
+   },
+   {
+    "submission": "20250929_mini-v1.13.3_sonnet-4-5-20250929",
+    "model": "Claude 4.5 Sonnet",
+    "resolve_rate": 0.706,
+    "theta": 1.601
+   },
+   {
+    "submission": "20250519_trae",
+    "model": "Undisclosed",
+    "resolve_rate": 0.706,
+    "theta": 1.601
+   },
+   {
+    "submission": "20250611_moatless_claude-4-sonnet-20250514",
+    "model": "Claude 4 Sonnet",
+    "resolve_rate": 0.708,
+    "theta": 1.625
+   },
+   {
+    "submission": "20260217_mini-v2.0.0_kimi-k2-5-high",
+    "model": "Kimi K2.5",
+    "resolve_rate": 0.708,
+    "theta": 1.625
+   },
+   {
+    "submission": "20250623_warp",
+    "model": "Multiple",
+    "resolve_rate": 0.71,
+    "theta": 1.648
+   },
+   {
+    "submission": "20250710_bloop",
+    "model": "Claude 4 Sonnet",
+    "resolve_rate": 0.712,
+    "theta": 1.672
+   },
+   {
+    "submission": "20250929_Prometheus_v1.2_gpt5",
+    "model": NaN,
+    "resolve_rate": 0.712,
+    "theta": 1.672
+   },
+   {
+    "submission": "20251014_Lingxi_kimi_k2",
+    "model": "Kimi K2",
+    "resolve_rate": 0.712,
+    "theta": 1.672
+   },
+   {
+    "submission": "20250715_qodo_command",
+    "model": "Multiple",
+    "resolve_rate": 0.712,
+    "theta": 1.672
+   },
+   {
+    "submission": "20260217_mini-v2.0.0_claude-4-5-sonnet-high",
+    "model": "Claude 4.5 Sonnet",
+    "resolve_rate": 0.714,
+    "theta": 1.696
+   },
+   {
+    "submission": "20260901_mini-v2.4.2_gemini-3-5-flash",
+    "model": "Gemini 3.5 Flash",
+    "resolve_rate": 0.718,
+    "theta": 1.745
+   },
+   {
+    "submission": "20250807_openhands_gpt5",
+    "model": "GPT-5",
+    "resolve_rate": 0.718,
+    "theta": 1.745
+   },
+   {
+    "submission": "20251211_mini-v1.17.2_gpt-5.2-2025-12-11-high",
+    "model": "GPT 5.2",
+    "resolve_rate": 0.718,
+    "theta": 1.745
+   },
+   {
+    "submission": "20250522_tools_claude-4-sonnet",
+    "model": "Claude 4 Sonnet",
+    "resolve_rate": 0.724,
+    "theta": 1.819
+   },
+   {
+    "submission": "20260217_mini-v2.0.0_glm-5-high",
+    "model": "GLM 5",
+    "resolve_rate": 0.728,
+    "theta": 1.869
+   },
+   {
+    "submission": "20260217_mini-v2.0.0_gpt-5-2-high",
+    "model": "GPT 5.2",
+    "resolve_rate": 0.728,
+    "theta": 1.869
+   },
+   {
+    "submission": "20251021_SalesforceAIResearch_SAGE_bash_only",
+    "model": "Multiple",
+    "resolve_rate": 0.73,
+    "theta": 1.895
+   },
+   {
+    "submission": "20250522_tools_claude-4-opus",
+    "model": "Claude 4 Opus",
+    "resolve_rate": 0.732,
+    "theta": 1.92
+   },
+   {
+    "submission": "20251103_SalesforceAIResearch_SAGE_OpenHands",
+    "model": "Multiple",
+    "resolve_rate": 0.738,
+    "theta": 1.997
+   },
+   {
+    "submission": "20251118_mini-v1.15.0_gemini-3-pro-preview-20251118",
+    "model": "Gemini 3 Pro Preview",
+    "resolve_rate": 0.742,
+    "theta": 2.05
+   },
+   {
+    "submission": "20251015_Prometheus_v1.2.1_gpt5",
+    "model": NaN,
+    "resolve_rate": 0.744,
+    "theta": 2.076
+   },
+   {
+    "submission": "20251124_mini-v1.16.0_claude-opus-4-5-20251101",
+    "model": "Claude 4.5 Opus",
+    "resolve_rate": 0.744,
+    "theta": 2.076
+   },
+   {
+    "submission": "20250603_Refact_Agent_claude-4-sonnet",
+    "model": "Multiple",
+    "resolve_rate": 0.744,
+    "theta": 2.076
+   },
+   {
+    "submission": "20250720_Lingxi-v1.5_claude-4-sonnet-20250514",
+    "model": "Claude 4 Sonnet",
+    "resolve_rate": 0.746,
+    "theta": 2.103
+   },
+   {
+    "submission": "20250915_JoyCode",
+    "model": "Multiple",
+    "resolve_rate": 0.746,
+    "theta": 2.103
+   },
+   {
+    "submission": "20251103_sonar-foundation-agent_claude-sonnet-4-5",
+    "model": "Claude 4.5 Sonnet",
+    "resolve_rate": 0.748,
+    "theta": 2.13
+   },
+   {
+    "submission": "20250731_harness_ai",
+    "model": "Claude Sonnet 4",
+    "resolve_rate": 0.748,
+    "theta": 2.13
+   },
+   {
+    "submission": "20250612_trae",
+    "model": "Multiple",
+    "resolve_rate": 0.752,
+    "theta": 2.184
+   },
+   {
+    "submission": "20250901_warp",
+    "model": "Multiple",
+    "resolve_rate": 0.756,
+    "theta": 2.239
+   },
+   {
+    "submission": "20260217_mini-v2.0.0_claude-4-6-opus",
+    "model": "Claude 4.6 Opus",
+    "resolve_rate": 0.756,
+    "theta": 2.239
+   },
+   {
+    "submission": "20260217_mini-v2.0.0_gemini-3-flash-high",
+    "model": "Gemini 3 Flash",
+    "resolve_rate": 0.758,
+    "theta": 2.267
+   },
+   {
+    "submission": "20260217_mini-v2.0.0_minimax-2-5-high",
+    "model": "MiniMax M2.5",
+    "resolve_rate": 0.758,
+    "theta": 2.267
+   },
+   {
+    "submission": "20250819_ACoder",
+    "model": "Multiple",
+    "resolve_rate": 0.764,
+    "theta": 2.352
+   },
+   {
+    "submission": "20250804_epam-ai-run-claude-4-sonnet",
+    "model": "Claude 4 Sonnet",
+    "resolve_rate": 0.768,
+    "theta": 2.409
+   },
+   {
+    "submission": "20250902_atlassian-rovo-dev",
+    "model": "Multiple",
+    "resolve_rate": 0.768,
+    "theta": 2.409
+   },
+   {
+    "submission": "20260217_mini-v2.0.0_claude-4-5-opus-high",
+    "model": "Claude 4.5 Opus",
+    "resolve_rate": 0.768,
+    "theta": 2.409
+   },
+   {
+    "submission": "20251120_livesweagent_gemini-3-pro-preview",
+    "model": "Gemini 3 Pro Preview",
+    "resolve_rate": 0.774,
+    "theta": 2.497
+   },
+   {
+    "submission": "20251127_openhands_claude-opus-4-5",
+    "model": "Claude Opus 4.5",
+    "resolve_rate": 0.776,
+    "theta": 2.527
+   },
+   {
+    "submission": "20250928_trae_doubao_seed_code",
+    "model": "Doubao-Seed-Code",
+    "resolve_rate": 0.788,
+    "theta": 2.709
+   },
+   {
+    "submission": "20251215_livesweagent_claude-opus-4-5",
+    "model": "Claude 4.5 Opus",
+    "resolve_rate": 0.792,
+    "theta": 2.772
+   },
+   {
+    "submission": "20251205_sonar-foundation-agent_claude-opus-4-5",
+    "model": "Claude 4.5 Opus",
+    "resolve_rate": 0.792,
+    "theta": 2.772
+   }
+  ]
+ },
+ "swe_rebench_check": {
+  "n": 6542,
+  "spearman_bhat_vs_llm_difficulty": 0.45520673668891487,
+  "mean_bhat_by_llm_difficulty": {
+   "-1": 1.718,
+   "0": 0.118,
+   "1": 1.078,
+   "2": 2.437,
+   "3": 2.943
+  },
+  "count_by_llm_difficulty": {
+   "-1": 13,
+   "0": 2202,
+   "1": 3010,
+   "2": 1209,
+   "3": 108
+  },
+  "verified_spearman_b_vs_human_time": 0.44722641917777595
+ }
+}

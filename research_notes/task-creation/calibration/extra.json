@@ -1,0 +1,384 @@
+{
+ "glm_logit_solve_rate_4feat": {
+  "intercept": 2.0546459733603513,
+  "files": -1.5041014627858738,
+  "spread": -0.06278849379961587,
+  "named": 0.36870775746819323,
+  "added": -0.43053160528899287
+ },
+ "r2_b": 0.2511948848819906,
+ "irt_converged": true,
+ "tier_rule_counts": {
+  "medium": 303,
+  "hard": 109,
+  "easy": 88
+ },
+ "tier_rule_actual_pass_mid_subs": [
+  {
+   "submission": "20241002_lingma-agent_lingma-swe-gpt-7b",
+   "easy": 0.284,
+   "medium": 0.188,
+   "hard": 0.083
+  },
+  {
+   "submission": "20250720_mini-v0.0.0-Llama-4-Maverick-17B-Instruct",
+   "easy": 0.33,
+   "medium": 0.215,
+   "hard": 0.101
+  },
+  {
+   "submission": "20240402_sweagent_gpt4",
+   "easy": 0.33,
+   "medium": 0.228,
+   "hard": 0.128
+  },
+  {
+   "submission": "20240728_sweagent_gpt4o",
+   "easy": 0.398,
+   "medium": 0.231,
+   "hard": 0.101
+  },
+  {
+   "submission": "20250627_agentless_MCTS-Refine-7B",
+   "easy": 0.477,
+   "medium": 0.218,
+   "hard": 0.073
+  },
+  {
+   "submission": "20240820_epam-ai-run-gpt-4o",
+   "easy": 0.432,
+   "medium": 0.231,
+   "hard": 0.11
+  },
+  {
+   "submission": "20240918_lingma-agent_lingma-swe-gpt-72b",
+   "easy": 0.432,
+   "medium": 0.254,
+   "hard": 0.092
+  },
+  {
+   "submission": "20240509_amazon-q-developer-agent-20240430-dev",
+   "easy": 0.341,
+   "medium": 0.267,
+   "hard": 0.156
+  },
+  {
+   "submission": "20241001_nfactorial",
+   "easy": 0.375,
+   "medium": 0.277,
+   "hard": 0.11
+  },
+  {
+   "submission": "20250807_mini-v1.7.0_gpt-oss-120b",
+   "easy": 0.398,
+   "medium": 0.267,
+   "hard": 0.128
+  },
+  {
+   "submission": "20240615_appmap-navie_gpt4o",
+   "easy": 0.432,
+   "medium": 0.261,
+   "hard": 0.128
+  },
+  {
+   "submission": "20241016_epam-ai-run-gpt-4o",
+   "easy": 0.42,
+   "medium": 0.271,
+   "hard": 0.147
+  },
+  {
+   "submission": "20241002_lingma-agent_lingma-swe-gpt-72b",
+   "easy": 0.432,
+   "medium": 0.294,
+   "hard": 0.156
+  },
+  {
+   "submission": "20241128_SWE-Fixer_Qwen2.5-7b-retriever_Qwen2.5-72b-editor_20241128",
+   "easy": 0.443,
+   "medium": 0.323,
+   "hard": 0.128
+  },
+  {
+   "submission": "20241007_nfactorial",
+   "easy": 0.489,
+   "medium": 0.327,
+   "hard": 0.147
+  },
+  {
+   "submission": "20241120_artemis_agent",
+   "easy": 0.455,
+   "medium": 0.33,
+   "hard": 0.183
+  },
+  {
+   "submission": "20240612_MASAI_gpt4o",
+   "easy": 0.523,
+   "medium": 0.34,
+   "hard": 0.128
+  },
+  {
+   "submission": "20250306_SWE-Fixer_Qwen2.5-7b-retriever_Qwen2.5-72b-editor",
+   "easy": 0.466,
+   "medium": 0.343,
+   "hard": 0.174
+  },
+  {
+   "submission": "20240620_sweagent_claude3.5sonnet",
+   "easy": 0.523,
+   "medium": 0.35,
+   "hard": 0.147
+  },
+  {
+   "submission": "20250807_mini-v1.7.0_gpt-5-nano",
+   "easy": 0.557,
+   "medium": 0.34,
+   "hard": 0.202
+  },
+  {
+   "submission": "20240617_factory_code_droid",
+   "easy": 0.534,
+   "medium": 0.38,
+   "hard": 0.211
+  },
+  {
+   "submission": "20250616_Skywork-SWE-32B",
+   "easy": 0.511,
+   "medium": 0.399,
+   "hard": 0.22
+  },
+  {
+   "submission": "20250725_sweagent_devstral_small_2507",
+   "easy": 0.636,
+   "medium": 0.38,
+   "hard": 0.174
+  },
+  {
+   "submission": "20240628_autocoderover-v20240620",
+   "easy": 0.625,
+   "medium": 0.386,
+   "hard": 0.183
+  },
+  {
+   "submission": "20240721_amazon-q-developer-agent-20240719-dev",
+   "easy": 0.591,
+   "medium": 0.419,
+   "hard": 0.138
+  },
+  {
+   "submission": "20241028_agentless-1.5_gpt4o",
+   "easy": 0.591,
+   "medium": 0.399,
+   "hard": 0.193
+  },
+  {
+   "submission": "20241029_epam-ai-run-claude-3-5-sonnet",
+   "easy": 0.58,
+   "medium": 0.416,
+   "hard": 0.193
+  },
+  {
+   "submission": "20250511_sweagent_lm_32b",
+   "easy": 0.568,
+   "medium": 0.413,
+   "hard": 0.239
+  },
+  {
+   "submission": "20241113_nebius-search-open-weight-models-11-24",
+   "easy": 0.602,
+   "medium": 0.416,
+   "hard": 0.22
+  },
+  {
+   "submission": "20241022_tools_claude-3-5-haiku",
+   "easy": 0.557,
+   "medium": 0.426,
+   "hard": 0.229
+  },
+  {
+   "submission": "20241016_composio_swekit",
+   "easy": 0.648,
+   "medium": 0.413,
+   "hard": 0.193
+  },
+  {
+   "submission": "20240820_honeycomb",
+   "easy": 0.568,
+   "medium": 0.429,
+   "hard": 0.211
+  },
+  {
+   "submission": "20250226_swerl_llama3_70b",
+   "easy": 0.614,
+   "medium": 0.419,
+   "hard": 0.229
+  },
+  {
+   "submission": "20241030_nfactorial",
+   "easy": 0.636,
+   "medium": 0.429,
+   "hard": 0.202
+  },
+  {
+   "submission": "20250112_ugaiforge",
+   "easy": 0.636,
+   "medium": 0.422,
+   "hard": 0.22
+  },
+  {
+   "submission": "20250806_SWE-Exp_DeepSeek-V3",
+   "easy": 0.568,
+   "medium": 0.452,
+   "hard": 0.211
+  },
+  {
+   "submission": "20250629_deepswerl_r2eagent",
+   "easy": 0.625,
+   "medium": 0.416,
+   "hard": 0.275
+  },
+  {
+   "submission": "20250214_agentless_lite_o3_mini",
+   "easy": 0.67,
+   "medium": 0.426,
+   "hard": 0.22
+  },
+  {
+   "submission": "20250527_amazon.nova-premier-v1.0",
+   "easy": 0.557,
+   "medium": 0.455,
+   "hard": 0.229
+  },
+  {
+   "submission": "20240920_solver",
+   "easy": 0.602,
+   "medium": 0.485,
+   "hard": 0.165
+  },
+  {
+   "submission": "20250807_mini-v1.7.0_kimi-k2-instruct",
+   "easy": 0.557,
+   "medium": 0.469,
+   "hard": 0.257
+  },
+  {
+   "submission": "20250118_codeshellagent_gemini_2.0_flash_experimental",
+   "easy": 0.659,
+   "medium": 0.455,
+   "hard": 0.229
+  },
+  {
+   "submission": "20250726_mini-v1.0.0_o4-mini-2025-04-16",
+   "easy": 0.659,
+   "medium": 0.455,
+   "hard": 0.266
+  },
+  {
+   "submission": "20251110_frogmini-14b",
+   "easy": 0.648,
+   "medium": 0.462,
+   "hard": 0.257
+  },
+  {
+   "submission": "20240824_gru",
+   "easy": 0.693,
+   "medium": 0.452,
+   "hard": 0.257
+  },
+  {
+   "submission": "20240924_solver",
+   "easy": 0.636,
+   "medium": 0.475,
+   "hard": 0.248
+  },
+  {
+   "submission": "20250528_patchpilot_Co-PatcheR",
+   "easy": 0.648,
+   "medium": 0.492,
+   "hard": 0.22
+  },
+  {
+   "submission": "20241108_autocoderover-v2.0-claude-3-5-sonnet-20241022",
+   "easy": 0.67,
+   "medium": 0.498,
+   "hard": 0.193
+  },
+  {
+   "submission": "20241023_emergent",
+   "easy": 0.682,
+   "medium": 0.482,
+   "hard": 0.248
+  },
+  {
+   "submission": "20250520_openhands_devstral_small",
+   "easy": 0.636,
+   "medium": 0.495,
+   "hard": 0.257
+  },
+  {
+   "submission": "20250616_Skywork-SWE-32B+TTS_Bo8",
+   "easy": 0.648,
+   "medium": 0.482,
+   "hard": 0.294
+  },
+  {
+   "submission": "20241106_navie-2-gpt4o-sonnet",
+   "easy": 0.614,
+   "medium": 0.505,
+   "hard": 0.266
+  },
+  {
+   "submission": "20241025_composio_swekit",
+   "easy": 0.705,
+   "medium": 0.518,
+   "hard": 0.22
+  },
+  {
+   "submission": "20241022_tools_claude-3-5-sonnet-updated",
+   "easy": 0.636,
+   "medium": 0.525,
+   "hard": 0.275
+  },
+  {
+   "submission": "20241105_nfactorial",
+   "easy": 0.693,
+   "medium": 0.521,
+   "hard": 0.248
+  },
+  {
+   "submission": "20241028_solver",
+   "easy": 0.693,
+   "medium": 0.528,
+   "hard": 0.266
+  },
+  {
+   "submission": "20241125_marscode-agent-dev",
+   "easy": 0.67,
+   "medium": 0.528,
+   "hard": 0.284
+  },
+  {
+   "submission": "20241202_agentless-1.5_claude-3.5-sonnet-20241022",
+   "easy": 0.705,
+   "medium": 0.518,
+   "hard": 0.321
+  },
+  {
+   "submission": "20250122_autocoderover-v2.1-claude-3-5-sonnet-20241022",
+   "easy": 0.67,
+   "medium": 0.551,
+   "hard": 0.294
+  },
+  {
+   "submission": "20250805_openhands-Qwen3-Coder-30B-A3B-Instruct",
+   "easy": 0.739,
+   "medium": 0.541,
+   "hard": 0.266
+  },
+  {
+   "submission": "20241125_enginelabs",
+   "easy": 0.705,
+   "medium": 0.551,
+   "hard": 0.275
+  }
+ ]
+}

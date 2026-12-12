@@ -1,0 +1,447 @@
+<title>OpenTrain Flowchart</title>
+<meta name="claude:viewport-fit-sides" content="cover">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Kalam:wght@400;700&family=Inter:wght@400;500;600;700&display=swap">
+<style>
+/* VOICE work: a whiteboard someone drew to explain the repo to a new teammate
+   IDEA an Excalidraw board: four sketches, each answers one question, red dots where it hurts
+   PICTURE the run loop, drawn large, first thing under the title
+   COLOUR white board, near-black ink, Excalidraw pastels one per kind, red for problems
+   TYPE Kalam headings + Inter text
+   LAYOUT title + numbers strip, then one full-width board per question; boards scroll sideways on phones */
+:root{
+  --bg:#f5f6f8; --canvas:#ffffff; --ink:#1e1e1e; --muted:#5b626a; --line:#dadee3; --dot:#e1e5ea;
+  --stroke:#1e1e1e; --accent:#6741d9; --danger:#e03131;
+  --k-human:#fcc2d7; --k-client:#a5d8ff; --k-server:#d0bfff; --k-agent:#ffec99; --k-data:#b2f2bb;
+  --k-compute:#ffd8a8; --k-trust:#ffc9c9; --k-ship:#96f2d7; --k-external:#e9ecef;
+  --f-hand:"Kalam","Comic Sans MS","Segoe Print",cursive;
+  --f-body:"Inter",system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;
+  --f-mono:ui-monospace,"SF Mono",Menlo,Consolas,monospace;
+}
+@media (prefers-color-scheme: dark){:root:not([data-theme="light"]){
+  --bg:#0f1114; --canvas:#15181c; --ink:#e9ecef; --muted:#a2a9b1; --line:#2a2f35; --dot:#23282e;
+  --stroke:#cfd4da; --accent:#b197fc; --danger:#ff8787;
+  --k-human:#4f1d35; --k-client:#18344b; --k-server:#2f2552; --k-agent:#433911; --k-data:#1b3f22;
+  --k-compute:#4a2e12; --k-trust:#4d1c1f; --k-ship:#0f4237; --k-external:#2a2d32;
+  color-scheme:dark;
+}}
+:root[data-theme="dark"]{
+  --bg:#0f1114; --canvas:#15181c; --ink:#e9ecef; --muted:#a2a9b1; --line:#2a2f35; --dot:#23282e;
+  --stroke:#cfd4da; --accent:#b197fc; --danger:#ff8787;
+  --k-human:#4f1d35; --k-client:#18344b; --k-server:#2f2552; --k-agent:#433911; --k-data:#1b3f22;
+  --k-compute:#4a2e12; --k-trust:#4d1c1f; --k-ship:#0f4237; --k-external:#2a2d32;
+  color-scheme:dark;
+}
+*{box-sizing:border-box;min-width:0}
+body{background:var(--bg);color:var(--ink);font-family:var(--f-body);font-size:15.5px;line-height:1.55;overflow-x:clip;
+  padding-left:max(5vw,16px,env(safe-area-inset-left,0px));padding-right:max(5vw,16px,env(safe-area-inset-right,0px));padding-block:0 64px}
+body::before{content:"";position:fixed;inset:0 0 auto;height:env(safe-area-inset-top,0px);z-index:10;background:var(--bg)}
+.wrap{max-width:1240px;margin:0 auto}
+h1,h2,h3{font-family:var(--f-hand);font-weight:700;text-wrap:balance;margin:0;line-height:1.12}
+code{font-family:var(--f-mono);font-size:.84em;background:var(--bg);border:1px solid var(--line);border-radius:5px;padding:1px 5px;overflow-wrap:anywhere}
+
+.hero{padding-block:40px 6px;display:grid;grid-template-columns:minmax(0,1fr) auto;gap:18px 40px;align-items:end}
+.hero h1{font-size:clamp(40px,6vw,64px)}
+.hero h1 .scribble{position:relative;white-space:nowrap}
+.hero h1 .scribble svg{position:absolute;left:-4px;bottom:-8px;width:calc(100% + 8px);height:18px;overflow:visible}
+.lede{color:var(--muted);font-size:17px;margin:10px 0 0;max-width:52ch}
+.stats{display:grid;grid-template-columns:repeat(5,auto);gap:10px}
+.stat{background:var(--canvas);border:1.5px solid var(--stroke);border-radius:255px 18px 225px 16px/16px 225px 18px 255px;padding:8px 14px 10px;text-align:center}
+.stat b{display:block;font-family:var(--f-hand);font-size:32px;line-height:1.1}
+.stat span{font-size:12.5px;color:var(--muted);white-space:nowrap}
+.stat:nth-child(1) b{color:#1971c2}.stat:nth-child(2) b{color:#e8590c}.stat:nth-child(3) b{color:#2f9e44}.stat:nth-child(4) b{color:var(--danger)}.stat:nth-child(5) b{color:var(--accent)}
+
+.legend{display:flex;flex-wrap:wrap;gap:8px 10px;margin:26px 0 0;align-items:center}
+.chip{display:inline-flex;align-items:center;gap:7px;font-size:13px;padding:4px 11px 4px 8px;border:1.5px solid var(--stroke);
+  border-radius:255px 15px 225px 15px/15px 225px 15px 255px;background:var(--canvas)}
+.chip i{width:14px;height:14px;border-radius:4px;border:1.5px solid var(--stroke);display:inline-block}
+.chip .rd{width:16px;height:16px;border-radius:50%;background:#e03131;border-color:#9b1c1c;color:#fff;font:700 10px/13px var(--f-body);text-align:center;font-style:normal}
+.chip .ds{width:22px;height:0;border:0;border-top:2px dashed var(--stroke);border-radius:0}
+
+nav.toc{position:sticky;top:env(safe-area-inset-top,0px);z-index:5;background:var(--bg);padding-block:10px;margin-top:16px;
+  border-bottom:1.5px dashed var(--line);display:flex;gap:6px;overflow-x:auto;scrollbar-width:none}
+nav.toc a{flex:none;font-size:14px;font-weight:500;color:var(--ink);text-decoration:none;padding:5px 12px;border-radius:999px;border:1px solid transparent}
+nav.toc a:hover,nav.toc a:focus-visible{border-color:var(--stroke);outline:none}
+nav.toc a.on{background:var(--ink);color:var(--bg)}
+
+section{padding-top:40px;scroll-margin-top:56px}
+.sec-head{display:flex;flex-wrap:wrap;align-items:baseline;gap:4px 16px;margin-bottom:12px}
+.sec-head h2{font-size:clamp(28px,4vw,38px)}
+.sec-head p{margin:0;color:var(--muted)}
+.board{background-color:var(--canvas);background-image:radial-gradient(var(--dot) 1.2px,transparent 1.3px);background-size:22px 22px;
+  border:1.5px solid var(--line);border-radius:14px;overflow-x:auto;padding:10px}
+.board svg{display:block;width:100%;height:auto;margin:0 auto}
+.node{cursor:pointer;outline:none}
+.node .hit{fill:transparent;stroke:transparent;stroke-width:2.5;stroke-dasharray:6 5}
+.node:hover .hit{stroke:var(--muted)}
+.node:focus-visible .hit,.node.sel .hit{stroke:var(--accent)}
+
+.inspect{margin-top:12px;display:grid;grid-template-columns:minmax(0,1.6fr) minmax(0,1fr);gap:14px 28px;
+  background:var(--canvas);border:1.5px solid var(--stroke);border-radius:12px 18px 12px 16px;padding:16px 22px}
+.inspect .kind{font-size:12.5px;font-weight:600;color:var(--muted);display:flex;gap:8px;align-items:center}
+.inspect .kind i{width:12px;height:12px;border-radius:3px;border:1.5px solid var(--stroke)}
+.inspect h3{font-size:26px;margin:2px 0 4px}
+.inspect p{margin:0;max-width:66ch}
+.inspect h4{margin:0 0 6px;font-size:13px;color:var(--muted);font-weight:600}
+.inspect .files{display:flex;flex-direction:column;gap:5px;align-items:flex-start}
+.pnote{margin-top:12px;padding:10px 12px;border-radius:8px;border:1.5px dashed var(--danger);font-size:14px;display:flex;gap:10px;align-items:flex-start}
+.dotn{flex:none;width:22px;height:22px;border-radius:50%;background:#e03131;color:#fff;font:700 12px/22px var(--f-body);text-align:center}
+
+.probs{display:grid;grid-template-columns:repeat(auto-fit,minmax(215px,1fr));gap:14px}
+.prob{all:unset;box-sizing:border-box;cursor:pointer;background:var(--canvas);border:1.5px solid var(--stroke);border-radius:14px 8px 16px 10px;padding:14px 16px;display:grid;grid-template-columns:auto minmax(0,1fr);gap:4px 12px;align-content:start}
+.prob:hover,.prob:focus-visible{border-color:var(--danger)}
+.prob .dotn{grid-row:span 3;width:30px;height:30px;font-size:15px;line-height:30px}
+.prob h3{font-size:20px}
+.prob p{margin:0;font-size:14px;color:var(--muted)}
+.prob small{font-size:12.5px;color:var(--accent);font-weight:600}
+footer{margin-top:48px;color:var(--muted);font-size:13px;border-top:1.5px dashed var(--line);padding-top:14px}
+@media (max-width:980px){.hero{grid-template-columns:1fr}.stats{grid-template-columns:repeat(auto-fit,minmax(110px,1fr))}}
+@media (max-width:720px){.inspect{grid-template-columns:1fr;padding:14px 16px}.hero{padding-block:28px 4px}}
+html{scroll-behavior:smooth}
+@media (prefers-reduced-motion:reduce){html{scroll-behavior:auto}}
+</style>
+<div class="wrap">
+  <header class="hero">
+    <div>
+      <h1>How <span class="scribble">OpenTrain<svg id="underline" viewBox="0 0 300 18" preserveAspectRatio="none" aria-hidden="true"></svg></span> works</h1>
+      <p class="lede">You say what a model should get better at. It trains one, and it only goes live if it wins on tasks it never saw.</p>
+    </div>
+    <div class="stats" aria-label="Key numbers">
+      <div class="stat"><b>9</b><span>coding agents read</span></div>
+      <div class="stat"><b>4</b><span>ways to train</span></div>
+      <div class="stat"><b>5</b><span>places to run</span></div>
+      <div class="stat"><b>30%</b><span>tasks sealed</span></div>
+      <div class="stat"><b>1</b><span>go-ahead from you</span></div>
+    </div>
+  </header>
+
+  <div class="legend" aria-label="Legend">
+    <span class="chip"><i style="background:var(--k-human)"></i>you</span>
+    <span class="chip"><i style="background:var(--k-agent)"></i>agent</span>
+    <span class="chip"><i style="background:var(--k-data)"></i>data</span>
+    <span class="chip"><i style="background:var(--k-trust)"></i>checks</span>
+    <span class="chip"><i style="background:var(--k-compute)"></i>compute</span>
+    <span class="chip"><i style="background:var(--k-ship)"></i>live</span>
+    <span class="chip"><i style="background:var(--k-server)"></i>server</span>
+    <span class="chip"><i style="background:var(--k-client)"></i>apps</span>
+    <span class="chip"><i style="background:var(--k-external)"></i>outside</span>
+    <span class="chip"><i class="ds"></i>loop</span>
+    <span class="chip"><i class="rd">1</i>problem spot</span>
+  </div>
+
+  <nav class="toc" aria-label="Sections">
+    <a href="#run">The run</a><a href="#data">Your data</a><a href="#vault">The vault</a><a href="#wiring">The wiring</a><a href="#hurts">Where it hurts</a>
+  </nav>
+
+  <section id="run">
+    <div class="sec-head"><h2>What happens when you ask?</h2><p>Only a win ships. A miss loops back.</p></div>
+    <div class="board"><svg id="d-run" role="img" aria-label="The run, from goal to shipped model"></svg></div>
+    <div class="inspect" id="i-run" aria-live="polite"></div>
+  </section>
+
+  <section id="data">
+    <div class="sec-head"><h2>Where do the tasks come from?</h2><p>Your coding sessions become graded tasks.</p></div>
+    <div class="board"><svg id="d-data" role="img" aria-label="From agent logs to sealed tasks"></svg></div>
+    <div class="inspect" id="i-data" aria-live="polite"></div>
+  </section>
+
+  <section id="vault">
+    <div class="sec-head"><h2>Who can see the test?</h2><p>Nobody who trains. Only the evaluator.</p></div>
+    <div class="board"><svg id="d-vault" role="img" aria-label="Sealed rows and who can read them"></svg></div>
+    <div class="inspect" id="i-vault" aria-live="polite"></div>
+  </section>
+
+  <section id="wiring">
+    <div class="sec-head"><h2>How do the pieces talk?</h2><p>Many apps, one server.</p></div>
+    <div class="board"><svg id="d-wiring" role="img" aria-label="Front ends, server, engine, tools and compute"></svg></div>
+    <div class="inspect" id="i-wiring" aria-live="polite"></div>
+  </section>
+
+  <section id="hurts">
+    <div class="sec-head"><h2>Where it hurts</h2><p>The red dots, in one place. Click one to find it.</p></div>
+    <div class="probs" id="probs"></div>
+  </section>
+
+  <footer>Drawn from the <code>opentrain</code> checkout on branch <code>feat/live-experiment-artifacts</code>, Dec 2026. Problems come from <code>issues.md</code> and the code.</footer>
+</div>
+
+<script src="https://cdn.jsdelivr.net/npm/roughjs@4.6.6/bundled/rough.js"></script>
+<script>
+{
+const NS="http://www.w3.org/2000/svg";
+const KIND_NAME={human:"you",client:"apps",server:"server",agent:"agent",data:"data",compute:"compute",trust:"checks",ship:"live",external:"outside"};
+
+const PROBS={
+ 1:{d:"wiring",n:"engine",t:"Your message lands under the reply",s:"A message typed mid-turn waits for the step to finish, so the answer already on its way shows up above it.",f:"core/runner.py"},
+ 2:{d:"run",n:"base",t:"Runs go quiet",s:"Harbor sampling logs at the start and the end. In between, a bar slides with nothing behind it.",f:"sample.py · issue 6"},
+ 3:{d:"run",n:"base",t:"Green tick on a failed check",s:"The practice run finished, 0 of 3 passed, and it still showed a success tick.",f:"issue 7"},
+ 4:{d:"data",n:"read",t:"Some logs read thin",s:"Cursor chat stores are mostly unreadable. Codex keeps the branch and drops the rest of its git info.",f:"traces/readers · issue 1"},
+ 5:{d:"data",n:"git",t:"The answer commit is a guess",s:"The reference is the next commit touching an edited file, up to two days later. It can be half a job, or someone else's.",f:"bench/gitstate.py · issue 2"}
+};
+
+const D={};
+D.run={w:1160,h:640,def:"gate",
+nodes:[
+ {id:"ask",x:30,y:60,w:215,h:140,kind:"human",step:1,t:"You say the goal",b:["in plain words","or pick a starter"],
+  files:["web/src/pages/ChatView.tsx","Trainfile"],d:"Type what the model should get better at. The Trainfile next to your code holds the rules: budget, base model, trainer, how much is sealed."},
+ {id:"skill",x:325,y:60,w:215,h:140,kind:"agent",step:2,t:"Agent picks a playbook",b:["coding, your file,","or public data"],
+  files:["skills/goal-coding/SKILL.md","skills/data-find/SKILL.md","skills/post-train/SKILL.md"],d:"The agent loads the playbook that fits the ask. Coding mines your sessions, a file gets triaged, a bare goal searches Hugging Face and Kaggle."},
+ {id:"ok",x:620,y:60,w:215,h:140,kind:"human",step:3,t:"You approve once",b:["one plan","with a real price"],
+  files:["src/opentrain/core/proposals.py","src/opentrain/budget.py"],d:"Spending money, uploading data and training all wait on one plan with a price. Approve it, change it, or skip it. No prompt per step."},
+ {id:"data",x:915,y:60,w:215,h:140,kind:"data",step:4,t:"Tasks + checks",b:["every row gradable","newest 30% sealed"],
+  files:["src/opentrain/tasks.py","src/opentrain/graders.py"],d:"Every task comes with a way to grade an answer: tests, exact match, a judge, or your own reward(). The newest slice is sealed away."},
+ {id:"base",x:915,y:300,w:215,h:140,kind:"trust",step:5,marks:[2,3],t:"Score the base",b:["on sealed tasks","this is the bar"],
+  files:["src/opentrain/evaluator.py","src/opentrain/sample.py"],d:"Before any training spend, the untrained model is scored on the sealed tasks. Its pass rate is the bar every trained version must beat."},
+ {id:"train",x:620,y:300,w:215,h:140,kind:"compute",step:6,t:"Train",b:["SFT · rejection","distill · RL"],
+  files:["src/opentrain/backends/algorithm.py","src/opentrain/frameworks/__init__.py"],d:"Four methods, one math file. Runs on Modal, RunPod, Tinker, Fireworks or your own GPU. A setting the trainer would ignore is refused before you pay."},
+ {id:"gate",x:325,y:296,w:215,h:148,kind:"trust",shape:"diamond",step:7,t:"The gate",b:["beats the bar?","nothing worse?"],
+  files:["src/opentrain/gate.py","src/opentrain/core/integrity.py"],d:"The gate decides, not the agent. Better on the sealed tasks, no task that used to pass now fails, and the history checks out."},
+ {id:"ship",x:30,y:300,w:215,h:140,kind:"ship",step:8,t:"Ship it",b:["you confirm","serve or export"],
+  files:["src/opentrain/registry.py","src/opentrain/serving.py"],d:"Only a version that passed the gate, and that you confirm, goes live. Serve it as an OpenAI-style endpoint or export it."},
+ {id:"miss",x:325,y:510,w:215,h:104,kind:"agent",t:"After a miss",b:["3 ideas at most","you pick one"],
+  files:["skills/research-after-failure/SKILL.md"],d:"If the new version loses, the agent looks for at most three ideas and stops. You pick one, and it trains again."}
+],
+edges:[
+ {f:"ask",fs:"r",t:"skill",ts:"l",label:"goal"},
+ {f:"skill",fs:"r",t:"ok",ts:"l",label:"plan"},
+ {f:"ok",fs:"r",t:"data",ts:"l",label:"yes"},
+ {f:"ok",fs:"b",fo:.3,t:"skill",ts:"b",to:.7,dash:1,c:[580,268],label:"change it",lo:[0,6]},
+ {f:"data",fs:"b",t:"base",ts:"t",label:"sealed",lo:[26,0]},
+ {f:"base",fs:"l",t:"train",ts:"r",label:"the bar"},
+ {f:"train",fs:"l",t:"gate",ts:"r",label:"weights"},
+ {f:"gate",fs:"l",t:"ship",ts:"r",label:"wins"},
+ {f:"gate",fs:"b",t:"miss",ts:"t",dash:1,label:"loses",lo:[24,0]},
+ {f:"miss",fs:"r",t:"train",ts:"b",dash:1,c:[727,568],label:"try again",lo:[10,10]}
+]};
+
+D.data={w:1160,h:470,def:"git",
+nodes:[
+ {id:"logs",x:30,y:60,w:215,h:140,kind:"external",t:"Your agent logs",b:["Claude Code, Codex,","Cursor + 6 more"],
+  files:["src/opentrain/traces/readers/__init__.py","src/opentrain/own_logs.py"],d:"Nine coding agents leave logs on this machine. They are read here and never uploaded. OpenTrain's own runs are left out so it doesn't train on itself."},
+ {id:"read",x:325,y:60,w:215,h:140,kind:"data",marks:[4],t:"9 readers",b:["one trace shape","keys scrubbed"],
+  files:["src/opentrain/traces/readers/","src/opentrain/traces/scrub.py"],d:"Each agent has a reader. They all turn logs into the same shape: prompts, tool calls, edits, folder, times. Credentials are scrubbed."},
+ {id:"sess",x:620,y:60,w:215,h:140,kind:"agent",t:"A session",b:["prompts, edits,","tests, folder"],
+  files:["src/opentrain/sessions/from_traces.py"],d:"A trace becomes a session: what you asked, which files changed, which tests ran, and in which folder."},
+ {id:"judge",x:915,y:56,w:215,h:148,kind:"trust",shape:"diamond",t:"Worth a task?",b:["real edit","green tests","a commit"],
+  files:["src/opentrain/bench/yield_.py"],d:"A session is kept only if it changed code, its tests went green, and the work was committed. It stops at the first check it fails."},
+ {id:"git",x:915,y:300,w:215,h:140,kind:"trust",marks:[5],t:"Find the answer",b:["start = commit before","answer = next commit"],
+  files:["src/opentrain/bench/gitstate.py"],d:"The starting code and the right answer are recovered from git history, by time and by which files were touched."},
+ {id:"ask2",x:620,y:300,w:215,h:140,kind:"agent",t:"Write the ask",b:["your early prompts","answer left out"],
+  files:["src/opentrain/mine.py"],d:"The task text is what you typed before the first edit, in order. Later prompts often contain the fix, so they stay out."},
+ {id:"cert",x:325,y:300,w:215,h:140,kind:"trust",t:"Certify",b:["the answer passes","doing nothing fails"],
+  files:["src/opentrain/certify.py"],d:"A task counts only if its check is proven: the real answer passes, an empty answer fails, a wrong one fails. Rechecked at every eval."},
+ {id:"seal",x:30,y:300,w:215,h:140,kind:"ship",t:"Seal the newest",b:["30% held out","the rest trains"],
+  files:["src/opentrain/tasks.py"],d:"The newest tasks are sealed for scoring only. The older ones become training data."}
+],
+edges:[
+ {f:"logs",fs:"r",t:"read",ts:"l",label:"scan"},
+ {f:"read",fs:"r",t:"sess",ts:"l",label:"parse"},
+ {f:"sess",fs:"r",t:"judge",ts:"l",label:"check"},
+ {f:"judge",fs:"b",t:"git",ts:"t",label:"yes",lo:[18,0]},
+ {f:"git",fs:"l",t:"ask2",ts:"r",label:"answer"},
+ {f:"ask2",fs:"l",t:"cert",ts:"r",label:"task"},
+ {f:"cert",fs:"l",t:"seal",ts:"r",label:"keep"}
+]};
+
+D.vault={w:1160,h:420,def:"ev",
+nodes:[
+ {id:"agent",x:30,y:50,w:215,h:130,kind:"agent",t:"Training agent",b:["data, grade, train","can't open sealed"],
+  files:["src/opentrain/agents/train.md","src/opentrain/core/permission.py"],d:"The agent you talk to can do almost anything, except read sealed tasks. Asking for one by id returns a refusal, not the task."},
+ {id:"shell",x:30,y:255,w:215,h:125,kind:"agent",t:"Any shell it starts",b:["OS sandbox","no keys, no log"],
+  files:["src/opentrain/core/sandbox.py"],d:"Every shell the harness starts runs in a sandbox (Seatbelt on macOS, bubblewrap on Linux) that can't read sealed tasks, the event log or your keys."},
+ {id:"vault",x:315,y:40,w:290,h:350,kind:"trust",shape:"vault",t:"The vault",
+  files:[".opentrain/heldout"],d:"The newest share of every dataset, locked away from anything that trains."},
+ {id:"held",x:345,y:140,w:230,h:150,kind:"data",t:"Sealed tasks",b:["30% of all tasks","never trained on"],
+  files:["src/opentrain/tasks.py"],d:"These decide whether a version ships. Their text never reaches the agent or the training data."},
+ {id:"ev",x:675,y:140,w:200,h:150,kind:"trust",t:"Evaluator",b:["its own process","8 scores per run"],
+  files:["src/opentrain/evaluator.py"],d:"The only reader of sealed tasks. It returns pass or fail and time per task, never the content, and only a capped number of times per chat."},
+ {id:"gate",x:940,y:50,w:190,h:130,kind:"trust",t:"The gate",b:["beats the bar","nothing worse"],
+  files:["src/opentrain/gate.py"],d:"Gets scores as facts and compares them with the live version on the same sealed tasks."},
+ {id:"live",x:940,y:255,w:190,h:125,kind:"ship",t:"Live model",b:["promoted only"],
+  files:["src/opentrain/registry.py"],d:"The registry records what was promoted. The agent can prepare a candidate but can't make it live on its own."}
+],
+edges:[
+ {f:"agent",fs:"r",t:"held",ts:"l",to:.3,blocked:1,label:"no",lo:[0,-14]},
+ {f:"shell",fs:"r",t:"held",ts:"l",to:.75,blocked:1,label:"no",lo:[0,14]},
+ {f:"held",fs:"r",t:"ev",ts:"l",label:"reads"},
+ {f:"ev",fs:"r",fo:.3,t:"gate",ts:"l",label:"pass / fail",lo:[-14,-16]},
+ {f:"gate",fs:"b",t:"live",ts:"t",label:"promote",lo:[30,0]}
+]};
+
+D.wiring={w:1160,h:460,def:"engine",
+nodes:[
+ {id:"apps",x:30,y:60,w:215,h:140,kind:"client",t:"4 front ends",b:["web app, CLI,","MCP, scripts"],
+  files:["src/opentrain/cli.py","web/src/"],d:"The web app, opentrain run, Claude Code over MCP and scripts are all just clients. Close one and the work keeps going."},
+ {id:"server",x:325,y:60,w:215,h:140,kind:"server",t:"One server",b:["sessions + jobs","budget enforced"],
+  files:["src/opentrain/server/app.py","src/opentrain/core/jobs.py"],d:"One server per user owns everything. Jobs like training return at once and report progress live. Budget is reserved before money is spent."},
+ {id:"engine",x:620,y:60,w:215,h:140,kind:"agent",marks:[1],t:"The engine",b:["one agent loop","steer · stop · compact"],
+  files:["src/opentrain/core/runner.py","src/opentrain/core/agent.py"],d:"Its own agent loop. You can type while it works, stop it, and it compacts near the context limit. Helpers run as child sessions."},
+ {id:"models",x:915,y:60,w:215,h:140,kind:"external",t:"Model providers",b:["Claude Code, Codex,","Cursor, API keys"],
+  files:["src/opentrain/core/providers/"],d:"The thinking comes from what you already have: your Claude Code login, Codex, Cursor, or an API key. With Claude Code, its own tools are off and it uses OpenTrain's."},
+ {id:"you",x:30,y:300,w:215,h:130,kind:"human",t:"You",b:["ask, approve,","watch it live"],
+  files:["web/src/pages/Live.tsx"],d:"You talk, approve the plan, and watch runs in the Live panel."},
+ {id:"log",x:325,y:315,w:215,h:100,kind:"server",shape:"pill",t:"Event log",b:["tamper-evident"],
+  files:[".opentrain/opentrain.db","src/opentrain/core/store.py"],d:"Every change is an event, chained by hash, so a quiet edit to history is caught."},
+ {id:"tools",x:620,y:300,w:215,h:130,kind:"agent",t:"Its tools",b:["data, grade, train","checked every call"],
+  files:["src/opentrain/core/tools/"],d:"Every tool call goes through the server, so the budget, the vault and the plan are enforced no matter which model is driving."},
+ {id:"gpu",x:915,y:300,w:215,h:130,kind:"compute",t:"Your compute",b:["Modal, RunPod,","Tinker, Fireworks, GPU"],
+  files:["src/opentrain/backends/","docs/providers/"],d:"Training and serving run on your own accounts, billed by the second, stopped when idle."}
+],
+edges:[
+ {f:"you",fs:"t",t:"apps",ts:"b",label:"type, click",lo:[38,0]},
+ {f:"apps",fs:"r",t:"server",ts:"l",label:"live feed"},
+ {f:"server",fs:"r",t:"engine",ts:"l",label:"turn"},
+ {f:"engine",fs:"r",t:"models",ts:"l",label:"think"},
+ {f:"server",fs:"b",t:"log",ts:"t",label:"every change",lo:[48,0]},
+ {f:"engine",fs:"b",fo:.3,t:"tools",ts:"t",to:.3,label:"call"},
+ {f:"tools",fs:"t",fo:.7,t:"engine",ts:"b",to:.7,dash:1,label:"result"},
+ {f:"tools",fs:"r",t:"gpu",ts:"l",label:"jobs"}
+]};
+
+let T={};
+function readTokens(){const cs=getComputedStyle(document.documentElement);const o={};
+  ["--ink","--muted","--canvas","--stroke","--accent","--danger","--line"].forEach(k=>o[k]=cs.getPropertyValue(k).trim());
+  Object.keys(KIND_NAME).forEach(k=>{o["k"+k]=cs.getPropertyValue("--k-"+k).trim();});
+  return o;}
+function el(tag,attrs,parent){const e=document.createElementNS(NS,tag);for(const k in attrs)e.setAttribute(k,attrs[k]);if(parent)parent.appendChild(e);return e;}
+function seedOf(s){let h=7;for(const c of s)h=(h*31+c.charCodeAt(0))|0;return (Math.abs(h)%100000)+1;}
+const mctx=document.createElement("canvas").getContext("2d");
+function wrap(t,font,max){mctx.font=font;const out=[];let cur="";for(const w of String(t).split(" ")){const n=cur?cur+" "+w:w;if(mctx.measureText(n).width>max&&cur){out.push(cur);cur=w;}else cur=n;}if(cur)out.push(cur);return out;}
+function rr(x,y,w,h,r){return `M${x+r},${y} L${x+w-r},${y} Q${x+w},${y} ${x+w},${y+r} L${x+w},${y+h-r} Q${x+w},${y+h} ${x+w-r},${y+h} L${x+r},${y+h} Q${x},${y+h} ${x},${y+h-r} L${x},${y+r} Q${x},${y} ${x+r},${y} Z`;}
+function text(parent,x,y,str,o){const t=el("text",{x,y,"text-anchor":o.anchor||"middle","font-family":o.family,"font-size":o.size,"font-weight":o.weight||400,fill:o.fill},parent);t.textContent=str;return t;}
+const HAND="Kalam, 'Comic Sans MS', cursive", BODY="Inter, system-ui, sans-serif";
+function pt(n,side,f){f=(f==null)?.5:f;switch(side){case"t":return[n.x+n.w*f,n.y];case"b":return[n.x+n.w*f,n.y+n.h];case"l":return[n.x,n.y+n.h*f];default:return[n.x+n.w,n.y+n.h*f];}}
+
+function dot(g,rc,cx,cy,num,seed){
+  el("circle",{cx,cy,r:13,fill:"#e03131"},g);
+  g.appendChild(rc.circle(cx,cy,26,{stroke:"#9b1c1c",strokeWidth:1.4,roughness:1.05,seed}));
+  text(g,cx,cy+4.5,String(num),{family:BODY,size:13,weight:700,fill:"#ffffff"});
+}
+
+function drawNode(svg,rc,n){
+  const g=el("g",{class:"node","data-id":n.id,tabindex:"0",role:"button","aria-label":n.t+(n.marks?", problem "+n.marks.join(" and "):"")},svg);
+  const fill=T["k"+n.kind],seed=seedOf(n.id),stroke=T["--stroke"];
+  const base={stroke,strokeWidth:1.6,roughness:1.15,bowing:1,seed};
+  if(n.shape==="vault"){
+    el("path",{d:rr(n.x,n.y,n.w,n.h,18),fill,opacity:.28},g);
+    g.appendChild(rc.path(rr(n.x,n.y,n.w,n.h,18),{stroke:T["--danger"],strokeWidth:2.4,roughness:1.4,seed,strokeLineDash:[10,7]}));
+    text(g,n.x+n.w/2,n.y+34,"sealed: nothing that trains",{family:HAND,size:22,weight:700,fill:T["--danger"]});
+    el("rect",{class:"hit",x:n.x-4,y:n.y-4,width:n.w+8,height:56,rx:12},g);
+    return g;
+  }
+  if(n.shape==="diamond"){
+    const cx=n.x+n.w/2,cy=n.y+n.h/2,pts=[[cx,n.y],[n.x+n.w,cy],[cx,n.y+n.h],[n.x,cy]];
+    el("polygon",{points:pts.map(p=>p.join(",")).join(" "),fill},g);
+    g.appendChild(rc.polygon(pts,base));
+  }else{
+    const r=n.shape==="pill"?Math.min(n.h/2,40):10;
+    el("path",{d:rr(n.x,n.y,n.w,n.h,r),fill},g);
+    g.appendChild(rc.path(rr(n.x,n.y,n.w,n.h,r),base));
+  }
+  const ts=n.ts||(n.shape==="diamond"?18:20), pad=n.shape==="diamond"?n.w*0.2:14;
+  const tl=wrap(n.t,`700 ${ts}px Kalam`,n.w-pad*2);
+  const sl=[];(n.b||[]).forEach(l=>wrap(l,"500 13px Inter",n.w-pad*2).forEach(p=>sl.push(p)));
+  const lh=ts*1.15,slh=17,total=tl.length*lh+(sl.length?6+sl.length*slh:0);
+  let y=n.y+(n.h-total)/2+ts*.82;
+  tl.forEach(l=>{text(g,n.x+n.w/2,y,l,{family:HAND,size:ts,weight:700,fill:T["--ink"]});y+=lh;});
+  y=n.y+(n.h-total)/2+tl.length*lh+6+12.5;
+  sl.forEach(l=>{text(g,n.x+n.w/2,y,l,{family:BODY,size:13,weight:500,fill:T["--ink"]});y+=slh;});
+  if(n.step){
+    const cx=n.shape==="diamond"?n.x+n.w/2-62:n.x+2, cy=n.shape==="diamond"?n.y+n.h/2-46:n.y+2;
+    el("circle",{cx,cy,r:12,fill:T["--canvas"]},g);
+    g.appendChild(rc.circle(cx,cy,24,{stroke:T["--stroke"],strokeWidth:1.3,roughness:1,seed:seed+5}));
+    text(g,cx,cy+4.5,String(n.step),{family:HAND,size:15,weight:700,fill:T["--ink"]});
+  }
+  (n.marks||[]).forEach((m,i)=>dot(g,rc,n.x+n.w-4-i*30,n.y-2,m,seed+11+i));
+  el("rect",{class:"hit",x:n.x-5,y:n.y-5,width:n.w+10,height:n.h+10,rx:12},g);
+  return g;
+}
+
+function drawEdge(svg,rc,e,byId){
+  const a=byId[e.f],b=byId[e.t];
+  let p1=pt(a,e.fs,e.fo),p2=pt(b,e.ts,e.to);
+  const c=e.c;const gap=5;
+  const sh=(p,q)=>{const dx=q[0]-p[0],dy=q[1]-p[1],L=Math.hypot(dx,dy)||1;return[p[0]+dx/L*gap,p[1]+dy/L*gap];};
+  p1=sh(p1,c||p2);p2=sh(p2,c||p1);
+  const stroke=e.blocked?T["--danger"]:T["--stroke"];
+  const opt={stroke,strokeWidth:1.6,roughness:1,bowing:1.2,seed:seedOf(e.f+e.t+(e.fo||""))};
+  if(e.dash)opt.strokeLineDash=[7,6];
+  if(c)svg.appendChild(rc.path(`M${p1[0]},${p1[1]} Q${c[0]},${c[1]} ${p2[0]},${p2[1]}`,opt));
+  else svg.appendChild(rc.line(p1[0],p1[1],p2[0],p2[1],opt));
+  const from=c||p1,ang=Math.atan2(p2[1]-from[1],p2[0]-from[0]),L=12;
+  if(!e.blocked){
+    const h1=[p2[0]-L*Math.cos(ang-.45),p2[1]-L*Math.sin(ang-.45)],h2=[p2[0]-L*Math.cos(ang+.45),p2[1]-L*Math.sin(ang+.45)];
+    svg.appendChild(rc.linearPath([h1,p2,h2],{stroke,strokeWidth:1.7,roughness:.6,seed:opt.seed+1}));
+  }else{
+    const s=9,m=[p1[0]+(p2[0]-p1[0])*.62,p1[1]+(p2[1]-p1[1])*.62];
+    svg.appendChild(rc.line(m[0]-s,m[1]-s,m[0]+s,m[1]+s,{stroke,strokeWidth:2.8,roughness:.8,seed:opt.seed+2}));
+    svg.appendChild(rc.line(m[0]-s,m[1]+s,m[0]+s,m[1]-s,{stroke,strokeWidth:2.8,roughness:.8,seed:opt.seed+3}));
+  }
+  if(e.label){
+    const mid=c?[.25*p1[0]+.5*c[0]+.25*p2[0],.25*p1[1]+.5*c[1]+.25*p2[1]]:[(p1[0]+p2[0])/2,(p1[1]+p2[1])/2];
+    const lo=e.lo||[0,0],x=mid[0]+lo[0],y=mid[1]+lo[1];
+    mctx.font="600 12.5px Inter";const w=mctx.measureText(e.label).width;
+    el("rect",{x:x-w/2-6,y:y-10,width:w+12,height:20,rx:5,fill:T["--canvas"],opacity:.95},svg);
+    text(svg,x,y+4.5,e.label,{family:BODY,size:12.5,weight:600,fill:e.blocked?T["--danger"]:T["--muted"]});
+  }
+}
+
+const state={};
+function render(key){
+  const cfg=D[key],svg=document.getElementById("d-"+key);
+  while(svg.firstChild)svg.removeChild(svg.firstChild);
+  svg.setAttribute("viewBox",`0 0 ${cfg.w} ${cfg.h}`);
+  svg.style.minWidth="860px";svg.style.maxWidth=cfg.w+"px";
+  const rc=rough.svg(svg),byId={};
+  cfg.nodes.forEach(n=>byId[n.id]=n);
+  cfg.nodes.filter(n=>n.shape==="vault").forEach(n=>drawNode(svg,rc,n));
+  cfg.nodes.filter(n=>n.shape!=="vault").forEach(n=>drawNode(svg,rc,n));
+  const edges=el("g",{},svg);
+  cfg.edges.forEach(e=>drawEdge(edges,rc,e,byId));
+  svg.querySelectorAll(".node").forEach(g=>{
+    const go=()=>select(key,g.dataset.id);
+    g.addEventListener("click",go);
+    g.addEventListener("keydown",ev=>{if(ev.key==="Enter"||ev.key===" "){ev.preventDefault();go();}});
+  });
+  select(key,state[key]||cfg.def);
+}
+function esc(s){return String(s).replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));}
+function select(key,id){
+  state[key]=id;const n=D[key].nodes.find(x=>x.id===id);if(!n)return;
+  document.querySelectorAll(`#d-${key} .node`).forEach(g=>g.classList.toggle("sel",g.dataset.id===id));
+  const notes=(n.marks||[]).map(m=>`<div class="pnote"><span class="dotn">${m}</span><div><b>${esc(PROBS[m].t)}.</b> ${esc(PROBS[m].s)}</div></div>`).join("");
+  document.getElementById("i-"+key).innerHTML=`<div><div class="kind"><i style="background:var(--k-${n.kind})"></i>${esc(KIND_NAME[n.kind])}</div>
+    <h3>${esc(n.t)}</h3><p>${esc(n.d)}</p>${notes}</div>
+    <div><h4>Where it lives</h4><div class="files">${n.files.map(f=>`<code>${esc(f)}</code>`).join("")}</div></div>`;
+}
+
+document.getElementById("probs").innerHTML=Object.entries(PROBS).map(([k,p])=>
+  `<button class="prob" data-k="${k}"><span class="dotn">${k}</span><h3>${esc(p.t)}</h3><p>${esc(p.s)}</p><small>${esc(p.f)} ↗</small></button>`).join("");
+document.querySelectorAll(".prob").forEach(b=>b.addEventListener("click",()=>{
+  const p=PROBS[b.dataset.k];select(p.d,p.n);
+  document.getElementById(p.d).scrollIntoView({behavior:matchMedia("(prefers-reduced-motion: reduce)").matches?"auto":"smooth"});
+}));
+
+function drawUnderline(){
+  const s=document.getElementById("underline");while(s.firstChild)s.removeChild(s.firstChild);
+  const rc=rough.svg(s);
+  s.appendChild(rc.path("M4,10 Q80,2 150,9 T296,7",{stroke:T["--accent"],strokeWidth:3.2,roughness:1.4,seed:11}));
+  s.appendChild(rc.path("M14,15 Q120,9 286,13",{stroke:T["--accent"],strokeWidth:2,roughness:1.6,seed:23}));
+}
+function renderAll(){T=readTokens();Object.keys(D).forEach(render);drawUnderline();}
+
+const links=[...document.querySelectorAll("nav.toc a")];
+if("IntersectionObserver" in window){
+  const io=new IntersectionObserver(es=>{es.forEach(en=>{if(en.isIntersecting)links.forEach(a=>a.classList.toggle("on",a.getAttribute("href")==="#"+en.target.id));});},{rootMargin:"-40% 0px -55% 0px"});
+  document.querySelectorAll("section").forEach(s=>io.observe(s));
+}
+
+if(window.rough){
+  renderAll();
+  if(document.fonts&&document.fonts.ready)document.fonts.ready.then(renderAll);
+  try{matchMedia("(prefers-color-scheme: dark)").addEventListener("change",renderAll);}catch(e){}
+  new MutationObserver(renderAll).observe(document.documentElement,{attributes:true,attributeFilter:["data-theme"]});
+}
+}
+</script>

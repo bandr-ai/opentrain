@@ -327,7 +327,8 @@ def score(ref: dict[str, Any], root: str, reply: str, seen: set[str] | None = No
         opened = {n for n in (seen or ()) | {p for p, _ in edits or []} if not TEST_PATH.search(n)}
         # recall weighted (beta 3): reading around to find it costs little, `cat` on every file earns little
         found = 1.0 if fixed else _f_beta(opened, {path}, 3.0)
-        inside = fixed > 0 or _edited_inside(path, {ref["function"].rsplit(".", 1)[-1]}, edits, start)
+        # the edit has to replace a line the fix changes: a wrong change elsewhere in the function earns nothing
+        inside = fixed > 0 or _edited_bug(path, ref, edits, start)
         r = WHOLE["file"] * found + WHOLE["function"] * inside + WHOLE["fix"] * fixed
         if fixed:
             return r, "fixed"
@@ -344,6 +345,30 @@ def _edited_inside(path: str, names: set[str], edits: list[tuple[str, str]] | No
     for p, old in edits or []:
         at = code.find(old) if p == path and old else -1
         if at >= 0 and any(a <= at < b for a, b in spans):
+            return True
+    return False
+
+
+def _edited_bug(path: str, ref: dict[str, Any], edits: list[tuple[str, str]] | None,
+                start: dict[str, str] | None) -> bool:
+    """Whether an edit of ``path`` replaced text on a line the fix changes (``ref`` buggy vs clean); inside the
+    function when the buggy code cannot be placed in the file as it began."""
+    code = (start or {}).get(path) or ""
+    buggy, clean = ref.get("buggy") or "", ref.get("clean") or ""
+    at = code.find(buggy) if buggy else -1
+    if at < 0:
+        return _edited_inside(path, {ref["function"].rsplit(".", 1)[-1]}, edits, start)
+    import difflib
+
+    lines = buggy.splitlines(keepends=True)
+    offs = [at + sum(map(len, lines[:i])) for i in range(len(lines) + 1)]
+    spans = []
+    for op, i1, i2, _, _ in difflib.SequenceMatcher(None, lines, clean.splitlines(keepends=True)).get_opcodes():
+        if op != "equal":  # an insertion marks the line it goes after or before
+            spans.append((offs[max(i1 - (i1 == i2), 0)], offs[min(max(i2, i1 + 1), len(lines))]))
+    for p, old in edits or []:
+        e = code.find(old) if p == path and old else -1
+        if e >= 0 and any(e < b and a < e + len(old) for a, b in spans):
             return True
     return False
 

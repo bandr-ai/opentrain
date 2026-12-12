@@ -349,7 +349,10 @@ def test_a_whole_task_episode_pays_each_milestone_as_it_is_reached(project: Path
     wrong = [{"oldText": "    return None", "newText": "    return 0"}]
     (_, _, _, r), = _run(whole, repos, [_call("read", path="pkg/calc.py"),
                                         _call("edit", path="pkg/calc.py", edits=wrong), "Fixed."])
-    assert r == pytest.approx(0.5)  # found the file and the function, but the change is not the fix
+    assert r == pytest.approx(0.5)  # found the file and the bug's line, but the change is not the fix
+    off = [{"oldText": "    out = 0", "newText": "    out = 1"}]
+    (_, _, _, r), = _run(whole, repos, [_call("edit", path="pkg/calc.py", edits=off), "Done."])
+    assert r == pytest.approx(0.2)  # inside the function, but not the bug's line: no credit for a random change
     elsewhere = [{"oldText": "    return max(xs)", "newText": "    return max(xs, default=0)"}]
     (_, _, _, r), = _run(whole, repos, [_call("edit", path="pkg/calc.py", edits=elsewhere), "Done."])
     assert r == pytest.approx(0.2)  # the right file, the wrong function

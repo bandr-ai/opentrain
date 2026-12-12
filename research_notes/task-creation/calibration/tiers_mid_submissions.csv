@@ -1,0 +1,62 @@
+submission,model,resolve_rate,theta,easy_frac,easy_actual_pass,medium_frac,medium_actual_pass,hard_frac,hard_actual_pass
+20241002_lingma-agent_lingma-swe-gpt-7b,Lingma SWE-GPT 7b (v0925),0.182,-3.11,0.0,,0.078,0.385,0.922,0.165
+20250720_mini-v0.0.0-Llama-4-Maverick-17B-Instruct,Llama 4 Maverick Instruct,0.21,-2.83,0.0,,0.222,0.369,0.778,0.165
+20240402_sweagent_gpt4,GPT-4 (1106),0.224,-2.69,0.0,,0.258,0.341,0.742,0.183
+20240728_sweagent_gpt4o,GPT-4o,0.232,-2.62,0.0,,0.26,0.392,0.74,0.176
+20250627_agentless_MCTS-Refine-7B,MCTS Refine 7B,0.232,-2.62,0.0,,0.26,0.462,0.74,0.151
+20240820_epam-ai-run-gpt-4o,GPT-4o,0.24,-2.54,0.0,,0.276,0.362,0.724,0.193
+20240918_lingma-agent_lingma-swe-gpt-72b,Lingma SWE-GPT 72b (v0918),0.25,-2.45,0.0,,0.322,0.36,0.678,0.198
+20240509_amazon-q-developer-agent-20240430-dev,Undisclosed,0.256,-2.4,0.0,,0.33,0.339,0.67,0.215
+20241001_nfactorial,Undisclosed,0.258,-2.38,0.0,,0.338,0.361,0.662,0.205
+20250807_mini-v1.7.0_gpt-oss-120b,gpt-oss-120b,0.26,-2.36,0.0,,0.354,0.401,0.646,0.183
+20240615_appmap-navie_gpt4o,GPT-4o,0.262,-2.34,0.0,,0.354,0.356,0.646,0.211
+20241016_epam-ai-run-gpt-4o,GPT-4o,0.27,-2.27,0.0,,0.376,0.378,0.624,0.205
+20241002_lingma-agent_lingma-swe-gpt-72b,Lingma SWE-GPT 72b (v0925),0.288,-2.11,0.0,,0.436,0.399,0.564,0.202
+20241128_SWE-Fixer_Qwen2.5-7b-retriever_Qwen2.5-72b-editor_20241128,Qwen2.5 (7B + 72B),0.302,-1.99,0.0,,0.47,0.383,0.53,0.23
+20241007_nfactorial,Undisclosed,0.316,-1.88,0.0,,0.512,0.438,0.488,0.189
+20241120_artemis_agent,Undisclosed,0.32,-1.84,0.0,,0.524,0.393,0.476,0.239
+20240612_MASAI_gpt4o,GPT-4o,0.326,-1.79,0.0,,0.53,0.442,0.47,0.196
+20250306_SWE-Fixer_Qwen2.5-7b-retriever_Qwen2.5-72b-editor,Qwen2.5 (7B + 72B),0.328,-1.77,0.0,,0.544,0.423,0.456,0.215
+20240620_sweagent_claude3.5sonnet,Claude 3.5 Sonnet,0.336,-1.71,0.0,,0.58,0.428,0.42,0.21
+20250807_mini-v1.7.0_gpt-5-nano,GPT 5 nano,0.348,-1.61,0.0,,0.6,0.433,0.4,0.22
+20240617_factory_code_droid,Undisclosed,0.37,-1.43,0.0,,0.638,0.48,0.362,0.177
+20250616_Skywork-SWE-32B,Qwen2.5 Coder 32B Instruct,0.38,-1.35,0.0,,0.654,0.471,0.346,0.208
+20250725_sweagent_devstral_small_2507,DevStral Small 2507,0.38,-1.35,0.0,,0.654,0.468,0.346,0.214
+20240628_autocoderover-v20240620,GPT-4o,0.384,-1.32,0.0,,0.66,0.482,0.34,0.194
+20240721_amazon-q-developer-agent-20240719-dev,Undisclosed,0.388,-1.28,0.0,,0.668,0.491,0.332,0.181
+20241028_agentless-1.5_gpt4o,GPT-4o,0.388,-1.28,0.0,,0.668,0.494,0.332,0.175
+20241029_epam-ai-run-claude-3-5-sonnet,Claude 3.5 Sonnet,0.396,-1.22,0.0,,0.676,0.5,0.324,0.179
+20250511_sweagent_lm_32b,SWE-agent-LM-32B,0.402,-1.17,0.0,,0.68,0.491,0.32,0.212
+20241113_nebius-search-open-weight-models-11-24,Multiple,0.406,-1.14,0.0,,0.694,0.504,0.306,0.183
+20241022_tools_claude-3-5-haiku,Claude 3.5 Haiku,0.406,-1.14,0.0,,0.694,0.499,0.306,0.196
+20241016_composio_swekit,Claude 3.5 Sonnet,0.406,-1.14,0.0,,0.694,0.513,0.306,0.163
+20240820_honeycomb,Undisclosed,0.406,-1.14,0.0,,0.694,0.519,0.306,0.15
+20250226_swerl_llama3_70b,Llama3-SWE-RL-70B,0.412,-1.09,0.0,,0.696,0.5,0.304,0.211
+20241030_nfactorial,Multiple,0.416,-1.06,0.0,,0.712,0.52,0.288,0.16
+20250112_ugaiforge,Undisclosed,0.416,-1.06,0.0,,0.712,0.511,0.288,0.181
+20250806_SWE-Exp_DeepSeek-V3,,0.42,-1.02,0.0,,0.716,0.511,0.284,0.19
+20250629_deepswerl_r2eagent,DeepSWE-Preview,0.422,-1.01,0.0,,0.716,0.506,0.284,0.211
+20250214_agentless_lite_o3_mini,O3 Mini,0.424,-0.99,0.0,,0.722,0.512,0.278,0.194
+20250527_amazon.nova-premier-v1.0,Amazon.nova Premier v1:0,0.424,-0.99,0.0,,0.722,0.515,0.278,0.187
+20240920_solver,Undisclosed,0.436,-0.9,0.0,,0.746,0.528,0.254,0.165
+20250807_mini-v1.7.0_kimi-k2-instruct,Kimi K2 Instruct,0.438,-0.88,0.0,,0.748,0.529,0.252,0.167
+20250118_codeshellagent_gemini_2.0_flash_experimental,Gemini 2.0 Flash (Experimental),0.442,-0.85,0.0,,0.756,0.54,0.244,0.139
+20250726_mini-v1.0.0_o4-mini-2025-04-16,o4-mini,0.45,-0.78,0.0,,0.764,0.524,0.236,0.212
+20251110_frogmini-14b,Frogmini 14B 2510,0.45,-0.78,0.0,,0.764,0.534,0.236,0.178
+20240824_gru,Undisclosed,0.452,-0.77,0.0,,0.766,0.54,0.234,0.162
+20240924_solver,Undisclosed,0.454,-0.75,0.0,,0.77,0.535,0.23,0.183
+20250528_patchpilot_Co-PatcheR,Co-PatcheR,0.46,-0.7,0.0,,0.78,0.546,0.22,0.155
+20241108_autocoderover-v2.0-claude-3-5-sonnet-20241022,Claude 3.5-Sonnet-20241022,0.462,-0.68,0.0,,0.784,0.546,0.216,0.157
+20241023_emergent,Multiple,0.466,-0.65,0.0,,0.786,0.55,0.214,0.159
+20250520_openhands_devstral_small,DevStral Small 2505,0.468,-0.64,0.0,,0.79,0.542,0.21,0.19
+20250616_Skywork-SWE-32B+TTS_Bo8,TTS(Bo8),0.47,-0.62,0.0,,0.792,0.556,0.208,0.144
+20241106_navie-2-gpt4o-sonnet,Multiple,0.472,-0.6,0.0,,0.792,0.548,0.208,0.183
+20241025_composio_swekit,Multiple,0.486,-0.49,0.03,0.933,0.78,0.554,0.19,0.137
+20241022_tools_claude-3-5-sonnet-updated,Claude 3.5 Sonnet,0.49,-0.45,0.03,0.8,0.788,0.543,0.182,0.209
+20241105_nfactorial,Multiple,0.492,-0.44,0.03,0.8,0.79,0.552,0.18,0.178
+20241028_solver,Undisclosed,0.5,-0.37,0.042,0.857,0.786,0.55,0.172,0.186
+20241125_marscode-agent-dev,Undisclosed,0.5,-0.37,0.042,0.619,0.786,0.557,0.172,0.209
+20241202_agentless-1.5_claude-3.5-sonnet-20241022,Claude 3.5 Sonnet,0.508,-0.3,0.044,0.773,0.794,0.559,0.162,0.185
+20250122_autocoderover-v2.1-claude-3-5-sonnet-20241022,Claude 3.5-Sonnet-20241022,0.516,-0.24,0.06,0.8,0.786,0.557,0.154,0.195
+20250805_openhands-Qwen3-Coder-30B-A3B-Instruct,,0.516,-0.24,0.06,0.8,0.786,0.567,0.154,0.143
+20241125_enginelabs,Claude 3.5 Sonnet,0.518,-0.22,0.06,0.867,0.786,0.555,0.154,0.195

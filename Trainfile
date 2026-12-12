@@ -1,0 +1,23 @@
+# What OpenTrain may do for you in this project. Change it here or in Settings in the app.
+# Every line is a rule the server keeps, not a suggestion.
+
+# The most OpenTrain may spend, GPU time and model calls together. It stops at this line.
+budget          $20 a week, model tokens and compute together
+
+# The open model that gets trained.
+base model      Qwen/Qwen3.5-9B
+
+# Where training and serving run: modal, runpod, tinker or fireworks.
+trainer         modal
+
+# Share of your tasks kept sealed: used only to score models, never trained on.
+sealed          30%
+
+# How many times one chat may score a model on the sealed tasks (so nothing is tuned to them).
+scores per run  8
+
+# When a trained model may replace the current one.
+promote         beats current on held-out, no task regresses
+
+# Whether your data may leave this machine.
+data            may leave

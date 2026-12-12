@@ -1,36 +1,36 @@
 # OpenTrain
 
-**The best coding agent for your code is one trained on it.**
+**Post-training, made simple.**
 
-Frontier coding agents learn from everyone's code. OpenTrain trains one on yours: your repos, your agent
-sessions, your tests. It ships the model only when it beats the agent you use today on tasks it never
-saw. The weights are open, run on your compute, and are yours.
+Tell OpenTrain what your model should get better at. Its agent builds evals, prepares data,
+runs experiments, and measures what changed. Choose a model, training method, framework, and
+compute provider. OpenTrain checks which combinations work together.
+
+For coding, turn your repos and agent sessions into a personal training gym and a separate eval.
+Use the results to decide what to keep and what to try next.
+
+![OpenTrain coordinates training across different models, methods, frameworks, and compute providers. Your model practices in a gym built from your work. Held-out tasks compare versions before you bring improvements back into use.](docs/assets/opentrain-workflow.gif)
 
 ```bash
 uv tool install "opentrain-cli[modal]"
 cd your-repo && opentrain
 ```
 
+You need Claude Code signed in and a training account. Coding task evaluation also needs Docker and
+repos with runnable tests. See the [beta guide](docs/BETA.md) for setup.
+
 ## How it works
 
-You talk to one agent. It runs the whole post-training loop:
+1. **Define better.** Build a personal eval around the work and behavior you care about.
+2. **Make work repeatable.** Turn repo history into tasks with environments and checks; use your
+   sessions as examples to learn from.
+3. **Run improvement experiments.** Try prompts, fine-tuning, learning from successful attempts, or RL,
+   depending on the task and backend. Review the plan and price before training.
+4. **Measure and repeat.** Compare versions on a separate eval kept out of training. Keep measured
+   improvements, use your model, and bring new work into the next run.
 
-1. **Reads your history.** Every coding agent's logs on your machine (Claude Code, Codex, Cursor,
-   opencode, Gemini CLI, ...) and your repos' commits. It shows where your agents go wrong.
-2. **Builds tasks with a check.** Each task is decided by your repo's tests, or by a judge when a repo
-   has none.
-3. **Finds the data it is missing.** When your history is not enough, it searches Hugging Face, Kaggle
-   and GitHub for the best datasets and public agent runs, checks their license and quality, and
-   imports what fits.
-4. **Picks the cheapest recipe that could work.** It tries a better prompt first, then SFT,
-   distillation or RL, each with a price.
-5. **Proves it.** A version ships only when it beats your current agent on tasks it never trained
-   on, with nothing regressing.
-
-Anything that costs money or trains comes to you first as one step with a price.
-
-Coding is the main use case, but the same loop works for anything: bring your data, or name a use case
-and it finds the data for you.
+OpenTrain manages the process; your model runs on your compute accounts and the weights are yours.
+Bring your own data for other use cases, or ask the agent to help find it.
 
 ## More
 

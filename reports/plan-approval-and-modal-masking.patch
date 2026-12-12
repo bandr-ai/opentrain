@@ -1,0 +1,537 @@
+--- a/tests/test_plan.py
++++ b/tests/test_plan.py
+@@ -65,10 +65,68 @@
+     again = plan.require(p, "ses_a", "eval")  # run again after approval: allowed, and shown in the plan
+     added = next(s for s in plan.show(p, "ses_a")["steps"] if s["id"] == again)
+     assert added["added"] and added["note"] == "run again after approval" and again != step
+-    new = plan.require(p, "ses_a", "rewrite")  # a kind nobody planned: allowed after approval, and shown
+-    assert next(s for s in plan.show(p, "ses_a")["steps"] if s["id"] == new)["note"] == "added after approval"
++    with pytest.raises(plan.PlanError, match="has no rewrite step"):  # a kind nobody planned needs a new plan
++        plan.require(p, "ses_a", "rewrite")
+ 
+ 
++def _ran(p, sid, step, state, ended=100.0):
++    job = p.store.create("job", {"session_id": sid, "kind": "eval", "state": state, "time": {"ended": ended}})
++    plan.link(p, sid, step, job["id"])
++    return job
++
++
++def test_a_finished_plan_does_not_cover_what_the_person_asks_for_next(tmp_path):
++    p = _project(tmp_path)
++    plan.set_plan(p, "ses_a", "base-score", [STEPS[0]])
++    plan.approve(p, "ses_a")
++    _ran(p, "ses_a", plan.require(p, "ses_a", "eval"), "failed")
++    assert plan.require(p, "ses_a", "eval")  # a retry in the same turn, before the person writes: fine
++    _ran(p, "ses_a", plan.require(p, "ses_a", "eval"), "succeeded", ended=200.0)
++    p.store.create("message", {"session_id": "ses_a", "role": "synthetic", "time": {"created": 300.0}})
++    assert plan.require(p, "ses_a", "eval")  # a job notice is not the person asking for more
++    p2 = _project(tmp_path / "b")
++    plan.set_plan(p2, "ses_a", "base-score", [STEPS[0]])
++    plan.approve(p2, "ses_a")
++    _ran(p2, "ses_a", plan.require(p2, "ses_a", "eval"), "succeeded", ended=200.0)
++    p2.store.create("message", {"session_id": "ses_a", "role": "user", "time": {"created": 300.0}})
++    with pytest.raises(plan.PlanError, match="plan is finished"):
++        plan.require(p2, "ses_a", "eval")
++    fresh = plan.set_plan(p2, "ses_a", "sft", [STEPS[2], STEPS[0]])  # the new request's plan: nothing carried over
++    assert not fresh["approved"] and all(not s.get("job_id") for s in fresh["steps"])
++    assert len(fresh["approvals"]) == 1  # the first plan's approval stays in the history
++
++
++def test_a_cancelled_run_does_not_stay_on_its_step_when_the_plan_changes(tmp_path):
++    p = _project(tmp_path)
++    plan.set_plan(p, "ses_a", "base-score", [STEPS[0]])
++    plan.approve(p, "ses_a")
++    _ran(p, "ses_a", plan.require(p, "ses_a", "eval"), "cancelled")
++    shown = plan.set_plan(p, "ses_a", "base-score", [{**STEPS[0], "note": "on Modal"}])
++    assert shown["steps"][0].get("job_id") is None and shown["steps"][0]["state"] == "planned"
++
++
++def test_go_typed_in_the_chat_approves_a_waiting_plan_and_nothing_else_does(tmp_path):
++    p = _project(tmp_path)
++    assert not plan.approve_in_words(p, "ses_a", "go")  # no plan yet
++    plan.set_plan(p, "ses_a", "own-model", STEPS)
++    for text in ("go? what will it cost", "how long will it take", "no tinker", "go but use an H100"):
++        assert not plan.approve_in_words(p, "ses_a", text)
++    assert plan.approve_in_words(p, "ses_a", "Go ahead!")
++    assert plan.show(p, "ses_a")["approved_by"] == "person (in words)"
++
++
++def test_turning_autonomous_off_hands_unrun_steps_back(tmp_path):
++    p = _project(tmp_path)
++    plan.set_plan(p, "ses_a", "own-model", STEPS)
++    plan.approve(p, "ses_a", by="autonomous")
++    _ran(p, "ses_a", plan.require(p, "ses_a", "eval"), "running")
++    assert plan.reopen_if_autonomous(p, "ses_a")
++    shown = plan.show(p, "ses_a")
++    assert not shown["approved"] and shown["steps"][0]["state"] == "running"  # what runs keeps running
++    plan.approve(p, "ses_a")
++    assert not plan.reopen_if_autonomous(p, "ses_a")  # the person's own approval stays
++
++
+ def test_changing_the_plan_needs_a_new_approval(tmp_path):
+     p = _project(tmp_path)
+     plan.set_plan(p, "ses_a", "own-model", STEPS)
+--- a/tests/test_recipes_cpu.py
++++ b/tests/test_recipes_cpu.py
+@@ -73,6 +73,29 @@
+     assert summary["steps"] == 2 and (tmp_path / "adapter_config.json").exists()
+ 
+ 
++def test_a_masked_turn_is_read_not_learned_and_a_long_session_is_windowed_not_cut():
++    from transformers import AutoTokenizer
++
++    tok = AutoTokenizer.from_pretrained(TINY)
++    row = {"messages": [{"role": "user", "content": "what is CONTEXT-ONLY?"},
++                        {"role": "assistant", "content": "MASKED-ANSWER", "train": False},
++                        {"role": "user", "content": "now fix it"},
++                        {"role": "assistant", "content": "LEARNED-ANSWER"}]}
++    labelled = tok.decode([t for ex in gpu_train.trace_tokens(tok, row, 8192, []) for t in ex["labels"] if t != -100])
++    assert "LEARNED-ANSWER" in labelled and "MASKED-ANSWER" not in labelled
++
++    long = {"messages": [m for i in range(40) for m in (
++        {"role": "user", "content": f"step {i} " + "word " * 30},
++        {"role": "assistant", "content": f"ANSWER-{i}"})]}
++    full = len(tok(tok.apply_chat_template(long["messages"], tokenize=False), add_special_tokens=False)["input_ids"])
++    skipped: list = []
++    examples = gpu_train.trace_tokens(tok, long, full // 3, skipped)
++    assert len(examples) >= 3 and not skipped
++    assert all(len(ex["input_ids"]) <= full // 3 for ex in examples)
++    learned = tok.decode([t for ex in examples for t in ex["labels"] if t != -100])
++    assert all(f"ANSWER-{i}" in learned for i in range(40))  # every turn once, none cut off
++
++
+ def test_a_sampling_method_refuses_traces_before_loading_a_model(tmp_path):
+     with pytest.raises(ValueError, match="train with sft"):
+         gpu_train.run({**_spec("rl"), "base_model": "no/such-model"}, [sft_row(_trace("a"))], str(tmp_path),
+--- a/tests/test_autonomous.py
++++ b/tests/test_autonomous.py
+@@ -140,7 +140,7 @@
+     c, s = _session(live, "a8", [["Here is the plan; approve it to start."], ["Starting step 1."], ["x"]] * 3)
+     p, _ = _register(live, live.proj)
+     set_plan(p, s["id"], "sft", [STEP])
+-    _run(c, s["id"], "go")
++    _run(c, s["id"], "what happens next")
+     assert not c.get(f"/api/session/{s['id']}/plan")["approved"]
+     out = c.post(f"/api/session/{s['id']}/autonomous", {"on": True})
+     assert out["settled"]["plan"] == 1 and out.get("resumed")
+@@ -149,6 +149,8 @@
+     assert c.get(f"/api/session/{s['id']}")["metadata"]["autonomous"] is True
+     off = c.post(f"/api/session/{s['id']}/autonomous", {"on": False})
+     assert off["session"]["metadata"]["autonomous"] is False
++    # what autonomous mode approved and did not run goes back to the person
++    assert off["plan_reopened"] and not c.get(f"/api/session/{s['id']}/plan")["approved"]
+ 
+ 
+ def test_subagents_follow_their_parents_mode(live):
+--- a/tests/test_session_training.py
++++ b/tests/test_session_training.py
+@@ -198,11 +198,28 @@
+     data.write_text(json.dumps({'meta': {'kind': 'session'}, 'messages': [
+         {'role': 'user', 'content': 'hi'}, {'role': 'assistant', 'content': 'hello'}]}) + '\n')
+     spec = TrainSpec(base_model='Qwen/Qwen3-8B', data=data)
+-    for backend in ('local', 'modal', 'runpod'):
+-        with pytest.raises(ValueError, match='requires trainer tinker'):
+-            check(backend, spec)
++    with pytest.raises(ValueError, match='would learn every turn'):
++        check('local', spec)
+ 
+ 
++def test_modal_and_runpod_take_masked_sessions(tmp_path):
++    """OpenTrain's own GPU loop reads train: false and windows long sessions, so it is not sent to Tinker."""
++    from opentrain.kernel.plugs import TrainSpec
++    from opentrain.recipes.backends import check
++    from opentrain.recipes.backends.modal_backend import sft_row
++
++    row = {'meta': {'kind': 'session'}, 'messages': [
++        {'role': 'user', 'content': 'what is x?'}, {'role': 'assistant', 'content': 'a thing', 'train': False},
++        {'role': 'user', 'content': 'fix x'}, {'role': 'assistant', 'content': 'fixed'}]}
++    data = tmp_path / 'session.jsonl'
++    data.write_text(json.dumps(row) + '\n')
++    spec = TrainSpec(base_model='Qwen/Qwen3-8B', data=data)
++    for backend in ('modal', 'runpod'):
++        check(backend, spec)
++    sent = sft_row(row)
++    assert [m.get('train', True) for m in sent['messages'] if m['role'] == 'assistant'] == [False, True]
++
++
+ def test_an_mcp_call_is_cut_and_the_rest_of_the_request_trains(monkeypatch):
+     monkeypatch.setattr('opentrain.recipes.data.traces_sft.work_root', lambda _: '/repo')
+     trace = Trace('s', 'claude-code', '/log', '/repo', None, None, steps=[
+--- a/src/opentrain/kernel/plan.py
++++ b/src/opentrain/kernel/plan.py
+@@ -4,9 +4,11 @@
+ base, Claude solves training tasks, SFT, a keep-what-passes round, score again), each with its estimate.
+ The person sees it live beside the chat, drops any step they do not want and approves the rest once.
+ From then on each such job must match an approved step of its kind: a dropped step cannot run, and
+-nothing paid runs before the approval. After it, a job the plan did not foresee (a step run again, a step
+-the work turned out to need) runs and joins the plan, marked as added, so nothing is hidden; only a kind
+-of step the person dropped is refused. The checks are code, not prompts, and never ask anything.
++nothing paid runs before the approval. After it, a step run again (a retry after a fix, a smoke run first)
++runs and joins the plan, marked, so nothing is hidden. A kind of step the plan does not have, a kind the
++person dropped, and anything paid after the plan has finished and the person asked for more all need the
++plan set again, which needs approving again (at once in autonomous mode). Turning autonomous mode off
++hands the steps it approved but did not run back to the person. The checks are code, not prompts.
+ 
+ A step's state, cost and result are read from its job as it runs; nobody hand-updates them.
+ """
+@@ -33,6 +35,36 @@
+     pass
+ 
+ 
++ENDED_BADLY = ("failed", "cancelled")
++ENDED = ("succeeded", *ENDED_BADLY)
++GO = re.compile(r"^\s*(go|go ahead|yes|yep|yeah|ok|okay|approve[d]?|proceed|do it|start|run it|lgtm|sure)\b[\s.!]*$",
++                re.I)
++
++
++def _job(project: Any, step: dict[str, Any]) -> dict[str, Any]:
++    return (project.store.get("job", step["job_id"]) if step.get("job_id") else None) or {}
++
++
++def finished_at(project: Any, rec: dict[str, Any]) -> float | None:
++    """When the plan's last step ended, if every step it kept has run to an end; else None (work left)."""
++    ends = []
++    for s in rec.get("steps") or []:
++        if s.get("skipped"):
++            continue
++        job = _job(project, s)
++        if job.get("state") not in ENDED:
++            return None
++        ends.append(float((job.get("time") or {}).get("ended") or job.get("updated") or 0))
++    return max(ends) if ends else None
++
++
++def _asked_since(project: Any, sid: str, t: float) -> bool:
++    """The person wrote in this chat after ``t`` (job notices and reminders do not count)."""
++    root = root_session(project, sid)
++    return any(m.get("role") == "user" and float((m.get("time") or {}).get("created") or 0) > t
++               for m in project.store.find("message", session_id=root))
++
++
+ def root_session(project: Any, sid: str) -> str:
+     s = project.session(sid) or {}
+     parent = s.get("parent_id")
+@@ -75,7 +107,12 @@
+     to, so the decision after it is the one agreed in advance."""
+     root = root_session(project, sid)
+     old = _record(project, sid)
+-    done = {s["id"]: s for s in (old or {}).get("steps", []) if s.get("job_id")}
++    # a step keeps its job only when that job is running or succeeded: a cancelled or failed run is history,
++    # and the step it belonged to is still to do (never shown as "up next" pointing at a dead job)
++    # A finished plan's successor is a new plan: none of the old jobs carry over.
++    fresh = old is not None and finished_at(project, old) is not None
++    done = {} if fresh else {s["id"]: s for s in old.get("steps", []) if s.get("job_id")
++                             and _job(project, s).get("state") not in ENDED_BADLY} if old else {}
+     clean = []
+     for i, s in enumerate(steps or []):
+         kind = str(s.get("kind") or "")
+@@ -87,7 +124,7 @@
+                       "estimate_usd": round(float(s.get("estimate_usd") or 0.0), 2),
+                       "minutes": s.get("minutes"), "skipped": False, "then": _rules(i, s.get("then")),
+                       "needs": _needs(i, s.get("needs")),
+-                      **({"job_id": done[sid_]["job_id"]} if sid_ in done else {})})
++                      **({"job_id": done[sid_]["job_id"]} if sid_ in done and done[sid_]["kind"] == kind else {})})
+     if not clean:
+         raise PlanError("a plan needs at least one step")
+     from opentrain.kernel.readiness import assess
+@@ -158,6 +195,29 @@
+     return show(project, sid)
+ 
+ 
++def approve_in_words(project: Any, sid: str, text: str) -> bool:
++    """A "go" typed in the chat while the plan waits is the person's approval of the whole plan, recorded as
++    given in words. Anything longer or a question approves nothing: the agent reads it as usual."""
++    rec = _record(project, sid)
++    if rec is None or rec.get("approved") or not GO.match(text or ""):
++        return False
++    approve(project, sid, by="person (in words)")
++    return True
++
++
++def reopen_if_autonomous(project: Any, sid: str) -> bool:
++    """Autonomous mode was turned off: a plan it approved with steps not yet run waits for the person again.
++    What already ran stays as it is; nothing running is stopped."""
++    rec = _record(project, sid)
++    if rec is None or not rec.get("approved") or rec.get("approved_by") != "autonomous":
++        return False
++    if not any(not s.get("skipped") and not s.get("job_id") for s in rec["steps"]):
++        return False
++    project.store.update("plan", rec["id"], {"approved": False, "approved_by": None,
++                                            "change": "autonomous mode was turned off: waiting for your approval"})
++    return True
++
++
+ def require(project: Any, sid: str, kind: str, smoke: bool = False, about: str | None = None) -> str:
+     """The plan step this job is for. Before the person approves the plan nothing paid runs (PlanError,
+     shown to the agent). After it, the work may need more than was planned (a step run again after a
+@@ -174,7 +234,17 @@
+     if not rec.get("approved"):
+         raise PlanError("the plan is waiting for the person's approval on the Plan tab; nothing paid runs before "
+                         "it. Wait for it (end your turn): do not also `propose` the same step")
++    ended = finished_at(project, rec)
++    if ended is not None and _asked_since(project, sid, ended):
++        raise PlanError("this chat's plan is finished and the person has asked for more since: set a new plan "
++                        "for this request first (plan_set: every paid or long step, with its estimate, or "
++                        "'priced after <step>' where it is not known yet). The person approves it on the Plan "
++                        "tab, or it is approved at once in autonomous mode")
+     of_kind = [s for s in rec["steps"] if s["kind"] == kind]
++    if not of_kind and not smoke:
++        raise PlanError(f"the approved plan has no {kind} step ({KINDS[kind]}), so it does not cover this: set the "
++                        "plan again with that step added (plan_set). The person approves the change on the Plan "
++                        "tab, or it is approved at once in autonomous mode")
+     keep = [s for s in of_kind if not s.get("skipped") and not s.get("job_id")]
+     # a smoke run takes a step planned as one ("Smoke run: ..."), never the real run's step, and the other way round
+     keep = [s for s in keep if _is_smoke(s) == smoke]
+@@ -201,9 +271,8 @@
+         return step["id"]
+     if of_kind and all(s.get("skipped") for s in of_kind):
+         raise PlanError(f"the person removed this step ({of_kind[0]['label']}) from the plan; do not run it")
+-    again = any(not s.get("skipped") for s in of_kind)
+     step = {"id": f"a{len(rec['steps']) + 1}", "kind": kind, "label": KINDS[kind].capitalize()[:120],
+-            "note": "run again after approval" if again else "added after approval", "estimate_usd": 0.0,
++            "note": "run again after approval", "estimate_usd": 0.0,
+             "minutes": None, "skipped": False, "added": True}
+     project.store.update("plan", rec["id"], {"steps": [*rec["steps"], step]})
+     return step["id"]
+--- a/src/opentrain/kernel/autonomy.py
++++ b/src/opentrain/kernel/autonomy.py
+@@ -51,10 +51,13 @@
+     """Turn the mode on or off for a chat; turning it on settles everything already waiting on the person."""
+     from opentrain.kernel.plan import root_session
+ 
++    from opentrain.kernel.plan import reopen_if_autonomous
++
+     root = root_session(project, sid)
+     session = project.store.update("session", root, {"metadata": {"autonomous": bool(on)}})
+     settled = settle_waiting(project, sid) if on else {}
+-    return {"session": session, "settled": settled}
++    reopened = False if on else reopen_if_autonomous(project, root)
++    return {"session": session, "settled": settled, "plan_reopened": reopened}
+ 
+ 
+ def settle_waiting(project: Any, sid: str) -> dict[str, int]:
+--- a/src/opentrain/kernel/prompt.py
++++ b/src/opentrain/kernel/prompt.py
+@@ -275,12 +275,16 @@
+ - after importing data: `data card`;
+ - before any paid run: `plan set` with the recipe's steps (one per paid or long job, each with its estimate). \
+ Each step's `note` is its pre-flight: model, data and split, input length, metric, where it runs, minutes with \
+-the cold start, cost; a line that is a guess is settled first. Each step's `then` is its decision rule, written \
+-now: what each result you could see leads to. The person drops what they do not want and approves the rest \
+-once; you then run every approved step without asking again. Until they approve, spend nothing. After that, \
+-follow the work: run a step again after a fix, or add a step the work needs (it joins the plan, marked as \
+-added, with its cost); the budget is the limit. Never run a kind of step they dropped. `plan set` again only \
+-when the plan changes shape (a different recipe, a much bigger spend): that needs a new approval;
++the cold start, cost; a line that is a guess is settled first. A cost you can only know after an earlier \
++step (training priced after the build) is written as such in the note, not left out of the plan. Each step's \
++`then` is its decision rule, written now: what each result you could see leads to. The person drops what they \
++do not want and approves the rest once; you then run every approved step without asking again. Until they \
++approve, spend nothing. After that, follow the work: run a step again after a fix (it joins the plan, marked); \
++the budget is the limit. `plan set` again, which needs a new approval (given at once in autonomous mode), when \
++the person asks for something new once the plan's steps have run, when the work needs a kind of step the plan \
++does not have, or when it changes shape (a different recipe, a much bigger spend). Asked for "the plan", set it \
++with `plan set` so it shows on the Plan tab with its approve button; never write a plan only as chat text. \
++A trainer or setting the person ruled out stays ruled out: do not switch to it, even briefly to get a price;
+ - while it runs: nothing to write; the plan fills in each step's state, cost and result by itself (`plan show`);
+ - after scoring: `eval compare` (asks "Ship it?"; Ship it approves promoting that version);
+ - on a promoted version: a `release`.
+--- a/src/opentrain/server/routes.py
++++ b/src/opentrain/server/routes.py
+@@ -24,7 +24,11 @@
+     sid = request.match_info["sid"]
+     if not b.get("decided"):  # typed in the chat: it answers any decision this chat's pages are waiting on
+         from opentrain.app import artifacts
++
++        from opentrain.kernel.plan import approve_in_words
+ 
++        if approve_in_words(project_of(request), sid, text):
++            text += "\n\n(The person approved the plan by typing this: run its steps now.)"
+         closed = artifacts.answer_in_words(project_of(request).state, sid, text)
+         if closed:
+             text += f"\n\n(This answers the open decision on {', '.join(closed)}: they wrote it instead of picking an option.)"
+--- a/src/opentrain/recipes/backends/opentrain_modal.py
++++ b/src/opentrain/recipes/backends/opentrain_modal.py
+@@ -139,6 +139,8 @@
+                         "/root/algorithm.py")
+         .add_local_file(os.path.join(os.path.dirname(os.path.abspath(__file__)), "checkpoints.py"),
+                         "/root/checkpoints.py")
++        .add_local_file(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "data",
++                                     "windows.py"), "/root/windows.py")
+     )
+ 
+     @app.function(image=train_image, gpu=gpus("OT_TRAIN_GPU", "L40S"), timeout=TRAIN_TIMEOUT_S,
+@@ -222,10 +224,14 @@
+                     from transformers import AutoTokenizer
+ 
+                     sys.path.insert(0, "/root")
+-                    from gpu_train import trace_tokens
++                    from gpu_train import too_long_note, trace_tokens
+ 
+                     tok = AutoTokenizer.from_pretrained(spec["base_model"])
+-                    data = Dataset.from_list([ex for r in rows for ex in trace_tokens(tok, r, spec["max_tokens"])])
++                    too_long: list = []
++                    data = Dataset.from_list([ex for r in rows for ex in trace_tokens(tok, r, spec["max_tokens"],
++                                                                                        too_long)])
++                    if too_long:
++                        events.put({"event": "log", "note": too_long_note(too_long, spec["max_tokens"])})
+                 trainer = SFTTrainer(model=spec["base_model"], args=config, train_dataset=data, peft_config=lora,
+                                      callbacks=[Report(), saves])
+                 resume = checkpoints.latest(_saves_of(extra["resume_from"])) if extra.get("resume_from") else None
+@@ -262,6 +268,7 @@
+         .add_local_file(os.path.join(HERE, "gpu_train.py"), "/root/gpu_train.py")
+         .add_local_file(os.path.join(HERE, "algorithm.py"), "/root/algorithm.py")
+         .add_local_file(os.path.join(HERE, "checkpoints.py"), "/root/checkpoints.py")
++        .add_local_file(os.path.join(os.path.dirname(HERE), "data", "windows.py"), "/root/windows.py")
+         .add_local_file(os.path.join(os.path.dirname(os.path.dirname(HERE)), "evals", "graders.py"), "/root/graders.py")
+     )
+ 
+--- a/src/opentrain/recipes/backends/gpu_train.py
++++ b/src/opentrain/recipes/backends/gpu_train.py
+@@ -42,9 +42,11 @@
+ 
+ try:  # the package (opentrain.recipes.backends), or loose files next to each other on a GPU
+     from opentrain.recipes.backends import algorithm, checkpoints
++    from opentrain.recipes.data.windows import split_windows
+ except ImportError:
+     import algorithm
+     import checkpoints
++    from windows import split_windows
+ 
+ # The method constants and the sampling recipes live in ``algorithm``; these names stay importable here.
+ METHODS, DEFAULTS, settings = algorithm.METHODS, algorithm.DEFAULTS, algorithm.settings
+@@ -81,7 +83,8 @@
+     return p, a
+ 
+ 
+-def trace_tokens(tok, row: dict[str, Any], max_tokens: int) -> list[dict[str, list[int]]]:
++def trace_tokens(tok, row: dict[str, Any], max_tokens: int,
++                 skipped: list[dict[str, Any]] | None = None) -> list[dict[str, list[int]]]:
+     """Training examples (``input_ids``, ``labels`` = -100 except on assistant tokens) for one agent
+     trace, or for a prompt-completion pair whose answer calls tools.
+ 
+@@ -89,7 +92,22 @@
+     earlier turns the same way once later ones are added (Qwen3.5, Qwen3.8). Templates that rewrite
+     history (Qwen3 drops old reasoning) get one example per assistant turn instead: the conversation
+     up to it, rendered as the model will see it, then that turn.
++
++    An assistant turn marked ``train: false`` (a request the data recipe kept only as context) is read,
++    never learned. A whole session longer than ``max_tokens`` is split at message boundaries into
++    windows, as Tinker does (``split_windows``), instead of being cut off; with ``skipped`` given, a
++    single turn too long for any window is left out and recorded there rather than failing the run.
+     """
++    if row.get("messages") and skipped is not None:
++        kw = {"tools": row["tools"]} if row.get("tools") else {}
++
++        def count(r: dict[str, Any]) -> int:
++            text = tok.apply_chat_template(r["messages"], tokenize=False, **kw)
++            return len(tok(text, add_special_tokens=False)["input_ids"])  # as ``encode`` below counts
++
++        if count(row) > max_tokens:
++            return [ex for w in split_windows(row, max_tokens, count, skipped)
++                    for ex in trace_tokens(tok, w, max_tokens)]
+     msgs = row.get("messages") or [*row["prompt"], *row["completion"]]
+     kw = {"tools": row["tools"]} if row.get("tools") else {}
+ 
+@@ -108,10 +126,13 @@
+         through = tok.apply_chat_template(msgs[: i + 1], tokenize=False, **kw)
+         if not through.startswith(before) or len(through) <= len(before):
+             raise ValueError(f"cannot find assistant turn {i} in the rendered conversation")
+-        turns.append((before, through))
+         stable = stable and full.startswith(through)
+-    if not turns:
++        if m.get("train", True) is not False:
++            turns.append((before, through))
++    if not any(m.get("role") == "assistant" for m in msgs):
+         raise ValueError("a training example must have an assistant turn")
++    if not turns:
++        return []  # every assistant turn here is context only
+     out = [encode(full, [(len(b), len(t)) for b, t in turns])] if stable else \
+         [encode(t, [(len(b), len(t))]) for b, t in turns]
+     out = [ex for ex in out if any(x != -100 for x in ex["labels"][1:])]  # truncation can cut every answer
+@@ -119,6 +140,14 @@
+         raise ValueError(f"every assistant turn of this example starts after max_tokens ({max_tokens}); "
+                          "raise max_tokens or shorten the conversation")
+     return out
++
++
++def too_long_note(skipped: list[dict[str, Any]], max_tokens: int) -> str:
++    """What was left out because a single turn did not fit any window: said out loud, never truncated."""
++    biggest = max(t["tokens"] for t in skipped)
++    return (f"left out {len(skipped)} turn(s) too long for any {max_tokens}-token window, each with its results "
++            f"(largest {biggest} tokens, in {len({t['trace'] for t in skipped})} session(s)); nothing was truncated. "
++            "Raise max_tokens to train them.")
+ 
+ 
+ def multi_turn(row: dict[str, Any]) -> bool:
+@@ -482,13 +511,16 @@
+         pol.saves["cadence"].mark(start)
+         log(f"resumed from the save at step {start}")
+     items = []
++    too_long: list[dict[str, Any]] = []
+     for r in rows:
+         if multi_turn(r):
+-            items += [{"trace": ex} for ex in trace_tokens(pol.tok, r, int(spec.get("max_tokens") or 8192))]
++            items += [{"trace": ex} for ex in trace_tokens(pol.tok, r, int(spec.get("max_tokens") or 8192), too_long)]
+             continue
+         ref = (r["completion"][-1].get("content") or "") if r.get("completion") else ""
+         p, a = completion_ids(pol.tok, r["prompt"], ref, thinking=bool(pol.s.get("thinking")))
+         items.append({"prompt": r["prompt"], "text": text_of(r["prompt"]), "reference": ref, "p": p, "a": a})
++    if too_long:
++        log(too_long_note(too_long, int(spec.get("max_tokens") or 8192)))
+     s = pol.s
+     if start and method in ("rl", "opd"):  # the steps already taken are not taken again
+         s["steps"] = max(0, int(s["steps"]) - start)
+--- a/src/opentrain/recipes/backends/runpod_backend.py
++++ b/src/opentrain/recipes/backends/runpod_backend.py
+@@ -355,6 +355,7 @@
+         files = {"gpu_train.py": (HERE / "gpu_train.py").read_text(),
+                  "algorithm.py": (HERE / "algorithm.py").read_text(),
+                  "checkpoints.py": (HERE / "checkpoints.py").read_text(),
++                 "windows.py": (HERE.parent / "data" / "windows.py").read_text(),
+                  "graders.py": (HERE.parents[1] / "evals" / "graders.py").read_text()}
+         _agent(pod["url"], "POST", "/train", {"spec": spec_to_dict(spec), "rows": rows, "files": files,
+                                               "job_id": jid}, timeout=95)
+--- a/src/opentrain/recipes/backends/modal_backend.py
++++ b/src/opentrain/recipes/backends/modal_backend.py
+@@ -282,10 +282,10 @@
+ 
+ def sft_row(row: dict[str, Any]) -> dict[str, Any]:
+     """What the Modal trainer gets for one example: a prompt-completion pair (loss on the answer),
+-    or, for an agent trace, the whole conversation (loss on every assistant turn)."""
+-    if any(not m.get("train", True) for m in row.get("messages", [])):
+-        raise ValueError("masked session training requires trainer tinker; Modal does not support per-message masks")
+-    if is_trace(row):
++    or, for an agent trace or a whole session, the whole conversation (loss on every assistant turn not
++    marked ``train: false``; ``gpu_train.trace_tokens`` reads the mark and windows long sessions)."""
++    if is_trace(row) or (row.get("meta") or {}).get("kind") == "session" or any(
++            not m.get("train", True) for m in row.get("messages", [])):
+         from opentrain.recipes.backends.tinker import hf_messages
+ 
+         out: dict[str, Any] = {"messages": hf_messages(row["messages"])}
+--- a/src/opentrain/recipes/backends/__init__.py
++++ b/src/opentrain/recipes/backends/__init__.py
+@@ -74,16 +74,20 @@
+     asked: a method it does not have, or a recipe option it would not apply (``opentrain.recipes.frameworks``)."""
+     from opentrain.recipes.frameworks import check as framework_check
+ 
+-    framework_check(spec, trainer)
+-    if trainer not in ("tinker", "fake") and spec.method == "sft" and Path(spec.data).is_file():
++    cap = framework_check(spec, trainer)
++    # OpenTrain's own loop on a GPU (modal, runpod: gpu_train.trace_tokens) honors train: false and windows
++    # long sessions; local TRL does not yet
++    own_gpu = trainer in ("modal", "runpod") and cap.framework == "own"
++    if trainer not in ("tinker", "fake") and not own_gpu and spec.method == "sft" and Path(spec.data).is_file():
+         for line in Path(spec.data).read_text().splitlines():
+             if not line.strip():
+                 continue
+             row = json.loads(line)
+             if (row.get("meta") or {}).get("kind") == "session" or any(
+                     not m.get("train", True) for m in row.get("messages", [])):
+-                raise ValueError("whole-session SFT with masking and lossless windows currently requires trainer tinker; "
+-                                 f"{trainer} cannot honor those semantics")
++                raise ValueError(f"framework {cap.framework} on {trainer} would learn every turn of a whole session "
++                                 "and cut long ones off; train on modal, runpod or tinker, which train only the marked "
++                                 "turns, in windows")
+ 
+ 
+ def spec_to_dict(spec: TrainSpec) -> dict[str, Any]:

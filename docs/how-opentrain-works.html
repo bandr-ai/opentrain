@@ -1,0 +1,524 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>How OpenTrain ships a model</title>
+<meta name="claude:viewport-fit-sides" content="cover">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Kalam:wght@400;700&family=Inter:wght@400;500;600;700&display=swap">
+<script src="https://cdn.jsdelivr.net/npm/roughjs@4.6.6/bundled/rough.js"></script>
+<style>
+:root{
+  --bg:#f5f6f8; --canvas:#ffffff; --ink:#1e1e1e; --muted:#5b626a; --line:#dadee3; --dot:#e1e5ea;
+  --stroke:#1e1e1e; --accent:#6741d9; --danger:#e03131; --pr:#ffe066; --pr-ink:#1e1e1e;
+  --k-human:#fcc2d7; --k-client:#a5d8ff; --k-server:#d0bfff; --k-agent:#ffec99; --k-data:#b2f2bb;
+  --k-compute:#ffd8a8; --k-trust:#ffc9c9; --k-ship:#96f2d7; --k-external:#e9ecef;
+  --f-hand:"Kalam","Comic Sans MS","Segoe Print",cursive;
+  --f-body:"Inter",system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;
+  --f-mono:ui-monospace,"SF Mono",Menlo,Consolas,monospace;
+}
+@media (prefers-color-scheme: dark){:root:not([data-theme="light"]){
+  --bg:#0f1114; --canvas:#15181c; --ink:#e9ecef; --muted:#a2a9b1; --line:#2a2f35; --dot:#23282e;
+  --stroke:#cfd4da; --accent:#b197fc; --danger:#ff8787; --pr:#5f4b00; --pr-ink:#ffe8a3;
+  --k-human:#4f1d35; --k-client:#18344b; --k-server:#2f2552; --k-agent:#433911; --k-data:#1b3f22;
+  --k-compute:#4a2e12; --k-trust:#4d1c1f; --k-ship:#0f4237; --k-external:#2a2d32;
+  color-scheme:dark;
+}}
+:root[data-theme="dark"]{
+  --bg:#0f1114; --canvas:#15181c; --ink:#e9ecef; --muted:#a2a9b1; --line:#2a2f35; --dot:#23282e;
+  --stroke:#cfd4da; --accent:#b197fc; --danger:#ff8787; --pr:#5f4b00; --pr-ink:#ffe8a3;
+  --k-human:#4f1d35; --k-client:#18344b; --k-server:#2f2552; --k-agent:#433911; --k-data:#1b3f22;
+  --k-compute:#4a2e12; --k-trust:#4d1c1f; --k-ship:#0f4237; --k-external:#2a2d32;
+  color-scheme:dark;
+}
+*{box-sizing:border-box}
+body{background:var(--bg);color:var(--ink);font-family:var(--f-body);font-size:15px;line-height:1.55;
+  padding-left:max(16px,env(safe-area-inset-left,0px));padding-right:max(16px,env(safe-area-inset-right,0px));padding-block:0 64px}
+body::before{content:"";position:fixed;inset:0 0 auto;height:env(safe-area-inset-top,0px);z-index:10;background:var(--bg)}
+.wrap{max-width:1240px;margin:0 auto}
+h1,h2,h3{font-family:var(--f-hand);font-weight:700;text-wrap:balance;margin:0;line-height:1.15}
+code{font-family:var(--f-mono);font-size:.86em;background:var(--canvas);border:1px solid var(--line);border-radius:5px;padding:1px 5px}
+.hero{padding-block:44px 18px;display:grid;gap:14px}
+.eyebrow{font-size:12px;letter-spacing:.08em;text-transform:uppercase;color:var(--muted);font-weight:600}
+.hero h1{font-size:clamp(38px,6vw,64px)}
+.hero h1 .scribble{position:relative;white-space:nowrap}
+.hero h1 .scribble svg{position:absolute;left:-4px;right:-4px;bottom:-6px;width:calc(100% + 8px);height:18px;overflow:visible}
+.lede{max-width:68ch;color:var(--muted);font-size:17px;margin:0}
+.meta{display:flex;flex-wrap:wrap;gap:8px;align-items:center;font-size:12.5px;color:var(--muted)}
+.meta span{border:1px dashed var(--line);border-radius:999px;padding:3px 10px;background:var(--canvas)}
+.themebtn{font:600 12.5px var(--f-body);color:var(--ink);background:var(--canvas);border:1.5px solid var(--stroke);
+  border-radius:999px;padding:4px 12px;cursor:pointer}
+.themebtn:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+.notes{display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:18px;margin:18px 0 8px}
+.note{padding:16px 18px 18px;border-radius:3px 3px 14px 3px;box-shadow:0 1px 0 rgba(0,0,0,.06),0 8px 18px -12px rgba(0,0,0,.35);min-width:0}
+.note:nth-child(1){background:var(--k-agent);transform:rotate(-.7deg)}
+.note:nth-child(2){background:var(--k-ship);transform:rotate(.5deg)}
+.note:nth-child(3){background:var(--k-trust);transform:rotate(-.3deg)}
+.note h3{font-size:22px;margin-bottom:4px}
+.note p{margin:0;font-size:14px}
+.legend{display:flex;flex-wrap:wrap;gap:8px 10px;margin:22px 0 6px;align-items:center}
+.legend b{font-family:var(--f-hand);font-size:18px;margin-right:4px}
+.chip{display:inline-flex;align-items:center;gap:7px;font-size:13px;padding:4px 11px 4px 8px;border:1.5px solid var(--stroke);
+  border-radius:255px 15px 225px 15px/15px 225px 15px 255px;background:var(--canvas)}
+.chip i{width:14px;height:14px;border-radius:4px;border:1.5px solid var(--stroke);display:inline-block}
+.chip i.num{width:16px;height:16px;border-radius:50%;background:#e03131;border-color:#e03131;color:#fff;
+  font:700 10px/16px var(--f-body);text-align:center}
+.chip i.dash{width:22px;height:0;border:none;border-top:2px dashed var(--stroke);border-radius:0;background:transparent}
+.chip i.block{width:14px;height:14px;border-radius:0;background:
+  linear-gradient(to top right,transparent 42%,var(--danger) 44%,var(--danger) 56%,transparent 58%),
+  linear-gradient(to top left,transparent 42%,var(--danger) 44%,var(--danger) 56%,transparent 58%)}
+nav.toc{position:sticky;top:env(safe-area-inset-top,0px);z-index:5;background:var(--bg);padding-block:10px;margin-top:18px;
+  border-bottom:1.5px dashed var(--line);display:flex;gap:6px;overflow-x:auto;scrollbar-width:none}
+nav.toc a{flex:none;font-size:13.5px;font-weight:500;color:var(--ink);text-decoration:none;padding:5px 12px;border-radius:999px;border:1px solid transparent}
+nav.toc a:hover,nav.toc a:focus-visible{border-color:var(--stroke);outline:none}
+nav.toc a.on{background:var(--ink);color:var(--bg)}
+section{padding-top:48px;scroll-margin-top:56px}
+.sec-head{display:grid;gap:6px;margin-bottom:14px;max-width:78ch}
+.sec-head h2{font-size:clamp(28px,4vw,38px)}
+.sec-head p{margin:0;color:var(--muted)}
+.probs{list-style:none;margin:0 0 12px;padding:0;display:grid;gap:8px}
+.probs li{display:flex;gap:10px;align-items:flex-start;font-size:14px;max-width:78ch}
+.probs b{flex:none;width:22px;height:22px;border-radius:50%;background:#e03131;color:#fff;
+  font:700 12px/22px var(--f-body);text-align:center}
+.hint{font-size:12.5px;color:var(--muted);display:flex;align-items:center;gap:6px;margin:0 0 8px}
+.hint::before{content:"";width:8px;height:8px;border-radius:50%;background:var(--accent)}
+.board{background-color:var(--canvas);background-image:radial-gradient(var(--dot) 1.2px,transparent 1.3px);background-size:22px 22px;
+  border:1.5px solid var(--line);border-radius:14px;overflow-x:auto;padding:10px}
+.board svg{display:block;width:100%;height:auto;margin:0 auto}
+.node{cursor:pointer;outline:none}
+.node .hit{fill:transparent;stroke:transparent;stroke-width:2.5;stroke-dasharray:6 5}
+.node:hover .hit{stroke:var(--line)}
+.node:focus-visible .hit,.node.sel .hit{stroke:var(--accent)}
+.inspect{margin-top:12px;display:grid;grid-template-columns:minmax(0,1.5fr) minmax(0,1fr);gap:18px 28px;
+  background:var(--canvas);border:1.5px solid var(--stroke);border-radius:12px 18px 12px 16px;padding:18px 22px}
+.inspect .kind{font-size:11.5px;letter-spacing:.08em;text-transform:uppercase;font-weight:600;color:var(--muted);display:flex;gap:8px;align-items:center}
+.inspect .kind i{width:12px;height:12px;border-radius:3px;border:1.5px solid var(--stroke)}
+.inspect h3{font-size:28px;margin:4px 0 6px}
+.inspect p{margin:0;max-width:68ch}
+.inspect .side h4{margin:0 0 6px;font-size:12px;letter-spacing:.08em;text-transform:uppercase;color:var(--muted)}
+.inspect .files{display:flex;flex-direction:column;gap:5px;align-items:flex-start}
+.inspect .files code{word-break:break-all}
+.probnote{margin-top:12px;padding:10px 12px;border-radius:8px;background:var(--k-trust);color:var(--ink);font-size:13.5px;border:1.5px solid #e03131}
+.probnote b{font-family:var(--f-hand);font-size:16px;margin-right:4px}
+footer{margin-top:56px;color:var(--muted);font-size:13px;border-top:1.5px dashed var(--line);padding-top:14px;max-width:78ch}
+@media (max-width:720px){
+  .inspect{grid-template-columns:1fr;padding:16px}
+  .hero{padding-block:28px 10px}
+}
+@media (prefers-reduced-motion:reduce){html{scroll-behavior:auto}.note{transform:none}}
+html{scroll-behavior:smooth}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header class="hero">
+    <div class="eyebrow">OpenTrain · this checkout</div>
+    <h1>How a run <span class="scribble">ships<svg id="underline" viewBox="0 0 300 18" preserveAspectRatio="none" aria-hidden="true"></svg></span></h1>
+    <p class="lede">You say what a model should get better at. One agent gets the data, scores a baseline, trains, and puts a version live only when it wins on rows it has never seen.</p>
+    <div class="meta">
+      <span>Web, run, and MCP share one server</span>
+      <span>Held-out rows stay sealed</span>
+      <span>Three holes in coding tasks</span>
+      <button type="button" class="themebtn" id="themeBtn">Theme: auto</button>
+    </div>
+  </header>
+
+  <div class="notes">
+    <article class="note"><h3>One go-ahead</h3><p>Money, uploads, and training wait on a single plan with a price. You approve it, change it, or skip it.</p></article>
+    <article class="note"><h3>Proof before live</h3><p>Part of every dataset is sealed. The training agent cannot read those rows. A separate process scores them.</p></article>
+    <article class="note"><h3>Three open holes</h3><p>Turning your own coding sessions into tasks still drops evidence. The red numbers are those holes.</p></article>
+  </div>
+
+  <div class="legend" aria-label="Legend">
+    <b>Legend</b>
+    <span class="chip"><i style="background:var(--k-human)"></i>you decide</span>
+    <span class="chip"><i style="background:var(--k-client)"></i>front ends</span>
+    <span class="chip"><i style="background:var(--k-server)"></i>server and state</span>
+    <span class="chip"><i style="background:var(--k-agent)"></i>agent and skills</span>
+    <span class="chip"><i style="background:var(--k-data)"></i>data and tasks</span>
+    <span class="chip"><i style="background:var(--k-compute)"></i>training</span>
+    <span class="chip"><i style="background:var(--k-trust)"></i>checks</span>
+    <span class="chip"><i style="background:var(--k-ship)"></i>live</span>
+    <span class="chip"><i style="background:var(--k-external)"></i>outside this repo</span>
+    <span class="chip"><i class="num">1</i>problem spot</span>
+    <span class="chip"><i class="dash"></i>a loop</span>
+    <span class="chip"><i class="block"></i>blocked on purpose</span>
+  </div>
+
+  <nav class="toc" aria-label="Sections">
+    <a href="#run">The run</a>
+    <a href="#mine">Coding tasks</a>
+    <a href="#sealed">What stays sealed</a>
+  </nav>
+
+  <section id="run">
+    <div class="sec-head">
+      <h2>The run</h2>
+      <p>What happens after you say what the model should get better at. A miss loops back, dashed, and only a win ships.</p>
+    </div>
+    <p class="hint">Click a box for the plain version and the files behind it.</p>
+    <div class="board"><svg id="d-run" role="img" aria-label="The training run, from a goal to a shipped model"></svg></div>
+    <div class="inspect" id="i-run" aria-live="polite"></div>
+  </section>
+
+  <section id="mine">
+    <div class="sec-head">
+      <h2>Coding tasks</h2>
+      <p>How a session on this machine becomes a sealed task. The red numbers are the holes still open in this checkout.</p>
+    </div>
+    <ol class="probs">
+      <li><b>1</b>Mining uses the shared readers. Cursor chat stores are mostly unreadable, Codex keeps only the branch, and a shell edit can arrive with no file path.</li>
+      <li><b>2</b>The reference commit is a time-and-path guess: the next touch of any edited file, within two days. The whole session becomes one task.</li>
+      <li><b>3</b>Eval attempts are kept out of your logs. One-shot traces are not, and a saved stream-json file is never read.</li>
+    </ol>
+    <p class="hint">Click a box. A dashed arrow is a loop. A red cross is a path that must not be taken.</p>
+    <div class="board"><svg id="d-mine" role="img" aria-label="How coding sessions become sealed tasks, with three problem spots"></svg></div>
+    <div class="inspect" id="i-mine" aria-live="polite"></div>
+  </section>
+
+  <section id="sealed">
+    <div class="sec-head">
+      <h2>What stays sealed</h2>
+      <p>Four front ends, one server. The agent can call tools. It cannot read the rows that decide whether a version ships.</p>
+    </div>
+    <p class="hint">The dashed arrow is the tool result coming back. The cross is the holdout, which the tools are refused.</p>
+    <div class="board"><svg id="d-sealed" role="img" aria-label="Front ends, the server, and the sealed holdout"></svg></div>
+    <div class="inspect" id="i-sealed" aria-live="polite"></div>
+  </section>
+
+  <footer>
+    Drawn from this checkout. <code>issues.md</code> still describes a Claude-only miner; <code>runners.py</code> now loads every agent through the shared readers. The three dots are what the code still does.
+  </footer>
+</div>
+
+<script>
+(function(){
+const NS="http://www.w3.org/2000/svg";
+const KIND_NAME={human:"you decide",client:"front end",server:"server and state",agent:"agent and skills",data:"data and tasks",compute:"training",trust:"checks",ship:"live",external:"outside this repo"};
+
+/* Columns are a fixed pitch so boxes share edges and arrows stay in the gaps.
+   run / sealed: x = 28 + i*298, box 228, gap 70, rows y = 48 and 278.
+   mine: x = 16 + i*252, box 196, gap 56, rows y = 56 and 276. */
+const D={};
+D.run={w:1180,h:660,def:"gate",
+frames:[{x:14,y:26,w:1152,h:424,label:"one run"}],
+nodes:[
+ {id:"ask",x:28,y:48,w:228,h:156,kind:"human",t:"You say the goal",
+  b:["Your words, or a starter","Coding, a file, or a skill","Trainfile holds the budget"],
+  files:["src/opentrain/agents/train.md","src/opentrain/trainfile.py","web/src/pages/LoopLive.tsx"],
+  d:"You talk to the train agent in the web app, with opentrain run, or from Claude Code. Three starts are built in: train on your coding sessions, hand over a file, or name a skill and let it search public data. The Trainfile in the repo is the policy the server enforces: budget, base model, trainer, holdout fraction, and the promote rule."},
+ {id:"skill",x:326,y:48,w:228,h:156,kind:"agent",t:"Load a skill",
+  b:["A playbook, then its tools","Coding, triage, or search","It decides the rest"],
+  files:["skills/goal-coding/SKILL.md","skills/data-tasks/SKILL.md","skills/data-find/SKILL.md","skills/post-train/SKILL.md"],
+  d:"The agent does not start with every tool. It loads the playbook that matches the ask, and that playbook brings the tools. goal/coding mines your sessions. data/tasks and data/triage handle a file you already have. data/find searches Hugging Face and Kaggle. train/post-train is the method for any training run."},
+ {id:"ok",x:624,y:48,w:228,h:156,kind:"human",t:"You approve",
+  b:["One plan, with a price","Money, uploads, training","Approve, change, or skip"],
+  files:["src/opentrain/core/proposals.py","src/opentrain/budget.py","src/opentrain/agents/train.md"],
+  d:"Spending money, sending data off the machine, and training wait on one plan, not a prompt per step. The plan carries a real price from the recipe. You approve it, change it, or skip it. What goes live is a second, later yes, on the scorecard."},
+ {id:"data",x:922,y:48,w:228,h:156,kind:"data",t:"Make the tasks",
+  b:["Each row has a check","Newest slice is sealed","Split comes from Trainfile"],
+  files:["src/opentrain/runners.py","src/opentrain/tasks.py","src/opentrain/dataset_recipes.py"],
+  d:"Tasks are built with a check that can score an answer: tests, an exact match, a judge, or your own reward function. split_store then seals the newest fraction. The training set is the rest. The agent never receives the sealed rows."},
+ {id:"base",x:922,y:278,w:228,h:156,kind:"trust",t:"Score the base",
+  b:["Same sealed rows","Pass rate, time, cost","The bar to beat"],
+  files:["src/opentrain/evaluator.py","src/opentrain/evals.py"],
+  d:"Before any training spend, the untrained student is scored on the sealed rows. Pass rate, time, and cost become the bar. Later versions are scored on those same rows, so a win is a comparison, not a new test."},
+ {id:"train",x:624,y:278,w:228,h:156,kind:"compute",t:"Train",
+  b:["SFT, rejection, OPD, RL","Modal, RunPod, Tinker","Fireworks or your GPU"],
+  files:["src/opentrain/backends/algorithm.py","src/opentrain/frameworks/__init__.py","skills/post-train/SKILL.md"],
+  d:"Four methods. SFT learns the reference answers. Rejection keeps the model answers that pass the grader. On-policy distillation uses a bigger teacher of the same family. RL is GRPO on the grader score. The math lives in one file; each trainer declares which settings it will actually apply. A setting it would ignore is refused before you pay."},
+ {id:"gate",x:326,y:278,w:228,h:156,kind:"trust",t:"The gate",
+  b:["Better than the base","No row gets worse","History stays intact"],
+  files:["src/opentrain/gate.py","src/opentrain/core/integrity.py"],
+  d:"The gate decides, not the agent. The candidate must beat the live version on the sealed rows, and a row that used to pass must not start failing. Provenance is checked from the checkpoint back: enough held-out tasks, records intact, the Trainfile base model, and no sealed text in the training data."},
+ {id:"ship",x:28,y:278,w:228,h:156,kind:"ship",t:"Ship the winner",
+  b:["Only the gate promotes","Serve it, or export","You confirm what is live"],
+  files:["src/opentrain/registry.py","src/opentrain/serving.py","src/opentrain/export.py"],
+  d:"A version goes live only after the gate says yes and you confirm it. Serving is an OpenAI-compatible endpoint on the trainer you used, or you export the tasks and the training set for another trainer. A miss never arrives here."},
+ {id:"miss",x:326,y:508,w:228,h:128,kind:"agent",t:"After a miss",
+  b:["At most three ideas","You pick one","Then train again"],
+  files:["skills/research-after-failure/SKILL.md"],
+  d:"If the trained version does not beat the base, research/after-failure looks for at most three ideas and stops. You pick one. The dashed arrows are that loop: back to training, not to shipping."}
+],
+edges:[
+ {f:"ask",fs:"r",t:"skill",ts:"l",label:"goal"},
+ {f:"skill",fs:"r",t:"ok",ts:"l",label:"plan"},
+ {f:"ok",fs:"r",t:"data",ts:"l",label:"yes"},
+ {f:"data",fs:"b",t:"base",ts:"t",label:"sealed",lo:[18,0]},
+ {f:"base",fs:"l",t:"train",ts:"r",label:"base"},
+ {f:"train",fs:"l",t:"gate",ts:"r",label:"weights"},
+ {f:"gate",fs:"l",t:"ship",ts:"r",label:"wins"},
+ {f:"gate",fs:"b",t:"miss",ts:"t",label:"miss",dash:1,lo:[16,0]},
+ {f:"miss",fs:"r",t:"train",ts:"b",label:"again",dash:1,c:[860,640],lo:[28,16]}
+]};
+
+D.mine={w:1280,h:470,def:"git",
+frames:[{x:242,y:32,w:1024,h:408,label:"session to sealed task"}],
+nodes:[
+ {id:"eval",x:16,y:56,w:196,h:148,kind:"trust",t:"Eval attempts",mark:3,
+  b:["Eval runs leave no log","One-shots still mined","Saved stream-json missed"],
+  files:["src/opentrain/runtime/headless.py","src/opentrain/core/tools/coding.py","src/opentrain/sessions/from_traces.py"],
+  prob:"Eval attempts pass --no-session-persistence so they never land in your Claude project logs, where the miner would turn them into training data. Two gaps remain. import_traces drops one-shot traces, but the miner load does not. A stream-json file saved on its own is not a source the readers look for.",
+  d:"Frontier attempts on a task run your own claude -p or codex exec. The cross on the arrow is the protection that works: those attempts must not become training rows. OpenTrain also filters its own judge and tool runs out of the mine."},
+ {id:"logs",x:268,y:56,w:196,h:148,kind:"external",t:"Logs on disk",
+  b:["Nine coding agents","Scrubbed, stay local","Own runs left out"],
+  files:["src/opentrain/traces/readers/__init__.py","src/opentrain/traces/scrub.py","src/opentrain/own_logs.py"],
+  d:"Claude Code, Codex, Cursor, opencode, Gemini CLI, Cline, Aider, pi, and Copilot leave logs on this machine. Readers scrub credentials. Nothing is uploaded. OpenTrain own runs are set aside so the harness does not train on itself."},
+ {id:"read",x:520,y:56,w:196,h:148,kind:"data",t:"Nine readers",mark:1,
+  b:["One shared trace shape","Cursor chats skip","Codex keeps branch"],
+  files:["src/opentrain/traces/readers/cursor.py","src/opentrain/traces/readers/codex.py","src/opentrain/sessions/from_traces.py"],
+  prob:"The old Claude-only mine path is gone: mine_step calls from_traces.load_all, which calls read_all. What is still thin: Cursor protobuf chat stores are mostly unreadable, Codex copies the git branch and drops the rest of the git metadata, and a shell or patch edit can count as work without a path the commit search can follow.",
+  d:"Each agent has a reader. They all emit one trace shape: prompts, tool calls, edits, folder, branch, and times. Mining consumes that shape. A log with no timestamp is reported unreadable, because the work cannot be placed in git history."},
+ {id:"sess",x:772,y:56,w:196,h:148,kind:"agent",t:"Build a session",
+  b:["Prompts, tools, edits","Tests and their folder","No time: unreadable"],
+  files:["src/opentrain/sessions/from_traces.py","src/opentrain/sessions/model.py"],
+  d:"from_trace turns a trace into the session the judge needs: prompts in order, files edited, test commands, and where the shell was. Shell edits that change files are flagged even when the tool is not Edit or Write. A persistent shell keeps its folder between commands, so a later test is scored in the right directory."},
+ {id:"yield",x:1024,y:56,w:196,h:148,kind:"trust",t:"Yield judge",
+  b:["Prompt and a real edit","Repo, tests, green run","A commit to grade on"],
+  files:["src/opentrain/bench/yield_.py","src/opentrain/runners.py"],
+  d:"Each session stops at the first check it fails: no prompt, no code change, no repo state, no tests, checks not green, or no committed reference. Sessions that clear every step are verified candidates. The two session-side misses, a red test run or no commit, are repairable and can still be built at a higher cost."},
+ {id:"git",x:1024,y:276,w:196,h:148,kind:"trust",t:"Git guess",mark:2,
+  b:["Base: commit before","Next touch of a file","Window: two days"],
+  files:["src/opentrain/bench/gitstate.py","docs/FINDINGS.md"],
+  prob:"repo_state takes the last commit before the session started as the base, and the first later commit that touches any edited file as the reference, up to two days after the session ended. That can be half the job, someone else change, or a dirty tree. One session becomes one task, so a long session is graded against a slice of its work.",
+  d:"The base and the reference are recovered from git, not from a commit id stored in the log. The search looks at the branch when it has one, otherwise every ref. Paths that never resolve produce no reference, and the session is skipped as never committed."},
+ {id:"words",x:772,y:276,w:196,h:148,kind:"agent",t:"The ask",
+  b:["Prompts before edits","Verbatim, in order","One task a session"],
+  files:["src/opentrain/mine.py"],
+  d:"The instruction is the prompts you typed before the first file change, verbatim and in order. Later prompts often contain the fix, so they stay out. The task is still one per session: every early prompt is tied to that single guessed reference commit."},
+ {id:"cert",x:520,y:276,w:196,h:148,kind:"trust",t:"Certify",
+  b:["Reference has to pass","Empty answer fails","Rechecked every eval"],
+  files:["src/opentrain/certify.py","src/opentrain/mine.py"],
+  d:"A task is kept only when its verifier is proven. The reference solution passes, doing nothing fails, and a known-wrong answer fails. Those controls are run again at every evaluation, so a verifier that goes soft is caught before a score counts."},
+ {id:"seal",x:268,y:276,w:196,h:148,kind:"ship",t:"Seal newest",
+  b:["Held out by fraction","Only evaluator reads","The rest can train"],
+  files:["src/opentrain/tasks.py","src/opentrain/runners.py"],
+  d:"After tasks are certified, split_store seals the newest fraction named in the Trainfile. HeldoutStore is the only copy the evaluator reads. The agent tools refuse a held-out id. The older tasks are the training set."}
+],
+edges:[
+ {f:"eval",fs:"r",t:"logs",ts:"l",blocked:1,label:"eval out",lo:[0,-16]},
+ {f:"logs",fs:"r",t:"read",ts:"l",label:"scan"},
+ {f:"read",fs:"r",t:"sess",ts:"l",label:"parse"},
+ {f:"sess",fs:"r",t:"yield",ts:"l",label:"judge"},
+ {f:"yield",fs:"b",t:"git",ts:"t",label:"files",lo:[18,0]},
+ {f:"git",fs:"l",t:"words",ts:"r",label:"slice"},
+ {f:"words",fs:"l",t:"cert",ts:"r",label:"task"},
+ {f:"cert",fs:"l",t:"seal",ts:"r",label:"hold"}
+]};
+
+D.sealed={w:1180,h:500,def:"held",
+frames:[{x:14,y:258,w:1152,h:196,label:"the agent cannot read these rows"}],
+nodes:[
+ {id:"front",x:28,y:48,w:228,h:156,kind:"client",t:"Four front ends",
+  b:["Web app on port 7477","run, MCP, and scripts","All talk to one server"],
+  files:["src/opentrain/cli.py","src/opentrain/server/app.py","web/src/pages/LoopLive.tsx"],
+  d:"opentrain web, opentrain run, opentrain mcp, and the SDK are clients. They speak HTTP and server-sent events to one server per user. On your own machine the web app needs no sign-in. Closing the terminal does not stop the server."},
+ {id:"srv",x:326,y:48,w:228,h:156,kind:"server",t:"The server",
+  b:["Sessions and jobs","Hash-chained event log","Budget reserved first"],
+  files:["src/opentrain/server/app.py","src/opentrain/core/store.py","src/opentrain/budget.py","src/opentrain/core/jobs.py"],
+  d:"The server owns projects, sessions, and the event log in .opentrain/opentrain.db. Every change is an event, hash-chained so a quiet edit to history is detectable. Mining, scoring, and training return at once; the budget is reserved before the spend and settled to the real cost after."},
+ {id:"eng",x:624,y:48,w:228,h:156,kind:"agent",t:"The engine",
+  b:["One agent loop","Steer, stop, compact","Subagents as children"],
+  files:["src/opentrain/core/agent.py","src/opentrain/core/runner.py"],
+  d:"The engine is its own loop: you can steer a turn while it runs, interrupt it, and it compacts near the context limit. Data, monitor, and other helpers run as child sessions. With Claude Code as the provider, claude -p gets no built-in tools and calls OpenTrain tools over MCP, so the server still checks every call."},
+ {id:"tools",x:922,y:48,w:228,h:156,kind:"agent",t:"Its tools",
+  b:["Data, grade, and train","Held-out reads denied","Shell is sandboxed"],
+  files:["src/opentrain/core/tools/train.py","src/opentrain/core/permission.py","src/opentrain/core/sandbox.py"],
+  d:"Tools are allowed by default. Three things stay closed with no prompt: the sealed tasks, the budget cap, and the plan as the only go-ahead for a paid run. Shells the harness starts run in a sandbox that cannot read the holdout, the event log, or stored keys."},
+ {id:"held",x:922,y:292,w:228,h:148,kind:"trust",t:"Held-out rows",
+  b:["Sealed from the agent","Absent from tool results","Text never comes back"],
+  files:["src/opentrain/tasks.py","src/opentrain/agents/train.md"],
+  d:"The newest slice of every dataset is sealed. The train agent permission file denies reads of .opentrain/heldout and the heldout.read tool. Asking for a held-out task id returns a refusal, not the instruction."},
+ {id:"ev",x:624,y:292,w:228,h:148,kind:"trust",t:"Evaluator",
+  b:["Its own process","Pass, fail, and time","A cap on how often"],
+  files:["src/opentrain/evaluator.py"],
+  d:"The evaluator is a separate process and the only reader of sealed tasks. It returns pass or fail and the time per task id, never the task text, and only up to the Trainfile cap for that run."},
+ {id:"gt",x:326,y:292,w:228,h:148,kind:"trust",t:"The gate",
+  b:["Beats the baseline","Nothing regresses","History stays intact"],
+  files:["src/opentrain/gate.py"],
+  d:"Scores come back as facts. The gate compares them to the live version on the same sealed ids. A promotion the gate rejects does not ship, including when Claude Code is the one calling the tools."},
+ {id:"live",x:28,y:292,w:228,h:148,kind:"ship",t:"What is live",
+  b:["Promoted version only","Serve or export it","You say ship"],
+  files:["src/opentrain/registry.py","src/opentrain/serving.py"],
+  d:"The registry records the version that was promoted. Serving and export read that record. The agent can prepare the candidate; it cannot mark it live on its own."}
+],
+edges:[
+ {f:"front",fs:"r",t:"srv",ts:"l",label:"events"},
+ {f:"srv",fs:"r",t:"eng",ts:"l",label:"turn"},
+ {f:"eng",fs:"r",t:"tools",ts:"l",label:"call"},
+ {f:"tools",fs:"t",t:"eng",ts:"t",dash:1,label:"result",c:[887,18],lo:[0,-6]},
+ {f:"tools",fs:"b",t:"held",ts:"t",blocked:1,label:"sealed",lo:[22,0]},
+ {f:"held",fs:"l",t:"ev",ts:"r",label:"score"},
+ {f:"ev",fs:"l",t:"gt",ts:"r",label:"facts"},
+ {f:"gt",fs:"l",t:"live",ts:"r",label:"promote"}
+]};
+
+let T={};
+const problems=[];
+function readTokens(){const cs=getComputedStyle(document.documentElement);const o={};
+  ["--ink","--muted","--canvas","--stroke","--accent","--danger","--pr","--pr-ink","--line"].forEach(k=>o[k]=cs.getPropertyValue(k).trim());
+  Object.keys(KIND_NAME).forEach(k=>{o["k"+k]=cs.getPropertyValue("--k-"+k).trim();});
+  return o;}
+function el(tag,attrs,parent){const e=document.createElementNS(NS,tag);for(const k in attrs)e.setAttribute(k,attrs[k]);if(parent)parent.appendChild(e);return e;}
+function seedOf(s){let h=7;for(const c of s)h=(h*31+c.charCodeAt(0))|0;return (Math.abs(h)%100000)+1;}
+const mctx=document.createElement("canvas").getContext("2d");
+function wrap(text,font,max){mctx.font=font;const out=[];let cur="";for(const w of String(text).split(" ")){const t=cur?cur+" "+w:w;if(mctx.measureText(t).width>max&&cur){out.push(cur);cur=w;}else cur=t;}if(cur)out.push(cur);return out;}
+function rr(x,y,w,h,r){return `M${x+r},${y} L${x+w-r},${y} Q${x+w},${y} ${x+w},${y+r} L${x+w},${y+h-r} Q${x+w},${y+h} ${x+w-r},${y+h} L${x+r},${y+h} Q${x},${y+h} ${x},${y+h-r} L${x},${y+r} Q${x},${y} ${x+r},${y} Z`;}
+function text(parent,x,y,str,o){const t=el("text",{x,y,"text-anchor":o.anchor||"middle","font-family":o.family,"font-size":o.size,"font-weight":o.weight||400,fill:o.fill},parent);t.textContent=str;return t;}
+const HAND="Kalam, 'Comic Sans MS', cursive", BODY="Inter, system-ui, sans-serif";
+function pt(n,side,f){f=(f==null)?.5:f;switch(side){case"t":return[n.x+n.w*f,n.y];case"b":return[n.x+n.w*f,n.y+n.h];case"l":return[n.x,n.y+n.h*f];default:return[n.x+n.w,n.y+n.h*f];}}
+function hits(n,x,y,m){m=m||0;return x>n.x+m&&x<n.x+n.w-m&&y>n.y+m&&y<n.y+n.h-m;}
+function qpoint(p1,c,p2,t){const u=1-t;return [u*u*p1[0]+2*u*t*c[0]+t*t*p2[0], u*u*p1[1]+2*u*t*c[1]+t*t*p2[1]];}
+
+function drawNode(svg,rc,n){
+  const g=el("g",{class:"node","data-id":n.id,tabindex:"0",role:"button","aria-label":n.t+(n.mark?" problem "+n.mark:"")},svg);
+  const fill=T["k"+n.kind],seed=seedOf(n.id),stroke=T["--stroke"];
+  const base={stroke,strokeWidth:1.6,roughness:1.15,bowing:1,seed};
+  const r=10;
+  el("path",{d:rr(n.x,n.y,n.w,n.h,r),fill},g);
+  g.appendChild(rc.path(rr(n.x,n.y,n.w,n.h,r),base));
+  const ts=n.ts||18, pad=16;
+  const tf=`700 ${ts}px Kalam`, sf=`500 12.5px Inter`;
+  const tl=wrap(n.t,tf,n.w-pad*2);
+  const body=n.b||(n.s?[n.s]:[]);
+  const sl=[];
+  body.forEach(line=>wrap(line,sf,n.w-pad*2).forEach(p=>sl.push(p)));
+  const lh=ts*1.18, slh=16, total=tl.length*lh+(sl.length?8+sl.length*slh:0);
+  let y=n.y+(n.h-total)/2+ts*0.82;
+  tl.forEach(l=>{text(g,n.x+n.w/2,y,l,{family:HAND,size:ts,weight:700,fill:T["--ink"]});y+=lh;});
+  y=n.y+(n.h-total)/2+tl.length*lh+8+12;
+  sl.forEach(l=>{text(g,n.x+n.w/2,y,l,{family:BODY,size:12.5,weight:500,fill:T["--ink"]});y+=slh;});
+  if(y>n.y+n.h-8)problems.push(n.id+" text overflows its box");
+  if(tl.length>2)problems.push(n.id+" title wraps to "+tl.length);
+  if(sl.length>4)problems.push(n.id+" body is "+sl.length+" lines");
+  if(n.mark){
+    const cx=n.x+n.w-2, cy=n.y-2, rad=13;
+    el("circle",{cx,cy,r:rad,fill:"#e03131"},g);
+    g.appendChild(rc.circle(cx,cy,rad*2,{stroke:"#9b1c1c",strokeWidth:1.4,roughness:1.05,seed:seed+11}));
+    text(g,cx,cy+4.5,String(n.mark),{family:BODY,size:13,weight:700,fill:"#ffffff"});
+  }
+  el("rect",{class:"hit",x:n.x-4,y:n.y-4,width:n.w+8,height:n.h+8,rx:12},g);
+  return g;
+}
+
+function drawFrame(svg,rc,f){
+  svg.appendChild(rc.rectangle(f.x,f.y,f.w,f.h,{stroke:T["--muted"],strokeWidth:1.2,roughness:1.3,strokeLineDash:[8,8],seed:seedOf(f.label)}));
+  const font="700 16px Kalam";mctx.font=font;const w=mctx.measureText(f.label).width;
+  el("rect",{x:f.x+14,y:f.y-11,width:w+16,height:20,fill:T["--canvas"]},svg);
+  text(svg,f.x+22,f.y+4,f.label,{family:HAND,size:16,weight:700,fill:T["--muted"],anchor:"start"});
+}
+
+function drawEdge(svg,rc,e,byId){
+  const a=byId[e.f],b=byId[e.t];
+  let p1=pt(a,e.fs,e.fo),p2=pt(b,e.ts,e.to!=null?e.to:e.fo2);
+  let c=e.c;
+  if(!c&&e.bend){const mx=(p1[0]+p2[0])/2,my=(p1[1]+p2[1])/2,dx=p2[0]-p1[0],dy=p2[1]-p1[1],L=Math.hypot(dx,dy)||1;c=[mx-dy/L*e.bend,my+dx/L*e.bend];}
+  const gap=6;
+  const sh=(p,q)=>{const dx=q[0]-p[0],dy=q[1]-p[1],L=Math.hypot(dx,dy)||1;return[p[0]+dx/L*gap,p[1]+dy/L*gap];};
+  p1=sh(p1,c||p2);p2=sh(p2,c||p1);
+  const stroke=e.blocked?T["--danger"]:T["--stroke"];
+  const opt={stroke,strokeWidth:1.6,roughness:1,bowing:1.1,seed:seedOf(e.f+">"+e.t)};
+  if(e.dash)opt.strokeLineDash=[7,6];
+  if(c)svg.appendChild(rc.path(`M${p1[0]},${p1[1]} Q${c[0]},${c[1]} ${p2[0]},${p2[1]}`,opt));
+  else svg.appendChild(rc.line(p1[0],p1[1],p2[0],p2[1],opt));
+  const from=c||p1, ang=Math.atan2(p2[1]-from[1],p2[0]-from[0]), L=12;
+  if(!e.blocked){
+    const h1=[p2[0]-L*Math.cos(ang-.45),p2[1]-L*Math.sin(ang-.45)],h2=[p2[0]-L*Math.cos(ang+.45),p2[1]-L*Math.sin(ang+.45)];
+    svg.appendChild(rc.linearPath([h1,p2,h2],{stroke,strokeWidth:1.6,roughness:.6,seed:opt.seed+1}));
+  }
+  const at=t=>c?qpoint(p1,c,p2,t):[p1[0]+(p2[0]-p1[0])*t,p1[1]+(p2[1]-p1[1])*t];
+  for(let t=0.12;t<=0.88;t+=0.04){
+    const p=at(t);
+    Object.values(byId).forEach(n=>{
+      if(n.id!==e.f&&n.id!==e.t&&hits(n,p[0],p[1],3))problems.push(e.f+">"+e.t+" crosses "+n.id);
+    });
+  }
+  const mid=at(0.5);
+  if(e.blocked){const s=8,m=at(0.55);
+    svg.appendChild(rc.line(m[0]-s,m[1]-s,m[0]+s,m[1]+s,{stroke:T["--danger"],strokeWidth:2.4,roughness:.7,seed:opt.seed+2}));
+    svg.appendChild(rc.line(m[0]-s,m[1]+s,m[0]+s,m[1]-s,{stroke:T["--danger"],strokeWidth:2.4,roughness:.7,seed:opt.seed+3}));}
+  if(e.label){
+    const lo=e.lo||[0,0],x=mid[0]+lo[0],y=mid[1]+lo[1];
+    const font="600 12px Inter";const lines=wrap(e.label,font,160);mctx.font=font;
+    const w=Math.max(...lines.map(l=>mctx.measureText(l).width));
+    const g=el("g",{},svg);
+    el("rect",{x:x-w/2-5,y:y-11,width:w+10,height:lines.length*15+4,rx:4,fill:T["--canvas"]},g);
+    lines.forEach((l,i)=>text(g,x,y+3+i*15,l,{family:BODY,size:12,weight:600,fill:e.blocked?T["--danger"]:T["--muted"]}));
+    const lx=x-w/2-5,ly=y-11,lw=w+10,lh=lines.length*15+4;
+    Object.values(byId).forEach(n=>{
+      const ox=Math.max(0,Math.max(n.x- (lx+lw), lx- (n.x+n.w)));
+      const oy=Math.max(0,Math.max(n.y-(ly+lh), ly-(n.y+n.h)));
+      if(ox===0&&oy===0)problems.push("label "+e.label+" overlaps "+n.id);
+    });
+  }
+}
+
+const state={};
+function render(key){
+  const cfg=D[key],svg=document.getElementById("d-"+key);
+  while(svg.firstChild)svg.removeChild(svg.firstChild);
+  svg.setAttribute("viewBox",`0 0 ${cfg.w} ${cfg.h}`);
+  svg.style.maxWidth=cfg.w+"px";
+  const rc=rough.svg(svg),byId={};
+  cfg.nodes.forEach(n=>{byId[n.id]=n;});
+  for(let i=0;i<cfg.nodes.length;i++)for(let j=i+1;j<cfg.nodes.length;j++){
+    const a=cfg.nodes[i],b=cfg.nodes[j];
+    if(a.x<b.x+b.w&&a.x+a.w>b.x&&a.y<b.y+b.h&&a.y+a.h>b.y)problems.push(a.id+" overlaps "+b.id);
+    if(a.mark){const cx=a.x+a.w-2,cy=a.y-2;if(Math.hypot(Math.max(b.x-cx,0,cx-(b.x+b.w)),Math.max(b.y-cy,0,cy-(b.y+b.h)))<16)problems.push("dot "+a.mark+" hits "+b.id);}
+    if(b.mark){const cx=b.x+b.w-2,cy=b.y-2;if(Math.hypot(Math.max(a.x-cx,0,cx-(a.x+a.w)),Math.max(a.y-cy,0,cy-(a.y+a.h)))<16)problems.push("dot "+b.mark+" hits "+a.id);}
+  }
+  (cfg.frames||[]).forEach(f=>drawFrame(svg,rc,f));
+  cfg.nodes.forEach(n=>drawNode(svg,rc,n));
+  const top=el("g",{},svg);
+  cfg.edges.forEach(e=>drawEdge(top,rc,e,byId));
+  svg.querySelectorAll(".node").forEach(g=>{
+    const go=()=>select(key,g.dataset.id);
+    g.addEventListener("click",go);
+    g.addEventListener("keydown",ev=>{if(ev.key==="Enter"||ev.key===" "){ev.preventDefault();go();}});
+  });
+  select(key,state[key]||cfg.def,true);
+}
+function esc(s){return String(s).replace(/[&<>"]/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));}
+function select(key,id){
+  state[key]=id;const cfg=D[key],n=cfg.nodes.find(x=>x.id===id);if(!n)return;
+  document.querySelectorAll(`#d-${key} .node`).forEach(g=>g.classList.toggle("sel",g.dataset.id===id));
+  const box=document.getElementById("i-"+key);
+  box.innerHTML=`<div><div class="kind"><i style="background:var(--k-${n.kind})"></i>${esc(KIND_NAME[n.kind])}</div>
+    <h3>${esc(n.t)}</h3><p>${esc(n.d||"")}</p>
+    ${n.prob?`<div class="probnote"><b>Problem ${n.mark}.</b>${esc(n.prob)}</div>`:""}</div>
+    <div class="side"><h4>Where it lives</h4><div class="files">${(n.files||[]).map(f=>`<code>${esc(f)}</code>`).join("")}</div></div>`;
+}
+function renderAll(){problems.length=0;T=readTokens();Object.keys(D).forEach(render);drawUnderline();
+  if(problems.length)console.error("diagram-audit\\n"+[...new Set(problems)].join("\\n"));
+  else console.log("diagram-audit ok");}
+function drawUnderline(){
+  const s=document.getElementById("underline");if(!s)return;while(s.firstChild)s.removeChild(s.firstChild);
+  const rc=rough.svg(s);
+  s.appendChild(rc.path("M4,10 Q80,2 150,9 T296,7",{stroke:T["--accent"],strokeWidth:3.2,roughness:1.4,seed:11}));
+  s.appendChild(rc.path("M14,15 Q120,9 286,13",{stroke:T["--accent"],strokeWidth:2,roughness:1.6,seed:23}));
+}
+const links=[...document.querySelectorAll("nav.toc a")];
+if("IntersectionObserver" in window){
+  const io=new IntersectionObserver(es=>{es.forEach(en=>{if(en.isIntersecting){links.forEach(a=>a.classList.toggle("on",a.getAttribute("href")==="#"+en.target.id));}});},{rootMargin:"-40% 0px -55% 0px"});
+  document.querySelectorAll("section").forEach(s=>io.observe(s));
+}
+const themeBtn=document.getElementById("themeBtn");
+const modes=["system","light","dark"];
+let modeI=0;
+themeBtn.addEventListener("click",()=>{
+  modeI=(modeI+1)%3;
+  const m=modes[modeI];
+  if(m==="system")document.documentElement.removeAttribute("data-theme");
+  else document.documentElement.setAttribute("data-theme",m);
+  themeBtn.textContent=m==="system"?"Theme: auto":"Theme: "+m;
+});
+renderAll();
+if(document.fonts&&document.fonts.ready)document.fonts.ready.then(renderAll);
+try{matchMedia("(prefers-color-scheme: dark)").addEventListener("change",renderAll);}catch(e){}
+new MutationObserver(renderAll).observe(document.documentElement,{attributes:true,attributeFilter:["data-theme"]});
+})();
+</script>
+</body>
+</html>

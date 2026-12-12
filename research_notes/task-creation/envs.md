@@ -1,0 +1,83 @@
+# Coding-agent RL environments worth reusing
+
+Research checked 2026-12-08. Counts describe the linked release, not necessarily unique tasks across releases. **Unverified** means not established from primary material reviewed; conversion effort is an engineering estimate, not a measured port. Dataset licenses do not replace underlying repository licenses.
+
+## Summary
+
+- Keep Harbor as the durable task artifact; add an RL framework adapter when needed. Its current spec also requires `task.toml` ([spec](https://docs.harborframework.com/tasks/overview)).
+- **Repo2RLEnv is the closest existing implementation**: repositories, commits, PRs and recorded agent sessions become Harbor tasks ([source](https://github.com/huggingface/Repo2RLEnv)).
+- Prefer its runtime-test pipelines over its quickstart `pr_diff`: the latter uses patch similarity plus a model judge, not independently executable correctness tests ([README](https://github.com/huggingface/Repo2RLEnv)).
+- SWE-smith supplies reusable bug injection, test filtering and issue synthesis; R2E-Gym supplies commit-to-issue/test synthesis ([SWE-smith](https://github.com/SWE-bench/SWE-smith), [R2E](https://r2e-gym.github.io/)).
+- No reviewed generator establishes a reliable **arbitrary repo → validated gym in 15 minutes on a laptop**. Cached dependencies and an already fast test suite change feasibility considerably.
+- Best ready-made difficulty metadata: SWE-bench Verified human time estimates, SWE-rebench LLM scores, and TMax task-complexity fields. These measure different things ([Verified](https://openai.com/index/introducing-swe-bench-verified/), [rebench](https://huggingface.co/datasets/nebius/SWE-rebench), [TMax](https://huggingface.co/datasets/allenai/TMax-15K)).
+- Public Qwen3-8B terminal baselines are useful: NVIDIA reports roughly 2.5% before and 13% after terminal SFT. These are aggregate scaffold-specific results, not personal-task difficulty labels ([model](https://huggingface.co/nvidia/Nemotron-Terminal-32B)).
+- No verified, reusable **per-task Qwen3.5-4B coding-agent pass-rate matrix** was found. Calibrate on our actual tools, budgets and task snapshots.
+- Trajectory datasets are plentiful; reconstructible starting files, dependencies and trustworthy hidden tests remain the bottleneck. Session-to-environment generation now exists in Repo2RLEnv; raw chat/SFT traces alone are insufficient.
+
+## Comparison
+
+Effort: **native** = already Harbor; **low** = wrap existing image/test runner; **medium** = adapt setup/scoring; **high** = reconstruct environment or invent verification. Languages refer to code, not instruction language.
+
+| Name / publisher / source | Tasks and construction | Environment / verifier | Difficulty or pass-rate data | License | Harbor effort |
+|---|---|---|---|---|---|
+| [SWE-Gym](https://huggingface.co/datasets/SWE-Gym/SWE-Gym), SWE-Gym researchers | 2,438 validated Python issue/PR tasks, 11 repos; Raw ~64.7k, Lite 230 | SWE-bench-style base commit, patches, FAIL_TO_PASS / PASS_TO_PASS; Docker harness | Lite is a curated subset, not calibrated easy; sampled outcome trajectories available | MIT card; repo terms remain | Low–medium |
+| [SWE-smith](https://github.com/SWE-bench/SWE-smith), SWE-bench team | ~52k current README; original paper ~50k/128 repos; now 250+ repo images, multiple languages | Shared clean repo image + synthetic bug patch + unit-test lists; procedural/LM mutations | Strategy/dataset analyses and 26k agent trajectories; no standard per-task small-Qwen difficulty field established | MIT | Low–medium; apply bug patch in starting state |
+| [R2E-Gym](https://r2e-gym.github.io/), R2E team | >8.1k executable tasks/13 repos; nonoverlap subset ~4.6k; primarily Python | SWE-Gen generates reproduction tests and back-translates commits into issues; Docker; execution and learned hybrid verification | Model benchmark results; small-Qwen per-task matrix unverified | Project MIT; dataset-specific grant unverified | Low–medium |
+| [SWE-rebench](https://huggingface.co/datasets/nebius/SWE-rebench), Nebius | ~21.3k test + filtered split; ~27.9k rows across splits, with overlap; Python PR mining | Images/install config, test patches and outcome lists | `meta.llm_score.difficulty_score`, quality scores; subjective proxy | CC-BY-4.0 + source licenses | Low–medium |
+| [SWE-rebench V2](https://huggingface.co/datasets/nebius/SWE-rebench-V2), Nebius | ~32.1k rows, 20 language values; separate 126k PR corpus | Images, installation metadata, test patches and test lists | Metadata plus leaderboard trajectories; exact small-model coverage unverified | CC-BY-4.0 + per-row repo license | Low–medium |
+| [Nebius collections](https://huggingface.co/nebius/datasets) | SWE-bench-extra 6,379; SWE-agent trajectories ~80k; rebench OpenHands trajectories ~67.1k; Longtail-SWE 471 | Some are tasks, others rollouts requiring join to source tasks | Resolved outcomes/leaderboard traces useful for instance-level joins; repeated trials must be counted | Per-card; do not infer uniform grant | Medium; high for orphan traces |
+| [SWE-bench family](https://github.com/SWE-bench/SWE-bench), academic collaborators/OpenAI | Original test 2,294 Python; Lite 300; Verified 500; Multilingual 300/9 languages; Multimodal 517 | Issue/PR mining, container harness, regression tests | Verified publishes human repair-time difficulty; public submissions/predictions support task-level outcomes | MIT project/data; underlying code varies | Low; inspect existing adapters |
+| [SWE-bench Pro](https://github.com/scaleapi/SWE-bench_Pro-os), Scale | 1,865 overall public/held-out/commercial tasks reported; do not equate total with downloadable set | Longer multi-file multilingual repo tasks, Docker/test harness | Benchmark results; public per-task small-model calibration unverified | Release-specific terms **unverified** | Medium |
+| [OpenHands releases](https://huggingface.co/OpenHands/datasets), All-Hands/OpenHands | SWE-Gym SFT 491 and sampled 6,060 trajectories; CodeScout train ~54.8k rollouts; Index ~40.7k instance rows | Agent messages/actions/results; source tasks supply executable reward | Index has model/instance results; task counts differ from rollout rows | Index Apache-2.0; other cards vary | Low for source tasks; medium–high from traces |
+| [Terminal-Bench / Harbor](https://www.tbench.ai/?version=2.0), Laude/Stanford/community | TB2.0 89 curated terminal tasks; 2.1 repairs 28; registry is a changing collection, not one fixed dataset | Instruction, container, reference solution, test script and reward; multi-domain/multi-language | Task metadata and leaderboard trials; labels are author judgments; small-Qwen coverage varies | Harbor framework Apache-2.0; task dataset terms separately | Native for Harbor releases; older TB needs migration |
+| [Repo2RLEnv / FineEnvs](https://github.com/huggingface/Repo2RLEnv), Hugging Face | Generator, not fixed corpus; HF_ML_Tasksmith 50 verified tasks; many other releases retain unverified status | Native Harbor; runtime commits/PRs, mutations, equivalence tests, trajectories; oracle/nop/review loop | Evidence labels separate from solver success; no universal small-model rates | Apache-2.0 AND MIT tooling; tasks/source vary | Native |
+| [Verifiers / Environments Hub](https://github.com/PrimeIntellect-ai/verifiers), Prime Intellect | Changing registry of Python environment packages, including coding | Dataset + tools + rubric + multi-turn rollout; Harbor/OpenEnv integrations | Eval traces and rewards; no universal difficulty scheme | MIT library; package/data licenses vary | Low via Harbor bridge; arbitrary env medium |
+| [OpenEnv](https://github.com/openenv/OpenEnv), Meta-origin/HF/community | Interface library + example environments, not fixed coding corpus | Typed actions/observations; reset/step/state and reward/done, container servers; MCP boundary | Environment-specific | Apache-2.0 library; datasets vary | Medium; preserve server lifecycle |
+| [NeMo Gym](https://github.com/NVIDIA-NeMo/Gym), NVIDIA | Framework and large benchmark/environment catalog | Model/agent/resource servers, executable reward; supports Harbor, Verifiers and OpenEnv | Rollout/reward profiling; per-environment results | Apache-2.0 framework; data varies | Low for Harbor-backed envs; medium otherwise |
+| [Nemotron SWE](https://huggingface.co/datasets/nvidia/Nemotron-SWE-v1), NVIDIA | ~34.9k displayed trajectory rows; SWE-Gym/R2E source tasks; SWE-Zero also mixes rebench/Fixer | Tool-call messages; source environment needed | Teacher outcomes, not student pass probabilities | CC-BY-4.0 card + per-record/source terms | Medium |
+| [Nemotron Terminal Corpus](https://huggingface.co/datasets/nvidia/Nemotron-Terminal-Corpus), NVIDIA | ~366k SFT trajectories: ~226k adapted datasets + ~140k skill-synthetic | Terminal-Task-Gen, terminal rollouts; artifact completeness must be checked per subset | Qwen3 8/14/32B aggregate and category comparisons; no verified per-task 4B matrix | CC-BY-4.0 | Medium–high unless runnable bundle supplied |
+| [TMax-15K](https://huggingface.co/datasets/allenai/TMax-15K), Ai2 | 14.6k terminal tasks; 9 domains, 8 language values; taxonomy-driven synthesis | Initial/final-state Python tests, truth, Apptainer container definitions | `task_complexity` (4 values), command complexity; released small-model baselines | ODC-BY data | Medium: container/fixtures port |
+| [SERA](https://docs.allenai.org/models/sera), Ai2 | Open coding-agent training releases; count release-dependent | Repo-specialized trajectory synthesis; patch line-match soft verification, SFT | Qwen3-8B-based SERA reports 32% Verified; similarity thresholds are not task difficulty | Check individual dataset card; **unverified here** | High for execution reward |
+| [SWE-RL](https://github.com/facebookresearch/swe-rl), Meta | Software-evolution training method/code; downloadable full training corpus/count **unverified** | Rule-based patch similarity; not a ready multi-turn executable gym | Aggregate model results | CC-BY-NC-4.0 repository license | High for trustworthy unit-test reward |
+| [HUD DataVendor](https://www.hud.ai/blog/datavendor-public-beta), HUD | Commercial marketplace; vendor claims >50k assets, **not 50k executable coding tasks** | Purchasable tasksets and hosted environments; platform API | Vendor-specific evidence; no common public small-model matrix | Negotiated/commercial | Medium–high, export rights/API dependent |
+
+## 1. Calibrating small Qwen difficulty
+
+Use **Verified time annotations** for a human prior; **rebench difficulty scores** for cheap filtering; **TMax complexity** for controlled task families. None establishes Qwen solvability. Public SWE-bench predictions, OpenHands Index instance results and Nebius leaderboard trajectories can yield model-specific success indicators when IDs, model and harness match. One success/failure is not an estimated pass probability.
+
+NVIDIA's Qwen3-8B terminal result is an unusually relevant scale anchor, but its Terminus-2 JSON scaffold differs from bash/read/edit/write. A community [Qwen3.5-4B output release](https://huggingface.co/datasets/ChuGyouk/Qwen3.5-4B-nothink-benchmarks) has correctness/pass@k across 14 benchmarks; whether it contains useful multi-turn repo-agent tasks is **unverified**, so do not use it as evidence of terminal ability.
+
+Proposal: run 8 attempts per candidate with fixed image, tool schema, context/token/time budgets and sampling settings; retain successes/attempts and confidence intervals. Use provisional easy ≥75%, medium 25–75%, hard <25%; distinguish 0/8 from proven impossibility. Store environment failures separately. Recalibrate after model/harness changes. This is our proposed policy, not a published standard.
+
+## 2. Arbitrary repo generation within ~15 minutes
+
+**Best first trial: Repo2RLEnv `commit_runtime` / `pr_runtime`.** Existing test-bearing changes avoid inventing both task and verifier. Its fast no-Docker `pr_diff` quickstart only checks files during `validate`; actual grading requires a judge. Tasksmith/research recipes use Modal/Daytona workers, so they are not wholly laptop-local. Main may differ from PyPI ([implementation](https://github.com/huggingface/Repo2RLEnv)).
+
+**SWE-smith** explicitly supports new repositories, but requires environment construction, a passing suite, mutation, failing-test selection and issue synthesis. Upstream says Ubuntu-tested and no planned macOS support. A warm small repo may permit a handful of mutations within the budget; an arbitrary cold repo has no demonstrated guarantee ([README](https://github.com/SWE-bench/SWE-smith)).
+
+**R2E/SWE-Gen** is reusable conceptually, but generated reproduction tests, issue back-translation and Docker validation cost multiple executions/model calls. No verified laptop ≤15-minute guarantee was found ([pipeline](https://r2e-gym.github.io/)). SERA avoids test infrastructure but does not satisfy our execution-verifiable goal.
+
+## 3. Emerging format/API standards
+
+These occupy complementary layers: Harbor is an on-disk task/environment/verifier package; Verifiers supplies Python rollouts/tools/rubrics and training integration; OpenEnv supplies a stateful environment-server contract; Gym/Gymnasium supplies the reset/step mental model. NeMo Gym already supports the other three, evidence for adapters rather than one winning format ([NeMo](https://github.com/NVIDIA-NeMo/Gym), [Verifiers APIs](https://docs.primeintellect.ai/verifiers/environments), [OpenEnv](https://github.com/openenv/OpenEnv)).
+
+Keep canonical Harbor bundles, including `task.toml`, immutable base image/commit and a test script writing the expected reward artifact. Keep gold solution and verifier assets outside the policy-visible starting workspace. Add provenance/evidence and empirical calibration metadata alongside the bundle. Implement one adapter around reset, tool execution, terminal verification and cleanup; avoid coupling task storage to a training engine. Consult [Harbor adapters](https://harborframework.com/docs/adapters) before writing importers.
+
+## 4. Mining trajectories/chat rather than PRs
+
+Repo2RLEnv's `trajectory_to_env` explicitly accepts recorded coding sessions; inspect this first. Community [ProcessRL](https://huggingface.co/datasets/Jarrodbarnes/processrl-terminal-environments) derives task constraints from observed trajectory process failures and publishes container/verifier material. This is behavioral mining, not necessarily exact reconstruction of the original session.
+
+[Raw Codex sessions](https://huggingface.co/datasets/cfahlgren1/codex-sessions) and [chat-derived coding traces](https://huggingface.co/datasets/focustiki/sft-coding-agent-traces) demonstrate available inputs; neither alone establishes runnable snapshots. SWE-Gym/OpenHands/Nebius/Nemotron traces mostly solve pre-existing issue tasks, reversing the desired direction.
+
+For each own-session task require a recoverable pre-change snapshot, extracted user intent, reference delta, independent tests and clean-room oracle/nop checks. Reject sessions missing files/dependencies rather than labeling them hard.
+
+## What we should reuse, ranked
+
+1. **Repo2RLEnv session/commit runtime pipelines and evidence checks**; run a one-session pilot before building another generator.
+2. **Harbor native tasks/adapters** for artifacts, oracle/nop validation and reproducible evaluation.
+3. **SWE-smith mutations** for cheap easy/medium variations of already runnable personal repos.
+4. **TMax task taxonomy/verifier patterns**, plus Verified/rebench metadata as difficulty priors.
+5. **Verifiers Harbor integration** when online RL begins; keep our minimal agent's tools identical during calibration/training.
+6. **OpenHands/Nebius/Nemotron trajectories** for SFT/bootstrap and failure analysis after matching tool schemas and source-task IDs.
+
+Coverage limits: OpenAI's Verified release includes public annotations; Anthropic publishes evaluation/scaffold descriptions, but no equivalent reusable personal-repo RL task generator was established. DeepSeek, Qwen, Moonshot, MiniMax and Zhipu publish agentic model results/technical reports; **a downloadable execution-ready coding-RL training corpus from each was not verified**—open weights do not establish open environments. Check official organizations before procurement. Mechanize/Fleet and other commercial suppliers sell environments; they should not be mistaken for openly licensed datasets. [HUD](https://www.hud.ai/blog/datavendor-public-beta) and Prime's Hub are the clearest marketplace/registry options established here; commercial counts and quality claims were not independently audited.

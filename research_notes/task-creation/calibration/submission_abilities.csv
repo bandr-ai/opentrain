@@ -1,0 +1,175 @@
+submission,name,model_display,os_model,resolve_rate,theta
+20231010_rag_gpt35,RAG + ChatGPT 3.5,GPT-3.5,false,0.004,-7.503846556386972
+20231010_rag_swellama13b,RAG + SWE-Llama 13B,SWE-Llama 13B,false,0.012,-6.5953675610552045
+20231010_rag_swellama7b,RAG + SWE-Llama 7B,SWE-Llama 7B,false,0.014,-6.448509304223141
+20240402_rag_gpt4,RAG + GPT 4 (1106),GPT-4 (1106),false,0.028,-5.733207294379343
+20231010_rag_claude2,RAG + Claude 2,Claude 2,false,0.044,-5.214557660489912
+20240402_rag_claude3opus,RAG + Claude 3 Opus,Claude 3 Opus,false,0.07,-4.626074702796036
+20250803_mini-v1.0.0_qwen2-5-coder-32b-instruct,Qwen2.5-Coder 32B Instruct,Qwen2.5-Coder 32B Instruct,true,0.09,-4.275651211406678
+20240918_lingma-agent_lingma-swe-gpt-7b,Lingma Agent + Lingma SWE-GPT 7b (v0918),Lingma SWE-GPT 7b (v0918),false,0.102,-4.090564204263708
+20250720_mini-v0.0.0-claude-3-7-sonnet-20250219,Claude 3.7 Sonnet (20250219),Claude 3.7 Sonnet,false,0.102,-4.090564204263708
+20240402_sweagent_claude3opus,SWE-agent + Claude 3 Opus,Claude 3 Opus,false,0.158,-3.3721347965353305
+20241002_lingma-agent_lingma-swe-gpt-7b,Lingma Agent + Lingma SWE-GPT 7b (v0925),Lingma SWE-GPT 7b (v0925),false,0.182,-3.1101762498685277
+20250720_mini-v0.0.0-Llama-4-Maverick-17B-Instruct,Llama 4 Maverick Instruct,Llama 4 Maverick Instruct,false,0.21,-2.826165883690536
+20240402_sweagent_gpt4,SWE-agent + GPT 4 (1106),GPT-4 (1106),false,0.224,-2.6909853558337895
+20250627_agentless_MCTS-Refine-7B,MCTS-Refine-7B,MCTS Refine 7B,true,0.232,-2.6154480436005647
+20240728_sweagent_gpt4o,SWE-agent + GPT 4o (2024-05-13),GPT-4o,false,0.232,-2.6154480436005647
+20240820_epam-ai-run-gpt-4o,EPAM AI/Run Developer Agent + GPT4o,GPT-4o,false,0.24,-2.5410260702380034
+20240918_lingma-agent_lingma-swe-gpt-72b,Lingma Agent + Lingma SWE-GPT 72b (v0918),Lingma SWE-GPT 72b (v0918),false,0.25,-2.449423749221018
+20240509_amazon-q-developer-agent-20240430-dev,Amazon Q Developer Agent (v20240430-dev),Undisclosed,false,0.256,-2.3951596407212983
+20241001_nfactorial,nFactorial (2024-10-01),Undisclosed,false,0.258,-2.377180975276842
+20250807_mini-v1.7.0_gpt-oss-120b,gpt-oss-120b,gpt-oss-120b,true,0.26,-2.3592553097530757
+20240615_appmap-navie_gpt4o,AppMap Navie + GPT 4o (2024-05-13),GPT-4o,false,0.262,-2.341381697535778
+20241016_epam-ai-run-gpt-4o,EPAM AI/Run Developer Agent + GPT4o,GPT-4o,false,0.27,-2.270389837413149
+20241002_lingma-agent_lingma-swe-gpt-72b,Lingma Agent + Lingma SWE-GPT 72b (v0925),Lingma SWE-GPT 72b (v0925),false,0.288,-2.1133557177635116
+20241128_SWE-Fixer_Qwen2.5-7b-retriever_Qwen2.5-72b-editor_20241128,SWE-Fixer (Qwen2.5-7b retriever + Qwen2.5-72b editor) 20241128,Qwen2.5 (7B + 72B),false,0.302,-1.9934409618498654
+20241007_nfactorial,nFactorial (2024-10-07),Undisclosed,false,0.316,-1.875117478529585
+20241120_artemis_agent,Artemis Agent v1 (2024-11-20),Undisclosed,false,0.32,-1.841567680019445
+20240612_MASAI_gpt4o,MASAI + GPT 4o (2024-06-12),GPT-4o,false,0.326,-1.7914398138047067
+20250306_SWE-Fixer_Qwen2.5-7b-retriever_Qwen2.5-72b-editor,SWE-Fixer (Qwen2.5-7b retriever + Qwen2.5-72b editor),Qwen2.5 (7B + 72B),true,0.328,-1.774780847273509
+20240620_sweagent_claude3.5sonnet,SWE-agent + Claude 3.5 Sonnet,Claude 3.5 Sonnet,false,0.336,-1.7083813396087664
+20250807_mini-v1.7.0_gpt-5-nano,GPT 5 nano (2025-08-07) (medium),GPT 5 nano,false,0.348,-1.609420192219007
+20240617_factory_code_droid,Factory Code Droid,Undisclosed,false,0.37,-1.4295235634001262
+20250725_sweagent_devstral_small_2507,SWE-agent + DevStral Small 2507,DevStral Small 2507,true,0.38,-1.3482253596443505
+20250616_Skywork-SWE-32B,Skywork-SWE-32B,Qwen2.5 Coder 32B Instruct,true,0.38,-1.3482253596443503
+20240628_autocoderover-v20240620,AutoCodeRover (v20240620) + GPT 4o (2024-05-13),GPT-4o,false,0.384,-1.315768334839909
+20240721_amazon-q-developer-agent-20240719-dev,Amazon Q Developer Agent (v20240719-dev),Undisclosed,false,0.388,-1.2833418783793071
+20241028_agentless-1.5_gpt4o,Agentless-1.5 + GPT 4o (2024-05-13),GPT-4o,false,0.388,-1.2833418783793071
+20241029_epam-ai-run-claude-3-5-sonnet,EPAM AI/Run Developer Agent v20241029 + Anthopic Claude 3.5 Sonnet,Claude 3.5 Sonnet,false,0.396,-1.2185669935919905
+20250511_sweagent_lm_32b,SWE-agent + SWE-agent-LM-32B,SWE-agent-LM-32B,true,0.402,-1.1700395364385856
+20241022_tools_claude-3-5-haiku,Tools + Claude 3.5 Haiku,Claude 3.5 Haiku,false,0.406,-1.1377058599436327
+20240820_honeycomb,Honeycomb,Undisclosed,false,0.406,-1.1377058599436325
+20241113_nebius-search-open-weight-models-11-24,Nebius AI Qwen 2.5 72B Generator + LLama 3.1 70B Critic,Multiple,false,0.406,-1.1377058599436323
+20241016_composio_swekit,Composio SWEkit + Claude 3.5 Sonnet (2024-10-16),Claude 3.5 Sonnet,false,0.406,-1.137705859943632
+20250226_swerl_llama3_70b,SWE-RL (Llama3-SWE-RL-70B + Agentless Mini) (20250226),Llama3-SWE-RL-70B,false,0.412,-1.0892212009323032
+20250112_ugaiforge,ugaiforge,Undisclosed,false,0.416,-1.0569018865600308
+20241030_nfactorial,nFactorial (2024-10-30),Multiple,false,0.416,-1.0569018865600304
+20250806_SWE-Exp_DeepSeek-V3,,,,0.42,-1.0245800972436803
+20250629_deepswerl_r2eagent,DeepSWE-Preview,DeepSWE-Preview,true,0.422,-1.0084168095784358
+20250214_agentless_lite_o3_mini,Agentless Lite + O3 Mini (20250214),O3 Mini,false,0.424,-0.9922511601875657
+20250527_amazon.nova-premier-v1.0,Amazon Nova Premier 1.0 (2025-04-30),Amazon.nova Premier v1:0,false,0.424,-0.9922511601875653
+20240920_solver,Solver (2024-09-12),Undisclosed,false,0.436,-0.8951772776389979
+20250807_mini-v1.7.0_kimi-k2-instruct,Kimi K2 Instruct,Kimi K2 Instruct,true,0.438,-0.8789802301442371
+20250118_codeshellagent_gemini_2.0_flash_experimental,CodeShellAgent + Gemini 2.0 Flash (Experimental),Gemini 2.0 Flash (Experimental),false,0.442,-0.846566441832127
+20250726_mini-v1.0.0_o4-mini-2025-04-16,o4-mini (2025-04-16),o4-mini,false,0.45,-0.7816481646099828
+20251110_frogmini-14b,FrogMini-14B-2510,Frogmini 14B 2510,false,0.45,-0.7816481646099824
+20240824_gru,Gru(2024-08-24),Undisclosed,false,0.452,-0.7653972909419222
+20240924_solver,Solver (2024-09-12),Undisclosed,false,0.454,-0.7491370750454538
+20250528_patchpilot_Co-PatcheR,PatchPilot + Co-PatcheR,Co-PatcheR,true,0.46,-0.7002961518641423
+20241108_autocoderover-v2.0-claude-3-5-sonnet-20241022,AutoCodeRover-v2.0 (Claude-3.5-Sonnet-20241022),Claude 3.5-Sonnet-20241022,false,0.462,-0.6839942906174727
+20241023_emergent,Emergent E1 (v2024-10-12),Multiple,false,0.466,-0.6513554561455618
+20250520_openhands_devstral_small,OpenHands + DevStral Small 2505,DevStral Small 2505,true,0.468,-0.6350174968760917
+20250616_Skywork-SWE-32B+TTS_Bo8,Skywork-SWE-32B + TTS(Bo8),TTS(Bo8),true,0.47,-0.6186664887934867
+20241106_navie-2-gpt4o-sonnet,AppMap Navie v2,Multiple,false,0.472,-0.6023018937749878
+20241025_composio_swekit,Composio SWE-Kit (2024-10-25),Multiple,false,0.486,-0.4873208886391061
+20241022_tools_claude-3-5-sonnet-updated,Tools + Claude 3.5 Sonnet (2024-10-22),Claude 3.5 Sonnet,false,0.49,-0.45431320592040586
+20241105_nfactorial,nFactorial (2024-11-05),Multiple,false,0.492,-0.4377802974460617
+20241125_marscode-agent-dev,Bytedance MarsCode Agent,Undisclosed,false,0.5,-0.3714408926240343
+20241028_solver,Solver (2024-10-28),Undisclosed,false,0.5,-0.37144089262403424
+20241202_agentless-1.5_claude-3.5-sonnet-20241022,Agentless-1.5 + Claude-3.5 Sonnet (20241022),Claude 3.5 Sonnet,false,0.508,-0.3047416759699818
+20250122_autocoderover-v2.1-claude-3-5-sonnet-20241022,AutoCodeRover-v2.1 (Claude-3.5-Sonnet-20241022),Claude 3.5-Sonnet-20241022,false,0.516,-0.23764823804726565
+20250805_openhands-Qwen3-Coder-30B-A3B-Instruct,,,,0.516,-0.23764823804726562
+20241125_enginelabs,Engine Labs (2024-11-25),Claude 3.5 Sonnet,false,0.518,-0.2208093748093118
+20250901_entroPO_R2E_QwenCoder30BA3B,EntroPO + R2E + Qwen3-Coder-30B-A3B-Instruct,Qwen3-Coder-30B-A3B-Instruct,true,0.522,-0.18704932542200164
+20241212_google_jules_gemini_2.0_flash_experimental,Google Jules + Gemini 2.0 Flash (v20241212-experimental),Gemini 2.0 Flash (v20241212-experimental),false,0.522,-0.18704932542200162
+20241029_OpenHands-CodeAct-2.1-sonnet-20241022,OpenHands + CodeAct v2.1 (claude-3-5-sonnet-20241022),CodeAct v2.1 (claude-3-5-sonnet-20241022),false,0.53,-0.11918397453705687
+20250120_Bracket,Bracket.sh,Undisclosed,false,0.532,-0.10214213897031627
+20250804_codesweep_sweagent_kimi_k2_instruct,CodeSweep - SWE-agent - Kimi K2 Instruct,Kimi K2 Instruct,true,0.534,-0.08506878333524318
+20250726_mini-v1.0.0_gemini-2.5-pro,Gemini 2.5 Pro (2025-05-06),Gemini 2.5 Pro,false,0.536,-0.06796320279601933
+20251110_frogboss-32b,FrogBoss-32B-2510,Frogboss 32B 2510,false,0.536,-0.06796320279601922
+20251209_mini-v1.17.2_devstral-2512,Devstral (2512),Devstral (2512),true,0.538,-0.05082466809750823
+20250822_mini-v1.9.1_glm-4.5,GLM 4.5 (2025-08-22),GLM 4.5,true,0.542,-0.01644570771103548
+20241108_devlo,devlo,Claude 3.5 Sonnet,false,0.542,-0.016445707711035477
+20241202_amazon-q-developer-agent-20241202-dev,Amazon Q Developer Agent (v20241202-dev),Undisclosed,false,0.55,0.05274195276513066
+20250802_mini-v1.0.0_qwen3-coder-480b-a35b-instruct,Qwen3-Coder 480B/A35B Instruct,Qwen3-Coder 480B/A35B Instruct,true,0.554,0.08756371122668162
+20251201_mini-v1.17.1_glm-4.6,GLM 4.6 (T=1),GLM 4.6,true,0.554,0.08756371122668163
+20241212_epam-ai-run-claude-3-5-sonnet,EPAM AI/Run Developer Agent v20241212 + Anthopic Claude 3.5 Sonnet,Claude 3.5 Sonnet,false,0.554,0.08756371122668175
+20260217_mini-v2.0.0_gpt-5-mini,GPT 5 mini,GPT 5 mini,false,0.562,0.15769595060312339
+20251209_mini-v1.17.2_devstral-small-2512,Devstral Small (2512),Devstral Small (2512),true,0.564,0.17533553517998318
+20250405_swe-rizzo_claude37,SWE-Rizzo,Undisclosed,false,0.566,0.193019308404427
+20241208_gru,Gru(2024-12-08),Undisclosed,false,0.57,0.22852251170059346
+20250924_artemis_agent_v2,Artemis Agent v2 (2025-09-24),Claude Sonnet 4,false,0.57,0.22852251170059354
+20241223_emergent,Emergent E1 (v2024-12-23),Multiple,false,0.572,0.24634347369330784
+20250410_cortexa,Nemotron-CORTEXA,Multiple,false,0.582,0.3361725758092392
+20241213_devlo,devlo,Undisclosed,false,0.582,0.3361725758092392
+20250726_mini-v1.0.0_o3-2025-04-16,o3 (2025-04-16),o3,false,0.584,0.35428874639770497
+20250629_deepswerl_r2eagent_tts,DeepSWE-Preview + TTS(Bo16),TTS(Bo16),true,0.588,0.39067799662152103
+20250807_mini-v1.7.0_gpt-5-mini,GPT 5 mini (2025-08-07) (medium),GPT 5 mini,false,0.598,0.4826082607030846
+20251201_mini-v1.17.1_deepseek-v3.2-reasoner,DeepSeek V3.2 Reasoner,DeepSeek V3.2 Reasoner,true,0.6,0.5011660624995842
+20250110_learn_by_interact_claude3.5,Learn-by-interact,Claude 3.5 Sonnet,false,0.602,0.5197834933425078
+20250901_entroPO_R2E_QwenCoder30BA3B_tts,EntroPO + R2E + Qwen3-Coder-30B-A3B-Instruct,Qwen3-Coder-30B-A3B-Instruct,true,0.604,0.5384616224243043
+20250203_openhands_4x_scaled,OpenHands + 4x Scaled (2024-02-03),4x Scaled,false,0.608,0.5760043549730387
+20251124_mini-v1.17.0_minimax-m2,MiniMax M2,MiniMax M2,true,0.61,0.5948711924224552
+20241221_codestory_midwit_claude-3-5-sonnet_swe-search,CodeStory Midwit Agent + swe-search,swe-search,false,0.622,0.7094811967379508
+20250225_sweagent_claude-3-7-sonnet,SWE-agent + Claude 3.7 Sonnet w/ Review Heavy,Claude 3.7 Sonnet w/ Review Heavy,false,0.624,0.7288286319481256
+20250110_blackboxai_agent_v1.1,Blackbox AI Agent,Undisclosed,false,0.628,0.7677448749049628
+20250228_epam-ai-run-claude-3-5-sonnet,EPAM AI/Run Developer Agent v20250219 + Anthopic Claude 3.5 Sonnet,Claude 3.5 Sonnet,false,0.628,0.7677448749049629
+20250224_tools_claude-3-7-sonnet,Tools + Claude 3.7 Sonnet (2025-02-24),Claude 3.7 Sonnet,false,0.632,0.8069643666287593
+20251210_mini-v1.17.2_kimi-k2-thinking,Kimi K2 Thinking,Kimi K2 Thinking,true,0.634,0.8266909028505355
+20250206_agentscope,AgentScope,Claude 3.5 Sonnet,false,0.634,0.8266909028505355
+20250728_zai_glm4-5,,,,0.642,0.9064050467674186
+20250503_patchpilot-v1.1-o4-mini,PatchPilot-v1.1,o4-mini,false,0.646,0.946765092937951
+20250117_wandb_programmer_o1_crosscheck5,W&B Programmer O1 crosscheck5,o1-preview,false,0.646,0.9467650929379511
+20250726_mini-v1.0.0_claude-sonnet-4-20250514,Claude 4 Sonnet (20250514),Claude 4 Sonnet,false,0.648,0.9670755384742548
+20250807_mini-v1.7.0_gpt-5,GPT 5 (2025-08-07) (medium),GPT 5,false,0.65,0.9874747694496503
+20250405_amazon-q-developer-agent-20250405-dev,Amazon Q Developer Agent (v20250405-dev),Undisclosed,false,0.654,1.0285452240498663
+20250716_openhands_kimi_k2,OpenHands + Kimi K2,Kimi K2,true,0.654,1.0285452240498663
+20250316_augment_agent_v0,Augment Agent v0,Undisclosed,false,0.654,1.0285452240498663
+20250415_openhands,OpenHands,Undisclosed,false,0.658,1.0699879323339985
+20251120_mini-v1.15.0_gpt-5.1-2025-11-13,GPT 5.1 (2025-11-13) (medium),GPT 5.1,false,0.66,1.0908525535531108
+20251124_mini-v1.16.0_gpt-5.1-codex,GPT 5.1 Codex (medium),GPT 5.1 Codex,false,0.66,1.090852553553111
+20250514_aime_coder,Aime-coder v1 + Anthopic Claude 3.7 Sonnet,Claude 3.7 Sonnet,false,0.664,1.132875835522231
+20260217_mini-v2.0.0_claude-4-5-haiku-high,Claude 4.5 Haiku (high),Claude 4.5 Haiku,false,0.666,1.1540375508505258
+20250522_sweagent_claude-4-sonnet-20250514,SWE-agent + Claude 4 Sonnet,Claude 4 Sonnet,false,0.666,1.154037550850526
+20250802_mini-v1.0.0_claude-4-opus-20250514,Claude 4 Opus (20250514),Claude 4 Opus,false,0.676,1.2614094702282668
+20250930_zai_glm4-6,,,,0.682,1.327141322490966
+20250516_cortexa_o3,Nemotron-CORTEXA,Multiple,false,0.682,1.3271413224909663
+20251211_mini-v1.17.2_gpt-5.2-2025-12-11,GPT 5.2 (2025-12-11),GPT 5.2,false,0.69,1.4164042969035562
+20250805_openhands-Qwen3-Coder-480B-A35B-Instruct,,,,0.696,1.4846282872631116
+20260217_mini-v2.0.0_deepseek-3-2-high,DeepSeek V3.2 (high),DeepSeek V3.2,true,0.7,1.5307463176562413
+20250430_zencoder_ai,Zencoder (2025-04-30),Multiple,false,0.7,1.5307463176562413
+20250519_devlo,devlo,Multiple,false,0.702,1.554001609536423
+20250610_augment_agent_v1,Augment Agent v1,Undisclosed,false,0.704,1.5773903290142932
+20250515_Refact_Agent,Refact.ai Agent,Multiple,false,0.704,1.5773903290142932
+20250524_openhands_claude_4_sonnet,OpenHands + Claude 4 Sonnet,Claude 4 Sonnet,false,0.704,1.5773903290142932
+20250929_mini-v1.13.3_sonnet-4-5-20250929,Claude 4.5 Sonnet (20250929),Claude 4.5 Sonnet,false,0.706,1.6009144392202486
+20250519_trae,TRAE,Undisclosed,false,0.706,1.6009144392202486
+20250611_moatless_claude-4-sonnet-20250514,Moatless Tools + Claude 4 Sonnet,Claude 4 Sonnet,false,0.708,1.624575927455872
+20260217_mini-v2.0.0_kimi-k2-5-high,Kimi K2.5 (high),Kimi K2.5,true,0.708,1.6245759274558722
+20250623_warp,Warp,Multiple,false,0.71,1.6483768047924594
+20250710_bloop,Bloop,Claude 4 Sonnet,false,0.712,1.6723191056862414
+20250929_Prometheus_v1.2_gpt5,,,,0.712,1.6723191056862416
+20251014_Lingxi_kimi_k2,Lingxi v1.5 x Kimi K2,Kimi K2,true,0.712,1.6723191056862416
+20250715_qodo_command,Qodo Command,Multiple,false,0.712,1.6723191056862416
+20260217_mini-v2.0.0_claude-4-5-sonnet-high,Claude 4.5 Sonnet (high),Claude 4.5 Sonnet,false,0.714,1.6964048876421332
+20260901_mini-v2.4.2_gemini-3-5-flash,Gemini 3.5 Flash,Gemini 3.5 Flash,false,0.718,1.7450152385288964
+20250807_openhands_gpt5,OpenHands + GPT-5,GPT-5,false,0.718,1.7450152385288966
+20251211_mini-v1.17.2_gpt-5.2-2025-12-11-high,GPT 5.2 (2025-12-11) (high),GPT 5.2,false,0.718,1.7450152385288968
+20250522_tools_claude-4-sonnet,Tools + Claude 4 Sonnet (2025-05-22),Claude 4 Sonnet,false,0.724,1.8190596147631375
+20260217_mini-v2.0.0_glm-5-high,GLM 5 (high),GLM 5,true,0.728,1.869200427120853
+20260217_mini-v2.0.0_gpt-5-2-high,GPT 5.2 (high),GPT 5.2,false,0.728,1.8692004271208533
+20251021_SalesforceAIResearch_SAGE_bash_only,Salesforce AI Research SAGE (bash-only),Multiple,false,0.73,1.89451085388134
+20250522_tools_claude-4-opus,Tools + Claude 4 Opus (2025-05-22),Claude 4 Opus,false,0.732,1.9199843065387738
+20251103_SalesforceAIResearch_SAGE_OpenHands,Salesforce AI Research SAGE (OpenHands),Multiple,false,0.738,1.997405844867747
+20251118_mini-v1.15.0_gemini-3-pro-preview-20251118,Gemini 3 Pro Preview (2025-11-18),Gemini 3 Pro Preview,false,0.742,2.0498779941787264
+20251015_Prometheus_v1.2.1_gpt5,,,,0.744,2.0763785861884303
+20251124_mini-v1.16.0_claude-opus-4-5-20251101,Claude 4.5 Opus (20251101) (medium),Claude 4.5 Opus,false,0.744,2.0763785861884303
+20250603_Refact_Agent_claude-4-sonnet,Refact.ai Agent + Claude 4 Sonnet + o4-mini,Multiple,false,0.744,2.0763785861884303
+20250720_Lingxi-v1.5_claude-4-sonnet-20250514,Lingxi-v1.5_claude-4-sonnet-20250514,Claude 4 Sonnet,false,0.746,2.103058777137773
+20250915_JoyCode,JoyCode + Claude 4 Sonnet + GPT-4.1,Multiple,false,0.746,2.103058777137773
+20251103_sonar-foundation-agent_claude-sonnet-4-5,Sonar Foundation Agent + Claude 4.5 Sonnet,Claude 4.5 Sonnet,false,0.748,2.1299210418306718
+20250731_harness_ai,Harness AI,Claude Sonnet 4,false,0.748,2.1299210418306718
+20250612_trae,TRAE + Claude Sonnet 4 + Opus 4 + Sonnet 3.7 + Gemini 2.5 Pro,Multiple,false,0.752,2.1842018304005393
+20250901_warp,Warp,Multiple,false,0.756,2.239241307648078
+20260217_mini-v2.0.0_claude-4-6-opus,Claude 4.6 Opus,Claude 4.6 Opus,false,0.756,2.239241307648078
+20260217_mini-v2.0.0_gemini-3-flash-high,Gemini 3 Flash (high),Gemini 3 Flash,false,0.758,2.2670520387480515
+20260217_mini-v2.0.0_minimax-2-5-high,MiniMax M2.5 (high),MiniMax M2.5,true,0.758,2.267052038748052
+20250819_ACoder,ACoder,Multiple,false,0.764,2.351680004374046
+20250804_epam-ai-run-claude-4-sonnet,EPAM AI/Run Developer Agent v20250719 + Claude 4 Sonnet,Claude 4 Sonnet,false,0.768,2.409122192052257
+20250902_atlassian-rovo-dev,Atlassian Rovo Dev (2025-09-02),Multiple,false,0.768,2.409122192052257
+20260217_mini-v2.0.0_claude-4-5-opus-high,Claude 4.5 Opus (high),Claude 4.5 Opus,false,0.768,2.409122192052257
+20251120_livesweagent_gemini-3-pro-preview,live-SWE-agent + Gemini 3 Pro Preview (2025-11-18),Gemini 3 Pro Preview,false,0.774,2.4968761856653265
+20251127_openhands_claude-opus-4-5,OpenHands + Claude Opus 4.5,Claude Opus 4.5,false,0.776,2.526563034984461
+20250928_trae_doubao_seed_code,TRAE + Doubao-Seed-Code,Doubao-Seed-Code,false,0.788,2.7094608813443024
+20251215_livesweagent_claude-opus-4-5,live-SWE-agent + Claude 4.5 Opus medium (20251101),Claude 4.5 Opus,false,0.792,2.772318196401024
+20251205_sonar-foundation-agent_claude-opus-4-5,Sonar Foundation Agent + Claude 4.5 Opus,Claude 4.5 Opus,false,0.792,2.772318196401024

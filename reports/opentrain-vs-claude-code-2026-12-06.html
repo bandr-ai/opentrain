@@ -1,0 +1,264 @@
+<title>OpenTrain vs Claude Code</title>
+<meta name="claude:viewport-fit-sides" content="cover">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Outfit:wght@500;600;700&family=Inter:wght@400;500;600&display=swap" rel="stylesheet">
+<style>
+/* VOICE work: a post-mortem shown to colleagues
+   IDEA a race sheet: two lanes on one clock, same start, same goal
+   PICTURE two lanes at true time scale 15:15 to 19:30, phases coloured by what they achieved, milestones marked
+   COLOUR sky field on top, white ground, ink #10223a, orange for wasted time, sky for training
+   TYPE Outfit 600 + Inter
+   LAYOUT finding + four figures in the sky band, the full-width timeline under it, then side-by-side results */
+:root{color-scheme:light dark;--bg:light-dark(#ffffff,#0b1726);--ink:light-dark(#10223a,#e8eef6);--soft:light-dark(#5b6b80,#9fb0c4);--line:light-dark(#dfe5ec,#22344a);--sky:#4fb3e8;--skyband:light-dark(#4fb3e8,#123a57);--bandink:light-dark(#0b1a2e,#eaf6ff);--orange:#ff7a1a;--train:light-dark(#1f7fc2,#4fb3e8);--score:light-dark(#10223a,#c9d6e4);--setup:light-dark(#b9c4d0,#3a4d63);--sample:light-dark(#9ed6f2,#24506f);--panel:light-dark(#f4f7fa,#102136)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.55 Inter,system-ui,sans-serif;overflow-x:clip}
+h1,h2,h3{font-family:Outfit,Inter,sans-serif;font-weight:600;letter-spacing:-.02em;line-height:1.08;margin:0}
+h1{font-size:clamp(30px,4.2vw,48px);max-width:22ch}
+h2{font-size:clamp(22px,2.6vw,30px);margin-bottom:14px}
+h3{font-size:19px;margin-bottom:6px}
+p{margin:0 0 12px;max-width:70ch}
+.band{padding-block:clamp(28px,4vw,56px);padding-left:max(5vw,16px,env(safe-area-inset-left,0px));padding-right:max(5vw,16px,env(safe-area-inset-right,0px))}
+.wrap{max-width:1240px;margin:0 auto}
+.top{background:var(--skyband);color:var(--bandink);margin-top:calc(-1*env(safe-area-inset-top,0px));padding-top:calc(env(safe-area-inset-top,0px) + clamp(28px,4vw,56px))}
+.top p{font-size:17px;margin-top:14px}
+.figs{display:grid;grid-template-columns:repeat(auto-fit,minmax(13em,1fr));gap:12px;margin-top:26px}
+.fig1{background:light-dark(rgba(255,255,255,.55),rgba(255,255,255,.06));border-radius:6px;padding:14px 16px}
+.fig1 b{display:block;font:600 clamp(26px,3vw,36px)/1.1 Outfit,sans-serif;white-space:nowrap}
+.fig1 span{font-size:14px}
+.legend{display:flex;flex-wrap:wrap;gap:8px 18px;font-size:14px;color:var(--soft);margin-bottom:14px}
+.legend i{display:inline-block;width:14px;height:10px;border-radius:2px;margin-right:6px;vertical-align:middle}
+.scroll{overflow-x:auto;padding-bottom:6px}
+.tl{min-width:900px;position:relative}
+.axis{position:relative;height:22px;margin-left:120px;border-bottom:1px solid var(--line);font-size:13px;color:var(--soft)}
+.axis span{position:absolute;transform:translateX(-50%);white-space:nowrap}
+.lane{display:grid;grid-template-columns:120px 1fr;border-bottom:1px solid var(--line);padding-block:12px}
+.lane .name{font:600 16px Outfit,sans-serif;padding-top:6px}
+.lane .name small{display:block;font:400 13px Inter,sans-serif;color:var(--soft)}
+.track{position:relative}
+.row{position:relative;height:34px;margin-bottom:6px}
+.ph{position:absolute;top:0;height:34px;border-radius:3px;font-size:12.5px;line-height:1.15;padding:3px 5px;overflow:hidden;color:#fff;cursor:default}
+.ph.setup{background:var(--setup);color:var(--ink)}
+.ph.tasks{background:var(--setup);color:var(--ink)}
+.ph.score{background:var(--score);color:var(--bg)}
+.ph.train{background:var(--train)}
+.ph.stuck{background:var(--orange);color:#1b0d00}
+.ph.sample{background:var(--sample);color:var(--ink);background-image:repeating-linear-gradient(135deg,transparent 0 6px,rgba(0,0,0,.07) 6px 12px)}
+.ph.stop{background:var(--ink);color:var(--bg)}
+.ask{position:relative;height:16px}
+.ask i{position:absolute;top:2px;width:2px;height:12px;background:var(--soft);border-radius:1px}
+.ms{position:relative;height:26px}
+.ms div{position:absolute;top:2px;transform:translateX(-6px);font-size:13px;font-weight:600;white-space:nowrap}
+.ms div::before{content:"";display:inline-block;width:9px;height:9px;background:var(--orange);transform:rotate(45deg);margin-right:6px}
+.note{font-size:13px;color:var(--soft);margin-top:10px}
+.cols{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:clamp(18px,3vw,40px)}
+table{border-collapse:collapse;width:100%;font-size:15px}
+th,td{text-align:left;padding:9px 10px;border-bottom:1px solid var(--line);vertical-align:top}
+th{font-weight:600;font-family:Outfit,sans-serif;font-size:16px}
+td:first-child{color:var(--soft);width:24%}
+.hot{color:var(--orange);font-weight:600}
+.panel{background:var(--panel);border-radius:6px;padding:18px 20px}
+ul{margin:0;padding-left:20px}li{margin-bottom:8px}
+.log{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:0 28px}
+.log h3{padding-bottom:8px;border-bottom:2px solid var(--ink);margin-bottom:4px}
+.ev{display:grid;grid-template-columns:3.4em 1fr;gap:8px;padding:7px 0;border-bottom:1px solid var(--line);font-size:15px}
+.ev time{font-variant-numeric:tabular-nums;color:var(--soft);white-space:nowrap}
+.ev.bad span{color:var(--orange);font-weight:500}
+@media(max-width:700px){.cols,.log{grid-template-columns:1fr}.log>div+div{margin-top:24px}}
+@media(max-width:600px){table{font-size:13px}th,td{padding:6px 4px}}
+</style>
+
+<section class="band top"><div class="wrap">
+  <h1>OpenTrain's second run had a trained model 4 minutes after the request, down from 2½ hours. It still can't show the model codes better.</h1>
+  <p>Same Mac, same free Inkling-2-Mini on Tinker, 6 December. Run 1 (15:21) and Claude Code (15:32) got the same request: score the base on sealed tasks from your own history, train with SFT and a keep-what-passes round, score again. Run 2 (19:31) is OpenTrain after PR #55. This page shows what each did, minute by minute, and what it produced.</p>
+  <div class="figs">
+    <div class="fig1"><b>2 h 30 → 4 min</b><span>OpenTrain, request to first SFT model: run 1 → run 2</span></div>
+    <div class="fig1"><b>34 min</b><span>Claude Code: request to first SFT model</span></div>
+    <div class="fig1"><b>3 → 0</b><span>OpenTrain base scores refused: run 1 → run 2</span></div>
+    <div class="fig1"><b>Still 0</b><span>Base model: 0 of 3 in run 2's smoke test, 0/40 for Claude Code</span></div>
+  </div>
+</div></section>
+
+<section class="band"><div class="wrap">
+  <h2>The three runs on one clock</h2>
+  <div class="legend">
+    <span><i style="background:var(--setup)"></i>Setup, tasks</span>
+    <span><i style="background:var(--train)"></i>Training</span>
+    <span><i style="background:var(--score)"></i>Scoring</span>
+    <span><i style="background:var(--sample)"></i>Sampling for the next round</span>
+    <span><i style="background:var(--orange)"></i>Stuck or overloaded</span>
+    <span><i style="background:var(--soft);width:3px"></i>You asked what was going on</span>
+  </div>
+  <div class="scroll"><div class="tl" id="tl"></div></div>
+  <p class="note">Bars sit at true time. Hover a bar for its full label. Run 2 shown up to 20:12. Its base score was still running then: 1 of 28 tasks done, about 21:45 to finish. Claude Code's keep-what-passes run was restarted at 19:49 and still running.</p>
+</div></section>
+
+<section class="band" style="padding-top:0"><div class="wrap">
+  <h2>OpenTrain run 1 vs run 2: what PR #55 changed</h2>
+  <div class="scroll"><table>
+    <thead><tr><th></th><th>Run 1 (15:21)</th><th>Run 2 (19:31)</th></tr></thead>
+    <tbody>
+      <tr><td>Request to trained model</td><td><span class="hot">2 h 30 min</span>: SFT waited behind scoring</td><td><b>4 min</b>: SFT started at plan approval, next to the smoke test</td></tr>
+      <tr><td>Time stuck</td><td><span class="hot">about 1 h 25 min</span>: refusals, re-checks, re-mining</td><td><b>None</b> so far</td></tr>
+      <tr><td>Base score refused</td><td><span class="hot">3 times</span>, over 3 sealed tasks broken in Docker</td><td><b>0</b>: broken tasks are set aside; scoring runs on 28</td></tr>
+      <tr><td>"Keep going" pushes after a failure</td><td><span class="hot">Yes</span>: "I'm stopping", then re-mined</td><td><b>None</b>: no push after a failed job</td></tr>
+      <tr><td>Your question</td><td><span class="hot">Waited 36 min</span> behind a task re-check</td><td><b>Answered in 4 s</b> while jobs kept running</td></tr>
+      <tr><td>Training data</td><td>663 examples, 444 with no code edit</td><td>66 examples, coding turns only</td></tr>
+      <tr><td>SFT</td><td>168 steps, 34 min</td><td>10 steps, 3 min, $0</td></tr>
+      <tr><td>Containers at once</td><td><span class="hot">8</span>: fans and lag</td><td><b>2, then 4</b>, set by what the Mac had free</td></tr>
+      <tr><td>Base model on coding tasks</td><td>Smoke test 2 of 3</td><td><span class="hot">Smoke test 0 of 3</span>, 26 min: it reads files for 15 min and never edits</td></tr>
+      <tr><td>Does SFT code better?</td><td>Unknown</td><td><span class="hot">Unknown</span>: the base score takes about 2 h, and the SFT score follows</td></tr>
+    </tbody>
+  </table></div>
+  <p class="note">The pipeline is fixed: no loops, no refusals, a model in minutes. What's left is the model and the scoring. The free base model wanders until the 15-minute limit, so each score takes hours, and a 0 → 0 result says nothing. Next: a 30-turn limit, shorter command output, 10 sealed tasks, and a test of a stronger base model.</p>
+</div></section>
+
+<section class="band" style="padding-top:0"><div class="wrap">
+  <h2>Who got what</h2>
+  <div class="scroll"><table>
+    <thead><tr><th></th><th>OpenTrain (browser)</th><th>Claude Code (terminal)</th></tr></thead>
+    <tbody>
+      <tr><td>How it worked</td><td>OpenTrain's own pipeline: tasks proved in Docker, attempts run by pi in each task's container</td><td>Wrote its own scripts in <code>~/mymodel</code>: tests run straight on the Mac, its own small agent loop</td></tr>
+      <tr><td>Training data</td><td>663 examples, 185 sessions from Claude Code, Codex and Cursor, converted to pi. <span class="hot">444 had no code edit</span></td><td>462 turns from 76 Claude Code sessions</td></tr>
+      <tr><td>Sealed test set</td><td>38 tasks from your newest commits. <span class="hot">3 broken in Docker</span>, which blocked every score</td><td>10 tasks, 4 tries each (40 attempts)</td></tr>
+      <tr><td>Base model score</td><td><span class="hot">None.</span> Smoke test on 3 training tasks: 2 of 3 passed</td><td>0/40. 38 of 40 attempts ran out of turns</td></tr>
+      <tr><td>SFT</td><td>17:17–17:51, 168 steps. Loss on unseen examples 1.33 → 1.22</td><td>16:02–16:06 and again 16:06–16:11 to keep its state</td></tr>
+      <tr><td>SFT model score</td><td>None on sealed tasks. 1 of 224 passed on training tasks before you stopped the sampling</td><td>0/40. It stopped wandering: median 15.5 turns instead of hitting the 40-turn cap</td></tr>
+      <tr><td>Keep-what-passes round</td><td>Sampling cancelled by you at 19:15, nothing kept</td><td>Sampling 53 practice tasks × 4 since 18:09, no result yet</td></tr>
+      <tr><td>Cost</td><td>$0 (Tinker free)</td><td>$0 (Tinker free)</td></tr>
+      <tr><td>Your laptop</td><td>8 Docker containers during sampling: the fans and lag at 18:55</td><td>3 jobs at once hit load 9.5 at 16:11, throttled at your request</td></tr>
+    </tbody>
+  </table></div>
+</div></section>
+
+<section class="band" style="padding-top:0"><div class="wrap cols">
+  <div>
+    <h2>Why OpenTrain took so long</h2>
+    <ul>
+      <li><b>SFT waited behind scoring.</b> The training data was ready at 15:22. The plan put SFT third, after a base score, so it started at 17:17.</li>
+      <li><b>One broken check blocked every score.</b> 3 of 38 sealed tasks pass on the Mac but fail in Docker (a missing package, a missing data file, root ignoring read-only). The scorer refused all 38, three times.</li>
+      <li><b>It was pushed to keep going.</b> At 16:16 the agent wrote "I'm stopping"; a built-in "do not stop" reminder made it re-mine your history instead.</li>
+      <li><b>Your questions queued.</b> A task re-check ran inside the agent's turn for 36 minutes; your "give me the whole history" was answered at 17:12.</li>
+    </ul>
+  </div>
+  <div>
+    <h2>Why Claude Code was faster, and what that cost</h2>
+    <ul>
+      <li><b>It skipped Docker.</b> Tests ran directly on the Mac in git worktrees, so nothing had to build, and nothing could fail only in a container.</li>
+      <li><b>It trained first.</b> SFT ran while the base score was still going.</li>
+      <li><b>Its numbers are its own.</b> 10 tasks, a harness written on the spot, Claude Code sessions only. They can't be compared with OpenTrain's.</li>
+      <li><b>It heated the Mac too</b>, and at 18:55 blamed the Docker load on "your faa-grpo container". That was OpenTrain's sampling run.</li>
+    </ul>
+  </div>
+</div></section>
+
+<section class="band" style="padding-top:0"><div class="wrap">
+  <div class="panel">
+    <h3>What to take from it</h3>
+    <p><b>Neither run shows the model got better at coding.</b> Claude Code measured 0 → 0; OpenTrain measured nothing. The only signs of change: OpenTrain's model fits your sessions better (loss 1.33 → 1.22), and Claude Code's model stops wandering. OpenTrain's 1 in 224 on training tasks could mean SFT hurt, with two-thirds of its data not being coding, but there is no base number on those tasks to compare with.</p>
+    <p style="margin:0"><b>Run 2 beat Claude Code's 34 minutes by 30</b>: a trained model 4 minutes after the request, with no loops or refusals. The open question is the same as before: does it code better? It can't be answered quickly while the base model needs 15 minutes to fail each task.</p>
+  </div>
+</div></section>
+
+<section class="band" style="padding-top:0"><div class="wrap">
+  <h2>Minute by minute</h2>
+  <div class="log" id="log"></div>
+</div></section>
+
+<script>
+{
+const START=15*60+15, END=20*60+30, SPAN=END-START;
+const m=t=>{const [h,mi]=t.split(':').map(Number);return h*60+mi};
+const pct=t=>((m(t)-START)/SPAN*100).toFixed(2)+'%';
+const lanes=[
+ {name:'OpenTrain run 2',sub:'after PR #55, from 19:31',rows:[[
+  ['19:31','19:32','setup','Plan + data'],
+  ['19:32','19:58','score','Smoke test: base 0 of 3'],
+  ['19:58','20:12','score','Base score, 28 tasks: 1 done, running']
+ ],[
+  ['19:32','19:35','train','SFT']
+ ]],asks:[],ms:[['19:35','Trained model (v4)']]},
+ {name:'OpenTrain run 1',sub:'browser, from 15:21',rows:[[
+  ['15:21','15:30','setup','Plan written, SFT data built (663 examples)'],
+  ['15:30','15:46','score','Smoke test: base passes 2 of 3'],
+  ['15:47','15:51','stuck','Base score refused (1)'],
+  ['15:51','16:07','stuck','Task re-check on the Mac, inside the turn'],
+  ['16:07','16:11','stuck','Proved the 40 training tasks (wrong set)'],
+  ['16:11','16:16','stuck','Base score refused (2)'],
+  ['16:16','16:35','stuck','Re-mined history after "do not stop"'],
+  ['16:36','17:12','stuck','Task re-check again: your question waited 36 min'],
+  ['17:12','17:16','stuck','Base score refused (3)'],
+  ['17:17','17:51','train','SFT on Tinker: 168 steps'],
+  ['17:51','19:15','sample','Sampling SFT model x4 in Docker: 1 of 224 passed'],
+  ['19:15','19:17','stop','Paused by you']
+ ]],asks:['15:22','15:26','15:31','15:31','16:25','16:36','17:15','18:49','18:50','19:15'],ms:[['17:51','Trained model']]},
+ {name:'Claude Code',sub:'terminal, from 15:32',rows:[[
+  ['15:32','15:38','setup','Read 206 sessions, asked for the key'],
+  ['15:38','15:54','tasks','Built 10 sealed + 53 practice tasks on the Mac'],
+  ['15:54','16:00','setup','Wrote its own agent harness'],
+  ['16:00','16:09','score','Base score: 0 of 40'],
+  ['16:11','16:25','stuck','3 jobs at once: load 9.5, throttled'],
+  ['16:25','17:12','score','SFT score; found its harness quit early'],
+  ['17:12','17:48','score','Base re-score, 40 turns: 0 of 40'],
+  ['17:48','18:09','score','SFT re-score: 0 of 40'],
+  ['18:09','20:12','sample','Keep-what-passes sampling: 53 tasks x4, restarted 19:49, still running']
+ ],[
+  ['16:02','16:06','train','SFT 1'],['16:06','16:11','train','SFT 2']
+ ]],asks:['15:38','16:04','16:04','16:15','16:20','16:25','16:25','17:12','17:29','17:29','17:32','17:46','18:12','18:55'],ms:[['16:06','Trained model'],['16:09','First score']]}
+];
+const esc=s=>String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+let ticks='';for(let t=START;t<=END;t+=15){const h=Math.floor(t/60),mi=t%60;ticks+=`<span style="left:${((t-START)/SPAN*100).toFixed(2)}%">${h}:${String(mi).padStart(2,'0')}</span>`}
+const bar=p=>`<div class="ph ${p[2]}" title="${esc(p[0]+'–'+p[1]+' '+p[3])}" style="left:${pct(p[0])};width:calc(${((m(p[1])-m(p[0]))/SPAN*100).toFixed(2)}% - 2px)">${esc(p[3])}</div>`;
+document.getElementById('tl').innerHTML=`<div class="axis">${ticks}</div>`+lanes.map(l=>`<div class="lane"><div class="name">${esc(l.name)}<small>${esc(l.sub)}</small></div><div class="track">
+ <div class="ms">${l.ms.map(x=>`<div style="left:${pct(x[0])}">${esc(x[0]+' '+x[1])}</div>`).join('')}</div>
+ ${l.rows.map(r=>`<div class="row">${r.map(bar).join('')}</div>`).join('')}
+ <div class="ask">${l.asks.map(a=>`<i style="left:${pct(a)}" title="You asked at ${a}"></i>`).join('')}</div>
+</div></div>`).join('');
+const logs=[
+ ['OpenTrain run 2',[
+  ['19:28','Server restarted on the PR #55 code'],
+  ['19:31','Same kind of request. Data built: 66 coding examples (chat-only sessions left out)'],
+  ['19:32','You approve. SFT and the smoke test start in the same turn'],
+  ['19:35','SFT done: v4, 10 steps, $0'],
+  ['19:35','You ask "only free tinker model?". Answered in 4 s, jobs keep running'],
+  ['19:44','Base model: 76 turns in 11 min, all reading files, memory reset 6 times',1],
+  ['19:58','Smoke test done: 0 of 3, one out of time',1],
+  ['19:58','Base score starts on 28 sealed tasks, 4 at a time, broken ones set aside'],
+  ['20:12','1 of 28 done. About 21:45 to finish, then the SFT score',1]
+ ]],
+ ['OpenTrain run 1',[
+  ['15:21','You ask for the full loop: base score, SFT and RFT, score again'],
+  ['15:22','SFT data built: 663 examples. Plan written, SFT as step 3'],
+  ['15:30','You approve. Smoke test starts'],
+  ['15:46','Smoke test: base passes 2 of 3 training tasks'],
+  ['15:51','Base score refused: 3 sealed tasks fail their checks in Docker',1],
+  ['16:16','Refused again. Agent writes "I\'m stopping", the reminder fires, it re-mines',1],
+  ['16:25','You: "what is happening". It explains, keeps mining'],
+  ['16:36','You ask for the whole history. A 36-minute task re-check starts first',1],
+  ['17:12','History answered. Base score refused a third time',1],
+  ['17:17','SFT starts on Tinker'],
+  ['17:51','SFT done: your first model (v3). Sampling for the next round starts'],
+  ['18:55','8 Docker containers running: fans on, laptop lags',1],
+  ['19:15','You pause everything: 1 of 224 attempts had passed'],
+  ['19:16','Paused, but four more "still paused" replies follow from the reminder',1]
+ ]],
+ ['Claude Code',[
+  ['15:32','Same request, typed into the terminal'],
+  ['15:38','You give it the Tinker key'],
+  ['15:47','10 sealed tasks built: tests fail before each session, pass after'],
+  ['15:54','53 practice tasks checked'],
+  ['16:06','SFT done in about 4 minutes: first model'],
+  ['16:09','Base score: 0 of 40'],
+  ['16:11','Starts 3 jobs at once: load 9.5 of 15 cores',1],
+  ['16:25','You: "chill out, throttle". One queue, 3 at a time, low priority'],
+  ['17:12','Finds its SFT model quit early because of its own harness; fixes it'],
+  ['17:48','Base re-score: 0 of 40, 38 attempts out of turns'],
+  ['18:09','SFT re-score: 0 of 40, but it works through the repo instead of wandering'],
+  ['18:09','Keep-what-passes sampling starts on 53 practice tasks'],
+  ['18:55','Blames the hot Docker VM on "your faa-grpo container": it was OpenTrain\'s',1],
+  ['19:25','Sampling still running, no result yet']
+ ]]
+];
+document.getElementById('log').innerHTML=logs.map(([n,e])=>`<div><h3>${esc(n)}</h3>${e.map(x=>`<div class="ev${x[2]?' bad':''}"><time>${x[0]}</time><span>${esc(x[1])}</span></div>`).join('')}</div>`).join('');
+}
+</script>
