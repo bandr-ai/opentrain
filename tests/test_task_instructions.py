@@ -53,6 +53,21 @@ def test_a_helper_the_tests_patch_by_name_is_named_in_the_instruction(repo):
     assert "sha256" not in hints  # signatures only, never bodies
 
 
+def test_a_helper_is_named_when_the_tests_run_from_a_subfolder(repo):
+    # bandr-platform: tests in api/tests import app.routers.capture, which lives at api/app/routers/capture.py
+    base = _commit(repo, {"api/app/__init__.py": "", "api/app/routers/__init__.py": "",
+                          "api/app/routers/capture.py": "def collect(body):\n    return body\n"}, "capture", 1)
+    ref = _commit(repo, {
+        "api/app/routers/capture.py": "def collect(body):\n    reserve_budget(len(body))\n    return body\n\n"
+                                      "def reserve_budget(size: int) -> None:\n    pass\n",
+        "api/tests/test_capture.py": "from app.routers import capture as intake\n\ndef test_quota(monkeypatch):\n"
+                                     "    monkeypatch.setattr(intake, 'reserve_budget', lambda size: None)\n"
+                                     "    assert intake.collect('x') == 'x'\n"}, "daily quota", 2)
+    hints = required_interfaces(str(repo), base, ref, ["api/tests/test_capture.py"])
+    assert "`app.routers.capture.reserve_budget(size: int)`" in hints
+    assert "collect" not in hints  # it existed before
+
+
 def test_a_new_keyword_on_an_existing_function_is_named(repo):
     base = _commit(repo, {"labels.py": "def make_label(*, verdict):\n    return {'v': verdict}\n"}, "labels", 1)
     ref = _commit(repo, {

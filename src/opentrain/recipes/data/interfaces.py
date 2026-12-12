@@ -124,9 +124,25 @@ def _params(node: ast.AST | None) -> set[str] | None:
     return {x.arg for x in a.posonlyargs + a.args + a.kwonlyargs}
 
 
-def _module_files(module: str) -> tuple[str, ...]:
+def _module_files(module: str, roots: tuple[str, ...] = ("",)) -> tuple[str, ...]:
+    """Where ``module`` may live, under each import root (``""`` is the repo itself; a monorepo's ``api/``
+    when its tests run from there and import ``app.routers...``)."""
     path = module.replace(".", "/")
-    return (path + ".py", "src/" + path + ".py", path + "/__init__.py", "src/" + path + "/__init__.py")
+    return tuple(r + p for r in roots for p in (path + ".py", "src/" + path + ".py",
+                                                 path + "/__init__.py", "src/" + path + "/__init__.py"))
+
+
+def _import_roots(tests) -> tuple[str, ...]:
+    """The repo first, then every folder above each test file, nearest the repo first: ``api/tests/test_x.py``
+    adds ``api/`` and ``api/tests/``, so ``from app.routers import x`` finds ``api/app/routers/x.py``."""
+    roots = [""]
+    for test in tests:
+        parts = test.split("/")[:-1]
+        for i in range(1, len(parts) + 1):
+            r = "/".join(parts[:i]) + "/"
+            if r not in roots:
+                roots.append(r)
+    return tuple(roots)
 
 
 def _find(tree: ast.Module, dotted: str) -> ast.AST | None:
@@ -190,8 +206,9 @@ def required_interfaces(repo: str, base: str, reference: str, tests) -> str:
             for key, kws in _keywords(tree).items():
                 keywords.setdefault(key, set()).update(kws)
     hints: list[str] = []
+    roots = _import_roots(tests)
     for module, name in sorted(used):
-        for candidate in _module_files(module):
+        for candidate in _module_files(module, roots):
             text = _read(repo, reference, candidate)
             if not text:
                 continue
