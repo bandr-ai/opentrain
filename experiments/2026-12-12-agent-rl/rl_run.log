@@ -1,0 +1,8 @@
+11:16:00 agent RL on Modal: Qwen/Qwen3.5-4B, 38 tasks, 5 steps of 16 tasks x 4 attempts by pi in modal, learning rate 3e-05
+11:28:51 step 1: base passed 10/64 graded (16%); 7 of 16 tasks without signal, 0 masked; 36 transcripts to train
+11:36:41 step 1: trained modal-20261212055851-1a1648 (loss -0.03646, $0.2687)
+11:49:30 step 2: modal-20261212055851-1a1648 passed 38/64 graded (59%); 7 of 16 tasks without signal, 0 masked; 36 transcripts to train
+11:58:01 step 2: trained modal-20261212061930-eb34ec (loss 0.26039, $0.2913)
+12:12:59 step 3: modal-20261212061930-eb34ec passed 8/60 graded (13%); 10 of 15 tasks without signal, 0 masked; 20 transcripts to train
+12:17:29 step 3: trained modal-20261212064259-825130 (loss 0.01474, $0.1553)
+12:34:13 step 4: modal-20261212064259-825130 passed 12/64 graded (19%); 9 of 16 tasks without signal, 0 masked; 28 transcripts to train
