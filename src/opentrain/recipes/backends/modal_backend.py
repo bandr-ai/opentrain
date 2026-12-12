@@ -832,7 +832,7 @@ def deploy(base: str, adapters: dict[str, int] | None = None, gpu: str | list[st
     from opentrain.kernel import settings
 
     vllm, transformers = serve_versions()
-    env = {**os.environ, "OT_MODAL_MODE": "serve", "OT_SERVE_BASE": base, "OT_VLLM": vllm,
+    env = {**os.environ, "OT_MODAL_MODE": "serve", "OT_SERVE_BASE": base, "OT_SERVE_APP_NAME": app_name(base), "OT_VLLM": vllm,
            **({"OT_TRANSFORMERS": transformers} if transformers else {}),
            "OT_SERVE_SCALEDOWN": str(settings.get("serve_scaledown_seconds")),
            "OT_SERVE_ADAPTERS": "{}", "OT_SERVE_GPU": json.dumps(gpus),  # adapters load at runtime: same image
@@ -905,6 +905,10 @@ def _slug(base: str) -> str:
 
 def app_name(base: str) -> str:
     """The Modal app that serves ``base``: one per base model in a Modal account and environment."""
+    if os.environ.get("OPENTRAIN_MICRO_SERVE") == "1":
+        if not os.environ.get("OPENTRAIN_MODAL_STATE"):
+            raise ValueError("use a dedicated OPENTRAIN_MODAL_STATE for the micro server")
+        return f"ot-micro-serve-{_slug(base)}"
     return f"opentrain-serve-{_slug(base)}"
 
 
@@ -913,7 +917,7 @@ def _retire_containers(base: str, say, *, graceful: bool = True) -> int:
     made. ``graceful``: each finishes the requests it is answering first. Returns how many were asked to stop;
     0 when there were none or Modal could not be asked (the wait then notices a server that answers without
     the new model)."""
-    app = f"opentrain-serve-{_slug(base)}"
+    app = app_name(base)
     try:
         p = subprocess.run([sys.executable, "-m", "modal", "container", "list", "--json"], capture_output=True,
                            text=True, timeout=60, stdin=subprocess.DEVNULL)

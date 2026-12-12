@@ -112,8 +112,10 @@ def run(state: Path, base_model: str, *, tasks: list[str] | None = None, log: Ca
             spec = TrainSpec(base_model=base_model, data=data, method="sft", lora_rank=int(s["lora_rank"]),
                              epochs=1, learning_rate=float(s["learning_rate"]), batch_size=len(rows),
                              max_tokens=int(s["max_tokens"]), name=f"rl-step{step + 1}",
-                             extra={"own_loop": True, **({"init_from": adapter} if adapter else {})})
+                             extra={"own_loop": True, **({"init_from": adapter} if adapter else {}),
+                                    **({"gpu": s["train_gpu"]} if s.get("train_gpu") else {})})
             jid = backend.launch(spec)
+            log(f"training {jid}")
             job = _wait(backend, jid, log)
             if job["state"] != "succeeded":
                 rec["error"] = job.get("error") or job.get("detail")
@@ -144,12 +146,13 @@ def main(argv: list[str] | None = None) -> int:
     for k in ("steps", "per_step", "k", "workers", "lora_rank"):
         ap.add_argument(f"--{k.replace('_', '-')}", type=int)
     ap.add_argument("--learning-rate", type=float)
+    ap.add_argument("--train-gpu", help="Modal GPU for the update only, e.g. H100")
     ap.add_argument("--where")
     a = ap.parse_args(argv)
     out = run(Path(a.state), a.base_model, tasks=[t for t in a.tasks.split(",") if t] or None,
               log=lambda line: print(time.strftime("%H:%M:%S"), line, flush=True),
               steps=a.steps, per_step=a.per_step, k=a.k, workers=a.workers, lora_rank=a.lora_rank,
-              learning_rate=a.learning_rate, where=a.where)
+              learning_rate=a.learning_rate, where=a.where, train_gpu=a.train_gpu)
     print(json.dumps(out, indent=1, default=str))
     return 0 if out["adapter"] and not any("error" in step for step in out["steps"]) else 1
 

@@ -95,6 +95,7 @@ def test_a_masked_turn_is_read_not_learned_and_a_long_session_is_windowed_not_cu
     learned = tok.decode([t for ex in examples for t in ex["labels"] if t != -100])
     # The last assistant at an artificial boundary is intentionally context-only.
     import re
+
     from opentrain.recipes.data.windows import split_windows
 
     def count(row):
@@ -189,3 +190,18 @@ def test_agent_rl_weights_each_transcript_by_its_advantage_and_starts_from_the_l
                   [{**r, "advantage": 0.0} for r in rows], str(zero), lambda e: None)
     z = load_file(str(zero / "adapter_model.safetensors"))
     assert all(torch.equal(a[k], z[k]) for k in a)
+
+
+def test_selective_projection_matches_full_signed_update(tmp_path):
+    spec = _spec("sft")
+    torch.manual_seed(123)
+    policy = gpu_train.Policy(spec, str(tmp_path), print)
+    batch = [{"input_ids": [1, 2, 3, 4, 5], "labels": [-100, -100, 3, -100, 5], "advantage": -0.3}]
+    full = policy.masked_step(batch)
+    weights = [p.detach().clone() for p in policy.params]
+    torch.manual_seed(123)
+    sparse = gpu_train.Policy(spec.copy(), str(tmp_path), print)
+    sparse.spec["base_model"] = "Qwen/Qwen3.5-4B"  # exercise the same logits_to_keep interface on tiny Qwen
+    assert sparse.masked_step(batch) == pytest.approx(full, abs=1e-5)
+    for expected, actual in zip(weights, sparse.params, strict=True):
+        torch.testing.assert_close(actual, expected, atol=1e-5, rtol=1e-5)

@@ -16,16 +16,36 @@ The model selects + or - to complete x _ 1 from an example assertion. It sees fo
 
 See micro-rl-results.json. On eight development prompts the five runs scored 20/40 before, 24/40 at round 20 and 28/40 at round 60. After choosing the length, another 16 prompts per seed with new function names scored 40/80 before and 44/80 after. All five saved models were reloaded and checked against the development score. These are repeated tests of the same operator rule, not independent repo tasks. They establish a working CPU demo only.
 
-## Candidate paid rehearsal, still unverified
+## Modal rehearsal with Qwen3.5-4B
 
-From this branch with Modal and Docker configured, use a dedicated project state, four distinct verified training task IDs, and separate held-out tasks. The project needs Harbor, pi and a working Modal setup. Check for other users of the same serving app first. The standalone command can incur charges outside the interactive approval flow.
+Use this branch in a clean virtual environment with Docker, uvx and Modal configured. The example assumes a **dedicated** OpenTrain project state with four training folders under tasks/ and four separate validation folders under validation/. Choose tasks with passing reference and failing no-op controls, different target files across the two sets and no overlap with sealed tasks. Never move sealed tasks to training. Use only project data you may send to Modal.
+
+This starts paid compute on your account outside the chat budget. The commands below use a separate Modal app for serving. One rehearsal at a time per account with this app name. The scoring script reports one attempt per validation task. It does not promote a model.
 
 ```sh
 uv sync --extra dev --extra modal
-OPENTRAIN_TRACE_CAPTURE=0 .venv/bin/python -m opentrain.recipes.backends.modal_rl \
-  --state "${STATE:?project state directory}" --tasks "${TRAIN_IDS:?comma-separated training IDs}" \
-  --base-model Qwen/Qwen3.5-4B --steps 1 --per-step 4 --k 4 --workers 4 \
-  --learning-rate 0.00003 --lora-rank 32 --where docker
+source .venv/bin/activate
+export OPENTRAIN_TRACE_CAPTURE=0 OPENTRAIN_MICRO_SERVE=1
+export OPENTRAIN_MODAL_STATE="${STATE:?absolute path to dedicated project state}/deployments.json"
+docker info >/dev/null && modal app list
+python -m opentrain.recipes.backends.modal_rl --state "$STATE" \
+  --steps 1 --per-step 4 --k 4 --workers 2 --learning-rate 0.00003 \
+  --lora-rank 32 --train-gpu H100 --where docker
 ```
 
-Pilot short train tasks only. Prefer groups with 1–3 passes from four attempts. Check rg, pytest, Python and tool schemas in the rollout image. The runner registers an adapter only when at least one group has signal and training succeeds. A flat run exits nonzero. The command does not automatically benchmark, enforce a total dollar cap or shut down serving. Score the base and registered version on the same frozen tasks with eval_request, record errors separately, and stop serving. Verify the complete flow before offering it live.
+Start the base score during rollouts in a second shell with the same virtual environment and exports. Once training registers an adapter, use its Modal job ID for the second score. Check that both scored four tasks.
+
+```sh
+python scripts/micro_score.py "$STATE"
+python scripts/micro_score.py "$STATE" "${ADAPTER:?Modal job ID}"
+```
+
+If every group is flat, the command exits nonzero. To reuse the same base rollouts after a failed update, select the matching ot-* directory name from "$STATE/tmp/harbor". Verify this is the Qwen3.5-4B base job, with no adapter. Inspect the dry run first. Adding --train starts a paid update. No new sampling is done.
+
+```sh
+python scripts/micro_update.py "$STATE" "${JOB:?ot-* folder name}" --k 4 --bonus 0
+```
+
+The efficiency experiment uses --k 2 --bonus 0.2. This takes the first two graded attempts in start order per task. Failure receives zero. A pass earns 1 minus 0.2 times the output length divided by 8192, capped at a deduction of 0.2. The policy update centers rewards per task. Training logs call the underlying optimizer sft because the signed, masked loss uses that backend. The signed weights come from model samples scored by tests.
+
+After all jobs finish, stop only your dedicated serving app using the exact ID shown by modal app list. Serving is billed separately. Keep adapters on the Modal volume.

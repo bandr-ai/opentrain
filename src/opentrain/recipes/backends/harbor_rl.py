@@ -89,7 +89,15 @@ def transcript(att: Any) -> list[dict[str, Any]]:
 
 def graded(att: Any) -> bool:
     """Scored by the task's tests: not an infrastructure error and not left ungraded."""
-    return att.passed is not None and not att.error
+    if att.passed is None:
+        return False
+    if not att.error:
+        return True
+    # trial_attempt sets passed=False only when Harbor received a valid verdict.
+    # A verified zero after an agent timeout is a learning signal.
+    from opentrain.evals.harbor import MODEL_OWN
+
+    return att.passed is False and getattr(att, "end_reason", None) in MODEL_OWN.values()
 
 
 def token_rows(messages: list[dict[str, Any]], tokenizer: Any, spec, log) -> list[tuple[list[int], list[float]]]:

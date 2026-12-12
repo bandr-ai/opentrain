@@ -480,10 +480,16 @@ class Policy:
             if weight == 0.0:
                 continue
             ids = torch.tensor([ex["input_ids"]], device=self.device)
-            logits = self.model(input_ids=ids).logits[0, :-1][keep].float()
+            if "advantage" in ex and self.spec["base_model"] == "Qwen/Qwen3.5-4B":
+                # Project only positions predicting assistant tokens. A full 16k x 248k
+                # vocabulary projection can exhaust the GPU during backward.
+                logits = self.model(input_ids=ids, logits_to_keep=keep).logits[0].float()
+            else:
+                logits = self.model(input_ids=ids).logits[0, :-1][keep].float()
             loss = weight * torch.nn.functional.cross_entropy(logits, labels[keep], reduction="sum") / tokens
             loss.backward()
             total += float(loss.detach())
+            del logits, loss
         torch.nn.utils.clip_grad_norm_(self.params, 1.0)
         self.opt.step()
         self.sync()

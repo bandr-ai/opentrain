@@ -453,7 +453,7 @@ def _gpu_name() -> str:
 if MODE == "serve":
     BASE = os.environ["OT_SERVE_BASE"]
     ADAPTER_RANKS: dict[str, int] = json.loads(os.environ.get("OT_SERVE_ADAPTERS") or "{}")
-    app = modal.App(f"opentrain-serve-{slug(BASE)}")
+    app = modal.App(os.environ.get("OT_SERVE_APP_NAME") or f"opentrain-serve-{slug(BASE)}")
     serve_image = (
         modal.Image.from_registry("nvidia/cuda:12.9.0-devel-ubuntu22.04", add_python="3.12")
         .entrypoint([])
