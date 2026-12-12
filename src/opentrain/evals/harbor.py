@@ -581,6 +581,11 @@ def run(folders: list[Path], *, agent: str = "pi", env: str = "docker", work: Pa
                          for n in names), default=PER_TRIAL_SECONDS)
     args = ["run", "-p", str(tasks_root), "-a", agent, "-e", env, "-o", str(work / job), "--job-name", "trials",
             "-k", str(attempts), "-n", str(concurrent), "-q"]
+    if env != "docker":
+        # a cloud sandbox can lose an exec's stream or start too slowly (12 Dec, Modal: 11 of 64 attempts):
+        # that trial starts over once. Never a model's own timeout or a test failure.
+        args += ["--max-retries", "1", "--retry-include", "ConflictError", "--retry-include",
+                 "EnvironmentStartTimeoutError"]
     if model:
         args += ["-m", model]
     if base_url:
