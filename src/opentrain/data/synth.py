@@ -202,7 +202,7 @@ def candidates(repo: str | Path, commit: str) -> Iterator[tuple[str, str, ast.AS
         for node in ast.walk(tree):
             if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) or node.name.startswith("__"):
                 continue
-            if len(node.body) < 2:
+            if len(node.body) < 2 and not isinstance(node.body[0], ast.Return):
                 continue
             used = sorted(t for t, body in tests.items() if re.search(rf"\b{re.escape(node.name)}\b", body))
             if used:

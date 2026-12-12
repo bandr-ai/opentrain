@@ -241,10 +241,20 @@ class RunService:
                         raise ToolError("only a served model (base or a trained version) runs in containers; "
                                         "frontier attempts run with where=local")
                     try:
-                        atts = sample_harbor([store.get(i) for i in ids], ep, n, self.state, where=where,
-                                             name=getattr(runner, "name", "") or who, run=self.run,
-                                             instructions=getattr(runner, "instructions", None),
-                                             base_model=self.tf.base_model, **({"concurrent": 2} if hack_hour else {}))
+                        def collect(batch):
+                            return sample_harbor(batch, ep, n, self.state, where=where,
+                                                 name=getattr(runner, "name", "") or who, run=self.run,
+                                                 instructions=getattr(runner, "instructions", None),
+                                                 base_model=self.tf.base_model,
+                                                 **({"concurrent": 2} if hack_hour else {}))
+
+                        tasks = [store.get(i) for i in ids]
+                        if hack_hour:
+                            from opentrain.kernel.progress import say
+
+                            atts = practice.calibrate(tasks, collect, cancelled, say)
+                        else:
+                            atts = collect(tasks)
                     except HarborError as exc:
                         raise ToolError(str(exc)) from None
                 else:
@@ -259,7 +269,7 @@ class RunService:
 
             if cancelled and cancelled():
                 raise ToolError("Practice cancelled.")
-            practice_result = practice.draft(self.state, self.run.run_id, atts, 0.2, say)
+            practice_result = practice.draft(self.state, self.run.run_id, atts, 0.0, say)
         fr = filter_tasks(atts)
         return {"practice": practice_result, "teacher": who, "attempts": len(atts), "passed": sum(a.passed is True for a in atts),
                 "ungraded": sum(not a.graded for a in atts),

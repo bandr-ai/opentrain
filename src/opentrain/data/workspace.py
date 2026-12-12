@@ -463,7 +463,12 @@ def python_cache(project: Path, timeout: float) -> tuple[Path | None, str]:
                 return log
         return None
 
-    built, why = _cached_build(f"py-{key}", ".venv", build)
+    def ready(venv: Path) -> bool:
+        # Temporary directory cleanup can remove package files while leaving .ok.
+        return (venv / "bin/python").is_file() and any(
+            venv.glob("lib/python*/site-packages/pytest/__main__.py"))
+
+    built, why = _cached_build(f"py-{key}", ".venv", build, valid=ready)
     return built, why[-300:]
 
 
@@ -516,7 +521,8 @@ def node_cache(project: Path, lock: str, cmd: list[str], timeout: float) -> tupl
     return _cached_build(f"node-{key}", "node_modules", build)
 
 
-def _cached_build(name: str, product: str, build: Callable[[Path], str | None]) -> tuple[Path | None, str]:
+def _cached_build(name: str, product: str, build: Callable[[Path], str | None], *,
+                  valid: Callable[[Path], bool] | None = None) -> tuple[Path | None, str]:
     """``<cache>/<name>/<product>``, built once by ``build(home)`` (None on success, else its log) across
     threads and processes. A failed build is remembered for an hour, so each new box does not repeat a long
     failing install; ``(path, "")`` or ``(None, why)``."""
@@ -526,7 +532,7 @@ def _cached_build(name: str, product: str, build: Callable[[Path], str | None]) 
     ENV_CACHE.mkdir(parents=True, exist_ok=True)
     with _env_locks.setdefault(name, threading.Lock()), open(ENV_CACHE / f"{name}.lock", "w") as lk:
         fcntl.flock(lk, fcntl.LOCK_EX)
-        if (home / ".ok").exists():
+        if (home / ".ok").exists() and (valid is None or valid(home / product)):
             return home / product, ""
         failed = home / ".failed"
         if failed.exists() and time.time() - failed.stat().st_mtime < 3600:
@@ -534,6 +540,8 @@ def _cached_build(name: str, product: str, build: Callable[[Path], str | None]) 
         shutil.rmtree(home, ignore_errors=True)
         home.mkdir(parents=True)
         err = build(home)
+        if err is None and valid is not None and not valid(home / product):
+            err = "Incomplete environment after installation"
         if err is not None:
             failed.write_text(err[-4000:])
             return None, err

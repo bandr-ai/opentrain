@@ -24,4 +24,6 @@ Use `tasks pick` with levels "1,2" and n 4. The picker favors different files an
 
 ## Practice
 
-The model attempts up to four verified training tasks twice each. The reference fix must pass and the unchanged task must fail. Exclude weak checks and judge-only answers. A verified test failure after a model timeout is a zero. Infrastructure failures are ungraded. Only these fresh Qwen attempts can enter this chat's update. If every pair has equal rewards there is no update to train.
+Start with up to two verified training tasks, each attempted twice. The sampler estimates difficulty from failure hints, bug count and commit size. It prefers session-linked requests among otherwise equivalent candidates. A clean sweep shifts the next choice harder, two failures shift it easier and mixed results keep it nearby. If two tasks with the same estimated difficulty have opposite unanimous verdicts, spend the remaining four attempts on those tasks and keep all four attempts per task. Stop after eight attempts at most. Never adjust evaluation difficulty from scores.
+
+The reference fix must pass and the unchanged task must fail. Exclude weak checks and judge-only answers. A verified test failure after a model timeout is a zero. Infrastructure failures are ungraded. Only these fresh Qwen attempts can enter this chat's update. If no complete group contains both passes and failures there is no update to train.
