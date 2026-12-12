@@ -343,6 +343,9 @@ def test_a_whole_task_episode_pays_each_milestone_as_it_is_reached(project: Path
     assert r == 0.0  # never opened the file with the bug
     (_, _, _, r), = _run(whole, repos, [_call("read", path="/app/pkg/calc.py"), "Done."])
     assert r == pytest.approx(0.2)  # found the file
+    (_, _, _, r), = _run(whole, repos, [_call("bash", command="cat pkg/calc.py pkg/other.py tests/test_calc.py"),
+                                        "Done."])
+    assert 0.1 < r < 0.2  # opening around costs a little (the test file is not counted)
     wrong = [{"oldText": "    return None", "newText": "    return 0"}]
     (_, _, _, r), = _run(whole, repos, [_call("read", path="pkg/calc.py"),
                                         _call("edit", path="pkg/calc.py", edits=wrong), "Fixed."])

@@ -11,7 +11,8 @@ replies without a tool call or runs out of turns or context. The reward is the p
 * ``function``: told the file; an edit inside the function with the bug, or naming it in the reply.
 * ``fix``: told the file and function; when the episode ends, the buggy code is gone and the clean code is in.
 * ``whole``: told nothing (the task as the eval gives it), one episode, each milestone paid as it is reached:
-  0.2 for opening the file with the bug, 0.3 for an edit inside the function with it, 0.5 for the fix (made
+  0.2 for opening the file with the bug (F-beta 3 over the source files opened, so opening every file pays
+  little), 0.3 for an edit inside the function with it, 0.5 for the fix (made
   from a ``fix`` row; a fix pays all three).
 
 Every piece is the whole task as pi would get it, with more of the answer given at each stage (SWE-Ladder's
@@ -258,11 +259,15 @@ def _final(text: str) -> str:
 
 
 def _f1(named: set[str], gold: set[str]) -> float:
+    return _f_beta(named, gold, 1.0)
+
+
+def _f_beta(named: set[str], gold: set[str], beta: float) -> float:
     hit = len(named & gold)
     if not hit:
         return 0.0
     p, r = hit / len(named), hit / len(gold)
-    return 2 * p * r / (p + r)
+    return (1 + beta**2) * p * r / (beta**2 * p + r)
 
 
 def _span(code: str, name: str) -> tuple[int, int] | None:
@@ -319,7 +324,9 @@ def score(ref: dict[str, Any], root: str, reply: str, seen: set[str] | None = No
         # one episode, the task as written; each milestone pays as the model reaches it, the fix the most
         path = ref["path"]
         fixed, why = _fixed(ref, root)
-        found = fixed > 0 or path in (seen or ()) or any(p == path for p, _ in edits or [])
+        opened = {n for n in (seen or ()) | {p for p, _ in edits or []} if not TEST_PATH.search(n)}
+        # recall weighted (beta 3): reading around to find it costs little, `cat` on every file earns little
+        found = 1.0 if fixed else _f_beta(opened, {path}, 3.0)
         inside = fixed > 0 or _edited_inside(path, {ref["function"].rsplit(".", 1)[-1]}, edits, start)
         r = WHOLE["file"] * found + WHOLE["function"] * inside + WHOLE["fix"] * fixed
         if fixed:
