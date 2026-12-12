@@ -325,17 +325,45 @@ def rollouts(items: list[dict[str, Any]], k: int, *, sample: Callable, render: C
         out: list[list] = [[] for _ in items]
         for e in eps:
             r, why = score(e["ref"], e["root"], e["reply"], e["changed"])
-            e["why"] = why
+            e["why"], e["r"] = why, r
             out[e["i"]].append((e["p"], e["c"], e["m"], r))
         if log:
             turns = sum(e["turns"] for e in eps) / max(1, len(eps))
             calls = sum(e["calls"] for e in eps) / max(1, len(eps))
             log(f"{len(eps)} episodes: {turns:.1f} turns, {calls:.1f} tool calls on average; "
                 + ", ".join(f"{w}: {n}" for w, n in _counts(e["why"] for e in eps)))
+            # what the model actually did: one passing and two failing episodes, the model's own turns in full
+            # (cut long), each tool result as its first lines, so a stuck pattern shows in the job log
+            good = [e for e in eps if e["r"] > 0]
+            bad = [e for e in eps if e not in good]
+            for e in good[:1] + bad[:2]:
+                log(transcript(e, decode))
         return out
     finally:
         for e in eps:
             shutil.rmtree(e["root"], ignore_errors=True)
+
+
+def transcript(e: dict[str, Any], decode: Callable, per_turn: int = 400, result_lines: int = 3) -> str:
+    """One episode as text for the job log: its stage and verdict, then each model turn and tool result, cut."""
+    parts, cur, own = [], [], None
+    for t, m in zip(e["c"], e["m"]):
+        if own is not None and m != own:
+            parts.append((own, cur))
+            cur = []
+        own = m
+        cur.append(t)
+    if cur:
+        parts.append((own, cur))
+    lines = [f"episode [{e['ref'].get('stage')}] {e['why']} after {e['turns']} turns:"]
+    for own, toks in parts:
+        text = decode(toks).replace("<|im_end|>", "").strip()
+        if own:
+            lines.append("  model: " + (text if len(text) <= per_turn else text[:per_turn] + " ...").replace("\n", " | "))
+        else:
+            body = [x for x in text.splitlines() if x.strip() and not x.startswith("<")][:result_lines]
+            lines.append("  pi:    " + " | ".join(body)[:per_turn])
+    return "\n".join(lines)
 
 
 def _counts(xs) -> list[tuple[str, int]]:

@@ -362,3 +362,23 @@ def test_the_training_file_keeps_each_pieces_episode(project: Path, tmp_path: Pa
     spec = with_episodes({"base_model": "m"}, rows, project)
     assert set(spec["envs"]) == {rows[0]["env"]["snap"]} and "{cwd}" in spec["agent"]["system"]
     assert {t["function"]["name"] for t in spec["agent"]["tools"]} == {"read", "bash", "edit", "write"}
+
+
+def test_each_step_logs_what_the_model_actually_did(project: Path):
+    items, repos = _episodes(project)
+    said = []
+    turns = [_call("bash", command="grep -rn 'return None' pkg"), "pkg/calc.py"]
+    n = {"i": 0}
+
+    def sample(prompts, k, temperature, max_new):
+        t = turns[min(n["i"], 1)]
+        n["i"] += 1
+        return [[[ord(ch) for ch in t]] for _ in prompts]
+
+    pi_env.rollouts([items["file"]], 1, sample=sample, render=lambda m: [1], observe=lambda rs: [ord(c) for c in "".join(rs)],
+                    decode=lambda ids: "".join(map(chr, ids)), repos=repos, agent=AGENT,
+                    s={"max_new_tokens": 512, "temperature": 1.0}, limit=10**6, log=said.append)
+    shown = "\n".join(said)
+    assert "episode [file] named ['pkg/calc.py'] after 2 turns" in shown
+    assert "model: <tool_call>" in shown and "pi:    pkg/calc.py:5:    return None" in shown
+    repos.close()
