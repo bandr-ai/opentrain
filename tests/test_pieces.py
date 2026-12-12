@@ -293,6 +293,16 @@ def test_the_repo_shows_as_app_and_its_scratch_path_never_leaks(project: Path):
     assert "/app\n" in text and "calc.py" in text and "pi-env-" not in text
 
 
+def test_an_episode_never_sees_where_the_other_tries_live(project: Path):
+    items, repos = _episodes(project)
+    eps = _run(items["fix"], repos, [_call("bash", command='find "$(dirname "$PWD")" -name calc.py'), "ok"], k=2)
+    for _, c, _, _ in eps:
+        text = "".join(map(chr, c))
+        assert "/app/pkg/calc.py" in text  # its own copy, as /app
+        assert "pi-env-" not in text and "line(s) outside the repository left out" in text
+    repos.close()
+
+
 def test_find_the_function_after_reading_the_file(project: Path):
     items, repos = _episodes(project)
     (_, c, _, r), = _run(items["function"], repos, [_call("read", path="pkg/calc.py"), "total"])
@@ -322,6 +332,43 @@ def test_fix_with_pi_edit_is_scored_on_the_repo_afterwards(project: Path):
     (_, _, _, r), = _run(items["fix"], repos, [_call("bash", command="cat ../../etc/passwd"), "Done."])
     assert r == 0.0
     repos.close()
+
+
+def test_a_whole_task_episode_pays_each_milestone_as_it_is_reached(project: Path):
+    items, repos = _episodes(project)
+    whole = algorithm.whole_of(items["fix"])
+    msgs = pi_env.start(AGENT, whole["env"], json.loads(whole["reference"]))
+    assert "The bug is in" not in msgs[1]["content"]  # nothing given away: the task as the eval gives it
+    (_, _, _, r), = _run(whole, repos, [_call("read", path="pkg/other.py"), "Done."])
+    assert r == 0.0  # never opened the file with the bug
+    (_, _, _, r), = _run(whole, repos, [_call("read", path="/app/pkg/calc.py"), "Done."])
+    assert r == pytest.approx(0.2)  # found the file
+    wrong = [{"oldText": "    return None", "newText": "    return 0"}]
+    (_, _, _, r), = _run(whole, repos, [_call("read", path="pkg/calc.py"),
+                                        _call("edit", path="pkg/calc.py", edits=wrong), "Fixed."])
+    assert r == pytest.approx(0.5)  # found the file and the function, but the change is not the fix
+    elsewhere = [{"oldText": "    return max(xs)", "newText": "    return max(xs, default=0)"}]
+    (_, _, _, r), = _run(whole, repos, [_call("edit", path="pkg/calc.py", edits=elsewhere), "Done."])
+    assert r == pytest.approx(0.2)  # the right file, the wrong function
+    edit = [{"oldText": "    return None", "newText": "    return out"}]
+    (_, _, _, r), = _run(whole, repos, [_call("grep", pattern="x"), _call("edit", path="pkg/calc.py", edits=edit),
+                                        "Fixed."])
+    assert r == pytest.approx(1.0)  # the fix pays every milestone
+    repos.close()
+
+
+def test_a_whole_stage_is_made_from_the_fix_rows():
+    pol, events = Pol(), []
+    pol.s["stages"] = [["whole", 1]]
+    seen = []
+    pol.rollouts = lambda batch, k, s: seen.append(batch) or [[([1], [2], [1], 0.0), ([1], [3], [1], 1.0)]
+                                                              for _ in batch]
+    pol.step = lambda seqs, advs, tokens=None: 0.0
+    items = [{"p": [1], "text": "q", "env": {"snap": "s"}, "reference": json.dumps({"stage": "fix", "path": "a.py"})},
+             {"p": [2], "text": "q", "env": {"snap": "s"}, "reference": json.dumps({"stage": "file", "gold": ["a.py"]})}]
+    algorithm.run("rl", pol, items, events.append, lambda p, a, r: 0.0, random.Random(0), 0.0)
+    assert [json.loads(x["reference"])["stage"] for b in seen for x in b] == ["whole"]  # the fix row only
+    assert all(json.loads(x["reference"])["path"] == "a.py" for b in seen for x in b)
 
 
 def test_episodes_stop_at_the_turn_cap_and_each_starts_fresh(project: Path):

@@ -10,6 +10,9 @@ replies without a tool call or runs out of turns or context. The reward is the p
   counted) against the file with the bug, F1: opening the right one pays, opening everything does not.
 * ``function``: told the file; an edit inside the function with the bug, or naming it in the reply.
 * ``fix``: told the file and function; when the episode ends, the buggy code is gone and the clean code is in.
+* ``whole``: told nothing (the task as the eval gives it), one episode, each milestone paid as it is reached:
+  0.2 for opening the file with the bug, 0.3 for an edit inside the function with it, 0.5 for the fix (made
+  from a ``fix`` row; a fix pays all three).
 
 Every piece is the whole task as pi would get it, with more of the answer given at each stage (SWE-Ladder's
 order), and the reward reads what the model did. Nothing asks it to stop early or not to edit: a reward for
@@ -36,7 +39,8 @@ from typing import Any
 
 MAX_LINES, MAX_BYTES = 2000, 50 * 1024  # pi's read and bash output limits
 BASH_TIMEOUT_S = 10
-TURNS = {"file": 16, "function": 16, "fix": 12}
+TURNS = {"file": 16, "function": 16, "fix": 12, "whole": 20}
+WHOLE = {"file": 0.2, "function": 0.3, "fix": 0.5}  # a whole-task episode's milestones, summed (fixed = 1.0)
 CWD = "/app"  # what the model sees as the repo's path, as in the eval's containers
 TEST_PATH = re.compile(r"(^|/)(tests?/|test_[^/]+\.py$|[^/]+_test\.py$|conftest\.py$)")
 NOTE = ("\n\nYou have {calls} tool calls at most. The repository's dependencies are not installed here, so its tests "
@@ -45,6 +49,7 @@ ASK = {
     "file": "",
     "function": "\n\nThe bug is in `{path}`.",
     "fix": "\n\nThe bug is in `{function}` in `{path}`.",
+    "whole": "",
 }
 
 
@@ -180,10 +185,16 @@ def run_tool(root: str, name: str, args: dict[str, Any], results: dict[str, str]
 
 
 def _shown(root: str, text: str) -> str:
-    """Tool output as the model should see it: the scratch copy's real path shown as ``/app``."""
+    """Tool output as the model should see it: the scratch copy's real path shown as ``/app``, and no line that
+    shows where the other episodes live (``find / -name x`` would list a sibling's copy, with its edits: one
+    try copying another's fix). Tool calls run one at a time, so what a sibling did never shows otherwise."""
     for r in sorted({os.path.realpath(root), root}, key=len, reverse=True):
         text = text.replace(r, CWD)
-    return text
+    if "pi-env-" not in text:
+        return text
+    lines = text.split("\n")
+    kept = [line for line in lines if "pi-env-" not in line]
+    return "\n".join(kept + [f"[{len(lines) - len(kept)} line(s) outside the repository left out]"])
 
 
 def opened(root: str, name: str, args: dict[str, Any]) -> tuple[set[str], list[tuple[str, str]]]:
@@ -299,25 +310,48 @@ def score(ref: dict[str, Any], root: str, reply: str, seen: set[str] | None = No
         words = set(re.findall(r"[A-Za-z_]\w*", tail.replace(".", " ")))
         if words & gold:
             return 1.0, "named it"
-        code = (start or {}).get(ref.get("path") or "")
-        spans = [sp for g in gold if code and (sp := _span(code, g))]
-        for path, old in edits or []:
-            at = code.find(old) if code and path == ref.get("path") and old else -1
-            if at >= 0 and any(a <= at < b for a, b in spans):
-                return 1.0, "edited inside it"
+        if _edited_inside(ref.get("path") or "", gold, edits, start):
+            return 1.0, "edited inside it"
         return 0.0, "edited elsewhere" if edits else "did not name or edit it"
     if stage == "fix":
-        p = _inside(root, ref["path"])
-        try:
-            with open(p or "") as f:
-                now = _norm(f.read())
-        except OSError:
-            return 0.0, "the file is gone"
-        buggy, clean = _norm(ref["buggy"]), _norm(ref["clean"])
-        if clean in now and buggy not in now:
-            return 1.0, "fixed"
-        return 0.0, "unchanged" if buggy in now else "changed, but not to the fix"
+        return _fixed(ref, root)
+    if stage == "whole":
+        # one episode, the task as written; each milestone pays as the model reaches it, the fix the most
+        path = ref["path"]
+        fixed, why = _fixed(ref, root)
+        found = fixed > 0 or path in (seen or ()) or any(p == path for p, _ in edits or [])
+        inside = fixed > 0 or _edited_inside(path, {ref["function"].rsplit(".", 1)[-1]}, edits, start)
+        r = WHOLE["file"] * found + WHOLE["function"] * inside + WHOLE["fix"] * fixed
+        if fixed:
+            return r, "fixed"
+        return r, ("edited the right function, " + why if inside else
+                   "opened the right file, did not edit the function" if found else "never opened the file")
     return 0.0, f"unknown stage {stage!r}"
+
+
+def _edited_inside(path: str, names: set[str], edits: list[tuple[str, str]] | None,
+                   start: dict[str, str] | None) -> bool:
+    """Whether an edit of ``path`` replaced text inside one of the functions ``names`` (as the file began)."""
+    code = (start or {}).get(path) or ""
+    spans = [sp for g in names if code and (sp := _span(code, g))]
+    for p, old in edits or []:
+        at = code.find(old) if p == path and old else -1
+        if at >= 0 and any(a <= at < b for a, b in spans):
+            return True
+    return False
+
+
+def _fixed(ref: dict[str, Any], root: str) -> tuple[float, str]:
+    p = _inside(root, ref["path"])
+    try:
+        with open(p or "") as f:
+            now = _norm(f.read())
+    except OSError:
+        return 0.0, "the file is gone"
+    buggy, clean = _norm(ref["buggy"]), _norm(ref["clean"])
+    if clean in now and buggy not in now:
+        return 1.0, "fixed"
+    return 0.0, "unchanged" if buggy in now else "changed, but not to the fix"
 
 
 # ---------------------------------------------------------------- episodes

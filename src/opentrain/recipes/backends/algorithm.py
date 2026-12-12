@@ -164,6 +164,13 @@ def stage_of(x: dict[str, Any]) -> str | None:
     return ref.get("stage") if isinstance(ref, dict) else None
 
 
+def whole_of(x: dict[str, Any]) -> dict[str, Any]:
+    """A ``fix`` row as a ``whole`` one: the same task and answer key, nothing given away, one episode paid at
+    each milestone (``pi_env.score``)."""
+    ref = json.loads(x["reference"])
+    return {**x, "stage": "whole", "reference": json.dumps({**ref, "stage": "whole"})}
+
+
 def schedule(stages: list, steps: int) -> list[str]:
     """``stages`` (``[[name, steps], ...]``, run in that order) as one stage name per step. When the run has
     fewer ``steps`` than the stages ask for (the budget fitted it), every stage shrinks in proportion and
@@ -185,6 +192,8 @@ def rl(pol, items, s, emit, grade, rng, t0):
     if plan:
         for x in items:
             by_stage.setdefault(stage_of(x) or "", []).append(x)
+        if "whole" in plan and not by_stage.get("whole"):
+            by_stage["whole"] = [whole_of(x) for x in by_stage.get("fix", []) if x.get("env")]
         missing = sorted({st for st in plan if not by_stage.get(st)})
         if missing:
             raise ValueError(f"no training rows for stage {', '.join(missing)} (stages in the data: "
