@@ -71,7 +71,7 @@ def run(state: Path, base_model: str, *, tasks: list[str] | None = None, log: Ca
     backend = modal_backend.ModalBackend(state)
     gpu = modal_backend.serve_gpu(base_model, None)
     rng = random.Random(int(s.get("seed", 0)))
-    adapter: str | None = None
+    adapter: str | None = s.get("start_adapter") or None  # go on from an earlier run's adapter
     history: list[dict[str, Any]] = []
     queue: list[str] = []
     t0 = time.time()
@@ -87,10 +87,18 @@ def run(state: Path, base_model: str, *, tasks: list[str] | None = None, log: Ca
             log(f"starting the {base_model} server on Modal")
             modal_backend.serving_start(base_model, gpu)
             ep = modal_backend.endpoint(base_model, adapter=adapter, rank=int(s["lora_rank"]), gpu=gpu)
-        modal_backend.wait_ready(ep)
-        atts = sample_harbor([store.get(i) for i in batch], ep, int(s["k"]), state, where=str(s["where"]),
-                             name=f"rl-step{step}" + (f":{adapter}" if adapter else ":base"),
-                             concurrent=int(s["workers"]), base_model=base_model)
+        for attempt in (1, 2):
+            modal_backend.wait_ready(ep)
+            atts = sample_harbor([store.get(i) for i in batch], ep, int(s["k"]), state, where=str(s["where"]),
+                                 name=f"rl-step{step}" + (f":{adapter}" if adapter else ":base"),
+                                 concurrent=int(s["workers"]), base_model=base_model)
+            if atts and all(a.end_reason == "model_error" for a in atts) and attempt == 1:
+                # every call failed: the server went away under the step (redeployed, stopped): ask for it again
+                log(f"step {step + 1}: every attempt failed to reach the model ({(atts[0].error or '')[:120]}); "
+                    "asking for the server again and retrying the step")
+                ep = modal_backend.endpoint(base_model, adapter=adapter, rank=int(s["lora_rank"]), gpu=gpu)
+                continue
+            break
         scored, counts = advantages(atts)
         rewards = [reward_of(a) for a in atts if graded(a)]
         reward = sum(rewards) / max(1, len(rewards))
@@ -140,11 +148,12 @@ def main(argv: list[str] | None = None) -> int:
         ap.add_argument(f"--{k.replace('_', '-')}", type=int)
     ap.add_argument("--learning-rate", type=float)
     ap.add_argument("--where")
+    ap.add_argument("--start-adapter", help="an adapter (a Modal training job id) to go on from")
     a = ap.parse_args(argv)
     out = run(Path(a.state), a.base_model, tasks=[t for t in a.tasks.split(",") if t] or None,
               log=lambda line: print(time.strftime("%H:%M:%S"), line, flush=True),
               steps=a.steps, per_step=a.per_step, k=a.k, workers=a.workers, lora_rank=a.lora_rank,
-              learning_rate=a.learning_rate, where=a.where)
+              learning_rate=a.learning_rate, where=a.where, start_adapter=a.start_adapter)
     print(json.dumps(out, indent=1, default=str))
     return 0
 
