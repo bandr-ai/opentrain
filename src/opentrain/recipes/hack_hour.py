@@ -36,6 +36,25 @@ def choose(state: Path, requested: list[str] | None) -> list[str]:
     return eligible
 
 
+def eligible(state: Path) -> list[str]:
+    """Training tasks a practice round may try: verified by their controls, graded by tests, never sealed."""
+    from opentrain.data.tasks import is_judged_task
+
+    store, held = Store(state), HeldoutStore(state)
+    out = []
+    for task_id in store.ids():
+        controls = store.controls(task_id)
+        if (task_id not in held and controls and controls.valid and not controls.weak
+                and not is_judged_task(store.get(task_id))):
+            out.append(task_id)
+    return out
+
+
+ROUNDS = {"rounds": 4, "tasks_per_round": 8, "attempts": 4, "learning_rate": 1e-4, "calibrate_cap": 16}
+"""The Hack Hour recipe: round 1 tries up to 16 tasks 4 times each (calibration that also trains), rounds 2-4
+try 8 of the tasks it found both passed and failed, 4 times each, each round one update on the newest adapter."""
+
+
 def difficulty(task):
     """A coarse prior only. The first pair of tasks determines where to look next."""
     meta = task.meta or {}

@@ -785,6 +785,63 @@ def sample_run(ctx: ToolContext, task_ids: list[str] | None = None, n: int = 4, 
     return _started(job, "sampling", ctx)
 
 
+def rl_run(ctx: ToolContext, rounds: int = 4, tasks_per_round: int = 8, attempts: int = 4,
+           task_ids: list[str] | None = None, where: str = "modal") -> ToolResult:
+    """Hack Hour: rounds of RL on Qwen3.5-4B's own attempts at training tasks, rewarded by their tests, on Modal
+    (``recipes.backends.modal_rl``); the last adapter is registered as a version to evaluate."""
+    from opentrain.recipes import hack_hour
+
+    need_model(ctx)
+    srv = _server(ctx)
+    if srv.tf.trainer != "modal" or srv.tf.base_model != hack_hour.BASE:
+        raise ToolError("Hack Hour RL runs Qwen/Qwen3.5-4B on Modal: set trainer modal and that base model first.")
+    if not (1 <= int(rounds) <= 6 and 2 <= int(tasks_per_round) <= 16 and 2 <= int(attempts) <= 8):
+        raise ToolError("rounds 1-6, tasks_per_round 2-16, attempts 2-8")
+    where = _where(where, "base")
+    state = ctx.project.state
+    pool = list(task_ids or hack_hour.eligible(state))
+    bad = [i for i in pool if i not in hack_hour.eligible(state)]
+    if bad:
+        raise ToolError(f"not verified training tasks: {', '.join(bad[:5])}")
+    if len(pool) < 2:
+        raise ToolError("Fewer than two verified training tasks: generate more before practice.")
+    step = _plan_step(ctx, "train")
+    r = hack_hour.ROUNDS
+
+    def work(job: JobContext) -> Any:
+        from opentrain.kernel.progress import reporting
+        from opentrain.recipes.backends import modal_rl
+
+        job.progress(None, f"{rounds} rounds of RL on {len(pool)} training tasks, {attempts} attempts each")
+        stop = _metered(job, srv.tf, True)
+        try:
+            with reporting(job.log):
+                out = modal_rl.run(state, hack_hour.BASE, tasks=pool, log=job.log, cancelled=job.cancel_event.is_set,
+                                   steps=int(rounds), per_step=int(tasks_per_round), k=int(attempts), where=where,
+                                   workers=16 if where != "docker" else 4, learning_rate=r["learning_rate"],
+                                   lora_rank=32, calibrate=True, calibrate_cap=r["calibrate_cap"], train_gpu="H100",
+                                   serve_gpu=srv.tf.serve_gpus or None)
+        finally:
+            stop()
+        trained = sum(float(s.get("cost_usd") or 0) for s in out["steps"])
+        if trained:
+            job.cost(trained)
+        job.check()
+        return out
+
+    def summary(out: Any) -> str:
+        rows = "; ".join(f"round {s['step']} ({s['adapter']}): {s['pass_rate']:.0%} of {s['graded']} passed"
+                         + (", trained" if s.get("trained") else ", no update") for s in out["steps"])
+        got = f" Registered {out['version']}: evaluate it with eval_version beside base." if out.get("version") else (
+            " No update was made: no round had a task both passed and failed.")
+        return f"{rows}.{got}"
+
+    job = _jobs(ctx).start_local(ctx.session_id, "train", f"Hack Hour RL ×{rounds}", work,
+                                 run_id=srv.run.run_id, summarize=summary)
+    _plan_link(ctx, step, job)
+    return _started(job, "RL", ctx)
+
+
 def tasks_teach(ctx: ToolContext, teacher: str = "auto", k: int = 1, task_ids: list[str] | None = None,
                 limit: int = 30, eval_n: int | None = None, where: str = "auto", estimate: bool = False,
                 levels: str = "") -> Any:
@@ -1630,6 +1687,15 @@ def tools() -> list[Tool]:
              "teacher": {"type": "string", "description": "base (default), a version id like v1, or frontier only when the person asked"},
              "where": {"type": "string", "description": "auto (default), local, docker, modal, daytona, e2b, runloop, ssh"}}),
           sample_run, permission=lambda a: [("spend", f"sampling ×{a.get('n', 4)}")]),
+        T("rl_run", "Job, Hack Hour only: rounds of RL on Qwen3.5-4B's own attempts, each rewarded by the task's "
+          "tests. Round 1 tries up to 16 training tasks `attempts` times (calibration: it finds the tasks Qwen "
+          "sometimes solves) and makes the first update; later rounds try `tasks_per_round` of those with the newest "
+          "adapter. Each round: reward 1 pass / 0 fail, less the task's mean, one LoRA update on an H100. Registers "
+          "the last adapter as a version. where: modal (default: many attempts at once in Modal sandboxes) or "
+          "docker. Needs the plan's train step. Metered against the budget.",
+          S({"rounds": {"type": "integer"}, "tasks_per_round": {"type": "integer"}, "attempts": {"type": "integer"},
+             "task_ids": ids, "where": {"type": "string", "description": "modal (default) or docker"}}),
+          rl_run, permission=lambda a: [("spend", f"RL ×{a.get('rounds', 4)} rounds")]),
         T("attempt_show", "One saved attempt on a training task (the last, or `index`): passed or not, how it ended "
           "(finished, stopped, out_of_tokens, max_steps, timed_out, model_error, crashed), the error, its settings, "
           "the patch and its last steps. Read one whenever attempts fail and the reason is not plain from the "
