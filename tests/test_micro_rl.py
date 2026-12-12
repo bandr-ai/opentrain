@@ -72,3 +72,40 @@ def test_flat_round_prints_rewards_and_skips_training(monkeypatch, tmp_path):
     assert out["steps"][0]["reward"] == 0.9
     assert out["steps"][0]["pass_rate"] == 1
     assert any("PASS" in line and "advantage +0.0000" in line for line in log)
+
+
+def test_calibration_round_tries_every_task_then_draws_from_the_mixed_ones(monkeypatch, tmp_path):
+    from opentrain.data.tasks import Store
+    from opentrain.evals import sample
+    from opentrain.recipes.backends import modal_backend, modal_rl
+
+    ids = ["easy", "hard", "split", "split2"]
+    monkeypatch.setattr(Store, "ids", lambda self: ids)
+    monkeypatch.setattr(Store, "__contains__", lambda self, i: i in ids)
+    monkeypatch.setattr(Store, "get", lambda self, i: i)
+    monkeypatch.setattr(modal_backend, "endpoint", lambda *a, **kw: None)
+    monkeypatch.setattr(modal_backend, "wait_ready", lambda ep: None)
+    monkeypatch.setattr(modal_rl, "rows_for", lambda scored: [])  # no training: only the sampling is checked
+    asked = []
+    outcome = {"easy": [True, True], "hard": [False, False], "split": [True, False], "split2": [False, True]}
+
+    def fake(tasks, *a, **kw):
+        asked.append(sorted(tasks))
+        return [SimpleNamespace(task_id=t, passed=v, error=None, tokens_out=10) for t in tasks for v in outcome[t]]
+
+    monkeypatch.setattr(sample, "sample_harbor", fake)
+    out = modal_rl.run(tmp_path, "Qwen/Qwen3.5-4B", log=lambda _: None, k=2, steps=3, per_step=1, calibrate=True)
+    assert asked[0] == sorted(ids)
+    assert all(set(b) <= {"split", "split2"} for b in asked[1:]) and len(asked) == 3
+    assert len(out["steps"]) == 3
+
+
+def test_cancel_stops_before_the_next_round(monkeypatch, tmp_path):
+    from opentrain.data.tasks import Store
+    from opentrain.recipes.backends import modal_backend, modal_rl
+
+    monkeypatch.setattr(Store, "ids", lambda self: ["one"])
+    monkeypatch.setattr(Store, "__contains__", lambda self, i: i == "one")
+    monkeypatch.setattr(modal_backend, "endpoint", lambda *a, **kw: None)
+    out = modal_rl.run(tmp_path, "Qwen/Qwen3.5-4B", log=lambda _: None, k=2, cancelled=lambda: True)
+    assert out["steps"] == [] and out["adapter"] is None

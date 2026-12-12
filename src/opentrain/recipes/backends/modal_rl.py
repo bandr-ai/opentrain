@@ -62,7 +62,12 @@ def _wait(backend: Any, job_id: str, log: Callable[[str], None], poll: float = 1
 
 
 def run(state: Path, base_model: str, *, tasks: list[str] | None = None, log: Callable[[str], None] = print,
-        **opts: Any) -> dict[str, Any]:
+        cancelled: Callable[[], bool] | None = None, **opts: Any) -> dict[str, Any]:
+    """Rounds of on-policy agent RL: sample ``per_step`` tasks ``k`` times with the newest adapter, weight each
+    attempt by its reward less its task's mean, one update, repeat. ``calibrate``: the first round tries every
+    task in the pool (up to ``calibrate_cap``) and later rounds draw only from the tasks whose attempts came out
+    both passing and failing there, where the update has something to learn (a task always or never solved
+    teaches nothing). ``cancelled`` is checked before each round."""
     from opentrain.data.tasks import Store
     from opentrain.evals.sample import sample_harbor
     from opentrain.kernel.plugs import TrainSpec
@@ -90,10 +95,17 @@ def run(state: Path, base_model: str, *, tasks: list[str] | None = None, log: Ca
     t0 = time.time()
     log(f"agent RL on Modal: {base_model}, {len(pool_ids)} tasks, {s['steps']} steps of {s['per_step']} tasks x "
         f"{s['k']} attempts by pi in {s['where']}, learning rate {s['learning_rate']}")
+    calibrate = bool(s.get("calibrate"))
     for step in range(int(s["steps"])):
-        if not queue:
-            queue = rng.sample(pool_ids, len(pool_ids))
-        batch, queue = queue[:int(s["per_step"])], queue[int(s["per_step"]):]
+        if cancelled and cancelled():
+            log(f"cancelled before step {step + 1}")
+            break
+        if calibrate and step == 0:
+            batch = rng.sample(pool_ids, min(len(pool_ids), int(s.get("calibrate_cap", 16))))
+        else:
+            if not queue:
+                queue = rng.sample(pool_ids, len(pool_ids))
+            batch, queue = queue[:int(s["per_step"])], queue[int(s["per_step"]):]
         ep = modal_backend.endpoint(base_model, adapter=adapter, rank=int(s["lora_rank"]), gpu=gpu)
         modal_backend.wait_ready(ep)
         atts = sample_harbor([store.get(i) for i in batch], ep, int(s["k"]), state, where=str(s["where"]),
@@ -101,6 +113,12 @@ def run(state: Path, base_model: str, *, tasks: list[str] | None = None, log: Ca
                              concurrent=int(s["workers"]), base_model=base_model)
         scored, counts = advantages(atts, efficiency=efficiency)
         weights = {id(a): adv for a, adv in scored}
+        if calibrate and step == 0:
+            mixed = sorted({a.task_id for a, _ in scored})
+            log(f"calibration: {len(mixed)} of {len(batch)} tasks came out both passing and failing; "
+                "later rounds draw from those")
+            if mixed:
+                pool_ids, queue = mixed, []
         learning_rewards = []
         for a in atts:
             if not graded(a) or (efficiency and a.passed and not a.tokens_out):
