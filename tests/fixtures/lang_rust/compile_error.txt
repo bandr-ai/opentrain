@@ -1,0 +1,31 @@
+   Compiling tally v0.1.0 (/app)
+error[E0308]: mismatched types
+  --> src/duration.rs:31:21
+   |
+31 |     let h: String = secs / 3600;
+   |            ------   ^^^^^^^^^^^ expected `String`, found `u64`
+   |            |
+   |            expected due to this
+   |
+help: try using a conversion method
+   |
+31 |     let h: String = (secs / 3600).to_string();
+   |                     +           +++++++++++++
+
+error[E0308]: mismatched types
+  --> src/duration.rs:34:12
+   |
+34 |     if h > 0 {
+   |        -   ^ expected `String`, found integer
+   |        |
+   |        expected because this is `String`
+   |
+help: try using a conversion method
+   |
+34 |     if h > 0.to_string() {
+   |             ++++++++++++
+
+For more information about this error, try `rustc --explain E0308`.
+error: could not compile `tally` (lib test) due to 2 previous errors
+warning: build failed, waiting for other jobs to finish...
+error: could not compile `tally` (lib) due to 2 previous errors
