@@ -431,6 +431,31 @@ class Policy:
                 out.append(torch.log_softmax(lg, -1).gather(-1, tgt)[:, 0])
         return out
 
+    def own_logprobs(self, model, seqs: list[tuple[list[int], list[int]]], keep: list[list[int]]):
+        """Logprobs of only the completion tokens at ``keep[i]`` (indices into each completion), with grad: the
+        vocabulary is projected at those positions alone (``logits_to_keep``). A pi episode is mostly tool
+        results the loss never reads; scoring all of it at 15k tokens wanted 13 GB for one sequence's logits."""
+        import torch
+
+        width = max(len(p) + len(c) for p, c in seqs)
+        pad = self.tok.pad_token_id
+        ids = torch.tensor([p + c + [pad] * (width - len(p) - len(c)) for p, c in seqs], device=self.device)
+        mask = torch.tensor([[1] * (len(p) + len(c)) + [0] * (width - len(p) - len(c)) for p, c in seqs],
+                            device=self.device)
+        sel = torch.zeros(len(seqs), width, dtype=torch.bool, device=self.device)
+        targets = []
+        for i, ((p, c), js) in enumerate(zip(seqs, keep)):
+            for j in sorted(js):
+                sel[i, len(p) - 1 + j] = True  # the logit at position t predicts token t + 1
+                targets.append(c[j])
+        logits = model(input_ids=ids, attention_mask=mask, logits_to_keep=sel).logits
+        logits = logits.reshape(-1, logits.shape[-1])
+        if logits.shape[0] != len(targets):
+            raise ValueError(f"logits_to_keep gave {logits.shape[0]} positions, wanted {len(targets)}")
+        tgt = torch.tensor(targets, device=self.device)[:, None]
+        flat = torch.log_softmax(logits.float(), -1).gather(-1, tgt)[:, 0]
+        return list(torch.split(flat, [len(js) for js in keep]))
+
     def no_grad_logprobs(self, model, seqs):
         micro = int(self.s.get("micro_batch", 8))
         return [lp for i in range(0, len(seqs), micro) for lp in self.logprobs(model, seqs[i:i + micro], False)]
@@ -473,10 +498,25 @@ class Policy:
         self.opt.zero_grad(set_to_none=True)
         micro = int(self.s.get("micro_batch", 8))
         for i in range(0, len(seqs), micro):
-            chunk = seqs[i:i + micro]
-            lps = self.logprobs(self.model, chunk, grad=True)
+            chunk, advs = seqs[i:i + micro], advantages[i:i + micro]
+            sparse = tokens is not None and all(isinstance(a, list) for a in advs)
+            if sparse:  # a pi episode's tool results weigh 0: score only the tokens that carry an advantage
+                keep = [[j for j, a in enumerate(adv) if a] for adv in advs]
+                if not any(keep):
+                    continue
+                try:
+                    lps = self.own_logprobs(self.model, chunk, keep)
+                    advs = [[adv[j] for j in js] for adv, js in zip(advs, keep)]
+                except (TypeError, ValueError) as exc:  # a model whose forward cannot keep positions
+                    if not getattr(self, "_dense_said", False):
+                        self.log(f"scoring whole episodes (no logits_to_keep: {exc})")
+                        self._dense_said = True
+                    lps = self.logprobs(self.model, chunk, grad=True)
+                    advs = advantages[i:i + micro]
+            else:
+                lps = self.logprobs(self.model, chunk, grad=True)
             loss = 0
-            for lp, adv in zip(lps, advantages[i:i + micro]):
+            for lp, adv in zip(lps, advs):
                 a = torch.tensor(adv, device=self.device, dtype=lp.dtype) if isinstance(adv, list) else adv
                 loss = loss - (a * lp).sum()
             loss = loss / tokens

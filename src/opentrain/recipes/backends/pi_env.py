@@ -30,15 +30,16 @@ from typing import Any
 
 MAX_LINES, MAX_BYTES = 2000, 50 * 1024  # pi's read and bash output limits
 BASH_TIMEOUT_S = 10
-TURNS = {"file": 10, "function": 8, "fix": 10}
+TURNS = {"file": 16, "function": 16, "fix": 10}  # the find steps wander first: 10 turns left most unanswered
 BETA = 3.0
 
 ASK = {
-    "file": ("\n\nFor now, only find the file that has the bug: do not change any file. "
-             "When you know, reply with its path alone on the last line."),
+    "file": ("\n\nFor now, only find the file that has the bug: do not change any file. You have {calls} tool calls "
+             "at most. When you know, reply with its path alone on the last line, without a tool call."),
     "function": ("\n\nThe bug is in `{path}`. For now, only find the function that has it: do not change any "
-                 "file. When you know, reply with the function's name alone on the last line."),
-    "fix": "\n\nThe bug is in `{function}` in `{path}`. Fix it.",
+                 "file. You have {calls} tool calls at most. When you know, reply with the function's name alone on "
+                 "the last line, without a tool call."),
+    "fix": "\n\nThe bug is in `{function}` in `{path}`. Fix it. You have {calls} tool calls at most.",
 }
 
 
@@ -256,16 +257,19 @@ def score(ref: dict[str, Any], root: str, reply: str, changed: bool) -> tuple[fl
 # ---------------------------------------------------------------- episodes
 
 
-def ask(stage: str, instruction: str, ref: dict[str, Any]) -> str:
-    """The user message of a piece's episode: the task as written, and how far to go this time."""
+def ask(stage: str, instruction: str, ref: dict[str, Any], turns: int | None = None) -> str:
+    """The user message of a piece's episode: the task as written, how far to go this time, and its budget
+    (the last turn must be the answer, so ``turns - 1`` tool calls)."""
     fn = (ref.get("function") or "").rsplit(".", 1)[-1]
-    return instruction.strip() + ASK[stage].format(path=ref.get("path") or "", function=fn)
+    calls = (turns or TURNS.get(stage, 10)) - 1
+    return instruction.strip() + ASK[stage].format(path=ref.get("path") or "", function=fn, calls=calls)
 
 
-def start(agent: dict[str, Any], env: dict[str, Any], ref: dict[str, Any], cwd: str) -> list[dict[str, Any]]:
+def start(agent: dict[str, Any], env: dict[str, Any], ref: dict[str, Any], cwd: str,
+          turns: int | None = None) -> list[dict[str, Any]]:
     """An episode's first messages, as pi sends them: its system prompt (with the repo as its cwd) and the task."""
     return [{"role": "system", "content": agent["system"].replace("{cwd}", cwd)},
-            {"role": "user", "content": ask(ref["stage"], env["instruction"], ref)}]
+            {"role": "user", "content": ask(ref["stage"], env["instruction"], ref, turns)}]
 
 
 def rollouts(items: list[dict[str, Any]], k: int, *, sample: Callable, render: Callable, observe: Callable,
@@ -281,11 +285,12 @@ def rollouts(items: list[dict[str, Any]], k: int, *, sample: Callable, render: C
     eps = []
     for i, x in enumerate(items):
         ref = json.loads(x["reference"])
+        turns = int(s.get("max_turns") or TURNS.get(ref["stage"], 10))
         for _ in range(k):
             root = repos.episode(x["env"])
-            eps.append({"i": i, "ref": ref, "root": root, "p": render(start(agent, x["env"], ref, root)), "c": [], "m": [], "reply": "",
-                        "changed": False, "done": False, "turns": 0, "calls": 0,
-                        "max_turns": int(s.get("max_turns") or TURNS.get(ref["stage"], 10))})
+            eps.append({"i": i, "ref": ref, "root": root, "p": render(start(agent, x["env"], ref, root, turns)),
+                        "c": [], "m": [], "reply": "", "changed": False, "done": False, "turns": 0, "calls": 0,
+                        "max_turns": turns})
     try:
         while True:
             live = [e for e in eps if not e["done"]]

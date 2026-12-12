@@ -95,7 +95,7 @@ in a stage → leave that stage out of the run. A `pieces.error` → say it and 
 Keep a stage when the base passes it **under 90%** (above that there is nothing to learn); a stage the base
 passes **under 5%** gives GRPO no signal: keep it only if another stage is left, last, and say it is likely flat.
 `run dataset` name `pieces`, method `rl`, skip_reason "Hack Hour: RL on repair pieces is the fixed path",
-settings `{"stages": [["file", 6], ["function", 5], ["fix", 6]], "prompts_per_step": 4, "samples": 8,
+settings `{"stages": [["file", 6], ["function", 5], ["fix", 6]], "prompts_per_step": 8, "samples": 4,
 "max_new_tokens": 512, "max_model_len": 16384, "micro_batch": 1, "gpu": "H100"}` with only the kept stages, in
 that order (a read of a long file is ~8k tokens: the context and one sequence per pass keep it in memory). First
 the same call with `smoke: true` (a few cents): it shows seconds per step; if a step takes over 2 minutes, halve
