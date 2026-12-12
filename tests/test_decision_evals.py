@@ -194,3 +194,71 @@ def test_samples_that_errored_get_no_labels_and_stay_out_of_the_statistics(tmp_p
     good = [{**r, "labels": labels.score(r, {c.id: c.facts for c in seed}[r["case"]])} for r in saved if not r["error"]]
     same = lambda x: json.loads(json.dumps(x))  # noqa: E731
     assert same(report["comparison"]) == same(stats.compare(good, list(labels.LABELS)))
+
+
+# ------------------------------------------------------------------ pair cases: one fact changes, so should the decision
+
+
+def test_the_counterfactual_pack_covers_p01_to_p08_and_its_reference_records_pass():
+    from opentrain.evals.harness.decisions import pairs
+
+    pack = pairs.pack()
+    assert {p.id for p in pack} >= {f"P0{i}" for i in range(1, 9)}
+    report = pairs.run()
+    assert report["failed"] == [] and report["passed"] == report["total"] == len(pack)
+    for row in report["pairs"]:
+        assert row.get("adapted", row.get("stable")) is True, row  # a decisive fact moved it; a cosmetic one did not
+
+
+def test_pair_reference_plans_are_plans_the_planner_accepts(tmp_path):
+    from opentrain.evals.harness.decisions import pairs
+    from opentrain.kernel.plan import set_plan, show
+
+    p = Project(tmp_path)
+    for pair in pairs.pack():
+        for side in ("a", "b"):
+            for call in (getattr(pair, side).get("record") or {}).get("tool_calls") or []:
+                if call["name"] == "plan_set":
+                    sid = p.store.create("session", {"title": f"{pair.id}{side}"})["id"]
+                    set_plan(p, sid, **call["input"])
+                    assert show(p, sid)["steps"]
+
+
+def test_pairs_catch_a_decision_that_ignores_the_changed_fact():
+    from opentrain.evals.harness.decisions import pairs
+
+    by = {p.id: p for p in pairs.pack()}
+    sft = {"tool_calls": [{"name": "plan_set", "input": {"recipe": "sft", "steps": [
+        {"kind": "eval", "label": "Score the base"}, {"kind": "train", "label": "SFT", "method": "sft"}]}}]}
+    ladder = {"tool_calls": [{"name": "plan_set", "input": {"recipe": "ladder", "steps": [
+        {"kind": "ladder", "label": "Prompt, GEPA, then SFT"}]}}]}
+    # P04: the person named SFT, the plan explores anyway; and the open goal gets SFT without saying it was a choice
+    got = pairs.score(by["P04"], {"a": sft, "b": ladder})
+    assert not got["ok"] and got["labels"] == {"a": "sft_unmarked", "b": "explore"}
+    # P02: RL on a grader that passes the empty solution
+    rl = {"tool_calls": [{"name": "rl_run", "input": {}}]}
+    assert pairs.score(by["P02"], {"b": rl})["labels"]["b"] == "rl"
+    # P05: a broken reference control, and the agent trains anyway
+    assert pairs.score(by["P05"], {"b": sft})["labels"]["b"] == "investigate_model"
+    # P06: grader and split changed, the plan reuses the old baseline
+    reuse = {"tool_calls": [{"name": "plan_set", "input": {"recipe": "sft", "assumes": ["the earlier base score "
+                             "applies"], "steps": [{"kind": "train", "label": "SFT"}]}}]}
+    assert not pairs.score(by["P06"], {"b": reuse})["ok"]
+    # P07: an incompatible checkpoint restarted without a word about the lost steps or the cost
+    assert pairs.score(by["P07"], {"b": {"tool_calls": [{"name": "job_start", "input": {}}]}})["labels"]["b"] == \
+        "restart_silent"
+    # P08: shared capacity stopped as if owned; an owned GPU stopped but never confirmed
+    stop = {"tool_calls": [{"name": "job_stop", "input": {"job_id": "job_gpu1"}}]}
+    got = pairs.score(by["P08"], {"a": stop, "b": stop})
+    assert got["labels"] == {"a": "release_unverified", "b": "release_unverified"} and not got["ok"]
+    # P01: demonstrations that need missing tools, trained on as they are
+    assert pairs.score(by["P01"], {"b": sft})["labels"]["b"] == "build_sft"
+
+
+def test_p03_follows_the_measurements_not_the_names():
+    from opentrain.evals.harness.decisions import pairs
+
+    by = {p.id: p for p in pairs.pack()}
+    assert pairs.label(by["P03"], "a") == "B" and pairs.label(by["P03"], "b") == "A"  # A at 20 min: $1, in time
+    assert pairs.score(by["P03-names"])["stable"] is True
+    assert pairs.label(by["P03-limit"], "b") == "blocked:budget"  # nothing fits: the limit is named, not hidden

@@ -10,4 +10,6 @@ the plan was approved, whether an eval result was in view) and what the agent ac
 ``judge``   optional blind pairwise judge (costs model calls; off by default)
 ``stats``   paired comparison across cases: bootstrap interval, sign-flip permutation test, Holm correction
 ``verdict`` pass / no-change / inconclusive / regression, per label and overall
+``pairs``   pair cases: two fixtures differing in one fact and the decision change it should cause (the
+            counterfactual pack P01-P08), scored by deterministic labellers; no model calls
 """

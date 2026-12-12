@@ -291,24 +291,91 @@ def stop(item: Running, *, how: str = "stopped on request") -> tuple[bool, str]:
         ok, msg = kill_group(int(item.id[4:]))
     else:
         return False, f"nothing to stop for {item.provider} {item.id} (billed per token; no machine is held)"
+    entry = registry().get(item.id)
     if ok:
         forget(item.id)
+    if entry and item.provider in ("modal", "runpod"):
+        _record_on_job(entry, release_record("released" if ok else "failed", f"{msg} ({how})"))
     return ok, msg
 
 
-def release_job(job: dict[str, Any], log: Callable[[str], None] | None = None) -> list[str]:
+def _record_on_job(entry: dict[str, Any], rec: dict[str, Any]) -> None:
+    """Write a release record on the training job a registry entry belongs to (its trainer's job file), when
+    that job is known and not already marked released. Best effort: the stop itself already happened."""
+    if entry.get("kind") != "training" or not entry.get("state_dir") or not entry.get("job_id"):
+        return
+    from opentrain.recipes.backends import JobStore
+
+    try:
+        js = JobStore(Path(entry["state_dir"]))
+        if (js.load(entry["job_id"]).get("release") or {}).get("state") != "released":
+            js.update(entry["job_id"], release=rec)
+    except (KeyError, OSError, ValueError):
+        pass
+
+
+RELEASE_STATES = ("released", "failed", "pending", "not_needed")
+
+
+def release_record(state: str, evidence: str, at: float | None = None) -> dict[str, Any]:
+    """What a job record says about the GPU it held: ``{"state", "at", "evidence"}``.
+
+    ``released``: the provider said the app or pod is stopped or gone (``at``: when it said so). ``failed``: the
+    stop was asked and refused or could not be confirmed, so it may still bill (``at``: when that was last tried;
+    its registry entry is kept so ``reconcile`` tries again). ``pending``: a stop was asked of the worker that
+    holds it. ``not_needed``: the job never held a machine. A local process exiting is not release evidence."""
+    assert state in RELEASE_STATES, state
+    if at is None and state in ("released", "failed"):
+        at = time.time()
+    return {"state": state, "at": at, "evidence": evidence}
+
+
+def release_job(job: dict[str, Any], log: Callable[[str], None] | None = None) -> dict[str, Any]:
     """Stop whatever GPU a training job still holds (its Modal app or RunPod pod). For a job whose worker
-    died or that was cancelled while nothing was following it. Returns what happened, one line each."""
-    out = []
+    died or that was cancelled while nothing was following it. Returns the job's ``release`` record; the
+    caller writes it on the job. A stop that failed keeps the registry entry (``reconcile`` retries it) and
+    says ``failed``. Released once: a job already marked released is not stopped again."""
+    prior = job.get("release") or {}
+    if prior.get("state") == "released":
+        return prior
+    lines, ok_all, held = [], True, False
     if job.get("modal_app"):
-        out.append(modal_stop(job["modal_app"])[1])
-        forget(job["modal_app"])
+        held = True
+        ok, msg = modal_stop(job["modal_app"])
+        lines.append(msg)
+        ok_all &= ok
+        if ok:
+            forget(job["modal_app"])
     if job.get("pod") and not str(job.get("checkpoint") or "").startswith("runpod://"):
-        out.append(runpod_terminate(job["pod"])[1])
-        forget(job["pod"])
-    for line in out:
+        held = True
+        ok, msg = runpod_terminate(job["pod"])
+        lines.append(msg)
+        ok_all &= ok
+        if ok:
+            forget(job["pod"])
+    for line in lines:
         if log:
             log(line)
+    if not held:
+        return release_record("not_needed", "the job held no Modal app or RunPod pod")
+    return release_record("released" if ok_all else "failed", "; ".join(lines))
+
+
+def leftovers(state: Path | str, job_ids: set[str] | list[str]) -> list[dict[str, Any]]:
+    """Registry entries (training GPUs, apps an agent's command started) that OpenTrain started for these jobs of
+    the project at ``state`` and still believes are up. Serving apps and evals are never anyone's leftovers.
+    Read from the registry only: nothing is asked of a provider."""
+    want, root = set(job_ids), Path(state).resolve()
+    out = []
+    for rid, entry in registry().items():
+        if entry.get("kind") not in ("training", "command") or entry.get("job_id") not in want:
+            continue
+        try:
+            same = Path(entry.get("state_dir") or "").resolve() == root
+        except OSError:
+            same = False
+        if same:
+            out.append({"id": rid, **entry})
     return out
 
 

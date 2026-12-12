@@ -84,7 +84,7 @@ def test_a_step_counter_is_not_an_http_status_and_a_crash_beats_a_later_line():
     f = failures.classify(["RuntimeError: flashinfer sampling_from_probs JIT failed", "step 401/500 loss 0.3"])
     assert f["kind"] == "flashinfer" and "flashinfer" in f["evidence"]
     assert failures.classify(["torch.OutOfMemoryError: CUDA out of memory", "Saving checkpoint at step 503"])[
-        "kind"] == "oom"
+        "kind"] == "oom_device"
     assert failures.classify(["step 401/500", "checkpoint at step 503"])["kind"] == "other"
     assert failures.classify(["HTTP Error 401: Unauthorized"])["kind"] == "auth"
     assert failures.classify(["status code 403"])["kind"] == "auth"

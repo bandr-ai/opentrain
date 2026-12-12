@@ -26,6 +26,7 @@ from typing import Any
 from opentrain.kernel.plugs import Attempt
 
 KINDS = ("setup", "format", "budget", "data", "overfit", "noise", "verifier", "infrastructure")
+CONFIDENCE = ("high", "medium", "low", "unknown")
 
 EDIT_TOOLS = ("edit", "write", "edit_file", "write_file")
 SEARCH_TOOLS = ("read", "read_file", "grep", "glob", "list", "ls", "find")
@@ -46,6 +47,10 @@ class Finding:
     """Example task ids (at most a few) to read with ``attempt_show``."""
     weight: float = 0.0
     """Ordering only: the kind's priority plus how strong the evidence is."""
+    alternative: str | None = None
+    """The strongest competing explanation for the same evidence: a rule firing is diagnostic evidence, not proof."""
+    confidence: str = "unknown"
+    """How well the evidence pins the cause: high | medium | low | unknown (``CONFIDENCE``)."""
 
     def as_dict(self) -> dict[str, Any]:
         d = asdict(self)
@@ -73,6 +78,9 @@ class Signals:
     """Every training job of the chat, smoke runs included, oldest first."""
     oracle: dict[str, list[bool]] = field(default_factory=dict)
     """Per training task, every verdict its reference answer got (local controls, container proof)."""
+    rl_steps: list[dict[str, Any]] = field(default_factory=list)
+    """The latest RL run's rounds (``modal_rl.run``): tasks, flat_tasks (groups with no reward variation),
+    flat_all_passed, flat_all_failed, masked, graded, attempts."""
 
 
 # ---------------------------------------------------------------------- reading one attempt
@@ -285,7 +293,9 @@ def rule_setup(s: Signals) -> Finding | None:
          "crashed": ended.get("crashed", 0), "failed_jobs": len(unreached), "errors": errs},
         "Fix the serving / tool parser / image (read one attempt with attempt_show, curl the endpoint), then re-run "
         "a 3-task smoke test (sample_run with 3 task_ids, n 1). Spend nothing more until it edits files.",
-        _few([a.task_id for a in s.attempts]), PRIORITY["setup"] + 9)
+        _few([a.task_id for a in s.attempts]), PRIORITY["setup"] + 9,
+        alternative="the task images or the verifier are broken for this batch (one bad image), not the serving",
+        confidence="high" if (unreached or (n and dead == n)) else "medium")
 
 
 def rule_format(s: Signals) -> Finding | None:
@@ -310,7 +320,10 @@ def rule_format(s: Signals) -> Finding | None:
          "calls_as_text": tot("calls_as_text"), "tool_errors": errors},
         "Rebuild the training data in pi's format (data_build writes it that way) and "
         "check the server's tool-call parser matches the model; then re-run the same tasks.",
-        _few(hit), PRIORITY["format"] + 10 * bad / max(calls, 1))
+        _few(hit), PRIORITY["format"] + 10 * bad / max(calls, 1),
+        alternative="the scaffold rejects well-formed calls (a tool list or parser bug on OpenTrain's side), not the "
+                    "model's format",
+        confidence="high" if bad >= 0.3 * max(calls, 1) else "medium")
 
 
 def rule_budget(s: Signals) -> Finding | None:
@@ -331,14 +344,19 @@ def rule_budget(s: Signals) -> Finding | None:
             "Raise max tokens per turn (OPENTRAIN_TURN_TOKENS / the request's max_tokens) or turn thinking off, and "
             "trim the context in the data recipe (shorter tool outputs, fewer turns); re-run the same tasks.",
             _few([a.task_id for a in s.attempts if a.end_reason == "out_of_tokens"]),
-            PRIORITY["budget"] + 10 * oot / n)
+            PRIORITY["budget"] + 10 * oot / n,
+            alternative="the model loops or thinks without bound, so a larger cap only costs more (see the trajectory "
+                        "findings)",
+            confidence="high" if oot >= n / 2 else "medium")
     if steps >= n / 3:
         return Finding(
             "max_steps", "budget", "Attempts used every step they were allowed without finishing.",
             {"attempts": n, "max_steps": steps, "share": round(steps / n, 2)},
             "Read two of them (attempt_show): if they loop, see the trajectory findings; if they make progress, "
             "raise the step limit before training.",
-            _few([a.task_id for a in s.attempts if a.end_reason == "max_steps"]), PRIORITY["budget"] + 5 * steps / n)
+            _few([a.task_id for a in s.attempts if a.end_reason == "max_steps"]), PRIORITY["budget"] + 5 * steps / n,
+            alternative="the attempts loop (repeated calls) rather than progress slowly: more steps would not help",
+            confidence="medium")
     if slow >= n / 2:  # many at once is the box or the server, rarely the model
         return Finding(
             "timeouts", "infrastructure",
@@ -346,7 +364,9 @@ def rule_budget(s: Signals) -> Finding | None:
             {"attempts": n, "timed_out": slow, "share": round(slow / n, 2)},
             "Lower concurrency (OPENTRAIN_EVAL_WORKERS) or use a faster GPU, check the server's KV cache, then re-run "
             "the same tasks.", _few([a.task_id for a in s.attempts if a.end_reason == "timed_out"]),
-            PRIORITY["infrastructure"] - 10 + 10 * slow / n)
+            PRIORITY["infrastructure"] - 10 + 10 * slow / n,
+            alternative="the model writes very long answers or loops, so the attempts ran out of time on their own",
+            confidence="medium")
     return None
 
 
@@ -376,7 +396,10 @@ def rule_data(s: Signals) -> Finding | None:
          "loss_last": last},
         "More training tasks (tasks_generate on the person's repo), a mix closer to the sealed tasks' kinds, then "
         "keep-what-passes (sample_run with the trained version as teacher, data_build) before training again.",
-        [], PRIORITY["data"] + (5 if fell else 0))
+        [], PRIORITY["data"] + (5 if fell else 0),
+        alternative="the update was too weak to change behaviour (learning rate, epochs), or the sealed set is too small "
+                    "to show a change; one before/after run cannot tell these apart",
+        confidence="low")
 
 
 def rule_overfit(s: Signals) -> Finding | None:
@@ -395,7 +418,9 @@ def rule_overfit(s: Signals) -> Finding | None:
          "fixed": len(c.fixed), "diff_low": round(c.low, 3), "diff_high": round(c.high, 3)},
         "Fewer epochs (or a lower learning rate), decontaminate the training set against the sealed tasks, and check "
         "the tasks' pass-to-pass tests still run; then train and score again.",
-        c.regressed[:5], PRIORITY["overfit"] + (0 if c.noise else 8) + len(c.regressed) / max(c.tasks, 1))
+        c.regressed[:5], PRIORITY["overfit"] + (0 if c.noise else 8) + len(c.regressed) / max(c.tasks, 1),
+        alternative="chance: a few verdicts flip between runs on a small sealed set, or the base's passes were flaky",
+        confidence="low" if c.noise else "medium")
 
 
 def rule_noise(s: Signals) -> Finding | None:
@@ -412,7 +437,9 @@ def rule_noise(s: Signals) -> Finding | None:
          "diff_low": round(c.low, 3), "diff_high": round(c.high, 3), "tasks_needed_per_side": need},
         "Too few sealed tasks: grow the sealed set (mine more tasks; the split keeps a share sealed) before claiming "
         "anything; do not research or promote on this gap.",
-        [], PRIORITY["noise"] + (3 if c.trained <= c.base else 0))
+        [], PRIORITY["noise"] + (3 if c.trained <= c.base else 0),
+        alternative="a real but small effect that this many sealed tasks cannot show either way",
+        confidence="high")
 
 
 def rule_flaky(s: Signals) -> Finding | None:
@@ -431,7 +458,9 @@ def rule_flaky(s: Signals) -> Finding | None:
         "Some tasks' tests pass and fail the same answer: the reward is noise on those tasks.",
         {"flaky_tasks": len(ids), "identical_patches_both_ways": len(same_patch), "reference_both_ways": len(oracle)},
         "Re-prove those tasks (tasks_prove with their task_ids) and drop the ones that stay flaky before building "
-        "data or scoring again.", ids[:5], PRIORITY["verifier"] + len(ids))
+        "data or scoring again.", ids[:5], PRIORITY["verifier"] + len(ids),
+        alternative="the environment differs between runs (network, clock, a shared box), not the tests themselves",
+        confidence="high" if same_patch else "medium")
 
 
 def rule_infrastructure(s: Signals) -> Finding | None:
@@ -458,7 +487,10 @@ def rule_infrastructure(s: Signals) -> Finding | None:
                                                         for j in others[:3]]},
         "Resume from the last checkpoint if the trainer kept one, else relaunch the same recipe (job_start) after "
         "fixing the cause in job_logs; for spend, set a firmer estimate first (train_estimate).",
-        [], PRIORITY["infrastructure"] + (5 if state == "failed" else 0))
+        [], PRIORITY["infrastructure"] + (5 if state == "failed" else 0),
+        alternative="the recipe itself made it fail (memory, data): read the job's log before relaunching it unchanged"
+                    if state == "failed" or others else None,
+        confidence="high" if (state == "cancelled" or runaway) and not others else "medium")
 
 
 def rule_trajectories(s: Signals) -> Finding | None:
@@ -490,7 +522,9 @@ def rule_trajectories(s: Signals) -> Finding | None:
          "examples": {k: _few(v, 3) for k, v in found.items()}},
         "Read the examples with attempt_show and audit them (skill train/trajectory-audit); keep such attempts out "
         "of the training set, and when a whole group loops add examples that show the way out.",
-        _few(found[worst]), PRIORITY["data"] - 5 + 10 * len(found[worst]) / len(s.attempts))
+        _few(found[worst]), PRIORITY["data"] - 5 + 10 * len(found[worst]) / len(s.attempts),
+        alternative="the same pattern in passing attempts is harmless style: compare with the passing ones first",
+        confidence="medium" if len(found[worst]) >= len(s.attempts) / 3 else "low")
 
 
 def rule_failure(s: Signals) -> Finding | None:
@@ -501,10 +535,28 @@ def rule_failure(s: Signals) -> Finding | None:
     if t.get("state") != "failed" or f.get("kind") in (None, "infrastructure", "other"):
         return None
     kind = "infrastructure" if f["kind"] in ("cold_start", "refused") else "setup"
+    alt, conf = FAILURE_DOUBT.get(f["kind"], ("the matched line may be a symptom of an earlier error: read the first "
+                                              "error in the log", "medium"))
     return Finding(f"failed_{f['kind']}", kind,
-                   f"The training job failed: {f['kind'].replace('_', ' ')}. The run says nothing about the recipe.",
+                   f"The training job failed: {FAILURE_NAMES.get(f['kind'], f['kind'].replace('_', ' '))}. The run "
+                   "says nothing about the recipe.",
                    {"evidence": f.get("evidence"), "error": str(t.get("error") or "")[:160]},
-                   f["fix"], [], PRIORITY[kind] + 8)
+                   f["fix"], [], PRIORITY[kind] + 8, alternative=alt, confidence=conf)
+
+
+FAILURE_NAMES = {"oom_device": "out of GPU memory", "oom_host": "out of the machine's RAM",
+                 "oom": "out of memory (which memory is not known)"}
+FAILURE_DOUBT: dict[str, tuple[str | None, str]] = {
+    "oom_device": ("memory that grows over the steps (a leak, fragmentation, one very long example) rather than the "
+                   "configured batch", "high"),
+    "oom_host": ("a data loader or a whole dataset held in RAM rather than the model; or the provider's container "
+                 "limit, not this machine", "high"),
+    "oom": ("GPU memory or the machine's RAM: the log does not say which", "unknown"),
+    "refused": (None, "high"),
+    "ceiling": (None, "high"),
+    "auth": ("a wrong endpoint or model name the service reports as a refusal", "medium"),
+}
+"""Per failure kind: the competing explanation and how sure the classification is (a matched line, not proof)."""
 
 
 def rule_smoke_gate(s: Signals) -> Finding | None:
@@ -516,11 +568,45 @@ def rule_smoke_gate(s: Signals) -> Finding | None:
         return None
     return Finding("needs_smoke_run", "setup", why, {"training_jobs": len(s.train_jobs)},
                    "job_start (or dataset_train) with smoke=true and the run's own settings; once it passes, the "
-                   "full run.", [], PRIORITY["setup"] + 4)
+                   "full run.", [], PRIORITY["setup"] + 4, confidence="high")
+
+
+def rule_rl_flat(s: Signals) -> Finding | None:
+    """11. RL groups whose attempts all passed or all failed: a group-relative update gets no signal from them."""
+    rounds = [r for r in s.rl_steps if isinstance(r.get("tasks"), int) and isinstance(r.get("flat_tasks"), int)]
+    tasks, flat = sum(r["tasks"] for r in rounds), sum(r["flat_tasks"] for r in rounds)
+    if not tasks:
+        return None
+    dead = [r.get("step") for r in rounds if r["tasks"] and r["flat_tasks"] == r["tasks"]]
+    if flat < tasks / 2 and not dead:
+        return None
+    passed = sum(int(r.get("flat_all_passed") or 0) for r in rounds)
+    failed = sum(int(r.get("flat_all_failed") or 0) for r in rounds)
+    lean = ("which end they were at was not recorded" if not (passed or failed) else
+            "mostly every attempt passed: the tasks are too easy for this model" if passed > failed else
+            "mostly every attempt failed: the tasks are too hard for this model" if failed > passed else
+            "as many groups all passed as all failed")
+    nxt = ("Draw rounds from tasks solved some of the time (calibrate, or tasks the base passes 25-75% of attempts): "
+           + ("drop the always-solved ones or add harder tasks" if passed > failed else
+              "add easier tasks or more attempts per task (k), or teach the format with SFT first" if failed > passed
+              else "drop both ends")
+           + ". Before that, check the always-failing tasks' tests pass the reference (tasks_prove): a broken "
+           "verifier looks the same.")
+    return Finding(
+        "rl_no_signal", "data",
+        f"In {len(rounds)} RL round(s), {flat} of {tasks} task groups had no reward variation ({lean}), so the "
+        "update learned nothing from them" + (f"; round(s) {', '.join(map(str, dead))} had no signal at all" if dead
+                                              else "") + ".",
+        {"rounds": len(rounds), "task_groups": tasks, "flat_groups": flat, "all_passed": passed,
+         "all_failed": failed, "rounds_without_signal": dead,
+         "masked_attempts": sum(int(r.get("masked") or 0) for r in rounds)},
+        nxt, [], PRIORITY["data"] + 6 + 10 * flat / tasks,
+        alternative="the verifier always passes or can never pass (a broken test), not the task's difficulty",
+        confidence="high" if (passed + failed) and passed != failed else "medium")
 
 
 RULES = (rule_setup, rule_format, rule_budget, rule_failure, rule_smoke_gate, rule_infrastructure, rule_flaky,
-         rule_noise, rule_overfit, rule_data, rule_trajectories)
+         rule_noise, rule_overfit, rule_data, rule_trajectories, rule_rl_flat)
 
 
 def diagnose(s: Signals) -> list[Finding]:
@@ -609,8 +695,98 @@ def _dataset_scores(state: Path, job: dict[str, Any], s: Signals, seen: dict[str
     seen.update(eval_job=job["id"], dataset=name, baseline=base_t)
 
 
-def gather(project: Any, session_id: str, version: str | None = None) -> tuple[Signals, dict[str, Any]]:
-    """The signals for a chat's latest sampling, scoring and training jobs (a subagent reads its parent's)."""
+def per_task_scores(rows: list[dict[str, Any]] | dict[str, dict[str, Any]]) -> tuple[dict[str, bool], dict[str, Any]]:
+    """Pass/fail per task from an evaluator's rows (a ``per_task`` list, or ``version_scores``' dict by task).
+
+    Ungraded rows (``graded`` false, or no verdict) are left out of pass/fail and counted on their own: an attempt
+    that never reached a verdict about the model is not a fail. A task with several attempts is one task: its pass
+    rate over its graded attempts, and it counts as passed when at least half of them passed (never the last row
+    alone). Returns (scores, counts): attempts and tasks are counted separately."""
+    items = ([{"task_id": t, **(r if isinstance(r, dict) else {"passed": r})} for t, r in rows.items()]
+             if isinstance(rows, dict) else list(rows or []))
+    by: dict[str, list[bool]] = defaultdict(list)
+    ungraded: Counter = Counter()
+    for r in items:
+        tid = r.get("task_id")
+        if tid is None:
+            continue
+        if r.get("graded", True) is False or r.get("passed") is None:
+            ungraded[tid] += 1
+        else:
+            by[tid].append(bool(r["passed"]))
+    rates = {t: sum(v) / len(v) for t, v in by.items()}
+    attempts = sum(len(v) for v in by.values())
+    counts = {"attempts": attempts + sum(ungraded.values()), "graded_attempts": attempts,
+              "ungraded_attempts": sum(ungraded.values()), "tasks": len(set(by) | set(ungraded)),
+              "graded_tasks": len(by), "ungraded_tasks": len(set(ungraded) - set(by))}
+    if attempts > len(by):  # repeated attempts: say so, with each task's rate
+        counts["pass_rates"] = {t: round(v, 4) for t, v in sorted(rates.items())}
+    return {t: v >= 0.5 for t, v in rates.items()}, counts
+
+
+def _created(j: dict[str, Any]) -> float:
+    return float((j.get("time") or {}).get("created") or 0)
+
+
+def _lineage(j: dict[str, Any]) -> tuple[Any, ...]:
+    """What a retry shares with the job it retries: its plan step when it has one, else its kind and title."""
+    if j.get("plan_id") and j.get("plan_step_id"):
+        return ("step", j["plan_id"], j["plan_step_id"])
+    return ("job", j.get("kind"), j.get("title"))
+
+
+def live_failures(jobs: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Failed jobs not superseded: a later job of the same lineage (plan step, else kind and title) succeeded."""
+    ok: dict[tuple[Any, ...], float] = {}
+    for j in jobs:
+        if j.get("state") == "succeeded":
+            k = _lineage(j)
+            ok[k] = max(ok.get(k, 0.0), _created(j))
+    return [j for j in jobs if j.get("state") == "failed" and ok.get(_lineage(j), -1.0) <= _created(j)]
+
+
+SCORE_TITLE = re.compile(r"score (\S+) on")
+
+
+def _eval_target(j: dict[str, Any]) -> str | None:
+    """The model an eval job scored, from its record's own fields (never its title)."""
+    res = j.get("result") if isinstance(j.get("result"), dict) else {}
+    return j.get("target") or j.get("version") or res.get("version") or res.get("model") or None
+
+
+def pick_eval(jobs: list[dict[str, Any]], version: str | None = None, eval_job: str | None = None,
+              ) -> tuple[dict[str, Any] | None, str]:
+    """The eval job to read, and how it was chosen: by id, then by the model its record names (``target`` /
+    ``version``), and only then by its title ("score v3 on held-out"), the last resort. ``jobs``: newest first."""
+    usable = [j for j in jobs if j.get("kind") == "eval" and isinstance(j.get("result"), dict)
+              and (j["result"].get("per_task") is not None
+                   or (j.get("dataset") and j.get("split", "heldout") == "heldout"))]
+    if eval_job:
+        return next((j for j in usable if j.get("id") == eval_job), None), "id"
+    if version:
+        hit = next((j for j in usable if _eval_target(j) == version), None)
+        if hit:
+            return hit, "metadata"
+        want = re.compile(rf"score {re.escape(version)} on")
+        return next((j for j in usable if not _eval_target(j) and want.match(j.get("title") or "")), None), "title"
+    hit = next((j for j in usable if _eval_target(j) or SCORE_TITLE.match(j.get("title") or "")), None)
+    return hit, ("metadata" if hit and _eval_target(hit) else "title")
+
+
+def _rl_steps(jobs: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], str | None]:
+    """The newest RL run's rounds: its result's ``steps`` (``modal_rl.run``), or ``rl_steps`` noted while it ran."""
+    for j in jobs:
+        res = j.get("result") if isinstance(j.get("result"), dict) else {}
+        steps = res.get("steps") if isinstance(res.get("steps"), list) else j.get("rl_steps")
+        if isinstance(steps, list) and any(isinstance(r, dict) and "flat_tasks" in r for r in steps):
+            return [r for r in steps if isinstance(r, dict)], j.get("id")
+    return [], None
+
+
+def gather(project: Any, session_id: str, version: str | None = None,
+           eval_job: str | None = None) -> tuple[Signals, dict[str, Any]]:
+    """The signals for a chat's latest sampling, scoring and training jobs (a subagent reads its parent's).
+    ``eval_job``: read that eval job's scores (else it is picked by the model its record names, see ``pick_eval``)."""
     from opentrain.kernel.plan import root_session
 
     state = project.state
@@ -626,28 +802,32 @@ def gather(project: Any, session_id: str, version: str | None = None) -> tuple[S
         seen["sample_job"] = sample["id"]
     s.attempts = sample_attempts(state, s.sample)
     seen["attempts"] = len(s.attempts)
-    want = re.escape(version) if version else r"\S+"
-    ev = next((j for j in jobs if j.get("kind") == "eval" and isinstance(j.get("result"), dict)
-               and (re.match(rf"score {want} on", j.get("title") or "")
-                    or (j.get("dataset") and j.get("split", "heldout") == "heldout"
-                        and version in (None, j.get("target"))))), None)
+    ev, how = pick_eval(jobs, version, eval_job)
+    if ev:
+        seen["eval_picked_by"] = how
     if ev and ev.get("dataset"):
         _dataset_scores(state, ev, s, seen)
     elif ev:
-        m = re.match(r"score (\S+) on", ev.get("title") or "")
-        s.version = version or (m.group(1) if m else None)
-        s.scores = {t["task_id"]: bool(t["passed"]) for t in ev["result"].get("per_task") or []}
+        m = SCORE_TITLE.match(ev.get("title") or "")
+        s.version = version or _eval_target(ev) or (m.group(1) if m else None)
+        s.scores, counts = per_task_scores(ev["result"].get("per_task") or [])
+        s.scores = s.scores or None
         seen["eval_job"] = ev["id"]
+        seen["eval_counts"] = counts
     elif version:
         from opentrain.web.api import version_scores
 
         s.version = version
-        s.scores = {t: bool(r.get("passed")) for t, r in version_scores(state, version).items()} or None
+        s.scores, counts = per_task_scores(version_scores(state, version))
+        s.scores = s.scores or None
+        seen["eval_counts"] = counts
     if s.version and s.version != "base" and not seen.get("dataset"):
         try:
             from opentrain.web.api import version_scores
 
-            s.base = {t: bool(r.get("passed")) for t, r in version_scores(state, "base").items()} or None
+            s.base, counts = per_task_scores(version_scores(state, "base"))
+            s.base = s.base or None
+            seen["base_counts"] = counts
         except Exception:  # noqa: BLE001 - no base score: the comparison rules stay quiet
             s.base = None
     seen["version"] = s.version
@@ -657,8 +837,16 @@ def gather(project: Any, session_id: str, version: str | None = None) -> tuple[S
     if train:
         s.train = train
         seen["train_job"] = train["id"]
+    # a failure a later retry of the same step (or the same job) got past says nothing about now
+    live = live_failures(jobs)
     s.failed_jobs = [{"kind": j.get("kind"), "title": j.get("title"), "error": j.get("error")}
-                     for j in jobs[:20] if j.get("state") == "failed" and j.get("kind") != "train"]
+                     for j in live if j in jobs[:20] and j.get("kind") != "train"]
+    superseded = sum(1 for j in jobs[:20] if j.get("state") == "failed" and j not in live)
+    if superseded:
+        seen["superseded_failures"] = superseded
+    s.rl_steps, rl_job = _rl_steps([j for j in jobs if j.get("kind") == "train"])
+    if rl_job:
+        seen["rl_job"] = rl_job
     try:
         s.oracle = oracle_verdicts(state)
     except Exception:  # noqa: BLE001 - no task store yet

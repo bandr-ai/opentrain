@@ -1061,3 +1061,274 @@ def recipes(state: Path) -> dict[str, Any]:
 
     return {"data": [{"id": k, "name": p["name"], "what": p["what"], "proven": p["proven"]} for k, p in PRESETS.items()],
             "methods": [{"id": k, "what": v, "proven": PROVEN.get(k)} for k, v in METHODS.items()]}
+
+
+# ---------------------------------------------------------------- a chat's evidence, for the Live workspace
+#
+# Three views the chat's tabs render, each scoped to one chat (and the subagent chats it started), read from
+# records OpenTrain already keeps. Values come from persisted data, never from agent prose; a missing value is
+# None or "unknown", never a zero. Shapes (agent D builds the UI on these):
+#
+# chat_comparison(project, sid, a=None, b=None) -> Metrics tab "Did it work?"
+#   {available: bool, baseline: Side|None, candidate: Side|None, choices: [score name],
+#    matched: int (task ids scored on both sides), graded_both: int (matched and graded on both: the denominator
+#    of fixed/regressed/unchanged and of both rates), comparable: bool, limits: [str],
+#    counts: {fixed, regressed, unchanged_pass, unchanged_fail, ungraded, incomparable, new, dropped},
+#    rates: {baseline, candidate: fraction on graded_both | None, delta_points: float | None (unrounded fractions,
+#            in percentage points, rounded to 0.1 at the end)},
+#    rows: [{task_id, baseline: bool|None, candidate: bool|None, change}] regressions first, then fixed,
+#          ungraded, incomparable, new, dropped, unchanged,
+#    provisional: bool (an eval in this chat is still running: no verdict yet), running: [{id, title, state,
+#    progress}]}
+#   Side = {name, at (unix s), tasks (unique task ids), attempts (score rows), graded, passed,
+#           pass_rate (passed/graded over its own tasks | None)}
+#   change is one of fixed (fail->pass), regressed (pass->fail), unchanged_pass, unchanged_fail, ungraded (either
+#   side did not reach a verdict), incomparable (task or protocol digest differs), new (candidate only),
+#   dropped (baseline only). Repeated rows for one task id: the last one is the task's result (as the gate).
+#
+# job_evidence(job) -> merged into each Runs record and each /api/job record (a raw job pushed by an event
+#   carries only what was stored: a missing `release` there means unknown too)
+#   {release: {state: pending|released|failed|not_needed|unknown, at, evidence} ("unknown" when
+#    no producer wrote one), cost_status: {usd: float|None, source: str ("unknown" when absent),
+#    settlement: billed|estimate|pending|running|unknown, final_cost_pending: bool}}
+#
+# chat_manifest(project, sid) -> Data tab, merged into /api/session/{sid}/data as "manifest"
+#   {available: bool, manifest_id: str|None, format: str|None,
+#    output: {kind: sft|rl|dataset, unit: str, count: int|None, tasks: int|None, path: str|None, sha256: str|None},
+#    sources: [{name, kind, count (rows in), kept (rows in the output) | None, snapshot_id: str|None}],
+#    recipe: {name (preset id) | None, hash, seed, filters: [str], mix: {source: weight} | None,
+#             steps: [{step, in, out, dropped, added, why, examples: [training id], samples: [{id, ask?}],
+#                      changes: [{id, before: View, after: View}]}]} | None,
+#    exclusions: [{step, reason, count, examples: [{id, ask?}]}],
+#    split: {train: int|None, heldout: int|None, split_id: str|None, overlap_check: {ran, dropped, method}|None,
+#            frozen: [{folder, data_sha256, split_id}]},
+#    grader: {type, fingerprint} | None,
+#    final_examples: [{index, ask, answer, turns, source}] (at most 3, from the training file only)}
+#   View = {ask, answer, turns, learned_replies}. Held-out rows appear as counts and ids of the split only.
+
+
+def _chat_scores(project: Any, sid: str) -> dict[str, tuple[float, dict[str, Any]]]:
+    """This chat's own score files by name: (written at, body)."""
+    from opentrain.app.views import chat_sessions
+    from opentrain.evals.scores import file_stem
+
+    root = project.state / "heldout" / "scores" / "by-chat"
+    out: dict[str, tuple[float, dict[str, Any]]] = {}
+    for s in chat_sessions(project, sid):
+        for p in (root / file_stem(s)).glob("*.json"):
+            body = _read_json(p)
+            if isinstance(body, dict):
+                name = str(body.get("name") or p.stem)
+                at = p.stat().st_mtime
+                if name not in out or out[name][0] < at:
+                    out[name] = (at, body)
+    return out
+
+
+def _side(name: str, at: float, body: dict[str, Any]) -> tuple[dict[str, Any], dict[str, dict[str, Any]]]:
+    rows = [r for r in body.get("scores") or [] if isinstance(r, dict) and isinstance(r.get("task_id"), str)]
+    by: dict[str, dict[str, Any]] = {}
+    for r in rows:  # a task scored more than once: its last row is its result, as the gate reads it
+        by[r["task_id"]] = r
+    graded = [r for r in by.values() if r.get("graded", True) is not False and isinstance(r.get("passed"), bool)]
+    passed = sum(r["passed"] for r in graded)
+    return ({"name": name, "at": at, "tasks": len(by), "attempts": len(rows), "graded": len(graded), "passed": passed,
+             "pass_rate": passed / len(graded) if graded else None}, by)
+
+
+def chat_comparison(project: Any, sid: str, a: str | None = None, b: str | None = None) -> dict[str, Any]:
+    """Baseline against candidate on matched task ids, from this chat's own score files (shape above)."""
+    from opentrain.app.views import chat_sessions
+
+    scores = _chat_scores(project, sid)
+    order = sorted(scores, key=lambda n: scores[n][0])
+    sids = chat_sessions(project, sid)
+    running = [{"id": j["id"], "title": j.get("title"), "state": j.get("state"), "progress": j.get("progress")}
+               for s in sids for j in project.store.find("job", session_id=s)
+               if j.get("kind") == "eval" and j.get("state") in ("queued", "running", "starting", "pending")]
+    empty = {"available": False, "baseline": None, "candidate": None, "choices": order, "matched": 0,
+             "graded_both": 0, "comparable": False, "limits": [], "rows": [], "rates": None,
+             "counts": {k: 0 for k in CHANGES}, "provisional": bool(running), "running": running}
+    if b not in scores:  # the newest trained model, never a re-scored base, so a fix can't read as a regression
+        trained = [n for n in order if not (n == "base" or n.startswith("base:"))]
+        b = trained[-1] if trained else (order[-1] if order else None)
+    if a not in scores or a == b:
+        bases = [n for n in order if n != b and (n == "base" or n.startswith("base:"))]
+        rest = [n for n in order if n != b]
+        a = bases[0] if bases else (rest[-1] if rest else None)
+    if a is None or b is None:
+        return {**empty, "candidate": _side(b, *scores[b])[0] if b else None,
+                "limits": ["only one model is scored in this chat: nothing to compare against yet"] if b else []}
+    base, ra = _side(a, *scores[a])
+    cand, rb = _side(b, *scores[b])
+    rows, limits = [], []
+    for tid in sorted(set(ra) | set(rb)):
+        x, y = ra.get(tid), rb.get(tid)
+        px = x.get("passed") if x and x.get("graded", True) is not False else None
+        py = y.get("passed") if y and y.get("graded", True) is not False else None
+        if x is None:
+            change = "new"
+        elif y is None:
+            change = "dropped"
+        elif any(x.get(k) and y.get(k) and x[k] != y[k] for k in ("task_digest", "protocol_digest")):
+            change = "incomparable"
+        elif not isinstance(px, bool) or not isinstance(py, bool):
+            change = "ungraded"
+        else:
+            change = {(False, True): "fixed", (True, False): "regressed", (True, True): "unchanged_pass",
+                      (False, False): "unchanged_fail"}[(px, py)]
+        rows.append({"task_id": tid, "baseline": px, "candidate": py, "change": change})
+    rows.sort(key=lambda r: (CHANGES.index(r["change"]), r["task_id"]))
+    counts = {k: sum(r["change"] == k for r in rows) for k in CHANGES}
+    both = [r for r in rows if r["change"] in ("fixed", "regressed", "unchanged_pass", "unchanged_fail")]
+    rate_a = sum(r["baseline"] for r in both) / len(both) if both else None
+    rate_b = sum(r["candidate"] for r in both) / len(both) if both else None
+    if counts["incomparable"]:
+        limits.append(f"{_n(counts['incomparable'], 'task')} changed or were scored differently between the two: left out")
+    if counts["ungraded"]:
+        limits.append(f"{_n(counts['ungraded'], 'task')} did not reach a verdict on one side: left out, not counted as fails")
+    if counts["new"] or counts["dropped"]:
+        limits.append(f"{_n(counts['new'], 'task')} scored only for {b}, {counts['dropped']} only for {a}: left out")
+    if running:
+        limits.append("an evaluation in this chat is still running: these numbers are provisional")
+    return {"available": True, "baseline": base, "candidate": cand, "choices": order,
+            "matched": len(set(ra) & set(rb)), "graded_both": len(both), "comparable": bool(both),
+            "limits": limits, "counts": counts, "rows": rows,
+            "rates": {"baseline": rate_a, "candidate": rate_b,
+                      "delta_points": round((rate_b - rate_a) * 100, 1) if both else None},
+            "provisional": bool(running), "running": running}
+
+
+def _n(n: int, word: str) -> str:
+    return f"{n} {word}" if n == 1 else f"{n} {word}s"
+
+
+CHANGES = ("regressed", "fixed", "ungraded", "incomparable", "new", "dropped", "unchanged_fail", "unchanged_pass")
+"""Comparison row kinds, in the order they are listed: losses first."""
+
+ENDED_STATES = ("succeeded", "failed", "cancelled")
+
+
+def job_evidence(job: dict[str, Any]) -> dict[str, Any]:
+    """A job's resource release and cost as recorded (shape above): ``unknown`` where nothing recorded them."""
+    rel = job.get("release") if isinstance(job.get("release"), dict) else None
+    release = {"state": "unknown", "at": None, "evidence": None, **(rel or {})}  # passed through as written
+    release["state"] = str(release.get("state") or "unknown")
+    usd, source = job.get("cost_usd"), job.get("cost_source")
+    ended = job.get("state") in ENDED_STATES
+    if source and source != "estimate":
+        settlement = "billed"
+    elif source == "estimate":
+        settlement = "pending" if ended else "estimate"
+    elif not ended and (usd is not None or job.get("estimate_usd")):
+        settlement = "running"
+    else:
+        settlement = "unknown"
+    return {"release": release, "cost_status": {"usd": usd if isinstance(usd, (int, float)) else None,
+                                         "source": source or "unknown", "settlement": settlement,
+                                         "final_cost_pending": settlement == "pending"}}
+
+
+SOURCE_KINDS = {"attempts": "verified passes", "traces": "your sessions", "public": "public agent runs"}
+
+
+def _final_examples(path: Path, n: int = 3) -> list[dict[str, Any]]:
+    from opentrain.recipes.data.recipe import view
+
+    out: list[dict[str, Any]] = []
+    try:
+        with path.open() as f:
+            for i, line in enumerate(f):
+                if len(out) >= n:
+                    break
+                if not line.strip():
+                    continue
+                row = json.loads(line)
+                v = view(row)
+                out.append({"index": i, "ask": v["ask"], "answer": v["answer"], "turns": v["turns"],
+                            "source": (row.get("meta") or {}).get("source")})
+    except (OSError, ValueError):
+        pass
+    return out
+
+
+def chat_manifest(project: Any, sid: str) -> dict[str, Any]:
+    """This chat's training set as built: sources, recipe and its steps, exclusions, split and output (shape above)."""
+    import hashlib
+
+    from opentrain.app.views import run_id
+    from opentrain.kernel.runspace import training_set
+    from opentrain.recipes.data.recipe import preset_of
+
+    rid = run_id(project, sid)
+    path, mpath = training_set(project.state, rid)
+    m = _read_json(mpath)
+    if not isinstance(m, dict):
+        return {"available": False, "manifest_id": None, "format": None, "output": None, "sources": [],
+                "recipe": None, "exclusions": [], "split": None, "grader": None, "final_examples": []}
+    from opentrain.recipes.hack_hour import FORMAT as RL_FORMAT
+
+    fmt = m.get("format")
+    kind = "rl" if fmt == RL_FORMAT else "dataset" if m.get("dataset") else "sft"
+    tasks = m.get("tasks") if isinstance(m.get("tasks"), list) else []
+    unit = {"rl": "reward-weighted trajectories", "dataset": "examples"}.get(
+        kind, "requests" if m.get("unit") == "request" else "examples")
+    steps_in = [s for s in m.get("recipe_steps") or [] if isinstance(s, dict)]
+    snaps = m.get("source_snapshots") if isinstance(m.get("source_snapshots"), dict) else {}
+    first = (steps_in[0].get("kept") if steps_in and steps_in[0].get("step") == "in" else None) or {}
+    kept = m.get("sources") if isinstance(m.get("sources"), dict) else {}
+    names = list(dict.fromkeys([*snaps, *first, *kept]))
+    sources = [{"name": n, "kind": SOURCE_KINDS.get(n, "dataset" if kind == "dataset" else n),
+                "count": (snaps.get(n) or {}).get("rows", first.get(n)), "kept": kept.get(n),
+                "snapshot_id": (snaps.get(n) or {}).get("id")} for n in names]
+    steps, prev = [], sum(first.values()) if first else None
+    for s in steps_in:
+        if s.get("step") == "in":
+            continue
+        out_n = sum(v for v in (s.get("kept") or {}).values() if isinstance(v, int)) if s.get("kept") is not None else None
+        steps.append({"step": s.get("step"), "in": prev, "out": out_n, "dropped": s.get("dropped", 0),
+                      "added": s.get("added", 0), "why": s.get("why"), "examples": s.get("examples") or [],
+                      "samples": s.get("samples") or [], "changes": s.get("changes") or []})
+        prev = out_n
+    recipe = m.get("recipe") if isinstance(m.get("recipe"), dict) else None
+    exclusions = [{"step": s["step"], "reason": s["why"], "count": s["dropped"],
+                   "examples": s["samples"] or [{"id": i} for i in s["examples"][:2]]} for s in steps if s["dropped"]]
+    by_reason: dict[str, list[str]] = {}
+    for sk in m.get("skipped") or []:  # rows that never became examples, before the recipe ran
+        if isinstance(sk, dict):
+            by_reason.setdefault(str(sk.get("reason") or "unusable")[:160], []).append(str(sk.get("task_id") or "?"))
+    exclusions += [{"step": "build", "reason": r, "count": len(ids), "examples": [{"id": i} for i in ids[:2]]}
+                   for r, ids in by_reason.items()]
+    split = m.get("split") if isinstance(m.get("split"), dict) else {}
+    frozen = []
+    if rid:
+        for snap in sorted((project.state / "data" / "runs").glob(f"{rid}-*/snapshot.json")):
+            d = _read_json(snap) or {}
+            frozen.append({"folder": snap.parent.name, "data_sha256": (d.get("data_sha256") or "")[:16] or None,
+                           "split_id": d.get("split_id") or ((d.get("heldout_sha256") or "")[:16] or None)})
+    heldout = split.get("heldout")
+    if heldout is None and kind != "dataset":  # a build before split ids were recorded: the sealed set now
+        try:
+            from opentrain.data.tasks import HeldoutStore
+
+            heldout = len(HeldoutStore(project.state).ids())
+        except Exception:  # noqa: BLE001 - a count is a help; the tab works without it
+            heldout = None
+    try:
+        body = mpath.read_bytes()
+    except OSError:
+        body = b""
+    return {"available": True, "manifest_id": hashlib.sha256(body).hexdigest()[:16] if body else None, "format": fmt,
+            "output": {"kind": kind, "unit": unit, "count": _num(m.get("examples")),
+                       "tasks": len(tasks) if kind == "rl" else (len(tasks) or None),
+                       "path": m.get("file") or (str(path) if path.is_file() else None),
+                       "sha256": (m.get("sha256") or "")[:16] or None},
+            "sources": sources,
+            "recipe": {"name": preset_of(m.get("recipe_hash")), "hash": m.get("recipe_hash"),
+                       "seed": recipe.get("seed"), "filters": recipe.get("filters") or [], "mix": recipe.get("mix"),
+                       "steps": steps} if recipe else None,
+            "exclusions": exclusions,
+            "split": {"train": _num(m.get("examples")), "heldout": heldout, "split_id": split.get("id"),
+                      "overlap_check": m.get("overlap_check"), "frozen": frozen},
+            "grader": m.get("grader"),
+            "final_examples": _final_examples(path) if path.is_file() else []}

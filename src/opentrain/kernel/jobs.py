@@ -434,6 +434,8 @@ class Jobs:
         st = srv.t_train_status(j["backend_job"])
         patch: dict[str, Any] = {"progress": st.get("progress"), "detail": st.get("detail") or "",
                                  "cost_usd": st.get("cost_usd", 0.0)}
+        if st.get("release"):  # whether the job's GPU was released, as the backend recorded it
+            patch["release"] = st["release"]
         if isinstance(st.get("loss"), (int, float)):  # a curve for clients: (progress, loss), at most 200 points
             curve = list(j.get("curve") or [])
             point = [st.get("progress") or 0.0, st["loss"]]
@@ -598,6 +600,27 @@ class Jobs:
         for ctx in self.contexts.values():
             ctx.cancelled_by = "the server shutting down"
             ctx.cancel_event.set()
+
+
+def with_release(project: Any, j: dict[str, Any]) -> dict[str, Any]:
+    """``j`` with its GPU ``release`` as the backend last recorded it. Polling stops at the first terminal state, and
+    a worker writes the release after that (its ``finally``), as does ``gpus.stop`` later: so a backend job's own
+    file is read whenever the job is served, and a changed release is saved on the record too."""
+    if not j or not j.get("backend_job"):
+        return j
+    try:
+        from opentrain.recipes.backends import JobStore
+
+        rel = JobStore(project.state).load(j["backend_job"]).get("release")
+    except (KeyError, OSError, ValueError):
+        return j
+    if not isinstance(rel, dict) or rel == j.get("release"):
+        return j
+    try:
+        project.store.update("job", j["id"], {"release": rel})
+    except Exception:  # noqa: BLE001 - serving the fresh value matters more than saving it
+        log.warning("could not save job %s's release", j.get("id"), exc_info=True)
+    return {**j, "release": rel}
 
 
 def _under() -> dict[str, Any]:

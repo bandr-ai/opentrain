@@ -41,6 +41,14 @@
   --fs-s: 13.5px;  /* secondary */
   --fs-xs: 12px;   /* labels */
   --col: 920px;    /* reading column */
+  /* one spacing scale (4 px grid) and one type scale, for the Live panel and what it embeds */
+  --sp-1: 4px; --sp-2: 8px; --sp-3: 12px; --sp-4: 16px; --sp-5: 20px; --sp-6: 24px; --sp-8: 32px;
+  --t-headline: 600 24px/30px var(--sans);
+  --t-section: 600 16px/22px var(--sans);
+  --t-body: 400 15px/23px var(--sans);
+  --t-label: 400 13px/19px var(--sans);
+  --t-meta: 400 12px/18px var(--sans);
+  --r-surface: 12px;
   color-scheme: light;
 }
 
@@ -118,7 +126,7 @@ code, pre, .mono { font-family: var(--mono); }
 pre { font-size: var(--fs-s); }
 h1, h2, h3 { margin: 0; font-weight: 600; font-size: var(--fs); }
 h1 { font-family: var(--serif); font-weight: 500; font-size: 26px; line-height: 1.2; letter-spacing: -0.005em; }
-.label, .card-head h3, .table th, .stat span, .field > span, .next-k { font-family: var(--mono); font-size: 11px; letter-spacing: 0.08em; text-transform: uppercase; }
+.label, .card-head h3, .stat span, .field > span, .next-k { font: 600 13px/1.4 var(--sans); color: var(--muted); }
 input[type=checkbox], input[type=radio] { accent-color: var(--text); }
 ::selection { background: var(--line-strong); }
 ::-webkit-scrollbar { width: 9px; height: 9px; }
@@ -208,7 +216,7 @@ input[type=checkbox], input[type=radio] { accent-color: var(--text); }
 }
 .btn:hover:not(:disabled) { background: var(--hover); }
 .btn:disabled { opacity: 0.4; cursor: default; }
-.btn.primary { background: var(--accent); border-color: var(--accent); color: var(--accent-ink); font-family: var(--mono); font-size: 12px; letter-spacing: 0.08em; text-transform: uppercase; font-weight: 500; }
+.btn.primary { background: var(--accent); border-color: var(--accent); color: var(--accent-ink); font-size: 14px; font-weight: 600; }
 .btn.primary:hover:not(:disabled) { background: var(--accent-hover); border-color: var(--accent-hover); }
 .btn.danger { color: var(--bad); }
 .btn.ghost { border-color: transparent; }
@@ -672,7 +680,9 @@ tr.g-open td { background: var(--sunken); }
 .stale-bar code { font-size: 12px; }
 
 /* an artifact's page, drawn by the server, framed */
-.art-frame { width: 100%; border: 0; display: block; background: transparent; color-scheme: normal; }
+/* the frame shares the app's colour scheme, so the page inside can be transparent on the panel (a frame whose
+   scheme differs from its page gets an opaque backdrop) */
+.art-frame { width: 100%; border: 0; display: block; background: transparent; }
 
 /* ------------------------------------------------------------------ the workspace: chats | the open view
    Like a chat app. Chats on the left, each at its own link; Home opens first; a chat shows its conversation
@@ -750,16 +760,22 @@ body.resizing iframe { pointer-events: none; }
 .agent-head { padding-top: 10px; padding-bottom: 8px; border-bottom: 1px solid var(--line); }
 .agent-title-t { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-weight: 600; font-size: var(--fs-s); }
 .chat-panes { display: none; }
-.ptabs { display: flex; gap: 2px; padding: 8px 10px 0; border-bottom: 1px solid var(--line); overflow-x: auto; flex: none; }
-.ptabs button { display: inline-flex; align-items: center; gap: 6px; border: 1px solid transparent; border-bottom: 0; background: none; color: var(--muted); padding: 7px 12px; border-radius: 8px 8px 0 0; font: inherit; font-size: var(--fs-s); cursor: pointer; white-space: nowrap; max-width: 280px; overflow: hidden; text-overflow: ellipsis; }
-.ptabs button:hover { color: var(--text); background: var(--hover); }
-.ptabs button.on { color: var(--text); background: var(--raised); border-color: var(--line); margin-bottom: -1px; font-weight: 600; }
+/* the chat's tabs (Live, Plan, Data, Metrics, Runs, then pages): one strip, 44 px, the selected tab underlined */
+.ptabs { display: flex; gap: 0; padding: 0 var(--sp-3); border-bottom: 1px solid var(--line); background: var(--raised); overflow-x: auto; flex: none; scrollbar-width: none; }
+.ptabs button { display: inline-flex; align-items: center; gap: 6px; min-height: 44px; border: 0; border-bottom: 2px solid transparent; margin-bottom: -1px;
+  border-radius: 0; background: none; color: var(--muted); padding: 0 14px; font: inherit; font-size: 13px; font-weight: 400; cursor: pointer;
+  white-space: nowrap; max-width: 280px; overflow: hidden; text-overflow: ellipsis; }
+.ptabs button:hover { color: var(--text); }
+.ptabs button.on { color: var(--text); border-bottom-color: var(--accent); font-weight: 500; }
+.ptabs button:focus-visible { outline-offset: -2px; }
+.ptabs .n { font-family: var(--mono); font-size: 10.5px; color: var(--faint); border: 1px solid var(--line-strong); padding: 0 4px; line-height: 16px; }
+.ptabs button.on .n { background: var(--accent); border-color: var(--accent); color: var(--accent-ink); }
+.ptabs-sep { flex: none; width: 1px; margin: 12px 6px; background: var(--line-strong); }
 .ptab-k { color: var(--faint); font-weight: 400; font-size: var(--fs-xs); }
 .panel-body { flex: 1; overflow-y: auto; min-height: 0; }
 .panel-body .artifact { padding: 14px 24px 40px; }
 .panel-body .now { padding: 18px 24px 40px; }
 
-.art-tools { display: flex; align-items: center; gap: 8px; margin-bottom: 8px; }
 
 @media (max-width: 1100px) {
   .chat-split, .chat-split.sized { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr); }
@@ -877,7 +893,6 @@ details.now-log[open] summary { margin-bottom: 4px; }
 .now-steps li { padding: 2px 0; }
 .kind { display: inline-block; font-size: 11.5px; color: var(--muted); background: var(--sunken); border-radius: 0; padding: 1px 6px; }
 .art-inline { border-radius: 0; background: var(--raised); }
-.ptabs button.on { background: var(--bg); }
 .ask { border-color: var(--line-strong); }
 .ask-k { color: var(--bad); }
 .btn.primary { font-weight: 600; }
@@ -888,8 +903,6 @@ details.now-log[open] summary { margin-bottom: 4px; }
 .agent-head .dot:not(.busy):not(.waiting) { display: none; }
 
 body { background: var(--bg); }
-.top, .side, .ptabs, .btn, .chip, .kind, .steps-line, .agent-head, .side-new,
-.home-hero h1, .now-head h1, .now h2, .home-sec h2, .side-k, .chat-panes button { font-family: var(--mono); }
 .top { background: var(--panel); border-bottom: 1px solid var(--line); height: 44px; padding: 0 16px; }
 
 .side { background: var(--panel); border-right: 1px solid var(--line); padding: 12px 10px; }
@@ -900,15 +913,12 @@ body { background: var(--bg); }
 .side-link.on, .side-chat.on { background: color-mix(in srgb, var(--accent) 14%, var(--panel)); }
 .side-chat.on .side-t, .side-link.on { font-weight: 600; }
 .side-k { color: var(--faint); font-size: 12px; font-weight: 500; }
-.side-foot { border-top: 1px solid var(--line); padding-top: 10px; font-family: var(--mono); }
+.side-foot { border-top: 1px solid var(--line); padding-top: 10px; }
 .side-state.busy, .side-badge { color: var(--accent); }
 
 .workspace .main { background: var(--bg); }
 .chat-col { background: var(--bg); }
 .panel-col { background: var(--panel); }
-.ptabs { background: var(--panel); padding: 0 8px; gap: 0; }
-.ptabs button { border-radius: 0; border: 0; border-bottom: 2px solid transparent; padding: 10px 12px 8px; font-size: 12.5px; }
-.ptabs button.on { background: transparent; border-bottom-color: var(--accent); color: var(--text); }
 .agent-head { background: var(--bg); font-size: 13px; }
 
 .composer { border-radius: 0; border-color: var(--line-strong); background: var(--raised); }
@@ -930,13 +940,13 @@ body { background: var(--bg); }
 .side-t, .side-chat > a { font-family: var(--sans); font-size: 13.5px; }
 
 /* ---------- what waits on you, and where the run stands ---------- */
-.needs-t { display: inline-flex; align-items: center; gap: 6px; font: 600 var(--fs-xs) var(--mono); color: var(--warn);
+.needs-t { display: inline-flex; align-items: center; gap: 6px; color: var(--warn);
   border: 1px solid var(--warn); border-radius: 0; padding: 2px 10px; }
 .needs-t:hover { text-decoration: none; background: color-mix(in srgb, var(--warn) 10%, transparent); }
 .now-needs { border-color: var(--warn); background: color-mix(in srgb, var(--warn) 7%, var(--raised)); }
 .now-needs h2 { color: var(--warn); }
 .home-chat.needs { border-color: var(--warn); }
-.home-ask { color: var(--warn); font-family: var(--mono); font-size: var(--fs-xs); }
+.home-ask { color: var(--warn); }
 /* the chat's plan, live: its steps in order, each with its state, cost and result */
 .plan { display: grid; gap: 12px; }
 .plan.plan-pending { border-color: var(--warn); box-shadow: inset 3px 0 0 var(--warn); }
@@ -956,7 +966,7 @@ body { background: var(--bg); }
 .plan-step:not(:last-child)::before { content: ""; position: absolute; left: 11px; top: 32px; bottom: -6px; width: 2px; background: var(--line); }
 .plan-step.st-succeeded:not(:last-child)::before { background: var(--line); }
 .plan-n { width: 24px; height: 24px; border-radius: 50%; display: grid; place-items: center; font: 600 11.5px var(--mono); color: var(--muted); background: var(--panel); border: 1.5px solid var(--line-strong); z-index: 1; }
-.plan-step.st-running .plan-n { color: var(--busy); border-color: var(--busy); animation: pulse 1.6s infinite; }
+.plan-step.st-running .plan-n { color: var(--busy); border-color: var(--busy); }
 .plan-step.st-succeeded .plan-n { color: var(--muted); border-color: var(--line-strong); }
 .plan-step.st-failed .plan-n { color: var(--bad); border-color: var(--bad); }
 .plan-step.st-skipped .plan-body, .plan-step.st-cancelled .plan-body { opacity: 0.55; }
@@ -968,7 +978,7 @@ body { background: var(--bg); }
 .plan-pick input { width: 15px; height: 15px; margin: 0; accent-color: var(--text); flex: none; }
 .plan-chip { margin-left: auto; flex: none; font: 600 11px var(--mono); padding: 1px 8px; border-radius: 0; border: 1px solid currentColor; color: var(--muted); white-space: nowrap; }
 .plan-chip.st-ready { color: var(--info); }
-.plan-chip.st-running { color: var(--busy); animation: pulse 1.6s infinite; }
+.plan-chip.st-running { color: var(--busy); }
 .plan-chip.st-succeeded { color: var(--good); }
 .plan-chip.st-failed { color: var(--bad); }
 .plan-chip.st-skipped, .plan-chip.st-cancelled { color: var(--faint); border-style: dashed; }
@@ -1001,13 +1011,6 @@ svg.px { width: 12px; height: 12px; flex: none; }
 
 /* ---------------------------------------------------------------- the chat's tabs: 01 Live, 02 Data, 03 Metrics, 04 Runs, then pages */
 
-.ptabs { gap: 0; padding: 0 12px; background: var(--raised); }
-.ptabs button, .ptabs button.on { border: 0; border-bottom: 2px solid transparent; margin-bottom: -1px; padding: 10px 12px 9px; font-weight: 400; background: none; }
-.ptabs button.on { color: var(--text); border-bottom-color: var(--accent); }
-.ptabs button:hover { background: none; color: var(--text); }
-.ptabs .n { font-family: var(--mono); font-size: 10.5px; color: var(--faint); border: 1px solid var(--line-strong); padding: 0 4px; line-height: 16px; }
-.ptabs button.on .n { background: var(--accent); border-color: var(--accent); color: var(--accent-ink); }
-.ptabs-sep { flex: none; width: 1px; margin: 10px 6px; background: var(--line-strong); }
 
 .panel-col { background: var(--bg); }
 .now-card { background: var(--raised); }
@@ -1022,7 +1025,7 @@ svg.px { width: 12px; height: 12px; flex: none; }
 .filters .select { width: auto; height: 30px; }
 .row.wrap { flex-wrap: wrap; }
 .pager { padding-top: 10px; }
-.tag { font-family: var(--mono); font-size: 10.5px; text-transform: uppercase; letter-spacing: 0.06em; padding: 0 5px; border: 1px solid var(--line-strong); color: var(--muted); margin-right: 4px; }
+.tag { color: var(--muted); }
 .tag.trace { border-color: var(--accent); color: var(--accent); }
 .run-kv { grid-template-columns: 110px 1fr; margin: 8px 0 4px; }
 .run .label { color: var(--faint); }
@@ -1078,23 +1081,19 @@ svg.px { width: 12px; height: 12px; flex: none; }
 .turn .call b { color: var(--text); }
 
 /* sidebar and labels in bandr's hand */
-.side-k { font-family: var(--mono); font-size: 10.5px; letter-spacing: 0.08em; text-transform: uppercase; }
-.side-new { font-family: var(--mono); font-size: 12px; letter-spacing: 0.08em; text-transform: uppercase; font-weight: 500; background: var(--accent); border-color: var(--accent); color: var(--accent-ink); justify-content: center; }
+.side-new { background: var(--accent); border-color: var(--accent); color: var(--accent-ink); justify-content: center; }
 .side-new:hover { background: var(--accent-hover); }
 .side-link.on, .side-chat.on { box-shadow: none; }  /* no solid bar: the tint says where you are */
 
 /* ---------------------------------------------------------------- bandr pass (wins over the older rules above)
    Sans for the chrome and what people read, the serif for headlines, mono only in small spaced capitals
    (labels, the main action, tab numbers) and code. Cards are white sheets on the dotted paper. */
-.top, .side, .ptabs, .btn, .chip, .kind, .steps-line, .agent-head, .chat-panes button, .side-foot, .now h2 { font-family: var(--sans); }
-.btn.primary, .side-new, .side-k, .ptabs .n, .label, .needs-t, .plan-chip, .plan-recipe, .tag { font-family: var(--mono); }
 .top { background: var(--raised); }
 .brand { font-family: var(--serif); font-size: 22px; font-weight: 600; gap: 8px; align-items: center; }
 .home-hero h1, .now-head h1 { font-family: var(--serif); font-weight: 500; letter-spacing: -0.005em; line-height: 1.15; }
 .home-hero h1 { font-size: 40px; }
 .now-head h1 { font-size: 28px; }
 .agent-head { font-size: 14px; font-weight: 600; }
-.ptabs button { font-size: 13px; }
 .now-card { border: 1px solid var(--line); padding: 14px 16px; background: var(--raised); }
 .now-card > h2, .now-needs > h2 { font: 500 11px var(--mono); letter-spacing: 0.08em; text-transform: uppercase; color: var(--faint); margin-bottom: 8px; }
 .now-needs > h2 { color: var(--warn); }
@@ -1125,7 +1124,6 @@ svg.px { width: 12px; height: 12px; flex: none; }
 .needs-t:hover { background: none; text-decoration: underline; }
 .chat-spend { color: var(--text); font-variant-numeric: tabular-nums; font-size: 13px; }
 .chat-spend:hover { text-decoration: none; }
-.ptabs button { padding: 11px 14px 10px; }
 
 /* ---------------------------------------------------------------- one face: headlines set large, medium, tracked in */
 .brand { font-weight: 600; font-size: 18px; letter-spacing: -0.03em; }
@@ -1214,8 +1212,7 @@ body { letter-spacing: -0.005em; }
 .sound-vol { display: flex; align-items: center; gap: 10px; }
 .sound-vol input { flex: 1; min-width: 0; }
 .sound-actions { display: flex; gap: 8px; margin-top: 8px; }
-.working-dot { width: 7px; height: 7px; flex: none; border-radius: 50%; background: var(--accent); animation: working-pulse 1.8s ease-in-out infinite; }
-@keyframes working-pulse { 50% { opacity: .35; box-shadow: 0 0 0 5px color-mix(in srgb, var(--accent) 12%, transparent); } }
+.working-dot { width: 7px; height: 7px; flex: none; border-radius: 50%; background: var(--accent); }
 @media (prefers-reduced-motion: reduce) { .working-dot { animation: none; } }
 .working-main { min-width: 0; display: grid; gap: 2px; font-size: var(--fs-s); }
 .working-main b { font-weight: 600; }
@@ -1235,9 +1232,8 @@ body { letter-spacing: -0.005em; }
 .recipe-kv { grid-template-columns: 130px 1fr; font-size: var(--fs-s); margin: 4px 0; }
 .recipe-kv dd { overflow-wrap: anywhere; }
 .recipe-used { margin-top: 10px; padding-top: 8px; border-top: 1px dashed var(--line); }
-.tab-page { padding: 0; overflow: hidden; }
+.tab-page { padding: var(--sp-4); overflow: hidden; }
 .tab-page .artifact { padding: 0; }
-.tab-page .art-tools { padding: 8px 12px 0; }
 
 /* ---------------------------------------------------------------- the live loop
    Where the chat is in the loop (a rail of stations, the track flowing into whatever runs now), what each job
@@ -1245,28 +1241,24 @@ body { letter-spacing: -0.005em; }
 .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
 
 .usage { display: flex; flex-wrap: wrap; gap: 1px; background: var(--line); border: 1px solid var(--line); }
-.usage-c { flex: 1 1 112px; background: var(--raised); padding: 10px 12px; display: grid; align-content: start; gap: 2px; min-width: 0; transition: background 0.6s; }
+.usage-c { flex: 1 1 112px; background: var(--raised); padding: 10px 12px; display: grid; align-content: start; gap: 2px; min-width: 0; }
 .usage-c b { font: 600 18px/1.1 var(--mono); font-variant-numeric: tabular-nums; letter-spacing: -0.01em; }
 .usage-c span { font-size: 11.5px; color: var(--muted); line-height: 1.3; }
-.usage-c.bump { background: var(--accent-soft); transition: none; }
 /* meters drawn as text, like a terminal progress bar */
 .usage-c b small { font-size: 12px; font-weight: 400; color: var(--muted); }
 .usage-c .usage-bar { display: block; margin: 4px 0 2px; font: 10px/1 var(--mono); letter-spacing: 1.5px; color: var(--line-strong); white-space: nowrap; overflow: hidden; }
 .usage-c .usage-bar b { font: inherit; color: var(--accent); }
 .usage-c .usage-bar.hot b { color: var(--warn); }
 
-/* what the agent is doing this minute: one line on top of Live, its output a click away */
-.doing { border: 1px solid var(--line); border-radius: 10px; background: var(--raised); font-size: 13.5px; }
-.doing > summary, .doing.doing-cut { display: flex; align-items: center; gap: 10px; padding: 9px 14px; cursor: pointer; list-style: none; }
+/* what the agent is doing this minute: Live's status line, its output a click away */
+.doing > summary { display: flex; align-items: center; gap: var(--sp-2); cursor: pointer; list-style: none; min-width: 0; }
 .doing > summary::-webkit-details-marker { display: none; }
-.doing-mark { flex: none; width: 1ch; font-family: var(--mono); color: var(--accent); }
-.doing-what { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.doing-time { flex: none; font: 12px var(--mono); color: var(--muted); font-variant-numeric: tabular-nums; }
-.doing-out { margin: 0; padding: 8px 14px 12px; border-top: 1px solid var(--line); font: 12px/1.5 var(--mono); white-space: pre-wrap;
+.doing-what { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; color: var(--text); font-weight: 500; }
+.doing-time { flex: none; font: var(--t-meta); color: var(--muted); font-variant-numeric: tabular-nums; }
+.doing-out { margin: var(--sp-2) 0 0; padding: var(--sp-2) var(--sp-3); border-radius: 8px; background: var(--sunken); font: 12px/1.5 var(--mono); white-space: pre-wrap;
   word-break: break-word; max-height: 220px; overflow: auto; color: var(--muted); }
-.doing.doing-cut { cursor: default; }
-.doing-cut .doing-mark { color: var(--warn); }
-.doing-cut b { font-weight: 600; margin-right: 4px; }
+.doing.doing-cut .doing-what { white-space: normal; }
+.doing-cut b { font-weight: 600; }
 
 /* the chat waits on you: one line, and a jump to where you answer */
 .waiting-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; width: 100%; padding: 10px 14px;
@@ -1677,9 +1669,8 @@ body { letter-spacing: -0.005em; }
 .sk-station { position: absolute; transform: translate(-50%, -50%); padding: 0; border: 0; background: none; cursor: pointer; display: grid; }
 .sk-station.is-current .sk-dot { filter: drop-shadow(0 0 0 transparent); }
 .sk-station.is-current::after { content: ""; position: absolute; inset: -6px; border-radius: 50%; border: 2px solid var(--accent); opacity: .5; }
-.sk-station.st-running.is-current::after { animation: pulse 1.6s infinite; }
 .sk-route-now { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 12px; }
-.sk-route-now b { font-size: 20px; line-height: 1.2; min-width: 0; }
+.sk-route-now b { font: var(--t-section); min-width: 0; }
 .sk-route-now .btn { margin-left: auto; }
 .sk-route-now .sk-state { margin-left: 0; } /* beside the step it describes, not floating mid-row */
 .sk-idle { padding: 18px 20px; display: grid; gap: 8px; }
@@ -1701,8 +1692,7 @@ body { letter-spacing: -0.005em; }
 .lr-head { display: flex; align-items: center; gap: 10px; min-width: 0; }
 .lr-head h2 { font-size: 21px; line-height: 1.2; margin: 0; min-width: 0; flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .lr-live { width: 10px; height: 10px; border-radius: 50%; background: var(--faint); flex: none; }
-.lr-live.on { background: var(--busy); box-shadow: 0 0 0 0 var(--busy); animation: lr-ping 1.8s infinite; }
-@keyframes lr-ping { 0% { box-shadow: 0 0 0 0 color-mix(in srgb, var(--busy) 55%, transparent); } 80%, 100% { box-shadow: 0 0 0 8px transparent; } }
+.lr-live.on { background: var(--busy); }
 .lr-clock { font: 600 13px var(--mono); color: var(--muted); font-variant-numeric: tabular-nums; }
 .lr-figs { display: flex; flex-wrap: wrap; gap: 6px 28px; }
 .lr-fig { display: grid; }
@@ -1716,13 +1706,12 @@ body { letter-spacing: -0.005em; }
 .lr-grid.dense { gap: 3px; } .lr-grid.dense .lr-cell { width: 14px; height: 14px; font-size: 9px; border-width: 1.2px; }
 .lr-cell.c-queued { border-style: dashed; border-color: var(--line-strong); }
 .lr-cell.c-preparing { background: var(--sk-blue); }
-.lr-cell.c-solving { background: var(--sk-yellow); animation: lr-breathe 1.6s ease-in-out infinite; }
-.lr-cell.c-verifying { background: var(--sk-orange); animation: lr-breathe 1.6s ease-in-out infinite; }
+.lr-cell.c-solving { background: var(--sk-yellow); }
+.lr-cell.c-verifying { background: var(--sk-orange); }
 .lr-cell.c-passed { background: var(--sk-green); }
 .lr-cell.c-failed { background: var(--sk-red); }
 .lr-cell.c-ungraded, .lr-cell.c-unreported { background: var(--sunken); color: var(--muted); }
 .lr-cell.c-cancelled { opacity: .45; }
-@keyframes lr-breathe { 50% { transform: translateY(-2px); } }
 .lr-key { display: flex; flex-wrap: wrap; gap: 4px 14px; font-size: 12.5px; color: var(--muted); }
 .lr-key .lr-cell { width: 11px; height: 11px; border-width: 1.2px; margin-right: 5px; vertical-align: -1px; animation: none; }
 .lr-pulse { margin: 0; font-size: 14px; font-weight: 500; overflow-wrap: anywhere; }
@@ -1735,11 +1724,10 @@ body { letter-spacing: -0.005em; }
 .lr-curve { margin: 0; } .lr-curve figcaption { font-size: 12px; color: var(--muted); }
 .lr-foot { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; font-size: 12.5px; }
 .lr-foot a { color: var(--link); font-weight: 500; }
-@media (prefers-reduced-motion: reduce) { .lr-live.on, .lr-cell.c-solving, .lr-cell.c-verifying { animation: none; } }
-/* the panel's generic `.now h2` (small, grey, mono) must not flatten the hand-drawn headings */
+/* the panel's generic `.now h2` (small, grey) must not flatten the hand-drawn headings */
 .now h2.sk-hand { font-family: var(--hand); font-weight: 650; color: var(--text); display: block; letter-spacing: 0; }
 .now .sk-idle h2.sk-hand, .now .sk-results h2.sk-hand, .now .sk-waiting h2.sk-hand { font-size: 21px; margin: 0 0 4px; }
-.now .lr-head h2.sk-hand { font-size: 21px; margin: 0; display: block; }
+.now .lr-head h2.sk-hand { font: var(--t-section); margin: 0; display: block; }
 
 /* attempts in progress: a lane (container → model → tests) and what the model is doing this second */
 .lr-now { list-style: none; margin: 0; padding: 0; display: grid; gap: 2px; }
@@ -1759,7 +1747,7 @@ body { letter-spacing: -0.005em; }
 .lr-lane i + i { margin-left: 8px; position: relative; }
 .lr-lane i + i::before { content: ""; position: absolute; right: 100%; top: 50%; width: 9px; height: 1.4px; background: var(--line-strong); margin-right: 1px; }
 .lr-lane i.past { background: var(--sk-ink); border-color: var(--sk-ink); }
-.lr-lane i.here { width: 12px; height: 12px; background: var(--busy); border-color: var(--busy); animation: lr-ping 1.8s infinite; }
+.lr-lane i.here { width: 12px; height: 12px; background: var(--busy); border-color: var(--busy); }
 @media (prefers-reduced-motion: reduce) { .lr-lane i.here { animation: none; } }
 
 /* ---------------------------------------------------------------- conversation, second pass
@@ -1822,8 +1810,7 @@ body { letter-spacing: -0.005em; }
 .ll-pick { font: inherit; font-size: 12px; background: transparent; color: var(--muted); border: 1px solid var(--line); padding: 1px 4px; max-width: 200px; }
 .ll-head a { color: var(--link); font-weight: 500; white-space: nowrap; }
 .ll-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--line-strong); flex: none; }
-.ll-dot.on { background: var(--good); box-shadow: 0 0 0 0 color-mix(in srgb, var(--good) 55%, transparent); animation: ll-ping 1.8s ease-out infinite; }
-@keyframes ll-ping { to { box-shadow: 0 0 0 7px transparent; } }
+.ll-dot.on { background: var(--good); }
 .ll-body { max-height: 15.5em; min-height: 6em; overflow-y: auto; padding: 8px 0; font: 12px/1.6 var(--mono); scrollbar-width: thin; overscroll-behavior: contain; }
 .ll-row { display: grid; grid-template-columns: 4.6rem minmax(0, 1fr); gap: 10px; padding: 0 14px; border-left: 2px solid transparent; }
 .ll-row:hover { background: color-mix(in srgb, var(--text) 4%, transparent); }
@@ -1897,3 +1884,90 @@ body { letter-spacing: -0.005em; }
 .pstep-more p, .pstep-more ul { margin: 4px 0 0; padding: 0; list-style: none; }
 .pstep-more b { font-weight: 500; color: var(--text); }
 .sk-plan > .plan-card + .plan-card { margin-top: 0; }
+
+/* ---------------------------------------------------------------- Live: one status line, what waits on you, the
+   current answer, the evidence the app measures, what is next, then the detail. One left edge, one type scale
+   (the --sp-* and --t-* tokens), containers only where something is grouped or asks a decision. */
+.panel-body { container-type: inline-size; }
+.panel-body .now.live-view { width: 100%; max-width: 840px; margin: 0 auto; padding: var(--sp-5) var(--sp-6) 48px; gap: var(--sp-6); align-content: start; }
+@container (max-width: 520px) { .panel-body .now.live-view { padding: var(--sp-4) var(--sp-4) 40px; gap: var(--sp-5); } .doc-head .doc-title { font-size: 21px; line-height: 27px; } }
+@container (max-width: 360px) { .panel-body .now.live-view { padding-left: var(--sp-3); padding-right: var(--sp-3); } }
+
+.live-status { display: flex; align-items: center; gap: var(--sp-2); min-width: 0; margin: 0; font: var(--t-label); color: var(--muted); }
+.live-status > b { color: var(--text); font-weight: 600; }
+.live-status-side { margin-left: auto; padding-left: var(--sp-3); color: var(--muted); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.live-status .btn { margin-left: auto; }
+.live-dot { flex: none; width: 8px; height: 8px; border-radius: 50%; background: var(--line-strong); }
+.live-dot.on { background: var(--busy); }
+.live-dot.warn { background: var(--warn); }
+.live-k { margin: 0; font: var(--t-section); color: var(--text); letter-spacing: -0.005em; }
+
+/* the main document: the app draws its heading, the page follows without a frame */
+.live-doc { display: grid; gap: var(--sp-2); min-width: 0; }
+.doc-head { display: grid; gap: var(--sp-1); min-width: 0; }
+.doc-meta { display: flex; align-items: center; gap: var(--sp-3); font: var(--t-meta); color: var(--muted); }
+.doc-meta > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.doc-open { margin-left: auto; flex: none; display: inline-flex; align-items: center; min-height: 28px; padding: 0 var(--sp-2); margin-right: calc(-1 * var(--sp-2));
+  border-radius: 8px; color: var(--muted); font: 500 12px/1 var(--sans); }
+.doc-open:hover { color: var(--text); background: var(--hover); text-decoration: none; }
+.doc-head .doc-title { display: block; margin: 0; font: var(--t-headline); letter-spacing: -0.015em; color: var(--text); text-wrap: balance; overflow-wrap: anywhere; }
+.doc-title:focus { outline: none; }
+.doc-title:focus-visible { outline: 2px solid var(--accent); outline-offset: 4px; border-radius: 4px; }
+.art-frame { transition: height .14s ease-out; }
+.art-frame.loading { opacity: 0; }
+@media (prefers-reduced-motion: reduce) { .art-frame { transition: none; } }
+.artifact > .doc-head { margin-bottom: var(--sp-3); }
+
+/* a newer version is ready while you read further down: one quiet control, pinned to the panel's top */
+.live-new-wrap { position: sticky; top: var(--sp-2); z-index: 4; height: 0; display: flex; justify-content: center; }
+.live-new { min-height: 32px; padding: 0 var(--sp-4); border: 0; border-radius: 999px; background: var(--text); color: var(--bg);
+  font: 600 13px/1 var(--sans); box-shadow: var(--shadow); cursor: pointer; animation: fade .14s ease-out; }
+.live-new:hover { background: color-mix(in srgb, var(--text) 86%, var(--bg)); }
+
+.live-evidence { display: grid; gap: var(--sp-6); min-width: 0; }
+.sk-results { display: grid; gap: var(--sp-1); }
+.sk-results > .live-k { margin-bottom: var(--sp-1); }
+.sk-result .sk-rel.warn { color: var(--warn); }
+.sk-result .sk-err { color: var(--bad); white-space: normal; overflow-wrap: anywhere; }
+.live-next { margin: 0; font: var(--t-body); color: var(--text); }
+.live-next .live-k { display: inline; margin-right: var(--sp-2); font: 600 13px/19px var(--sans); color: var(--muted); }
+.live-empty { margin: 0; font: var(--t-body); color: var(--muted); max-width: 52ch; }
+
+/* the detail, folded: usage, the job's log, the recipes */
+.live-more { border-top: 1px solid var(--line); padding-top: var(--sp-3); }
+.live-more > summary { display: inline-flex; align-items: center; gap: var(--sp-2); min-height: 32px; cursor: pointer; list-style: none; font: 500 13px/19px var(--sans); color: var(--muted); }
+.live-more > summary::-webkit-details-marker { display: none; }
+.live-more > summary::before { content: "›"; display: inline-block; width: 1ch; transition: transform .14s; }
+.live-more[open] > summary::before { transform: rotate(90deg); }
+.live-more > summary:hover { color: var(--text); }
+.live-more-body { display: grid; gap: var(--sp-4); margin-top: var(--sp-3); }
+
+.live-earlier { display: grid; gap: var(--sp-2); }
+.live-earlier ul { list-style: none; margin: 0; padding: 0; display: grid; }
+.live-earlier li a { display: flex; align-items: baseline; gap: var(--sp-3); min-height: 40px; padding: var(--sp-2) 0; border-top: 1px solid var(--line); color: var(--text); font: var(--t-label); }
+.live-earlier li a:hover { text-decoration: none; color: var(--link); }
+.live-earlier-t { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.live-earlier-ask { flex: none; color: var(--warn); font: 500 12px/18px var(--sans); }
+.live-earlier-at { flex: none; color: var(--faint); font: var(--t-meta); font-variant-numeric: tabular-nums; }
+
+/* decisions on pages, and the quiet "new" mark on a tab that got a page while you read another */
+.art-stale { color: var(--warn); margin: var(--sp-2) 0 0; }
+.art-inline-ask { flex-wrap: wrap; margin-top: var(--sp-2); }
+.art-inline-open { margin-top: 6px; }
+.art-note { margin: 10px 0; }
+.art-note-hint { margin: 0 0 var(--sp-2); }
+.art-options { flex-wrap: wrap; }
+.art-list-head { margin-bottom: 14px; }
+.art-list-head h2 { margin: 0; }
+.tab-new { margin-left: 6px; padding: 0 5px; border: 1px solid currentColor; border-radius: 7px; color: var(--accent); font-size: 10px; line-height: 14px; font-weight: 500; letter-spacing: .02em; vertical-align: 1px; }
+.composer-wrap { position: relative; }
+.composer-offer { display: flex; flex-wrap: wrap; align-items: center; gap: var(--sp-2) var(--sp-3); padding: 10px var(--sp-3); margin-bottom: var(--sp-2);
+  border: 1px solid var(--line-strong); border-radius: var(--r-surface); background: var(--raised); box-shadow: 0 6px 18px rgba(0, 0, 0, .06); }
+.composer-offer-t { flex: 1 1 240px; }
+.composer-offer-a { display: flex; gap: var(--sp-2); margin-left: auto; }
+.waiting-row .waiting-what, .waiting-row:hover .waiting-what { flex: 1; min-width: 0; color: var(--text); transform: none; overflow-wrap: anywhere; }
+.waiting-what b { margin-right: 6px; }
+.live-plan-link { text-decoration: none; color: var(--link); font: inherit; }
+.live-plan-link:hover { text-decoration: underline; }
+.live-status-what { min-width: 0; overflow-wrap: anywhere; }
+.live-status-what b { color: var(--text); font-weight: 600; }

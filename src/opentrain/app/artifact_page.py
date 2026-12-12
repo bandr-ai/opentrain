@@ -24,9 +24,9 @@ CSS = """
   --good:#2b7a4b;--bad:#c0392b;--warn:#a8650a;--info:#2f6fb0;
   --good-bg:#e9f4ec;--bad-bg:#fbeceb;--warn-bg:#f9f0e4;--info-bg:#eaf0fa;
   --c1:#b0730a;--c2:#2f6fb0;--c3:#2b7a4b;--c4:#7a5ea8;--c5:#c0392b;
-  --display:"IBM Plex Mono",ui-monospace,system-ui,-apple-system,"Segoe UI",sans-serif;
-  --text:"IBM Plex Sans",ui-sans-serif,system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;
-  --mono:"IBM Plex Mono","SF Mono",ui-monospace,Menlo,Consolas,monospace;
+  --display:"Geist",ui-sans-serif,system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;
+  --text:"Geist",ui-sans-serif,system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;
+  --mono:"Geist Mono","SF Mono",ui-monospace,Menlo,Consolas,monospace;
   color-scheme:light}
 @media (prefers-color-scheme:dark){:root:not([data-theme="light"]){
   --bg:#16181c;--ink:#e8e6e1;--muted:#a7a9ad;--faint:#6f737a;--line:#2a2e35;--soft:#101215;--raised:#1c1f24;
@@ -44,7 +44,9 @@ body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.6 var(--text)}
 main{max-width:860px;margin:0 auto;padding-block:28px 56px;
   padding-left:max(16px,env(safe-area-inset-left,0px));padding-right:max(16px,env(safe-area-inset-right,0px));
   display:flex;flex-direction:column;gap:28px}
-.embed main{padding-block:8px 24px}
+body.embed{background:transparent}
+.embed main{padding:0 0 8px;max-width:none;gap:24px}
+.embed .lead{font-size:15px;line-height:23px}
 header{display:flex;flex-direction:column;gap:8px}
 .eyebrow{font:500 13px/1.2 var(--text);color:var(--muted)}
 h1{font:650 30px/1.15 var(--display);margin:0;text-wrap:balance;letter-spacing:-.01em}
@@ -425,22 +427,14 @@ def block(b: dict[str, Any]) -> str:
     return ""
 
 
-LATIN = ("U+0000-00FF,U+0131,U+0152-0153,U+02BB-02BC,U+02C6,U+02DA,U+02DC,U+0304,U+0308,U+0329,U+2000-206F,"
-         "U+20AC,U+2122,U+2191,U+2193,U+2212,U+2215,U+FEFF,U+FFFD")
-LATIN_EXT = ("U+0100-02BA,U+02BD-02C5,U+02C7-02CC,U+02CE-02D7,U+02DD-02FF,U+0304,U+0308,U+0329,U+1D00-1DBF,U+1E00-1E9F,"
-             "U+1EF2-1EFF,U+2020,U+20A0-20AB,U+20AD-20C4,U+2113,U+2C60-2C7F,U+A720-A7FF")
-
-
 def _fonts() -> str:
-    """OpenTrain's type (IBM Plex Mono for headings and numbers, Plex Sans for text) from the app's own files."""
+    """The app's own type (Geist for text and figures, Geist Mono for code) from its built files, so a page
+    inside the app reads in the same face as the app around it."""
     faces = []
-    for f in sorted(APP_ASSETS.glob("plex-mono-*.woff2")):
-        w = f.name.split("-")[2]
-        faces.append(f'@font-face{{font-family:"IBM Plex Mono";font-weight:{w};font-display:swap;'
-                     f'src:url("/assets/{f.name}") format("woff2");unicode-range:{LATIN}}}')
-    for f in sorted(APP_ASSETS.glob("plex-sans-*.woff2")):
-        faces.append(f'@font-face{{font-family:"IBM Plex Sans";font-weight:400 700;font-display:swap;'
-                     f'src:url("/assets/{f.name}") format("woff2");unicode-range:{LATIN}}}')
+    for family, glob, weight in (("Geist", "geist-[!m]*.woff2", "300 700"), ("Geist Mono", "geist-mono-*.woff2", "400 600")):
+        for f in sorted(APP_ASSETS.glob(glob)):
+            faces.append(f'@font-face{{font-family:"{family}";font-weight:{weight};font-display:swap;'
+                         f'src:url("/assets/{f.name}") format("woff2")}}')
     return "".join(faces)
 
 
@@ -465,9 +459,12 @@ def page(art: dict[str, Any], *, embed: bool = False, theme: str | None = None) 
         dec = f'<div class="decision"><b>{esc(d["question"])}</b><div class="opts">{opts}</div>{state}</div>'
     kind = art["kind"].replace("_", " ").capitalize()
     ver = f", version {art['version']}" if art["version"] > 1 else ""
-    head = (f'<header><span class="eyebrow">{esc(kind)}{ver}, {esc(_when(art))}</span>'
-            f'<h1>{esc(art["title"])}</h1>' + (f'<p class="lead">{inline(art["summary"])}</p>' if art.get("summary") else "")
-            + "</header>")
+    lead = f'<p class="lead">{inline(art["summary"])}</p>' if art.get("summary") else ""
+    # inside the app, the app draws the kind, time and title above the frame (with its actions): the page
+    # starts at the summary, so nothing is said twice
+    head = (f"<header>{lead}</header>" if lead else "") if embed else (
+        f'<header><span class="eyebrow">{esc(kind)}{ver}, {esc(_when(art))}</span>'
+        f'<h1>{esc(art["title"])}</h1>{lead}</header>')
     links = ""
     if art.get("links") and not embed:
         links = f'<footer>Built on: {", ".join(esc(x) for x in art["links"])}</footer>'

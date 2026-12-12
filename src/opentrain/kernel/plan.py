@@ -102,7 +102,8 @@ def _rules(i: int, then: Any) -> list[dict[str, str]]:
 
 
 def set_plan(project: Any, sid: str, recipe: str, steps: list[dict[str, Any]], goal: str = "",
-             change: str = "", brief: dict[str, Any] | None = None, assumes: list[str] | None = None) -> dict[str, Any]:
+             change: str = "", brief: dict[str, Any] | None = None, assumes: list[str] | None = None,
+             choice: dict[str, Any] | None = None, unresolved: list[str] | None = None) -> dict[str, Any]:
     """Replace the chat's plan. A changed plan needs approving again; steps already run keep their job.
 
     ``goal``: what the person wants, in one paragraph that folds in every correction so far. ``change``: what
@@ -110,7 +111,13 @@ def set_plan(project: Any, sid: str, recipe: str, steps: list[dict[str, Any]], g
     what will call the model, ``data``: what it learns from, ``limits``: what it must fit and why, ``done``: good
     enough, checkable by hand). ``assumes``: what the agent took for granted that the person can correct with
     one click. Each step's ``then`` says, before it runs, what each kind of result leads
-    to, so the decision after it is the one agreed in advance."""
+    to, so the decision after it is the one agreed in advance.
+
+    ``choice`` (the plan's, and optionally a step's own): why this route, kept beside it so a later result never
+    rewrites the reason: ``alternative`` (what was considered and rejected, in a line), ``requested`` (true when
+    the person asked for exactly this) and ``revisit_if`` (the evidence that would change it). ``unresolved``:
+    what is still open when the plan is set (up to 5 short lines). A revision without either keeps neither:
+    a choice belongs to the revision that made it."""
     root = root_session(project, sid)
     old = _record(project, sid)
     # a step keeps its job only when that job is running or succeeded: a cancelled or failed run is history,
@@ -130,6 +137,7 @@ def set_plan(project: Any, sid: str, recipe: str, steps: list[dict[str, Any]], g
                       "estimate_usd": round(float(s.get("estimate_usd") or 0.0), 2),
                       "minutes": s.get("minutes"), "skipped": False, "then": _rules(i, s.get("then")),
                       "needs": _needs(i, s.get("needs")),
+                      **({"choice": c} if (c := _choice(s.get("choice"), f"step {i + 1}: ")) else {}),
                       **({"job_id": done[sid_]["job_id"]} if sid_ in done and done[sid_]["kind"] == kind else {})})
     if not clean:
         raise PlanError("a plan needs at least one step")
@@ -139,6 +147,7 @@ def set_plan(project: Any, sid: str, recipe: str, steps: list[dict[str, Any]], g
             "updated": time.time(), "goal": str(goal or (old or {}).get("goal") or "")[:1200],
             "change": str(change or "")[:240], "brief": _brief(brief, (old or {}).get("brief")),
             "assumes": _assumes(assumes) if assumes is not None else (old or {}).get("assumes") or [],
+            "choice": _choice(choice) or None, "unresolved": _lines(unresolved, "unresolved"),  # None: merge clears it
             "readiness": assess(project, clean)}
     if old:
         project.store.update("plan", old["id"], body)
@@ -165,6 +174,52 @@ def _assumes(assumes: Any) -> list[str]:
     return [" ".join(str(a).split())[:120] for a in assumes if str(a).strip()]
 
 
+CHOICE_KEYS = ("alternative", "requested", "revisit_if")
+
+
+def _choice(choice: Any, where: str = "") -> dict[str, Any]:
+    """Why this route, in three optional parts: the alternative rejected, whether the person asked for it, and
+    what would make it worth revisiting. Empty parts are left out; an empty choice is ``{}``."""
+    if not choice:
+        return {}
+    if not isinstance(choice, dict) or set(choice) - set(CHOICE_KEYS):
+        raise PlanError(f"{where}choice is {{alternative: what was considered and rejected, requested: true when "
+                        "the person asked for this, revisit_if: what would change it}")
+    out: dict[str, Any] = {}
+    for k in ("alternative", "revisit_if"):
+        if str(choice.get(k) or "").strip():
+            out[k] = " ".join(str(choice[k]).split())[:200]
+    if choice.get("requested") is not None:
+        if not isinstance(choice["requested"], bool):
+            raise PlanError(f"{where}choice.requested is true or false")
+        out["requested"] = choice["requested"]
+    return out
+
+
+def choice_lines(rec: dict[str, Any]) -> list[str]:
+    """The plan's choice and what remains open, as plain lines (the canonical plan's text; empty when unset)."""
+    c = rec.get("choice") or {}
+    out = [f"Asked for by the person: {rec.get('recipe') or 'this route'}"] if c.get("requested") else []
+    out += [f"Considered instead: {c['alternative']}"] if c.get("alternative") else []
+    out += [f"Revisit if: {c['revisit_if']}"] if c.get("revisit_if") else []
+    for s in rec.get("steps") or []:
+        sc = s.get("choice") or {}
+        bits = [f"instead: {sc['alternative']}"] if sc.get("alternative") else []
+        bits += ["asked for"] if sc.get("requested") else []
+        bits += [f"revisit if {sc['revisit_if']}"] if sc.get("revisit_if") else []
+        if bits:
+            out.append(f"{s.get('label') or s.get('id')}: " + "; ".join(bits))
+    return out + [f"Unresolved: {u}" for u in rec.get("unresolved") or []]
+
+
+def _lines(items: Any, name: str, most: int = 5) -> list[str]:
+    if not items:
+        return []
+    if not isinstance(items, list) or len(items) > most:
+        raise PlanError(f"{name} is a list of up to {most} short lines")
+    return [" ".join(str(a).split())[:160] for a in items if str(a).strip()]
+
+
 def _needs(i: int, needs: Any) -> list[str]:
     """What a step needs, as the agent names it (docker, modal, tinker, anything): checked when the plan is set."""
     if not needs:
@@ -185,7 +240,8 @@ def approve(project: Any, sid: str, skip: list[str] | None = None, by: str = "pe
     history = rec.get("approvals", [])
     if not rec.get("approved"):
         history = [*history, {"revision": rec.get("revision", 1), "at": now, "steps": steps,
-                              "goal": rec.get("goal", "")}]
+                              "goal": rec.get("goal", ""),  # the reason as approved: later results never rewrite it
+                              **{k: rec[k] for k in ("choice", "unresolved") if rec.get(k)}}]
     from opentrain.kernel.readiness import assess
 
     # checked again: the machine may have changed since the plan was made (Docker closed, a key added)
@@ -197,7 +253,8 @@ def approve(project: Any, sid: str, skip: list[str] | None = None, by: str = "pe
     artifact_id = f"plan-{rec['id']}".lower()
     if not artifacts.latest(project.state, artifact_id):
         artifacts.save(project.state, id=artifact_id, kind="canonical_plan", title="Plan", session_id=rec["session_id"],
-                       source="system", blocks=[{"type": "text", "text": "The approved plan, updated as its steps run."}])
+                       source="system", blocks=[{"type": "text", "text": "\n".join(
+                           ["The approved plan, updated as its steps run.", *choice_lines(rec)])}])
     return show(project, sid)
 
 
@@ -373,6 +430,7 @@ def show(project: Any, sid: str) -> dict[str, Any] | None:
             "id": rec["id"], "session_id": rec["session_id"], "recipe": rec.get("recipe"), "steps": steps,
             "goal": rec.get("goal") or "", "change": rec.get("change") or "",
             "brief": rec.get("brief") or {}, "assumes": rec.get("assumes") or [],
+            "choice": rec.get("choice") or {}, "unresolved": rec.get("unresolved") or [],
             "approved": bool(rec.get("approved")), "approved_at": rec.get("approved_at"),
             "approved_by": rec.get("approved_by") if rec.get("approved") else None,
             "estimate_usd": round(estimate, 2), "spent_usd": round(spent, 2),

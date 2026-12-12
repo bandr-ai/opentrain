@@ -22,7 +22,9 @@ before reading anything else. Structure after the tinker-cookbook research and d
 | max_steps (budget) | attempts use every step without finishing | read two: looping is a trajectory problem; steady progress means raise the step limit before training |
 | timeouts (infrastructure) | half or more of the attempts time out together | lower concurrency or a faster GPU; check the server's KV cache; re-run the same tasks |
 | job_failed (infrastructure) | the training job failed, was cancelled, or cost over 1.5x its estimate | read `jobs logs`; resume or relaunch the same recipe after fixing the cause |
-| failed_oom (setup) | the log says out of memory (CUDA OOM, exit code 137) | the out-of-memory ladder below, one rung per smoke run |
+| failed_oom_device (setup) | CUDA's allocator ran out (`torch.OutOfMemoryError`, CUBLAS alloc failed, no memory for the KV cache) | the GPU ladder below, one rung per smoke run |
+| failed_oom_host (setup) | the machine's RAM ran out (exit 137, `Killed`, a container memory limit, `Cannot allocate memory`) | the RAM ladder below; a smaller batch on the GPU will not help |
+| failed_oom (setup, cause unknown) | "out of memory" or "OOM" with nothing saying which memory | find out which before changing anything: the full error, the trainer's peak GPU memory, the container's limit |
 | failed_import, failed_data, failed_auth, failed_timeout (setup) | the job's failing line names packages, a column or format, a refused key, the time cap | the fix the job's failure note gives; then a smoke run (`smoke=true`) before the full run |
 | failed_cold_start, failed_refused (infrastructure) | the model server never answered; the server refused (budget, plan, sealed) | read the server's own log and retry once warm; a refusal does not change on retry: explain it |
 | needs_smoke_run (setup) | two full training runs failed in a row and no smoke run passed since | `run train` or `run dataset` with `smoke=true`; the full run is refused until one passes |
@@ -32,9 +34,16 @@ before reading anything else. Structure after the tinker-cookbook research and d
 | flat_after_training (data) | loss fell, the sealed score did not move | more and more varied training tasks (`tasks generate`), a mix closer to the sealed tasks, then keep-what-passes |
 | trajectory_patterns (data or verifier) | loops, long runs with no edits, re-edits, own happy-path tests, passes that edited tests | skill train/trajectory-audit on the example ids; keep such attempts out of training data |
 
-## Out of memory: the ladder
+## Out of memory: which memory, then the ladder
 
-In order, one rung per smoke run (`smoke=true`: a few steps on the same GPU, batch and sequence length),
+First, which memory. CUDA's allocator naming the GPU means GPU memory (the ladder just below). The process killed
+(exit 137, `Killed`, a container memory limit) means the machine's RAM: fewer data-loading workers
+(`num_workers` 0-2, TOKENIZERS_PARALLELISM=false), stream or shard the dataset instead of loading it whole,
+load weights straight to the GPU (`device_map`, `low_cpu_mem_usage`), then more RAM for the container (Modal
+`memory=`, a RunPod pod with more RAM). If nothing says which, the cause is unknown: say so, and look before
+changing a setting.
+
+GPU memory, in order, one rung per smoke run (`smoke=true`: a few steps on the same GPU, batch and sequence length),
 and stop at the first that fits:
 1. Halve `device_batch` in the run's settings (4, then 2, then 1). Accumulation keeps the effective batch,
    so the recipe is unchanged.

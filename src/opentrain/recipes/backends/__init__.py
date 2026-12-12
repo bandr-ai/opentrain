@@ -237,15 +237,17 @@ class JobStore:
                          reward=job.get("reward") if isinstance(job.get("reward"), (int, float)) else None)
 
     def _release(self, job: dict[str, Any]) -> str:
-        """Stop the Modal app or RunPod pod a job whose worker is gone still holds; a note for its detail."""
+        """Stop the Modal app or RunPod pod a job whose worker is gone still holds, write the job's ``release``
+        record, and return a note for its detail."""
         if not (job.get("modal_app") or job.get("pod")):
             return ""
         from opentrain.serve.gpus import release_job
 
-        lines = release_job(job, log=lambda line: self.log(job["job_id"], line))
-        stuck = [ln for ln in lines if ln.startswith("could not")]
-        return ("; " + "; ".join(stuck) + " (it may still be billing: opentrain gpus --stop)") if stuck else \
-            "; its GPU was released"
+        rec = release_job(job, log=lambda line: self.log(job["job_id"], line))
+        self.update(job["job_id"], release=rec)
+        if rec["state"] == "failed":
+            return "; " + rec["evidence"] + " (it may still be billing: opentrain gpus --stop)"
+        return "; its GPU was released" if rec["state"] == "released" else ""
 
     def spawn(self, module: str, job_id: str, *, python: list[str] | None = None,
               env: dict[str, str] | None = None) -> int:
@@ -300,7 +302,13 @@ def worker_main(argv: list[str], run: Callable[[JobStore, dict[str, Any]], None]
     try:
         run(store, store.load(jid))
     except Stopped:
-        store.log(jid, "the worker was told to stop (SIGTERM); its GPU was released on the way out")
+        now = store.load(jid)
+        rel = (now.get("release") or {}).get("state") or (None if now.get("modal_app") or now.get("pod")
+                                                          else "not_needed")
+        store.log(jid, "the worker was told to stop (SIGTERM); " + {
+            "released": "its GPU was released on the way out", "not_needed": "it held no Modal app or RunPod pod",
+            "failed": "stopping its GPU failed, so it may still be billing: opentrain gpus --stop"}.get(
+            rel, "its GPU's release was not recorded"))
         if store.load(jid)["state"] not in _DONE:
             store.update(jid, state="cancelled", detail="stopped: the worker was told to stop")
         return 143

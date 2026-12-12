@@ -94,13 +94,14 @@ def _plan_link(ctx: ToolContext, step: str, job: dict[str, Any]) -> None:
 
 
 def plan_set(ctx: ToolContext, recipe: str, steps: list[dict[str, Any]], goal: str = "", change: str = "",
-             brief: dict[str, Any] | None = None, assumes: list[str] | None = None) -> Any:
+             brief: dict[str, Any] | None = None, assumes: list[str] | None = None,
+             choice: dict[str, Any] | None = None, unresolved: list[str] | None = None) -> Any:
     from opentrain.kernel import autonomy
     from opentrain.kernel.plan import PlanError, set_plan
 
     try:
         out = set_plan(ctx.project, ctx.session_id, recipe, steps, goal=goal, change=change, brief=brief,
-                       assumes=assumes)
+                       assumes=assumes, choice=choice, unresolved=unresolved)
     except PlanError as exc:
         raise ToolError(str(exc)) from None
     by = autonomy.approver(ctx.project, ctx.session_id)
@@ -817,7 +818,7 @@ def rl_run(ctx: ToolContext, rounds: int = 2, tasks_per_round: int = 8, attempts
         try:
             with reporting(job.log):
                 out = modal_rl.run(state, hack_hour.BASE, tasks=pool, log=job.log, cancelled=job.cancel_event.is_set,
-                                   steps=int(rounds), per_step=int(tasks_per_round), k=int(attempts), where=where,
+                                   note=job.note, steps=int(rounds), per_step=int(tasks_per_round), k=int(attempts), where=where,
                                    workers=16 if where != "docker" else 4, learning_rate=r["learning_rate"],
                                    lora_rank=32, calibrate=True, calibrate_cap=r["calibrate_cap"], train_gpu="H100",
                                    serve_gpu=srv.tf.serve_gpus or None)
@@ -1150,7 +1151,9 @@ def train_estimate(ctx: ToolContext, epochs: int | None = None, lora_rank: int |
             out["estimate"] = {k: q[k] for k in ("note", "basis", "breakdown")}
             if smoke:
                 out["measured"] = smoke
-            out["hardware"] = {"options": q["options"], "pick": pick(q["options"]), "preflight": preflight(q["options"])}
+            # within what the budget has left: when no GPU fits, `pick` says so (fits false, binding, reason)
+            out["hardware"] = {"options": q["options"], "pick": pick(q["options"], budget_usd=out["budget_remaining_usd"]),
+                               "preflight": preflight(q["options"])}
         else:
             out["estimate_usd"] = round(backend.estimate(spec), 2)
     if tf.trainer in NATIVE:  # what this trainer's loop runs, so a refused method or setting is no surprise
@@ -1651,7 +1654,7 @@ def tools() -> list[Tool]:
              "limit": {"type": "integer"}}), tasks_prove),
         T("plan_set", "Set this chat's plan: one step per paid or long job of the recipe you chose, in order, each "
           "{id?, kind: sample_base|sample_version|eval|train|teach|rewrite|command|serve|sample_frontier, label (a few words), note?, "
-          "estimate_usd, minutes, then?, needs?}. `needs`: what the step needs that OpenTrain cannot infer, by name "
+          "estimate_usd, minutes, then?, needs?, choice?}. `needs`: what the step needs that OpenTrain cannot infer, by name "
           "(docker, modal, runpod, an ssh box, anything); a train step's trainer and where tasks run are added for "
           "you. Every need is checked when the plan is set (`readiness` in the result): ready, later (you set it "
           "up yourself after approval, not the person), you (only the person can give it: a key, a sign-in) or "
@@ -1664,13 +1667,22 @@ def tools() -> list[Tool]:
           "correction so far; `brief`: the spec as four short lines the page shows as rows under the title: "
           "{for: what will call the model and on what, data: what it learns from (source, typical and longest "
           "length), limits: what it must fit and why, done: good enough, in terms they could check by hand}; "
-          "`assumes`: up to 5 short lines you took for granted (each one a click for the person to correct); `change`: on a revised plan, what changed and why, in a line. The person sees "
+          "`assumes`: up to 5 short lines you took for granted (each one a click for the person to correct); "
+          "`choice` (the plan's, or a step's own when that step is its own decision, e.g. the GPU): {alternative: the "
+          "best option you considered and rejected, in a line; requested: true when the person asked for exactly this "
+          "(a method they named is a constraint, not a suggestion); revisit_if: the evidence that would change it}; "
+          "`unresolved`: up to 5 short lines still open when the plan is set (what you could not check yet); "
+          "`change`: on a revised plan, what changed and why, in a line. The person sees "
           "it live beside the chat, can drop steps, and approves it once; until then nothing paid runs, and a "
           "dropped step cannot run. Setting it again replaces it and needs a new approval. Free steps (import, "
           "mining, building data) are not part of it.",
           S({"recipe": {"type": "string"}, "goal": {"type": "string"}, "change": {"type": "string"},
              "brief": {"type": "object", "properties": {k: {"type": "string"} for k in ("for", "data", "limits", "done")}},
              "assumes": {"type": "array", "items": {"type": "string"}},
+             "choice": {"type": "object", "properties": {"alternative": {"type": "string"},
+                                                         "requested": {"type": "boolean"},
+                                                         "revisit_if": {"type": "string"}}},
+             "unresolved": {"type": "array", "items": {"type": "string"}},
              "steps": {"type": "array", "items": {"type": "object"}}}, ["recipe", "steps"]), plan_set),
         T("plan_show", "This chat's plan as it stands: each step's state (planned, skipped, ready, running, "
           "succeeded, failed, cancelled), its job, estimate, cost so far and result, whether it is approved, and "
@@ -1736,7 +1748,8 @@ def tools() -> list[Tool]:
           data_build),
         T("train_estimate", "Estimated cost of training on the current data, what would be uploaded, budget left. "
           "On modal, `hardware`: minutes and dollars to finish on each GPU (from a passed smoke run's speed when "
-          "there is one), the pick that is cheapest to finish, and a `preflight` line with the cheapest and fastest "
+          "there is one), the pick that is cheapest to finish within the budget left (`fits` false, with `binding` and "
+          "`reason`, when none is: say that limit, never present it as the choice), and a `preflight` line with the cheapest and fastest "
           "options for the plan step's note when the run is long.",
           S({"epochs": {"type": "integer"}, "lora_rank": {"type": "integer"},
              "gpu": {"type": "string", "description": "The GPU to train on, exactly: one name or a fallback list "

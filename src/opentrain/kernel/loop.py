@@ -187,8 +187,8 @@ class Runner:
         if given >= self.AUTO_NUDGES or self._stopped_this_turn(turn):
             return False  # it stopped something on purpose: that is a decision, not a pause
         autonomy.settle_waiting(self.project, sid)  # anything it is still waiting on is decided now
-        if self._shipped(sid) or self._plan_done(sid):
-            return False  # the work is finished
+        if self._shipped(sid) or self._plan_steps_done(sid):
+            return False  # the work is finished (GPUs left up are _leftover_nudge's, told once, not pushed on)
         asked = self._asked_person(turn) and not self._offered_more(turn)
         if not (asked or self._plan_unfinished(sid, after_failure=True)):
             return False
@@ -208,7 +208,7 @@ class Runner:
                 return True
         return False
 
-    def _plan_done(self, sid: str) -> bool:
+    def _plan_steps_done(self, sid: str) -> bool:
         """An approved plan with every step run or dropped, and nothing of the chat still running."""
         try:
             from opentrain.kernel.plan import show
@@ -222,6 +222,73 @@ class Runner:
             return not (jobs is not None and jobs.list(sid, active=True))
         except Exception:  # noqa: BLE001 - a reminder is a help, never a reason to fail a turn
             return False
+
+    def _plan_done(self, sid: str) -> bool:
+        """The plan's steps are all run or dropped, nothing of the chat runs, and no GPU OpenTrain started for its
+        jobs is still remembered as up (a training app or pod, an app a job's command started)."""
+        return self._plan_steps_done(sid) and not self._leftovers(sid)
+
+    def _leftovers(self, sid: str) -> list[dict[str, Any]]:
+        """GPU registry entries for this chat's finished jobs (``gpus.leftovers``: the registry only, no provider
+        call). A training job's entry is under its trainer's job id, a command's under the chat's job id."""
+        try:
+            from opentrain.app.views import chat_sessions
+            from opentrain.kernel.plan import root_session
+            from opentrain.serve import gpus
+
+            root = root_session(self.project, sid)
+            sids = chat_sessions(self.project, root) | {sid}  # its subagents' jobs are the chat's too
+            ids: set[str] = set()
+            for s in sids:
+                for j in self.store.find("job", session_id=s):
+                    if j.get("state") in ("succeeded", "failed", "cancelled"):
+                        ids |= {j["id"], *([j["backend_job"]] if j.get("backend_job") else [])}
+            return gpus.leftovers(self.project.state, ids) if ids else []
+        except Exception:  # noqa: BLE001 - a reminder is a help, never a reason to fail a turn
+            return []
+
+    async def _nudge_async(self, turn: Turn) -> bool:
+        """``_nudge``, after GPUs left up by a finished plan are reconciled off the event loop and told."""
+        if await self._leftover_nudge(turn):
+            return True
+        return self._nudge(turn)
+
+    async def _leftover_nudge(self, turn: Turn) -> bool:
+        """The plan is otherwise finished but GPUs OpenTrain started for its jobs are still remembered as up:
+        reconcile (``gpus.reconcile``: stops training GPUs whose job is over, forgets what the provider no longer
+        has; never a serving app or an app an agent's command started) in a thread, since provider calls take
+        minutes, and only when the set of leftovers changed since the last time; then tell the agent what is
+        still up, once per set."""
+        sid = turn.session_id
+        if not self._plan_steps_done(sid):
+            return False
+        left = self._leftovers(sid)
+        if not left:
+            return False
+        key = sorted(e["id"] for e in left)
+        meta = self.project.session(sid).get("metadata") or {}
+        if meta.get("leftovers_reconciled") != key:  # an app a command started stays listed: reconcile it once
+            try:
+                from opentrain.serve import gpus
+
+                await asyncio.to_thread(gpus.reconcile, log=lambda line: log.info("plan finished, reconcile: %s", line))
+            except Exception:  # noqa: BLE001 - offline: the agent is told what is remembered instead
+                log.warning("reconcile after the plan finished failed", exc_info=True)
+            left = self._leftovers(sid)
+            key = sorted(e["id"] for e in left)
+            self.store.update("session", sid, {"metadata": {"leftovers_reconciled": key}})
+        if not left or meta.get("leftovers_told") == key:
+            return False
+        self.store.update("session", sid, {"metadata": {"leftovers_told": key}})
+        lines = "; ".join(f"{e.get('provider')} {e.get('kind')} {e.get('name') or e['id']} [{e['id']}] of job "
+                          f"{e.get('job_id')}" for e in left)
+        return self._remind(turn, self.LEFTOVER_NUDGE.format(lines=lines))
+
+    LEFTOVER_NUDGE = ("Every step of the plan has run, but OpenTrain still has these down as up for this chat's "
+                      "finished jobs: {lines}. A training GPU whose stop failed may still be billing; an app a "
+                      "command started was left to you. Check them with `gpus`, then tell the person in one line what is "
+                      "still up, whether it bills and why; stop one with gpu_stop only with their agreement. The work "
+                      "is not finished while something billable is left up without a reason.")
 
     def _remind(self, turn: Turn, text: str) -> bool:
         sid = turn.session_id
@@ -539,7 +606,7 @@ class Runner:
                 await provider.run_turn(self, turn, agent, ref)
                 # an engine that runs its own loop (Claude Code, Codex) can stop mid-plan the same way: the
                 # reminder goes in as a new message and the engine's session resumes to read it
-                while self._nudge(turn):
+                while await self._nudge_async(turn):
                     if why := agent_cap.over(self.project, sid):
                         self._note_once(sid, why)
                         break
@@ -594,7 +661,7 @@ class Runner:
             calls, finish = await self._one_step(turn, provider, req, agent, ref, model)
             if calls:
                 await self._run_calls(turn, agent, calls)
-            if not calls and finish == "stop" and not last and self._nudge(turn):
+            if not calls and finish == "stop" and not last and await self._nudge_async(turn):
                 continue  # replied in text with an approved plan unfinished and nothing running: carry on
             if not calls or finish in ("error", "length") or last:
                 break

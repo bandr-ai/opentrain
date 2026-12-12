@@ -46,8 +46,17 @@ SIGNS: list[tuple[str, str]] = [
     ("hub_kernels", r"hub kernels?|kernels-community/|get_kernel\(|use_kernels|"
                     r"(?:untrusted|not trusted).*kernel|kernel.*(?:untrusted|not trusted|429|rate.?limit)"),
     ("server_crash", r"crashed while starting|failed during startup|Runner failed with exception"),
-    ("oom", r"out of memory|OutOfMemoryError|CUBLAS_STATUS_ALLOC_FAILED|exit(?:ed)? (?:with )?code 137|"
-            r"\bOOM\b|Killed.*memory|memory limit|^Killed$|\b\d+ Killed\s"),
+    # out of memory, split by which memory: the GPU's (CUDA's allocator says so) or the machine's RAM (the kernel's
+    # OOM killer: exit 137, "Killed", a container memory limit). Only when neither shows is it the generic kind.
+    ("oom_device", r"CUDA out of memory|CUDA error: out of memory|(?:torch\.(?:cuda\.)?)?OutOfMemoryError|"
+                   r"CUBLAS_STATUS_ALLOC_FAILED|cudaErrorMemoryAllocation|HIP out of memory|"
+                   r"GPU (?:ran )?out of memory|out of memory on (?:the )?(?:GPU|device)|"
+                   r"No available memory for the cache blocks|KV cache.{0,40}(?:not enough|insufficient)"),
+    ("oom_host", r"exit(?:ed)? (?:with )?(?:code|status) 137|Killed.*memory|memory limit|^Killed$|\b\d+ Killed\s|"
+                 r"oom.?kill|Cannot allocate memory|std::bad_alloc|^MemoryError\b|\bMemoryError$|"
+                 r"(?:container|worker) (?:was )?(?:OOM|out of memory)|"
+                 r"exceeded (?:its |the )?memory"),
+    ("oom", r"out of memory|\bOOM\b"),
     ("refused", r"BudgetExceeded|over (?:the )?budget|budget (?:is )?(?:spent|exceeded)|budget's? .*(?:spent|limit)|"
                 r"refused by the (?:server|plan|budget|gate)|plan is waiting|removed this step|sealed (?:task|row)"),
     ("auth", _HTTP + r"40[13]\b|\b40[13] (?:Unauthori[sz]ed|Forbidden|Client Error)|unauthori[sz]ed|forbidden|"
@@ -67,18 +76,35 @@ SIGNS: list[tuple[str, str]] = [
                        r"server restarted"),
 ]
 _SIGNS = [(kind, re.compile(rx, re.IGNORECASE)) for kind, rx in SIGNS]
-DECISIVE = {"ceiling", "ungraded", "flashinfer", "hub_kernels", "server_crash", "oom", "refused"}
+OOM_KINDS = ("oom_device", "oom_host", "oom")
+DECISIVE = {"ceiling", "ungraded", "flashinfer", "hub_kernels", "server_crash", *OOM_KINDS, "refused"}
 """Kinds that are the cause wherever they show: a retry warning or a step counter after them is not."""
 
-OOM_LADDER = [
+DEVICE_OOM_LADDER = [
     "halve `device_batch` in the run's settings (4 → 2 → 1): accumulation keeps the effective batch the same",
     "keep gradient checkpointing on (OpenTrain's loops turn it on; a custom command must too)",
     "for rejection, OPD and RL: lower the sampler's share, `vllm_memory` (0.3 → 0.25 → 0.2), and `max_model_len` "
     "only down to the longest prompt plus the answer cap",
     "the next GPU up in the trainer's list (`gpu` in the settings, e.g. L40S → A100-80GB → H100)",
 ]
-"""In order; stop at the first that fits. Never shorten the inputs or the answer cap, never switch the method:
-each would make the run that succeeds a run of something else."""
+"""GPU memory, in order; stop at the first that fits. Never shorten the inputs or the answer cap, never switch the
+method: each would make the run that succeeds a run of something else."""
+OOM_LADDER = DEVICE_OOM_LADDER  # the name callers knew
+
+HOST_OOM_LADDER = [
+    "fewer data-loading processes: `num_workers` 0-2 and TOKENIZERS_PARALLELISM=false (each worker copies the data)",
+    "stream or shard the dataset instead of loading every row (and every rendered example) into RAM at once",
+    "load the weights straight to the GPU (`device_map`, `low_cpu_mem_usage`) rather than a full copy in RAM first",
+    "more RAM for the container or machine (Modal: `memory=` on the function; RunPod: a pod type with more RAM)",
+]
+"""The machine's RAM, not the GPU's: a smaller `device_batch` does not help here. In order; same rules as the GPU
+ladder (never cut the inputs or switch the method)."""
+
+FIX_OOM_DEVICE = "Out of GPU memory. Work down the ladder, one rung per smoke run: " + "; then ".join(
+    DEVICE_OOM_LADDER) + "."
+FIX_OOM_HOST = ("Out of the machine's RAM (the process was killed: exit 137, Killed, a memory limit), not the GPU's: "
+                "a smaller batch on the GPU will not help. Work down the ladder, one rung per smoke run: "
+                + "; then ".join(HOST_OOM_LADDER) + ".")
 
 FIXES: dict[str, str] = {
     "ceiling": "It was stopped at its cost ceiling before it finished. Raise cost_usd (the plan step's estimate "
@@ -94,7 +120,13 @@ FIXES: dict[str, str] = {
                    "refused one as untrusted. They are not needed: set USE_HUB_KERNELS=0 and HF_HUB_DISABLE_KERNELS=1 "
                    "where the model loads and run again. job_command sets them for the command itself; a Modal (or "
                    f"other remote) image needs `{SAFE_ENV_CODE}`. OpenTrain's own images already set both.",
-    "oom": "Out of memory. Work down the ladder, one rung per smoke run: " + "; then ".join(OOM_LADDER) + ".",
+    "oom_device": FIX_OOM_DEVICE,
+    "oom_host": FIX_OOM_HOST,
+    "oom": "Out of memory, but the log does not say which memory: cause unknown. Do not change a setting yet. Find "
+           "out first: the full error around it (CUDA's allocator names the GPU; exit 137 or Killed is the machine's "
+           "RAM), the trainer's peak GPU memory if it reported one, and the container's memory limit. Then: GPU "
+           "memory → " + "; then ".join(DEVICE_OOM_LADDER) + ". Machine RAM → " + "; then ".join(HOST_OOM_LADDER)
+           + ".",
     "refused": "The server refused it (budget, the plan, sealed data). A refusal does not change on retry: say what "
                "was refused and why, and change the plan with the person if the work needs it.",
     "auth": "A key or permission was refused. It does not change on retry: check which service, endpoint and key "

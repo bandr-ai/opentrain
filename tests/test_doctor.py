@@ -286,3 +286,117 @@ def test_a_version_that_is_not_better_points_to_the_doctor_first(monkeypatch):
     monkeypatch.setattr(api, "version_scores", lambda state, v: {"t1": {"passed": True}})
     msg = train._next_after_score(None, "v1", {"per_task": [{"task_id": "t1", "passed": False}]})
     assert msg.index("run_doctor") < msg.index("research/after-failure")
+
+
+# ---------------------------------------------------------------------- measurement: what counts, and which eval
+
+
+def test_ungraded_rows_are_not_fails_and_repeated_attempts_are_one_task():
+    rows = [{"task_id": "a", "passed": True}, {"task_id": "a", "passed": False}, {"task_id": "a", "passed": True},
+            {"task_id": "b", "passed": False, "graded": False},  # never reached a verdict: not a fail
+            {"task_id": "c", "passed": True}, {"task_id": "c", "passed": False}, {"task_id": "c", "passed": False}]
+    scores, counts = D.per_task_scores(rows)
+    assert scores == {"a": True, "c": False}  # a pass rate per task, not whichever row came last
+    assert counts["attempts"] == 7 and counts["tasks"] == 3 and counts["graded_tasks"] == 2
+    assert counts["ungraded_tasks"] == 1 and counts["ungraded_attempts"] == 1
+    assert counts["pass_rates"] == {"a": 0.6667, "c": 0.3333}
+    one, c1 = D.per_task_scores({"x": {"passed": True}, "y": {"passed": False, "graded": False}})
+    assert one == {"x": True} and c1["ungraded_tasks"] == 1 and "pass_rates" not in c1
+
+
+def test_the_eval_is_picked_by_id_then_by_its_record_and_by_title_last():
+    old = {"id": "e1", "kind": "eval", "title": "score v2 on held-out", "result": {"per_task": []}}
+    named = {"id": "e2", "kind": "eval", "title": "something else", "version": "v2", "result": {"per_task": []}}
+    other = {"id": "e3", "kind": "eval", "title": "score v2 on held-out", "target": "v3", "result": {"per_task": []}}
+    jobs = [other, named, old]  # newest first
+    assert D.pick_eval(jobs, "v2") == (named, "metadata")  # the record's own field beats a title that matches
+    assert D.pick_eval(jobs, "v2", "e1") == (old, "id")
+    assert D.pick_eval([other, old], "v2") == (old, "title")  # e3 names v3, so its title is not believed
+    assert D.pick_eval(jobs)[0] is other
+    assert D.pick_eval([{"id": "x", "kind": "eval", "title": "build your personal eval", "result": {}}]) == (None, "title")
+
+
+def test_a_failure_a_later_retry_got_past_is_dropped():
+    jobs = [{"id": "3", "kind": "eval", "title": "score v1 on held-out", "state": "succeeded", "time": {"created": 3}},
+            {"id": "2", "kind": "sample", "title": "sample base", "state": "failed", "time": {"created": 2}},
+            {"id": "1", "kind": "eval", "title": "score v1 on held-out", "state": "failed", "time": {"created": 1}},
+            {"id": "0", "kind": "eval", "title": "other", "state": "failed", "time": {"created": 0},
+             "plan_id": "p", "plan_step_id": "s1"},
+            {"id": "4", "kind": "eval", "title": "renamed retry", "state": "succeeded", "time": {"created": 4},
+             "plan_id": "p", "plan_step_id": "s1"}]
+    assert [j["id"] for j in D.live_failures(jobs)] == ["2"]
+    later_fail = [*jobs, {"id": "5", "kind": "sample", "title": "sample base", "state": "succeeded",
+                          "time": {"created": 1}}]  # a success before the failure does not supersede it
+    assert [j["id"] for j in D.live_failures(later_fail)] == ["2"]
+
+
+def test_gather_reads_graded_and_repeated_eval_rows(tmp_path, monkeypatch):
+    from opentrain.kernel.project import Project
+    from opentrain.web import api
+
+    p = Project(tmp_path)
+    sid = p.store.create("session", {"title": "run"})["id"]
+    p.store.create("job", {"session_id": sid, "kind": "eval", "title": "score v1 on held-out", "state": "failed",
+                           "error": "boom", "time": {"created": 1}})
+    p.store.create("job", {"session_id": sid, "kind": "eval", "title": "score v1 on held-out", "state": "succeeded",
+                           "time": {"created": 2}, "result": {"per_task": [
+                               {"task_id": "h1", "passed": True}, {"task_id": "h1", "passed": False},
+                               {"task_id": "h1", "passed": True}, {"task_id": "h2", "passed": False, "graded": False}]}})
+    monkeypatch.setattr(api, "version_scores", lambda state, v: {"h1": {"passed": False}, "h2": {"passed": True}})
+    s, seen = D.gather(p, sid)
+    assert s.version == "v1" and s.scores == {"h1": True}  # h2 never got a verdict: not counted as a fail
+    assert seen["eval_counts"]["attempts"] == 4 and seen["eval_counts"]["tasks"] == 2
+    assert seen["eval_picked_by"] == "title" and seen["superseded_failures"] == 1 and s.failed_jobs == []
+    assert seen["sealed_tasks_compared"] == 1
+
+
+def test_every_finding_says_what_else_could_explain_it_and_how_sure_it_is():
+    atts = [att(f"t{i}", end="out_of_tokens", calls=[("read", {"path": "a.py"})]) for i in range(3)]
+    s = D.Signals(attempts=atts, sample={"attempts": 3, "no_edits": 3},
+                  train={"state": "failed", "failure": {"kind": "oom", "evidence": "OOM", "fix": "x"}},
+                  base={f"h{i}": i < 3 for i in range(8)}, scores={f"h{i}": i < 2 for i in range(8)}, version="v1",
+                  rl_steps=[{"step": 1, "tasks": 4, "flat_tasks": 4, "flat_all_passed": 1, "flat_all_failed": 3}])
+    fs = D.diagnose(s)
+    assert len(fs) >= 5
+    for f in fs:
+        d = f.as_dict()
+        assert d["confidence"] in D.CONFIDENCE and "alternative" in d
+        assert {"rule", "kind", "cause", "evidence", "next_step", "tasks"} <= set(d)  # callers' fields unchanged
+    oom = next(f for f in fs if f.rule == "failed_oom")
+    assert oom.confidence == "unknown" and "which" in oom.alternative and "not known" in oom.cause
+    assert next(f for f in fs if f.rule == "within_noise").confidence == "high"
+    assert next(f for f in fs if f.rule == "regressed").confidence == "low"
+
+
+def test_known_memory_failures_are_named_with_their_doubt():
+    for kind, conf in (("oom_device", "high"), ("oom_host", "high")):
+        f = D.rule_failure(D.Signals(train={"state": "failed", "failure": {"kind": kind, "evidence": "e", "fix": "x"}}))
+        assert f.rule == f"failed_{kind}" and f.confidence == conf and f.alternative
+
+
+# ---------------------------------------------------------------------- RL without signal
+
+
+def test_rl_rounds_where_every_group_passed_or_failed_have_no_signal():
+    s = D.Signals(rl_steps=[{"step": 1, "tasks": 8, "flat_tasks": 6, "flat_all_passed": 1, "flat_all_failed": 5,
+                             "masked": 2},
+                            {"step": 2, "tasks": 4, "flat_tasks": 4, "flat_all_passed": 0, "flat_all_failed": 4}])
+    f = D.rule_rl_flat(s)
+    assert f and f.rule == "rl_no_signal" and f.kind == "data"
+    assert f.evidence["flat_groups"] == 10 and f.evidence["task_groups"] == 12
+    assert f.evidence["all_failed"] == 9 and f.evidence["rounds_without_signal"] == [2]
+    assert "too hard" in f.cause and "tasks_prove" in f.next_step and "verifier" in f.alternative
+    mixed = D.Signals(rl_steps=[{"step": 1, "tasks": 8, "flat_tasks": 2}])
+    assert D.rule_rl_flat(mixed) is None and D.rule_rl_flat(D.Signals()) is None
+
+
+def test_gather_finds_the_rl_rounds_on_the_job_record(tmp_path):
+    from opentrain.kernel.project import Project
+
+    p = Project(tmp_path)
+    sid = p.store.create("session", {"title": "run"})["id"]
+    p.store.create("job", {"session_id": sid, "kind": "train", "title": "Hack Hour RL ×2", "state": "failed",
+                           "time": {"created": 1}, "result": None,  # noted while it ran, before it failed
+                           "rl_steps": [{"step": 1, "tasks": 4, "flat_tasks": 4, "flat_all_passed": 4}]})
+    s, seen = D.gather(p, sid)
+    assert seen["rl_job"] and "rl_no_signal" in rules(D.diagnose(s))

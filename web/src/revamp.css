@@ -154,7 +154,7 @@
 }
 
 /* buttons in sentence case, the reading face, soft corners (the uppercase mono labels read as a template) */
-.btn.primary, .side-new { font-family: var(--sans); font-size: 14px; font-weight: 600; letter-spacing: 0; text-transform: none; }
+.side-new { font-size: 14px; font-weight: 600; }
 .btn, .side-new, .composer { border-radius: 10px; }
 .side-new { min-height: 40px; }
 .rv-main p { margin: 0; }

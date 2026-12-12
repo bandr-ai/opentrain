@@ -217,3 +217,42 @@ def test_a_plan_with_no_steps_left_ends_the_run(live):
     approve(p, s["id"], skip=[st["id"] for st in plan["steps"]])  # every step dropped: nothing left to run
     _run(c, s["id"], "go")
     assert _synthetic(c, s["id"]) == []
+
+
+def test_a_finished_plan_with_a_gpu_left_up_is_not_done_and_the_agent_is_told_once(live, monkeypatch):
+    """Every step ran, but a GPU OpenTrain started for a job of the chat (here its subagent's) is still remembered
+    as up: reconcile runs once per set of leftovers, off the event loop (it never stops an app a command started),
+    and the agent hears what is left, once; asking the person about it is not pushed on in autonomous mode."""
+    import threading
+
+    from opentrain.kernel.plan import approve, set_plan
+    from opentrain.serve import gpus
+
+    reconciled, main = [], threading.main_thread()
+
+    def apps():
+        reconciled.append(threading.current_thread())
+        return None  # Modal cannot be asked
+
+    monkeypatch.setattr(gpus, "_modal_apps", apps)
+    monkeypatch.setattr(gpus, "_runpod_pods", lambda: None)
+    monkeypatch.setattr(gpus, "_processes", lambda: [])
+    monkeypatch.setattr(gpus, "modal_stop", lambda *a, **k: pytest.fail("a command's app is never stopped"))
+    c, s = _session(live, "a15", [["Should I stop the app left up?"]] * 10, **AUTO)
+    p, _ = _register(live, live.proj)
+    plan = set_plan(p, s["id"], "sft", [STEP])
+    approve(p, s["id"], skip=[st["id"] for st in plan["steps"]])
+    child = p.store.create("session", {"title": "sub", "parent_id": s["id"]})
+    job = p.store.create("job", {"session_id": child["id"], "kind": "command", "title": "x", "state": "succeeded"})
+    gpus.remember("modal", "command", "ap-left", name="my-app", job_id=job["id"], state_dir=str(p.state))
+    _run(c, s["id"], "go")
+    said = _synthetic(c, s["id"])
+    told = [t for t in said if "ap-left" in t]
+    assert len(told) == 1 and "gpu_stop only with their agreement" in told[0]
+    assert len(said) == 1  # its question to the person about the leftover is not pushed past in autonomous mode
+    assert len(reconciled) == 1 and reconciled[0] is not main and reconciled[0].name.startswith("asyncio")  # off the loop
+    _run(c, s["id"], "go on")
+    _run(c, s["id"], "and again")
+    assert len([t for t in _synthetic(c, s["id"]) if "ap-left" in t]) == 1  # the same leftovers: told once
+    assert len(reconciled) == 1  # and reconciled once: an unchanged set is not asked of the providers again
+    gpus.forget("ap-left")

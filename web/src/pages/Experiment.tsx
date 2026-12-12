@@ -3,20 +3,22 @@ import { useEffect, useState } from "react";
 import { api, events, Job } from "../api";
 import { dur, Icon, money, toast, toastError, useNow } from "../ui";
 import { useJobTail } from "./JobPhase";
+import { costText, JobEvidence } from "../evidence";
 
 /** One presentation for the same experiment in Live, Runs, chat and detail. */
 export function measured(job: Job) {
   const rows = job.experiment?.attempts;
   if (rows) {
     const count = (key: string) => rows.filter((r) => r.outcome === key).length;
-    return { passed: count("passed"), failed: count("failed"), ungraded: count("ungraded"),
+    return { unit: "attempts" as const, passed: count("passed"), failed: count("failed"), ungraded: count("ungraded"),
       graded: count("passed") + count("failed"), expected: job.experiment!.expected,
       missing: count("unreported"), cancelled: count("cancelled") };
   }
   const r = job.result;
   if (r && typeof r.passed === "number") {
+    // an eval's result counts graded tasks; a sampling job's counts attempts: the label says which
     const graded = job.kind === "eval" ? r.tasks : (r.attempts ?? 0) - (r.ungraded ?? 0);
-    return { passed: r.passed, failed: graded - r.passed, graded, ungraded: r.ungraded ?? 0,
+    return { unit: job.kind === "eval" ? "tasks" as const : "attempts" as const, passed: r.passed, failed: graded - r.passed, graded, ungraded: r.ungraded ?? 0,
       expected: r.attempts ?? (r.tasks ?? 0) + (r.ungraded ?? 0), missing: 0, cancelled: 0 };
   }
   return null;
@@ -26,7 +28,7 @@ export function Outcome({ job }: { job: Job }) {
   const m = measured(job);
   if (!m) return <span className="muted">{job.kind === "train" ? "Score the trained model to see whether it improved" : "No measured result yet"}</span>;
   return <span className="experiment-outcome">
-    <b>{m.graded ? `${m.passed}/${m.graded} graded attempts passed` : "No attempt graded yet"}</b>
+    <b>{m.graded ? `${m.passed}/${m.graded} graded ${m.unit} passed` : `No ${m.unit === "tasks" ? "task" : "attempt"} graded yet`}</b>
     {m.ungraded > 0 && <span> · {m.ungraded} ungraded</span>}
     {m.missing > 0 && <span> · {m.missing} unreported</span>}
     {m.cancelled > 0 && <span> · {m.cancelled} cancelled</span>}
@@ -34,6 +36,8 @@ export function Outcome({ job }: { job: Job }) {
 }
 
 export function experimentCost(job: Job) {
+  const cs = (job as Job & JobEvidence).cost_status;
+  if (cs) return costText(cs, money);
   if (job.cost_usd != null && job.cost_source) return `${job.cost_source === "estimate" ? "≈" : ""}${money(job.cost_usd)} · ${job.cost_source === "estimate" ? "estimated compute spend" : `${job.cost_source} recorded spend`}`;
   return job.estimate_usd ? `${money(job.estimate_usd)} planned · spend not recorded` : "Spend not recorded";
 }

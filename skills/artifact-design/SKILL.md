@@ -9,17 +9,24 @@ An artifact is a page the person decides from. They open it, read the top, glanc
 evidence and click one option. Make every page for that minute.
 
 For the user's sketch style, follow `excalidraw-diagram`. The native page blocks already render
-with rough outlines and hand-drawn headings. Show an early Live overview while setup is running;
-unknown task counts or prices are not a reason to leave Live blank. Keep approval in `plan set`.
+with rough outlines and hand-drawn headings. Keep approval in `plan set`.
 
 ## Where a page goes
 
-A chat is one run, and its panel has four tabs that are always there. Put each page in the one it
-belongs to (`tab`), and keep it current: making the same kind again in the same chat updates that page
-in place, so a run has one data page that keeps up, not a new page per step.
+A chat is one run, and its panel has five tabs that are always there: Live, Plan, Data, Metrics and
+Runs. Plan is the chat's plan itself (`plan set`): never make a page for it. Pages go in the other
+four (`tab`), and each one stays current: making the same kind again in the same chat and tab updates
+that page in place (the server reuses its id by chat, tab and kind), so a run has one data page that
+keeps up, not a new page per step. A page that asks a decision is the exception: it is its own record.
 
-- `live`: the run's story for someone arriving now: the goal, what was tried, what was found, what
-  happens next. Lead with the finding, not the activity.
+- `live`: one evolving page per chat, the main document someone arriving now reads first. Keep one
+  kind for it and update it in place as the work moves; never start a second Live page for a new
+  step. Lead with the current answer (the finding, the result against its baseline, or the narrow
+  question still open), then the evidence, then what happens next. Not the activity, and not a page
+  that is blank while setup runs: say what is known and what is not yet.
+  In a research chat (a question, a comparison of papers or recipes, a diagnosis) the page is the
+  answer and its sources: no prices, no training route and no "a priced plan is coming" unless the
+  person asked for a run. When the work is done, end on the answer, not on an idle "nothing running".
 - `data`: the data recipe in pictures: where examples come from (a `funnel`), what was held back and
   why (`bars`), a few examples side by side (`samples`), how big they are.
 - `metrics`: did it work: the scores against the base on the same sealed tasks (`chart` bar), where
@@ -27,9 +34,10 @@ in place, so a run has one data page that keeps up, not a new page per step.
 - `runs`: the training recipe and its compute: method and settings (`stats`), the curves (`chart`
   line), cost against the estimate.
 
-The tabs already show the live numbers (tasks, attempts, scores, jobs, costs). A page adds what they
-cannot: the comparison, the reading of the numbers, the decision. A page without a tab opens as a tab
-of its own; that is for the rare page that fits none of the four.
+The tabs already show the live numbers (tasks, attempts, scores, jobs, costs, the paired
+comparison). A page adds what they cannot: the reading of the numbers and the decision. Never
+restate a number differently from the tab beside it. A page without a tab opens as a tab of its own;
+that is for the rare page that fits none of the four.
 
 ## Pictures, not prose
 

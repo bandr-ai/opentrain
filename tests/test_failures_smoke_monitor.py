@@ -16,7 +16,7 @@ from opentrain.recipes import hardware
 
 
 @pytest.mark.parametrize("line,kind", [
-    ("torch.OutOfMemoryError: CUDA out of memory. Tried to allocate 2.00 GiB", "oom"),
+    ("torch.OutOfMemoryError: CUDA out of memory. Tried to allocate 2.00 GiB", "oom_device"),
     ("HTTPError: 401 Unauthorized: invalid api key", "auth"),
     ("ModuleNotFoundError: No module named 'flash_attn'", "import"),
     ("KeyError: 'messages'", "data"),
@@ -32,13 +32,14 @@ def test_a_failed_jobs_log_names_its_kind_with_the_line_and_a_fix(line, kind):
 
 def test_the_newest_line_wins_and_out_of_memory_gets_the_ladder():
     f = failures.classify(["KeyError: 'old warning'", "CUDA out of memory"], "RuntimeError: boom")
-    assert f["kind"] == "oom"
+    assert f["kind"] == "oom_device"
     assert "device_batch" in f["fix"] and "vllm_memory" in f["fix"] and "next GPU" in f["fix"]
-    assert all("max_tokens" not in rung and "shorten" not in rung for rung in failures.OOM_LADDER)
+    for ladder in (failures.DEVICE_OOM_LADDER, failures.HOST_OOM_LADDER):
+        assert all("max_tokens" not in rung and "shorten" not in rung for rung in ladder)
     assert failures.classify(["all quiet"], None)["kind"] == "other"
     assert failures.classify(["connection refused"], None)["kind"] == "infrastructure"  # not a server refusal
     assert "smoke run" not in failures.classify(["403 Forbidden"], None)["fix"]  # a refusal is not retried cheaply
-    assert failures.note(None) is None and failures.note(failures.classify(["exit code 137"])).startswith("Failure: oom")
+    assert failures.note(None) is None and failures.note(failures.classify(["exit code 137"])).startswith("Failure: oom host")
 
 
 # ------------------------------------------------------------------ smoke gate
@@ -151,8 +152,8 @@ def test_a_failed_training_job_carries_its_diagnosis_to_the_agent(jobs):
     statuses.append({"state": "failed", "detail": "the job died"})
     assert j.refresh(job["id"])
     rec = j.get(job["id"])
-    assert rec["failure"]["kind"] == "oom" and "out of memory" in rec["failure"]["evidence"]
-    assert "Failure: oom" in runner.said[-1] and "device_batch" in runner.said[-1]
+    assert rec["failure"]["kind"] == "oom_device" and "out of memory" in rec["failure"]["evidence"]
+    assert "Failure: oom device" in runner.said[-1] and "device_batch" in runner.said[-1]
 
 
 def test_quiet_failures_warn_once_each_and_a_smoke_run_reports_itself(jobs, monkeypatch):
@@ -253,3 +254,37 @@ def test_what_code_deep_in_a_job_says_lands_in_the_job_log(jobs):
         _time.sleep(0.05)
     text = "\n".join(j.logs(job["id"]))
     assert "waiting for the model" in text and "server: row 0" in text and "server: row 1" in text
+
+
+# ------------------------------------------------------------------ out of memory: which memory
+
+
+@pytest.mark.parametrize("line,kind", [
+    ("torch.OutOfMemoryError: CUDA out of memory. Tried to allocate 2.00 GiB", "oom_device"),
+    ("RuntimeError: CUDA error: CUBLAS_STATUS_ALLOC_FAILED when calling `cublasCreate(handle)`", "oom_device"),
+    ("ValueError: No available memory for the cache blocks. Try increasing `gpu_memory_utilization`", "oom_device"),
+    ("Process exited with code 137", "oom_host"),
+    ("train.sh: line 3:  4242 Killed                  python train.py", "oom_host"),
+    ("Killed", "oom_host"),
+    ("modal: container exceeded its memory limit (32768 MiB)", "oom_host"),
+    ("OSError: [Errno 12] Cannot allocate memory", "oom_host"),
+    ("MemoryError", "oom_host"),
+    ("worker failed: OOM", "oom"),
+    ("ran out of memory", "oom"),
+])
+def test_out_of_memory_says_which_memory_or_that_it_is_unknown(line, kind):
+    f = failures.classify(["step 3/40 loss=1.2", line], None)
+    assert f["kind"] == kind and f["evidence"] == line.strip()
+
+
+def test_each_memory_has_its_own_ladder_and_an_unknown_one_guesses_neither():
+    device, host, unknown = (failures.classify([x])["fix"] for x in ("CUDA out of memory", "exit code 137", "OOM"))
+    assert "device_batch" in device and "num_workers" not in device
+    assert "num_workers" in host and "stream" in host and "RAM" in host
+    assert "halve `device_batch`" not in host.split("will not help")[1]  # the GPU rungs are not on the RAM ladder
+    assert "cause unknown" in unknown and "Do not change a setting yet" in unknown
+    assert "device_batch" in unknown and "num_workers" in unknown  # both, each under its own memory
+    # GPU memory named anywhere wins over a generic mention, and both kinds stop the smoke gate's count alike
+    assert failures.classify(["OOM while loading", "torch.OutOfMemoryError: CUDA out of memory"])["kind"] == "oom_device"
+    two = [_job("failed", 1, failure="oom_host"), _job("failed", 2, failure="oom_device")]
+    assert "oom host" in failures.smoke_gate(two) and "oom device" in failures.smoke_gate(two)

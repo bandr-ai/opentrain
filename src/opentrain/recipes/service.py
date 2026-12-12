@@ -95,8 +95,9 @@ def _freeze_training_data(state: Path, data: Path, manifest: Path, run_id: str) 
         shutil.copyfile(data, frozen)
     shutil.copyfile(manifest, folder / "manifest.json")
     held = sorted(HeldoutStore(state).ids())
-    snap = {"data": str(frozen), "data_sha256": sha,
-            "heldout_sha256": hashlib.sha256("\n".join(held).encode()).hexdigest(), "heldout_count": len(held)}
+    heldout_sha = hashlib.sha256("\n".join(held).encode()).hexdigest()
+    snap = {"data": str(frozen), "data_sha256": sha, "heldout_sha256": heldout_sha, "heldout_count": len(held),
+            "split_id": heldout_sha[:16]}  # the id a build's manifest records (recipe.split_id): same split, same id
     (folder / "snapshot.json").write_text(json.dumps(snap, indent=1))
     return frozen, snap
 
@@ -365,7 +366,10 @@ class RunService:
         m = build_sft(chosen, self.state, training_set(self.state, self.run.run_id)[0], run=self.run, extra=extra,
                       recipe=dr)
         out = {k: m[k] for k in ("file", "examples", "sha256", "skipped", "diagnostics")}
-        out["recipe_hash"], out["recipe_steps"], out["sources"] = m["recipe_hash"], m["recipe_steps"], m["sources"]
+        out["recipe_hash"], out["sources"] = m["recipe_hash"], m["sources"]
+        # the examples each step keeps are for the Data tab (the manifest); the agent reads counts and reasons
+        out["recipe_steps"] = [{k: v for k, v in st.items() if k not in ("samples", "changes")} for st in m["recipe_steps"]]
+        out.update({k: m[k] for k in ("source_snapshots", "split", "overlap_check") if m.get(k) is not None})
         # Count what is in the file, after the recipe's filters and dedup, by where each row came from.
         kept = m.get("sources") or {}
         out["from_teacher"], out["from_traces"] = kept.get("attempts", 0), kept.get("traces", 0)
@@ -530,6 +534,14 @@ class RunService:
         out: dict[str, Any] = {"state": st.state, "progress": st.progress, "cost_usd": st.cost_usd,
                                "detail": st.detail, "logs": st.logs[-10:], "loss": st.loss,
                                "reward": st.reward}
+        try:  # the GPU's release as the backend recorded it (gpus.release_record), for the job record
+            from opentrain.recipes.backends import JobStore
+
+            rel = JobStore(self.state).load(job_id).get("release")
+        except (KeyError, OSError, ValueError):
+            rel = None
+        if rel:
+            out["release"] = rel
         why = self._note(job_id, "cancel")
         if why and st.done:
             out["why"] = why  # why the server ended it, for the agent and the user

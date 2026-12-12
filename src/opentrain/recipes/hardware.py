@@ -55,12 +55,42 @@ def gpu_key(name: str | None) -> str | None:
     return next((k for k in sorted(SPEED, key=len, reverse=True) if k.upper() in n), None)
 
 
-def pick(opts: list[dict[str, Any]], max_minutes: float | None = None) -> dict[str, Any] | None:
-    """The cheapest option that finishes within ``max_minutes`` (the person's time), else the fastest."""
+def pick(opts: list[dict[str, Any]], max_minutes: float | None = None,
+         budget_usd: float | None = None) -> dict[str, Any] | None:
+    """The cheapest option that finishes within ``max_minutes`` (the person's time) for at most ``budget_usd``.
+
+    The result is that option with ``fits: True``. When none satisfies both it is never passed off as a choice:
+    the result has ``fits: False``, ``binding`` (``deadline``: nothing finishes in time; ``budget``: nothing costs
+    little enough; ``deadline and budget``: neither alone can be met, or each can but not together) and ``reason``,
+    on the closest option (the fastest within budget, the cheapest in time, or the fastest overall) so a caller
+    can show what would have to give. Prices and minutes are estimates, as ``options`` says."""
     if not opts:
         return None
-    fits = [o for o in opts if max_minutes is None or o["minutes"] <= max_minutes]
-    return min(fits, key=lambda o: (o["usd"], o["minutes"])) if fits else min(opts, key=lambda o: o["minutes"])
+    on_time = [o for o in opts if max_minutes is None or o["minutes"] <= max_minutes]
+    affordable = [o for o in opts if budget_usd is None or o["usd"] <= budget_usd]
+    both = [o for o in on_time if o in affordable]
+    cheapest = lambda xs: min(xs, key=lambda o: (o["usd"], o["minutes"]))  # noqa: E731
+    fastest = lambda xs: min(xs, key=lambda o: (o["minutes"], o["usd"]))  # noqa: E731
+    if both:
+        return {**cheapest(both), "fits": True, "binding": None, "reason": None}
+    if not on_time and not affordable:
+        o, binding = fastest(opts), "deadline and budget"
+        why = (f"no GPU finishes within {max_minutes:g} min (fastest: {o['gpu']}, ~{o['minutes']:.0f} min) and none "
+               f"costs ${budget_usd:.2f} or less (cheapest: ${cheapest(opts)['usd']:.2f})")
+    elif not on_time:
+        o, binding = fastest(affordable), "deadline"
+        why = (f"no GPU finishes within {max_minutes:g} min; the fastest within budget is {o['gpu']} at "
+               f"~{o['minutes']:.0f} min, ${o['usd']:.2f}")
+    elif not affordable:
+        o, binding = cheapest(on_time), "budget"
+        why = (f"no GPU costs ${budget_usd:.2f} or less; the cheapest in time is {o['gpu']} at ${o['usd']:.2f}, "
+               f"~{o['minutes']:.0f} min")
+    else:
+        o, binding = cheapest(on_time), "deadline and budget"
+        why = (f"the GPUs that finish within {max_minutes:g} min cost more than ${budget_usd:.2f} (cheapest of them: "
+               f"{o['gpu']}, ${o['usd']:.2f}); the ones within budget take longer (fastest: "
+               f"{fastest(affordable)['gpu']}, ~{fastest(affordable)['minutes']:.0f} min)")
+    return {**o, "fits": False, "binding": binding, "reason": why + " (estimates)"}
 
 
 def preflight(opts: list[dict[str, Any]]) -> str | None:

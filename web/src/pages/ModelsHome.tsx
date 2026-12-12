@@ -10,11 +10,12 @@ import { planPending } from "./Plan";
 // Home: every model the project is building, each as its climb on its own sealed tasks, what is waiting on the
 // person, one line saying what is running (the live view is on Jobs), and the chat bar. Starting a new model is a chat.
 
-// The starts: Hack Hour (a coding model from the person's history in an hour, one fixed path), coding on their own
-// terms, a dataset, or a description. Each one only fills the chat bar.
+// The starts: Hack Hour (a coding model from the person's history in an hour), coding on their own terms, a
+// dataset, or a description. Each one only fills the chat bar. A start names the goal, never training settings
+// (rounds, method, backend): the agent and its Hack Hour skill choose those and show them in the plan.
 const TEMPLATES = [
-  { key: "hack", title: "Hack Hour", line: "Build a coding gym from your repos. Train Qwen3.5-4B with test rewards on Modal and compare scores.",
-    Glyph: GlyphClimb, text: "Hack Hour: use my coding history to find repo tasks, run one RL update with test rewards on Modal, and compare Qwen3.5-4B before and after." },
+  { key: "hack", title: "Hack Hour", line: "Build a coding gym from your repos, train Qwen3.5-4B on it and compare scores.",
+    Glyph: GlyphClimb, text: "Run Hack Hour on my coding history with Qwen3.5-4B. Show me the plan, then compare the original and trained models on the same held-out tasks." },
   { key: "coding", title: "Coding, my way", line: "Train on my coding: pick the repos, the data and the method with the agent.", Glyph: GlyphTerminal,
     text: "Train on my coding: " },
   { key: "dataset", title: "From a dataset", line: "Bring examples and a way to check answers.", Glyph: GlyphTable, text: "Make a new model from this dataset: " },
@@ -22,7 +23,7 @@ const TEMPLATES = [
 ];
 
 const start = (kind: string, name: string, n: number) => kind === "coding"
-  ? `Hack Hour: keep my ${n} sealed tasks fixed. Run one Qwen3.5-4B RL update on Modal using repo test rewards, then compare both versions on that split.`
+  ? `Run Hack Hour on my coding history with Qwen3.5-4B. Keep my ${n} sealed tasks fixed as the held-out split, show me the plan, then compare the original and trained models on that split.`
   : `Start a model from ${name}: score the base model on its ${n} held-out rows, then plan a first post-training run.`;
 
 export default function ModelsHome() {

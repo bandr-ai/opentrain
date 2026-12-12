@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { api, ApiError, events, Message, Session } from "../api";
 import { go, useApp } from "../App";
 import { toastError } from "../ui";
@@ -26,6 +26,10 @@ export function merge<T extends Record<string, any>>(base: T, patch: Record<stri
 }
 
 // ------------------------------------------------------------------ the panel
+
+/** A message re-renders only when it, the jobs or its live flag change: a change elsewhere in the app (another
+ *  chat renamed, a page saved) re-renders the panel but not the whole transcript. */
+const MessageRow = memo(MessageView);
 
 /** One chat's conversation. `onPages` hears every page (artifact) the chat has made; `onOpen` one just made. */
 export function AgentPanel({ onPages, onOpen }: { onPages?: (ids: string[]) => void; onOpen?: (id: string) => void }) {
@@ -164,7 +168,7 @@ export function AgentPanel({ onPages, onOpen }: { onPages?: (ids: string[]) => v
       }}>
         <div className="agent-convo">
           {!sid && <AgentHello />}
-          {messages.map((m, i) => <MessageView key={m.id} m={m} jobById={jobById}
+          {messages.map((m, i) => <MessageRow key={m.id} m={m} jobById={jobById}
             live={isBusy && i === messages.length - 1} />)}
           {sessionJobs.filter((j) => !shownJobs.has(j.id)).map((j) => <JobCard key={j.id} job={j} />)}
         </div>

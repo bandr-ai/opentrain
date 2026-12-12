@@ -485,6 +485,8 @@ const KNOWN_TYPES = [
   "session.status",
   "trainfile.created",
   "todo.updated",
+  "artifact.saved",
+  "artifact.decided",
   ...KINDS.flatMap((k) => [`${k}.created`, `${k}.updated`, `${k}.deleted`]),
 ];
 
