@@ -78,7 +78,9 @@ SERVE_TRANSFORMERS = os.environ.get("OT_TRANSFORMERS") or TRANSFORMERS  # the se
 TRAIN_PACKAGES = (f"torch=={TORCH}", "torchvision==0.29.0", "pillow==13.0.0", f"transformers=={TRANSFORMERS}",
                   "peft==0.22.0", "trl==1.19.0", "datasets==5.2.0", "accelerate==1.16.0",
                   "fla-core==0.6.1")
-LOOP_PACKAGES = (f"vllm=={VLLM}", f"transformers=={TRANSFORMERS}", "peft==0.22.0")
+# The RL loop trains the same model as SFT, so it needs the same fla kernels: without them its training passes (long
+# pi episodes, up to the whole context) run Qwen3.5's DeltaNet layers on the torch fallback, ~2.3 min a step on an H100.
+LOOP_PACKAGES = (f"vllm=={VLLM}", f"transformers=={TRANSFORMERS}", "peft==0.22.0", "fla-core==0.6.1")
 SERVE_PACKAGES = (f"vllm=={VLLM}", f"transformers=={SERVE_TRANSFORMERS}")
 
 # The CPU cores and memory (MiB) each function asks for next to its GPU: what ``modal_backend.CPU_RATE`` prices.
@@ -327,14 +329,19 @@ if MODE == "train":
         from importlib.metadata import version as pkg_version
 
         sys.path.insert(0, "/root")
+        # fla's Triton kernels compile once per GPU type and are kept on the volume (as for SFT)
+        os.environ.setdefault("TRITON_CACHE_DIR", TRITON_CACHE)
+        os.makedirs(TRITON_CACHE, exist_ok=True)
         import gpu_train
         import torch
+        from transformers.utils.import_utils import is_flash_linear_attention_available
 
         events: queue.Queue = queue.Queue()
         t0 = time.time()
         keep = EventLog(job_id)
         yield keep({"event": "started", "gpu": torch.cuda.get_device_name(0),
-                    "versions": {p: pkg_version(p) for p in ("torch", "transformers", "peft", "vllm")}})
+                    "versions": {p: pkg_version(p) for p in ("torch", "transformers", "peft", "vllm")},
+                    "linear_attention": "fla kernels" if is_flash_linear_attention_available() else "torch fallback (slow)"})
 
         def work() -> None:
             try:
