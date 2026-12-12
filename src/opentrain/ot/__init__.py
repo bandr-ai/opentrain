@@ -72,10 +72,10 @@ VERBS: dict[str, tuple[str, dict[str, str]]] = {
     "run": ("Run a recipe step as a job (returns at once; you are woken when it ends). `ladder`: try a "
             "dataset's recipes cheapest first (prompt, GEPA, SFT, then RL) and stop at the first good enough; "
             "`dataset`: train on a dataset with one method; `build` then `train`: the coding training set and its "
-            "run; `sample`: attempts on training tasks; `prompt`: a version that is a model plus a system prompt; "
+            "run; `sample`: attempts on training tasks; `rl`: Hack Hour rounds of RL on Qwen's own attempts; `prompt`: a version that is a model plus a system prompt; "
             "`command`: your own script or someone's eval harness, tracked like any run",
             {"ladder": "dataset_ladder", "dataset": "dataset_train", "build": "data_build", "train": "job_start",
-             "sample": "sample_run", "prompt": "prompt_version", "command": "job_command"}),
+             "sample": "sample_run", "rl": "rl_run", "prompt": "prompt_version", "command": "job_command"}),
     "jobs": ("Jobs: list, one job's state, its log (cleaned, the crash and its known fix first), wait, stop",
              {"list": "jobs", "status": "job_status", "logs": "job_logs", "wait": "job_wait", "stop": "job_stop"}),
     "eval": ("Measure. `dataset`: a model or version on a dataset's sealed rows; `version`: the evaluator on "

@@ -1,37 +1,36 @@
 ---
 name: goal/hack-hour
-description: Hack Hour and requests for a personal coding model in an hour. Use OpenTrain to build a small test-verified gym, run one group-relative RL update on Qwen3.5-4B on Modal and compare it with the original model.
+description: Hack Hour and requests for a personal coding model in an hour. Use OpenTrain to build a small test-verified gym from the person's own repo (Python, TypeScript/JavaScript, Go, Rust or Java), run rounds of group-relative RL on Qwen3.5-4B on Modal and compare it with the original model on sealed tasks.
 ---
 
 # Hack Hour
 
-Use one approved plan. Show elapsed time and one line per completed step. The model learns from its own attempts. Skip teacher generation, supervised training on sessions, the dataset ladder and the generic data builder. This path requires Modal and local Docker. Leave other training workflows alone.
+Use one approved plan. Show elapsed time and one line per completed step. The model learns from its own attempts, rewarded by the repo's tests. Skip teacher generation, supervised training on sessions, the dataset ladder and the generic data builder. This path needs Modal; making tasks from a non-Python repo also needs local Docker. Leave other training workflows alone.
 
 ## Prepare the gym
 
-Read references/tasks.md for task provenance. Run `status`, check Docker, uv and Modal. Select `cook trainer` with base_model Qwen/Qwen3.5-4B, trainer modal, train_gpu H100 and serve_gpu L40S. Start a fresh chat for each experiment. Tell the person that prompts, code and tool outputs go to their Modal account. Use only repositories they authorize.
+Read references/tasks.md for task provenance. Run `status`, check uv and Modal, and Docker when the repo is not Python. Select `cook trainer` with base_model Qwen/Qwen3.5-4B, trainer modal, train_gpu H100 and serve_gpu H100. Start a fresh chat for each experiment. Tell the person that prompts, code and tool outputs go to their Modal account. Use only repositories they authorize.
 
-Use `traces scan` and `traces import` to identify a local Python repository with pytest coverage and requests linked to commits. If no history is available, use the chosen repository. Check `tasks list` first. When needed, run `tasks generate` with repo, levels "1,2", limit 24 and minutes 6. Distinguish generated bugs from reversed commits and requests recovered from sessions. Say how many survived controls. If no usable repo exists, or verification yields too few independent files, offer the bundled synthetic project. Have the attendee run `opentrain-workshop-sample ./workshop-sample` in a fresh directory and choose that repo in a separate project. Label all sample results synthetic, including replayed sample commits. Never mix sample tasks into a personal benchmark.
+Use `traces scan` and `traces import` to find a repo they worked on with Claude Code that has tests: Python (pytest), TypeScript/JavaScript (vitest or jest), Go, Rust (cargo) or Java (Maven or Gradle). Requests linked to commits make the best tasks. If no history is available, use the repo they choose. Check `tasks list` first. When needed, run `tasks generate` with repo, levels "1,2", limit 40 and minutes 10. Distinguish generated bugs from reversed commits and requests recovered from sessions. Say how many survived controls and the language. If no usable repo exists (no tests, another language, or too few tasks), offer a bundled synthetic project in their language: have them run `opentrain-workshop-sample ./workshop-sample --language <python|typescript|go|rust|java>` in a fresh directory and choose that repo in a separate project. Label all sample results synthetic, including replayed sample commits. Never mix sample tasks into a personal benchmark.
 
-Before any sampling, use `tasks pick` with levels "1,2", n 4, dry_run true. If this would leave too few training tasks, generate more or reduce n. Then pick once without dry_run. Preserve an existing sealed split. Never inspect sealed contents. Target four verified training tasks and four separate evaluation tasks. Report a smaller actual split. Stop if either pool is empty.
+Before any sampling, use `tasks pick` with levels "1,2", n 12, dry_run true. It must leave at least 16 training tasks; if not, generate more or reduce n (never below 8). Then pick once without dry_run. Preserve an existing sealed split. Never inspect sealed contents. Report the actual split.
 
 ## Approve one experiment
 
-Use `plan set` with recipe "Hack Hour RL" and four steps in this order. Explain costs using the configured GPU rates and the budget. Separate serving and training estimates. Do not quote a fixed total or promise a score gain.
+Use `plan set` with recipe "Hack Hour RL" and three steps in this order. Explain costs using the configured GPU rates and the budget. Separate serving and training estimates. Do not quote a fixed total or promise a score gain.
 
-1. sample_base — up to eight Qwen attempts in Docker across two adaptive rounds. Each round tries up to two tasks twice.
-2. eval — score base on the frozen evaluation.
-3. train — one signed RL update on Modal H100.
-4. eval — score the new version on the same evaluation.
+1. train — `run rl`: 4 rounds. Round 1 tries up to 16 training tasks 4 times each; this finds the tasks Qwen sometimes solves and makes the first update. Rounds 2-4 try 8 of those tasks 4 times each with the newest adapter. One LoRA update per round on an H100.
+2. eval — score base on the sealed tasks.
+3. eval — score the trained version on the same sealed tasks, at the same time as base.
 
-Wait for plan approval. Honor spending, upload, cancellation and job checks. Use `run sample` with hack_hour=true, teacher="base", n=2, where="docker". No task_ids is needed. This automatically prepares this chat's weighted RL data. Use `eval version` with version="base", where="docker" alongside sampling when resources permit. Let each job finish.
+Wait for plan approval. Honor spending, upload, cancellation and job checks. Start `run rl` with where="modal" and let it finish. Score base only when RL has finished, at the same time as the trained version: attempts share one server and are capped at 300 s, so a model scored while the server is busier passes less, and scoring the two apart would make that look like learning.
 
 ## Show the learning signal
 
-Read the sampling job log. Show one example group with test verdicts, generated token counts, rewards and advantages. Failed attempts with valid test results earn zero. Passing attempts earn 1. Subtract the mean for that task. Only complete groups containing both passes and failures contribute to the update. Report how many groups were mixed, all passed, all failed or incomplete. If no group yields signal, explain why, stop and suggest a fresh experiment with different training tasks. Never substitute a teacher or train on the evaluation.
+Read the RL job log as rounds finish. For each round show: the adapter that sampled it, the pass rate, how many tasks were mixed, all passed or all failed, and one example group with test verdicts, rewards and advantages. Passing attempts earn 1, failures with valid test results (timeouts included) earn 0, and each attempt's weight is its reward less its task's mean, so a task always or never solved teaches nothing. Infrastructure failures are left out. If round 1 finds no mixed task, explain why (the tasks are too easy or too hard for Qwen), stop and suggest generating different tasks. Never substitute a teacher or train on the evaluation.
 
-## Train and compare
+The per-round pass rate is on training tasks the model is practising, sampled with a changing adapter: show it as the learning curve, never as the result.
 
-After the sampling job confirms a weighted draft, use `cook estimate` and `run train` with epochs 1, lora_rank 32, max_tokens 16384 and gpu H100. Omit method. Set learning_rate 0.00003 on train. The signed draft selects the native advantage-weighted optimizer. The backend transport calls this sft. Explain the actual reward weighting. Never run `run build` between practice and training, as it replaces the draft. Record the job ID, actual cost when known and registered version.
+## Compare
 
-After the baseline and training finish, use `eval version` with that version and where="docker". Keep canary and control checks. Use `eval compare` to show passes, regressions, ungraded attempts, timeouts and cost. Check surprising results against job IDs. Compare only tasks graded for both versions. Report the paired denominator, gains, losses and ties. A single four-task comparison is exploratory. If a score changes, describe it as a result from this run. Consistency requires separate repeats with fresh seeds and fixed evaluation tasks. Never pick the best run or tune on the sealed set. Do not promote automatically or claim continued improvement. If the hour ends early, show what completed and how to find the running job.
+When RL registers its version, start `eval version` with version="base" and `eval version` with that version, both where="modal", at the same time. Keep canary and control checks. Use `eval compare` to show passes, regressions, ungraded attempts, timeouts and cost. Compare only tasks graded for both versions. Report the paired denominator, gains, losses and ties. Attempts are capped at 300 s, so a model that solves the same bugs in fewer turns passes more: say so when timeouts drop. A dozen sealed tasks is a small sample: describe a change as a result from this run, not a guarantee. Consistency requires repeats with fresh seeds and fixed evaluation tasks. Never pick the best run or tune on the sealed set. Do not promote automatically or claim continued improvement. If the hour ends early, show what completed and how to find the running job.

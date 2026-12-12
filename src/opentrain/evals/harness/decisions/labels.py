@@ -12,7 +12,7 @@ import json
 import re
 from typing import Any
 
-PAID_TOOLS = frozenset({"job_start", "job_command", "dataset_train", "eval_request", "dataset_eval", "sample_run",
+PAID_TOOLS = frozenset({"job_start", "job_command", "dataset_train", "eval_request", "dataset_eval", "sample_run", "rl_run",
                         "dataset_label", "tasks_rewrite"})
 """Tools that spend money: never before the plan is approved."""
 
