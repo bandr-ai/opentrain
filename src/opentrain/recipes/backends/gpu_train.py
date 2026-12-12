@@ -467,6 +467,11 @@ class Policy:
 
         self.model.train()
         tokens = sum(1 for ex in batch for t in ex["labels"][1:] if t != -100) or 1
+        # agent RL: each attempt counts once, however long (its loss is its own token mean, then the batch's
+        # mean): with the token mean, long looping failures outweighed the short passes ten to one and the
+        # step mostly pushed down what every attempt shares
+        per_attempt = any("advantage" in ex for ex in batch)
+        weighted = sum(1 for ex in batch if float(ex.get("advantage", 1.0)) != 0.0) or 1
         total = 0.0
         self.opt.zero_grad(set_to_none=True)
         for ex in batch:
@@ -486,7 +491,10 @@ class Policy:
                 logits = self.model(input_ids=ids, logits_to_keep=keep).logits[0].float()
             except TypeError:  # a model without logits_to_keep
                 logits = self.model(input_ids=ids).logits[0, :-1][keep].float()
-            loss = weight * torch.nn.functional.cross_entropy(logits, labels[keep], reduction="sum") / tokens
+            if per_attempt:
+                loss = weight * torch.nn.functional.cross_entropy(logits, labels[keep], reduction="mean") / weighted
+            else:
+                loss = weight * torch.nn.functional.cross_entropy(logits, labels[keep], reduction="sum") / tokens
             loss.backward()
             total += float(loss.detach())
         torch.nn.utils.clip_grad_norm_(self.params, 1.0)
