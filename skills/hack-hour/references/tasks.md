@@ -34,6 +34,10 @@ Use `tasks pick` with levels "1,2" and n 12. The picker favors different files a
 
 `run rl` round 1 tries up to 16 verified training tasks 4 times each with the base model. Tasks it solves every time or never teach nothing (the weight is reward less the task's mean); later rounds draw only from the tasks that came out both passed and failed. Each round samples with the newest adapter (on-policy) and makes one update.
 
-What sets difficulty for Qwen3.5-4B (measured on a real Python repo, 4 attempts per task): a returned value replaced with None, or any bug whose failure output is shown, is solved 85-100% of the time; a negated condition, a swapped and/or, or a dropped line with only the test names given, and two bugs in one file, 25-50%. Failures are mostly the 300 s cap, not wrong fixes.
+Difficulty for Qwen3.5-4B depends on the server as much as on the bug: attempts are capped at 300 s, so on a
+busy server (one L40S, about 48 attempts at once) base passed 44-59% of tasks from a real Python repo, mostly
+failing by timeout, while on an H100 at 32 at once it passed 81-93% of the same kind. Calibrate on the server the
+rounds will use (round 1 does this). Returned values replaced with None and bugs whose failure output is shown
+are the easiest everywhere.
 
 The reference fix must pass and the unchanged task must fail. Exclude weak checks and judge-only answers. A verified test failure after a model timeout is a zero. Infrastructure failures are ungraded. Only fresh Qwen attempts enter the update. If no complete group contains both passes and failures there is no update to train.

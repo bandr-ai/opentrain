@@ -50,9 +50,11 @@ def eligible(state: Path) -> list[str]:
     return out
 
 
-ROUNDS = {"rounds": 4, "tasks_per_round": 8, "attempts": 4, "learning_rate": 1e-4, "calibrate_cap": 16}
+ROUNDS = {"rounds": 4, "tasks_per_round": 8, "attempts": 4, "learning_rate": 3e-5, "calibrate_cap": 16}
 """The Hack Hour recipe: round 1 tries up to 16 tasks 4 times each (calibration that also trains), rounds 2-4
-try 8 of the tasks it found both passed and failed, 4 times each, each round one update on the newest adapter."""
+try 8 of the tasks it found both passed and failed, 4 times each, each round one update on the newest adapter.
+Learning rate: on 12 Dec one update at 1e-4 on 19 transcripts cut sealed passes from 81% to 71% (it learned to
+stop without a fix); 3e-5 is the rate a single update left unharmed."""
 
 
 def difficulty(task):
