@@ -1,0 +1,27 @@
+      at Parser.parseTopLevel [as parse] (node_modules/@babel/parser/src/parser/index.ts:83:25)
+      at parse (node_modules/@babel/parser/src/index.ts:86:38)
+      at parser (node_modules/@babel/core/src/parser/index.ts:29:19)
+          at parser.next (<anonymous>)
+      at normalizeFile (node_modules/@babel/core/src/transformation/normalize-file.ts:49:24)
+          at normalizeFile.next (<anonymous>)
+      at run (node_modules/@babel/core/src/transformation/index.ts:41:36)
+          at run.next (<anonymous>)
+      at transform (node_modules/@babel/core/src/transform.ts:29:20)
+          at transform.next (<anonymous>)
+      at evaluateSync (node_modules/gensync/index.js:251:28)
+      at sync (node_modules/gensync/index.js:89:14)
+      at fn (node_modules/@babel/core/src/errors/rewrite-stack-trace.ts:99:14)
+      at transformSync (node_modules/@babel/core/src/transform.ts:66:52)
+      at ScriptTransformer.transformSource (node_modules/@jest/transform/build/ScriptTransformer.js:545:31)
+      at ScriptTransformer._transformAndBuildScript (node_modules/@jest/transform/build/ScriptTransformer.js:674:40)
+      at ScriptTransformer.transform (node_modules/@jest/transform/build/ScriptTransformer.js:726:19)
+      at Object.require (__tests__/calc.test.js:1:28)
+
+Test Suites: 1 failed, 1 total
+Tests:       0 total
+Snapshots:   0 total
+Time:        0.152 s, estimated 1 s
+Ran all test suites within paths "__tests__/calc.test.js".
+Test results written to: ../../../tmp/ot-test.json
+
+@@OT-JSON {"numTotalTests":0,"numFailedTests":0,"numRuntimeErrorTestSuites":1,"testResults":[{"name":"packages/core/__tests__/calc.test.js","status":"failed","message":"● Test suite failed to run\n\n    SyntaxError: /app/packages/core/src/calc.js: Unexpected token, expected \",\" (3:14)\n\n      1 | function clamp(value, lo, hi) {\n      2 |   if (value < lo) {\n    > 3 |     return (lo;\n        |               ^\n      4 |   }\n      5 |   return value > hi ? hi : value;\n      6 | }\n\n    > 1 | const { clamp, average } = require(\"../src/calc\");\n        |                   ","assertionResults":[]}]}

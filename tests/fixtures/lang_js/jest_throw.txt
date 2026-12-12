@@ -1,0 +1,27 @@
+  average
+    ✕ averages numbers
+    ✓ is zero for nothing
+
+  ● average › averages numbers
+
+    TypeError: Cannot read properties of undefined (reading 'y')
+
+       9 |   let sum = 0;
+      10 |   for (const v of values) {
+    > 11 |     sum += v.x.y;
+         |                ^
+      12 |   }
+      13 |   return values.length === 0 ? 0 : sum / values.length;
+      14 | }
+
+      at y (src/calc.js:11:16)
+      at Object.average (__tests__/calc.test.js:17:12)
+
+Test Suites: 1 failed, 1 total
+Tests:       1 failed, 4 passed, 5 total
+Snapshots:   0 total
+Time:        0.106 s, estimated 1 s
+Ran all test suites within paths "__tests__/calc.test.js".
+Test results written to: ../../../tmp/ot-test.json
+
+@@OT-JSON {"numTotalTests":5,"numFailedTests":1,"numRuntimeErrorTestSuites":0,"testResults":[{"name":"packages/core/__tests__/calc.test.js","status":"failed","message":"","assertionResults":[{"fullName":"clamp keeps values in range","status":"passed"},{"fullName":"clamp raises low values","status":"passed"},{"fullName":"clamp lowers high values","status":"passed"},{"fullName":"average averages numbers","status":"failed","failureMessages":["TypeError: Cannot read properties of undefined (reading 'y')"]},{"fullName":"average is zero for nothing","status":"passed"}]}]}

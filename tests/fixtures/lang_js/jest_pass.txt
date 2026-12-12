@@ -1,0 +1,17 @@
+PASS __tests__/calc.test.js
+  clamp
+    ✓ keeps values in range
+    ✓ raises low values
+    ✓ lowers high values
+  average
+    ✓ averages numbers
+    ✓ is zero for nothing
+
+Test Suites: 1 passed, 1 total
+Tests:       5 passed, 5 total
+Snapshots:   0 total
+Time:        0.106 s
+Ran all test suites within paths "__tests__/calc.test.js".
+Test results written to: ../../../tmp/ot-test.json
+
+@@OT-JSON {"numTotalTests":5,"numFailedTests":0,"numRuntimeErrorTestSuites":0,"testResults":[{"name":"packages/core/__tests__/calc.test.js","status":"passed","message":"","assertionResults":[{"fullName":"clamp keeps values in range","status":"passed"},{"fullName":"clamp raises low values","status":"passed"},{"fullName":"clamp lowers high values","status":"passed"},{"fullName":"average averages numbers","status":"passed"},{"fullName":"average is zero for nothing","status":"passed"}]}]}
