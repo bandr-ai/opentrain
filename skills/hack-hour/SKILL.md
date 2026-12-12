@@ -28,13 +28,17 @@ training GPU (`recipes/backends/pi_env.py`): pi's own system prompt and tools (r
 of their repo with the bug in it, several turns, no Docker, no tests run, checked exactly against the task's own
 answer:
 
-1. **find the file**: the task as written; search the repo with the tools, reply with the file's path,
-2. **find the function**: told the file; read it, reply with the function's name,
-3. **fix it**: told the file and function; fix it with pi's edit tool. Scored on the file afterwards.
+1. **find the file**: the task as written; scored on the files it opens (F1 against the file with the bug),
+2. **find the function**: told the file; scored on an edit inside the right function, or naming it,
+3. **fix it**: told the file and function; scored on the file afterwards (the bug gone, the clean code back).
+
+Each is the whole task in pi, with more given away at each stage; the reward reads what the model did, so
+nothing trains it to stop early or not to edit. The repo shows as `/app`, and the prompt says its tests
+cannot run there (no dependencies installed).
 
 They train in that order (localize before patching: SWE-Ladder, SoRFT), in the same harness the model will be
-used in, so it practises tool calls, not plain answers. A guessed path or name scores 0, and so does changing a
-file in a find step. Only the model's own tokens train; tool results are context. Fix pieces exist only for
+used in, so it practises tool calls, not plain answers. Only the model's own tokens train; tool results are
+context. Fix pieces exist only for
 generated bugs, the one kind with a single exact answer.
 
 ## Rules
@@ -96,7 +100,7 @@ Keep a stage when the base passes it **under 90%** (above that there is nothing 
 passes **under 5%** gives GRPO no signal: keep it only if another stage is left, last, and say it is likely flat.
 `run dataset` name `pieces`, method `rl`, skip_reason "Hack Hour: RL on repair pieces is the fixed path",
 settings `{"stages": [["file", 6], ["function", 5], ["fix", 6]], "prompts_per_step": 8, "samples": 4,
-"max_new_tokens": 512, "max_model_len": 16384, "micro_batch": 1, "gpu": "H100"}` with only the kept stages, in
+"max_new_tokens": 2048, "max_model_len": 16384, "micro_batch": 1, "gpu": "H100"}` with only the kept stages, in
 that order (a read of a long file is ~8k tokens: the context and one sequence per pass keep it in memory). First
 the same call with `smoke: true` (a few cents): it shows seconds per step; if a step takes over 2 minutes, halve
 the stages' steps before the real run. The budget may shrink the steps; every stage shrinks with it. While it

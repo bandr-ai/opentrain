@@ -341,8 +341,10 @@ class Policy:
             from vllm import SamplingParams
             from vllm.lora.request import LoRARequest
 
-            sp = SamplingParams(n=n, temperature=temperature, top_p=1.0, max_tokens=max_new,
-                                seed=random.randint(0, 2**31 - 1))
+            # one seed per prompt: pi episodes of one piece send near-identical prompts one at a time (n=1), and a
+            # seed shared across the call made their samples copies of each other, so a group had nothing to compare
+            sp = [SamplingParams(n=n, temperature=temperature, top_p=1.0, max_tokens=max_new,
+                                 seed=random.randint(0, 2**31 - 1)) for _ in prompts]
             lora = LoRARequest(f"policy-{self.version}", self.version, self.lora_dir) if self.lora_dir else None
             outs = self.vllm.generate([{"prompt_token_ids": p} for p in prompts], sp, lora_request=lora,
                                       use_tqdm=False)
@@ -665,7 +667,7 @@ def run(spec: dict[str, Any], rows: list[dict[str, Any]], out_dir: str, emit: Ca
             continue
         ref = (r["completion"][-1].get("content") or "") if r.get("completion") else ""
         if agent and r.get("env"):  # a pi episode: its first prompt is pi's own (system, tools, the task)
-            p = render_agent(tok, agent, episode_start(agent, r["env"], ref, "/repo"))
+            p = render_agent(tok, agent, episode_start(agent, r["env"], ref, pi_env.CWD))
             items.append({"prompt": r["prompt"], "text": text_of(r["prompt"]), "reference": ref, "p": p, "a": [],
                           "env": r["env"]})
             continue

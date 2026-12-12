@@ -256,27 +256,41 @@ def test_each_piece_is_a_pi_episode_that_starts_from_the_buggy_repo(project: Pat
     items, repos = _episodes(project)
     env = items["file"]["env"]
     assert env["files"]["pkg/calc.py"] == BUGGY and "These tests fail" in env["instruction"]
-    msgs = pi_env.start(AGENT, env, json.loads(items["fix"]["reference"]), "/repo")
-    assert msgs[0]["content"].endswith("/repo\n</cwd>") and "Fix it." in msgs[1]["content"]
+    msgs = pi_env.start(AGENT, env, json.loads(items["fix"]["reference"]))
+    assert msgs[0]["content"].endswith("/app\n</cwd>")  # the repo is /app, as in the eval's containers
+    assert "The bug is in `total` in `pkg/calc.py`." in msgs[1]["content"] and "cannot be run" in msgs[1]["content"]
+    assert "do not change" not in msgs[1]["content"]  # no stage asks the model to stop early or not to edit
     root = repos.episode(env)
     assert (Path(root) / "pkg" / "calc.py").read_text() == BUGGY and (Path(root) / "tests" / "test_calc.py").exists()
     repos.close()
 
 
-def test_find_the_file_by_searching_with_bash_and_naming_it(project: Path):
+def test_finding_the_file_is_scored_on_the_files_the_model_opens(project: Path):
     items, repos = _episodes(project)
-    (_, c, m, r), = _run(items["file"], repos, [_call("bash", command="grep -rn 'return None' pkg"), "It is here:\npkg/calc.py"])
-    assert r == 1.0
+    (_, c, m, r), = _run(items["file"], repos, [_call("bash", command="grep -rn 'return None' pkg"),
+                                                _call("read", path="/app/pkg/calc.py"), "Found it."])
+    assert r == 1.0  # it read the file with the bug (as /app/..., the path pi's containers use)
     text = "".join(map(chr, c))
     assert "pkg/calc.py:5:    return None" in text  # the bash result came back from the repo
     assert 0 < sum(m) < len(m)  # the tool result is context, not trained
-    (_, _, _, r), = _run(items["file"], repos, ["pkg/other.py"])
+    (_, _, _, r), = _run(items["file"], repos, [_call("bash", command="cat tests/test_calc.py pkg/calc.py pkg/other.py"),
+                                                "Done."])
+    assert 0.5 < r < 1.0  # the right file among two sources opened (the test does not count)
+    (_, _, _, r), = _run(items["file"], repos, [_call("read", path="pkg/other.py"), "pkg/other.py"])
     assert r == 0.0
     (_, _, _, r), = _run(items["file"], repos, ["pkg/made_up.py"])
     assert r == 0.0  # a file the repo does not have scores nothing
-    (_, _, _, r), = _run(items["file"], repos, [_call("write", path="pkg/calc.py", content="x"), "pkg/calc.py"])
-    assert r == 0.0  # changing the repo while only finding the file is not the piece
+    edit = [{"oldText": "    return None", "newText": "    return out"}]
+    (_, _, _, r), = _run(items["file"], repos, [_call("edit", path="pkg/calc.py", edits=edit), "Fixed."])
+    assert r == 1.0  # going on to fix it is what pi should do: never punished
     repos.close()
+
+
+def test_the_repo_shows_as_app_and_its_scratch_path_never_leaks(project: Path):
+    items, repos = _episodes(project)
+    (_, c, _, _), = _run(items["file"], repos, [_call("bash", command="pwd && ls /app/pkg"), "ok"])
+    text = "".join(map(chr, c))
+    assert "/app\n" in text and "calc.py" in text and "pi-env-" not in text
 
 
 def test_find_the_function_after_reading_the_file(project: Path):
@@ -284,6 +298,12 @@ def test_find_the_function_after_reading_the_file(project: Path):
     (_, c, _, r), = _run(items["function"], repos, [_call("read", path="pkg/calc.py"), "total"])
     assert r == 1.0 and "return None" in "".join(map(chr, c))
     (_, _, _, r), = _run(items["function"], repos, ["biggest"])
+    assert r == 0.0
+    inside = [{"oldText": "    return None", "newText": "    return out"}]
+    (_, _, _, r), = _run(items["function"], repos, [_call("edit", path="pkg/calc.py", edits=inside), "Done."])
+    assert r == 1.0  # an edit inside the function with the bug finds it
+    elsewhere = [{"oldText": "    return max(xs)", "newText": "    return max(xs, default=0)"}]
+    (_, _, _, r), = _run(items["function"], repos, [_call("edit", path="pkg/calc.py", edits=elsewhere), "Done."])
     assert r == 0.0
     repos.close()
 
@@ -367,7 +387,7 @@ def test_the_training_file_keeps_each_pieces_episode(project: Path, tmp_path: Pa
 def test_each_step_logs_what_the_model_actually_did(project: Path):
     items, repos = _episodes(project)
     said = []
-    turns = [_call("bash", command="grep -rn 'return None' pkg"), "pkg/calc.py"]
+    turns = [_call("bash", command="grep -rn 'return None' pkg/calc.py"), "pkg/calc.py"]
     n = {"i": 0}
 
     def sample(prompts, k, temperature, max_new):
@@ -379,7 +399,7 @@ def test_each_step_logs_what_the_model_actually_did(project: Path):
                     decode=lambda ids: "".join(map(chr, ids)), repos=repos, agent=AGENT,
                     s={"max_new_tokens": 512, "temperature": 1.0}, limit=10**6, log=said.append)
     shown = "\n".join(said)
-    assert "episode [file] named ['pkg/calc.py'] after 2 turns" in shown
+    assert "episode [file] found it among 1 opened after 2 turns" in shown
     assert "model: <tool_call>" in shown and "pi:    pkg/calc.py:5:    return None" in shown
     repos.close()
 
@@ -394,4 +414,23 @@ def test_every_episode_is_handed_over_in_full_to_be_saved(project: Path):
     assert len(_run_saved[0]) == 2 and len(saved) == 1 and len(saved[0]) == 2
     e = saved[0][0]
     assert e["stage"] == "fix" and e["reward"] == 0.0 and e["why"] == "unchanged" and e["episode"] == "Done."
+    repos.close()
+
+
+def test_a_result_too_long_for_the_context_is_cut_and_the_episode_goes_on(project: Path):
+    items, repos = _episodes(project)
+    said = {"n": 0}
+    turns = [_call("bash", command="python3 -c \"print('x' * 5000)\""), _call("read", path="pkg/calc.py"), "Found."]
+
+    def sample(prompts, n, temperature, max_new):
+        t = turns[min(said["n"], len(turns) - 1)]
+        said["n"] += 1
+        return [[[ord(ch) for ch in t]] for _ in prompts]
+
+    (_, c, _, r), = pi_env.rollouts(
+        [items["file"]], 1, sample=sample, render=lambda m: [0] * 100, observe=lambda rs: [ord(ch) for ch in "".join(rs)],
+        decode=lambda ids: "".join(map(chr, ids)), repos=repos, agent=AGENT,
+        s={"max_new_tokens": 200, "temperature": 1.0}, limit=3000)[0]
+    text = "".join(map(chr, c))
+    assert "[Output truncated]" in text and r == 1.0  # it went on to read the file after the long output
     repos.close()

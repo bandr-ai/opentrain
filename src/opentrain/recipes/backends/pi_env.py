@@ -6,9 +6,15 @@ work it the way pi would: pi's own system prompt and four tools (read, bash, edi
 ``recipes/scaffolds/pi.json``), its result strings, its output limits, turn after turn, until the model
 replies without a tool call or runs out of turns or context. The reward is the piece's own goal:
 
-* ``file``: the reply names the file with the bug (F-beta, beta 3, SoRFT's reward), and nothing was changed.
-* ``function``: the reply names the function with the bug in that file, and nothing was changed.
-* ``fix``: when the episode ends, the buggy code is gone from the file and the clean code is in it.
+* ``file``: the files the model opened (read, edited, or named in a shell command or its reply; tests not
+  counted) against the file with the bug, F1: opening the right one pays, opening everything does not.
+* ``function``: told the file; an edit inside the function with the bug, or naming it in the reply.
+* ``fix``: told the file and function; when the episode ends, the buggy code is gone and the clean code is in.
+
+Every piece is the whole task as pi would get it, with more of the answer given at each stage (SWE-Ladder's
+order), and the reward reads what the model did. Nothing asks it to stop early or not to edit: a reward for
+stopping would train the opposite of what pi needs. The repo is shown as ``/app`` (pi's working directory in
+the eval's containers); its dependencies are not installed, and the prompt says so.
 
 Only the model's own tokens are trained: tool results are context (mask 0), as in harbor_rl.
 
@@ -30,16 +36,15 @@ from typing import Any
 
 MAX_LINES, MAX_BYTES = 2000, 50 * 1024  # pi's read and bash output limits
 BASH_TIMEOUT_S = 10
-TURNS = {"file": 16, "function": 16, "fix": 10}  # the find steps wander first: 10 turns left most unanswered
-BETA = 3.0
-
+TURNS = {"file": 16, "function": 16, "fix": 12}
+CWD = "/app"  # what the model sees as the repo's path, as in the eval's containers
+TEST_PATH = re.compile(r"(^|/)(tests?/|test_[^/]+\.py$|[^/]+_test\.py$|conftest\.py$)")
+NOTE = ("\n\nYou have {calls} tool calls at most. The repository's dependencies are not installed here, so its tests "
+        "cannot be run: read the code instead.")
 ASK = {
-    "file": ("\n\nFor now, only find the file that has the bug: do not change any file. You have {calls} tool calls "
-             "at most. When you know, reply with its path alone on the last line, without a tool call."),
-    "function": ("\n\nThe bug is in `{path}`. For now, only find the function that has it: do not change any "
-                 "file. You have {calls} tool calls at most. When you know, reply with the function's name alone on "
-                 "the last line, without a tool call."),
-    "fix": "\n\nThe bug is in `{function}` in `{path}`. Fix it. You have {calls} tool calls at most.",
+    "file": "",
+    "function": "\n\nThe bug is in `{path}`.",
+    "fix": "\n\nThe bug is in `{function}` in `{path}`.",
 }
 
 
@@ -94,8 +99,13 @@ def write_files(root: str, files: dict[str, str]) -> None:
 # ---------------------------------------------------------------- pi's tools
 
 
+_APP = re.compile(r"(?<![\w.-])" + re.escape(CWD) + r"(?=/|\s|$|['\"`;|&)<>])")
+
+
 def _inside(root: str, path: str) -> str | None:
-    """``path`` (relative to the repo, or absolute inside it) as a real path, or None when it leaves the repo."""
+    """``path`` (relative to the repo, absolute under ``/app``, or absolute inside the scratch copy) as a real
+    path, or None when it leaves the repo."""
+    path = _APP.sub(lambda _m: root, path, count=1) if path.startswith(CWD) else path
     p = os.path.realpath(path if os.path.isabs(path) else os.path.join(root, path))
     r = os.path.realpath(root)
     return p if p == r or p.startswith(r + os.sep) else None
@@ -117,14 +127,14 @@ def run_tool(root: str, name: str, args: dict[str, Any], results: dict[str, str]
     """(pi's result text, whether a file changed). ``results``: pi's result templates (``pi.json``)."""
     try:
         if name == "bash":
-            cmd = str(args.get("command") or "")
+            cmd = _APP.sub(lambda _m: root, str(args.get("command") or ""))
             try:
                 p = subprocess.run(["bash", "-c", cmd], cwd=root, capture_output=True, text=True,
                                    timeout=min(BASH_TIMEOUT_S, float(args.get("timeout") or BASH_TIMEOUT_S)),
                                    env={"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "HOME": root})
             except subprocess.TimeoutExpired:
                 return f"Command timed out after {BASH_TIMEOUT_S} seconds", False
-            out = _cut((p.stdout or "") + (p.stderr or ""), tail=True).rstrip("\n")
+            out = _shown(root, _cut((p.stdout or "") + (p.stderr or ""), tail=True).rstrip("\n"))
             if p.returncode:
                 return results["bash_error"].format(output=out, code=p.returncode), False
             return (out + "\n") if out else "(no output)", False
@@ -169,6 +179,35 @@ def run_tool(root: str, name: str, args: dict[str, Any], results: dict[str, str]
         return f"Error: {type(exc).__name__}: {exc}", False
 
 
+def _shown(root: str, text: str) -> str:
+    """Tool output as the model should see it: the scratch copy's real path shown as ``/app``."""
+    for r in sorted({os.path.realpath(root), root}, key=len, reverse=True):
+        text = text.replace(r, CWD)
+    return text
+
+
+def opened(root: str, name: str, args: dict[str, Any]) -> tuple[set[str], list[tuple[str, str]]]:
+    """(the repo's files a call looked into or changed, as repo paths; the edits it made, as (path, oldText)).
+    A shell command counts every existing file it names (``cat``, ``sed -n``, ``grep pattern file``...)."""
+    real = os.path.realpath(root)
+
+    def rel(path: str) -> str | None:
+        p = _inside(root, path.strip("`'\",;:()"))
+        return os.path.relpath(p, real) if p and os.path.isfile(p) else None
+
+    if name in ("read", "write", "edit"):
+        r = rel(str(args.get("path") or ""))
+        if not r:
+            return set(), []
+        edits = args.get("edits") or []
+        if isinstance(edits, dict):
+            edits = [edits]
+        return {r}, [(r, str(e.get("oldText") or "")) for e in edits if isinstance(e, dict)] if name == "edit" else []
+    if name == "bash":
+        return {r for tok in re.split(r"[\s|;&<>]+", str(args.get("command") or "")) if tok and (r := rel(tok))}, []
+    return set(), []
+
+
 _CALL = re.compile(r"<tool_call>(.*?)(?:</tool_call>|$)", re.S)
 _FN = re.compile(r"<function=([\w.-]+)>(.*?)(?:</function>|$)", re.S)
 _PARAM = re.compile(r"<parameter=([\w.-]+)>\n?(.*?)\n?</parameter>", re.S)
@@ -207,39 +246,66 @@ def _final(text: str) -> str:
     return text.rsplit("</think>", 1)[-1].strip()
 
 
-def _f_beta(named: set[str], gold: set[str]) -> float:
+def _f1(named: set[str], gold: set[str]) -> float:
     hit = len(named & gold)
     if not hit:
         return 0.0
     p, r = hit / len(named), hit / len(gold)
-    return (1 + BETA**2) * p * r / (BETA**2 * p + r)
+    return 2 * p * r / (p + r)
+
+
+def _span(code: str, name: str) -> tuple[int, int] | None:
+    """The character span of function (or class) ``name`` in ``code``, decorators included."""
+    import ast
+
+    try:
+        tree = ast.parse(code)
+    except SyntaxError:
+        return None
+    starts = [0]
+    for line in code.splitlines(keepends=True):
+        starts.append(starts[-1] + len(line))
+    for n in ast.walk(tree):
+        if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)) and n.name == name:
+            first = n.lineno - len(n.decorator_list)
+            return starts[first - 1], starts[min(n.end_lineno, len(starts) - 1)]
+    return None
 
 
 def _norm(code: str) -> str:
     return "\n".join(line.rstrip() for line in code.strip().splitlines() if line.strip())
 
 
-def score(ref: dict[str, Any], root: str, reply: str, changed: bool) -> tuple[float, str]:
+def score(ref: dict[str, Any], root: str, reply: str, seen: set[str] | None = None,
+          edits: list[tuple[str, str]] | None = None, start: dict[str, str] | None = None) -> tuple[float, str]:
+    """The piece's reward from what the episode did: ``seen`` the files it opened, ``edits`` its edits,
+    ``start`` the task's files as the episode began (to place an edit in a function)."""
     stage = ref.get("stage")
     tail = "\n".join(_final(reply).splitlines()[-3:])
     if stage == "file":
-        if changed:
-            return 0.0, "changed a file while only finding it"
-        named, real = set(), os.path.realpath(root)
+        real = os.path.realpath(root)
+        named = set(seen or ())
         for m in re.finditer(r"[\w./-]+\.\w+", tail):
             p = _inside(root, m.group(0).strip("`'\".,:"))
             if p and os.path.isfile(p):
                 named.add(os.path.relpath(p, real))
+        named = {n for n in named if not TEST_PATH.search(n)}  # reading the failing test is the start, not the find
         if not named:
-            return 0.0, "named no file of the repo"
-        s = _f_beta(named, set(ref["gold"]))
-        return s, f"named {sorted(named)}"
+            return 0.0, "opened no source file"
+        s = _f1(named, set(ref["gold"]))
+        return s, (f"found it among {len(named)} opened" if s else f"opened {len(named)}, not the one")
     if stage == "function":
-        if changed:
-            return 0.0, "changed a file while only finding the function"
-        words = set(re.findall(r"[A-Za-z_]\w*", tail.replace(".", " ")))
         gold = set(ref["gold"])
-        return (1.0, "named it") if words & gold else (0.0, "did not name it")
+        words = set(re.findall(r"[A-Za-z_]\w*", tail.replace(".", " ")))
+        if words & gold:
+            return 1.0, "named it"
+        code = (start or {}).get(ref.get("path") or "")
+        spans = [sp for g in gold if code and (sp := _span(code, g))]
+        for path, old in edits or []:
+            at = code.find(old) if code and path == ref.get("path") and old else -1
+            if at >= 0 and any(a <= at < b for a, b in spans):
+                return 1.0, "edited inside it"
+        return 0.0, "edited elsewhere" if edits else "did not name or edit it"
     if stage == "fix":
         p = _inside(root, ref["path"])
         try:
@@ -258,14 +324,15 @@ def score(ref: dict[str, Any], root: str, reply: str, changed: bool) -> tuple[fl
 
 
 def ask(stage: str, instruction: str, ref: dict[str, Any], turns: int | None = None) -> str:
-    """The user message of a piece's episode: the task as written, how far to go this time, and its budget
-    (the last turn must be the answer, so ``turns - 1`` tool calls)."""
+    """The user message of a piece's episode: the task as written, what this stage gives away, its budget
+    (the last turn is a reply, so ``turns - 1`` tool calls), and that the tests cannot run here."""
     fn = (ref.get("function") or "").rsplit(".", 1)[-1]
     calls = (turns or TURNS.get(stage, 10)) - 1
-    return instruction.strip() + ASK[stage].format(path=ref.get("path") or "", function=fn, calls=calls)
+    return (instruction.strip() + ASK[stage].format(path=ref.get("path") or "", function=fn)
+            + NOTE.format(calls=calls))
 
 
-def start(agent: dict[str, Any], env: dict[str, Any], ref: dict[str, Any], cwd: str,
+def start(agent: dict[str, Any], env: dict[str, Any], ref: dict[str, Any], cwd: str = CWD,
           turns: int | None = None) -> list[dict[str, Any]]:
     """An episode's first messages, as pi sends them: its system prompt (with the repo as its cwd) and the task."""
     return [{"role": "system", "content": agent["system"].replace("{cwd}", cwd)},
@@ -289,9 +356,10 @@ def rollouts(items: list[dict[str, Any]], k: int, *, sample: Callable, render: C
         turns = int(s.get("max_turns") or TURNS.get(ref["stage"], 10))
         for _ in range(k):
             root = repos.episode(x["env"])
-            eps.append({"i": i, "ref": ref, "root": root, "p": render(start(agent, x["env"], ref, root, turns)),
+            eps.append({"i": i, "ref": ref, "root": root, "p": render(start(agent, x["env"], ref, CWD, turns)),
                         "c": [], "m": [], "reply": "", "changed": False, "done": False, "turns": 0, "calls": 0,
-                        "max_turns": turns})
+                        "max_turns": turns, "seen": set(), "edits": [], "start": x["env"].get("files") or {},
+                        "cut": 0})
     try:
         while True:
             live = [e for e in eps if not e["done"]]
@@ -313,24 +381,39 @@ def rollouts(items: list[dict[str, Any]], k: int, *, sample: Callable, render: C
                     continue
                 res = []
                 for name, args in calls:
+                    files, edits = opened(e["root"], name, args)
                     out, changed = run_tool(e["root"], name, args, agent["results"])
                     e["changed"] |= changed
+                    e["seen"] |= files
+                    e["edits"] += edits if changed else []
                     e["calls"] += 1
                     res.append(out)
                 ob = observe(res)
-                if len(e["p"]) + len(e["c"]) + len(ob) + max_new > limit:
-                    e["done"] = True  # out of context: the episode ends where it is
-                    continue
+                room = limit - len(e["p"]) - len(e["c"]) - max_new
+                if len(ob) > room:  # too long for what is left: cut the results to fit, as pi truncates output
+                    e["cut"] += 1
+                    for _ in range(3):
+                        if room < 256:
+                            break
+                        keep = max(200, int(len("".join(res)) * room / max(1, len(ob)) * 0.9) // max(1, len(res)))
+                        res = [r if len(r) <= keep else r[:keep] + "\n\n[Output truncated]" for r in res]
+                        ob = observe(res)
+                        if len(ob) <= room:
+                            break
+                    if len(ob) > room:
+                        e["done"] = True  # the context is full: the episode ends where it is
+                        continue
                 e["c"] += ob
                 e["m"] += [0] * len(ob)
         out: list[list] = [[] for _ in items]
         for e in eps:
-            r, why = score(e["ref"], e["root"], e["reply"], e["changed"])
+            r, why = score(e["ref"], e["root"], e["reply"], e["seen"], e["edits"], e["start"])
             e["why"], e["r"] = why, r
             out[e["i"]].append((e["p"], e["c"], e["m"], r))
         if save:  # every episode in full: what the model said, what pi answered, how it scored
             save([{"item": e["i"], "stage": e["ref"].get("stage"), "reward": e["r"], "why": e["why"],
-                   "turns": e["turns"], "calls": e["calls"], "changed": e["changed"],
+                   "turns": e["turns"], "calls": e["calls"], "changed": e["changed"], "opened": sorted(e["seen"]),
+                   "cut_results": e["cut"],
                    "prompt": decode(e["p"]), "episode": decode(e["c"])} for e in eps])
         if log:
             turns = sum(e["turns"] for e in eps) / max(1, len(eps))
