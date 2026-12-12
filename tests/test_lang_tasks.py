@@ -31,6 +31,17 @@ def _docker_ok() -> bool:
 
 needs_docker = pytest.mark.skipif(not _docker_ok(), reason="Docker not available")
 
+
+@pytest.fixture
+def toy_images():
+    """Untag the check images the toy repos made (their layers stay cached)."""
+    yield
+    tags = subprocess.run(["docker", "images", "--format", "{{.Repository}}:{{.Tag}}", "opentrain-generate"],
+                          capture_output=True, text=True).stdout.split()
+    toys = [t for t in tags if ":toyjs-" in t]
+    if toys:
+        subprocess.run(["docker", "rmi", *toys], capture_output=True)
+
 MATH = """function clamp(x, lo, hi) {
   if (x < lo) {
     return lo;
@@ -112,7 +123,7 @@ def _js_repo(tmp_path: Path, python: bool = False) -> Path:
 def toy(monkeypatch):
     """Only the throwaway adapters, whatever real ones are installed."""
     monkeypatch.setattr(lang, "ADAPTERS", {"toyjs": ToyJS(), "toyrust": ToyRust()})
-    monkeypatch.setattr(synth, "_ADAPTERS_LOADED", True)
+    monkeypatch.setattr(lang, "_loaded", True)
 
 
 # ---------------------------------------------------------------- candidates, bugs, commands, verdicts
@@ -308,7 +319,7 @@ def test_without_docker_another_language_is_dropped_with_the_reason(tmp_path, to
 
 
 @needs_docker
-def test_container_boxes_check_in_the_tasks_image_and_keep_dependencies(tmp_path, toy):
+def test_container_boxes_check_in_the_tasks_image_and_keep_dependencies(tmp_path, toy, toy_images):
     r = _js_repo(tmp_path)
     head = subprocess.run(["git", "-C", str(r), "rev-parse", "HEAD"], capture_output=True, text=True).stdout.strip()
     cmd = ToyJS().test_command("", ["test/math.test.js"], lambda p: None)
@@ -328,3 +339,30 @@ def test_container_boxes_check_in_the_tasks_image_and_keep_dependencies(tmp_path
     finally:
         boxes.close()
     assert not boxes.ids
+
+
+@needs_docker
+def test_end_to_end_generated_tasks_grade_one_with_the_answer_and_zero_without(tmp_path, toy, toy_images):
+    """Generate in Docker, then the task's own image and test.sh: the reference scores 1, doing nothing 0."""
+    from opentrain.evals.harbor import materialize
+
+    r = _js_repo(tmp_path)
+    out = synth.generate(r, tmp_path / "out", limit=3, levels=(1,), per_function=1, workers=1, seed=0)
+    assert len(out["kept"]) >= 3, out
+    tid = out["kept"][0]
+    task = materialize(tmp_path / "out" / tid, tmp_path / "built")
+    image = f"opentrain-test-{tid.lower()}"
+    subprocess.run(["docker", "build", "-q", "-t", image, str(task / "environment")], check=True, capture_output=True)
+    try:
+        def reward(solve: bool) -> str:
+            script = ("bash /solution/solve.sh && " if solve else "") + "bash /tests/test.sh >/dev/null 2>&1; " \
+                     "cat /logs/verifier/reward.txt"
+            p = subprocess.run(["docker", "run", "--rm", "-v", f"{task / 'tests'}:/tests:ro", "-v",
+                                f"{task / 'solution'}:/solution:ro", image, "bash", "-c", script],
+                               capture_output=True, text=True, timeout=300)
+            return p.stdout.strip()
+
+        assert reward(True) == "1"
+        assert reward(False) == "0"
+    finally:
+        subprocess.run(["docker", "rmi", "-f", image], capture_output=True)

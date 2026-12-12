@@ -26,6 +26,7 @@ import ast
 import contextlib
 import difflib
 import hashlib
+import os
 import queue
 import random
 import re
@@ -70,21 +71,14 @@ def inline_tests_at(path: str, src: str) -> int | None:
     return None if i < 0 else i + 1
 
 
-_ADAPTERS_LOADED = False
-
-
 def adapter_for(path: str):
     """The language adapter that reads ``path`` (``data/lang``), or None: Python keeps its own path below, and a
     file no adapter reads is no code of ours."""
-    global _ADAPTERS_LOADED
     if path.endswith(".py"):
         return None
     from opentrain.data import lang
 
-    if not _ADAPTERS_LOADED and not lang.ADAPTERS:
-        lang._load()  # once: a repo of thousands of files must not retry missing adapters per file
-    _ADAPTERS_LOADED = True
-    return next((a for a in lang.ADAPTERS.values() if a.extensions and path.endswith(a.extensions)), None)
+    return lang.for_file(path)
 
 
 def language(path: str) -> str:
@@ -602,10 +596,12 @@ class _DockerBoxes(_Boxes):
             if r.returncode:
                 tail = " ".join((r.stderr or r.stdout).split())[-400:]
                 raise BoxError(f"the {adapter.name} environment did not build: {tail}")
+        _reap(self.docker)
         try:
             for _ in range(max(1, n)):
                 r = subprocess.run([self.docker, "run", "-d", "--init", "--network", "none", "--memory", self.MEMORY,
-                                    "--cpus", str(self.CPUS), "--label", "opentrain.generate=1", "-w", envs.APP,
+                                    "--cpus", str(self.CPUS), "--label", "opentrain.generate=1",
+                                    "--label", f"opentrain.generate.pid={os.getpid()}", "-w", envs.APP,
                                     self.image, "sleep", "infinity"], capture_output=True, text=True, timeout=120)
                 if r.returncode:
                     raise BoxError(f"could not start a {adapter.name} container: {r.stderr.strip()[-300:]}")
@@ -631,7 +627,7 @@ class _DockerBoxes(_Boxes):
         code, out = self._run(box, cmd)
         o = self.adapter.read(code, out)
         self._reset(box)  # a run that rewrote a tracked file (a snapshot, a lockfile) must not reach the diff
-        return code == 0 and o.parsed and not o.failed
+        return code == 0 and o.parsed and not o.failed and not o.build_error  # no tests ran: no verifier
 
     def _apply(self, box: str, patch: str, reverse: bool = False) -> bool:
         args = ["git", "apply", "--whitespace=nowarn", *(["-R"] if reverse else []), "-"]
@@ -656,6 +652,23 @@ class _DockerBoxes(_Boxes):
         if self.ids:
             subprocess.run([self.docker, "rm", "-f", *self.ids], capture_output=True, timeout=120)
             self.ids = []
+
+
+def _reap(docker: str) -> None:
+    """Remove check containers left by a run of this machine that was killed (no ``finally`` ran)."""
+    r = subprocess.run([docker, "ps", "-a", "--filter", "label=opentrain.generate=1", "--format",
+                        '{{.ID}} {{.Label "opentrain.generate.pid"}}'], capture_output=True, text=True, timeout=60)
+    dead = []
+    for line in r.stdout.splitlines():
+        cid, _, pid = line.partition(" ")
+        try:
+            os.kill(int(pid), 0)
+        except (ValueError, ProcessLookupError):
+            dead.append(cid)
+        except PermissionError:
+            pass
+    if dead:
+        subprocess.run([docker, "rm", "-f", *dead], capture_output=True, timeout=120)
 
 
 def docker_bin() -> str:
