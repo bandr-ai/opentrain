@@ -33,7 +33,7 @@ def test_a_uv_project_gets_its_lockfile_installed_before_the_code(tmp_path):
     tc = envs.detect(r, c)
     assert tc.kind == "python" and tc.manager == "uv" and tc.base_image == "python:3.13-slim-bookworm"
     df = envs.dockerfile(tc)
-    assert df.index("COPY deps/ ./") < df.index("uv sync --frozen --no-install-project") < df.index("ADD repo.tar")
+    assert df.index("COPY deps/ ./") < df.index("uv sync --frozen --no-install-project") < df.index("COPY repo.tar")
     assert "--all-extras" not in df  # optional extras (GPU stacks) stay out of the image
 
 
@@ -83,7 +83,7 @@ def test_materialize_adds_the_snapshot_and_makes_the_task_self_contained(tmp_pat
     out = harbor.materialize(_task(tmp_path, r, c), tmp_path / "run")
     with tarfile.open(out / "environment" / "repo.tar") as tar:
         assert "m.py" in tar.getnames()
-    assert "ADD repo.tar" in (out / "environment" / "Dockerfile").read_text()
+    assert "COPY repo.tar" in (out / "environment" / "Dockerfile").read_text()
     test_sh = (out / "tests" / "test.sh").read_text()
     assert "if ( _ot_cap 870 bash -c 'pytest -q' ); then" in test_sh  # capped under the 900 s verifier
     assert "timeout -k 10" in test_sh
@@ -343,3 +343,13 @@ def test_the_reaper_and_job_timeout_follow_a_raised_agent_cap(tmp_path, monkeypa
     harbor.run([tmp_path / "t1"], env="docker", work=tmp_path / "w", concurrent=1)
     assert seen["per_trial"] == 2400 + 600 + harbor.OVERDUE_GRACE
     assert seen["limit"] == harbor.job_timeout(1, 1, 2400 + 600)
+
+
+def test_cloud_environment_gets_its_harbor_extra(monkeypatch):
+    from opentrain.evals import harbor
+
+    monkeypatch.setattr(harbor, "HARBOR", "harbor==0.27.0")
+    assert "harbor==0.27.0" in harbor._harbor("run")
+    assert "harbor[modal]==0.27.0" in harbor._harbor("run", env="modal")
+    monkeypatch.setattr(harbor, "HARBOR", "harbor[cloud]==0.27.0")
+    assert "harbor[cloud]==0.27.0" in harbor._harbor("run", env="modal")
