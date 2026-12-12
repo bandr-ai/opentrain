@@ -11,11 +11,14 @@ import tempfile
 from pathlib import Path
 
 import pytest
-from toy_lang import ToyJS, ToyRust
 
-from opentrain.data import lang, mine, replay, synth
-from opentrain.data.lang.base import Outcome
-from opentrain.data.tasks import Task, read_task
+pytest.importorskip("tree_sitter_language_pack")  # the langs extra
+
+from toy_lang import ToyJS, ToyRust  # noqa: E402
+
+from opentrain.data import lang, mine, replay, synth  # noqa: E402
+from opentrain.data.lang.base import Outcome  # noqa: E402
+from opentrain.data.tasks import Task, read_task  # noqa: E402
 
 NODE = shutil.which("node")
 needs_node = pytest.mark.skipif(not NODE, reason="node not installed")

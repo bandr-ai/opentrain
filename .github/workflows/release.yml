@@ -32,7 +32,7 @@ jobs:
             exit 1
           fi
 
-      - run: uv sync --extra dev
+      - run: uv sync --extra dev --extra langs
       - run: git config --global user.email ci@example.com && git config --global user.name ci
       - run: uv run ruff check .
       - run: uv run pytest -q
