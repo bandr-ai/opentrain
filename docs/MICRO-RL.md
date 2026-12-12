@@ -51,3 +51,17 @@ python scripts/micro_update.py "$STATE" "${JOB:?ot-* folder name}" --k 4 --bonus
 The efficiency experiment uses --k 2 --bonus 0.2. This takes the first two graded attempts in start order per task. Failure receives zero. A pass earns 1 minus 0.2 times the output length divided by 8192, capped at a deduction of 0.2. The policy update centers rewards per task. Training logs call the underlying optimizer sft because the signed, masked loss uses that backend. The signed weights come from model samples scored by tests.
 
 After all jobs finish, stop only your dedicated serving app using the exact ID shown by modal app list. Serving is billed separately. Keep adapters on the Modal volume.
+
+## Rehearsal on 12 December 2026
+
+Four generated bugs for training and four different generated bugs for validation, all from one Python repo. Mutations changed comparisons, removed statements or replaced return values. The unchanged implementation passed and the broken version failed the checks. These were repo tasks, without Claude session reconstruction or teacher data.
+
+| Policy | First validation pass | Output tokens across four attempts | Sum of agent seconds |
+|---|---:|---:|---:|
+| Qwen3.5-4B | 3/4 | 20,021 | 423 |
+| v1 with efficiency 0.2 | 4/4 | 19,463 | 467 |
+| v2 with binary rewards | 4/4 | 27,995 | 669 |
+
+Both adapters were independently trained from the same base. On two additional attempts at the task that changed, the base passed once and v1 passed neither. Including the initial attempt, each passed 1/3. V2 was only scored once per task. Concurrent jobs shared resources and a 300-second agent cap. The scores demonstrate the workflow. No reliable gain has been established.
+
+The full four-attempt sampling job took 26 minutes including startup with two local workers. Three tasks passed 4/4. The fourth passed 1/4 with three test-confirmed zeros after agent timeouts. An early runner incorrectly discarded the timeouts. Replaying the saved trials with corrected handling produced the binary update. V1 used six traces from three pairs of passes. V2 used the four attempts on the single mixed task. The H100 updates took about 2.5 and 1.8 minutes with estimated update costs of $0.17 and $0.13 respectively. Serving, validation and a failed L40S update are additional. The new CLI reward code reproduced both saved training inputs offline. The two-attempt preset has not been timed independently end to end.
