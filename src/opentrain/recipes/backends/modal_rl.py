@@ -67,9 +67,12 @@ def run(state: Path, base_model: str, *, tasks: list[str] | None = None, log: Ca
     from opentrain.evals.sample import sample_harbor
     from opentrain.kernel.plugs import TrainSpec
     from opentrain.recipes.backends import modal_backend
-    from opentrain.recipes.backends.harbor_rl import advantages, graded
+    from opentrain.recipes.backends.harbor_rl import advantages, graded, task_reward
 
     s = {**DEFAULTS, **{k: v for k, v in opts.items() if v is not None}}
+    efficiency = float(s.get("efficiency", 0.0))
+    if not 0 <= efficiency < 1:
+        raise ValueError("efficiency must be in [0, 1)")
     store = Store(state)
     pool_ids = list(store.ids() if tasks is None else tasks)
     if len(set(pool_ids)) != len(pool_ids) or any(t not in store for t in pool_ids):
@@ -96,10 +99,22 @@ def run(state: Path, base_model: str, *, tasks: list[str] | None = None, log: Ca
         atts = sample_harbor([store.get(i) for i in batch], ep, int(s["k"]), state, where=str(s["where"]),
                              name=f"rl-step{step}" + (f":{adapter}" if adapter else ":base"),
                              concurrent=int(s["workers"]), base_model=base_model)
-        scored, counts = advantages(atts)
+        scored, counts = advantages(atts, efficiency=efficiency)
+        weights = {id(a): adv for a, adv in scored}
+        learning_rewards = []
+        for a in atts:
+            if not graded(a) or (efficiency and a.passed and not a.tokens_out):
+                log(f"{a.task_id} masked ({a.end_reason or 'missing count or verdict'})")
+                continue
+            value = task_reward(a.passed, a.tokens_out or 0, efficiency)
+            learning_rewards.append(value)
+            log(f"{a.task_id} {'PASS' if a.passed else 'FAIL'}  {a.tokens_out} output tokens  "
+                f"reward {value:.4f}  advantage {weights.get(id(a), 0.0):+.4f}")
         rewards = [1.0 if a.passed else 0.0 for a in atts if graded(a)]
         reward = sum(rewards) / max(1, len(rewards))
-        rec = {"step": step + 1, "adapter": adapter or "base", "reward": round(reward, 4), "graded": len(rewards),
+        rec = {"step": step + 1, "efficiency": efficiency, "adapter": adapter or "base", "pass_rate": round(reward, 4),
+               "reward": round(sum(learning_rewards) / len(learning_rewards), 4) if learning_rewards else None,
+               "graded": len(rewards),
                "attempts": len(atts), **counts}
         rows = rows_for(scored)
         log(f"step {step + 1}: {adapter or 'base'} passed {sum(rewards):.0f}/{len(rewards)} graded "
@@ -146,13 +161,14 @@ def main(argv: list[str] | None = None) -> int:
     for k in ("steps", "per_step", "k", "workers", "lora_rank"):
         ap.add_argument(f"--{k.replace('_', '-')}", type=int)
     ap.add_argument("--learning-rate", type=float)
+    ap.add_argument("--efficiency", type=float, default=0.0, help="maximum discount for long passes, e.g. 0.2")
     ap.add_argument("--train-gpu", help="Modal GPU for the update only, e.g. H100")
     ap.add_argument("--where")
     a = ap.parse_args(argv)
     out = run(Path(a.state), a.base_model, tasks=[t for t in a.tasks.split(",") if t] or None,
               log=lambda line: print(time.strftime("%H:%M:%S"), line, flush=True),
               steps=a.steps, per_step=a.per_step, k=a.k, workers=a.workers, lora_rank=a.lora_rank,
-              learning_rate=a.learning_rate, where=a.where, train_gpu=a.train_gpu)
+              learning_rate=a.learning_rate, where=a.where, train_gpu=a.train_gpu, efficiency=a.efficiency)
     print(json.dumps(out, indent=1, default=str))
     return 0 if out["adapter"] and not any("error" in step for step in out["steps"]) else 1
 

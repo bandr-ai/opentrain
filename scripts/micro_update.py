@@ -8,16 +8,11 @@ from opentrain.evals.harbor import read_job
 from opentrain.evals.registry import Registry
 from opentrain.evals.sample import trial_attempt
 from opentrain.kernel.plugs import TrainSpec
+from opentrain.recipes.backends.harbor_rl import advantages, task_reward
 from opentrain.recipes.backends.modal_backend import ModalBackend
 from opentrain.recipes.backends.modal_rl import _wait, rows_for
 
 BASE = "Qwen/Qwen3.5-4B"
-
-
-def reward(passed, tokens, bonus):
-    if not passed:
-        return 0.0
-    return 1.0 - bonus * min(tokens / 8192, 1.0)
 
 
 def main():
@@ -43,7 +38,7 @@ def main():
             raise ValueError("expected training tasks only")
         if t.graded and (not t.passed or t.tokens_out or not args.bonus):
             groups[t.task_id].append(t)
-    scored = []
+    attempts = []
     expected = {p.parent.name for p in (state / "tasks").glob("*/task.toml")}
     if set(groups) != expected:
         raise ValueError("missing trials for a training task")
@@ -52,12 +47,10 @@ def main():
         if len(group) < args.k:
             raise ValueError(f"only {len(group)} trials available for {name}")
         batch = group[:args.k]
-        rewards = [reward(t.passed, t.tokens_out or 0, args.bonus) for t in batch]
+        rewards = [task_reward(t.passed, t.tokens_out or 0, args.bonus) for t in batch]
         print(name, rewards)
-        if max(rewards) - min(rewards) < 1e-5:
-            continue
-        for t, r in zip(batch, rewards):
-            scored.append((trial_attempt(t, BASE, "docker"), r - sum(rewards) / len(rewards)))
+        attempts.extend(trial_attempt(t, BASE, "docker") for t in batch)
+    scored, _ = advantages(attempts, efficiency=args.bonus)
     rows = rows_for(scored)
     if not rows:
         raise SystemExit("no signal")

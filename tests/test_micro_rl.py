@@ -39,3 +39,36 @@ def test_verified_timeout_is_a_negative_reward_but_missing_verdict_is_masked():
     scored, counts = advantages(attempts)
     assert counts["masked"] == 2
     assert [adv for _, adv in scored] == [0.5, -0.5]
+
+
+def test_efficiency_only_rewards_passes_and_masks_unknown_lengths():
+    attempts = [SimpleNamespace(task_id="x", passed=v, tokens_out=n, error=None)
+                for v, n in [(True, 1024), (True, 16384), (True, 0), (False, 5)]]
+    assert not advantages(attempts[:2])[0]
+    scored, counts = advantages(attempts, efficiency=0.2)
+    assert counts["masked"] == 1
+    weights = [adv for _, adv in scored]
+    assert sum(weights) == pytest.approx(0)
+    assert weights[0] > weights[1] > 0 > weights[2]
+    assert weights[0] - weights[2] == pytest.approx(0.975)
+    assert weights[1] - weights[2] == pytest.approx(0.8)
+
+
+def test_flat_round_prints_rewards_and_skips_training(monkeypatch, tmp_path):
+    from opentrain.data.tasks import Store
+    from opentrain.evals import sample
+    from opentrain.recipes.backends import modal_backend, modal_rl
+
+    monkeypatch.setattr(Store, "ids", lambda self: ["one"])
+    monkeypatch.setattr(Store, "__contains__", lambda self, i: i == "one")
+    monkeypatch.setattr(Store, "get", lambda self, i: i)
+    monkeypatch.setattr(modal_backend, "endpoint", lambda *a, **kw: None)
+    monkeypatch.setattr(modal_backend, "wait_ready", lambda ep: None)
+    attempts = [SimpleNamespace(task_id="one", passed=True, error=None, tokens_out=4096) for _ in range(2)]
+    monkeypatch.setattr(sample, "sample_harbor", lambda *a, **kw: attempts)
+    log = []
+    out = modal_rl.run(tmp_path, "Qwen/Qwen3.5-4B", log=log.append, efficiency=0.2, k=2)
+    assert out["adapter"] is None
+    assert out["steps"][0]["reward"] == 0.9
+    assert out["steps"][0]["pass_rate"] == 1
+    assert any("PASS" in line and "advantage +0.0000" in line for line in log)

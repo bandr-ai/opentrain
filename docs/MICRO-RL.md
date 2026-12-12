@@ -29,9 +29,11 @@ export OPENTRAIN_TRACE_CAPTURE=0 OPENTRAIN_MICRO_SERVE=1
 export OPENTRAIN_MODAL_STATE="${STATE:?absolute path to dedicated project state}/deployments.json"
 docker info >/dev/null && modal app list
 python -m opentrain.recipes.backends.modal_rl --state "$STATE" \
-  --steps 1 --per-step 4 --k 4 --workers 2 --learning-rate 0.00003 \
+  --steps 1 --per-step 4 --k 2 --efficiency 0.2 --workers 2 --learning-rate 0.00003 \
   --lora-rank 32 --train-gpu H100 --where docker
 ```
+
+This command is the short live preset. In the rehearsal, the first two graded attempts per task were taken from a four-attempt base run. A fresh two-attempt run can sample different trajectories. Use --k 4 --efficiency 0 for the binary test-reward variant. Both presets start from the unmodified base. The output length penalty only applies to passing attempts.
 
 Start the base score during rollouts in a second shell with the same virtual environment and exports. Once training registers an adapter, use its Modal job ID for the second score. Check that both scored four tasks.
 
