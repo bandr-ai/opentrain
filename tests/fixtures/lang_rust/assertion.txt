@@ -1,0 +1,53 @@
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.01s
+     Running unittests src/lib.rs (target/debug/build/tally/f9949041812c4a46/out/tally-f9949041812c4a46)
+
+running 18 tests
+test calendar::tests::day_numbers ... ok
+test calendar::tests::weekdays ... ok
+test calendar::tests::month_lengths ... ok
+test duration::tests::formats ... ok
+test calendar::tests::leap_years ... ok
+test duration::tests::parses_units ... ok
+test duration::tests::rejects_bad_durations ... ok
+test ranges::tests::counts_coverage ... ok
+test stats::tests::histogram_clamps_outliers ... ok
+test ranges::tests::merges_overlapping_and_touching ... FAILED
+test stats::tests::median_odd_and_even ... ok
+test ranges::tests::parses_page_specs ... ok
+test stats::tests::moving_average_windows ... ok
+test stats::tests::mean_of_values ... ok
+test text::tests::slugify_collapses_separators ... ok
+test text::tests::truncate_marks_cut_strings ... ok
+test text::tests::truncate_keeps_short_strings ... ok
+test text::tests::wrap_breaks_on_width ... ok
+
+failures:
+
+---- ranges::tests::merges_overlapping_and_touching stdout ----
+
+thread 'ranges::tests::merges_overlapping_and_touching' (23) panicked at src/ranges.rs:49:9:
+assertion `left == right` failed
+  left: [(1, 8)]
+ right: [(1, 4), (5, 8)]
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+
+failures:
+    ranges::tests::merges_overlapping_and_touching
+
+test result: FAILED. 17 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+error: test failed, to rerun pass `--lib`
+     Running tests/inventory.rs (target/debug/build/tally/3fa830d01e9ffd2a/out/inventory-3fa830d01e9ffd2a)
+
+running 5 tests
+test add_accumulates_and_reprices ... ok
+test low_stock_sorted ... ok
+test remove_exactly_what_is_left ... ok
+test remove_checks_stock ... ok
+test top_item_by_value ... ok
+
+test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+error: 1 target failed:
+    `--lib`

@@ -69,6 +69,11 @@ class Adapter:
     def is_source(self, path: str) -> bool:
         return path.endswith(self.extensions) and not self.is_test(path) and not SKIP_DIRS.search(path)
 
+    def inline_tests(self, path: str, src: str) -> bool:
+        """A source file that also holds tests (Rust's ``#[cfg(test)]`` modules): it is one of its own
+        functions' test files, and the grader restores its test part from the reference."""
+        return False
+
     def project(self, files: list[str], path: str) -> str:
         """The folder of the project ``path`` belongs to (the nearest marker), "" for the repo root."""
         parts = path.split("/")[:-1]
@@ -137,3 +142,39 @@ def replace(src: str, lo: int, hi: int, new: str) -> str:
     """``src`` with bytes ``lo:hi`` replaced (tree-sitter offsets are bytes, not characters)."""
     b = src.encode()
     return (b[:lo] + new.encode() + b[hi:]).decode()
+
+
+# --- edits shared by the tree-sitter languages whose binary expressions name their ``operator``
+
+CMP = {"==": "!=", "!=": "==", "<": ">=", ">=": "<", ">": "<=", "<=": ">"}
+BOOL = {"&&": "||", "||": "&&"}
+ARITH = {"+": "-", "-": "+", "*": "/", "/": "*"}
+
+
+def of_type(node: Any, *types: str) -> list[Any]:
+    return [n for n in walk(node) if n.type in types]
+
+
+def swap_operator(src: str, nodes: list[Any], pairs: dict[str, str], rng: random.Random,
+                  ok: Callable[[Any], bool] = lambda n: True) -> str | None:
+    """``src`` with the operator of one of ``nodes`` (binary expressions) swapped for its pair in ``pairs``."""
+    ops = [op for n in nodes if ok(n) and (op := n.child_by_field_name("operator")) is not None
+           and op.type in pairs]
+    if not ops:
+        return None
+    op = rng.choice(ops)
+    return replace(src, op.start_byte, op.end_byte, pairs[op.type])
+
+
+def negate(cond: Any) -> str:
+    """The text of a condition, negated: ``!x`` loses its ``!``, anything else becomes ``!(...)``."""
+    t = cond.text.decode()
+    inner = cond.named_children[0] if cond.type == "parenthesized_expression" and cond.named_children else None
+    if cond.type == "unary_expression" and t.startswith("!") and cond.named_children:
+        x = cond.named_children[-1]
+        if x.type == "parenthesized_expression" and x.named_children:
+            x = x.named_children[0]
+        return x.text.decode()
+    if inner is not None:  # Java's ``if (x)``: the parentheses are the statement's own
+        return f"({negate(inner)})"
+    return f"!({t})"

@@ -1,0 +1,39 @@
+[ERROR] Tests run: 4, Failures: 1, Errors: 0, Skipped: 0, Time elapsed: 0.062 s <<< FAILURE! -- in com.example.shelf.MoneyTest
+[ERROR] com.example.shelf.MoneyTest.splitsFairly -- Time elapsed: 0.009 s <<< FAILURE!
+org.opentest4j.AssertionFailedError: array contents differ at index [1], expected: <33> but was: <34>
+	at com.example.shelf.MoneyTest.splitsFairly(MoneyTest.java:35)
+
+[ERROR] Failures: 
+[ERROR]   MoneyTest.splitsFairly:35 array contents differ at index [1], expected: <33> but was: <34>
+[ERROR] Tests run: 11, Failures: 1, Errors: 0, Skipped: 0
+[ERROR] Failed to execute goal org.apache.maven.plugins:maven-surefire-plugin:3.2.5:test (default-test) on project shelf: There are test failures.
+[ERROR] 
+[ERROR] Please refer to /app/target/surefire-reports for the individual test results.
+[ERROR] Please refer to dump files (if any exist) [date].dump, [date]-jvmRun[N].dump and [date].dumpstream.
+[ERROR] -> [Help 1]
+[ERROR] 
+[ERROR] To see the full stack trace of the errors, re-run Maven with the -e switch.
+[ERROR] Re-run Maven using the -X switch to enable full debug logging.
+[ERROR] 
+[ERROR] For more information about the errors and possible solutions, please read the following articles:
+[ERROR] [Help 1] http://cwiki.apache.org/confluence/display/MAVEN/MojoFailureException
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:noNamespaceSchemaLocation="https://maven.apache.org/surefire/maven-surefire-plugin/xsd/surefire-test-report-3.0.xsd" version="3.0" name="com.example.shelf.LibraryTest" time="0.021" tests="7" errors="0" skipped="0" failures="0">
+  <testcase name="lateFees" classname="com.example.shelf.LibraryTest" time="0.002"/>
+  <testcase name="addCopiesAccumulates" classname="com.example.shelf.LibraryTest" time="0.001"/>
+  <testcase name="giveBackFreesACopy" classname="com.example.shelf.LibraryTest" time="0.002"/>
+  <testcase name="nothingBorrowed" classname="com.example.shelf.LibraryTest" time="0.002"/>
+  <testcase name="checkoutUntilTheShelfIsEmpty" classname="com.example.shelf.LibraryTest" time="0.001"/>
+  <testcase name="oneCopyPerMember" classname="com.example.shelf.LibraryTest" time="0.002"/>
+  <testcase name="loansOfAMember" classname="com.example.shelf.LibraryTest" time="0.001"/>
+</testsuite><?xml version="1.0" encoding="UTF-8"?>
+<testsuite xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:noNamespaceSchemaLocation="https://maven.apache.org/surefire/maven-surefire-plugin/xsd/surefire-test-report-3.0.xsd" version="3.0" name="com.example.shelf.MoneyTest" time="0.062" tests="4" errors="0" skipped="0" failures="1">
+  <testcase name="parsesAmounts" classname="com.example.shelf.MoneyTest" time="0.015"/>
+  <testcase name="rejectsBadAmounts" classname="com.example.shelf.MoneyTest" time="0.002"/>
+  <testcase name="formatsWithGroups" classname="com.example.shelf.MoneyTest" time="0.012"/>
+  <testcase name="splitsFairly" classname="com.example.shelf.MoneyTest" time="0.009">
+    <failure message="array contents differ at index [1], expected: &lt;33&gt; but was: &lt;34&gt;" type="org.opentest4j.AssertionFailedError"><![CDATA[org.opentest4j.AssertionFailedError: array contents differ at index [1], expected: <33> but was: <34>
+	at com.example.shelf.MoneyTest.splitsFairly(MoneyTest.java:35)
+]]></failure>
+  </testcase>
+</testsuite>

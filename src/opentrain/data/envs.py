@@ -32,8 +32,8 @@ _RUST_MANIFESTS = ("Cargo.toml", "Cargo.lock")
 
 @dataclass
 class Toolchain:
-    kind: str                      # python | node | go | rust | unknown
-    manager: str                   # uv | poetry | pip | npm | pnpm | yarn | go | cargo | none
+    kind: str                      # python | node | go | rust | java | unknown
+    manager: str                   # uv | poetry | pip | npm | pnpm | yarn | go | cargo | maven | gradle | none
     base_image: str
     manifests: list[str] = field(default_factory=list)
     deps: list[str] = field(default_factory=list)      # run after the manifests are copied
@@ -103,6 +103,18 @@ def detect(repo: str | Path, commit: str, test_command: str | None = None) -> To
         return Toolchain("go", "go", "golang:1.23-bookworm", has(*_GO_MANIFESTS), [at("go mod download")], [], subdir=sub)
     if has("Cargo.toml"):
         return Toolchain("rust", "cargo", "rust:1-bookworm", has(*_RUST_MANIFESTS), [at("cargo fetch")], [], subdir=sub)
+    if has("pom.xml"):
+        # go-offline fetches the plugins and dependencies, not the JUnit provider surefire resolves when it
+        # first runs tests: one run after the code is in (failures ignored) caches it for ``mvn -o test``
+        warm = "mvn -q -B test -Dmaven.test.failure.ignore=true -DfailIfNoTests=false -Dsurefire.failIfNoSpecifiedTests=false"
+        return Toolchain("java", "maven", "maven:3.9-eclipse-temurin-21", has("pom.xml"),
+                         [at("mvn -q -B dependency:go-offline || true")], [at(f"{warm} || true")], subdir=sub)
+    if has("build.gradle", "build.gradle.kts"):
+        gradle = has("build.gradle", "build.gradle.kts", "settings.gradle", "settings.gradle.kts", "gradle.properties",
+                     "gradle/libs.versions.toml")
+        return Toolchain("java", "gradle", "gradle:8-jdk21", gradle, [],
+                         [at("gradle --no-daemon -q testClasses && (gradle --no-daemon -q test --continue || true)")],
+                         subdir=sub)
     if py:
         ver = _python_version(repo, commit, files, pre)
         venv = f"{home}/.venv"
