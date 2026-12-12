@@ -82,7 +82,7 @@ def run(state: Path, base_model: str, *, tasks: list[str] | None = None, log: Ca
     if not pool_ids:
         raise RuntimeError("no training tasks to run")
     backend = modal_backend.ModalBackend(state)
-    gpu = modal_backend.serve_gpu(base_model, None)
+    gpu = modal_backend.serve_gpu(base_model, s.get("serve_gpu"))  # None: placed by model size
     rng = random.Random(int(s.get("seed", 0)))
     adapter: str | None = None
     history: list[dict[str, Any]] = []

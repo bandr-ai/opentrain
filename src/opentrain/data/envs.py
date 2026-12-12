@@ -102,7 +102,10 @@ def detect(repo: str | Path, commit: str, test_command: str | None = None) -> To
     if has("go.mod"):
         return Toolchain("go", "go", "golang:1.23-bookworm", has(*_GO_MANIFESTS), [at("go mod download")], [], subdir=sub)
     if has("Cargo.toml"):
-        return Toolchain("rust", "cargo", "rust:1-bookworm", has(*_RUST_MANIFESTS), [at("cargo fetch")], [], subdir=sub)
+        # after the code is in: a manifest with no src/ has no targets, and cargo fetch refuses it; building the
+        # tests here means a check or an attempt compiles only what it changed
+        return Toolchain("rust", "cargo", "rust:1-bookworm", has(*_RUST_MANIFESTS), [],
+                         [at("cargo fetch && cargo test --no-run")], subdir=sub)
     if has("pom.xml"):
         # go-offline fetches the plugins and dependencies, not the JUnit provider surefire resolves when it
         # first runs tests: one run after the code is in (failures ignored) caches it for ``mvn -o test``
