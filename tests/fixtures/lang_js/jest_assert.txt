@@ -1,0 +1,27 @@
+      at Object.toBe (__tests__/calc.test.js:8:30)
+
+  ● clamp › lowers high values
+
+    expect(received).toBe(expected) // Object.is equality
+
+    Expected: 10
+    Received: 0
+
+       9 |   });
+      10 |   test("lowers high values", () => {
+    > 11 |     expect(clamp(12, 0, 10)).toBe(10);
+         |                              ^
+      12 |   });
+      13 | });
+      14 |
+
+      at Object.toBe (__tests__/calc.test.js:11:30)
+
+Test Suites: 1 failed, 1 total
+Tests:       3 failed, 2 passed, 5 total
+Snapshots:   0 total
+Time:        0.109 s, estimated 1 s
+Ran all test suites within paths "__tests__/calc.test.js".
+Test results written to: ../../../tmp/ot-test.json
+
+@@OT-JSON {"numTotalTests":5,"numFailedTests":3,"numRuntimeErrorTestSuites":0,"testResults":[{"name":"packages/core/__tests__/calc.test.js","status":"failed","message":"","assertionResults":[{"fullName":"clamp keeps values in range","status":"failed","failureMessages":["Error: expect(received).toBe(expected) // Object.is equality\n\nExpected: 5\nReceived: 0"]},{"fullName":"clamp raises low values","status":"failed","failureMessages":["Error: expect(received).toBe(expected) // Object.is equality\n\nExpected: 0\nReceived: -3"]},{"fullName":"clamp lowers high values","status":"failed","failureMessages":["Error: expect(received).toBe(expected) // Object.is equality\n\nExpected: 10\nReceived: 0"]},{"fullName":"average averages numbers","status":"passed"},{"fullName":"average is zero for nothing","status":"passed"}]}]}
