@@ -274,7 +274,8 @@ def start(agent: dict[str, Any], env: dict[str, Any], ref: dict[str, Any], cwd: 
 
 def rollouts(items: list[dict[str, Any]], k: int, *, sample: Callable, render: Callable, observe: Callable,
              decode: Callable, repos: Repos, agent: dict[str, Any], s: dict[str, Any], limit: int,
-             log: Callable[[str], None] | None = None) -> list[list[tuple[list[int], list[int], list[int], float]]]:
+             log: Callable[[str], None] | None = None,
+             save: Callable[[list[dict[str, Any]]], None] | None = None) -> list[list[tuple[list[int], list[int], list[int], float]]]:
     """``k`` episodes per item, all advanced together one turn at a time (one sampler call per turn).
 
     Returns, per item, ``(prompt ids, completion ids, mask, reward)`` per episode: the completion is every
@@ -327,6 +328,10 @@ def rollouts(items: list[dict[str, Any]], k: int, *, sample: Callable, render: C
             r, why = score(e["ref"], e["root"], e["reply"], e["changed"])
             e["why"], e["r"] = why, r
             out[e["i"]].append((e["p"], e["c"], e["m"], r))
+        if save:  # every episode in full: what the model said, what pi answered, how it scored
+            save([{"item": e["i"], "stage": e["ref"].get("stage"), "reward": e["r"], "why": e["why"],
+                   "turns": e["turns"], "calls": e["calls"], "changed": e["changed"],
+                   "prompt": decode(e["p"]), "episode": decode(e["c"])} for e in eps])
         if log:
             turns = sum(e["turns"] for e in eps) / max(1, len(eps))
             calls = sum(e["calls"] for e in eps) / max(1, len(eps))

@@ -358,6 +358,10 @@ if MODE == "train":
             except Exception as e:  # noqa: BLE001 - the caller records it
                 import traceback
 
+                try:  # what the run wrote before it failed (a pi run's episodes) stays on the volume
+                    vol.commit()
+                except Exception:  # noqa: BLE001
+                    pass
                 events.put({"event": "error", "error": f"{type(e).__name__}: {e}{_kept(job_id)}",
                             "trace": traceback.format_exc()[-2000:]})
 

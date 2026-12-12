@@ -382,3 +382,16 @@ def test_each_step_logs_what_the_model_actually_did(project: Path):
     assert "episode [file] named ['pkg/calc.py'] after 2 turns" in shown
     assert "model: <tool_call>" in shown and "pi:    pkg/calc.py:5:    return None" in shown
     repos.close()
+
+
+def test_every_episode_is_handed_over_in_full_to_be_saved(project: Path):
+    items, repos = _episodes(project)
+    saved = []
+    _run_saved = pi_env.rollouts(
+        [items["fix"]], 2, sample=lambda prompts, n, t, m: [[[ord(c) for c in "Done."]] for _ in prompts],
+        render=lambda m: [ord(c) for c in "P"], observe=lambda rs: [], decode=lambda ids: "".join(map(chr, ids)),
+        repos=repos, agent=AGENT, s={"max_new_tokens": 512, "temperature": 1.0}, limit=10**6, save=saved.append)
+    assert len(_run_saved[0]) == 2 and len(saved) == 1 and len(saved[0]) == 2
+    e = saved[0][0]
+    assert e["stage"] == "fix" and e["reward"] == 0.0 and e["why"] == "unchanged" and e["episode"] == "Done."
+    repos.close()

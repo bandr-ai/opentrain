@@ -402,10 +402,22 @@ class Policy:
         def render(msgs):
             return render_agent(tok, agent, msgs)
 
+        self.rollout_n = getattr(self, "rollout_n", 0) + 1
+
+        def save(episodes: list[dict[str, Any]]) -> None:
+            """Every episode of this step, in full, next to the adapter on the volume (``episodes/``)."""
+            d = os.path.join(self.out_dir, "episodes")
+            os.makedirs(d, exist_ok=True)
+            path = os.path.join(d, f"step-{self.rollout_n:04d}.jsonl")
+            with open(path, "w") as f:
+                f.write("".join(json.dumps(e, ensure_ascii=False) + "\n" for e in episodes))
+            if self.rollout_n == 1:
+                self.log(f"every episode is saved in full under {d} (one file per step)")
+
         return pi_env.rollouts(batch, k, sample=self.sample, render=render, observe=observe,
                                decode=lambda ids: tok.decode(ids, skip_special_tokens=False),
                                repos=self.repos, agent=agent, s=s, limit=sampler_len(self.spec, self.s),
-                               log=self.log)
+                               log=self.log, save=save)
 
     # -- training
 
