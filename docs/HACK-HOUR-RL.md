@@ -42,9 +42,13 @@ Sealed evaluation, 24 tasks × 4 attempts, base and trained scored side by side:
 |---|---|---|---|---|
 | Base | 81.1% (77/95) | 15 | 5 | 13 |
 | Round 1, learning rate 1e-4 | 70.5% (67/95) | 11 | 13 | 15 |
-| Round 1, learning rate 2e-5 | RESULT_2E5 | | | |
+| Base (second run, beside the 2e-5 model) | 86.2% (81/94) | 17 | 4 | 9 |
+| Round 1, learning rate 2e-5 | 81.9% (77/94) | 17 | 6 | 11 |
 
-At 1e-4 one update made the model worse: it stopped without a fix more often. The default is now 3e-5.
+Both learning rates made the model slightly worse (2e-5: per task 1 better, 6 worse, 17 the same), each time
+with more attempts that stop without a fix. A likely cause: a timed-out attempt is cut at its last model turn
+and weighted down, so turns that were right but slow are pushed down and the model learns to quit early. Next
+experiment: leave timed-out attempts out of the weights (or keep only positive weights) and compare again.
 
 ## Honest status
 
