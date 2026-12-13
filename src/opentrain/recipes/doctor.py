@@ -66,9 +66,9 @@ class Signals:
     """A ``t_sample_run`` result: attempts, passed, ended, no_edits, model_errors, rates."""
     attempts: list[Attempt] = field(default_factory=list)
     version: str | None = None
-    scores: dict[str, bool] | None = None
+    scores: dict[str, float] | None = None
     """The version's sealed pass/fail per task id."""
-    base: dict[str, bool] | None = None
+    base: dict[str, float] | None = None
     """The base model's sealed pass/fail per task id."""
     train: dict[str, Any] | None = None
     """The training job's record: state, error, detail, curve [[progress, loss]], loss, cost_usd, estimate_usd."""
@@ -228,8 +228,8 @@ def tasks_needed(p1: float, p2: float) -> int | None:
 @dataclass
 class Comparison:
     tasks: int
-    base: int
-    trained: int
+    base: float  # summed pass rates: a count when every task was scored once
+    trained: float
     fixed: list[str]
     regressed: list[str]
     diff: float
@@ -241,15 +241,17 @@ class Comparison:
         return self.low <= 0 <= self.high
 
 
-def compare(base: dict[str, bool] | None, scores: dict[str, bool] | None) -> Comparison | None:
+def compare(base: dict[str, float] | None, scores: dict[str, float] | None) -> Comparison | None:
+    """Matched tasks only. Scores are pass rates (a binary verdict is 0 or 1): a task is fixed or regressed when
+    its rate moved, the shared rule in ``evals.attempts``."""
     both = sorted(set(base or {}) & set(scores or {}))
     if not both:
         return None
     assert base is not None and scores is not None
     pa, pb = sum(base[t] for t in both), sum(scores[t] for t in both)
     d, lo, hi = diff_ci(pa, len(both), pb, len(both))
-    return Comparison(len(both), pa, pb, [t for t in both if scores[t] and not base[t]],
-                      [t for t in both if base[t] and not scores[t]], d, lo, hi)
+    return Comparison(len(both), pa, pb, [t for t in both if scores[t] > base[t]],
+                      [t for t in both if base[t] > scores[t]], d, lo, hi)
 
 
 # ---------------------------------------------------------------------- the rules
@@ -431,7 +433,7 @@ def rule_noise(s: Signals) -> Finding | None:
     need = tasks_needed(c.base / c.tasks, c.trained / c.tasks)
     return Finding(
         "within_noise", "noise",
-        f"Base {c.base}/{c.tasks} vs {s.version} {c.trained}/{c.tasks}: the 95% interval on the difference includes "
+        f"Base {c.base:g}/{c.tasks} vs {s.version} {c.trained:g}/{c.tasks}: the 95% interval on the difference includes "
         "0, so the sealed set is too small to say either way.",
         {"sealed_tasks": c.tasks, "base_passed": c.base, "trained_passed": c.trained, "diff": round(c.diff, 3),
          "diff_low": round(c.low, 3), "diff_high": round(c.high, 3), "tasks_needed_per_side": need},
@@ -695,33 +697,19 @@ def _dataset_scores(state: Path, job: dict[str, Any], s: Signals, seen: dict[str
     seen.update(eval_job=job["id"], dataset=name, baseline=base_t)
 
 
-def per_task_scores(rows: list[dict[str, Any]] | dict[str, dict[str, Any]]) -> tuple[dict[str, bool], dict[str, Any]]:
-    """Pass/fail per task from an evaluator's rows (a ``per_task`` list, or ``version_scores``' dict by task).
+def per_task_scores(rows: list[dict[str, Any]] | dict[str, dict[str, Any]]) -> tuple[dict[str, float], dict[str, Any]]:
+    """Each task's pass rate from an evaluator's rows (a ``per_task`` list, or ``version_scores``' dict by task),
+    by the shared policy in ``evals.attempts``: one attempt is 0 or 1, several are their rate (2 of 4 is 0.5),
+    ungraded attempts are left out and counted on their own. Returns (rates, counts)."""
+    from opentrain.evals.attempts import tally
 
-    Ungraded rows (``graded`` false, or no verdict) are left out of pass/fail and counted on their own: an attempt
-    that never reached a verdict about the model is not a fail. A task with several attempts is one task: its pass
-    rate over its graded attempts, and it counts as passed when at least half of them passed (never the last row
-    alone). Returns (scores, counts): attempts and tasks are counted separately."""
     items = ([{"task_id": t, **(r if isinstance(r, dict) else {"passed": r})} for t, r in rows.items()]
              if isinstance(rows, dict) else list(rows or []))
-    by: dict[str, list[bool]] = defaultdict(list)
-    ungraded: Counter = Counter()
-    for r in items:
-        tid = r.get("task_id")
-        if tid is None:
-            continue
-        if r.get("graded", True) is False or r.get("passed") is None:
-            ungraded[tid] += 1
-        else:
-            by[tid].append(bool(r["passed"]))
-    rates = {t: sum(v) / len(v) for t, v in by.items()}
-    attempts = sum(len(v) for v in by.values())
-    counts = {"attempts": attempts + sum(ungraded.values()), "graded_attempts": attempts,
-              "ungraded_attempts": sum(ungraded.values()), "tasks": len(set(by) | set(ungraded)),
-              "graded_tasks": len(by), "ungraded_tasks": len(set(ungraded) - set(by))}
-    if attempts > len(by):  # repeated attempts: say so, with each task's rate
+    by, counts = tally(items)
+    rates = {t: v["rate"] for t, v in by.items() if v["rate"] is not None}
+    if counts["graded_attempts"] > len(rates):  # repeated attempts: say so, with each task's rate
         counts["pass_rates"] = {t: round(v, 4) for t, v in sorted(rates.items())}
-    return {t: v >= 0.5 for t, v in rates.items()}, counts
+    return rates, counts
 
 
 def _created(j: dict[str, Any]) -> float:

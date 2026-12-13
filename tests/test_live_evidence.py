@@ -197,6 +197,36 @@ def test_chat_comparison_keeps_the_trained_model_as_candidate_when_base_is_resco
     assert c["counts"]["fixed"] == 1 and c["counts"]["regressed"] == 0
 
 
+def test_chat_comparison_reads_repeated_attempts_by_rate_like_the_doctor(tmp_path):
+    from opentrain.recipes import doctor as D
+
+    project, sid = _chat(tmp_path)
+    base = [("t", True, True)] * 4 + [("u", True, True), ("u", False, True)]
+    cand = [("t", True, True), ("t", False, True), ("t", True, True), ("t", False, True),
+            ("u", False, True), ("u", True, True)]  # u: pass-then-fail vs fail-then-pass, both 1/2
+    _scores(project, sid, "base:Qwen/Q", base, 100)
+    _scores(project, sid, "v1", cand, 200)
+    c = api.chat_comparison(project, sid)
+    rows = {r["task_id"]: r for r in c["rows"]}
+    assert rows["t"]["change"] == "regressed" and rows["u"]["change"] == "unchanged_fail"
+    assert rows["t"]["baseline_attempts"] == {"passes": 4, "attempts": 4, "rate": 1.0}
+    assert rows["t"]["candidate_attempts"] == {"passes": 2, "attempts": 4, "rate": 0.5}
+    assert rows["t"]["candidate"] is None  # several attempts: read by rate, no single verdict
+    assert c["rates"]["baseline"] == pytest.approx(0.75) and c["rates"]["candidate"] == pytest.approx(0.5)
+    as_rows = lambda body: [{"task_id": t, "passed": p, "graded": g} for t, p, g in body]  # noqa: E731
+    d = D.compare(D.per_task_scores(as_rows(base))[0], D.per_task_scores(as_rows(cand))[0])
+    assert d.regressed == ["t"] and d.fixed == []  # the doctor reads the same rows the same way
+
+
+def test_verdict_uses_an_exact_sign_test():
+    from opentrain.evals.attempts import sign_test_p
+
+    assert sign_test_p(5, 0) == pytest.approx(0.0625)
+    assert api.verdict(5, 0) == "close"  # five of five improving is still too few to call a gain
+    assert api.verdict(6, 0) == "better" and api.verdict(0, 6) == "worse"
+    assert api.verdict(7, 3) == "close" and api.verdict(0, 0) == "same"
+
+
 def test_chat_comparison_is_provisional_while_an_eval_runs_and_empty_alone(tmp_path):
     project, sid = _chat(tmp_path)
     assert api.chat_comparison(project, sid)["available"] is False
@@ -284,3 +314,15 @@ def test_session_routes_serve_manifest_comparison_and_release(live):
     assert run["release"]["state"] == "released" and run["cost_status"]["final_cost_pending"] is True
     job = c.get("/api/job", session=sid)[0]
     assert job["release"]["state"] == "released" and c.get(f"/api/job/{job['id']}")["cost_status"]["usd"] == 2.0
+
+
+def test_gate_reads_repeated_attempts_by_rate():
+    from opentrain.evals.gate import Score, decide
+
+    base = [Score("t", True)] * 4 + [Score("u", False)]
+    cand = [Score("t", p) for p in (True, False, True, False)] + [Score("u", False)]
+    d = decide(base, cand)
+    assert d.regressions == ["t"] and not d.promote  # 4/4 to 2/4 is a loss, not two "passed" tasks
+    flipped = decide([Score("t", True), Score("t", False), Score("u", False)],
+                     [Score("t", False), Score("t", True), Score("u", False)])
+    assert flipped.regressions == [] and flipped.fixed == []  # pass-then-fail and fail-then-pass are both 1/2

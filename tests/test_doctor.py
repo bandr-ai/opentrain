@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import json
 
+import pytest
+
 from opentrain.kernel.plugs import Attempt
 from opentrain.recipes import doctor as D
 
@@ -296,12 +298,23 @@ def test_ungraded_rows_are_not_fails_and_repeated_attempts_are_one_task():
             {"task_id": "b", "passed": False, "graded": False},  # never reached a verdict: not a fail
             {"task_id": "c", "passed": True}, {"task_id": "c", "passed": False}, {"task_id": "c", "passed": False}]
     scores, counts = D.per_task_scores(rows)
-    assert scores == {"a": True, "c": False}  # a pass rate per task, not whichever row came last
+    assert scores == pytest.approx({"a": 2 / 3, "c": 1 / 3})  # a pass rate per task, not whichever row came last
     assert counts["attempts"] == 7 and counts["tasks"] == 3 and counts["graded_tasks"] == 2
     assert counts["ungraded_tasks"] == 1 and counts["ungraded_attempts"] == 1
     assert counts["pass_rates"] == {"a": 0.6667, "c": 0.3333}
     one, c1 = D.per_task_scores({"x": {"passed": True}, "y": {"passed": False, "graded": False}})
-    assert one == {"x": True} and c1["ungraded_tasks"] == 1 and "pass_rates" not in c1
+    assert one == {"x": 1.0} and c1["ungraded_tasks"] == 1 and "pass_rates" not in c1
+
+
+def test_repeated_attempts_compare_by_rate_so_4_of_4_to_2_of_4_is_a_regression():
+    base, _ = D.per_task_scores([{"task_id": "t", "passed": True}] * 4)
+    cand, _ = D.per_task_scores([{"task_id": "t", "passed": p} for p in (True, False, True, False)])
+    c = D.compare(base, cand)
+    assert c.regressed == ["t"] and c.fixed == [] and (c.base, c.trained) == (1.0, 0.5)
+    # order of attempts never matters: pass-then-fail and fail-then-pass are the same 1/2
+    pf, _ = D.per_task_scores([{"task_id": "t", "passed": True}, {"task_id": "t", "passed": False}])
+    fp, _ = D.per_task_scores([{"task_id": "t", "passed": False}, {"task_id": "t", "passed": True}])
+    assert pf == fp == {"t": 0.5}
 
 
 def test_the_eval_is_picked_by_id_then_by_its_record_and_by_title_last():
@@ -344,7 +357,7 @@ def test_gather_reads_graded_and_repeated_eval_rows(tmp_path, monkeypatch):
                                {"task_id": "h1", "passed": True}, {"task_id": "h2", "passed": False, "graded": False}]}})
     monkeypatch.setattr(api, "version_scores", lambda state, v: {"h1": {"passed": False}, "h2": {"passed": True}})
     s, seen = D.gather(p, sid)
-    assert s.version == "v1" and s.scores == {"h1": True}  # h2 never got a verdict: not counted as a fail
+    assert s.version == "v1" and s.scores == pytest.approx({"h1": 2 / 3})  # h2 never got a verdict: not a fail
     assert seen["eval_counts"]["attempts"] == 4 and seen["eval_counts"]["tasks"] == 2
     assert seen["eval_picked_by"] == "title" and seen["superseded_failures"] == 1 and s.failed_jobs == []
     assert seen["sealed_tasks_compared"] == 1

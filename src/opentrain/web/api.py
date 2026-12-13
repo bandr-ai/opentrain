@@ -904,13 +904,11 @@ def save_policy(state: Path, text: str) -> dict[str, Any]:
 
 
 def verdict(learned: int, lost: int) -> str:
-    """``better``, ``worse``, ``close`` or ``same``, from the tasks that changed between two models: a sign test
-    on learned against lost (|z| > 2), so a gap chance could explain is never called a win."""
-    n = learned + lost
-    if not n:
-        return "same"
-    z = (learned - lost) / n ** 0.5
-    return "better" if z > 2 else "worse" if z < -2 else "close"
+    """``better``, ``worse``, ``close`` or ``same``, from the tasks that changed between two models: the exact sign
+    test in ``evals.attempts``, so a gap chance could explain (five of five is p = 0.0625) is never called a win."""
+    from opentrain.evals.attempts import verdict as sign_verdict
+
+    return sign_verdict(learned, lost)
 
 
 def _climb(base: str | None, attempts: list[dict[str, Any]], passed: dict[str, dict[str, bool | None]]) -> str | None:
@@ -1076,7 +1074,8 @@ def recipes(state: Path) -> dict[str, Any]:
 #    counts: {fixed, regressed, unchanged_pass, unchanged_fail, ungraded, incomparable, new, dropped},
 #    rates: {baseline, candidate: fraction on graded_both | None, delta_points: float | None (unrounded fractions,
 #            in percentage points, rounded to 0.1 at the end)},
-#    rows: [{task_id, baseline: bool|None, candidate: bool|None, change}] regressions first, then fixed,
+#    rows: [{task_id, baseline: bool|None (scored once), candidate, change (by pass rate), baseline_attempts:
+#     {passes, attempts, rate}|None, candidate_attempts}] regressions first, then fixed,
 #          ungraded, incomparable, new, dropped, unchanged,
 #    provisional: bool (an eval in this chat is still running: no verdict yet), running: [{id, title, state,
 #    progress}]}
@@ -1126,14 +1125,22 @@ def _chat_scores(project: Any, sid: str) -> dict[str, tuple[float, dict[str, Any
 
 
 def _side(name: str, at: float, body: dict[str, Any]) -> tuple[dict[str, Any], dict[str, dict[str, Any]]]:
+    """One model's results by the shared policy (``evals.attempts``): each task's passes, graded attempts and rate."""
+    from opentrain.evals.attempts import tally
+
     rows = [r for r in body.get("scores") or [] if isinstance(r, dict) and isinstance(r.get("task_id"), str)]
-    by: dict[str, dict[str, Any]] = {}
-    for r in rows:  # a task scored more than once: its last row is its result, as the gate reads it
-        by[r["task_id"]] = r
-    graded = [r for r in by.values() if r.get("graded", True) is not False and isinstance(r.get("passed"), bool)]
-    passed = sum(r["passed"] for r in graded)
-    return ({"name": name, "at": at, "tasks": len(by), "attempts": len(rows), "graded": len(graded), "passed": passed,
-             "pass_rate": passed / len(graded) if graded else None}, by)
+    by, counts = tally(rows)
+    rates = [t["rate"] for t in by.values() if t["rate"] is not None]
+    return ({"name": name, "at": at, "tasks": counts["tasks"], "attempts": counts["attempts"],
+             "graded": counts["graded_tasks"], "passed": sum(t["passes"] for t in by.values()),
+             "graded_attempts": counts["graded_attempts"],
+             "pass_rate": sum(rates) / len(rates) if rates else None}, by)
+
+
+def rate_change(a: float | None, b: float | None) -> str:
+    from opentrain.evals.attempts import change
+
+    return change(a, b)
 
 
 def chat_comparison(project: Any, sid: str, a: str | None = None, b: str | None = None) -> dict[str, Any]:
@@ -1164,25 +1171,21 @@ def chat_comparison(project: Any, sid: str, a: str | None = None, b: str | None 
     rows, limits = [], []
     for tid in sorted(set(ra) | set(rb)):
         x, y = ra.get(tid), rb.get(tid)
-        px = x.get("passed") if x and x.get("graded", True) is not False else None
-        py = y.get("passed") if y and y.get("graded", True) is not False else None
         if x is None:
             change = "new"
         elif y is None:
             change = "dropped"
         elif any(x.get(k) and y.get(k) and x[k] != y[k] for k in ("task_digest", "protocol_digest")):
             change = "incomparable"
-        elif not isinstance(px, bool) or not isinstance(py, bool):
-            change = "ungraded"
         else:
-            change = {(False, True): "fixed", (True, False): "regressed", (True, True): "unchanged_pass",
-                      (False, False): "unchanged_fail"}[(px, py)]
-        rows.append({"task_id": tid, "baseline": px, "candidate": py, "change": change})
+            change = rate_change(x["rate"], y["rate"])
+        rows.append({"task_id": tid, "baseline": _verdict_of(x), "candidate": _verdict_of(y), "change": change,
+                     "baseline_attempts": _attempts_of(x), "candidate_attempts": _attempts_of(y)})
     rows.sort(key=lambda r: (CHANGES.index(r["change"]), r["task_id"]))
     counts = {k: sum(r["change"] == k for r in rows) for k in CHANGES}
     both = [r for r in rows if r["change"] in ("fixed", "regressed", "unchanged_pass", "unchanged_fail")]
-    rate_a = sum(r["baseline"] for r in both) / len(both) if both else None
-    rate_b = sum(r["candidate"] for r in both) / len(both) if both else None
+    rate_a = sum(ra[r["task_id"]]["rate"] for r in both) / len(both) if both else None
+    rate_b = sum(rb[r["task_id"]]["rate"] for r in both) / len(both) if both else None
     if counts["incomparable"]:
         limits.append(f"{_n(counts['incomparable'], 'task')} changed or were scored differently between the two: left out")
     if counts["ungraded"]:
@@ -1197,6 +1200,15 @@ def chat_comparison(project: Any, sid: str, a: str | None = None, b: str | None 
             "rates": {"baseline": rate_a, "candidate": rate_b,
                       "delta_points": round((rate_b - rate_a) * 100, 1) if both else None},
             "provisional": bool(running), "running": running}
+
+
+def _verdict_of(t: dict[str, Any] | None) -> bool | None:
+    """A binary verdict only where the task was scored once; several attempts are read by their rate instead."""
+    return None if not t or t["rate"] is None else (t["rate"] == 1 if t["attempts"] == 1 else None)
+
+
+def _attempts_of(t: dict[str, Any] | None) -> dict[str, Any] | None:
+    return {"passes": t["passes"], "attempts": t["attempts"], "rate": t["rate"]} if t and t["attempts"] else None
 
 
 def _n(n: int, word: str) -> str:

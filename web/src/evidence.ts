@@ -26,12 +26,16 @@ export type Manifest = {
 export type Side = { name: string; at: number; tasks: number; attempts: number; graded: number; passed: number; pass_rate: number | null };
 export type Change = "regressed" | "fixed" | "ungraded" | "incomparable" | "new" | "dropped" | "unchanged_fail" | "unchanged_pass";
 
+/** A task scored several times: its graded passes and attempts. Rows compare these rates, never a threshold. */
+export type Attempts = { passes: number; attempts: number; rate: number };
+
 export type Comparison = {
   available: boolean; baseline: Side | null; candidate: Side | null; choices: string[];
   matched: number; graded_both: number; comparable: boolean; limits: string[];
   counts: Record<Change, number>;
   rates: { baseline: number | null; candidate: number | null; delta_points: number | null } | null;
-  rows: { task_id: string; baseline: boolean | null; candidate: boolean | null; change: Change }[];
+  rows: { task_id: string; baseline: boolean | null; candidate: boolean | null; change: Change;
+    baseline_attempts?: Attempts | null; candidate_attempts?: Attempts | null }[];
   provisional: boolean; running: { id: string; title?: string | null; state?: string; progress?: number | null }[];
 };
 
@@ -39,13 +43,21 @@ export type Release = { state: "pending" | "released" | "failed" | "not_needed" 
 export type CostStatus = { usd: number | null; source: string; settlement: "billed" | "estimate" | "pending" | "running" | "unknown"; final_cost_pending: boolean };
 export type JobEvidence = { release?: Release; cost_status?: CostStatus };
 
-/** Same rule as `web.api.verdict`: a sign test on fixed against regressed, |z| > 2, so a gap chance could
- *  explain is never called a win. */
-export function verdict(fixed: number, regressed: number): "better" | "worse" | "close" | "same" {
+/** Exact two-sided sign test on the tasks that changed (same as `evals.attempts.sign_test_p`). */
+export function signTestP(fixed: number, regressed: number): number {
   const n = fixed + regressed;
-  if (!n) return "same";
-  const z = (fixed - regressed) / Math.sqrt(n);
-  return z > 2 ? "better" : z < -2 ? "worse" : "close";
+  if (!n) return 1;
+  let c = 1, tail = 0; // c = n choose i
+  for (let i = 0; i <= Math.min(fixed, regressed); i++) { tail += c; c = (c * (n - i)) / (i + 1); }
+  return Math.min(1, (2 * tail) / 2 ** n);
+}
+
+/** Same rule as `web.api.verdict`: a gap is called only when the exact sign test puts chance below 5%.
+ *  Five of five improving is p = 0.0625, so it stays `close`: too few tasks to call a gain. */
+export function verdict(fixed: number, regressed: number): "better" | "worse" | "close" | "same" {
+  if (!(fixed + regressed)) return "same";
+  if (signTestP(fixed, regressed) >= 0.05) return "close";
+  return fixed > regressed ? "better" : "worse";
 }
 
 /** A score name for people: `base:Qwen/Qwen3.5-4B` -> `base · Qwen3.5-4B`. */

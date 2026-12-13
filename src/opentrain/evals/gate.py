@@ -73,6 +73,15 @@ def _by_id(scores: list[Score]) -> dict[str, Score]:
     return {s.task_id: s for s in scores}
 
 
+def _rates(scores: list[Score]) -> dict[str, float]:
+    """Each task's pass rate over its graded attempts, the shared policy in ``evals.attempts``: one attempt is 0 or
+    1, several are their rate, so 4/4 against 2/4 is a regression and the order of attempts never matters."""
+    from opentrain.evals.attempts import tally
+
+    by, _ = tally([{"task_id": s.task_id, "passed": s.passed, "graded": s.graded} for s in scores])
+    return {t: v["rate"] for t, v in by.items() if v["rate"] is not None}
+
+
 def _median(xs: list[float]) -> float | None:
     return statistics.median(xs) if xs else None
 
@@ -123,11 +132,12 @@ def decide(
     if mismatched:
         return Decision(False, ["tasks or evaluation settings changed; re-score base"],
                         summary={"incomparable_tasks": mismatched})
-    regressions = [t for t in shared if cur[t].passed and not cand[t].passed]
-    fixed = [t for t in shared if not cur[t].passed and cand[t].passed]
-    cur_rate = sum(cur[t].passed for t in shared) / len(shared) if shared else None
-    cand_rate = sum(s.passed for s in cand.values()) / len(cand)
-    cand_rate_shared = sum(cand[t].passed for t in shared) / len(shared) if shared else cand_rate
+    rc, rd = _rates(current or []), _rates(candidate)
+    regressions = [t for t in shared if rd[t] < rc[t]]
+    fixed = [t for t in shared if rd[t] > rc[t]]
+    cur_rate = sum(rc[t] for t in shared) / len(shared) if shared else None
+    cand_rate = sum(rd.values()) / len(rd)
+    cand_rate_shared = sum(rd[t] for t in shared) / len(shared) if shared else cand_rate
 
     summary: dict[str, Any] = {
         "tasks": len(cand),
@@ -158,7 +168,7 @@ def decide(
         reasons.append(f"first version: {cand_rate:.0%} pass on {len(cand)} held-out tasks")
         return Decision(ok and cand_rate > 0, reasons or ["no task passes"], regressions, fixed, summary)
 
-    both = [t for t in shared if cur[t].passed and cand[t].passed]
+    both = [t for t in shared if rc[t] == 1 and rd[t] == 1]  # passed on every attempt, both sides
     if goal in ("speed", "cost"):
         attr = "seconds" if goal == "speed" else "tokens"
         def measured(s: Score) -> float | None:

@@ -4,7 +4,7 @@ import { money, pct } from "../ui";
 import { useResource } from "../useResource";
 import { BarList, LineChart } from "./charts";
 import { TabPages } from "./Artifacts";
-import { Change, Comparison, CostStatus, costText, modelName as name, plural, verdict } from "../evidence";
+import { Attempts, Change, Comparison, CostStatus, costText, modelName as name, plural, verdict } from "../evidence";
 import "./data.css";
 
 // A chat's Metrics tab: did it work, on the same evaluation. First the paired comparison of baseline and
@@ -119,13 +119,20 @@ function answer(c: Comparison | undefined): string {
   if (c.provisional) return `Provisional: ${diff}. An evaluation is still running, so this can change.`;
   const tail = v === "better" ? " That gap is larger than chance would explain." : v === "worse" ? " That loss is larger than chance would explain."
     : fixed + regressed === 0 ? "" : ` With ${plural(fixed + regressed, "task")} changing, chance could explain this: not a measured ${net >= 0 ? "improvement" : "regression"}.`;
+  if (v === "close" && (fixed === 0 || regressed === 0)) { // every change one way, but too few to call it
+    const k = fixed || regressed, way = fixed ? "improved" : "got worse";
+    const what = k === c.graded_both ? `All ${plural(k, "task")} ${way}` : `${plural(k, "task")} ${way} and none ${fixed ? "regressed" : "improved"}`;
+    return `${what}. The evaluation is still too small to establish a reliable ${fixed ? "gain" : "loss"}.`;
+  }
   return `${diff}.${tail}`;
 }
 
 const ORDER: Change[] = ["regressed", "fixed", "unchanged_pass", "unchanged_fail"];
 const WORD: Record<Change, string> = { regressed: "Regressed", fixed: "Fixed", unchanged_pass: "Still passing", unchanged_fail: "Still failing",
   ungraded: "Ungraded on one side", incomparable: "Scored differently", new: "Only the candidate scored", dropped: "Only the baseline scored" };
-const mark = (v: boolean | null) => (v == null ? "No verdict" : v ? "Passed" : "Failed");
+/** One attempt reads Passed/Failed; several read as their rate, e.g. "2/4 · 50%". */
+const mark = (v: boolean | null, a?: Attempts | null) =>
+  a && a.attempts > 1 ? `${a.passes}/${a.attempts} · ${Math.round(a.rate * 100)}%` : v == null ? "No verdict" : v ? "Passed" : "Failed";
 
 function PairedComparison({ c }: { c: Comparison }) {
   const b = c.baseline, d = c.candidate!;
@@ -137,7 +144,7 @@ function PairedComparison({ c }: { c: Comparison }) {
       <span className="df-tag">{label}</span>
       <span className="nm">{name(s.name)}</span>
       <b>{rate == null ? "—" : `${(rate * 100).toFixed(1)}%`}</b>
-      <small>{rate == null ? "—" : `${Math.round(rate * n)}/${n}`} matched · scored {s.tasks} tasks{s.attempts !== s.tasks ? ` in ${s.attempts} attempts` : ""}</small>
+      <small>{rate == null ? "—" : s.attempts !== s.tasks ? `mean of ${n}` : `${Math.round(rate * n)}/${n}`} matched · scored {s.tasks} tasks{s.attempts !== s.tasks ? ` in ${s.attempts} attempts` : ""}</small>
     </div>
   );
   return (
@@ -169,7 +176,7 @@ function PairedComparison({ c }: { c: Comparison }) {
               <h3>{WORD[k]} <small>{rows(k).length}</small></h3>
               <ul className="cmp-rows">{rows(k).map((r) => (
                 <li key={r.task_id}><span className="mono">{r.task_id}</span>
-                  <span className="chg"><span className={r.baseline === true ? "good" : r.baseline === false ? "bad" : ""}>{mark(r.baseline)}</span> → <b className={r.candidate === true ? "good" : r.candidate === false ? "bad" : ""}>{mark(r.candidate)}</b></span></li>
+                  <span className="chg"><span className={r.baseline === true ? "good" : r.baseline === false ? "bad" : ""}>{mark(r.baseline, r.baseline_attempts)}</span> → <b className={r.candidate === true ? "good" : r.candidate === false ? "bad" : ""}>{mark(r.candidate, r.candidate_attempts)}</b></span></li>
               ))}</ul>
             </div>
           ))}
@@ -177,7 +184,7 @@ function PairedComparison({ c }: { c: Comparison }) {
             <details className="cmp-group df-details">
               <summary><h3>Unchanged <small>{rows("unchanged_pass").length + rows("unchanged_fail").length}</small></h3><span className="disclosure-caret" aria-hidden="true">▸</span></summary>
               <ul className="cmp-rows">{[...rows("unchanged_fail"), ...rows("unchanged_pass")].map((r) => (
-                <li key={r.task_id}><span className="mono">{r.task_id}</span><span className="chg">{mark(r.baseline)} → {mark(r.candidate)}</span></li>
+                <li key={r.task_id}><span className="mono">{r.task_id}</span><span className="chg">{mark(r.baseline, r.baseline_attempts)} → {mark(r.candidate, r.candidate_attempts)}</span></li>
               ))}</ul>
             </details>
           )}
