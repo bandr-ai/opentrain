@@ -30,9 +30,9 @@ their Claude plan's limits, and it is not needed. Their history already is the f
 
 ## 1. Their eval, then their history (free, local)
 
-`status` (no Trainfile → `status init`). `eval personal` (`step=show`). With no focus set, ask one question, since
-only they know it: what should their model be better at (repos or folders, kinds of work), and how do
-they want it done? Their CLAUDE.md is a good start for the rules (show lists the rules files it found). Save it with
+`status` (no Trainfile → `status init`). `eval personal` (`step=show`). Use the stated goal, existing focus and project context first.
+If the person delegates choosing a focus, propose one from available evidence. Ask one concise
+question only if a material ambiguity remains. Keep required permissions and approvals intact. Their CLAUDE.md is a good start for the rules (show lists the rules files it found). Save it with
 `eval personal` (`step=focus`: `about`, `repos`, `folders`, `rules`); items they want checked go in with
 `items`. Then `traces scan`, `traces import`, and `eval personal` (`step=build`). One line: sessions, repos,
 each track's sealed items. Its result gives **how their

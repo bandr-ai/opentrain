@@ -100,6 +100,7 @@ export function PlanView({ sid }: { sid: string }) {
   const spent = totals.billed + totals.estimated;
   const groups = groupSteps(plan.steps);
   const minutes = plan.steps.filter((s) => !s.skipped && !dropped.has(s.id)).reduce((a, s) => a + (s.minutes || 0), 0);
+  const parallel = groups.filter(({ step }) => step.parallel_group && !step.skipped && !dropped.has(step.id));
   const [headline, ...restGoal] = splitGoal(plan.goal || plan.recipe || "The plan");
   const done = groups.filter((g) => FINISHED.has(g.step.state) || g.step.state === "skipped").length;
   return (
@@ -108,7 +109,7 @@ export function PlanView({ sid }: { sid: string }) {
         <div className="plan-top">
           <h2 className="plan-title">{headline}</h2>
           <span className="plan-nums">{pending
-            ? <>{money(totals.keepUsd)}{minutes > 0 && <> · {hours(minutes)}</>}</>
+            ? <>{money(totals.keepUsd)}{minutes > 0 && <> · {hours(minutes)}{parallel.length > 1 ? " total step time" : ""}</>}</>
             : <>{done}/{groups.length} · {money(spent || plan.spent_usd)} of {money(plan.estimate_usd)}
               {plan.approved_by === "autonomous" && <span className="plan-auto" title="Autonomous mode was on: OpenTrain approved this plan itself"> · approved automatically</span>}</>}</span>
         </div>
@@ -120,7 +121,8 @@ export function PlanView({ sid }: { sid: string }) {
 
       <ol className="plan-card plan-steps">
         {groups.map((g, i) => (
-          <StepRow key={g.step.id} group={g} n={i + 1} now={now} pending={pending}
+          <StepRow parallel={!!g.step.parallel_group && parallel.some(({ step }) => step.id !== g.step.id && step.parallel_group === g.step.parallel_group)}
+            key={g.step.id} group={g} n={i + 1} now={now} pending={pending}
             kept={!dropped.has(g.step.id)} onToggle={() => toggle(g.step.id)} disabled={busy}
             needs={plan.readiness?.steps.find((x) => x.step === g.step.id)?.needs} />
         ))}
@@ -178,7 +180,7 @@ const isExtraRun = (s: PlanStep) => !s.then?.length && !s.minutes && !s.estimate
 export function groupSteps(steps: PlanStep[]): StepGroup[] {
   const out: StepGroup[] = [];
   for (const s of steps) {
-    const home = s.of ? out.find((g) => g.step.id === s.of) : isExtraRun(s) ? out.find((g) => g.step.kind === s.kind) : undefined;
+    const home = s.of ? out.find((g) => g.step.id === s.of) : !s.parallel_group && isExtraRun(s) ? out.find((g) => !g.step.parallel_group && g.step.kind === s.kind) : undefined;
     if (home) home.runs.push(s); else out.push({ step: s, runs: [] });
   }
   return out;
@@ -230,7 +232,8 @@ const MARK: Record<Station["state"], string> = { done: "✓", failed: "✕", ski
 
 /** One step, one line, like the Live card: tick (while the plan waits) or its state, the label, and on the right
  *  its price and time, or how long it has run. What it printed, its needs and its rules sit below, quietly. */
-function StepRow({ group, n, now, pending, kept, onToggle, disabled, needs }: {
+function StepRow({ group, n, now, pending, kept, onToggle, disabled, needs, parallel }: {
+  parallel: boolean;
   group: StepGroup; n: number; now: number; pending: boolean; kept: boolean; onToggle: () => void; disabled: boolean;
   needs?: Need[];
 }) {
@@ -252,7 +255,9 @@ function StepRow({ group, n, now, pending, kept, onToggle, disabled, needs }: {
           ? <input type="checkbox" checked={kept} onChange={onToggle} disabled={disabled} aria-label={`${kept ? "Drop" : "Keep"} ${s.label}`} />
           : <span className="pstep-mark" title={STATE_LABEL[state] || state}>{MARK[st] || n}</span>}
         <span className="pstep-n">{n}</span>
-        <span className="pstep-label">{s.label}</span>
+        <span className="pstep-label">{s.label}
+          {parallel && state !== "skipped" && <small className="plan-parallel">Planned in parallel · {s.parallel_group}</small>}
+        </span>
         <span className="pstep-nums" title={costText(s, running, finished)}>{[cost, time].filter(Boolean).join(" · ") || STATE_LABEL[state]}</span>
       </div>
       {(out || shown.length > 0 || group.runs.length > 0 || s.job_id || s.note || (s.then?.length ?? 0) > 0) && (

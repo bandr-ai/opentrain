@@ -102,6 +102,7 @@ export type Message = {
 };
 
 export type Session = {
+  status?: string;
   id: string;
   title?: string;
   agent?: string;
@@ -263,6 +264,7 @@ export type Status = {
 export type PlanStepState = "planned" | "ready" | "skipped" | "running" | "succeeded" | "failed" | "cancelled";
 
 export type PlanStep = {
+  parallel_group?: string;
   id: string;
   /** A rerun added after approval: the planned step it runs again. */
   of?: string;

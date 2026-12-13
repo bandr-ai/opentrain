@@ -8,7 +8,11 @@ description: How to make an artifact page that someone can decide from in a minu
 An artifact is a page the person decides from. They open it, read the top, glance at the
 evidence and click one option. Make every page for that minute.
 
-For the user's sketch style, follow `excalidraw-diagram`. Use the native flow block for hand-drawn steps and plain type for evidence. Keep approval in `plan set`.
+For the user's sketch style, follow `excalidraw-diagram`. Use hand-drawn outlines for workflows and regular type for labels.
+Use the same short `parallel_group` on adjacent flow steps only when independent work is
+explicitly intended to run together. Use matching groups in plan_set. A flow is a snapshot.
+Do not duplicate the executable plan or keep tool status in the overview. Live already renders
+the current work and plan from actual events. Keep approval in `plan set`.
 
 ## Where a page goes
 

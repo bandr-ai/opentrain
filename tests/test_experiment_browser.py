@@ -23,6 +23,17 @@ def test_experiment_browser(live, tmp_path):
     artifacts.save(project.state, session_id=sid, kind="research", tab="live", title="Testing import fixes",
                    blocks=[{"type": "flow", "steps": [{"label": "Read examples", "state": "done"},
                                                      {"label": "Check imports", "state": "todo"}]}])
+    history = client.post("/api/session", {"title": "Research history", "model": "scripted/browser-experiment"})["id"]
+    msg = project.store.create("message", {"role": "assistant", "session_id": history, "finish": "stop"})
+    for title in ("Review sessions", "Record query"):
+        project.store.create("part", {"type": "tool", "message_id": msg["id"], "session_id": history,
+                                      "tool": {"name": "read", "state": "completed", "title": title, "input": {}}})
+    plan.set_plan(project, history, "comparison", [
+        {"kind": "train", "label": "Train candidate"},
+        {"kind": "eval", "label": "Evaluate base", "parallel_group": "compare"},
+        {"kind": "eval", "label": "Evaluate candidate", "parallel_group": "compare"},
+    ])
+    plan.approve(project, history)
     release = tmp_path / "release"
     stop = threading.Event()
 
@@ -50,7 +61,7 @@ def test_experiment_browser(live, tmp_path):
     try:
         result = subprocess.run(["node", "--test", "e2e/experiment.test.mjs"], cwd=root / "web",
                                 env={**os.environ, "OT_EXPERIMENT_URL": f"{live.url}/#/c/{sid}",
-                                     "OT_EXPERIMENT_RELEASE": str(release)},
+                                     "OT_HISTORY_URL": f"{live.url}/#/c/{history}", "OT_EXPERIMENT_RELEASE": str(release)},
                                 capture_output=True, text=True, timeout=60)
         assert result.returncode == 0, result.stdout + result.stderr
     finally:

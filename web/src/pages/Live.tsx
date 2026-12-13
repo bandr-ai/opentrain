@@ -110,7 +110,7 @@ const DOING_KIND: Record<string, string> = { train: "Training", eval: "Scoring",
 /** One chat, live: the panel beside its conversation. Read top to bottom: what is happening, what waits on you, the
  *  current answer (the agent's main page), the evidence the app measures itself, what comes next, then the detail. */
 export function ChatLive({ sid, onPlan }: { sid: string; onPlan?: () => void }) {
-  const { jobs, busy, open, asks: all, artifacts } = useApp();
+  const { jobs, busy, open, asks: all, artifacts, sessions } = useApp();
   const { steps, finish } = useSteps(sid);
   const asks: ChatAsks = {
     q: all.questions.filter((q) => q.session_id === sid),
@@ -122,12 +122,15 @@ export function ChatLive({ sid, onPlan }: { sid: string; onPlan?: () => void }) 
   const running = mine.filter((j) => j.state === "running");
   const done = mine.filter((j) => j.state !== "running").sort((a, b) => (b.time?.ended || 0) - (a.time?.ended || 0)).slice(0, 3);
   const { plan } = usePlan(sid);
-  const agent = busy[sid];
+  const agent = busy[sid] ?? sessions.find((s) => s.id === sid)?.status;
   const working = !!agent && agent !== "idle" && agent !== "waiting";
   const waiting = asks.q.length + asks.p.length + asks.perms.length + pages.length > 0;
   const firstApproval = planPending(plan) && !plan.steps.some((s) => s.job_id);
   const groups = plan ? groupSteps(plan.steps) : [];
-  const stations: Station[] = groups.map((g) => ({ id: g.step.id, label: g.step.label, state: stationOf(g.step) }));
+  const stations = groups.map(({ step }) => ({
+    id: step.id, label: step.label, state: step.state === "cancelled" ? "failed" as const : stationOf(step),
+    parallel: step.parallel_group, cancelled: step.state === "cancelled",
+  }));
   const at = stations.findIndex((x) => x.state === "running");
   const finished = stations.length > 0 && at < 0 && !stations.some((x) => x.state === "todo");
 
@@ -144,29 +147,30 @@ export function ChatLive({ sid, onPlan }: { sid: string; onPlan?: () => void }) 
 
   // Keep the current work above the last published finding.
   let status: ReactNode = null;
-  if (cut || (working && !running.length)) status = <DoingNow sid={sid} steps={steps} working={working} cut={cut} />;
+  if (cut || (working && !running.length && !waiting && !firstApproval)) status = <DoingNow sid={sid} steps={steps} working={working} cut={cut} />;
   else if (running.length) {
     const j = running[0];
     status = <p className="live-status"><span className="live-dot on" aria-hidden="true" />
       <span className="live-status-what"><b>{DOING_KIND[j.kind] || "Running"}</b>{j.progress != null && ` · ${Math.round(j.progress * 100)}%`}
-        {running.length > 1 && ` · ${running.length} jobs`}</span></p>;
+        {running.length > 1 && ` · ${running.length} jobs in parallel`}</span></p>;
   } else if (finished) {
     const failed = stations.filter((x) => x.state === "failed").length;
     status = <p className="live-status"><span className="live-dot" aria-hidden="true" />
-      <span className="live-status-what"><b>{failed ? `Stopped · ${failed} step${failed > 1 ? "s" : ""} failed` : "Finished"}</b>
+      <span className="live-status-what"><b>{failed ? `Stopped · ${failed} step${failed > 1 ? "s" : ""} incomplete` : "Finished"}</b>
         {` · ${stations.filter((x) => x.state === "done").length} of ${stations.length} steps ran`}</span>
       <span className="live-status-side">{lastEnd > 0 && `${ago(lastEnd)} · `}
         {onPlan ? <button className="link-ish live-plan-link" onClick={onPlan}>Plan ↗</button> : null}</span></p>;
   }
-  const showPlan = !firstApproval && !finished && stations.length > 0 && (at >= 0 || !working);
+  const showPlan = !firstApproval && !finished && stations.length > 0;
+  const recent = steps.filter((s) => s.state === "completed" || s.state === "error").slice(-3);
   const evidence = running.length > 0 || done.length > 0 || showPlan;
-  const empty = !status && !waiting && !firstApproval && !doc.shown && !evidence;
+  const empty = !recent.length && !status && !waiting && !firstApproval && !doc.shown && !evidence;
 
   return (
     <div className="now live-view sk-live" ref={root}>
       {doc.pending && <div className="live-new-wrap"><button className="live-new" onClick={showNew}>New findings ↑</button></div>}
-      {status}
       {firstApproval ? <PlanView sid={sid} /> : waiting && <Waiting page={asks.q.length + asks.p.length + asks.perms.length ? undefined : pages[0]} />}
+      {status}
       {showPlan && <PlanSketch stations={stations} active={at} onPlan={onPlan} />}
       {running.length > 0 && <section className="live-evidence" aria-label="Current work">
         {running.map((j) => <LiveRun key={j.id} job={j} />)}
@@ -176,6 +180,7 @@ export function ChatLive({ sid, onPlan }: { sid: string; onPlan?: () => void }) 
         <h3 className="live-k">{finished ? "Results" : "Latest results"}</h3>
         {done.map((j) => <ResultRow key={j.id} job={j} />)}
       </section>}
+      {(!working || waiting || firstApproval || running.length > 0) && recent.length > 0 && <Activity steps={recent} />}
       {empty && <p className="live-empty">What this chat finds, plans and runs shows up here as it happens.</p>}
       {mine.length > 0 && (
         <details className="live-more">
@@ -191,26 +196,44 @@ export function ChatLive({ sid, onPlan }: { sid: string; onPlan?: () => void }) 
   );
 }
 
-// Keep labels readable even on a long plan. The full sequence stays in Plan.
-function PlanSketch({ stations, active, onPlan }: { stations: Station[]; active: number; onPlan?: () => void }) {
+type PlanNode = Station & { parallel?: string; cancelled: boolean };
+
+/** A declared group describes intent. Jobs running together are direct evidence. */
+function PlanSketch({ stations, active, onPlan }: { stations: PlanNode[]; active: number; onPlan?: () => void }) {
+  const rows: PlanNode[][] = [];
+  for (const step of stations) {
+    const last = rows[rows.length - 1];
+    if (step.parallel && last?.[0].parallel === step.parallel) last.push(step);
+    else rows.push([step]);
+  }
+  const running = stations.filter((s) => s.state === "running");
   const index = active >= 0 ? active : stations.findIndex((s) => s.state === "todo");
-  const start = Math.max(0, Math.min(index - 1, stations.length - 3));
+  const concurrent = running.length > 1;
+  const focus = rows.findIndex((row) => row.includes(stations[index]));
+  const start = Math.max(0, Math.min(focus - 1, rows.length - 3));
+  const visible = concurrent ? [running] : rows.slice(start, start + 3);
   return (
     <section className="work-map" aria-label="Plan progress">
       <div className="work-caption">
-        <span>{active >= 0 ? "In progress" : "Planned"} · Step {index + 1} of {stations.length}</span>
+        <span>{concurrent ? `${running.length} steps running in parallel` :
+          `${active >= 0 ? "In progress" : "Planned"} · Step ${index + 1} of ${stations.length}`}</span>
         {onPlan && <button className="link-ish" onClick={onPlan}>Full plan ↗</button>}
       </div>
       <div className="work-path">
-        {stations.slice(start, start + 3).map((s, i) => (
-          <Fragment key={s.id}>
-            {i > 0 && <SketchArrow seed={s.id} dashed={s.state === "todo"} />}
-            <SketchBox seed={s.id} fill={STATION_FILL[s.state]} dashed={s.state === "skipped"} className="work-node">
-              <button onClick={onPlan} title={s.label}>
-                <small>{start + i + 1} · {STATION_WORD[s.state]}</small>
-                <strong>{s.label}</strong>
-              </button>
-            </SketchBox>
+        {visible.map((row, i) => (
+          <Fragment key={row[0].id}>
+            {i > 0 && <SketchArrow seed={row[0].id} />}
+            {row.length > 1 && !concurrent && <span className="branch-label">Planned in parallel</span>}
+            <div className="work-branches">
+              {row.map((s) => (
+                <SketchBox key={s.id} seed={s.id} fill="transparent" dashed={s.state === "skipped"} className={`work-node st-${s.state}`}>
+                  <button onClick={onPlan}>
+                    <small>{stations.indexOf(s) + 1} · {s.cancelled ? "cancelled" : STATION_WORD[s.state]}</small>
+                    <strong>{s.label}</strong>
+                  </button>
+                </SketchBox>
+              ))}
+            </div>
           </Fragment>
         ))}
       </div>
@@ -312,34 +335,29 @@ function DoingNow({ sid, steps, working, cut }: { sid: string; steps: Step[]; wo
   const secs = step ? Math.max(0, Math.round(now - step.at)) : 0;
   // Show actual work in this turn. Parallel calls have no implied order.
   const active = steps.filter((s) => s.state === "running" || s.state === "pending");
-  const recent = steps.filter((s) => !active.includes(s)).slice(-2);
-  const visible = active.length > 1 ? active : [...recent, ...active];
-  if (!visible.length) return <p className="live-status"><span className="live-dot on" />Working on your request…</p>;
+  if (!steps.length) return <p className="live-status"><span className="live-dot on" />Working on your request…</p>;
+  return <Activity steps={active.length ? active : steps.slice(-3)} elapsed={step ? dur(secs) || "just now" : undefined} />;
+}
+
+function Activity({ steps, elapsed }: { steps: Step[]; elapsed?: string }) {
+  const count = steps.filter((s) => s.state === "running").length;
+  const label = count > 1 ? `${count} tools running in parallel` : count ? "Working now" :
+    steps.some((s) => s.state === "pending") ? "Queued" : "Recent steps";
   return (
     <section className="work-map" aria-label="Agent activity">
-      <div className="work-caption">
-        <span>{active.length > 1 ? `${active.length} active steps` : step ? "Working now" : active.length ? "Queued" : "Recent steps"}</span>
-        {step && <span>{dur(secs) || "just now"}</span>}
-      </div>
-      <div className={active.length > 1 ? "work-parallel" : "work-path"}>
-        {visible.map((s, i) => {
-          const state = s.state === "error" ? "failed" : s.state === "completed" ? "done" : "running";
-          const detail = s.error || s.output?.trimEnd().split("\n").slice(-8).join("\n") || (s.label !== s.title ? s.title : "No output recorded.");
-          return (
-            <Fragment key={s.id}>
-              {i > 0 && active.length <= 1 && <SketchArrow seed={s.id} />}
-              <SketchBox seed={s.id} fill={s.state === "pending" ? "var(--raised)" : STATION_FILL[state]} className="work-node">
-                <details>
-                  <summary>
-                    <small>{s.state === "pending" ? "Queued" : STATION_WORD[state]}</small>
-                    <strong>{s.label}</strong>
-                  </summary>
-                  <pre>{detail}</pre>
-                </details>
-              </SketchBox>
-            </Fragment>
-          );
-        })}
+      <div className="work-caption"><span>{label}</span>{elapsed && count === 1 && <span>{elapsed}</span>}</div>
+      <div className="activity-steps">
+        {steps.map((s) => (
+          <details key={s.id}>
+            <summary>
+              <span className={`activity-mark is-${s.state}`} aria-hidden="true">
+                {s.state === "completed" ? "✓" : s.state === "error" ? "×" : "•"}
+              </span>
+              <span>{s.label}</span><small>{s.state}</small>
+            </summary>
+            <pre>{s.error || s.output?.trimEnd().split("\n").slice(-8).join("\n") || (s.label !== s.title ? s.title : "No output recorded.")}</pre>
+          </details>
+        ))}
       </div>
     </section>
   );

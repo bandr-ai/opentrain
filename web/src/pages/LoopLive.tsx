@@ -132,6 +132,18 @@ function k(n: number) {
   return n >= 1e6 ? `${short(n / 1e6, n >= 1e7 ? 0 : 1)}M` : n >= 1e3 ? `${short(n / 1e3, n >= 1e4 ? 0 : 1)}K` : `${n}`;
 }
 
+function Meter({ label, fraction }: { label: string; fraction: number | null }) {
+  if (fraction == null) return null;
+  const value = Math.max(0, Math.min(fraction, 1));
+  const filled = Math.round(value * 20);
+  return (
+    <div className={value >= 0.8 ? "usage-segments hot" : "usage-segments"} role="meter"
+      aria-label={label} aria-valuenow={Math.round(value * 100)} aria-valuemin={0} aria-valuemax={100}>
+      {Array.from({ length: 20 }, (_, i) => <i key={i} className={i < filled ? "filled" : ""} />)}
+    </div>
+  );
+}
+
 /** Keep both readings visible, including before the first usage report. */
 export function UsageStrip({ sid }: { sid: string }) {
   const { sessions, board } = useApp();
@@ -145,12 +157,12 @@ export function UsageStrip({ sid }: { sid: string }) {
     <div className="usage" role="group" aria-label="Context and budget">
       <div className="usage-c">
         <div>Context <b>{full == null ? (used ? k(used) : "—") : full < 0.01 ? "<1%" : `${Math.round(full * 100)}%`}</b></div>
-        <progress aria-label="Context used" max={1} value={full ?? 0} hidden={full == null} />
+        <Meter label="Context used" fraction={full} />
         <span>{used ? (ctx?.window ? `${k(used)} / ${k(ctx.window)} tokens` : "tokens used") : "Not measured yet"}</span>
       </div>
       <div className="usage-c">
         <div>Budget <b>{b ? `${money(b.remaining_usd)} left` : "—"}</b></div>
-        <progress aria-label="Budget committed" max={1} value={committed ?? 0} hidden={committed == null} />
+        <Meter label="Budget committed" fraction={committed} />
         <span>{b ? `${money(b.spent_usd)} spent${reserved ? ` · ${money(reserved)} reserved` : ""} · ${money(b.limit_usd)} limit` : "Unavailable"}</span>
       </div>
     </div>

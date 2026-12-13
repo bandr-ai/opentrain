@@ -26,7 +26,7 @@ test("approval becomes live evidence and outcomes agree across artifacts and rel
   try {
     await page.goto(new URL("/", url).href);
     await page.getByRole("button", { name: /Coding, my way/ }).click();
-    assert.match(await page.locator("#composer").inputValue(), /repositories.*coding sessions.*held-out tasks/);
+    assert.match(await page.locator("#composer").inputValue(), /project.*coding sessions.*held-out tasks/);
     const board = page.waitForRequest((r) => new URL(r.url()).searchParams.get("session_id") === url.split("/").at(-1) && r.url().includes("/api/board?"));
     await page.goto(url);
     await board;
@@ -85,6 +85,22 @@ test("approval becomes live evidence and outcomes agree across artifacts and rel
     await page.waitForURL(/#\/jobs\//);
     // the job's own page: the same outcome, as the experiment's "graded passed" figure
     await page.getByRole("group", { name: outcome(0, 2) }).or(page.getByText(outcome(0, 2))).first().waitFor();
+    await page.goto(process.env.OT_HISTORY_URL);
+    const history = panel.getByRole("region", { name: "Agent activity" });
+    await history.getByText("Review sessions").waitFor();
+    await page.reload();
+    await history.getByText("Record query").waitFor();
+    assert.equal(await history.locator("details").count(), 2);
+    await history.getByText("Review sessions").click();
+    await history.locator("pre").first().waitFor();
+    assert.equal(await usage.getByRole("meter", { name: "Budget committed" }).locator("i").count(), 20);
+    await sketch.getByText("Planned in parallel").waitFor();
+    const first = await sketch.getByText("Train candidate").boundingBox();
+    const base = await sketch.getByText("Evaluate base").boundingBox();
+    const candidate = await sketch.getByText("Evaluate candidate").boundingBox();
+    assert.ok(first.y < base.y && base.x < candidate.x && Math.abs(base.y - candidate.y) < 2);
+    await tab("Plan").click();
+    await panel.getByText("Planned in parallel · compare").first().waitFor();
     assert.deepEqual(errors, []);
   } catch (e) {
     // what the page showed when it failed, for the pytest output

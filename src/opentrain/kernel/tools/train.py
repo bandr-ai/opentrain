@@ -1654,7 +1654,9 @@ def tools() -> list[Tool]:
              "limit": {"type": "integer"}}), tasks_prove),
         T("plan_set", "Set this chat's plan: one step per paid or long job of the recipe you chose, in order, each "
           "{id?, kind: sample_base|sample_version|eval|train|teach|rewrite|command|serve|sample_frontier, label (a few words), note?, "
-          "estimate_usd, minutes, then?, needs?, choice?}. `needs`: what the step needs that OpenTrain cannot infer, by name "
+          "estimate_usd, minutes, then?, needs?, choice?, parallel_group?}. Give adjacent independent steps the same "
+          "short parallel_group name only when you intend to run them concurrently. This documents intent, "
+          "does not schedule work or change approvals. `needs`: what the step needs that OpenTrain cannot infer, by name "
           "(docker, modal, runpod, an ssh box, anything); a train step's trainer and where tasks run are added for "
           "you. Every need is checked when the plan is set (`readiness` in the result): ready, later (you set it "
           "up yourself after approval, not the person), you (only the person can give it: a key, a sign-in) or "

@@ -89,3 +89,15 @@ def test_the_page_route_forbids_scripts_and_outside_loads(live):
         csp, body = r.headers["Content-Security-Policy"], r.read().decode()
     assert "default-src 'none'" in csp and "script-src" not in csp and "frame-ancestors 'self'" in csp
     assert 'class="embed"' in body
+
+
+def test_flow_groups_only_explicit_adjacent_parallel_steps():
+    html = ap.block({"type": "flow", "steps": [
+        {"label": "Prepare"},
+        {"label": "Score A", "parallel_group": "score"},
+        {"label": "Score B", "parallel_group": "score"},
+        {"label": "Compare"},
+    ]})
+    assert html.count('class="flow-stage"') == 3
+    assert html.count("Planned in parallel") == 1
+    assert "Workflow snapshot" in html

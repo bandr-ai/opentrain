@@ -242,3 +242,13 @@ def test_an_approved_proposal_counts_when_the_plan_is_already_approved(tmp_path)
     step = plan.require(p, "ses_a", "serve")
     added = next(s for s in plan.show(p, "ses_a")["steps"] if s["id"] == step)
     assert added["kind"] == "serve" and added["note"] == "approved through a proposal"
+
+
+def test_parallel_group_records_intent_without_starting_jobs(tmp_path):
+    p = _project(tmp_path)
+    steps = [dict(s, parallel_group="initial") for s in STEPS[:2]]
+    shown = plan.set_plan(p, "ses_a", "parallel", steps)
+    assert not shown["approved"] and all(s["parallel_group"] == "initial" for s in shown["steps"])
+    assert all(s["state"] == "planned" for s in shown["steps"])
+    with pytest.raises(plan.PlanError, match="parallel_group"):
+        plan.set_plan(p, "ses_a", "parallel", [dict(steps[0], parallel_group=True)])
