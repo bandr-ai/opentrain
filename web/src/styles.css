@@ -1596,6 +1596,9 @@ body { letter-spacing: -0.005em; }
 :root[data-lettering="hand"] { --hand: "Kalam", "Comic Sans MS", "Segoe Print", cursive; }
 :root[data-lettering="hand"] .sk-hand { font-weight: 700; letter-spacing: 0; }
 .sk-box { position: relative; color: var(--sk-ink); isolation: isolate; }
+/* Hand-drawn fills and strokes hold their colours even when a theme recolors SVG icons (svg * { fill: currentColor !important }). */
+.sk-fill { fill: var(--sk-fill) !important; stroke: none !important; }
+.sk-stroke { fill: none !important; stroke: currentColor !important; }
 .sk-box > .sk-bg { position: absolute; inset: 0; z-index: -1; overflow: visible; pointer-events: none; }
 .sk-box > :not(.sk-bg) { color: var(--text); }
 .sk-dot { position: relative; display: inline-grid; place-items: center; flex: none; color: var(--sk-ink); }

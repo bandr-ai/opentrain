@@ -73,6 +73,11 @@ test("approval becomes live evidence and outcomes agree across artifacts and rel
     await doc.waitFor();
     await panel.locator(".sk-results").waitFor();
     assert.ok((await doc.boundingBox()).y < (await panel.locator(".sk-results").boundingBox()).y);
+    const dot = panel.locator(".sk-results .sk-dot").first();
+    const sketchTheme = await page.addStyleTag({ content: "svg * { fill: currentColor !important }" });
+    const [fill, ink] = await dot.evaluate(el => [getComputedStyle(el.querySelector(".sk-fill")).fill, getComputedStyle(el).color]);
+    assert.notEqual(fill, ink, "a theme that recolors SVG icons does not paint sketch backgrounds in ink");
+    await sketchTheme.evaluate(el => el.remove());
     await tab("Runs").click();
     await panel.getByText(outcome(0, 2)).first().waitFor({ timeout: 10000 });
     await page.reload();

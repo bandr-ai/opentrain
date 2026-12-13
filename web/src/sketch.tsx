@@ -16,7 +16,7 @@ export function seedOf(s: string) {
 
 function Strokes({ d, dash, width }: { d: Drawable; dash?: string; width?: number }) {
   return <>{gen.toPaths(d).map((p, i) => (
-    <path key={i} d={p.d} fill="none" stroke="currentColor" strokeWidth={width ?? p.strokeWidth} strokeDasharray={dash} strokeLinecap="round" />
+    <path key={i} className="sk-stroke" d={p.d} fill="none" stroke="currentColor" strokeWidth={width ?? p.strokeWidth} strokeDasharray={dash} strokeLinecap="round" />
   ))}</>;
 }
 
@@ -51,7 +51,7 @@ export function SketchBox({ seed, fill, dashed, className = "", style, children,
   return (
     <Tag ref={ref} className={`sk-box ${className}`} style={style} {...rest}>
       <svg className="sk-bg" aria-hidden="true" width={w} height={h}>
-        {d && <><path d={rr(3, 3, w - 6, h - 6, 9)} style={{ fill: fill || "var(--raised)" }} /><Strokes d={d} dash={dashed ? "7 6" : undefined} /></>}
+        {d && <><path className="sk-fill" d={rr(3, 3, w - 6, h - 6, 9)} style={{ "--sk-fill": fill || "var(--raised)" } as CSSProperties} /><Strokes d={d} dash={dashed ? "7 6" : undefined} /></>}
       </svg>
       {children}
     </Tag>
@@ -67,7 +67,7 @@ export function SketchDot({ seed, size = 26, fill, dashed, className = "", child
   return (
     <span className={`sk-dot ${className}`} style={{ width: size, height: size }} title={title}>
       <svg aria-hidden="true" width={size} height={size}>
-        <circle cx={size / 2} cy={size / 2} r={size / 2 - 3} style={{ fill: fill || "var(--raised)" }} />
+        <circle cx={size / 2} cy={size / 2} r={size / 2 - 3} className="sk-fill" style={{ "--sk-fill": fill || "var(--raised)" } as CSSProperties} />
         <Strokes d={d} dash={dashed ? "4 4" : undefined} />
       </svg>
       <span className="sk-dot-in">{children}</span>
