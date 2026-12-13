@@ -92,7 +92,6 @@ export function store(key: string, v: string | null) {
 export default function App() {
   const [route, setRoute] = useState<Route>(parse(window.location.hash));
   const [status, setStatus] = useState<Status | null>(null);
-  const [board, setBoard] = useState<Board | null>(null);
   const [dataset, setDatasetState] = useState<string | null>(stored("ot.dataset"));
   const [sessions, setSessions] = useState<Session[]>([]);
   const [busy, setBusy] = useState<Record<string, string>>({});
@@ -114,6 +113,15 @@ export default function App() {
 
   // the open chat is the one in the link
   const sid = route.page === "c" && route.arg ? route.arg : null;
+  const query = new URLSearchParams();
+  if (dataset) query.set("dataset", dataset);
+  if (sid) query.set("session_id", sid);
+  const { data: board = null, reload: reloadBoard, error: boardError } = useResource<Board>(
+    query.size ? `/api/board?${query}` : "/api/board",
+  );
+  useEffect(() => {
+    if (boardError && "status" in boardError && boardError.status === 401) setAuthError(true);
+  }, [boardError]);
   const sidRef = useRef(sid);
   sidRef.current = sid;
   const setSid = useCallback((s: string | null) => { if (s) go("c", s); else go(""); }, []);
@@ -159,10 +167,6 @@ export default function App() {
   const reloadStatus = useCallback(() => {
     api.get<Status>("/api/status").then(keep(setStatus)).catch((e) => e?.status === 401 && setAuthError(true));
   }, []);
-  const reloadBoard = useCallback(() => {
-    api.get<Board>(`/api/board${dataset ? `?dataset=${encodeURIComponent(dataset)}` : ""}`).then(keep(setBoard))
-      .catch((e) => e?.status === 401 && setAuthError(true));
-  }, [dataset]);
   const reloadSessions = useCallback(() => {
     api.get<Session[]>("/api/session").then((s) =>
       keep(setSessions)([...s].sort((a, b) => (b.time?.updated ?? b.time?.created ?? 0) - (a.time?.updated ?? a.time?.created ?? 0))),
@@ -204,7 +208,6 @@ export default function App() {
 
   const { plans, savedPlan } = usePlans(sessions);
 
-  useEffect(() => { reloadBoard(); }, [reloadBoard]);
 
   useEffect(() => {
     reloadStatus();

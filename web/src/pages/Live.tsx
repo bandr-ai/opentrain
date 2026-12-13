@@ -1,15 +1,15 @@
 import { measured } from "./Experiment";
-import { ReactNode, RefObject, useEffect, useRef, useState } from "react";
+import { Fragment, ReactNode, RefObject, useEffect, useRef, useState } from "react";
 import { api, events, Job, Message, Permission, Proposal, Question } from "../api";
 import { useApp } from "../App";
-import { dur, money, toastError, useNow } from "../ui";
+import { dur, toastError, useNow } from "../ui";
 import { useResource } from "../useResource";
-import { LoopJob, UsageStrip } from "./LoopLive";
+import { LoopJob } from "./LoopLive";
 import { LiveLog } from "./LiveLog";
 import { LiveRun } from "./LiveRun";
 import { Artifact, EarlierPages, LiveDocument, livePages } from "./Artifacts";
 import { groupSteps, planPending, PlanView, stationOf, usePlan } from "./Plan";
-import { SketchDot, SketchRoute, Station, STATION_FILL } from "../sketch";
+import { SketchArrow, SketchBox, SketchDot, Station, STATION_FILL } from "../sketch";
 import { ThisRun } from "./Recipes";
 
 // Live views, so nobody has to ask the agent "how is it going". Everything here updates from server events.
@@ -18,14 +18,14 @@ import { ThisRun } from "./Recipes";
 
 type Step = { id: string; name: string; title: string; label?: string; error?: string; state: string; at: number; output?: string };
 
-const VERB: Record<string, string> = {
-  traces_scan: "looked for traces", traces_import: "imported traces", tasks_mine: "mined tasks",
-  tasks_from_history: "made tasks from commits", eval_request: "started an eval", dataset_train: "started training",
-  job_wait: "waited on a job", data_card: "made the data card", artifact_make: "made a page", propose: "proposed a step",
-  question: "asked you", read: "read a file", bash: "ran a command", grep: "searched files", status: "checked the project",
-  backends: "checked where to train", students: "checked which models fit", train_estimate: "priced the run",
-  tasks_list: "listed the tasks", themes_set: "named what went wrong", themes_choose: "picked what to fix",
-  moments: "read what went wrong", traces: "read the traces", skill: "read a playbook", students_list: "listed models",
+const ACTION: Record<string, string> = {
+  traces_scan: "Find sessions", traces_import: "Import sessions", tasks_mine: "Mine tasks",
+  tasks_from_history: "Build tasks from commits", eval_request: "Start evaluation", dataset_train: "Start training",
+  job_wait: "Wait for job", data_card: "Summarize data", artifact_make: "Update findings", propose: "Propose a step",
+  question: "Ask for input", read: "Read file", bash: "Run command", grep: "Search files", status: "Check project",
+  backends: "Check compute options", students: "Check model fit", train_estimate: "Estimate training cost",
+  tasks_list: "List tasks", themes_set: "Group failures", themes_choose: "Choose a focus",
+  moments: "Inspect failures", traces: "Review sessions", skill: "Read instructions", students_list: "List models",
 };
 
 /** The chat's recent steps, live: loaded per chat (and again on reconnect), then kept up by part events. With
@@ -37,14 +37,18 @@ function useSteps(sid: string): { steps: Step[]; finish?: string } {
   const [finish, setFinish] = useState<{ sid: string; v?: string }>({ sid });
   useEffect(() => {
     if (!history.data) return;
-    const list = history.data.flatMap((m) => m.parts.filter((p) => p.tool).map((p) => ({ ...toStep(p.id, p.tool!, p.tool?.time?.start || m.time?.created),
+    const lastUser = history.data.map((m) => m.role).lastIndexOf("user");
+    const list = history.data.slice(lastUser + 1).flatMap((m) => m.parts.filter((p) => p.tool).map((p) => ({ ...toStep(p.id, p.tool!, p.tool?.time?.start || m.time?.created),
       output: typeof p.tool?.metadata?.output === "string" ? (p.tool.metadata.output as string) : undefined }))).slice(-10);
     setSteps({ sid, list });
     setFinish({ sid, v: [...history.data].reverse().find((m) => m.role === "assistant")?.finish });
   }, [sid, history.data]);
   useEffect(() => events.on((e) => {
     const d = e.data || {};
-    if (d.session_id === sid && e.type === "message.created" && d.role === "assistant") setFinish({ sid });
+    if (d.session_id === sid && e.type === "message.created") {
+      if (d.role === "user") setSteps({ sid, list: [] });
+      if (d.role === "assistant" || d.role === "user") setFinish({ sid });
+    }
     if (d.session_id === sid && e.type === "message.updated" && typeof d.finish === "string") setFinish({ sid, v: d.finish });
   }), [sid]);
   useEffect(() => events.on((e) => {
@@ -106,7 +110,7 @@ const DOING_KIND: Record<string, string> = { train: "Training", eval: "Scoring",
 /** One chat, live: the panel beside its conversation. Read top to bottom: what is happening, what waits on you, the
  *  current answer (the agent's main page), the evidence the app measures itself, what comes next, then the detail. */
 export function ChatLive({ sid, onPlan }: { sid: string; onPlan?: () => void }) {
-  const { jobs, busy, open, asks: all, artifacts, board } = useApp();
+  const { jobs, busy, open, asks: all, artifacts } = useApp();
   const { steps, finish } = useSteps(sid);
   const asks: ChatAsks = {
     q: all.questions.filter((q) => q.session_id === sid),
@@ -125,9 +129,8 @@ export function ChatLive({ sid, onPlan }: { sid: string; onPlan?: () => void }) 
   const groups = plan ? groupSteps(plan.steps) : [];
   const stations: Station[] = groups.map((g) => ({ id: g.step.id, label: g.step.label, state: stationOf(g.step) }));
   const at = stations.findIndex((x) => x.state === "running");
-  const open_ = at >= 0 ? at : stations.findIndex((x) => x.state === "todo" || x.state === "failed");
-  const finished = stations.length > 0 && open_ < 0; // every step ran (or was dropped)
-  const next = groups.find((g) => stationOf(g.step) === "todo");
+  const finished = stations.length > 0 && at < 0 && !stations.some((x) => x.state === "todo");
+
   const root = useRef<HTMLDivElement>(null);
   const { main, earlier } = livePages(artifacts, sid);
   const doc = useHeldDoc(main, root);
@@ -138,17 +141,15 @@ export function ChatLive({ sid, onPlan }: { sid: string; onPlan?: () => void }) 
   };
   const cut = !working && agent !== "waiting" && finish === "interrupted";
   const lastEnd = Math.max(0, ...mine.map((j) => j.time?.ended || 0));
-  const paid = running.some((j) => (j.estimate_usd || j.cost_usd || 0) > 0);
 
-  // the status line: one concrete fact about this minute
+  // Keep the current work above the last published finding.
   let status: ReactNode = null;
-  if (cut || working) status = <DoingNow sid={sid} steps={steps} working={working} cut={cut} />;
+  if (cut || (working && !running.length)) status = <DoingNow sid={sid} steps={steps} working={working} cut={cut} />;
   else if (running.length) {
     const j = running[0];
     status = <p className="live-status"><span className="live-dot on" aria-hidden="true" />
       <span className="live-status-what"><b>{DOING_KIND[j.kind] || "Running"}</b>{j.progress != null && ` · ${Math.round(j.progress * 100)}%`}
-        {running.length > 1 && ` · ${running.length} jobs`}</span>
-      {paid && board?.budget && <span className="live-status-side">{money(board.budget.remaining_usd)} left of {money(board.budget.limit_usd)}</span>}</p>;
+        {running.length > 1 && ` · ${running.length} jobs`}</span></p>;
   } else if (finished) {
     const failed = stations.filter((x) => x.state === "failed").length;
     status = <p className="live-status"><span className="live-dot" aria-hidden="true" />
@@ -157,7 +158,8 @@ export function ChatLive({ sid, onPlan }: { sid: string; onPlan?: () => void }) 
       <span className="live-status-side">{lastEnd > 0 && `${ago(lastEnd)} · `}
         {onPlan ? <button className="link-ish live-plan-link" onClick={onPlan}>Plan ↗</button> : null}</span></p>;
   }
-  const evidence = running.length > 0 || done.length > 0 || (plan && stations.length > 0 && !firstApproval);
+  const showPlan = !firstApproval && !finished && stations.length > 0 && (at >= 0 || !working);
+  const evidence = running.length > 0 || done.length > 0 || showPlan;
   const empty = !status && !waiting && !firstApproval && !doc.shown && !evidence;
 
   return (
@@ -165,35 +167,21 @@ export function ChatLive({ sid, onPlan }: { sid: string; onPlan?: () => void }) 
       {doc.pending && <div className="live-new-wrap"><button className="live-new" onClick={showNew}>New findings ↑</button></div>}
       {status}
       {firstApproval ? <PlanView sid={sid} /> : waiting && <Waiting page={asks.q.length + asks.p.length + asks.perms.length ? undefined : pages[0]} />}
-      {doc.shown && <LiveDocument shown={doc.shown} headRef={head} />}
-      {!firstApproval && evidence && <section className="live-evidence" aria-label="Current work">
-        {plan && stations.length > 0 && !finished && (
-          <div className="sk-route-card" aria-label="Where the plan is">
-            <SketchRoute stations={stations} current={Math.max(0, open_)} onPick={onPlan ? () => onPlan() : undefined} />
-            <div className="sk-route-now">
-              <span className="sk-kicker">Step {open_ + 1} of {stations.length}</span>
-              <b>{stations[open_]?.label}</b>
-              <span className={`sk-state st-${stations[open_]?.state}`}>{STATION_WORD[stations[open_]?.state || "todo"]}</span>
-              <button className="btn sm ghost" onClick={onPlan}>Plan ↗</button>
-            </div>
-          </div>
-        )}
+      {showPlan && <PlanSketch stations={stations} active={at} onPlan={onPlan} />}
+      {running.length > 0 && <section className="live-evidence" aria-label="Current work">
         {running.map((j) => <LiveRun key={j.id} job={j} />)}
-        {done.length > 0 && <div className="sk-results"><h3 className="live-k">{finished ? "Results" : "Latest results"}</h3>
-          {done.map((j) => <ResultRow key={j.id} job={j} />)}
-        </div>}
       </section>}
-      {!firstApproval && next && (running.length > 0 || done.length > 0) && (
-        <p className="live-next"><span className="live-k">Planned</span> {next.step.label}
-          {next.step.minutes ? <span className="faint"> · about {next.step.minutes} min</span> : null}</p>
-      )}
+      {doc.shown && <LiveDocument shown={doc.shown} headRef={head} />}
+      {!firstApproval && done.length > 0 && <section className="sk-results">
+        <h3 className="live-k">{finished ? "Results" : "Latest results"}</h3>
+        {done.map((j) => <ResultRow key={j.id} job={j} />)}
+      </section>}
       {empty && <p className="live-empty">What this chat finds, plans and runs shows up here as it happens.</p>}
-      {(mine.length > 0 || !!board?.budget) && (
+      {mine.length > 0 && (
         <details className="live-more">
           <summary>Activity and logs</summary>
           <div className="live-more-body">
-            <UsageStrip sid={sid} />
-            {mine.length > 0 && <LiveLog jobs={mine} />}
+            <LiveLog jobs={mine} />
             <ThisRun sid={sid} />
           </div>
         </details>
@@ -203,7 +191,34 @@ export function ChatLive({ sid, onPlan }: { sid: string; onPlan?: () => void }) 
   );
 }
 
-const STATION_WORD: Record<Station["state"], string> = { done: "done", failed: "failed", running: "running", todo: "up next", skipped: "dropped" };
+// Keep labels readable even on a long plan. The full sequence stays in Plan.
+function PlanSketch({ stations, active, onPlan }: { stations: Station[]; active: number; onPlan?: () => void }) {
+  const index = active >= 0 ? active : stations.findIndex((s) => s.state === "todo");
+  const start = Math.max(0, Math.min(index - 1, stations.length - 3));
+  return (
+    <section className="work-map" aria-label="Plan progress">
+      <div className="work-caption">
+        <span>{active >= 0 ? "In progress" : "Planned"} · Step {index + 1} of {stations.length}</span>
+        {onPlan && <button className="link-ish" onClick={onPlan}>Full plan ↗</button>}
+      </div>
+      <div className="work-path">
+        {stations.slice(start, start + 3).map((s, i) => (
+          <Fragment key={s.id}>
+            {i > 0 && <SketchArrow seed={s.id} dashed={s.state === "todo"} />}
+            <SketchBox seed={s.id} fill={STATION_FILL[s.state]} dashed={s.state === "skipped"} className="work-node">
+              <button onClick={onPlan} title={s.label}>
+                <small>{start + i + 1} · {STATION_WORD[s.state]}</small>
+                <strong>{s.label}</strong>
+              </button>
+            </SketchBox>
+          </Fragment>
+        ))}
+      </div>
+    </section>
+  );
+}
+
+const STATION_WORD: Record<Station["state"], string> = { done: "done", failed: "failed", running: "running", todo: "planned", skipped: "dropped" };
 
 /** One finished job: a hand-drawn mark for how it ended, what it measured, and a link to its log. */
 function ResultRow({ job: j }: { job: Job }) {
@@ -217,7 +232,7 @@ function ResultRow({ job: j }: { job: Job }) {
     <a className="sk-result" href={`#/jobs/${j.id}`}>
       <SketchDot seed={`${j.id}:r`} size={28} fill={STATION_FILL[mark]} dashed={mark === "skipped"}>{mark === "failed" ? "✕" : mark === "skipped" ? "–" : "✓"}</SketchDot>
       <div><b>{j.title}</b>
-        <span>{m && m.graded ? `${m.passed} of ${m.graded} passed` : j.state === "failed" ? "failed before measuring anything" : j.state === "cancelled" ? "cancelled" : "finished · nothing measured"}
+        <span>{m && m.graded ? `${m.passed} of ${m.graded} passed` : j.state === "failed" ? "failed before measuring anything" : j.state === "cancelled" ? "cancelled" : j.kind === "train" ? "training finished" : "finished"}
           {j.time?.ended ? ` · ${ago(j.time.ended)}` : ""}{rel && <span className={rel.warn ? "sk-rel warn" : "sk-rel"}> · {rel.text}</span>}</span>
         {j.state === "failed" && j.error && <span className="sk-err">{j.error.slice(0, 200)}</span>}</div>
       {pct !== null && <span className="sk-meter" aria-hidden="true"><i style={{ width: `${Math.max(pct * 100, 3)}%` }} /></span>}
@@ -263,10 +278,9 @@ function Waiting({ page }: { page?: Artifact }) {
 
 function toStep(id: string, tool: { name?: string; state?: string; title?: string; error?: string }, at?: number): Step {
   const name = tool.name || "step";
-  const verb = VERB[name] || name.replace(/_/g, " ");
-  const detail = tool.title && tool.title !== tool.name && !VERB[name] ? `: ${tool.title}` : "";
-  const label = (tool.title && tool.title !== tool.name ? tool.title : verb).slice(0, 140);
-  return { id, name, title: `${verb}${detail}`.slice(0, 140), label: label[0].toUpperCase() + label.slice(1), error: tool.error,
+  const action = ACTION[name] || name.replace(/_/g, " ");
+  const label = (tool.title && tool.title !== tool.name ? tool.title : action).slice(0, 140);
+  return { id, name, title: action, label: label[0].toUpperCase() + label.slice(1), error: tool.error,
     state: tool.error ? "error" : tool.state || "pending", at: at || Date.now() / 1000 };
 }
 
@@ -275,7 +289,7 @@ function toStep(id: string, tool: { name?: string; state?: string; title?: strin
  *  finished as "interrupted"), that it stopped and a way to carry on. A still dot, no spinner: the time moving
  *  says it is alive. */
 function DoingNow({ sid, steps, working, cut }: { sid: string; steps: Step[]; working: boolean; cut: boolean }) {
-  const step = [...steps].reverse().find((s) => s.state === "running" || s.state === "pending");
+  const step = [...steps].reverse().find((s) => s.state === "running");
   const last = steps[steps.length - 1];
   const now = useNow(working);
   const [sending, setSending] = useState(false);
@@ -296,15 +310,37 @@ function DoingNow({ sid, steps, working, cut }: { sid: string; steps: Step[]; wo
   }
   if (!working) return null;
   const secs = step ? Math.max(0, Math.round(now - step.at)) : 0;
-  const out = (step?.output || "").trimEnd().split("\n").slice(-8).join("\n");
+  // Show actual work in this turn. Parallel calls have no implied order.
+  const active = steps.filter((s) => s.state === "running" || s.state === "pending");
+  const recent = steps.filter((s) => !active.includes(s)).slice(-2);
+  const visible = active.length > 1 ? active : [...recent, ...active];
+  if (!visible.length) return <p className="live-status"><span className="live-dot on" />Working on your request…</p>;
   return (
-    <details className="doing live-status">
-      <summary>
-        <span className="live-dot on" aria-hidden="true" />
-        <span className="doing-what">{step ? step.label : "Thinking"}</span>
-        {step && <span className="doing-time">{dur(secs) || "just now"}</span>}
-      </summary>
-      {out ? <pre className="doing-out">{out}</pre> : <p className="doing-out faint">{step ? "No output yet." : "Working out the next step."}</p>}
-    </details>
+    <section className="work-map" aria-label="Agent activity">
+      <div className="work-caption">
+        <span>{active.length > 1 ? `${active.length} active steps` : step ? "Working now" : active.length ? "Queued" : "Recent steps"}</span>
+        {step && <span>{dur(secs) || "just now"}</span>}
+      </div>
+      <div className={active.length > 1 ? "work-parallel" : "work-path"}>
+        {visible.map((s, i) => {
+          const state = s.state === "error" ? "failed" : s.state === "completed" ? "done" : "running";
+          const detail = s.error || s.output?.trimEnd().split("\n").slice(-8).join("\n") || (s.label !== s.title ? s.title : "No output recorded.");
+          return (
+            <Fragment key={s.id}>
+              {i > 0 && active.length <= 1 && <SketchArrow seed={s.id} />}
+              <SketchBox seed={s.id} fill={s.state === "pending" ? "var(--raised)" : STATION_FILL[state]} className="work-node">
+                <details>
+                  <summary>
+                    <small>{s.state === "pending" ? "Queued" : STATION_WORD[state]}</small>
+                    <strong>{s.label}</strong>
+                  </summary>
+                  <pre>{detail}</pre>
+                </details>
+              </SketchBox>
+            </Fragment>
+          );
+        })}
+      </div>
+    </section>
   );
 }

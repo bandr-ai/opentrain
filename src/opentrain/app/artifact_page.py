@@ -59,9 +59,9 @@ code{font:.88em var(--mono);background:var(--soft);padding:.1em .35em;border-rad
 a{color:var(--info)}
 .num{font-variant-numeric:tabular-nums}
 /* figures that lead the page */
-.stats{display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:1px;background:var(--line);
+.stats{display:flex;flex-wrap:wrap;gap:1px;background:var(--line);
   border:1px solid var(--line);border-radius:10px;overflow:hidden}
-.stat{background:var(--raised);padding:14px 16px;display:flex;flex-direction:column;gap:4px;min-width:0}
+.stat{flex:1 1 170px;background:var(--raised);padding:14px 16px;display:flex;flex-direction:column;gap:4px;min-width:0}
 .stat .k{font:500 13px/1.2 var(--text);color:var(--muted)}
 .stat .v{font:650 28px/1.1 var(--display);font-variant-numeric:tabular-nums;letter-spacing:-.01em}
 .stat .n{font-size:13px;color:var(--muted);line-height:1.4}
@@ -113,15 +113,22 @@ ul{margin:0;padding-left:20px;display:flex;flex-direction:column;gap:6px;max-wid
 .decision .opt.on{border-color:var(--ink);font-weight:600}
 .custom{min-width:0}
 footer{font-size:12.5px;color:var(--faint)}
-.flow{list-style:none;margin:0;padding:0;display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:10px;counter-reset:f}
-.fs{position:relative;display:flex;flex-direction:column;gap:4px;padding:12px 14px;border:1px solid var(--line);border-radius:10px;background:var(--raised);min-width:0}
-.fs b{font:600 14px/1.3 var(--display)}
-.fs-n{font:600 11px/1 var(--text);color:var(--faint)}
+.flow{list-style:none;margin:0;padding:0;display:flex;gap:20px}
+.fs{position:relative;flex:1;display:flex;flex-direction:column;gap:4px;padding:14px;min-width:0;
+  overflow-wrap:anywhere;--stroke:var(--muted);background:color-mix(in srgb,var(--stroke) 8%,transparent);border-radius:10px}
+.fs svg{position:absolute;inset:0;width:100%;height:100%;color:var(--stroke);pointer-events:none}
+.fs+.fs::before{content:"→";position:absolute;left:-20px;top:calc(50% - 12px);width:20px;text-align:center;color:var(--muted)}
+.fs b{font:700 18px/1.25 Kalam,var(--display)}
+.fs-n{font:600 12px/1.3 var(--text);color:var(--stroke)}
 .fs-note{font-size:13px;color:var(--muted);line-height:1.4}
 .fs-meta{margin-top:auto;padding-top:6px;font-size:12.5px;color:var(--ink);font-variant-numeric:tabular-nums}
-.fs.done{border-color:var(--good)}.fs.done .fs-n{color:var(--good)}
-.fs.running{border-color:var(--warn);box-shadow:0 0 0 1px var(--warn) inset}
-.fs.skip{opacity:.55}
+.fs.done{--stroke:var(--good)}.fs.running{--stroke:var(--warn)}
+.flow:has(:nth-child(4)){flex-direction:column}
+.flow:has(:nth-child(4)) .fs+.fs::before{content:"↓";left:calc(50% - 10px);top:-22px}
+@media(max-width:510px){
+  .flow{flex-direction:column}
+  .fs+.fs::before{content:"↓";left:calc(50% - 10px);top:-22px}
+}
 .funnel{display:grid;gap:10px}
 .fu-row{display:grid;grid-template-columns:minmax(120px,30%) 1fr auto;gap:4px 14px;align-items:center;font-size:14px}
 .fu-track{height:14px;background:var(--soft);border-radius:4px;overflow:hidden}
@@ -370,12 +377,18 @@ def block(b: dict[str, Any]) -> str:
         return f"<section>{head}{chart_svg(b)}</section>"
     if t == "flow":
         steps = [x for x in b.get("steps") or [] if isinstance(x, dict)]
+        # Static SVG keeps embedded and standalone pages identical without requiring scripts.
+        outline = ('<svg aria-hidden="true" viewBox="0 0 180 90" preserveAspectRatio="none">'
+                   '<path d="M9 3 Q85 1 171 4 Q178 3 177 11 L178 81 Q178 87 170 87 Q81 89 8 86 '
+                   'Q2 87 3 78 L2 11 Q2 2 12 4 M6 4 Q74 2 157 3" vector-effect="non-scaling-stroke" '
+                   'fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/></svg>')
+        labels = {"done": "Done", "running": "In progress", "skip": "Skipped", "todo": "Planned"}
         boxes = []
         for i, st in enumerate(steps):
             state = st.get("state") if st.get("state") in ("done", "running", "todo", "skip") else "todo"
             meta = " · ".join(esc(st[k]) for k in ("cost", "time") if st.get(k))
             boxes.append(
-                f'<li class="fs {state}"><span class="fs-n">{i + 1}</span><b>{esc(st.get("label"))}</b>'
+                f'<li class="fs {state}">{outline}<span class="fs-n">{i + 1} · {labels[state]}</span><b>{esc(st.get("label"))}</b>'
                 + (f'<span class="fs-note">{inline(st["note"])}</span>' if st.get("note") else "")
                 + (f'<span class="fs-meta">{meta}</span>' if meta else "") + "</li>")
         return f'<section>{head}<ol class="flow">{"".join(boxes)}</ol></section>'
@@ -431,7 +444,8 @@ def _fonts() -> str:
     """The app's own type (Geist for text and figures, Geist Mono for code) from its built files, so a page
     inside the app reads in the same face as the app around it."""
     faces = []
-    for family, glob, weight in (("Geist", "geist-[!m]*.woff2", "300 700"), ("Geist Mono", "geist-mono-*.woff2", "400 600")):
+    for family, glob, weight in (("Geist", "geist-[!m]*.woff2", "300 700"), ("Geist Mono", "geist-mono-*.woff2", "400 600"),
+                                 ("Kalam", "kalam-*.woff2", "700")):
         for f in sorted(APP_ASSETS.glob(glob)):
             faces.append(f'@font-face{{font-family:"{family}";font-weight:{weight};font-display:swap;'
                          f'src:url("/assets/{f.name}") format("woff2")}}')

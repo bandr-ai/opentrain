@@ -8,8 +8,7 @@ description: How to make an artifact page that someone can decide from in a minu
 An artifact is a page the person decides from. They open it, read the top, glance at the
 evidence and click one option. Make every page for that minute.
 
-For the user's sketch style, follow `excalidraw-diagram`. The native page blocks already render
-with rough outlines and hand-drawn headings. Keep approval in `plan set`.
+For the user's sketch style, follow `excalidraw-diagram`. Use the native flow block for hand-drawn steps and plain type for evidence. Keep approval in `plan set`.
 
 ## Where a page goes
 
@@ -19,11 +18,13 @@ four (`tab`), and each one stays current: making the same kind again in the same
 that page in place (the server reuses its id by chat, tab and kind), so a run has one data page that
 keeps up, not a new page per step. A page that asks a decision is the exception: it is its own record.
 
-- `live`: one evolving page per chat, the main document someone arriving now reads first. Keep one
-  kind for it and update it in place as the work moves; never start a second Live page for a new
-  step. Lead with the current answer (the finding, the result against its baseline, or the narrow
-  question still open), then the evidence, then what happens next. Not the activity, and not a page
-  that is blank while setup runs: say what is known and what is not yet.
+- `live`: update the same page as the work changes. The app already sketches recent activity and
+  shows live jobs. Use the page to explain the work behind those actions. Start with the question
+  and the first useful evidence. Replace the main visual when the phase changes. For example,
+  show a source-to-target example during preparation, then the data funnel, then a comparison
+  against the baseline. Keep flow labels short, use only real steps and mark their actual states.
+  Carry forward the key finding and next action. Keep older detail in Data, Metrics or Runs.
+  Update at meaningful discoveries, blockers and completion, never for each log line.
   In a research chat (a question, a comparison of papers or recipes, a diagnosis) the page is the
   answer and its sources: no prices, no training route and no "a priced plan is coming" unless the
   person asked for a run. When the work is done, end on the answer, not on an idle "nothing running".

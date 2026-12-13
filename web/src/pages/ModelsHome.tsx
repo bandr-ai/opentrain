@@ -16,8 +16,8 @@ import { planPending } from "./Plan";
 const TEMPLATES = [
   { key: "hack", title: "Hack Hour", line: "Build a coding gym from your repos, train Qwen3.5-4B on it and compare scores.",
     Glyph: GlyphClimb, text: "Run Hack Hour on my coding history with Qwen3.5-4B. Show me the plan, then compare the original and trained models on the same held-out tasks." },
-  { key: "coding", title: "Coding, my way", line: "Train on my coding: pick the repos, the data and the method with the agent.", Glyph: GlyphTerminal,
-    text: "Train on my coding: " },
+  { key: "coding", title: "Coding, my way", line: "Choose which repos to learn from and what you want your coding agent to do better.", Glyph: GlyphTerminal,
+    text: "Help me train a coding model on my own work. Ask which repositories to use and what I want to improve. Review my coding sessions, suggest a training approach, and show me how we’ll measure it on held-out tasks before we start." },
   { key: "dataset", title: "From a dataset", line: "Bring examples and a way to check answers.", Glyph: GlyphTable, text: "Make a new model from this dataset: " },
   { key: "describe", title: "Describe it", line: "Say what it should get better at. The agent works out the rest.", Glyph: GlyphCaret, text: "Make a new model that " },
 ];

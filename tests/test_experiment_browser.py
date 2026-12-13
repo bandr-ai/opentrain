@@ -7,6 +7,7 @@ from pathlib import Path
 
 import pytest
 
+from opentrain.app import artifacts
 from opentrain.kernel import plan
 from opentrain.kernel.engines.scripted import ScriptedProvider
 from opentrain.kernel.progress import event
@@ -19,6 +20,9 @@ def test_experiment_browser(live, tmp_path):
     ScriptedProvider.register("browser-experiment", [["Fixture ready"]])
     sid = client.post("/api/session", {"title": "Experiment browser", "model": "scripted/browser-experiment"})["id"]
     plan.set_plan(project, sid, "fixture", [{"kind": "sample_base", "label": "Try two tasks"}])
+    artifacts.save(project.state, session_id=sid, kind="research", tab="live", title="Testing import fixes",
+                   blocks=[{"type": "flow", "steps": [{"label": "Read examples", "state": "done"},
+                                                     {"label": "Check imports", "state": "todo"}]}])
     release = tmp_path / "release"
     stop = threading.Event()
 

@@ -24,7 +24,16 @@ test("approval becomes live evidence and outcomes agree across artifacts and rel
   const panel = page.locator(".panel-body");
   const tab = (name) => page.getByRole("tab", { name, exact: true });
   try {
+    await page.goto(new URL("/", url).href);
+    await page.getByRole("button", { name: /Coding, my way/ }).click();
+    assert.match(await page.locator("#composer").inputValue(), /repositories.*coding sessions.*held-out tasks/);
+    const board = page.waitForRequest((r) => new URL(r.url()).searchParams.get("session_id") === url.split("/").at(-1) && r.url().includes("/api/board?"));
     await page.goto(url);
+    await board;
+    const usage = page.getByRole("group", { name: "Context and budget" });
+    await usage.waitFor();
+    await waitText(usage, /spent.*limit/);
+    assert.match(await usage.innerText(), /Not measured yet/);
     // the pending plan is the Live tab's decision; its go-ahead says what it costs
     const go = panel.getByRole("button", { name: /^Run it/ });
     await go.click();
@@ -32,14 +41,44 @@ test("approval becomes live evidence and outcomes agree across artifacts and rel
     await panel.getByText("Two-task experiment").first().waitFor({ timeout: 15000 });
     await waitText(panel, /\b1\/2\b/);
     assert.equal(await panel.getByRole("button", { name: /^Run it/ }).count(), 0, "the approved plan still asks");
+    const doc = panel.getByRole("article", { name: "Testing import fixes" });
+    const current = panel.getByRole("region", { name: "Current work" });
+    const sketch = panel.getByRole("region", { name: "Plan progress" });
+    await sketch.getByText("Try two tasks").waitFor();
+    await doc.frameLocator("iframe").getByText("Check imports").waitFor();
+    for (const width of [1440, 390]) {
+      await page.setViewportSize({ width, height: 844 });
+      if (width === 390) await page.getByRole("tab", { name: /Live & details/ }).click();
+      await current.waitFor();
+      // Rough.js redraws the resized SVGs via ResizeObserver after the pane is revealed.
+      await panel.evaluate(async el => {
+        await el.ownerDocument.fonts.ready;
+        await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+      });
+      assert.ok((await current.boundingBox()).y < (await doc.boundingBox()).y);
+      const [content, viewport] = await panel.evaluate(el => [el.scrollWidth, el.clientWidth]);
+      assert.ok(content <= viewport, `Live at ${width}px: ${content}px content overflows ${viewport}px panel`);
+      const top = (await usage.boundingBox()).y;
+      await panel.evaluate(el => { el.scrollTop = el.scrollHeight; });
+      assert.equal((await usage.boundingBox()).y, top);
+      await panel.evaluate(el => { el.scrollTop = 0; });
+    }
+    await page.setViewportSize({ width: 1440, height: 844 });
     await tab("Plan").click();
     await panel.getByText(/Approval history · revision 1/).waitFor();
     await tab("Live").click();
     await panel.getByText("Two-task experiment").first().waitFor();
     await writeFile(process.env.OT_EXPERIMENT_RELEASE, "finish");
+    await current.waitFor({ state: "detached" });
+    await doc.waitFor();
+    await panel.locator(".sk-results").waitFor();
+    assert.ok((await doc.boundingBox()).y < (await panel.locator(".sk-results").boundingBox()).y);
     await tab("Runs").click();
     await panel.getByText(outcome(0, 2)).first().waitFor({ timeout: 10000 });
     await page.reload();
+    // An experiment already has a result in Runs. One tab per job crowds out the main navigation.
+    await tab("Live").waitFor();
+    assert.equal(await tab("Two-task experiment").count(), 0);
     await tab("Runs").click();
     await panel.getByText(outcome(0, 2)).first().waitFor();
     await panel.locator('a[href^="#/jobs/"]').first().click();

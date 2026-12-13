@@ -132,43 +132,27 @@ function k(n: number) {
   return n >= 1e6 ? `${short(n / 1e6, n >= 1e7 ? 0 : 1)}M` : n >= 1e3 ? `${short(n / 1e3, n >= 1e4 ? 0 : 1)}K` : `${n}`;
 }
 
-/** A bar drawn in text, like a terminal progress bar: filled blocks, then light shade for the rest. */
-function Bar({ frac, hot, n = 20 }: { frac: number; hot?: boolean; n?: number }) {
-  const on = Math.max(frac > 0 ? 1 : 0, Math.round(Math.min(1, frac) * n));
-  return (
-    <span className={`usage-bar${hot ? " hot" : ""}`} aria-hidden="true">
-      <b>{"█".repeat(on)}</b>{"░".repeat(n - on)}
-    </span>
-  );
-}
-
-/** The chat's two meters, each only when it is known: how full the agent's context is (as measured; a chat
- *  that has read nothing yet has no meter, not a made-up 0%), and how much of the budget is left. */
-export function UsageStrip({ sid }: { sid: string; jobs?: Job[] }) {
+/** Keep both readings visible, including before the first usage report. */
+export function UsageStrip({ sid }: { sid: string }) {
   const { sessions, board } = useApp();
-  const s = sessions.find((x) => x.id === sid);
+  const ctx = sessions.find((x) => x.id === sid)?.context;
   const b = board?.budget;
-  const ctx = s?.context && s.context.used > 0 ? s.context : null;
-  const full = ctx?.window ? Math.min(1, ctx.used / ctx.window) : null;
-  const spent = b ? b.spent_usd + (b.reserved_usd || 0) : 0;
-  if (!ctx && !b) return null;
+  const used = ctx && ctx.used > 0 ? ctx.used : null;
+  const full = used && ctx?.window ? used / ctx.window : null;
+  const reserved = b?.reserved_usd ?? 0;
+  const committed = b && b.limit_usd > 0 ? (b.spent_usd + reserved) / b.limit_usd : null;
   return (
-    <div className="usage" aria-label="Context and budget">
-      {ctx && (
-        <div className="usage-c">
-          <b>{full != null ? (full < 0.01 ? "<1%" : `${Math.round(full * 100)}%`) : k(ctx.used)}</b>
-          {full != null && <Bar frac={full} hot={full > 0.8} />}
-          <span>context{ctx.window ? ` · ${k(ctx.used)} of ${k(ctx.window)} tokens` : " tokens"}
-            {full != null && full > 0.8 ? " · older messages get summarised soon" : ""}</span>
-        </div>
-      )}
-      {b && (
-        <div className="usage-c">
-          <b>{money(b.remaining_usd)}</b>
-          <Bar frac={b.limit_usd ? spent / b.limit_usd : 0} />
-          <span>left of {money(b.limit_usd)} budget</span>
-        </div>
-      )}
+    <div className="usage" role="group" aria-label="Context and budget">
+      <div className="usage-c">
+        <div>Context <b>{full == null ? (used ? k(used) : "—") : full < 0.01 ? "<1%" : `${Math.round(full * 100)}%`}</b></div>
+        <progress aria-label="Context used" max={1} value={full ?? 0} hidden={full == null} />
+        <span>{used ? (ctx?.window ? `${k(used)} / ${k(ctx.window)} tokens` : "tokens used") : "Not measured yet"}</span>
+      </div>
+      <div className="usage-c">
+        <div>Budget <b>{b ? `${money(b.remaining_usd)} left` : "—"}</b></div>
+        <progress aria-label="Budget committed" max={1} value={committed ?? 0} hidden={committed == null} />
+        <span>{b ? `${money(b.spent_usd)} spent${reserved ? ` · ${money(reserved)} reserved` : ""} · ${money(b.limit_usd)} limit` : "Unavailable"}</span>
+      </div>
     </div>
   );
 }

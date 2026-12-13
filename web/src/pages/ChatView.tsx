@@ -3,6 +3,7 @@ import { PLAN_PAGES, store, stored, useApp } from "../App";
 import { useMedia } from "../ui";
 import { AgentPanel } from "./Agent";
 import Artifacts from "./Artifacts";
+import { UsageStrip } from "./LoopLive";
 import { ChatLive } from "./Live";
 import { ChatData } from "./ChatData";
 import { ChatMetrics } from "./ChatMetrics";
@@ -34,8 +35,8 @@ export default function ChatView({ sid }: { sid: string }) {
   const pages = useMemo(() => {
     const ids = [...fromChat, ...(artifacts || []).filter((a) => a.session_id === sid).map((a) => a.id)];
     const uniq = Array.from(new Set(ids));
-    // a page the agent put in one of the chat's tabs shows inside that tab, not as a tab of its own
-    return uniq.map((id) => (artifacts || []).find((a) => a.id === id)).filter((a): a is NonNullable<typeof a> => !!a && !a.tab && a.kind !== "canonical_plan");
+    // Plans and job-backed experiments already have dedicated views in Plan and Runs.
+    return uniq.map((id) => (artifacts || []).find((a) => a.id === id)).filter((a): a is NonNullable<typeof a> => !!a && !a.tab && !RECORD_KINDS.has(a.kind));
   }, [fromChat, artifacts, sid]);
 
   const setTab = useCallback((t: string) => {
@@ -67,7 +68,9 @@ export default function ChatView({ sid }: { sid: string }) {
     const hidden = narrow && pane === "chat"; // on a narrow screen reading the chat: the panel is out of sight
     const mark = (t: string) => setFresh((f) => (f.has(t) ? f : new Set([...f, t])));
     for (const x of ready) {
-      const target = artifacts.find((a) => a.id === x.id)?.tab || x.id;
+      const page = artifacts.find((a) => a.id === x.id);
+      if (!page || RECORD_KINDS.has(page.kind)) continue;
+      const target = page.tab || x.id;
       if (x.first && tab === "live") { setTab(target); if (hidden) mark(target); } // the chat's first page, on Live
       else if (target !== tab || hidden) mark(target);
     }
@@ -130,6 +133,7 @@ export default function ChatView({ sid }: { sid: string }) {
             </button>
           ))}
         </div>
+        {open === "live" && <UsageStrip sid={sid} />}
         <div className="panel-body" id="ptab-panel" role="tabpanel" aria-labelledby={`ptab-${open}`}>
           {open === "live" ? <ChatLive sid={sid} onPlan={() => setTab("plan")} /> : open === "data" ? <ChatData sid={sid} />
             : open === "plan" ? <PlanView sid={sid} /> : open === "metrics" ? <ChatMetrics sid={sid} /> : open === "runs" ? <ChatRuns sid={sid} /> : <Artifacts key={open} id={open} />}
