@@ -1596,12 +1596,14 @@ body { letter-spacing: -0.005em; }
 :root[data-lettering="hand"] { --hand: "Kalam", "Comic Sans MS", "Segoe Print", cursive; }
 :root[data-lettering="hand"] .sk-hand { font-weight: 700; letter-spacing: 0; }
 .sk-box { position: relative; color: var(--sk-ink); isolation: isolate; }
-/* Hand-drawn fills and strokes hold their colours even when a theme recolors SVG icons (svg * { fill: currentColor !important }). */
-.sk-fill { fill: var(--sk-fill) !important; stroke: none !important; }
+/* Hand-drawn fills are CSS backgrounds and strokes guard their colour, so themes or extensions that recolor SVG leave the cards readable. */
+.sk-fill { position: absolute; z-index: -1; pointer-events: none; background: var(--sk-fill) !important; }
+.sk-fill-box { inset: 3px; border-radius: 9px; }
+.sk-fill-dot { inset: 3px; border-radius: 50%; }
 .sk-stroke { fill: none !important; stroke: currentColor !important; }
 .sk-box > .sk-bg { position: absolute; inset: 0; z-index: -1; overflow: visible; pointer-events: none; }
 .sk-box > :not(.sk-bg) { color: var(--text); }
-.sk-dot { position: relative; display: inline-grid; place-items: center; flex: none; color: var(--sk-ink); }
+.sk-dot { position: relative; isolation: isolate; display: inline-grid; place-items: center; flex: none; color: var(--sk-ink); }
 .sk-dot svg { position: absolute; inset: 0; overflow: visible; }
 .sk-dot-in { position: relative; font: 700 13px/1 var(--hand); color: var(--text); }
 .sk-arrow { display: block; margin: 2px auto; color: var(--sk-ink); overflow: visible; }
