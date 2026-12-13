@@ -1,4 +1,4 @@
-import { Component, ReactNode, useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
+import { Component, type CSSProperties, ReactNode, useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import DOMPurify from "dompurify";
 import { marked } from "marked";
 
@@ -25,7 +25,7 @@ function pixels(rows: string[], color: (ch: string) => string | null) {
   rows.forEach((row, y) => {
     for (let x = 0; x < row.length; x++) {
       const c = color(row[x]);
-      if (c) out.push(<rect key={`${x}.${y}`} x={x} y={y} width={1.04} height={1.04} fill={c} />);
+      if (c) out.push(<rect key={`${x}.${y}`} x={x} y={y} width={1.04} height={1.04} {...(c === "currentColor" ? { fill: c } : { style: { "--pixel": c } as CSSProperties })} />);
     }
   });
   return out;

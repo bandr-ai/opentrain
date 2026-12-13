@@ -1005,6 +1005,8 @@ body { background: var(--bg); }
 @media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) { --fur: #a8653d; --face: #edcfa9; --eye: #0d0e10; } }
 svg.px { width: 12px; height: 12px; flex: none; }
 .monkey { flex: none; image-rendering: pixelated; }
+/* Keep the mascot multicolored even when a theme recolors SVG icons. */
+svg.monkey > rect { fill: var(--pixel) !important; }
 .monkey.monkey-working { animation: bob 0.7s steps(2) infinite; }
 @keyframes bob { 50% { transform: translateY(-2px); } }
 @media (prefers-reduced-motion: reduce) { .monkey.monkey-working { animation: none; } }
