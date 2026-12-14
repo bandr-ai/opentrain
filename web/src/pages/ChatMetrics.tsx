@@ -4,7 +4,7 @@ import { money, pct } from "../ui";
 import { useResource } from "../useResource";
 import { BarList, LineChart } from "./charts";
 import { TabPages } from "./Artifacts";
-import { Attempts, Change, Comparison, CostStatus, costText, modelName as name, plural, verdict } from "../evidence";
+import { Attempts, Change, Comparison, CostStatus, costText, modelName as name, plural } from "../evidence";
 import "./data.css";
 
 // A chat's Metrics tab: did it work, on the same evaluation. First the paired comparison of baseline and
@@ -113,7 +113,7 @@ function answer(c: Comparison | undefined): string {
   if (!c.comparable) return `No tasks were graded for both ${base} and ${cand}.`;
   const { fixed, regressed } = c.counts;
   const net = fixed - regressed;
-  const v = verdict(fixed, regressed);
+  const v = c.verdict ?? "same"; // the server's, by the gate's own test
   const on = `on ${plural(c.graded_both, "matched graded task")}`;
   const diff = net === 0 ? `${cand} passed as many tasks as ${base} ${on}` : `${cand} passed ${Math.abs(net)} ${net > 0 ? "more" : "fewer"} ${Math.abs(net) === 1 ? "task" : "tasks"} than ${base} ${on}`;
   if (c.provisional) return `Provisional: ${diff}. Evaluation in progress.`;

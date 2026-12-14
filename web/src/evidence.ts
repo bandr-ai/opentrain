@@ -37,28 +37,12 @@ export type Comparison = {
   rows: { task_id: string; baseline: boolean | null; candidate: boolean | null; change: Change;
     baseline_attempts?: Attempts | null; candidate_attempts?: Attempts | null }[];
   provisional: boolean; running: { id: string; title?: string | null; state?: string; progress?: number | null }[];
+  verdict?: "better" | "worse" | "close" | "same";
 };
 
 export type Release = { state: "pending" | "released" | "failed" | "not_needed" | "unknown" | string; at: number | null; evidence: string | null };
 export type CostStatus = { usd: number | null; source: string; settlement: "billed" | "estimate" | "pending" | "running" | "unknown"; final_cost_pending: boolean };
 export type JobEvidence = { release?: Release; cost_status?: CostStatus };
-
-/** Exact two-sided sign test on the tasks that changed (same as `evals.attempts.sign_test_p`). */
-export function signTestP(fixed: number, regressed: number): number {
-  const n = fixed + regressed;
-  if (!n) return 1;
-  let c = 1, tail = 0; // c = n choose i
-  for (let i = 0; i <= Math.min(fixed, regressed); i++) { tail += c; c = (c * (n - i)) / (i + 1); }
-  return Math.min(1, (2 * tail) / 2 ** n);
-}
-
-/** Same rule as `web.api.verdict`: a gap is called only when the exact sign test puts chance below 5%.
- *  Five of five improving is p = 0.0625, so it stays `close`: too few tasks to call a gain. */
-export function verdict(fixed: number, regressed: number): "better" | "worse" | "close" | "same" {
-  if (!(fixed + regressed)) return "same";
-  if (signTestP(fixed, regressed) >= 0.05) return "close";
-  return fixed > regressed ? "better" : "worse";
-}
 
 /** A score name for people: `base:Qwen/Qwen3.5-4B` -> `base · Qwen3.5-4B`. */
 export const modelName = (m: string) => m.replace(/^teacher:/, "").replace(/^frontier:(.*\/)?/, "frontier · ").replace(/^base:(.*\/)?/, "base · ");

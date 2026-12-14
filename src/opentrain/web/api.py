@@ -906,8 +906,8 @@ def save_policy(state: Path, text: str) -> dict[str, Any]:
 
 
 def verdict(learned: int, lost: int) -> str:
-    """``better``, ``worse``, ``close`` or ``same``, from the tasks that changed between two models: the exact sign
-    test in ``evals.attempts``, so a gap chance could explain (five of five is p = 0.0625) is never called a win."""
+    """``better``, ``worse``, ``close`` or ``same``, from the tasks that changed between two models, by the gate's
+    test (``evals.attempts.verdict``): a page and the gate never disagree on whether a gain is beyond chance."""
     from opentrain.evals.attempts import verdict as sign_verdict
 
     return sign_verdict(learned, lost)
@@ -1208,6 +1208,7 @@ def chat_comparison(project: Any, sid: str, a: str | None = None, b: str | None 
     return {"available": True, "baseline": base, "candidate": cand, "choices": order,
             "matched": len(set(ra) & set(rb)), "graded_both": len(both), "comparable": bool(both),
             "limits": limits, "counts": counts, "rows": rows,
+            "verdict": verdict(counts["fixed"], counts["regressed"]),
             "rates": {"baseline": rate_a, "candidate": rate_b,
                       "delta_points": round((rate_b - rate_a) * 100, 1) if both else None},
             "provisional": bool(running), "running": running}
