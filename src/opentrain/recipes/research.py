@@ -7,8 +7,9 @@ No keys, no paid search. The open scholarly sources and community sources are qu
   venue), OpenReview (peer-reviewed venues and their reviews), Semantic Scholar (TL;DRs; keyless calls
   share a rate limit, so it is skipped when busy; ``S2_API_KEY`` lifts it);
 - code: GitHub repositories;
-- practice: Hacker News, and the open web through DuckDuckGo (``site:x.com`` and ``site:reddit.com``
-  for what practitioners report).
+- practice: Hacker News, and the open web through a local SearXNG (started when Docker is here; see
+  ``searxng.py``) and DuckDuckGo together, with ``site:x.com`` and ``site:reddit.com`` for what practitioners
+  report. Reddit's and X's own search refuse logged-out callers, so they are reached through the web engines.
 
 The shape follows the open deep-research agents (Open Deep Research, STORM, PaperQA2): search wide
 from several angles, merge and rank, read abstracts before papers, and read only the sections that
@@ -173,9 +174,16 @@ def _hf(q: str, n: int, get: Callable = _json) -> list[dict]:
     return out
 
 
+def _oa(url: str) -> str:
+    """OpenAlex answers without a key from a small daily budget shared by everyone on this IP; a free key
+    (``OPENALEX_API_KEY``, openalex.org) gives this machine its own."""
+    key = os.environ.get("OPENALEX_API_KEY")
+    return f"{url}&api_key={_q(key)}" if key else url
+
+
 def _openalex(q: str, n: int, get: Callable = _json) -> list[dict]:
     fields = "title,publication_year,cited_by_count,doi,ids,primary_location,abstract_inverted_index"
-    d = get(f"https://api.openalex.org/works?search={_q(q)}&per-page={n}&select={fields}")
+    d = get(_oa(f"https://api.openalex.org/works?search={_q(q)}&per-page={n}&select={fields}"))
     out = []
     for w in d.get("results") or []:
         inv = w.get("abstract_inverted_index") or {}
@@ -256,44 +264,145 @@ def _strip(s: str) -> str:
     return html.unescape(re.sub(r"<[^>]+>", "", s or ""))
 
 
-def _searxng(base: str, q: str, n: int, get: Callable = _json) -> list[dict]:
+def _real(url: str | None) -> bool:
+    """A link a person can open: SearXNG passes some engines' redirect stubs through (Brave's ``http:///go/v1/...``)."""
+    p = urllib.parse.urlparse(url or "")
+    return p.scheme in ("http", "https") and bool(p.netloc)
+
+
+def _local_json(url: str, timeout: float = 20) -> Any:
+    """GET from the local SearXNG: plain http to this machine, which ``_get`` refuses for every other host."""
+    req = urllib.request.Request(url, headers={"User-Agent": UA})
+    with urllib.request.urlopen(req, timeout=timeout) as r:  # noqa: S310 - the person's own SearXNG
+        return json.loads(r.read(MAX_BYTES))
+
+
+def _searxng(base: str, q: str, n: int, get: Callable = _local_json) -> list[dict]:
     d = get(f"{base.rstrip('/')}/search?q={_q(q)}&format=json")
     return [{"title": _clip(r.get("title"), 160), "url": r.get("url"), "snippet": _clip(r.get("content"), 220)}
-            for r in (d.get("results") or [])[:n]]
+            for r in (d.get("results") or []) if _real(r.get("url"))][:n]
 
 
 def _ddg(q: str, n: int, get: Callable = _get) -> list[dict]:
-    """The open web: the person's own SearXNG when ``OPENTRAIN_SEARXNG`` names one (open source, keyless,
-    many engines), else DuckDuckGo's HTML page, which blocks automated callers at times."""
-    if base := os.environ.get("OPENTRAIN_SEARXNG"):
-        return _searxng(base, q, n)
+    """DuckDuckGo's HTML page: keyless, and it refuses automated callers at times."""
     page = get(f"https://html.duckduckgo.com/html/?q={_q(q)}").decode(errors="replace")
     links, snips = _DDG_A.findall(page), _DDG_S.findall(page)
     if not links and "result" not in page[:20000]:
-        raise RuntimeError("DuckDuckGo refused an automated search; set OPENTRAIN_SEARXNG to a SearXNG instance")
+        raise RuntimeError("DuckDuckGo refused an automated search")
     out = []
     for i, (href, title) in enumerate(links[:n]):
         u = urllib.parse.parse_qs(urllib.parse.urlparse(html.unescape(href)).query).get("uddg", [href])[0]
-        out.append({"title": _clip(_strip(title), 160), "url": u,
-                    "snippet": _clip(_strip(snips[i]) if i < len(snips) else "", 220)})
+        if _real(u):
+            out.append({"title": _clip(_strip(title), 160), "url": u,
+                        "snippet": _clip(_strip(snips[i]) if i < len(snips) else "", 220)})
     return out
 
 
+def _open_web(q: str, n: int, get: Callable = _get, searx: Callable | None = None,
+              base: str | None = None) -> list[dict]:
+    """The open web from every keyless engine at once: the local SearXNG (Google, Bing, Brave, Startpage and more,
+    started by ``searxng.address()`` when Docker is here) and DuckDuckGo, interleaved and deduplicated. One of them
+    refusing is fine; both refusing is the error."""
+    from . import searxng
+
+    base = base if base is not None else searxng.address()
+    asks: list[tuple[str, Callable[[], list[dict]]]] = [("duckduckgo", lambda: _ddg(q, n, get))]
+    if base:
+        asks.insert(0, ("searxng", lambda: _searxng(base, q, n, searx or _local_json)))
+    lists, errors = [], []
+    with ThreadPoolExecutor(max_workers=len(asks)) as pool:
+        for name, fut in [(name, pool.submit(f)) for name, f in asks]:
+            try:
+                lists.append(fut.result())
+            except Exception as exc:  # noqa: BLE001
+                errors.append(f"{name}: {_clip(str(exc), 80)}")
+    out, seen = [], set()
+    for row in (r for group in zip(*[x + [None] * (n - len(x)) for x in lists]) for r in group if r):
+        key = row["url"].split("#")[0].rstrip("/")
+        if key not in seen:
+            seen.add(key)
+            out.append(row)
+    if not out and errors:
+        raise RuntimeError("; ".join(errors + ([] if base else [searxng.status()])))
+    return out[:n]
+
+
 def _web(q: str, n: int, get: Callable = _get) -> list[dict]:
-    return _ddg(q, n, get)
+    return _open_web(q, n, get)
 
 
 def _x(q: str, n: int, get: Callable = _get) -> list[dict]:
-    return _ddg(f"site:x.com {q}", n, get)
+    return _open_web(f"site:x.com {q}", n, get)
 
 
 def _reddit(q: str, n: int, get: Callable = _get) -> list[dict]:
-    return _ddg(f"site:reddit.com {q}", n, get)
+    return _open_web(f"site:reddit.com {q}", n, get)
 
 
 FETCH: dict[str, Callable[[str, int], list[dict]]] = {
     "arxiv": _arxiv, "hf": _hf, "openalex": _openalex, "openreview": _openreview, "s2": _s2,
     "github": _github, "hn": _hn, "web": _web, "x": _x, "reddit": _reddit}
+
+
+# ---------------------------------------------------------------- read a page a search found
+
+_REDDIT = re.compile(r"^https?://(?:www\.|old\.|new\.)?reddit\.com/r/[^/]+/comments/([a-z0-9]+)", re.I)
+_CODE = re.compile(r"<(script|style|noscript|svg|template)\b[^>]*>.*?</\1\s*>|<!--.*?-->", re.S | re.I)
+_TWEET = re.compile(r"^https?://(?:www\.|mobile\.)?(?:x|twitter)\.com/([^/]+)/status/(\d+)", re.I)
+
+
+def _reddit_thread(post: str, get: Callable = _json) -> str:
+    """Reddit refuses logged-out readers; Arctic Shift, a free public archive of Reddit, serves the post and its
+    comments. The comments are listed by score, so what the thread agreed on comes first."""
+    base = "https://arctic-shift.photon-reddit.com/api"
+    p = ((get(f"{base}/posts/ids?ids={post}") or {}).get("data") or [{}])[0]
+    try:
+        cs = (get(f"{base}/comments/search?link_id={post}&limit=100&fields=body,score,author") or {}).get("data") or []
+    except Exception:  # noqa: BLE001 - the post alone still reads
+        cs = []
+    cs = sorted((c for c in cs if (c.get("body") or "") not in ("[deleted]", "[removed]")),
+                key=lambda c: -(c.get("score") or 0))
+    head = f"r/{p.get('subreddit')} · {p.get('score')} points · {p.get('num_comments')} comments\n{p.get('title')}\n\n"
+    return head + (p.get("selftext") or "") + "\n\nTop comments:\n" + "\n".join(
+        f"[{c.get('score')}] {' '.join((c.get('body') or '').split())}" for c in cs)
+
+
+def _tweet(user: str, status: str, get: Callable = _json) -> str:
+    """X refuses logged-out readers; FxTwitter, a free public embed service, serves a post as JSON."""
+    t = (get(f"https://api.fxtwitter.com/{user}/status/{status}") or {}).get("tweet") or {}
+    if not t:
+        raise RuntimeError("the post is gone or private")
+    quote = (t.get("quote") or {}).get("text")
+    return (f"@{(t.get('author') or {}).get('screen_name') or user} · {t.get('created_at')} · {t.get('likes')} likes\n"
+            f"{t.get('text') or ''}" + (f"\n\nQuoting: {quote}" if quote else ""))
+
+
+def _jina(url: str, get: Callable = _get) -> str:
+    """Jina Reader: a free reader that loads a page the way a browser does and returns it as text. Used when a site
+    refuses a plain request, or serves a PDF."""
+    return get(f"https://r.jina.ai/{url}", timeout=40).decode("utf-8", errors="replace")
+
+
+def read_page(url: str, get: Callable = _get, get_json: Callable = _json) -> tuple[str, str]:
+    """A page as plain text, and how it was read. Reddit threads through Arctic Shift, X posts through FxTwitter,
+    everything else directly, then through Jina Reader when the site refuses or the page is a PDF."""
+    if m := _REDDIT.match(url):
+        return _reddit_thread(m.group(1), get_json), "arctic-shift"
+    if m := _TWEET.match(url):
+        return _tweet(m.group(1), m.group(2), get_json), "fxtwitter"
+    try:
+        raw = get(url, timeout=20)
+        if raw[:5] == b"%PDF-":
+            raise RuntimeError("a PDF")
+        text = raw.decode("utf-8", errors="replace")
+        if "<" in text[:500]:
+            text = " ".join(_strip(_CODE.sub(" ", text)).split())
+        return text, "direct"
+    except Exception as first:  # noqa: BLE001
+        try:
+            return _jina(url, get), "jina-reader"
+        except Exception as exc:  # noqa: BLE001
+            raise RuntimeError(f"{_clip(str(first), 80)}; Jina Reader: {_clip(str(exc), 80)}") from None
 
 
 # ---------------------------------------------------------------- search: fan out, merge, rank
@@ -365,17 +474,17 @@ def foundations(papers: list[dict], n: int = 5, at_least: int = 3, get: Callable
     if len(aids) < at_least:
         return []
     dois = "|".join(f"10.48550/arxiv.{a}" for a in aids)
-    d = get(f"https://api.openalex.org/works?filter=doi:{_q(dois)}&per-page=25&select=id,referenced_works")
+    d = get(_oa(f"https://api.openalex.org/works?filter=doi:{_q(dois)}&per-page=25&select=id,referenced_works"))
     have = {_oa_id(w.get("id")) for w in d.get("results") or []}
     counts: dict[str, int] = {}
     for w in d.get("results") or []:
-        for ref in set(w.get("referenced_works") or []):
+        for ref in dict.fromkeys(w.get("referenced_works") or []):  # in order: ties rank the same every run
             counts[_oa_id(ref)] = counts.get(_oa_id(ref), 0) + 1
     top = sorted((k for k, c in counts.items() if c >= at_least and k not in have), key=lambda k: -counts[k])[:n]
     if not top:
         return []
     fields = "id,title,publication_year,cited_by_count,doi,ids,abstract_inverted_index"
-    t = get(f"https://api.openalex.org/works?filter=openalex:{'|'.join(top)}&per-page={len(top)}&select={fields}")
+    t = get(_oa(f"https://api.openalex.org/works?filter=openalex:{'|'.join(top)}&per-page={len(top)}&select={fields}"))
     by = {_oa_id(w.get("id")): w for w in t.get("results") or []}
     out = []
     for k in top:

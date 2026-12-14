@@ -76,17 +76,16 @@ def paper_read(ctx, paper: str, sections: list[str] | None = None) -> Any:
 
 
 def page_read(ctx, url: str) -> Any:
-    """The start of a model card, a dataset card or a repository's README, as plain text."""
+    """A page a search found, as plain text: a model card, dataset card, README, blog post, Reddit thread or X post."""
     if not url.startswith(("http://", "https://")):
-        raise ToolError("url is a link (https://...) to a model card, a dataset card or a README")
+        raise ToolError("url is a link (https://...) to a page: a card, a README, a post, a thread")
 
     def read() -> Any:
         try:
-            raw = R._get(url, timeout=20).decode("utf-8", errors="replace")
+            text, via = R.read_page(url)
         except Exception as exc:  # noqa: BLE001 - a page that does not answer is said plainly, not a crash
             raise ToolError(f"{url} did not answer: {str(exc)[:160]}") from None
-        text = " ".join(R._strip(raw).split()) if "<" in raw[:500] else raw
-        return {"url": url, "text": text[:PAGE_CHARS], "clipped": len(text) > PAGE_CHARS}
+        return {"url": url, "via": via, "text": text[:PAGE_CHARS], "clipped": len(text) > PAGE_CHARS}
 
     return _budgeted(ctx, "page_read", {"url": url}, read)
 
@@ -113,6 +112,8 @@ def tools() -> list[Tool]:
           "OpenReview forums when OpenReview allows it. Ask only for the sections you need.",
           S({"paper": {"type": "string"}, "sections": strs}, ["paper"]), paper_read),
         T("page_read", "Read the start of one web page as text: a model card, a dataset card, a repository's "
-          "README (training settings are often there). For the recipe agent.",
+          "README (training settings are often there), a blog post, a Reddit thread (the post and its top comments "
+          "by score) or an X post. Sites that refuse plain readers are read through free public readers. For the "
+          "recipe agent.",
           S({"url": {"type": "string"}}, ["url"]), page_read, title=lambda a: a.get("url", "")),
     ]

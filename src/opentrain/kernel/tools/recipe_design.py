@@ -20,6 +20,7 @@ from opentrain.kernel.tools.research import RECIPE_AGENT, _sealed_texts, is_reci
 from opentrain.recipes import design as D
 from opentrain.recipes import library as L
 from opentrain.recipes import research as R
+from opentrain.recipes import searxng
 
 
 def _chat(ctx) -> str:
@@ -123,6 +124,7 @@ async def recipe_design(ctx, goal: str | None = None, tried: str = "") -> ToolRe
     chat = _chat(ctx)
     started = time.time()
     text, _facts = brief(ctx, goal, tried)
+    searxng.address()  # warm the local web search while the agent looks at datasets; never waits
     res = await _subagent(ctx, RECIPE_AGENT, text, description="recipe: design")
     filed = _meta(ctx, chat).get("recipe_design") or {}
     if not filed or filed.get("at", 0) < started:

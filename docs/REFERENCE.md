@@ -279,6 +279,15 @@ sealed ones, train (`train/post-train`: SFT, then a keep-what-passes round), sco
 first run, `recipe design` writes the recipe: datasets and papers first, then a comparison with existing recipes. When a run does
 not beat the base, it runs again with what was tried.
 
+Search is free and keyless. Papers: Hugging Face Papers, OpenAlex (plus the papers most results cite), OpenReview,
+Semantic Scholar. Code and practice: GitHub, Hacker News, and the web, Reddit and X through a local SearXNG and
+DuckDuckGo together. When Docker is running, OpenTrain starts SearXNG on 127.0.0.1:8899 the first time it searches
+(container `opentrain-searxng`, ~380 MB once); without Docker the web comes from DuckDuckGo alone.
+`OPENTRAIN_SEARXNG=off` never starts it; `OPENTRAIN_SEARXNG=http://host:port` uses your own instance. Reddit
+threads are read through the Arctic Shift archive and X posts through FxTwitter, since both sites refuse logged-out
+readers; pages that refuse a plain request, and PDFs, through Jina Reader. Optional free keys raise rate limits:
+`OPENALEX_API_KEY`, `S2_API_KEY`.
+
 ## Where this is going
 
 The first goal is one proven coding model: a model trained on one real repo, checked on its sealed tasks,

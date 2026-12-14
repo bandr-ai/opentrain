@@ -159,3 +159,108 @@ def test_foundations_are_what_most_results_cite_and_the_search_lists_them(monkey
 
 def test_arxiv_word_search_is_only_asked_by_name():
     assert "arxiv" not in R.DEFAULT and "hf" in R.DEFAULT and "arxiv" in R.SOURCES
+
+
+# ---------------------------------------------------------------- the open web: SearXNG and DuckDuckGo together
+
+_DDG_PAGE = ('<a class="result__a" href="https://duckduckgo.com/l/?uddg=https%3A%2F%2Fa.example%2Fpost">A post</a>'
+             '<a class="result__snippet" href="x">about grpo</a>'
+             '<a class="result__a" href="https://duckduckgo.com/l/?uddg=https%3A%2F%2Fshared.example%2F">Shared</a>'
+             '<a class="result__snippet" href="x">both found it</a>').encode()
+
+
+def test_open_web_merges_searxng_and_duckduckgo_and_drops_redirect_stubs():
+    def searx(url):
+        assert url.startswith("http://127.0.0.1:8899/search?q=") and url.endswith("&format=json")
+        return {"results": [{"title": "Shared", "url": "https://shared.example", "content": "x"},
+                            {"title": "Brave stub", "url": "http:///go/v1/abc", "content": "x"},
+                            {"title": "B thread", "url": "https://www.reddit.com/r/LocalLLaMA/comments/1/", "content": "y"}]}
+
+    rows = R._open_web("grpo small models", 5, get=lambda url: _DDG_PAGE, searx=searx, base="http://127.0.0.1:8899")
+    urls = [r["url"] for r in rows]
+    assert urls == ["https://shared.example", "https://a.example/post",
+                    "https://www.reddit.com/r/LocalLLaMA/comments/1/"]  # interleaved, the shared link once, no stub
+
+
+def test_open_web_keeps_going_when_one_engine_refuses():
+    def refused(url):
+        return b"<html>are you a robot</html>"
+
+    rows = R._open_web("grpo", 5, get=refused, base="http://127.0.0.1:8899",
+                       searx=lambda url: {"results": [{"title": "T", "url": "https://t.example/", "content": ""}]})
+    assert [r["url"] for r in rows] == ["https://t.example/"]
+    with pytest.raises(RuntimeError, match="duckduckgo: DuckDuckGo refused"):
+        R._open_web("grpo", 5, get=refused, base="")
+
+
+def test_searxng_off_starts_nothing(monkeypatch):
+    from opentrain.recipes import searxng
+
+    monkeypatch.setattr(searxng.threading, "Thread", lambda *a, **k: pytest.fail("started a container"))
+    assert searxng.address() is None  # conftest sets OPENTRAIN_SEARXNG=off
+    monkeypatch.setenv("OPENTRAIN_SEARXNG", "http://10.0.0.5:8080/")
+    assert searxng.address() == "http://10.0.0.5:8080"
+
+
+def test_searxng_start_never_waits_and_says_why_it_failed(monkeypatch):
+    from opentrain.recipes import searxng
+
+    monkeypatch.delenv("OPENTRAIN_SEARXNG")
+    monkeypatch.setattr(searxng, "_state", {"ready": False, "starting": False, "failed_at": 0.0, "why": None})
+    monkeypatch.setattr(searxng, "_answers", lambda base, timeout=3: False)
+    monkeypatch.setattr(searxng.shutil, "which", lambda name: None)
+    started = []
+
+    class Now:
+        def __init__(self, target, **kw):
+            started.append(target)
+
+        def start(self):
+            started[-1]()  # run it here so the test can read the outcome
+
+    monkeypatch.setattr(searxng.threading, "Thread", Now)
+    assert searxng.address() is None
+    assert "Docker is not installed" in searxng.status()
+    assert searxng.address() is None and len(started) == 1  # no second try inside the retry window
+
+
+# ---------------------------------------------------------------- reading what the web search found
+
+def test_read_page_reads_reddit_threads_from_the_archive_top_comments_first():
+    def get_json(url):
+        if "/posts/ids?ids=1iv9oio" in url:
+            return {"data": [{"subreddit": "LocalLLaMA", "score": 120, "num_comments": 3,
+                              "title": "GRPO on small models", "selftext": "Tried it on 1.5B."}]}
+        assert "/comments/search?link_id=1iv9oio" in url
+        return {"data": [{"body": "meh", "score": 1}, {"body": "[deleted]", "score": 99},
+                         {"body": "lr 1e-6 worked, 5e-6 collapsed", "score": 40}]}
+
+    text, via = R.read_page("https://www.reddit.com/r/LocalLLaMA/comments/1iv9oio/grpo_on_small/",
+                            get=lambda *a, **k: pytest.fail("asked Reddit itself"), get_json=get_json)
+    assert via == "arctic-shift" and "GRPO on small models" in text and "[deleted]" not in text
+    assert text.index("lr 1e-6 worked") < text.index("meh")
+
+
+def test_read_page_reads_x_posts_through_fxtwitter():
+    def get_json(url):
+        assert url == "https://api.fxtwitter.com/burkov/status/1895540325772300327"
+        return {"tweet": {"text": "GRPO from scratch on Qwen 1.5B: 90% GSM8K", "likes": 999,
+                          "author": {"screen_name": "burkov"}, "created_at": "Fri Feb 28 2025"}}
+
+    text, via = R.read_page("https://x.com/burkov/status/1895540325772300327", get_json=get_json)
+    assert via == "fxtwitter" and "90% GSM8K" in text and "999 likes" in text
+
+
+def test_read_page_falls_back_to_jina_reader_when_refused_or_a_pdf():
+    def get(url, timeout=20):
+        if url.startswith("https://r.jina.ai/"):
+            return b"Title: The paper\n\nMarkdown Content: we train for 3 epochs"
+        if url.endswith(".pdf"):
+            return b"%PDF-1.7 binary"
+        raise RuntimeError("HTTP Error 403: Forbidden")
+
+    for url in ("https://blocked.example/post", "https://aclanthology.org/2024.x.pdf"):
+        text, via = R.read_page(url, get=get)
+        assert via == "jina-reader" and "3 epochs" in text
+    text, via = R.read_page("https://ok.example/", get=lambda url, timeout=20: b"<html><p>plain page</p></html>")
+    assert (text, via) == ("plain page", "direct")
