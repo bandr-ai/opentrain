@@ -98,6 +98,8 @@ def settle_waiting(project: Any, sid: str) -> dict[str, int]:
             svc["proposals"].reply(p["id"], "approve", APPROVED)
             out["proposals"] += 1
         for r in svc["permissions"].pending(s) if svc.get("permissions") else []:
+            if (r.get("metadata") or {}).get("price_change"):
+                continue  # a step's price raised past what the person approved waits for them
             svc["permissions"].reply(r["id"], "once", APPROVED)
             out["permissions"] += 1
         for q in svc["questions"].pending(s) if svc.get("questions") else []:

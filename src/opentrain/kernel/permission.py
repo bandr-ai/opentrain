@@ -82,6 +82,19 @@ def evaluate(rules: list[dict[str, Any]], action: str, resource: str) -> str:
     return effect
 
 
+def _unattended(project: Any, sid: str) -> bool:
+    """Nobody can answer a card: ``opentrain run`` without a person at the app (``--yes``, ``--autonomous``, piped)."""
+    from opentrain.kernel.plan import root_session
+
+    for s in {sid, root_session(project, sid)}:
+        try:
+            if ((project.session(s) or {}).get("metadata") or {}).get("unattended"):
+                return True
+        except KeyError:
+            continue
+    return False
+
+
 class Permissions:
     def __init__(self, project: Any):
         self.project = project
@@ -166,18 +179,30 @@ class Permissions:
                     f"Not run: publishing weights to Hugging Face ({metadata['publish']}, "
                     f"{'public' if metadata.get('public') else 'private'}) needs the person's own yes, even in "
                     "autonomous mode. Stop here and say what you would publish; they can approve it in the app")
+        price_change = False
         if not need:
-            if action == "spend" and step:  # allowed without a card (autonomous mode, the person's own
-                # rule): a step's real price still joins the plan, so its spend limit counts it
-                c = covers()
-                if c.get("reprice"):
-                    plan.reprice(self.project, ctx.session_id, c["reprice"], c.get("usd"))
-            return
+            if not (action == "spend" and step):
+                return
+            c = covers()
+            if not c.get("reprice"):
+                return
+            if not autonomy.approver(self.project, ctx.session_id):  # the person's own rule allows spend: the
+                plan.reprice(self.project, ctx.session_id, c["reprice"], c.get("usd"))  # real price joins the plan
+                return
+            # autonomous mode or --yes: a price over the step's estimate, or one never shown, is the person's
+            # call, never raised silently (with no GPU budget nothing else would stop it)
+            if _unattended(self.project, ctx.session_id):
+                raise PermissionRejected(
+                    f"Not run: {c.get('why') or 'this costs more than its plan step said'} Raising a step's price "
+                    "needs the person's yes, even in autonomous mode, and nobody is here to give it. Stop here and "
+                    "say what it would cost; they can approve it in the app or plan a cheaper step")
+            need, price_change = list(resources), True
+            metadata = {**metadata, "price_change": True}
         covered = covers()
         if covered["ok"]:
             return  # the approved plan says this, and the person approved it
         props = self.project.services.get("proposals")
-        if props is not None and props.granted(ctx.session_id, action, metadata):
+        if not price_change and props is not None and props.granted(ctx.session_id, action, metadata):
             return  # the user approved the step this belongs to
         if covered.get("why"):
             metadata = {**metadata, "why": covered["why"]}

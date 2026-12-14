@@ -200,3 +200,46 @@ def test_a_promote_or_a_grader_edit_is_progress(tmp_path):
     project.store.create("part", {"session_id": sid, "message_id": "m", "type": "tool",
                                   "tool": {"name": "dataset_show", "state": "completed"}})
     assert r._progress_mark(sid) == before  # a read changes nothing
+
+
+def _autonomous_sft(tmp_path, **meta):
+    project, sid = _project(tmp_path)
+    _approved(project, sid, [{"kind": "train", "label": "SFT", "estimate_usd": 5.0}])
+    project.store.update("session", sid, {"metadata": {"autonomous": True, **meta}})
+    agent = SimpleNamespace(name="train", permissions=[{"action": "*", "resource": "*", "effect": "allow"}])
+    ctx = SimpleNamespace(session_id=sid, agent=agent, message_id="m", call_id="c",
+                          plan_step=plan.require(project, sid, "train"))
+    return project, sid, ctx
+
+
+def test_autonomous_mode_never_raises_a_step_price_on_its_own(tmp_path):
+    from opentrain.kernel import autonomy
+
+    project, sid, ctx = _autonomous_sft(tmp_path)
+    perms = project.services["permissions"] = Permissions(project)
+
+    async def run():
+        ask = asyncio.ensure_future(perms.assert_allowed(ctx, "spend", ["$500 training"], metadata={"usd": 500.0}))
+        for _ in range(50):
+            await asyncio.sleep(0)
+            if perms.pending(sid):
+                break
+        card, = perms.pending(sid)
+        assert card["metadata"]["price_change"] and "$5.00" in card["metadata"]["why"]
+        assert autonomy.settle_waiting(project, sid)["permissions"] == 0  # autonomous mode leaves it to the person
+        await asyncio.sleep(0)
+        assert not ask.done()  # it waits for the person, not for autonomous mode
+        ask.cancel()
+
+    asyncio.run(run())
+    assert plan.show(project, sid)["steps"][0]["estimate_usd"] == 5.0  # the plan's price did not move
+
+
+def test_an_unattended_run_refuses_a_price_over_its_step(tmp_path):
+    from opentrain.kernel.permission import PermissionRejected
+
+    project, sid, ctx = _autonomous_sft(tmp_path, unattended=True, auto_approve=["*"])
+    with pytest.raises(PermissionRejected, match="nobody is here"):
+        asyncio.run(Permissions(project).assert_allowed(ctx, "spend", ["$500"], metadata={"usd": 500.0}))
+    asyncio.run(Permissions(project).assert_allowed(ctx, "spend", ["$6"], metadata={"usd": 6.0}))  # within the step
+    assert plan.show(project, sid)["steps"][0]["estimate_usd"] == 5.0
