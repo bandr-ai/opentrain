@@ -174,6 +174,8 @@ if MODE == "train":
                         "/root/gpu_train.py")
         .add_local_file(os.path.join(os.path.dirname(os.path.abspath(__file__)), "algorithm.py"),
                         "/root/algorithm.py")
+        .add_local_file(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "defaults.py"),
+                        "/root/defaults.py")
         .add_local_file(os.path.join(os.path.dirname(os.path.abspath(__file__)), "checkpoints.py"),
                         "/root/checkpoints.py")
         .add_local_file(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "data",
@@ -311,6 +313,7 @@ if MODE == "train":
         .env({**SAFE_ENV, "VLLM_ENABLE_V1_MULTIPROCESSING": "0"})
         .add_local_file(os.path.join(HERE, "gpu_train.py"), "/root/gpu_train.py")
         .add_local_file(os.path.join(HERE, "algorithm.py"), "/root/algorithm.py")
+        .add_local_file(os.path.join(os.path.dirname(HERE), "defaults.py"), "/root/defaults.py")
         .add_local_file(os.path.join(HERE, "checkpoints.py"), "/root/checkpoints.py")
         .add_local_file(os.path.join(os.path.dirname(HERE), "data", "windows.py"), "/root/windows.py")
         .add_local_file(os.path.join(os.path.dirname(os.path.dirname(HERE)), "evals", "graders.py"), "/root/graders.py")
