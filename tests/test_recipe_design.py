@@ -61,7 +61,7 @@ def test_a_recipe_without_links_sources_or_an_eval_is_refused(bad, why):
 
 
 def test_a_built_in_method_needs_no_how_and_a_reused_recipe_is_named():
-    r = D.check({**RECIPE, "how": "", "training": {"method": "sft", "why": "measured here"},
+    r = D.check({**RECIPE, "how": "", "training": {"method": "sft", "why": "measured here"}, "data_steps": [],
                  "starts_from": "library:old-1", "sources": [{"claim": "the whole recipe", "url": "library:old-1"}]})
     assert r.method == "sft" and r.starts_from == "library:old-1"
     with pytest.raises(D.RecipeError, match="starts_from"):
@@ -99,10 +99,29 @@ def test_a_scored_run_records_its_gain_against_the_recipe_it_trained_from():
     assert got.startswith("+0.120 vs base") and "95% CI" in got
 
 
-def test_the_page_shows_one_recipe_never_a_menu():
-    p = D.page(D.check(RECIPE))
-    assert not any(b.get("title") == "Also looked at" for b in p["blocks"])
-    assert D.check(RECIPE).public()["alternatives"]  # what lost is kept in the saved recipe
+def test_the_page_shows_the_recommended_recipe_then_what_else_was_considered():
+    r = D.check(RECIPE)
+    p = D.page(r)
+    also = next(b for b in p["blocks"] if b.get("title") == "Also considered")
+    assert also["rows"] == [["train from scratch", "far beyond the budget"]]
+    assert "## Also considered" in D.render(r)  # the chat's text and the page say the same
+
+
+def test_a_redesign_is_another_recipe_and_never_inherits_a_result():
+    a = D.check(RECIPE)
+    b = D.check({**RECIPE, "training": {**RECIPE["training"], "settings": {"lr": 5e-5, "epochs": 2}}})
+    c = D.check({**RECIPE, "why_changes_nothing": True, "gaps": "other words, same recipe"})
+    assert a.id != b.id and a.id == c.id and a.id.startswith("a-text-to-speech")
+
+
+def test_built_in_methods_write_their_data_steps_as_the_data_recipe_that_runs():
+    sft = {**RECIPE, "how": "", "training": {"method": "sft", "why": "x"}}
+    with pytest.raises(D.RecipeError, match="data_recipe"):
+        D.check(sft)  # words are not run
+    r = D.check({**sft, "data_steps": [], "data_recipe": {"filters": ["dedup", "min_chars:20"], "mix": {"a": 1}}})
+    assert r.data_recipe["filters"] == ["dedup", "min_chars:20"] and "min_chars:20" in D.render(r)
+    with pytest.raises(D.RecipeError, match="data_recipe"):
+        D.check({**sft, "data_steps": [], "data_recipe": {"filters": ["edits_only"]}})  # a coding filter on a dataset
 
 
 # ------------------------------------------------------------------ the reading budget
@@ -126,32 +145,36 @@ def test_budget_warns_then_refuses_and_never_reads_the_same_thing_twice():
 ALLOW = [{"action": "*", "resource": "*", "effect": "allow"}]
 
 
-def test_recipe_agent_searches_data_and_papers_then_compares_with_existing_and_files_the_chats_recipe(live, monkeypatch):
+def test_recipe_agent_searches_compares_and_files_a_recipe_whose_every_source_it_saw(live, monkeypatch):
     from opentrain.data import datasets as dsm
 
-    searched, read, found = [], [], []
+    searched, read, found, peeked = [], [], [], []
     monkeypatch.setattr(R, "search", lambda qs, sources, n, since: searched.append(qs) or
-                        {"papers": [{"title": "Fine-tuning TTS", "id": "2501.00001", "tldr": "lr 1e-4."}],
+                        {"papers": [{"title": "Fine-tuning TTS", "arxiv": "2501.00001", "tldr": "lr 1e-4."}],
                          "practice": [], "unavailable": []})
     monkeypatch.setattr(R, "read", lambda paper, sections: read.append((paper, sections)) or
                         {"title": "Fine-tuning TTS", "sections": {"method": "lr 1e-4, 2 epochs."}})
     monkeypatch.setattr(dsm, "search_hf", lambda qs, limit, errors=None, **kw: found.append(qs) or [])
     monkeypatch.setattr(dsm, "search_kaggle", lambda qs, limit, **kw: [])
+    monkeypatch.setattr(dsm, "peek_hf", lambda hf, **kw: peeked.append(hf) or {"id": hf, "license": "cc-by-4.0"})
+    made_up = {**RECIPE, "sources": [*RECIPE["sources"], {"claim": "warmup 10%", "url": "https://blog.example/tts"}]}
     c = live.client(live.proj)
     ScriptedProvider.register("rd", [
         # the main agent hands the goal over
         [{"tool": "recipe_design", "input": {"goal": RECIPE["goal"]}}],
         # the recipe agent, in its own session
-        [{"tool": "recipe_library", "input": {}}],  # existing recipes before any search: refused
+        [{"tool": "recipe_library", "input": {}}],  # what exists: open whenever it helps
         [{"tool": "dataset_search", "input": {"queries": ["tts speech dataset", "call center audio"]}}],
+        [{"tool": "dataset_peek", "input": {"hf": "mythicinfinity/libritts_r"}}],
+        [{"tool": "dataset_peek", "input": {"hf": "example/support"}}],
         [{"tool": "research_search", "input": {"queries": ["fine-tune tts small data"]}}],
         [{"tool": "paper_read", "input": {"paper": "2501.00001", "sections": ["method"]}}],
         [{"tool": "paper_read", "input": {"paper": "2501.00001", "sections": ["method"]}}],  # the same read twice
-        [{"tool": "recipe_library", "input": {}}],  # now: compare with what exists
         [{"tool": "job_start", "input": {}}],  # a spend tool: not its to use
         [{"tool": "recipe_file", "input": {**RECIPE, "eval": ""}}],  # refused: fix it
+        [{"tool": "recipe_file", "input": made_up}],  # refused: a source it never saw
         [{"tool": "recipe_file", "input": RECIPE}],
-        ["Trains on LibriTTS-R plus support clips, custom fine-tune. Least certain: support-call audio."],
+        ["Recommended: LibriTTS-R plus support clips, custom fine-tune. Also considered: from scratch (budget)."],
         # back in the main agent
         ["The recipe: LibriTTS-R plus support clips, fine-tuned at lr 1e-4 for 2 epochs."],
     ])
@@ -163,25 +186,26 @@ def test_recipe_agent_searches_data_and_papers_then_compares_with_existing_and_f
     assert parent[0]["name"] == "recipe_design" and parent[0]["state"] == "completed", parent[0]
     out = json.loads(parent[0]["output"])
     assert out["recipe"]["method"] == "custom" and out["recipe"]["datasets"][0]["name"] == "LibriTTS-R"
+    assert "considered" in out["next"]
 
     child = next(x for x in c.get("/api/session", children="1") if x.get("parent_id") == s["id"])
     assert child["agent"] == "recipe"
     tools = [p["tool"] for m in c.get(f"/api/session/{child['id']}/message") for p in m["parts"]
              if p["type"] == "tool"]
     by = [(t["name"], t["state"]) for t in tools]
-    assert by[0] == ("recipe_library", "error") and "search first" in tools[0]["error"]
-    assert by[1:4] == [("dataset_search", "completed"), ("research_search", "completed"),
-                       ("paper_read", "completed")], by
-    assert by[4] == ("paper_read", "error") and "already read" in tools[4]["error"]
-    assert by[5] == ("recipe_library", "completed")
-    assert by[6] == ("job_start", "error")
-    assert by[7] == ("recipe_file", "error") and "eval" in tools[7]["error"]
-    assert by[8] == ("recipe_file", "completed")
-    assert len(read) == 1 and searched and found
+    assert by[:6] == [("recipe_library", "completed"), ("dataset_search", "completed"),
+                      ("dataset_peek", "completed"), ("dataset_peek", "completed"),
+                      ("research_search", "completed"), ("paper_read", "completed")], by
+    assert by[6] == ("paper_read", "error") and "already read" in tools[6]["error"]
+    assert by[7] == ("job_start", "error")
+    assert by[8] == ("recipe_file", "error") and "eval" in tools[8]["error"]
+    assert by[9] == ("recipe_file", "error") and "https://blog.example/tts was not returned" in tools[9]["error"]
+    assert by[10] == ("recipe_file", "completed")
+    assert len(read) == 1 and searched and found and peeked
 
     brief = c.get(f"/api/session/{child['id']}/message")[0]["parts"][0]["text"]
-    assert brief.startswith("Recipe brief") and "Search datasets and papers first" in brief
-    assert "library:" not in brief and "Past runs" not in brief  # existing recipes come after the search
+    assert brief.startswith("Recipe brief") and "Known already" in brief and "task kind" in brief
+    assert "library:" not in brief  # counts of what exists, never a recipe to copy
 
     pages = [a for a in c.get("/api/artifacts") if a.get("kind") == "recipe_design"]
     assert len(pages) == 1 and pages[0]["session_id"] == s["id"] and pages[0]["tab"] == "live"
@@ -262,3 +286,99 @@ def test_every_model_is_credited_to_the_recipe_its_chat_had_when_it_was_made(tmp
     rc.intend(p, chat, "training", {"name": "tts", "method": "custom", "design": "recipe-tts"})
     imported = types.SimpleNamespace(created_at=datetime.fromtimestamp(800, UTC).isoformat())
     assert design_of(p, imported, {}, "custom", chat) == "recipe-tts"  # trained by its own script, then imported
+
+
+def test_training_is_refused_without_a_designed_recipe_unless_skip_reason_says_why(tmp_path):
+    import types
+
+    from opentrain.kernel.project import Project
+    from opentrain.kernel.tool import ToolError
+    from opentrain.kernel.tools.recipe_design import refuse_undesigned
+    from opentrain.recipes.recipe import intend
+
+    p = Project(tmp_path)
+    ctx = types.SimpleNamespace(project=p, session_id=p.store.create("session", {"title": "run"})["id"])
+    with pytest.raises(ToolError, match="no designed recipe. Run `recipe design`"):
+        refuse_undesigned(ctx, None)
+    with pytest.raises(ToolError):
+        refuse_undesigned(ctx, "   ")
+    refuse_undesigned(ctx, "the person: 'just train SFT on my traces now'")
+    intend(p, ctx.session_id, "training", {"name": "set by hand", "method": "sft"})
+    with pytest.raises(ToolError):  # a recipe set by hand is not a designed one
+        refuse_undesigned(ctx, None)
+    intend(p, ctx.session_id, "training", {"name": "A", "method": "sft", "design": "recipe-a"})
+    refuse_undesigned(ctx, None)
+
+
+@pytest.mark.parametrize("tool", ["job_start", "dataset_train", "dataset_ladder"])
+def test_run_train_dataset_and_ladder_all_check_for_a_designed_recipe(tool, monkeypatch):
+    import asyncio
+    import types
+
+    from opentrain.kernel.tool import ToolError
+    from opentrain.kernel.tools import data, ladder, recipe_design, train
+
+    seen = []
+
+    def gate(ctx, skip_reason):
+        seen.append(skip_reason)
+        raise ToolError("refused")
+
+    monkeypatch.setattr(recipe_design, "refuse_undesigned", gate)
+    fn = {"job_start": train.job_start, "dataset_train": data.dataset_train, "dataset_ladder": ladder.dataset_ladder}[tool]
+    args = {} if tool == "job_start" else {"name": "tickets"}
+    with pytest.raises(ToolError, match="refused"):
+        asyncio.run(fn(types.SimpleNamespace(), **args, skip_reason="why"))
+    assert seen == ["why"]  # checked first, with the caller's reason
+
+
+def test_training_uses_the_designed_method_and_settings_not_the_tested_defaults():
+    from opentrain.kernel.tools.data import with_design
+
+    tested = {"method": "sft", "epochs": 3, "learning_rate": 2e-4, "lora_rank": 16, "extra": {"max_tokens": 4096},
+              "why": "the tested default"}
+    designed = {"method": "sft", "design": "tts-abc", "why": "the paper fine-tuned this way",
+                "settings": {"lr": "1e-4", "epochs": 2, "max_tokens": 2048, "warmup": "10%"}}
+    r = with_design(tested, designed)
+    assert (r["learning_rate"], r["epochs"], r["lora_rank"]) == (1e-4, 2, 16)
+    assert r["extra"]["max_tokens"] == 2048 and r["from_design"] == "tts-abc"
+    assert r["design_unused"] == ["warmup"]  # never passed to a trainer that has no place for it
+    assert r["why"].startswith("the recipe tts-abc: the paper")
+    assert with_design(tested, {**designed, "method": "rl"}) is tested  # a design for another method changes nothing
+
+
+def _raw(c, path, **query):
+    import urllib.request
+
+    with urllib.request.urlopen(urllib.request.Request(c._url(path, query), headers=c.headers), timeout=20) as r:
+        return r.read().decode()
+
+
+def test_the_recipes_page_lists_every_designed_recipe_with_its_result_and_lineage(live):
+    from opentrain.kernel.project import Project
+    from opentrain.recipes import ledger
+
+    state = Project(live.proj).state
+
+    a = D.check(RECIPE).public()
+    b = D.check({**RECIPE, "training": {**RECIPE["training"], "settings": {"lr": 5e-5}}, "replaces": a["id"]}).public()
+    L.save({**a, "project": "tts-app", "state": "/elsewhere"})
+    L.save({**b, "project": "proj", "state": str(state), "page": "page-1"})
+    ledger.record(state, {"version": "v1", "dataset": "calls", "task_kind": "other", "method": "custom",
+                                       "baseline": "base", "delta": 0.12, "ci": [0.05, 0.2], "design": a["id"]})
+    c = live.client(live.proj)
+    got = {r["id"]: r for r in c.get("/api/recipes")["designed"]}
+    assert got[a["id"]]["result"].startswith("+0.120 vs base") and got[a["id"]]["replaced_by"] == b["id"]
+    assert got[b["id"]]["result"] is None and got[b["id"]]["replaces"] == a["id"]  # never inherits A's gain
+    assert got[b["id"]]["here"] and not got[a["id"]]["here"] and got[a["id"]]["project"] == "tts-app"
+    assert c.get("/api/recipes")["data"] and c.get("/api/recipes")["methods"]  # the built-ins stay
+
+
+def test_a_saved_recipe_downloads_as_markdown_or_json_without_where_it_was_kept(live):
+    r = D.check(RECIPE).public()
+    L.save({**r, "state": "/secret/path", "page": "p1"})
+    c = live.client(live.proj)
+    md = _raw(c, f"/api/recipes/{r['id']}/export")
+    assert md.startswith("# a text to speech model") and "## Also considered" in md
+    js = json.loads(_raw(c, f"/api/recipes/{r['id']}/export", format="json"))
+    assert js["id"] == r["id"] and "state" not in js and "page" not in js

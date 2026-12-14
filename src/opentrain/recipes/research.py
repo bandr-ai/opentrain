@@ -640,6 +640,54 @@ def _read_openreview(forum: str, get_json: Callable = _json) -> dict[str, Any]:
             "weaknesses": weak[:4] or None, "pdf": f"https://openreview.net/pdf?id={forum}"}
 
 
+# ------------------------------------------------------------------ what a design actually saw
+
+_URL = re.compile(r"https?://[^\s\"'<>)\]\\]+")
+_ARXIV_FIELD = re.compile(r'"arxiv":\s*"(\d{4}\.\d{4,5})')
+
+
+def link_key(url: str) -> str:
+    """One key per thing a link points at: every arXiv form of a paper (abs, pdf, html, Hugging Face Papers) is the
+    paper; otherwise the host and path, without scheme, www, query, fragment or trailing slash."""
+    if aid := _arxiv_id(url):
+        return f"arxiv:{aid}"
+    p = urllib.parse.urlparse(url.strip())
+    host = (p.netloc or "").lower().removeprefix("www.")
+    return f"{host}{p.path.rstrip('/')}".lower()
+
+
+def links_in(out: Any, args: dict[str, Any] | None = None) -> set[str]:
+    """Every link a read returned or opened: URLs, arXiv ids, and the dataset pages of Hugging Face and Kaggle rows."""
+    text = json.dumps(out, default=str)
+    keys = {link_key(u) for u in _URL.findall(text)} | {f"arxiv:{a}" for a in _ARXIV_FIELD.findall(text)}
+
+    def walk(x: Any) -> None:
+        if isinstance(x, dict):
+            src, rid = x.get("source"), x.get("id")
+            if isinstance(rid, str) and src in ("hf", "huggingface"):
+                keys.add(link_key(f"https://huggingface.co/datasets/{rid}"))
+            elif isinstance(rid, str) and src == "kaggle":
+                keys.add(link_key(f"https://www.kaggle.com/datasets/{rid}"))
+            for v in x.values():
+                walk(v)
+        elif isinstance(x, list):
+            for v in x:
+                walk(v)
+
+    walk(out)
+    a = args or {}
+    for k in ("url", "paper"):
+        if isinstance(a.get(k), str) and a[k].startswith("http"):
+            keys.add(link_key(a[k]))
+    if isinstance(a.get("paper"), str) and (aid := _arxiv_id(a["paper"])):
+        keys.add(f"arxiv:{aid}")
+    if isinstance(a.get("hf"), str):
+        keys.add(link_key(f"https://huggingface.co/datasets/{a['hf']}"))
+    if isinstance(a.get("kaggle"), str):
+        keys.add(link_key(f"https://www.kaggle.com/datasets/{a['kaggle']}"))
+    return keys
+
+
 # ------------------------------------------------------------------ the session's reading budget
 
 

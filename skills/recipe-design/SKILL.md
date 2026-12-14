@@ -1,6 +1,6 @@
 ---
 name: recipe/design
-description: Before the first training run, design the recipe for the goal. A subagent keeps what the person said, searches datasets on Hugging Face and Kaggle and what papers measured, compares that with the recipes that already exist, and files one recipe (datasets, data steps, method and settings, eval) where every choice has a source. It becomes the chat's recipe.
+description: Before the first training run, design the recipe for the goal. A subagent keeps what the person said, searches datasets on Hugging Face and Kaggle and what papers measured, compares that with the recipes that already exist, and files one recommended recipe (datasets, data recipe, method and settings, eval) where every choice has a source it saw. It becomes the recipe the chat trains with.
 ---
 
 # recipe/design
@@ -29,25 +29,28 @@ Goal in, one recipe out, then train from it.
    | part of it, firmly ("only this data") | keeps it and adds nothing to that part |
    | the whole recipe | checks it can run and files it as it is |
 
-   It searches first, then compares what it found with the recipes that already exist (OpenTrain's
-   measured runs, past runs here, saved recipes with how they did). They are candidates, never a shortcut.
-3. It files one recipe. The recipe is on the Live tab, saved in the recipe library, and set as this chat's
-   data and training recipe (`recipe show`).
-4. Reply with that one recipe in two lines: what it trains on and how. Never offer options; the person says
-   if they want something else. Plan the run from it; cite the recipe in the step's note. When the run is
-   scored, its gain is recorded against the recipe, so the next design compares with real numbers.
-   `recipe export` writes it into the project to share (links, steps, settings and sources; no data rows).
+   Its brief says what is already known for each part (data here, measured runs, saved recipes) and the facts
+   a search needs, so it searches what has no evidence yet. Existing recipes are candidates and sources, never a
+   way to skip a part that has none.
+3. It files one recipe. Every source must be something the design opened or a search returned, what the
+   person said, a saved recipe or measured run, or a default marked as one. The recipe is on the Live tab,
+   saved in the recipe library, and set as this chat's data and training recipe (`recipe show`): `run dataset`
+   trains with its method and settings, and builds the data with its data recipe.
+4. Reply with the recommended recipe in two lines (what it trains on and how) and what else it considered, in
+   a line; the person says if they want another. Plan the run from it. When the run is scored, its gain is
+   recorded against the recipe, so the next design compares with real numbers. `recipe export` writes it into
+   the project to share (links, steps, settings and sources; no data rows).
 
 ## The recipe
 
 | Part | What it holds |
 |---|---|
 | Datasets | name, link, licence, size, use (train, eval, or its role) |
-| Data steps | what to do to the data, in order |
+| Data recipe | the data builder's own recipe: filters and mix (custom recipes: steps in words, run by their script) |
 | Training | method (prompt, sft, rejection, opd, rl, or custom with how) and settings |
-| Sources | what backs each choice: a link, `library:<id>`, or `run:<name>` |
+| Sources | what backs each choice: a link it saw, `said:` their words, `library:<id>`, `run:<name>`, or `default:` |
 | Eval | held-out data and the score that says it worked |
-| Also looked at | what lost, and why (kept in the saved recipe, not shown as options) |
+| Also considered | what lost, and why: on the page and in the reply |
 | Not confirmed | what the sources did not settle |
 
 A custom method (a speech model, another framework) runs through `run command` as a `command` plan step.

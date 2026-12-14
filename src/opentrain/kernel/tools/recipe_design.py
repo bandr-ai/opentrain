@@ -110,9 +110,53 @@ def brief(ctx, goal: str, tried: str = "") -> tuple[str, dict[str, Any]]:
         pass
     if tried:
         lines.append(f"Tried so far: {tried}")
-    lines.append("Search datasets and papers first. Then compare what you found with the recipes that already "
-                 "exist (`recipe library`), pick one, file it with `recipe file`, then three lines.")
+    known = what_is_known(goal, kind, base)
+    facts["known"] = known
+    lines += ["", "Known already (decide from this what to search; nothing here is a reason to skip a part "
+              "that has no source):",
+              f"- Data: {known['data']}",
+              f"- Method and settings: {known['method']}",
+              "", "Search with these facts, never the person's code, repo names or data: " + known["context"],
+              "", "Every choice in the recipe needs a source: what the person said, a measured run, or a page or "
+              "paper you opened or a search returned in this design; an OpenTrain default is marked as one. File "
+              "with `recipe file`, then reply: the recommended recipe, what else you considered and why not, and "
+              "what is least certain."]
     return "\n".join(lines), facts
+
+
+def what_is_known(goal: str, kind: str, base: str) -> dict[str, str]:
+    """For the brief: which parts of the recipe already have evidence here, so the agent searches what has none.
+    Counts and names only, never a recipe to copy: the agent reads them with `recipe library`."""
+    size = L.size_b(base) if base else None
+    ex = L.existing(goal, kind, base) if base else {"measured": {}, "past_runs": [], "saved": []}
+    runs = ex.get("past_runs") or []
+    gained = [r for r in runs if (r.get("ci") or [0])[0] > 0]
+    nearby = (ex.get("measured") or {}).get("nearby") or []
+    saved = ex.get("saved") or []
+    method = (f"{len(runs)} measured run{'s' if len(runs) != 1 else ''} of {kind} work on similar models here"
+              + (f", {len(gained)} with a certain gain" if runs else "")
+              + (f"; {len(nearby)} of OpenTrain's own measured runs fit" if nearby else "")
+              + (f"; {len(saved)} saved recipe{'s' if len(saved) != 1 else ''} for similar goals" if saved else "")
+              + " (`recipe library` shows them)") if (runs or nearby or saved) else "nothing measured for this kind of work yet"
+    data = "nothing named; see `Data here` above for what this project has"
+    context = (f"task kind {kind}" + (f", base model {base}" + (f" ({size:g}B)" if size else "") if base else "")
+               + ". Add the field's own terms for the method and the data.")
+    return {"data": data, "method": method, "context": context}
+
+
+def refuse_undesigned(ctx: Any, skip_reason: str | None) -> None:
+    """Training starts from a designed recipe: `run train`, `run dataset` and `run ladder` refuse without one, unless
+    ``skip_reason`` says why (recorded with the run). A smoke run is a check and is never refused here."""
+    from opentrain.recipes.recipe import get as chat_recipe
+
+    if (skip_reason or "").strip():
+        return
+    if (chat_recipe(ctx.project, ctx.session_id).get("training") or {}).get("design"):
+        return
+    raise ToolError("Not started: this chat has no designed recipe. Run `recipe design` with the goal and what the "
+                    "person said first: it keeps their choices and fills in the rest, and when they gave the whole "
+                    "recipe it only checks it runs. If the person asked to train now without one, pass skip_reason "
+                    "quoting them: it is recorded with the run.")
 
 
 async def recipe_design(ctx, goal: str | None = None, tried: str = "") -> ToolResult:
@@ -123,6 +167,9 @@ async def recipe_design(ctx, goal: str | None = None, tried: str = "") -> ToolRe
         raise ToolError("the goal repeats text from a sealed task; say what the model should do in your own words")
     chat = _chat(ctx)
     started = time.time()
+    meta = _meta(ctx, chat)
+    meta["recipe_said"] = goal  # what the person said, in their words: `said:` sources are checked against it
+    ctx.project.store.update("session", chat, {"metadata": meta})
     text, _facts = brief(ctx, goal, tried)
     searxng.address()  # warm the local web search while the agent looks at datasets; never waits
     res = await _subagent(ctx, RECIPE_AGENT, text, description="recipe: design")
@@ -131,18 +178,15 @@ async def recipe_design(ctx, goal: str | None = None, tried: str = "") -> ToolRe
         return ToolResult(res.output + "\n\nNo recipe was filed: these are notes, not a recipe. Say so, and do not "
                           "build a plan step on them.", title="recipe: none filed", metadata=res.metadata)
     out = {"recipe": filed["recipe"], "page": filed["page"],
-           "next": "Reply in two lines: what the recipe trains on and how. Plan its steps from it; the chat's data "
-                   "and training recipe are already set from it (`recipe show`)."}
+           "next": "Reply with the recommended recipe in two lines (what it trains on, how), what else was considered "
+                   "and why not, in a line, and that they can ask for another. Then plan from it: the chat's data and "
+                   "training recipe are set from it, and `run dataset` trains with its method and settings."}
     return ToolResult(json.dumps(out, indent=1, default=str), title="recipe: designed",
                       metadata={**(res.metadata or {}), "artifact": filed["page"]})
 
 
 def recipe_library(ctx, goal: str | None = None, kind: str | None = None) -> Any:
-    """The recipes that already exist for this goal: measured, past runs here, saved. The recipe agent sees them
-    only after it has searched, so they are compared with what it found rather than deciding what it looks for."""
-    if is_recipe_agent(ctx) and not R.Budget.load(_meta(ctx, ctx.session_id)).calls:
-        raise ToolError("search first: datasets (data search) and papers (research search), then compare what you "
-                        "found with the recipes that already exist")
+    """The recipes that already exist for this goal: measured, past runs here, saved, each with how it did."""
     base, _ = _model(ctx)
     try:
         g = _goal(ctx, goal)
@@ -154,14 +198,23 @@ def recipe_library(ctx, goal: str | None = None, kind: str | None = None) -> Any
 def recipe_file(ctx, **payload: Any) -> ToolResult:
     if not is_recipe_agent(ctx):
         raise ToolError("only the recipe agent files a recipe: use recipe design")
+    from opentrain.recipes.recipe import get as chat_recipe
+
+    chat = _chat(ctx)
+    before = (chat_recipe(ctx.project, chat).get("training") or {}).get("design")
     try:
-        r = D.check(payload)
+        r = D.check({**payload, "replaces": before or ""})
     except D.RecipeError as exc:
         raise ToolError(f"{exc}. Fix it and file again.") from None
+    if missing := unsourced(ctx, r, chat):
+        raise ToolError("Not filed: " + "; ".join(missing) + ". Cite what you opened or a search returned in this "
+                        "design, what the person said (said:<their words>), a saved recipe or measured run "
+                        "(library:, run:, measured:), or mark it an OpenTrain default (default:<what>). Then file again.")
+    if r.replaces == r.id:
+        r.replaces = ""
     from opentrain.app import artifacts as art
     from opentrain.recipes.recipe import intend
 
-    chat = _chat(ctx)
     p = D.page(r)
     a = art.save(ctx.project.state, kind=p["kind"], title=p["title"], blocks=p["blocks"], summary=p["summary"],
                  session_id=chat, tab="live")
@@ -169,15 +222,52 @@ def recipe_file(ctx, **payload: Any) -> ToolResult:
     meta = _meta(ctx, chat)
     meta["recipe_design"] = {"recipe": pub, "page": a["id"], "at": time.time()}
     ctx.project.store.update("session", chat, {"metadata": meta})
-    L.save(pub)
+    L.save({**pub, "page": a["id"], "state": str(ctx.project.state), "project": ctx.project.directory.name})
     intend(ctx.project, chat, "data", {"name": r.id, "kind": r.kind, "why": r.goal, "design": r.id,
                                        "datasets": [f"{d.name} ({d.url})" for d in r.datasets],
-                                       "steps": r.data_steps})
+                                       "recipe": r.data_recipe, "steps": r.data_steps})
     intend(ctx.project, chat, "training", {"name": r.id, "method": r.method, "settings": r.settings,
                                            "why": r.why, "design": r.id})
-    return ToolResult(D.render(r) + "\n\nFiled on the chat's Live tab and saved to the recipe library. Now end "
-                      "with three lines: what it trains on, how, and what is least certain.",
+    return ToolResult(D.render(r) + "\n\nFiled on the chat's Live tab and saved to the recipe library. Now reply: "
+                      "the recommended recipe (what it trains on, how), what else you considered and why not, and "
+                      "what is least certain.",
                       title="recipe filed", metadata={"artifact": a["id"], "recipe": r.id})
+
+
+def _words(text: str) -> list[str]:
+    return re.findall(r"[a-z0-9]+", (text or "").lower())
+
+
+def unsourced(ctx, r: D.Recipe, chat: str) -> list[str]:
+    """What in the recipe claims a source the design never saw: a link no search returned and nothing opened, a
+    `said:` the person did not say, a saved recipe that does not exist. Empty when every source is real."""
+    from opentrain.kernel.tools.research import seen_by
+    from opentrain.recipes.research import link_key
+
+    seen = set(seen_by(ctx).get("links") or [])
+    said = " ".join(_words(_meta(ctx, chat).get("recipe_said") or ""))
+    saved = {x.get("id") for x in L.saved()}
+    out = []
+
+    def bad(url: str) -> str | None:
+        if url.startswith(("http://", "https://")):
+            return None if link_key(url) in seen else "was not returned by a search or opened in this design"
+        if url.startswith("said:"):
+            quote = " ".join(_words(url[5:]))
+            return None if quote and quote in said else "is not what the person said"
+        if url.startswith("library:"):
+            return None if url[8:].strip() in saved else "is not a saved recipe"
+        return None  # run:, measured: (from recipe library), default: (shown as a default)
+
+    for i, d in enumerate(r.datasets):
+        if why := bad(d.url):
+            out.append(f"datasets[{i}] {d.url} {why}")
+    for i, x in enumerate(r.sources):
+        if why := bad(x.url):
+            out.append(f"sources[{i}] {x.url} {why}")
+    if r.starts_from and (why := bad(r.starts_from)):
+        out.append(f"starts_from {r.starts_from} {why}")
+    return out
 
 
 def _current(ctx) -> dict[str, Any]:
@@ -229,15 +319,21 @@ def tools() -> list[Tool]:
           S({"goal": {"type": "string"}, "tried": {"type": "string"}}, []), recipe_design,
           title=lambda a: "recipe: " + (a.get("goal") or "design")[:60]),
         T("recipe_library", "The recipes that already exist for a goal: OpenTrain's measured runs, past runs on this "
-          "machine with their gain, and the closest saved recipes.",
+          "machine with their gain, and the closest saved recipes with how they did. Candidates to compare with "
+          "what you find, and sources (library:<id>, run:<name>) when one fits.",
           S({"goal": {"type": "string"}, "kind": {"type": "string"}}, []), recipe_library),
-        T("recipe_file", "File the designed recipe (recipe agent only): goal, kind, base_model, datasets [{name, url, "
-          "license, size, use}], data_steps [str], training {method: prompt|sft|rejection|opd|rl|custom, settings, "
-          "why}, how (custom only), sources [{claim, url}] (url https://..., library:<id> or run:<name>), eval, "
-          "starts_from (the existing recipe it reuses), alternatives [{option, why_not}], gaps. Refused, with the "
-          "reason, when a dataset has no link, licence or size, or a choice has no source.",
+        T("recipe_file", "File the designed recipe (recipe agent only). It becomes the recipe that runs: "
+          "`data_recipe` is the data builder's own recipe {filters, mix} and `training` {method: "
+          "prompt|sft|rejection|opd|rl|custom, settings, why} is what `run dataset` trains with. Also: goal, kind, "
+          "base_model, datasets [{name, url, license, size, use}], how and data_steps [str] (custom only: what its "
+          "own script does), sources [{claim, url}], eval, starts_from (the existing recipe it reuses), "
+          "alternatives [{option, why_not}] (shown as 'Also considered'), gaps. A url is a link this design "
+          "opened or a search returned, said:<the person's words>, library:<id>, run:<name>, measured:<note>, or "
+          "default:<what> for an OpenTrain default. Refused, with the reason, when a dataset has no link, licence "
+          "or size, or a source was never seen.",
           S({"goal": {"type": "string"}, "kind": {"type": "string"}, "base_model": {"type": "string"},
-             "datasets": arr, "data_steps": strs, "training": obj, "how": {"type": "string"}, "sources": arr,
+             "datasets": arr, "data_recipe": obj, "data_steps": strs, "training": obj, "how": {"type": "string"},
+             "sources": arr,
              "eval": {"type": "string"}, "starts_from": {"type": "string"}, "alternatives": arr,
              "gaps": {"type": "string"}}, ["goal", "base_model", "datasets", "training", "sources", "eval"]),
           recipe_file),

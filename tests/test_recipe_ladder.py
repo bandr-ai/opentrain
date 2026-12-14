@@ -14,6 +14,14 @@ from opentrain.kernel import complete as complete_mod
 from opentrain.kernel.complete import Completion
 from opentrain.recipes import ladder as L
 
+
+@pytest.fixture(autouse=True)
+def _designed(monkeypatch):
+    """These tests are about training itself; refusing to train without a designed recipe is tested in
+    test_recipe_design."""
+    monkeypatch.setattr("opentrain.kernel.tools.recipe_design.refuse_undesigned", lambda ctx, skip_reason: None)
+
+
 KEY = "Reply with yes- and the number."
 
 
@@ -188,7 +196,7 @@ def test_a_dearer_method_waits_for_the_cheaper_ones_unless_the_person_asked(ladd
     monkeypatch.setattr(complete_mod, "_provider", _provider(KEY))
     ladder.plan("train", 1.0)
     r = ladder.c.post("/api/outside/call", {"name": "dataset_train", "input": {"name": "yn", "method": "rejection"}})
-    assert r["is_error"] and "Not started: rejection costs more than sft" in r["output"]
+    assert r["is_error"] and "Not started yet: sft costs less than rejection" in r["output"]
     assert "rejection" not in _methods(ladder)
     out = _call(ladder.c, "dataset_train", name="yn", method="rejection", skip_reason="the person said: just do RL")
     jid = re.search(r"job (\w+)", out).group(1)

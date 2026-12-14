@@ -13,6 +13,14 @@ from opentrain.kernel import complete as complete_mod
 from opentrain.kernel.complete import Completion
 from opentrain.kernel.state import state_dir
 
+
+@pytest.fixture(autouse=True)
+def _designed(monkeypatch):
+    """These tests are about training itself; refusing to train without a designed recipe is tested in
+    test_recipe_design."""
+    monkeypatch.setattr("opentrain.kernel.tools.recipe_design.refuse_undesigned", lambda ctx, skip_reason: None)
+
+
 pytest.importorskip("gepa")
 
 KEY = "Reply with yes- and the number."

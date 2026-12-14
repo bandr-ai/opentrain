@@ -31,6 +31,46 @@ def is_recipe_agent(ctx) -> bool:
     return getattr(getattr(ctx, "agent", None), "name", "") == RECIPE_AGENT
 
 
+MAX_LINKS = 4000
+
+
+def note_links(ctx, out: Any, args: dict[str, Any] | None = None, kind: str | None = None) -> None:
+    """Remember, on the recipe agent's session, every link a read returned or opened, and which kinds of search
+    ran (``data``, ``papers``): `recipe file` accepts a source only when the design saw it."""
+    if not is_recipe_agent(ctx) or not getattr(ctx, "session_id", None):
+        return
+    meta = dict((ctx.project.session(ctx.session_id) or {}).get("metadata") or {})
+    seen = dict(meta.get("recipe_seen") or {})
+    links = list(dict.fromkeys([*(seen.get("links") or []), *sorted(R.links_in(out, args))]))[-MAX_LINKS:]
+    kinds = sorted({*(seen.get("kinds") or []), *([kind] if kind else [])})
+    meta["recipe_seen"] = {"links": links, "kinds": kinds}
+    ctx.project.store.update("session", ctx.session_id, {"metadata": meta})
+
+
+def seen_by(ctx) -> dict[str, Any]:
+    return dict((ctx.project.session(ctx.session_id) or {}).get("metadata") or {}).get("recipe_seen") or {}
+
+
+def noting(fn, kind: str | None = None):
+    """A data tool that also records what the recipe agent saw (``note_links``)."""
+    import functools
+    import inspect
+
+    if inspect.iscoroutinefunction(fn):
+        @functools.wraps(fn)
+        async def run(ctx, *a, **kw):
+            out = await fn(ctx, *a, **kw)
+            note_links(ctx, out, kw, kind)
+            return out
+    else:
+        @functools.wraps(fn)
+        def run(ctx, *a, **kw):
+            out = fn(ctx, *a, **kw)
+            note_links(ctx, out, kw, kind)
+            return out
+    return run
+
+
 def _budgeted(ctx, tool: str, args: dict[str, Any], read) -> Any:
     """Run a read under the recipe agent's budget. The main agent's own reads are not budgeted here."""
     if not is_recipe_agent(ctx) or not getattr(ctx, "session_id", None):
@@ -44,6 +84,7 @@ def _budgeted(ctx, tool: str, args: dict[str, Any], read) -> Any:
     note = budget.charge(tool, args, len(json.dumps(out, default=str)))
     meta["research_budget"] = budget.dump()
     ctx.project.store.update("session", ctx.session_id, {"metadata": meta})
+    note_links(ctx, out, args, "papers" if tool == "research_search" else None)
     if note and isinstance(out, dict):
         out = {**out, "budget": note}
     return out
@@ -105,12 +146,14 @@ def tools() -> list[Tool]:
           "two-sentence TL;DR. Read abstracts here before reading any paper. `unavailable` lists sources that did "
           "not answer.",
           S({"queries": strs, "sources": strs, "limit": {"type": "integer"},
-             "since_year": {"type": "integer"}}, ["queries"]), research_search),
+             "since_year": {"type": "integer"}}, ["queries"]), research_search,
+          title=lambda a: "; ".join(a.get("queries") or []) if isinstance(a.get("queries"), list) else str(a.get("queries") or "")),
         T("paper_read", "Read one paper cheaply: without `sections`, its title, abstract, code links and outline "
           "(section names and sizes); then call again with `sections` (words from the outline: \"method\", "
           "\"ablation\", \"limitations\", \"4.2\") for only those. arXiv ids or URLs, Hugging Face paper URLs; "
           "OpenReview forums when OpenReview allows it. Ask only for the sections you need.",
-          S({"paper": {"type": "string"}, "sections": strs}, ["paper"]), paper_read),
+          S({"paper": {"type": "string"}, "sections": strs}, ["paper"]), paper_read,
+          title=lambda a: str(a.get("paper") or "")),
         T("page_read", "Read the start of one web page as text: a model card, a dataset card, a repository's "
           "README (training settings are often there), a blog post, a Reddit thread (the post and its top comments "
           "by score) or an X post. Sites that refuse plain readers are read through free public readers. For the "

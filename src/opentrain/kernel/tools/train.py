@@ -1195,10 +1195,13 @@ async def job_start(ctx: ToolContext, epochs: int | None = None, lora_rank: int 
                     learning_rate: float | None = None, method: str | None = None,
                     extra: dict[str, Any] | None = None, batch_size: int | None = None,
                     smoke: bool = False, max_tokens: int | None = None, gpu: str | None = None,
-                    override_data_check: str | None = None) -> ToolResult:
-    extra = _with_train_gpu(ctx, extra, gpu)
+                    override_data_check: str | None = None, skip_reason: str | None = None) -> ToolResult:
+    from opentrain.kernel.tools.recipe_design import refuse_undesigned
+
     if not smoke:
+        refuse_undesigned(ctx, skip_reason)
         _smoke_gate(ctx)
+    extra = _with_train_gpu(ctx, extra, gpu)
     try:
         est = await asyncio.to_thread(train_estimate, ctx, epochs, lora_rank, method, extra, max_tokens)
     except (ValueError, RuntimeError) as exc:  # a backend that cannot run this method says why
@@ -1231,7 +1234,9 @@ async def job_start(ctx: ToolContext, epochs: int | None = None, lora_rank: int 
         title = "Hack Hour RL · " + title
     job = _jobs(ctx).track_backend(ctx.session_id, r["job_id"], est["trainer"], title, srv.run.run_id,
                                    r.get("estimate_usd"), smoke=smoke)
-    ctx.project.store.update("job", job["id"], {"method": method or "sft"})  # a smoke run calibrates its method only
+    ctx.project.store.update("job", job["id"], {"method": method or "sft",  # a smoke run calibrates its method only
+                                                **({"skip_reason": skip_reason.strip()[:300]}
+                                                   if (skip_reason or "").strip() else {})})
     _plan_link(ctx, step, job)
     from opentrain.recipes.recipe import used
 
@@ -1764,7 +1769,10 @@ def tools() -> list[Tool]:
              "max_tokens": {"type": "integer", "minimum": 2, "description": "longest training example, in tokens, as in train_estimate; give the same value to both"},
              "override_data_check": {"type": "string", "description": "Only when the person agreed: the reason to "
                                      "train on a set that fails the data check (too few examples, or under 60% "
-                                     "ending in a verified edit). Recorded with the job."}}),
+                                     "ending in a verified edit). Recorded with the job."},
+             "skip_reason": {"type": "string", "description": "A full run is refused before the chat has a "
+                             "designed recipe (`recipe design`); this says why it trains without one: the person's "
+                             "own words. Recorded with the job."}}),
           job_start, permission=lambda a: []),
         T("jobs", "List jobs (mining, sampling, scoring, training).", S({"active_only": {"type": "boolean"}}), jobs_list),
         T("job_status", "One job's state, progress, cost and result.", S({"job_id": {"type": "string"}}, ["job_id"]),

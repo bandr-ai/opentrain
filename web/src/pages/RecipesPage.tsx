@@ -1,24 +1,29 @@
 import { useState } from "react";
-import type { Attempt, Recipe } from "../api";
-import { useApp } from "../App";
+import { withDir } from "../api";
+import type { Attempt, DesignedRecipe, Recipe } from "../api";
 import { ago } from "../ui";
 import { METHOD, useModels, useRecipes, VERDICT, verdictClass } from "./Climb";
 import { fillComposer } from "./Composer";
 import { Dock } from "./Dock";
 
-// Proven ways to make a model better, in the two kinds every trained version uses: a data recipe (what it
-// learns from) and a training recipe (how it learns). Each says where it is proven and what it did on the
-// person's own models. Recipes the agent designed for a goal sit under them.
+// The recipe library: every recipe designed for a goal, from every project, with how it did when it ran, what
+// it replaced, and a way to use or share it. Under it, OpenTrain's built-in data recipes and training methods,
+// each with where it is proven and what it did on the person's own models.
 
-type Show = "all" | "data" | "training" | "yours";
+type Show = "all" | "designed" | "built" | "yours";
+type Size = "any" | "small" | "mid" | "large";
+const SIZE: Record<Size, string> = { any: "Any size", small: "Under 2B", mid: "2B to 10B", large: "Over 10B" };
+const fits = (b: number | null | undefined, s: Size) =>
+  s === "any" || (b != null && (s === "small" ? b < 2 : s === "mid" ? b >= 2 && b <= 10 : b > 10));
+const gained = (r: DesignedRecipe) => !!r.result && r.result.startsWith("+") && !/CI -/.test(r.result);
 
 export default function RecipesPage() {
-  const { artifacts } = useApp();
   const res = useModels();
   const models = res.data?.models ?? [];
   const recipes = useRecipes().data;
-  const designed = (artifacts || []).filter((a) => a.kind === "recipe_design");
   const [show, setShow] = useState<Show>("all");
+  const [kind, setKind] = useState("any");
+  const [size, setSize] = useState<Size>("any");
   const [about, setAbout] = useState("");
   const target = models.find((m) => m.id === about) || models[0];
   const on = target ? `the ${target.name} model` : "my model";
@@ -29,6 +34,9 @@ export default function RecipesPage() {
   const worked = (runs: { a: Attempt }[]) => runs.some((t) => t.a.verdict === "better");
   const keep = (runs: { a: Attempt }[]) => show !== "yours" || worked(runs);
 
+  const all = recipes?.designed ?? [];
+  const kinds = [...new Set(all.map((r) => r.kind).filter(Boolean))] as string[];
+  const designed = all.filter((r) => (kind === "any" || r.kind === kind) && fits(r.size_b, size) && (show !== "yours" || gained(r)));
   const data = (recipes?.data ?? []).filter((r) => keep(usedData(r.id)));
   const training = (recipes?.methods ?? []).filter((r) => keep(usedMethod(r.id)));
 
@@ -39,17 +47,33 @@ export default function RecipesPage() {
           <h1>Recipes</h1>
         </header>
         <div className="rv-filters">
-          {([["all", "All"], ["data", "Data"], ["training", "Training"], ["yours", "Worked for you"]] as [Show, string][]).map(([k, l]) => (
+          {([["all", "All"], ["designed", "Designed"], ["built", "Built in"], ["yours", "Worked for you"]] as [Show, string][]).map(([k, l]) => (
             <button key={k} className={`rv-chip ${show === k ? "on" : ""}`} onClick={() => setShow(k)}>{l}</button>
           ))}
+          {all.length > 0 && show !== "built" && <>
+            <select className="rv-chip" value={kind} onChange={(e) => setKind(e.target.value)} aria-label="Task kind">
+              <option value="any">Any task</option>
+              {kinds.map((k) => <option key={k} value={k}>{k}</option>)}
+            </select>
+            <select className="rv-chip" value={size} onChange={(e) => setSize(e.target.value as Size)} aria-label="Model size">
+              {(Object.keys(SIZE) as Size[]).map((k) => <option key={k} value={k}>{SIZE[k]}</option>)}
+            </select>
+          </>}
           <button className="rv-btn rv-push" onClick={() => fillComposer(
             `Design a training recipe for ${on}: find datasets and papers, then compare with the recipes that already exist.`, true)}>
             Design a recipe
           </button>
         </div>
 
-        {show !== "training" && (
-          <Section title="Data recipes" empty={show === "yours" ? "No data recipe has clearly beaten the model before it yet." : "Loading…"}>
+        {show !== "built" && (
+          <Section title="Designed" empty={all.length ? "No designed recipe matches." : "No recipe designed yet. Design one for a goal, and it is kept here with how it did."}>
+            {designed.map((r) => <DesignedRow key={r.id} r={r} onUse={() => fillComposer(
+              `Use the saved recipe "${r.goal}" (library:${r.id}) for ${on}: check it fits this project and train from it.`, true)} />)}
+          </Section>
+        )}
+
+        {(show === "all" || show === "built" || show === "yours") && (
+          <Section title="Built in: data recipes" empty={show === "yours" ? "No data recipe has clearly beaten the model before it yet." : "Loading…"}>
             {data.map((r) => (
               <Row key={r.id} r={r} name={r.name || r.id} runs={usedData(r.id)}
                 onTry={() => { if (target) setAbout(target.id); fillComposer(`Build the training set for ${on} with the "${r.name}" data recipe (preset ${r.id}), then show me what each step took out.`); }} />
@@ -57,31 +81,39 @@ export default function RecipesPage() {
           </Section>
         )}
 
-        {show !== "data" && (
-          <Section title="Training recipes" empty={show === "yours" ? "No training recipe has clearly beaten the model before it yet." : "Loading…"}>
+        {(show === "all" || show === "built" || show === "yours") && (
+          <Section title="Built in: training methods" empty={show === "yours" ? "No training method has clearly beaten the model before it yet." : "Loading…"}>
             {training.map((r) => (
               <Row key={r.id} r={r} name={METHOD[r.id] || r.id} runs={usedMethod(r.id)}
                 onTry={() => { if (target) setAbout(target.id); fillComposer(`Plan a run of ${METHOD[r.id] || r.id} on ${on}.`); }} />
             ))}
           </Section>
         )}
-
-        {show === "all" && designed.length > 0 && (
-          <Section title="Designed for you" empty="">
-            {designed.map((p) => (
-              <div key={p.id} className="rv-list-row rv-recipe">
-                <span className="rv-grow">
-                  <span className="rv-recipe-name">{p.title}</span>
-                  <span className="rv-muted">{p.summary}</span>
-                  <span className="rv-faint rv-small">Designed {ago(p.created)}</span>
-                </span>
-                <a className="rv-btn" href={`#/a/${encodeURIComponent(p.id)}`}>Read it</a>
-              </div>
-            ))}
-          </Section>
-        )}
       </div>
       <Dock models={models} about={about} setAbout={setAbout} />
+    </div>
+  );
+}
+
+function DesignedRow({ r, onUse }: { r: DesignedRecipe; onUse: () => void }) {
+  const result = r.result ? r.result : "not run yet";
+  const tone = r.result ? (gained(r) ? "rv-good" : "rv-muted") : "rv-faint";
+  const what = [METHOD[r.method || ""] || r.method, r.base_model, r.datasets.slice(0, 3).join(", ") + (r.datasets.length > 3 ? ` +${r.datasets.length - 3}` : "")]
+    .filter(Boolean).join(" · ");
+  const exp = (fmt: string) => withDir(`/api/recipes/${encodeURIComponent(r.id)}/export${fmt === "json" ? "?format=json" : ""}`);
+  return (
+    <div className="rv-list-row rv-recipe">
+      <span className="rv-grow">
+        <span className="rv-recipe-name">{r.goal}</span>
+        <span className="rv-muted">{what}</span>
+        <span className="rv-small"><span className={tone}>{result}</span>
+          {r.replaces && <span className="rv-faint"> · replaces {r.replaces}</span>}
+          {r.replaced_by && <span className="rv-faint"> · replaced by {r.replaced_by}</span>}
+          <span className="rv-faint"> · {r.here ? "this project" : r.project || "another project"}{r.saved_at ? `, ${ago(r.saved_at)}` : ""}</span></span>
+      </span>
+      {r.here && r.page && <a className="rv-btn" href={`#/a/${encodeURIComponent(r.page)}`}>Read it</a>}
+      <button className="rv-btn" onClick={onUse}>Use this recipe</button>
+      <a className="rv-btn" href={exp("md")} download>Share</a>
     </div>
   );
 }

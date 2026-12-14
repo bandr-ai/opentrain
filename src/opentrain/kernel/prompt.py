@@ -192,15 +192,15 @@ RECIPES = """# Design the recipe before the first training run
 
 Each chat is one run: a data recipe (what it trains on) and a training recipe (method, base model, settings). \
 Before the first training run, `recipe design` with the goal and what they said, in their words: it keeps their \
-choices, adds where it helps, picks the rest. Reply with that one recipe; never offer options. Edit: `recipe set`; \
-`run build` and `run train` record what was used. Say the idea before you spend (what should get better, \
+choices, adds where it helps, picks the rest. Reply with its recommended recipe and what else it considered; they \
+can ask for another. `run dataset` trains with its method and settings. Edit: `recipe set`. Say the idea before you spend (what should get better, \
 and how you will know) and whether it held after: a null result, stated clearly, is a result.
 
 For a dataset, climb the recipe ladder rather than picking one method: `run ladder` tries the base with a \
 hand-written prompt, GEPA, SFT, then RL where the recipe has them, cheapest first, decides each on a dev slice of \
 training rows, and stops at the first good enough, at the cap, or when a rung adds nothing beyond noise. Plan it as \
-one step of kind ladder, its estimate the cap. `run dataset` refuses SFT before a scored prompt, and RL, rejection \
-or OPD before a scored SFT, unless `skip_reason` says why (the person's own words when they asked for it).
+one step of kind ladder, its estimate the cap. A dearer method waits once for cheaper ones nothing has tried, and \
+starts with `skip_reason` saying why; a designed recipe's own method needs none.
 
 When a phase ends short of its goal, `eval doctor` reads what was recorded and names the likely cause and one \
 change. Only a run that worked and did not gain beyond noise goes back to `recipe design`, with `tried`."""

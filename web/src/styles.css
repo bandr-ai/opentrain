@@ -2007,3 +2007,10 @@ body { letter-spacing: -0.005em; }
 .activity-mark.is-completed { color: var(--good); }
 .activity-mark.is-error { color: var(--bad); }
 .activity-steps pre { margin: 0 0 10px 24px; color: var(--muted); font: 12px/1.5 var(--mono); max-height: 160px; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; }
+
+/* the recipe agent's real steps while it designs (RecipeLive.tsx) */
+.live-recipe-list { list-style: none; margin: var(--sp-2) 0 0; padding: 0; display: grid; gap: 4px; font: var(--t-label); color: var(--muted); }
+.live-recipe-list li { display: flex; gap: var(--sp-2); min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.live-recipe-mark { width: 1em; flex: none; text-align: center; }
+.live-recipe-completed { color: var(--text); }
+.live-recipe-error, .live-recipe-fixing { color: var(--warn, #b45309); }

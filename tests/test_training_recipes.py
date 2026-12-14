@@ -18,6 +18,14 @@ from opentrain.recipes import ledger, models
 from opentrain.recipes.backends import modal_backend as mb
 from opentrain.recipes.defaults import recipe
 
+
+@pytest.fixture(autouse=True)
+def _designed(monkeypatch):
+    """These tests are about training itself; refusing to train without a designed recipe is tested in
+    test_recipe_design."""
+    monkeypatch.setattr("opentrain.kernel.tools.recipe_design.refuse_undesigned", lambda ctx, skip_reason: None)
+
+
 PROMPT = ("Natalia sold clips to 48 of her friends in April, and then she sold half as many clips in May. "
           "How many clips did Natalia sell altogether in April and May? ") * 2
 def _distinct(i: int) -> str:
@@ -128,7 +136,7 @@ def _rl_project(live, monkeypatch, budget: str):
     c.patch("/api/dataset/gsm", {"grader": {"type": "number"}})
     started: list[dict] = []
 
-    async def job_start(ctx, epochs, lora_rank, learning_rate, method, extra, batch_size, smoke=False):
+    async def job_start(ctx, epochs, lora_rank, learning_rate, method, extra, batch_size, smoke=False, **kw):
         from opentrain.kernel.tool import ToolResult
 
         started.append({"epochs": epochs, "lora_rank": lora_rank, "learning_rate": learning_rate, "method": method,

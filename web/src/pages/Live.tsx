@@ -11,12 +11,13 @@ import { Artifact, EarlierPages, LiveDocument, livePages } from "./Artifacts";
 import { groupSteps, planPending, PlanView, stationOf, usePlan } from "./Plan";
 import { SketchArrow, SketchBox, SketchDot, Station, STATION_FILL } from "../sketch";
 import { ThisRun } from "./Recipes";
+import { RecipeDesignLive } from "./RecipeLive";
 
 // Live views, so nobody has to ask the agent "how is it going". Everything here updates from server events.
 //   ChatLive       one chat: what it is doing this minute, its jobs with live curves, what waits for you
 //   RunningNow     jobs running anywhere in the project, live
 
-type Step = { id: string; name: string; title: string; label?: string; error?: string; state: string; at: number; output?: string };
+export type Step = { id: string; name: string; title: string; label?: string; error?: string; state: string; at: number; output?: string };
 
 const ACTION: Record<string, string> = {
   traces_scan: "Find sessions", traces_import: "Import sessions", tasks_mine: "Mine tasks",
@@ -31,7 +32,7 @@ const ACTION: Record<string, string> = {
 /** The chat's recent steps, live: loaded per chat (and again on reconnect), then kept up by part events. With
  *  them, how the chat's latest agent turn ended (the message's `finish`, e.g. "interrupted"), so a turn cut off
  *  mid-step is known from the record, not guessed from an error's wording. */
-function useSteps(sid: string): { steps: Step[]; finish?: string } {
+export function useSteps(sid: string, keep = 10): { steps: Step[]; finish?: string } {
   const history = useResource<Message[]>(`/api/session/${sid}/message`);
   const [steps, setSteps] = useState<{ sid: string; list: Step[] }>({ sid, list: [] });
   const [finish, setFinish] = useState<{ sid: string; v?: string }>({ sid });
@@ -39,7 +40,7 @@ function useSteps(sid: string): { steps: Step[]; finish?: string } {
     if (!history.data) return;
     const lastUser = history.data.map((m) => m.role).lastIndexOf("user");
     const list = history.data.slice(lastUser + 1).flatMap((m) => m.parts.filter((p) => p.tool).map((p) => ({ ...toStep(p.id, p.tool!, p.tool?.time?.start || m.time?.created),
-      output: typeof p.tool?.metadata?.output === "string" ? (p.tool.metadata.output as string) : undefined }))).slice(-10);
+      output: typeof p.tool?.metadata?.output === "string" ? (p.tool.metadata.output as string) : undefined }))).slice(-keep);
     setSteps({ sid, list });
     setFinish({ sid, v: [...history.data].reverse().find((m) => m.role === "assistant")?.finish });
   }, [sid, history.data]);
@@ -68,9 +69,9 @@ function useSteps(sid: string): { steps: Step[]; finish?: string } {
         return { sid, list: n };
       }
       if (d.session_id !== sid || !d.tool.name) return cur;
-      return { sid, list: [...ss, toStep(d.id, d.tool, e.time)].slice(-10) };
+      return { sid, list: [...ss, toStep(d.id, d.tool, e.time)].slice(-keep) };
     });
-  }), [sid]);
+  }), [sid, keep]);
   return { steps: steps.sid === sid ? steps.list : [], finish: finish.sid === sid ? finish.v : undefined };
 }
 
@@ -143,11 +144,15 @@ export function ChatLive({ sid, onPlan }: { sid: string; onPlan?: () => void }) 
     requestAnimationFrame(() => { head.current?.scrollIntoView({ block: "start" }); head.current?.focus({ preventScroll: true }); });
   };
   const cut = !working && agent !== "waiting" && finish === "interrupted";
+  // the recipe agent works in its own chat: while it designs, its real steps are this chat's status
+  const designing = sessions.filter((s) => s.parent_id === sid && s.agent === "recipe")
+    .find((s) => { const st = busy[s.id] ?? s.status; return !!st && st !== "idle"; });
   const lastEnd = Math.max(0, ...mine.map((j) => j.time?.ended || 0));
 
   // Keep the current work above the last published finding.
   let status: ReactNode = null;
-  if (cut || (working && !running.length && !waiting && !firstApproval)) status = <DoingNow sid={sid} steps={steps} working={working} cut={cut} />;
+  if (designing) status = <RecipeDesignLive sid={designing.id} />;
+  else if (cut || (working && !running.length && !waiting && !firstApproval)) status = <DoingNow sid={sid} steps={steps} working={working} cut={cut} />;
   else if (running.length) {
     const j = running[0];
     status = <p className="live-status"><span className="live-dot on" aria-hidden="true" />

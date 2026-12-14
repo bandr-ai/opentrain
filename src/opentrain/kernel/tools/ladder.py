@@ -105,6 +105,9 @@ async def dataset_ladder(ctx: ToolContext, name: str, model: str | None = None, 
     from opentrain.recipes import ladder as L
     from opentrain.recipes.prompt_opt import SEED
 
+    from opentrain.kernel.tools.recipe_design import refuse_undesigned
+
+    refuse_undesigned(ctx, skip_reason)
     tf = D._tf(ctx)
     pm = model or D.prompt_model(tf)
     if not pm:
@@ -123,6 +126,9 @@ async def dataset_ladder(ctx: ToolContext, name: str, model: str | None = None, 
         raise ToolError(str(exc)) from None
     training = [r for r in climb if r not in L.PROMPT]
     if training:  # the first training rung needs its cheaper rungs, here or scored before
+        t = D.chat_training(ctx)
+        if not (skip_reason or "").strip() and t.get("design") and t.get("method") == training[0]:
+            skip_reason = f"the designed recipe {t['design']} starts at {training[0]}"
         covered = set(climb) | ({"prompt"} if set(L.PROMPT) & set(climb) else set())
         D.refuse_untried(ctx, name, training[0], [m for m in plan if m not in covered], skip_reason)
     hand = (system or SEED).strip()
@@ -426,6 +432,8 @@ def tools() -> list[Tool]:
            "dev_rows": {"type": "integer", "description": "training rows in the dev slice (default a quarter, 12-60)"},
            "settings": {"type": "object", "description": "per rung overrides, e.g. {\"gepa\": {\"budget\": 80}, "
                         "\"sft\": {\"epochs\": 1}}"},
-           "skip_reason": {"type": "string", "description": "why rungs below the first one you ask for are skipped "
-                           "(the person's words, or what was measured); recorded with each run"}}, ["name"]),
+           "skip_reason": {"type": "string", "description": "why rungs below the first one you ask for, or "
+                           "`recipe design`, are skipped (the person's words, or what was measured); recorded with "
+                           "each run. Without a designed recipe the ladder is refused unless this says why"}},
+          ["name"]),
         dataset_ladder, permission=lambda a: [], group="data")]

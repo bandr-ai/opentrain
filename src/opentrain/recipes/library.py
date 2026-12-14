@@ -91,6 +91,31 @@ def saved() -> list[dict[str, Any]]:
     return sorted(out, key=lambda r: r.get("saved_at") or 0, reverse=True)
 
 
+def listing(state: Any = None) -> list[dict[str, Any]]:
+    """Every saved recipe for the Recipes page, newest first: what it trains, how it did when it ran (``result``,
+    None until a scored run trained from it), what it replaced and what replaced it, and whether its page is in
+    this project (``here``)."""
+    done = results()
+    rows = saved()
+    replaced_by = {r.get("replaces"): r.get("id") for r in rows if r.get("replaces")}
+    out = []
+    for r in rows:
+        t = r.get("training") or {}
+        out.append({"id": r.get("id"), "goal": r.get("goal"), "kind": r.get("kind"), "base_model": r.get("base_model"),
+                    "size_b": size_b(r.get("base_model") or ""), "method": t.get("method") or r.get("method"),
+                    "settings": t.get("settings") or r.get("settings") or {},
+                    "datasets": [d.get("name") for d in r.get("datasets") or []],
+                    "sources": len(r.get("sources") or []), "result": done.get(r.get("id")),
+                    "replaces": r.get("replaces") or None, "replaced_by": replaced_by.get(r.get("id")),
+                    "project": r.get("project"), "page": r.get("page"),
+                    "here": bool(state) and r.get("state") == str(state), "saved_at": r.get("saved_at")})
+    return out
+
+
+def find(recipe_id: str) -> dict[str, Any] | None:
+    return next((r for r in saved() if r.get("id") == recipe_id), None)
+
+
 def _words(text: str) -> set[str]:
     return {w for w in re.findall(r"[a-z0-9]+", (text or "").lower()) if len(w) > 2}
 

@@ -504,6 +504,12 @@ export type DataUsed = {
   steps: { step: string; dropped: number; why: string }[];
 };
 export type Recipe = { id: string; name?: string; what: string; proven?: string | null };
+/** A recipe designed for a goal, from any project, with how it did when a scored run trained from it. */
+export type DesignedRecipe = {
+  id: string; goal: string; kind?: string; base_model?: string; size_b?: number | null; method?: string;
+  settings?: Record<string, unknown>; datasets: string[]; sources: number; result?: string | null;
+  replaces?: string | null; replaced_by?: string | null; project?: string; page?: string; here: boolean; saved_at?: number;
+};
 export type Attempt = {
   baseline_comparison?: {tasks:number; before:number; after:number; fixed:number; regressed:number};
   name: string; time?: string; base_model?: string; method?: string | null; data?: DataUsed | null; live: boolean;
