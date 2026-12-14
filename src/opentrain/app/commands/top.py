@@ -47,6 +47,8 @@ def cmd_run(a: argparse.Namespace) -> int:
     interactive = sys.stdin.isatty() and not a.yes and not a.autonomous
     meta: dict[str, Any] = {}
     if a.autonomous:  # OpenTrain makes every call itself, the plan's approval included, and carries on to the end
+        if not _gpu_limit_ok(directory):
+            return 2
         meta = {"autonomous": True, "unattended": True, "auto_approve": ["*"]}
     elif a.yes:  # approves the plan too (autonomy.approver), so the first paid step does not wait on nobody
         meta = {"unattended": True, "auto_approve": ["*"]}
@@ -422,6 +424,23 @@ def _trainer(directory: Path) -> str | None:
         return trainfile.parse((directory / "Trainfile").read_text()).trainer
     except Exception:  # noqa: BLE001 - a check must never fail the command
         return None
+
+
+def _gpu_limit_ok(directory: Path) -> bool:
+    """Autonomous mode with no GPU budget has no cap on GPU spend: say so, and at a terminal ask once."""
+    from opentrain.kernel import trainfile
+
+    try:
+        if trainfile.load(directory / "Trainfile").budget.dollars is not None:
+            return True
+    except Exception:  # noqa: BLE001 - no Trainfile, or one without a budget line
+        pass
+    note = ("No GPU limit is set: in autonomous mode OpenTrain approves its own GPU jobs on your account with no cap. "
+            "Add `budget $20 per chat` (or any amount) to the Trainfile to cap it.")
+    if not sys.stdin.isatty():
+        print(f"opentrain run: {note}", file=sys.stderr)
+        return True
+    return input(f"{note}\nGo on without a limit? [y/N] ").strip().lower() in ("y", "yes")
 
 
 def cmd_web(a: argparse.Namespace) -> int:

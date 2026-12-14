@@ -3,6 +3,17 @@ import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from "rea
 import { api, ApiError, events, Message, Session } from "../api";
 import { go, useApp } from "../App";
 import { toastError } from "../ui";
+
+const NO_LIMIT_OK = "opentrain.autonomous.no_gpu_limit";
+
+/** Autonomous mode with no GPU budget can start GPU jobs on the person's account with no cap: ask once. */
+function confirmNoLimit(limit: number | null): boolean {
+  if (limit !== null || localStorage.getItem(NO_LIMIT_OK) === "1") return true;
+  const yes = window.confirm("No GPU limit is set. In autonomous mode OpenTrain approves its own GPU jobs on your "
+    + "account with no cap. Set one in Settings (Budget), or press OK to go on without a limit.");
+  if (yes) localStorage.setItem(NO_LIMIT_OK, "1");
+  return yes;
+}
 import { useResource } from "../useResource";
 import { artifactIdOf, PendingDecision } from "./Artifacts";
 import { PermissionAsk, ProposalCard, QuestionAsk } from "./Asks";
@@ -34,7 +45,7 @@ const MessageRow = memo(MessageView);
 
 /** One chat's conversation. `onPages` hears every page (artifact) the chat has made; `onOpen` one just made. */
 export function AgentPanel({ onPages, onOpen, collapsed, togglePanel }: { collapsed: boolean; togglePanel: () => void; onPages?: (ids: string[]) => void; onOpen?: (id: string) => void }) {
-  const { sid, setSid, busy, jobs, open, asks, reloadAsks, reloadSessions } = useApp();
+  const { sid, setSid, busy, jobs, open, asks, reloadAsks, reloadSessions, board } = useApp();
   // Both load per chat and drop anything still on its way from the chat before, so switching chats never
   // shows the old one's messages; on reconnect they load again to catch up on what was missed.
   const sessionRes = useResource<Session>(sid ? `/api/session/${sid}` : null);
@@ -137,6 +148,7 @@ export function AgentPanel({ onPages, onOpen, collapsed, togglePanel }: { collap
   const [autoDefault, setAutoDefault] = useAutonomousDefault();
   const autonomous = sid ? !!session?.metadata?.autonomous : autoDefault;
   const setAutonomous = (on: boolean) => {
+    if (on && !confirmNoLimit(board?.budget?.limit_usd ?? null)) return;
     if (!sid) { setAutoDefault(on); return; }
     patchSession((s) => ({ ...s, metadata: { ...(s.metadata || {}), autonomous: on } }));
     api.post(`/api/session/${sid}/autonomous`, { on }).then(() => { reloadAsks(); sessionRes.reload(); })
