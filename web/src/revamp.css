@@ -309,7 +309,6 @@
   .row-browser select.ws-search { max-width:100%; }
 }
 
-.model-actions label { margin-left:auto; display:flex; align-items:center; gap:6px; font-size:14px; accent-color:var(--teal); }
 
 /* One reading line for each pending conversation. */
 .attention-row { display:flex; gap:12px; align-items:center; color:var(--text); font-size:14px; }

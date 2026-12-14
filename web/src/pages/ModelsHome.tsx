@@ -28,15 +28,15 @@ export default function ModelsHome() {
   const models = all.filter((m) => m.scored), ready = all.filter((m) => !m.scored);
   const [about, setAbout] = useState("");
   const [query, setQuery] = useState("");
-  const [showVersions, setShowVersions] = useState(false);
   const hasVersions = models.some(m => m.attempts.length > 0);
   const term = query.trim().toLowerCase();
   const shown = models.flatMap(m => {
     const active = current(m);
-    const versions = [...m.attempts].reverse();
-    const candidates = showVersions || term ? [...versions, ...(m.base ? [m.base] : [])] : [active];
-    return candidates.filter(v => !term || m.name.toLowerCase().includes(term) || v?.name.toLowerCase().includes(term))
-      .map(version => ({m, version}));
+    if (!term || m.name.toLowerCase().includes(term)) return [{m, version: active}];
+    const candidates = [...(m.base ? [m.base] : []), ...m.attempts].reverse();
+    const match = candidates.find(v => v.name.toLowerCase() === term)
+      ?? candidates.find(v => v.name.toLowerCase().includes(term));
+    return match ? [{m, version: match}] : [];
   });
   const recent = sessions.filter(s => !s.parent_id && !needsYou.has(s.id)).slice(0, 5);
   const waiting = sessions.filter((s) => !s.parent_id && needsYou.has(s.id)).slice(0, 4);
@@ -57,13 +57,12 @@ export default function ModelsHome() {
                 <Glyph size={19} />{title}
               </button>
             ))}
-          {hasVersions && <label><input type="checkbox" checked={showVersions || !!term} disabled={!!term} onChange={e => setShowVersions(e.target.checked)} /> All versions</label>}
         </section>
         {!!models.length && <section aria-label="Models">
           <div className="model-entry model-columns"><span>Model</span><span>Version</span><span>Tasks passed</span></div>
           {!shown.length && <p role="status">No matching models</p>}
           {shown.map(({m, version}) => {
-            const suffix = version && (showVersions || term) ? "/" + encodeURIComponent(version.name) : "";
+            const suffix = version && term ? "/" + encodeURIComponent(version.name) : "";
             const href = "#/m/" + encodeURIComponent(m.id) + suffix;
             return <a key={href} className="model-entry" href={href}>
               <strong>{m.name}</strong>
