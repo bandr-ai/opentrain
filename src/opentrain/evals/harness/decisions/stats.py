@@ -136,7 +136,8 @@ def clopper_pearson(k: int, n: int, chance: float) -> tuple[float, float]:
         return (lo + hi) / 2
 
     low = 0.0 if k == 0 else solve(lambda p: _upper_tail(k, n, p), chance)  # P(X >= k | p) rises with p
-    high = 1.0 if k == n else solve(lambda p: 1 - _upper_tail(k + 1, n, p), 1 - chance)  # P(X <= k | p) falls
+    # P(X <= k | p) = chance at the high end; bisect on its complement P(X >= k + 1 | p), which rises with p
+    high = 1.0 if k == n else solve(lambda p: _upper_tail(k + 1, n, p), 1 - chance)
     return low, high
 
 

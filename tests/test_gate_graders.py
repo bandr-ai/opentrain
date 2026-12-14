@@ -566,3 +566,23 @@ def test_the_prompt_bar_keeps_a_strict_trainfile_strict(tmp_path, monkeypatch):
     d = gate_and_promote(tmp_path, reg.get(trained.version), "base", rule=parse("no row may regress"))
     assert not d["promote"] and not d["prompt_bar"]["beaten"]
     assert any("no row may regress" in r for r in d["reasons"])
+
+
+def test_the_exact_interval_has_both_ends_right():
+    from opentrain.evals.harness.decisions.stats import clopper_pearson
+
+    # each tail 5%; references from the binomial tails by brute force
+    for (k, n), (lo, hi) in {(7, 9): (0.4504, 0.9590), (3, 10): (0.0873, 0.6066), (0, 10): (0.0, 0.2589),
+                             (10, 10): (0.7411, 1.0), (5, 10): (0.2224, 0.7776)}.items():
+        got = clopper_pearson(k, n, 0.05)
+        assert abs(got[0] - lo) < 1e-3 and abs(got[1] - hi) < 1e-3, (k, n, got)
+
+
+def test_a_rung_that_only_loses_rows_stops_the_climb():
+    from opentrain.recipes import ladder
+    from opentrain.recipes.ledger import paired
+
+    worse = paired({i: 0.0 for i in range(30)}, {i: 1.0 if i < 10 else 0.0 for i in range(30)})
+    assert worse["ci"][1] < 0 and worse["decided"]  # 0 fixed, 10 lost: ruled out, not "undecided"
+    _, _, stops = ladder.judge("sft", 0.0, worse, "prompt", None)
+    assert stops
