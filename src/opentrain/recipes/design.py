@@ -286,45 +286,135 @@ def render(r: Recipe) -> str:
     return "\n".join(lines)
 
 
+_METHOD_NAME = {"prompt": "Prompt optimisation", "sft": "Supervised fine-tuning", "rejection": "Rejection sampling",
+                "opd": "On-policy distillation", "rl": "Reinforcement learning", CUSTOM: "Its own training script"}
+_SETTING = {"lr": "learning rate", "epochs": "epochs", "lora_rank": "LoRA rank", "rank": "LoRA rank",
+            "batch": "batch size", "batch_size": "batch size", "steps": "steps", "prompts_per_step": "prompts per step",
+            "samples": "samples per prompt", "temperature": "temperature", "max_new_tokens": "max new tokens",
+            "rounds": "rounds", "keep": "kept per prompt", "teacher": "teacher", "grader": "grader",
+            "warmup": "warmup", "max_len": "max length", "max_seq_len": "max length"}
+_FILTER = {"dedup": "exact duplicates out", "near_dedup": "near-duplicates out", "decontaminate": "no overlap with eval",
+           "format": "well-formed rows", "min_chars": "at least {} characters", "max_turns": "at most {} turns",
+           "drop_tool_loops": "no tool loops", "in_repo": "inside the repo", "edits_only": "edits only",
+           "ended_well": "ended well", "grader": "passes the grader", "teacher": "teacher answers",
+           "rejection": "rejection-sampled"}
+
+
+def _filter_words(f: Any) -> str:
+    name, _, arg = str(f).partition(":")
+    words = _FILTER.get(name, name.replace("_", " "))
+    if "{}" in words:
+        return words.format(arg or "?")
+    return f"{words} ({arg})" if arg else words
+
+
+def _value(v: Any) -> str:
+    if isinstance(v, dict):
+        return str(v.get("type") or ", ".join(f"{k} {x}" for k, x in v.items()))
+    if isinstance(v, float) and v and abs(v) < 1e-2:
+        return f"{v:.0e}".replace("e-0", "e-")
+    return str(v)
+
+
+def _source_html(url: str) -> str:
+    from urllib.parse import urlparse
+
+    from opentrain.app.artifact_page import esc, inline
+
+    if url.startswith(("https://", "http://")):
+        u = urlparse(url)
+        host = u.netloc.removeprefix("www.")
+        tail = u.path.rstrip("/").rsplit("/", 1)[-1]
+        label = f"{host}/…/{tail}" if tail and u.path.count("/") > 1 else f"{host}{u.path.rstrip('/')}"
+        return f'<a href="{esc(url)}" title="{esc(url)}">{esc(label[:48])}</a>'
+    return f"<span>{inline(_source(url))}</span>"
+
+
+def _card(n: int, name: str, body: str, wide: bool = False) -> str:
+    return (f'<div class="rc-card{" wide" if wide else ""}"><div class="rc-h"><span class="rc-n">{n}</span>'
+            f"{name}</div>{body}</div>")
+
+
 def page(r: Recipe) -> dict[str, Any]:
-    """The recipe as a page for the chat's Live tab: the recommended recipe, then what else was considered and
-    why it lost. The same content as ``render``."""
-    blocks: list[dict[str, Any]] = [
-        {"type": "text", "text": f"**Goal.** {r.goal}  \n**Trains.** {r.base_model or 'the chat model'}"
-                                 + (f"  \n**Starts from.** {r.starts_from}" if r.starts_from else "")},
-        {"type": "table", "title": "Datasets", "columns": ["Dataset", "Size", "Licence", "Use"],
-         "rows": [[_ds_link(d), d.size, d.license, d.use] for d in r.datasets]},
-    ]
-    if r.model_why:
-        blocks.append({"type": "text", "text": f"**Why this model.** {r.model_why['why']} "
-                                               f"({_source(r.model_why['url'])})"})
+    """The recipe as a page for the chat's Live tab. Every recipe has the same three parts, so the page is those
+    three: Data (what goes in and how it is cleaned), Training (the method and its settings), Eval. The evidence
+    and what lost sit folded below. The same content as ``render``."""
+    from opentrain.app.artifact_page import esc, inline
+
+    model = r.base_model or "the chat model"
+    blocks: list[dict[str, Any]] = []
+    if len(r.goal) > 60:
+        blocks.append({"type": "text", "text": f"**Goal.** {r.goal}"})
+
+    rows = "".join(
+        f'<li><div class="rc-ds">{inline(_ds_link(d))}</div><div class="rc-meta">'
+        f'<span>{esc(d.size)}</span><span>{esc(d.license)}</span>'
+        f'<span class="rc-use{" eval" if d.use.strip().lower() == "eval" else ""}">{esc(d.use)}</span></div></li>'
+        for d in r.datasets)
+    data = f'<ul class="rc-list">{rows}</ul>'
+    if r.method != CUSTOM:
+        d = r.data_recipe or {}
+        if d.get("filters"):
+            pills = "".join(f'<span class="rc-pill" title="{esc(f)}">{esc(_filter_words(f))}</span>'
+                            for f in d["filters"])
+        else:
+            pills = "".join(f'<span class="rc-pill">{w}</span>' for w in
+                            ("exact duplicates out", "near-duplicates out", "no overlap with eval", "well-formed rows"))
+        data += f'<div class="rc-sub">Cleaned{"" if d.get("filters") else " (OpenTrain default)"}</div>' \
+                f'<div class="rc-pills">{pills}</div>'
+        for key, label in (("mix", "Mix"), ("traces", "Traces")):
+            if d.get(key):
+                data += f'<div class="rc-sub">{label}</div><dl class="rc-kv">' + "".join(
+                    f"<dt>{esc(k)}</dt><dd>{esc(_value(v))}</dd>" for k, v in d[key].items()) + "</dl>"
+        if d.get("preset"):
+            data += f'<div class="rc-sub">Preset</div><div class="rc-pills"><span class="rc-pill">{esc(d["preset"])}' \
+                    "</span></div>"
+    if r.data_steps:
+        data += '<div class="rc-sub">Steps (its own script)</div><ol class="rc-steps">' + "".join(
+            f"<li>{inline(s)}</li>" for s in r.data_steps) + "</ol>"
+
+    kv = [("model", esc(model))] + ([("starts from", esc(r.starts_from))] if r.starts_from else [])
+    kv += [(_SETTING.get(k, k.replace("_", " ")), esc(_value(v))) for k, v in r.settings.items()]
+    train = (f'<div class="rc-method">{esc(_METHOD_NAME.get(r.method, r.method))}'
+             f'<code>{esc(r.method)}</code></div>'
+             + (f'<p class="rc-muted">{esc(METHODS[r.method])}</p>' if r.method in METHODS else "")
+             + '<dl class="rc-kv">' + "".join(f"<dt>{k}</dt><dd>{v}</dd>" for k, v in kv) + "</dl>"
+             + (f'<p class="rc-note">{inline(r.why)}</p>' if r.why else "")
+             + (f'<p class="rc-note"><b>How.</b> {inline(r.how)}</p>' if r.how else "")
+             + (f'<p class="rc-note"><b>Why {esc(model)}.</b> {inline(r.model_why["why"])} '
+                f'{_source_html(r.model_why["url"])}</p>' if r.model_why else ""))
+    if not r.settings:
+        train = train.replace('<dl class="rc-kv">', '<dl class="rc-kv"><dt>settings</dt><dd>the method\'s defaults</dd>', 1)
+    blocks.append({"type": "html", "html": '<div class="rc">' + _card(1, "Data", data) + _card(2, "Training", train)
+                   + _card(3, "Eval", f"<p>{inline(r.eval)}</p>", wide=True) + "</div>"})
     if r.suggest_model:
         sm = r.suggest_model
         blocks.append({"type": "callout", "tone": "info", "title": f"Suggested model: {sm['model']}",
                        "text": f"{sm['why']} ({_source(sm['url'])}). Only a suggestion: the recipe trains "
-                               f"{r.base_model or 'the chat model'} unless you switch."})
-    if r.method != CUSTOM:
-        blocks.append({"type": "text", "text": f"**Data recipe.** {_data(r.data_recipe)}"})
-    if r.data_steps:
-        blocks.append({"type": "text", "text": "**Data steps (its own script)**\n\n" + "\n".join(
-            f"{i + 1}. {s}" for i, s in enumerate(r.data_steps))})
-    blocks.append({"type": "callout", "tone": "info", "title": f"Training: {r.method}",
-                   "text": f"{_settings(r.settings)}. {r.why}" + (f" How: {r.how}" if r.how else "")})
-    blocks.append({"type": "text", "text": f"**Eval.** {r.eval}"})
-    blocks.append({"type": "table", "title": "Sources", "columns": ["Backs", "Source"],
-                   "rows": [[s.claim, _source(s.url)] for s in r.sources]})
-    if r.alternatives:
-        blocks.append({"type": "table", "title": "Also considered", "columns": ["Option", "Why not"],
-                       "rows": [[a["option"], a["why_not"]] for a in r.alternatives]})
+                               f"{model} unless you switch."})
     if r.gaps:
         blocks.append({"type": "callout", "tone": "warn", "title": "Not confirmed", "text": r.gaps})
+
+    folds = []
+    if r.sources:
+        folds.append(f'<details class="rc-fold"><summary>Sources <span>{len(r.sources)}</span></summary>'
+                     '<ul class="rc-list">' + "".join(
+                         f'<li><div class="rc-ds">{inline(s.claim)}</div><div class="rc-meta">{_source_html(s.url)}</div></li>'
+                         for s in r.sources) + "</ul></details>")
+    if r.alternatives:
+        folds.append(f'<details class="rc-fold"><summary>Also considered <span>{len(r.alternatives)}</span></summary>'
+                     '<ul class="rc-list">' + "".join(
+                         f'<li><div class="rc-ds">{inline(a["option"])}</div><div class="rc-muted">'
+                         f'{inline(a["why_not"])}</div></li>' for a in r.alternatives) + "</ul></details>")
     if r.replaces:
         from opentrain.recipes.library import find
 
         before = (find(r.replaces) or {}).get("goal")
-        blocks.append({"type": "text", "text": f"Replaces the earlier recipe “{before}”." if before
-                       else f"Replaces `{r.replaces}`."})
+        folds.append('<p class="rc-muted">' + (f"Replaces the earlier recipe “{esc(before)}”." if before
+                                                else f"Replaces <code>{esc(r.replaces)}</code>.") + "</p>")
+    if folds:
+        blocks.append({"type": "html", "html": '<div class="rc-folds">' + "".join(folds) + "</div>"})
     return {"kind": "recipe_design", "title": f"Recipe: {r.goal[:60]}",
-            "summary": f"{r.method} on {r.base_model or 'the chat model'} with {len(r.datasets)} dataset"
+            "summary": f"{r.method} on {model} with {len(r.datasets)} dataset"
                        f"{'s' if len(r.datasets) != 1 else ''}" + (f", from {r.starts_from}" if r.starts_from else ""),
             "blocks": blocks}
