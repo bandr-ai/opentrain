@@ -1,3 +1,4 @@
+import { PendingDecision } from "./Artifacts";
 import { displayTitle } from "./names";
 import { useState } from "react";
 import { useApp } from "../App";
@@ -20,7 +21,7 @@ const start = (kind: string, name: string, n: number) => kind === "coding"
   : `Start a model from ${name}: score the base model on its ${n} held-out rows, then plan a first post-training run.`;
 
 export default function ModelsHome() {
-  const { sessions, needsYou, plans, jobs } = useApp();
+  const { sessions, needsYou, plans, jobs, open, asks } = useApp();
   const running = jobs.filter((j) => j.state === "running");
   const res = useModels();
   const all = res.data?.models ?? [];
@@ -39,7 +40,10 @@ export default function ModelsHome() {
     return match ? [{m, version: match}] : [];
   });
   const recent = sessions.filter(s => !s.parent_id && !needsYou.has(s.id)).slice(0, 5);
-  const waiting = sessions.filter((s) => !s.parent_id && needsYou.has(s.id)).slice(0, 4);
+  const decisionChats = new Set(open.map(a => a.session_id));
+  const otherAsks = new Set([...asks.questions, ...asks.permissions, ...asks.proposals].map(a => a.session_id));
+  const waiting = sessions.filter(s => !s.parent_id && needsYou.has(s.id) &&
+    (!decisionChats.has(s.id) || otherAsks.has(s.id) || planPending(plans[s.id]))).slice(0, 4);
 
   return (
     <div className="rv-page rv-home">
@@ -51,6 +55,10 @@ export default function ModelsHome() {
         </header>
         {res.error && <div role="alert">Couldn’t load models. <button className="rv-btn" onClick={res.reload}>Retry</button></div>}
         {!res.data && !res.error && <p role="status">Loading models…</p>}
+        {!!open.length && <div className="decision-stack" aria-live="polite">
+          {open.map(page => <PendingDecision key={page.id} page={page}
+            chat={displayTitle(sessions.find(s => s.id === page.session_id)?.title, "Open chat")} />)}
+        </div>}
         <section className="model-actions" aria-label="Start a model">
             {TEMPLATES.map(({ key, title, Glyph, text }) => (
               <button key={key} onClick={() => { setAbout(""); fillComposer(text); }}>

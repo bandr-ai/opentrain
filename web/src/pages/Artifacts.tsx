@@ -69,7 +69,7 @@ const isStale = (e: unknown) => e instanceof ApiError && e.status === 409;
 
 /** One decision at a time, sent with the version on screen: the clicked button shows it is sending at once and
  *  every option waits; an error puts them back, and a refused stale decision says the page changed. */
-function useDecide(a: Artifact | null) {
+function useDecide(a: Artifact | null, owner?: string) {
   const { sid, savedArtifact, reloadArtifacts } = useApp();
   const [pending, setPending] = useState<string | null>(null);
   const [stale, setStale] = useState<number | null>(null); // the version the refused decision was made on
@@ -78,7 +78,7 @@ function useDecide(a: Artifact | null) {
     setPending(option);
     setStale(null);
     try {
-      savedArtifact(await decideArtifact(a.id, option, note, sid, a.version));
+      savedArtifact(await decideArtifact(a.id, option, note, owner ?? sid, a.version));
       return true;
     } catch (e) {
       if (isStale(e)) { setStale(a.version); reloadArtifacts(); } else toastError(e);
@@ -96,6 +96,46 @@ function StaleNote({ seen, now }: { seen: number; now: number }) {
         : <>This page changed while you were deciding, so nothing was decided. Loading the current version…</>}
     </p>
   );
+}
+
+/** The same pending decision can be answered from home or its chat. */
+export function PendingDecision({ page, chat }: { page: Artifact; chat?: string }) {
+  const { decide, pending, stale } = useDecide(page, page.session_id);
+  const [confirmVersion, setConfirmVersion] = useState<number | null>(null);
+  const d = page.decision;
+  if (!d || d.chosen) return null;
+  const confirming = confirmVersion === page.version && !!d.approves;
+  const review = "#/a/" + encodeURIComponent(page.id);
+  const busy = pending !== null;
+  const submit = async (option: string) => {
+    await decide(option, "");
+    setConfirmVersion(null);
+  };
+  return <section className="decision-pin" aria-label={d.question}>
+    <div className="decision-heading">
+      <h2>{d.question}</h2>
+      <a href={review}>{page.kind === "eval_comparison" ? "Review comparison" : "Review details"} ↗</a>
+    </div>
+    {chat && page.session_id && <a className="decision-chat" href={"#/c/" + encodeURIComponent(page.session_id)}>{chat}</a>}
+    {page.summary && <p>{page.summary}</p>}
+    {stale && <StaleNote {...stale} />}
+    {confirming && d.approves ? <>
+      <p role="status">{d.approves.needs.length === 1 && d.approves.needs[0] === "promote"
+        ? "Allow the agent to promote this model?"
+        : "Approve the plan for " + d.approves.needs.join(", ") + "?"}</p>
+      <div className="decision-actions">
+        <button className="btn sm" disabled={busy} onClick={() => setConfirmVersion(null)}>Cancel</button>
+        <button className="btn sm primary" disabled={busy} onClick={() => submit(d.options[0])}>
+          {busy ? "Saving…" : "Confirm " + optionLabel(d, d.options[0], 0)}
+        </button>
+      </div>
+    </> : <div className="decision-actions">
+      {d.options.map((option, i) => <button key={option} className="btn sm" disabled={busy}
+        onClick={() => i === 0 && d.approves ? setConfirmVersion(page.version) : submit(option)}>
+        {pending === option ? "Saving…" : optionLabel(d, option, i)}
+      </button>)}
+    </div>}
+  </section>;
 }
 
 /** An artifact as a card in the conversation: what it is, its decision as buttons, a link to open it. */

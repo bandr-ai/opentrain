@@ -109,3 +109,20 @@
   .chat-data .tx-ask { white-space:normal; display:-webkit-box; -webkit-box-orient:vertical; -webkit-line-clamp:2; overflow-wrap:anywhere; }
   .trace-title, .trace-controls { flex-wrap:wrap; }
 }
+
+.decision-stack { display:grid; gap:10px; min-width:0; }
+.decision-pin { min-width:0; padding:14px 16px; background:var(--frame-fill); border:1px solid var(--frame-edge); border-left:3px solid var(--warn); border-radius:var(--frame-radius); overflow-wrap:anywhere; }
+.decision-heading, .decision-actions { display:flex; flex-wrap:wrap; align-items:center; gap:8px 14px; }
+.decision-heading { justify-content:space-between; }
+.decision-heading h2 { margin:0; color:var(--text); font:600 16px/1.4 var(--sans); letter-spacing:-.015em; }
+.decision-heading a { color:var(--teal); font-size:13px; }
+.decision-chat { display:block; margin-top:3px; color:var(--muted); font-size:12px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+.decision-pin p { margin:7px 0 0; line-height:1.5; font-size:14px; }
+.decision-actions { margin-top:12px; gap:8px; }
+.decision-actions .btn { white-space:normal; height:auto; min-height:34px; padding:6px 12px; border-radius:6px; }
+.agent-foot:has(.decision-stack) { grid-template-columns:minmax(0,1fr); }
+.agent-foot .decision-stack { max-height:30dvh; overflow:auto; }
+@container (max-width:460px) {
+  .decision-pin { padding:12px; }
+  .decision-actions .btn { flex:1 1 auto; }
+}

@@ -137,3 +137,40 @@ test("approval becomes live evidence and outcomes agree across artifacts and rel
     throw new Error(`${e.message}\n--- page ---\n${(await page.locator(".main").innerText().catch(() => "")).slice(0, 1500)}`);
   } finally { await browser.close(); }
 });
+
+test("home and chat pin the same versioned decision", { skip: !url }, async () => {
+  const browser = await chromium.launch({ channel: "chrome", headless: true });
+  try {
+    const page = await browser.newPage();
+    page.setDefaultTimeout(5000);
+    const sid = url.split("/").at(-1);
+    const decision = { question: "Ship v1?", options: ["Ship it", "Not yet"], approves: { needs: ["promote"], cost_usd: 0 } };
+    const artifact = { id: "demo-choice", session_id: sid, kind: "eval_comparison", title: "Compare v1", version: 2,
+      tab: "metrics", links: [], summary: "Base and v1 both passed 7/8.", decision };
+    const requests = [];
+    await page.route("**/api/artifacts", r => r.fulfill({ json: [artifact] }));
+    await page.route("**/api/artifacts/*/decide", r => {
+      const body = r.request().postDataJSON();
+      requests.push(body);
+      decision.chosen = body.option;
+      return r.fulfill({ json: artifact });
+    });
+    await page.route("**/api/session/*/prompt", r => {
+      requests.push(new URL(r.request().url()).pathname);
+      return r.fulfill({ json: {} });
+    });
+    await page.goto(new URL("/", url).href);
+    const pin = page.locator(".decision-pin");
+    await pin.getByText("Ship it", { exact: true }).click();
+    await pin.getByText("Cancel").click();
+    assert.equal(requests.length, 0);
+    await pin.locator(".decision-chat").click();
+    await page.locator(".agent-foot .decision-pin").waitFor();
+    await page.setViewportSize({ width: 390, height: 844 });
+    await pin.getByText("Ship it", { exact: true }).click();
+    assert.equal(requests.length, 0);
+    await pin.getByText("Confirm Ship it").click();
+    await pin.waitFor({ state: "detached" });
+    assert.deepEqual(requests, [{option:"Ship it", note:"", version:2}, "/api/session/" + sid + "/prompt"]);
+  } finally { await browser.close(); }
+});
