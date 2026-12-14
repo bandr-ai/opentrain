@@ -175,7 +175,7 @@ async def start_eval(request: web.Request):
         job.progress(0.0, f"running {model} on {split} rows")
         rec = run(p.state, p.directory, name, model, split=split, limit=b.get("limit"), judge_model=default_model(),
                   admitted=admitted, budget=meter, progress=lambda d, n: job.progress(d / n, f"{d}/{n} rows"),
-                  cancelled=lambda: job.cancel_event.is_set())
+                  cancelled=lambda: job.cancel_event.is_set(), session_id=b.get("session_id"))
         return {"eval": rec["id"], "model": model, "dataset": name, "split": split, **rec["summary"]}
 
     job = p.services["jobs"].start_local(b.get("session_id"), "eval", f"eval {model} on {name}", work)

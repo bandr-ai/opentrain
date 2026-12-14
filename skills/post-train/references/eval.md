@@ -70,7 +70,7 @@ and lean on the paired count. Always list regressed task ids next to fixed ones.
 
 The gate runs this test itself, one-sided ("better", not "different"): by default a gain counts when
 chance gives it at most 1 time in 20 (5 fixed / 0 lost does, 4 / 0 does not), split over the versions
-scored on the same sealed rows (the best of 4 needs 1 in 80). Pick between versions on training rows
+scored on the same sealed rows in this chat (the best of 4 needs 1 in 80; a new chat starts its own count). Pick between versions on training rows
 and confirm the one winner on held-out. The person can change the bar on the Trainfile's promote line
 (docs/REFERENCE.md, "The gate's bar"); its verdict says the counts and the chance in plain words.
 

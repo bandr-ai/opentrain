@@ -470,8 +470,13 @@ def test_every_version_tried_on_the_same_rows_raises_the_bar(tmp_path, monkeypat
         evals.run(tmp_path, tmp_path, "d", v)
     d = evals.decide(tmp_path, "d", "v1", "base")
     assert not d["promote"] and d["versions_tried"] == 4 and d["chance_bar"] == 0.0125
-    assert "1 in 80 (4 versions tried on these rows)" in d["verdict"]
+    assert "1 in 80 (4 versions tried on these rows in this chat)" in d["verdict"]
     assert evals.decide(tmp_path, "d", "v1", "base", rule=parse("each version on its own"))["promote"]
+    # another chat is another climb: its tries start from one, not from every version ever scored
+    _model(monkeypatch, lambda n: n < 16)
+    evals.run(tmp_path, tmp_path, "d", "v5", session_id="ses_other")
+    fresh = evals.decide(tmp_path, "d", "v5", "base")
+    assert fresh["promote"] and fresh["versions_tried"] == 1
 
 
 def test_a_comparison_never_mixes_batched_and_served_answers_it_could_have_avoided(tmp_path, monkeypatch):

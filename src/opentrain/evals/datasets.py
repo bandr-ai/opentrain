@@ -17,7 +17,7 @@ rate, counted on its own. A cancelled eval is not saved: its rows are not a resu
 The gate (``decide``) compares a candidate with the baseline on the held-out rows both graded, by the bar the
 Trainfile's promote line sets (``opentrain.evals.rule``): by default a mean at least 5 points higher that
 the paired test (exact for pass/fail rows: fixed against regressed) says chance gives at most 1 time in 20,
-split over the versions tried on these rows; regressions are weighed by that test unless the Trainfile says no
+split over the versions tried on these rows in this chat; regressions are weighed by that test unless the Trainfile says no
 row may regress. It needs enough graded rows to mean anything (``OPENTRAIN_MIN_HELDOUT``), both models answered
 the same way where they could have been (``mixed_paths``), and training data free of held-out text.
 
@@ -230,7 +230,7 @@ def run(state: Path, directory: Path, dataset: str, target: str, *, split: str =
         judge_model: str | None = None, budget: Meter | None = None,
         progress: Callable[[int, int], None] | None = None, cancelled: Callable[[], bool] | None = None,
         ids: list[str] | None = None, batched: bool | None = None,
-        admitted: dict[str, Any] | None = None) -> dict[str, Any]:
+        admitted: dict[str, Any] | None = None, session_id: str | None = None) -> dict[str, Any]:
     """Answer and grade ``target`` on the dataset's rows and save the eval. An open model on Modal answers every
     row in one batch (``batched``: None picks that when it can, False sends rows to its server one request
     each); any other model gets ``concurrency`` requests at once. Either way the answers are graded here, and
@@ -413,6 +413,7 @@ def run(state: Path, directory: Path, dataset: str, target: str, *, split: str =
         raise DatasetError(f"{dataset}'s grader code changed while this eval ran; start it again so every verdict "
                            "comes from one version of the grader")
     record = {"id": eid, "dataset": dataset, "target": target, "split": split, "grader": spec, "time": time.time(),
+              **({"session_id": session_id} if session_id else {}),  # the chat it ran in: the gate's tries
               "inference": {"max_tokens": int(inference.get("max_tokens") or 2048),
                             "thinking": bool(inference.get("thinking"))},
               "answered": "one batch on Modal" if plan else f"{workers} requests at a time",
@@ -694,11 +695,14 @@ def mixed_paths(state: Path, a: dict[str, Any], b: dict[str, Any]) -> tuple[str 
     return why + f"; {served['target']} cannot be answered in one batch, so this mix cannot be avoided", False
 
 
-def tries(state: Path, dataset: str, baseline: str | None = None, scan: Scan | None = None) -> list[str]:
-    """The versions scored on ``dataset``'s held-out rows (``baseline`` aside): each is one more look at the same
-    sealed rows, so the gate splits its chance rate over them (``rule.Rule.bar``)."""
+def tries(state: Path, dataset: str, baseline: str | None = None, scan: Scan | None = None,
+          chat: str | None = None) -> list[str]:
+    """The versions scored on ``dataset``'s held-out rows in chat ``chat`` (``baseline`` aside): each is one more
+    look at the sealed rows in the same climb, so the gate splits its chance rate over them (``rule.Rule.bar``).
+    Another chat is another climb and starts its own count, so the bar does not tighten forever. An eval from
+    before chats were recorded, or with no chat, counts with every eval that has none."""
     return sorted({r["target"] for r in (scan or Scan(state, dataset)).heldout()
-                   if is_version(r["target"]) and r["target"] != baseline})
+                   if is_version(r["target"]) and r["target"] != baseline and r.get("session_id") == chat})
 
 
 def decide(state: Path, dataset: str, candidate: str, baseline: str, *, min_rows: int | None = None,
@@ -749,7 +753,7 @@ def decide(state: Path, dataset: str, candidate: str, baseline: str, *, min_rows
     common = sorted(both - set(errored))
     c_mean = statistics.fmean(c_rows[i]["score"] for i in common) if common else 0.0
     b_mean = statistics.fmean(b_rows[i]["score"] for i in common) if common else 0.0
-    tried = tries(state, dataset, baseline, scan)
+    tried = tries(state, dataset, baseline, scan, chat=cand.get("session_id"))
     k = max(1, len(tried))
     bar = rule.bar(k)
     # paired, row by row: an exact sign test for pass/fail rows, a sign-flip permutation test for scores

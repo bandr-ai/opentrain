@@ -63,7 +63,7 @@ class Rule:
         parts = [f"a gain of at least {self.min_gain * 100:g} points" if self.min_gain > 0 else "any gain",
                  f"that chance alone gives at most 1 time in {_n(self.chance)}"]
         if self.per_try and tries > 1:
-            parts[-1] += f", split over the {tries} versions tried on these rows (1 in {_n(self.bar(tries))})"
+            parts[-1] += f", split over the {tries} versions tried on these rows in this chat (1 in {_n(self.bar(tries))})"
         parts.append({"weigh": "lost rows weighed against fixed ones",
                       "none": "no row may regress",
                       "allow": "lost rows allowed if the net gain holds"}[self.regressions])
@@ -76,7 +76,7 @@ class Rule:
     def needs(self, tries: int = 1) -> str:
         """The chance bar in words, naming the versions tried when it was split over them."""
         return f"1 in {1 / self.bar(tries):.0f}" + (
-            f" ({tries} versions tried on these rows)" if self.per_try and tries > 1 else "")
+            f" ({tries} versions tried on these rows in this chat)" if self.per_try and tries > 1 else "")
 
     def verdict(self, counts: str, test: dict[str, Any], tries: int = 1) -> str:
         """The paired ``test``'s outcome in plain words, after ``counts`` (which rows went which way)."""

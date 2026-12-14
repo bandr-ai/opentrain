@@ -546,7 +546,7 @@ def dataset_eval(ctx: ToolContext, name: str, model: str, limit: int | None = No
         rec = run(state, directory, name, model, split=split, limit=limit, ids=ids, judge_model=judge,
                   admitted=admitted, budget=meter,  # each row is reserved before it runs and settled after: none goes unrecorded
                   progress=lambda d, n: job.progress(d / n, f"{d}/{n} rows done"), batched=batched,
-                  cancelled=lambda: job.cancel_event.is_set())
+                  cancelled=lambda: job.cancel_event.is_set(), session_id=ctx.session_id)
         out = {"eval": rec["id"], "model": model, "dataset": name, "split": split, **rec["summary"]}
         if split == "train":  # held-out results are aggregate only: which rows fail is part of the seal
             out["failed_ids"] = [r["id"] for r in rec["rows"] if r["passed"] is False][:40]

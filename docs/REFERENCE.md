@@ -267,7 +267,8 @@ sealed rows. Left as it is, the defaults come from the situation, and no statist
 - **Lost rows are weighed against fixed ones**: losing 2 rows and fixing 10 can pass; losing 2 and
   fixing 3 cannot.
 - **Every version scored on the same sealed rows is another try at a lucky draw**, so the 1 in 20
-  is split over the versions tried: the best of 4 must clear 1 in 80. Picking on training rows (a
+  is split over the versions tried in that chat: the best of 4 must clear 1 in 80. A new chat is a new
+  climb and starts its own count, so the bar never tightens for good. Picking on training rows (a
   recipe ladder's dev slice) and confirming once on the sealed rows spends one try.
 - **Too few rows** (under 30 graded, `OPENTRAIN_MIN_HELDOUT`) never ship, and the gate says how many
   would detect a gain of this size.
