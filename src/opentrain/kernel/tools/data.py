@@ -838,9 +838,48 @@ def recipe_for(ctx: ToolContext, name: str, method: str | None = None,
         r = make(method)
         if method is None and r["method"] == "prompt" and len(r["plan"]) > 1 and prompt_done(ctx.project.state, name):
             r = {**make(r["plan"][1]), "prompt_step": "done: a prompt version exists for this dataset; it is the bar"}
+        r = _thinking_fit(r, rows, ds.meta(name).get("inference"), tf.base_model, name, method, make)
         return with_inference(r, ds.meta(name).get("inference"), tf.base_model, name, settings)
     except ValueError as exc:
         raise ToolError(str(exc)) from None
+
+
+IMITATES = ("sft",)
+"""Methods that train on the rows' own answers; the others train on what the model samples itself."""
+
+
+def _reasons(row: dict[str, Any]) -> bool:
+    """The row's answer carries its reasoning (a think block, or a reasoning field the template renders)."""
+    m = (row.get("messages") or [{}])[-1]
+    return m.get("role") == "assistant" and bool(m.get("reasoning_content") or "</think>" in (m.get("content") or ""))
+
+
+def _thinking_fit(r: dict[str, Any], rows: list[dict[str, Any]], inference: dict[str, Any] | None, base: str,
+                  name: str, asked: str | None, make: Any) -> dict[str, Any]:
+    """With thinking on, a method that imitates the rows needs rows that show their reasoning: answer-only rows
+    teach the model to open its think block and close it at once, so it stops reasoning. The methods that
+    sample the model's own answers (rejection, RL, distillation) keep it. Chosen for the person: the plan's
+    next sampling method; asked for by name, or with none in the plan: refused, with what would work."""
+    from opentrain.evals.datasets import settings as eval_settings
+    from opentrain.recipes.models import thinking_for
+
+    if r.get("method") not in IMITATES or not thinking_for(base, eval_settings(inference)["thinking"]):
+        return r
+    labelled = [x for x in rows if (x.get("messages") or [{}])[-1].get("role") == "assistant"]
+    bare = sum(1 for x in labelled if not _reasons(x))
+    if not bare:
+        return r
+    why = (f"{name} is scored with thinking on, but {bare} of its {len(labelled)} answers show no reasoning: "
+           f"{r['method']} on them teaches the model to skip its thinking")
+    sampling = [m for m in r.get("plan") or [] if m not in IMITATES and m != "prompt"]
+    if asked is None and sampling:
+        return {**make(sampling[0]), "thinking_step": f"{r['method']} skipped: {why}. {sampling[0]} trains on "
+                                                     "the model's own reasoning instead"}
+    raise ToolError(
+        f"{why}. Either add the reasoning to those answers (a <think>...</think> block before each), turn thinking "
+        f"off (`data edit` {name} inference={{thinking: false}}, before its held-out rows are scored), or "
+        + (f"use {sampling[0]}, which trains on the model's own reasoning." if sampling else
+           "give the dataset a python grader so rejection sampling or RL can train on the model's own reasoning."))
 
 
 THINKING_MAX_TOKENS = 8192

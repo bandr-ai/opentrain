@@ -194,3 +194,30 @@ def test_a_version_from_before_or_of_a_non_thinking_model_serves_off(tmp_path, m
     from opentrain.kernel import complete as cm
 
     assert cm.thinking_mismatch(state, v.version, True) is None  # nothing recorded: nothing to contradict
+
+
+def test_sft_with_thinking_on_needs_answers_that_show_their_reasoning():
+    from opentrain.kernel.tool import ToolError
+    from opentrain.kernel.tools.data import _thinking_fit
+
+    def row(answer):
+        return {"messages": [{"role": "user", "content": "2+2?"}, {"role": "assistant", "content": answer}]}
+
+    bare, shown = [row("4")] * 3, [row("<think>two and two</think>4")] * 3
+    on, plan = {"thinking": True}, ["sft", "rl", "rejection"]
+
+    def make(m):
+        return {"method": m, "plan": plan}
+
+    sft = make("sft")
+    assert _thinking_fit(sft, bare, {"thinking": False}, BASE, "gsm", None, make) is sft  # thinking off: fine
+    assert _thinking_fit(sft, shown, on, BASE, "gsm", None, make) is sft  # the rows show their reasoning
+    assert _thinking_fit(sft, bare, on, "Qwen/Qwen2.5-1.5B-Instruct", "gsm", None, make) is sft  # does not think
+    picked = _thinking_fit(sft, bare, on, BASE, "gsm", None, make)  # chosen for the person: the next that samples
+    assert picked["method"] == "rl" and "3 of its 3 answers show no reasoning" in picked["thinking_step"]
+    assert _thinking_fit(make("rl"), bare, on, BASE, "gsm", None, make)["method"] == "rl"  # samples its own
+    with pytest.raises(ToolError, match="use rl, which trains on the model's own reasoning"):
+        _thinking_fit(sft, bare, on, BASE, "gsm", "sft", make)  # asked for by name: refused, with what works
+    plan = ["sft"]
+    with pytest.raises(ToolError, match="python grader"):
+        _thinking_fit({"method": "sft", "plan": plan}, bare, on, BASE, "gsm", None, make)
