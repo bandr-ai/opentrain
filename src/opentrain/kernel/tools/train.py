@@ -1278,6 +1278,7 @@ def job_logs(ctx: ToolContext, job_id: str, tail: int = 80) -> ToolResult:
     """The log's tail, cleaned of terminal decoration; when the log holds a crash, the crash and its known fix
     come first, so a short tail never hides the line that matters."""
     from opentrain.kernel.failures import classify, crash_in_log
+    from opentrain.ot import speak
 
     jobs = _jobs(ctx)
     lines = jobs.logs(job_id, max(1, min(int(tail), 1000)))
@@ -1286,7 +1287,7 @@ def job_logs(ctx: ToolContext, job_id: str, tail: int = 80) -> ToolResult:
     crash = crash_in_log(whole, window=len(whole) or 1)
     if crash:
         f = classify(whole)
-        head = f"Crash in this log: {crash}\nKnown kind: {f['kind'].replace('_', ' ')}. Fix: {f['fix']}\n\n"
+        head = f"Crash in this log: {crash}\nKnown kind: {f['kind'].replace('_', ' ')}. Fix: {speak(f['fix'])}\n\n"
     return ToolResult(head + ("\n".join(lines) or "(no log lines yet)"), title=f"logs {job_id}")
 
 
@@ -1557,7 +1558,7 @@ def tools() -> list[Tool]:
         T("goal_set", "Record this chat's goal: what the model should get better at, in the user's words. Each chat "
           "has its own goal; the Trainfile (budget, trainer, limits) is shared by the project and has none.",
           S({"goal": {"type": "string"}}, ["goal"]), goal_set, title=lambda a: a["goal"][:60]),
-        T("problem_report", "Report a problem with OpenTrain or its environment, then carry on: a tool that "
+        T("problem_report", "Report a problem with OpenTrain or its environment, then carry on. For example a tool that "
           "fails without saying why, a description that does not say what a call needs, a credential that does "
           "not work, a job or eval result that looks wrong.",
           S({"kind": {"type": "string", "enum": list(PROBLEMS)},
@@ -1566,8 +1567,8 @@ def tools() -> list[Tool]:
              "job_id": {"type": "string"}}, ["kind", "seen"]),
           problem_report, title=lambda a: a.get("kind", "")),
         T("trainer_set", "Set where this chat trains (trainer: modal, runpod, fireworks, tinker, river, local), its base "
-          "model (a Hugging Face id, e.g. Qwen/Qwen3.5-4B, within the project's allowed models), and its GPUs: "
-          "serve_gpu serves it for scoring and use (a deployed Modal server moves onto it now and restarts), "
+          "model and its GPUs. base_model: a Hugging Face id (e.g. Qwen/Qwen3.5-4B) within the project's allowed "
+          "models; serve_gpu serves it for scoring and use (a deployed Modal server moves onto it now and restarts), "
           "train_gpu trains it. Only this chat changes: the Trainfile's defaults, budget and gate stay.",
           S({"trainer": {"type": "string"}, "base_model": {"type": "string"},
              "serve_gpu": {"type": "string", "description": "a GPU name or fallback list: L4, A10, L40S, A100-40GB, "
@@ -1576,10 +1577,10 @@ def tools() -> list[Tool]:
                            "GPU exactly; 'auto': by model size and method"}}), trainer_set,
           title=lambda a: " ".join(x for x in (a.get("trainer"), a.get("base_model"), a.get("serve_gpu"),
                                                a.get("train_gpu")) if x)),
-        T("backends", "Trainer backends: whether each can run here, which methods its loop runs and which recipe "
-                      "settings it applies per method, other frameworks that run there (TRL, ART, SkyRL on modal: "
-                      "pick one with settings {\"framework\": name}; these and River are untested on a real GPU), "
-                      "and whether it trains the base model.", S(),
+        T("backends", "Trainer backends: whether each can run here, which methods its loop runs, and whether it "
+                      "trains the base model. Also which recipe settings each applies per method, and other "
+                      "frameworks that run there (TRL, ART, SkyRL on modal: pick one with settings "
+                      "{\"framework\": name}; these and River are untested on a real GPU).", S(),
           backends),
         T("record_query", "Past runs: triggers, data, recipes, spend, scores, gate decisions.",
           S({"run_id": {"type": "string"}, "last": {"type": "integer"}}), record_query),
@@ -1591,13 +1592,13 @@ def tools() -> list[Tool]:
         T("task_add", "Register a task folder you built or repaired (Harbor layout). The server runs its controls "
           "and refuses it unless the reference passes and doing nothing fails.",
           S({"folder": {"type": "string"}}, ["folder"]), task_add),
-        T("tasks_lint", "A job: re-run every stored verifier's controls on this machine (slow: minutes per ten "
-          "tasks); ids and reasons of broken ones when it ends.", S(), tasks_lint),
-        T("run_doctor", "Diagnose this chat's latest sampling, eval and training from what was recorded (how attempts "
-          "ended, tool-call errors, loops in the trajectories, sealed scores against the base with a confidence "
-          "interval, flaky verifiers, the job's state and spend): the likely causes in order, each with its evidence "
-          "and kind (setup, format, budget, data, overfit, noise, verifier, infrastructure), and the one change to "
-          "try next. Free: no model call. Run it after a job ends short of its goal, before research or more spend.",
+        T("tasks_lint", "Job: re-run every stored verifier's controls on this machine (slow: minutes per ten "
+          "tasks). Ids and reasons of broken ones when it ends.", S(), tasks_lint),
+        T("run_doctor", "Diagnose this chat's latest sampling, eval and training from what was recorded: the likely "
+          "causes in order, each with its evidence, and the one change to try next. It reads how attempts ended, "
+          "tool-call errors, loops in the trajectories, sealed scores against the base with a confidence interval, "
+          "flaky verifiers, the job's state and spend; each cause has a kind (setup, format, budget, data, overfit, "
+          "noise, verifier, infrastructure). Free: no model call. Run it after a job ends short of its goal, before research or more spend.",
           S({"version": {"type": "string", "description": "the scored version to compare with the base (default: "
                                                           "the latest one scored in this chat)"}}), run_doctor),
         T("tasks_generate", "Job: short coding tasks (a few minutes each for a small model) from one of the person's "
@@ -1611,7 +1612,7 @@ def tools() -> list[Tool]:
           S({"repo": {"type": "string", "description": "path of a local clone"}, "limit": {"type": "integer"},
              "commit": {"type": "string"}, "levels": {"type": "string"}, "minutes": {"type": "number"}}, ["repo"]),
           tasks_generate),
-        T("tasks_pick", "Seal the eval, after the training data is built from every trace: a task whose answer the "
+        T("tasks_pick", "Seal the eval, after the training data is built from every trace. A task whose answer the "
           "training data already holds (its session, or most of its added lines) stays in training. levels "
           "\"1,2\" (the coding model in an hour): up to n (default 15) from generated bugs and small commits undone "
           "at HEAD, about 7 level 2 and 8 level 1, one per function, files spread; then every training task that "
@@ -1656,7 +1657,8 @@ def tools() -> list[Tool]:
           "environment bills its own account.",
           S({"task_ids": {"type": "array", "items": {"type": "string"}}, "where": {"type": "string"},
              "limit": {"type": "integer"}}), tasks_prove),
-        T("plan_set", "Set this chat's plan: one step per paid or long job of the recipe you chose, in order, each "
+        T("plan_set", "Set this chat's plan: one step per paid or long job of the recipe you chose, in order, with its "
+          "estimate and decision rule; the person approves it once. Each step is "
           "{id?, kind: sample_base|sample_version|eval|train|teach|rewrite|command|serve|sample_frontier, label (a few words), note?, "
           "estimate_usd, minutes, then?, needs?}. `needs`: what the step needs that OpenTrain cannot infer, by name "
           "(docker, modal, runpod, an ssh box, anything); a train step's trainer and where tasks run are added for "
@@ -1679,9 +1681,9 @@ def tools() -> list[Tool]:
              "brief": {"type": "object", "properties": {k: {"type": "string"} for k in ("for", "data", "limits", "done")}},
              "assumes": {"type": "array", "items": {"type": "string"}},
              "steps": {"type": "array", "items": {"type": "object"}}}, ["recipe", "steps"]), plan_set),
-        T("plan_show", "This chat's plan as it stands: each step's state (planned, skipped, ready, running, "
-          "succeeded, failed, cancelled), its job, estimate, cost so far and result, whether it is approved, and "
-          "the totals.", S(), plan_show),
+        T("plan_show", "This chat's plan as it stands: each step's state, job, estimate, cost so far and result, "
+          "whether it is approved, and the totals. States: planned, skipped, ready, running, succeeded, failed, "
+          "cancelled.", S(), plan_show),
         T("sample_run", "Job: attempt training tasks n times each, several at once, each in its own history-free box, "
           "then verify every attempt by the task's tests. teacher: base (the default: the untrained base model), a trained "
           "version id (v1, v2: a keep-what-passes round on its own passes), or frontier (the user's Claude Code/Codex) only "
@@ -1703,14 +1705,14 @@ def tools() -> list[Tool]:
           S({"rounds": {"type": "integer"}, "tasks_per_round": {"type": "integer"}, "attempts": {"type": "integer"},
              "task_ids": ids, "where": {"type": "string", "description": "modal (default) or docker"}}),
           rl_run, permission=lambda a: [("spend", f"RL ×{a.get('rounds', 2)} rounds")]),
-        T("attempt_show", "One saved attempt on a training task (the last, or `index`): passed or not, how it ended "
+        T("attempt_show", "One saved attempt on a training task (the last, or `index`). It shows passed or not, how it ended "
           "(finished, stopped, out_of_tokens, max_steps, timed_out, model_error, crashed), the error, its settings, "
           "the patch and its last steps. Read one whenever attempts fail and the reason is not plain from the "
           "counts, before you say why they failed.",
           S({"task_id": {"type": "string"}, "index": {"type": "integer"}}, ["task_id"]), attempt_show),
         T("recipe_set", "Write this run's recipes as you mean them: `data` (what the training set is made of and "
-          "why: a short name, the sources, what is left out and why, the size you aim for) and/or `training` (how "
-          "the model learns: name, method, base model, the settings that matter and why). `data.recipe` is the data "
+          "why) and/or `training` (how the model learns). data: a short name, the sources, what is left out and "
+          "why, the size you aim for; training: name, method, base model, the settings that matter and why. `data.recipe` is the data "
           "recipe's steps, which training then uses: {preset} (a dataset: clean, graded, teacher_checked) or "
           "{filters: [dedup, near_dedup:0.9, decontaminate, format, min_chars:N, max_chars:N, grader, teacher, "
           "rejection:<train eval ids>], mix: {dataset: weight}, seed}. Each chat is one run with "
@@ -1774,8 +1776,8 @@ def tools() -> list[Tool]:
                                               ["job_id"]), job_wait),
         T("job_logs", "The last lines of a job's log.", S({"job_id": {"type": "string"}, "tail": {"type": "integer"}},
                                                          ["job_id"]), job_logs),
-        T("job_command", "Job: run any command or script as a tracked run (the user's own RL rollout, eval harness, "
-          "training script, a Modal or cluster launch), or follow one already running (attach_pid). Use it for "
+        T("job_command", "Job: run any command or script as a tracked run, or follow one already running (attach_pid). "
+          "For example the user's own RL rollout, eval harness, training script, a Modal or cluster launch. Use it for "
           "anything long or paid that OpenTrain's own tools do not cover, never shell with nohup or &. It shows in "
           "Live and Runs with its log, progress and cost, job_stop ends the whole process group (and runs "
           "cancel_command, e.g. `modal app stop <app>`), its cost counts against the budget, and you are told when "
@@ -1815,7 +1817,7 @@ def tools() -> list[Tool]:
           permission=lambda a: [("promote", a["version"])]),
         T("versions", "Every model version, its gate decision, and what is live.", S(), versions),
         T("version_register", "Make weights trained outside OpenTrain a version, so dataset evals and the gate work "
-          "on them: a Hugging Face model (merged or not) or LoRA adapter (org/name), or a LoRA adapter on the "
+          "on them. source: a Hugging Face model (merged or not) or LoRA adapter (org/name), or a LoRA adapter on the "
           "opentrain Modal volume (/vol/adapters/<name>). Checks it is there and records where it came from; an "
           "adapter needs its base_model unless its adapter_config.json names it. Spends nothing.",
           S({"source": {"type": "string"}, "base_model": {"type": "string"},

@@ -180,5 +180,5 @@ def test_the_research_agent_can_only_read():
     a = Agents(P(Path(tempfile.mkdtemp()))).find("research")
     assert a is not None and a.subagent and not a.primary and a.steps <= 40
     allowed = {r["action"] for r in a.permissions if r["effect"] == "allow"}
-    assert allowed == {"research_search", "paper_read", "page_read", "recipes_report", "todo"}
+    assert allowed == {"research_search", "paper_read", "page_read", "recipes_report", "todo", "*_help"}
     assert {"action": "*", "resource": "*", "effect": "deny"} in a.permissions

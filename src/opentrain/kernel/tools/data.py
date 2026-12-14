@@ -751,11 +751,11 @@ async def dataset_search(ctx: ToolContext, query: str | None = None, queries: li
         elif not isinstance(res, list):
             out[name] = res
     out["candidates"] = await asyncio.to_thread(rank_candidates, qs[:4], found, limit)
-    out["next"] = ("dataset_peek the promising ones (hf=, where query/where look inside the rows; or kaggle=), then "
-                   "dataset_import a small slice (limit 200) to look at")
+    out["next"] = ("`data peek` the promising ones (hf=, where query/where look inside the rows; or kaggle=), then "
+                   "`data import` a small slice (limit 200) to look at")
     if "github" in wanted:
         out["next"] += ("; for a GitHub repo, webfetch its README to find the data files, download one into the "
-                        "project and dataset_import path=")
+                        "project and `data import` path=")
     return out
 
 
@@ -1112,7 +1112,7 @@ def tools() -> list[Tool]:
     obj = {"type": "object"}
     return [
         T("dataset_search", "Find public datasets for a use case on Hugging Face (dataset cards searched in full, "
-          "and names) and Kaggle, both at once: one ranked list of candidates, each with its relevance, license "
+          "and names) and Kaggle, both at once. One ranked list of candidates, each with its relevance, license "
           "('none declared' when the card names none), size, downloads, and for the best Hugging Face ones a sample "
           "row and its format match (prompt+answer imports as is; prompt only needs labels). Several phrasings in one call "
           "(queries: the task, the domain, benchmark names); filters narrow Hugging Face results by tag. "
@@ -1130,7 +1130,8 @@ def tools() -> list[Tool]:
              "filetype": {"type": "string", "enum": list(KAGGLE_FILETYPES),
                           "description": "Kaggle only"}}),
           dataset_search, title=lambda a: a.get("query") or ", ".join(a.get("queries") or [])),
-        T("dataset_peek", "A dataset before importing it. kaggle=: license, size, description, tags and files. hf=: "
+        T("dataset_peek", "Look at a Hugging Face (hf=) or Kaggle (kaggle=) dataset before importing it, and search or "
+          "filter its rows. kaggle=: license, size, description, tags and files. hf=: "
           "license, gated, the start of its card, "
           "configs and splits with row counts, columns, whether rows can be searched and filtered, three example "
           "rows and the common values of small categorical columns. query: search the rows' text; where: a filter "
@@ -1140,7 +1141,8 @@ def tools() -> list[Tool]:
              "query": {"type": "string"}, "where": {"type": "string"}, "stats": {"type": "boolean"},
              "kaggle": {"type": "string"}}),
           dataset_peek, title=lambda a: a.get("hf") or a.get("kaggle") or ""),
-        T("dataset_recipe", "The tested training recipe for a dataset, with its cost on the Trainfile's trainer: task kind, the plan (which methods suit it, in "
+        T("dataset_recipe", "The tested training recipe for a dataset, with its cost on the Trainfile's trainer. It gives the "
+          "task kind, the plan (which methods suit it, in "
           "order: prompt = GEPA on the base model's system prompt, no training; sft, opd = on-policy distillation, "
           "rl = GRPO, rejection = rejection sampling), the settings for "
           "one method (default: the plan's first), what to do first and what to try if the run does not beat the "
@@ -1182,12 +1184,13 @@ def tools() -> list[Tool]:
              "heldout": {"type": "number", "description": "share sealed for evaluation (default: the Trainfile's); "
                          "1 for evaluation rows you wrote first, 0 for training rows written after them"}},
             ["name", "rows"]), dataset_add),
-        T("dataset_edit", "Change a dataset: description, system prompt, grader ({type: exact|contains|regex|json|"
+        T("dataset_edit", "Change a dataset: its description, system prompt, grader, rows, reference answers, or how "
+          "every model answers it in evals. grader: {type: exact|contains|regex|json|"
           "number|judge|command|python, rubric, pattern, model, command, path, threshold}; python: a .py file "
           "with reward(prompt, answer, reference) -> 0..1, which also runs inside RL; command: prints a 0-1 score, "
-          "or set exit_code: true; a grader that passes an empty or wrong answer is refused), remove rows by id, set reference "
-          "answers ({row_id: answer}), or set `inference` ({thinking: bool, max_tokens}): how every model answers "
-          "this dataset in evals, the same for the base and each trained version.",
+          "or set exit_code: true; a grader that passes an empty or wrong answer is refused. remove_ids: rows to "
+          "remove; label: reference answers ({row_id: answer}); `inference` ({thinking: bool, max_tokens}): how "
+          "every model answers this dataset in evals, the same for the base and each trained version.",
           S({"name": {"type": "string"}, "description": {"type": "string"}, "system": {"type": "string"},
              "grader": obj, "remove_ids": {"type": "array", "items": {"type": "string"}}, "inference": obj,
              "label": {"type": "object", "additionalProperties": {"type": "string"}}}, ["name"]),
@@ -1200,8 +1203,8 @@ def tools() -> list[Tool]:
           dataset_label, permission=lambda a: [] if str(a.get("teacher") or "").startswith("claude-code/")
           else [("spend", f"labelling {a['name']}")]),
         T("dataset_eval", "Job: run a model (provider/model, or a trained version like v3) on a dataset's held-out "
-          "rows and grade every answer. Held-out results are aggregate only (no row ids, no content), and a model "
-          "gets at most 3 held-out evals per dataset as it is now. Use it for the baseline before training and "
+          "rows and grade every answer, at most 3 held-out evals per model and dataset. Held-out results are "
+          "aggregate only (no row ids, no content). Use it for the baseline before training and "
           "for every new version; the gate uses each model's first full held-out eval. split=train is a quick look you may read: limit "
           "samples across the set, ids picks rows (e.g. a batch you just added), and evals eval_id= shows "
           "each answer. Score versions on the same tasks with the same settings, or the comparison means nothing; ungraded attempts (infrastructure) are not the model failing, and a surprising win gets the same checks as a loss. "
@@ -1226,7 +1229,7 @@ def tools() -> list[Tool]:
           S({"model": {"type": "string"}, "prompt": {"type": "string"}, "system": {"type": "string"}},
             ["model", "prompt"]), model_try),
         T("dataset_train", "Train the Trainfile's base model on a dataset's training rows with one method (prompt, sft, "
-          "rejection, opd, rl; default: the recipe's first) on the Trainfile's trainer, with the recipe's settings. "
+          "rejection, opd, rl; default: the recipe's first). It runs on the Trainfile's trainer with the recipe's settings. "
           "prompt trains nothing: GEPA rewrites the system prompt on training rows (settings: model, "
           "reflection_model, budget in metric calls (0: no GEPA, measure settings.system as written), minibatch, system = "
           "the seed) and registers a prompt version. "
@@ -1249,7 +1252,7 @@ def tools() -> list[Tool]:
           S({"model": {"type": "string"}, "system": {"type": "string"}, "path": {"type": "string"},
              "dataset": {"type": "string"}}, ["model"]), prompt_version,
           permission=lambda a: [("read", a["path"])] if a.get("path") else []),
-        T("dataset_promote", "The gate for a version trained on a dataset: it must beat the baseline (what is live, or "
+        T("dataset_promote", "The gate for a version trained on a dataset, which decides whether it ships. It must beat the baseline (what is live, or "
           "the model you name) on the same held-out rows, with no regressions unless the Trainfile allows them; a "
           "trained version must also beat the best prompt version. Records the run in the recipe ledger.",
           S({"version": {"type": "string"}, "baseline": {"type": "string"}}, ["version"]), dataset_promote,

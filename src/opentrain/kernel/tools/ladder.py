@@ -407,8 +407,8 @@ def _base_model(ctx: ToolContext) -> str:
 def tools() -> list[Tool]:
     S = schema
     return [Tool(
-        "dataset_ladder", "Job: climb the recipe ladder on a dataset, cheapest rung first: the base model with a "
-        "hand-written system prompt (system), GEPA on that prompt, SFT, then opd, rejection and rl where the recipe "
+        "dataset_ladder", "Job: climb the recipe ladder on a dataset, cheapest rung first, and stop at the first rung "
+        "good enough. Rungs: the base model with a hand-written system prompt (system), GEPA on that prompt, SFT, then opd, rejection and rl where the recipe "
         "has them. Each rung is an ordinary job scored on a dev slice of training rows kept out of every rung's "
         "training (never the held-out rows). The climb stops when a rung meets the goal, when the next rung costs "
         "more than the cap has left, or when a training rung does not beat the best so far beyond noise; only the "

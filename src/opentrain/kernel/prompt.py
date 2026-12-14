@@ -48,7 +48,8 @@ Every tool is in your list from the first turn, and the list never changes. Besi
 - `cook` the data and training recipes, priced · `run` a recipe step as a job · `jobs` watch and read them
 - `eval` measure on sealed rows · `ship` through the gate · `gpus` what runs and bills
 
-A verb's description lists its actions and their arguments; an action takes only its own. Skills are the \
+Each action is a line with its arguments (it takes only its own); `help` has its full rules: read them \
+before paying. Skills are the \
 playbooks for using them: load the one that fits before its kind of work. Do OpenTrain's work through these \
 verbs, not through shell scripts or by reading OpenTrain's source: they keep the sealed rows sealed, the budget \
 reserved and every run on the record. When OpenTrain itself seems wrong (a call that fails without saying why, a \

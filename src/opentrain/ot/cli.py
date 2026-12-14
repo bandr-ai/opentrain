@@ -6,9 +6,10 @@ refused or failed, so ``&&`` chains stop where they should.
 
     ot help                      the verbs, one line each
     ot help data                 one verb: its actions and their arguments
+    ot help data import          one action in full: its rules, defaults, costs and every argument
     ot data search query="python code review" limit=5
     ot jobs logs job_id=job_123
-    ot eval dataset name=support model=base --json '{"rows": 50}'
+    ot eval dataset name=support model=base --json '{"limit": 50, "split": "train"}'
 
 A value is read as JSON when it parses (``limit=5``, ``public=true``, ``tags=["a","b"]``) and as text
 otherwise. ``key=@file`` reads the value from a file.
@@ -82,39 +83,39 @@ LINE = {"ask": "ask the person: a question, an approval with its price, an API k
         "traces": "the person's own coding-agent logs: import, score, what goes wrong",
         "tasks": "verified coding tasks: mine, generate, prove, teach, seal",
         "cook": "write the data recipe and training recipe, with their price",
-        "run": "run a recipe step as a job: train, build, sample, prompt version, command",
+        "run": "run a recipe step as a job: ladder, dataset, build, train, sample, prompt version, command",
         "jobs": "list, status, logs (crash and fix first), wait, stop",
         "eval": "score on sealed rows, compare, try one prompt, why a run went as it did",
         "ship": "the gate: propose or promote, versions, use, export, history",
         "gpus": "what runs on GPUs and what it bills; stop, serve, restart"}
 
 
-def help_text(verb: str | None) -> str:
+def help_text(verb: str | None, action: str | None = None) -> str:
+    """``ot help``: every verb in a line; ``ot help <verb>``: its actions, their summaries and arguments, then each
+    action in full; ``ot help <verb> <action>``: that action in full. Read from the server's own registry
+    (``kernel.tools.add_all``), so every action the server has is here."""
     if verb is None:
-        lines = ["ot <verb> [action] [key=value ...]   (ot help <verb>: its actions and their arguments)", ""]
+        lines = ["ot <verb> [action] [key=value ...]   (ot help <verb> [action]: its actions in full)", ""]
         lines += [f"  {v:9} {LINE.get(v, '')}" for v in VERBS]
         return "\n".join(lines)
     from opentrain import ot
-    from opentrain.kernel.tool import Registry
-    from opentrain.kernel.tools import artifacts, coding, data, general, ops, research, train
+    from opentrain.kernel.tool import Registry, ToolError
+    from opentrain.kernel.tools import add_all
 
-    reg = Registry()
-    for m in (general, ops, data, train, coding, artifacts, research):
-        reg.add(*m.tools())
-    ot.register(reg)
-    t = reg.tools.get(verb)
-    if t is None:
+    t = add_all(Registry()).tools.get(verb)
+    if t is None or t.actions is None:
         return f"ot {verb}: {VERBS[verb][0]}"
-    lines = [f"ot {verb}: {t.description}", "", "Arguments:"]
-    for k, v in t.schema["properties"].items():
-        if k != "action":
-            lines.append(f"  {k}: {v.get('description', '').strip() or v.get('type', '')}")
-    return "\n".join(lines)
-
-
+    try:
+        full = ot.explain(verb, t.actions, action)
+    except ToolError as exc:
+        return str(exc)
+    if action:
+        return full
+    return f"ot {verb}: {t.description}\n\n{full}"
 def main(argv: list[str]) -> int:
     if argv and argv[0] == "help":
-        print(help_text(argv[1] if len(argv) > 1 and argv[1] in VERBS else None))
+        verb = argv[1] if len(argv) > 1 and argv[1] in VERBS else None
+        print(help_text(verb, argv[2] if verb and len(argv) > 2 else None))
         return 0
     verb, rest = argv[0], list(argv[1:])
     try:
