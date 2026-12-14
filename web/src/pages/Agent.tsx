@@ -1,9 +1,10 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { displayTitle } from "./names";
+import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { api, ApiError, events, Message, Session } from "../api";
 import { go, useApp } from "../App";
 import { toastError } from "../ui";
 import { useResource } from "../useResource";
-import { artifactIdOf } from "./Artifacts";
+import { artifactIdOf, PendingDecision } from "./Artifacts";
 import { PermissionAsk, ProposalCard, QuestionAsk } from "./Asks";
 import { AgentHello } from "./AgentHello";
 import { Composer, send, useAutonomousDefault, useCommands } from "./Composer";
@@ -27,9 +28,13 @@ export function merge<T extends Record<string, any>>(base: T, patch: Record<stri
 
 // ------------------------------------------------------------------ the panel
 
+/** A message re-renders only when it, the jobs or its live flag change: a change elsewhere in the app (another
+ *  chat renamed, a page saved) re-renders the panel but not the whole transcript. */
+const MessageRow = memo(MessageView);
+
 /** One chat's conversation. `onPages` hears every page (artifact) the chat has made; `onOpen` one just made. */
-export function AgentPanel({ onPages, onOpen }: { onPages?: (ids: string[]) => void; onOpen?: (id: string) => void }) {
-  const { sid, setSid, busy, jobs, asks, reloadAsks, reloadSessions } = useApp();
+export function AgentPanel({ onPages, onOpen, collapsed, togglePanel }: { collapsed: boolean; togglePanel: () => void; onPages?: (ids: string[]) => void; onOpen?: (id: string) => void }) {
+  const { sid, setSid, busy, jobs, open, asks, reloadAsks, reloadSessions } = useApp();
   // Both load per chat and drop anything still on its way from the chat before, so switching chats never
   // shows the old one's messages; on reconnect they load again to catch up on what was missed.
   const sessionRes = useResource<Session>(sid ? `/api/session/${sid}` : null);
@@ -38,6 +43,7 @@ export function AgentPanel({ onPages, onOpen }: { onPages?: (ids: string[]) => v
   const messages = useMemo(() => messagesRes.data ?? [], [messagesRes.data]);
   const { mutate: patchSession } = sessionRes;
   const { mutate: patchMessages } = messagesRes;
+  const decisions = open.filter(a => a.session_id === sid);
   const perms = asks.permissions.filter((p) => p.session_id === sid);
   const questions = asks.questions.filter((q) => q.session_id === sid);
   const proposals = asks.proposals.filter((p) => p.session_id === sid);
@@ -47,6 +53,7 @@ export function AgentPanel({ onPages, onOpen }: { onPages?: (ids: string[]) => v
   // artifacts already in the conversation when it loaded; any made after that open beside the chat
   const opened = useRef<Set<string> | null>(null);
   const stick = useRef(true);
+  const [away, setAway] = useState(false);
   const modelOf = useRef<string | null>(null);
 
   // a chat that does not exist (deleted, a stale link): go home. Only ever for the chat on screen.
@@ -62,7 +69,7 @@ export function AgentPanel({ onPages, onOpen }: { onPages?: (ids: string[]) => v
     }
   }, [sessionRes.data]);
 
-  useEffect(() => { stick.current = true; opened.current = null; }, [sid]);
+  useEffect(() => { stick.current = true; setAway(false); opened.current = null; }, [sid]);
 
   useEffect(() => {
     if (!sid || !messagesRes.data) return; // still loading the history
@@ -156,20 +163,34 @@ export function AgentPanel({ onPages, onOpen }: { onPages?: (ids: string[]) => v
     <aside className="agent">
       <div className="agent-head">
         <span className={`dot ${isBusy ? (state === "waiting" ? "waiting" : "busy") : ""}`} />
-        <span className="agent-title-t">{session?.title || (sid ? "…" : "New chat")}</span>
+        <span className="agent-title-t">{displayTitle(session?.title, sid ? "…" : "New chat")}</span>
+        <button type="button" className="toggle-details" aria-controls="pane-panel-body" aria-expanded={!collapsed}
+          onClick={togglePanel}>{collapsed ? "Show details" : "Hide details"}</button>
       </div>
-      {<div className="agent-scroll" ref={scroller} onScroll={(e) => {
+      <div className="conversation-view">
+      <div className="agent-scroll" ref={scroller} onScroll={(e) => {
         const el = e.currentTarget;
-        stick.current = el.scrollHeight - el.scrollTop - el.clientHeight < 80;
+        stick.current = el.scrollHeight - el.scrollTop - el.clientHeight < 64;
+        setAway(!stick.current);
       }}>
         <div className="agent-convo">
           {!sid && <AgentHello />}
-          {messages.map((m, i) => <MessageView key={m.id} m={m} jobById={jobById}
+          {messages.map((m, i) => <MessageRow key={m.id} m={m} jobById={jobById}
             live={isBusy && i === messages.length - 1} />)}
           {sessionJobs.filter((j) => !shownJobs.has(j.id)).map((j) => <JobCard key={j.id} job={j} />)}
         </div>
-      </div>}
+      </div>
+      {away && <button type="button" className="latest-message" onClick={() => {
+        const el = scroller.current;
+        if (el) el.scrollTop = el.scrollHeight;
+        stick.current = true;
+        setAway(false);
+      }}>Latest ↓</button>}
+      </div>
       <div className="agent-foot">
+        {decisions.length > 0 && <div className="decision-stack" aria-live="polite">
+          {decisions.map(page => <PendingDecision key={page.id} page={page} />)}
+        </div>}
         {proposals.map((p) => <ProposalCard key={p.id} p={p} onDone={reloadAsks} />)}
         {perms.map((p) => <PermissionAsk key={p.id} p={p} onDone={reloadAsks} />)}
         {questions.map((q) => <QuestionAsk key={q.id} q={q} onDone={reloadAsks} />)}
@@ -178,7 +199,7 @@ export function AgentPanel({ onPages, onOpen }: { onPages?: (ids: string[]) => v
           autonomous={autonomous} setAutonomous={setAutonomous}
           redirect={isBusy && state !== "waiting"} waiting={state === "waiting"}
           onStop={sid && isBusy ? () => { api.post(`/api/session/${sid}/interrupt`).catch(toastError); } : undefined}
-          placeholder={state === "waiting" ? "your answer…" : isBusy ? "send to redirect…" : sid ? "reply…" : "what should the model get better at?"} />
+          placeholder={state === "waiting" ? "Type your answer…" : isBusy ? "Redirect the current turn…" : sid ? "Reply…" : "what should the model get better at?"} />
       </div>
     </aside>
   );

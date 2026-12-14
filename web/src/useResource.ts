@@ -1,15 +1,18 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { api, events, ServerEvent } from "./api";
+import { onVisible, pageHidden, same } from "./ui";
 
 // One way to load live data: fetch a server path, fetch it again when a matching server event arrives, when the
 // event stream reconnects (to catch up on what was missed) and, if asked, every `poll` ms. A response is only
 // ever shown for the path it was fetched for: moving to another path (another chat, another job) drops what is
 // in flight, so one chat's data never lands in another and a late error for a page you left does nothing.
+// A response equal to what is already shown keeps the old object, so nothing re-renders for a poll that found
+// nothing new. Polls skip a hidden tab, which fetches once as soon as it is shown again.
 
 export type ResourceOptions = {
   /** Refetch when one of these server events arrives. */
   events?: (e: ServerEvent) => boolean;
-  /** Also refetch every this many ms (off when 0, false or missing). */
+  /** Also refetch every this many ms while the tab is visible (off when 0, false or missing). */
   poll?: number | false | null;
 };
 
@@ -44,7 +47,9 @@ export function useResource<T>(path: string | null, opts: ResourceOptions = {}):
       const c = new AbortController();
       ctrl = c;
       api.get<T>(path, { signal: c.signal }).then(
-        (data) => { if (alive) setSlot({ path, data, error: null }); },
+        (data) => {
+          if (alive) setSlot((s) => (s.path === path && !s.error && same(s.data, data) ? s : { path, data, error: null }));
+        },
         (error: Error) => {
           if (alive && !c.signal.aborted) setSlot((s) => ({ path, data: s.path === path ? s.data : undefined, error }));
         },
@@ -69,8 +74,9 @@ export function useResource<T>(path: string | null, opts: ResourceOptions = {}):
   const poll = opts.poll || 0;
   useEffect(() => {
     if (!path || !poll) return;
-    const t = setInterval(() => fetchNow.current(), poll);
-    return () => clearInterval(t);
+    const t = setInterval(() => { if (!pageHidden()) fetchNow.current(); }, poll);
+    const off = onVisible(() => fetchNow.current());
+    return () => { clearInterval(t); off(); };
   }, [path, poll]);
 
   const reload = useCallback(() => fetchNow.current(), []);

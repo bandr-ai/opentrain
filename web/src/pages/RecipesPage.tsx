@@ -37,7 +37,6 @@ export default function RecipesPage() {
       <div className="rv-wrap">
         <header className="rv-head">
           <h1>Recipes</h1>
-          <p>What a model learns from, and how it learns.</p>
         </header>
         <div className="rv-filters">
           {([["all", "All"], ["data", "Data"], ["training", "Training"], ["yours", "Worked for you"]] as [Show, string][]).map(([k, l]) => (
@@ -105,10 +104,8 @@ function Row({ r, name, runs, onTry }: { r: Recipe; name: string; runs: { model:
         <span className="rv-recipe-name">{name}</span>
         <span className="rv-muted">{r.what.charAt(0).toUpperCase() + r.what.slice(1).replace(/\.?$/, ".")}</span>
         {r.proven && <span className="rv-faint rv-small">Proven: {r.proven}</span>}
-        <span className="rv-small">{runs.length
-          ? <>On your models: {runs.map((t, i) => (
-            <span key={i}>{i ? ", " : ""}{t.model} {t.a.name} <span className={verdictClass(t.a.verdict)}>{VERDICT[t.a.verdict || "same"].toLowerCase()}</span></span>))}</>
-          : <span className="rv-faint">Not tried on your models yet.</span>}</span>
+        {runs.length > 0 && <span className="rv-small">On your models: {runs.map((t, i) => (
+            <span key={i}>{i ? ", " : ""}{t.model} {t.a.name} <span className={verdictClass(t.a.verdict)}>{VERDICT[t.a.verdict || "same"].toLowerCase()}</span></span>))}</span>}
       </span>
       <button className="rv-btn" onClick={onTry}>Try it</button>
     </div>

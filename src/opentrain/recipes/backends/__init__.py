@@ -164,6 +164,11 @@ class JobStore:
             "detail": "",
             **fields,
         }
+        if Path(spec.data).is_file():
+            import hashlib
+
+            with Path(spec.data).open("rb") as stream:
+                job["data_hash"] = hashlib.file_digest(stream, "sha256").hexdigest()
         self.save(job)
         return job
 

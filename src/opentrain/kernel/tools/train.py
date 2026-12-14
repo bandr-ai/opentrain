@@ -748,6 +748,7 @@ def sample_run(ctx: ToolContext, task_ids: list[str] | None = None, n: int = 4, 
     def work(job: JobContext) -> Any:
         from opentrain.kernel.progress import reporting
 
+        job.note(target=teacher, settings={"attempts_per_task": int(n)})
         job.progress(None, f"{n} attempts per task with the {teacher} model")
         stop = _metered(job, srv.tf, teacher != "frontier")
         try:
@@ -809,9 +810,14 @@ def rl_run(ctx: ToolContext, rounds: int = 2, tasks_per_round: int = 8, attempts
     r = hack_hour.ROUNDS
 
     def work(job: JobContext) -> Any:
+        import hashlib
+
         from opentrain.kernel.progress import reporting
         from opentrain.recipes.backends import modal_rl
 
+        job.note(model=hack_hour.BASE, method="rl", task_pool_hash=hashlib.sha256(json.dumps(pool).encode()).hexdigest(),
+                 settings={"rounds": int(rounds), "tasks_per_round": int(tasks_per_round),
+                           "attempts_per_task": int(attempts), "learning_rate": r["learning_rate"], "lora_rank": 32})
         job.progress(None, f"{rounds} rounds of RL on {len(pool)} training tasks, {attempts} attempts each")
         stop = _metered(job, srv.tf, True)
         try:
@@ -1440,6 +1446,7 @@ def eval_request(ctx: ToolContext, version: str, where: str = "auto") -> ToolRes
 
         if fresh:
             job.log(fresh)
+        job.note(target=version, split="heldout")
         job.progress(None, f"scoring {version} on held-out tasks (evaluator process, {where})")
         stop = _metered(job, srv.tf, True)
         held = contextlib.nullcontext()

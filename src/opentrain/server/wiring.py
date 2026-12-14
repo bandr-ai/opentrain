@@ -42,6 +42,10 @@ def _engine(hub: Hub, p: Project) -> None:
     from opentrain.app import telemetry
 
     p.store.subscribe(telemetry.Watcher(tools=list(p.services["tools"].tools)))  # OpenTrain's own tools, before MCP adds any
+    from opentrain.app import artifacts
+
+    # a page saved or decided reaches every open app as an event (artifact.saved / artifact.decided)
+    artifacts.publish_to(p.state, lambda type, data: p.store.publish(type, data, durable=False))
     from opentrain.kernel.mcp_client import McpServers
 
     mcp = McpServers(p)

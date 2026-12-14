@@ -1,84 +1,116 @@
+import { PendingDecision } from "./Artifacts";
+import { displayTitle } from "./names";
 import { useState } from "react";
 import { useApp } from "../App";
 import { ago, money } from "../ui";
-import { caption, Climb, current, useModels } from "./Climb";
+import { current, useModels } from "./Climb";
 import { fillComposer } from "./Composer";
 import { Dock } from "./Dock";
-import { ClimbHero, GlyphCaret, GlyphClimb, GlyphTable, GlyphTerminal } from "./Glyphs";
+import { GlyphCaret, GlyphTable, GlyphTerminal } from "./Glyphs";
 import { planPending } from "./Plan";
 
-// Home: every model the project is building, each as its climb on its own sealed tasks, what is waiting on the
-// person, one line saying what is running (the live view is on Jobs), and the chat bar. Starting a new model is a chat.
-
-// The starts: Hack Hour (a coding model from the person's history in an hour, one fixed path), coding on their own
-// terms, a dataset, or a description. Each one only fills the chat bar.
 const TEMPLATES = [
-  { key: "hack", title: "Hack Hour", line: "Build a coding gym from your repos. Train Qwen3.5-4B with test rewards on Modal and compare scores.",
-    Glyph: GlyphClimb, text: "Hack Hour: use my coding history to find repo tasks, run one RL update with test rewards on Modal, and compare Qwen3.5-4B before and after." },
-  { key: "coding", title: "Coding, my way", line: "Train on my coding: pick the repos, the data and the method with the agent.", Glyph: GlyphTerminal,
-    text: "Train on my coding: " },
-  { key: "dataset", title: "From a dataset", line: "Bring examples and a way to check answers.", Glyph: GlyphTable, text: "Make a new model from this dataset: " },
-  { key: "describe", title: "Describe it", line: "Say what it should get better at. The agent works out the rest.", Glyph: GlyphCaret, text: "Make a new model that " },
+  { key: "coding", title: "Import coding traces", Glyph: GlyphTerminal,
+    text: "Help me choose repositories and import coding traces for review. Show me the data before we plan training." },
+  { key: "dataset", title: "Use a dataset", Glyph: GlyphTable, text: "Help me choose or import a dataset for a new model." },
+  { key: "describe", title: "Describe a model", Glyph: GlyphCaret, text: "Help me define a new model. Ask me what it should do and what data I have." },
 ];
 
 const start = (kind: string, name: string, n: number) => kind === "coding"
-  ? `Hack Hour: keep my ${n} sealed tasks fixed. Run one Qwen3.5-4B RL update on Modal using repo test rewards, then compare both versions on that split.`
+  ? `Review my coding traces and suggest any additional imports. Keep my ${n} sealed tasks fixed and propose a baseline evaluation.`
   : `Start a model from ${name}: score the base model on its ${n} held-out rows, then plan a first post-training run.`;
 
 export default function ModelsHome() {
-  const { sessions, needsYou, plans, jobs } = useApp();
+  const { sessions, needsYou, plans, jobs, open, asks } = useApp();
   const running = jobs.filter((j) => j.state === "running");
   const res = useModels();
   const all = res.data?.models ?? [];
   // sealed tasks with nothing scored on them yet are not a model: home offers to start one from them instead
   const models = all.filter((m) => m.scored), ready = all.filter((m) => !m.scored);
   const [about, setAbout] = useState("");
-  // on a home with no model yet, sealed coding tasks are the "Coding" starter itself (ready to score), not a banner above it
-  const codingReady = !models.length ? ready.find((m) => m.kind === "coding") : undefined;
-  const readyRows = ready.filter((m) => m !== codingReady);
-  const waiting = sessions.filter((s) => !s.parent_id && needsYou.has(s.id)).slice(0, 4);
-  const climbed = models.filter((m) => m.base && m.best && m.best !== m.base.name).length;
+  const [query, setQuery] = useState("");
+  const hasVersions = models.some(m => m.attempts.length > 0);
+  const term = query.trim().toLowerCase();
+  const shown = models.flatMap(m => {
+    const active = current(m);
+    if (!term || m.name.toLowerCase().includes(term)) return [{m, version: active}];
+    const candidates = [...(m.base ? [m.base] : []), ...m.attempts].reverse();
+    const match = candidates.find(v => v.name.toLowerCase() === term)
+      ?? candidates.find(v => v.name.toLowerCase().includes(term));
+    return match ? [{m, version: match}] : [];
+  });
+  const recent = sessions.filter(s => !s.parent_id && !needsYou.has(s.id)).slice(0, 5);
+  const decisionChats = new Set(open.map(a => a.session_id));
+  const otherAsks = new Set([...asks.questions, ...asks.permissions, ...asks.proposals].map(a => a.session_id));
+  const waiting = sessions.filter(s => !s.parent_id && needsYou.has(s.id) &&
+    (!decisionChats.has(s.id) || otherAsks.has(s.id) || planPending(plans[s.id]))).slice(0, 4);
 
   return (
     <div className="rv-page rv-home">
       <div className="rv-wrap">
-        <header className="rv-head rv-hero">
-          <div className="rv-hero-text">
-            <h1>Your models</h1>
-            <p>{!res.data ? "Loading…" : models.length
-              ? `${models.length} model${models.length === 1 ? "" : "s"}. ${climbed} ${climbed === 1 ? "has" : "have"} climbed past ${climbed === 1 ? "its" : "their"} base model. Each line is the score on that model's own sealed tasks.`
-              : "No models yet. Pick a start below, or just tell the agent what it should get better at."}</p>
-          </div>
-          {res.data && <ClimbHero />}
+        <header className="ws-line">
+          <h1>Models</h1>
+          {(models.length > 1 || hasVersions) && <input type="search" className="ws-search" value={query}
+            aria-label="Search models" placeholder="Search models or versions" onChange={e => setQuery(e.target.value)} />}
         </header>
-
-        {readyRows.length > 0 && (
-          <section className="rv-card rv-list">
-            {readyRows.map((m) => (
-              <div key={m.id} className="rv-list-row">
-                <span className="rv-grow"><b>{m.tasks} sealed tasks{m.kind === "coding" ? " from your coding history" : ` from ${m.name}`}</b>
-                  <span className="rv-muted">Ready to score on. Nothing is trained on them yet, so there is no model.</span></span>
-                <button className="rv-btn" onClick={() => { setAbout(m.id); fillComposer(start(m.kind, m.name, m.tasks)); }}>
-                  Start your {m.kind === "coding" ? "coding" : m.name} model
-                </button>
-              </div>
+        {res.error && <div role="alert">Couldn’t load models. <button className="rv-btn" onClick={res.reload}>Retry</button></div>}
+        {!res.data && !res.error && <p role="status">Loading models…</p>}
+        {!!open.length && <div className="decision-stack" aria-live="polite">
+          {open.map(page => <PendingDecision key={page.id} page={page}
+            chat={displayTitle(sessions.find(s => s.id === page.session_id)?.title, "Open chat")} />)}
+        </div>}
+        <section className="model-actions" aria-label="Start a model">
+            {TEMPLATES.map(({ key, title, Glyph, text }) => (
+              <button key={key} onClick={() => { setAbout(""); fillComposer(text); }}>
+                <Glyph size={19} />{title}
+              </button>
             ))}
-          </section>
-        )}
+        </section>
+        {!!models.length && <section aria-label="Models">
+          <div className="model-entry model-columns"><span>Model</span><span>Version</span><span>Tasks passed</span></div>
+          {!shown.length && <p role="status">No matching models</p>}
+          {shown.map(({m, version}) => {
+            const suffix = version && term ? "/" + encodeURIComponent(version.name) : "";
+            const href = "#/m/" + encodeURIComponent(m.id) + suffix;
+            return <a key={href} className="model-entry" href={href}>
+              <strong>{m.name}</strong>
+              <span className="rv-muted">{version?.name === "base" ? "Base" : version?.name || "—"}</span>
+              <span className="model-result">
+                {version && version.tasks > 0 ? <>
+                  <span className="ws-bar"><i style={{width: 100 * version.passed / version.tasks + "%"}} /></span>
+                  {version.passed} / {version.tasks}
+                </> : "Unscored"}
+              </span>
+              <span aria-hidden="true">→</span>
+            </a>;
+          })}
+        </section>}
+        {!!ready.length && <section>
+          <h2>Ready for evaluation</h2>
+          {ready.map(m => <div key={m.id} className="home-item">
+            <span>{m.name} <small className="rv-muted"> · {m.tasks} sealed tasks</small></span>
+            <button className="rv-btn" onClick={() => { setAbout(m.id); fillComposer(start(m.kind, m.id, m.tasks)); }}>
+              Draft evaluation
+            </button>
+          </div>)}
+        </section>}
 
         {waiting.length > 0 && (
-          <section className="rv-card rv-list">
-            {waiting.map((s) => {
+          <section className="attention" aria-label="Needs attention">
+            <h2>Needs attention</h2>
+            {waiting.map(s => {
               const plan = plans[s.id];
-              return (
-                <div key={s.id} className="rv-list-row">
-                  <span className="rv-grow"><b>{s.title || "A chat"}</b>{" "}
-                    <span className="rv-muted">{planPending(plan)
-                      ? `has a plan ready to approve: ${plan!.steps.length} step${plan!.steps.length === 1 ? "" : "s"}, about ${money(plan!.estimate_usd)}.`
-                      : "is waiting on your answer."}</span></span>
-                  <a className="rv-btn" href={`#/c/${encodeURIComponent(s.id)}`}>Open chat</a>
-                </div>
-              );
+              const review = planPending(plan);
+              const title = displayTitle(s.title, "Untitled chat");
+              return <a key={s.id} className="attention-row" href={`#/c/${encodeURIComponent(s.id)}`}>
+                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinejoin="round" aria-hidden="true">
+                  <path d="M5 4h14a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H9l-6 4V6a2 2 0 0 1 2-2Z" />
+                  <path d="M7 9h10M7 13h6" />
+                </svg>
+                <span title={title}>{title}</span>
+                {review && <small>Est. {money(plan!.estimate_usd)}</small>}
+                <strong>{review ? "Review plan" : "Reply"} →</strong>
+              </a>;
             })}
           </section>
         )}
@@ -91,46 +123,13 @@ export default function ModelsHome() {
           </a>
         )}
 
-        {models.length > 0 && <div className="rv-starts">
-          {models.map((m) => {
-            const now = current(m);
-            const recent = sessions.find((s) => !s.parent_id && s.metadata?.about === m.id);
-            return (
-              <a key={m.id} className="rv-start rv-model" href={`#/m/${encodeURIComponent(m.id)}`}>
-                <span className="rv-model-name">{m.name}</span>
-                <span className="rv-muted rv-small">{m.tasks} {m.about}</span>
-                <span className="rv-big">{now ? <>{now.passed}<small> of {now.tasks} pass</small></> : <small>Not scored yet</small>}</span>
-                <Climb m={m} />
-                <span className="rv-muted rv-small">{caption(m)}</span>
-                {recent && <span className="rv-faint rv-small">Last chat: {recent.title || "untitled"}, {ago(recent.time?.updated ?? recent.time?.created)}</span>}
-              </a>
-            );
-          })}
-          <button className="rv-start" onClick={() => fillComposer("Make a new model that ")}>
-            <span className="rv-start-ico"><GlyphClimb size={26} /></span>
-            <span className="rv-start-title">New model</span>
-            <span className="rv-muted rv-small">Say what it should get better at. The agent works out the rest.</span>
-            <span className="rv-start-go">Start <span aria-hidden="true">→</span></span>
-          </button>
-        </div>}
-
-        {!models.length && res.data && (
-          <section className="rv-starts" aria-label="Start a model">
-            {TEMPLATES.map(({ key, title, line, Glyph, text }) => {
-              const sealed = key === "hack" ? codingReady : undefined;
-              return (
-                <button key={key} className="rv-start"
-                  onClick={() => sealed ? (setAbout(sealed.id), fillComposer(start(sealed.kind, sealed.name, sealed.tasks))) : fillComposer(text)}>
-                  <span className="rv-start-ico"><Glyph size={26} /></span>
-                  <span className="rv-start-title">{title}</span>
-                  <span className="rv-muted rv-small">{line}</span>
-                  <span className="rv-start-go">Start <span aria-hidden="true">→</span></span>
-                </button>
-              );
-            })}
-          </section>
-        )}
-
+        {!!recent.length && <section>
+          <h2>Recent chats</h2>
+          {recent.map(s => <a key={s.id} className="home-item" href={`#/c/${encodeURIComponent(s.id)}`}>
+            <span>{displayTitle(s.title, "Untitled chat")}</span>
+            <small className="rv-muted">{ago(s.time?.updated ?? s.time?.created)}</small>
+          </a>)}
+        </section>}
       </div>
       <Dock models={all} about={about} />
     </div>

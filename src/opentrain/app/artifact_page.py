@@ -24,9 +24,9 @@ CSS = """
   --good:#2b7a4b;--bad:#c0392b;--warn:#a8650a;--info:#2f6fb0;
   --good-bg:#e9f4ec;--bad-bg:#fbeceb;--warn-bg:#f9f0e4;--info-bg:#eaf0fa;
   --c1:#b0730a;--c2:#2f6fb0;--c3:#2b7a4b;--c4:#7a5ea8;--c5:#c0392b;
-  --display:"IBM Plex Mono",ui-monospace,system-ui,-apple-system,"Segoe UI",sans-serif;
-  --text:"IBM Plex Sans",ui-sans-serif,system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;
-  --mono:"IBM Plex Mono","SF Mono",ui-monospace,Menlo,Consolas,monospace;
+  --display:"Geist",ui-sans-serif,system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;
+  --text:"Geist",ui-sans-serif,system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;
+  --mono:"Geist Mono","SF Mono",ui-monospace,Menlo,Consolas,monospace;
   color-scheme:light}
 @media (prefers-color-scheme:dark){:root:not([data-theme="light"]){
   --bg:#16181c;--ink:#e8e6e1;--muted:#a7a9ad;--faint:#6f737a;--line:#2a2e35;--soft:#101215;--raised:#1c1f24;
@@ -44,7 +44,9 @@ body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.6 var(--text)}
 main{max-width:860px;margin:0 auto;padding-block:28px 56px;
   padding-left:max(16px,env(safe-area-inset-left,0px));padding-right:max(16px,env(safe-area-inset-right,0px));
   display:flex;flex-direction:column;gap:28px}
-.embed main{padding-block:8px 24px}
+body.embed{background:transparent}
+.embed main{padding:0 0 8px;max-width:none;gap:24px}
+.embed .lead{font-size:15px;line-height:23px}
 header{display:flex;flex-direction:column;gap:8px}
 .eyebrow{font:500 13px/1.2 var(--text);color:var(--muted)}
 h1{font:650 30px/1.15 var(--display);margin:0;text-wrap:balance;letter-spacing:-.01em}
@@ -57,9 +59,9 @@ code{font:.88em var(--mono);background:var(--soft);padding:.1em .35em;border-rad
 a{color:var(--info)}
 .num{font-variant-numeric:tabular-nums}
 /* figures that lead the page */
-.stats{display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:1px;background:var(--line);
+.stats{display:flex;flex-wrap:wrap;gap:1px;background:var(--line);
   border:1px solid var(--line);border-radius:10px;overflow:hidden}
-.stat{background:var(--raised);padding:14px 16px;display:flex;flex-direction:column;gap:4px;min-width:0}
+.stat{flex:1 1 170px;background:var(--raised);padding:14px 16px;display:flex;flex-direction:column;gap:4px;min-width:0}
 .stat .k{font:500 13px/1.2 var(--text);color:var(--muted)}
 .stat .v{font:650 28px/1.1 var(--display);font-variant-numeric:tabular-nums;letter-spacing:-.01em}
 .stat .n{font-size:13px;color:var(--muted);line-height:1.4}
@@ -111,15 +113,18 @@ ul{margin:0;padding-left:20px;display:flex;flex-direction:column;gap:6px;max-wid
 .decision .opt.on{border-color:var(--ink);font-weight:600}
 .custom{min-width:0}
 footer{font-size:12.5px;color:var(--faint)}
-.flow{list-style:none;margin:0;padding:0;display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:10px;counter-reset:f}
-.fs{position:relative;display:flex;flex-direction:column;gap:4px;padding:12px 14px;border:1px solid var(--line);border-radius:10px;background:var(--raised);min-width:0}
-.fs b{font:600 14px/1.3 var(--display)}
-.fs-n{font:600 11px/1 var(--text);color:var(--faint)}
+.flow{list-style:none;margin:0;padding:0;display:grid;gap:22px}
+.flow-stage{position:relative;display:grid;justify-items:center;gap:5px;min-width:0}
+.flow-stage+.flow-stage::before{content:"↓";position:absolute;top:-23px;line-height:22px;color:var(--muted)}
+.flow-row{display:flex;flex-wrap:wrap;gap:10px;width:100%;justify-content:center}
+.fs{position:relative;display:grid;align-content:center;justify-items:center;gap:3px;text-align:center;
+  box-sizing:border-box;flex:1 1 180px;max-width:340px;padding:12px 16px;min-width:0;
+  overflow-wrap:anywhere;--stroke:var(--muted);background:var(--raised);color:var(--ink);border-radius:10px}
+.fs svg{position:absolute;inset:0;width:100%;height:100%;color:var(--stroke);pointer-events:none}
+.fs b{font:600 15px/1.35 var(--display)}
+.fs-n,.flow-caption{font:500 12px/1.35 var(--text);color:var(--muted)}
 .fs-note{font-size:13px;color:var(--muted);line-height:1.4}
-.fs-meta{margin-top:auto;padding-top:6px;font-size:12.5px;color:var(--ink);font-variant-numeric:tabular-nums}
-.fs.done{border-color:var(--good)}.fs.done .fs-n{color:var(--good)}
-.fs.running{border-color:var(--warn);box-shadow:0 0 0 1px var(--warn) inset}
-.fs.skip{opacity:.55}
+.fs.done{--stroke:var(--good)}.fs.running{--stroke:var(--warn)}
 .funnel{display:grid;gap:10px}
 .fu-row{display:grid;grid-template-columns:minmax(120px,30%) 1fr auto;gap:4px 14px;align-items:center;font-size:14px}
 .fu-track{height:14px;background:var(--soft);border-radius:4px;overflow:hidden}
@@ -368,15 +373,31 @@ def block(b: dict[str, Any]) -> str:
         return f"<section>{head}{chart_svg(b)}</section>"
     if t == "flow":
         steps = [x for x in b.get("steps") or [] if isinstance(x, dict)]
-        boxes = []
+        # Static SVG keeps embedded and standalone pages identical without requiring scripts.
+        outline = ('<svg aria-hidden="true" viewBox="0 0 180 90" preserveAspectRatio="none">'
+                   '<path d="M9 3 Q85 1 171 4 Q178 3 177 11 L178 81 Q178 87 170 87 Q81 89 8 86 '
+                   'Q2 87 3 78 L2 11 Q2 2 12 4 M6 4 Q74 2 157 3" vector-effect="non-scaling-stroke" '
+                   'fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/></svg>')
+        labels = {"done": "Done", "running": "In progress", "skip": "Skipped", "todo": "Planned"}
+        groups: list[list[str]] = []
+        previous = None
         for i, st in enumerate(steps):
             state = st.get("state") if st.get("state") in ("done", "running", "todo", "skip") else "todo"
+            group = st.get("parallel_group")
+            if not isinstance(group, str) or not group.strip() or group != previous:
+                groups.append([])
+            previous = group
             meta = " · ".join(esc(st[k]) for k in ("cost", "time") if st.get(k))
-            boxes.append(
-                f'<li class="fs {state}"><span class="fs-n">{i + 1}</span><b>{esc(st.get("label"))}</b>'
-                + (f'<span class="fs-note">{inline(st["note"])}</span>' if st.get("note") else "")
-                + (f'<span class="fs-meta">{meta}</span>' if meta else "") + "</li>")
-        return f'<section>{head}<ol class="flow">{"".join(boxes)}</ol></section>'
+            groups[-1].append(
+                f'<div class="fs {state}">{outline}<span class="fs-n">{i + 1} · {labels[state]}'
+                + (f" · {meta}" if meta else "") + f'</span><b>{esc(st.get("label"))}</b>'
+                + (f'<span class="fs-note">{inline(st["note"])}</span>' if st.get("note") else "") + "</div>")
+        stages = []
+        for group_boxes in groups:
+            caption = '<span class="flow-caption">Planned in parallel</span>' if len(group_boxes) > 1 else ""
+            stages.append(f'<li class="flow-stage">{caption}<div class="flow-row">{"".join(group_boxes)}</div></li>')
+        return f'<section>{head}<p class="flow-caption">Workflow snapshot · status at time of writing</p>' \
+               f'<ol class="flow">{"".join(stages)}</ol></section>'
     if t == "funnel":
         items = [x for x in b.get("items") or [] if isinstance(x, dict)]
         top = max([_num(x.get("value")) or 0 for x in items] + [1])
@@ -425,22 +446,14 @@ def block(b: dict[str, Any]) -> str:
     return ""
 
 
-LATIN = ("U+0000-00FF,U+0131,U+0152-0153,U+02BB-02BC,U+02C6,U+02DA,U+02DC,U+0304,U+0308,U+0329,U+2000-206F,"
-         "U+20AC,U+2122,U+2191,U+2193,U+2212,U+2215,U+FEFF,U+FFFD")
-LATIN_EXT = ("U+0100-02BA,U+02BD-02C5,U+02C7-02CC,U+02CE-02D7,U+02DD-02FF,U+0304,U+0308,U+0329,U+1D00-1DBF,U+1E00-1E9F,"
-             "U+1EF2-1EFF,U+2020,U+20A0-20AB,U+20AD-20C4,U+2113,U+2C60-2C7F,U+A720-A7FF")
-
-
 def _fonts() -> str:
-    """OpenTrain's type (IBM Plex Mono for headings and numbers, Plex Sans for text) from the app's own files."""
+    """The app's own type (Geist for text and figures, Geist Mono for code) from its built files, so a page
+    inside the app reads in the same face as the app around it."""
     faces = []
-    for f in sorted(APP_ASSETS.glob("plex-mono-*.woff2")):
-        w = f.name.split("-")[2]
-        faces.append(f'@font-face{{font-family:"IBM Plex Mono";font-weight:{w};font-display:swap;'
-                     f'src:url("/assets/{f.name}") format("woff2");unicode-range:{LATIN}}}')
-    for f in sorted(APP_ASSETS.glob("plex-sans-*.woff2")):
-        faces.append(f'@font-face{{font-family:"IBM Plex Sans";font-weight:400 700;font-display:swap;'
-                     f'src:url("/assets/{f.name}") format("woff2");unicode-range:{LATIN}}}')
+    for family, glob, weight in (("Geist", "geist-[!m]*.woff2", "300 700"), ("Geist Mono", "geist-mono-*.woff2", "400 600")):
+        for f in sorted(APP_ASSETS.glob(glob)):
+            faces.append(f'@font-face{{font-family:"{family}";font-weight:{weight};font-display:swap;'
+                         f'src:url("/assets/{f.name}") format("woff2")}}')
     return "".join(faces)
 
 
@@ -465,9 +478,12 @@ def page(art: dict[str, Any], *, embed: bool = False, theme: str | None = None) 
         dec = f'<div class="decision"><b>{esc(d["question"])}</b><div class="opts">{opts}</div>{state}</div>'
     kind = art["kind"].replace("_", " ").capitalize()
     ver = f", version {art['version']}" if art["version"] > 1 else ""
-    head = (f'<header><span class="eyebrow">{esc(kind)}{ver}, {esc(_when(art))}</span>'
-            f'<h1>{esc(art["title"])}</h1>' + (f'<p class="lead">{inline(art["summary"])}</p>' if art.get("summary") else "")
-            + "</header>")
+    lead = f'<p class="lead">{inline(art["summary"])}</p>' if art.get("summary") else ""
+    # inside the app, the app draws the kind, time and title above the frame (with its actions): the page
+    # starts at the summary, so nothing is said twice
+    head = (f"<header>{lead}</header>" if lead else "") if embed else (
+        f'<header><span class="eyebrow">{esc(kind)}{ver}, {esc(_when(art))}</span>'
+        f'<h1>{esc(art["title"])}</h1>{lead}</header>')
     links = ""
     if art.get("links") and not embed:
         links = f'<footer>Built on: {", ".join(esc(x) for x in art["links"])}</footer>'

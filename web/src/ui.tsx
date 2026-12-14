@@ -1,4 +1,4 @@
-import { Component, ReactNode, useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
+import { Component, type CSSProperties, ReactNode, useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import DOMPurify from "dompurify";
 import { marked } from "marked";
 
@@ -25,7 +25,7 @@ function pixels(rows: string[], color: (ch: string) => string | null) {
   rows.forEach((row, y) => {
     for (let x = 0; x < row.length; x++) {
       const c = color(row[x]);
-      if (c) out.push(<rect key={`${x}.${y}`} x={x} y={y} width={1.04} height={1.04} fill={c} />);
+      if (c) out.push(<rect key={`${x}.${y}`} x={x} y={y} width={1.04} height={1.04} {...(c === "currentColor" ? { fill: c } : { style: { "--pixel": c } as CSSProperties })} />);
     }
   });
   return out;
@@ -239,16 +239,41 @@ export function useNow(on: boolean, ms = 1000): number {
   return now;
 }
 
-/** Re-run `fn` at most every `ms` while events keep arriving. */
+/** Run `fn` at once on the first call, then at most every `ms` while calls keep arriving: a call inside the
+ *  window runs once more at its end, so the last event is never lost and the first is never delayed. */
 export function throttle(fn: () => void, ms: number) {
   let t: ReturnType<typeof setTimeout> | null = null;
-  return () => {
-    if (t) return;
-    t = setTimeout(() => {
-      t = null;
+  let pending = false;
+  const tick = () => {
+    if (pending) {
+      pending = false;
       fn();
-    }, ms);
+      t = setTimeout(tick, ms);
+    } else t = null;
   };
+  return () => {
+    if (t) { pending = true; return; }
+    fn();
+    t = setTimeout(tick, ms);
+  };
+}
+
+/** Whether two server responses are the same data (both plain JSON): a reload that found nothing new keeps the
+ *  object already shown, so nothing re-renders for it. */
+export function same(a: unknown, b: unknown): boolean {
+  if (a === b) return true;
+  if (a === undefined || b === undefined) return false;
+  try { return JSON.stringify(a) === JSON.stringify(b); } catch { return false; }
+}
+
+/** Whether this tab is in the background (polls wait; events still arrive). */
+export const pageHidden = () => typeof document !== "undefined" && document.visibilityState === "hidden";
+
+/** Call `fn` each time the tab comes back to the foreground. Returns the unsubscribe. */
+export function onVisible(fn: () => void): () => void {
+  const f = () => { if (!pageHidden()) fn(); };
+  document.addEventListener("visibilitychange", f);
+  return () => document.removeEventListener("visibilitychange", f);
 }
 
 

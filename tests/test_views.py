@@ -126,3 +126,48 @@ def test_a_chat_starts_on_data_with_its_first_data_job(chat):
     fresh = project.store.create("session", {"title": "new chat"})["id"]
     project.store.create("job", {"session_id": fresh, "kind": "import", "title": "import traces", "state": "succeeded"})
     assert views.data(project, fresh)["chat"]["started"]
+
+
+def test_experiment_history_keeps_training_identity_and_seals_answers(chat, tmp_path):
+    import hashlib
+
+    from opentrain.kernel.plugs import TrainSpec
+    from opentrain.recipes.backends import JobStore
+
+    project, sid = chat
+    data = tmp_path / "training.jsonl"
+    data.write_bytes(b"{}\n")
+    spec = TrainSpec(base_model="test/model", data=data, epochs=4, extra={"token": SECRET})
+    job = JobStore(project.state).new("fake", spec)
+    data.write_bytes(b"changed")
+    project.store.create("job", {"session_id": sid, "kind": "train", "backend_job": job["job_id"],
+                                 "state": "succeeded", "cost_usd": 0.25})
+    project.store.create("job", {"session_id": sid, "kind": "eval", "dataset": "sample", "target": "v2",
+                                 "settings": {"temperature": 0, "secret": SECRET}, "split": "heldout",
+                                 "result": {"rows": 8, "passed": 6, "answers": [SECRET]}})
+    history = views.experiments(project)
+    assert SECRET not in json.dumps(history)
+    train = next(r for r in history if r["kind"] == "train")
+    assert train["data_hash"] == hashlib.sha256(b"{}\n").hexdigest()
+    assert train["settings"]["epochs"] == 4 and train["model"] == "test/model"
+    evaluation = next(r for r in history if r["kind"] == "eval")
+    assert evaluation["metrics"] == {"rows": 8, "passed": 6}
+    assert evaluation["settings"] == {"temperature": 0}
+    assert evaluation["model"] == "v2"
+
+
+def test_explorer_duplicates_use_full_messages_and_skip_sealed_rows(chat, monkeypatch):
+    from opentrain.kernel.tools import coding
+
+    def examples(state, min_score, review):
+        for i, answer in enumerate(["a", "a", "b", "a"]):
+            messages = [{"role": "user", "content": "same"}, {"role": "assistant", "content": answer}]
+            review.append({"key": str(i), "sealed": i == 3, "ex": {"messages": messages},
+                           "quality": {}, "out": None, "choice": None})
+        return [], {}
+
+    monkeypatch.setattr(coding, "trace_examples", examples)
+    rows = views.trace_review(chat[0])["rows"]
+    assert [r["copies"] for r in rows] == [2, 2, 1, 0]
+    assert not rows[-1]["ask"]
+    assert all("_fingerprint" not in r for r in rows)
