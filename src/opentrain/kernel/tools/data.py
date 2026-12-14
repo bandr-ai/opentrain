@@ -1068,6 +1068,14 @@ def design_credit(planned: dict[str, Any], method: str) -> str | None:
     return planned.get("design") if planned.get("design") and planned.get("method") == method else None
 
 
+def design_for_job(project: Any, sid: str, method: str, smoke: bool = False) -> str | None:
+    """The designed recipe a training job trains from, read when the job starts: the chat may design another
+    recipe before this job is scored. None for a smoke run, which calibrates and is not the recipe's result."""
+    from opentrain.recipes.recipe import get as chat_recipe
+
+    return None if smoke else design_credit(chat_recipe(project, sid).get("training") or {}, method)
+
+
 def ledger_row(ctx: ToolContext, v: Any, baseline: str, bar: str | None = None) -> dict[str, Any] | None:
     """Record how this version's recipe did: against the baseline it was gated on (and against the prompt bar)."""
     from opentrain.data.datasets import reference_of
@@ -1091,12 +1099,9 @@ def ledger_row(ctx: ToolContext, v: Any, baseline: str, bar: str | None = None) 
     kind = task_kind(meta.get("grader"), [x for x in (reference_of(r) for r in _ds(ctx).rows(v.dataset)) if x])
     method = "prompt" if v.is_prompt else (job.get("method") or "sft")
     how = trained_with(state, v)
-    try:  # the designed recipe this run trained from, so the library learns how it did
-        from opentrain.recipes.recipe import get as chat_recipe
-
-        design = design_credit(chat_recipe(ctx.project, ctx.session_id).get("training") or {}, method)
-    except Exception:  # noqa: BLE001
-        design = None
+    # the designed recipe the job was stamped with when it started (never the chat's current one: a later design
+    # would take the credit), and only for that job's own method
+    design = job.get("design") if job.get("design") and job.get("method") == method else None
     if job.get("recipe"):  # the recipe dataset_train chose, with its real values
         how["recipe"] = recipe_of({}, {**(how.get("recipe") or {}), **job["recipe"]})
     out = None

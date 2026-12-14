@@ -229,3 +229,18 @@ def test_only_a_run_with_the_recipes_method_is_credited_to_it():
     assert design_credit(planned, "prompt") is None  # the prompt rung's gain is not the SFT recipe's
     assert design_credit(planned, "rl") is None
     assert design_credit({"method": "sft"}, "sft") is None  # no designed recipe in this chat
+
+
+def test_each_job_keeps_the_recipe_it_started_from_when_the_chat_designs_another(tmp_path):
+    from opentrain.kernel.project import Project
+    from opentrain.kernel.tools.data import design_for_job
+    from opentrain.recipes.recipe import intend
+
+    p = Project(tmp_path)
+    chat = p.store.create("session", {"title": "run"})["id"]
+    intend(p, chat, "training", {"name": "A", "method": "sft", "design": "recipe-a"})
+    first = design_for_job(p, chat, "sft")
+    intend(p, chat, "training", {"name": "B", "method": "sft", "design": "recipe-b"})  # A did not beat the base
+    second = design_for_job(p, chat, "sft")
+    assert (first, second) == ("recipe-a", "recipe-b")  # stamped at start: A's job is never credited to B
+    assert design_for_job(p, chat, "sft", smoke=True) is None and design_for_job(p, chat, "rl") is None
