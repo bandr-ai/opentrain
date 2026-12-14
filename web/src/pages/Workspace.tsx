@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { NewDataset } from "./Data";
 import { api } from "../api";
 import type { Attempt, Job, ModelCard } from "../api";
 import { useResource } from "../useResource";
@@ -6,21 +7,45 @@ import { money, pct, toastError } from "../ui";
 
 
 export function Splits() {
+  const [adding, setAdding] = useState(false);
   const [name, setName] = useState("");
   const coding = useResource<{built: {training:number; heldout:number}}>("/api/data");
   const datasets = useResource<{name:string; counts:{train:number; heldout:number}}[]>("/api/dataset");
   const rows = (datasets.data ?? []).map(d => ({name:d.name, train:d.counts.train, test:d.counts.heldout, link:"#/grid/"+encodeURIComponent(d.name), coding:false}));
   const built = coding.data?.built;
   if (built) rows.unshift({name:"Coding tasks", train:built.training, test:built.heldout, link:"#/tasks", coding:true});
-  return <section className="ws-panel">
-    <div className="ws-line"><h2>Dataset splits</h2><a href="#/tasks">Review extracted tasks →</a></div>
-    {(coding.error || datasets.error) && <p>Some split counts could not be loaded.</p>}
-    {rows.map(r => <div className="ws-split" key={r.link}>
-      {r.coding ? <a href={r.link}>{r.name}</a> : <button className="rv-btn" aria-expanded={name===r.name} onClick={()=>setName(name===r.name ? "" : r.name)}>{r.name} {name===r.name ? "−" : "+"}</button>}<span>{r.train} training</span><span>{r.test} sealed</span>
-      <span className="ws-bar"><i style={{width:(r.train+r.test ? 100*r.train/(r.train+r.test) : 0)+"%"}}/></span>
-    </div>)}
-    {name && <TrainingRows key={name} name={name} refresh={datasets.reload} />}
-  </section>;
+  const active = rows.find(r => !r.coding && r.name === name);
+  return <>
+    {(coding.error || datasets.error) && <div role="alert">Some datasets could not load. <button className="rv-btn" onClick={() => { coding.reload(); datasets.reload(); }}>Retry</button></div>}
+    <div className="ws-line">
+      <span className="rv-muted">Training rows teach the model. Sealed rows measure its progress.</span>
+      <button className="btn primary" onClick={() => setAdding(true)}>+ Import dataset</button>
+    </div>
+    {adding && <NewDataset allowAgent={false} onClose={() => setAdding(false)} onCreated={next => {
+      setAdding(false);
+      setName(next);
+      datasets.reload();
+    }} />}
+    <div className="dataset-cards">
+      {rows.map(r => {
+        const total = r.train + r.test;
+        const content = <>
+          <span className="ws-line"><strong>{r.name}</strong><small>{total.toLocaleString()} {r.coding ? "tasks" : "rows"}</small></span>
+          <span className="ws-bar"><i style={{width:(total ? 100*r.train/total : 0)+"%"}}/></span>
+          <span className="ws-line"><span>{r.train} training</span><span>{r.test} sealed</span></span>
+          <b>{r.coding ? "Review tasks →" : r.name === name ? "Hide rows ↑" : "Browse rows ↓"}</b>
+        </>;
+        return r.coding ? <a key={r.link} href={r.link}>{content}</a> :
+          <button key={r.link} aria-expanded={r.name === name} onClick={() => setName(r.name === name ? "" : r.name)}>{content}</button>;
+      })}
+    </div>
+    {!datasets.data && !datasets.error && <p>Loading datasets…</p>}
+    {datasets.data?.length === 0 && <section className="ws-panel"><h2>No imported datasets yet</h2>
+      <p>Upload a file or import a dataset from Hugging Face to browse its training rows here.</p>
+      <div className="ws-line"><a href="#/traces/sessions">Review coding traces →</a></div>
+    </section>}
+    {active && <section className="ws-panel"><TrainingRows key={name} name={name} refresh={datasets.reload} /></section>}
+  </>;
 }
 
 export function BeforeAfter({base,attempt:a}:{base:NonNullable<ModelCard["base"]>;attempt:Attempt}) {
@@ -121,15 +146,16 @@ function TrainingRows({name,refresh}:{name:string;refresh:()=>void}) {
     <div className="ws-line"><h2>{name} · Training rows</h2><a href={"#/grid/"+encodeURIComponent(name)}>Evaluation scores →</a></div>
     <input type="search" className="ws-search" aria-label="Search training rows" placeholder="Search messages or row IDs" value={q}
       onChange={e=>{search(e.target.value); setOffset(0);}}/>
-    {!data && <p>{error ? "Could not load training rows." : "Loading…"}</p>}
+    {error && <p role="alert">Could not load training rows. <button className="rv-btn" onClick={reload}>Retry</button></p>}
+    {!data && !error && <p>Loading…</p>}
     {data?.rows.map(r=><details key={r.id} className="ws-example">
-      <summary>{r.id} · {r.messages.find(m=>m.role==="user")?.content.slice(0,100)}</summary>
+      <summary><code>{r.id}</code> {r.messages.find(m=>m.role==="user")?.content.slice(0,120) || "View messages"} <small>{r.messages.length} messages</small></summary>
       {r.messages.map((m,i)=><p key={i}><b>{m.role}</b> {m.content}</p>)}
       {r.reference && <p><b>Reference</b> {r.reference}</p>}
       <button disabled={busy} className="btn danger" onClick={()=>remove(r.id)}>Delete training row</button>
     </details>)}
     {data && <div className="ws-line"><button className="rv-btn" disabled={!offset} onClick={()=>setOffset(offset-20)}>Previous</button>
-      {data.total ? (offset+1)+"–"+(offset+data.rows.length)+" of "+data.total : "No matching rows"}
+      {data.total ? (offset+1)+"–"+(offset+data.rows.length)+" of "+data.total : q ? "No matching rows" : "No training rows"}
       <button className="rv-btn" disabled={offset+20>=data.total} onClick={()=>setOffset(offset+20)}>Next</button></div>}
   </>;
 }

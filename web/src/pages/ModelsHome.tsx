@@ -10,19 +10,15 @@ import { planPending } from "./Plan";
 // Home: every model the project is building, each as its climb on its own sealed tasks, what is waiting on the
 // person, one line saying what is running (the live view is on Jobs), and the chat bar. Starting a new model is a chat.
 
-// The starts: Hack Hour (a coding model from the person's history in an hour, one fixed path), coding on their own
-// terms, a dataset, or a description. Each one only fills the chat bar.
 const TEMPLATES = [
-  { key: "hack", title: "Hack Hour", line: "Build a coding gym from your repos. Train Qwen3.5-4B with test rewards on Modal and compare scores.",
-    Glyph: GlyphClimb, text: "Hack Hour: use my coding history to find repo tasks, run one RL update with test rewards on Modal, and compare Qwen3.5-4B before and after." },
-  { key: "coding", title: "Coding, my way", line: "Train on my coding: pick the repos, the data and the method with the agent.", Glyph: GlyphTerminal,
-    text: "Train on my coding: " },
+  { key: "coding", title: "Import coding traces", line: "Choose repositories and review examples from your coding sessions.", Glyph: GlyphTerminal,
+    text: "Help me choose repositories and import coding traces for review. Show me the data before we plan training." },
   { key: "dataset", title: "From a dataset", line: "Bring examples and a way to check answers.", Glyph: GlyphTable, text: "Make a new model from this dataset: " },
   { key: "describe", title: "Describe it", line: "Say what it should get better at. The agent works out the rest.", Glyph: GlyphCaret, text: "Make a new model that " },
 ];
 
 const start = (kind: string, name: string, n: number) => kind === "coding"
-  ? `Hack Hour: keep my ${n} sealed tasks fixed. Run one Qwen3.5-4B RL update on Modal using repo test rewards, then compare both versions on that split.`
+  ? `Review my coding traces and suggest any additional imports. Keep my ${n} sealed tasks fixed and propose a baseline evaluation.`
   : `Start a model from ${name}: score the base model on its ${n} held-out rows, then plan a first post-training run.`;
 
 export default function ModelsHome() {
@@ -123,7 +119,7 @@ export default function ModelsHome() {
         {!models.length && res.data && (
           <section className="rv-starts" aria-label="Start a model">
             {TEMPLATES.map(({ key, title, line, Glyph, text }) => {
-              const sealed = key === "hack" ? codingReady : undefined;
+              const sealed = key === "coding" ? codingReady : undefined;
               return (
                 <button key={key} className="rv-start"
                   onClick={() => sealed ? (setAbout(sealed.id), fillComposer(start(sealed.kind, sealed.name, sealed.tasks))) : fillComposer(text)}>

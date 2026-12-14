@@ -324,14 +324,17 @@ export default function App() {
   else if (route.page === "experiments") { main = <Experiments />; selected = "experiments"; }
   else if (route.page === "traces") {
     main = (
-      <div className="now tabpage">
-        <header className="now-head">
+      <div className="rv-page"><div className="rv-wrap explorer">
+        <header className="rv-head">
           <h1>Dataset explorer</h1>
-          <p className="faint small">Every request from your coding sessions, scored on evidence it was good work. Any chat that trains on traces picks from these; flip one here and every chat follows.</p>
+          <p>Inspect training examples and check which tasks are reserved for evaluation.</p>
         </header>
-        <Splits />
-        <TraceExamples explorer />
-      </div>
+        <nav className="dataset-tabs" aria-label="Dataset views">
+          <a href="#/traces" aria-current={route.arg !== "sessions" ? "page" : undefined}>Datasets</a>
+          <a href="#/traces/sessions" aria-current={route.arg === "sessions" ? "page" : undefined}>Coding traces</a>
+        </nav>
+        {route.arg === "sessions" ? <TraceExamples explorer /> : <Splits />}
+      </div></div>
     );
     selected = "traces";
   }

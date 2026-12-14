@@ -14,7 +14,7 @@ function workspace(fixtures = {}, ids = []) {
     module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.ReactJSX, target: ts.ScriptTarget.ES2022,
   }});
   const mocks = {
-    "../api": {}, "../ui": {money: n=>"$"+n, pct: n=>n*100+"%"},
+    "./Data": {}, "../api": {}, "../ui": {money: n=>"$"+n, pct: n=>n*100+"%"},
     "../useResource": {useResource: url=>({data:fixtures[url]})},
     react: {...React, useState: v=>[Array.isArray(v) ? ids : v, ()=>{}]},
   };
@@ -45,4 +45,12 @@ test("split summary includes training and sealed counts only", () => {
   const html = render(page.Splits);
   assert.match(html,/9 training/);
   assert.match(html,/8 sealed/);
+});
+
+test("the explorer offers imports even when no datasets exist", () => {
+  const page = workspace({"/api/dataset":[]});
+  const html = render(page.Splits);
+  assert.match(html, /Import dataset/);
+  assert.match(html, /No imported datasets yet/);
+  assert.match(html, /#\/traces\/sessions/);
 });

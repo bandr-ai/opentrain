@@ -52,13 +52,14 @@ export function TraceExamples({ explorer = false }: { explorer?: boolean }) {
   const [busy, setBusy] = useState<string | null>(null);
   const signedIn = usePerson();
   const person = !explorer && signedIn;
-  const [filters, setFilters] = useState({repo: "", agent: "", from: "", to: "", copies: false});
+  const [filters, setFilters] = useState({query: "", repo: "", agent: "", from: "", to: "", copies: false});
   function change(next: Partial<typeof filters>) {
     setFilters({...filters, ...next});
     setLimit(PAGE);
   }
 
   const rows = useMemo(() => (data?.rows || []).filter(r => {
+    if (filters.query && ![r.ask, r.key].some(value => value.toLowerCase().includes(filters.query.trim().toLowerCase()))) return false;
     if (filters.repo && filters.repo !== r.repo || filters.agent && filters.agent !== r.agent) return false;
     if (filters.copies && (r.copies ?? 0) < 2) return false;
     if (filters.from || filters.to) {
@@ -81,15 +82,14 @@ export function TraceExamples({ explorer = false }: { explorer?: boolean }) {
   return (
     <section className="now-card tx">
       <div className="tx-head">
-        <h2 className="label">Your trace examples, best first</h2>
+        <h2 className="label">Coding traces</h2>
         <p className="small muted">
-          <b className="tx-big">{data.kept}</b> of {data.total} go in. Each request is scored on evidence the work was good:
-          its lines are still in your repo, checks passed after the last edit, what you said next, no churn or loops.
-          At or above {data.min_score} goes in; you can flip any one.
+          <b className="tx-big">{data.kept}</b> of {data.total} selected for training. The minimum score is {data.min_score}. Manual choices apply across chats.
         </p>
       </div>
       <ScoreStrip rows={data.rows} line={data.min_score} />
       {explorer && <div className="ws-tools">
+        <input className="ws-search" type="search" placeholder="Search requests or IDs" aria-label="Search coding traces" value={filters.query} onChange={e => change({query:e.target.value})} />
         {(["repo","agent"] as const).map(k => <label key={k}>{k === "repo" ? "Repository" : "Agent"}
           <select value={filters[k]} onChange={e => change({[k]: e.target.value})}>
             <option value="">All</option>
@@ -98,7 +98,7 @@ export function TraceExamples({ explorer = false }: { explorer?: boolean }) {
         {(["from","to"] as const).map(k => <label key={k}>{k === "from" ? "From" : "Through"}
           <input type="date" value={filters[k]} onChange={e => change({[k]: e.target.value})} /></label>)}
         <label><span><input type="checkbox" checked={filters.copies} onChange={e => change({copies:e.target.checked})}/> Exact duplicates</span></label>
-        <button className="rv-btn" onClick={() => {change({repo:"", agent:"", from:"", to:"", copies:false}); setShow("all");}}>Reset</button>
+        <button className="rv-btn" onClick={() => {change({query:"", repo:"", agent:"", from:"", to:"", copies:false}); setShow("all");}}>Reset</button>
       </div>}
       <div className="row wrap filters">
         <div className="seg" role="group" aria-label="Show">
@@ -108,7 +108,7 @@ export function TraceExamples({ explorer = false }: { explorer?: boolean }) {
           ))}
         </div>
       </div>
-      {explorer && <p className="small muted" role="status">{rows.length} matching examples · Choose Out to exclude a sample or Auto to restore scoring. Duplicates have identical messages.</p>}
+      {explorer && <p className="small muted" role="status">{rows.length} matching · Choose Out to exclude a sample or Auto to restore scoring. Duplicates have identical messages.</p>}
       <ol className="tx-list">
         {rows.slice(0, limit).map((r) => {
           const h = headline(r);
@@ -148,7 +148,7 @@ export function TraceExamples({ explorer = false }: { explorer?: boolean }) {
       {rows.length > limit && (
         <button className="btn sm tx-more" onClick={() => setLimit(limit + PAGE)}>Show {Math.min(PAGE, rows.length - limit)} more of {rows.length - limit}</button>
       )}
-      {!rows.length && <p className="faint small">Nothing here.</p>}
+      {!rows.length && <p className="faint small">No traces match these filters.</p>}
       {open && <ExampleModal k={open} sealed={!!rows.find((r) => r.key === open)?.sealed} onClose={() => setOpen(null)} />}
     </section>
   );

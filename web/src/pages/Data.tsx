@@ -15,8 +15,8 @@ function slug(s: string, keepSuffix = false) {
 // a Hugging Face id names the dataset by its last part, dots kept (org/medical.train is not org/medical.test)
 const hfName = (id: string) => slug(id.trim().split("/").pop() || "", true);
 
-export function NewDataset({ onClose, onCreated, initialName, tab: initialTab, file: initialFile }: {
-  onClose: () => void; onCreated: (n: string) => void; initialName?: string; tab?: "file" | "hf" | "agent"; file?: File | null;
+export function NewDataset({ allowAgent = true, onClose, onCreated, initialName, tab: initialTab, file: initialFile }: {
+  allowAgent?: boolean; onClose: () => void; onCreated: (n: string) => void; initialName?: string; tab?: "file" | "hf" | "agent"; file?: File | null;
 }) {
   const [tab, setTab] = useState<"file" | "hf" | "agent">(initialTab || "file");
   const [name, setName] = useState(initialName || (initialFile ? slug(initialFile.name) : ""));
@@ -87,7 +87,7 @@ export function NewDataset({ onClose, onCreated, initialName, tab: initialTab, f
       <div className="tabs">
         <button className={tab === "file" ? "on" : ""} onClick={() => switchTab("file")}>Upload a file</button>
         <button className={tab === "hf" ? "on" : ""} onClick={() => switchTab("hf")}>Hugging Face</button>
-        <button className={tab === "agent" ? "on" : ""} onClick={() => setTab("agent")}>Write it with the agent</button>
+        {allowAgent && <button className={tab === "agent" ? "on" : ""} onClick={() => setTab("agent")}>Write it with the agent</button>}
       </div>
       {!extending && (
         <label className="field">
