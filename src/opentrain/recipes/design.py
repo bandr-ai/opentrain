@@ -308,6 +308,11 @@ def _filter_words(f: Any) -> str:
     return f"{words} ({arg})" if arg else words
 
 
+def _use_words(use: str) -> str:
+    u = use.strip().lower()
+    return {"train": "for training", "eval": "for eval"}.get(u, use)
+
+
 def _value(v: Any) -> str:
     if isinstance(v, dict):
         return str(v.get("type") or ", ".join(f"{k} {x}" for k, x in v.items()))
@@ -331,8 +336,7 @@ def _source_html(url: str) -> str:
 
 
 def _card(n: int, name: str, body: str, wide: bool = False) -> str:
-    return (f'<div class="rc-card{" wide" if wide else ""}"><div class="rc-h"><span class="rc-n">{n}</span>'
-            f"{name}</div>{body}</div>")
+    return f'<div class="rc-card{" wide" if wide else ""}"><div class="rc-h">{n}. {name}</div>{body}</div>'
 
 
 def page(r: Recipe) -> dict[str, Any]:
@@ -348,35 +352,31 @@ def page(r: Recipe) -> dict[str, Any]:
 
     rows = "".join(
         f'<li><div class="rc-ds">{inline(_ds_link(d))}</div><div class="rc-meta">'
-        f'<span>{esc(d.size)}</span><span>{esc(d.license)}</span>'
-        f'<span class="rc-use{" eval" if d.use.strip().lower() == "eval" else ""}">{esc(d.use)}</span></div></li>'
+        f'{esc(d.size)} · {esc(d.license)} · {esc(_use_words(d.use))}</div></li>'
         for d in r.datasets)
     data = f'<ul class="rc-list">{rows}</ul>'
     if r.method != CUSTOM:
         d = r.data_recipe or {}
         if d.get("filters"):
-            pills = "".join(f'<span class="rc-pill" title="{esc(f)}">{esc(_filter_words(f))}</span>'
-                            for f in d["filters"])
+            items = "".join(f'<li title="{esc(f)}">{esc(_filter_words(f))}</li>' for f in d["filters"])
         else:
-            pills = "".join(f'<span class="rc-pill">{w}</span>' for w in
+            items = "".join(f"<li>{w}</li>" for w in
                             ("exact duplicates out", "near-duplicates out", "no overlap with eval", "well-formed rows"))
-        data += f'<div class="rc-sub">Cleaned{"" if d.get("filters") else " (OpenTrain default)"}</div>' \
-                f'<div class="rc-pills">{pills}</div>'
+        data += f'<div class="rc-sub">Cleaning{"" if d.get("filters") else " (OpenTrain default)"}</div>' \
+                f'<ul class="rc-plain">{items}</ul>'
         for key, label in (("mix", "Mix"), ("traces", "Traces")):
             if d.get(key):
                 data += f'<div class="rc-sub">{label}</div><dl class="rc-kv">' + "".join(
                     f"<dt>{esc(k)}</dt><dd>{esc(_value(v))}</dd>" for k, v in d[key].items()) + "</dl>"
         if d.get("preset"):
-            data += f'<div class="rc-sub">Preset</div><div class="rc-pills"><span class="rc-pill">{esc(d["preset"])}' \
-                    "</span></div>"
+            data += f'<div class="rc-sub">Preset</div><p class="rc-note">{esc(d["preset"])}</p>'
     if r.data_steps:
         data += '<div class="rc-sub">Steps (its own script)</div><ol class="rc-steps">' + "".join(
             f"<li>{inline(s)}</li>" for s in r.data_steps) + "</ol>"
 
     kv = [("model", esc(model))] + ([("starts from", esc(r.starts_from))] if r.starts_from else [])
     kv += [(_SETTING.get(k, k.replace("_", " ")), esc(_value(v))) for k, v in r.settings.items()]
-    train = (f'<div class="rc-method">{esc(_METHOD_NAME.get(r.method, r.method))}'
-             f'<code>{esc(r.method)}</code></div>'
+    train = (f'<div class="rc-method">{esc(_METHOD_NAME.get(r.method, r.method))}</div>'
              + (f'<p class="rc-muted">{esc(METHODS[r.method])}</p>' if r.method in METHODS else "")
              + '<dl class="rc-kv">' + "".join(f"<dt>{k}</dt><dd>{v}</dd>" for k, v in kv) + "</dl>"
              + (f'<p class="rc-note">{inline(r.why)}</p>' if r.why else "")

@@ -43,7 +43,7 @@ def test_a_recipe_ties_every_choice_to_a_source_and_renders_the_same_everywhere(
     p = D.page(r)
     assert p["kind"] == "recipe_design" and "2 datasets" in p["summary"]
     html = "".join(b.get("html", "") for b in p["blocks"])
-    assert ">1</span>Data<" in html and ">2</span>Training<" in html and ">3</span>Eval<" in html
+    assert ">1. Data<" in html and ">2. Training<" in html and ">3. Eval<" in html
     assert "<summary>Sources <span>" in html and "learning rate</dt><dd>1e-4" in html
     assert D.check(r.public()).id == r.id  # what is saved checks again as the same recipe
 
