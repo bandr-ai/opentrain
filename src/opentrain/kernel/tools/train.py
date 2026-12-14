@@ -796,21 +796,40 @@ def sample_run(ctx: ToolContext, task_ids: list[str] | None = None, n: int = 4, 
     return _started(job, "sampling", ctx)
 
 
-def rl_run(ctx: ToolContext, rounds: int = 2, tasks_per_round: int = 8, attempts: int = 4,
-           task_ids: list[str] | None = None, where: str = "modal", learning_rate: float | None = None,
-           updates_per_round: int | None = None, warmup_rounds: float | None = None,
-           timeouts: str | dict[str, str] | None = None) -> ToolResult:
-    """Rounds of RL on the base model's own attempts at verified training tasks, rewarded by their tests, on Modal
-    (``recipes.backends.modal_rl``); the last adapter is registered as a version to evaluate."""
-    from opentrain.data.tasks import rl_ready
-    from opentrain.recipes.backends.modal_rl import DEFAULTS
+async def rl_run(ctx: ToolContext, rounds: int = 2, tasks_per_round: int = 8, attempts: int = 4,
+                 task_ids: list[str] | None = None, where: str = "modal", learning_rate: float | None = None,
+                 updates_per_round: int | None = None, warmup_rounds: float | None = None,
+                 timeouts: str | dict[str, str] | None = None) -> ToolResult:
+    """The coding-task RL recipe (``recipes.backends.agent_rl``): rounds of RL on the base model's own attempts at
+    verified training tasks, rewarded by their tests, on the project's trainer: Modal (``modal_rl``, a local job
+    driving Modal) or Tinker (``harbor_rl``, a Tinker job). The last adapter is registered as a version."""
+    srv = await asyncio.to_thread(_server, ctx)
+    if srv.tf.trainer not in ("modal", "tinker"):
+        raise ToolError("RL on the model's own attempts at coding tasks trains on Modal or Tinker: set the trainer "
+                        "to one of them first.")
+    _rl_checks(rounds, tasks_per_round, attempts, learning_rate, updates_per_round, warmup_rounds, timeouts)
+    if srv.tf.trainer == "tinker":
+        need_model(ctx)
+        pool = _rl_pool(ctx, task_ids)
+        extra = {"environment": "harbor", "rounds": int(rounds), "tasks_per_round": int(tasks_per_round),
+                 "attempts": int(attempts), "tasks": pool, "where": "docker" if where == "modal" else where,
+                 "calibrate": True, **({"updates_per_round": int(updates_per_round)} if updates_per_round else {}),
+                 **({"warmup_rounds": float(warmup_rounds)} if warmup_rounds is not None else {}),
+                 **({"timeouts": timeouts} if timeouts else {})}
+        return await job_start(ctx, method="rl", learning_rate=learning_rate or _rl_lr(srv), extra=extra)
+    return await asyncio.to_thread(_rl_on_modal, ctx, srv, rounds, tasks_per_round, attempts, task_ids, where,
+                                   learning_rate, updates_per_round, warmup_rounds, timeouts)
+
+
+def _rl_lr(srv: Any) -> float:
     from opentrain.recipes.defaults import rl_learning_rate
     from opentrain.recipes.models import size_b
 
-    need_model(ctx)
-    srv = _server(ctx)
-    if srv.tf.trainer != "modal":
-        raise ToolError("RL on the model's own attempts trains on Modal: set the trainer to modal first.")
+    return rl_learning_rate(size_b(srv.tf.base_model))
+
+
+def _rl_checks(rounds: int, tasks_per_round: int, attempts: int, learning_rate: float | None,
+               updates_per_round: int | None, warmup_rounds: float | None, timeouts: Any) -> None:
     if not (1 <= int(rounds) <= 6 and 2 <= int(tasks_per_round) <= 16 and 2 <= int(attempts) <= 8):
         raise ToolError("rounds 1-6, tasks_per_round 2-16, attempts 2-8")
     if learning_rate is not None and not 1e-7 <= float(learning_rate) <= 1e-3:
@@ -826,18 +845,34 @@ def rl_run(ctx: ToolContext, rounds: int = 2, tasks_per_round: int = 8, attempts
             timeout_rule(timeouts, t)
     except ValueError as exc:
         raise ToolError(str(exc)) from None
-    where = _where(where, "base")
-    state = ctx.project.state
-    ready = rl_ready(state)
+
+
+def _rl_pool(ctx: ToolContext, task_ids: list[str] | None) -> list[str]:
+    """The verified training tasks RL draws from (``task_ids``, or every one): at least two."""
+    from opentrain.data.tasks import rl_ready
+
+    ready = rl_ready(ctx.project.state)
     pool = list(task_ids or ready)
     bad = [i for i in pool if i not in ready]
     if bad:
         raise ToolError(f"not verified training tasks: {', '.join(bad[:5])}")
     if len(pool) < 2:
         raise ToolError("Fewer than two verified training tasks: generate more before RL.")
+    return pool
+
+
+def _rl_on_modal(ctx: ToolContext, srv: Any, rounds: int, tasks_per_round: int, attempts: int,
+                 task_ids: list[str] | None, where: str, learning_rate: float | None, updates_per_round: int | None,
+                 warmup_rounds: float | None, timeouts: Any) -> ToolResult:
+    from opentrain.recipes.backends.modal_rl import DEFAULTS
+
+    need_model(ctx)
+    where = _where(where, "base")
+    state = ctx.project.state
+    pool = _rl_pool(ctx, task_ids)
     step = _plan_step(ctx, "train", spend=f"RL ×{rounds} rounds")
     base = srv.tf.base_model
-    lr = float(learning_rate) if learning_rate is not None else rl_learning_rate(size_b(base))
+    lr = float(learning_rate) if learning_rate is not None else _rl_lr(srv)
 
     def work(job: JobContext) -> Any:
         import hashlib
@@ -855,7 +890,8 @@ def rl_run(ctx: ToolContext, rounds: int = 2, tasks_per_round: int = 8, attempts
         try:
             with reporting(job.log):
                 out = modal_rl.run(state, base, tasks=pool, log=job.log, cancelled=job.cancel_event.is_set,
-                                   steps=int(rounds), per_step=int(tasks_per_round), k=int(attempts), where=where,
+                                   rounds=int(rounds), tasks_per_round=int(tasks_per_round), attempts=int(attempts),
+                                   where=where,
                                    workers=16 if where != "docker" else 4, learning_rate=lr,
                                    updates_per_round=updates_per_round, warmup_rounds=warmup_rounds,
                                    timeouts=timeouts,
@@ -1737,15 +1773,16 @@ def tools() -> list[Tool]:
              "teacher": {"type": "string", "description": "base (default), a version id like v1, or frontier only when the person asked"},
              "where": {"type": "string", "description": "auto (default), local, docker, modal, daytona, e2b, runloop, ssh"}}),
           sample_run, permission=lambda a: []),
-        T("rl_run", "Job: rounds of RL on the base model's own attempts (trainer modal), each rewarded by the task's "
+        T("rl_run", "Job: the coding-task RL recipe, rounds of RL on the base model's own attempts (trainer modal or "
+          "tinker, the same recipe on either), each rewarded by the task's "
           "tests. Round 1 tries up to 16 training tasks `attempts` times (calibration: it finds the tasks the model "
           "sometimes solves); later rounds try `tasks_per_round` of those with the newest adapter. Each round: reward "
-          "1 pass / 0 fail, less the task's mean, then LoRA updates on an H100 (one per task by default, "
+          "1 pass / 0 fail, less the task's mean, then small LoRA updates (one per task by default, "
           "`updates_per_round`), the learning rate warming up over the first round (`warmup_rounds`). "
           "learning_rate: by model size unless set. timeouts: how an attempt that ran out of time trains, fail "
           "(default, as evals count it: stalling to the cap is penalised) or skip (the cap is tight for the task), "
           "one for all or per task {task_id: fail|skip, '*': ...}. Registers "
-          "the last adapter as a version. where: modal (default: many attempts at once in Modal sandboxes) or "
+          "the last adapter as a version. where pi's attempts run: modal (default: many at once in Modal sandboxes) or "
           "docker. Needs the plan's train step. Metered against the budget.",
           S({"rounds": {"type": "integer"}, "tasks_per_round": {"type": "integer"}, "attempts": {"type": "integer"},
              "task_ids": ids, "where": {"type": "string", "description": "modal (default) or docker"},

@@ -92,7 +92,7 @@ def world(monkeypatch, tmp_path):
     tasks = [types.SimpleNamespace(task_id=t) for t in ("a", "b")]
     monkeypatch.setattr(hr, "_tasks", lambda state, s: tasks)
 
-    def sample_harbor(batch, ep, n, state, *, where, name, concurrent):
+    def sample_harbor(batch, ep, n, state, *, where, name, concurrent, **_):
         w["rollouts"].append({"model": ep.model, "base_url": ep.base_url, "key": ep.api_key_env, "where": where,
                               "tasks": [t.task_id for t in batch], "n": n})
         outcomes = w["outcomes"] or [True, False]
@@ -137,7 +137,7 @@ def test_no_adapter_is_registered_when_no_step_had_signal(world, tmp_path):
     store, jid = _job(tmp_path)
     hr.run_harbor(store, store.load(jid))
     job = store.load(jid)
-    assert job["state"] == "failed" and "no step trained" in job["error"] and not job.get("checkpoint")
+    assert job["state"] == "failed" and "no round trained" in job["error"] and not job.get("checkpoint")
     assert world["steps"] == []
 
 
@@ -154,11 +154,11 @@ def test_dry_run_plans_and_bills_nothing(monkeypatch, tmp_path):
 
 def test_harbor_rl_estimates_from_prices_and_launches_without_a_data_file(monkeypatch, tmp_path):
     spec = TrainSpec(base_model="Qwen/Qwen3.5-4B", data=tmp_path / "missing.jsonl", method="rl",
-                     extra={"environment": "harbor", "steps": 1, "prompts_per_step": 1, "samples": 1,
+                     extra={"environment": "harbor", "steps": 1, "prompts_per_step": 1, "samples": 2,
                             "max_turns": 1, "context_tokens": 2000, "max_new_tokens": 1000})
     backend = tb.TinkerBackend(tmp_path / ".opentrain")
-    # 1000 prefill, 1000 sample, 4000 train tokens at the 4B list prices
-    assert backend.estimate(spec) == round((1000 * 0.33 + 1000 * 1.005 + 4000 * 0.737) / 1e6, 4)
+    # two attempts (RL needs two to compare): 2000 prefill, 2000 sample, 8000 train tokens at the 4B list prices
+    assert backend.estimate(spec) == round((2000 * 0.33 + 2000 * 1.005 + 8000 * 0.737) / 1e6, 4)
     monkeypatch.setattr(backend, "available", lambda: (True, ""))
     monkeypatch.setattr(tb, "preflight", lambda *a, **k: None)
     monkeypatch.setattr(backend.store, "spawn", lambda *a, **k: None)
@@ -272,3 +272,34 @@ def test_the_sft_estimate_counts_the_rendered_tokens(monkeypatch, tmp_path):
     assert n == len("su1a1u2a2")
     monkeypatch.setattr(tw, "rendered_tokens", lambda spec, rows, tokenizer=None: 1_000_000)
     assert tb.TinkerBackend(tmp_path / ".opentrain").estimate(spec) == 0.737  # rendered tokens x the 4B price
+
+
+def test_rl_run_is_one_recipe_whichever_trainer_runs_it(monkeypatch, tmp_path):
+    """On Tinker, rl_run starts the same recipe as a Tinker job, with the recipe's names and checks."""
+    import asyncio
+
+    from opentrain.kernel.tool import ToolError
+    from opentrain.kernel.tools import train as T
+
+    ctx = types.SimpleNamespace(project=types.SimpleNamespace(state=tmp_path), session_id="s")
+    monkeypatch.setattr(T, "_server", lambda c: types.SimpleNamespace(tf=types.SimpleNamespace(
+        trainer="tinker", base_model="Qwen/Qwen3.5-4B")))
+    monkeypatch.setattr(T, "need_model", lambda c: None)
+    monkeypatch.setattr("opentrain.data.tasks.rl_ready", lambda state: ["a", "b", "c"])
+    seen = {}
+
+    async def job_start(c, **kw):
+        seen.update(kw)
+        return "started"
+
+    monkeypatch.setattr(T, "job_start", job_start)
+    assert asyncio.run(T.rl_run(ctx, rounds=3, tasks_per_round=2, attempts=4, timeouts={"a": "skip"})) == "started"
+    assert seen["method"] == "rl" and seen["learning_rate"] == 4e-5  # by model size
+    x = seen["extra"]
+    assert x["environment"] == "harbor" and (x["rounds"], x["tasks_per_round"], x["attempts"]) == (3, 2, 4)
+    assert x["tasks"] == ["a", "b", "c"] and x["timeouts"] == {"a": "skip"} and x["calibrate"]
+    with pytest.raises(ToolError, match="fail or skip"):
+        asyncio.run(T.rl_run(ctx, timeouts="ignore"))
+    monkeypatch.setattr(T, "_server", lambda c: types.SimpleNamespace(tf=types.SimpleNamespace(trainer="runpod")))
+    with pytest.raises(ToolError, match="Modal or Tinker"):
+        asyncio.run(T.rl_run(ctx))

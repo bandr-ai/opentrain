@@ -125,8 +125,13 @@ def test_rl_defaults_have_one_source():
     assert gpu_train.DEFAULTS is algorithm.DEFAULTS
     assert modal_rl.DEFAULTS["learning_rate"] == defaults.RL_LEARNING_RATE == defaults.rl_learning_rate(4)
     assert defaults.rl_learning_rate(30) == defaults.RL_LEARNING_RATE / 2
-    assert (modal_rl.DEFAULTS["steps"], modal_rl.DEFAULTS["per_step"], modal_rl.DEFAULTS["k"]) == \
-        (harbor_rl.DEFAULTS["steps"], harbor_rl.DEFAULTS["prompts_per_step"], harbor_rl.DEFAULTS["samples"])
+    from opentrain.recipes.backends import agent_rl
+
+    for k in ("rounds", "tasks_per_round", "attempts", "learning_rate", "lora_rank", "timeouts"):  # one recipe
+        assert modal_rl.DEFAULTS[k] == harbor_rl.DEFAULTS[k] == agent_rl.DEFAULTS[k], k
+    # the names each trainer used before still read as the recipe's
+    old = harbor_rl.settings({"steps": 3, "prompts_per_step": 2, "samples": 5})
+    assert (old["rounds"], old["tasks_per_round"], old["attempts"]) == (3, 2, 5)
     grader = {"type": "number"}
     r = defaults.recipe("reason", 400, "Qwen/Qwen3.5-4B", method="rl", grader=grader)
     assert r["learning_rate"] == defaults.RL_LEARNING_RATE and r["extra"]["steps"] == 50  # rows / 8
