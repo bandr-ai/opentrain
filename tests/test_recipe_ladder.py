@@ -31,7 +31,9 @@ def test_rungs_follow_cost_order_and_the_recipe():
 def test_the_dev_slice_is_stable_and_leaves_rows_to_train_on():
     ids = [f"r{i}" for i in range(100)]
     dev = L.dev_slice(ids)
-    assert len(dev) == 25 and dev == L.dev_slice(list(reversed(ids)))
+    assert len(dev) == 30 and dev == L.dev_slice(list(reversed(ids)))  # 25 pass/fail rows rarely decide
+    assert len(L.dev_slice([f"r{i}" for i in range(400)])) == 100
+    assert len(L.dev_slice(ids[:36])) == 24  # what is left after 12 to train on
     with pytest.raises(L.LadderError, match="too few to train on"):
         L.dev_slice(ids[:20])
 
@@ -40,9 +42,15 @@ def test_the_goal_and_the_decisions():
     assert L.goal_from("80% exact match on held-out") == 0.8 and L.goal_from("mean score 0.85") == 0.85
     assert L.goal_from("the person is happy") is None
     noise = {"rows": 20, "delta": 0.02, "ci": [-0.05, 0.1]}
+    flat = {"rows": 100, "delta": 0.0, "ci": [-0.03, 0.03]}
     gain = {"rows": 20, "delta": 0.3, "ci": [0.15, 0.45]}
     assert L.judge("prompt", 0.5, noise, "base", 0.9)[1:] == (False, False)  # a prompt rung never stops the climb
-    assert L.judge("sft", 0.5, noise, "v2", 0.9)[1:] == (False, True)  # a training rung within noise does
+    assert L.judge("prompt", 0.5, flat, "base", 0.9)[1:] == (False, False)
+    # too few dev rows to tell: undecided, and said so; the climb goes on instead of stopping on "no gain"
+    said, new, stop = L.judge("sft", 0.5, noise, "v2", 0.9)
+    assert (new, stop) == (False, False) and said.startswith("undecided against v2: 20 dev rows cannot tell")
+    said, new, stop = L.judge("sft", 0.5, flat, "v2", 0.9)  # a gain of 5 points ruled out: decided, stop
+    assert (new, stop) == (False, True) and "stop climbing" in said
     assert L.judge("sft", 0.8, gain, "v2", 0.9)[1:] == (True, False)
     assert L.judge("sft", 0.95, gain, "v2", 0.9)[1:] == (True, True)
     assert L.fits("sft", 5.0, 1.0) and L.fits("sft", None, 9.0) and L.fits("sft", 0.5, 1.0) is None
@@ -164,7 +172,7 @@ def test_the_ladder_climbs_to_sft_when_the_prompt_falls_short(ladder, monkeypatc
 
     rows = Datasets(ladder.project.state).rows("yn")
     trained = set(json.loads(training_set(ladder.project.state, sft["run_id"])[1].read_text())["rows"])
-    assert sft["under"] == jid and len(dev) == max(12, len(rows) // 4) and by["sft"]["rows"] == len(dev)
+    assert sft["under"] == jid and len(dev) == len(L.dev_slice([r["id"] for r in rows])) and by["sft"]["rows"] == len(dev)
     assert not trained & dev and len(trained) == len(rows) - len(dev)
     # the agent was woken when the prompt rungs ended, with the table, before SFT started
     woke = [s for s in _said(ladder) if "starting sft" in s]

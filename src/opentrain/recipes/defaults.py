@@ -197,10 +197,13 @@ def _size_unknown(base_model: str) -> bool:
 
 
 def _learned(priors: list[dict[str, Any]], method: str, defaults: dict[str, Any]) -> dict[str, Any] | None:
-    """The settings to start from when past runs of ``method`` say so: the run with the highest certain gain (95%
-    interval above zero), if it trained with other settings than ``defaults``. ``{"use": {...}, "said": text}``."""
-    runs = [r for r in priors if str(r.get("method") or "").split(":")[0] == method and r.get("recipe")]
-    sure = [r for r in runs if (r.get("ci") or [0, 0])[0] > 0]
+    """The settings to start from when past runs of ``method`` say so: the run with the highest certain gain (its
+    interval above zero, decided on held-out rows), if it trained with other settings than ``defaults``.
+    ``{"use": {...}, "said": text}``. A ladder's dev-slice rows and undecided comparisons never teach another
+    project anything: a noisy result on a few rows would carry its luck to every project after it."""
+    runs = [r for r in priors if str(r.get("method") or "").split(":")[0] == method and r.get("recipe")
+            and r.get("split") != "dev" and r.get("decided") is not False]
+    sure = [r for r in runs if (r.get("ci") or [0, 0])[0] > 0 and r.get("better", True)]
     if not sure:
         return None
     best = max(sure, key=lambda r: r["ci"][0])
@@ -214,8 +217,8 @@ def _learned(priors: list[dict[str, Any]], method: str, defaults: dict[str, Any]
     said = (f"based on {len(runs)} past runs ({gained} with a certain gain): "
             + ", ".join(f"{k.replace('_', ' ')} {v:g}" if isinstance(v, float) else f"{k.replace('_', ' ')} {v}"
                         for k, v in use.items())
-            + f" instead of the default, from {best.get('base_model')} on {where} (+{best['delta']:.3f}, 95% "
-              f"interval {best['ci'][0]:.3f} to {best['ci'][1]:.3f}{cost})")
+            + f" instead of the default, from {best.get('base_model')} on {where} (+{best['delta']:.3f}, "
+              f"{round(100 * best.get('level', 0.95)):g}% interval {best['ci'][0]:.3f} to {best['ci'][1]:.3f}{cost})")
     return {"use": use, "said": said}
 
 
