@@ -9,7 +9,7 @@ import { LiveLog } from "./LiveLog";
 import { LiveRun } from "./LiveRun";
 import { Artifact } from "./Artifacts";
 import { groupSteps, planPending, PlanView, stationOf, usePlan } from "./Plan";
-import { SketchBox, SketchDot, SketchRoute, Station, STATION_FILL } from "../sketch";
+import { SketchDot, SketchRoute, Station, STATION_FILL } from "../sketch";
 import { TabPages } from "./Artifacts";
 import { ThisRun } from "./Recipes";
 
@@ -105,12 +105,10 @@ export function ChatLive({ sid, onPlan }: { sid: string; onPlan?: () => void }) 
         {asks.q.length + asks.p.length + asks.perms.length + pages.length > 0 && <Waiting page={asks.q.length + asks.p.length + asks.perms.length ? undefined : pages[0]} />}
         <section className="live-experiments" aria-label="Current work">
           {running.map((j) => <LiveRun key={j.id} job={j} />)}
-          {!running.length && !blocked && (
-            <SketchBox seed={`${sid}:idle`} dashed className="sk-idle">
-              <h2 className="sk-hand">{agent && agent !== "idle" ? "Getting the next step ready" : "Nothing running"}</h2>
-              {next ? <p>Next up: <b>{next.step.label}</b>{next.step.minutes ? <span className="muted"> · ~{next.step.minutes} min</span> : null}</p>
-                : <p className="muted">{plan ? "Every step in the plan has run." : "A plan with prices shows up here before anything long or paid starts."}</p>}
-            </SketchBox>
+          {!running.length && !blocked && next && (
+            <div className="chat-next"><span>Next</span> {next.step.label}
+              {next.step.minutes ? <small> · ~{next.step.minutes} min</small> : null}
+            </div>
           )}
         </section>
         {mine.length > 0 && <LiveLog jobs={mine} />}

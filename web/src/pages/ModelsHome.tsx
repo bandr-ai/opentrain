@@ -11,8 +11,8 @@ import { planPending } from "./Plan";
 const TEMPLATES = [
   { key: "coding", title: "Import coding traces", Glyph: GlyphTerminal,
     text: "Help me choose repositories and import coding traces for review. Show me the data before we plan training." },
-  { key: "dataset", title: "Use a dataset", Glyph: GlyphTable, text: "Make a new model from this dataset: " },
-  { key: "describe", title: "Describe a model", Glyph: GlyphCaret, text: "Make a new model that " },
+  { key: "dataset", title: "Use a dataset", Glyph: GlyphTable, text: "Help me choose or import a dataset for a new model." },
+  { key: "describe", title: "Describe a model", Glyph: GlyphCaret, text: "Help me define a new model. Ask me what it should do and what data I have." },
 ];
 
 const start = (kind: string, name: string, n: number) => kind === "coding"

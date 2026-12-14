@@ -151,11 +151,13 @@ export function Composer({ onSend, model, setModel, redirect, waiting, onStop, p
           <ModelPicker variant="quiet" value={model} onChange={setModel} models={models} fallback={defaultModel} title="The model the agent runs on" />
           {setAutonomous && <AutonomousSwitch on={!!autonomous} set={setAutonomous} />}
           <span className="grow" />
+          <div className="send-actions">
           {onStop && <button type="button" className="btn sm ghost" onClick={onStop} title="Stop the current turn">Stop</button>}
           <button type="button" className="btn primary sm" onClick={() => submitText(text)} disabled={!text.trim() || sending}
             title={redirect ? "Stop the current turn and send this instead" : waiting ? "Send your answer" : "Send"}>
             {sending ? <span className="spinner" /> : null} {redirect ? "Send & redirect" : "Send"}
           </button>
+          </div>
         </div>
       </div>
     </div>

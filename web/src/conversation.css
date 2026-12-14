@@ -1,0 +1,76 @@
+@media (min-width:1101px) {
+  .chat-split:not(.sized) { grid-template-columns:minmax(320px,1.2fr) 6px minmax(320px,1fr); }
+}
+.chat-col .agent { container-type:inline-size; }
+.chat-col .agent-head, .chat-split .ptabs {
+  min-height:46px;
+  padding-block:0;
+  background:var(--bg);
+  gap:8px;
+  scrollbar-width:none;
+}
+.chat-split .ptabs button { padding-inline:10px; margin:0; }
+.chat-split .ptabs button.on { border-color:var(--teal); font-weight:550; }
+.chat-col .agent-head, .chat-col .agent-convo, .chat-col .agent-foot {
+  padding-inline:clamp(14px,4cqi,32px);
+}
+.chat-col .agent-convo, .chat-col .agent-foot { max-width:800px; width:100%; }
+.conversation-view { flex:1; min-height:0; position:relative; display:flex; }
+.conversation-view .agent-scroll { min-width:0; scrollbar-width:thin; }
+.latest-message {
+  position:absolute; bottom:10px; left:50%; transform:translateX(-50%);
+  padding:7px 14px; font:500 13px var(--sans); cursor:pointer;
+  background:var(--raised); color:var(--text); border:1px solid var(--line-strong);
+  border-radius:20px; box-shadow:0 2px 8px #0001;
+}
+.latest-message:hover { border-color:var(--teal); }
+.agent .msg-user {
+  background:var(--frame-head); border:1px solid var(--frame-edge);
+  box-shadow:none; padding:10px 15px; border-radius:14px 14px 4px 14px;
+  overflow-wrap:anywhere;
+}
+.agent .msg-ai { padding-left:36px; gap:8px; }
+.agent .msg-avatar { background:none; border:0; top:0; }
+.agent .msg-ai .md { line-height:1.65; overflow-wrap:anywhere; }
+.agent .msg-ai .md :is(ul,ol) { padding-left:1.3em; margin-block:10px; }
+.agent .msg-ai .md li + li { margin-top:7px; }
+.agent .msg-ai .md pre { border-radius:7px; }
+.agent .msg-meta, .agent .msg-meta .msg-copy { color:var(--muted); }
+.agent .msg-meta .msg-copy { opacity:1; }
+.agent .msg-meta .msg-copy:hover { color:var(--teal); }
+.agent .working { padding:4px 8px; font-variant-numeric:tabular-nums; }
+.agent .working-dot { background:var(--teal); }
+.agent .working-main b { color:var(--text); font-weight:500; }
+.agent .composer textarea { padding:13px 14px 6px; }
+.agent .composer-bar { gap:6px; flex-wrap:wrap; padding:6px 10px 10px; }
+.agent .composer-bar button { border-radius:6px; }
+.agent .composer-bar .btn.primary:disabled { background:var(--sunken); color:var(--muted); opacity:1; border-color:var(--line); }
+.chat-usage { border:0; gap:20px; background:none; }
+.chat-usage .usage-c { color:var(--muted); font-size:13px; background:none; padding:0; gap:8px; }
+.chat-usage .usage-c > div { display:flex; flex-wrap:wrap; gap:5px; justify-content:space-between; }
+.chat-usage strong { color:var(--text); font-weight:550; font-variant-numeric:tabular-nums; }
+.chat-usage small { font-size:12px; }
+.chat-usage progress { appearance:none; height:4px; width:100%; border:0; border-radius:4px; overflow:hidden; background:var(--line); }
+.chat-usage progress::-webkit-progress-bar { background:var(--line); }
+.chat-usage progress::-webkit-progress-value { background:var(--teal); }
+.chat-usage progress::-moz-progress-bar { background:var(--teal); }
+.chat-next { padding-block:12px; border-block:1px solid var(--line); font-size:14px; }
+.chat-next span, .chat-next small { color:var(--muted); margin-right:8px; }
+@container (max-width:460px) {
+  .agent .msg-ai { padding-left:0; }
+  .agent .msg-avatar { display:none; }
+  .agent .msg-user { max-width:94%; }
+  .agent .composer-bar { row-gap:9px; }
+}
+.send-actions { display:flex; align-items:center; gap:6px; margin-left:auto; }
+.toggle-details { background:none; border:0; font:500 12px var(--sans); color:var(--muted); cursor:pointer; padding:6px; }
+.toggle-details:hover { color:var(--text); }
+@media (min-width:1101px) {
+  .chat-split.chat-only { grid-template-columns:minmax(0,1fr); }
+  .chat-only .panel-col, .chat-only .split-handle { display:none; }
+}
+@media (max-width:1100px) {
+  .toggle-details { display:none; }
+  .chat-panes button { border:0; border-radius:6px; }
+  .chat-panes button.on { color:var(--teal); background:var(--wash); font-weight:550; }
+}

@@ -33,7 +33,7 @@ export function Dock({ models, about, setAbout, placeholder }: {
         {setAbout ? (
           <div className="rv-dock-row">
             <PillMenu label="This chat is about" options={modelOptions} value={about} onChange={setAbout}
-              extra={{ name: "+ A new model", run: () => fillComposer("Make a new model that ") }} />
+              extra={{ name: "+ A new model", run: () => fillComposer("Help me define a new model. Ask me what it should do and what data I have.") }} />
           </div>
         ) : null}
         <Composer onSend={start} model={model} setModel={setModel} commands={commands}

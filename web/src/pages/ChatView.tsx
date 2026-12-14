@@ -20,6 +20,7 @@ export default function ChatView({ sid }: { sid: string }) {
   const { artifacts, needsYou } = useApp();
   const [fromChat, setFromChat] = useState<string[]>([]);
   const [tab, setTab] = useState<string>("live");
+  const [collapsed, setCollapsed] = useState(false);
   const [pane, setPane] = useState<"chat" | "panel">("chat");
 
   const pages = useMemo(() => {
@@ -35,6 +36,7 @@ export default function ChatView({ sid }: { sid: string }) {
   const onOpen = useCallback((id: string) => {
     const a = (artifacts || []).find((x) => x.id === id);
     setTab(a?.tab || id);
+    setCollapsed(false);
     setPane("panel");
   }, [artifacts]);
   const open = isFixed(tab) || pages.some((p) => p.id === tab) ? tab : "live";
@@ -50,18 +52,18 @@ export default function ChatView({ sid }: { sid: string }) {
   const waiting = needsYou.has(sid);
 
   return (
-    <div ref={split.ref} className={`chat-split show-${pane} ${split.width ? "sized" : ""}`} style={split.style}>
+    <div ref={split.ref} className={`chat-split show-${pane} ${collapsed ? "chat-only" : ""} ${split.width ? "sized" : ""}`} style={split.style}>
       <nav className="chat-panes" aria-label="Show">
         <button className={pane === "chat" ? "on" : ""} onClick={() => setPane("chat")}>Chat</button>
         <button className={pane === "panel" ? "on" : ""} onClick={() => setPane("panel")}>
           {pages.length ? `Live, data, runs and ${pages.length} page${pages.length > 1 ? "s" : ""}` : "Live, data and runs"}{waiting && <> <span className="dot waiting" /></>}
         </button>
       </nav>
-      <section className="chat-col"><AgentPanel onPages={onPages} onOpen={onOpen} /></section>
+      <section className="chat-col"><AgentPanel collapsed={collapsed} togglePanel={() => setCollapsed(!collapsed)} onPages={onPages} onOpen={onOpen} /></section>
       <div className={`split-handle ${split.dragging ? "drag" : ""}`} role="separator" aria-orientation="vertical"
         aria-label="Resize the chat and the live panel" aria-valuenow={split.width ?? undefined} tabIndex={0}
         title="Drag to resize; double-click to reset" {...split.handle} />
-      <section className="panel-col">
+      <section className="panel-col" id="chat-details">
         <div className="ptabs" role="tablist">
           {FIXED.map(([id, label]) => (
             <button key={id} role="tab" aria-selected={open === id} className={`fixed ${open === id ? "on" : ""}`} onClick={() => setTab(id)}>

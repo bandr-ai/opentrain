@@ -135,15 +135,6 @@ function k(n?: number) {
 }
 
 /** A bar drawn in text, like a terminal progress bar: filled blocks, then light shade for the rest. */
-function Bar({ frac, hot, n = 20 }: { frac: number; hot?: boolean; n?: number }) {
-  const on = Math.max(frac > 0 ? 1 : 0, Math.round(Math.min(1, frac) * n));
-  return (
-    <span className={`usage-bar${hot ? " hot" : ""}`} aria-hidden="true">
-      <b>{"█".repeat(on)}</b>{"░".repeat(n - on)}
-    </span>
-  );
-}
-
 /** The chat's two meters: how full the agent's context is, and how much of the budget is left. */
 export function UsageStrip({ sid }: { sid: string; jobs?: Job[] }) {
   const { sessions, board } = useApp();
@@ -154,20 +145,18 @@ export function UsageStrip({ sid }: { sid: string; jobs?: Job[] }) {
   const pulse = useBump(ctx?.used || 0);
   const spent = b ? b.spent_usd + (b.reserved_usd || 0) : 0;
   return (
-    <div className="usage" aria-label="Context and budget">
+    <div className="usage chat-usage" role="group" aria-label="Context and budget">
       <div className={`usage-c ${pulse ? "bump" : ""}`}>
-        <b>{full != null ? `${Math.round(full * 100)}%` : ctx ? k(ctx.used) : "0%"}</b>
-        <Bar frac={full ?? 0} hot={full != null && full > 0.8} />
-        <span>context{ctx ? (ctx.window ? ` · ${k(ctx.used)} / ${k(ctx.window)}` : " tokens") : " · nothing read yet"}
-          {full != null && full > 0.8 ? " · older messages get summarised soon" : ""}</span>
+        <div>Context <strong>{full == null ? (ctx ? k(ctx.used) : "—") : Math.round(full * 100) + "%"}</strong></div>
+        {full != null && <progress aria-label="Context used" value={full} max={1} />}
+        {ctx && <small>{k(ctx.used)}{ctx.window ? " / " + k(ctx.window) : ""} tokens
+          {full != null && full > 0.8 ? " · Older messages will be summarized soon" : ""}</small>}
       </div>
-      {b && (
-        <div className="usage-c">
-          <b>{money(b.remaining_usd)}</b>
-          <Bar frac={b.limit_usd ? spent / b.limit_usd : 0} />
-          <span>left of {money(b.limit_usd)} budget</span>
-        </div>
-      )}
+      {b && <div className="usage-c">
+        <div>Budget <strong>{money(b.remaining_usd)} left</strong></div>
+        {b.limit_usd > 0 && <progress aria-label="Budget committed" value={Math.min(1,spent/b.limit_usd)} max={1} />}
+        <small>{money(spent)} of {money(b.limit_usd)} committed</small>
+      </div>}
     </div>
   );
 }
