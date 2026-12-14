@@ -112,6 +112,25 @@ test("approval becomes live evidence and outcomes agree across artifacts and rel
     assert.ok(first.y < base.y && base.x < candidate.x && Math.abs(base.y - candidate.y) < 2);
     await tab("Plan").click();
     await panel.getByText("Planned in parallel · compare").first().waitFor();
+    // A project trace can be eligible without belonging to a built training set.
+    await page.route("**/api/session/*/data", route => route.fulfill({ json: {
+      chat: {started:true}, tasks:{training:0, sealed:0, items:[], repos:[]},
+      datasets:[], training_set:null, traces:{imported:2},
+    }}));
+    await page.route("**/api/traces/examples", route => route.fulfill({ json: {
+      total:2, kept:1, min_score:0.5, rows:[
+        {key:"held", score:0.95, in:false, sealed:true, reasons:[], ask:"Hidden request"},
+        {key:"train", score:0.85, in:true, sealed:false, reasons:[], ask:"Fix pagination"},
+      ],
+    }}));
+    await tab("Data").click();
+    await panel.getByText("Fix pagination").waitFor();
+    assert.equal(await panel.locator(".tx-row").count(), 1);
+    assert.equal(await panel.locator(".tx-strip").isVisible(), false);
+    await panel.getByLabel("Filter traces").selectOption("sealed");
+    await panel.getByText("Sealed for evaluation").waitFor();
+    assert.equal(await panel.locator(".tx-pick").count(), 0);
+    assert.doesNotMatch(await panel.innerText(), /Hidden request|No training set yet/);
     assert.deepEqual(errors, []);
   } catch (e) {
     // what the page showed when it failed, for the pytest output

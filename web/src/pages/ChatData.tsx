@@ -2,7 +2,7 @@ import { useApp } from "../App";
 import { measured } from "./Experiment";
 import { useMemo, useState } from "react";
 import { api } from "../api";
-import { Empty, Markdown, Modal, Monkey, useAsync } from "../ui";
+import { Empty, Markdown, Modal, useAsync } from "../ui";
 import { useResource } from "../useResource";
 import { BarList, Histogram } from "./charts";
 import { TabPages } from "./Artifacts";
@@ -57,41 +57,19 @@ export function ChatData({ sid }: { sid: string }) {
   if (!data) return <div className="now"><p className="faint"><span className="spinner" /> reading the data…</p></div>;
   const t = data.tasks, ts = data.training_set, tr = data.traces;
   const nothing = !t.training && !t.sealed && !ts && !tr.imported && !data.datasets.length;
-  if (data.chat && !data.chat.started) {
-    const has = [t.training ? `${t.training} tasks (${t.sealed} sealed)` : "", tr.imported ? `${tr.imported} trace examples` : "",
-      data.datasets.length ? `${data.datasets.length} dataset${data.datasets.length > 1 ? "s" : ""}` : ""].filter(Boolean);
-    return (
-      <div className="now tabpage">
-        <header className="now-head">
-          <h1>Training data</h1>
-        </header>
-        <TabPages sid={sid} tab="data" />
-      {sampling.slice(0, 3).map((j) => <section className="now-card" key={j.id}><h2>{j.title}</h2>
-        <p>{measured(j)?.passed ?? 0} verified passing attempts · dataset eligibility is applied separately</p>
-        <p className="small muted">These are candidates. The counts below are what went into the built training set.</p>
-      </section>)}
-        <div className="quiet"><Monkey size={56} mood="sleeping" />
-          <p>Nothing here yet: this chat has not started on data.</p>
-          {has.length > 0 && <p className="faint small">Your project already has {has.join(", ")} for it to use. <a href="#/traces/sessions">See your trace examples</a></p>}
-        </div>
-      </div>
-    );
-  }
-
   const m = data.manifest?.available && data.manifest.output ? data.manifest : null;
   const sampleCards = sampling.slice(0, 3).map((j) => <section className="now-card" key={j.id}><h2>{j.title}</h2>
-    <p>{measured(j)?.passed ?? 0} verified passing attempts · dataset eligibility is applied separately</p>
-    <p className="small muted">These are candidates. The counts below are what went into the built training set.</p>
+    <p>{measured(j)?.passed ?? 0} verified passing attempts</p>
   </section>);
   return (
-    <div className="now tabpage">
+    <div className="now tabpage chat-data">
       <header className="now-head">
-        <h1>Training data</h1>
-        {m ? <p className="ev-answer">{dataAnswer(m)}</p>
-          : nothing ? <p className="ev-answer">No data yet.</p>
-          : <p className="ev-answer">{ts ? `${ts.examples} training examples are built, but this build recorded no manifest of how they were made.` : "No training set yet."}</p>}
+        <h1>{m || ts ? "Training data" : "Data"}</h1>
+        {m && <p className="ev-answer">{dataAnswer(m)}</p>}
+        {!m && ts && <p className="ev-answer">{ts.examples} training examples</p>}
+        {!m && nothing && !sampling.length && <p className="rv-muted">No data yet.</p>}
       </header>
-      {recipes?.data && Object.keys(recipes.data).length > 0 && <RecipeCard title="The data recipe the agent chose" part={recipes.data} empty="" />}
+      {recipes?.data && Object.keys(recipes.data).length > 0 && <RecipeCard title="Data recipe" part={recipes.data} empty="" />}
       <TabPages sid={sid} tab="data" />
       {sampleCards}
       {m && <>
@@ -103,16 +81,18 @@ export function ChatData({ sid }: { sid: string }) {
       {ts && (m ? <details className="df-sec df-details"><summary><h2>Every training example · {ts.examples}</h2><span className="disclosure-caret" aria-hidden="true">▸</span></summary>
         <TrainingSet sid={sid} ts={ts} onOpen={setRow} bare /></details> : <TrainingSet sid={sid} ts={ts} onOpen={setRow} />)}
       {m && <RecipeDetails m={m} />}
-      {!nothing && (
+      {tr.error && <p className="err small">{tr.error}</p>}
+      {data.chat && !data.chat.started ? (
+        !nothing && <a className="rv-btn" href="#/traces">Browse project data →</a>
+      ) : !nothing && (
         <>
           {tr.imported > 0 && <TraceExamples />}
-          {tr.error && <p className="err small">{tr.error}</p>}
 
           {t.items.length > 0 && <Tasks data={t} onOpen={setTask} />}
 
           {data.datasets.length > 0 && (
             <section className="now-card">
-              <h2 className="label">Datasets</h2>
+              <h2 className="label">Project datasets</h2>
               <table className="table"><tbody>
                 {data.datasets.map((d) => (
                   <tr key={d.name}><td><a href={`#/data/${encodeURIComponent(d.name)}`} className="mono">{d.name}</a></td>
@@ -178,8 +158,8 @@ function Tasks({ data, onOpen }: { data: ChatData["tasks"]; onOpen: (id: string)
   });
   return (
     <section className="now-card">
-      <h2 className="label">Tasks</h2>
-      <p className="small muted">Each is a real change from your history with a test that checks it. Sealed tasks only score models: nobody trains on them, and what they ask stays hidden here too.</p>
+      <h2 className="label">Project tasks</h2>
+      <p className="small muted">{data.training} training · {data.sealed} sealed</p>
       <BarList bars={data.repos.map((r) => ({ key: r.repo, label: <span className="mono">{r.repo}</span>, value: r.training + r.sealed,
         text: `${r.training} + ${r.sealed} sealed` }))} />
       <div className="row wrap filters">
