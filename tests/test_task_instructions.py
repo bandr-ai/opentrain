@@ -1,6 +1,6 @@
 """What a mined task's instruction is built from, and the rules that keep a task fair.
 
-Every case here is a failure seen in real mined tasks (Dec 8 Hack Hour dry run):
+Every case here is a failure seen in real mined tasks (Dec 8 coding dry run):
 a hidden test patching a private helper the instruction never named, exact strings the agent could only
 guess, a bare "Address PR 127 review findings", an answer that only adds ``export``, an answer built from
 lab files, tests that already failed with the person's own change.

@@ -7,7 +7,7 @@ import { money, pct } from "../ui";
 // The chat's work as one loop you can read at a glance: a rail of stations (where in the loop each job sits),
 // one card per job saying in plain words what it is doing, where it runs and whether it costs anything, live
 // counters instead of a bare spinner, and a feed of what it just did. A strip on top says what the chat has
-// used so far: model tokens, dollars, and the budget left.
+// used so far: model tokens, and GPU dollars against the optional GPU budget.
 
 type StationKey = "history" | "public" | "tasks" | "bugs" | "prove" | "practice" | "score" | "train";
 
@@ -152,18 +152,21 @@ export function UsageStrip({ sid }: { sid: string }) {
   const used = ctx && ctx.used > 0 ? ctx.used : null;
   const full = used && ctx?.window ? used / ctx.window : null;
   const reserved = b?.reserved_usd ?? 0;
-  const committed = b && b.limit_usd > 0 ? (b.spent_usd + reserved) / b.limit_usd : null;
+  const capped = b != null && b.limit_usd != null && b.limit_usd > 0;
+  const committed = capped ? (b.spent_usd + reserved) / (b.limit_usd as number) : null;
+  const api = b?.api_usd ? ` · ${money(b.api_usd)} model APIs` : "";
   return (
-    <div className="usage chat-usage" role="group" aria-label="Context and budget">
+    <div className="usage chat-usage" role="group" aria-label="Context and GPU spend">
       <div className="usage-c">
         <div>Context <b>{full == null ? (used ? k(used) : "—") : full < 0.01 ? "<1%" : `${Math.round(full * 100)}%`}</b></div>
         <Meter label="Context used" fraction={full} />
         <span>{used ? (ctx?.window ? `${k(used)} / ${k(ctx.window)} tokens` : "tokens used") : "Not measured yet"}</span>
       </div>
       <div className="usage-c">
-        <div>Budget <b>{b ? `${money(b.remaining_usd)} left` : "—"}</b></div>
-        <Meter label="Budget committed" fraction={committed} />
-        <span>{b ? `${money(b.spent_usd)} spent${reserved ? ` · ${money(reserved)} reserved` : ""} · ${money(b.limit_usd)} limit` : "Unavailable"}</span>
+        <div title="GPU time for training, serving and scoring. The agent's own model is not counted here.">
+          GPU spend <b>{b ? (capped ? `${money(b.remaining_usd ?? 0)} left` : money(b.spent_usd + reserved)) : "—"}</b></div>
+        <Meter label="GPU budget committed" fraction={committed} />
+        <span>{b ? `${money(b.spent_usd)} spent${reserved ? ` · ${money(reserved)} reserved` : ""} · ${capped ? `${money(b.limit_usd as number)} cap` : "no cap set"}${api}` : "Unavailable"}</span>
       </div>
     </div>
   );

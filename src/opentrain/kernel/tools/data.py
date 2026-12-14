@@ -343,15 +343,19 @@ def _run_id(ctx: ToolContext) -> str | None:
 
 
 def _meter(ctx: ToolContext, what: str, estimate: float = 0.0):
-    from opentrain.kernel.budget import Meter
+    """API calls row by row (labels, judges, an API model scored): recorded, not capped by the GPU budget. A
+    served model's GPU time is reserved on its own (``evals.datasets``) and is capped."""
+    from opentrain.kernel.budget import API, Meter
 
-    return Meter(_ledger(ctx), what, _run_id(ctx), estimate)
+    return Meter(_ledger(ctx), what, _run_id(ctx), estimate, kind=API)
 
 
 def _charge(ctx: ToolContext, usd: float, what: str) -> None:
     """Record what a call already spent: always, even past the budget (the money is gone)."""
     if usd > 0:
-        _ledger(ctx).charge(usd, what, _run_id(ctx))
+        from opentrain.kernel.budget import API
+
+        _ledger(ctx).charge(usd, what, _run_id(ctx), kind=API)
 
 
 def _model_ok(ctx: ToolContext, model: str) -> None:
@@ -905,16 +909,16 @@ async def prompt_optimize(ctx: ToolContext, name: str, settings: dict[str, Any],
         out = prompt_version(ctx, x["model"], system=x["system"], dataset=name)
         return ToolResult(json.dumps(out), title=f"prompt on {name}")
     est = estimate(int(x["budget"]), int(x["minibatch"]), x["model"], x["reflection_model"])
-    from opentrain.kernel.budget import BudgetExceeded, budget_left
+    from opentrain.kernel.budget import API, BudgetExceeded
 
-    left = min(budget_left(ctx.project, ctx.session_id), float(x.get("max_usd") or float("inf")))
+    left = float(x.get("max_usd") or float("inf"))  # API calls: the GPU budget does not cap them
     if est["usd"] > left:
-        raise ToolError(f"prompt optimization is estimated at ${est['usd']:.2f}; the budget has ${left:.2f} left")
+        raise ToolError(f"prompt optimization is estimated at ${est['usd']:.2f}, over max_usd ${left:.2f}")
     await ctx.ask("spend", [f"~${est['usd']:.2f} optimizing a prompt on {name}"], metadata={"dataset": name, **est})
     state, directory, judge, tf = ctx.project.state, ctx.project.directory, _engine_model(ctx), _tf(ctx)
     ledger = _ledger(ctx)
     try:  # the estimate is held from the start, and settled to what it really cost
-        rid = ledger.reserve(est["usd"], f"prompt optimization on {name}", _run_id(ctx))
+        rid = ledger.reserve(est["usd"], f"prompt optimization on {name}", _run_id(ctx), kind=API)
     except BudgetExceeded as exc:
         raise ToolError(str(exc)) from None
 

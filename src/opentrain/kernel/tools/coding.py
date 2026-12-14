@@ -280,7 +280,7 @@ def tasks_from_history(ctx, repos: list[str] | None = None, limit: int = 200, au
         r = mine_history(state, list(repos), author=author, since=since, limit=max(1, min(int(limit), 1000)),
                          rewrite_with="claude-code/sonnet" if rewrite else None, verifier=verifier,
                          checks=checks, max_lines=int(max_lines or MAX_LINES), retry=retry, say=job.log)
-        # seal=False: every task stays in training until `tasks pick` chooses the eval (Hack Hour)
+        # seal=False: every task stays in training until `tasks pick` chooses the eval
         split = split_store(state, tf.heldout_fraction) if seal else {"skipped": "seal=false; use tasks pick"}
         from opentrain.data.tier import mix
 

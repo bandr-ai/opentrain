@@ -155,7 +155,7 @@ async def start_eval(request: web.Request):
     """Start an eval job: {model, split?, limit?}. Free with Claude Code; metered otherwise."""
     from opentrain.evals.datasets import admit, run
     from opentrain.kernel import trainfile
-    from opentrain.kernel.budget import Ledger, Meter, chat_run_id
+    from opentrain.kernel.budget import API, Ledger, Meter, chat_run_id
     from opentrain.kernel.engines import default_model
 
     b = await body_of(request)
@@ -169,7 +169,7 @@ async def start_eval(request: web.Request):
     admitted = await _run(admit, p.state, p.directory, name, split)  # what the job runs with, however long it waits
     tf = trainfile.for_project(p.directory)
     # each row is reserved before it runs and settled after it: a stop part-way still records what was spent
-    meter = Meter(Ledger(p.state, tf.budget), f"eval {model} on {name}", chat_run_id(p, b.get("session_id")))
+    meter = Meter(Ledger(p.state, tf.budget), f"eval {model} on {name}", chat_run_id(p, b.get("session_id")), kind=API)
 
     def work(job):
         job.progress(0.0, f"running {model} on {split} rows")

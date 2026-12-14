@@ -1,6 +1,6 @@
-# Hack Hour RL test branch
+# Micro RL rehearsals (`recipes/backends/modal_rl.py`)
 
-Run `uv run --extra modal opentrain web --hack` in a project, select **Hack Hour**, then **Start** in a new chat. The agent locates a pytest repository, prepares a split and proposes sampling, baseline evaluation, training and a second evaluation. Check the plan before spending. The short preset uses two attempts per training task, at most four training tasks and a target of four sealed tasks. The web path uses the project budget and approval system. Check the sampling log for rewards and advantages. Zero variation means no update.
+In the app, RL on the model's own attempts at verified coding tasks is the `run rl` step (trainer modal): it goes through the plan, the approvals and the optional GPU budget. Check its log for rewards and advantages. Zero variation means no update.
 
 The standalone engineering commands below are for isolated rehearsals. They bypass the chat budget and have a different evaluation path.
 

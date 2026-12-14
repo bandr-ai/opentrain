@@ -7,7 +7,7 @@ of two or more spaces, or after the key when the key is known.
 
     # Trainfile
     goal         speed
-    budget       $40 a week, model tokens and compute together
+    budget       $40 a week
     promote      beats current on held-out, no task regresses
     runtime      claude -p
     trainer      tinker
@@ -37,7 +37,7 @@ SHOWN = {v: k for k, v in NAMES.items()}
 
 EXPLAIN = {
     "goal": "What the promotion gate weighs besides the pass rate: speed (time per task), cost (tokens), fix, or plain words. In the app each chat has its own goal.",
-    "budget": "The most OpenTrain may spend, GPU time and model calls together. It stops at this line.",
+    "budget": "Optional: the most OpenTrain may spend on GPU time (training, serving, scoring), per chat or a day, week or month. Left out: no cap, and spend is still shown.",
     "base model": "For the command line only: the model it trains. In the app each chat picks its own, from its goal.",
     "models": "Which base models a chat may post-train: any, or a list separated by commas.",
     "trainer": "For the command line only: where it trains (modal, runpod, tinker, river or fireworks). Chats pick their own.",
@@ -73,7 +73,7 @@ def render(raw: dict[str, str]) -> str:
     return "\n".join(out)
 
 
-DEFAULT = render({"budget": "$20 per chat", "heldout": "30%", "eval cap": "8",
+DEFAULT = render({"heldout": "30%", "eval cap": "8",
                   "promote": "beats current on held-out, no task regresses", "data": "local until I approve"})
 
 
@@ -104,15 +104,25 @@ class TrainfileError(ValueError):
 
 @dataclass(frozen=True)
 class Budget:
-    dollars: float
+    """A cap on GPU spend (``kernel.budget``). ``dollars`` None: no cap (the default)."""
+    dollars: float | None
     period_days: int | None
     """None: the budget is per run."""
     text: str
 
+    @property
+    def capped(self) -> bool:
+        return self.dollars is not None
+
     def describe(self) -> str:
+        if self.dollars is None:
+            return "no GPU budget"
         if self.period_days is None:  # a run is one chat: its own budget
-            return f"${self.dollars:g} per chat"
-        return f"${self.dollars:g} a {({1: 'day', 7: 'week', 30: 'month'})[self.period_days]}"
+            return f"${self.dollars:g} GPU budget per chat"
+        return f"${self.dollars:g} GPU budget a {({1: 'day', 7: 'week', 30: 'month'})[self.period_days]}"
+
+
+NO_BUDGET = Budget(None, None, "")
 
 
 @dataclass(frozen=True)
@@ -129,7 +139,8 @@ class Trainfile:
     held-out pass rate): see ``objective``."""
     objective: str = ""
     """The goal in the user's words."""
-    budget: Budget = field(default_factory=lambda: Budget(20.0, None, "$20 per chat"))
+    budget: Budget = NO_BUDGET
+    """Optional GPU spend cap; NO_BUDGET when the Trainfile has no budget line."""
     promote: str = "beats current on held-out, no task regresses"
     runtime: str = "claude"
     trainer: str = "tinker"
@@ -201,6 +212,8 @@ def regressions_allowed(text: str) -> bool:
 
 
 def _budget(text: str) -> Budget:
+    if text.strip().lower() in ("none", "no", "off", "no cap", "unlimited"):
+        return NO_BUDGET
     m = re.search(r"\$\s*(\d+(?:\.\d+)?)", text)
     if not m:
         raise TrainfileError(f"budget needs a dollar amount, like '$40 a week': {text!r}")
@@ -463,7 +476,7 @@ def set_values(directory: Path, values: dict[str, str]) -> Path:
         if key not in KEYS:
             raise TrainfileError(f"unknown setting {key!r}")
         v = str(value).strip()
-        if not v and key in ("budget", "trainer", "base model"):
+        if not v and key in ("trainer", "base model"):
             raise TrainfileError(f"{SHOWN.get(key, key)} cannot be empty")
         clean[key] = v or None
     if not path.exists() or text.startswith(OLD_HEAD) or text.startswith(HEAD.splitlines()[0]) and _stock(text):

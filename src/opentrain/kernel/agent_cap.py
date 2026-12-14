@@ -40,7 +40,7 @@ def cap(project: Any) -> float | None:
         try:
             from opentrain.kernel import trainfile
 
-            return max(DEFAULT_CAP, trainfile.for_project(project.directory).budget.dollars)
+            return max(DEFAULT_CAP, trainfile.for_project(project.directory).budget.dollars or 0.0)
         except Exception:  # noqa: BLE001
             return DEFAULT_CAP
     if str(raw).strip().lower() in ("", "0", "off", "none"):

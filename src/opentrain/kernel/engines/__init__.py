@@ -164,6 +164,55 @@ class ProviderMissing(RuntimeError):
     pass
 
 
+NO_ENGINE = ("Nothing here can run the agent yet. Install Claude Code (https://claude.com/claude-code) and run "
+             "`claude` once to sign in, or set ANTHROPIC_API_KEY, or connect another model in Settings > "
+             "The agent's model. Then start OpenTrain again.")
+
+
+def engine_check() -> tuple[str, str | None]:
+    """The model the agent will run on, and what to do before a first chat can run (None: it can run).
+    ``default_model`` falls back to Claude Code when nothing is set up; this says so plainly instead."""
+    ref = default_model()
+    provider = parse_ref(ref)[0]
+    from opentrain.kernel.engines.agents import AGENTS
+
+    if provider == "scripted":
+        return ref, None
+    if provider in AGENTS:
+        why = AGENTS[provider].missing()
+    else:
+        try:
+            get(ref)
+            why = None
+        except ProviderMissing as exc:
+            why = str(exc)
+        except Exception:  # noqa: BLE001 - a provider that is set up but cannot be built here says so on use
+            why = None
+    from opentrain.kernel import config
+
+    if why and not config.load_global().get("model") and all(a.missing() for a in AGENTS.values()):
+        why = NO_ENGINE  # nothing chosen and nothing found: say what to install, not one provider's detail
+    return ref, why
+
+
+def claude_signed_in() -> bool | None:
+    """Whether Claude Code looks signed in on this machine (an API key, a token, or an account in its config);
+    None when it cannot tell. Advice only: Claude Code itself is the judge."""
+    import json
+    from pathlib import Path
+
+    if os.environ.get("ANTHROPIC_API_KEY") or os.environ.get("CLAUDE_CODE_OAUTH_TOKEN"):
+        return True
+    home = Path.home()
+    if (home / ".claude" / ".credentials.json").exists():
+        return True
+    try:
+        cfg = json.loads((home / ".claude.json").read_text())
+    except (OSError, ValueError):
+        return None
+    return bool(cfg.get("oauthAccount") or cfg.get("primaryApiKey"))
+
+
 def get(ref: str):
     """A provider instance for ``ref``. Raises ProviderMissing with what to do about it."""
     provider, mid = parse_ref(ref)

@@ -127,7 +127,7 @@ def _many(passes: str, copies: int = 8) -> list:
 
 
 def test_gate_custom_goal_decides_on_pass_rate():
-    # Hack Hour writes a goal in the person's words ("custom"): it used to be refused as an unknown goal
+    # a goal in the person's words ("custom"): it used to be refused as an unknown goal
     cur, better = _many("FFTF"), _many("TTTF")
     d = gate.decide(cur, better, "custom")
     assert d.promote and d.summary["gain"] == pytest.approx(0.5) and "unknown goal" not in d.explain()

@@ -11,9 +11,12 @@ modal setup                     # once: signs in to your Modal account
 cd your-project && opentrain web
 ```
 
-Python 3.11+. The engine runs on whatever you already have: your own **Claude Code** login (no key
+Python 3.11 to 3.14. The engine runs on whatever you already have: your own **Claude Code** login (no key
 needed), or an Anthropic, OpenAI, OpenRouter, Together, Groq or Fireworks key, or a local model.
-`/connect` adds keys; `/models` picks one.
+Keys go in Settings > Connections (or the provider's environment variable); Settings > The agent's model
+picks one. `opentrain web` checks first and says what to install when nothing here can run the agent.
+Docker is needed for coding tasks (each attempt runs in its task's container); a GPU account (Modal,
+RunPod, Tinker, Fireworks) only when something trains or is served.
 
 Beta users: start with [docs/BETA.md](./BETA.md) (what you need, what to try, where your data goes, how to send feedback).
 
@@ -221,19 +224,23 @@ keeps the parts that must be trusted out of the training agent's hands:
 - **The gate decides, not the agent**: better on the goal, no held-out task regresses, and a
   provenance check from the checkpoint back (enough held-out tasks, records intact, the Trainfile's
   base model, no held-out task or its text in the training data).
-- **The budget is enforced by the server** across training, compute and the API calls jobs make
-  (sampling, evals, judges): reserve first, settle to actual. The agent's own model is your own spend,
-  shown on each chat, and never drawn from the budget.
+- **The GPU budget is enforced by the server**, when you set one: GPU time for training, serving and
+  scoring on your accounts is reserved first and settled to actual, and nothing starts past the cap. It is
+  optional: with no budget nothing is refused for money, and GPU spend so far is still shown (Settings, the
+  chat). The API calls jobs make (sampling, evals, judges, labels, an API teacher) are recorded and shown
+  beside it, not capped by it. The agent's own model is shown on each chat and capped separately.
 - **Nothing leaves your machine without an approval** that says what would be uploaded.
 
 ## The Trainfile
 
-The policy, enforced by the server. Written with defaults the first time you use OpenTrain in a
-repo; edit it any time (or ask the agent: `cook trainer`).
+The policy, enforced by the server. Optional: OpenTrain never writes one on its own (saving Settings
+creates it), and without one the defaults apply (no GPU budget, 30% sealed, 8 scores per run). Each chat
+picks its own base model and trainer (`cook trainer`); a Trainfile's `trainer` and `base model` lines are for
+the command line.
 
 ```
 goal         draft our support replies as well as the current model, much cheaper
-budget       $40 a week, model tokens and compute together
+budget       $40 a week
 promote      beats current on held-out, no task regresses
 trainer      modal
 base model   Qwen/Qwen3.5-4B
@@ -251,13 +258,21 @@ eval cap     8 per run
 | `opentrain [dir]` | the web app for that folder (same as `opentrain web`) |
 | `opentrain run "..."` | one instruction, no interface (`--yes` approves asks, `--json` streams events) |
 | `opentrain serve` | the server in the foreground (`--host`, `--password` for a remote box) |
-| `opentrain web` | the web app in a browser (one-time sign-in link) |
+| `opentrain web` | the web app in a browser (one-time sign-in link), after checking what this machine has |
+| `opentrain pair` | print a one-time link that signs a browser in |
+| `opentrain stop` / `restart` | stop (or restart) the background server; jobs on remote trainers go on |
 | `opentrain mcp` | OpenTrain's tools for Claude Code or any MCP client (`--install` adds it to Claude Code) |
 | `opentrain login runpod` | sign in to RunPod in the browser |
 | `opentrain export` | tasks and training set in open formats, for any trainer |
 | `opentrain model serve` | a trained version as an OpenAI-compatible endpoint (`model ls`, `model use`, `model connect`) |
 | `opentrain traces` | every coding agent's logs on this machine: what is there, and import it |
 | `opentrain gpus` | everything OpenTrain has running on any GPU provider, with $/hour (`--stop` stops it all) |
+| `opentrain frameworks` | training loops and where they run; with a name, a dry run of one job |
+| `opentrain report` | what happened in this project, counts only, to send with feedback |
+| `opentrain evals` | evaluate OpenTrain itself (decision evals, tool errors) |
+| `opentrain telemetry` / `capture` | anonymous usage counts, and session sharing with Bandr: status, on or off |
+| `opentrain migrate` | move old `.opentrain/` folders into `~/.opentrain` |
+| `opentrain help [verb]` | these commands and the agent's verbs (`opentrain <verb> [action] key=value`, as `ot` in its shell) |
 
 In a chat, slash commands:
 `/train` `/status` `/data` `/mine` `/fix <what is wrong>` `/eval <version>` `/export`. Add your own as
