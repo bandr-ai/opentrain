@@ -43,6 +43,7 @@ class ToolContext:
     abort: asyncio.Event = field(default_factory=asyncio.Event)
     loop: asyncio.AbstractEventLoop | None = None
     plan_step: str | None = None  # the approved plan step this call's job runs under (set by the plan gate)
+    plan_view: Any = None  # the plan as this call's last ask read it (``plan.View``), reused while it is unchanged
 
     def progress(self, **metadata: Any) -> None:
         """Update this call's live metadata (shown by clients while it runs)."""
@@ -69,6 +70,8 @@ class Tool:
     title: Callable[[dict[str, Any]], str] | None = None
     group: str = "general"  # "general" | "train" | "mcp"
     actions: dict[str, Tool] | None = None  # a verb (``opentrain.ot``): its actions, each an internal tool
+    verbatim: bool = False  # its result is mostly someone else's words (files, rows, traces, a page): never `speak`-ed
+    changes_state: bool = False  # a completed call is progress (files, the plan, data, versions; not reads or jobs)
 
     def spec(self) -> dict[str, Any]:
         return {"name": self.name, "description": self.description, "schema": self.schema, "group": self.group}
@@ -223,15 +226,16 @@ class Registry:
         from opentrain.ot import INTERNAL, view
 
         out = []
+        rules = perms.rules(agent) if perms is not None else None  # read once for every tool
         for t in self.tools.values():
             if t.name in INTERNAL:
                 continue
             if t.actions is not None:
-                v = view(t, agent, perms)
+                v = view(t, agent, perms, rules)
                 if v is not None:
                     out.append(v)
                 continue
-            if perms is not None and perms.hidden(agent, t.name):
+            if perms is not None and perms.hidden(agent, t.name, rules):
                 continue
             out.append(t)
         return sorted(out, key=lambda t: (t.group != "general", t.name))

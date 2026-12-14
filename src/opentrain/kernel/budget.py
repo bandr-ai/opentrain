@@ -71,6 +71,22 @@ class Ledger:
         """Held for work still running (its estimate), not yet spent."""
         return round(sum(s["amount"] for s in self._states(run_id, now, kind).values() if s["open"]), 6)
 
+    def totals(self, run_id: str | None = None, now: datetime | None = None) -> dict[str, dict[str, float]]:
+        """Per kind (GPU, API): ``committed`` (settled plus open) and ``reserved`` (open), in one read of the
+        ledger."""
+        out = {k: {"committed": 0.0, "reserved": 0.0} for k in (GPU, API)}
+        for st in self._states(run_id, now).values():
+            t = out.setdefault(st["kind"], {"committed": 0.0, "reserved": 0.0})
+            t["committed"] += st["amount"]
+            if st["open"]:
+                t["reserved"] += st["amount"]
+        return {k: {n: round(v, 6) for n, v in t.items()} for k, t in out.items()}
+
+    def windowed(self, run_id: str | None) -> bool:
+        """Spend has somewhere to count: the chat's run, or the budget's period. A per-run budget before the
+        chat's first paid step has none."""
+        return bool(run_id) or self.budget.period_days is not None
+
     def _states(self, run_id: str | None = None, now: datetime | None = None,
                 kind: str | None = None) -> dict[str, dict]:
         now = now or datetime.now(UTC)
@@ -87,7 +103,7 @@ class Ledger:
                 if self.budget.period_days is None and run_id is not None and e.get("run_id") != run_id:
                     continue
             if e["op"] == "reserve":
-                state[e["id"]] = {"amount": e["usd"], "open": True, "job": e.get("job")}
+                state[e["id"]] = {"amount": e["usd"], "open": True, "job": e.get("job"), "kind": e.get("kind", GPU)}
             elif e["id"] in state:
                 if e["op"] == "settle":  # settled again later: a correction from the provider's bill
                     state[e["id"]] = {**state[e["id"]], "amount": e["usd"], "open": False}
@@ -95,11 +111,12 @@ class Ledger:
                     state[e["id"]] = {**state[e["id"]], "amount": 0.0, "open": False}
         return state
 
-    def remaining(self, run_id: str | None = None) -> float:
-        """GPU dollars the budget has left; infinite when no budget is set."""
+    def remaining(self, run_id: str | None = None, committed: float | None = None) -> float:
+        """GPU dollars the budget has left; infinite when no budget is set. ``committed``: the GPU spend already
+        read (``totals``), so the ledger is not read again."""
         if self.budget.dollars is None:
             return float("inf")
-        return round(self.budget.dollars - self.committed(run_id), 6)
+        return round(self.budget.dollars - (self.committed(run_id) if committed is None else committed), 6)
 
     @contextlib.contextmanager
     def _locked(self):
@@ -215,14 +232,15 @@ def chat_run_id(project: Any, session_id: str | None) -> str | None:
     return (s.get("metadata") or {}).get("run_id")
 
 
-def left(ledger: Ledger, run_id: str | None) -> float:
+def left(ledger: Ledger, run_id: str | None, committed: float | None = None) -> float:
     """GPU dollars left for ``run_id`` (infinite with no budget). On a per-run budget a chat with no run yet has
-    all of it (its first paid step opens the run); on a period budget every run draws on the same total."""
+    all of it (its first paid step opens the run); on a period budget every run draws on the same total.
+    ``committed``: its GPU spend, when already read."""
     if ledger.budget.dollars is None:
         return float("inf")
     if run_id is None and ledger.budget.period_days is None:
         return round(ledger.budget.dollars, 6)
-    return ledger.remaining(run_id)
+    return ledger.remaining(run_id, committed)
 
 
 def budget_left(project: Any, session_id: str | None = None) -> float:
@@ -245,9 +263,8 @@ def left_text(project: Any, session_id: str | None = None) -> str:
 
     tf = trainfile.for_chat(project, session_id)
     ledger, run_id = Ledger(project.state, tf.budget), chat_run_id(project, session_id)
-    spent = ledger.committed(run_id) if run_id or tf.budget.period_days is not None else 0.0
     if tf.budget.dollars is None:
-        return f"GPU spend ${spent:.2f} (no budget set)"
+        return f"GPU spend ${ledger.committed(run_id) if ledger.windowed(run_id) else 0.0:.2f} (no budget set)"
     return f"GPU budget ${left(ledger, run_id):.2f} left of {tf.budget.describe()}"
 
 

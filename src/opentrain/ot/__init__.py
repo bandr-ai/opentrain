@@ -260,8 +260,8 @@ def explain(verb: str, inner: dict[str, Tool], topic: str | None = None) -> str:
 def _help_tool(verb: str, inner: dict[str, Tool]) -> Tool:
     async def execute(ctx: Any, topic: str | None = None) -> str:
         perms = ctx.project.services.get("permissions") if ctx is not None else None
-        shown = {a: t for a, t in inner.items()
-                 if perms is None or ctx.agent is None or not perms.hidden(ctx.agent, t.name)}
+        rules = perms.rules(ctx.agent) if perms is not None and ctx.agent is not None else None
+        shown = {a: t for a, t in inner.items() if rules is None or not perms.hidden(ctx.agent, t.name, rules)}
         return explain(verb, shown, topic)
 
     return Tool(f"{verb}_{HELP}",
@@ -281,12 +281,14 @@ def register(reg: Any) -> None:
             reg.add(build_verb(verb, about, inner))
 
 
-def view(t: Tool, agent: Any, perms: Any) -> Tool | None:
-    """The verb as this agent sees it: only the actions it may use (None when it may use none but ``help``)."""
+def view(t: Tool, agent: Any, perms: Any, rules: list[dict[str, Any]] | None = None) -> Tool | None:
+    """The verb as this agent sees it: only the actions it may use (None when it may use none but ``help``).
+    ``rules``: the agent's permission rules, when already read."""
     inner = t.actions
     if inner is None or perms is None:
         return t
-    allowed = {a: x for a, x in inner.items() if not perms.hidden(agent, x.name)}
+    rules = perms.rules(agent) if rules is None else rules
+    allowed = {a: x for a, x in inner.items() if not perms.hidden(agent, x.name, rules)}
     if not set(allowed) - {HELP}:
         return None
     if len(allowed) == len(inner):
@@ -303,16 +305,6 @@ SAY: dict[str, str] = {name: f"{verb} {action}" for verb, (_, acts) in VERBS.ite
 _LONG = re.compile(r'(?<![\w/.-])(' + "|".join(sorted((n for n in SAY if "_" in n), key=len, reverse=True))
                    + r')(?![\w"])')
 _TICKED = re.compile(r"`(" + "|".join(sorted((n for n in SAY if "_" not in n), key=len, reverse=True)) + r")`")
-
-
-VERBATIM: frozenset[str] = frozenset({
-    "webfetch", "dataset_show", "dataset_peek", "trace_show", "traces", "moments", "themes", "attempt_show",
-    "task_show", "tasks_list", "evals", "job_logs", "page_read", "paper_read", "research_search", "model_try",
-    "artifact_show"})
-"""Operations whose result is mostly someone else's words (dataset rows, the person's traces and themes, a task's
-instruction, an attempt's steps, a job's log, a web page, a paper, a model's answer): the loop passes it through
-word for word, as it does a file or a shell's output, and does not :func:`speak` it, so a row that says
-``job_status`` is not rewritten. Their own few lines of guidance are written in verbs where they are made."""
 
 
 def speak(text: str) -> str:

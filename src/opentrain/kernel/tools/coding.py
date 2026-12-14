@@ -258,7 +258,7 @@ def tasks_from_history(ctx, repos: list[str] | None = None, limit: int = 200, au
 
     srv = _server(ctx)
     state, tf, run = ctx.project.state, srv.tf, srv.run
-    step = _rewrite_step(ctx) if rewrite else None
+    step = _rewrite_step(ctx, upload="claude-code/sonnet: commit diffs") if rewrite else None
     if not repos:  # the repos the person said count, else every repo their sessions changed code in
         from opentrain.evals.personal import focus_repos
 
@@ -361,15 +361,22 @@ def repo_env(ctx, repo: str, kind: str | None = None, runner: str | None = None,
                     "it really uses), then tasks_from_history again: rejected commits are tried again."}
 
 
-def _rewrite_step(ctx) -> str:
-    """Sending commit diffs to Claude is the person's call: it needs an approved "rewrite" step."""
+def _rewrite_step(ctx, upload: str | None = None) -> str:
+    """Sending commit diffs to Claude is the person's call: it needs an approved "rewrite" step. ``upload``: what
+    goes, asked for here under that step."""
     from opentrain.kernel.plan import PlanError, require
 
     try:
-        return require(ctx.project, ctx.session_id, "rewrite")
+        step = require(ctx.project, ctx.session_id, "rewrite")
     except PlanError as exc:
         raise ToolError(f"{exc}. Rewriting sends commit diffs to Claude: put a 'rewrite' step in the plan") \
             from None
+    ctx.plan_step = step
+    if upload is not None:
+        from opentrain.kernel.tools.data import _ask_now
+
+        _ask_now(ctx, "upload", [upload], {})
+    return step
 
 
 def tasks_rewrite(ctx, task_ids: list[str] | None = None) -> ToolResult:
@@ -950,7 +957,7 @@ def tools() -> list[Tool]:
           "credentials, and index them. The index: which repos, which requests changed code, training examples in the trained "
           "model's tool format, and moments where something went wrong. Local; nothing is uploaded.",
           S({"sources": strs, "since": {"type": "string", "description": "ISO date"}}), traces_import,
-          permission=lambda a: [("traces.read", ",".join(a.get("sources") or []) or "all agents")]),
+          permission=lambda a: [("traces.read", ",".join(a.get("sources") or []) or "all agents")], changes_state=True),
         T("traces_score", "Job: score every imported trace example 0 to 1 with its evidence. Evidence: did the lines it added "
           "survive in the repo, did checks pass after the last edit, what the person said next, churn, loops and "
           "errors. data_build keeps those at or above 0.5 (recipe traces.min_score / traces.top), best first, plus "
@@ -958,26 +965,27 @@ def tools() -> list[Tool]:
           "whether each next message accepted or corrected the work: it sends requests, file names and next "
           "messages, so only when the person agreed. Import already scores without the judge.",
           S({"judge": {"type": "boolean"}}), traces_score,
-          permission=lambda a: [("upload", "claude-code/sonnet: requests and next messages")] if a.get("judge") else []),
+          permission=lambda a: [("upload", "claude-code/sonnet: requests and next messages")] if a.get("judge") else [],
+          changes_state=True),
         T("traces", "Imported traces (newest first) and the repos they worked in.",
           S({"agent": {"type": "string"}, "repo": {"type": "string"}, "coding_only": {"type": "boolean"},
-             "limit": {"type": "integer"}}), traces_list),
+             "limit": {"type": "integer"}}), traces_list, verbatim=True),
         T("trace_show", "One imported trace, request by request: the prompt and each tool step in a line.",
-          S({"trace": {"type": "string"}, "request": {"type": "integer"}}, ["trace"]), trace_show),
+          S({"trace": {"type": "string"}, "request": {"type": "integer"}}, ["trace"]), trace_show, verbatim=True),
         T("moments", "Where imported traces may have gone wrong, newest first, paged. Kinds: pushback (the next "
           "prompt reads like disagreement, a keyword match you must read before counting it), the person stopped "
           "the agent, a check kept failing, the same file edited over and over, tool errors. Read them in batches to "
           "name themes (skill data/diagnose).",
           S({"kind": {"type": "string", "enum": ["pushback", "interrupted", "failing_check", "churn", "tool_errors"]},
-             "offset": {"type": "integer"}, "limit": {"type": "integer"}}), moments_list),
+             "offset": {"type": "integer"}, "limit": {"type": "integer"}}), moments_list, verbatim=True),
         T("themes_set", "Save the themes you named from the moments. Each: name (the person's terms), description, count "
           "(sessions read as real), evidence (trace ids or trace:request), trainable (true: how the model does the "
           "work; false: a rule or setting fixes it) and the fix (the training data, or the rule).",
-          S({"themes": {"type": "array", "items": {"type": "object"}}}, ["themes"]), themes_set),
-        T("themes", "The saved themes and which ones the person chose to fix.", S(), themes),
+          S({"themes": {"type": "array", "items": {"type": "object"}}}, ["themes"]), themes_set, changes_state=True),
+        T("themes", "The saved themes and which ones the person chose to fix.", S(), themes, verbatim=True),
         T("themes_choose", "Train against these themes: the trainable ones seen in 5+ sessions you read as real "
           "(data/diagnose), or ones the person named. Decide and say so in a line; never offer a menu of themes.",
-          S({"names": strs}, ["names"]), themes_choose),
+          S({"names": strs}, ["names"]), themes_choose, changes_state=True),
         T("coding_data_import", "Job: public coding-agent trajectories (Hugging Face, or kaggle=owner/name with "
           "file=) as training examples in "
           "the trained model's tool format. No dataset: the known ones (SWE-rebench leaderboard runs incl. real "
@@ -995,13 +1003,13 @@ def tools() -> list[Tool]:
              "file": {"type": "string", "description": "Kaggle: which file (`data peek` with kaggle= lists them)"}}),
           coding_data_import,
           permission=lambda a: [("download", a.get("dataset") or f"kaggle:{a['kaggle']}")]
-          if a.get("dataset") or a.get("kaggle") else []),
+          if a.get("dataset") or a.get("kaggle") else [], changes_state=True),
         T("tasks_rewrite", "Job: rewrite the instructions of tasks made from commits into the request a person "
           "would have typed, with claude-code/sonnet (the person's Claude login). Commit messages alone are often "
           "too vague for any model. Sends each commit's diff to Claude, so it needs an approved 'rewrite' step in "
           "the plan. All commit tasks by default (training and sealed alike, so tests match training; sealed text "
           "goes only to that call, never to you); task_ids to limit it. Tests are unchanged.",
-          S({"task_ids": strs}), tasks_rewrite),
+          S({"task_ids": strs}), tasks_rewrite, changes_state=True),
         T("tasks_from_history", "Job: short verified tasks from the repos' own commits, one per commit that changed "
           "code and its tests. Each has an answer of at most max_lines (default 150) code lines in at most 5 files. The "
           "repo at the parent commit is the task; the commit's tests decide (reference passes, doing nothing fails). "

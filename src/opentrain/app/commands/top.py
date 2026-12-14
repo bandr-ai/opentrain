@@ -19,7 +19,7 @@ import sys
 import threading
 import time
 from pathlib import Path
-from typing import Any
+from typing import Any, NamedTuple
 
 from opentrain import __version__
 
@@ -355,21 +355,21 @@ GPU_ACCOUNTS = ("modal", "runpod", "tinker", "fireworks")
 
 def gpu_account() -> str | None:
     """The first GPU account set up on this machine, or None."""
+    from opentrain.kernel.readiness import _trainer as trainer_need
     from opentrain.kernel.state import state_dir
-    from opentrain.recipes.backends import get_backend
 
-    for name in GPU_ACCOUNTS:
-        try:
-            if get_backend(name, state_dir()).available()[0]:
-                return name
-        except Exception:  # noqa: BLE001 - a check must never fail the command
-            continue
-    return None
+    return next((n for n in GPU_ACCOUNTS if trainer_need(n, state_dir())["state"] == "ready"), None)
 
 
-def first_run_checks(directory: Path) -> list[tuple[str, bool | None, str, bool]]:
-    """What this machine has for OpenTrain: (thing, ready, how to fix, required). ``ready`` None: could not
-    tell. Only the agent's model is required to start; the rest is needed only by the plans that use it."""
+class Check(NamedTuple):
+    what: str
+    ready: bool | None  # None: could not tell
+    fix: str
+
+
+def first_run_checks(directory: Path) -> tuple[list[Check], list[Check]]:
+    """What this machine has for OpenTrain: (required, optional). Only the agent's model is required to start;
+    the rest is needed only by the plans that use it."""
     import shutil
 
     from opentrain.evals.harbor import docker_ready
@@ -379,35 +379,33 @@ def first_run_checks(directory: Path) -> list[tuple[str, bool | None, str, bool]
         ref, why = engine_check()
     except Exception as exc:  # noqa: BLE001 - a check must never fail the command
         ref, why = "?", f"could not check the agent's model: {exc}"
-    checks: list[tuple[str, bool | None, str, bool]] = [(f"the agent's model ({ref})", why is None, why or "", True)]
+    required = [Check(f"the agent's model ({ref})", why is None, why or "")]
     if why is None and ref.startswith("claude-code/") and claude_signed_in() is not True:
-        checks.append(("Claude Code signed in", None, "run `claude` once and sign in, if you have not", True))
-    checks.append(("a GPU account, to train and serve a model (Modal, RunPod, Tinker or Fireworks; billed to "
-                   "you)", gpu_account() is not None, "connect one in Settings > Connections when a plan trains",
-                   False))
-    checks.append(("Docker, for coding tasks (each attempt runs in its own container)", docker_ready(),
-                   "install Docker Desktop and start it, if you train on code", False))
-    checks.append(("uv, for coding tasks (runs Harbor)", bool(shutil.which("uvx")),
-                   "curl -LsSf https://astral.sh/uv/install.sh | sh", False))
+        required.append(Check("Claude Code signed in", None, "run `claude` once and sign in, if you have not"))
+    optional = [
+        Check("a GPU account, to train and serve a model (Modal, RunPod, Tinker or Fireworks; billed to you)",
+              gpu_account() is not None, "connect one in Settings > Connections when a plan trains"),
+        Check("Docker, for coding tasks (each attempt runs in its own container)", docker_ready(),
+              "install Docker Desktop and start it, if you train on code"),
+        Check("uv, for coding tasks (runs Harbor)", bool(shutil.which("uvx")),
+              "curl -LsSf https://astral.sh/uv/install.sh | sh")]
     if _trainer(directory) == "modal":
-        checks.append(("the modal package in this OpenTrain install (the Trainfile trains on Modal)",
-                       modal_installed(), "`uv pip install modal` in OpenTrain's environment, or reinstall with the "
-                       "modal extra: `uv tool install --force \"opentrain-cli[modal]\"`; then restart the server",
-                       False))
-    return checks
+        optional.append(Check("the modal package in this OpenTrain install (the Trainfile trains on Modal)",
+                              modal_installed(), "`uv pip install modal` in OpenTrain's environment, or reinstall "
+                              "with the modal extra: `uv tool install --force \"opentrain-cli[modal]\"`; then "
+                              "restart the server"))
+    return required, optional
 
 
 def print_checks(directory: Path) -> None:
-    rows = first_run_checks(directory)
-    for what, ready, fix, required in rows:
-        if required:
-            mark = "ok  " if ready else "TODO" if ready is False else "?   "
-            print(f"  {mark} {what}" + (f": {fix}" if fix and not ready else ""))
-    optional = [r for r in rows if not r[3]]
+    required, optional = first_run_checks(directory)
+    for c in required:
+        mark = "ok  " if c.ready else "TODO" if c.ready is False else "?   "
+        print(f"  {mark} {c.what}" + (f": {c.fix}" if c.fix and not c.ready else ""))
     if optional:
         print("  Only when a plan needs them:")
-        for what, ready, fix, _ in optional:
-            print(f"    {'ok  ' if ready else '--  '} {what}" + ("" if ready else f": {fix}"))
+    for c in optional:
+        print(f"    {'ok  ' if c.ready else '--  '} {c.what}" + ("" if c.ready else f": {c.fix}"))
 
 
 def modal_installed() -> bool:

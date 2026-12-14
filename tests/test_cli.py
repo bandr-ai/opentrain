@@ -94,10 +94,9 @@ def test_first_run_checks_require_only_the_agents_model(tmp_path, monkeypatch):
     from opentrain.kernel import engines
 
     monkeypatch.setattr(engines, "engine_check", lambda: ("claude-code/default", engines.NO_ENGINE))
-    rows = top.first_run_checks(tmp_path)
-    required = [r for r in rows if r[3]]
-    assert len(required) == 1 and required[0][1] is False and "Install Claude Code" in required[0][2]
-    names = [r[0] for r in rows if not r[3]]
+    required, optional = top.first_run_checks(tmp_path)
+    assert len(required) == 1 and required[0].ready is False and "Install Claude Code" in required[0].fix
+    names = [c.what for c in optional]
     assert any("Docker" in n for n in names) and any("GPU account" in n for n in names)
 
 
@@ -106,9 +105,12 @@ def test_web_checks_say_how_to_install_modal_when_the_trainfile_trains_there(tmp
 
     (tmp_path / "Trainfile").write_text("trainer  modal\n")
     monkeypatch.setattr(top, "modal_installed", lambda: False)
-    row = next(c for c in top.first_run_checks(tmp_path) if "modal package" in c[0])
-    assert row[1] is False and "uv pip install modal" in row[2] and "opentrain-cli[modal]" in row[2]
+    def modal_row():
+        return next((c for c in top.first_run_checks(tmp_path)[1] if "modal package" in c.what), None)
+
+    row = modal_row()
+    assert row.ready is False and "uv pip install modal" in row.fix and "opentrain-cli[modal]" in row.fix
     monkeypatch.setattr(top, "modal_installed", lambda: True)
-    assert next(c for c in top.first_run_checks(tmp_path) if "modal package" in c[0])[1] is True
+    assert modal_row().ready is True
     (tmp_path / "Trainfile").write_text("trainer  runpod\n")
-    assert not [c for c in top.first_run_checks(tmp_path) if "modal package" in c[0]]
+    assert modal_row() is None

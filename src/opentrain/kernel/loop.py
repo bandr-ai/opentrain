@@ -41,7 +41,7 @@ from opentrain.kernel.context import system_prompt
 from opentrain.kernel.loop_guard import LoopGuard
 from opentrain.kernel.tool import ToolContext, ToolError, ToolResult, run
 from opentrain.kernel.turn_state import pin, turn_state
-from opentrain.ot import VERBATIM, speak
+from opentrain.ot import speak
 
 if TYPE_CHECKING:
     from opentrain.kernel.project import Project
@@ -55,10 +55,6 @@ COMPACT_TOKENS = 150_000  # and never later than this: a 1M window re-sent whole
 KEEP_RECENT = 6  # messages kept verbatim after a compaction
 MAX_STEPS_NOTE = ("You have reached the step limit for this turn. Do not call tools. Summarise what you did, "
                   "what is left, and what the user should decide next.")
-
-
-FILE_TOOLS = frozenset({"shell", "read", "write", "edit", "glob", "grep"})
-"""Their output is the person's files and commands, passed through word for word."""
 
 
 class PermissionRejected(ToolError):
@@ -104,8 +100,10 @@ class Runner:
         self.turns: dict[str, Turn] = {}
         self.heard: dict[str, list[tuple[str, str | None]]] = {}  # written during a turn, not yet handed over
         cut = self._settle_crashed()
-        if self.loop is not None:  # once the server runs (its jobs service too), take up what the restart left
-            self.loop.call_soon_threadsafe(self._resume, cut)
+        self.resumed: Any = None  # the restart's leftovers being taken up (a concurrent future)
+        if self.loop is not None:  # once the server runs (its jobs service too), take up what the restart left,
+            # off the event loop: it reads every plan, page and inbox item
+            self.resumed = asyncio.run_coroutine_threadsafe(asyncio.to_thread(self._resume, cut), self.loop)
 
     # ------------------------------------------------------------------ admission
 
@@ -132,11 +130,16 @@ class Runner:
         message written as it went down) is woken to take them, and a chat whose turn the restart cut is told so
         and woken when its work goes on without the person (autonomous mode, or an approved plan with steps
         left), so an unattended run does not silently stop."""
+        from opentrain.app import artifacts
         from opentrain.kernel import autonomy
 
+        pages: list[dict[str, Any]] | None = None
         for sid in cut:
             try:
-                go_on = autonomy.is_on(self.project, sid) or self._plan_unfinished(sid, after_failure=True)
+                if pages is None:
+                    pages = artifacts.list_all(self.project.state)
+                go_on = autonomy.is_on(self.project, sid) or self._plan_unfinished(sid, after_failure=True,
+                                                                                   pages=pages)
             except Exception:  # noqa: BLE001 - resuming is a help, never a reason the server cannot start
                 go_on = False
             if go_on and not self._pending(sid):
@@ -277,10 +280,11 @@ class Runner:
                 return False
         return False
 
-    def _plan_unfinished(self, sid: str, after_failure: bool = False) -> bool:
+    def _plan_unfinished(self, sid: str, after_failure: bool = False,
+                         pages: list[dict[str, Any]] | None = None) -> bool:
         """An approved plan with steps not yet run, nothing of the chat running, and no page of the chat waiting
         on the person's decision. ``after_failure``: also when the last job failed (autonomous mode: the agent,
-        not the person, decides what changes)."""
+        not the person, decides what changes). ``pages``: every page (``artifacts.list_all``), when already read."""
         try:
             from opentrain.kernel.plan import show
 
@@ -297,7 +301,7 @@ class Runner:
             from opentrain.app import artifacts
 
             return not any(a.get("session_id") == sid and (a.get("decision") or {}) and not a["decision"].get("chosen")
-                           for a in artifacts.list_all(self.project.state))
+                           for a in (artifacts.list_all(self.project.state) if pages is None else pages))
         except Exception:  # noqa: BLE001 - a reminder is a help, never a reason to fail a turn
             return False
 
@@ -527,25 +531,20 @@ class Runner:
                 idle = 0 if self._progress_mark(sid) != before else agent_cap.idle_turns(self.project, sid) + 1
                 self.store.update("session", sid, {"metadata": {"idle_turns": idle}})
 
-    PROGRESS_TOOLS = frozenset({
-        "write", "edit",  # files
-        "plan_set", "propose", "goal_set", "init", "artifact_make", "eval_comparison",  # the plan, pages, decisions
-        "dataset_add", "dataset_edit", "dataset_import", "coding_data_import", "traces_import", "traces_score",
-        "themes_set", "themes_choose", "task_add", "tasks_pick", "tasks_rewrite", "data_build",  # data, graders
-        "recipe_set", "trainer_set",  # recipes
-        "prompt_version", "version_register", "version_propose", "dataset_promote", "version_use", "export",  # versions
-        "job_stop", "gpu_stop", "serving_start",  # what runs
-    })
-    """Completed calls that change state. Reads, searches, status and logs do not; jobs count on their own."""
-
     def _progress_mark(self, sid: str) -> tuple:
         """What a turn that made progress changes: the chat's jobs (evals included), its completed calls that
         change state (files, the plan, data and graders, recipes, versions put live or registered, comparisons,
         stops) and its plan's steps."""
         jobs = self.project.services.get("jobs")
+        tools = getattr(self.project.services.get("tools"), "tools", {})
+
+        def changed(name: str) -> bool:
+            t = tools.get(name.split("__")[-1])
+            return t is not None and t.changes_state
+
         written = sum(1 for p in self.store.find("part", session_id=sid)
                       if p.get("type") == "tool" and (p.get("tool") or {}).get("state") == "completed"
-                      and (p.get("tool") or {}).get("name", "").split("__")[-1] in self.PROGRESS_TOOLS)
+                      and changed((p.get("tool") or {}).get("name", "")))
         try:
             from opentrain.kernel.plan import show
 
@@ -791,7 +790,7 @@ class Runner:
             if title:
                 self.store.update("part", part["id"], {"tool": {"title": title}})
             result = await run(tool, ctx, args)
-            if name not in FILE_TOOLS and name not in VERBATIM:  # its own words name operations: say them as verbs
+            if not tool.verbatim:  # its own words name operations: say them as verbs
                 result = ToolResult(speak(result.output), title=result.title, metadata=result.metadata)
             note = turn.guard.record(name, args, result.output, failed=bool(result.metadata.get("error")))
             if note:  # the call closed a cycle: the reminder rides on its result, in the chat too

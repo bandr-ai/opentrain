@@ -16,6 +16,7 @@ from typing import Any
 from opentrain.data.datasets import KAGGLE_FILETYPES
 from opentrain.kernel.jobs import JobContext
 from opentrain.kernel.tool import Tool, ToolContext, ToolError, ToolResult, schema
+from opentrain.kernel.tools.train import _plan_link, _plan_step
 
 
 def _ds(ctx: ToolContext):
@@ -100,24 +101,30 @@ def _plus(a: float | None, b: float | None) -> float | None:
     return None if a is None or b is None else round(a + b, 4)
 
 
-def _paid_step(ctx: ToolContext, kind: str, usd: float | None, what: str, about: str | None = None,
+def _pick_step(ctx: ToolContext, kind: str, usd: float | None, about: str | None = None,
                planned: bool = True) -> str:
-    """The plan step a dataset job runs under, and the person's yes to its spend. Free work (``usd`` 0) joins an
-    open approved step of its kind if there is one, so that step completes when the job ends, and otherwise
-    needs nothing. Paid work must be an approved plan step (or an approved proposal) of ``kind``; its spend is
-    checked against that step's estimate, and asks once with the real figure when the step had none.
-    ``planned=False``: a quick paid look (an eval on training rows) that takes no step: its spend fits the
-    approved plan's room, or the person is asked."""
+    """The plan step a dataset job runs under. Free work (``usd`` 0) joins an open approved step of its kind if
+    there is one, so that step completes when the job ends, and otherwise needs nothing. Paid work must be an
+    approved plan step (or an approved proposal) of ``kind``. ``planned=False``: a quick paid look (an eval on
+    training rows) that takes no step. A rung of a ladder runs under the ladder's step ("")."""
     from opentrain.kernel import plan
-    from opentrain.kernel.tools.train import _plan_step
 
     if getattr(ctx, "under_ladder", False):
         return ""  # the ladder's own step and approval cover its rungs
     if usd == 0:
         return plan.attach(ctx.project, ctx.session_id, kind, about) if planned else ""
-    step = _plan_step(ctx, kind, about=about) if planned else ""
-    _ask_now(ctx, "spend", [what if usd is None else f"~${usd:.2f}: {what}"],
-             {"usd": usd, "what": what, "kind": kind})
+    return _plan_step(ctx, kind, about=about) if planned else ""
+
+
+def _paid_step(ctx: ToolContext, kind: str, usd: float | None, what: str, about: str | None = None,
+               planned: bool = True) -> str:
+    """The plan step a dataset job runs under (``_pick_step``), and the person's yes to its spend: checked against
+    that step's estimate, asking once with the real figure when the step had none; with no step, its spend fits
+    the approved plan's room or the person is asked."""
+    step = _pick_step(ctx, kind, usd, about, planned)
+    if usd != 0 and not getattr(ctx, "under_ladder", False):
+        _ask_now(ctx, "spend", [what if usd is None else f"~${usd:.2f}: {what}"],
+                 {"usd": usd, "what": what, "kind": kind})
     return step
 
 
@@ -131,12 +138,6 @@ def _ask_now(ctx: ToolContext, action: str, resources: list[str], metadata: dict
         raise ToolError(f"Not run: this needs the person's yes ({action}: {', '.join(resources)}) and cannot ask "
                         "from here")
     asyncio.run_coroutine_threadsafe(ctx.ask(action, resources, metadata=metadata), loop).result()
-
-
-def _link(ctx: ToolContext, step: str, job: dict[str, Any]) -> None:
-    from opentrain.kernel.tools.train import _plan_link
-
-    _plan_link(ctx, step, job)
 
 
 def summarize(state: Path, name: str) -> dict[str, Any]:
@@ -422,7 +423,7 @@ def dataset_label(ctx: ToolContext, name: str, teacher: str | None = None, only_
         ctx.session_id, "label", f"label {name} with {model}", work,
         summarize=lambda r: f"{r['labelled']} rows labelled by {r['teacher']}, {r['failed']} failed, "
                             f"${r['cost_usd']:.2f}.")
-    _link(ctx, step, job)
+    _plan_link(ctx, step, job)
     return ToolResult(f"Started job {job['id']} (labelling {len(todo)} rows of {name} with {model}). You will get "
                       "a system reminder when it ends.", title=f"label {name}", metadata={"job_id": job["id"]})
 
@@ -561,7 +562,7 @@ def dataset_eval(ctx: ToolContext, name: str, model: str, limit: int | None = No
                                                        summarize=summary)
         ctx.project.store.update("job", job["id"], {"dataset": name, "target": model, "split": split,
                                                     "settings": now, "eval_hash": admitted.get("heldout_sha")})
-    _link(ctx, step, job)
+    _plan_link(ctx, step, job)
     return ToolResult(f"Started job {job['id']} (evaluating {model} on {name}, {split}). You will get a system "
                       "reminder with the score when it ends. Do not poll.", title=f"eval {model}",
                       metadata={"job_id": job["id"]})
@@ -1092,14 +1093,9 @@ async def prompt_optimize(ctx: ToolContext, name: str, settings: dict[str, Any],
     left = float(x.get("max_usd") or float("inf"))  # API calls: the GPU budget does not cap them
     if est["usd"] > left:
         raise ToolError(f"prompt optimization is estimated at ${est['usd']:.2f}, over max_usd ${left:.2f}")
-    from opentrain.kernel import plan
-    from opentrain.kernel.tools.train import _plan_step
-
     free = all(usd_estimate(ctx.project.state, m, 1) == 0 for m in (x["model"], x["reflection_model"]))
-    if free or getattr(ctx, "under_ladder", False):  # free models, or a rung: the ladder's step covers it
-        step = "" if getattr(ctx, "under_ladder", False) else plan.attach(ctx.project, ctx.session_id, "prompt")
-    else:  # GEPA on paid models is a paid run: an approved plan step, its spend within the step's estimate
-        step = _plan_step(ctx, "prompt")
+    step = _pick_step(ctx, "prompt", 0 if free else None)
+    if not free and not getattr(ctx, "under_ladder", False):  # GEPA on paid models: a paid run, asked under its step
         await ctx.ask("spend", [f"~${est['usd']:.2f}: GEPA rewrites the prompt on {name}'s training rows "
                                 f"(they go to {x['model']} and {x['reflection_model']})"],
                       metadata={"dataset": name, "usd": est["usd"], **est})
@@ -1145,7 +1141,7 @@ async def prompt_optimize(ctx: ToolContext, name: str, settings: dict[str, Any],
         ledger.release(rid)
         raise
     ctx.project.store.update("job", job["id"], {"dataset": name, "method": "prompt", "recipe": {**r, "extra": x}})
-    _link(ctx, step, job)
+    _plan_link(ctx, step, job)
     return ToolResult(f"Started job {job['id']} (GEPA prompt optimization on {name}'s training rows, ~"
                       f"${est['usd']:.2f}). You will get a system reminder when it ends. Do not poll.",
                       title=f"prompt on {name}", metadata={"job_id": job["id"]})
@@ -1345,7 +1341,7 @@ def tools() -> list[Tool]:
           S({"hf": {"type": "string"}, "config": {"type": "string"}, "split": {"type": "string"},
              "query": {"type": "string"}, "where": {"type": "string"}, "stats": {"type": "boolean"},
              "kaggle": {"type": "string"}}),
-          dataset_peek, title=lambda a: a.get("hf") or a.get("kaggle") or ""),
+          dataset_peek, title=lambda a: a.get("hf") or a.get("kaggle") or "", verbatim=True),
         T("dataset_recipe", "The tested training recipe for a dataset, with its cost on the Trainfile's trainer. It gives the "
           "task kind, the plan (which methods suit it, in "
           "order: prompt = GEPA on the base model's system prompt, no training; sft, opd = on-policy distillation, "
@@ -1363,7 +1359,7 @@ def tools() -> list[Tool]:
           "(the reference it came with, who labelled it since and when).",
           S({"name": {"type": "string"}, "offset": {"type": "integer"}, "limit": {"type": "integer"},
              "row_id": {"type": "string"}}, ["name"]),
-          dataset_show),
+          dataset_show, verbatim=True),
         T("dataset_import", "Create or extend a dataset from a file (JSONL, JSON, CSV: chat 'messages', or "
           "prompt/completion-like columns), a public Hugging Face dataset, or a Kaggle dataset. Rows are split "
           "train/held-out by the Trainfile.",
@@ -1381,14 +1377,14 @@ def tools() -> list[Tool]:
              "heldout": {"type": "number", "description": "share of new rows sealed for evaluation (default: the "
                          "Trainfile's); 1 makes an eval-only dataset, e.g. a benchmark's test split"},
              "description": {"type": "string"}, "system": {"type": "string"}}, ["name"]),
-          dataset_import, permission=lambda a: [("import", a["path"])] if a.get("path") else []),
+          dataset_import, permission=lambda a: [("import", a["path"])] if a.get("path") else [], changes_state=True),
         T("dataset_add", "Add rows you wrote or generated: objects with 'messages' (chat) or prompt and completion. "
           "Use this to build a dataset from the user's description, from documents, or from examples they paste.",
           S({"name": {"type": "string"}, "rows": {"type": "array", "items": obj},
              "description": {"type": "string"}, "system": {"type": "string"},
              "heldout": {"type": "number", "description": "share sealed for evaluation (default: the Trainfile's); "
                          "1 for evaluation rows you wrote first, 0 for training rows written after them"}},
-            ["name", "rows"]), dataset_add),
+            ["name", "rows"]), dataset_add, changes_state=True),
         T("dataset_edit", "Change a dataset: its description, system prompt, grader, rows, reference answers, or how "
           "every model answers it in evals. grader: {type: exact|contains|regex|json|"
           "number|judge|command|python, rubric, pattern, model, command, path, threshold}; python: a .py file "
@@ -1399,7 +1395,7 @@ def tools() -> list[Tool]:
           S({"name": {"type": "string"}, "description": {"type": "string"}, "system": {"type": "string"},
              "grader": obj, "remove_ids": {"type": "array", "items": {"type": "string"}}, "inference": obj,
              "label": {"type": "object", "additionalProperties": {"type": "string"}}}, ["name"]),
-          dataset_edit, permission=lambda a: []),
+          dataset_edit, permission=lambda a: [], changes_state=True),
         T("dataset_label", "Job: write reference answers for training rows with a teacher model (distillation). "
           "Each row keeps the reference it came with and records the teacher and when (dataset_show row_id=); the "
           "data recipe's teacher step keeps a teacher's answer only where the grader passes it. Costs model tokens.",
@@ -1422,7 +1418,7 @@ def tools() -> list[Tool]:
           dataset_eval, permission=lambda a: []),  # a paid held-out eval is a plan step; its spend is checked inside
         T("evals", "Past evals (a dataset's, or one eval's per-row scores and answers on split=train; a held-out "
           "eval shows its summary only).",
-          S({"dataset": {"type": "string"}, "eval_id": {"type": "string"}}), evals_list),
+          S({"dataset": {"type": "string"}, "eval_id": {"type": "string"}}), evals_list, verbatim=True),
         T("dataset_grade", "Grade an answer you give with the dataset's grader, against a training row "
           "(row_id) or a prompt and reference. Check a grader or a reward on controls before spending: the "
           "reference should pass; an empty, off-task or stuffed answer should not.",
@@ -1430,7 +1426,7 @@ def tools() -> list[Tool]:
              "prompt": {"type": "string"}, "reference": {"type": "string"}}, ["name", "answer"]), dataset_grade),
         T("model_try", "Ask one model one prompt and see its answer (a version like v3, or provider/model).",
           S({"model": {"type": "string"}, "prompt": {"type": "string"}, "system": {"type": "string"}},
-            ["model", "prompt"]), model_try),
+            ["model", "prompt"]), model_try, verbatim=True),
         T("dataset_train", "Train the Trainfile's base model on a dataset's training rows with one method (prompt, sft, "
           "rejection, opd, rl; default: the recipe's first). It runs on the Trainfile's trainer with the recipe's settings. "
           "prompt trains nothing: GEPA rewrites the system prompt on training rows (settings: model, "
@@ -1454,10 +1450,10 @@ def tools() -> list[Tool]:
           "'base' (the coding base model) or a version. Scored, gated and served like any version; spends nothing.",
           S({"model": {"type": "string"}, "system": {"type": "string"}, "path": {"type": "string"},
              "dataset": {"type": "string"}}, ["model"]), prompt_version,
-          permission=lambda a: [("read", a["path"])] if a.get("path") else []),
+          permission=lambda a: [("read", a["path"])] if a.get("path") else [], changes_state=True),
         T("dataset_promote", "The gate for a version trained on a dataset, which decides whether it ships. It must beat the baseline (what is live, or "
           "the model you name) on the same held-out rows, with no regressions unless the Trainfile allows them; a "
           "trained version must also beat the best prompt version. Records the run in the recipe ledger.",
           S({"version": {"type": "string"}, "baseline": {"type": "string"}}, ["version"]), dataset_promote,
-          permission=lambda a: [("promote", a["version"])]),
+          permission=lambda a: [("promote", a["version"])], changes_state=True),
     ]

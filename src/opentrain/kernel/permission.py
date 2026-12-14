@@ -41,7 +41,7 @@ import fnmatch
 import time
 from typing import Any
 
-from opentrain.kernel import autonomy
+from opentrain.kernel import autonomy, plan
 from opentrain.kernel.questions import _after_wait
 from opentrain.kernel.tool import ToolContext, ToolError
 
@@ -52,11 +52,7 @@ BASE: list[dict[str, Any]] = [
     {"action": "read", "resource": "*.env.example", "effect": "allow"},
 ]
 REPLIES = ("once", "always", "reject")
-FLOOR: list[dict[str, Any]] = [{"action": a, "resource": "*", "effect": "ask"}
-                               for a in ("spend", "upload", "promote", "serve")]
-PLAN_GATED_TOOLS = frozenset({"sample_run", "tasks_teach", "rl_run", "tasks_from_history"})
-"""Tools whose spend (or upload) the plan gate checks inside, before anything runs (``plan.require``): the
-check named in their permission list is that one, never a card in front of it."""
+FLOOR: list[dict[str, Any]] = [{"action": a, "resource": "*", "effect": "ask"} for a in plan.GATED]
 
 
 class PermissionRejected(ToolError):
@@ -123,9 +119,10 @@ class Permissions:
             return "allow" if any(fnmatch.fnmatchcase(action, a) for a in auto) else "deny"
         return e
 
-    def hidden(self, agent: Any, tool: str) -> bool:
-        """A tool is hidden from an agent when its whole action is denied and no narrower rule opens it."""
-        rules = self.rules(agent)
+    def hidden(self, agent: Any, tool: str, rules: list[dict[str, Any]] | None = None) -> bool:
+        """A tool is hidden from an agent when its whole action is denied and no narrower rule opens it.
+        ``rules``: the agent's rules (``rules``), when already read for other tools."""
+        rules = self.rules(agent) if rules is None else rules
         if evaluate(rules, tool, "*") != "deny":
             return False
         # a narrower rule opens it only if it comes after the last blanket deny (later rules win)
@@ -155,24 +152,28 @@ class Permissions:
                                          "that rule (opentrain.jsonc `permissions`)")
             if e == "ask":
                 need.append(r)
-        from opentrain.kernel import plan
+        step = getattr(ctx, "plan_step", None)
+
+        def covers() -> dict[str, Any]:  # the plan is read once for a call's asks, again only once it changed
+            view = getattr(ctx, "plan_view", None)
+            if view is None or view.sid != ctx.session_id or not view.current():
+                view = ctx.plan_view = plan.View(self.project, ctx.session_id)
+            return plan.covers(self.project, ctx.session_id, action, metadata, step, view)
 
         if action == "upload" and metadata.get("publish") and not need:  # allowed by autonomous mode or --yes
-            if not plan.covers(self.project, ctx.session_id, action, metadata, getattr(ctx, "plan_step", None))["ok"]:
+            if not covers()["ok"]:
                 raise PermissionRejected(
                     f"Not run: publishing weights to Hugging Face ({metadata['publish']}, "
                     f"{'public' if metadata.get('public') else 'private'}) needs the person's own yes, even in "
                     "autonomous mode. Stop here and say what you would publish; they can approve it in the app")
         if not need:
-            if action == "spend" and getattr(ctx, "plan_step", None):  # allowed without a card (autonomous mode,
-                # the person's own rule): a step's real price still joins the plan, so its spend limit counts it
-                c = plan.covers(self.project, ctx.session_id, action, metadata, ctx.plan_step)
+            if action == "spend" and step:  # allowed without a card (autonomous mode, the person's own
+                # rule): a step's real price still joins the plan, so its spend limit counts it
+                c = covers()
                 if c.get("reprice"):
                     plan.reprice(self.project, ctx.session_id, c["reprice"], c.get("usd"))
             return
-        if action in ("spend", "upload") and metadata.get("tool") in PLAN_GATED_TOOLS:
-            return  # its plan gate runs first thing inside: an approved step of its kind, or it refuses
-        covered = plan.covers(self.project, ctx.session_id, action, metadata, getattr(ctx, "plan_step", None))
+        covered = covers()
         if covered["ok"]:
             return  # the approved plan says this, and the person approved it
         props = self.project.services.get("proposals")
@@ -195,6 +196,7 @@ class Permissions:
             raise
         finally:
             self.waiting.pop(req["id"], None)
+            ctx.plan_view = None  # the plan may have changed while the card waited
             _after_wait(self.project, ctx.session_id)
         if reply == "reject":
             raise PermissionRejected("the user rejected this" + (f": {message}" if message else

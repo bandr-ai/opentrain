@@ -3,6 +3,13 @@ import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from "rea
 import { api, ApiError, events, Message, Session } from "../api";
 import { go, useApp } from "../App";
 import { toastError } from "../ui";
+import { useResource } from "../useResource";
+import { artifactIdOf, PendingDecision } from "./Artifacts";
+import { PermissionAsk, ProposalCard, QuestionAsk } from "./Asks";
+import { AgentHello } from "./AgentHello";
+import { Composer, send, useAutonomousDefault, useCommands } from "./Composer";
+import { JobCard, MessageView } from "./Transcript";
+import { Working } from "./Working";
 
 const NO_LIMIT_OK = "opentrain.autonomous.no_gpu_limit";
 
@@ -14,13 +21,6 @@ function confirmNoLimit(limit: number | null): boolean {
   if (yes) localStorage.setItem(NO_LIMIT_OK, "1");
   return yes;
 }
-import { useResource } from "../useResource";
-import { artifactIdOf, PendingDecision } from "./Artifacts";
-import { PermissionAsk, ProposalCard, QuestionAsk } from "./Asks";
-import { AgentHello } from "./AgentHello";
-import { Composer, send, useAutonomousDefault, useCommands } from "./Composer";
-import { JobCard, MessageView } from "./Transcript";
-import { Working } from "./Working";
 
 // The agent sits beside the board: it does the work, proposes one step at a time, and you steer it.
 //   Agent.tsx       the panel: one chat's conversation, live

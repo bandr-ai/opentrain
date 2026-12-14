@@ -108,7 +108,8 @@ def tools() -> list[Tool]:
           "ship / improve the data / roll back. Make it after eval_request for both; link the data card and the "
           "recipe plan it came from. Its one question is whether to ship; choosing Ship it approves promoting "
           "this version, so do not ask again.",
-          S({"after": {"type": "string"}, "before": {"type": "string"}, "links": strs}, ["after"]), eval_comparison),
+          S({"after": {"type": "string"}, "before": {"type": "string"}, "links": strs}, ["after"]), eval_comparison,
+          changes_state=True),
         T("artifact_make", "Make an artifact of any other kind, or a new version of one (pass its id): a page of "
           "blocks that leads one step. Put it where it belongs with `tab`: `data` (what the training set is made of, "
           "what was held back, how examples look), `metrics` (scores, comparisons, curves: did it work), `runs` "
@@ -135,9 +136,10 @@ def tools() -> list[Tool]:
                           "the whole plan: everything it needs up to about cost_usd runs without asking again, so "
                           "do not propose those steps. A recipe_plan always has approves with the plan's total."},
              "links": strs, "id": {"type": "string", "description": "an existing artifact's id: save a new version"}},
-            ["kind", "title", "blocks"]), artifact_make),
+            ["kind", "title", "blocks"]), artifact_make, changes_state=True),
         T("artifacts", "The project's artifacts, newest first, with the decision each one asks and what the person "
           "chose.", S(), artifacts_list),
         T("artifact_show", "One artifact in full (a version, default the latest), including the person's decision "
-          "and note.", S({"id": {"type": "string"}, "version": {"type": "integer"}}, ["id"]), artifact_show),
+          "and note.", S({"id": {"type": "string"}, "version": {"type": "integer"}}, ["id"]), artifact_show,
+          verbatim=True),
     ]

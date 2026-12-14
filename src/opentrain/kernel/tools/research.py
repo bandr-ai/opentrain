@@ -246,15 +246,15 @@ def tools() -> list[Tool]:
           "compact: title, year, venue, citations, code, a two-sentence TL;DR. Read abstracts here before reading "
           "any paper. `unavailable` lists sources that did not answer.",
           S({"queries": strs, "sources": strs, "limit": {"type": "integer"},
-             "since_year": {"type": "integer"}}, ["queries"]), research_search),
+             "since_year": {"type": "integer"}}, ["queries"]), research_search, verbatim=True),
         T("paper_read", "Read one paper cheaply. Without `sections`, its title, abstract, code links and outline "
           "(section names and sizes); then call again with `sections` (words from the outline: \"method\", "
           "\"ablation\", \"limitations\", \"4.2\") for only those. arXiv ids or URLs, Hugging Face paper URLs; "
           "OpenReview forums when OpenReview allows it. Ask only for the sections you need.",
-          S({"paper": {"type": "string"}, "sections": strs}, ["paper"]), paper_read),
+          S({"paper": {"type": "string"}, "sections": strs}, ["paper"]), paper_read, verbatim=True),
         T("page_read", "Read the start of one web page as text: a model card, a dataset card, a repository's "
           "README (training settings are often there). For the research subagent.",
-          S({"url": {"type": "string"}}, ["url"]), page_read, title=lambda a: a.get("url", "")),
+          S({"url": {"type": "string"}}, ["url"]), page_read, title=lambda a: a.get("url", ""), verbatim=True),
         T("recipes_report", "File the research result: the question, up to 6 recipe rows best first, the first pick "
           "and why, and what is thin. Each row: source (short name), url, result (the measured number, on what, "
           "from what), data (kind, size), format_match (yes|partly|no: their data has our shape?), method (as the "
