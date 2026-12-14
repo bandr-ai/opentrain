@@ -499,9 +499,9 @@ def tools() -> list[Tool]:
                                                                "answers in a few minutes"}},
                  "required": ["question", "options"]}}}, ["questions"]),
              _question),
-        Tool("propose", "Propose one paid or gated step that no plan covers (the chat has no plan, or its plan "
-             "finished and the person asks for one more thing) and wait for the user to approve, change or skip it: "
-             "what it is, why, the cost and how long. A run's paid work goes in the plan instead (plan set), "
+        Tool("propose", "Propose one paid or gated step that no plan covers, and wait for the person to approve, "
+             "change or skip it. Use it when the chat has no plan, or its plan finished and the person asks for one "
+             "more thing; say what it is, why, the cost and how long. A run's paid work goes in the plan instead (plan set), "
              "approved once. Approving grants the gated actions listed in needs for this step, up to its cost, so "
              "the user is not asked again for each of them; each approved step keeps its own grant. Never for "
              "free steps (just do them), and never for a step the plan holds.",
