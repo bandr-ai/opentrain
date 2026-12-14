@@ -397,8 +397,16 @@ async def decide_artifact(request: web.Request):
 
     b = await body_of(request)
     p = project_of(request)
-    a = await _run(artifacts.decide, p.state, request.match_info["id"], str(b.get("option") or ""),
-                   str(b.get("note") or ""))
+    v = b.get("version")
+    if v is not None and (isinstance(v, bool) or not isinstance(v, int)):
+        raise ApiError(400, "version is the page version the decision was made on (an integer)")
+    try:  # with the version on screen: a page that changed since is never decided blind
+        a = await asyncio.to_thread(artifacts.decide, p.state, request.match_info["id"], str(b.get("option") or ""),
+                                    str(b.get("note") or ""), version=v)
+    except artifacts.StaleVersion as exc:
+        raise ApiError(409, str(exc), "stale_version") from None
+    except artifacts.ArtifactError as exc:
+        raise ApiError(400, str(exc)) from None
     ap = artifacts.approval(a)
     props = p.services.get("proposals")
     if ap and a.get("session_id") and props is not None:  # the go-ahead on a plan: the whole run is approved

@@ -16,7 +16,7 @@ export function seedOf(s: string) {
 
 function Strokes({ d, dash, width }: { d: Drawable; dash?: string; width?: number }) {
   return <>{gen.toPaths(d).map((p, i) => (
-    <path key={i} d={p.d} fill="none" stroke="currentColor" strokeWidth={width ?? p.strokeWidth} strokeDasharray={dash} strokeLinecap="round" />
+    <path key={i} className="sk-stroke" d={p.d} fill="none" stroke="currentColor" strokeWidth={width ?? p.strokeWidth} strokeDasharray={dash} strokeLinecap="round" />
   ))}</>;
 }
 
@@ -50,8 +50,10 @@ export function SketchBox({ seed, fill, dashed, className = "", style, children,
   const Tag = as as "div";
   return (
     <Tag ref={ref} className={`sk-box ${className}`} style={style} {...rest}>
+      {/* The fill is a plain CSS background, not SVG: themes and extensions that recolor SVG leave it alone. */}
+      <span className="sk-fill sk-fill-box" aria-hidden="true" style={{ "--sk-fill": fill || "var(--raised)" } as CSSProperties} />
       <svg className="sk-bg" aria-hidden="true" width={w} height={h}>
-        {d && <><path d={rr(3, 3, w - 6, h - 6, 9)} style={{ fill: fill || "var(--raised)" }} /><Strokes d={d} dash={dashed ? "7 6" : undefined} /></>}
+        {d && <Strokes d={d} dash={dashed ? "7 6" : undefined} />}
       </svg>
       {children}
     </Tag>
@@ -66,8 +68,8 @@ export function SketchDot({ seed, size = 26, fill, dashed, className = "", child
   const d = useMemo(() => gen.circle(size / 2, size / 2, size - 4, { ...BASE, roughness: 0.9, seed: s }), [size, s]);
   return (
     <span className={`sk-dot ${className}`} style={{ width: size, height: size }} title={title}>
+      <span className="sk-fill sk-fill-dot" aria-hidden="true" style={{ "--sk-fill": fill || "var(--raised)" } as CSSProperties} />
       <svg aria-hidden="true" width={size} height={size}>
-        <circle cx={size / 2} cy={size / 2} r={size / 2 - 3} style={{ fill: fill || "var(--raised)" }} />
         <Strokes d={d} dash={dashed ? "4 4" : undefined} />
       </svg>
       <span className="sk-dot-in">{children}</span>

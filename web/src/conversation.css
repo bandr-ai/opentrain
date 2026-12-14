@@ -45,23 +45,15 @@
 .agent .composer-bar { gap:6px; flex-wrap:wrap; padding:6px 10px 10px; }
 .agent .composer-bar button { border-radius:6px; }
 .agent .composer-bar .btn.primary:disabled { background:var(--sunken); color:var(--muted); opacity:1; border-color:var(--line); }
-.chat-usage { border:0; gap:20px; background:none; }
+.chat-usage { padding:14px 18px; gap:20px; background:none; }
+.chat-usage .usage-c + .usage-c { border:0; }
 .chat-usage .usage-c { color:var(--muted); font-size:13px; background:none; padding:0; gap:8px; }
-.chat-usage .usage-c > div { display:flex; flex-wrap:wrap; gap:5px; justify-content:space-between; }
-.chat-usage strong { color:var(--text); font-weight:550; font-variant-numeric:tabular-nums; }
-.chat-usage small { font-size:12px; }
-.chat-usage progress { appearance:none; height:4px; width:100%; border:0; border-radius:4px; overflow:hidden; background:var(--line); }
-.chat-usage progress::-webkit-progress-bar { background:var(--line); }
-.chat-usage progress::-webkit-progress-value { background:var(--teal); }
-.chat-usage progress::-moz-progress-bar { background:var(--teal); }
-.chat-next { padding-block:12px; border-block:1px solid var(--line); font-size:14px; }
-.chat-next span, .chat-next small { color:var(--muted); margin-right:8px; }
-@container (max-width:460px) {
-  .agent .msg-ai { padding-left:0; }
-  .agent .msg-avatar { display:none; }
-  .agent .msg-user { max-width:94%; }
-  .agent .composer-bar { row-gap:9px; }
-}
+.chat-usage .usage-c > div:first-child { display:flex; flex-wrap:wrap; gap:5px; justify-content:space-between; }
+.chat-usage b { color:var(--text); font-weight:550; font-variant-numeric:tabular-nums; }
+.chat-usage .usage-segments { display:grid; gap:1px; }
+.chat-usage .usage-segments i { height:4px; background:var(--line); }
+.chat-usage .usage-segments .filled { background:var(--teal); }
+.chat-usage .usage-segments.hot .filled { background:var(--warn); }
 .send-actions { display:flex; align-items:center; gap:6px; margin-left:auto; }
 .toggle-details { background:none; border:0; font:500 12px var(--sans); color:var(--muted); cursor:pointer; padding:6px; }
 .toggle-details:hover { color:var(--text); }

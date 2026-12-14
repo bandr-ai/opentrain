@@ -161,8 +161,13 @@ async def proposals(request: web.Request):
 
 @routes.get("/api/job")
 async def jobs(request: web.Request):
-    return ok(project_of(request).services["jobs"].list(request.query.get("session"),
-                                                        active=request.query.get("active") == "1"))
+    from opentrain.kernel.jobs import with_release
+    from opentrain.web.api import job_evidence
+
+    p = project_of(request)
+    found = p.services["jobs"].list(request.query.get("session"), active=request.query.get("active") == "1")
+    found = [with_release(p, j) for j in found]  # the backend's own record: a release lands after the job ends
+    return ok([{**j, **job_evidence(j)} for j in found])
 
 
 @routes.get("/api/experiments")
@@ -174,7 +179,12 @@ async def experiments(request: web.Request):
 
 @routes.get("/api/job/{jid}")
 async def job(request: web.Request):
-    return ok(project_of(request).services["jobs"].get(request.match_info["jid"]))
+    from opentrain.kernel.jobs import with_release
+    from opentrain.web.api import job_evidence
+
+    p = project_of(request)
+    j = with_release(p, p.services["jobs"].get(request.match_info["jid"]))
+    return ok({**j, **job_evidence(j)})
 
 
 @routes.get("/api/job/{jid}/logs")
@@ -479,11 +489,17 @@ async def plans(request: web.Request):
 
 @routes.get("/api/session/{sid}/data")
 async def chat_data(request: web.Request):
-    from opentrain.app import views
-
     p = project_of(request)
     p.session(request.match_info["sid"])
-    return ok(await asyncio.to_thread(views.data, p, request.match_info["sid"]))
+    return ok(await asyncio.to_thread(_chat_data, p, request.match_info["sid"]))
+
+
+def _chat_data(p: Any, sid: str) -> dict[str, Any]:
+    """The Data tab: what views.data reads, plus the training set's manifest in full (``web.api.chat_manifest``)."""
+    from opentrain.app import views
+    from opentrain.web import api
+
+    return {**views.data(p, sid), "manifest": api.chat_manifest(p, sid)}
 
 
 @routes.get("/api/session/{sid}/data/rows")
@@ -530,20 +546,37 @@ async def metrics(request: web.Request):
 
 @routes.get("/api/session/{sid}/metrics")
 async def chat_metrics(request: web.Request):
-    from opentrain.app import views
-
     p = project_of(request)
-    p.session(request.match_info["sid"])
-    return ok(await asyncio.to_thread(views.metrics, p, request.match_info["sid"]))
+    sid = request.match_info["sid"]
+    p.session(sid)
+    a, b = request.query.get("a") or None, request.query.get("b") or None
+    return ok(await asyncio.to_thread(_chat_metrics, p, sid, a, b))
+
+
+def _chat_metrics(p: Any, sid: str, a: str | None, b: str | None) -> dict[str, Any]:
+    """The Metrics tab: every score and attempt this chat measured, plus the paired comparison of its baseline
+    and candidate (``web.api.chat_comparison``; ``a``/``b`` pick other score names of this chat)."""
+    from opentrain.app import views
+    from opentrain.web import api
+
+    return {**views.metrics(p, sid), "comparison": api.chat_comparison(p, sid, a, b)}
 
 
 @routes.get("/api/session/{sid}/runs")
 async def chat_runs(request: web.Request):
-    from opentrain.app import views
-
     p = project_of(request)
     p.session(request.match_info["sid"])
-    return ok(await asyncio.to_thread(views.runs, p, request.match_info["sid"]))
+    return ok(await asyncio.to_thread(_chat_runs, p, request.match_info["sid"]))
+
+
+def _chat_runs(p: Any, sid: str) -> list[dict[str, Any]]:
+    """The Runs tab: each job's compute, plus its resource release and cost settlement as recorded
+    (``web.api.job_evidence``: ``unknown`` where nothing recorded them)."""
+    from opentrain.app import views
+    from opentrain.kernel.jobs import with_release
+    from opentrain.web import api
+
+    return [{**r, **api.job_evidence(with_release(p, p.store.get("job", r["id"]) or {}))} for r in views.runs(p, sid)]
 
 
 # ------------------------------------------------------------------ Settings: the Trainfile as a form

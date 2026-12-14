@@ -7,7 +7,7 @@ import ModelPage from "./pages/ModelPage";
 import TasksPage from "./pages/TasksPage";
 import RecipesPage from "./pages/RecipesPage";
 import ChatView from "./pages/ChatView";
-import { Boundary, Icon, Monkey, money, throttle, Toasts, useMedia } from "./ui";
+import { Boundary, Icon, Monkey, money, onVisible, pageHidden, same, throttle, Toasts, useMedia } from "./ui";
 import BoardPage, { DropZone } from "./pages/Board";
 import GridPage from "./pages/Grid";
 import { EvalDetail } from "./pages/Evals";
@@ -93,7 +93,6 @@ export function store(key: string, v: string | null) {
 export default function App() {
   const [route, setRoute] = useState<Route>(parse(window.location.hash));
   const [status, setStatus] = useState<Status | null>(null);
-  const [board, setBoard] = useState<Board | null>(null);
   const [dataset, setDatasetState] = useState<string | null>(stored("ot.dataset"));
   const [sessions, setSessions] = useState<Session[]>([]);
   const [busy, setBusy] = useState<Record<string, string>>({});
@@ -115,6 +114,15 @@ export default function App() {
 
   // the open chat is the one in the link
   const sid = route.page === "c" && route.arg ? route.arg : null;
+  const query = new URLSearchParams();
+  if (dataset) query.set("dataset", dataset);
+  if (sid) query.set("session_id", sid);
+  const { data: board = null, reload: reloadBoard, error: boardError } = useResource<Board>(
+    query.size ? `/api/board?${query}` : "/api/board",
+  );
+  useEffect(() => {
+    if (boardError && "status" in boardError && boardError.status === 401) setAuthError(true);
+  }, [boardError]);
   const sidRef = useRef(sid);
   sidRef.current = sid;
   const setSid = useCallback((s: string | null) => { if (s) go("c", s); else go(""); }, []);
@@ -158,29 +166,25 @@ export default function App() {
   }, [board?.dataset, toggleSide]);
 
   const reloadStatus = useCallback(() => {
-    api.get<Status>("/api/status").then(setStatus).catch((e) => e?.status === 401 && setAuthError(true));
+    api.get<Status>("/api/status").then(keep(setStatus)).catch((e) => e?.status === 401 && setAuthError(true));
   }, []);
-  const reloadBoard = useCallback(() => {
-    api.get<Board>(`/api/board${dataset ? `?dataset=${encodeURIComponent(dataset)}` : ""}`).then(setBoard)
-      .catch((e) => e?.status === 401 && setAuthError(true));
-  }, [dataset]);
   const reloadSessions = useCallback(() => {
     api.get<Session[]>("/api/session").then((s) =>
-      setSessions([...s].sort((a, b) => (b.time?.updated ?? b.time?.created ?? 0) - (a.time?.updated ?? a.time?.created ?? 0))),
+      keep(setSessions)([...s].sort((a, b) => (b.time?.updated ?? b.time?.created ?? 0) - (a.time?.updated ?? a.time?.created ?? 0))),
     ).catch(() => {});
   }, []);
   const reloadModels = useCallback(() => {
     api.get<{ models: ModelRow[]; default: string }>("/api/model").then((m) => {
-      setModels(m.models);
+      keep(setModels)(m.models);
       setDefaultModel(m.default);
     }).catch(() => {});
   }, []);
   const reloadJobs = useCallback(() => {
-    api.get<Job[]>("/api/job").then(setJobs).catch(() => {});
+    api.get<Job[]>("/api/job").then(keep(setJobs)).catch(() => {});
   }, []);
-  // Pages: the one poll for them (the server sends no event when one is made or decided), and again when a
-  // tool finishes, since that may have made one.
-  const arts = useResource<Artifact[]>("/api/artifacts", { events: madeAPage, poll: 5000 });
+  // Pages: reloaded when the server says one was saved or decided (artifact.saved / artifact.decided) and when a
+  // tool finishes; a slow poll (paused in a hidden tab) and the reload on reconnect catch anything missed.
+  const arts = useResource<Artifact[]>("/api/artifacts", { events: madeAPage, poll: 30_000 });
   const artifacts = arts.data ?? (arts.error ? NO_ARTIFACTS : null);
   const reloadArtifacts = arts.reload;
   const { mutate: patchArtifacts } = arts;
@@ -205,7 +209,6 @@ export default function App() {
 
   const { plans, savedPlan } = usePlans(sessions);
 
-  useEffect(() => { reloadBoard(); }, [reloadBoard]);
 
   useEffect(() => {
     reloadStatus();
@@ -232,6 +235,7 @@ export default function App() {
     return events.on((e) => {
       if (e.type === "session.status") {
         setBusy((b) => {
+          if ((b[e.data.session_id] ?? "idle") === e.data.status) return b;
           const n = { ...b };
           if (e.data.status === "idle") delete n[e.data.session_id];
           else n[e.data.session_id] = e.data.status;
@@ -403,13 +407,19 @@ function useStale(): "restart" | "reload" | null {
       setStale(b.restart ? "restart" : mine && b.script && b.script !== mine ? "reload" : null);
     }).catch(() => {});
     check();
-    const t = setInterval(check, 60_000);
-    return () => clearInterval(t);
+    const t = setInterval(() => { if (!pageHidden()) check(); }, 60_000);
+    const off = onVisible(check);
+    return () => { clearInterval(t); off(); };
   }, []);
   return stale;
 }
 
 const NO_ARTIFACTS: Artifact[] = [];
+
+/** A setter that keeps the current value when a reload brings the same data, so nothing re-renders for it. */
+function keep<T>(set: React.Dispatch<React.SetStateAction<T>>) {
+  return (v: T) => set((cur) => (same(cur, v) ? cur : v));
+}
 
 /** Below this width the chat list is a menu over the page instead of a column. */
 const NARROW = "(max-width: 820px)";
@@ -439,7 +449,7 @@ function usePlans(_sessions: Session[]) {
       if (pending) return;
       pending = true;
       api.get<Record<string, Plan | null>>("/api/plan").then(
-        (all) => { if (alive) setPlans(all || {}); },
+        (all) => { if (alive) setPlans((cur) => (same(cur, all || {}) ? cur : all || {})); },
         () => { /* kept as is; tried again on the next event or reconnect */ },
       ).finally(() => { pending = false; });
     };

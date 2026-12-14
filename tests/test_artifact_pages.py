@@ -65,6 +65,19 @@ def test_the_page_is_the_same_in_the_app_and_shared(tmp_path):
     assert "Go?" not in inside and 'data-theme="dark"' in inside  # the app draws the decision itself
 
 
+def test_inside_the_app_the_title_is_said_once(tmp_path):
+    a = art.save(tmp_path, kind="run_page", title="Run <1>", summary="It **worked**.", blocks=TEXT)
+    shared, inside = art.to_html(a), art.to_html(a, embed=True)
+    # the shared page is whole: kind and time, the title as its heading, the summary
+    assert "<h1>Run &lt;1&gt;</h1>" in shared and 'class="eyebrow"' in shared
+    assert shared.count("<b>worked</b>") == 1
+    # inside the app, the app draws the kind, time and title above the frame: the page starts at its summary
+    assert "<h1>" not in inside and 'class="eyebrow"' not in inside
+    assert inside.count("<b>worked</b>") == 1 and "<title>Run &lt;1&gt;</title>" in inside
+    plain = art.to_html(art.save(tmp_path, kind="run_page", title="Plain", blocks=TEXT), embed=True)
+    assert "<header>" not in plain  # no summary: no empty header either
+
+
 def test_the_page_route_forbids_scripts_and_outside_loads(live):
     import urllib.request
 
@@ -76,3 +89,15 @@ def test_the_page_route_forbids_scripts_and_outside_loads(live):
         csp, body = r.headers["Content-Security-Policy"], r.read().decode()
     assert "default-src 'none'" in csp and "script-src" not in csp and "frame-ancestors 'self'" in csp
     assert 'class="embed"' in body
+
+
+def test_flow_groups_only_explicit_adjacent_parallel_steps():
+    html = ap.block({"type": "flow", "steps": [
+        {"label": "Prepare"},
+        {"label": "Score A", "parallel_group": "score"},
+        {"label": "Score B", "parallel_group": "score"},
+        {"label": "Compare"},
+    ]})
+    assert html.count('class="flow-stage"') == 3
+    assert html.count("Planned in parallel") == 1
+    assert "Workflow snapshot" in html

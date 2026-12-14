@@ -1068,7 +1068,17 @@ class Datasets:
         spec = self.meta(name).get("grader") or {"type": "judge"}
 
         # a stale sample is graded again where that is cheap: this dataset's own grader, run locally
+        from opentrain.evals.graders import fingerprint as grader_fingerprint
+        from opentrain.recipes.data.recipe import manifest_fields, split_id
+
+        held_ids = [f"{n}/{r['id']}" for n in names for r in self.heldout_rows(n)]
+        try:
+            grader_id = grader_fingerprint(spec, directory)
+        except Exception:  # noqa: BLE001 - the grader's identity is a record, never a reason to stop the build
+            grader_id = None
         ctx = {"name": name, "heldout": heldout, "grade": grade, "samples": samples,
+               "split": {"id": split_id(held_ids), "heldout": len(held_ids)},
+               "grader": {"type": spec.get("type"), "fingerprint": grader_id},
                "regrade": {name} if grade is not None and spec.get("type") in LOCAL_GRADERS else set(),
                "require": ("labelled", lambda ex: reference_of(ex) is not None,
                            "no answer yet (label it with a teacher, or sample answers and add a rejection step)")}
@@ -1092,7 +1102,8 @@ class Datasets:
         ids = [r["id"] if s == name else f"{s}/{r['id']}" for s, r in kept]
         return {"dataset": name, "rows": ids, "examples": len(kept), "tasks": [],
                 "sha256": hashlib.sha256(out.read_bytes()).hexdigest(), "recipe": report["recipe"],
-                "recipe_hash": report["recipe_hash"], "recipe_steps": report["steps"], "sources": report["out"]}
+                "recipe_hash": report["recipe_hash"], "recipe_steps": report["steps"], "sources": report["out"],
+                "file": str(out), **manifest_fields(report)}
 
 
 LOCAL_GRADERS = ("exact", "contains", "regex", "json", "number", "command", "python")

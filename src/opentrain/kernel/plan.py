@@ -125,11 +125,15 @@ def set_plan(project: Any, sid: str, recipe: str, steps: list[dict[str, Any]], g
         if kind not in KINDS:
             raise PlanError(f"step {i + 1}: kind must be one of {', '.join(KINDS)}")
         sid_ = str(s.get("id") or f"s{i + 1}")
+        parallel = s.get("parallel_group")
+        if parallel is not None and (not isinstance(parallel, str) or not parallel.strip() or len(parallel) > 60):
+            raise PlanError(f"step {i + 1}: parallel_group must be a short name")
         clean.append({"id": sid_, "kind": kind, "label": str(s.get("label") or KINDS[kind])[:120],
                       "note": str(s.get("note") or "")[:300],
                       "estimate_usd": round(float(s.get("estimate_usd") or 0.0), 2),
                       "minutes": s.get("minutes"), "skipped": False, "then": _rules(i, s.get("then")),
                       "needs": _needs(i, s.get("needs")),
+                      **({"parallel_group": parallel.strip()} if parallel else {}),
                       **({"job_id": done[sid_]["job_id"]} if sid_ in done and done[sid_]["kind"] == kind else {})})
     if not clean:
         raise PlanError("a plan needs at least one step")

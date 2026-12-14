@@ -543,10 +543,53 @@ FILTERS: dict[str, Callable[..., tuple[list[Row], str]]] = {
 }
 
 
+SNIPPET = 160
+"""Characters of a row's request or answer a manifest keeps as an example: enough to recognise it, never the row."""
+SCAN = 200
+"""Rows (from the front) each step compares before and after, to show a few it rewrote: bounded, so cheap."""
+NO_TEXT = {"decontaminate", "sealed"}
+"""Steps whose dropped rows are shown as ids only: a row taken out for matching held-out work would show it."""
+
+
+def _snip(text: str) -> str:
+    text = " ".join(str(text or "").split())
+    return text if len(text) <= SNIPPET else text[:SNIPPET - 1] + "…"
+
+
+def _content(m: dict[str, Any]) -> str:
+    c = m.get("content")
+    return c if isinstance(c, str) else "".join(p.get("text", "") for p in c or [] if isinstance(p, dict))
+
+
+def view(ex: dict[str, Any]) -> dict[str, Any]:
+    """A row in a few words for a manifest: its request and answer cut short, its turns, and how many of its
+    replies are learned from (a step that keeps a row may still turn replies into context only)."""
+    msgs = [m for m in ex.get("messages") or [] if m.get("role") != "system"]
+    replies = [m for m in msgs if m.get("role") == "assistant"]
+    return {"ask": _snip(_user(ex)), "answer": _snip(_content(replies[-1])) if replies else "",
+            "turns": len(msgs), "learned_replies": sum(m.get("train", True) is not False for m in replies)}
+
+
+def _row_hash(ex: dict[str, Any]) -> str:
+    return hashlib.sha256(json.dumps(ex, sort_keys=True, default=str).encode()).hexdigest()
+
+
+def split_id(heldout_ids: Any) -> str:
+    """The held-out split as an id: a hash of its sorted ids, the same one a job's frozen snapshot records
+    (``heldout_sha256``), cut to 16 characters. Two builds with the same split id held out the same work."""
+    return hashlib.sha256("\n".join(sorted(str(i) for i in heldout_ids)).encode()).hexdigest()[:16]
+
+
 def apply(recipe: DataRecipe, rows: list[Row], ctx: dict[str, Any] | None = None) -> tuple[list[Row], dict[str, Any]]:
     """Run the recipe; return the rows kept and a report: counts in, after each step, out, per source, and
     for each step a few of the rows it dropped (training ids: the rows in are only ever training rows).
-    ``ctx["require"]`` is a last check before the mix, ``(step, keep, why)``: a dataset row with no answer."""
+    ``ctx["require"]`` is a last check before the mix, ``(step, keep, why)``: a dataset row with no answer.
+
+    The report also says what went in (``source_snapshots``: rows and a content hash per source), the held-out
+    split it was built against (``split``, from ``ctx["split"]``), the grader (``ctx["grader"]``) and whether the
+    overlap check ran. Each step that dropped rows keeps up to two of them as ``samples`` ({id, ask}); a step
+    that rewrote rows it kept (replies made context only, an answer replaced) keeps up to three ``changes``
+    ({id, before, after}). Held-out rows never reach here; rows dropped for matching one show ids only."""
     ctx = ctx or {}
 
     def count(rs: list[Row]) -> dict[str, int]:
@@ -561,7 +604,8 @@ def apply(recipe: DataRecipe, rows: list[Row], ctx: dict[str, Any] | None = None
             return None
         return str(i) if src in (ctx.get("name"), *SOURCES) else f"{src}/{i}"
 
-    def step(name: str, before: list[Row], after: list[Row], why: str) -> dict[str, Any]:
+    def step(name: str, before: list[Row], after: list[Row], why: str,
+             seen: dict[int, tuple[Row, dict[str, Any]]] | None = None) -> dict[str, Any]:
         left = {id(ex) for _, ex in after}
         gone = [r for r in before if id(r[1]) not in left]
         new = len(after) - (len(before) - len(gone))
@@ -569,16 +613,46 @@ def apply(recipe: DataRecipe, rows: list[Row], ctx: dict[str, Any] | None = None
         ids = [x for x in (rid(*r) for r in gone[:5]) if x]
         if ids:
             out["examples"] = ids
+        if gone:
+            plain = name.partition(":")[0] not in NO_TEXT
+            out["samples"] = [{"id": rid(*r), **({"ask": _snip(_user(r[1]))} if plain else {})} for r in gone[:2]]
         if new:
             out["added"] = new
+        if seen:
+            by_id = {str(r[1].get("id")): v for r, v in seen.values() if r[1].get("id") is not None}
+            changes = []
+            for src, ex in after:
+                if len(changes) >= 3:
+                    break
+                was = seen.get(id(ex))
+                if was is None and isinstance(ex.get("id"), str) and "~" in ex["id"]:  # a row a step made from one
+                    was = (None, by_id.get(ex["id"].rsplit("~", 1)[0]))
+                    was = was if was[1] is not None else None
+                if was is None:
+                    continue
+                now = view(ex)
+                if now != was[1]:
+                    changes.append({"id": rid(src, ex), "before": was[1], "after": now})
+            if changes:
+                out["changes"] = changes
         return out
+
+    def look(rs: list[Row]) -> dict[int, tuple[Row, dict[str, Any]]]:
+        return {id(r[1]): (r, view(r[1])) for r in rs[:SCAN]}
+
+    snapshots: dict[str, dict[str, Any]] = {}
+    hashes: dict[str, list[str]] = {}
+    for src, ex in rows:
+        hashes.setdefault(src, []).append(_row_hash(ex))
+    for src, hs in hashes.items():
+        snapshots[src] = {"rows": len(hs), "id": hashlib.sha256("\n".join(sorted(hs)).encode()).hexdigest()[:16]}
 
     steps = [{"step": "in", "kept": count(rows)}]
     for f in recipe.filters:
         name, _, arg = f.partition(":")
-        before = rows
+        before, seen = rows, look(rows)
         rows, why = FILTERS[name](rows, arg or None, ctx)
-        steps.append(step(f, before, rows, why))
+        steps.append(step(f, before, rows, why, seen))
     if ctx.get("require"):
         name, keep, why = ctx["require"]
         before, rows = rows, [r for r in rows if keep(r[1])]
@@ -599,7 +673,22 @@ def apply(recipe: DataRecipe, rows: list[Row], ctx: dict[str, Any] | None = None
             out += rng.sample(items, take)
         before, rows = rows, out
         steps.append(step("mix", before, rows, f"weights {recipe.mix}"))
-    return rows, {"recipe": recipe.to_dict(), "recipe_hash": recipe.hash(), "steps": steps, "out": count(rows)}
+    deco = next((s for s in steps if s["step"] == "decontaminate"), None)
+    overlap = {"ran": deco is not None and bool(ctx.get("heldout") or ctx.get("sealed_texts")),
+               "dropped": (deco or {}).get("dropped", 0), "method": (deco or {}).get("why")}
+    return rows, {"recipe": recipe.to_dict(), "recipe_hash": recipe.hash(), "steps": steps, "out": count(rows),
+                  "source_snapshots": snapshots, "overlap_check": overlap,
+                  **({"split": ctx["split"]} if ctx.get("split") else {}),
+                  **({"grader": ctx["grader"]} if ctx.get("grader") else {})}
+
+
+MANIFEST_KEYS = ("source_snapshots", "split", "grader", "overlap_check")
+"""What a built training set's manifest keeps from the recipe's report beside its steps (``manifest_fields``)."""
+
+
+def manifest_fields(report: dict[str, Any] | None) -> dict[str, Any]:
+    """The report's identity fields for a manifest: source snapshot ids, split id, grader, the overlap check."""
+    return {k: report[k] for k in MANIFEST_KEYS if (report or {}).get(k) is not None}
 
 
 def sealed_texts(state: Any) -> list[str]:

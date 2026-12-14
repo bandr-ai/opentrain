@@ -8,6 +8,8 @@ import { BarList, Histogram } from "./charts";
 import { TabPages } from "./Artifacts";
 import { RecipeCard, useRecipes } from "./Recipes";
 import { TraceExamples } from "./TraceExamples";
+import { Manifest } from "../evidence";
+import { BeforeAfter, DataFlow, dataAnswer, Exclusions, FinalExamples, RecipeDetails } from "./DataFlow";
 
 // A chat's Data tab: everything there is to learn from, before anything is trained. The tasks (and how each
 // model did on them), the sealed tasks as counts only, this chat's training set example by example, and why
@@ -26,6 +28,8 @@ type ChatData = {
   datasets: { name: string; counts?: { train: number; heldout: number } }[];
   /** Whether this chat has started on data or training; until then the tab shows nothing of other chats. */
   chat?: { started: boolean };
+  /** The built training set's manifest in full (`web.api.chat_manifest`). */
+  manifest?: Manifest;
 };
 type RowShape = { index: number; ask: string; turns: number; tool_calls: number; chars: number; approx_tokens: number; source: string };
 type FullRow = RowShape & { messages: { role: string; content: unknown; tool_calls?: { function?: { name?: string; arguments?: string } }[]; name?: string }[]; tools: string[] };
@@ -74,36 +78,37 @@ export function ChatData({ sid }: { sid: string }) {
     );
   }
 
+  const m = data.manifest?.available && data.manifest.output ? data.manifest : null;
+  const sampleCards = sampling.slice(0, 3).map((j) => <section className="now-card" key={j.id}><h2>{j.title}</h2>
+    <p>{measured(j)?.passed ?? 0} verified passing attempts · dataset eligibility is applied separately</p>
+    <p className="small muted">These are candidates. The counts below are what went into the built training set.</p>
+  </section>);
   return (
     <div className="now tabpage">
       <header className="now-head">
         <h1>Training data</h1>
+        {m ? <p className="ev-answer">{dataAnswer(m)}</p>
+          : nothing ? <p className="ev-answer">No data yet.</p>
+          : <p className="ev-answer">{ts ? `${ts.examples} training examples are built, but this build recorded no manifest of how they were made.` : "No training set yet."}</p>}
       </header>
-      <RecipeCard title="This run's data recipe" part={recipes?.data}
-        empty="Not chosen yet. The agent writes it when it decides what this run trains on; what the training set build actually used shows beside it." />
+      {recipes?.data && Object.keys(recipes.data).length > 0 && <RecipeCard title="The data recipe the agent chose" part={recipes.data} empty="" />}
       <TabPages sid={sid} tab="data" />
-      {sampling.slice(0, 3).map((j) => <section className="now-card" key={j.id}><h2>{j.title}</h2>
-        <p>{measured(j)?.passed ?? 0} verified passing attempts · dataset eligibility is applied separately</p>
-        <p className="small muted">These are candidates. The counts below are what went into the built training set.</p>
-      </section>)}
-      {nothing ? (
-        <div className="quiet"><Monkey size={56} mood="sleeping" /><p>No data yet. Ask the agent to read your coding history and make tasks from it.</p></div>
-      ) : (
+      {sampleCards}
+      {m && <>
+        <DataFlow m={m} />
+        <Exclusions m={m} />
+        <BeforeAfter m={m} />
+        <FinalExamples m={m} onOpen={m.output?.kind === "rl" ? undefined : setRow} />
+      </>}
+      {ts && (m ? <details className="df-sec df-details"><summary><h2>Every training example · {ts.examples}</h2><span className="disclosure-caret" aria-hidden="true">▸</span></summary>
+        <TrainingSet sid={sid} ts={ts} onOpen={setRow} bare /></details> : <TrainingSet sid={sid} ts={ts} onOpen={setRow} />)}
+      {m && <RecipeDetails m={m} />}
+      {!nothing && (
         <>
-          <div className="stats">
-            <div className="stat"><b>{t.training}</b><span>tasks</span></div>
-            <div className="stat"><b>{t.sealed}</b><span>sealed</span></div>
-            <div className="stat"><b>{ts ? ts.examples : "—"}</b><span>training examples</span></div>
-            <div className="stat"><b>{tr.imported ? `${tr.kept}/${tr.imported}` : "—"}</b><span>traces kept</span></div>
-          </div>
-
-          {ts && <TrainingSet sid={sid} ts={ts} onOpen={setRow} />}
-          {!ts && <section className="now-card"><h2 className="label">This chat's training set</h2><p className="faint small">Not built yet.</p></section>}
-
           {tr.imported > 0 && <TraceExamples />}
           {tr.error && <p className="err small">{tr.error}</p>}
 
-          {(t.training > 0 || t.sealed > 0) && <Tasks data={t} onOpen={setTask} />}
+          {t.items.length > 0 && <Tasks data={t} onOpen={setTask} />}
 
           {data.datasets.length > 0 && (
             <section className="now-card">
@@ -124,16 +129,16 @@ export function ChatData({ sid }: { sid: string }) {
   );
 }
 
-function TrainingSet({ sid, ts, onOpen }: { sid: string; ts: NonNullable<ChatData["training_set"]>; onOpen: (i: number) => void }) {
+function TrainingSet({ sid, ts, onOpen, bare }: { sid: string; ts: NonNullable<ChatData["training_set"]>; onOpen: (i: number) => void; bare?: boolean }) {
   const [offset, setOffset] = useState(0);
   const PAGE = 25;
   const { data } = useResource<{ total: number; rows: RowShape[] }>(`/api/session/${sid}/data/rows?offset=${offset}&limit=${PAGE}`);
   const total = ts.sizes.reduce((a, b) => a + b, 0);
   return (
     <section className="now-card">
-      <h2 className="label">This chat's training set</h2>
+      {!bare && <h2 className="label">This chat's training set</h2>}
       <p className="small muted">
-        {ts.examples} examples, about {k(total)} tokens: {ts.from_traces} from your traces and {ts.from_tasks} from solved tasks
+        {ts.examples} examples, about {k(total)} tokens
         {Object.keys(ts.models).length > 0 && <> (solved by {Object.entries(ts.models).map(([m, n]) => `${model(m)} ${n}`).join(", ")})</>}.
       </p>
       <Histogram values={ts.sizes} label="example size, tokens" format={k} />
