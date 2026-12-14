@@ -272,6 +272,11 @@ def approve(project: Any, sid: str, skip: list[str] | None = None, by: str = "pe
     return show(project, sid)
 
 
+def by_person(rec: dict[str, Any]) -> bool:
+    """The person approved the plan themselves: its button or their words, not autonomous mode or --yes."""
+    return str(rec.get("approved_by") or "person").startswith("person")
+
+
 def approve_in_words(project: Any, sid: str, text: str, reply_to: str | None = None) -> bool:
     """The person approved the waiting plan in words: a reply clearly about the plan ("approve the plan", "go
     ahead with the plan"), or a bare go-ahead ("yes", "go") sent as a reply to the plan card
@@ -493,7 +498,7 @@ def covers(project: Any, sid: str, action: str, metadata: dict[str, Any] | None 
         return {"ok": False}
     live = [s for s in rec["steps"] if not s.get("skipped")]
     if action in ("promote", "serve") or (action == "upload" and metadata.get("publish")):
-        if action == "upload" and rec.get("approved_by", "person") != "person":
+        if action == "upload" and not by_person(rec):
             return {"ok": False}  # weights going public: only a plan the person approved themselves covers it
         for s in live:
             ap = s.get("approves") or []

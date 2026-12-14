@@ -173,36 +173,37 @@ class Permissions:
                 view = ctx.plan_view = plan.View(self.project, ctx.session_id)
             return plan.covers(self.project, ctx.session_id, action, metadata, step, view)
 
-        if action == "upload" and metadata.get("publish") and not need:  # allowed by autonomous mode or --yes
-            if not covers()["ok"]:
-                raise PermissionRejected(
-                    f"Not run: publishing weights to Hugging Face ({metadata['publish']}, "
-                    f"{'public' if metadata.get('public') else 'private'}) needs the person's own yes, even in "
-                    "autonomous mode. Stop here and say what you would publish; they can approve it in the app")
-        price_change = False
+        person_only = False
         if not need:
-            if not (action == "spend" and step):
+            # allowed with no card. By the person's own rule (a saved "Always") that is their yes. By autonomous
+            # mode or --yes, two things still wait for the person: publishing weights a plan they approved does
+            # not name, and a step's price raised past what they approved (with no GPU budget nothing else stops it)
+            publish = action == "upload" and bool(metadata.get("publish"))
+            if not (publish or (action == "spend" and step)):
                 return
             c = covers()
-            if not c.get("reprice"):
+            if publish and c["ok"]:
                 return
-            if not autonomy.approver(self.project, ctx.session_id):  # the person's own rule allows spend: the
-                plan.reprice(self.project, ctx.session_id, c["reprice"], c.get("usd"))  # real price joins the plan
+            if not publish and not c.get("reprice"):
                 return
-            # autonomous mode or --yes: a price over the step's estimate, or one never shown, is the person's
-            # call, never raised silently (with no GPU budget nothing else would stop it)
+            if not autonomy.approver(self.project, ctx.session_id):
+                if c.get("reprice"):  # the real price joins the plan, so its spend limit counts it
+                    plan.reprice(self.project, ctx.session_id, c["reprice"], c.get("usd"))
+                return
+            what = (f"publishing weights to Hugging Face ({metadata['publish']}, "
+                    f"{'public' if metadata.get('public') else 'private'})" if publish else
+                    f"raising a step's price: {c.get('why') or 'this costs more than its plan step said'}")
             if _unattended(self.project, ctx.session_id):
                 raise PermissionRejected(
-                    f"Not run: {c.get('why') or 'this costs more than its plan step said'} Raising a step's price "
-                    "needs the person's yes, even in autonomous mode, and nobody is here to give it. Stop here and "
-                    "say what it would cost; they can approve it in the app or plan a cheaper step")
-            need, price_change = list(resources), True
-            metadata = {**metadata, "price_change": True}
+                    f"Not run: {what} needs the person's own yes, even in autonomous mode, and nobody is here to "
+                    "give it. Stop here and say what you would do; they can approve it in the app")
+            need, person_only = list(resources), True  # a card autonomous mode does not answer
+            metadata = {**metadata, "person_only": True}
         covered = covers()
         if covered["ok"]:
             return  # the approved plan says this, and the person approved it
         props = self.project.services.get("proposals")
-        if not price_change and props is not None and props.granted(ctx.session_id, action, metadata):
+        if not person_only and props is not None and props.granted(ctx.session_id, action, metadata):
             return  # the user approved the step this belongs to
         if covered.get("why"):
             metadata = {**metadata, "why": covered["why"]}

@@ -586,3 +586,18 @@ def test_a_rung_that_only_loses_rows_stops_the_climb():
     assert worse["ci"][1] < 0 and worse["decided"]  # 0 fixed, 10 lost: ruled out, not "undecided"
     _, _, stops = ladder.judge("sft", 0.0, worse, "prompt", None)
     assert stops
+
+
+def test_a_promote_line_the_gate_cannot_read_is_refused_not_read_as_the_default():
+    from opentrain.evals.rule import DEFAULT_TEXT, LEGACY_DEFAULT, RuleError, parse
+
+    for bad in ("beats current on held-out, only if every task passes", "never promote", "chance 5%",
+                "alpha 0.01"):
+        with pytest.raises(RuleError, match="cannot read"):
+            parse(bad)
+    for ok in (DEFAULT_TEXT, "beats current on held-out, by more than chance", "beats current, no row may regress",
+               "beats current, chance 1 in 100 and gain of at least 2 points", "regressions allowed, any gain",
+               "beats current, p <= 0.01", "each version on its own"):
+        parse(ok)
+    assert parse(LEGACY_DEFAULT + ".").regressions == parse(DEFAULT_TEXT).regressions  # the old default, one way
+    assert parse(LEGACY_DEFAULT + ", chance 1 in 100").regressions == "none"  # changed by hand: as written

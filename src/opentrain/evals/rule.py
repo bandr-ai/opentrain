@@ -95,14 +95,45 @@ def _n(p: float) -> str:
     return f"{1 / p:.0f}" if 1 / p >= 10 else f"{1 / p:.1f}".rstrip("0").rstrip(".")
 
 
+PHRASES = ("beats current on held-out", "by more than chance", "no row may regress", "regressions allowed",
+           "regressions weighed against fixes", "chance 1 in 100", "gain of at least 2 points", "any gain",
+           "each version on its own")
+"""What a promote line can say, joined by commas; anything else is refused, never read as the default."""
+
+_KNOWN = [r"\bbeats?\s+(the\s+)?current(\s+(one|version|model))?(\s+(on|in)\s+(the\s+)?held-?out(\s+(rows|tasks|set))?)?",
+          r"\b((by\s+)?more\s+than|beyond)\s+chance\b",
+          r"\b((a|the)\s+)?(chance|luck)?\s*(of\s+)?(at\s+most\s+|under\s+|below\s+)?1\s+(time\s+)?in\s+\d[\d,]*",
+          r"\bp\s*(<=?|≤|=)\s*0?\.\d+", r"\bany\s+(real\s+)?gain\b",
+          r"(gain|better|higher)\s+(of\s+|by\s+)?(at\s+least\s+)?\d+(\.\d+)?\s*(points?|pts?|%)",
+          r"(at\s+least|\bby)\s+\d+(\.\d+)?\s*(points?|pts?|%)",
+          r"each version on its own|no correction|don'?t (split|correct)"]
+_FILLER = re.compile(r"\b(and|only|if|but|with|the|a|an|is|are|by|on|of)\b")
+
+
+def _unread(clause: str) -> str:
+    """What of one clause no phrase reads ('' when all of it is read)."""
+    if "regress" in clause:
+        ok = re.search(r"weigh|outweigh|offset|\b(no|not|never|without|nothing|don'?t|zero|none)\b|allow|\bok\b|fine|"
+                       r"may regress|can regress", clause)
+        return "" if ok else clause
+    for k in _KNOWN:
+        clause = re.sub(k, " ", clause)
+    return " ".join(_FILLER.sub(" ", clause).split())
+
+
 def parse(text: str | None) -> Rule:
-    """The bar a ``promote`` line sets. Anything it does not mention keeps its default; a chance outside
-    1 in 4 to 1 in 1000 is refused (``RuleError``) rather than guessed."""
+    """The bar a ``promote`` line sets. Anything it does not mention keeps its default; a phrase it cannot read,
+    or a chance outside 1 in 4 to 1 in 1000, is refused (``RuleError``) rather than guessed."""
     raw = (text or "").strip()
     low = " ".join(raw.lower().split())
     rule = Rule(text=raw or DEFAULT_TEXT)
-    if not low or low == LEGACY_DEFAULT:
+    if not low or low.rstrip(" .;,!") == LEGACY_DEFAULT:
         return rule
+    unread = [u for c in re.split(r"[,;]|\.(?!\d)|\band\b", low) if (u := _unread(c.strip()))]
+    if unread:
+        raise RuleError(f"the promote line says {', '.join(repr(u) for u in unread)}, which the gate cannot read, "
+                        f"so it would not do what you meant. Write it with these, joined by commas: "
+                        f"{'; '.join(PHRASES)}. Leave the line out for the default ({DEFAULT_TEXT})")
     for clause in re.split(r"[,;.]", low):
         if "regress" not in clause:
             continue

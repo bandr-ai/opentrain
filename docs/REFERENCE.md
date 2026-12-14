@@ -76,6 +76,11 @@ The math for `rejection`, `opd` and `rl` is one file (`recipes/backends/algorith
 each trainer runs, and which recipe settings it applies, is declared in `opentrain/frameworks` and
 shown by the `backends` tool. A setting a trainer would not apply is refused before anything is paid.
 
+With thinking on (the dataset's `inference.thinking`), `sft` needs answers that show their reasoning
+(a `<think>...</think>` block): on answer-only rows it would teach the model to skip its thinking. Then
+the plan moves on to `rejection` or `rl`, which learn from the model's own reasoning, or says what
+would work.
+
 Graders that run in the loop: exact, contains, regex, json, number, and `python`, your own
 environment:
 
@@ -282,7 +287,8 @@ Change any part on the same line, in your words:
 
 For example `promote  beats current on held-out, no row may regress, chance 1 in 50`. A Trainfile
 still on the older default line (`beats current on held-out, no task regresses`) reads as the
-default above; write `no row may regress` to keep the strict rule.
+default above; write `no row may regress` to keep the strict rule. A phrase the gate cannot read
+(`only if every task passes`, `alpha 0.01`) is refused with the phrases that work, never read as the default.
 
 The sealed rows are also protected from repeated looks: a model has at most
 `OPENTRAIN_HELDOUT_EVALS` (3) held-out evals on a dataset, whatever settings each ran with, and how

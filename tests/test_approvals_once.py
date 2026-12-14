@@ -111,7 +111,7 @@ def test_autonomous_mode_never_publishes_weights_on_its_own(tmp_path):
     from opentrain.kernel.permission import PermissionRejected
 
     project, sid = _project(tmp_path)
-    project.store.update("session", sid, {"metadata": {"autonomous": True}})
+    project.store.update("session", sid, {"metadata": {"autonomous": True, "unattended": True}})
     plan.set_plan(project, sid, "r", [{"kind": "train", "label": "SFT", "estimate_usd": 1.0,
                                        "approves": ["publish public me/model"]}])
     plan.approve(project, sid, by="autonomous")  # the plan approved itself: it does not cover going public
@@ -225,7 +225,7 @@ def test_autonomous_mode_never_raises_a_step_price_on_its_own(tmp_path):
             if perms.pending(sid):
                 break
         card, = perms.pending(sid)
-        assert card["metadata"]["price_change"] and "$5.00" in card["metadata"]["why"]
+        assert card["metadata"]["person_only"] and "$5.00" in card["metadata"]["why"]
         assert autonomy.settle_waiting(project, sid)["permissions"] == 0  # autonomous mode leaves it to the person
         await asyncio.sleep(0)
         assert not ask.done()  # it waits for the person, not for autonomous mode
@@ -243,3 +243,43 @@ def test_an_unattended_run_refuses_a_price_over_its_step(tmp_path):
         asyncio.run(Permissions(project).assert_allowed(ctx, "spend", ["$500"], metadata={"usd": 500.0}))
     asyncio.run(Permissions(project).assert_allowed(ctx, "spend", ["$6"], metadata={"usd": 6.0}))  # within the step
     assert plan.show(project, sid)["steps"][0]["estimate_usd"] == 5.0
+
+
+def _publish(project, sid, perms=None):
+    agent = SimpleNamespace(name="train", permissions=[{"action": "*", "resource": "*", "effect": "allow"}])
+    ctx = SimpleNamespace(session_id=sid, agent=agent, message_id="m", call_id="c", plan_step=None)
+    return (perms or Permissions(project)).assert_allowed(ctx, "upload", ["me/model (PUBLIC)"],
+                                                          metadata={"publish": "me/model", "public": True})
+
+
+def test_a_plan_approved_in_words_or_a_saved_always_lets_weights_publish(tmp_path):
+    project, sid = _project(tmp_path)
+    plan.set_plan(project, sid, "r", [{"kind": "train", "label": "SFT", "estimate_usd": 1.0,
+                                       "approves": ["publish public me/model"]}])
+    assert plan.approve_in_words(project, sid, "approve the plan")
+    assert plan.covers(project, sid, "upload", {"publish": "me/model", "public": True})["ok"]
+    project2, sid2 = _project(tmp_path / "b")  # no plan names it, but the person once answered "Always"
+    project2.store.create("approval", {"action": "upload", "resource": "me/model (PUBLIC)", "effect": "allow"})
+    asyncio.run(asyncio.wait_for(_publish(project2, sid2), 5))
+
+
+def test_autonomous_mode_asks_the_person_before_publishing_and_never_answers_itself(tmp_path):
+    from opentrain.kernel import autonomy
+
+    project, sid = _project(tmp_path)
+    project.store.update("session", sid, {"metadata": {"autonomous": True}})
+    perms = project.services["permissions"] = Permissions(project)
+
+    async def run():
+        ask = asyncio.ensure_future(_publish(project, sid, perms))
+        for _ in range(50):
+            await asyncio.sleep(0)
+            if perms.pending(sid):
+                break
+        card, = perms.pending(sid)
+        assert card["metadata"]["person_only"]
+        assert autonomy.settle_waiting(project, sid)["permissions"] == 0
+        perms.reply(card["id"], "once")  # the person's yes publishes
+        await asyncio.wait_for(ask, 5)
+
+    asyncio.run(run())
