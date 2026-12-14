@@ -546,6 +546,15 @@ def _row_grader(ctx: ToolContext, name: str):
     return one
 
 
+def refuse_custom(t: dict[str, Any], method: str | None, what: str) -> None:
+    """A custom recipe runs its own script: a built-in run on it stops once, unless the call names the method."""
+    if t.get("method") == "custom" and not method:
+        raise ToolError(f"Not started: this chat's recipe {t.get('variant') or t.get('design') or t.get('name') or ''} "
+                        "is custom: it runs its own script, not a built-in method (see `recipe show`, its `how`). Run "
+                        "it with `run command`, or pass method (sft, rejection, rl, opd, prompt) to train a built-in "
+                        f"one on {what} instead.")
+
+
 def refuse_unimported(ctx: ToolContext, name: str) -> None:
     """The data recipe mixes datasets in by name: one not imported yet stops the run with how to import it (from
     the link the designed recipe gave), rather than 'not a dataset'."""
@@ -555,7 +564,7 @@ def refuse_unimported(ctx: ToolContext, name: str) -> None:
 
     recipe, _ = data_recipe_for(ctx)
     ds = _ds(ctx)
-    missing = [n for n in (recipe.mix or {}) if n != name and not ds.exists(n)]
+    missing = [n for n in (recipe.mix or {}) if n != name and not ds.exists(n) and not (n == "traces" and ds.traces())]
     if not missing:
         return
     try:
@@ -652,20 +661,19 @@ async def dataset_train(ctx: ToolContext, name: str, epochs: int | None = None, 
     if not smoke:
         refuse_undesigned(ctx, skip_reason)
     t = chat_training(ctx)  # the designed recipe's method and settings are this run's, unless the call says otherwise
-    if t.get("method") == "custom" and not method:
-        raise ToolError(f"Not started: this chat's recipe {t.get('design') or t.get('name') or ''} is custom: it "
-                        "runs its own script, not a built-in method (see `recipe show`, its `how`). Run it with "
-                        "`run command`, or pass method (sft, rejection, rl, opd, prompt) to train a built-in one on "
-                        f"{name} instead.")
+    refuse_custom(t, method, name)
     method = method or (t.get("method") if t.get("method") in METHODS else None)
-    refuse_unimported(ctx, name)
     if (method or recipe_for(ctx, name, None, settings)["method"]) == "prompt":
-        return await prompt_optimize(ctx, name, settings or {}, exclude=exclude)
+        p = with_design(recipe_for(ctx, name, "prompt", settings), t)  # the recipe's budget, models: then the call's
+        designed = {k: v for k, v in (p.get("extra") or {}).items() if k in (t.get("settings") or {})}
+        res = await prompt_optimize(ctx, name, {**designed, **(settings or {})}, exclude=exclude)
+        if p.get("design_unused"):
+            res.output += f" Not used, the prompt method has no place for them: {', '.join(p['design_unused'])}."
+        return res
+    refuse_unimported(ctx, name)  # a prompt run builds no training set: only training reads the mix
     r = with_design(recipe_for(ctx, name, method, settings), t)
     if not (skip_reason or "").strip() and r.get("from_design"):  # the recipe's sources are its reason to start here
         skip_reason = f"the designed recipe {r['from_design']} starts at {r['method']}"
-    elif not (skip_reason or "").strip() and t.get("method") == r["method"]:  # the chat's recipe was set to it
-        skip_reason = f"this chat's recipe was set to {r['method']}"
     if not smoke:  # a smoke run is a check of a few cents; the real run is the one that climbs
         refuse_untried(ctx, name, r["method"], r["plan"], skip_reason)
     r = with_overrides(r, epochs, lora_rank, learning_rate, settings)
@@ -838,6 +846,25 @@ def chat_training(ctx: ToolContext) -> dict[str, Any]:
     return t if t.get("method") else {}
 
 
+def designed_args(t: dict[str, Any]) -> tuple[dict[str, Any], list[str]]:
+    """The designed recipe's settings as a training call's own arguments (epochs, lora_rank, learning_rate,
+    batch_size), and the ones no argument takes."""
+    top: dict[str, Any] = {}
+    rest: list[str] = []
+    for k, v in (t.get("settings") or {}).items():
+        key = _SETTING.get(str(k).lower())
+        try:
+            if key in ("epochs", "lora_rank", "batch_size"):
+                top[key] = int(v)
+            elif key == "learning_rate":
+                top[key] = float(v)
+            else:
+                rest.append(str(k))
+        except (TypeError, ValueError):
+            rest.append(str(k))
+    return top, rest
+
+
 def with_design(r: dict[str, Any], t: dict[str, Any]) -> dict[str, Any]:
     """The method's recipe with the chat's designed settings in it, when the design is for this method: the run
     trains with what the recipe says, not the tested defaults. Settings the method has no place for are listed
@@ -860,9 +887,10 @@ def with_design(r: dict[str, Any], t: dict[str, Any]) -> dict[str, Any]:
                 unused.append(str(k))
         except (TypeError, ValueError):
             unused.append(str(k))
-    name = t.get("design") or t.get("name") or "this chat's recipe"
+    name = t.get("variant") or t.get("design") or t.get("name") or "this chat's recipe"
     return {**r, **top, "extra": {**(r.get("extra") or {}), **extra},
-            "why": f"the recipe {name}: {t.get('why') or r.get('why', '')}".strip(), "from_design": t.get("design"),
+            "why": f"the recipe {name}: {t.get('why') or r.get('why', '')}".strip(),
+            "from_design": t.get("variant") or t.get("design"),
             **({"design_unused": unused} if unused else {})}
 
 
@@ -1158,9 +1186,12 @@ def dataset_promote(ctx: ToolContext, version: str, baseline: str | None = None)
 
 
 def design_credit(planned: dict[str, Any], method: str) -> str | None:
-    """The designed recipe a scored run is credited to: only a run with the recipe's own method. The prompt rung's
-    gain, or another method tried in the same chat, is not the designed recipe's result."""
-    return planned.get("design") if planned.get("design") and planned.get("method") == method else None
+    """The designed recipe a scored run is credited to: only a run with the recipe's own method, and to the variant
+    when the recipe was changed after it was designed (``recipe.vary``): each variant has its own score. The prompt
+    rung's gain, or another method tried in the same chat, is not the designed recipe's result."""
+    if not planned.get("design") or planned.get("method") != method:
+        return None
+    return planned.get("variant") or planned.get("design")
 
 
 def design_of(project: Any, v: Any, job: dict[str, Any], method: str, sid: str | None) -> str | None:

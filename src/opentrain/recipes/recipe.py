@@ -60,46 +60,72 @@ def declared_data(project: Any, sid: str | None) -> dict[str, Any] | None:
         return None
 
 
-def write_meta(project: Any, sid: str, meta: dict[str, Any]) -> None:
-    """Make the session's metadata exactly ``meta``: the store merges, so a key left out of a nested part would
-    otherwise survive (a redesign keeping the old recipe's settings)."""
-    from opentrain.kernel.store import exact
+def write_meta(project: Any, sid: str, meta: dict[str, Any], keys: tuple[str, ...] = ("recipes", "recipe_design")) -> None:
+    """Make the session's ``keys`` exactly what ``meta`` has for them: the store merges, so a nested key left out
+    would otherwise survive (a redesign keeping the old recipe's settings). Every other key is left alone, so a
+    model pick saved at the same moment is never undone."""
+    from opentrain.kernel.store import exact, lock_for
 
-    cur = dict((project.session(sid) or {}).get("metadata") or {})
-    patch = exact(cur, meta)
-    if patch:
-        project.store.update("session", sid, {"metadata": patch})
+    with lock_for(sid):
+        cur = dict((project.session(sid) or {}).get("metadata") or {})
+        patch = exact({k: cur[k] for k in keys if k in cur}, {k: meta[k] for k in keys if k in meta})
+        if patch:
+            project.store.update("session", sid, {"metadata": patch})
 
 
-DESIGNED = ("design", "name", "why", "settings", "base_model", "used")
-"""What belongs to one designed method: a change of method without them drops them, so the old method's settings
-are never trained with the new one, and its result is never credited to the old recipe."""
+DROPPED_WITH_METHOD = ("settings", "used")
+"""A change of method drops the old method's settings (unless new ones are given) and what it used: SFT's learning
+rate is never trained with RL. The design stays: the change is a variant of it (``vary``)."""
 
 
 def _save(project: Any, sid: str, part: str, change: dict[str, Any], by: str, replace: bool = False) -> dict[str, Any]:
+    from opentrain.kernel.store import lock_for
+
     if part not in PARTS:
         raise ValueError(f"a recipe part is data or training, not {part!r}")
     root = _root(project, sid)
-    session = project.session(root)
-    meta = dict(session.get("metadata") or {})
-    cur = get(project, root)
-    if replace:
-        merged = dict(change)
-    else:
-        merged = {**cur[part], **change}
-        old = cur[part].get("method")
-        if part == "training" and change.get("method") and old and change["method"] != old:
-            dropped = {k: None for k in DESIGNED if k in cur[part] and k not in change}
-            change = {**change, **dropped}
-            merged = {k: v for k, v in merged.items() if k not in dropped}
-    entry = {"part": part, "by": by, "time": time.time(), "change": change, **({"replace": True} if replace else {})}
-    history = [*cur["history"], entry]
-    # the last 40 changes, and every designed recipe however old: which recipe a model came from is read from here
-    keep = set(range(max(0, len(history) - 40), len(history)))
-    history = [h for i, h in enumerate(history) if i in keep or "design" in (h.get("change") or {})]
-    meta["recipes"] = {**{p: cur[p] for p in PARTS}, part: merged, "history": history}
-    write_meta(project, root, meta)
+    with lock_for(root):
+        cur = get(project, root)
+        if replace:
+            merged = dict(change)
+        else:
+            merged = {**cur[part], **change}
+            old = cur[part].get("method")
+            if part == "training" and change.get("method") and old and change["method"] != old:
+                dropped = {k: None for k in DROPPED_WITH_METHOD if k in cur[part] and k not in change}
+                change = {**change, **dropped}
+                merged = {k: v for k, v in merged.items() if k not in dropped}
+        entry = {"part": part, "by": by, "time": time.time(), "change": change,
+                 **({"replace": True} if replace else {})}
+        history = [*cur["history"], entry]
+        # the last 40 changes, and every designed recipe and variant however old: credit is read from here
+        keep = set(range(max(0, len(history) - 40), len(history)))
+        history = [h for i, h in enumerate(history)
+                   if i in keep or {"design", "variant"} & set(h.get("change") or {})]
+        write_meta(project, root, {"recipes": {**{p: cur[p] for p in PARTS}, part: merged, "history": history}},
+                   ("recipes",))
     return get(project, root)
+
+
+def vary(project: Any, sid: str, changed: dict[str, Any]) -> str | None:
+    """A change to a designed recipe after it was filed (another method, other settings, another data recipe) is a
+    variant of it: ``<design>-v2``, ``-v3``... with what changed. The design stays (training is never blocked, the
+    page and library keep it), and the variant's runs are credited to the variant, with their own score. None when
+    the chat has no design."""
+    from opentrain.kernel.store import lock_for
+
+    root = _root(project, sid)
+    with lock_for(root):
+        r = get(project, root)
+        t = r["training"]
+        design = t.get("design")
+        if not design or not changed:
+            return None
+        made = {(h.get("change") or {}).get("variant") for h in r["history"]}
+        n = 2 + sum(1 for v in made if isinstance(v, str) and v.startswith(f"{design}-v"))
+        vid = f"{design}-v{n}"
+        _save(project, root, "training", {"variant": vid, "changes": {**(t.get("changes") or {}), **changed}}, "agent")
+    return vid
 
 
 def intend(project: Any, sid: str, part: str, fields: dict[str, Any], replace: bool = False) -> dict[str, Any]:

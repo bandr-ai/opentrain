@@ -1074,12 +1074,26 @@ def recipe_set(ctx: ToolContext, data: dict[str, Any] | None = None, training: d
             except ValueError:
                 raise ToolError(f"data.recipe: {exc}") from None
         data = {**data, "recipe": dr.to_dict(), "recipe_hash": dr.hash()}
+    before = get(ctx.project, ctx.session_id)
     if data:
         intend(ctx.project, ctx.session_id, "data", data)
     if training:
         intend(ctx.project, ctx.session_id, "training", training)
+    changed = {k: training[k] for k in ("method", "settings")
+               if training and k in training and training[k] != before["training"].get(k)}
+    if data and "recipe" in data and data["recipe"] != before["data"].get("recipe"):
+        changed["data_recipe"] = data["recipe"]
+    out: dict[str, Any] = {}
+    if changed and before["training"].get("design"):  # a change to the designed recipe is a variant of it
+        from opentrain.kernel.tools.recipe_design import show_variant
+        from opentrain.recipes.recipe import vary
+
+        if vid := vary(ctx.project, ctx.session_id, changed):
+            show_variant(ctx, vid)
+            out["variant"] = (f"{vid}: the designed recipe {before['training']['design']} with "
+                              f"{', '.join(changed)} changed. Its runs are scored as {vid}; the Live page shows it.")
     r = get(ctx.project, ctx.session_id)
-    return {"data": r["data"], "training": r["training"]}
+    return {"data": r["data"], "training": r["training"], **out}
 
 
 def _with_train_gpu(ctx: ToolContext, extra: dict[str, Any] | None, gpu: str | None) -> dict[str, Any] | None:
@@ -1201,6 +1215,22 @@ async def job_start(ctx: ToolContext, epochs: int | None = None, lora_rank: int 
     if not smoke:
         refuse_undesigned(ctx, skip_reason)
         _smoke_gate(ctx)
+    designed, unused = None, []
+    if method is None:  # `run train` itself: the chat's designed recipe is what trains (run dataset passes its own)
+        from opentrain.kernel.tools.data import chat_training, designed_args, refuse_custom
+        from opentrain.recipes.defaults import METHODS
+
+        t = chat_training(ctx)
+        if not smoke:
+            refuse_custom(t, None, "the training set")
+        if t.get("method") in METHODS and t["method"] != "prompt":
+            method = t["method"]
+            top, unused = designed_args(t)
+            epochs = epochs if epochs is not None else top.get("epochs")
+            lora_rank = lora_rank if lora_rank is not None else top.get("lora_rank")
+            learning_rate = learning_rate if learning_rate is not None else top.get("learning_rate")
+            batch_size = batch_size if batch_size is not None else top.get("batch_size")
+            designed = t.get("variant") or t.get("design") or t.get("name")
     extra = _with_train_gpu(ctx, extra, gpu)
     try:
         est = await asyncio.to_thread(train_estimate, ctx, epochs, lora_rank, method, extra, max_tokens)
@@ -1248,6 +1278,9 @@ async def job_start(ctx: ToolContext, epochs: int | None = None, lora_rank: int 
         "settings": extra or None, "examples": est.get("examples"), "estimate_usd": r.get("estimate_usd"),
         "job_id": job["id"]})
     why = f" Estimate: {r['estimate']}" if r.get("estimate") else ""
+    if designed:
+        why += f" Trained with the recipe {designed}: {method}" + (
+            f"; not used, this trainer has no place for them: {', '.join(unused)}" if unused else "") + "."
     return ToolResult(f"Training job {job['id']} launched on {est['trainer']} (backend id {r['job_id']}, estimated "
                       f"${r['estimate_usd']:.2f}, reserved against the budget).{why} You will get a system reminder "
                       "when it ends; end your turn now unless there is other work.", title="training launched",
@@ -1718,7 +1751,9 @@ def tools() -> list[Tool]:
           "the model learns: name, method, base model, the settings that matter and why). `data.recipe` is the data "
           "recipe's steps, which training then uses: {preset} (a dataset: clean, graded, teacher_checked) or "
           "{filters: [dedup, near_dedup:0.9, decontaminate, format, min_chars:N, max_chars:N, grader, teacher, "
-          "rejection:<train eval ids>], mix: {dataset: weight}, seed}. Each chat is one run with "
+          "rejection:<train eval ids>], mix: {dataset: weight; traces: the person's agent sessions}, seed}. "
+          "Changing the method, settings or data recipe of a designed recipe makes a variant of it (scored on its "
+          "own; the Live page shows it). Each chat is one run with "
           "its own recipes; set them when you choose them and again when you change them. What run dataset, data_build and "
           "job_start actually used is recorded beside them by those tools, with the recipe's hash.",
           S({"data": {"type": "object", "description": "e.g. {name, why, sources, leave_out, aim, recipe}"},

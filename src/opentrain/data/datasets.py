@@ -856,6 +856,19 @@ class Datasets:
     def names(self) -> list[str]:
         return sorted(p.name for p in self.root.iterdir() if (p / "meta.json").exists()) if self.root.exists() else []
 
+    TRACES = "traces"
+    """The mix name for the person's agent sessions, already turned into chat examples (``traces import``): a dataset
+    run can mix them in as rows. A dataset named ``traces`` is read as itself."""
+
+    def traces(self) -> list[dict[str, Any]]:
+        """The person's agent sessions as rows ``{id, messages, tools}``: the examples ``traces import`` made."""
+        rows = []
+        for i, ex in enumerate(_read(self.state / "traces" / "examples.jsonl")):
+            if isinstance(ex.get("messages"), list) and ex["messages"]:
+                rows.append({"id": str(ex.get("id") or f"trace-{i}"), "messages": ex["messages"],
+                             **({"tools": ex["tools"]} if ex.get("tools") else {})})
+        return rows
+
     def exists(self, name: str) -> bool:
         return (self._dir(name) / "meta.json").exists()
 
@@ -1027,6 +1040,9 @@ class Datasets:
         heldout: list[tuple[str, str]] = []
         held_keys: set[str] = set()
         for n in names:
+            if n == self.TRACES and n != name and not self.exists(n):  # the agent sessions, as chat rows
+                rows += [(n, r) for r in self.traces()]
+                continue
             if not self.exists(n):
                 raise DatasetError(f"the data recipe mixes in {n!r}, which is not a dataset"
                                    + (f"; have: {', '.join(self.names())}" if self.names() else ""))
@@ -1080,7 +1096,8 @@ class Datasets:
                "split": {"id": split_id(held_ids), "heldout": len(held_ids)},
                "grader": {"type": spec.get("type"), "fingerprint": grader_id},
                "regrade": {name} if grade is not None and spec.get("type") in LOCAL_GRADERS else set(),
-               "require": ("labelled", lambda ex: reference_of(ex) is not None,
+               # a trace row is a whole agent session: its answer is the work it ends with, not a reference
+               "require": ("labelled", lambda ex: bool(ex.get("tools")) or reference_of(ex) is not None,
                            "no answer yet (label it with a teacher, or sample answers and add a rejection step)")}
         try:
             kept, report = apply(recipe, rows, ctx)
@@ -1098,7 +1115,8 @@ class Datasets:
         out.parent.mkdir(parents=True, exist_ok=True)
         with open(out, "w") as f:
             for _, r in kept:
-                f.write(json.dumps({"messages": r["messages"]}, ensure_ascii=False) + "\n")
+                f.write(json.dumps({"messages": r["messages"], **({"tools": r["tools"]} if r.get("tools") else {})},
+                                   ensure_ascii=False) + "\n")
         ids = [r["id"] if s == name else f"{s}/{r['id']}" for s, r in kept]
         return {"dataset": name, "rows": ids, "examples": len(kept), "tasks": [],
                 "sha256": hashlib.sha256(out.read_bytes()).hexdigest(), "recipe": report["recipe"],

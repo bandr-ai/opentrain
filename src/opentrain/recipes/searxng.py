@@ -8,14 +8,16 @@ on this machine only (127.0.0.1), needs no key and costs nothing.
 returns None, so that search uses the other sources; later calls return the address once it answers.
 
 - ``OPENTRAIN_SEARXNG=http://host:port`` uses that instance and starts nothing;
-- ``OPENTRAIN_SEARXNG=off``, or ``set_enabled(False)`` (the person asked to turn it off; remembered in
-  ``~/.opentrain/searxng/off``), never starts one;
+- on is the default: it is only off when Docker is missing or the start failed (DuckDuckGo alone, retried), or
+  when the person asked (``OPENTRAIN_SEARXNG=off``, or ``set_enabled(False)``, remembered in
+  ``~/.opentrain/searxng/off``);
 - no Docker, or Docker not running: None, and search goes on without it.
 """
 
 from __future__ import annotations
 
 import json
+import logging
 import os
 import secrets
 import shutil
@@ -34,6 +36,7 @@ PORT = int(os.environ.get("OPENTRAIN_SEARXNG_PORT") or 8899)
 LOCAL = f"http://127.0.0.1:{PORT}"
 RETRY = 600.0  # after a failed start, wait this long before trying Docker again
 
+log = logging.getLogger("opentrain.searxng")
 _lock = threading.Lock()
 _state: dict[str, object] = {"ready": False, "starting": False, "failed_at": 0.0, "why": None}
 
@@ -112,23 +115,32 @@ def _start() -> None:
             r = _docker("start", NAME)
             if r.returncode != 0:
                 raise RuntimeError(r.stderr.strip()[:200])
+        elif not enabled():  # the person turned it off while Docker was being checked
+            return
         else:
             if _port_taken(PORT):  # another program has the port: a container would be created and never answer
                 raise RuntimeError(f"port {PORT} is used by another program (set OPENTRAIN_SEARXNG_PORT to another)")
+            log.info("web search: starting a local SearXNG in Docker (%s on 127.0.0.1:%s; the first start downloads "
+                     "~380 MB)", NAME, PORT)
             r = _docker("run", "-d", "--name", NAME, "--restart", "unless-stopped",
                         "-p", f"127.0.0.1:{PORT}:8080", "-v", f"{_settings()}:/etc/searxng",
                         "--label", "opentrain=searxng", IMAGE, timeout=900)
             if r.returncode != 0:
                 _docker("rm", "-f", NAME)  # never leave a half-made container behind to retry against
                 raise RuntimeError(r.stderr.strip()[:200])
+            if not enabled():  # turned off while the image downloaded: on stays the default, but they asked
+                _docker("stop", NAME)
+                return
         for _ in range(60):
             if _answers(LOCAL):
                 _state.update(ready=True, why=None)
+                log.info("web search: SearXNG + DuckDuckGo (local SearXNG at %s)", LOCAL)
                 return
             time.sleep(1)
         raise RuntimeError("SearXNG started but did not answer within a minute")
     except Exception as exc:  # noqa: BLE001 - search goes on without it
         _state.update(failed_at=time.monotonic(), why=str(exc))
+        log.info("web search: DuckDuckGo only, no local SearXNG (%s); trying again in %d minutes", exc, RETRY // 60)
     finally:
         _state["starting"] = False
 
@@ -174,6 +186,8 @@ def engines() -> dict[str, object]:
     env = (os.environ.get("OPENTRAIN_SEARXNG") or "").strip()
     if enabled() and env and env.lower().startswith("http"):
         return {"on": True, "engines": "SearXNG (yours) + DuckDuckGo", "note": f"your SearXNG at {env}"}
+    if enabled() and not _state["ready"] and not _state["starting"] and _answers(LOCAL, timeout=0.5):
+        _state["ready"] = True  # up already (started by another OpenTrain, or by Docker on boot)
     if enabled() and _state["ready"]:
         return {"on": True, "engines": "SearXNG + DuckDuckGo",
                 "note": f"local SearXNG in Docker ({NAME}, 127.0.0.1:{PORT}); turn it off in the chat"}

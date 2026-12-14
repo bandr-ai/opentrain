@@ -71,12 +71,36 @@ def library_dir() -> Path:
 
 
 def save(recipe: dict[str, Any]) -> Path:
-    """Keep a designed recipe in the library (one file per recipe id; a redesign replaces it)."""
+    """Keep a designed recipe in the library, one file per recipe id. Filing the same recipe again (from another
+    project, or "Use this recipe") never overwrites the first: it adds where it was used to ``uses``."""
     d = library_dir()
     d.mkdir(parents=True, exist_ok=True)
     p = d / f"{recipe['id']}.json"
-    p.write_text(json.dumps({**recipe, "saved_at": time.time()}, indent=1, default=str))
+    use = {k: recipe.get(k) for k in ("project", "state", "page") if recipe.get(k)}
+    use["at"] = time.time()
+    try:
+        cur = json.loads(p.read_text()) if p.exists() else None
+    except (OSError, ValueError):
+        cur = None
+    if cur:
+        cur["uses"] = [*(cur.get("uses") or []), use][-50:]
+        p.write_text(json.dumps(cur, indent=1, default=str))
+        return p
+    p.write_text(json.dumps({**recipe, "uses": [use], "saved_at": time.time()}, indent=1, default=str))
     return p
+
+
+def add_variant(recipe_id: str, variant: dict[str, Any]) -> None:
+    """Record a variant of a saved recipe (another method, settings or data recipe, made after it was designed),
+    so the library shows each variant with its own score."""
+    p = library_dir() / f"{recipe_id}.json"
+    try:
+        cur = json.loads(p.read_text())
+    except (OSError, ValueError):
+        return
+    vs = [v for v in cur.get("variants") or [] if v.get("id") != variant.get("id")]
+    cur["variants"] = [*vs, {**variant, "at": time.time()}]
+    p.write_text(json.dumps(cur, indent=1, default=str))
 
 
 def saved() -> list[dict[str, Any]]:
@@ -101,14 +125,20 @@ def listing(state: Any = None) -> list[dict[str, Any]]:
     out = []
     for r in rows:
         t = r.get("training") or {}
+        uses = r.get("uses") or [{k: r.get(k) for k in ("project", "state", "page")}]
+        mine = [u for u in uses if state and u.get("state") == str(state)]
+        use = (mine or uses)[-1]
+        variants = [{"id": v.get("id"), "changes": v.get("changes") or {}, "result": done.get(v.get("id") or "")}
+                    for v in r.get("variants") or []]
         out.append({"id": r.get("id"), "goal": r.get("goal"), "kind": r.get("kind"), "base_model": r.get("base_model"),
                     "size_b": size_b(r.get("base_model") or ""), "method": t.get("method") or r.get("method"),
                     "settings": t.get("settings") or r.get("settings") or {},
                     "datasets": [d.get("name") for d in r.get("datasets") or []],
                     "sources": len(r.get("sources") or []), "result": done.get(r.get("id")),
                     "replaces": r.get("replaces") or None, "replaced_by": replaced_by.get(r.get("id")),
-                    "project": r.get("project"), "page": r.get("page"),
-                    "here": bool(state) and r.get("state") == str(state), "saved_at": r.get("saved_at")})
+                    "project": use.get("project"), "page": use.get("page"), "here": bool(mine),
+                    "projects": sorted({u.get("project") for u in uses if u.get("project")}),
+                    "variants": variants, "saved_at": r.get("saved_at")})
     return out
 
 

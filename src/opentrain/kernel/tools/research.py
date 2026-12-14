@@ -6,7 +6,6 @@ for an error it has not seen.
 from __future__ import annotations
 
 import json
-import threading
 from typing import Any
 
 from opentrain.kernel.tool import Tool, ToolError, schema
@@ -34,15 +33,12 @@ def is_recipe_agent(ctx) -> bool:
 
 MAX_LINKS = 4000
 
-_LOCKS: dict[str, threading.Lock] = {}
-_GUARD = threading.Lock()
-
-
-def session_lock(sid: str) -> threading.Lock:
+def session_lock(sid: str):
     """One lock per recipe session: reads run in parallel (one step can open four pages), and each one reads,
     changes and writes the session's metadata; without it the last write drops the others' links and charges."""
-    with _GUARD:
-        return _LOCKS.setdefault(sid, threading.Lock())
+    from opentrain.kernel.store import lock_for
+
+    return lock_for(sid)
 
 
 def _update_meta(ctx, change) -> Any:

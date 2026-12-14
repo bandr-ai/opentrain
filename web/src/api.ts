@@ -509,6 +509,7 @@ export type DesignedRecipe = {
   id: string; goal: string; kind?: string; base_model?: string; size_b?: number | null; method?: string;
   settings?: Record<string, unknown>; datasets: string[]; sources: number; result?: string | null;
   replaces?: string | null; replaced_by?: string | null; project?: string; page?: string; here: boolean; saved_at?: number;
+  projects?: string[]; variants?: { id: string; changes: Record<string, unknown>; result?: string | null }[];
 };
 export type Attempt = {
   baseline_comparison?: {tasks:number; before:number; after:number; fixed:number; regressed:number};

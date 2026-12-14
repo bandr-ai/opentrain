@@ -114,7 +114,12 @@ function DesignedRow({ r, onUse }: { r: DesignedRecipe; onUse: () => void }) {
         <span className="rv-small"><span className={tone}>{result}</span>
           {r.replaces && <span className="rv-faint"> · replaces {r.replaces}</span>}
           {r.replaced_by && <span className="rv-faint"> · replaced by {r.replaced_by}</span>}
-          <span className="rv-faint"> · {r.here ? "this project" : r.project || "another project"}{r.saved_at ? `, ${ago(r.saved_at)}` : ""}</span></span>
+          <span className="rv-faint"> · {r.here ? "this project" : r.project || "another project"}
+            {(r.projects?.length || 0) > 1 ? ` (used in ${r.projects!.length} projects)` : ""}{r.saved_at ? `, ${ago(r.saved_at)}` : ""}</span></span>
+        {(r.variants || []).map((v) => (
+          <span key={v.id} className="rv-small rv-faint">variant {v.id.slice(r.id.length + 1)}: {Object.entries(v.changes).map(([k, x]) => `${k} ${typeof x === "object" ? JSON.stringify(x) : String(x)}`).join(", ")}
+            {" · "}<span className={v.result ? (gained({ ...r, result: v.result }) ? "rv-good" : "rv-muted") : ""}>{v.result || "not run yet"}</span></span>
+        ))}
       </span>
       {r.here && r.page && <a className="rv-btn" href={`#/a/${encodeURIComponent(r.page)}`}>Read it</a>}
       <button className="rv-btn" onClick={onUse}>Use this recipe</button>

@@ -108,6 +108,9 @@ async def dataset_ladder(ctx: ToolContext, name: str, model: str | None = None, 
     from opentrain.kernel.tools.recipe_design import refuse_undesigned
 
     refuse_undesigned(ctx, skip_reason)
+    # what would fail anyway is said before any spend: a recipe that runs its own script, data not imported yet
+    D.refuse_custom(D.chat_training(ctx), None, name)
+    D.refuse_unimported(ctx, name)
     tf = D._tf(ctx)
     pm = model or D.prompt_model(tf)
     if not pm:
@@ -128,7 +131,7 @@ async def dataset_ladder(ctx: ToolContext, name: str, model: str | None = None, 
     if training:  # the first training rung needs its cheaper rungs, here or scored before
         t = D.chat_training(ctx)
         if not (skip_reason or "").strip() and t.get("design") and t.get("method") == training[0]:
-            skip_reason = f"the designed recipe {t['design']} starts at {training[0]}"
+            skip_reason = f"the designed recipe {t.get('variant') or t['design']} starts at {training[0]}"
         covered = set(climb) | ({"prompt"} if set(L.PROMPT) & set(climb) else set())
         D.refuse_untried(ctx, name, training[0], [m for m in plan if m not in covered], skip_reason)
     hand = (system or SEED).strip()

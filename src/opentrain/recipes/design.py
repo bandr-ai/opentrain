@@ -74,6 +74,9 @@ class Recipe:
     """What could not be confirmed, in a line."""
     how: str = ""
     """For a custom method: how it is run (framework, script, hardware)."""
+    model_why: dict[str, str] = field(default_factory=dict)
+    """When the chat had no model: why the recipe chose ``base_model``, ``{why, url}``, from the evidence (papers,
+    benchmarks, past runs here, the budget). Filing makes it the chat's model."""
     suggest_model: dict[str, str] = field(default_factory=dict)
     """Optional: another model the evidence favours, ``{model, why, url}``. Shown as a suggestion; nothing switches
     to it. The recipe trains the chat's model (``base_model``) either way."""
@@ -140,6 +143,11 @@ def check(payload: dict[str, Any]) -> Recipe:
     sm = payload.get("suggest_model") or {}
     if sm and not isinstance(sm, dict):
         raise RecipeError("suggest_model is {model, why, url}: another model the evidence favours, with its source")
+    mw = payload.get("model_why") or {}
+    if mw and not isinstance(mw, dict):
+        raise RecipeError("model_why is {why, url}: why this model, and the source that says so")
+    model_why = ({"why": _text(mw.get("why"), "model_why.why", 300), "url": _link(mw.get("url"), "model_why.url")}
+                 if mw else {})
     suggest = {}
     if sm:
         suggest = {"model": _text(sm.get("model"), "suggest_model.model", 120),
@@ -204,7 +212,8 @@ def check(payload: dict[str, Any]) -> Recipe:
                why=_text(t.get("why"), "training.why", 400), sources=sources,
                eval=_text(payload.get("eval"), "eval (held-out data and the score that says it worked)", 400),
                starts_from=starts, alternatives=alts, gaps=_text(payload.get("gaps"), "gaps", 400, False), how=how,
-               data_recipe=data_recipe, replaces=str(payload.get("replaces") or "")[:80], suggest_model=suggest)
+               data_recipe=data_recipe, replaces=str(payload.get("replaces") or "")[:80], suggest_model=suggest,
+               model_why=model_why)
     n = len(render(r).split())
     if n > MAX_WORDS:
         raise RecipeError(f"{n} words: keep the recipe under {MAX_WORDS}")
@@ -237,7 +246,7 @@ def _source(url: str) -> str:
     if url.startswith("said:"):
         return f"you said: \u201c{url[5:].strip()}\u201d"
     if url.startswith("project:"):
-        return f"the person's own data: {url[8:].strip()} (stays on their machine; not in a shared recipe)"
+        return f"your own data: {url[8:].strip()} (only its name and size are in the recipe)"
     return url
 
 
@@ -251,6 +260,8 @@ def _ds_link(d: Dataset) -> str:
 def render(r: Recipe) -> str:
     """The recipe as Markdown: the chat's text, the export, and the page all say the same thing."""
     lines = [f"# {r.goal}", "", f"**Trains:** {r.base_model or 'the chat model'} · **Kind:** {r.kind}"]
+    if r.model_why:
+        lines.append(f"**Why this model:** {r.model_why['why']} ({_source(r.model_why['url'])})")
     if r.suggest_model:
         sm = r.suggest_model
         lines.append(f"**Suggested model:** {sm['model']}: {sm['why']} ({_source(sm['url'])}). Only a "
@@ -284,6 +295,9 @@ def page(r: Recipe) -> dict[str, Any]:
         {"type": "table", "title": "Datasets", "columns": ["Dataset", "Size", "Licence", "Use"],
          "rows": [[_ds_link(d), d.size, d.license, d.use] for d in r.datasets]},
     ]
+    if r.model_why:
+        blocks.append({"type": "text", "text": f"**Why this model.** {r.model_why['why']} "
+                                               f"({_source(r.model_why['url'])})"})
     if r.suggest_model:
         sm = r.suggest_model
         blocks.append({"type": "callout", "tone": "info", "title": f"Suggested model: {sm['model']}",

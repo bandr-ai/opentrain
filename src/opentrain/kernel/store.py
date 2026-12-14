@@ -83,6 +83,17 @@ def merge(base: dict[str, Any], patch: dict[str, Any]) -> dict[str, Any]:
     return out
 
 
+_LOCKS: dict[str, threading.RLock] = {}
+_LOCKS_GUARD = threading.Lock()
+
+
+def lock_for(key: str) -> threading.RLock:
+    """One lock per key (a session id): a read, change and write of the same session's metadata from two threads
+    at once would otherwise lose one of them."""
+    with _LOCKS_GUARD:
+        return _LOCKS.setdefault(key, threading.RLock())
+
+
 def exact(old: dict[str, Any], new: dict[str, Any]) -> dict[str, Any]:
     """The patch that turns ``old`` into exactly ``new`` under ``merge``: what ``new`` dropped is deleted, not kept
     (``update`` merges, so writing ``new`` alone keeps every nested key it left out)."""

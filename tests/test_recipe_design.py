@@ -173,7 +173,8 @@ def test_recipe_agent_searches_compares_and_files_a_recipe_whose_every_source_it
         [{"tool": "job_start", "input": {}}],  # a spend tool: not its to use
         [{"tool": "recipe_file", "input": {**RECIPE, "eval": ""}}],  # refused: fix it
         [{"tool": "recipe_file", "input": made_up}],  # refused: a source it never saw
-        [{"tool": "recipe_file", "input": RECIPE}],
+        [{"tool": "recipe_file", "input": {**RECIPE, "model_why": {  # no model picked yet: the recipe chooses it
+            "why": "the paper fine-tuned a 4B model on this data", "url": "https://arxiv.org/abs/2501.00001"}}}],
         ["Recommended: LibriTTS-R plus support clips, custom fine-tune. Also considered: from scratch (budget)."],
         # back in the main agent
         ["The recipe: LibriTTS-R plus support clips, fine-tuned at lr 1e-4 for 2 epochs."],
@@ -415,15 +416,19 @@ def test_a_redesign_replaces_the_recipe_that_runs_and_keeps_the_old_one_on_recor
     assert [h["change"].get("design") for h in now["history"] if h["part"] == "training" and h.get("replace")] == ["a", "b"]
 
 
-def test_changing_the_method_drops_the_old_designs_settings_and_credit(tmp_path):
+def test_changing_a_designed_recipe_makes_a_variant_with_its_own_credit(tmp_path):
+    from opentrain.kernel.tools.data import design_credit
     from opentrain.recipes import recipe as rc
 
     ctx = _chat(tmp_path)
     p, sid = ctx.project, ctx.session_id
     rc.intend(p, sid, "training", {"method": "sft", "settings": {"lr": 1e-4}, "design": "a", "why": "w"}, replace=True)
     rc.intend(p, sid, "training", {"method": "rl"})
-    assert rc.get(p, sid)["training"] == {"method": "rl"}
-    assert rc.training_at(p, sid, 1e12) == {"method": "rl"}  # an RL model is not credited to the SFT recipe
+    vid = rc.vary(p, sid, {"method": "rl"})
+    t = rc.get(p, sid)["training"]
+    assert vid == "a-v2" and t["design"] == "a" and t["method"] == "rl" and "settings" not in t  # no SFT lr on RL
+    assert design_credit(rc.training_at(p, sid, 1e12), "rl") == "a-v2"  # its own score, never the SFT recipe's
+    assert rc.vary(p, sid, {"settings": {"lr": 5e-6}}) == "a-v3"
 
 
 def test_reads_at_once_each_count_and_each_link_is_remembered(tmp_path):
@@ -487,3 +492,40 @@ def test_a_recipe_trains_the_chat_model_and_another_model_is_only_a_suggestion()
     text = D.render(r)
     assert "**Trains:** Qwen/Qwen3.5-4B" in text and "Suggested model:** Qwen/Qwen3.5-9B" in text
     assert "nothing switches" in text
+
+
+def test_a_dataset_run_mixes_in_the_persons_agent_sessions_as_rows(tmp_path):
+    from opentrain.data.datasets import Datasets
+
+    ds = Datasets(tmp_path)
+    ds.add("tickets", [{"prompt": f"q{i}", "completion": f"a{i}"} for i in range(4)], heldout=0.0)
+    (tmp_path / "traces").mkdir()
+    session = {"messages": [{"role": "user", "content": "fix the test"}, {"role": "assistant", "content": "done"}],
+               "tools": [{"name": "bash"}]}
+    (tmp_path / "traces" / "examples.jsonl").write_text(json.dumps(session) + "\n")
+    ds.training_file("tickets", tmp_path / "out.jsonl", {"mix": {"tickets": 1, "traces": 1}})
+    rows = [json.loads(x) for x in (tmp_path / "out.jsonl").read_text().splitlines()]
+    assert any(r.get("tools") for r in rows) and any(not r.get("tools") for r in rows)  # both, the session with its tools
+
+
+def test_filing_the_same_recipe_from_another_project_keeps_the_first(tmp_path, monkeypatch):
+    monkeypatch.setattr(L, "library_dir", lambda: tmp_path / "lib")
+    r = {"id": "tts-1234abcd", "goal": "tts", "training": {"method": "sft"}}
+    L.save({**r, "project": "one", "state": "/a", "page": "p1"})
+    L.save({**r, "project": "two", "state": "/b", "page": "p2"})
+    row = L.listing("/a")[0]
+    assert row["here"] and row["page"] == "p1" and row["projects"] == ["one", "two"]
+
+
+def test_a_pasted_link_ends_at_punctuation_in_any_script():
+    from opentrain.kernel.tools.recipe_design import _links
+
+    got = _links("データは https://huggingface.co/datasets/acme/private。これだけ \"https://x.example/a\"")
+    assert got == {R.link_key("https://huggingface.co/datasets/acme/private"), R.link_key("https://x.example/a")}
+
+
+def test_run_train_takes_the_designed_settings_as_its_own_arguments():
+    from opentrain.kernel.tools.data import designed_args
+
+    top, rest = designed_args({"method": "rl", "settings": {"lr": "1e-5", "epochs": 2, "warmup": 10}})
+    assert top == {"learning_rate": 1e-5, "epochs": 2} and rest == ["warmup"]

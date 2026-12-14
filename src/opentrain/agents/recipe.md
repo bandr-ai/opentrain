@@ -30,9 +30,12 @@ The goal is in their words, with anything they said about the data, the method o
 - **They were firm** ("only this data", "just these settings"): add nothing to that part. Firm about the data
   means no other datasets, not no research on it: still find how to clean, filter, augment or generate more
   from their data, and put what fits in `data_recipe` (or `data_steps` for a custom recipe).
-- **The model** is the chat's (the brief names it); the recipe trains it. When the evidence says another model
-  fits clearly better, add `suggest_model` with why and the source: it is shown as a suggestion and nothing
-  switches. When they fixed the model, suggest another only for a reason that would change their mind.
+- **The model.** When the chat picked one (the brief names it), the recipe trains it; when the evidence says
+  another fits clearly better, add `suggest_model` with why and the source: a suggestion, nothing switches.
+  When they fixed the model, suggest another only for a reason that would change their mind. When no model is
+  picked yet, choosing it is part of the recipe: from papers and benchmarks for this task, past runs here, and
+  what the budget trains and serves; put it in `base_model` with `model_why` {why, url}. Filing makes it the
+  chat's model.
 - **They gave the whole recipe**: no research. Check it can run (the data is reachable, the method is built in
   or `custom` with `how`) and file it as it is, its sources `said:` their words.
 
