@@ -84,7 +84,7 @@ export function TraceExamples({ explorer = false }: { explorer?: boolean }) {
       <div className="tx-head">
         <h2 className="label">Coding traces</h2>
         <p className="small muted">
-          <b className="tx-big">{data.kept}</b> of {data.total} selected for training. The minimum score is {data.min_score}. Manual choices apply across chats.
+          <b className="tx-big">{data.kept}</b> of {data.total} selected for training. Threshold {data.min_score}.
         </p>
       </div>
       <ScoreStrip rows={data.rows} line={data.min_score} />
@@ -108,7 +108,7 @@ export function TraceExamples({ explorer = false }: { explorer?: boolean }) {
           ))}
         </div>
       </div>
-      {explorer && <p className="small muted" role="status">{rows.length} matching · Choose Out to exclude a sample or Auto to restore scoring. Duplicates have identical messages.</p>}
+      {explorer && <p className="small muted" role="status">{rows.length} matching</p>}
       <ol className="tx-list">
         {rows.slice(0, limit).map((r) => {
           const h = headline(r);

@@ -26,7 +26,17 @@ export default function ModelsHome() {
   // sealed tasks with nothing scored on them yet are not a model: home offers to start one from them instead
   const models = all.filter((m) => m.scored), ready = all.filter((m) => !m.scored);
   const [about, setAbout] = useState("");
-  const [creating, setCreating] = useState(false);
+  const [query, setQuery] = useState("");
+  const [showVersions, setShowVersions] = useState(false);
+  const hasVersions = models.some(m => m.attempts.length > 0);
+  const term = query.trim().toLowerCase();
+  const shown = models.flatMap(m => {
+    const active = current(m);
+    const versions = [...m.attempts].reverse();
+    const candidates = showVersions || term ? [...versions, ...(m.base ? [m.base] : [])] : [active];
+    return candidates.filter(v => !term || m.name.toLowerCase().includes(term) || v?.name.toLowerCase().includes(term))
+      .map(version => ({m, version}));
+  });
   const recent = sessions.filter(s => !s.parent_id && !needsYou.has(s.id)).slice(0, 5);
   const waiting = sessions.filter((s) => !s.parent_id && needsYou.has(s.id)).slice(0, 4);
 
@@ -35,25 +45,26 @@ export default function ModelsHome() {
       <div className="rv-wrap">
         <header className="ws-line">
           <h1>Models</h1>
-          {!!models.length && <button className="btn primary" aria-expanded={creating}
-            onClick={() => setCreating(!creating)}>{creating ? "Cancel" : "+ New model"}</button>}
+          {(models.length > 1 || hasVersions) && <input type="search" className="ws-search" value={query}
+            aria-label="Search models" placeholder="Search models or versions" onChange={e => setQuery(e.target.value)} />}
         </header>
         {res.error && <div role="alert">Couldn’t load models. <button className="rv-btn" onClick={res.reload}>Retry</button></div>}
         {!res.data && !res.error && <p role="status">Loading models…</p>}
-        {res.data && (!models.length || creating) && (
-          <section className="model-actions" aria-label="Start a model">
+        <section className="model-actions" aria-label="Start a model">
             {TEMPLATES.map(({ key, title, Glyph, text }) => (
               <button key={key} onClick={() => { setAbout(""); fillComposer(text); }}>
                 <Glyph size={19} />{title}
               </button>
             ))}
-          </section>
-        )}
+          {hasVersions && <label><input type="checkbox" checked={showVersions || !!term} disabled={!!term} onChange={e => setShowVersions(e.target.checked)} /> All versions</label>}
+        </section>
         {!!models.length && <section aria-label="Models">
           <div className="model-entry model-columns"><span>Model</span><span>Version</span><span>Tasks passed</span></div>
-          {models.map(m => {
-            const version = current(m);
-            return <a key={m.id} className="model-entry" href={`#/m/${encodeURIComponent(m.id)}`}>
+          {!shown.length && <p role="status">No matching models</p>}
+          {shown.map(({m, version}) => {
+            const suffix = version && (showVersions || term) ? "/" + encodeURIComponent(version.name) : "";
+            const href = "#/m/" + encodeURIComponent(m.id) + suffix;
+            return <a key={href} className="model-entry" href={href}>
               <strong>{m.name}</strong>
               <span className="rv-muted">{version?.name === "base" ? "Base" : version?.name || "—"}</span>
               <span className="model-result">
@@ -70,7 +81,7 @@ export default function ModelsHome() {
           <h2>Ready for evaluation</h2>
           {ready.map(m => <div key={m.id} className="home-item">
             <span>{m.name} <small className="rv-muted"> · {m.tasks} sealed tasks</small></span>
-            <button className="rv-btn" onClick={() => { setAbout(m.id); fillComposer(start(m.kind, m.name, m.tasks)); }}>
+            <button className="rv-btn" onClick={() => { setAbout(m.id); fillComposer(start(m.kind, m.id, m.tasks)); }}>
               Draft evaluation
             </button>
           </div>)}

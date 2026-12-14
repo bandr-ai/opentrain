@@ -39,10 +39,8 @@ export default function TasksPage({ model: arg }: { model?: string }) {
       <div className="rv-wrap">
         <header className="rv-head">
           <h1>Tasks</h1>
-          <p>What each model is scored on and what it learns from. Scoring tasks are sealed: training never sees them,
-            so a pass is a real pass.</p>
         </header>
-        {res.data && !models.length && <p className="rv-muted">No sealed tasks yet. Ask the agent to build some from your history or a dataset.</p>}
+        {res.data && !models.length && <p className="rv-muted">No sealed tasks yet.</p>}
         <div className="rv-card rv-list">
           {models.map((m) => {
             const scored = [...(m.base ? [m.base] : []), ...m.attempts];
@@ -50,8 +48,7 @@ export default function TasksPage({ model: arg }: { model?: string }) {
               <div key={m.id} className="rv-list-row rv-taskset">
                 <span className="rv-grow">
                   <span className="rv-model-name">{m.name}</span>
-                  <span className="rv-muted rv-small">{m.tasks} {m.about}. {scored.length
-                    ? `Scored ${scored.length} time${scored.length === 1 ? "" : "s"}.` : "Nothing scored on them yet."}</span>
+                  <span className="rv-muted rv-small">{scored.length} {scored.length === 1 ? "evaluation" : "evaluations"}</span>
                 </span>
                 <span className="rv-big">{m.tasks}<small> sealed</small></span>
                 <span className="rv-row-actions">
@@ -63,10 +60,7 @@ export default function TasksPage({ model: arg }: { model?: string }) {
             );
           })}
         </div>
-        {models.some((m) => m.tasks > 0 && m.tasks < 50) && (
-          <p className="rv-muted rv-small">Under about 50 sealed tasks, only large gains can be told apart from chance.
-            More tasks make every verdict sharper.</p>
-        )}
+
       </div>
       <Dock models={models} about={about} setAbout={setAbout} />
     </div>
@@ -92,9 +86,9 @@ function ModelTasks({ id, name, coding }: { id: string; name: string; coding: bo
       {coding && (
         <div className="rv-filters rv-tabs" role="tablist">
           <button role="tab" aria-selected={tab === "sealed"} className={`rv-chip ${tab === "sealed" ? "on" : ""}`} onClick={() => setTab("sealed")}>
-            Scored on (sealed)</button>
+            Sealed</button>
           <button role="tab" aria-selected={tab === "training"} className={`rv-chip ${tab === "training" ? "on" : ""}`} onClick={() => setTab("training")}>
-            Learned from (training){training.data ? ` ${rows.length}` : ""}</button>
+            Training{training.data ? ` ${rows.length}` : ""}</button>
         </div>
       )}
       {tab === "sealed" ? <SealedTasks id={id} /> : <TrainingTasks model={id} rows={rows} loading={!training.data} />}
@@ -116,11 +110,9 @@ function TrainingTasks({ model, rows, loading }: { model: string; rows: Training
   const repos = [...new Set(rows.map((t) => repoName(t.repo)))].sort();
   const shown = rows.filter((t) => !repo || repoName(t.repo) === repo);
   if (loading) return <p className="rv-muted">Loading…</p>;
-  if (!rows.length) return <p className="rv-muted">No training tasks yet. Ask the agent to mine some from your history.</p>;
+  if (!rows.length) return <p className="rv-muted">No training tasks yet.</p>;
   return (
     <>
-      <p className="rv-muted rv-small rv-note">{rows.length} tasks the model trains on. Open one to read it in full, as the Harbor folder the
-        agent runs: the instruction, task.toml, the tests that grade it, the reference solution and its environment.</p>
       {repos.length > 1 && (
         <div className="rv-filters">
           <button className={`rv-chip ${!repo ? "on" : ""}`} onClick={() => setRepo("")}>All {rows.length}</button>
@@ -225,9 +217,7 @@ function SealedTasks({ id }: { id: string }) {
 
   return (
     <>
-      <p className="rv-muted rv-small rv-note">{data ? `${data.tasks.length} tasks from ${repos.length} repo${repos.length === 1 ? "" : "s"}. ` : ""}
-        The model is scored on these. Training never sees them, and the agent sees only their names and results.
-        {person ? " Open one to read it: only you can." : <> To read one, open the app with <code>opentrain web</code> from your terminal: only that browser can.</>}</p>
+      {!person && <p className="rv-muted rv-small">Open <code>opentrain web</code> to view sealed task details.</p>}
       {!data && <p className="rv-muted">{res.error ? "Could not load the tasks." : "Loading…"}</p>}
       {data && repos.length > 1 && (
         <div className="rv-filters">

@@ -34,7 +34,6 @@ export function ChatRuns({ sid }: { sid: string }) {
     <div className="now tabpage">
       <header className="now-head">
         <h1>Runs</h1>
-        <p className="faint small">Every job this chat started: what it ran on, its settings, how long it took and what it cost.</p>
       </header>
       <RecipeCard title="This run's training recipe" part={recipes?.training}
         empty="Not chosen yet. The agent writes it when it picks how this run trains; what the training job actually used shows beside it." />

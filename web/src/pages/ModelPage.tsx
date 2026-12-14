@@ -1,4 +1,3 @@
-import { useState } from "react";
 import type { Attempt, ModelCard, Recipe } from "../api";
 import { useApp } from "../App";
 import { useResource } from "../useResource";
@@ -12,12 +11,14 @@ import { Dock } from "./Dock";
 
 type Change = { task_id: string; change: string };
 
-export default function ModelPage({ id }: { id: string }) {
+export default function ModelPage({ id, version }: { id: string; version?: string }) {
   const { sessions } = useApp();
   const res = useModels();
   const models = res.data?.models ?? [];
   const m = models.find((x) => x.id === id);
-  const [sel, setSel] = useState<string | null>(null);
+  function selectVersion(name: string) {
+    window.location.hash = "#/m/" + encodeURIComponent(id) + "/" + encodeURIComponent(name);
+  }
   const dataRecipes = useRecipes().data?.data ?? [];
 
   if (!res.data) return <div className="rv-page"><div className="rv-wrap"><p className="rv-muted">Loading…</p></div></div>;
@@ -31,10 +32,11 @@ export default function ModelPage({ id }: { id: string }) {
     );
   }
 
-  const now = current(m);
-  const inUse = m.in_use || m.best;
   const chats = sessions.filter((s) => !s.parent_id && s.metadata?.about === m.id);
-  const picked = m.attempts.find((a) => a.name === (sel || m.best)) || m.attempts[m.attempts.length - 1];
+  const active = current(m);
+  const selected = version || active?.name;
+  const picked = m.attempts.find(a => a.name === selected);
+  const now = picked ?? (selected === m.base?.name ? m.base : active);
 
   return (
     <div className="rv-page">
@@ -43,12 +45,12 @@ export default function ModelPage({ id }: { id: string }) {
           <div className="rv-grow">
             <a className="rv-back" href="#/">&larr; Models</a>
             <h1>{m.name}</h1>
-            <p className="rv-muted">Scored on {m.tasks} {m.about}.{" "}
-              <a href={m.kind === "dataset" ? `#/grid/${encodeURIComponent(m.id)}` : `#/tasks/${encodeURIComponent(m.id)}`}>See the tasks</a></p>
+            <p className="rv-muted">
+              <a href={m.kind === "dataset" ? `#/grid/${encodeURIComponent(m.id)}` : `#/tasks/${encodeURIComponent(m.id)}`}>{m.tasks} tasks</a></p>
           </div>
           <div className="rv-card rv-standing">
             <div className="rv-standing-top">
-              <span className="rv-muted">{inUse ? `${shortName(inUse)} ${m.in_use ? "in use" : "is the best so far"}` : "Base model"}</span>
+              <span className="rv-muted">{now ? shortName(now.name) : "Unscored"}{now && now.name === m.in_use && " · In use"}</span>
               <span className="rv-big">{now ? <>{now.passed}<small> of {now.tasks}</small></> : <small>Not scored yet</small>}</span>
             </div>
             <Climb m={m} wide />
@@ -69,7 +71,7 @@ export default function ModelPage({ id }: { id: string }) {
                 ))}
               </div>
             ) : (
-              <p className="rv-muted">No chats about {m.name} yet. Ask anything below, and the chat stays listed here.</p>
+              <p className="rv-muted">No chats yet.</p>
             )}
             {picked && <TrainedOn a={picked} recipes={dataRecipes} />}
             {picked && m.kind === "coding" && picked.vs && <Changes a={picked.vs} b={picked.name} />}
@@ -82,11 +84,11 @@ export default function ModelPage({ id }: { id: string }) {
             <div className="rv-card rv-list">
               <h2 className="rv-list-h">Trained versions</h2>
               {[...m.attempts].reverse().map((a) => (
-                <AttemptRow key={a.name} a={a} on={picked?.name === a.name} inUse={a.name === m.in_use} onPick={() => setSel(a.name)} />
+                <AttemptRow key={a.name} a={a} on={picked?.name === a.name} inUse={a.name === m.in_use} onPick={() => selectVersion(a.name)} />
               ))}
               {m.base && (
                 <div className="rv-list-row">
-                  <span className="rv-grow"><span>Base model</span><span className="rv-small rv-muted"> starting point</span></span>
+                  <span className="rv-grow"><button className="rv-btn" aria-pressed={!picked} onClick={() => selectVersion(m.base!.name)}>Base model</button></span>
                   <span className="rv-num">{m.base.passed}<small>/{m.base.tasks}</small></span>
                 </div>
               )}

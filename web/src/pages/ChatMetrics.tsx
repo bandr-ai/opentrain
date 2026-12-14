@@ -33,8 +33,7 @@ export function ChatMetrics({ sid }: { sid: string }) {
   return (
     <div className="now tabpage">
       <header className="now-head">
-        <h1>Did it work?</h1>
-        <p className="faint small">What this chat measured: scores on the sealed tasks, how its models did on the training tasks, its curves and its spend.</p>
+        <h1>Metrics</h1>
       </header>
       <TabPages sid={sid} tab="metrics" />
       {mine.filter((j) => j.state === "running" && j.experiment).map((j) => <section className="now-card" key={j.id}>

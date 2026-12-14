@@ -1,3 +1,5 @@
+import { availableName } from "./names";
+import { useResource } from "../useResource";
 import { fillComposer } from "./Composer";
 import { useEffect, useState } from "react";
 import { api, DatasetSummary, EvalSummary, Row } from "../api";
@@ -10,7 +12,7 @@ const NAME_RE = /^[a-z0-9][a-z0-9._-]{0,63}$/;
 
 function slug(s: string, keepSuffix = false) {
   const base = keepSuffix ? s.toLowerCase() : s.toLowerCase().replace(/\.[a-z]+$/, "");
-  return base.replace(/[^a-z0-9._-]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 60);
+  return base.replace(/[^a-z0-9._-]+/g, "-").replace(/^[^a-z0-9]+|-+$/g, "").slice(0, 60);
 }
 // a Hugging Face id names the dataset by its last part, dots kept (org/medical.train is not org/medical.test)
 const hfName = (id: string) => slug(id.trim().split("/").pop() || "", true);
@@ -19,7 +21,7 @@ export function NewDataset({ allowAgent = true, onClose, onCreated, initialName,
   allowAgent?: boolean; onClose: () => void; onCreated: (n: string) => void; initialName?: string; tab?: "file" | "hf" | "agent"; file?: File | null;
 }) {
   const [tab, setTab] = useState<"file" | "hf" | "agent">(initialTab || "file");
-  const [name, setName] = useState(initialName || (initialFile ? slug(initialFile.name) : ""));
+  const [proposed, setName] = useState(initialName || (initialFile ? slug(initialFile.name) : ""));
   const [nameTyped, setNameTyped] = useState(!!initialName); // typed by hand: stop naming it after the source
   const [description, setDescription] = useState("");
   const [file, setFile] = useState<File | null>(initialFile || null);
@@ -35,6 +37,11 @@ export function NewDataset({ allowAgent = true, onClose, onCreated, initialName,
   const { reloadStatus, reloadBoard } = useApp();
   const extending = !!initialName;
 
+  const existing = useResource<DatasetSummary[]>(extending ? null : "/api/dataset");
+  const taken = new Set(["coding", ...(existing.data || []).map(d => d.name)]);
+  const name = nameTyped ? proposed : availableName(proposed, taken);
+  const duplicate = !extending && taken.has(name);
+
   const switchTab = (t: "file" | "hf" | "agent") => {
     setTab(t);
     if (nameTyped) return; // a name typed by hand stays
@@ -47,7 +54,7 @@ export function NewDataset({ allowAgent = true, onClose, onCreated, initialName,
     if (f && !nameTyped) setName(slug(f.name));
   };
 
-  const valid = NAME_RE.test(name) && (tab === "file" ? !!file : tab === "hf" ? !!hf.trim() : !!goal.trim());
+  const valid = (extending || !!existing.data) && !duplicate && NAME_RE.test(name) && (tab === "file" ? !!file : tab === "hf" ? !!hf.trim() : !!goal.trim());
 
   const submit = async () => {
     setBusy(true);
@@ -93,6 +100,8 @@ export function NewDataset({ allowAgent = true, onClose, onCreated, initialName,
         <label className="field">
           <span>Name</span>
           <input className="input mono" value={name} onChange={(e) => { setNameTyped(true); setName(e.target.value.toLowerCase()); }} placeholder="support-replies" />
+          {duplicate && <small className="err">Name unavailable. Try {availableName(name, taken)}.</small>}
+          {existing.error && <small>Couldn’t check names. <button onClick={existing.reload}>Retry</button></small>}
           {name && !NAME_RE.test(name) && <small className="err">lowercase letters, digits, dot, dash, underscore</small>}
         </label>
       )}

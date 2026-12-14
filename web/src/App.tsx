@@ -327,13 +327,12 @@ export default function App() {
       <div className="rv-page"><div className="rv-wrap explorer">
         <header className="rv-head">
           <h1>Dataset explorer</h1>
-          <p>Inspect training examples and check which tasks are reserved for evaluation.</p>
         </header>
         <nav className="dataset-tabs" aria-label="Dataset views">
           <a href="#/traces" aria-current={route.arg !== "sessions" ? "page" : undefined}>Datasets</a>
           <a href="#/traces/sessions" aria-current={route.arg === "sessions" ? "page" : undefined}>Coding traces</a>
         </nav>
-        {route.arg === "sessions" ? <TraceExamples explorer /> : <Splits />}
+        {route.arg === "sessions" ? <TraceExamples explorer /> : <Splits project={status?.project?.name} />}
       </div></div>
     );
     selected = "traces";
@@ -343,7 +342,11 @@ export default function App() {
   else if (route.page === "models") main = <BoardPage stage="ship" />;
   else if (route.page === "jobs") { main = <Jobs id={route.arg} />; selected = "jobs"; }
   else if (route.page === "settings") { main = <Settings />; selected = "settings"; }
-  else if (route.page === "m" && route.arg) { main = <ModelPage id={route.arg} />; selected = "home"; }
+  else if (route.page === "m" && route.arg) {
+    const [id, ...version] = route.arg.split("/");
+    main = <ModelPage key={route.arg} id={id} version={version.join("/")} />;
+    selected = "home";
+  }
   else if (route.page === "tasks") { main = <TasksPage key={route.arg || ""} model={route.arg} />; selected = "tasks"; }
   else if (route.page === "recipes") { main = <RecipesPage />; selected = "recipes"; }
   else main = <ModelsHome />;

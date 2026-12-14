@@ -59,8 +59,7 @@ export function ChatData({ sid }: { sid: string }) {
     return (
       <div className="now tabpage">
         <header className="now-head">
-          <h1>What this chat learns from</h1>
-          <p className="faint small">This tab fills in as this chat works: its data recipe, the training set it builds, and the tasks it uses.</p>
+          <h1>Training data</h1>
         </header>
         <TabPages sid={sid} tab="data" />
       {sampling.slice(0, 3).map((j) => <section className="now-card" key={j.id}><h2>{j.title}</h2>
@@ -69,7 +68,7 @@ export function ChatData({ sid }: { sid: string }) {
       </section>)}
         <div className="quiet"><Monkey size={56} mood="sleeping" />
           <p>Nothing here yet: this chat has not started on data.</p>
-          {has.length > 0 && <p className="faint small">Your project already has {has.join(", ")} for it to use. <a href="#/traces">See your trace examples</a></p>}
+          {has.length > 0 && <p className="faint small">Your project already has {has.join(", ")} for it to use. <a href="#/traces/sessions">See your trace examples</a></p>}
         </div>
       </div>
     );
@@ -78,8 +77,7 @@ export function ChatData({ sid }: { sid: string }) {
   return (
     <div className="now tabpage">
       <header className="now-head">
-        <h1>What this chat learns from</h1>
-        <p className="faint small">This chat's data recipe and training set, the tasks it uses and how its models did on them.</p>
+        <h1>Training data</h1>
       </header>
       <RecipeCard title="This run's data recipe" part={recipes?.data}
         empty="Not chosen yet. The agent writes it when it decides what this run trains on; what the training set build actually used shows beside it." />
@@ -100,7 +98,7 @@ export function ChatData({ sid }: { sid: string }) {
           </div>
 
           {ts && <TrainingSet sid={sid} ts={ts} onOpen={setRow} />}
-          {!ts && <section className="now-card"><h2 className="label">This chat's training set</h2><p className="faint small">Not built yet. The agent builds it from the examples below once the plan reaches training.</p></section>}
+          {!ts && <section className="now-card"><h2 className="label">This chat's training set</h2><p className="faint small">Not built yet.</p></section>}
 
           {tr.imported > 0 && <TraceExamples />}
           {tr.error && <p className="err small">{tr.error}</p>}

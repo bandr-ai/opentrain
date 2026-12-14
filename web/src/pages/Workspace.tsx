@@ -1,3 +1,4 @@
+import { sourceName } from "./names";
 import { useState } from "react";
 import { NewDataset } from "./Data";
 import { api } from "../api";
@@ -6,46 +7,115 @@ import { useResource } from "../useResource";
 import { money, pct, toastError } from "../ui";
 
 
-export function Splits() {
+type Task = {task_id:string; repo?:string; preview?:string; family?:string};
+type Sample = {id:string; messages:{role:string; content:string}[]; reference?:string};
+type Source = {name:string; train:number; test:number; tasks?:Task[]};
+
+export function Splits({project}:{project?:string} = {}) {
   const [adding, setAdding] = useState(false);
-  const [name, setName] = useState("");
-  const coding = useResource<{built: {training:number; heldout:number}}>("/api/data");
+  const [selected, setSelected] = useState("");
+  const coding = useResource<{built:{training:number; heldout:number}; tasks:Task[]}>("/api/data");
   const datasets = useResource<{name:string; counts:{train:number; heldout:number}}[]>("/api/dataset");
-  const rows = (datasets.data ?? []).map(d => ({name:d.name, train:d.counts.train, test:d.counts.heldout, link:"#/grid/"+encodeURIComponent(d.name), coding:false}));
+  const sources:Source[] = (datasets.data ?? []).map(d => ({name:d.name, train:d.counts.train, test:d.counts.heldout}));
   const built = coding.data?.built;
-  if (built) rows.unshift({name:"Coding tasks", train:built.training, test:built.heldout, link:"#/tasks", coding:true});
-  const active = rows.find(r => !r.coding && r.name === name);
+  if (built && (built.training || built.heldout)) {
+    sources.push({name:"coding", train:built.training, test:built.heldout, tasks:coding.data?.tasks ?? []});
+  }
+  const key = (s:Source) => s.tasks ? "tasks" : "dataset/" + s.name;
+  const active = sources.find(s => key(s) === selected) ?? sources[0];
   return <>
     {(coding.error || datasets.error) && <div role="alert">Some datasets could not load. <button className="rv-btn" onClick={() => { coding.reload(); datasets.reload(); }}>Retry</button></div>}
-    <div className="ws-line">
-      <span className="rv-muted">Training rows teach the model. Sealed rows measure its progress.</span>
+    <div className="ws-line source-tools">
+      {active && <select aria-label="Dataset" className="ws-search" value={key(active)} onChange={e => setSelected(e.target.value)}>
+        {sources.map(s => <option key={key(s)} value={key(s)}>{sourceName(project,s.name)} · {s.train} training · {s.test} sealed</option>)}
+      </select>}
       <button className="btn primary" onClick={() => setAdding(true)}>+ Import dataset</button>
     </div>
     {adding && <NewDataset allowAgent={false} onClose={() => setAdding(false)} onCreated={next => {
       setAdding(false);
-      setName(next);
+      setSelected("dataset/" + next);
       datasets.reload();
     }} />}
-    <div className="dataset-cards">
-      {rows.map(r => {
-        const total = r.train + r.test;
-        const content = <>
-          <span className="ws-line"><strong>{r.name}</strong><small>{total.toLocaleString()} {r.coding ? "tasks" : "rows"}</small></span>
-          <span className="ws-bar"><i style={{width:(total ? 100*r.train/total : 0)+"%"}}/></span>
-          <span className="ws-line"><span>{r.train} training</span><span>{r.test} sealed</span></span>
-          <b>{r.coding ? "Review tasks →" : r.name === name ? "Hide rows ↑" : "Browse rows ↓"}</b>
-        </>;
-        return r.coding ? <a key={r.link} href={r.link}>{content}</a> :
-          <button key={r.link} aria-expanded={r.name === name} onClick={() => setName(r.name === name ? "" : r.name)}>{content}</button>;
-      })}
-    </div>
-    {!datasets.data && !datasets.error && <p>Loading datasets…</p>}
-    {datasets.data?.length === 0 && <section className="ws-panel"><h2>No imported datasets yet</h2>
-      <p>Upload a file or import a dataset from Hugging Face to browse its training rows here.</p>
-      <div className="ws-line"><a href="#/traces/sessions">Review coding traces →</a></div>
-    </section>}
-    {active && <section className="ws-panel"><TrainingRows key={name} name={name} refresh={datasets.reload} /></section>}
+    {!active && <p className="rv-muted">{datasets.loading || coding.loading ? "Loading datasets…" : "No imported datasets yet"}</p>}
+    {active && <RowBrowser key={key(active)} source={active} refresh={datasets.reload} />}
   </>;
+}
+
+function RowBrowser({source,refresh}:{source:Source;refresh:()=>void}) {
+  const {name,tasks} = source;
+  const [offset,setOffset] = useState(0);
+  const [q,search] = useState("");
+  const [repo,setRepo] = useState("");
+  const [selected,select] = useState("");
+  const [busy,setBusy] = useState(false);
+  const url = "/api/dataset/"+encodeURIComponent(name);
+  const {data,error,reload} = useResource<{total:number;rows:Sample[]}>(tasks ? null :
+    url+"?limit=20&offset="+offset+"&q="+encodeURIComponent(q));
+  const matches = tasks?.filter(t => (!repo || repo === t.repo) &&
+    [t.task_id,t.preview,t.repo,t.family].some(v => v?.toLowerCase().includes(q.trim().toLowerCase())));
+  const rows:Sample[] = matches ? matches.slice(offset,offset+20).map(t => ({
+    id:t.task_id, messages:[{role:"Instruction",content:t.preview || t.family || t.task_id}],
+  })) : data?.rows ?? [];
+  const total = matches?.length ?? data?.total ?? 0;
+  const row = rows.find(r => r.id === selected) ?? rows[0];
+  const detail = useResource<{instruction:string;repo?:string;test_command?:string}>(
+    tasks && row ? "/api/tasks/"+encodeURIComponent(row.id) : null);
+  function reset() { select(""); setOffset(0); }
+  async function remove(id:string) {
+    if (!window.confirm("Permanently delete training row "+id+" from "+name+"?")) return;
+    setBusy(true);
+    try {
+      await api.post(url+"/rows/delete",{ids:[id]});
+      if (offset && rows.length===1) setOffset(offset-20);
+      else reload();
+      refresh();
+    } catch(e) { toastError(e); } finally { setBusy(false); }
+  }
+  return <section className="row-browser">
+    <div className="ws-line">
+      <input type="search" className="ws-search" aria-label="Search training rows" placeholder={tasks ? "Search task previews or IDs" : "Search messages or row IDs"}
+        value={q} onChange={e=>{search(e.target.value); reset();}}/>
+      {tasks && <select className="ws-search" aria-label="Repository" value={repo} onChange={e=>{setRepo(e.target.value); reset();}}>
+        <option value="">All repositories</option>
+        {[...new Set(tasks.map(t=>t.repo).filter(Boolean))].sort().map(r=><option key={r}>{r}</option>)}
+      </select>}
+      <a href={tasks ? "#/tasks/coding" : "#/grid/"+encodeURIComponent(name)}>Evaluation scores →</a>
+    </div>
+    {error && <p role="alert">Could not load training rows. <button className="rv-btn" onClick={reload}>Retry</button></p>}
+    {!row && !error && <p role="status">{!tasks && !data ? "Loading…" : q || repo ? "No matching rows" : "No training rows"}</p>}
+    {row && <div className="row-panes">
+      <div className="row-list">
+        <div className="ws-line">
+          <span>{offset+1}–{offset+rows.length} of {total}</span>
+          <div>
+            <button className="rv-btn" aria-label="Previous page" disabled={!offset || busy} onClick={()=>setOffset(offset-20)}>←</button>
+            <button className="rv-btn" aria-label="Next page" disabled={offset+20>=total || busy} onClick={()=>setOffset(offset+20)}>→</button>
+          </div>
+        </div>
+        <div className="row-options" key={JSON.stringify([offset,q,repo])}>
+          {rows.map(r=><button key={r.id} aria-pressed={r.id===row.id} onClick={()=>select(r.id)}>
+            <code>{r.id}</code>
+            <span>{(r.messages.find(m=>m.role==="user") ?? r.messages[0])?.content || "Empty row"}</span>
+          </button>)}
+        </div>
+      </div>
+      <article key={row.id} className="row-detail">
+        <div className="ws-line"><code>{row.id}</code>
+          {tasks ? <a href={"#/tasks/coding/"+encodeURIComponent(row.id)}>Task files →</a> : <span>{row.messages.length} messages</span>}
+        </div>
+        {tasks ? <>
+          {detail.error && <button className="rv-btn" onClick={detail.reload}>Retry task</button>}
+          {detail.data && <><h3>{detail.data.repo || "Instruction"}</h3><p>{detail.data.instruction}</p>
+            {detail.data.test_command && <><h3>Test command</h3><code>{detail.data.test_command}</code></>}</>}
+          {!detail.data && !detail.error && <p>Loading task…</p>}
+        </> : <>
+          {row.messages.map((m,i)=><div key={i}><h3>{m.role}</h3><p>{m.content}</p></div>)}
+          {row.reference && <><h3>Reference</h3><p>{row.reference}</p></>}
+          <button disabled={busy} className="btn danger" onClick={()=>remove(row.id)}>Delete training row</button>
+        </>}
+      </article>
+    </div>}
+  </section>;
 }
 
 export function BeforeAfter({base,attempt:a}:{base:NonNullable<ModelCard["base"]>;attempt:Attempt}) {
@@ -98,8 +168,7 @@ export function Experiments() {
   const pair = records.length===2;
   const mismatch = pair && ["Dataset","Task pool hash","Training data hash","Evaluation hash","Split","Type"].some(k=>records[0][k]!==records[1][k]);
   return <div className="rv-page"><div className="rv-wrap">
-    <header className="rv-head"><span className="ws-kicker">Run history</span><h1>Experiments</h1>
-      <p>Select a run to inspect its settings or two to compare them side by side.</p></header>
+    <header className="rv-head"><h1>Experiments</h1></header>
     {history.error && <button className="rv-btn" onClick={history.reload}>Retry loading runs</button>}
     {versions.error && <p>Version details unavailable.</p>}
     {!history.data && !history.error && <p>Loading runs…</p>}
@@ -116,46 +185,11 @@ export function Experiments() {
     {!!records.length && <section className="ws-panel">
       <div className="ws-line"><h2>{pair ? "Run comparison" : "Run details"}</h2>
         <a download="opentrain-runs.json" href={"data:application/json;charset=utf-8,"+encodeURIComponent(JSON.stringify(selected.map((run,i)=>({run,fields:records[i]})),null,2))}>Export JSON ↓</a></div>
-      <p className="rv-muted">{mismatch ? "Run types or data differ. Compare results with care. " : ""}A dash means the value was not recorded.</p>
+      {mismatch && <p className="rv-muted">Run types or data differ. Compare results with care.</p>}
       <table className="ws-table"><thead><tr><th>Field</th>{selected.map((r,i)=><th key={r.id}><a href={"#/jobs/"+encodeURIComponent(r.id)}>Run {i ? "B" : "A"} ↗</a></th>)}</tr></thead>
         <tbody>{keys.map(k=><tr key={k} className={pair && records[0][k]!==records[1][k] ? "diff" : ""}>
           <th>{k}</th>{records.map((r,i)=><td key={i}>{r[k] ?? "—"}</td>)}</tr>)}</tbody>
       </table>
     </section>}
   </div></div>;
-}
-
-type Sample = {id:string; messages:{role:string; content:string}[]; reference?:string};
-function TrainingRows({name,refresh}:{name:string;refresh:()=>void}) {
-  const [offset,setOffset] = useState(0);
-  const [q,search] = useState("");
-  const [busy,setBusy] = useState(false);
-  const url = "/api/dataset/"+encodeURIComponent(name);
-  const {data,error,reload} = useResource<{total:number;rows:Sample[]}>(url+"?limit=20&offset="+offset+"&q="+encodeURIComponent(q));
-  async function remove(id:string) {
-    if (!window.confirm("Permanently delete training row "+id+" from "+name+"?")) return;
-    setBusy(true);
-    try {
-      await api.post(url+"/rows/delete",{ids:[id]});
-      if (offset && data?.rows.length===1) setOffset(offset-20);
-      else reload();
-      refresh();
-    } catch(e) { toastError(e); } finally { setBusy(false); }
-  }
-  return <>
-    <div className="ws-line"><h2>{name} · Training rows</h2><a href={"#/grid/"+encodeURIComponent(name)}>Evaluation scores →</a></div>
-    <input type="search" className="ws-search" aria-label="Search training rows" placeholder="Search messages or row IDs" value={q}
-      onChange={e=>{search(e.target.value); setOffset(0);}}/>
-    {error && <p role="alert">Could not load training rows. <button className="rv-btn" onClick={reload}>Retry</button></p>}
-    {!data && !error && <p>Loading…</p>}
-    {data?.rows.map(r=><details key={r.id} className="ws-example">
-      <summary><code>{r.id}</code> {r.messages.find(m=>m.role==="user")?.content.slice(0,120) || "View messages"} <small>{r.messages.length} messages</small></summary>
-      {r.messages.map((m,i)=><p key={i}><b>{m.role}</b> {m.content}</p>)}
-      {r.reference && <p><b>Reference</b> {r.reference}</p>}
-      <button disabled={busy} className="btn danger" onClick={()=>remove(r.id)}>Delete training row</button>
-    </details>)}
-    {data && <div className="ws-line"><button className="rv-btn" disabled={!offset} onClick={()=>setOffset(offset-20)}>Previous</button>
-      {data.total ? (offset+1)+"–"+(offset+data.rows.length)+" of "+data.total : q ? "No matching rows" : "No training rows"}
-      <button className="rv-btn" disabled={offset+20>=data.total} onClick={()=>setOffset(offset+20)}>Next</button></div>}
-  </>;
 }

@@ -1,3 +1,5 @@
+import { useApp } from "../App";
+import { sourceName } from "./names";
 import { useResource } from "../useResource";
 import type { Attempt, DataUsed, ModelCard, Recipe, Verdict } from "../api";
 
@@ -5,10 +7,15 @@ import type { Attempt, DataUsed, ModelCard, Recipe, Verdict } from "../api";
 // line steps up only where a version was clearly better than the best before it; every version is a dot.
 
 export function useModels() {
-  return useResource<{ models: ModelCard[] }>("/api/models", {
+  const { status } = useApp();
+  const result = useResource<{ models: ModelCard[] }>("/api/models", {
     events: (e) => e.type.startsWith("job.") || e.type === "trainfile.created" || e.type.startsWith("approval."),
     poll: 30000,
   });
+  const data = result.data && { models: result.data.models.map(m => ({
+    ...m, name: sourceName(status?.project?.name, m.id),
+  })) };
+  return { ...result, data };
 }
 
 export const VERDICT: Record<Verdict, string> = {

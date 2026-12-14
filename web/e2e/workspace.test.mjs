@@ -14,7 +14,7 @@ function workspace(fixtures = {}, ids = []) {
     module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.ReactJSX, target: ts.ScriptTarget.ES2022,
   }});
   const mocks = {
-    "./Data": {}, "../api": {}, "../ui": {money: n=>"$"+n, pct: n=>n*100+"%"},
+    "./names": {sourceName: (project,id)=>id}, "./Data": {}, "../api": {}, "../ui": {money: n=>"$"+n, pct: n=>n*100+"%"},
     "../useResource": {useResource: url=>({data:fixtures[url]})},
     react: {...React, useState: v=>[Array.isArray(v) ? ids : v, ()=>{}]},
   };
@@ -52,5 +52,22 @@ test("the explorer offers imports even when no datasets exist", () => {
   const html = render(page.Splits);
   assert.match(html, /Import dataset/);
   assert.match(html, /No imported datasets yet/);
-  assert.match(html, /#\/traces\/sessions/);
+  assert.doesNotMatch(html, /Delete training row/);
+});
+
+test("project labels and dataset suffixes preserve source identity", () => {
+  const src = readFileSync(new URL("../src/pages/names.ts", import.meta.url), "utf8");
+  const exports = {};
+  new Function("exports", ts.transpileModule(src, {compilerOptions: {
+    module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022,
+  }}).outputText)(exports);
+  const {sourceName, availableName} = exports;
+  assert.equal(sourceName("checkout","coding"), "checkout / coding");
+  assert.notEqual(sourceName("orders","coding"), sourceName("checkout","coding"));
+  const taken = new Set(["coding", "orders", "orders-2"]);
+  assert.equal(availableName("coding", taken), "coding-2");
+  assert.equal(availableName("orders", taken), "orders-3");
+  assert.equal(availableName("orders.test", taken), "orders.test");
+  const long = "x".repeat(64);
+  assert.equal(availableName(long, new Set([long])).length, 64);
 });
