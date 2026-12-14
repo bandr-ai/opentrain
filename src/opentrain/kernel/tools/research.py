@@ -96,13 +96,15 @@ def tools() -> list[Tool]:
     T = lambda *a, **k: Tool(*a, group="train", **k)  # noqa: E731
     strs = {"type": "array", "items": {"type": "string"}}
     return [
-        T("research_search", "Search papers and practice at once, free and keyless: arXiv, Hugging Face Papers, "
-          "OpenAlex, OpenReview, Semantic Scholar (papers, merged across sources and ranked by agreement, code, "
-          "citations, upvotes, venue, recency), plus GitHub, Hacker News and the web, X and Reddit (practice: leads, "
-          "not evidence). Give 2 to 4 short queries from different angles (the method, the symptom, the setting), "
-          "each describing the technique and the failure, never the person's code, repo names or data. Rows are "
-          "compact: title, year, venue, citations, code, a two-sentence TL;DR. Read abstracts here before reading "
-          "any paper. `unavailable` lists sources that did not answer.",
+        T("research_search", "Search papers and practice at once, free and keyless: Hugging Face Papers, OpenAlex, "
+          "OpenReview, Semantic Scholar (papers, merged across sources and ranked by agreement, code, citations, "
+          "upvotes, venue, recency; arXiv's own word search only when named in `sources`), plus GitHub, Hacker News "
+          "and the web, X and Reddit (practice: leads, not evidence). `foundations`: the papers most of the results "
+          "cite, which is where the original method paper turns up when the results are its follow-ups. Give 3 or "
+          "4 short queries worded differently: one in plain words, one in the field's terms, one about the setting, "
+          "never the person's code, repo names or data. Rows are compact: title, year, venue, citations, code, a "
+          "two-sentence TL;DR. Read abstracts here before reading any paper. `unavailable` lists sources that did "
+          "not answer.",
           S({"queries": strs, "sources": strs, "limit": {"type": "integer"},
              "since_year": {"type": "integer"}}, ["queries"]), research_search),
         T("paper_read", "Read one paper cheaply: without `sections`, its title, abstract, code links and outline "

@@ -40,8 +40,9 @@ source.
    format). `data peek` the promising ones: rows, size, licence, what a row looks like. Prefer data shaped
    like the goal's inputs and outputs, with a licence that allows training. Keep the data here when the
    brief lists it; public data adds to it, never replaces it silently.
-2. **Recipes.** `research search` with 2 to 4 queries: the method, the task, the model size. Read abstracts
-   first. `research paper` only the sections with the setup and the result (method, experiments, the
+2. **Recipes.** `research search` with 3 or 4 queries worded differently: one in plain words, one in the
+   field's terms (the method's name), one about the setting (the task, the model size). Look at `foundations`
+   too: the papers most results cite, usually the method's own paper. Read abstracts first. `research paper` only the sections with the setup and the result (method, experiments, the
    ablation, the hyperparameter appendix). `research page` a model or dataset card or a README when the
    settings live there. Stop reading a source as soon as you know whether it fits.
 3. **Compare with what already exists.** Only now, `recipe library`: OpenTrain's measured runs, past runs

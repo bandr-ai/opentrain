@@ -25,6 +25,7 @@ import html
 import json
 import os
 import re
+import threading
 import time
 import urllib.parse
 import urllib.request
@@ -38,6 +39,10 @@ UA = "opentrain-research/1.0 (+https://github.com/bandr-ai/opentrain)"
 PAPERS = ("arxiv", "hf", "openalex", "openreview", "s2")
 PRACTICE = ("github", "hn", "web", "x", "reddit")
 SOURCES = PAPERS + PRACTICE
+DEFAULT = tuple(x for x in SOURCES if x != "arxiv")
+"""What a search asks when no sources are named. arXiv's own search matches words, not meaning, and blocks a machine
+for an hour after a burst; Hugging Face Papers, OpenAlex and Semantic Scholar list the same arXiv papers with better
+search. arXiv stays available by name, and is where papers are read."""
 
 
 MAX_BYTES = 8 << 20  # a paper's HTML is a few MB; nothing read here needs more
@@ -78,7 +83,7 @@ _STOP = set("a an and are as at be by does doesn't did do for from has have how 
 
 
 def _keywords(q: str, k: int) -> str:
-    """Keyword engines (GitHub, Hacker News, arXiv) AND every term: give them the few that carry the query."""
+    """The few words that carry the query, for keyword engines (GitHub and Hacker News AND every term)."""
     words = [w for w in re.findall(r"[\w-]+", q) if w.lower() not in _STOP and len(w) > 1]
     return " ".join(words[:k])
 
@@ -90,11 +95,59 @@ def _arxiv_id(s: str) -> str | None:
 
 # ---------------------------------------------------------------- sources: papers
 
+def _stem(w: str) -> str:
+    w = w.lower()
+    for suf in ("ing", "ies", "es", "ed", "s"):
+        if len(w) > len(suf) + 3 and w.endswith(suf):
+            return w[: -len(suf)]
+    return w
+
+
+_ARXIV_GAP = 3.0
+"""arXiv's API terms: one request every three seconds. Faster, and it answers 429 for a while."""
+_ARXIV_COOL = 120.0
+_arxiv_lock = threading.Lock()
+_arxiv_at = {"last": 0.0, "blocked_until": 0.0}
+
+
+def _arxiv_get(url: str, get: Callable) -> bytes:
+    """One arXiv API call at a time, three seconds apart. After a 429 arXiv is skipped for two minutes (Hugging Face
+    Papers, Semantic Scholar and OpenAlex still return arXiv papers) instead of every query waiting on it."""
+    with _arxiv_lock:
+        now = time.time()
+        if now < _arxiv_at["blocked_until"]:
+            raise RuntimeError("arXiv rate-limited this machine; skipped for now (other sources still list its papers)")
+        time.sleep(max(0.0, _arxiv_at["last"] + _ARXIV_GAP - now))
+        try:
+            return get(url, timeout=30)
+        except Exception as exc:
+            if "429" in str(exc):
+                _arxiv_at["blocked_until"] = time.time() + _ARXIV_COOL
+            raise
+        finally:
+            _arxiv_at["last"] = time.time()
+
+
 def _arxiv(q: str, n: int, get: Callable = _get) -> list[dict]:
-    terms = _keywords(q, 5).split()
-    query = " AND ".join(f"all:{t}" for t in terms) or f"all:{q}"
-    return _arxiv_entries(get(f"https://export.arxiv.org/api/query?search_query={_q(query)}&max_results={n}"
-                              "&sortBy=relevance"))
+    """arXiv's own search matches words, not meaning, and ANDing every word drops a paper that words one of them
+    differently. So: any of the query's terms (up to 8), ranked by relevance, over-fetched, then kept only when the
+    title and abstract share at least two of them, the papers that share the most first: a paper worded differently
+    still makes the list, below the closer matches."""
+    terms = _keywords(q, 8).split()
+    if not terms:
+        return []
+    query = " OR ".join(f"all:{t}" for t in terms)
+    rows = _arxiv_entries(_arxiv_get(f"https://export.arxiv.org/api/query?search_query={_q(query)}"
+                                     f"&max_results={min(3 * n, 30)}&sortBy=relevance", get))
+    want = {_stem(t) for t in terms}
+    need = min(len(want), 2)  # two shared words keep a paper worded differently; one is mostly noise
+
+    def hits(r: dict) -> int:
+        text = {_stem(w) for w in re.findall(r"[\w-]+", f"{r.get('title') or ''} {r.get('abstract') or ''}")}
+        return len(want & text)
+
+    scored = [(hits(r), i, r) for i, r in enumerate(rows)]
+    return [r for h, _, r in sorted(scored, key=lambda x: (-x[0], x[1])) if h >= need][:n]
 
 
 def _arxiv_entries(raw: bytes) -> list[dict]:
@@ -300,11 +353,54 @@ def leaks(queries: list[str], sealed_texts: list[str], n: int = 6) -> bool:
     return bool(q) and any(q & _shingles(t, n) for t in sealed_texts)
 
 
+def _oa_id(url: str) -> str:
+    return (url or "").rsplit("/", 1)[-1]
+
+
+def foundations(papers: list[dict], n: int = 5, at_least: int = 3, get: Callable = _json) -> list[dict]:
+    """The papers the search's results build on: what most of the top results cite. A search by words or meaning
+    returns many follow-ups of a method and often not the method's own paper (ten DPO variants, not DPO); the
+    follow-ups all cite it, so counting their references finds it. Cited by ``at_least`` of the top results."""
+    aids = [p["arxiv"] for p in papers if p.get("arxiv")][:15]
+    if len(aids) < at_least:
+        return []
+    dois = "|".join(f"10.48550/arxiv.{a}" for a in aids)
+    d = get(f"https://api.openalex.org/works?filter=doi:{_q(dois)}&per-page=25&select=id,referenced_works")
+    have = {_oa_id(w.get("id")) for w in d.get("results") or []}
+    counts: dict[str, int] = {}
+    for w in d.get("results") or []:
+        for ref in set(w.get("referenced_works") or []):
+            counts[_oa_id(ref)] = counts.get(_oa_id(ref), 0) + 1
+    top = sorted((k for k, c in counts.items() if c >= at_least and k not in have), key=lambda k: -counts[k])[:n]
+    if not top:
+        return []
+    fields = "id,title,publication_year,cited_by_count,doi,ids,abstract_inverted_index"
+    t = get(f"https://api.openalex.org/works?filter=openalex:{'|'.join(top)}&per-page={len(top)}&select={fields}")
+    by = {_oa_id(w.get("id")): w for w in t.get("results") or []}
+    out = []
+    for k in top:
+        w = by.get(k)
+        if not w:
+            continue
+        inv = w.get("abstract_inverted_index") or {}
+        words = sorted((i, wd) for wd, idx in inv.items() for i in idx)
+        aid = _arxiv_id(json.dumps(w.get("ids") or {}) + (w.get("doi") or ""))
+        out.append({"id": f"arxiv:{aid}" if aid else (w.get("doi") or w.get("title")), "arxiv": aid,
+                    "title": _clip(w.get("title"), 200), "year": w.get("publication_year"),
+                    "citations": w.get("cited_by_count"), "cited_by_results": counts[k],
+                    "tldr": _tldr(" ".join(wd for _, wd in words)),
+                    "url": f"https://arxiv.org/abs/{aid}" if aid else (w.get("doi") or "")})
+    return out
+
+
 def search(queries: list[str], sources: list[str] | None = None, limit: int = 10, since: int | None = None,
-           fetch: dict[str, Callable] | None = None) -> dict[str, Any]:
-    """Every query on every source at once; papers merged and ranked, practice kept as leads."""
+           fetch: dict[str, Callable] | None = None, chase: Callable | None = None) -> dict[str, Any]:
+    """Every query on every source at once; papers merged and ranked, then the papers most of them cite
+    (``foundations``); practice kept as leads."""
+    if chase is None and fetch is None:
+        chase = foundations
     fetch = fetch or FETCH
-    srcs = [s for s in (sources or SOURCES) if s in fetch]
+    srcs = [s for s in (sources or DEFAULT) if s in fetch]
     per = max(5, min(12, limit))
     jobs = [(s, q) for q in queries[:4] for s in srcs]
     found: dict[str, list[dict]] = {}
@@ -327,14 +423,22 @@ def search(queries: list[str], sources: list[str] | None = None, limit: int = 10
                 found.setdefault(s, []).extend(r)
             else:
                 leads += [{**x, "source": s} for x in r]
-    papers = _merge_papers(found, since)[:limit]
+    merged = _merge_papers(found, since)
+    papers = merged[:limit]
+    base: list[dict] = []
+    if chase and merged:
+        try:
+            listed = {p.get("arxiv") for p in papers}
+            base = [f for f in chase(merged) if f.get("arxiv") not in listed or not f.get("arxiv")]
+        except Exception as exc:  # noqa: BLE001 - the search stands without its foundations
+            errors["foundations"] = _clip(str(exc), 120)
     seen, practice = set(), []
     for x in leads:
         if x["url"] in seen:
             continue
         seen.add(x["url"])
         practice.append(x)
-    return {"papers": papers, "practice": practice[: max(6, limit)],
+    return {"papers": papers, "foundations": base or None, "practice": practice[: max(6, limit)],
             "unavailable": errors or None}
 
 
