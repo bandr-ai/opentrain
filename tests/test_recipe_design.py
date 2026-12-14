@@ -219,3 +219,13 @@ def test_the_recipe_agent_can_only_read_and_file():
     assert allowed == {"recipe_library", "dataset_search", "dataset_peek", "research_search", "paper_read",
                        "page_read", "recipe_file", "todo"}
     assert {"action": "*", "resource": "*", "effect": "deny"} in a.permissions
+
+
+def test_only_a_run_with_the_recipes_method_is_credited_to_it():
+    from opentrain.kernel.tools.data import design_credit
+
+    planned = {"method": "sft", "design": "tts-support-abc123"}
+    assert design_credit(planned, "sft") == "tts-support-abc123"
+    assert design_credit(planned, "prompt") is None  # the prompt rung's gain is not the SFT recipe's
+    assert design_credit(planned, "rl") is None
+    assert design_credit({"method": "sft"}, "sft") is None  # no designed recipe in this chat

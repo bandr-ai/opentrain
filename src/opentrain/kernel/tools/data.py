@@ -1062,6 +1062,12 @@ def dataset_promote(ctx: ToolContext, version: str, baseline: str | None = None)
     return d
 
 
+def design_credit(planned: dict[str, Any], method: str) -> str | None:
+    """The designed recipe a scored run is credited to: only a run with the recipe's own method. The prompt rung's
+    gain, or another method tried in the same chat, is not the designed recipe's result."""
+    return planned.get("design") if planned.get("design") and planned.get("method") == method else None
+
+
 def ledger_row(ctx: ToolContext, v: Any, baseline: str, bar: str | None = None) -> dict[str, Any] | None:
     """Record how this version's recipe did: against the baseline it was gated on (and against the prompt bar)."""
     from opentrain.data.datasets import reference_of
@@ -1085,10 +1091,10 @@ def ledger_row(ctx: ToolContext, v: Any, baseline: str, bar: str | None = None) 
     kind = task_kind(meta.get("grader"), [x for x in (reference_of(r) for r in _ds(ctx).rows(v.dataset)) if x])
     method = "prompt" if v.is_prompt else (job.get("method") or "sft")
     how = trained_with(state, v)
-    try:  # the designed recipe this chat trains from, so the library learns how it did
+    try:  # the designed recipe this run trained from, so the library learns how it did
         from opentrain.recipes.recipe import get as chat_recipe
 
-        design = (chat_recipe(ctx.project, ctx.session_id).get("training") or {}).get("design")
+        design = design_credit(chat_recipe(ctx.project, ctx.session_id).get("training") or {}, method)
     except Exception:  # noqa: BLE001
         design = None
     if job.get("recipe"):  # the recipe dataset_train chose, with its real values
@@ -1108,7 +1114,7 @@ def ledger_row(ctx: ToolContext, v: Any, baseline: str, bar: str | None = None) 
                              "cost_usd": cost, "minutes": minutes,
                              **({"skip_reason": job["skip_reason"]} if job.get("skip_reason") else {}),
                              "recipe_hash": v.recipe_hash or job.get("recipe_hash"),
-                             **({"design": design} if design else {})})
+                             **({"design": design} if design and b == baseline else {})})  # vs base only
         out = out or row
     return out
 
