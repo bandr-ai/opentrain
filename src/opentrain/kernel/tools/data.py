@@ -49,6 +49,96 @@ def _engine_model(ctx: ToolContext) -> str:
     return s.get("model") or default_model()
 
 
+# ---------------------------------------------------------------------- what a job costs, and its plan step
+
+FREE_PROVIDERS = ("claude-code", "codex", "cursor", "scripted", "fake", "ollama", "lmstudio")
+"""Models that cost no dollars: the person's own agent logins (they use plan limits), local servers, tests."""
+
+
+def usd_estimate(state: Path, target: str, rows: int, max_tokens: int = 2048, prompt_tokens: int = 800) -> float | None:
+    """Dollars ``rows`` answers from ``target`` may cost: 0 for a free model, None when it cannot be priced
+    before it runs (an API model with no list price). Rough on purpose: it is what the person approves."""
+    from opentrain.kernel.complete import VERSION
+
+    m = VERSION.match(target or "")
+    if m:
+        from opentrain.evals.registry import Registry, RegistryError
+
+        try:
+            v = Registry(state).get(m.group(1))
+        except RegistryError:
+            return None
+        if v.is_prompt:
+            return usd_estimate(state, v.checkpoint, rows, max_tokens, prompt_tokens) \
+                if "/" in v.checkpoint or VERSION.match(v.checkpoint) else None
+        if v.backend in ("fake", "local"):
+            return 0.0
+        if v.backend == "modal":
+            from opentrain.recipes.backends.modal_backend import eval_estimate
+
+            return eval_estimate(v.base_model, rows, max_tokens)
+        return None
+    provider, _, mid = (target or "").partition("/")
+    if provider in FREE_PROVIDERS:
+        return 0.0
+    if provider == "modal":
+        from opentrain.recipes.backends.modal_backend import eval_estimate
+
+        return eval_estimate(mid, rows, max_tokens)
+    try:
+        from opentrain.kernel.engines import model_info
+
+        info = model_info(target)
+    except Exception:  # noqa: BLE001 - an unknown model is priced as unknown, never free
+        return None
+    if not (info.input_price or info.output_price):
+        return None
+    return round(rows * (prompt_tokens * info.input_price + max_tokens * info.output_price) / 1e6, 4)
+
+
+def _plus(a: float | None, b: float | None) -> float | None:
+    return None if a is None or b is None else round(a + b, 4)
+
+
+def _paid_step(ctx: ToolContext, kind: str, usd: float | None, what: str, about: str | None = None,
+               planned: bool = True) -> str:
+    """The plan step a dataset job runs under, and the person's yes to its spend. Free work (``usd`` 0) joins an
+    open approved step of its kind if there is one, so that step completes when the job ends, and otherwise
+    needs nothing. Paid work must be an approved plan step (or an approved proposal) of ``kind``; its spend is
+    checked against that step's estimate, and asks once with the real figure when the step had none.
+    ``planned=False``: a quick paid look (an eval on training rows) that takes no step: its spend fits the
+    approved plan's room, or the person is asked."""
+    from opentrain.kernel import plan
+    from opentrain.kernel.tools.train import _plan_step
+
+    if getattr(ctx, "under_ladder", False):
+        return ""  # the ladder's own step and approval cover its rungs
+    if usd == 0:
+        return plan.attach(ctx.project, ctx.session_id, kind, about) if planned else ""
+    step = _plan_step(ctx, kind, about=about) if planned else ""
+    _ask_now(ctx, "spend", [what if usd is None else f"~${usd:.2f}: {what}"],
+             {"usd": usd, "what": what, "kind": kind})
+    return step
+
+
+def _ask_now(ctx: ToolContext, action: str, resources: list[str], metadata: dict[str, Any]) -> None:
+    """``ctx.ask`` from a tool that runs in a worker thread (the event loop is free meanwhile)."""
+    perms = (getattr(ctx.project, "services", None) or {}).get("permissions")
+    if perms is None:
+        return  # no permission service (a script, a test): nothing to ask
+    loop = getattr(ctx, "loop", None)
+    if loop is None:
+        raise ToolError(f"Not run: this needs the person's yes ({action}: {', '.join(resources)}) and cannot ask "
+                        "from here")
+    asyncio.run_coroutine_threadsafe(ctx.ask(action, resources, metadata=metadata), loop).result()
+
+
+def _link(ctx: ToolContext, step: str, job: dict[str, Any]) -> None:
+    from opentrain.kernel.tools.train import _plan_link
+
+    _plan_link(ctx, step, job)
+
+
 def summarize(state: Path, name: str) -> dict[str, Any]:
     from opentrain.data.datasets import Datasets
     from opentrain.evals.datasets import list_evals
@@ -288,6 +378,9 @@ def dataset_label(ctx: ToolContext, name: str, teacher: str | None = None, only_
         raise ToolError(f"every training row in {name} already has a reference answer")
     model = teacher or _engine_model(ctx)
     state = ctx.project.state
+    step = _paid_step(ctx, "teach", usd_estimate(state, model, len(todo)),
+                      f"{model} writes reference answers for {len(todo)} training rows of {name} (the rows' prompts "
+                      "go to it)")
     meter = _meter(ctx, f"label {name} with {model}")
 
     def work(job: JobContext) -> Any:
@@ -319,6 +412,7 @@ def dataset_label(ctx: ToolContext, name: str, teacher: str | None = None, only_
         ctx.session_id, "label", f"label {name} with {model}", work,
         summarize=lambda r: f"{r['labelled']} rows labelled by {r['teacher']}, {r['failed']} failed, "
                             f"${r['cost_usd']:.2f}.")
+    _link(ctx, step, job)
     return ToolResult(f"Started job {job['id']} (labelling {len(todo)} rows of {name} with {model}). You will get "
                       "a system reminder when it ends.", title=f"label {name}", metadata={"job_id": job["id"]})
 
@@ -411,6 +505,18 @@ def dataset_eval(ctx: ToolContext, name: str, model: str, limit: int | None = No
     meter = _meter(ctx, f"eval {model} on {name}")
     admitted = _err(admit)(state, directory, name, split)  # what the job runs with, however long it waits
     now = admitted["inference"]
+    from opentrain.kernel.complete import is_version
+
+    n = len(ids) if ids else (limit or (len(_ds(ctx).heldout_ids(name)) if split == "heldout" else
+                                        len(_err(_ds(ctx).rows)(name))))
+    mt = int((now or {}).get("max_tokens") or 2048)
+    usd = usd_estimate(state, model, n, mt)
+    if (meta.get("grader") or {"type": "judge"}).get("type") == "judge":
+        usd = _plus(usd, usd_estimate(state, (meta.get("grader") or {}).get("model") or judge, n, 300, 2000))
+    # which planned step: the untrained model (a provider/model) or a trained or prompt version, by structure
+    step = _paid_step(ctx, "eval", usd, f"{model} answers {n} {'held-out' if split == 'heldout' else 'training'} "
+                      f"rows of {name}, graded", about="version" if is_version(model) else "base",
+                      planned=split == "heldout")
 
     def work(job: JobContext) -> Any:
         job.progress(0.0, f"running {model} on {split} rows of {name}")
@@ -435,6 +541,7 @@ def dataset_eval(ctx: ToolContext, name: str, model: str, limit: int | None = No
                                                        summarize=summary)
         ctx.project.store.update("job", job["id"], {"dataset": name, "target": model, "split": split,
                                                     "settings": now, "eval_hash": admitted.get("heldout_sha")})
+    _link(ctx, step, job)
     return ToolResult(f"Started job {job['id']} (evaluating {model} on {name}, {split}). You will get a system "
                       "reminder with the score when it ends. Do not poll.", title=f"eval {model}",
                       metadata={"job_id": job["id"]})
@@ -910,7 +1017,17 @@ async def prompt_optimize(ctx: ToolContext, name: str, settings: dict[str, Any],
     left = min(budget_left(ctx.project, ctx.session_id), float(x.get("max_usd") or float("inf")))
     if est["usd"] > left:
         raise ToolError(f"prompt optimization is estimated at ${est['usd']:.2f}; the budget has ${left:.2f} left")
-    await ctx.ask("spend", [f"~${est['usd']:.2f} optimizing a prompt on {name}"], metadata={"dataset": name, **est})
+    from opentrain.kernel import plan
+    from opentrain.kernel.tools.train import _plan_step
+
+    free = all(usd_estimate(ctx.project.state, m, 1) == 0 for m in (x["model"], x["reflection_model"]))
+    if free or getattr(ctx, "under_ladder", False):  # free models, or a rung: the ladder's step covers it
+        step = "" if getattr(ctx, "under_ladder", False) else plan.attach(ctx.project, ctx.session_id, "prompt")
+    else:  # GEPA on paid models is a paid run: an approved plan step, its spend within the step's estimate
+        step = _plan_step(ctx, "prompt")
+        await ctx.ask("spend", [f"~${est['usd']:.2f}: GEPA rewrites the prompt on {name}'s training rows "
+                                f"(they go to {x['model']} and {x['reflection_model']})"],
+                      metadata={"dataset": name, "usd": est["usd"], **est})
     state, directory, judge, tf = ctx.project.state, ctx.project.directory, _engine_model(ctx), _tf(ctx)
     ledger = _ledger(ctx)
     try:  # the estimate is held from the start, and settled to what it really cost
@@ -953,6 +1070,7 @@ async def prompt_optimize(ctx: ToolContext, name: str, settings: dict[str, Any],
         ledger.release(rid)
         raise
     ctx.project.store.update("job", job["id"], {"dataset": name, "method": "prompt", "recipe": {**r, "extra": x}})
+    _link(ctx, step, job)
     return ToolResult(f"Started job {job['id']} (GEPA prompt optimization on {name}'s training rows, ~"
                       f"${est['usd']:.2f}). You will get a system reminder when it ends. Do not poll.",
                       title=f"prompt on {name}", metadata={"job_id": job["id"]})
@@ -1197,8 +1315,7 @@ def tools() -> list[Tool]:
           "data recipe's teacher step keeps a teacher's answer only where the grader passes it. Costs model tokens.",
           S({"name": {"type": "string"}, "teacher": {"type": "string", "description": "provider/model"},
              "only_missing": {"type": "boolean"}, "limit": {"type": "integer"}}, ["name"]),
-          dataset_label, permission=lambda a: [] if str(a.get("teacher") or "").startswith("claude-code/")
-          else [("spend", f"labelling {a['name']}")]),
+          dataset_label, permission=lambda a: []),  # paid labelling is a plan step; its spend is checked inside
         T("dataset_eval", "Job: run a model (provider/model, or a trained version like v3) on a dataset's held-out "
           "rows and grade every answer. Held-out results are aggregate only (no row ids, no content), and a model "
           "gets at most 3 held-out evals per dataset as it is now. Use it for the baseline before training and "
@@ -1212,8 +1329,7 @@ def tools() -> list[Tool]:
              "split": {"type": "string", "enum": ["heldout", "train"]},
              "ids": {"type": "array", "items": {"type": "string"}}, "batched": {"type": "boolean"}},
             ["name", "model"]),
-          dataset_eval, permission=lambda a: [] if str(a.get("model") or "").startswith("claude-code/")
-          else [("spend", f"eval {a['model']}")]),
+          dataset_eval, permission=lambda a: []),  # a paid held-out eval is a plan step; its spend is checked inside
         T("evals", "Past evals (a dataset's, or one eval's per-row scores and answers on split=train; a held-out "
           "eval shows its summary only).",
           S({"dataset": {"type": "string"}, "eval_id": {"type": "string"}}), evals_list),

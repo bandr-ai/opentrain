@@ -67,9 +67,11 @@ def _plan_step(ctx: ToolContext, kind: str, smoke: bool = False, about: str | No
         return ""
 
     try:
-        return require(ctx.project, ctx.session_id, kind, smoke=smoke, about=about)
+        step = require(ctx.project, ctx.session_id, kind, smoke=smoke, about=about)
     except PlanError as exc:
         raise ToolError(str(exc)) from None
+    ctx.plan_step = step  # the asks that follow (spend, upload to the trainer) are this approved step's
+    return step
 
 
 def _metered(job: JobContext, tf: Any, served: bool) -> Any:
@@ -1657,8 +1659,15 @@ def tools() -> list[Tool]:
           S({"task_ids": {"type": "array", "items": {"type": "string"}}, "where": {"type": "string"},
              "limit": {"type": "integer"}}), tasks_prove),
         T("plan_set", "Set this chat's plan: one step per paid or long job of the recipe you chose, in order, each "
-          "{id?, kind: sample_base|sample_version|eval|train|teach|rewrite|command|serve|sample_frontier, label (a few words), note?, "
-          "estimate_usd, minutes, then?, needs?}. `needs`: what the step needs that OpenTrain cannot infer, by name "
+          "{id?, kind: sample_base|sample_version|eval|train|prompt|ladder|teach|rewrite|command|serve|sample_frontier, "
+          "label (a few words), note?, estimate_usd, minutes, then?, needs?, about?, priced_after?, approves?}. "
+          "`about` (eval steps): base (the untrained model) or version (a trained or prompt version); left out, an "
+          "eval before any training step is the base and one after it a version. `priced_after`: the step whose "
+          "result prices this one (leave estimate_usd out): when it comes due, the person is asked once with the "
+          "real price. `approves`: what else approving this step allows, by name: promote (put a version live), "
+          "serve (change what opentrain serve answers), publish owner/name or publish public owner/name (upload "
+          "weights to Hugging Face); without it each of those asks the person when it comes. "
+          "`needs`: what the step needs that OpenTrain cannot infer, by name "
           "(docker, modal, runpod, an ssh box, anything); a train step's trainer and where tasks run are added for "
           "you. Every need is checked when the plan is set (`readiness` in the result): ready, later (you set it "
           "up yourself after approval, not the person), you (only the person can give it: a key, a sign-in) or "
@@ -1831,5 +1840,8 @@ def tools() -> list[Tool]:
           S({"out": {"type": "string"}, "version": {"type": "string"}, "push_to": {"type": "string"},
              "public": {"type": "boolean"}}), export,
           permission=lambda a: [("export", a.get("out") or "*")] + (
-              [("upload", f"Hugging Face {a['push_to']}: {a.get('version')}'s adapter")] if a.get("push_to") else [])),
+              [("upload", f"Hugging Face {a['push_to']}" + (" (PUBLIC: anyone can download it)" if a.get("public")
+                                                            else " (private to your account)"),
+                {"what": f"{a.get('version')}'s LoRA adapter", "publish": a["push_to"],
+                 "public": bool(a.get("public"))})] if a.get("push_to") else [])),
     ]

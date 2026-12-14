@@ -10,7 +10,8 @@ turn's state line so it can plan around them; the stops are a backstop:
   Trainfile budget. ``0`` or ``off`` means no cap. Turns stop at the cap until it is raised. Calls billed to the
   person's own subscription (Claude Code or Codex under their login) cost nothing here.
 - **No progress.** Turns that started without the person (a job's result, a reminder) and changed nothing: no
-  job started, no file written, no plan change. After ``IDLE_TURNS`` of them in a row the chat waits for the
+  job started, no completed call that changes state (a file, the plan, data or a grader, a recipe, a version
+  promoted, registered or put live, a comparison: ``Runner.PROGRESS_TOOLS``), no plan change. After ``IDLE_TURNS`` of them in a row the chat waits for the
   person; anything they write starts it again.
 """
 

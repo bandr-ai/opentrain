@@ -103,18 +103,53 @@ class Runner:
         self.tasks: dict[str, asyncio.Task] = {}
         self.turns: dict[str, Turn] = {}
         self.heard: dict[str, list[tuple[str, str | None]]] = {}  # written during a turn, not yet handed over
-        self._settle_crashed()
+        cut = self._settle_crashed()
+        if self.loop is not None:  # once the server runs (its jobs service too), take up what the restart left
+            self.loop.call_soon_threadsafe(self._resume, cut)
 
     # ------------------------------------------------------------------ admission
 
-    def _settle_crashed(self) -> None:
-        """Parts and messages left running by a process that died are closed as interrupted."""
+    RESTARTED = ("The OpenTrain server restarted during your last turn: tool calls that were running were stopped "
+                 "(jobs on a trainer keep running and report when they end). Check `status` and the plan, then carry "
+                 "on with the approved work, or say in one line what is left.")
+
+    def _settle_crashed(self) -> list[str]:
+        """Parts and messages left running by a process that died are closed as interrupted. Returns the
+        sessions whose turn the restart cut."""
         for p in self.store.find("part"):
             if p.get("type") == "tool" and p.get("tool", {}).get("state") in ("pending", "running"):
                 self.store.update("part", p["id"], {"tool": {"state": "error", "error": "the server restarted"}})
+        cut = []
         for s in self.store.find("session"):
-            if s.get("status") not in (None, "idle"):
-                self.store.update("session", s["id"], {"status": "idle"})
+            meta = s.get("metadata") or {}
+            if s.get("status") not in (None, "idle") or meta.get("cut_by_restart"):
+                self.store.update("session", s["id"], {"status": "idle", "metadata": {"cut_by_restart": False}})
+                cut.append(s["id"])
+        return cut
+
+    def _resume(self, cut: list[str]) -> None:
+        """After a restart, nothing queued is stranded: a chat with inbox items still pending (a job's result, a
+        message written as it went down) is woken to take them, and a chat whose turn the restart cut is told so
+        and woken when its work goes on without the person (autonomous mode, or an approved plan with steps
+        left), so an unattended run does not silently stop."""
+        from opentrain.kernel import autonomy
+
+        for sid in cut:
+            try:
+                go_on = autonomy.is_on(self.project, sid) or self._plan_unfinished(sid, after_failure=True)
+            except Exception:  # noqa: BLE001 - resuming is a help, never a reason the server cannot start
+                go_on = False
+            if go_on and not self._pending(sid):
+                self.store.create("inbox", {"session_id": sid, "text": self.RESTARTED, "delivery": "queue",
+                                            "status": "pending", "synthetic": True, "files": [],
+                                            "time": {"created": _now()}})
+        woken = {i["session_id"] for i in self.store.find("inbox") if i.get("status") == "pending" and i.get("session_id")}
+        for sid in woken:
+            try:
+                self.project.session(sid)
+            except KeyError:
+                continue
+            self.wake(sid)
 
     def prompt(self, sid: str, text: str, *, delivery: str = "steer", agent: str | None = None,
                model: str | None = None, synthetic: bool = False, files: list[str] | None = None) -> dict[str, Any]:
@@ -431,6 +466,8 @@ class Runner:
         except asyncio.CancelledError:
             hub = self.project.services.get("hub")
             stopping = getattr(hub, "stop_event", None)
+            if stopping and stopping.is_set():  # the next start takes this chat up again (``_resume``)
+                self.store.update("session", sid, {"metadata": {"cut_by_restart": True}})
             self._close_turn(sid, "interrupted", ("interrupted: the server restarted" if getattr(hub, "restart_requested", "")
                                                   else "interrupted: the server stopped") if (stopping and stopping.is_set())
                              else "interrupted by the user")
@@ -505,11 +542,21 @@ class Runner:
                 idle = 0 if self._progress_mark(sid) != before else agent_cap.idle_turns(self.project, sid) + 1
                 self.store.update("session", sid, {"metadata": {"idle_turns": idle}})
 
-    PROGRESS_TOOLS = frozenset({"write", "edit"})
+    PROGRESS_TOOLS = frozenset({
+        "write", "edit",  # files
+        "plan_set", "propose", "goal_set", "init", "artifact_make", "eval_comparison",  # the plan, pages, decisions
+        "dataset_add", "dataset_edit", "dataset_import", "coding_data_import", "traces_import", "traces_score",
+        "themes_set", "themes_choose", "task_add", "tasks_pick", "tasks_rewrite", "data_build",  # data, graders
+        "recipe_set", "trainer_set",  # recipes
+        "prompt_version", "version_register", "version_propose", "dataset_promote", "version_use", "export",  # versions
+        "job_stop", "gpu_stop", "serving_start",  # what runs
+    })
+    """Completed calls that change state. Reads, searches, status and logs do not; jobs count on their own."""
 
     def _progress_mark(self, sid: str) -> tuple:
-        """What a turn that made progress changes: the chat's jobs (evals included), the files the agent wrote
-        and its plan's steps."""
+        """What a turn that made progress changes: the chat's jobs (evals included), its completed calls that
+        change state (files, the plan, data and graders, recipes, versions put live or registered, comparisons,
+        stops) and its plan's steps."""
         jobs = self.project.services.get("jobs")
         written = sum(1 for p in self.store.find("part", session_id=sid)
                       if p.get("type") == "tool" and (p.get("tool") or {}).get("state") == "completed"
