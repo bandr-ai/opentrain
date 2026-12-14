@@ -118,8 +118,7 @@ def test_an_mcp_server_adds_tools(live, tmp_path):
 
 
 def test_every_step_of_a_chat_gets_the_same_system_prompt_even_when_a_skill_changes(live):
-    """system_prompt() was put together again on every step: every SKILL.md re-parsed, git run, the Trainfile and
-    config read, so a skill edited mid-chat changed the prompt and broke its cache. It is frozen per chat."""
+    """The system prompt is frozen per chat: a skill edited mid-chat does not change it (or break its cache)."""
     skill = live.proj / ".opentrain" / "skills" / "my-recipe" / "SKILL.md"
     skill.parent.mkdir(parents=True)
     skill.write_text("---\nname: my-recipe\ndescription: First wording.\n---\nBody.\n")

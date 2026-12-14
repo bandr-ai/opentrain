@@ -173,8 +173,8 @@ def test_a_restart_wakes_chats_with_queued_work(tmp_path, monkeypatch):
     monkeypatch.setattr(Runner, "wake", lambda self, s: woken.append(s))
     loop = asyncio.new_event_loop()
     try:
-        Runner(project, loop)
-        loop.run_until_complete(asyncio.sleep(0))
+        runner = Runner(project, loop)
+        loop.run_until_complete(asyncio.wrap_future(runner.resumed, loop=loop))
     finally:
         loop.close()
     assert sorted(woken) == sorted([sid, other])
@@ -184,8 +184,12 @@ def test_a_restart_wakes_chats_with_queued_work(tmp_path, monkeypatch):
 
 def test_a_promote_or_a_grader_edit_is_progress(tmp_path):
     from opentrain.kernel.loop import Runner
+    from opentrain.kernel.tool import Registry
+    from opentrain.kernel.tools import register_all
 
     project, sid = _project(tmp_path)
+    project.services["tools"] = Registry()
+    register_all(project)
     r = Runner(project)
     before = r._progress_mark(sid)
     for name in ("dataset_promote", "dataset_edit"):

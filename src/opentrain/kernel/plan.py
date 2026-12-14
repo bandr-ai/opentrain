@@ -26,6 +26,7 @@ go-ahead sent as a reply to the plan card) approves it like the button; a bare "
 
 from __future__ import annotations
 
+import functools
 import re
 import time
 from typing import Any
@@ -338,11 +339,10 @@ def require(project: Any, sid: str, kind: str, smoke: bool = False, about: str |
                         "since. To clear it: set a new plan for this request (plan_set: every paid or long step, "
                         "with its estimate, or priced_after <step> where it is not known yet)"
                         + (f"; it is approved automatically ({by})" if by else "; the person approves it on the Plan tab"))
-    from opentrain.kernel.proposals import SPEND_SLACK
+    from opentrain.kernel.proposals import SPEND_SLACK, slack
 
     shown = show(project, sid) or {}
-    ceiling = (shown.get("estimate_usd") or 0.0) * SPEND_SLACK + 0.05
-    if _counted_spend(shown) > ceiling:
+    if _counted_spend(shown) > slack(shown.get("estimate_usd") or 0.0):
         raise PlanError(f"Not run (plan spend limit): the approved plan has spent ${shown['spent_usd']:.2f}, more "
                         f"than its ${shown.get('estimate_usd') or 0.0:.2f} estimate allows (x{SPEND_SLACK:g} + $0.05). "
                         f"To clear it: {again}, with what the rest really costs")
@@ -438,13 +438,34 @@ approval that names it: the plan step its job runs under (``covers``), an approv
 
 def _active(project: Any, sid: str) -> dict[str, Any] | None:
     """The chat's approved plan while it still covers work: not finished with the person asking for more since."""
-    rec = _record(project, sid)
-    if rec is None or not rec.get("approved"):
-        return None
-    ended = finished_at(project, rec)
-    if ended is not None and _asked_since(project, sid, ended):
-        return None
-    return rec
+    return View(project, sid).active
+
+
+class View:
+    """The plan as the asks of one tool call see it: its record, read once, and what follows from it (whether it
+    still covers work, its live view), each worked out at most once."""
+
+    def __init__(self, project: Any, sid: str):
+        self.project, self.sid = project, sid
+        self.rec = _record(project, sid)
+
+    def current(self) -> bool:
+        """The plan has not changed since this view read it."""
+        return self.rec == _record(self.project, self.sid)
+
+    @functools.cached_property
+    def active(self) -> dict[str, Any] | None:
+        rec = self.rec
+        if rec is None or not rec.get("approved"):
+            return None
+        ended = finished_at(self.project, rec)
+        if ended is not None and _asked_since(self.project, self.sid, ended):
+            return None
+        return rec
+
+    @functools.cached_property
+    def shown(self) -> dict[str, Any]:
+        return show(self.project, self.sid) or {}
 
 
 def _publish_ok(approves: list[str], repo: str, public: bool) -> bool:
@@ -452,7 +473,7 @@ def _publish_ok(approves: list[str], repo: str, public: bool) -> bool:
 
 
 def covers(project: Any, sid: str, action: str, metadata: dict[str, Any] | None = None,
-           step_id: str | None = None) -> dict[str, Any]:
+           step_id: str | None = None, view: View | None = None) -> dict[str, Any]:
     """Does the person's approval of the plan cover this gated action? ``{"ok": True}``, or ``{"ok": False,
     "why": ...}`` with what the ask card should say, and ``reprice`` when approving it prices a step.
 
@@ -462,9 +483,12 @@ def covers(project: Any, sid: str, action: str, metadata: dict[str, Any] | None 
       planned as "priced after" an earlier one has no price the person saw: its first spend asks once, with the
       real figure, and approving it sets the step's estimate.
     - ``promote``, ``serve`` and publishing (``upload`` with ``metadata.publish``) are covered only by an
-      approved step whose ``approves`` names them."""
+      approved step whose ``approves`` names them.
+
+    ``view``: the plan as read for an earlier ask of the same call (``View``); read afresh when not given."""
     metadata = metadata or {}
-    rec = _active(project, sid)
+    view = view or View(project, sid)
+    rec = view.active
     if rec is None:
         return {"ok": False}
     live = [s for s in rec["steps"] if not s.get("skipped")]
@@ -481,15 +505,13 @@ def covers(project: Any, sid: str, action: str, metadata: dict[str, Any] | None 
     step = next((s for s in live if step_id and s["id"] == step_id), None)
     if step is None and action == "spend" and isinstance(metadata.get("usd"), (int, float)):
         # a quick paid look outside any step (an eval on a few training rows): inside the plan's room, or it asks
-        return {"ok": float(metadata["usd"]) <= _room(project, sid, None)}
+        return {"ok": float(metadata["usd"]) <= _room(view.shown, None)}
     if step is None or action not in ("spend", "upload", "job.start"):
         return {"ok": False}
     if action != "spend":
         return {"ok": True}
     usd = metadata.get("usd")
     usd = float(usd) if isinstance(usd, (int, float)) and not isinstance(usd, bool) else None
-    from opentrain.kernel.proposals import SPEND_SLACK
-
     after = f" (planned as priced after {step['priced_after']})" if step.get("priced_after") else ""
     if step.get("unpriced") and not step.get("priced_at"):
         if usd is not None and usd <= 0.05:
@@ -502,23 +524,24 @@ def covers(project: Any, sid: str, action: str, metadata: dict[str, Any] | None 
     if usd is None:
         return {"ok": True}  # a job with no figure up front: the plan's spend limit and the budget hold it
     of = next((s for s in rec["steps"] if s["id"] == step.get("of")), step)
-    own = max(step.get("estimate_usd") or 0.0, of.get("estimate_usd") or 0.0) * SPEND_SLACK + 0.05
-    if usd <= max(own, _room(project, sid, step["id"])):
+    from opentrain.kernel.proposals import slack
+
+    own = slack(max(step.get("estimate_usd") or 0.0, of.get("estimate_usd") or 0.0))
+    if usd <= max(own, _room(view.shown, step["id"])):
         return {"ok": True}
     return {"ok": False, "reprice": step["id"], "usd": usd,
             "why": f"'{step['label']}' was approved at ${of.get('estimate_usd') or 0.0:.2f}; this run is estimated at "
                    f"${usd:.2f}. Approving it raises the step to that."}
 
 
-def _room(project: Any, sid: str, step_id: str | None) -> float:
+def _room(shown: dict[str, Any], step_id: str | None) -> float:
     """What the approved plan's estimate (x``SPEND_SLACK`` + $0.05) still has room for, after what it spent and
-    what its other steps not yet run were approved at."""
-    from opentrain.kernel.proposals import SPEND_SLACK
+    what its other steps not yet run were approved at. ``shown``: the plan's live view (``show``)."""
+    from opentrain.kernel.proposals import slack
 
-    shown = show(project, sid) or {}
     unrun = sum(s.get("estimate_usd") or 0.0 for s in shown.get("steps") or []
                 if s["id"] != step_id and not s.get("skipped") and s.get("state") in ("ready", "planned"))
-    return (shown.get("estimate_usd") or 0.0) * SPEND_SLACK + 0.05 - _counted_spend(shown) - unrun
+    return slack(shown.get("estimate_usd") or 0.0) - _counted_spend(shown) - unrun
 
 
 def reprice(project: Any, sid: str, step_id: str, usd: float | None) -> None:
@@ -617,23 +640,18 @@ def _approved_proposal(project: Any, sid: str, kind: str) -> dict[str, Any] | No
     if any. A proposal covers the kind of job it named; one that named none covers the first kind it is used
     for, never every kind."""
     props = project.services.get("proposals") if hasattr(project, "services") else None
-    grants = getattr(props, "grants", None) or {}
-    root = root_session(project, sid)
-    found: list[tuple[str, dict[str, Any]]] = []
-    for key in dict.fromkeys((root, sid)):
-        held = grants.get(key) or []
-        for g in [held] if isinstance(held, dict) else held:
-            if time.time() <= g.get("until", 0) and {"job.start", "spend"} & set(g.get("needs") or []) \
-                    and str(g.get("source") or "").startswith("prp_"):  # a page's go-ahead approves no job kind
-                found.append((key, g))
-    for _key, g in found:
+    if props is None:
+        return None
+    found = [g for key in dict.fromkeys((root_session(project, sid), sid)) for g in props.live(key)
+             if {"job.start", "spend"} & set(g.get("needs") or [])
+             and str(g.get("source") or "").startswith("prp_")]  # a page's go-ahead approves no job kind
+    for g in found:
         if kind in (g.get("kinds") or []):
             return g
-    for _key, g in found:
+    for g in found:
         if not g.get("kinds"):
             g["kinds"] = [kind]  # bound to the job it was approved for
-            if hasattr(props, "save"):
-                props.save(g)  # kept across a restart
+            props.save(g)  # kept across a restart
             return g
     return None
 

@@ -616,12 +616,13 @@ def home(state: Path) -> dict[str, Any]:
             if s["note"]:
                 last_note = {"run_id": s["run_id"], "at": s["last_at"], "text": s["note"]}
                 break
-    committed = None
+    committed = remaining = None
     if (state / "runs").is_dir():
         try:
-            per_run = tf.budget.period_days is None
-            committed = Ledger(state, tf.budget).committed(
-                run_id=latest["run_id"] if per_run and latest else None)
+            ledger = Ledger(state, tf.budget)
+            run_id = latest["run_id"] if tf.budget.period_days is None and latest else None
+            committed = ledger.committed(run_id)
+            remaining = None if tf.budget.dollars is None else round(ledger.remaining(run_id, committed), 4)
         except (ValueError, KeyError, TypeError, OSError):
             committed = None
     vs = versions(state)
@@ -636,9 +637,7 @@ def home(state: Path) -> dict[str, Any]:
         "current": cur,
         "versions": len(vs["versions"]),
         "budget": {"dollars": tf.budget.dollars, "period_days": tf.budget.period_days,
-                   "describe": tf.budget.describe(), "committed_usd": committed,
-                   "remaining_usd": (round(tf.budget.dollars - committed, 4)
-                                     if committed is not None and tf.budget.dollars is not None else None)},
+                   "describe": tf.budget.describe(), "committed_usd": committed, "remaining_usd": remaining},
         "goal": tf.goal,
         "trainfile_error": tf_error,
         "latest_run": latest,

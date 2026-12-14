@@ -11,8 +11,8 @@ turn's state line so it can plan around them; the stops are a backstop:
   person's own subscription (Claude Code or Codex under their login) cost nothing here.
 - **No progress.** Turns that started without the person (a job's result, a reminder) and changed nothing: no
   job started, no completed call that changes state (a file, the plan, data or a grader, a recipe, a version
-  promoted, registered or put live, a comparison: ``Runner.PROGRESS_TOOLS``), no plan change. After ``IDLE_TURNS`` of them in a row the chat waits for the
-  person; anything they write starts it again.
+  promoted, registered or put live, a comparison: ``Tool.changes_state``), no plan change. After ``IDLE_TURNS``
+  of them in a row the chat waits for the person; anything they write starts it again.
 """
 
 from __future__ import annotations

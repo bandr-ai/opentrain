@@ -221,12 +221,15 @@ def test_an_approved_proposal_covers_only_the_kind_it_was_for(tmp_path):
     project, sid = _project(tmp_path)
     grant = {"source": "prp_000abc123456", "needs": ["job.start", "spend"], "cap_usd": 3.0, "spent_usd": 0.0,
              "until": time.time() + 60, "kinds": ["eval"]}
-    project.services["proposals"] = SimpleNamespace(grants={sid: grant})
+    from opentrain.kernel.proposals import Proposals
+
+    project.services["proposals"] = props = Proposals(project)
+    props.grants[sid] = [grant]
     assert plan.require(project, sid, "eval")
     with pytest.raises(plan.PlanError):
         plan.require(project, sid, "train")
     unnamed = {**grant, "kinds": []}  # a proposal that named no kind covers the first job it is used for
-    project.services["proposals"] = SimpleNamespace(grants={sid: unnamed})
+    props.grants[sid] = [unnamed]
     assert plan.require(project, sid, "command")
     with pytest.raises(plan.PlanError):
         plan.require(project, sid, "train")

@@ -33,6 +33,11 @@ PLAN_GRANT_SECONDS = 12 * 3600  # an approved plan covers its whole run: baselin
 SPEND_SLACK = 1.5  # a granted step may spend up to 1.5x its estimate (+5 cents) before asking again
 
 
+def slack(usd: float) -> float:
+    """What an approved estimate of ``usd`` lets spend before asking again: x``SPEND_SLACK`` + $0.05."""
+    return usd * SPEND_SLACK + 0.05
+
+
 class Proposals:
     def __init__(self, project: Any):
         self.project = project
@@ -43,6 +48,8 @@ class Proposals:
         for g in self.store.find("grant"):
             if g.get("session_id") and g.get("until", 0) > time.time():
                 self.grants.setdefault(g["session_id"], []).append(g)
+            else:  # expired: nothing reads it again
+                self.store.delete("grant", g["id"])
         for p in self.store.find("proposal"):  # proposals orphaned by a restart
             if p.get("status") == "pending":
                 self.store.update("proposal", p["id"], {"status": "cancelled"})
@@ -91,15 +98,16 @@ class Proposals:
         g = {"id": f"grant-{source}", "session_id": sid, "source": source,
              "needs": [n for n in needs if n in GRANTABLE], "cap_usd": float(cap_usd or 0.0),
              "spent_usd": 0.0, "until": time.time() + seconds, "kinds": list(kinds or [])}
-        live = [x for x in self.grants.get(sid, []) if x["source"] != source and x.get("until", 0) > time.time()]
-        self.grants[sid] = [*live, g]
+        live = self.live(sid)
+        for x in self.grants.get(sid, []):
+            if x not in live:
+                self.store.delete("grant", x["id"])  # expired
+        self.grants[sid] = [*(x for x in live if x["source"] != source), g]
         self.save(g)
 
-    def save(self, g: dict[str, Any] | str) -> None:
-        """Write a grant to the store (it replaces its own last record), as a plan's approval is kept. A session
-        id saves every live grant of that session."""
-        for x in (self.live(g) if isinstance(g, str) else [g]):
-            self.store.create("grant", x)
+    def save(self, g: dict[str, Any]) -> None:
+        """Write a grant to the store (it replaces its own last record), as a plan's approval is kept."""
+        self.store.create("grant", g)
 
     def live(self, sid: str) -> list[dict[str, Any]]:
         return [g for g in self.grants.get(sid, []) if time.time() <= g.get("until", 0)]
@@ -159,7 +167,7 @@ class Proposals:
             if action == "spend":
                 usd = metadata.get("usd")
                 if isinstance(usd, (int, float)):
-                    if g["spent_usd"] + usd > g["cap_usd"] * SPEND_SLACK + 0.05:
+                    if g["spent_usd"] + usd > slack(g["cap_usd"]):
                         continue
                     g["spent_usd"] += usd
                     self.save(g)
