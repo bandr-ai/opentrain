@@ -109,9 +109,13 @@ def cmd_run(a: argparse.Namespace) -> int:
                 elif t == "session.status":
                     if d.get("status") == "busy":
                         busy_seen = True
+                        follow["busy_at"] = follow.get("busy_at") or time.time()
                         follow["idle_since"] = None
                     elif d.get("status") == "idle" and busy_seen:
-                        if a.detach or not _active_jobs(c, sid):
+                        began, follow["busy_at"] = follow.get("busy_at"), None
+                        # a job that ended while the turn ran wakes the agent in a new turn, even when it ended
+                        # before that turn was idle (a fast eval): keep following for the turn it wakes
+                        if a.detach or not (_active_jobs(c, sid) or _ended_since(c, sid, began)):
                             done.set()
                             return
                         # the agent started work that outlives its turn: the server wakes it when the
@@ -184,6 +188,17 @@ def _active_jobs(c, sid: str) -> list[dict[str, Any]]:
         return c.get("/api/job", session=sid, active="1")
     except Exception:  # noqa: BLE001 - an unreachable server ends the follow, not the run
         return []
+
+
+def _ended_since(c, sid: str, began: float | None) -> bool:
+    """Whether a job of this session ended after ``began`` (a turn's start): the server wakes the agent for it."""
+    if not began:
+        return False
+    try:
+        jobs = c.get("/api/job", session=sid)
+    except Exception:  # noqa: BLE001 - an unreachable server ends the follow, not the run
+        return False
+    return any(((j.get("time") or {}).get("ended") or 0) >= began for j in jobs)
 
 
 def _show_job(j: dict[str, Any], shown: dict[str, str]) -> None:

@@ -86,8 +86,8 @@ async def _shell(ctx: ToolContext, command: str, timeout: float = 120, descripti
         left = follow_leftovers(ctx, proc.pid, command, cwd)
     if left:
         out += (f"\n[this command left processes running in the background; OpenTrain follows them as job {left}: "
-                "it shows in Live and Runs, job_stop ends them, and you are told when they finish. Do not poll it. "
-                "Next time start long work with job_command, which also tracks progress and cost]")
+                "it shows in Live and Runs, `jobs stop` ends them, and you are told when they finish. Do not poll it. "
+                "Next time start long work with `run command`, which also tracks progress and cost]")
     return ToolResult(out + (f"\n[exit code {code}]" if code else ""), title=description or command[:80],
                       metadata={"exit": code, "timed_out": timed_out, **({"job_id": left} if left else {})})
 
@@ -471,7 +471,7 @@ def tools() -> list[Tool]:
                  "required": ["content", "status"]}}}, ["todos"]),
              _todo),
         Tool("key_request", "Ask the person for one service's API key with a secure field in the chat (like a "
-             "password box): the key goes straight into OpenTrain's key store and never into the conversation, and you "
+             "password box). The key goes straight into OpenTrain's key store and never into the conversation, and you "
              "never see it. Use it whenever a key is missing (a trainer, a model provider, Hugging Face). Never ask "
              "for a key in a message, and never send the person to Settings for one.",
              schema({"service": {"type": "string", "description": "anthropic, openai, openrouter, together, groq, "

@@ -41,7 +41,7 @@ from opentrain.kernel.context import system_prompt
 from opentrain.kernel.loop_guard import LoopGuard
 from opentrain.kernel.tool import ToolContext, ToolError, ToolResult, run
 from opentrain.kernel.turn_state import pin, turn_state
-from opentrain.ot import speak
+from opentrain.ot import VERBATIM, speak
 
 if TYPE_CHECKING:
     from opentrain.kernel.project import Project
@@ -739,12 +739,12 @@ class Runner:
             tool = self.project.services["tools"].get(name)
             perms = self.project.services.get("permissions")
             if perms is not None and perms.hidden(agent, name):
-                raise ToolError(f"the {agent.name} agent cannot use {name}; use one of the tools in your list")
+                raise ToolError(f"the {agent.name} agent cannot use `{name}`; use one of the tools in your list")
             title = tool.title(args) if tool.title else None
             if title:
                 self.store.update("part", part["id"], {"tool": {"title": title}})
             result = await run(tool, ctx, args)
-            if name not in FILE_TOOLS:  # the operation's own words name operations: say them as verbs
+            if name not in FILE_TOOLS and name not in VERBATIM:  # its own words name operations: say them as verbs
                 result = ToolResult(speak(result.output), title=result.title, metadata=result.metadata)
             note = turn.guard.record(name, args, result.output, failed=bool(result.metadata.get("error")))
             if note:  # the call closed a cycle: the reminder rides on its result, in the chat too

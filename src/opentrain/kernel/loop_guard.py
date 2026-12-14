@@ -50,6 +50,13 @@ def _watching(name: str, args: dict[str, Any], output: str) -> bool:
     return name == "shell" and bool(_SLEEP.search(str(args.get("command") or "")))
 
 
+def _said(name: str) -> str:
+    """A call as the model makes it: the internal ``job_status`` the loop records is ``jobs status`` to it."""
+    from opentrain.ot import SAY
+
+    return SAY.get(name, name)
+
+
 def _key(name: str, args: dict[str, Any]) -> str:
     return hashlib.sha256(json.dumps([name, args], sort_keys=True, default=str).encode()).hexdigest()[:16]
 
@@ -75,7 +82,7 @@ class LoopGuard:
             self.refused += 1
             if self.refused > FAILS_ALLOWED:  # it keeps asking for calls it was told will not run
                 self._halt("the agent kept retrying a call that had already failed with the same arguments")
-            return (f"Not run: this exact {name} call already failed {n} times with these arguments, and the same "
+            return (f"Not run: this exact `{_said(name)}` call already failed {n} times with these arguments, and the same "
                     "input fails the same way. Read the last error, then change the arguments, use another tool, "
                     "or say what is blocking you.")
         return None
@@ -102,7 +109,7 @@ class LoopGuard:
             return None
         if self.reminded_at is None:
             self.reminded_at = len(self.calls)
-            names = ", ".join(n for _, n in self.calls[-k:])
+            names = ", ".join(_said(n) for _, n in self.calls[-k:])
             return CYCLE_NOTE.format(n=k, names=names)
         if len(self.calls) - self.reminded_at >= k:  # went round once more after the reminder
             self._halt("the agent repeated the same few calls in the same order after a reminder to change course")

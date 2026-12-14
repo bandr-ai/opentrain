@@ -44,7 +44,7 @@ def traces_scan(ctx) -> Any:
     out = [{**r, "imported": by_agent.get(r["name"], 0)} for r in rows]
     found = [r for r in out if r.get("count")]
     return {"sources": out, "found": {r["label"]: r["count"] for r in found},
-            "note": "Nothing leaves this machine: traces_import reads them here and scrubs credentials."
+            "note": "Nothing leaves this machine: `traces import` reads them here and scrubs credentials."
             if found else "No coding-agent logs found on this machine."}
 
 
@@ -929,7 +929,7 @@ def tools() -> list[Tool]:
     strs = {"type": "array", "items": {"type": "string"}}
     T = lambda *a, **k: Tool(*a, group="train", **k)  # noqa: E731
     return [
-        T("students", "Student models for coding work (small, mid, large): parameters, where each trains (tinker, modal, "
+        T("students", "Student models for coding work (small, mid, large). For each: parameters, where each trains (tinker, modal, "
           "runpod) and which of those are connected here, context, license, vendor coding scores, notes.",
           S({"tier": {"type": "string", "enum": ["small", "mid", "large"]}}), students),
         T("traces_scan", "Find every coding agent's logs on this machine (Claude Code, Codex, Cursor, opencode, Gemini "
@@ -950,11 +950,11 @@ def tools() -> list[Tool]:
              "balance": {"type": "string", "enum": ["pooled", "equal"]}}),
           personal_eval, permission=lambda a: [("traces.read", "all agents")] if a.get("step") == "build" else []),
         T("traces_import", "Job: read the coding-agent logs on this machine (all sources, or `sources`), scrub "
-          "credentials, and index them: which repos, which requests changed code, training examples in the trained "
+          "credentials, and index them. The index: which repos, which requests changed code, training examples in the trained "
           "model's tool format, and moments where something went wrong. Local; nothing is uploaded.",
           S({"sources": strs, "since": {"type": "string", "description": "ISO date"}}), traces_import,
           permission=lambda a: [("traces.read", ",".join(a.get("sources") or []) or "all agents")]),
-        T("traces_score", "Job: score every imported trace example 0 to 1 with its evidence: did the lines it added "
+        T("traces_score", "Job: score every imported trace example 0 to 1 with its evidence. Evidence: did the lines it added "
           "survive in the repo, did checks pass after the last edit, what the person said next, churn, loops and "
           "errors. data_build keeps those at or above 0.5 (recipe traces.min_score / traces.top), best first, plus "
           "any the person chose in the Data tab. judge=true also asks claude-code/sonnet (the person's Claude login) "
@@ -967,13 +967,13 @@ def tools() -> list[Tool]:
              "limit": {"type": "integer"}}), traces_list),
         T("trace_show", "One imported trace, request by request: the prompt and each tool step in a line.",
           S({"trace": {"type": "string"}, "request": {"type": "integer"}}, ["trace"]), trace_show),
-        T("moments", "Where imported traces may have gone wrong (pushback: the next prompt reads like disagreement, a "
-          "keyword match you must read before counting it; the person stopped the agent; a check kept "
-          "failing; the same file edited over and over; tool errors), newest first, paged. Read them in batches to "
+        T("moments", "Where imported traces may have gone wrong, newest first, paged. Kinds: pushback (the next "
+          "prompt reads like disagreement, a keyword match you must read before counting it), the person stopped "
+          "the agent, a check kept failing, the same file edited over and over, tool errors. Read them in batches to "
           "name themes (skill data/diagnose).",
           S({"kind": {"type": "string", "enum": ["pushback", "interrupted", "failing_check", "churn", "tool_errors"]},
              "offset": {"type": "integer"}, "limit": {"type": "integer"}}), moments_list),
-        T("themes_set", "Save the themes you named from the moments: name (the person's terms), description, count "
+        T("themes_set", "Save the themes you named from the moments. Each: name (the person's terms), description, count "
           "(sessions read as real), evidence (trace ids or trace:request), trainable (true: how the model does the "
           "work; false: a rule or setting fixes it) and the fix (the training data, or the rule).",
           S({"themes": {"type": "array", "items": {"type": "object"}}}, ["themes"]), themes_set),
@@ -1005,8 +1005,8 @@ def tools() -> list[Tool]:
           "the plan. All commit tasks by default (training and sealed alike, so tests match training; sealed text "
           "goes only to that call, never to you); task_ids to limit it. Tests are unchanged.",
           S({"task_ids": strs}), tasks_rewrite),
-        T("tasks_from_history", "Job: short verified tasks from the repos' own commits: each commit that changed "
-          "code and its tests, with an answer of at most max_lines (default 150) code lines in at most 5 files. The "
+        T("tasks_from_history", "Job: short verified tasks from the repos' own commits, one per commit that changed "
+          "code and its tests. Each has an answer of at most max_lines (default 150) code lines in at most 5 files. The "
           "repo at the parent commit is the task; the commit's tests decide (reference passes, doing nothing fails). "
           "Local by default: the instruction is the commit message with leaks stripped. rewrite=true sends each "
           "accepted commit's diff to claude-code/sonnet (the person's Claude login) to turn it into the request a "
@@ -1027,8 +1027,8 @@ def tools() -> list[Tool]:
                       "true); false keeps every task in training until `tasks pick` chooses the eval"}}),
           tasks_from_history,
           permission=lambda a: [("upload", "claude-code/sonnet: commit diffs")] if a.get("rewrite") else []),
-        T("repo_env", "How one repo runs its tests here, and why its commits were rejected for the environment: "
-          "the test runner per folder (read from the person's sessions, or set by you), and the latest "
+        T("repo_env", "How one repo runs its tests here, and why its commits were rejected for the environment. "
+          "It shows the test runner per folder (read from the person's sessions, or set by you), and the latest "
           "environment and reference-fails rejections with their command and output. When the output shows a "
           "missing tool or dependency, fix the repo's environment in its clone with the shell, or set the runner it "
           "really uses: kind (python, js, go, rust) + runner (the command up to the test selection, e.g. "

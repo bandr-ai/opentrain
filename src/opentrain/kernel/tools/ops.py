@@ -167,9 +167,9 @@ def refused(command: str) -> str | None:
 
 def tools() -> list[Tool]:
     return [
-        Tool("gpus", "What OpenTrain has running on a GPU now (Modal training and serving apps, Modal apps a "
-             "job_command started, RunPod pods, local servers), whether each is billing, its price per hour, and "
-             "LEFTOVER when its job is over. Ask this before saying anything is off.",
+        Tool("gpus", "What OpenTrain has running on a GPU now, whether each is billing, its price per hour, and "
+             "LEFTOVER when its job is over. It lists Modal training and serving apps, Modal apps a job_command started, "
+             "RunPod pods, local servers. Ask this before saying anything is off.",
              schema(), _gpus, title=lambda a: "what is running"),
         Tool("gpu_stop", "Stop something OpenTrain runs on a GPU, by `id` or name from `gpus`, or all=true (this "
              "project's only: a server other projects use too is left running unless named). A Modal app is stopped "
