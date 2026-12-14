@@ -1090,11 +1090,18 @@ def recipe_set(ctx: ToolContext, data: dict[str, Any] | None = None, training: d
         from opentrain.recipes.recipe import vary
 
         t = now["training"]
+        designed = pub.get("training") or {}
+        if training and training.get("method") == designed.get("method") and "settings" not in training \
+                and t.get("method") == designed.get("method") and before["training"].get("method") != t.get("method"):
+            # back to the designed method: its designed settings come back with it
+            intend(ctx.project, ctx.session_id, "training", {"settings": designed.get("settings") or {}})
+            now = get(ctx.project, ctx.session_id)
+            t = now["training"]
         changes = recipe_changes(pub, t.get("method"), t.get("settings"), (now.get("data") or {}).get("recipe"))
         vid = credit_id(pub, changes) if changes else None
         if vid != (before["training"].get("variant") or None):
             vary(ctx.project, ctx.session_id, vid, changes)
-            show_variant(ctx, vid or pub["id"], changes)
+            show_variant(ctx, vid or pub["id"], changes, ran=False)
             out["variant"] = (f"{vid}: the designed recipe {pub['id']} with {', '.join(changes)} changed. Its runs are "
                               f"scored as {vid}; the Live page shows it." if vid else
                               f"back to the designed recipe {pub['id']} as filed")
@@ -1236,7 +1243,8 @@ async def job_start(ctx: ToolContext, epochs: int | None = None, lora_rank: int 
             refuse_custom(t, None, "the training set")
         if t.get("method") == "prompt" and not smoke:
             raise ToolError("Not started: this chat's recipe is the prompt method (a system prompt, no training). "
-                            "Make that version with `run prompt`, or pass method (sft, rejection, rl, opd) to train.")
+                            "Make that version with `run prompt`; to train instead, switch the recipe's method with "
+                            "`recipe set training={method: sft}` (or rejection, rl, opd), then `run train`.")
         if t.get("method") in METHODS and t["method"] != "prompt":
             method = t["method"]
             top, unused = designed_args(t)

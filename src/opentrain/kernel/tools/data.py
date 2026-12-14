@@ -688,8 +688,12 @@ async def dataset_train(ctx: ToolContext, name: str, epochs: int | None = None, 
                           skip_reason=skip_reason, credit=False)
     jid = res.metadata.get("job_id")
     if jid and not smoke:
-        call = {k: v for k, v in (("epochs", epochs), ("lora_rank", lora_rank), ("learning_rate", learning_rate))
-                if v is not None and k in (r.get("overridden") or [])}
+        pub = filed_design(ctx) or {}
+        switched = r["method"] != (pub.get("training") or {}).get("method")
+        ran = (("epochs", epochs), ("lora_rank", lora_rank), ("learning_rate", learning_rate),
+               ("batch_size", r.get("batch_size")))
+        # another method: the variant is what it really trained with; the same method: what differs from the design
+        call = {k: v for k, v in ran if v is not None and (switched or k in (r.get("overridden") or []))}
         record_credit(ctx, jid, r["method"], {**call, **(settings or {})})
     from opentrain.recipes.recipe import used
 
@@ -935,10 +939,9 @@ def record_credit(ctx: ToolContext, job_id: str | None, method: str, call: dict[
         return None
     if job_id:
         ctx.project.store.update("job", job_id, {"credit": vid, **({"credit_changes": changes} if changes else {})})
-    if changes:
-        from opentrain.kernel.tools.recipe_design import show_variant
+    from opentrain.kernel.tools.recipe_design import show_variant
 
-        show_variant(ctx, vid, changes)
+    show_variant(ctx, vid, changes)  # the Live page says what is running now: a variant, or the design itself again
     return vid
 
 

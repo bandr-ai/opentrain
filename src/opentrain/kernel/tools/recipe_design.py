@@ -309,7 +309,7 @@ def recipe_file(ctx, **payload: Any) -> ToolResult:
                       title="recipe filed", metadata={"artifact": a["id"], "recipe": r.id})
 
 
-def show_variant(ctx, vid: str, changes: dict[str, Any]) -> None:
+def show_variant(ctx, vid: str, changes: dict[str, Any], ran: bool = True) -> None:
     """What the chat runs now, on its Live page (updated in place): a variant of the designed recipe, with what
     changed, or the design itself again. The library keeps each variant for its own score."""
     from opentrain.app import artifacts as art
@@ -330,7 +330,8 @@ def show_variant(ctx, vid: str, changes: dict[str, Any]) -> None:
                    "text": f"The recipe below with {said}. Its runs are scored as {vid}; the recipe as designed "
                            "keeps its own score."}, *blocks]
         summary = f"{vid}: the recipe with {', '.join(changes)} changed"
-        L.add_variant(r.id, {"id": vid, "changes": changes})
+        if ran:  # the library keeps variants that trained, each with its score; a planned change is only shown
+            L.add_variant(r.id, {"id": vid, "changes": changes})
     art.save(ctx.project.state, kind=p["kind"], title=p["title"], blocks=blocks, summary=summary,
              session_id=chat, tab="live")
 
