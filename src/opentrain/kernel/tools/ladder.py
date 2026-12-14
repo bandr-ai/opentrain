@@ -387,7 +387,7 @@ class _Climb:
         w, h = res.get("winner"), res.get("heldout") or {}
         if not w:
             lines.append(f"No rung beat {self.pm} beyond noise on the dev slice, so nothing was scored on the held-out "
-                         "rows. Run `eval doctor`, or research before another rung (skill research/after-failure).")
+                         "rows. Run `eval doctor`, or `recipe design` with `tried` before another rung.")
         elif h.get("error"):
             lines.append(f"Winner {w['version']} ({w['rung']}); its held-out eval failed: {h['error']}")
         else:

@@ -10,7 +10,7 @@ before reading anything else. Structure after the tinker-cookbook research and d
 | --- | --- | --- |
 | **Broken** | nothing about the model was measured: it could not act, the job died, the reward lied | fix the cause; re-run the same step on the same tasks; spend nothing new until it works |
 | **Noise** | the gap is inside the interval at this many sealed tasks | grow the sealed set; do not research, promote or change the recipe on this gap |
-| **Weak** | the run worked and the score did not move (or fell) beyond noise | one change, written down; research/after-failure if the obvious one is used up |
+| **Weak** | the run worked and the score did not move (or fell) beyond noise | one change, written down; `recipe design` with `tried` if the obvious one is used up |
 
 ## Doctor findings, what they look like, the fix
 
@@ -49,7 +49,7 @@ succeeds is a run of something else. If the ladder runs out, say so with the num
 
 ## Which GPU: cost to finish
 
-`cook estimate` on modal lists minutes and dollars to finish on each GPU the run may use, from a passed
+`recipe estimate` on modal lists minutes and dollars to finish on each GPU the run may use, from a passed
 smoke run's seconds per step when there is one. A GPU twice the price per hour that trains three times
 faster is cheaper and sooner. For a run over about 30 minutes, put its `preflight` line (cheapest and
 fastest) in the plan step's note, so the person can pick; otherwise take the pick and say which.
@@ -92,7 +92,7 @@ fastest) in the plan step's note, so the person can pick; otherwise take the pic
 4. You read at least two failed attempts and one passing one.
 
 Only then change the recipe, and only one thing. When the obvious changes are used up (more data,
-keep-what-passes, a bigger student, one rate sweep), follow research/after-failure.
+keep-what-passes, a bigger student, one rate sweep), go back to `recipe design` with `tried`.
 
 ## Sources
 

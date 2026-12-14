@@ -217,7 +217,7 @@ def _session(n_requests: int = 6) -> dict:
 
 
 def test_a_long_masked_session_trains_on_modal_in_windows(tmp_path, monkeypatch):
-    """Live failure, 2026-12-10: `cook estimate` on modal refused a coding session ("whole-session SFT with masking
+    """Live failure, 2026-12-10: `recipe estimate` on modal refused a coding session ("whole-session SFT with masking
     and lossless windows currently requires trainer tinker"), and the agent asked the person to switch to Tinker.
     Now OpenTrain's own loop on Modal and RunPod windows long sessions and honours masks, as Tinker does."""
     from opentrain.recipes.backends import get_backend

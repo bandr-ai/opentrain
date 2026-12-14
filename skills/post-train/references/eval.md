@@ -84,7 +84,7 @@ flips between two scorings of the same version is noise.
 3. Common causes: too many epochs on few tasks (fewer epochs, or a lower rate); training data that
    teaches a habit the sealed tasks punish (read training attempts on the same family); a verifier
    whose pass-to-pass tests stopped running (`tasks lint`).
-4. Write the suspected cause into the next run's `cook set`, so that run tests it.
+4. Write the suspected cause into the next run's `recipe set`, so that run tests it.
 
 ## Cost and speed per task
 

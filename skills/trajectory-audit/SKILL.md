@@ -74,7 +74,7 @@ nothing, so a looping task wastes its compute. Filter it or give it examples tha
 
 ## 6. The loop
 
-monitor → inspect → diagnose → **one** intervention (`cook set` says which and how you will know) →
+monitor → inspect → diagnose → **one** intervention (`recipe set` says which and how you will know) →
 re-run on the **same tasks** (`run sample` with the same `task_ids`) → check side effects. A change that
 cuts repeated search can also stop exploration too early on hard tasks: compare the hard tasks' pass
 rate, not only the mean length.
@@ -86,4 +86,4 @@ attempt on the same task (or the same task at two checkpoints) side by side and 
 difference, with no preset bad pattern. It finds what you did not think to look for. Report patterns
 with counts and example task ids; the person makes the final attribution from the evidence. When a
 pattern is real and the setup is ruled out, `research search` for what others did about it
-(skill research/after-failure), and show before and after with `eval compare`.
+(`recipe design` with `tried`), and show before and after with `eval compare`.

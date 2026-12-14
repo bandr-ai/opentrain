@@ -503,7 +503,7 @@ def model_try(ctx: ToolContext, model: str, prompt: str, system: str | None = No
 
 
 def data_recipe_for(ctx: ToolContext):
-    """The data recipe a dataset's training set is built with: the one this run declared (``cook set`` with
+    """The data recipe a dataset's training set is built with: the one this run declared (``recipe set`` with
     ``data.recipe``), else the ``clean`` preset. Returns the recipe and where it came from."""
     from opentrain.recipes.data.recipe import DataRecipe
     from opentrain.recipes.recipe import declared_data
@@ -515,7 +515,7 @@ def data_recipe_for(ctx: ToolContext):
         return DataRecipe.parse({"preset": "clean"}, "dataset"), "default"
     except ValueError as exc:
         raise ToolError(f"this run's declared data recipe does not fit a dataset: {exc}. Declare one that does "
-                        "with cook set data={recipe: {...}}") from None
+                        "with recipe set data={recipe: {...}}") from None
 
 
 def _row_grader(ctx: ToolContext, name: str):
@@ -546,7 +546,7 @@ def _row_grader(ctx: ToolContext, name: str):
 
 
 def build_training_set(ctx: ToolContext, name: str, exclude: list[str] | None = None) -> dict[str, Any]:
-    """This chat's training set from a dataset, built through the run's data recipe (declared with ``cook set``,
+    """This chat's training set from a dataset, built through the run's data recipe (declared with ``recipe set``,
     else the clean preset). The manifest says what the recipe was, its hash and what each step dropped."""
     from opentrain.evals.datasets import contamination
     from opentrain.kernel.runspace import training_set
@@ -564,7 +564,7 @@ def build_training_set(ctx: ToolContext, name: str, exclude: list[str] | None = 
     if leaks:  # a count only: which held-out rows matched is never said
         out.unlink(missing_ok=True)
         raise ToolError(f"{leaks} held-out rows overlap the training set this data recipe built, so it was not "
-                        "written. The decontaminate step takes such rows out: keep it in the data recipe (cook set "
+                        "written. The decontaminate step takes such rows out: keep it in the data recipe (recipe set "
                         "data={recipe: ...}), then run again.")
     mpath.write_text(json.dumps(manifest, indent=1))
     return manifest
@@ -1231,7 +1231,7 @@ def tools() -> list[Tool]:
           "reflection_model, budget in metric calls (0: no GEPA, measure settings.system as written), minibatch, system = "
           "the seed) and registers a prompt version. "
           "`settings` overrides the method's own (steps, samples, rounds, teacher, max_new_tokens...). The training "
-          "set is built through this run's data recipe (cook set data={recipe}; default: the clean preset) and the "
+          "set is built through this run's data recipe (recipe set data={recipe}; default: the clean preset) and the "
           "result says what each step dropped and the recipe's hash. Checks held-out contamination, then asks before uploading and spending. Before it: the pre-flight is in the plan step (model, data and split, input length, metric, where it runs, minutes with the cold start, cost) and nothing on it is a guess; one run first, more only after it gets past its first steps. "
           "sft needs a scored prompt version on the dataset first (where the base can be called), and opd, "
           "rejection and rl a scored sft run too, unless skip_reason says why not (`run ladder` climbs them in order).",

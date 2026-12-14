@@ -200,7 +200,7 @@ the GPU while it ran; at real traffic, with many requests batched, it is far low
 | --- | --- |
 | `train` (the one you talk to) | starts from what you ask; data, grading, evals, training and the gate. Proposes each costly or risky step (`propose`) and asks before shell commands and edits |
 | `data` (subagent) | import, write and clean dataset rows, propose graders; mine and repair coding tasks |
-| `research` (subagent) | reads papers and cards for one training question and returns ranked recipes; started by `research recipes` |
+| `recipe` (subagent) | reads existing recipes, datasets and papers for a goal and files one recipe with its sources; started by `recipe design` |
 
 Agents are Markdown files with front matter (description, mode, model, steps, permissions). Add
 or override them in `~/.config/opentrain/agents/` or `.opentrain/agents/`.
@@ -229,7 +229,7 @@ keeps the parts that must be trusted out of the training agent's hands:
 ## The Trainfile
 
 The policy, enforced by the server. Written with defaults the first time you use OpenTrain in a
-repo; edit it any time (or ask the agent: `cook trainer`).
+repo; edit it any time (or ask the agent: `recipe trainer`).
 
 ```
 goal         draft our support replies as well as the current model, much cheaper
@@ -275,9 +275,9 @@ are in [docs/RECIPES.md](./RECIPES.md).
 
 The agent loads a playbook from `skills/` before it runs that recipe. `goal/coding` is the main one:
 mine tasks from your sessions and commits (`data/mine`, `data/history`), score the base model on the
-sealed ones, train (`train/post-train`: SFT, then a keep-what-passes round), score again on the same tasks. When
-a run does not beat the base, `research/after-failure` searches papers and practice for at most three
-ideas, and you pick one.
+sealed ones, train (`train/post-train`: SFT, then a keep-what-passes round), score again on the same tasks. Before the
+first run, `recipe design` writes the recipe: existing recipes first, then datasets and papers. When a run does
+not beat the base, it runs again with what was tried.
 
 ## Where this is going
 

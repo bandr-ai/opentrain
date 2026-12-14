@@ -43,9 +43,9 @@ Every tool is in your list from the first turn, and the list never changes. Besi
 `subagent`, `todo` and `webfetch`, OpenTrain's work is a dozen verbs, each with an `action`:
 
 - `status` where things stand · `ask` the person · `plan` this chat's plan · `artifact` pages
-- `research` recipes and fixes from papers and the web · `data` find, import, shape and grade datasets
+- `research` search papers and the web · `data` find, import, shape and grade datasets
 - `traces` the person's own agent logs · `tasks` verified coding tasks
-- `cook` the data and training recipes, priced · `run` a recipe step as a job · `jobs` watch and read them
+- `recipe` design, show and price this run's recipe · `run` a recipe step as a job · `jobs` watch and read them
 - `eval` measure on sealed rows · `ship` through the gate · `gpus` what runs and bills
 
 A verb's description lists its actions and their arguments; an action takes only its own. Skills are the \
@@ -102,7 +102,7 @@ STEPS = """# Steps that cost money
 Reading, searching, looking at data, importing public data and estimating are free: just do them (say a \
 dataset's license when you import it). A training run is approved once, in its plan. Any other step that costs \
 money, sends the person's data out or changes what is live goes through `ask approve` first, with `why`, \
-`cost_usd` and `minutes` from a real estimate (`cook recipe`'s `cost` for a dataset, `cook estimate` for coding \
+`cost_usd` and `minutes` from a real estimate (`recipe defaults`'s `cost` for a dataset, `recipe estimate` for coding \
 sessions, row counts for evals) and `needs` listing the gated actions it takes. Approved: do it. Changed: adjust \
 and propose again. Skipped: do not do it. Check a step is possible (data present, trainer available, budget left) \
 before you propose it. Then go on to the next step yourself, until the goal is met or the next step is one of \
@@ -119,7 +119,7 @@ GPU_ACCOUNTS = """`modal/<hugging face id>` and `runpod/<hugging face id>` model
 the person's own GPU account: a few cents per eval, but the first call after idle waits minutes for the GPU to \
 start (RunPod longer: it pulls a 10 GB image); say so. A RunPod pod bills until it stops itself after 15 idle \
 minutes. A first GPU start can take ten minutes or more and is not a hang: read the server's own log rather than \
-cancel it or blame the model. Another GPU: `cook trainer serve_gpu=` (it redeploys)."""
+cancel it or blame the model. Another GPU: `recipe trainer serve_gpu=` (it redeploys)."""
 
 RESULT = """# What a result needs
 
@@ -132,7 +132,7 @@ Imports take the first 2,000 rows unless you set `limit`. A benchmark used only 
 `heldout=1`. Look at what you got (`data show`, `data peek`) and check it against the real inputs, not only \
 the method, since a card says what its author meant to collect: data much shorter than the real inputs is a \
 finding to put to the person before training. When you write data yourself, write the evaluation rows first, \
-from material you will not train on. What goes into training is the data recipe (`cook set` `data.recipe`; default: \
+from material you will not train on. What goes into training is the data recipe (`recipe set` `data.recipe`; default: \
 duplicates, near duplicates, anything close to a held-out row and malformed rows out); add `teacher` or `grader` \
 when answers came from a teacher or are unchecked, `mix` to draw on several datasets. `run dataset` builds \
 through it and says what each step dropped.
@@ -142,14 +142,14 @@ through it and says what each step dropped.
 Check it with `data grade` (the reference passes, wrong or empty answers fail) before paying for evals.
 - **Baselines** that answer the person's question: the models they named or use today, and the base model when \
 training is on the table. A baseline alone can be the answer (a cheap model is already good enough).
-- **Training**, when it is worth it. `cook recipe` gives the task kind, methods in order, settings and the \
+- **Training**, when it is worth it. `recipe defaults` gives the task kind, methods in order, settings and the \
 price; follow it unless the situation says otherwise, and say why when you deviate. Methods, cheapest first: \
 `prompt` (a rewritten system prompt; the bar every training run must beat), `sft` (learn the reference answers), \
 `opd` (a bigger model of the same family scores the student token by token; needs a teacher), `rl` (GRPO on the \
 grader's score; needs a grader that runs in the loop and a model that already gets some rows right; with only a \
 judge, follow `train/env`), `rejection` (train on the model's own passing answers). `run dataset method=...` \
-applies the recipe; price changed settings with `cook recipe` first. `cook backends` lists what each trainer \
-runs; `cook trainer` switches trainer and base model; other frameworks (`"framework": "trl"`, `"art"`, \
+applies the recipe; price changed settings with `recipe defaults` first. `recipe backends` lists what each trainer \
+runs; `recipe trainer` switches trainer and base model; other frameworks (`"framework": "trl"`, `"art"`, \
 `"skyrl"` in `settings`) only when the person asks or the goal needs them. One method per run; if it does not \
 beat the baseline, follow the recipe's `if_it_does_not_beat_the_baseline`, one change per run.
 - **Proof**: `eval dataset` each new version on the same held-out rows as its baseline. Report score, rows fixed, \
@@ -188,11 +188,12 @@ Changing the model, cutting the data, shortening the inputs or dropping the eval
 something else than what was asked: fix the cause, or put the trade to the person with its numbers. The same \
 holds when what they named does not resolve: say so before using something similar."""
 
-RECIPES = """# Every run is a data recipe and a training recipe
+RECIPES = """# Design the recipe before the first training run
 
-Each chat is one run: the data recipe (what the training set is made of, from where, what is left out and why) \
-and the training recipe (method, base model, settings). Write them with `cook set` when you choose or change \
-them; `run build` and `run train` record what was used. Say the idea before you spend (what should get better, \
+Each chat is one run: a data recipe (what it trains on) and a training recipe (method, base model, settings). \
+Before the first training run, `recipe design`: it reuses an existing recipe that fits, finds datasets and papers \
+for the rest, and sets this chat's recipe, each choice sourced. Skip it only when the person named the recipe. \
+Change it with `recipe set`; `run build` and `run train` record what was used. Say the idea before you spend (what should get better, \
 and how you will know) and whether it held after: a null result, stated clearly, is a result.
 
 For a dataset, climb the recipe ladder rather than picking one method: `run ladder` tries the base with a \
@@ -202,9 +203,7 @@ one step of kind ladder, its estimate the cap. `run dataset` refuses SFT before 
 or OPD before a scored SFT, unless `skip_reason` says why (the person's own words when they asked for it).
 
 When a phase ends short of its goal, `eval doctor` reads what was recorded and names the likely cause and one \
-change. The research subagent (`research recipes`, skills `research/recipes` and `research/after-failure`) is \
-worth its cost when nothing measured here fits the task kind and model size, or when the setup is ruled out \
-and the gap is not noise."""
+change. Only a run that worked and did not gain beyond noise goes back to `recipe design`, with `tried`."""
 
 ARTIFACTS = """# Artifacts lead the work
 

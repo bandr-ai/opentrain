@@ -39,12 +39,9 @@ VERBS: dict[str, tuple[str, dict[str, str]]] = {
                "running jobs. `init` writes a Trainfile; `goal` records this chat's goal in the person's words; "
                "`report` records a problem with OpenTrain itself for the people who fix it",
                {"show": "status", "init": "init", "goal": "goal_set", "report": "problem_report"}),
-    "research": ("Recipes and fixes from papers and practice, before spending or after a run falls short. "
-                 "`recipes` hands the reading to the research subagent and returns a ranked recipe table; "
-                 "`search` searches papers, Hugging Face, GitHub and the web (also for an unknown error); `paper` "
-                 "reads one paper cheaply",
-                 {"recipes": "research_recipes", "search": "research_search", "paper": "paper_read",
-                  "page": "page_read", "report": "recipes_report"}),
+    "research": ("Search papers, Hugging Face, GitHub and the web (also for an error you have not seen); `paper` "
+                 "reads one paper cheaply; `page` reads a model card, dataset card or README",
+                 {"search": "research_search", "paper": "paper_read", "page": "page_read"}),
     "data": ("Datasets: find the best public data for a use case (`search`, `peek` on Hugging Face and Kaggle), "
              "bring data in (`import`; `public_traces` for public coding-agent runs), read and shape it, say how "
              "answers are graded, label with a teacher, and show the data card",
@@ -63,12 +60,16 @@ VERBS: dict[str, tuple[str, dict[str, str]]] = {
                "prove": "tasks_prove", "pick": "tasks_pick", "list": "tasks_list", "show": "task_show", "add": "task_add",
                "lint": "tasks_lint", "rewrite": "tasks_rewrite", "repo_env": "repo_env",
                "attempt": "attempt_show", "teach": "tasks_teach"}),
-    "cook": ("Choose and write this run's recipes: the data recipe (what the training set is made of) and the "
-             "training recipe (method, base model, settings), cheapest rung first. `recipe`: the tested defaults "
-             "and price for a dataset; `estimate`: what training on the current data costs; `students`, "
-             "`backends`, `trainer`: which model trains where and which GPU serves it",
-             {"recipe": "dataset_recipe", "set": "recipe_set", "estimate": "train_estimate",
-              "trainer": "trainer_set", "backends": "backends", "students": "students"}),
+    "recipe": ("This run's recipe: what the model trains on, how, and how to tell it worked. `design`: before the "
+               "first training run, a subagent reads the recipes that already exist, finds datasets and what papers "
+               "measured, and writes one recipe with its sources; `show`, `export` (to share, no data); `set`: "
+               "write or change the data and training recipe by hand; `defaults`: the tested defaults and price for "
+               "a dataset; `estimate`: what training on the current data costs; `students`, `backends`, "
+               "`trainer`: which model trains where and which GPU serves it",
+               {"design": "recipe_design", "show": "recipe_show", "export": "recipe_export", "set": "recipe_set",
+                "defaults": "dataset_recipe", "estimate": "train_estimate", "trainer": "trainer_set",
+                "backends": "backends", "students": "students", "library": "recipe_library",
+                "file": "recipe_file"}),
     "run": ("Run a recipe step as a job (returns at once; you are woken when it ends). `ladder`: try a "
             "dataset's recipes cheapest first (prompt, GEPA, SFT, then RL) and stop at the first good enough; "
             "`dataset`: train on a dataset with one method; `build` then `train`: the coding training set and its "
@@ -255,7 +256,7 @@ def view(t: Tool, agent: Any, perms: Any) -> Tool | None:
 
 SAY: dict[str, str] = {name: f"{verb} {action}" for verb, (_, acts) in VERBS.items() for action, name in acts.items()
                        if name != verb}
-"""Each internal operation's name -> how the model calls it (``dataset_recipe`` -> ``cook recipe``)."""
+"""Each internal operation's name -> how the model calls it (``dataset_recipe`` -> ``recipe defaults``)."""
 
 _LONG = re.compile(r'(?<![\w/.-])(' + "|".join(sorted((n for n in SAY if "_" in n), key=len, reverse=True))
                    + r')(?![\w"])')
@@ -264,7 +265,7 @@ _TICKED = re.compile(r"`(" + "|".join(sorted((n for n in SAY if "_" not in n), k
 
 def speak(text: str) -> str:
     """Text the model reads (a playbook, a tool's result or error, a job's reminder) in the verbs it can call:
-    ``dataset_recipe`` becomes ``cook recipe``. One-word names (``datasets``, ``versions``) change only when
+    ``dataset_recipe`` becomes ``recipe defaults``. One-word names (``datasets``, ``versions``) change only when
     quoted as code, so plain words stay plain; a name that is a whole quoted value or key (an artifact kind
     "data_card", a JSON field) stays as it is."""
     if not text:

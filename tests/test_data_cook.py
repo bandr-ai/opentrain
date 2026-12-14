@@ -1,5 +1,5 @@
 """A dataset's data recipe: each step (dedup, near dedup, decontaminate, format, grader, teacher, rejection,
-mix) drops what it names and says so; the recipe declared with `cook set` is the one training uses and is
+mix) drops what it names and says so; the recipe declared with `recipe set` is the one training uses and is
 recorded on the job, the version and the ledger; held-out rows only ever show up as counts."""
 
 from __future__ import annotations

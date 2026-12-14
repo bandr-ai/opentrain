@@ -1030,7 +1030,7 @@ def data_build(ctx: ToolContext, task_ids: list[str] | None = None, traces: str 
                recipe: dict[str, Any] | None = None) -> Any:
     from opentrain.recipes.recipe import declared_data, used
 
-    if recipe is None:  # the data recipe this run declared with cook set, when it fits coding data
+    if recipe is None:  # the data recipe this run declared with recipe set, when it fits coding data
         from opentrain.recipes.data.recipe import DataRecipe
 
         declared = declared_data(ctx.project, ctx.session_id)
@@ -1393,7 +1393,7 @@ def _next_after_score(state: Any, version: str, r: dict) -> str:
         return f"Base {pa}/{len(both)} → {version} {pb}/{len(both)}. Next: eval_comparison, version_propose {version}."
     return (f"Base {pa}/{len(both)} → {version} {pb}/{len(both)}: not better. Next: eval_comparison, then run_doctor "
             f"(version {version}) to rule out the setup, the format, the budget and noise; only when it finds none of "
-            "those, skill research/after-failure before the next run.")
+            "those, recipe_design with tried before the next run.")
 
 
 def run_doctor(ctx: ToolContext, version: str | None = None) -> Any:

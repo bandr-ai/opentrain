@@ -46,6 +46,6 @@ each training job.
 
 ## 4. Then train
 
-`cook recipe method=rl` (or `rejection`) gives the settings and the price; put it in the chat's plan as a `train` step (`plan set`).
+`recipe defaults method=rl` (or `rejection`) gives the settings and the price; put it in the chat's plan as a `train` step (`plan set`).
 Single-turn only: multi-turn agent environments (tool calls, games over several steps) do not run
 in the loop yet. Say so if that is what they have.

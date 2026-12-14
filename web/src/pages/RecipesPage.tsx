@@ -8,7 +8,7 @@ import { Dock } from "./Dock";
 
 // Proven ways to make a model better, in the two kinds every trained version uses: a data recipe (what it
 // learns from) and a training recipe (how it learns). Each says where it is proven and what it did on the
-// person's own models. Recipes the agent found in papers sit under them.
+// person's own models. Recipes the agent designed for a goal sit under them.
 
 type Show = "all" | "data" | "training" | "yours";
 
@@ -17,7 +17,7 @@ export default function RecipesPage() {
   const res = useModels();
   const models = res.data?.models ?? [];
   const recipes = useRecipes().data;
-  const papers = (artifacts || []).filter((a) => a.kind === "research_recipes");
+  const designed = (artifacts || []).filter((a) => a.kind === "recipe_design");
   const [show, setShow] = useState<Show>("all");
   const [about, setAbout] = useState("");
   const target = models.find((m) => m.id === about) || models[0];
@@ -44,8 +44,8 @@ export default function RecipesPage() {
             <button key={k} className={`rv-chip ${show === k ? "on" : ""}`} onClick={() => setShow(k)}>{l}</button>
           ))}
           <button className="rv-btn rv-push" onClick={() => fillComposer(
-            `Research recipes from the literature for ${on}: what data and training has measurably worked on tasks like these?`, true)}>
-            Find new recipes
+            `Design a training recipe for ${on}: check existing recipes first, then find datasets and papers for the rest.`, true)}>
+            Design a recipe
           </button>
         </div>
 
@@ -67,14 +67,14 @@ export default function RecipesPage() {
           </Section>
         )}
 
-        {show === "all" && papers.length > 0 && (
-          <Section title="Found by the agent" empty="">
-            {papers.map((p) => (
+        {show === "all" && designed.length > 0 && (
+          <Section title="Designed for you" empty="">
+            {designed.map((p) => (
               <div key={p.id} className="rv-list-row rv-recipe">
                 <span className="rv-grow">
                   <span className="rv-recipe-name">{p.title}</span>
                   <span className="rv-muted">{p.summary}</span>
-                  <span className="rv-faint rv-small">From papers, {ago(p.created)}</span>
+                  <span className="rv-faint rv-small">Designed {ago(p.created)}</span>
                 </span>
                 <a className="rv-btn" href={`#/a/${encodeURIComponent(p.id)}`}>Read it</a>
               </div>

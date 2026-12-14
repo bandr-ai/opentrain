@@ -420,8 +420,8 @@ AUTO_GPU = ("auto", "default", "by size", "by model size")
 
 
 NOT_CHOSEN = ("this chat has not picked the model it post-trains. Decide it from the goal (what calls the model, "
-              "its size and speed budget, the trainer that is set up: `cook backends`), say it in the plan, then "
-              "`cook trainer base_model=... trainer=...`")
+              "its size and speed budget, the trainer that is set up: `recipe backends`), say it in the plan, then "
+              "`recipe trainer base_model=... trainer=...`")
 
 
 def load(path: Path | None = None) -> Trainfile:

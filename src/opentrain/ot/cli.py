@@ -77,11 +77,11 @@ LINE = {"ask": "ask the person: a question, an approval with its price, an API k
         "plan": "this chat's plan, approved once by the person",
         "artifact": "pages beside the chat",
         "status": "where the project and chat stand; init; this chat's goal",
-        "research": "recipes and fixes from papers, model and dataset cards, the web",
+        "research": "search papers, model and dataset cards, the web",
         "data": "find the best public datasets, import, shape, grade, label, data card",
         "traces": "the person's own coding-agent logs: import, score, what goes wrong",
         "tasks": "verified coding tasks: mine, generate, prove, teach, seal",
-        "cook": "write the data recipe and training recipe, with their price",
+        "recipe": "design this run's recipe (existing, datasets, papers), show, export, price it",
         "run": "run a recipe step as a job: train, build, sample, prompt version, command",
         "jobs": "list, status, logs (crash and fix first), wait, stop",
         "eval": "score on sealed rows, compare, try one prompt, why a run went as it did",
@@ -96,10 +96,10 @@ def help_text(verb: str | None) -> str:
         return "\n".join(lines)
     from opentrain import ot
     from opentrain.kernel.tool import Registry
-    from opentrain.kernel.tools import artifacts, coding, data, general, ops, research, train
+    from opentrain.kernel.tools import artifacts, coding, data, general, ops, recipe_design, research, train
 
     reg = Registry()
-    for m in (general, ops, data, train, coding, artifacts, research):
+    for m in (general, ops, data, train, coding, artifacts, research, recipe_design):
         reg.add(*m.tools())
     ot.register(reg)
     t = reg.tools.get(verb)

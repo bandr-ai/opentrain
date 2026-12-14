@@ -66,4 +66,4 @@ for a narrow task; open-ended tasks need fewer, better rows):
 
 ## 5. Hand over
 
-Report rows by format, what was dropped and why, the grader, and the plan from `cook recipe`.
+Report rows by format, what was dropped and why, the grader, and the plan from `recipe defaults`.

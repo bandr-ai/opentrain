@@ -75,7 +75,7 @@ def test_a_trained_version_that_does_not_beat_the_base_points_to_research(monkey
     flat = {"per_task": [{"task_id": "t1", "passed": True}, {"task_id": "t2", "passed": False},
                          {"task_id": "t3", "passed": False}]}
     msg = train._next_after_score(None, "v1", flat)
-    assert "not better" in msg and "research/after-failure" in msg
+    assert "not better" in msg and "recipe_design" in msg
     better = {"per_task": [{"task_id": "t1", "passed": True}, {"task_id": "t2", "passed": True},
                            {"task_id": "t3", "passed": False}]}
     assert "version_propose v1" in train._next_after_score(None, "v1", better)
