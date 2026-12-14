@@ -31,6 +31,7 @@ import functools
 import json
 import re
 import threading
+from collections.abc import Callable
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -61,6 +62,47 @@ MAX_BYTES = 2_000_000
 
 class ArtifactError(ValueError):
     pass
+
+
+class StaleVersion(ArtifactError):
+    """A decision made on a version that is no longer the latest: the page changed under the person."""
+
+    def __init__(self, aid: str, seen: int, current: int):
+        super().__init__(f"{aid} was updated to v{current} after you opened v{seen}. Read the current version, "
+                         "then decide again.")
+        self.id, self.seen, self.current = aid, seen, current
+
+
+# ---------------------------------------------------------------------------- events
+#
+# The server wires each project's event stream here (``publish_to``), so a page saved or decided by the agent, a
+# job or a click tells every open app at once (``artifact.saved`` / ``artifact.decided``) instead of waiting for
+# its next poll. Without a stream (the CLI, most tests) nothing is sent.
+
+_PUBLISH: dict[str, Callable[[str, dict[str, Any]], Any]] = {}
+
+
+def publish_to(state: Path, fn: Callable[[str, dict[str, Any]], Any] | None) -> None:
+    """Send this project's artifact events to ``fn(type, data)``; None stops them."""
+    key = str(Path(state).resolve())
+    if fn is None:
+        _PUBLISH.pop(key, None)
+    else:
+        _PUBLISH[key] = fn
+
+
+def _emit(state: Path, type: str, art: dict[str, Any]) -> None:
+    fn = _PUBLISH.get(str(Path(state).resolve()))
+    if fn is None:
+        return
+    data = {"id": art["id"], "version": art.get("version"), "kind": art.get("kind"),
+            "session_id": art.get("session_id"), "tab": art.get("tab")}
+    if type == "artifact.decided":
+        data["chosen"] = (art.get("decision") or {}).get("chosen")
+    try:
+        fn(type, data)
+    except Exception:  # noqa: BLE001 - telling the app is best effort; the saved page is what counts
+        pass
 
 
 def _root(state: Path) -> Path:
@@ -182,6 +224,7 @@ def save(state: Path, *, kind: str, title: str, blocks: list[dict[str, Any]], su
     if len(json.dumps(art, default=str)) > MAX_BYTES:
         raise ArtifactError("artifact too large (2 MB): clip samples or tables")
     write_json(_root(state) / aid / f"v{art['version']}.json", art)
+    _emit(state, "artifact.saved", art)
     return art
 
 
@@ -212,6 +255,7 @@ def delete_for_session(state: Path, session_id: str) -> int:
             a = latest(state, d.name)
             if a and a.get("session_id") == session_id:
                 shutil.rmtree(d, ignore_errors=True)
+                _emit(state, "artifact.deleted", a)
                 gone += 1
     return gone
 
@@ -270,7 +314,7 @@ def decide(state: Path, aid: str, option: str, note: str = "", by: str = "person
         raise ArtifactError(f"no artifact {aid!r}")
     art = json.loads(vs[-1].read_text())
     if version is not None and art["version"] != version:
-        raise ArtifactError(f"{aid} has a newer version (v{art['version']})")
+        raise StaleVersion(aid, int(version), art["version"])
     d = art.get("decision")
     if not d:
         raise ArtifactError(f"{aid} asks for no decision")
@@ -282,6 +326,7 @@ def decide(state: Path, aid: str, option: str, note: str = "", by: str = "person
         raise ArtifactError(f"{aid} was already decided: {d['chosen']}")
     d.update(chosen=option, note=str(note)[:2000], by=by, at=_now())
     write_json(vs[-1], art)
+    _emit(state, "artifact.decided", art)
     return art
 
 

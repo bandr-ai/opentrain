@@ -1,7 +1,7 @@
 import { PlanView } from "./Plan";
 import { JobDetail } from "./Jobs";
-import { useEffect, useRef, useState } from "react";
-import { api, withDir } from "../api";
+import { Ref, useEffect, useRef, useState } from "react";
+import { api, ApiError, withDir } from "../api";
 import { useResource } from "../useResource";
 import { ago, Empty, money, toast, toastError } from "../ui";
 import { go, PLAN_PAGES, useApp } from "../App";
@@ -18,7 +18,7 @@ type Decision = {
 
 /** The go-ahead button says what it approves: "Run it (about $0.65)". */
 const optionLabel = (d: Decision, o: string, i: number) =>
-  i === 0 && d.approves?.cost_usd ? `${o} (about ${money(d.approves.cost_usd)})` : o;
+  i === 0 && d.approves?.cost_usd ? `${o} (about ${money(d.approves.cost_usd)})` : o === "Not yet: keep improving" ? "Not yet" : o;
 
 export type Artifact = {
   id: string; kind: string; title: string; summary: string; version: number; created: string;
@@ -45,9 +45,12 @@ export function artifactIdOf(tool: { name: string; state: string; output?: strin
 /** What an older plan page says instead of asking: plans are approved on the chat's live plan now. */
 const PLAN_NOTE = "Plans are approved in the chat's Live tab, step by step.";
 
-/** Record a decision and hand it to the agent's conversation, so the work goes on from there. */
-export async function decideArtifact(id: string, option: string, note: string, sid: string | null): Promise<Artifact> {
-  const a = await api.post<Artifact>(`/api/artifacts/${encodeURIComponent(id)}/decide`, { option, note });
+/** Record a decision and hand it to the agent's conversation, so the work goes on from there. `version` is the
+ *  version on screen: if the page changed since, the server refuses (409) instead of deciding the new one blind. */
+export async function decideArtifact(id: string, option: string, note: string, sid: string | null,
+  version?: number): Promise<Artifact> {
+  const a = await api.post<Artifact>(`/api/artifacts/${encodeURIComponent(id)}/decide`,
+    { option, note, ...(version ? { version } : {}) });
   const d = a.decision;
   const go = d?.approves && option === d.options[0]
     ? ` This approves the whole plan (${d.approves.needs.join(", ")}${d.approves.cost_usd ? `, up to about ${money(d.approves.cost_usd)}` : ""}): do all of it now without asking again.`
@@ -61,18 +64,87 @@ export async function decideArtifact(id: string, option: string, note: string, s
   return a;
 }
 
+/** The page changed after it was opened: the decision was refused, and the page now shows the latest version. */
+const isStale = (e: unknown) => e instanceof ApiError && e.status === 409;
+
+/** One decision at a time, sent with the version on screen: the clicked button shows it is sending at once and
+ *  every option waits; an error puts them back, and a refused stale decision says the page changed. */
+function useDecide(a: Artifact | null, owner?: string) {
+  const { sid, savedArtifact, reloadArtifacts } = useApp();
+  const [pending, setPending] = useState<string | null>(null);
+  const [stale, setStale] = useState<number | null>(null); // the version the refused decision was made on
+  const decide = async (option: string, note: string): Promise<boolean> => {
+    if (!a || pending !== null) return false;
+    setPending(option);
+    setStale(null);
+    try {
+      savedArtifact(await decideArtifact(a.id, option, note, owner ?? sid, a.version));
+      return true;
+    } catch (e) {
+      if (isStale(e)) { setStale(a.version); reloadArtifacts(); } else toastError(e);
+      return false;
+    } finally { setPending(null); }
+  };
+  return { decide, pending, stale: stale !== null && a ? { seen: stale, now: a.version } : null };
+}
+
+function StaleNote({ seen, now }: { seen: number; now: number }) {
+  return (
+    <p className="small art-stale" role="alert">
+      {now > seen
+        ? <>This page changed while you were deciding: you read version {seen}, it is now version {now}. Nothing was decided. Read the update, then choose again.</>
+        : <>This page changed while you were deciding, so nothing was decided. Loading the current version…</>}
+    </p>
+  );
+}
+
+/** The same pending decision can be answered from home or its chat. */
+export function PendingDecision({ page, chat }: { page: Artifact; chat?: string }) {
+  const { decide, pending, stale } = useDecide(page, page.session_id);
+  const [confirmVersion, setConfirmVersion] = useState<number | null>(null);
+  const d = page.decision;
+  if (!d || d.chosen) return null;
+  const confirming = confirmVersion === page.version && !!d.approves;
+  const review = "#/a/" + encodeURIComponent(page.id);
+  const busy = pending !== null;
+  const submit = async (option: string) => {
+    await decide(option, "");
+    setConfirmVersion(null);
+  };
+  return <section className="decision-pin" aria-label={d.question}>
+    <div className="decision-heading">
+      <h2>{d.question}</h2>
+      <a href={review}>{page.kind === "eval_comparison" ? "Compare" : "Details"} ↗</a>
+    </div>
+    {chat && page.session_id && <a className="decision-chat" href={"#/c/" + encodeURIComponent(page.session_id)}>{chat}</a>}
+    {page.summary && <p>{page.summary}</p>}
+    {stale && <StaleNote {...stale} />}
+    {confirming && d.approves ? <>
+      <p role="status">{d.approves.needs.length === 1 && d.approves.needs[0] === "promote"
+        ? "Allow the agent to promote this model?"
+        : "Approve the plan for " + d.approves.needs.join(", ") + "?"}</p>
+      <div className="decision-actions">
+        <button className="btn sm" disabled={busy} onClick={() => setConfirmVersion(null)}>Cancel</button>
+        <button className="btn sm primary" disabled={busy} onClick={() => submit(d.options[0])}>
+          {busy ? "Saving…" : "Confirm " + optionLabel(d, d.options[0], 0)}
+        </button>
+      </div>
+    </> : <div className="decision-actions">
+      {d.options.map((option, i) => <button key={option} className="btn sm" disabled={busy}
+        onClick={() => i === 0 && d.approves ? setConfirmVersion(page.version) : submit(option)}>
+        {pending === option ? "Saving…" : optionLabel(d, option, i)}
+      </button>)}
+    </div>}
+  </section>;
+}
+
 /** An artifact as a card in the conversation: what it is, its decision as buttons, a link to open it. */
 export function ArtifactInline({ id }: { id: string }) {
-  const { sid, savedArtifact } = useApp();
   const a = useArtifact(id).artifact;
-  const [busy, setBusy] = useState(false);
+  const { decide, pending, stale } = useDecide(a);
   if (!a) return null;
   const d = a.decision;
   const asks = d && !d.chosen && !PLAN_PAGES.has(a.kind);
-  const pick = async (o: string) => {
-    setBusy(true);
-    try { savedArtifact(await decideArtifact(a.id, o, "", sid)); } catch (e) { toastError(e); } finally { setBusy(false); }
-  };
   return (
     <div className="card card-pad art-inline">
       <div><span className="kind">{kindLabel(a.kind)}</span></div>
@@ -81,14 +153,16 @@ export function ArtifactInline({ id }: { id: string }) {
       {d && d.chosen && <div className="small faint">Decided: {d.chosen}</div>}
       {d && !d.chosen && !asks && <div className="small faint">{PLAN_NOTE}</div>}
       {d && asks && (
-        <div className="row" style={{ flexWrap: "wrap", marginTop: 8 }}>
+        <div className="row art-inline-ask">
           <span className="small">{d.question}</span>
           {d.options.map((o, i) => (
-            <button key={o} disabled={busy} className={`btn sm ${i === 0 ? "primary" : ""}`} onClick={() => pick(o)}>{optionLabel(d, o, i)}</button>
+            <button key={o} disabled={pending !== null} aria-busy={pending === o} className={`btn sm ${i === 0 ? "primary" : ""}`}
+              onClick={() => decide(o, "")}>{pending === o && <span className="spinner" />}{optionLabel(d, o, i)}</button>
           ))}
         </div>
       )}
-      <div style={{ marginTop: 6 }}><a className="small" href={`#/a/${encodeURIComponent(a.id)}`}>Open page</a></div>
+      {stale && <StaleNote {...stale} />}
+      <div className="art-inline-open"><a className="small" href={`#/a/${encodeURIComponent(a.id)}`}>Open page</a></div>
     </div>
   );
 }
@@ -105,12 +179,69 @@ function useArtifact(id: string): { artifact: Artifact | null; error: string | n
   };
 }
 
+/** Newest first, deterministically: by creation instant, then version, then id. */
+const newest = (a: Artifact, b: Artifact) =>
+  (Date.parse(b.created) || 0) - (Date.parse(a.created) || 0) || b.version - a.version || (b.id > a.id ? 1 : b.id < a.id ? -1 : 0);
+
 /** The pages this chat's agent put in one of its tabs, newest first, each kept current in place. */
 export function TabPages({ sid, tab }: { sid: string; tab: string }) {
   const { artifacts } = useApp();
-  const mine = (artifacts || []).filter((a) => a.session_id === sid && a.tab === tab);
+  const mine = (artifacts || []).filter((a) => a.session_id === sid && a.tab === tab).sort(newest);
   if (!mine.length) return null;
   return <>{mine.map((a) => <section key={a.id} className="now-card tab-page"><ArtifactView key={a.id} id={a.id} /></section>)}</>;
+}
+
+/** Live's pages: the main document (the newest page in the Live tab that is not a decision) and the rest, older
+ *  pages and decision pages, listed under it. Old chats with several Live pages read the same way. */
+export function livePages(artifacts: Artifact[] | null, sid: string): { main: Artifact | null; earlier: Artifact[] } {
+  const mine = (artifacts || []).filter((a) => a.session_id === sid && a.tab === "live").sort(newest);
+  const main = mine.find((a) => !a.decision) ?? null;
+  return { main, earlier: mine.filter((a) => a !== main) };
+}
+
+/** The main document on Live, drawn without a frame around it: its title in the app's own type with a small
+ *  action to open it on its own, then the page. `shown` is the version on screen, which may lag the newest one
+ *  while the reader is further down (Live offers "New findings" instead of moving the page under them). */
+export function LiveDocument({ shown, headRef }: { shown: Artifact; headRef?: Ref<HTMLHeadingElement> }) {
+  return (
+    <article className="live-doc" aria-label={shown.title}>
+      <DocHead a={shown} headRef={headRef} />
+      <ArtifactFrame id={shown.id} version={shown.version} title={shown.title} />
+    </article>
+  );
+}
+
+/** Older pages of this chat's Live tab, one line each: title and when it last changed. */
+export function EarlierPages({ pages }: { pages: Artifact[] }) {
+  if (!pages.length) return null;
+  return (
+    <section className="live-earlier" aria-label="Earlier pages">
+      <h3 className="live-k">Earlier pages</h3>
+      <ul>
+        {pages.map((a) => (
+          <li key={a.id}><a href={`#/a/${encodeURIComponent(a.id)}`}>
+            <span className="live-earlier-t">{a.title}</span>
+            {a.decision && !a.decision.chosen && !PLAN_PAGES.has(a.kind) && <span className="live-earlier-ask">Needs your decision</span>}
+            <span className="live-earlier-at">{ago(a.created)}</span>
+          </a></li>
+        ))}
+      </ul>
+    </section>
+  );
+}
+
+/** A page's heading as the app draws it: kind and time, the title, and opening it in a new tab as a quiet action. */
+function DocHead({ a, headRef }: { a: Artifact; headRef?: Ref<HTMLHeadingElement> }) {
+  return (
+    <header className="doc-head">
+      <div className="doc-meta">
+        <span>{kindLabel(a.kind)}{a.version > 1 ? ` · version ${a.version}` : ""} · updated {ago(a.created)}</span>
+        <a className="doc-open" href={withDir(`/api/artifacts/${encodeURIComponent(a.id)}/html`)} target="_blank" rel="noreferrer"
+          aria-label={`Open “${a.title}” in a new tab`} title="Open in a new tab">Open ↗</a>
+      </div>
+      <h2 className="doc-title" ref={headRef} tabIndex={-1}>{a.title}</h2>
+    </header>
+  );
 }
 
 export default function Artifacts({ id }: { id?: string }) {
@@ -130,8 +261,8 @@ function ArtifactList() {
 
   return (
     <div className="artifacts">
-      <div className="row" style={{ marginBottom: 14 }}>
-        <h2 style={{ margin: 0 }}>Artifacts</h2>
+      <div className="row art-list-head">
+        <h2>Artifacts</h2>
         <span className="grow" />
         <button className="btn" disabled={busy} onClick={makeCard}>{busy ? "Reading your data…" : "Make the data card"}</button>
       </div>
@@ -161,9 +292,10 @@ function ArtifactList() {
 }
 
 function ArtifactView({ id }: { id: string }) {
-  const { sid, savedArtifact } = useApp();
+  const { sid } = useApp();
   const { artifact: a, error: err } = useArtifact(id);
   const [note, setNote] = useState("");
+  const { decide: send, pending, stale } = useDecide(a);
 
   if (err) return <div className="card"><Empty title="Not found">{err}</Empty></div>;
   if (!a) return <div className="faint">Loading…</div>;
@@ -172,20 +304,15 @@ function ArtifactView({ id }: { id: string }) {
   if (a.kind === "experiment" && a.source.startsWith("job:")) return <JobDetail id={a.source.slice(4)} />;
 
   const decide = async (option: string) => {
-    try {
-      savedArtifact(await decideArtifact(id, option, note, sid));
-      setNote("");
-      toast(!option ? "Sent to the agent." : sid ? `Decided: ${option}. Sent to the agent.` : `Decided: ${option}.`);
-    } catch (e) { toastError(e); }
+    if (!(await send(option, note))) return; // the note stays for another try
+    setNote("");
+    toast(!option ? "Sent to the agent." : sid ? `Decided: ${option}. Sent to the agent.` : `Decided: ${option}.`);
   };
 
   return (
     <article className="artifact">
-      <div className="art-tools">
-        <span className="grow" />
-        <a className="btn sm ghost" href={withDir(`/api/artifacts/${encodeURIComponent(a.id)}/html`)} target="_blank" rel="noreferrer">Open in a new tab</a>
-      </div>
-      <ArtifactFrame id={a.id} version={a.version} />
+      <DocHead a={a} />
+      <ArtifactFrame id={a.id} version={a.version} title={a.title} />
       {a.links.length > 0 && (
         <p className="small faint">Built on: {a.links.map((l, i) => (
           <span key={l}>{i ? ", " : ""}<a href={`#/a/${encodeURIComponent(l)}`}>{l}</a></span>))}</p>
@@ -200,15 +327,17 @@ function ArtifactView({ id }: { id: string }) {
             <p className="faint">{PLAN_NOTE}</p>
           ) : (
             <>
-              <input className="input" placeholder="or answer in your own words, then Enter" value={note}
-                onChange={(e) => setNote(e.target.value)} style={{ margin: "10px 0" }}
+              <input className="input art-note" placeholder="or answer in your own words, then Enter" value={note}
+                onChange={(e) => setNote(e.target.value)} readOnly={pending !== null}
                 onKeyDown={(e) => { if (e.key === "Enter" && note.trim()) { e.preventDefault(); decide(""); } }} />
-              <p className="faint small" style={{ margin: "0 0 8px" }}>Enter sends it as your answer; with an option below, it goes along as a note.</p>
-              <div className="row" style={{ flexWrap: "wrap" }}>
+              <p className="faint small art-note-hint">Enter to reply, or choose an option to include your note.</p>
+              <div className="row art-options">
                 {a.decision.options.map((o, i) => (
-                  <button key={o} className={`btn ${i === 0 ? "primary" : ""}`} onClick={() => decide(o)}>{optionLabel(a.decision!, o, i)}</button>
+                  <button key={o} className={`btn ${i === 0 ? "primary" : ""}`} disabled={pending !== null} aria-busy={pending === o}
+                    onClick={() => decide(o)}>{pending === o && <span className="spinner" />}{optionLabel(a.decision!, o, i)}</button>
                 ))}
               </div>
+              {stale && <StaleNote {...stale} />}
             </>
           )}
         </div>
@@ -218,27 +347,31 @@ function ArtifactView({ id }: { id: string }) {
 }
 
 /** The artifact's page as the server draws it (the same page that is shared), in a frame that can run
- *  nothing and load nothing from outside, sized to its content. */
-function ArtifactFrame({ id, version }: { id: string; version: number }) {
+ *  nothing and load nothing from outside, sized to its content. A new version loads into the same frame: the
+ *  old page stays on screen until the new one has loaded, and the frame keeps its height until the new page
+ *  is measured, so an update never flashes blank or makes the panel jump. */
+function ArtifactFrame({ id, version, title }: { id: string; version: number; title: string }) {
   const ref = useRef<HTMLIFrameElement>(null);
-  const [height, setHeight] = useState(600);
+  const [height, setHeight] = useState(0);
   useEffect(() => {
     const f = ref.current;
     if (!f) return;
     let ro: ResizeObserver | null = null;
     const fit = () => {
-      const doc = f.contentDocument;
-      if (!doc?.documentElement) return;
-      setHeight(Math.max(200, doc.documentElement.scrollHeight));
       ro?.disconnect();
-      ro = new ResizeObserver(() => setHeight(Math.max(200, doc.documentElement.scrollHeight)));
+      const doc = f.contentDocument;
+      if (!doc?.documentElement || !doc.body) return;
+      // the body's own height: the document's scrollHeight is never less than the frame, so it could not shrink
+      const measure = () => setHeight(Math.max(48, Math.ceil(doc.body.getBoundingClientRect().height)));
+      measure();
+      ro = new ResizeObserver(measure);
       ro.observe(doc.body);
     };
     f.addEventListener("load", fit);
     return () => { f.removeEventListener("load", fit); ro?.disconnect(); };
-  }, [id, version]);
+  }, []);
   return (
-    <iframe ref={ref} key={`${id}@${version}`} className="art-frame" title={id} style={{ height }}
+    <iframe ref={ref} className={`art-frame${height ? "" : " loading"}`} title={title} style={{ height: height || 320 }}
       sandbox="allow-same-origin allow-popups allow-popups-to-escape-sandbox"
       src={withDir(`/api/artifacts/${encodeURIComponent(id)}/html?embed=1&version=${version}`)} />
   );

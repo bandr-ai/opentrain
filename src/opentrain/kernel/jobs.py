@@ -600,6 +600,21 @@ class Jobs:
             ctx.cancel_event.set()
 
 
+def with_release(project: Any, j: dict[str, Any]) -> dict[str, Any]:
+    """Read the latest recorded GPU status without modifying the job or contacting a provider."""
+    if not j or not j.get("backend_job"):
+        return j
+    try:
+        from opentrain.recipes.backends import JobStore
+
+        rel = JobStore(project.state).load(j["backend_job"]).get("release")
+    except (KeyError, OSError, ValueError):
+        return j
+    if not isinstance(rel, dict) or rel == j.get("release"):
+        return j
+    return {**j, "release": rel}
+
+
 def _under() -> dict[str, Any]:
     u = UNDER.get()
     return {"under": u} if u else {}

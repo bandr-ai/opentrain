@@ -102,6 +102,7 @@ export type Message = {
 };
 
 export type Session = {
+  status?: string;
   id: string;
   title?: string;
   agent?: string;
@@ -263,6 +264,7 @@ export type Status = {
 export type PlanStepState = "planned" | "ready" | "skipped" | "running" | "succeeded" | "failed" | "cancelled";
 
 export type PlanStep = {
+  parallel_group?: string;
   id: string;
   /** A rerun added after approval: the planned step it runs again. */
   of?: string;
@@ -485,6 +487,8 @@ const KNOWN_TYPES = [
   "session.status",
   "trainfile.created",
   "todo.updated",
+  "artifact.saved",
+  "artifact.decided",
   ...KINDS.flatMap((k) => [`${k}.created`, `${k}.updated`, `${k}.deleted`]),
 ];
 
@@ -501,6 +505,7 @@ export type DataUsed = {
 };
 export type Recipe = { id: string; name?: string; what: string; proven?: string | null };
 export type Attempt = {
+  baseline_comparison?: {tasks:number; before:number; after:number; fixed:number; regressed:number};
   name: string; time?: string; base_model?: string; method?: string | null; data?: DataUsed | null; live: boolean;
   passed: number; tasks: number; vs?: string | null; learned?: number; lost?: number; verdict?: Verdict;
 };

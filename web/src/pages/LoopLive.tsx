@@ -1,6 +1,5 @@
 import { ActivityCard } from "./ActivityCard";
 import { ExperimentCard } from "./Experiment";
-import { useEffect, useRef, useState } from "react";
 import { Job } from "../api";
 import { useApp } from "../App";
 import { money, pct } from "../ui";
@@ -128,64 +127,46 @@ export function LoopJob({ job }: { job: Job; peek?: number }) {
   return ["sample", "eval"].includes(job.kind) ? <ExperimentCard job={job} /> : <ActivityCard job={job} />;
 }
 
-function k(n?: number) {
-  if (!n) return "0";
+function k(n: number) {
   const short = (x: number, d: number) => x.toFixed(d).replace(/\.0$/, "");
   return n >= 1e6 ? `${short(n / 1e6, n >= 1e7 ? 0 : 1)}M` : n >= 1e3 ? `${short(n / 1e3, n >= 1e4 ? 0 : 1)}K` : `${n}`;
 }
 
-/** A bar drawn in text, like a terminal progress bar: filled blocks, then light shade for the rest. */
-function Bar({ frac, hot, n = 20 }: { frac: number; hot?: boolean; n?: number }) {
-  const on = Math.max(frac > 0 ? 1 : 0, Math.round(Math.min(1, frac) * n));
+function Meter({ label, fraction }: { label: string; fraction: number | null }) {
+  if (fraction == null) return null;
+  const value = Math.max(0, Math.min(fraction, 1));
+  const filled = Math.round(value * 20);
   return (
-    <span className={`usage-bar${hot ? " hot" : ""}`} aria-hidden="true">
-      <b>{"█".repeat(on)}</b>{"░".repeat(n - on)}
-    </span>
-  );
-}
-
-/** The chat's two meters: how full the agent's context is, and how much of the budget is left. */
-export function UsageStrip({ sid }: { sid: string; jobs?: Job[] }) {
-  const { sessions, board } = useApp();
-  const s = sessions.find((x) => x.id === sid);
-  const b = board?.budget;
-  const ctx = s?.context;
-  const full = ctx?.window ? Math.min(1, ctx.used / ctx.window) : null;
-  const pulse = useBump(ctx?.used || 0);
-  const spent = b ? b.spent_usd + (b.reserved_usd || 0) : 0;
-  return (
-    <div className="usage" aria-label="Context and budget">
-      <div className={`usage-c ${pulse ? "bump" : ""}`}>
-        <b>{full != null ? `${Math.round(full * 100)}%` : ctx ? k(ctx.used) : "0%"}</b>
-        <Bar frac={full ?? 0} hot={full != null && full > 0.8} />
-        <span>context{ctx ? (ctx.window ? ` · ${k(ctx.used)} / ${k(ctx.window)}` : " tokens") : " · nothing read yet"}
-          {full != null && full > 0.8 ? " · older messages get summarised soon" : ""}</span>
-      </div>
-      {b && (
-        <div className="usage-c">
-          <b>{money(b.remaining_usd)}</b>
-          <Bar frac={b.limit_usd ? spent / b.limit_usd : 0} />
-          <span>left of {money(b.limit_usd)} budget</span>
-        </div>
-      )}
+    <div className={value >= 0.8 ? "usage-segments hot" : "usage-segments"} role="meter"
+      aria-label={label} aria-valuenow={Math.round(value * 100)} aria-valuemin={0} aria-valuemax={100}>
+      {Array.from({ length: 20 }, (_, i) => <i key={i} className={i < filled ? "filled" : ""} />)}
     </div>
   );
 }
 
-/** True for a moment whenever `v` grows: a number that just moved gets a brief highlight. */
-function useBump(v: number) {
-  const prev = useRef(v);
-  const [on, setOn] = useState(false);
-  useEffect(() => {
-    if (v > prev.current) {
-      setOn(true);
-      const t = setTimeout(() => setOn(false), 600);
-      prev.current = v;
-      return () => clearTimeout(t);
-    }
-    prev.current = v;
-  }, [v]);
-  return on;
+/** Keep both readings visible, including before the first usage report. */
+export function UsageStrip({ sid }: { sid: string }) {
+  const { sessions, board } = useApp();
+  const ctx = sessions.find((x) => x.id === sid)?.context;
+  const b = board?.budget;
+  const used = ctx && ctx.used > 0 ? ctx.used : null;
+  const full = used && ctx?.window ? used / ctx.window : null;
+  const reserved = b?.reserved_usd ?? 0;
+  const committed = b && b.limit_usd > 0 ? (b.spent_usd + reserved) / b.limit_usd : null;
+  return (
+    <div className="usage chat-usage" role="group" aria-label="Context and budget">
+      <div className="usage-c">
+        <div>Context <b>{full == null ? (used ? k(used) : "—") : full < 0.01 ? "<1%" : `${Math.round(full * 100)}%`}</b></div>
+        <Meter label="Context used" fraction={full} />
+        <span>{used ? (ctx?.window ? `${k(used)} / ${k(ctx.window)} tokens` : "tokens used") : "Not measured yet"}</span>
+      </div>
+      <div className="usage-c">
+        <div>Budget <b>{b ? `${money(b.remaining_usd)} left` : "—"}</b></div>
+        <Meter label="Budget committed" fraction={committed} />
+        <span>{b ? `${money(b.spent_usd)} spent${reserved ? ` · ${money(reserved)} reserved` : ""} · ${money(b.limit_usd)} limit` : "Unavailable"}</span>
+      </div>
+    </div>
+  );
 }
 
 // Backend training reports progress directly; sampling/eval use structured trial events.

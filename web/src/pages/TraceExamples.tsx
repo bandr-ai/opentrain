@@ -11,14 +11,14 @@ import "./traceExamples.css";
 // came from is sealed too: only the person's own browser (signed in by `opentrain web`) can open it.
 
 type Row = {
-  key: string; score: number; reasons: string[]; in: boolean; why_out: string | null; choice: "in" | "out" | null;
+  copies?: number; key: string; score: number; reasons: string[]; in: boolean; why_out: string | null; choice: "in" | "out" | null;
   sealed: boolean; agent?: string; repo?: string | null; at?: string | null; repaired: { correction: string } | null;
   ask: string; turns: number; tool_calls: number;
 };
 type Review = { min_score: number; total: number; kept: number; dropped: Record<string, number>; rows: Row[] };
 type Detail = Row & { messages: { role: string; content: unknown; tool_calls?: { function?: { name?: string; arguments?: string } }[] }[] };
 
-type Show = "all" | "in" | "out" | "repaired" | "picked";
+type Show = "all" | "in" | "out" | "repaired" | "picked" | "sealed";
 const PAGE = 40;
 
 /** "+0.25 its lines survived" -> ["up", "its lines survived"]. */
@@ -42,47 +42,107 @@ const when = (at?: string | null) => {
   return Number.isNaN(d.getTime()) ? "" : d.toLocaleDateString(undefined, { month: "short", day: "numeric" });
 };
 
-export function TraceExamples() {
-  const { data, reload } = useResource<Review>("/api/traces/examples", {
+export function TraceExamples({ explorer = false }: { explorer?: boolean }) {
+  const { data, reload, error } = useResource<Review>("/api/traces/examples", {
     events: (e) => e.type === "traces.updated" || (e.type === "job.updated" && e.data?.state === "succeeded"),
   });
-  const [show, setShow] = useState<Show>("all");
-  const [limit, setLimit] = useState(PAGE);
+  const pageSize = explorer ? PAGE : 6;
+  const [show, setShow] = useState<Show | null>(null);
+  const active = show ?? (explorer || !data?.kept ? "all" : "in");
+  const [limit, setLimit] = useState(pageSize);
   const [open, setOpen] = useState<string | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
-  const person = usePerson();
+  const signedIn = usePerson();
+  const person = !explorer && signedIn;
+  const [filters, setFilters] = useState({query: "", repo: "", agent: "", from: "", to: "", copies: false});
+  function change(next: Partial<typeof filters>) {
+    setFilters({...filters, ...next});
+    setLimit(pageSize);
+  }
 
-  const rows = useMemo(() => (data?.rows || []).filter((r) =>
-    show === "all" ? true : show === "in" ? r.in : show === "out" ? !r.in : show === "repaired" ? !!r.repaired : !!r.choice),
-  [data, show]);
-  if (!data || !data.total) return null;
+  const rows = useMemo(() => (data?.rows || []).filter(r => {
+    if (filters.query && ![r.ask, r.key].some(value => value.toLowerCase().includes(filters.query.trim().toLowerCase()))) return false;
+    if (filters.repo && filters.repo !== r.repo || filters.agent && filters.agent !== r.agent) return false;
+    if (filters.copies && (r.copies ?? 0) < 2) return false;
+    if (filters.from || filters.to) {
+      const date = new Date(r.at || "");
+      if (isNaN(date.getTime())) return false;
+      const day = new Date(date.getTime() - date.getTimezoneOffset() * 60000).toISOString().slice(0,10);
+      if (filters.from && day < filters.from || filters.to && day > filters.to) return false;
+    }
+    if (active === "sealed") return r.sealed;
+    return active === "all" ? true : active === "in" ? r.in : active === "out" ? !r.in : active === "repaired" ? !!r.repaired : !!r.choice;
+  }), [data, active, filters]);
+  if (!data?.total) return explorer || error || !data ? <p className="rv-muted">{error ? "Could not load examples." : data ? "No examples yet. Import coding sessions from chat to review them here." : "Loading examples…"}</p> : null;
 
   const pick = async (r: Row, choice: "in" | "out" | null) => {
     setBusy(r.key);
     try { await api.post("/api/traces/override", { key: r.key, choice }); reload(); } catch (e) { toastError(e); } finally { setBusy(null); }
   };
+  const sealed = data.rows.filter(r => r.sealed).length;
   const repaired = data.rows.filter((r) => r.repaired).length;
   const picked = data.rows.filter((r) => r.choice).length;
 
   return (
     <section className="now-card tx">
+      {!explorer && <>
+        <div className="trace-title">
+          <h2>Project traces</h2>
+          <a href="#/traces/sessions">Open explorer →</a>
+        </div>
+        <div className="trace-totals">
+          <span><b>{data.total.toLocaleString()}</b>Imported</span>
+          <span><b>{data.kept.toLocaleString()}</b>Eligible</span>
+          <span><b>{(data.total - data.kept).toLocaleString()}</b>Excluded</span>
+        </div>
+        <div className="trace-ratio" aria-hidden="true"><i style={{width: 100*data.kept/data.total+"%"}} /></div>
+        <details className="trace-distribution">
+          <summary>Score distribution <span>Threshold {data.min_score}</span></summary>
+          <ScoreStrip rows={data.rows} line={data.min_score} />
+        </details>
+        <div className="trace-controls">
+          <input className="ws-search" type="search" aria-label="Search project traces" placeholder="Search traces" value={filters.query}
+            onChange={e=>change({query:e.target.value})} />
+          <select className="ws-search" aria-label="Filter traces" value={active} onChange={e=>{setShow(e.target.value as Show);setLimit(pageSize);}}>
+            <option value="all">All ({data.total})</option>
+            <option value="in">Eligible ({data.kept})</option>
+            <option value="out">Excluded ({data.total - data.kept})</option>
+            <option value="sealed">Sealed ({sealed})</option>
+            <option value="repaired">Repaired ({repaired})</option>
+            <option value="picked">Your picks ({picked})</option>
+          </select>
+        </div>
+      </>}
+      {explorer && <>
       <div className="tx-head">
-        <h2 className="label">Your trace examples, best first</h2>
+        <h2 className="label">Coding traces</h2>
         <p className="small muted">
-          <b className="tx-big">{data.kept}</b> of {data.total} go in. Each request is scored on evidence the work was good:
-          its lines are still in your repo, checks passed after the last edit, what you said next, no churn or loops.
-          At or above {data.min_score} goes in; you can flip any one.
+          <b className="tx-big">{data.kept}</b> of {data.total} selected for training. Threshold {data.min_score}.
         </p>
       </div>
       <ScoreStrip rows={data.rows} line={data.min_score} />
+      <div className="ws-tools">
+        <input className="ws-search" type="search" placeholder="Search requests or IDs" aria-label="Search coding traces" value={filters.query} onChange={e => change({query:e.target.value})} />
+        {(["repo","agent"] as const).map(k => <label key={k}>{k === "repo" ? "Repository" : "Agent"}
+          <select value={filters[k]} onChange={e => change({[k]: e.target.value})}>
+            <option value="">All</option>
+            {[...new Set(data.rows.map(r => r[k]).filter(Boolean))].sort().map(v => <option key={v}>{v}</option>)}
+          </select></label>)}
+        {(["from","to"] as const).map(k => <label key={k}>{k === "from" ? "From" : "Through"}
+          <input type="date" value={filters[k]} onChange={e => change({[k]: e.target.value})} /></label>)}
+        <label><span><input type="checkbox" checked={filters.copies} onChange={e => change({copies:e.target.checked})}/> Exact duplicates</span></label>
+        <button className="rv-btn" onClick={() => {change({query:"", repo:"", agent:"", from:"", to:"", copies:false}); setShow("all");}}>Reset</button>
+      </div>
       <div className="row wrap filters">
         <div className="seg" role="group" aria-label="Show">
           {([["all", `all ${data.total}`], ["in", `in ${data.kept}`], ["out", `out ${data.total - data.kept}`],
             ["repaired", `repaired ${repaired}`], ["picked", `your picks ${picked}`]] as [Show, string][]).map(([k, l]) => (
-            <button key={k} className={show === k ? "on" : ""} onClick={() => { setShow(k); setLimit(PAGE); }}>{l}</button>
+            <button key={k} className={active === k ? "on" : ""} onClick={() => { setShow(k); setLimit(pageSize); }}>{l}</button>
           ))}
         </div>
       </div>
+      <p className="small muted" role="status">{rows.length} matching</p>
+      </>}
       <ol className="tx-list">
         {rows.slice(0, limit).map((r) => {
           const h = headline(r);
@@ -94,15 +154,16 @@ export function TraceExamples() {
               </button>
               <div className="tx-main">
                 <button className="tx-ask" onClick={() => (!r.sealed || person) && setOpen(r.key)} disabled={r.sealed && !person}
-                  title={r.sealed ? (person ? SEALED_NOTE : "Only a browser signed in by `opentrain web` can open it") : undefined}>
+                  title={r.sealed ? explorer ? "Sealed for evaluation" : (person ? SEALED_NOTE : "Only a browser signed in by `opentrain web` can open it") : undefined}>
+                  {(r.copies ?? 0) > 1 && <span className="tx-tag">{r.copies} copies</span>}
                   {r.repaired && <span className="tx-tag rep">repaired</span>}
-                  {r.sealed ? <span className="faint">sealed: a sealed task came from this work</span> : r.ask || <span className="faint">no request text</span>}
+                  {r.sealed ? <span className="faint">Sealed for evaluation</span> : r.ask || <span className="faint">no request text</span>}
                 </button>
                 <div className="tx-meta">
-                  <span className={`tx-why ${h.dir}`}>{h.dir === "up" ? "▲" : h.dir === "down" ? "▼" : "·"} {h.text}</span>
+                  {explorer && <span className={`tx-why ${h.dir}`}>{h.dir === "up" ? "▲" : h.dir === "down" ? "▼" : "·"} {h.text}</span>}
                   <span className="faint">{[r.agent, r.repo, when(r.at), r.turns ? `${r.turns} turns` : ""].filter(Boolean).join(" · ")}</span>
                 </div>
-                {!r.in && r.why_out && <div className="tx-out">out: {r.why_out}</div>}
+                {!r.in && !r.sealed && r.why_out && <div className="tx-out">{r.why_out}</div>}
               </div>
               {!r.sealed && (
                 <div className="tx-pick seg" role="group" aria-label="Train on it">
@@ -119,9 +180,9 @@ export function TraceExamples() {
         })}
       </ol>
       {rows.length > limit && (
-        <button className="btn sm tx-more" onClick={() => setLimit(limit + PAGE)}>Show {Math.min(PAGE, rows.length - limit)} more of {rows.length - limit}</button>
+        <button className="btn sm tx-more" onClick={() => setLimit(limit + pageSize)}>Show {Math.min(pageSize, rows.length - limit)} more of {rows.length - limit}</button>
       )}
-      {!rows.length && <p className="faint small">Nothing here.</p>}
+      {!rows.length && <p className="faint small">No traces match these filters.</p>}
       {open && <ExampleModal k={open} sealed={!!rows.find((r) => r.key === open)?.sealed} onClose={() => setOpen(null)} />}
     </section>
   );
@@ -145,9 +206,9 @@ function ScoreStrip({ rows, line }: { rows: Row[]; line: number }) {
             {b.inn + b.out > 0 && <span>{b.inn + b.out}</span>}
           </div>
         ))}
-        <span className="tx-line" style={{ left: `${line * 100}%` }}><em>goes in from {line}</em></span>
+        <span className="tx-line" style={{ left: `${line * 100}%` }}><em>≥ {line}</em></span>
       </div>
-      <figcaption className="faint small"><span>0 · no sign it was good</span><span>1 · kept, verified, accepted</span></figcaption>
+      <figcaption className="faint small"><span>0</span><span>1</span></figcaption>
     </figure>
   );
 }
