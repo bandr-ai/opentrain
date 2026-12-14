@@ -294,9 +294,10 @@ def recipe_file(ctx, **payload: Any) -> ToolResult:
                  session_id=chat, tab="live")
     pub = r.public()
     meta = _meta(ctx, chat)
-    meta["recipe_design"] = {"recipe": pub, "page": a["id"], "at": time.time()}
+    meta["recipe_design"] = {"recipe": pub, "page": a["id"], "version": a["version"], "at": time.time()}
     write_meta(ctx.project, chat, meta)  # exactly this recipe: nothing of the one it replaces is kept
-    L.save({**pub, "page": a["id"], "state": str(ctx.project.state), "project": ctx.project.directory.name})
+    L.save({**pub, "page": a["id"], "version": a["version"], "state": str(ctx.project.state),
+            "project": ctx.project.directory.name})
     # a design is the whole recipe: the one before it (its settings, filters, mix, what it used) is replaced
     intend(ctx.project, chat, "data", {"name": r.id, "kind": r.kind, "why": r.goal, "design": r.id,
                                        "datasets": [f"{d.name} ({d.url})" for d in r.datasets],
@@ -330,10 +331,12 @@ def show_variant(ctx, vid: str, changes: dict[str, Any], ran: bool = True) -> No
                    "text": f"The recipe below with {said}. Its runs are scored as {vid}; the recipe as designed "
                            "keeps its own score."}, *blocks]
         summary = f"{vid}: the recipe with {', '.join(changes)} changed"
-        if ran:  # the library keeps variants that trained, each with its score; a planned change is only shown
-            L.add_variant(r.id, {"id": vid, "changes": changes})
-    art.save(ctx.project.state, kind=p["kind"], title=p["title"], blocks=blocks, summary=summary,
-             session_id=chat, tab="live")
+    a = art.save(ctx.project.state, kind=p["kind"], title=p["title"], blocks=blocks, summary=summary,
+                 session_id=chat, tab="live")
+    if changes and vid != r.id and ran:  # the library keeps variants that trained, each with its score and the
+        # page version that shows it; a planned change is only shown
+        L.add_variant(r.id, {"id": vid, "changes": changes, "page": a["id"], "version": a["version"],
+                             "state": str(ctx.project.state)})
 
 
 def _words(text: str) -> list[str]:

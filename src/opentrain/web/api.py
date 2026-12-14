@@ -1091,7 +1091,7 @@ def recipe_export(state: Path, recipe_id: str, fmt: str = "md") -> tuple[str, st
     r = library.find(recipe_id)
     if not r:
         raise NotFound(f"no saved recipe {recipe_id!r}")
-    keep = {k: v for k, v in r.items() if k not in ("state", "page", "saved_at", "project", "uses")}
+    keep = {k: v for k, v in r.items() if k not in ("state", "page", "saved_at", "project", "uses", "version")}
     done = library.results()
     variants = [{"id": v.get("id"), "changes": v.get("changes"), "result": done.get(v.get("id") or "")}
                 for v in r.get("variants") or []]

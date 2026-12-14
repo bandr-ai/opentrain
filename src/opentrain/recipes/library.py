@@ -76,7 +76,7 @@ def save(recipe: dict[str, Any]) -> Path:
     d = library_dir()
     d.mkdir(parents=True, exist_ok=True)
     p = d / f"{recipe['id']}.json"
-    use = {k: recipe.get(k) for k in ("project", "state", "page") if recipe.get(k)}
+    use = {k: recipe.get(k) for k in ("project", "state", "page", "version") if recipe.get(k)}
     use["at"] = time.time()
     try:
         cur = json.loads(p.read_text()) if p.exists() else None
@@ -125,10 +125,11 @@ def listing(state: Any = None) -> list[dict[str, Any]]:
     out = []
     for r in rows:
         t = r.get("training") or {}
-        uses = r.get("uses") or [{k: r.get(k) for k in ("project", "state", "page")}]
+        uses = r.get("uses") or [{k: r.get(k) for k in ("project", "state", "page", "version")}]
         mine = [u for u in uses if state and u.get("state") == str(state)]
         use = (mine or uses)[-1]
-        variants = [{"id": v.get("id"), "changes": v.get("changes") or {}, "result": done.get(v.get("id") or "")}
+        variants = [{"id": v.get("id"), "changes": v.get("changes") or {}, "result": done.get(v.get("id") or ""),
+                     "page": v.get("page") if mine and v.get("state") == str(state) else None, "version": v.get("version")}
                     for v in r.get("variants") or []]
         out.append({"id": r.get("id"), "goal": r.get("goal"), "kind": r.get("kind"), "base_model": r.get("base_model"),
                     "size_b": size_b(r.get("base_model") or ""), "method": t.get("method") or r.get("method"),
@@ -136,7 +137,7 @@ def listing(state: Any = None) -> list[dict[str, Any]]:
                     "datasets": [d.get("name") for d in r.get("datasets") or []],
                     "sources": len(r.get("sources") or []), "result": done.get(r.get("id")),
                     "replaces": r.get("replaces") or None, "replaced_by": replaced_by.get(r.get("id")),
-                    "project": use.get("project"), "page": use.get("page"), "here": bool(mine),
+                    "project": use.get("project"), "page": use.get("page"), "version": use.get("version"), "here": bool(mine),
                     "projects": sorted({u.get("project") for u in uses if u.get("project")}),
                     "variants": variants, "saved_at": r.get("saved_at")})
     return out

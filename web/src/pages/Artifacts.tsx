@@ -5,11 +5,12 @@ import { api, ApiError, withDir } from "../api";
 import { useResource } from "../useResource";
 import { ago, Empty, money, toast, toastError } from "../ui";
 import { go, PLAN_PAGES, useApp } from "../App";
+import { useRecipes } from "./Climb";
 
 // Artifacts: the pages that lead the work. Each one shows evidence for one step; a few ask the one
 // thing that is the person's to decide (spending on a plan, what goes live).
 //   #/a           every artifact, newest first
-//   #/a/<id>      one artifact (its latest version), its decision, its links
+//   #/a/<id>      one artifact (its latest version), its decision, its links · #/a/<id>?v=<n> that version
 
 type Decision = {
   question: string; options: string[]; chosen?: string; note?: string; at?: string; by?: string;
@@ -245,8 +246,11 @@ function DocHead({ a, headRef }: { a: Artifact; headRef?: Ref<HTMLHeadingElement
 }
 
 export default function Artifacts({ id }: { id?: string }) {
-  // keyed by the page, so a note typed on one page is never sent with another page's decision
-  return id ? <ArtifactView key={id} id={id} /> : <ArtifactList />;
+  // keyed by the page, so a note typed on one page is never sent with another page's decision.
+  // `<id>?v=<n>` opens that version of the page (a recipe as it was filed), not the newest.
+  const [page, query] = (id || "").split("?");
+  const v = Number(new URLSearchParams(query || "").get("v")) || undefined;
+  return page ? <ArtifactView key={id} id={page} at={v} /> : <ArtifactList />;
 }
 
 function ArtifactList() {
@@ -291,7 +295,7 @@ function ArtifactList() {
   );
 }
 
-function ArtifactView({ id }: { id: string }) {
+function ArtifactView({ id, at }: { id: string; at?: number }) {
   const { sid } = useApp();
   const { artifact: a, error: err } = useArtifact(id);
   const [note, setNote] = useState("");
@@ -309,10 +313,18 @@ function ArtifactView({ id }: { id: string }) {
     toast(!option ? "Sent to the agent." : sid ? `Decided: ${option}. Sent to the agent.` : `Decided: ${option}.`);
   };
 
+  const old = at && at < a.version ? at : undefined;
   return (
     <article className="artifact">
       <DocHead a={a} />
-      <ArtifactFrame id={a.id} version={a.version} title={a.title} />
+      {old && (
+        <div className="card card-pad art-old">
+          You are reading version {old} of this page, as it was then. It has changed since.{" "}
+          <a href={`#/a/${encodeURIComponent(a.id)}`}>Open the current page</a>
+        </div>
+      )}
+      <ArtifactFrame key={old || a.version} id={a.id} version={old || a.version} title={a.title} />
+      {a.kind === "recipe_design" && <RecipeHistory page={a.id} at={old || a.version} />}
       {a.links.length > 0 && (
         <p className="small faint">Built on: {a.links.map((l, i) => (
           <span key={l}>{i ? ", " : ""}<a href={`#/a/${encodeURIComponent(l)}`}>{l}</a></span>))}</p>
@@ -350,6 +362,33 @@ function ArtifactView({ id }: { id: string }) {
  *  nothing and load nothing from outside, sized to its content. A new version loads into the same frame: the
  *  old page stays on screen until the new one has loaded, and the frame keeps its height until the new page
  *  is measured, so an update never flashes blank or makes the panel jump. */
+/** Every recipe this chat's recipe page has shown, newest first: each design and each variant that ran, with
+ * its score and a link to the page as it was then. */
+function RecipeHistory({ page, at }: { page: string; at: number }) {
+  const designed = useRecipes().data?.designed ?? [];
+  const rows = designed.filter((r) => r.here && r.page === page).flatMap((r) => [
+    { id: r.id, what: r.goal, result: r.result, version: r.version },
+    ...(r.variants || []).filter((v) => v.page === page).map((v) => ({
+      id: v.id, result: v.result, version: v.version,
+      what: "variant: " + Object.entries(v.changes).map(([k, x]) => `${k} ${typeof x === "object" ? JSON.stringify(x) : String(x)}`).join(", "),
+    })),
+  ]).sort((x, y) => (y.version || 0) - (x.version || 0));
+  if (rows.length < 2) return null;
+  return (
+    <div className="card card-pad art-history">
+      <b>Recipes this page has shown</b>
+      <ul>
+        {rows.map((r) => (
+          <li key={r.id}>
+            {r.version ? (r.version === at ? <b>{r.id}</b> : <a href={`#/a/${encodeURIComponent(page)}?v=${r.version}`}>{r.id}</a>) : r.id}
+            <span className="faint"> · {r.what} · {r.result || "not run yet"}</span>
+          </li>
+        ))}
+      </ul>
+    </div>
+  );
+}
+
 function ArtifactFrame({ id, version, title }: { id: string; version: number; title: string }) {
   const ref = useRef<HTMLIFrameElement>(null);
   const [height, setHeight] = useState(0);

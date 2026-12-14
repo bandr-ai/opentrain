@@ -670,6 +670,9 @@ tr.g-open td { background: var(--sunken); }
 .art-pair { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
 .art-pair pre { white-space: pre-wrap; border: 1px solid var(--line); border-radius: 0; padding: 10px; font-size: 12.5px; margin: 4px 0; max-height: 360px; overflow: auto; }
 .art-decision { margin-top: 24px; }
+.art-old { margin-bottom: 12px; }
+.art-history { margin-top: 16px; }
+.art-history ul { margin: 6px 0 0; padding-left: 18px; }
 .art-text { margin: 12px 0; }
 @media (max-width: 640px) { .art-pair { grid-template-columns: 1fr; } .art-bar { grid-template-columns: 1fr 1fr 56px; } }
 .art-inline { display: grid; gap: 4px; }

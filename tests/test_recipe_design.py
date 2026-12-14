@@ -549,3 +549,19 @@ def test_run_train_takes_the_designed_settings_as_its_own_arguments():
 
     top, rest = designed_args({"method": "rl", "settings": {"lr": "1e-5", "epochs": 2, "warmup": 10}})
     assert top == {"learning_rate": 1e-5, "epochs": 2} and rest == ["warmup"]
+
+
+def test_an_older_recipe_opens_its_page_as_it_was_filed_and_a_variant_its_own_version(tmp_path, monkeypatch):
+    from opentrain.kernel.tools.recipe_design import show_variant
+    from opentrain.recipes import recipe as rc
+
+    monkeypatch.setattr(L, "library_dir", lambda: tmp_path / "lib")
+    ctx = _chat(tmp_path)
+    r = D.check(RECIPE)
+    L.save({**r.public(), "page": "pg", "version": 1, "state": str(ctx.project.state), "project": "x"})
+    rc.write_meta(ctx.project, ctx.session_id, {"recipe_design": {"recipe": r.public(), "page": "pg", "version": 1}})
+    show_variant(ctx, r.id + "-v1", {"epochs": 3})
+    row = L.listing(ctx.project.state)[0]
+    assert row["version"] == 1  # "Read it" opens the page as this recipe was filed, not what it shows now
+    v = row["variants"][0]
+    assert v["page"] and v["version"] >= 1
