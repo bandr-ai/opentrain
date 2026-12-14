@@ -694,9 +694,6 @@ class HeldBack:
         for repo, files, since in sealed_footprints(state):
             self.footprints[repo].append((files, since))
 
-    def whole_session(self, trace: str | None) -> bool:
-        return trace in self.sessions or trace in self.eval_sessions
-
     def reason(self, trace: str | None, repo: str | None, when: datetime | None, ex: dict[str, Any]) -> str | None:
         """Why this example is held back, or None when it may be trained on."""
         from opentrain.evals.personal import is_sealed

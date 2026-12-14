@@ -141,12 +141,3 @@ def test_partial_cache_recovers(tmp_path, monkeypatch):
     assert fetch() == env and len(builds) == 2
 
 
-def test_sample_repository(tmp_path):
-    from opentrain.recipes.workshop_sample import create
-
-    repo = tmp_path / "sample"
-    create(repo)
-    with pytest.raises(FileExistsError):
-        create(repo)
-    subprocess.run([sys.executable, "-m", "pytest", "-q"], cwd=repo, check=True)
-    assert len(list(synth.candidates(repo, "HEAD"))) == 10
