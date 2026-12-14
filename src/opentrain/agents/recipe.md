@@ -27,7 +27,12 @@ The goal is in their words, with anything they said about the data, the method o
 - **They named part of it** ("use SFT", "use this dataset"): keep it exactly, and still research the rest.
   Add what helps around it (more relevant data, an eval they lack, settings for their method); they can drop
   an addition later. Never replace what they named.
-- **They were firm** ("only this data", "just these settings"): add nothing to that part.
+- **They were firm** ("only this data", "just these settings"): add nothing to that part. Firm about the data
+  means no other datasets, not no research on it: still find how to clean, filter, augment or generate more
+  from their data, and put what fits in `data_recipe` (or `data_steps` for a custom recipe).
+- **The model** is the chat's (the brief names it); the recipe trains it. When the evidence says another model
+  fits clearly better, add `suggest_model` with why and the source: it is shown as a suggestion and nothing
+  switches. When they fixed the model, suggest another only for a reason that would change their mind.
 - **They gave the whole recipe**: no research. Check it can run (the data is reachable, the method is built in
   or `custom` with `how`) and file it as it is, its sources `said:` their words.
 
@@ -51,7 +56,7 @@ no evidence yet; when the person named a part, that part is sourced by what they
 3. **What already exists.** `recipe library`: OpenTrain's measured runs, past runs here with their gain, saved
    recipes with how they did. A past run here with a measured gain on the same kind of goal and a similar
    model is the strongest evidence there is; a paper's number is someone else's setup. When an existing recipe
-   wins, name it in `starts_from` and cite it (`library:<id>`, `run:<name>`). A run that did not gain is a
+   wins, name it in `starts_from` and cite it (`library:<id>`, or a run's `cite` as it is listed). A run that did not gain is a
    warning. It never stands in for a part nobody measured.
 4. **One recommended recipe.** Pick one: what fits the budget, the data and the model in the brief, on the
    evidence. Put what you considered and did not pick, and why, in `alternatives`: they show as "Also
@@ -61,7 +66,9 @@ no evidence yet; when the person named a part, that part is sourced by what they
 
 It is the recipe that runs, not a description of one.
 
-- `datasets`: each with name, url, license, size and use (train, eval, or its role).
+- `datasets`: each with name, url, license, size and use (train, eval, or its role). The person's own data
+  here is `project:<name>` as the brief lists it (license "theirs", size as listed). A public dataset that goes
+  in the `mix` is named in lowercase (letters, digits, . - _), the name it will be imported under.
 - `data_recipe`: the data builder's recipe, `{filters: [...], mix: {...}}`. Dataset filters: dedup,
   near_dedup:0.9, decontaminate, format, min_chars:N, grader, teacher, rejection; coding filters: dedup,
   drop_tool_loops, max_turns:N, in_repo, edits_only, ended_well. Leave it out for the default.
@@ -70,10 +77,11 @@ It is the recipe that runs, not a description of one.
   and the method's own), `why` in two sentences.
 - `data_steps`: custom recipes only, what their own script does to the data, in words.
 - `sources`: what backs each choice, `{claim, url}`: a link you opened or a search returned in this design,
-  `said:<their words>`, `library:<id>`, `run:<name>`, `measured:<note>`, or `default:<what>` for an
-  OpenTrain default, which shows as one.
+  a link the person gave, `said:<their words>`, `project:<name>`, `library:<id>`, a `run:` or `measured:`
+  exactly as `recipe library` lists it, or `default:<what>` for an OpenTrain default, which shows as one.
 - `eval`: held-out data and the score that says it worked.
 - `alternatives`: what you considered and did not pick, and why.
+- `suggest_model`: optional, `{model, why, url}`: another model the evidence favours.
 - `gaps`: what you could not confirm.
 
 If the recipe is refused, fix what the message says and file again. After it is filed, reply: the recommended

@@ -128,11 +128,11 @@ def _match(goal: str, kind: str, r: dict[str, Any]) -> float:
 
 
 def results() -> dict[str, str]:
-    """How each designed recipe did when it ran: recipe id -> its latest held-out gain, from the ledger rows
-    whose run trained from it."""
+    """How each designed recipe did when it ran: recipe id -> its latest held-out gain on each model it trained,
+    from the ledger rows whose run trained from it. A recipe is not one model's: it says where it was measured."""
     from opentrain.recipes.ledger import _home_path, read_jsonl
 
-    out: dict[str, tuple[float, str]] = {}
+    out: dict[str, dict[str, tuple[float, str]]] = {}
     try:
         rows = read_jsonl(_home_path(), tolerant=True)
     except Exception:  # noqa: BLE001 - no ledger yet
@@ -142,12 +142,14 @@ def results() -> dict[str, str]:
         if not d or r.get("delta") is None:
             continue
         at = float(r.get("at") or 0)
-        if d not in out or at >= out[d][0]:
+        model = str(r.get("base_model") or "").split("/")[-1] or "?"
+        per = out.setdefault(d, {})
+        if model not in per or at >= per[model][0]:
             ci = r.get("ci")
-            out[d] = (at, f"{float(r['delta']):+.3f} vs {r.get('baseline') or 'baseline'}"
-                          + (f" (95% CI {ci[0]:+.3f} to {ci[1]:+.3f})" if isinstance(ci, list | tuple) and len(ci) == 2
-                             else ""))
-    return {k: v for k, (_, v) in out.items()}
+            per[model] = (at, f"{float(r['delta']):+.3f} vs {r.get('baseline') or 'baseline'}"
+                              + (f" (95% CI {ci[0]:+.3f} to {ci[1]:+.3f})" if isinstance(ci, list | tuple)
+                                 and len(ci) == 2 else "") + f" on {model}")
+    return {k: "; ".join(v for _, v in sorted(per.values(), reverse=True)) for k, per in out.items()}
 
 
 def _brief_saved(r: dict[str, Any], done: dict[str, str]) -> dict[str, Any]:
@@ -159,7 +161,9 @@ def _brief_saved(r: dict[str, Any], done: dict[str, str]) -> dict[str, Any]:
 
 def _brief_run(r: dict[str, Any]) -> dict[str, Any]:
     keep = ("method", "recipe", "delta", "ci", "cost_usd", "minutes", "model", "dataset", "goal")
-    return {k: r[k] for k in keep if r.get(k) not in (None, "", {})}
+    out = {k: r[k] for k in keep if r.get(k) not in (None, "", {})}
+    name = "/".join(str(r[k]) for k in ("dataset", "method", "model") if r.get(k))
+    return {**out, **({"cite": f"run:{name}"} if name else {})}
 
 
 def existing(goal: str, kind: str, base_model: str, limit: int = 5) -> dict[str, Any]:

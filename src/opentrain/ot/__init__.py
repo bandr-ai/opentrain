@@ -40,8 +40,10 @@ VERBS: dict[str, tuple[str, dict[str, str]]] = {
                "`report` records a problem with OpenTrain itself for the people who fix it",
                {"show": "status", "init": "init", "goal": "goal_set", "report": "problem_report"}),
     "research": ("Search papers, Hugging Face, GitHub and the web (also for an error you have not seen); `paper` "
-                 "reads one paper cheaply; `page` reads a model card, dataset card or README",
-                 {"search": "research_search", "paper": "paper_read", "page": "page_read"}),
+                 "reads one paper cheaply; `page` reads a model card, dataset card or README; `engine`: what web "
+                 "search uses, and turns the local SearXNG on or off when the person asks",
+                 {"search": "research_search", "paper": "paper_read", "page": "page_read",
+                  "engine": "web_search_engine"}),
     "data": ("Datasets: find the best public data for a use case (`search`, `peek` on Hugging Face and Kaggle), "
              "bring data in (`import`; `public_traces` for public coding-agent runs), read and shape it, say how "
              "answers are graded, label with a teacher, and show the data card",

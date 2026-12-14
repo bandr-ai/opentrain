@@ -1061,6 +1061,13 @@ def sealed_tasks(state: Path, model: str) -> dict[str, Any]:
     return {"model": model, "columns": columns, "tasks": rows}
 
 
+def web_search(state: Path) -> dict[str, Any]:
+    """What web search is using, for the person (the recipe design's live checklist): never starts anything."""
+    from opentrain.recipes import searxng
+
+    return searxng.engines()
+
+
 def recipes(state: Path) -> dict[str, Any]:
     """Every recipe in one list: the built-in data recipes and training methods, each with where it is proven, and
     the designed recipes from every project (``designed``), each with how it did. What the built-ins did on the
@@ -1084,7 +1091,7 @@ def recipe_export(state: Path, recipe_id: str, fmt: str = "md") -> tuple[str, st
     r = library.find(recipe_id)
     if not r:
         raise NotFound(f"no saved recipe {recipe_id!r}")
-    keep = {k: v for k, v in r.items() if k not in ("state", "page", "saved_at")}
+    keep = {k: v for k, v in r.items() if k not in ("state", "page", "saved_at", "project")}
     if fmt != "json":
         try:
             return design.render(design.check(keep)) + "\n", "text/markdown"

@@ -46,7 +46,8 @@ class Source:
     claim: str
     """What this source backs: 'lr 1e-4 and 2 epochs', 'mixing 30% synthetic data'."""
     url: str
-    """A link the agent read or found (https://...), ``library:<id>`` for a saved recipe, ``run:<name>`` or
+    """A link the agent read or found (https://...), ``project:<name>`` for the person's own data here,
+    ``library:<id>`` for a saved recipe, ``run:<name>`` or
     ``measured:<note>`` for a measured run, ``said:<their words>`` for what the person said, or
     ``default:<what>`` for an OpenTrain default (shown as a default, not as evidence)."""
 
@@ -73,6 +74,9 @@ class Recipe:
     """What could not be confirmed, in a line."""
     how: str = ""
     """For a custom method: how it is run (framework, script, hardware)."""
+    suggest_model: dict[str, str] = field(default_factory=dict)
+    """Optional: another model the evidence favours, ``{model, why, url}``. Shown as a suggestion; nothing switches
+    to it. The recipe trains the chat's model (``base_model``) either way."""
     data_recipe: dict[str, Any] = field(default_factory=dict)
     """The data builder's recipe the training set is built with: ``{filters, mix, traces}``; empty for the default."""
     replaces: str = ""
@@ -93,8 +97,11 @@ def _text(v: Any, name: str, cap: int = 400, required: bool = True) -> str:
     return s
 
 
-SOURCE_KINDS = ("https://", "http://", "library:", "run:", "measured:", "said:", "default:")
-DATA_KINDS = ("https://", "http://", "library:", "run:", "measured:")
+SOURCE_KINDS = ("https://", "http://", "project:", "library:", "run:", "measured:", "said:", "default:")
+DATA_KINDS = ("https://", "http://", "project:", "library:", "run:", "measured:")
+"""``project:<name>`` is the person's own data here: a dataset in this project by name, or ``project:traces``,
+``project:attempts``, ``project:tasks`` for a coding project's sessions, agent attempts and mined tasks."""
+PROJECT_SOURCES = ("traces", "attempts", "tasks")
 
 
 def _link(v: Any, name: str, kinds: tuple[str, ...] = SOURCE_KINDS) -> str:
@@ -129,7 +136,15 @@ def _data_recipe(v: Any, kind: str) -> dict[str, Any]:
 def check(payload: dict[str, Any]) -> Recipe:
     """A recipe as the agent filed it, checked. Raises ``RecipeError`` saying what to fix."""
     goal = _text(payload.get("goal"), "goal", 300)
-    base = _text(payload.get("base_model"), "base_model", 120)
+    base = _text(payload.get("base_model"), "base_model", 120, required=False)
+    sm = payload.get("suggest_model") or {}
+    if sm and not isinstance(sm, dict):
+        raise RecipeError("suggest_model is {model, why, url}: another model the evidence favours, with its source")
+    suggest = {}
+    if sm:
+        suggest = {"model": _text(sm.get("model"), "suggest_model.model", 120),
+                   "why": _text(sm.get("why"), "suggest_model.why", 300),
+                   "url": _link(sm.get("url"), "suggest_model.url")}
     ds_in = payload.get("datasets")
     if not isinstance(ds_in, list) or not ds_in:
         raise RecipeError("datasets is a list of the data to use, each with name, url, license, size and use")
@@ -189,7 +204,7 @@ def check(payload: dict[str, Any]) -> Recipe:
                why=_text(t.get("why"), "training.why", 400), sources=sources,
                eval=_text(payload.get("eval"), "eval (held-out data and the score that says it worked)", 400),
                starts_from=starts, alternatives=alts, gaps=_text(payload.get("gaps"), "gaps", 400, False), how=how,
-               data_recipe=data_recipe, replaces=str(payload.get("replaces") or "")[:80])
+               data_recipe=data_recipe, replaces=str(payload.get("replaces") or "")[:80], suggest_model=suggest)
     n = len(render(r).split())
     if n > MAX_WORDS:
         raise RecipeError(f"{n} words: keep the recipe under {MAX_WORDS}")
@@ -221,16 +236,29 @@ def _source(url: str) -> str:
         return f"OpenTrain default ({url[8:]})"
     if url.startswith("said:"):
         return f"you said: \u201c{url[5:].strip()}\u201d"
+    if url.startswith("project:"):
+        return f"the person's own data: {url[8:].strip()} (stays on their machine; not in a shared recipe)"
     return url
+
+
+def _ds_link(d: Dataset) -> str:
+    """A dataset as it reads: a link when it is on the web, else what it is (the person's data, a saved recipe)."""
+    if d.url.startswith(("https://", "http://")):
+        return f"[{d.name}]({d.url})"
+    return f"{d.name} ({_source(d.url)})"
 
 
 def render(r: Recipe) -> str:
     """The recipe as Markdown: the chat's text, the export, and the page all say the same thing."""
-    lines = [f"# {r.goal}", "", f"**Base model:** {r.base_model} · **Kind:** {r.kind}"]
+    lines = [f"# {r.goal}", "", f"**Trains:** {r.base_model or 'the chat model'} · **Kind:** {r.kind}"]
+    if r.suggest_model:
+        sm = r.suggest_model
+        lines.append(f"**Suggested model:** {sm['model']}: {sm['why']} ({_source(sm['url'])}). Only a "
+                     "suggestion: nothing switches to it.")
     if r.starts_from:
         lines.append(f"**Starts from:** {r.starts_from}")
     lines += ["", "## Datasets", ""]
-    lines += [f"- [{d.name}]({d.url}) · {d.size} · {d.license} · {d.use}" for d in r.datasets]
+    lines += [f"- {_ds_link(d)} · {d.size} · {d.license} · {d.use}" for d in r.datasets]
     if r.method != CUSTOM:
         lines += ["", "## Data recipe", "", _data(r.data_recipe)]
     if r.data_steps:
@@ -251,11 +279,16 @@ def page(r: Recipe) -> dict[str, Any]:
     """The recipe as a page for the chat's Live tab: the recommended recipe, then what else was considered and
     why it lost. The same content as ``render``."""
     blocks: list[dict[str, Any]] = [
-        {"type": "text", "text": f"**Goal.** {r.goal}  \n**Base model.** {r.base_model}"
+        {"type": "text", "text": f"**Goal.** {r.goal}  \n**Trains.** {r.base_model or 'the chat model'}"
                                  + (f"  \n**Starts from.** {r.starts_from}" if r.starts_from else "")},
         {"type": "table", "title": "Datasets", "columns": ["Dataset", "Size", "Licence", "Use"],
-         "rows": [[f"[{d.name}]({d.url})", d.size, d.license, d.use] for d in r.datasets]},
+         "rows": [[_ds_link(d), d.size, d.license, d.use] for d in r.datasets]},
     ]
+    if r.suggest_model:
+        sm = r.suggest_model
+        blocks.append({"type": "callout", "tone": "info", "title": f"Suggested model: {sm['model']}",
+                       "text": f"{sm['why']} ({_source(sm['url'])}). Only a suggestion: the recipe trains "
+                               f"{r.base_model or 'the chat model'} unless you switch."})
     if r.method != CUSTOM:
         blocks.append({"type": "text", "text": f"**Data recipe.** {_data(r.data_recipe)}"})
     if r.data_steps:
@@ -274,6 +307,6 @@ def page(r: Recipe) -> dict[str, Any]:
     if r.replaces:
         blocks.append({"type": "text", "text": f"Replaces `{r.replaces}`."})
     return {"kind": "recipe_design", "title": f"Recipe: {r.goal[:60]}",
-            "summary": f"{r.method} on {r.base_model} with {len(r.datasets)} dataset"
+            "summary": f"{r.method} on {r.base_model or 'the chat model'} with {len(r.datasets)} dataset"
                        f"{'s' if len(r.datasets) != 1 else ''}" + (f", from {r.starts_from}" if r.starts_from else ""),
             "blocks": blocks}

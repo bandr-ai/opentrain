@@ -737,6 +737,20 @@ class Budget:
         self.calls += 1
         self.chars += max(0, int(chars))
         self.seen.append(self.key(tool, args))
+        return self.note()
+
+    def refund(self, tool: str, args: dict[str, Any]) -> Budget:
+        """Hand back a read that failed: it may be tried again."""
+        key = self.key(tool, args)
+        if key in self.seen:
+            self.seen.reverse()
+            self.seen.remove(key)
+            self.seen.reverse()
+            self.calls = max(0, self.calls - 1)
+        return self
+
+    def note(self) -> str:
+        """What to add to a read's result about the budget left (empty while there is room)."""
         u = self.used()
         left = max(0, self.MAX_CALLS - self.calls)
         if u >= 1:

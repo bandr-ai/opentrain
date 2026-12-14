@@ -8,7 +8,8 @@ on this machine only (127.0.0.1), needs no key and costs nothing.
 returns None, so that search uses the other sources; later calls return the address once it answers.
 
 - ``OPENTRAIN_SEARXNG=http://host:port`` uses that instance and starts nothing;
-- ``OPENTRAIN_SEARXNG=off`` never starts one;
+- ``OPENTRAIN_SEARXNG=off``, or ``set_enabled(False)`` (the person asked to turn it off; remembered in
+  ``~/.opentrain/searxng/off``), never starts one;
 - no Docker, or Docker not running: None, and search goes on without it.
 """
 
@@ -18,6 +19,7 @@ import json
 import os
 import secrets
 import shutil
+import socket
 import subprocess
 import threading
 import time
@@ -48,6 +50,42 @@ def _settings() -> Path:
     return d
 
 
+def _off_file() -> Path:
+    return home() / "searxng" / "off"
+
+
+def enabled() -> bool:
+    """False when the person turned the local web search off (``set_enabled``) or ``OPENTRAIN_SEARXNG=off``."""
+    if (os.environ.get("OPENTRAIN_SEARXNG") or "").strip().lower() in ("off", "0", "false", "no"):
+        return False
+    return not _off_file().exists()
+
+
+def set_enabled(on: bool) -> str:
+    """Turn the local SearXNG on or off for every OpenTrain on this machine. Off stops its container; search goes
+    on with DuckDuckGo alone. On starts it again at the next search."""
+    f = _off_file()
+    if on:
+        f.unlink(missing_ok=True)
+        _state.update(failed_at=0.0, why=None)
+        return "Local web search (SearXNG) is on: it starts with the next search."
+    f.parent.mkdir(parents=True, exist_ok=True)
+    f.write_text("turned off by the person\n")
+    _state.update(ready=False)
+    if shutil.which("docker"):
+        try:
+            _docker("stop", NAME, timeout=30)
+        except Exception:  # noqa: BLE001 - not running, or Docker not up: off either way
+            pass
+    return "Local web search (SearXNG) is off and its container is stopped; web search uses DuckDuckGo alone."
+
+
+def _port_taken(port: int) -> bool:
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+        sock.settimeout(1)
+        return sock.connect_ex(("127.0.0.1", port)) == 0
+
+
 def _answers(base: str, timeout: float = 3) -> bool:
     try:
         with urllib.request.urlopen(f"{base}/healthz", timeout=timeout) as r:  # noqa: S310 - our own local address
@@ -75,10 +113,13 @@ def _start() -> None:
             if r.returncode != 0:
                 raise RuntimeError(r.stderr.strip()[:200])
         else:
+            if _port_taken(PORT):  # another program has the port: a container would be created and never answer
+                raise RuntimeError(f"port {PORT} is used by another program (set OPENTRAIN_SEARXNG_PORT to another)")
             r = _docker("run", "-d", "--name", NAME, "--restart", "unless-stopped",
                         "-p", f"127.0.0.1:{PORT}:8080", "-v", f"{_settings()}:/etc/searxng",
                         "--label", "opentrain=searxng", IMAGE, timeout=900)
             if r.returncode != 0:
+                _docker("rm", "-f", NAME)  # never leave a half-made container behind to retry against
                 raise RuntimeError(r.stderr.strip()[:200])
         for _ in range(60):
             if _answers(LOCAL):
@@ -95,7 +136,7 @@ def _start() -> None:
 def address(spawn: bool = True) -> str | None:
     """The SearXNG to ask, or None for now. Never blocks on Docker."""
     env = (os.environ.get("OPENTRAIN_SEARXNG") or "").strip()
-    if env.lower() in ("off", "0", "false", "no"):
+    if not enabled():
         return None
     if env:
         return env.rstrip("/")
@@ -119,8 +160,21 @@ def status() -> str:
     """One line for a search result: why the web came only from DuckDuckGo."""
     if (os.environ.get("OPENTRAIN_SEARXNG") or "").strip().lower() in ("off", "0", "false", "no"):
         return "SearXNG is off (OPENTRAIN_SEARXNG=off)"
+    if not enabled():
+        return "SearXNG is off (the person turned it off)"
     if _state["starting"]:
         return "local SearXNG is starting (the first start downloads ~380 MB); the next search uses it"
     if _state["why"]:
         return f"no local SearXNG: {_state['why']}"
     return "no local SearXNG"
+
+
+def engines() -> dict[str, object]:
+    """What web search is using right now, for the person: ``{engines, note, on}``. Never starts anything."""
+    env = (os.environ.get("OPENTRAIN_SEARXNG") or "").strip()
+    if enabled() and env and env.lower().startswith("http"):
+        return {"on": True, "engines": "SearXNG (yours) + DuckDuckGo", "note": f"your SearXNG at {env}"}
+    if enabled() and _state["ready"]:
+        return {"on": True, "engines": "SearXNG + DuckDuckGo",
+                "note": f"local SearXNG in Docker ({NAME}, 127.0.0.1:{PORT}); turn it off in the chat"}
+    return {"on": enabled(), "engines": "DuckDuckGo only", "note": status()}

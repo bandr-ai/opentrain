@@ -6,6 +6,7 @@ for an error it has not seen.
 from __future__ import annotations
 
 import json
+import threading
 from typing import Any
 
 from opentrain.kernel.tool import Tool, ToolError, schema
@@ -33,18 +34,43 @@ def is_recipe_agent(ctx) -> bool:
 
 MAX_LINKS = 4000
 
+_LOCKS: dict[str, threading.Lock] = {}
+_GUARD = threading.Lock()
 
-def note_links(ctx, out: Any, args: dict[str, Any] | None = None, kind: str | None = None) -> None:
+
+def session_lock(sid: str) -> threading.Lock:
+    """One lock per recipe session: reads run in parallel (one step can open four pages), and each one reads,
+    changes and writes the session's metadata; without it the last write drops the others' links and charges."""
+    with _GUARD:
+        return _LOCKS.setdefault(sid, threading.Lock())
+
+
+def _update_meta(ctx, change) -> Any:
+    """Change the session's metadata under its lock: ``change(meta)`` edits it in place and returns a value."""
+    with session_lock(ctx.session_id):
+        meta = dict((ctx.project.session(ctx.session_id) or {}).get("metadata") or {})
+        out = change(meta)
+        ctx.project.store.update("session", ctx.session_id, {"metadata": meta})
+        return out
+
+
+def note_links(ctx, out: Any, args: dict[str, Any] | None = None, kind: str | None = None,
+               cites: list[str] | None = None) -> None:
     """Remember, on the recipe agent's session, every link a read returned or opened, and which kinds of search
-    ran (``data``, ``papers``): `recipe file` accepts a source only when the design saw it."""
+    ran (``data``, ``papers``): `recipe file` accepts a source only when the design saw it. ``cites``: the
+    ``run:`` and ``measured:`` sources `recipe library` showed."""
     if not is_recipe_agent(ctx) or not getattr(ctx, "session_id", None):
         return
-    meta = dict((ctx.project.session(ctx.session_id) or {}).get("metadata") or {})
-    seen = dict(meta.get("recipe_seen") or {})
-    links = list(dict.fromkeys([*(seen.get("links") or []), *sorted(R.links_in(out, args))]))[-MAX_LINKS:]
-    kinds = sorted({*(seen.get("kinds") or []), *([kind] if kind else [])})
-    meta["recipe_seen"] = {"links": links, "kinds": kinds}
-    ctx.project.store.update("session", ctx.session_id, {"metadata": meta})
+    found = sorted(R.links_in(out, args))
+
+    def add(meta: dict[str, Any]) -> None:
+        seen = dict(meta.get("recipe_seen") or {})
+        links = list(dict.fromkeys([*(seen.get("links") or []), *found]))[-MAX_LINKS:]
+        kinds = sorted({*(seen.get("kinds") or []), *([kind] if kind else [])})
+        known = list(dict.fromkeys([*(seen.get("cites") or []), *(cites or [])]))[-500:]
+        meta["recipe_seen"] = {"links": links, "kinds": kinds, **({"cites": known} if known else {})}
+
+    _update_meta(ctx, add)
 
 
 def seen_by(ctx) -> dict[str, Any]:
@@ -72,18 +98,39 @@ def noting(fn, kind: str | None = None):
 
 
 def _budgeted(ctx, tool: str, args: dict[str, Any], read) -> Any:
-    """Run a read under the recipe agent's budget. The main agent's own reads are not budgeted here."""
+    """Run a read under the recipe agent's budget. The main agent's own reads are not budgeted here. The read is
+    counted before it runs (so reads in parallel each count, and the same read twice in one step is refused) and
+    handed back if it fails."""
     if not is_recipe_agent(ctx) or not getattr(ctx, "session_id", None):
         return read()
-    meta = dict((ctx.project.session(ctx.session_id) or {}).get("metadata") or {})
-    budget = R.Budget.load(meta)
-    why = budget.refuse(tool, args)
-    if why:
+
+    def take(meta: dict[str, Any]) -> str | None:
+        budget = R.Budget.load(meta)
+        why = budget.refuse(tool, args)
+        if not why:
+            budget.charge(tool, args, 0)
+            meta["research_budget"] = budget.dump()
+        return why
+
+    if why := _update_meta(ctx, take):
         raise ToolError(why)
-    out = read()
-    note = budget.charge(tool, args, len(json.dumps(out, default=str)))
-    meta["research_budget"] = budget.dump()
-    ctx.project.store.update("session", ctx.session_id, {"metadata": meta})
+    try:
+        out = read()
+    except BaseException:
+        def give_back(meta: dict[str, Any]) -> None:
+            meta["research_budget"] = R.Budget.load(meta).refund(tool, args).dump()
+
+        _update_meta(ctx, give_back)
+        raise
+    size = len(json.dumps(out, default=str))
+
+    def count(meta: dict[str, Any]) -> str:
+        budget = R.Budget.load(meta)
+        budget.chars += size
+        meta["research_budget"] = budget.dump()
+        return budget.note()
+
+    note = _update_meta(ctx, count)
     note_links(ctx, out, args, "papers" if tool == "research_search" else None)
     if note and isinstance(out, dict):
         out = {**out, "budget": note}
@@ -131,6 +178,15 @@ def page_read(ctx, url: str) -> Any:
     return _budgeted(ctx, "page_read", {"url": url}, read)
 
 
+def web_search_engine(ctx, on: bool | None = None) -> Any:
+    from opentrain.recipes import searxng
+
+    if is_recipe_agent(ctx) and on is not None:
+        raise ToolError("only the person turns web search on or off")
+    note = searxng.set_enabled(bool(on)) if on is not None else None
+    return {**searxng.engines(), **({"done": note} if note else {})}
+
+
 def tools() -> list[Tool]:
     S = schema
     T = lambda *a, **k: Tool(*a, group="train", **k)  # noqa: E731
@@ -159,4 +215,9 @@ def tools() -> list[Tool]:
           "by score) or an X post. Sites that refuse plain readers are read through free public readers. For the "
           "recipe agent.",
           S({"url": {"type": "string"}}, ["url"]), page_read, title=lambda a: a.get("url", "")),
+        T("web_search_engine", "What web search is using (the local SearXNG in Docker, which asks Google, Bing, "
+          "Brave and others, plus DuckDuckGo), and turn the local SearXNG on or off for this machine when the "
+          "person asks: off stops its container and search goes on with DuckDuckGo alone. Without `on`, only "
+          "says what is in use.",
+          S({"on": {"type": "boolean"}}, []), web_search_engine),
     ]

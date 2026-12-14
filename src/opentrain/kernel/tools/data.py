@@ -546,6 +546,34 @@ def _row_grader(ctx: ToolContext, name: str):
     return one
 
 
+def refuse_unimported(ctx: ToolContext, name: str) -> None:
+    """The data recipe mixes datasets in by name: one not imported yet stops the run with how to import it (from
+    the link the designed recipe gave), rather than 'not a dataset'."""
+    import re as _re
+
+    from opentrain.recipes.recipe import get as chat_recipe
+
+    recipe, _ = data_recipe_for(ctx)
+    ds = _ds(ctx)
+    missing = [n for n in (recipe.mix or {}) if n != name and not ds.exists(n)]
+    if not missing:
+        return
+    try:
+        listed = (chat_recipe(ctx.project, ctx.session_id).get("data") or {}).get("datasets") or []
+    except Exception:  # noqa: BLE001
+        listed = []
+    how = []
+    for n in missing:
+        url = next((str(x)[len(n) + 2:-1] for x in listed if str(x).startswith(f"{n} (") and str(x).endswith(")")), "")
+        hf = _re.search(r"huggingface\.co/datasets/([^/?#\s]+/[^/?#\s]+|[^/?#\s]+)", url)
+        kg = _re.search(r"kaggle\.com/datasets/([^/?#\s]+/[^/?#\s]+)", url)
+        cmd = (f"`data import name={n} hf={hf.group(1)}`" if hf else f"`data import name={n} kaggle={kg.group(1)}`"
+               if kg else f"import it as {n} ({url})" if url else f"import or add a dataset named {n}")
+        how.append(f"{n}: {cmd}")
+    raise ToolError(f"Not started: the data recipe mixes in {', '.join(missing)}, not imported yet. "
+                    + "; ".join(how) + ". Or change the mix with `recipe set`.")
+
+
 def build_training_set(ctx: ToolContext, name: str, exclude: list[str] | None = None) -> dict[str, Any]:
     """This chat's training set from a dataset, built through the run's data recipe (declared with ``recipe set``,
     else the clean preset). The manifest says what the recipe was, its hash and what each step dropped."""
@@ -624,12 +652,20 @@ async def dataset_train(ctx: ToolContext, name: str, epochs: int | None = None, 
     if not smoke:
         refuse_undesigned(ctx, skip_reason)
     t = chat_training(ctx)  # the designed recipe's method and settings are this run's, unless the call says otherwise
+    if t.get("method") == "custom" and not method:
+        raise ToolError(f"Not started: this chat's recipe {t.get('design') or t.get('name') or ''} is custom: it "
+                        "runs its own script, not a built-in method (see `recipe show`, its `how`). Run it with "
+                        "`run command`, or pass method (sft, rejection, rl, opd, prompt) to train a built-in one on "
+                        f"{name} instead.")
     method = method or (t.get("method") if t.get("method") in METHODS else None)
+    refuse_unimported(ctx, name)
     if (method or recipe_for(ctx, name, None, settings)["method"]) == "prompt":
         return await prompt_optimize(ctx, name, settings or {}, exclude=exclude)
     r = with_design(recipe_for(ctx, name, method, settings), t)
     if not (skip_reason or "").strip() and r.get("from_design"):  # the recipe's sources are its reason to start here
         skip_reason = f"the designed recipe {r['from_design']} starts at {r['method']}"
+    elif not (skip_reason or "").strip() and t.get("method") == r["method"]:  # the chat's recipe was set to it
+        skip_reason = f"this chat's recipe was set to {r['method']}"
     if not smoke:  # a smoke run is a check of a few cents; the real run is the one that climbs
         refuse_untried(ctx, name, r["method"], r["plan"], skip_reason)
     r = with_overrides(r, epochs, lora_rank, learning_rate, settings)
@@ -659,9 +695,12 @@ async def dataset_train(ctx: ToolContext, name: str, epochs: int | None = None, 
                                                  if (skip_reason or "").strip() else {}),
                                               "recipe": {**r, "epochs": epochs, "lora_rank": lora_rank,
                                                          "learning_rate": learning_rate, "extra": extra}})
+    unused = r.get("design_unused") or []
     res.output = (f"{manifest['examples']} examples from {name} (data recipe {manifest['recipe_hash']}, "
                   f"{manifest['recipe_from']}{': ' + '; '.join(steps) if steps else ''}); recipe: {r['why']} (used: "
-                  f"rank {lora_rank}, lr {learning_rate:g}, {epochs} epochs). " + res.output)
+                  f"rank {lora_rank}, lr {learning_rate:g}, {epochs} epochs). "
+                  + (f"Not used, this trainer has no place for them: {', '.join(unused)}; say so if the recipe "
+                     "counted on them. " if unused else "") + res.output)
     return res
 
 

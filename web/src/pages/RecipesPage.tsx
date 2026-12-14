@@ -15,7 +15,12 @@ type Size = "any" | "small" | "mid" | "large";
 const SIZE: Record<Size, string> = { any: "Any size", small: "Under 2B", mid: "2B to 10B", large: "Over 10B" };
 const fits = (b: number | null | undefined, s: Size) =>
   s === "any" || (b != null && (s === "small" ? b < 2 : s === "mid" ? b >= 2 && b <= 10 : b > 10));
-const gained = (r: DesignedRecipe) => !!r.result && r.result.startsWith("+") && !/CI -/.test(r.result);
+// a real gain on some model: above zero, and when there is an interval, its low end above zero too
+const gained = (r: DesignedRecipe) => (r.result || "").split("; ").some((one) => {
+  const d = parseFloat(one);
+  const lo = one.match(/CI ([+-]?\d*\.?\d+) to/);
+  return d > 0 && (!lo || parseFloat(lo[1]) > 0);
+});
 
 export default function RecipesPage() {
   const res = useModels();

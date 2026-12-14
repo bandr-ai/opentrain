@@ -1,3 +1,4 @@
+import { useResource } from "../useResource";
 import { dur, useNow } from "../ui";
 import { Step, useSteps } from "./Live";
 
@@ -13,6 +14,7 @@ function mark(state: string) {
 
 export function RecipeDesignLive({ sid }: { sid: string }) {
   const { steps } = useSteps(sid, 200);
+  const web = useResource<{ engines: string; note?: string; on: boolean }>("/api/web_search", { poll: 10000 });
   const now = useNow(true);
   const start = steps.length ? Math.min(...steps.map((s) => s.at)) : now;
   const done = (name: string) => steps.filter((s) => s.name === name && s.state === "completed");
@@ -45,6 +47,8 @@ export function RecipeDesignLive({ sid }: { sid: string }) {
         <span className="live-status-what"><b>Designing the recipe</b> · {dur(Math.max(0, now - start))}</span>
         <span className="live-status-side">{reads} of {BUDGET} reads</span></p>
       <ul className="live-recipe-list">{items}</ul>
+      {web.data && <p className="live-recipe-web" title={web.data.note || ""}>Web search: {web.data.engines}
+        {web.data.engines !== "SearXNG + DuckDuckGo" && web.data.note ? ` (${web.data.note})` : ""}</p>}
     </section>
   );
 }

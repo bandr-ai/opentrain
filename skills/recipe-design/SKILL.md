@@ -26,7 +26,7 @@ Goal in, one recipe out, then train from it.
    |---|---|
    | nothing about the recipe | designs all of it |
    | part of it ("use SFT", "use this dataset") | keeps it, researches the rest, adds what helps (more relevant data, an eval); they can drop an addition |
-   | part of it, firmly ("only this data") | keeps it and adds nothing to that part |
+   | part of it, firmly ("only this data") | keeps it and adds nothing to that part (only this data: no other datasets, still how to clean, filter or grow theirs) |
    | the whole recipe | checks it can run and files it as it is |
 
    Its brief says what is already known for each part (data here, measured runs, saved recipes) and the facts
@@ -48,7 +48,7 @@ Goal in, one recipe out, then train from it.
 | Datasets | name, link, licence, size, use (train, eval, or its role) |
 | Data recipe | the data builder's own recipe: filters and mix (custom recipes: steps in words, run by their script) |
 | Training | method (prompt, sft, rejection, opd, rl, or custom with how) and settings |
-| Sources | what backs each choice: a link it saw, `said:` their words, `library:<id>`, `run:<name>`, or `default:` |
+| Sources | what backs each choice: a link it saw or they gave, `said:` their words, `project:<name>` their data here, `library:<id>`, a `run:`/`measured:` the library listed, or `default:` |
 | Eval | held-out data and the score that says it worked |
 | Also considered | what lost, and why: on the page and in the reply |
 | Not confirmed | what the sources did not settle |

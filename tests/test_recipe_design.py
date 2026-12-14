@@ -382,3 +382,108 @@ def test_a_saved_recipe_downloads_as_markdown_or_json_without_where_it_was_kept(
     assert md.startswith("# a text to speech model") and "## Also considered" in md
     js = json.loads(_raw(c, f"/api/recipes/{r['id']}/export", format="json"))
     assert js["id"] == r["id"] and "state" not in js and "page" not in js
+
+
+# ------------------------------------------------------------------ what a user hit (the bug hunt)
+
+
+def _chat(tmp_path, agent="recipe"):
+    import types
+
+    from opentrain.kernel.project import Project
+
+    p = Project(tmp_path)
+    sid = p.store.create("session", {"title": "run"})["id"]
+    return types.SimpleNamespace(project=p, session_id=sid, agent=types.SimpleNamespace(name=agent))
+
+
+def test_a_redesign_replaces_the_recipe_that_runs_and_keeps_the_old_one_on_record(tmp_path):
+    from opentrain.recipes import recipe as rc
+
+    ctx = _chat(tmp_path)
+    p, sid = ctx.project, ctx.session_id
+    rc.intend(p, sid, "training", {"method": "sft", "settings": {"lr": 2e-4, "epochs": 5, "lora_rank": 64},
+                                   "design": "a"}, replace=True)
+    rc.intend(p, sid, "data", {"recipe": {"filters": ["dedup", "min_chars:200"], "mix": {"x": 1}}, "design": "a"},
+              replace=True)
+    rc.used(p, sid, "training", {"job": "j1"})
+    rc.intend(p, sid, "training", {"method": "sft", "settings": {"lr": 5e-5}, "design": "b"}, replace=True)
+    rc.intend(p, sid, "data", {"recipe": {}, "design": "b"}, replace=True)
+    now = rc.get(p, sid)
+    assert now["training"] == {"method": "sft", "settings": {"lr": 5e-5}, "design": "b"}  # nothing of A, not used
+    assert not now["data"].get("recipe")  # A's filters and mix are gone
+    assert [h["change"].get("design") for h in now["history"] if h["part"] == "training" and h.get("replace")] == ["a", "b"]
+
+
+def test_changing_the_method_drops_the_old_designs_settings_and_credit(tmp_path):
+    from opentrain.recipes import recipe as rc
+
+    ctx = _chat(tmp_path)
+    p, sid = ctx.project, ctx.session_id
+    rc.intend(p, sid, "training", {"method": "sft", "settings": {"lr": 1e-4}, "design": "a", "why": "w"}, replace=True)
+    rc.intend(p, sid, "training", {"method": "rl"})
+    assert rc.get(p, sid)["training"] == {"method": "rl"}
+    assert rc.training_at(p, sid, 1e12) == {"method": "rl"}  # an RL model is not credited to the SFT recipe
+
+
+def test_reads_at_once_each_count_and_each_link_is_remembered(tmp_path):
+    from concurrent.futures import ThreadPoolExecutor
+
+    from opentrain.kernel.tools import research as T
+
+    ctx = _chat(tmp_path)
+    urls = [f"https://example.com/post-{i}" for i in range(8)]
+    with ThreadPoolExecutor(8) as pool:
+        list(pool.map(lambda u: T._budgeted(ctx, "page_read", {"url": u}, lambda u=u: {"url": u, "text": "x"}), urls))
+    seen = set(T.seen_by(ctx)["links"])
+    assert {R.link_key(u) for u in urls} <= seen
+    meta = ctx.project.session(ctx.session_id)["metadata"]
+    assert R.Budget.load(meta).calls == 8
+
+
+def test_the_persons_own_data_a_link_they_gave_and_listed_runs_are_sources_made_up_ones_are_not(tmp_path):
+    from opentrain.data.datasets import Datasets
+    from opentrain.kernel.tools import recipe_design as RD
+    from opentrain.kernel.tools.research import note_links
+
+    ctx = _chat(tmp_path)
+    Datasets(ctx.project.state).add("tickets", [{"prompt": "q", "completion": "a"}] * 3, heldout=0.0)
+    meta = ctx.project.session(ctx.session_id).get("metadata") or {}
+    said = "日本語のサポート返信モデル、データは https://huggingface.co/datasets/acme/private だけ"
+    ctx.project.store.update("session", ctx.session_id, {"metadata": {**meta, "recipe_said": said}})
+    note_links(ctx, {}, None, None, ["run:tickets/sft/Qwen3.5-4B", "measured:support tickets to 4 labels: 42% to 96%"])
+
+    def recipe(urls):
+        return D.check({**RECIPE, "datasets": [{"name": "d", "url": u, "license": "theirs", "size": "3 rows"}
+                                               for u in urls], "data_steps": [],
+                        "training": {"method": "sft", "why": "w"}, "how": "",
+                        "sources": [{"claim": "c", "url": "said:日本語のサポート返信モデル"}]})
+
+    ok = recipe(["project:tickets", "https://huggingface.co/datasets/acme/private", "run:tickets/sft/Qwen3.5-4B",
+                 "measured:support tickets to 4 labels"])
+    assert RD.unsourced(ctx, ok, ctx.session_id) == []
+    bad = recipe(["project:emails", "run:made/up", "measured:a run nobody listed", "https://example.com/never-seen"])
+    assert len(RD.unsourced(ctx, bad, ctx.session_id)) == 4
+
+
+def test_a_mix_names_only_data_here_or_a_listed_dataset_by_its_import_name(tmp_path):
+    from opentrain.kernel.tools import recipe_design as RD
+
+    ctx = _chat(tmp_path)
+
+    def recipe(mix, name="libritts-r"):
+        return D.check({**RECIPE, "data_steps": [], "how": "", "training": {"method": "sft", "why": "w"},
+                        "datasets": [{**RECIPE["datasets"][0], "name": name}],
+                        "data_recipe": {"mix": mix}})
+
+    assert RD.unmixable(ctx, recipe({"libritts-r": 1.0})) == []
+    assert RD.unmixable(ctx, recipe({"nowhere": 1.0}))
+    assert RD.unmixable(ctx, recipe({"LibriTTS-R": 1.0}, "LibriTTS-R"))  # not a name a dataset is imported under
+
+
+def test_a_recipe_trains_the_chat_model_and_another_model_is_only_a_suggestion():
+    r = D.check({**RECIPE, "suggest_model": {"model": "Qwen/Qwen3.5-9B", "why": "4B too small for this",
+                                             "url": "https://arxiv.org/abs/2501.00001"}})
+    text = D.render(r)
+    assert "**Trains:** Qwen/Qwen3.5-4B" in text and "Suggested model:** Qwen/Qwen3.5-9B" in text
+    assert "nothing switches" in text

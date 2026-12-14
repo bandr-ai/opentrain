@@ -43,7 +43,10 @@ def training_at(project: Any, sid: str, when: float) -> dict[str, Any]:
         if float(h.get("time") or 0) > when:
             break
         if h.get("part") == "training" and "used" not in (h.get("change") or {}):
+            if h.get("replace"):  # a new design replaced the recipe: nothing of the old one carries on
+                state = {}
             state.update(h.get("change") or {})
+            state = {k: v for k, v in state.items() if v is not None}
     return state
 
 
@@ -57,27 +60,53 @@ def declared_data(project: Any, sid: str | None) -> dict[str, Any] | None:
         return None
 
 
-def _save(project: Any, sid: str, part: str, change: dict[str, Any], by: str) -> dict[str, Any]:
+def write_meta(project: Any, sid: str, meta: dict[str, Any]) -> None:
+    """Make the session's metadata exactly ``meta``: the store merges, so a key left out of a nested part would
+    otherwise survive (a redesign keeping the old recipe's settings)."""
+    from opentrain.kernel.store import exact
+
+    cur = dict((project.session(sid) or {}).get("metadata") or {})
+    patch = exact(cur, meta)
+    if patch:
+        project.store.update("session", sid, {"metadata": patch})
+
+
+DESIGNED = ("design", "name", "why", "settings", "base_model", "used")
+"""What belongs to one designed method: a change of method without them drops them, so the old method's settings
+are never trained with the new one, and its result is never credited to the old recipe."""
+
+
+def _save(project: Any, sid: str, part: str, change: dict[str, Any], by: str, replace: bool = False) -> dict[str, Any]:
     if part not in PARTS:
         raise ValueError(f"a recipe part is data or training, not {part!r}")
     root = _root(project, sid)
     session = project.session(root)
     meta = dict(session.get("metadata") or {})
     cur = get(project, root)
-    merged = {**cur[part], **change}
-    history = [*cur["history"], {"part": part, "by": by, "time": time.time(), "change": change}]
+    if replace:
+        merged = dict(change)
+    else:
+        merged = {**cur[part], **change}
+        old = cur[part].get("method")
+        if part == "training" and change.get("method") and old and change["method"] != old:
+            dropped = {k: None for k in DESIGNED if k in cur[part] and k not in change}
+            change = {**change, **dropped}
+            merged = {k: v for k, v in merged.items() if k not in dropped}
+    entry = {"part": part, "by": by, "time": time.time(), "change": change, **({"replace": True} if replace else {})}
+    history = [*cur["history"], entry]
     # the last 40 changes, and every designed recipe however old: which recipe a model came from is read from here
     keep = set(range(max(0, len(history) - 40), len(history)))
     history = [h for i, h in enumerate(history) if i in keep or "design" in (h.get("change") or {})]
     meta["recipes"] = {**{p: cur[p] for p in PARTS}, part: merged, "history": history}
-    project.store.update("session", root, {"metadata": meta})
+    write_meta(project, root, meta)
     return get(project, root)
 
 
-def intend(project: Any, sid: str, part: str, fields: dict[str, Any]) -> dict[str, Any]:
-    """The agent's side: the recipe's name, why, and the choices it made (free-form, short)."""
+def intend(project: Any, sid: str, part: str, fields: dict[str, Any], replace: bool = False) -> dict[str, Any]:
+    """The agent's side: the recipe's name, why, and the choices it made (free-form, short). ``replace``: a new
+    design, which is the whole part: nothing of the recipe before it (settings, filters, what it used) is kept."""
     clean = {str(k)[:40]: v for k, v in (fields or {}).items() if k != "used" and v not in (None, "")}
-    return _save(project, sid, part, clean, "agent")
+    return _save(project, sid, part, clean, "agent", replace)
 
 
 def used(project: Any, sid: str | None, part: str, fields: dict[str, Any]) -> None:
