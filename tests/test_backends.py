@@ -392,9 +392,16 @@ def test_serve_streams_through(served):
     assert entry["stream"] is True and entry["status"] == 200 and entry["ttfb_s"] is not None
 
 
-def test_serve_hands_off_to_frontier_when_specialist_fails(served):
+def test_serve_hands_off_to_frontier_when_specialist_fails(served, monkeypatch):
+    import dataclasses
+
+    from opentrain.serve import serving
+
     state, a, _, down = served
     use_version(state, "v3")
+    real = serving.endpoint_for  # the specialist is a Qwen model served with thinking off
+    monkeypatch.setattr(serving, "endpoint_for", lambda *x, **k: dataclasses.replace(
+        real(*x, **k), extra={"chat_template_kwargs": {"enable_thinking": False}}))
     msg = {"model": "opentrain/current", "messages": []}
     server, base = _proxy(state)
     try:
@@ -411,6 +418,7 @@ def test_serve_hands_off_to_frontier_when_specialist_fails(served):
     assert status == 200 and headers["X-OpenTrain-Handoff"] == "frontier"
     assert json.loads(body)["model"] == "frontier-model"  # not passed off as the specialist's answer
     assert a.seen[-1]["body"]["model"] == "frontier-model"
+    assert "chat_template_kwargs" not in a.seen[-1]["body"]  # a Qwen switch an OpenAI API would refuse
     entry = json.loads((state / "serving" / "requests.jsonl").read_text().splitlines()[-1])
     assert entry["handoff"] is True and "503" in entry["specialist_error"]
 

@@ -505,6 +505,7 @@ class _Handler(BaseHTTPRequestHandler):
                 url = f"{base}{suffix}"
                 upstream_model = version.checkpoint if version.backend == "tinker" else \
                     (version.serving or {}).get("model", version.checkpoint)
+                specialist = body
                 key_env = "TINKER_API_KEY" if version.backend == "tinker" else (version.serving or {}).get("api_key_env")
                 headers = {"anthropic-version": self.headers.get("anthropic-version", "2023-06-01"),
                            **_auth_headers(key_env, anthropic=True)}
@@ -513,8 +514,8 @@ class _Handler(BaseHTTPRequestHandler):
             else:
                 ep = endpoint_for(version, project_gpu(self.proxy.state, version.base_model))
                 url, upstream_model = f"{ep.base_url}{suffix}", ep.model
-                body = thinking_extra(ep, body)  # served as it was trained and scored
-                headers = _auth_headers(ep.api_key_env)
+                specialist = thinking_extra(ep, body)  # served as it was trained and scored; the frontier
+                headers = _auth_headers(ep.api_key_env)  # handoff gets the request without the model's switches
         except ServingError as e:
             self.proxy.record({**entry, "status": 501, "error": str(e), "latency_s": 0.0})
             return self._error(501, str(e), "not_supported")
@@ -522,7 +523,7 @@ class _Handler(BaseHTTPRequestHandler):
 
         resp, failure = None, None
         try:
-            resp = _post(url, {**body, "model": upstream_model}, headers, self.proxy.timeout)
+            resp = _post(url, {**specialist, "model": upstream_model}, headers, self.proxy.timeout)
             if resp.status >= 500 or resp.status == 429:
                 failure = f"upstream {resp.status}"
         except UpstreamUnreachable as e:
