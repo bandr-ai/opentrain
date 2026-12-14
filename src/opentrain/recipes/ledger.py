@@ -26,6 +26,7 @@ import time
 from pathlib import Path
 from typing import Any
 
+from opentrain.evals.rule import CHANCE, MIN_GAIN
 from opentrain.kernel.state import read_jsonl, write_jsonl
 
 MIN_USD = 0.01
@@ -36,7 +37,7 @@ def _path(state: Path) -> Path:
     return state / "recipes" / "ledger.jsonl"
 
 
-def paired(candidate: dict[str, float], baseline: dict[str, float], chance: float = 0.05) -> dict[str, Any]:
+def paired(candidate: dict[str, float], baseline: dict[str, float], chance: float = CHANCE) -> dict[str, Any]:
     """Mean score difference over the rows (or tasks) both were scored on, by the gate's paired test
     (``stats.paired_test``): ``ci`` its interval (two-sided at ``level``), ``p`` the one-sided chance of a gain this
     size, ``better`` whether ``p`` clears ``chance``, ``decided`` False when the rows cannot tell a gain of 5 points
@@ -46,7 +47,7 @@ def paired(candidate: dict[str, float], baseline: dict[str, float], chance: floa
     common = sorted(set(candidate) & set(baseline))
     t = paired_test([float(candidate[i]) for i in common], [float(baseline[i]) for i in common], chance=chance)
     return {"rows": len(common), "delta": t["gain"], "ci": list(t["interval"]), "level": t["level"], "p": t["p"],
-            "better": t["better"], "decided": t["better"] or t["interval"][1] < 0.05}
+            "better": t["better"], "decided": t["better"] or t["interval"][1] < MIN_GAIN}
 
 
 def _home_path() -> Path:

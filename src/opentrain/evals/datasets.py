@@ -15,7 +15,7 @@ judge errored) is ungraded: it keeps its error, has no score, and is left out of
 rate, counted on its own. A cancelled eval is not saved: its rows are not a result.
 
 The gate (``decide``) compares a candidate with the baseline on the held-out rows both graded, by the bar the
-Trainfile's promote line sets (``opentrain.evals.rule``): by default a mean at least ``MIN_GAIN`` higher that
+Trainfile's promote line sets (``opentrain.evals.rule``): by default a mean at least 5 points higher that
 the paired test (exact for pass/fail rows: fixed against regressed) says chance gives at most 1 time in 20,
 split over the versions tried on these rows; regressions are weighed by that test unless the Trainfile says no
 row may regress. It needs enough graded rows to mean anything (``OPENTRAIN_MIN_HELDOUT``), both models answered
@@ -73,8 +73,6 @@ ROW_SECONDS = 300  # the longest one request waits for its answer (``complete``'
 STALL_SECONDS = 600
 DOWN_AFTER = 3  # requests in a row that got no answer: the server stopped answering
 WATCH_SECONDS = 1.0
-MIN_GAIN = 0.05
-"""How much higher the candidate's mean held-out score must be: the coding gate's default (``gate.decide``)."""
 UNPAID = "not run: the budget is spent"
 
 
@@ -537,7 +535,8 @@ def get(state: Path, eval_id: str) -> dict[str, Any]:
     return json.loads(p.read_text())
 
 
-def list_evals(state: Path, dataset: str | None = None, target: str | None = None) -> list[dict[str, Any]]:
+def _records(state: Path, dataset: str | None = None, target: str | None = None) -> list[dict[str, Any]]:
+    """Every saved eval (whole records), newest first."""
     d = _dir(state)
     out = []
     for p in sorted(d.glob("eval_*.json"), reverse=True) if d.exists() else []:
@@ -547,8 +546,19 @@ def list_evals(state: Path, dataset: str | None = None, target: str | None = Non
             continue
         if (dataset and rec["dataset"] != dataset) or (target and rec["target"] != target):
             continue
-        out.append({k: rec[k] for k in ("id", "dataset", "target", "split", "time", "summary")})
+        out.append(rec)
     return out
+
+
+def _cancelled(rec: dict[str, Any]) -> bool:
+    """A cancelled run (saved by older versions): not a result."""
+    return any(x.get("error") == "cancelled" for x in rec.get("rows") or [])
+
+
+def list_evals(state: Path, dataset: str | None = None, target: str | None = None) -> list[dict[str, Any]]:
+    """Each eval's summary, newest first; ``cancelled`` marks one that is not a result."""
+    return [{k: r[k] for k in ("id", "dataset", "target", "split", "time", "summary")}
+            | ({"cancelled": True} if _cancelled(r) else {}) for r in _records(state, dataset, target)]
 
 
 def settings(inference: dict[str, Any] | None) -> dict[str, Any]:
@@ -561,30 +571,45 @@ def _describe(s: dict[str, Any]) -> str:
     return f"max_tokens {s['max_tokens']}, thinking {'on' if s['thinking'] else 'off'}"
 
 
-def comparable(state: Path, dataset: str, target: str, path: str | None = None) -> list[dict[str, Any]]:
+class Scan:
+    """One read of ``dataset``'s evals and of how it scores now, for a decision that asks several questions of
+    them (``latest``, ``tries``) without reading every eval file each time."""
+
+    def __init__(self, state: Path, dataset: str) -> None:
+        self.state, self.dataset = state, dataset
+        self.records = _records(state, dataset)
+        ds, meta = Datasets(state), None
+        try:
+            meta = ds.meta(dataset)
+            self.grader, self.rows_now = meta.get("grader") or {"type": "judge"}, ds.heldout_hash(dataset)
+            self.settings = settings(meta.get("inference"))
+        except DatasetError:
+            self.grader, self.rows_now, self.settings = None, None, settings(None)
+        self.asked = settings(meta.get("inference")) if meta is not None else None
+        """How the dataset answers now, None when it cannot be read (``settings`` is the defaults then)."""
+
+    def heldout(self, target: str | None = None) -> list[dict[str, Any]]:
+        return [r for r in self.records if r["split"] == "heldout" and (target is None or r["target"] == target)]
+
+
+def comparable(state: Path, dataset: str, target: str, path: str | None = None,
+               scan: Scan | None = None) -> list[dict[str, Any]]:
     """``target``'s held-out evals on ``dataset`` as it is now, oldest first: the grader it has now, its
     held-out rows and system prompt now (older evals carry no hash) and its inference settings now. Any other
     eval measured something else. ``path`` (``batch``, ``served``): only evals answered that way (``path_of``)."""
-    try:
-        meta = Datasets(state).meta(dataset)
-        grader, rows_now = meta.get("grader") or {"type": "judge"}, Datasets(state).heldout_hash(dataset)
-    except DatasetError:
-        meta, grader, rows_now = {}, None, None
-    now = settings(meta.get("inference"))
-    recs = sorted((get(state, e["id"]) for e in list_evals(state, dataset, target) if e["split"] == "heldout"),
-                  key=lambda r: r["time"])
-    return [r for r in recs if (grader is None or _same_grader(r.get("grader"), grader))
-            and r.get("heldout_sha") in (None, rows_now) and settings(r.get("inference")) == now
-            # a cancelled run (saved by older versions) is not a result
-            and not any(x.get("error") == "cancelled" for x in r["rows"])
-            and (path is None or path_of(r) == path)]
+    s = scan or Scan(state, dataset)
+    recs = sorted(s.heldout(target), key=lambda r: r["time"])
+    return [r for r in recs if (s.grader is None or _same_grader(r.get("grader"), s.grader))
+            and r.get("heldout_sha") in (None, s.rows_now) and settings(r.get("inference")) == s.settings
+            and not _cancelled(r) and (path is None or path_of(r) == path)]
 
 
-def latest(state: Path, dataset: str, target: str, path: str | None = None) -> dict[str, Any] | None:
+def latest(state: Path, dataset: str, target: str, path: str | None = None,
+           scan: Scan | None = None) -> dict[str, Any] | None:
     """The held-out eval that speaks for ``target``: the first of those grading the most rows. It is fixed
     once made: running the same eval again until a lucky draw never replaces it, and a quick eval on a few
     rows (or one where many rows errored) never stands in for a full one at the gate."""
-    held = comparable(state, dataset, target, path)
+    held = comparable(state, dataset, target, path, scan)
     if not held:
         return None
     n = lambda r: r["summary"].get("graded", r["summary"]["rows"])  # noqa: E731
@@ -597,14 +622,10 @@ def _same_grader(a: dict[str, Any] | None, b: dict[str, Any]) -> bool:
     return strip(a) == strip(b)
 
 
-def _missing(state: Path, dataset: str, target: str, role: str) -> str:
+def _missing(scan: Scan, target: str, role: str) -> str:
     """Why ``target`` has no eval the gate can use, naming what differs when it was evaluated another way."""
-    try:
-        now = settings(Datasets(state).meta(dataset).get("inference"))
-    except DatasetError:
-        now = None
-    other = [settings(get(state, e["id"]).get("inference")) for e in list_evals(state, dataset, target)
-             if e["split"] == "heldout"]
+    dataset, now = scan.dataset, scan.asked
+    other = [settings(r.get("inference")) for r in scan.heldout(target)]
     if now is not None and other and now not in other:
         return (f"{role} {target} was evaluated on {dataset} with {_describe(other[0])}, and {dataset} now answers "
                 f"with {_describe(now)}: scores under different settings do not compare. Re-evaluate {target} "
@@ -673,45 +694,39 @@ def mixed_paths(state: Path, a: dict[str, Any], b: dict[str, Any]) -> tuple[str 
     return why + f"; {served['target']} cannot be answered in one batch, so this mix cannot be avoided", False
 
 
-def tries(state: Path, dataset: str, baseline: str | None = None) -> list[str]:
+def tries(state: Path, dataset: str, baseline: str | None = None, scan: Scan | None = None) -> list[str]:
     """The versions scored on ``dataset``'s held-out rows (``baseline`` aside): each is one more look at the same
     sealed rows, so the gate splits its chance rate over them (``rule.Rule.bar``)."""
-    return sorted({e["target"] for e in list_evals(state, dataset) if e["split"] == "heldout"
-                   and is_version(e["target"]) and e["target"] != baseline})
+    return sorted({r["target"] for r in (scan or Scan(state, dataset)).heldout()
+                   if is_version(r["target"]) and r["target"] != baseline})
 
 
-def decide(state: Path, dataset: str, candidate: str, baseline: str, *, allow_regressions: bool | None = None,
-           min_rows: int | None = None, min_gain: float | None = None, rule: Any = None) -> dict[str, Any]:
+def decide(state: Path, dataset: str, candidate: str, baseline: str, *, min_rows: int | None = None,
+           rule: Any = None, scan: Scan | None = None) -> dict[str, Any]:
     """The dataset gate: is ``candidate`` better than ``baseline`` on the held-out rows both graded, by the bar
-    ``rule`` sets (``opentrain.evals.rule``; default: the paired test weighs fixes against regressions, a gain of
-    5 points that chance gives at most 1 time in 20, split over the versions tried). ``allow_regressions``
-    True/False is the older switch: weigh them / no row may regress. ``verdict`` says it in plain words."""
-    from dataclasses import replace
-
+    ``rule`` sets (``opentrain.evals.rule``)? ``verdict`` says it in plain words. ``scan``: the dataset's evals
+    read once for several decisions."""
     from opentrain.evals.gate import noise_hint
-    from opentrain.evals.harness.decisions.stats import one_in, paired_test
-    from opentrain.evals.rule import Rule
+    from opentrain.evals.harness.decisions.stats import paired_test
+    from opentrain.evals.rule import Rule, luck
     from opentrain.kernel.integrity import min_heldout
 
     rule = rule or Rule()
-    if allow_regressions is not None:
-        rule = replace(rule, regressions="weigh" if allow_regressions else "none")
-    if min_gain is not None:
-        rule = replace(rule, min_gain=min_gain)
+    scan = scan or Scan(state, dataset)
     need = min_rows if min_rows is not None else min_heldout()
-    cand, base = latest(state, dataset, candidate), latest(state, dataset, baseline)
+    cand, base = latest(state, dataset, candidate, scan=scan), latest(state, dataset, baseline, scan=scan)
     reasons: list[str] = []
     if cand is None:
-        return {"promote": False, "reasons": [_missing(state, dataset, candidate, "the candidate")]}
+        return {"promote": False, "reasons": [_missing(scan, candidate, "the candidate")]}
     if base is None:
-        return {"promote": False, "reasons": [_missing(state, dataset, baseline, "the baseline")]}
+        return {"promote": False, "reasons": [_missing(scan, baseline, "the baseline")]}
     if cand.get("heldout_sha") != base.get("heldout_sha"):
         return {"promote": False, "reasons": [f"{candidate} and {baseline} were evaluated on different held-out rows "
                                               f"or system prompts of {dataset}; re-evaluate both on what it has now"]}
     mixed, refuse = mixed_paths(state, cand, base)
     if mixed:  # each has an eval answered the other's way too: compare those
         for way in (path_of(base), path_of(cand)):
-            c2, b2 = latest(state, dataset, candidate, way), latest(state, dataset, baseline, way)
+            c2, b2 = latest(state, dataset, candidate, way, scan), latest(state, dataset, baseline, way, scan)
             if c2 and b2 and c2.get("heldout_sha") == b2.get("heldout_sha"):
                 cand, base, mixed, refuse = c2, b2, None, False
                 break
@@ -734,7 +749,7 @@ def decide(state: Path, dataset: str, candidate: str, baseline: str, *, allow_re
     common = sorted(both - set(errored))
     c_mean = statistics.fmean(c_rows[i]["score"] for i in common) if common else 0.0
     b_mean = statistics.fmean(b_rows[i]["score"] for i in common) if common else 0.0
-    tried = tries(state, dataset, baseline)
+    tried = tries(state, dataset, baseline, scan)
     k = max(1, len(tried))
     bar = rule.bar(k)
     # paired, row by row: an exact sign test for pass/fail rows, a sign-flip permutation test for scores
@@ -747,24 +762,19 @@ def decide(state: Path, dataset: str, candidate: str, baseline: str, *, allow_re
     worse = "worse" if t["kind"] == "pass/fail" else "lower"
     counts = (f"{'better' if t['kind'] == 'pass/fail' else 'higher'} on {t['fixed']} rows, {worse} on "
               f"{t['regressed']} of {len(common)}")
-    luck = f"a gain this size happens by chance {one_in(t['p'])}"
-    needs = f"1 in {1 / bar:.0f}" + (f" ({len(tried)} versions tried on these rows)" if rule.per_try and k > 1 else "")
     if len(common) < need:
         reasons.append(f"only {len(common)} held-out rows graded for both (need {need})"
                        + (f"; {len(errored)} more errored on one side, fix that and re-evaluate" if errored else "")
                        + f"; {hint}")
-    if c_mean - b_mean < rule.min_gain or (rule.min_gain == 0 and c_mean <= b_mean):
-        reasons.append(f"{candidate} scores {c_mean:.3f} against {baseline} at {b_mean:.3f}: a gain under "
-                       f"{rule.min_gain:.2f}" if rule.min_gain > 0 else
-                       f"{candidate} scores {c_mean:.3f} against {baseline} at {b_mean:.3f}: no gain")
+    scores = f"{candidate} scores {c_mean:.3f} against {baseline} at {b_mean:.3f}"
+    if not rule.gained(c_mean - b_mean):
+        reasons.append(f"{scores}: a gain under {rule.min_gain:.2f}" if rule.min_gain > 0 else f"{scores}: no gain")
     elif not t["better"] and len(common) >= need:
-        reasons.append(f"{candidate} scores {c_mean:.3f} against {baseline} at {b_mean:.3f} ({counts}), but {luck}, "
-                       f"and the bar is {needs}: it may be noise (the gain's {t['level']:.0%} interval is "
-                       f"{low:+.3f} to {high:+.3f}); {hint}")
+        reasons.append(f"{scores} ({counts}), but {luck(t['p'])}, and the bar is {rule.needs(k)}: it may be noise "
+                       f"(the gain's {t['level']:.0%} interval is {low:+.3f} to {high:+.3f}); {hint}")
     if regressed and rule.regressions == "none":
         reasons.append(f"{len(regressed)} rows regressed, and the Trainfile says no row may regress")
-    verdict = f"{counts}; {luck}, " + (f"so it counts (the bar is {needs})" if t["better"] else
-                                       f"so it does not count yet (the bar is {needs})")
+    verdict = rule.verdict(counts, t, k)
     return {"promote": not reasons, "reasons": reasons, "rows": len(common), "errored": len(errored),
             "candidate": candidate,
             "baseline": baseline, "candidate_score": round(c_mean, 4), "baseline_score": round(b_mean, 4),

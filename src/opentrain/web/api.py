@@ -857,7 +857,7 @@ def _describe(tf: trainfile_mod.Trainfile) -> dict[str, Any]:
         "goal": tf.goal,
         "budget": tf.budget.describe(),
         "promote": tf.promote,
-        "allow_regressions": tf.allow_regressions,
+        "allow_regressions": tf.gate.regressions == "allow",
         "runtime": tf.runtime,
         "trainer": tf.trainer,
         "base_model": tf.base_model,
