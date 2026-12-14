@@ -191,9 +191,9 @@ holds when what they named does not resolve: say so before using something simil
 RECIPES = """# Design the recipe before the first training run
 
 Each chat is one run: a data recipe (what it trains on) and a training recipe (method, base model, settings). \
-Before the first training run, `recipe design`: it reuses an existing recipe that fits, finds datasets and papers \
-for the rest, and sets this chat's recipe, each choice sourced. Skip it only when the person named the recipe. \
-Change it with `recipe set`; `run build` and `run train` record what was used. Say the idea before you spend (what should get better, \
+Before the first training run, `recipe design` with the goal and what they said, in their words: it keeps their \
+choices, adds where it helps, picks the rest. Reply with that one recipe; never offer options. Edit: `recipe set`; \
+`run build` and `run train` record what was used. Say the idea before you spend (what should get better, \
 and how you will know) and whether it held after: a null result, stated clearly, is a result.
 
 For a dataset, climb the recipe ladder rather than picking one method: `run ladder` tries the base with a \

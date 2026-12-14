@@ -177,7 +177,8 @@ def render(r: Recipe) -> str:
 
 
 def page(r: Recipe) -> dict[str, Any]:
-    """The recipe as a page for the chat's Live tab."""
+    """The recipe as a page for the chat's Live tab: one recipe, never a menu. What lost stays in the saved
+    recipe (``alternatives``), not on the page."""
     blocks: list[dict[str, Any]] = [
         {"type": "text", "text": f"**Goal.** {r.goal}  \n**Base model.** {r.base_model}"
                                  + (f"  \n**Starts from.** {r.starts_from}" if r.starts_from else "")},
@@ -192,9 +193,6 @@ def page(r: Recipe) -> dict[str, Any]:
     blocks.append({"type": "text", "text": f"**Eval.** {r.eval}"})
     blocks.append({"type": "table", "title": "Sources", "columns": ["Backs", "Source"],
                    "rows": [[s.claim, s.url] for s in r.sources]})
-    if r.alternatives:
-        blocks.append({"type": "table", "title": "Also looked at", "columns": ["Option", "Why not"],
-                       "rows": [[a["option"], a["why_not"]] for a in r.alternatives]})
     if r.gaps:
         blocks.append({"type": "callout", "tone": "warn", "title": "Not confirmed", "text": r.gaps})
     return {"kind": "recipe_design", "title": f"Recipe: {r.goal[:60]}",

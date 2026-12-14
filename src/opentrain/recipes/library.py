@@ -8,7 +8,8 @@ Three places hold them:
 - saved recipes: every recipe designed here, kept under ``~/.opentrain/recipes/library`` so the next project
   with the same kind of goal starts from it.
 
-``existing`` gathers all three for one goal, so a good match is reused and research only fills the gaps.
+``existing`` gathers all three for one goal, each saved recipe with how it did when it ran (``results``):
+candidates the recipe agent compares with what it finds, never a shortcut past searching.
 """
 
 from __future__ import annotations
@@ -101,11 +102,34 @@ def _match(goal: str, kind: str, r: dict[str, Any]) -> float:
     return (1.0 if kind and r.get("kind") == kind else 0.0) + overlap
 
 
-def _brief_saved(r: dict[str, Any]) -> dict[str, Any]:
+def results() -> dict[str, str]:
+    """How each designed recipe did when it ran: recipe id -> its latest held-out gain, from the ledger rows
+    whose run trained from it."""
+    from opentrain.recipes.ledger import _home_path, read_jsonl
+
+    out: dict[str, tuple[float, str]] = {}
+    try:
+        rows = read_jsonl(_home_path(), tolerant=True)
+    except Exception:  # noqa: BLE001 - no ledger yet
+        return {}
+    for r in rows:
+        d = r.get("design")
+        if not d or r.get("delta") is None:
+            continue
+        at = float(r.get("at") or 0)
+        if d not in out or at >= out[d][0]:
+            ci = r.get("ci")
+            out[d] = (at, f"{float(r['delta']):+.3f} vs {r.get('baseline') or 'baseline'}"
+                          + (f" (95% CI {ci[0]:+.3f} to {ci[1]:+.3f})" if isinstance(ci, list | tuple) and len(ci) == 2
+                             else ""))
+    return {k: v for k, (_, v) in out.items()}
+
+
+def _brief_saved(r: dict[str, Any], done: dict[str, str]) -> dict[str, Any]:
     t = r.get("training") or {}
     return {"id": r.get("id"), "goal": r.get("goal"), "kind": r.get("kind"), "base_model": r.get("base_model"),
             "method": t.get("method"), "datasets": [d.get("name") for d in r.get("datasets") or []],
-            "result": r.get("result") or "not run yet"}
+            "result": done.get(r.get("id") or "") or "not run yet"}
 
 
 def _brief_run(r: dict[str, Any]) -> dict[str, Any]:
@@ -122,7 +146,8 @@ def existing(goal: str, kind: str, base_model: str, limit: int = 5) -> dict[str,
         runs = [_brief_run(r) for r in priors(kind, size_b(base_model))[:limit]]
     except Exception:  # noqa: BLE001 - no ledger yet: nothing ran here
         runs = []
+    done = results()
     lib = [r for r in saved() if _match(goal, kind, r) > 0.15]
     lib.sort(key=lambda r: _match(goal, kind, r), reverse=True)
     return {"measured": measured(kind, base_model), "past_runs": runs,
-            "saved": [_brief_saved(r) for r in lib[:limit]]}
+            "saved": [_brief_saved(r, done) for r in lib[:limit]]}

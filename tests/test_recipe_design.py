@@ -86,6 +86,25 @@ def test_saved_recipes_are_found_again_for_a_similar_goal():
     assert not L.existing("classify invoices into five labels", "label", "Qwen/Qwen3.5-4B")["saved"]
 
 
+def test_a_scored_run_records_its_gain_against_the_recipe_it_trained_from():
+    from opentrain.recipes import ledger
+
+    r = D.check(RECIPE).public()
+    L.save(r)
+    assert L.existing(RECIPE["goal"], "other", "Qwen/Qwen3.5-4B")["saved"][0]["result"] == "not run yet"
+    p = ledger._home_path()
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_text(json.dumps({"at": 1, "design": r["id"], "delta": 0.12, "ci": [0.02, 0.2], "baseline": "base"}) + "\n")
+    got = L.existing(RECIPE["goal"], "other", "Qwen/Qwen3.5-4B")["saved"][0]["result"]
+    assert got.startswith("+0.120 vs base") and "95% CI" in got
+
+
+def test_the_page_shows_one_recipe_never_a_menu():
+    p = D.page(D.check(RECIPE))
+    assert not any(b.get("title") == "Also looked at" for b in p["blocks"])
+    assert D.check(RECIPE).public()["alternatives"]  # what lost is kept in the saved recipe
+
+
 # ------------------------------------------------------------------ the reading budget
 
 

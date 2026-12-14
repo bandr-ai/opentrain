@@ -227,8 +227,8 @@ def tools() -> list[Tool]:
           "recipes) and reuses a good match, finds datasets on Hugging Face and Kaggle, reads what papers and "
           "practice measured, and files one recipe (datasets, data steps, method and settings, eval), every choice "
           "with its source. The recipe becomes this chat's data and training recipe and a page on the Live tab. "
-          "`goal`: what the model should do, one line, in your own words, never their code, repo names or data "
-          "(defaults to the chat's goal). `tried`: after a run fell short, what ran and the numbers.",
+          "`goal`: what the model should do, plus anything they said about the data, method or settings, in their "
+          "words; never their code, repo names or data rows (defaults to the chat's goal). `tried`: after a run fell short, what ran and the numbers.",
           S({"goal": {"type": "string"}, "tried": {"type": "string"}}, []), recipe_design,
           title=lambda a: "recipe: " + (a.get("goal") or "design")[:60]),
         T("recipe_library", "The recipes that already exist for a goal: OpenTrain's measured runs, past runs on this "

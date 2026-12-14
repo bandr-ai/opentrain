@@ -1085,6 +1085,12 @@ def ledger_row(ctx: ToolContext, v: Any, baseline: str, bar: str | None = None) 
     kind = task_kind(meta.get("grader"), [x for x in (reference_of(r) for r in _ds(ctx).rows(v.dataset)) if x])
     method = "prompt" if v.is_prompt else (job.get("method") or "sft")
     how = trained_with(state, v)
+    try:  # the designed recipe this chat trains from, so the library learns how it did
+        from opentrain.recipes.recipe import get as chat_recipe
+
+        design = (chat_recipe(ctx.project, ctx.session_id).get("training") or {}).get("design")
+    except Exception:  # noqa: BLE001
+        design = None
     if job.get("recipe"):  # the recipe dataset_train chose, with its real values
         how["recipe"] = recipe_of({}, {**(how.get("recipe") or {}), **job["recipe"]})
     out = None
@@ -1101,7 +1107,8 @@ def ledger_row(ctx: ToolContext, v: Any, baseline: str, bar: str | None = None) 
                              "baseline_score": base["summary"]["mean_score"],
                              "cost_usd": cost, "minutes": minutes,
                              **({"skip_reason": job["skip_reason"]} if job.get("skip_reason") else {}),
-                             "recipe_hash": v.recipe_hash or job.get("recipe_hash")})
+                             "recipe_hash": v.recipe_hash or job.get("recipe_hash"),
+                             **({"design": design} if design else {})})
         out = out or row
     return out
 
