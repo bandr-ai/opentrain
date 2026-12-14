@@ -95,9 +95,16 @@ def sft_row(row: dict[str, Any]) -> dict[str, Any]:
         tools = json.loads(tools)
     trace = bool(tools) or any(m.get("tool_calls") or m["role"] == "tool" for m in msgs) or \
         sum(1 for m in msgs if m["role"] == "assistant") > 1
+    kw = {"chat_template_kwargs": dict(row["chat_template_kwargs"])} if row.get("chat_template_kwargs") else {}
     if trace:
-        return {"messages": msgs, **({"tools": tools} if tools else {})}
-    return {"prompt": msgs[:-1], "completion": msgs[-1:]}
+        return {"messages": msgs, **({"tools": tools} if tools else {}), **kw}
+    return {"prompt": msgs[:-1], "completion": msgs[-1:], **kw}
+
+
+def template_kwargs(rows: list[dict[str, Any]]) -> dict[str, Any]:
+    """The run's chat-template switches (the thinking setting), as the host stamped them on every row
+    (``modal_backend.template_rows``): for a trainer that takes them once, not per example (TRL's GRPO)."""
+    return dict(next((r["chat_template_kwargs"] for r in rows if r.get("chat_template_kwargs")), {}))
 
 
 def prompts(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:

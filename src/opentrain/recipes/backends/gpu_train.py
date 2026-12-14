@@ -57,10 +57,9 @@ THINK_END, final_answer, cosine = algorithm.THINK_END, algorithm.final_answer, a
 
 
 def render(tokenizer, messages: list[dict[str, Any]], *, generation: bool, thinking: bool = False) -> list[int]:
-    """Chat-template token ids. By default ``enable_thinking=False``: answers are trained and served without
-    a thinking block. ``thinking`` (the recipe's ``extra.thinking``) keeps it, for a reasoning model whose
-    reasoning is what gets sampled and trained (to reason shorter, say). Templates that do not know the
-    flag ignore it."""
+    """Chat-template token ids. ``thinking`` is the run's one thinking setting (``extra.thinking``: the dataset's
+    ``inference.thinking``, which evals and serving use too; ``models.thinking_for``). Off by default: answers
+    are trained, scored and served without a thinking block. Templates that do not know the flag ignore it."""
     out = tokenizer.apply_chat_template(messages, tokenize=True, add_generation_prompt=generation,
                                         enable_thinking=thinking)
     if isinstance(out, dict) or hasattr(out, "input_ids"):  # transformers 5 may return a BatchEncoding
@@ -106,6 +105,7 @@ def trace_tokens(tok, row: dict[str, Any], max_tokens: int,
     if not any(m.get("role") == "assistant" for m in msgs):
         raise ValueError("a training example must have an assistant turn")
     kw = {"tools": row["tools"]} if row.get("tools") else {}
+    kw.update(row.get("chat_template_kwargs") or {})  # the run's thinking switch, as every trainer renders it
 
     def count(r: dict[str, Any]) -> int:
         text = tok.apply_chat_template(_unmasked(r["messages"]), tokenize=False, **kw)

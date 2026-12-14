@@ -160,12 +160,54 @@ def vllm_tool_args(model_id: str) -> list[str]:
     return out
 
 
-def request_extra(model_id: str, thinking: bool = False) -> dict[str, Any]:
-    """Chat-request fields for this model on vLLM. Reasoning models run with thinking off unless asked:
-    the coding student is trained on transcripts without a thinking block (the teacher's passes, the
-    person's traces), so it is served and scored the same way, before and after training."""
+def thinks(model_id: str) -> bool:
+    """Whether the model's chat template has a thinking switch that changes what it renders (hybrid models:
+    Qwen3, Qwen3.5+, Gemma 4, Inkling). Instruct-only releases (Qwen3-*-Instruct-2507) and models without a
+    reasoning parser do not think: for them the thinking setting is a no-op."""
     _, reason = family_of(model_id)
-    return {"chat_template_kwargs": {"enable_thinking": bool(thinking)}} if reason else {}
+    return bool(reason) and "instruct" not in model_id.lower()
+
+
+def thinking_for(model_id: str, asked: bool | None) -> bool | None:
+    """THE thinking setting of a model on a task, decided once and carried to training, evals, RL sampling and
+    serving: the dataset's ``inference.thinking`` (set before its held-out rows are sealed and scored), else
+    off. Off is the default for hybrid models because most post-training targets are short answers (labels,
+    extraction, tool calls), where thinking costs tokens and, under an eval's ``max_tokens``, often truncates
+    the answer; a reasoning task opts in with ``inference.thinking`` and a larger ``max_tokens``. None for a
+    model that does not think: the setting is a no-op there and is recorded as such."""
+    if not thinks(model_id):
+        return None
+    return bool(asked)
+
+
+def chat_template_kwargs(model_id: str, thinking: bool | None) -> dict[str, Any]:
+    """The chat-template switches every renderer of ``model_id`` gets for this thinking setting: TRL rows'
+    ``chat_template_kwargs``, OpenTrain's own loop, the Tinker HF fallback, batched evals and every request to
+    a served version. Empty for a model whose template has no switch."""
+    _, reason = family_of(model_id)
+    if not reason:
+        return {}
+    return {"enable_thinking": bool(thinking_for(model_id, thinking))}
+
+
+def describe_thinking(model_id: str, thinking: bool | None) -> str:
+    t = thinking_for(model_id, thinking)
+    return "n/a (the model does not think)" if t is None else ("on" if t else "off")
+
+
+def request_extra(model_id: str, thinking: bool | None = False) -> dict[str, Any]:
+    """Chat-request fields for this model on vLLM (``chat_template_kwargs``). Reasoning models run with
+    thinking off unless asked: a version is served with the thinking setting it was trained and scored with
+    (``version_thinking``); the coding student is trained on transcripts without a thinking block."""
+    kw = chat_template_kwargs(model_id, thinking)
+    return {"chat_template_kwargs": kw} if kw else {}
+
+
+def version_thinking(version: Any) -> bool | None:
+    """The thinking setting a version was trained and scored with (``serving["thinking"]``, recorded when its
+    training job ended), as ``thinking_for`` gives it. Versions from before it was recorded: off."""
+    s = getattr(version, "serving", None) or {}
+    return thinking_for(getattr(version, "base_model", "") or "", s.get("thinking"))
 
 
 def serve_context(model_id: str) -> int:

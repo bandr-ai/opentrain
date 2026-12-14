@@ -12,12 +12,13 @@ _SAMPLING = {"rejection": ("thinking", "prefer", "lora_target"),
 
 
 def capabilities(trainer: str) -> Capabilities | None:
-    if trainer == "modal":  # SFT is TRL's SFTTrainer here: it trains the chosen layers, the template's own thinking
+    if trainer == "modal":  # SFT is TRL's SFTTrainer here: the chosen layers, the run's thinking switch per row
         return Capabilities("own", "modal", ("sft", "rejection", "opd", "rl"),
-                            {"sft": ("lora_target",), **_SAMPLING}, traces=True)
+                            {"sft": ("thinking", "lora_target"), **_SAMPLING}, traces=True)
     if trainer == "runpod":
         return Capabilities("own", "runpod", ("sft", "rejection", "opd", "rl"),
                             {"sft": ("thinking", "lora_target"), **_SAMPLING}, traces=True)
     if trainer == "local":
-        return Capabilities("own", "local", ("sft",), traces=True, note="TRL SFT on this machine's GPU, MPS or CPU")
+        return Capabilities("own", "local", ("sft",), {"sft": ("thinking",)}, traces=True,
+                            note="TRL SFT on this machine's GPU, MPS or CPU")
     return None

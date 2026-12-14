@@ -189,15 +189,36 @@ def batch_target(target: str, state: Path | None = None) -> dict[str, Any] | Non
 
 
 def template_kwargs(base: str, thinking: bool | None) -> dict[str, Any]:
-    """The chat-template switches an open model we serve is asked with: Qwen3 reasoning models think only when
-    the dataset says so; other reasoning models run with thinking off, as the server is started
-    (``models.vllm_tool_args``)."""
-    low = base.lower()
-    if "qwen3" in low and "instruct" not in low:
-        return {"enable_thinking": bool(thinking)}
-    from opentrain.recipes.models import request_extra
+    """The chat-template switches an open model we serve is asked with: the thinking setting the caller
+    carries (a dataset's ``inference.thinking``, a version's recorded one), off when unset
+    (``models.chat_template_kwargs``)."""
+    from opentrain.recipes.models import chat_template_kwargs
 
-    return dict(request_extra(base).get("chat_template_kwargs") or {})
+    return chat_template_kwargs(base, thinking)
+
+
+def thinking_mismatch(state: Path, target: str, thinking: bool | None) -> str | None:
+    """Why ``target`` must not be scored with ``thinking`` (a dataset's setting): a trained version recorded
+    another one (``serving["thinking"]``), so the score would not be of the model as it was trained and as it
+    is served. None when they agree, the model does not think, or the version recorded none."""
+    m = VERSION.match(target or "")
+    if not m:
+        return None
+    from opentrain.evals.registry import Registry, RegistryError
+    from opentrain.recipes.models import describe_thinking, thinking_for
+
+    try:
+        v = Registry(state).served(Registry(state).get(m.group(1)))
+    except RegistryError:
+        return None
+    if "thinking" not in (v.serving or {}):
+        return None
+    had, now = thinking_for(v.base_model, v.serving["thinking"]), thinking_for(v.base_model, thinking)
+    if had is None or had == now:
+        return None
+    return (f"{target} was trained with thinking {describe_thinking(v.base_model, had)} and is served that way; the "
+            f"dataset now answers with thinking {describe_thinking(v.base_model, now)}. Scoring it so would not "
+            "measure the model it is: set the dataset's inference.thinking back, or train a version with this setting")
 
 
 def check_target(target: str, state: Path | None = None) -> None:
@@ -250,6 +271,10 @@ def _version(state: Path, version: str, messages, max_tokens, timeout, t0, think
         raise CompletionError(str(exc)) from None
     if v.checkpoint.startswith("fireworks-sampler://"):
         return _fireworks(v, messages, max_tokens, timeout, t0)
+    if thinking is None:  # asked outside an eval: the setting the version was trained and scored with
+        from opentrain.recipes.models import version_thinking
+
+        thinking = version_thinking(v)
     try:
         ep = endpoint_for(v, project_gpu(state, v.base_model))
     except ServingError as exc:

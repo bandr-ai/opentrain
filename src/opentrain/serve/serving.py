@@ -96,7 +96,33 @@ def project_gpu(state: Path | None, base: str) -> list[str] | None:
 def endpoint_for(version: Version, gpu: list[str] | None = None) -> Endpoint:
     """The OpenAI-compatible endpoint that answers for this version. Raises ``ServingError`` with
     what to do when the version cannot be served as it stands. ``gpu``: what the project serves on
-    (``project_gpu``) for a server OpenTrain runs on Modal or RunPod; a server on other GPUs moves."""
+    (``project_gpu``) for a server OpenTrain runs on Modal or RunPod; a server on other GPUs moves.
+
+    A version on a server OpenTrain runs (Modal, RunPod) is asked with the thinking setting it was trained
+    and scored with (``models.version_thinking``): one vLLM server holds several adapters of a base model, so
+    the switch goes with every request (``Endpoint.extra``), not in the server's defaults."""
+    ep = _endpoint_for(version, gpu)
+    ck = version.checkpoint
+    if isinstance(ep, Endpoint) and not (version.serving or {}).get("base_url") and not version.is_prompt and (
+            version.backend in ("modal", "runpod") or ck.startswith(("modal://", "runpod://", "hf://"))):
+        from dataclasses import replace
+
+        from opentrain.recipes.models import request_extra, version_thinking
+
+        ep = replace(ep, extra=request_extra(version.base_model, version_thinking(version)) or None)
+    return ep
+
+
+def thinking_extra(ep: Endpoint, body: dict[str, Any]) -> dict[str, Any]:
+    """``body`` with the version's chat-template switches (``ep.extra``) under what the client sent itself: a
+    client that sets ``chat_template_kwargs`` keeps its own choice, any other gets the version's."""
+    extra = (ep.extra or {}).get("chat_template_kwargs")
+    if not extra:
+        return body
+    return {**body, "chat_template_kwargs": {**extra, **(body.get("chat_template_kwargs") or {})}}
+
+
+def _endpoint_for(version: Version, gpu: list[str] | None = None) -> Endpoint:
     s = version.serving or {}
     if version.is_prompt and not s.get("base_url"):
         return _wrapped_endpoint(version, gpu)
@@ -487,6 +513,7 @@ class _Handler(BaseHTTPRequestHandler):
             else:
                 ep = endpoint_for(version, project_gpu(self.proxy.state, version.base_model))
                 url, upstream_model = f"{ep.base_url}{suffix}", ep.model
+                body = thinking_extra(ep, body)  # served as it was trained and scored
                 headers = _auth_headers(ep.api_key_env)
         except ServingError as e:
             self.proxy.record({**entry, "status": 501, "error": str(e), "latency_s": 0.0})

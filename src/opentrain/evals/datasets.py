@@ -222,6 +222,11 @@ def run(state: Path, directory: Path, dataset: str, target: str, *, split: str =
     if not rows:
         raise DatasetError(f"{dataset} has no {split} rows to evaluate")
     spec, held_sha, inference = conf["grader"], conf["heldout_sha"], conf["inference"]
+    from opentrain.kernel.complete import thinking_mismatch
+
+    why = thinking_mismatch(state, target, inference.get("thinking"))  # scored as it was trained and is served
+    if why:
+        raise DatasetError(why)
     plan = batch_target(target, state) if batched is not False else None
     if batched and plan is None:
         raise DatasetError(f"{target} cannot be answered in one batch: that is for open models on Modal (modal/<id>, "
