@@ -316,6 +316,8 @@ def _open_web(q: str, n: int, get: Callable = _get, searx: Callable | None = Non
                 lists.append(fut.result())
             except Exception as exc:  # noqa: BLE001
                 errors.append(f"{name}: {_clip(str(exc), 80)}")
+                if name == "searxng" and base == searxng.LOCAL:  # ours went away: start it again next search
+                    searxng.lost()
     out, seen = [], set()
     for row in (r for group in zip(*[x + [None] * (n - len(x)) for x in lists]) for r in group if r):
         key = row["url"].split("#")[0].rstrip("/")

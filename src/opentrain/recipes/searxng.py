@@ -7,6 +7,11 @@ on this machine only (127.0.0.1), needs no key and costs nothing.
 ``address()`` never waits: the first call starts the container in the background (the first pull is ~380 MB) and
 returns None, so that search uses the other sources; later calls return the address once it answers.
 
+The container lives only as long as the OpenTrain process that started it: it is started attached (``docker run
+-i --rm``) and stops when its input closes, which the operating system does however that process ends (an exit, a
+crash, ``kill -9``). Nothing restarts it and nothing is left in Docker. Another OpenTrain process that was using it
+starts its own at its next search.
+
 - ``OPENTRAIN_SEARXNG=http://host:port`` uses that instance and starts nothing;
 - on is the default: it is only off when Docker is missing or the start failed (DuckDuckGo alone, retried), or
   when the person asked (``OPENTRAIN_SEARXNG=off``, or ``set_enabled(False)``, remembered in
@@ -16,6 +21,7 @@ returns None, so that search uses the other sources; later calls return the addr
 
 from __future__ import annotations
 
+import atexit
 import json
 import logging
 import os
@@ -38,7 +44,12 @@ RETRY = 600.0  # after a failed start, wait this long before trying Docker again
 
 log = logging.getLogger("opentrain.searxng")
 _lock = threading.Lock()
-_state: dict[str, object] = {"ready": False, "starting": False, "failed_at": 0.0, "why": None}
+_state: dict[str, object] = {"ready": False, "starting": False, "failed_at": 0.0, "why": None, "proc": None}
+SWITCH = "opentrain.searxng=attached"
+"""The label of a container that stops with the process that started it; one without it (an older OpenTrain's,
+which restarted forever) is replaced."""
+ENTRY = "/usr/local/searxng/entrypoint.sh >/dev/null 2>&1 & pid=$!; cat >/dev/null; kill $pid; wait $pid"
+"""SearXNG's own entrypoint, stopped when the container's input closes: the dead-man's switch."""
 
 
 def _settings() -> Path:
@@ -75,6 +86,7 @@ def set_enabled(on: bool) -> str:
     f.parent.mkdir(parents=True, exist_ok=True)
     f.write_text("turned off by the person\n")
     _state.update(ready=False)
+    _let_go()
     if shutil.which("docker"):
         try:
             _docker("stop", NAME, timeout=30)
@@ -101,48 +113,73 @@ def _docker(*args: str, timeout: float = 30) -> subprocess.CompletedProcess:
     return subprocess.run(["docker", *args], capture_output=True, text=True, timeout=timeout, check=False)
 
 
+def _let_go() -> None:
+    """Close the container's input: the one this process started stops and is removed."""
+    proc = _state.get("proc")
+    _state["proc"] = None
+    if proc is not None:
+        try:
+            proc.stdin.close()
+        except Exception:  # noqa: BLE001 - already gone
+            pass
+
+
+def lost() -> None:
+    """A search to the local SearXNG failed: it is gone (the process that started it ended, Docker quit). The next
+    search starts it again; this one goes on with DuckDuckGo."""
+    if _state.get("proc") is None or _state["proc"].poll() is not None:
+        _state.update(ready=False, proc=None)
+
+
 def _start() -> None:
     try:
         if not shutil.which("docker"):
             raise RuntimeError("Docker is not installed")
         if _docker("info", "--format", "{{json .ServerVersion}}", timeout=15).returncode != 0:
             raise RuntimeError("Docker is installed but not running")
-        found = _docker("ps", "-a", "--filter", f"name=^{NAME}$", "--format", "{{json .State}}")
-        state = json.loads(found.stdout.strip() or '""')
-        if state == "running":
-            pass
-        elif state:
-            r = _docker("start", NAME)
-            if r.returncode != 0:
-                raise RuntimeError(r.stderr.strip()[:200])
-        elif not enabled():  # the person turned it off while Docker was being checked
+        found = _docker("ps", "-a", "--filter", f"name=^{NAME}$", "--format", "{{json .State}} {{json .Labels}}")
+        state, _, labels = (found.stdout.strip() or '"" ""').partition(" ")
+        if json.loads(state or '""') == "running" and SWITCH in labels and _answers(LOCAL, timeout=2):
+            _state.update(ready=True, why=None)  # another OpenTrain's, alive: use it (it restarts ours if it goes)
             return
-        else:
-            if _port_taken(PORT):  # another program has the port: a container would be created and never answer
-                raise RuntimeError(f"port {PORT} is used by another program (set OPENTRAIN_SEARXNG_PORT to another)")
-            log.info("web search: starting a local SearXNG in Docker (%s on 127.0.0.1:%s; the first start downloads "
-                     "~380 MB)", NAME, PORT)
-            r = _docker("run", "-d", "--name", NAME, "--restart", "unless-stopped",
-                        "-p", f"127.0.0.1:{PORT}:8080", "-v", f"{_settings()}:/etc/searxng",
-                        "--label", "opentrain=searxng", IMAGE, timeout=900)
+        if json.loads(state or '""'):  # stopping, broken, or an older one that restarted forever: replace it
+            _docker("rm", "-f", NAME)
+        if not enabled():  # the person turned it off while Docker was being checked
+            return
+        if _port_taken(PORT):  # another program has the port: a container would be created and never answer
+            raise RuntimeError(f"port {PORT} is used by another program (set OPENTRAIN_SEARXNG_PORT to another)")
+        if _docker("image", "inspect", IMAGE).returncode != 0:
+            log.info("web search: downloading SearXNG for local web search (~380 MB, once)")
+            r = _docker("pull", IMAGE, timeout=900)
             if r.returncode != 0:
-                _docker("rm", "-f", NAME)  # never leave a half-made container behind to retry against
                 raise RuntimeError(r.stderr.strip()[:200])
-            if not enabled():  # turned off while the image downloaded: on stays the default, but they asked
-                _docker("stop", NAME)
-                return
+        if not enabled():  # turned off while the image downloaded
+            return
+        errlog = _settings() / "docker.log"  # a file, never an unread pipe that could fill and stall docker
+        err = errlog.open("wb")
+        proc = subprocess.Popen(["docker", "run", "-i", "--rm", "--name", NAME, "-p", f"127.0.0.1:{PORT}:8080",
+                                 "-v", f"{_settings()}:/etc/searxng", "--label", "opentrain=searxng",
+                                 "--label", SWITCH, "--entrypoint", "/bin/sh", IMAGE, "-c", ENTRY],
+                                stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=err)  # noqa: SIM115
+        _state["proc"] = proc
         for _ in range(60):
+            if proc.poll() is not None:
+                raise RuntimeError(errlog.read_text(errors="replace").strip()[:200] or "the container stopped at once")
             if _answers(LOCAL):
                 _state.update(ready=True, why=None)
-                log.info("web search: SearXNG + DuckDuckGo (local SearXNG at %s)", LOCAL)
+                log.info("web search: SearXNG + DuckDuckGo (local SearXNG at %s, stops when OpenTrain does)", LOCAL)
                 return
             time.sleep(1)
+        _let_go()
         raise RuntimeError("SearXNG started but did not answer within a minute")
     except Exception as exc:  # noqa: BLE001 - search goes on without it
         _state.update(failed_at=time.monotonic(), why=str(exc))
         log.info("web search: DuckDuckGo only, no local SearXNG (%s); trying again in %d minutes", exc, RETRY // 60)
     finally:
         _state["starting"] = False
+
+
+atexit.register(_let_go)
 
 
 def address(spawn: bool = True) -> str | None:
@@ -158,9 +195,6 @@ def address(spawn: bool = True) -> str | None:
         failed = float(_state["failed_at"] or 0)
         if _state["starting"] or (failed and time.monotonic() - failed < RETRY):
             return None
-        if _answers(LOCAL, timeout=1):  # started by an earlier OpenTrain process
-            _state["ready"] = True
-            return LOCAL
         if not spawn:
             return None
         _state["starting"] = True
@@ -186,9 +220,9 @@ def engines() -> dict[str, object]:
     env = (os.environ.get("OPENTRAIN_SEARXNG") or "").strip()
     if enabled() and env and env.lower().startswith("http"):
         return {"on": True, "engines": "SearXNG (yours) + DuckDuckGo", "note": f"your SearXNG at {env}"}
-    if enabled() and not _state["ready"] and not _state["starting"] and _answers(LOCAL, timeout=0.5):
-        _state["ready"] = True  # up already (started by another OpenTrain, or by Docker on boot)
+    if enabled() and _state["ready"] and not _answers(LOCAL, timeout=0.5):
+        lost()  # the status says what is really running
     if enabled() and _state["ready"]:
         return {"on": True, "engines": "SearXNG + DuckDuckGo",
-                "note": f"local SearXNG in Docker ({NAME}, 127.0.0.1:{PORT}); turn it off in the chat"}
+                "note": f"local SearXNG in Docker ({NAME}, 127.0.0.1:{PORT}); it stops when OpenTrain does"}
     return {"on": enabled(), "engines": "DuckDuckGo only", "note": status()}
