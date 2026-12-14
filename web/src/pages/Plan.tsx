@@ -4,7 +4,7 @@ import { useApp } from "../App";
 import { dur, money, toast, toastError, useNow } from "../ui";
 import { useResource } from "../useResource";
 import { fillComposer } from "./Composer";
-import { SketchBox, Station } from "../sketch";
+import { Station } from "../sketch";
 
 // The chat's plan, live: the recipe's steps in order, what each costs (estimated, or as billed), how far it got.
 // Before approval each step can be dropped and one button runs the rest; after it, each step follows its job.
@@ -70,10 +70,7 @@ export function PlanView({ sid }: { sid: string }) {
   if (loading) return <section className="sk-plan"><p className="faint small">Loading the plan…</p></section>;
   if (!plan) {
     return (
-      <SketchBox seed={`${sid}:noplan`} dashed as="section" className="sk-empty">
-        <h2 className="sk-hand">No plan yet</h2>
-        <p>Before anything paid or long runs, the steps show up here with their price, for you to approve.</p>
-      </SketchBox>
+      <p className="rv-muted">No plan yet.</p>
     );
   }
 
@@ -131,11 +128,11 @@ export function PlanView({ sid }: { sid: string }) {
       {pending && (
         <div className="sk-go">
           <button className="btn primary sk-go-btn" disabled={busy || totals.keep.length === 0} onClick={approve}>
-            {busy ? "Approving…" : `Run it · about ${money(totals.keepUsd)}`}
+            {busy ? "Approving…" : `Approve & run · est. ${money(totals.keepUsd)}`}
           </button>
-          <span className="faint small">
-            {totals.keep.length === 0 ? "Keep at least one step." : dropped.size ? `${dropped.size} dropped. ` : "Untick a step to drop it. "}Nothing paid runs before this.
-          </span>
+          {dropped.size > 0 && <span className="small muted">
+            {totals.keep.length === 0 ? "Select at least one step." : `${dropped.size} excluded`}
+          </span>}
         </div>
       )}
       {(plan.approvals?.length ?? 0) > 0 && <details className="sk-more"><summary>Approval history · revision {plan.revision}</summary>

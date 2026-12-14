@@ -111,7 +111,7 @@
 }
 
 .decision-stack { display:grid; gap:10px; min-width:0; }
-.decision-pin { min-width:0; padding:14px 16px; background:var(--frame-fill); border:1px solid var(--frame-edge); border-left:3px solid var(--warn); border-radius:var(--frame-radius); overflow-wrap:anywhere; }
+.decision-pin { min-width:0; padding:14px 16px; background:var(--frame-fill); border:1px solid var(--frame-edge); border-radius:var(--frame-radius); overflow-wrap:anywhere; }
 .decision-heading, .decision-actions { display:flex; flex-wrap:wrap; align-items:center; gap:8px 14px; }
 .decision-heading { justify-content:space-between; }
 .decision-heading h2 { margin:0; color:var(--text); font:600 16px/1.4 var(--sans); letter-spacing:-.015em; }

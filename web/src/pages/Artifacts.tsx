@@ -18,7 +18,7 @@ type Decision = {
 
 /** The go-ahead button says what it approves: "Run it (about $0.65)". */
 const optionLabel = (d: Decision, o: string, i: number) =>
-  i === 0 && d.approves?.cost_usd ? `${o} (about ${money(d.approves.cost_usd)})` : o;
+  i === 0 && d.approves?.cost_usd ? `${o} (about ${money(d.approves.cost_usd)})` : o === "Not yet: keep improving" ? "Not yet" : o;
 
 export type Artifact = {
   id: string; kind: string; title: string; summary: string; version: number; created: string;
@@ -114,7 +114,7 @@ export function PendingDecision({ page, chat }: { page: Artifact; chat?: string 
   return <section className="decision-pin" aria-label={d.question}>
     <div className="decision-heading">
       <h2>{d.question}</h2>
-      <a href={review}>{page.kind === "eval_comparison" ? "Review comparison" : "Review details"} ↗</a>
+      <a href={review}>{page.kind === "eval_comparison" ? "Compare" : "Details"} ↗</a>
     </div>
     {chat && page.session_id && <a className="decision-chat" href={"#/c/" + encodeURIComponent(page.session_id)}>{chat}</a>}
     {page.summary && <p>{page.summary}</p>}
@@ -330,7 +330,7 @@ function ArtifactView({ id }: { id: string }) {
               <input className="input art-note" placeholder="or answer in your own words, then Enter" value={note}
                 onChange={(e) => setNote(e.target.value)} readOnly={pending !== null}
                 onKeyDown={(e) => { if (e.key === "Enter" && note.trim()) { e.preventDefault(); decide(""); } }} />
-              <p className="faint small art-note-hint">Enter sends it as your answer; with an option below, it goes along as a note.</p>
+              <p className="faint small art-note-hint">Enter to reply, or choose an option to include your note.</p>
               <div className="row art-options">
                 {a.decision.options.map((o, i) => (
                   <button key={o} className={`btn ${i === 0 ? "primary" : ""}`} disabled={pending !== null} aria-busy={pending === o}

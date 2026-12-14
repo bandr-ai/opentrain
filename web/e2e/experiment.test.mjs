@@ -35,12 +35,12 @@ test("approval becomes live evidence and outcomes agree across artifacts and rel
     await waitText(usage, /spent.*limit/);
     assert.match(await usage.innerText(), /Not measured yet/);
     // the pending plan is the Live tab's decision; its go-ahead says what it costs
-    const go = panel.getByRole("button", { name: /^Run it/ });
+    const go = panel.getByRole("button", { name: /^Approve & run · est\./ });
     await go.click();
     // Live now follows the running job: its title and attempts finished so far (1 of 2: one is held open)
     await panel.getByText("Two-task experiment").first().waitFor({ timeout: 15000 });
     await waitText(panel, /\b1\/2\b/);
-    assert.equal(await panel.getByRole("button", { name: /^Run it/ }).count(), 0, "the approved plan still asks");
+    assert.equal(await panel.getByRole("button", { name: /^Approve & run · est\./ }).count(), 0, "the approved plan still asks");
     const doc = panel.getByRole("article", { name: "Testing import fixes" });
     const current = panel.getByRole("region", { name: "Current work" });
     const sketch = panel.getByRole("region", { name: "Plan progress" });

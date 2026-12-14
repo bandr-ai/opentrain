@@ -78,7 +78,7 @@ export function ChatData({ sid }: { sid: string }) {
         <BeforeAfter m={m} />
         <FinalExamples m={m} onOpen={m.output?.kind === "rl" ? undefined : setRow} />
       </>}
-      {ts && (m ? <details className="df-sec df-details"><summary><h2>Every training example · {ts.examples}</h2><span className="disclosure-caret" aria-hidden="true">▸</span></summary>
+      {ts && (m ? <details className="df-sec df-details"><summary><h2>Examples · {ts.examples}</h2><span className="disclosure-caret" aria-hidden="true">▸</span></summary>
         <TrainingSet sid={sid} ts={ts} onOpen={setRow} bare /></details> : <TrainingSet sid={sid} ts={ts} onOpen={setRow} />)}
       {m && <RecipeDetails m={m} />}
       {tr.error && <p className="err small">{tr.error}</p>}
@@ -116,7 +116,7 @@ function TrainingSet({ sid, ts, onOpen, bare }: { sid: string; ts: NonNullable<C
   const total = ts.sizes.reduce((a, b) => a + b, 0);
   return (
     <section className="now-card">
-      {!bare && <h2 className="label">This chat's training set</h2>}
+      {!bare && <h2 className="label">Training set</h2>}
       <p className="small muted">
         {ts.examples} examples, about {k(total)} tokens
         {Object.keys(ts.models).length > 0 && <> (solved by {Object.entries(ts.models).map(([m, n]) => `${model(m)} ${n}`).join(", ")})</>}.
@@ -211,14 +211,14 @@ export function TaskModal({ id, onClose }: { id: string; onClose: () => void }) 
           </dl>
           <details><summary className="label">The reference answer</summary><Diff text={data.patch} /></details>
           <h3 className="label" style={{ marginTop: 18 }}>Attempts</h3>
-          {data.attempts.length === 0 ? <p className="faint small">No model has tried it yet.</p> : data.attempts.map((a, i) => (
+          {data.attempts.length === 0 ? <p className="faint small">No attempts yet.</p> : data.attempts.map((a, i) => (
             <details key={i} className="attempt">
               <summary>
                 <span className={a.passed == null ? "muted" : a.passed ? "ok" : "err"}>{a.passed == null ? "ungraded" : a.passed ? "passed" : "failed"}</span> {model(a.model)}
                 <span className="faint small"> · {Math.round(a.seconds)}s · {a.tool_calls} tool calls · {k(a.tokens_out)} tokens out{a.end_reason ? ` · ${a.end_reason}` : ""}</span>
               </summary>
               {a.error && <pre className="err small">{a.error}</pre>}
-              {a.patch ? <Diff text={a.patch} /> : <p className="faint small">It changed nothing.</p>}
+              {a.patch ? <Diff text={a.patch} /> : <p className="faint small">No changes.</p>}
             </details>
           ))}
         </div>
@@ -246,7 +246,7 @@ function RowModal({ sid, index, onClose }: { sid: string; index: number; onClose
       {!data && !error && <p className="faint"><span className="spinner" /> loading…</p>}
       {data && (
         <>
-          <p className="small muted">{data.turns} model turns, {data.tool_calls} tool calls, about {k(data.approx_tokens)} tokens. The model learns to write every assistant turn.</p>
+          <p className="small muted">{data.turns} model turns, {data.tool_calls} tool calls, about {k(data.approx_tokens)} tokens.</p>
           <div className="turns">
             {data.messages.map((m, i) => (
               <div key={i} className={`turn ${m.role}`}>

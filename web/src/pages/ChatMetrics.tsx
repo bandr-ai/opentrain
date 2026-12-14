@@ -44,13 +44,13 @@ export function ChatMetrics({ sid }: { sid: string }) {
       {cmp?.candidate && <PairedComparison c={cmp} />}
       {mine.filter((j) => j.state === "running" && j.experiment).map((j) => <section className="now-card" key={j.id}>
         <h2>{j.title} · provisional</h2><Outcome job={j} />
-        <p className="small muted">Results update as attempts finish. This is not a final model comparison.</p>
+        <p className="small muted">Provisional results.</p>
       </section>)}
 
       {otherScores.length > 0 && (
         <section className="now-card">
           <h2 className="label">{cmp?.available ? "Other scores on held-out tasks" : "Score on the held-out tasks"}</h2>
-          <p className="small muted">Each model over the tasks it was scored on. Different models may cover different tasks, so compare only within the paired view above.</p>
+          <p className="small muted">Task sets may differ. Use paired scores for comparisons.</p>
           <BarList max={1} bars={otherScores.map((s) => ({
             key: s.name, label: name(s.name), value: s.pass_rate || 0, text: pct(s.pass_rate), strong: !s.name.startsWith("base:") && !s.name.startsWith("frontier:"),
             note: `${s.passed ?? "?"}/${s.tasks ?? "?"} graded tasks · ${s.ungraded} ungraded${s.median_seconds ? ` · ${Math.round(s.median_seconds)}s median` : ""}${s.mean_tokens ? ` · ${Math.round(s.mean_tokens / 100) / 10}k tokens` : ""}`,
@@ -61,7 +61,7 @@ export function ChatMetrics({ sid }: { sid: string }) {
       {data && (data.attempts.length > 0 || curves.length > 0) && <h2 className="cmp-h">Practice · training tasks</h2>}
       {data && data.attempts.length > 0 && (
         <section className="now-card">
-          <p className="small muted">What each model managed on the tasks it learns from. Practice scores show the training signal; they cannot show that the model improved.</p>
+          <p className="small muted">Training scores alone cannot establish improvement.</p>
           <BarList max={1} bars={data.attempts.map((a) => ({ key: a.model, label: name(a.model), value: a.pass_rate ?? 0, text: a.pass_rate == null ? "Not measured" : pct(a.pass_rate), note: `${a.passed}/${a.graded} graded attempts · ${a.ungraded} ungraded · ${a.tasks} tasks` }))} />
           <table className="table" style={{ marginTop: 10 }}>
             <thead><tr><th>Model</th><th className="num">tasks solved</th><th className="num">tokens out</th><th className="num">tool calls</th><th className="num">seconds</th><th>how attempts ended</th></tr></thead>
@@ -92,7 +92,7 @@ export function ChatMetrics({ sid }: { sid: string }) {
       {costs.length > 0 && (
         <section className="now-card">
           <h2 className="label">Spend</h2>
-          <p className="small muted">{money(spent)} recorded{estimate ? ` of about ${money(estimate)} planned` : ""}. A job's cost is the provider's bill once it is in, an estimate until then.</p>
+          <p className="small muted">{money(spent)} recorded{estimate ? ` of about ${money(estimate)} planned` : ""}. Costs are estimates until billed.</p>
           <BarList bars={costs.map((j) => {
             const cs = (j as { cost_status?: CostStatus }).cost_status;
             return { key: j.id, label: j.title, value: j.cost_usd || 0, text: money(j.cost_usd),
@@ -106,17 +106,17 @@ export function ChatMetrics({ sid }: { sid: string }) {
 
 /** The headline sentence: what the paired comparison supports, and no more. */
 function answer(c: Comparison | undefined): string {
-  if (!c || !c.candidate) return c?.provisional ? "An evaluation is running. Nothing is scored yet." : "Nothing scored in this chat yet. Score a model on the held-out tasks to start.";
+  if (!c || !c.candidate) return c?.provisional ? "Evaluation running…" : "No scores yet.";
   const cand = name(c.candidate.name);
-  if (!c.available || !c.baseline) return `Only ${cand} is scored in this chat, so there is no comparison yet. Score the base model on the same held-out tasks to compare.`;
+  if (!c.available || !c.baseline) return `Only ${cand} has scores. A baseline is needed for comparison.`;
   const base = name(c.baseline.name);
-  if (!c.comparable) return `No conclusion: no task was graded for both ${base} and ${cand}.`;
+  if (!c.comparable) return `No tasks were graded for both ${base} and ${cand}.`;
   const { fixed, regressed } = c.counts;
   const net = fixed - regressed;
   const v = verdict(fixed, regressed);
   const on = `on ${plural(c.graded_both, "matched graded task")}`;
   const diff = net === 0 ? `${cand} passed as many tasks as ${base} ${on}` : `${cand} passed ${Math.abs(net)} ${net > 0 ? "more" : "fewer"} ${Math.abs(net) === 1 ? "task" : "tasks"} than ${base} ${on}`;
-  if (c.provisional) return `Provisional: ${diff}. An evaluation is still running, so this can change.`;
+  if (c.provisional) return `Provisional: ${diff}. Evaluation in progress.`;
   const tail = v === "better" ? " That gap is larger than chance would explain." : v === "worse" ? " That loss is larger than chance would explain."
     : fixed + regressed === 0 ? "" : ` With ${plural(fixed + regressed, "task")} changing, chance could explain this: not a measured ${net >= 0 ? "improvement" : "regression"}.`;
   if (v === "close" && (fixed === 0 || regressed === 0)) { // every change one way, but too few to call it

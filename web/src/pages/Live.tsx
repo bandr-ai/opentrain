@@ -295,8 +295,8 @@ function Waiting({ page }: { page?: Artifact }) {
   };
   return page
     ? <a className="waiting-row" href={`#/a/${encodeURIComponent(page.id)}`}>
-      <span className="waiting-what"><b>Needs your decision</b> {page.decision?.question || page.title}</span><span>Decide →</span></a>
-    : <button className="waiting-row" onClick={go}><b>Waiting on you</b><span>Answer it →</span></button>;
+      <span className="waiting-what"><b>{page.decision?.question || page.title}</b></span><span>Decide →</span></a>
+    : <button className="waiting-row" onClick={go}><b>Reply needed</b><span>Reply →</span></button>;
 }
 
 function toStep(id: string, tool: { name?: string; state?: string; title?: string; error?: string }, at?: number): Step {
@@ -335,7 +335,7 @@ function DoingNow({ sid, steps, working, cut }: { sid: string; steps: Step[]; wo
   const secs = step ? Math.max(0, Math.round(now - step.at)) : 0;
   // Show actual work in this turn. Parallel calls have no implied order.
   const active = steps.filter((s) => s.state === "running" || s.state === "pending");
-  if (!steps.length) return <p className="live-status"><span className="live-dot on" />Working on your request…</p>;
+  if (!steps.length) return <p className="live-status"><span className="live-dot on" />Working…</p>;
   return <Activity steps={active.length ? active : steps.slice(-3)} elapsed={step ? dur(secs) || "just now" : undefined} />;
 }
 

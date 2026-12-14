@@ -1,7 +1,7 @@
 import { ExperimentCard, experimentCost } from "./Experiment";
 import { Job } from "../api";
 import { useApp } from "../App";
-import { dur, money, Monkey, pct, Progress, useNow } from "../ui";
+import { dur, money, pct, Progress, useNow } from "../ui";
 import { useResource } from "../useResource";
 import { JobLogFold, JobPhaseLine, useJobTail } from "./JobPhase";
 import { TabPages } from "./Artifacts";
@@ -43,20 +43,20 @@ export function ChatRuns({ sid }: { sid: string }) {
       <header className="now-head">
         <h1>Runs</h1>
       </header>
-      <RecipeCard title="This run's training recipe" part={recipes?.training}
-        empty="Not chosen yet. The agent writes it when it picks how this run trains; what the training job actually used shows beside it." />
+      {recipes?.training && Object.keys(recipes.training).length > 0 &&
+        <RecipeCard title="Training recipe" part={recipes.training} empty="" />}
       <TabPages sid={sid} tab="runs" />
       {!data && <p className="faint"><span className="spinner" /> loading…</p>}
-      {data && runs.length === 0 && <div className="quiet"><Monkey size={56} mood="sleeping" /><p>No jobs yet. Once the plan is approved, each step shows up here as it runs.</p></div>}
+      {data && runs.length === 0 && <p className="rv-muted">No runs yet.</p>}
       {runs.length > 0 && (
         <div className="stats">
           <div className="stat"><b>{runs.length}</b><span>jobs</span></div>
-          <div className="stat"><b>{running.length}</b><span>running now</span></div>
-          <div className="stat"><b>{gpuSeconds ? dur(gpuSeconds) : "—"}</b><span>on GPUs</span></div>
+          <div className="stat"><b>{running.length}</b><span>running</span></div>
+          <div className="stat"><b>{gpuSeconds ? dur(gpuSeconds) : "—"}</b><span>GPU time</span></div>
           <div className="stat"><b>{spent || !unknownCost ? money(spent) : "Unknown"}</b><span>recorded{pending ? ` · ${pending} pending` : ""}{unknownCost ? ` · ${unknownCost} unknown` : ""}</span></div>
         </div>
       )}
-      {holding > 0 && <p className="cmp-limits" role="status">{holding === 1 ? "1 job has" : `${holding} jobs have`} no confirmed GPU release: {holding === 1 ? "it" : "they"} may still bill. Check the provider before leaving.</p>}
+      {holding > 0 && <p className="cmp-limits" role="status">GPU release unconfirmed for {holding} {holding === 1 ? "job" : "jobs"}. Billing may continue. Check the provider.</p>}
       {runs.map((r) => <RunCard key={r.id} run={r} job={jobs.find((j) => j.id === r.id)} />)}
     </div>
   );
