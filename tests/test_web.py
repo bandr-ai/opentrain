@@ -273,3 +273,14 @@ def test_recipes_lists_methods(tmp_path):
     got = api.recipes(tmp_path)
     assert all(m["proven"] for m in got["methods"])
     assert [d["id"] for d in got["data"]] == ["cleaned", "passes_only", "best_sessions", "with_public"]
+
+
+def test_baseline_comparison_counts_only_shared_graded_tasks():
+    attempts = [{"name": "tuned"}]
+    api._climb("base", attempts, {
+        "base": {"a": False, "b": True, "c": None, "d": False, "e": True},
+        "tuned": {"a": True, "b": False, "c": True, "d": False, "f": True},
+    })
+    assert attempts[0]["baseline_comparison"] == {
+        "tasks": 3, "before": 1, "after": 1, "fixed": 1, "regressed": 1,
+    }

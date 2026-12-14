@@ -4,6 +4,7 @@ import { useApp } from "../App";
 import { useResource } from "../useResource";
 import { ago } from "../ui";
 import { Climb, current, dataLine, METHOD, shortName, useModels, useRecipes, VERDICT, verdictClass } from "./Climb";
+import { BeforeAfter } from "./Workspace";
 import { Dock } from "./Dock";
 
 // One model: where it stands, its climb, every trained version with what it learned and lost against the best
@@ -54,6 +55,7 @@ export default function ModelPage({ id }: { id: string }) {
           </div>
         </div>
 
+        {picked && m.base && <BeforeAfter base={m.base} attempt={picked} />}
         <div className="rv-cols">
           <section className="rv-main">
             <h2>Chats about {m.name}</h2>

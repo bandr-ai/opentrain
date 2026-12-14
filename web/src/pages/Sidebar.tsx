@@ -80,6 +80,8 @@ export default function Sidebar({ current, onPick }: { current: string; onPick?:
 
       <nav className="side-nav" aria-label="Pages">
         <a className={current === "home" ? "on" : ""} href="#/" onClick={onPick}>Models</a>
+        <a className={current === "traces" ? "on" : ""} href="#/traces" onClick={onPick}>Datasets</a>
+        <a className={current === "experiments" ? "on" : ""} href="#/experiments" onClick={onPick}>Experiments</a>
         <a className={current === "tasks" ? "on" : ""} href="#/tasks" onClick={onPick}>Tasks</a>
         <a className={current === "recipes" ? "on" : ""} href="#/recipes" onClick={onPick}>Recipes</a>
       </nav>

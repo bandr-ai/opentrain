@@ -11,7 +11,7 @@ import "./traceExamples.css";
 // came from is sealed too: only the person's own browser (signed in by `opentrain web`) can open it.
 
 type Row = {
-  key: string; score: number; reasons: string[]; in: boolean; why_out: string | null; choice: "in" | "out" | null;
+  copies?: number; key: string; score: number; reasons: string[]; in: boolean; why_out: string | null; choice: "in" | "out" | null;
   sealed: boolean; agent?: string; repo?: string | null; at?: string | null; repaired: { correction: string } | null;
   ask: string; turns: number; tool_calls: number;
 };
@@ -42,20 +42,34 @@ const when = (at?: string | null) => {
   return Number.isNaN(d.getTime()) ? "" : d.toLocaleDateString(undefined, { month: "short", day: "numeric" });
 };
 
-export function TraceExamples() {
-  const { data, reload } = useResource<Review>("/api/traces/examples", {
+export function TraceExamples({ explorer = false }: { explorer?: boolean }) {
+  const { data, reload, error } = useResource<Review>("/api/traces/examples", {
     events: (e) => e.type === "traces.updated" || (e.type === "job.updated" && e.data?.state === "succeeded"),
   });
   const [show, setShow] = useState<Show>("all");
   const [limit, setLimit] = useState(PAGE);
   const [open, setOpen] = useState<string | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
-  const person = usePerson();
+  const signedIn = usePerson();
+  const person = !explorer && signedIn;
+  const [filters, setFilters] = useState({repo: "", agent: "", from: "", to: "", copies: false});
+  function change(next: Partial<typeof filters>) {
+    setFilters({...filters, ...next});
+    setLimit(PAGE);
+  }
 
-  const rows = useMemo(() => (data?.rows || []).filter((r) =>
-    show === "all" ? true : show === "in" ? r.in : show === "out" ? !r.in : show === "repaired" ? !!r.repaired : !!r.choice),
-  [data, show]);
-  if (!data || !data.total) return null;
+  const rows = useMemo(() => (data?.rows || []).filter(r => {
+    if (filters.repo && filters.repo !== r.repo || filters.agent && filters.agent !== r.agent) return false;
+    if (filters.copies && (r.copies ?? 0) < 2) return false;
+    if (filters.from || filters.to) {
+      const date = new Date(r.at || "");
+      if (isNaN(date.getTime())) return false;
+      const day = new Date(date.getTime() - date.getTimezoneOffset() * 60000).toISOString().slice(0,10);
+      if (filters.from && day < filters.from || filters.to && day > filters.to) return false;
+    }
+    return show === "all" ? true : show === "in" ? r.in : show === "out" ? !r.in : show === "repaired" ? !!r.repaired : !!r.choice;
+  }), [data, show, filters]);
+  if (!data?.total) return explorer ? <p className="rv-muted">{error ? "Could not load examples." : data ? "No examples yet. Import coding sessions from chat to review them here." : "Loading examples…"}</p> : null;
 
   const pick = async (r: Row, choice: "in" | "out" | null) => {
     setBusy(r.key);
@@ -75,6 +89,17 @@ export function TraceExamples() {
         </p>
       </div>
       <ScoreStrip rows={data.rows} line={data.min_score} />
+      {explorer && <div className="ws-tools">
+        {(["repo","agent"] as const).map(k => <label key={k}>{k === "repo" ? "Repository" : "Agent"}
+          <select value={filters[k]} onChange={e => change({[k]: e.target.value})}>
+            <option value="">All</option>
+            {[...new Set(data.rows.map(r => r[k]).filter(Boolean))].sort().map(v => <option key={v}>{v}</option>)}
+          </select></label>)}
+        {(["from","to"] as const).map(k => <label key={k}>{k === "from" ? "From" : "Through"}
+          <input type="date" value={filters[k]} onChange={e => change({[k]: e.target.value})} /></label>)}
+        <label><span><input type="checkbox" checked={filters.copies} onChange={e => change({copies:e.target.checked})}/> Exact duplicates</span></label>
+        <button className="rv-btn" onClick={() => {change({repo:"", agent:"", from:"", to:"", copies:false}); setShow("all");}}>Reset</button>
+      </div>}
       <div className="row wrap filters">
         <div className="seg" role="group" aria-label="Show">
           {([["all", `all ${data.total}`], ["in", `in ${data.kept}`], ["out", `out ${data.total - data.kept}`],
@@ -83,6 +108,7 @@ export function TraceExamples() {
           ))}
         </div>
       </div>
+      {explorer && <p className="small muted" role="status">{rows.length} matching examples · Choose Out to exclude a sample or Auto to restore scoring. Duplicates have identical messages.</p>}
       <ol className="tx-list">
         {rows.slice(0, limit).map((r) => {
           const h = headline(r);
@@ -94,7 +120,8 @@ export function TraceExamples() {
               </button>
               <div className="tx-main">
                 <button className="tx-ask" onClick={() => (!r.sealed || person) && setOpen(r.key)} disabled={r.sealed && !person}
-                  title={r.sealed ? (person ? SEALED_NOTE : "Only a browser signed in by `opentrain web` can open it") : undefined}>
+                  title={r.sealed ? explorer ? "Sealed for evaluation" : (person ? SEALED_NOTE : "Only a browser signed in by `opentrain web` can open it") : undefined}>
+                  {(r.copies ?? 0) > 1 && <span className="tx-tag">{r.copies} copies</span>}
                   {r.repaired && <span className="tx-tag rep">repaired</span>}
                   {r.sealed ? <span className="faint">sealed: a sealed task came from this work</span> : r.ask || <span className="faint">no request text</span>}
                 </button>

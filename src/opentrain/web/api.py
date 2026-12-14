@@ -542,6 +542,8 @@ def versions(state: Path) -> dict[str, Any]:
             "pass_rate": pass_rate if pass_rate is not None else summ["pass_rate"],
             "median_seconds": med if med is not None else summ["median_seconds"],
             "heldout_scored": summ["tasks"],
+            "dataset": v.dataset,
+            "recipe_hash": v.recipe_hash,
             "trained_on": _run_training_data(state, v.run_id),
         })
     can_revert = cur is not None
@@ -923,6 +925,15 @@ def _climb(base: str | None, attempts: list[dict[str, Any]], passed: dict[str, d
         learned = sum(1 for t in both if mine[t] and not theirs[t])
         lost = sum(1 for t in both if theirs[t] and not mine[t])
         a.update(vs=best, learned=learned, lost=lost, verdict=verdict(learned, lost) if best else "same")
+        if base:
+            original = passed[base]
+            shared = [t for t, outcome in mine.items() if outcome is not None and original.get(t) is not None]
+            a["baseline_comparison"] = {
+                "tasks": len(shared), "before": sum(bool(original[t]) for t in shared),
+                "after": sum(bool(mine[t]) for t in shared),
+                "fixed": sum(bool(mine[t] and not original[t]) for t in shared),
+                "regressed": sum(bool(original[t] and not mine[t]) for t in shared),
+            }
         if best is None or a["verdict"] == "better":
             best = a["name"]
     return best

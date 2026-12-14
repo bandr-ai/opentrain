@@ -44,14 +44,20 @@ export default function ModelsHome() {
       <div className="rv-wrap">
         <header className="rv-head rv-hero">
           <div className="rv-hero-text">
-            <h1>Your models</h1>
+            <span className="ws-kicker">OpenTrain / {models.length ? "Overview" : "Getting started"}</span>
+            <h1>{models.length ? "Your models" : "Build your first model"}</h1>
             <p>{!res.data ? "Loading…" : models.length
               ? `${models.length} model${models.length === 1 ? "" : "s"}. ${climbed} ${climbed === 1 ? "has" : "have"} climbed past ${climbed === 1 ? "its" : "their"} base model. Each line is the score on that model's own sealed tasks.`
-              : "No models yet. Pick a start below, or just tell the agent what it should get better at."}</p>
+              : "Choose a starting point to draft a chat. Review the plan and cost before training."}</p>
           </div>
           {res.data && <ClimbHero />}
         </header>
 
+        <nav className="ws-steps" aria-label="Training workflow">
+          <a href="#/traces"><b>01</b> Review data</a>
+          <a href="#/tasks"><b>02</b> Check tasks</a>
+          <a href="#/experiments"><b>03</b> Compare runs</a>
+        </nav>
         {readyRows.length > 0 && (
           <section className="rv-card rv-list">
             {readyRows.map((m) => (
@@ -110,7 +116,7 @@ export default function ModelsHome() {
             <span className="rv-start-ico"><GlyphClimb size={26} /></span>
             <span className="rv-start-title">New model</span>
             <span className="rv-muted rv-small">Say what it should get better at. The agent works out the rest.</span>
-            <span className="rv-start-go">Start <span aria-hidden="true">→</span></span>
+            <span className="rv-start-go">Draft chat <span aria-hidden="true">→</span></span>
           </button>
         </div>}
 
@@ -124,7 +130,7 @@ export default function ModelsHome() {
                   <span className="rv-start-ico"><Glyph size={26} /></span>
                   <span className="rv-start-title">{title}</span>
                   <span className="rv-muted rv-small">{line}</span>
-                  <span className="rv-start-go">Start <span aria-hidden="true">→</span></span>
+                  <span className="rv-start-go">Draft chat <span aria-hidden="true">→</span></span>
                 </button>
               );
             })}

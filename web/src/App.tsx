@@ -14,6 +14,7 @@ import { EvalDetail } from "./pages/Evals";
 import Jobs from "./pages/Jobs";
 import Artifacts, { Artifact } from "./pages/Artifacts";
 import Settings from "./pages/Settings";
+import { Experiments, Splits } from "./pages/Workspace";
 import { TraceExamples } from "./pages/TraceExamples";
 import { armAudio, hear, resetSoundWatch } from "./sounds";
 
@@ -320,14 +321,16 @@ export default function App() {
   else if (route.page === "s") { main = <BoardPage stage={route.arg || undefined} />; selected = "s"; }
   else if (route.page === "a") { main = <Artifacts id={route.arg} />; selected = "a"; }
   else if (route.page === "grid") main = <GridPage dataset={route.arg || board?.dataset || ""} />;
+  else if (route.page === "experiments") { main = <Experiments />; selected = "experiments"; }
   else if (route.page === "traces") {
     main = (
       <div className="now tabpage">
         <header className="now-head">
-          <h1>Your trace examples</h1>
+          <h1>Dataset explorer</h1>
           <p className="faint small">Every request from your coding sessions, scored on evidence it was good work. Any chat that trains on traces picks from these; flip one here and every chat follows.</p>
         </header>
-        <TraceExamples />
+        <Splits />
+        <TraceExamples explorer />
       </div>
     );
     selected = "traces";

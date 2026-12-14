@@ -501,6 +501,7 @@ export type DataUsed = {
 };
 export type Recipe = { id: string; name?: string; what: string; proven?: string | null };
 export type Attempt = {
+  baseline_comparison?: {tasks:number; before:number; after:number; fixed:number; regressed:number};
   name: string; time?: string; base_model?: string; method?: string | null; data?: DataUsed | null; live: boolean;
   passed: number; tasks: number; vs?: string | null; learned?: number; lost?: number; verdict?: Verdict;
 };

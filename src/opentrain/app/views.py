@@ -11,6 +11,7 @@ Read-only, and cheap enough to call on every refresh.
 from __future__ import annotations
 
 import functools
+import hashlib
 import json
 import time
 from collections import Counter, defaultdict
@@ -348,7 +349,43 @@ def runs(project: Any, sid: str) -> list[dict[str, Any]]:
     return [_compute(project, j) for j in jobs]
 
 
-def _compute(project: Any, j: dict[str, Any]) -> dict[str, Any]:
+def experiments(project: Any) -> list[dict[str, Any]]:
+    """Project history with scalar settings and aggregate results only."""
+    rows = []
+    for job in project.store.find("job", newest_first=True):
+        if job.get("kind") not in ("train", "eval", "sample"):
+            continue
+        info = _compute(project, job, count_examples=False)
+        row = {k: info.get(k) for k in ("id", "title", "kind", "state", "time", "cost_source",
+                                       "loss", "reward", "provider", "data_hash")}
+        result = job.get("result")
+        if not isinstance(result, dict):
+            result = {}
+        row.update(task_pool_hash=job.get("task_pool_hash"), dataset=job.get("dataset") or result.get("dataset"), method=job.get("method"),
+                   model=info.get("model") or job.get("target") or result.get("model"),
+                   version=job.get("version") or result.get("version"), split=job.get("split"),
+                   eval_hash=job.get("eval_hash"), run_id=job.get("run_id"),
+                   cost_usd=job.get("cost_usd") if job.get("cost_usd") is not None else result.get("cost_usd"))
+        row["metrics"] = {k: v for k, v in result.items()
+                          if k in ("passed", "rows", "graded", "pass_rate", "mean_score", "tasks", "errors",
+                                   "median_seconds", "tokens", "failed", "score", "attempts")
+                          and type(v) in (int, float)}
+        steps = result.get("steps")
+        if isinstance(steps, list) and steps and isinstance(steps[-1], dict):
+            for key in ("pass_rate", "graded", "step"):
+                if type(steps[-1].get(key)) in (int, float):
+                    row["metrics"]["last_round_" + key] = steps[-1][key]
+        settings = info.get("settings") or job.get("settings") or {}
+        row["settings"] = {k: v for k, v in settings.items()
+                           if k in ("rounds", "tasks_per_round", "attempts_per_task", "method", "lora_rank",
+                                    "epochs", "learning_rate", "batch_size", "framework",
+                                    "max_tokens", "seed", "steps", "temperature", "max_steps", "top_p")
+                           and isinstance(v, (str, int, float, bool))} if isinstance(settings, dict) else {}
+        rows.append(row)
+    return rows
+
+
+def _compute(project: Any, j: dict[str, Any], *, count_examples: bool = True) -> dict[str, Any]:
     t = j.get("time") or {}
     started, ended = t.get("started") or t.get("created"), t.get("ended")
     out: dict[str, Any] = {
@@ -371,13 +408,13 @@ def _compute(project: Any, j: dict[str, Any]) -> dict[str, Any]:
         except Exception:  # noqa: BLE001 - the backend's own record may be gone
             b = {}
         spec = b.get("spec") or {}
-        out.update(provider=j.get("backend") or b.get("backend"), model=spec.get("base_model"),
+        out.update(data_hash=b.get("data_hash"), provider=j.get("backend") or b.get("backend"), model=spec.get("base_model") or j.get("model"),
                    gpu=b.get("gpu") or out["gpu"], device=b.get("device") or out["device"],
                    usd_per_hour=b.get("usd_per_hour") or out["usd_per_hour"], backend_job=j["backend_job"],
                    settings={k: spec.get(k) for k in ("method", "lora_rank", "epochs", "learning_rate",
-                                                      "batch_size", "max_tokens") if k in spec}
+                                                      "batch_size", "max_tokens", "framework") if k in spec}
                    | {k: v for k, v in (spec.get("extra") or {}).items() if isinstance(v, (str, int, float, bool))},
-                   examples=_count_lines(Path(spec["data"])) if spec.get("data") else None)
+                   examples=_count_lines(Path(spec["data"])) if count_examples and spec.get("data") else None)
     if out["usd_per_hour"] is None and out["gpu"] and out["provider"] in ("modal",):
         try:
             from opentrain.recipes.backends.modal_backend import rate
@@ -394,6 +431,7 @@ def trace_review(project: Any, min_score: float | None = None) -> dict[str, Any]
     from opentrain.data.traces.quality import DEFAULT_MIN_SCORE
     from opentrain.kernel.tools.coding import trace_examples
 
+    fingerprints = Counter()
     review: list[dict[str, Any]] = []
     keep, dropped = trace_examples(project.state, min_score=min_score, review=review)
     rows = []
@@ -405,7 +443,13 @@ def trace_review(project: Any, min_score: float | None = None) -> dict[str, Any]
         rep = m.get("repaired")
         shape = {"ask": "", "turns": 0, "tool_calls": 0} if sealed else \
             {k: v for k, v in _shape(ex).items() if k in ("ask", "turns", "tool_calls")}
+        fingerprint = None
+        if not sealed and ex.get("messages"):
+            payload = json.dumps(ex["messages"], sort_keys=True, ensure_ascii=False)
+            fingerprint = hashlib.sha256(payload.encode()).hexdigest()
+            fingerprints[fingerprint] += 1
         rows.append({
+            "_fingerprint": fingerprint,
             "key": r["key"], "score": q.get("score", 0.0), "reasons": q.get("reasons") or [],
             "in": not r["out"], "why_out": r["out"], "choice": r["choice"], "sealed": sealed,
             "agent": m.get("agent"), "repo": _repo_name(repo) if repo else None,
@@ -413,6 +457,8 @@ def trace_review(project: Any, min_score: float | None = None) -> dict[str, Any]
             "repaired": {"correction": "" if sealed else rep.get("correction", "")} if isinstance(rep, dict) else None,
             **shape,
         })
+    for row in rows:
+        row["copies"] = fingerprints[row.pop("_fingerprint")]
     rows.sort(key=lambda x: (-x["score"], x["key"]))
     return {"min_score": DEFAULT_MIN_SCORE if min_score is None else min_score, "total": len(rows),
             "kept": len(keep), "dropped": dropped, "rows": rows}

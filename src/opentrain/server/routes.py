@@ -165,6 +165,13 @@ async def jobs(request: web.Request):
                                                         active=request.query.get("active") == "1"))
 
 
+@routes.get("/api/experiments")
+async def experiments(request: web.Request):
+    from opentrain.app import views
+
+    return ok(await asyncio.to_thread(views.experiments, project_of(request)))
+
+
 @routes.get("/api/job/{jid}")
 async def job(request: web.Request):
     return ok(project_of(request).services["jobs"].get(request.match_info["jid"]))
