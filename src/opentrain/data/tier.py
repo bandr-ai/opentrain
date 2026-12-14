@@ -29,8 +29,8 @@ its own scored attempts (``ability``). Fit, data and caveats (Python only, scaff
 research_notes/task-creation/calibration/report.md.
 
 What the instruction shows (the failing test command, a file name) is a separate setting. It changes
-which part of the work is measured (finding the place vs changing it), not the tier; see the hack-hour
-skill for the fixed aids per tier.
+which part of the work is measured (finding the place vs changing it), not the tier; see
+skills/goal-coding/references/task-levels.md for what each level shows.
 """
 
 from __future__ import annotations

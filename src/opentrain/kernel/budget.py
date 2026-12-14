@@ -1,4 +1,4 @@
-"""The budget ledger. Set in the Trainfile, enforced here; no run can raise it.
+"""The spend ledger and the optional GPU budget. Set in the Trainfile, enforced here; no run can raise it.
 
 Spend is reserved before an action (a sampling batch, a training job) and settled after it with
 the real figure. A reservation that would take the period's total over the budget is refused
@@ -8,9 +8,12 @@ append-only file, so it survives restarts and a crashed run's open reservations 
 are settled or released. A reservation made inside a job is tagged with the job, so a restart that ends
 the job settles it.
 
-The budget covers what the work spends: training, GPU compute, and the API calls jobs make (sampling,
-evals, judges). The agent's own model (the one you chat with) is not on it: its tokens and dollars are
-shown on the chat and never drawn from here.
+The budget is a cap on GPU spend: training, serving and scoring on the person's GPU accounts (``kind``
+"gpu"). It is optional: with no budget nothing is refused for money, and spend is still recorded and shown.
+The API calls jobs make (sampling, evals, judges, labelling, a teacher on an API model) are recorded here
+too, as ``kind`` "api": shown beside the GPU spend, never capped by the budget (each paid step still comes to
+the person with its price first). The agent's own model (the one you chat with) is not on this ledger: its
+tokens and dollars are shown on the chat and capped separately (``agent_cap``).
 """
 
 from __future__ import annotations
@@ -29,6 +32,10 @@ from opentrain.kernel.trainfile import Budget
 
 class BudgetExceeded(RuntimeError):
     pass
+
+
+GPU, API = "gpu", "api"
+"""What a ledger entry paid for: GPU time (the budget caps it) or API calls by jobs (recorded, never capped)."""
 
 
 class Ledger:
@@ -55,21 +62,25 @@ class Ledger:
             return None
         return now - timedelta(days=self.budget.period_days)
 
-    def committed(self, run_id: str | None = None, now: datetime | None = None) -> float:
-        """Settled spend plus open reservations, inside the current window (or the run, for a per-run budget)."""
-        return round(sum(s["amount"] for s in self._states(run_id, now).values()), 6)
+    def committed(self, run_id: str | None = None, now: datetime | None = None, kind: str | None = GPU) -> float:
+        """Settled spend plus open reservations, inside the current window (or the run, for a per-run budget).
+        ``kind``: GPU (what the budget caps, the default), API, or None for both."""
+        return round(sum(s["amount"] for s in self._states(run_id, now, kind).values()), 6)
 
-    def reserved(self, run_id: str | None = None, now: datetime | None = None) -> float:
+    def reserved(self, run_id: str | None = None, now: datetime | None = None, kind: str | None = GPU) -> float:
         """Held for work still running (its estimate), not yet spent."""
-        return round(sum(s["amount"] for s in self._states(run_id, now).values() if s["open"]), 6)
+        return round(sum(s["amount"] for s in self._states(run_id, now, kind).values() if s["open"]), 6)
 
-    def _states(self, run_id: str | None = None, now: datetime | None = None) -> dict[str, dict]:
+    def _states(self, run_id: str | None = None, now: datetime | None = None,
+                kind: str | None = None) -> dict[str, dict]:
         now = now or datetime.now(UTC)
         start = self._window_start(now)
         state: dict[str, dict] = {}
         for e in self._entries():
             at = datetime.fromisoformat(e["at"])
             if e["op"] == "reserve":
+                if kind is not None and e.get("kind", GPU) != kind:
+                    continue
                 if start is not None and at < start:
                     continue
                 # A per-run budget counts only this run's reservations; settlements follow them by id.
@@ -85,6 +96,9 @@ class Ledger:
         return state
 
     def remaining(self, run_id: str | None = None) -> float:
+        """GPU dollars the budget has left; infinite when no budget is set."""
+        if self.budget.dollars is None:
+            return float("inf")
         return round(self.budget.dollars - self.committed(run_id), 6)
 
     @contextlib.contextmanager
@@ -97,27 +111,30 @@ class Ledger:
             finally:
                 fcntl.flock(fh, fcntl.LOCK_UN)
 
-    def reserve(self, usd: float, what: str, run_id: str | None = None) -> str:
+    def reserve(self, usd: float, what: str, run_id: str | None = None, kind: str = GPU) -> str:
+        """Hold ``usd`` before spending it. GPU spend past the budget is refused; API spend is only recorded."""
         if usd < 0:
             raise ValueError("a reservation cannot be negative")
         with self._locked():
-            return self._reserve(usd, what, run_id)
+            return self._reserve(usd, what, run_id, kind)
 
-    def _reserve(self, usd: float, what: str, run_id: str | None) -> str:
-        left = self.remaining(run_id)
-        if usd > left + 1e-9:
-            raise BudgetExceeded(
-                f"{what} needs ${usd:.2f}; ${left:.2f} of {self.budget.describe()} is left. "
-                "Raise the budget in the Trainfile to allow it."
-            )
-        return self._hold(usd, what, run_id)
+    def _reserve(self, usd: float, what: str, run_id: str | None, kind: str = GPU) -> str:
+        if kind == GPU:
+            left = self.remaining(run_id)
+            if usd > left + 1e-9:
+                raise BudgetExceeded(
+                    f"{what} needs ${usd:.2f} of GPU time; ${left:.2f} of the {self.budget.describe()} is left. "
+                    "Raise the budget in the Trainfile (or Settings) to allow it."
+                )
+        return self._hold(usd, what, run_id, kind)
 
-    def _hold(self, usd: float, what: str, run_id: str | None) -> str:
+    def _hold(self, usd: float, what: str, run_id: str | None, kind: str = GPU) -> str:
         from opentrain.kernel.progress import current_job
 
         rid = uuid.uuid4().hex[:12]
         job = current_job()
         self._append({"op": "reserve", "id": rid, "usd": usd, "what": what, "run_id": run_id,
+                      **({"kind": kind} if kind != GPU else {}),
                       **({"job": job} if job else {}), "at": datetime.now(UTC).isoformat()})
         return rid
 
@@ -133,7 +150,8 @@ class Ledger:
         with self._locked():
             self._append({"op": "release", "id": rid, "usd": 0, "at": datetime.now(UTC).isoformat()})
 
-    def charge(self, usd: float, what: str, run_id: str | None = None, key: str | None = None) -> None:
+    def charge(self, usd: float, what: str, run_id: str | None = None, key: str | None = None,
+               kind: str = GPU) -> None:
         """Record spend that already happened. Never refused: past the budget it is still recorded (the
         money is gone) and the next reservation is refused instead. A negative ``usd`` is a correction.
         ``key`` makes it happen once: a charge whose key is already in the ledger is not recorded again."""
@@ -150,6 +168,7 @@ class Ledger:
                     return
             rid = uuid.uuid4().hex[:12]
             self._append({"op": "reserve", "id": rid, "usd": 0.0, "what": what, "run_id": run_id,
+                          **({"kind": kind} if kind != GPU else {}),
                           **({"key": key} if key else {}), "at": datetime.now(UTC).isoformat()})
             self._settle(rid, round(float(usd), 6))
 
@@ -197,19 +216,39 @@ def chat_run_id(project: Any, session_id: str | None) -> str | None:
 
 
 def left(ledger: Ledger, run_id: str | None) -> float:
-    """Dollars left for ``run_id``. On a per-run budget a chat with no run yet has all of it (its first paid
-    step opens the run); on a period budget every run draws on the same total."""
+    """GPU dollars left for ``run_id`` (infinite with no budget). On a per-run budget a chat with no run yet has
+    all of it (its first paid step opens the run); on a period budget every run draws on the same total."""
+    if ledger.budget.dollars is None:
+        return float("inf")
     if run_id is None and ledger.budget.period_days is None:
         return round(ledger.budget.dollars, 6)
     return ledger.remaining(run_id)
 
 
 def budget_left(project: Any, session_id: str | None = None) -> float:
-    """What the budget has left for this chat: the one figure every tool, page and state line shows."""
+    """What the GPU budget has left for this chat: the one figure every tool, page and state line shows.
+    Infinite when no budget is set (``shown`` turns it into a figure for a page or a tool result)."""
     from opentrain.kernel import trainfile
 
     return left(Ledger(project.state, trainfile.for_project(project.directory).budget),
                 chat_run_id(project, session_id))
+
+
+def shown(usd: float) -> float | None:
+    """A dollars-left figure for JSON and text: None when there is no cap."""
+    return None if usd == float("inf") else round(usd, 4)
+
+
+def left_text(project: Any, session_id: str | None = None) -> str:
+    """One line for a state line or a tool result: GPU spend so far and the cap, if any."""
+    from opentrain.kernel import trainfile
+
+    tf = trainfile.for_chat(project, session_id)
+    ledger, run_id = Ledger(project.state, tf.budget), chat_run_id(project, session_id)
+    spent = ledger.committed(run_id) if run_id or tf.budget.period_days is not None else 0.0
+    if tf.budget.dollars is None:
+        return f"GPU spend ${spent:.2f} (no budget set)"
+    return f"GPU budget ${left(ledger, run_id):.2f} left of {tf.budget.describe()}"
 
 
 class Meter:
@@ -217,8 +256,9 @@ class Meter:
     steps have been costing (with headroom), and settles its real cost after, whatever happens. A stop
     part-way (the budget, a cancel, an error) leaves every step that was paid for in the ledger."""
 
-    def __init__(self, ledger: Ledger, what: str, run_id: str | None = None, estimate: float = 0.0):
-        self.ledger, self.what, self.run_id = ledger, what, run_id
+    def __init__(self, ledger: Ledger, what: str, run_id: str | None = None, estimate: float = 0.0,
+                 kind: str = GPU):
+        self.ledger, self.what, self.run_id, self.kind = ledger, what, run_id, kind
         self.estimate, self.observed = estimate, 0.0
         self.measured = estimate > 0  # what a step costs is known: steps run side by side
         self.in_flight = 0
@@ -232,10 +272,10 @@ class Meter:
             while not self.measured and self.in_flight:
                 self.lock.wait()
             amount = max(self.estimate, 1.5 * self.observed)
-            if not self.measured and self.ledger.remaining(self.run_id) <= 0:
-                raise BudgetExceeded(f"{self.what}: nothing is left of {self.ledger.budget.describe()}, and what a "
-                                     "step costs is not known yet. Raise the budget in the Trainfile to allow it.")
-            rid = self.ledger.reserve(amount, self.what, self.run_id)
+            if self.kind == GPU and not self.measured and self.ledger.remaining(self.run_id) <= 0:
+                raise BudgetExceeded(f"{self.what}: nothing is left of the {self.ledger.budget.describe()}, and "
+                                     "what a step costs is not known yet. Raise the budget in the Trainfile to allow it.")
+            rid = self.ledger.reserve(amount, self.what, self.run_id, self.kind)
             self.in_flight += 1
             return rid
 

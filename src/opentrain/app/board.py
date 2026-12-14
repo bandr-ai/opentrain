@@ -85,7 +85,7 @@ def board(state: Path, directory: Path, *, dataset: str | None = None, jobs: lis
           proposals: list[dict[str, Any]] | None = None, run_id: str | None = None) -> dict[str, Any]:
     """``run_id``: the chat's run, for a budget set per run (``budget.chat_run_id``)."""
     from opentrain.kernel import trainfile
-    from opentrain.kernel.budget import Ledger, left
+    from opentrain.kernel.budget import API, Ledger, left, shown
     from opentrain.kernel.tools.data import summarize
 
     jobs = jobs or []
@@ -101,9 +101,12 @@ def board(state: Path, directory: Path, *, dataset: str | None = None, jobs: lis
 
     ledger = Ledger(state, tf.budget)
     held = ledger.reserved(run_id)
-    budget = {"spent_usd": round(ledger.committed(run_id) - held, 4), "reserved_usd": round(held, 4),
-              "remaining_usd": round(left(ledger, run_id), 4),
-              "limit_usd": tf.budget.dollars, "text": tf.budget.describe()}
+    # GPU spend (what the optional budget caps); the API calls jobs made are shown beside it, never capped
+    gpu = ledger.committed(run_id) if run_id or tf.budget.period_days is not None else 0.0
+    api = ledger.committed(run_id, kind=API) if run_id or tf.budget.period_days is not None else 0.0
+    budget = {"spent_usd": round(gpu - held, 4), "reserved_usd": round(held, 4),
+              "remaining_usd": shown(left(ledger, run_id)), "limit_usd": tf.budget.dollars,
+              "api_usd": round(api, 4), "text": tf.budget.describe()}
 
     versions = [v for v in reg.versions() if name and v.dataset == name]
     board_rows = scoreboard(state, name, live) if name else []

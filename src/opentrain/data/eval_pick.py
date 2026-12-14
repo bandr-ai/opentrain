@@ -1,6 +1,6 @@
 """Choose the sealed eval from mined tasks, after training data is built from every trace.
 
-Hack Hour trains on all of the person's sessions at once, so the eval cannot be protected by holding sessions
+A run may train on all of the person's sessions at once, so the eval cannot be protected by holding sessions
 back. It is protected on the other side instead: a task whose answer the training data already contains is
 never an eval task. A task counts as seen when
 

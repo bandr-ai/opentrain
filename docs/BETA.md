@@ -6,9 +6,11 @@ send feedback.
 
 ## What you need
 
-- macOS or Linux, Python 3.11+ and [uv](https://docs.astral.sh/uv/).
-- **Claude Code**, signed in. OpenTrain's agent runs on your own Claude login (no API key), and Claude
-  is the teacher whose runs the small model learns from.
+- macOS or Linux, Python 3.11 to 3.14 and [uv](https://docs.astral.sh/uv/).
+- **A model for the agent**: [Claude Code](https://claude.com/claude-code), signed in (run `claude` once),
+  so the agent runs on your own Claude login with no API key; or an API key (`ANTHROPIC_API_KEY`, or another
+  provider in Settings > The agent's model). Claude is also the teacher whose runs the small model learns
+  from. `opentrain web` says plainly if nothing here can run the agent.
 - **Somewhere to train**, on your own account:
   - [Modal](https://modal.com): `modal setup` once. Trains Qwen3.5 / Qwen3.8 and serves them.
   - or [Tinker](https://tinker.thinkingmachines.ai/keys?new_key=true): paste your key in Settings (or set
@@ -16,6 +18,9 @@ send feedback.
     Inkling 2 Mini has a free tier (64K context, rate-limited): base model
     `thinkingmachines/Inkling-2-Mini:peft:65536:free`.
   - or RunPod: `opentrain login runpod`.
+- For coding tasks: **Docker** running ([Docker Desktop](https://www.docker.com/products/docker-desktop/)).
+  Every attempt on a task runs in that task's own container, and tasks from a non-Python repo are checked
+  there. Not needed for training on a dataset.
 - For coding: repos you work in, checked out on your machine. Where a repo has tests that run here,
   they check each task; where it does not, a judge compares the model's change with the real one
   (after the checks you name, like a build or a type check), and the scorecard says which.
@@ -53,8 +58,11 @@ In the app, click **build my own coding agent**. The agent:
 4. proposes training, with its price; nothing paid runs until you approve it;
 5. scores the trained model and ships it only if it wins with nothing regressing.
 
-A first training run on Modal with a 4B model costs about $1–3. Set the ceiling in the `Trainfile`
-(`budget  $5 a week`); OpenTrain will not spend past it.
+A first training run on Modal with a 4B model costs about $1–3. Every paid step comes to you with its price
+first, and the GPU spend so far shows in the chat and in Settings. To cap GPU spend (training, serving and
+scoring on your GPU accounts), set a GPU budget in Settings or the `Trainfile` (`budget  $5 a week`);
+OpenTrain will not spend GPU time past it. With no budget there is no cap. The agent's own model is not
+counted in it (its cost shows on each chat), and neither are the API calls jobs make (shown beside it).
 
 Not coding? Ask for anything else in your own words ("a small model that writes our support replies
 from these tickets", "is Haiku good enough on these questions?"), or drop a CSV on the app.
@@ -69,8 +77,9 @@ from these tickets", "is Haiku good enough on these questions?"), or drop a CSV 
 | Training examples | Uploaded, with credentials scrubbed, to **your** Modal / Tinker / RunPod account when you approve a training run. |
 | Usage telemetry | Anonymous events to PostHog (commands, tool and job outcomes in ranges; never prompts, code, paths or keys). Off with `opentrain telemetry off` or `DO_NOT_TRACK=1`. |
 
-The `Trainfile` in your project says what OpenTrain may do (budget, what may leave the machine,
-which tasks are held out); the server enforces every line.
+The `Trainfile` in your project says what OpenTrain may do (an optional GPU budget, what may leave the
+machine, which tasks are held out); the server enforces every line. You do not need one: OpenTrain never
+writes it on its own, and saving Settings creates it.
 
 ## Sending feedback
 

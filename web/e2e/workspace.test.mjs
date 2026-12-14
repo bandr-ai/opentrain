@@ -62,9 +62,8 @@ test("project labels and dataset suffixes preserve source identity", () => {
     module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022,
   }}).outputText)(exports);
   const {sourceName, availableName, displayTitle} = exports;
-  assert.equal(displayTitle("Hack Hour RL ×2", "run"), "RL ×2");
-  assert.equal(displayTitle("Hack Hour: Review changes", "chat"), "Review changes");
-  assert.equal(displayTitle("Review Hack Hour", "chat"), "Review Hack Hour");
+  assert.equal(displayTitle("  Review changes ", "chat"), "Review changes");
+  assert.equal(displayTitle("", "chat"), "chat");
   assert.equal(sourceName("checkout","coding"), "checkout / coding");
   assert.notEqual(sourceName("orders","coding"), sourceName("checkout","coding"));
   const taken = new Set(["coding", "orders", "orders-2"]);

@@ -89,13 +89,14 @@ def test_a_teacher_labelling_rows_charges_what_it_cost(tmp_path, monkeypatch):
             break
         time.sleep(0.05)
     assert job["state"] == "succeeded", job
-    assert _ledger(project).committed() == 0.75
+    # API calls by a job: recorded and shown, never drawn from the GPU budget
+    assert _ledger(project).committed(kind="api") == 0.75 and _ledger(project).committed() == 0
 
 
 # ---------------------------------------------------------------------- one figure for what is left
 
 
-def test_dataset_costs_count_against_a_per_run_budget(tmp_path, monkeypatch):
+def test_api_costs_are_recorded_beside_a_per_run_gpu_budget(tmp_path, monkeypatch):
     from opentrain.kernel.complete import Completion
     from opentrain.kernel.tools import data
 
@@ -104,9 +105,10 @@ def test_dataset_costs_count_against_a_per_run_budget(tmp_path, monkeypatch):
     monkeypatch.setattr("opentrain.kernel.complete.complete",
                         lambda *a, **k: Completion(text="hi", seconds=0.1, cost=1.5))
     data.model_try(SimpleNamespace(project=project, session_id=sid), "some/model", "hello")
-    assert budget_left(project, sid) == 3.5  # the try was charged to this chat's run
-    other = project.create_session()["id"]
-    assert budget_left(project, other) == 5.0  # another chat's run is untouched
+    assert budget_left(project, sid) == 5.0  # API spend is not on the GPU budget
+    from opentrain.kernel.budget import chat_run_id
+
+    assert _ledger(project).committed(chat_run_id(project, sid), kind="api") == 1.5  # but recorded on this run
 
 
 def test_the_state_line_shows_the_chats_budget_left(tmp_path):

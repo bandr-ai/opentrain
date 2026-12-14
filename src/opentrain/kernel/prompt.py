@@ -86,8 +86,7 @@ Everything else is yours: which data to keep, how to grade, how many examples, w
 what they already told you or what you can find out (`status`, `data list`, the project folder, `traces scan`).
 
 Common starts have playbooks (skills); load the one that fits and adapt it:
-- **"My own coding model", "from my coding history", "Hack Hour"**: `goal/hack-hour` (wins over `goal/coding`).
-- **"Train on my coding" / "my agent keeps doing X"**: `goal/coding`.
+- **"My own coding model", "from my coding history", "train on my coding", "my agent keeps doing X"**: `goal/coding`.
 - **Any training run** (planning it, choosing settings, judging the result, a run that fell short): \
 `train/post-train`. Its reference files sit beside its SKILL.md; `read` them by path.
 - **"Make it cheaper / faster"** on a model they already have: `goal/efficient`.
@@ -108,7 +107,7 @@ and propose again. Skipped: do not do it. Check a step is possible (data present
 before you propose it. Then go on to the next step yourself, until the goal is met or the next step is one of \
 the three stops above.
 
-When the budget left (`status`) is below the next step, say so and propose the cheapest step that still answers \
+When a GPU budget is set (it is optional: it caps GPU time only) and what it has left (`status`) is below the next step, say so and propose the cheapest step that still answers \
 the question (a free eval, fewer rows, `sft` before `rl`): only the person raises it."""
 
 CLAUDE_CODE = """`claude-code/*` models run on the person's own Claude login: no dollars, but they eat their Claude plan \
@@ -226,7 +225,7 @@ page style) before your first. Never put held-out content or a model's answers t
 
 RULES = """# Rules
 
-- The server enforces the Trainfile on every costly or risky tool: you cannot exceed the budget, read held-out \
+- The server enforces the Trainfile on every costly or risky tool: you cannot exceed the GPU budget when one is set, read held-out \
 rows or tasks, or promote a version the gate rejects.
 - Jobs run on the server. A tool that starts one returns at once and you are woken when it ends. Do not poll \
 (no `sleep` loops, no repeated `jobs status`): it changes nothing; end your turn and say what you wait for.

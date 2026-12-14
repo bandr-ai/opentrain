@@ -1,4 +1,4 @@
-"""What stood between Hack Hour and a first real run: a refused client signature (403, Cloudflare 1010) read as a
+"""What stood between a first real coding run and its result: a refused client signature (403, Cloudflare 1010) read as a
 model that cannot be reached, thinking left on in containers, and endpoint failures scored as the model's fails."""
 
 from __future__ import annotations

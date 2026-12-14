@@ -59,7 +59,7 @@ export function describe(p: Permission) {
   const r = p.resources.join(", ");
   const md = p.metadata || {};
   switch (p.action) {
-    case "spend": return <>spend <b>{r}</b>{md.budget_remaining_usd !== undefined && <> (budget left {money(md.budget_remaining_usd)})</>}</>;
+    case "spend": return <>spend <b>{r}</b>{md.budget_remaining_usd != null && <> (GPU budget left {money(md.budget_remaining_usd)})</>}</>;
     case "upload": return <>upload <b>{md.what || "data"}</b> to <b>{r}</b></>;
     case "job.start": return <>start training on <b>{r}</b>{md.base_model && <> with {md.base_model}</>}</>;
     case "shell": return <>run <code>{md.command || r}</code></>;

@@ -25,7 +25,7 @@ from typing import Any
 
 from opentrain.data import workspace as ws_mod
 from opentrain.data.tasks import HeldoutStore, Task
-from opentrain.kernel.budget import BudgetExceeded, Ledger
+from opentrain.kernel.budget import API, BudgetExceeded, Ledger
 from opentrain.kernel.plugs import AgentRunner, Attempt
 from opentrain.kernel.record import Run
 
@@ -206,7 +206,8 @@ def sample(tasks: list[Task], runner: AgentRunner, n: int, state: Path, ledger: 
             # caller's estimate: a flat $0 reservation would let every worker spend past the budget.
             est = max(est_usd_per_attempt, 1.5 * max(observed, default=0.0))
             try:
-                rid = ledger.reserve(est, f"attempt {task.task_id}#{index} ({runner.name})", run_id)
+                # the attempt's model calls (a served model's GPU time is held by whoever serves it)
+                rid = ledger.reserve(est, f"attempt {task.task_id}#{index} ({runner.name})", run_id, kind=API)
             except BudgetExceeded as exc:
                 stop.set()
                 refused.append(str(exc))

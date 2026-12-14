@@ -74,7 +74,7 @@ def test_agent_kind_picked_on_home_reaches_the_system_prompt(live):
     assert "# What this chat is training" not in unpicked
 
 
-def test_first_prompt_writes_a_default_trainfile(live):
+def test_first_prompt_writes_no_trainfile(live):
     subprocess.run(["git", "init", "-q", str(live.proj)], check=True)
     c = live.client(live.proj)
     ScriptedProvider.register("tf", [["ok"]])
@@ -82,7 +82,7 @@ def test_first_prompt_writes_a_default_trainfile(live):
     assert not (live.proj / "Trainfile").exists()
     c.post(f"/api/session/{s['id']}/prompt", {"text": "hi"})
     c.post(f"/api/session/{s['id']}/wait", {"timeout": 20})
-    assert (live.proj / "Trainfile").read_text().startswith("# What OpenTrain may do")
+    assert not (live.proj / "Trainfile").exists()  # nothing is written into the person's folder
 
 
 def test_an_mcp_server_adds_tools(live, tmp_path):

@@ -250,7 +250,7 @@ export type ModelRow = {
 export type Status = {
   trainfile: string;
   policy: Record<string, any>;
-  budget: { committed_usd: number; remaining_usd: number };
+  budget: { committed_usd: number; remaining_usd: number | null; api_usd?: number };
   datasets: DatasetSummary[];
   coding_tasks: { training: number; heldout: number };
   live: { version: string | null; base_model?: string };
@@ -388,7 +388,8 @@ export type Board = {
   goal: string;
   trainfile: boolean;
   policy: { trainer: string; base_model: string };
-  budget: { spent_usd: number; reserved_usd?: number; remaining_usd: number; limit_usd: number; text: string };
+  // GPU spend; limit/remaining null: no GPU budget set. api_usd: API calls by jobs, never capped.
+  budget: { spent_usd: number; reserved_usd?: number; remaining_usd: number | null; limit_usd: number | null; api_usd?: number; text: string };
   datasets: DatasetSummary[];
   dataset: string | null;
   focus: DatasetSummary | null;

@@ -637,7 +637,8 @@ def home(state: Path) -> dict[str, Any]:
         "versions": len(vs["versions"]),
         "budget": {"dollars": tf.budget.dollars, "period_days": tf.budget.period_days,
                    "describe": tf.budget.describe(), "committed_usd": committed,
-                   "remaining_usd": round(tf.budget.dollars - committed, 4) if committed is not None else None},
+                   "remaining_usd": (round(tf.budget.dollars - committed, 4)
+                                     if committed is not None and tf.budget.dollars is not None else None)},
         "goal": tf.goal,
         "trainfile_error": tf_error,
         "latest_run": latest,
@@ -1289,12 +1290,10 @@ def chat_manifest(project: Any, sid: str) -> dict[str, Any]:
     if not isinstance(m, dict):
         return {"available": False, "manifest_id": None, "format": None, "output": None, "sources": [],
                 "recipe": None, "exclusions": [], "split": None, "grader": None, "final_examples": []}
-    from opentrain.recipes.hack_hour import FORMAT as RL_FORMAT
-
     fmt = m.get("format")
-    kind = "rl" if fmt == RL_FORMAT else "dataset" if m.get("dataset") else "sft"
+    kind = "dataset" if m.get("dataset") else "sft"
     tasks = m.get("tasks") if isinstance(m.get("tasks"), list) else []
-    unit = {"rl": "reward-weighted trajectories", "dataset": "examples"}.get(
+    unit = {"dataset": "examples"}.get(
         kind, "requests" if m.get("unit") == "request" else "examples")
     steps_in = [s for s in m.get("recipe_steps") or [] if isinstance(s, dict)]
     snaps = m.get("source_snapshots") if isinstance(m.get("source_snapshots"), dict) else {}
@@ -1343,7 +1342,7 @@ def chat_manifest(project: Any, sid: str) -> dict[str, Any]:
         body = b""
     return {"available": True, "manifest_id": hashlib.sha256(body).hexdigest()[:16] if body else None, "format": fmt,
             "output": {"kind": kind, "unit": unit, "count": _num(m.get("examples")),
-                       "tasks": len(tasks) if kind == "rl" else (len(tasks) or None),
+                       "tasks": len(tasks) or None,
                        "path": m.get("file") or (str(path) if path.is_file() else None),
                        "sha256": (m.get("sha256") or "")[:16] or None},
             "sources": sources,

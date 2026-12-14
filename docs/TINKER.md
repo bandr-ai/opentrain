@@ -1,7 +1,7 @@
-# Tinker for Hack Hour: train and serve on one API
+# Tinker: train and serve on one API
 
 Tinker trains the LoRA and serves both the base model and every trained version through its
-OpenAI-compatible endpoint, so a Hack Hour run has no GPU to start and nothing on Modal. pi works each task
+OpenAI-compatible endpoint, so a coding run has no GPU to start and nothing on Modal. pi works each task
 in its own container (Harbor, Docker) against that endpoint, for the eval, for sampling and for RL rollouts:
 the model is trained in the harness it is scored in.
 

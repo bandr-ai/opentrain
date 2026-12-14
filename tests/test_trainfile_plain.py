@@ -40,8 +40,10 @@ def test_required_settings_cannot_be_emptied(tmp_path):
     (tmp_path / "Trainfile").write_text(OLD)
     import pytest
 
-    with pytest.raises(trainfile.TrainfileError, match="budget cannot be empty"):
-        trainfile.set_values(tmp_path, {"budget": ""})
+    with pytest.raises(trainfile.TrainfileError, match="trainer cannot be empty"):
+        trainfile.set_values(tmp_path, {"trainer": ""})
+    trainfile.set_values(tmp_path, {"budget": ""})  # the GPU budget is optional: removing it means no cap
+    assert trainfile.parse((tmp_path / "Trainfile").read_text()).budget == trainfile.NO_BUDGET
     trainfile.set_values(tmp_path, {"promote": ""})  # an optional one can go
     assert "promote" not in trainfile.parse((tmp_path / "Trainfile").read_text()).raw
 

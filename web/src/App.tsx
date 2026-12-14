@@ -35,7 +35,7 @@ import { armAudio, hear, resetSoundWatch } from "./sounds";
 export type Route = { page: string; arg?: string };
 
 function parse(hash: string): Route {
-  const [page, ...rest] = hash.replace(/^#\/?/, "").split("/");
+  const [page, ...rest] = hash.replace(/^#\/?/, "").split("?")[0].split("/");  // "?s=": a section within the page
   return { page: page || "", arg: rest.length ? decodeURIComponent(rest.join("/")) : undefined };
 }
 
