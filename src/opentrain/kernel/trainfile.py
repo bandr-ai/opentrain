@@ -8,7 +8,7 @@ of two or more spaces, or after the key when the key is known.
     # Trainfile
     goal         speed
     budget       $40 a week, model tokens and compute together
-    promote      beats current on held-out, no task regresses
+    promote      beats current on held-out by more than chance
     runtime      claude -p
     trainer      tinker
     base model   qwen-27b
@@ -44,7 +44,7 @@ EXPLAIN = {
     "framework": "Whose training loop runs on the trainer: left out, the trainer's own; on modal also trl, art or skyrl.",
     "heldout": "Share of your tasks kept sealed: used only to score models, never trained on.",
     "eval cap": "How many times one chat may score a model on the sealed tasks (so nothing is tuned to them).",
-    "promote": "When a trained model may replace the current one.",
+    "promote": "When a trained model may replace the current one. By default: higher on the sealed rows by at least 5 points, by more than chance gives 1 time in 20, lost rows weighed against fixed ones. Say 'no row may regress', 'chance 1 in 100' or 'gain of at least 2 points' to change it.",
     "data": "Whether your data may leave this machine.",
     "runtime": "What runs the coding agent during attempts: claude, codex or direct.",
     "provider": "For the direct runtime: an OpenAI-compatible URL or a named provider.",
@@ -74,7 +74,7 @@ def render(raw: dict[str, str]) -> str:
 
 
 DEFAULT = render({"budget": "$20 per chat", "heldout": "30%", "eval cap": "8",
-                  "promote": "beats current on held-out, no task regresses", "data": "local until I approve"})
+                  "promote": "beats current on held-out by more than chance", "data": "local until I approve"})
 
 
 def ready_trainer() -> str:
@@ -130,7 +130,8 @@ class Trainfile:
     objective: str = ""
     """The goal in the user's words."""
     budget: Budget = field(default_factory=lambda: Budget(20.0, None, "$20 per chat"))
-    promote: str = "beats current on held-out, no task regresses"
+    promote: str = "beats current on held-out by more than chance"
+    """In plain words: when a candidate counts as better (``opentrain.evals.rule``; ``gate`` reads it)."""
     runtime: str = "claude"
     trainer: str = "tinker"
     framework: str = ""
@@ -171,8 +172,16 @@ class Trainfile:
         return gpu_list(self.train_gpu) if self.train_gpu else None
 
     @property
+    def gate(self) -> Any:
+        """The gate's bar (``opentrain.evals.rule.Rule``) the promote line sets."""
+        from opentrain.evals.rule import parse
+
+        return parse(self.promote)
+
+    @property
     def allow_regressions(self) -> bool:
-        return regressions_allowed(self.promote)
+        """Whether the promote line lets a lost row pass on its own (``regressions allowed``)."""
+        return self.gate.regressions == "allow"
 
     def allows(self, base_model: str) -> bool:
         """Whether a chat may train ``base_model`` (a trainer suffix such as ``:peft:65536`` is ignored)."""
@@ -282,6 +291,12 @@ def parse(text: str, path: str | None = None) -> Trainfile:
     if "budget" in raw:
         kw["budget"] = _budget(raw["budget"])
     if "promote" in raw:
+        from opentrain.evals.rule import RuleError, parse
+
+        try:
+            parse(raw["promote"])
+        except RuleError as exc:
+            raise TrainfileError(str(exc)) from None
         kw["promote"] = raw["promote"]
     if "runtime" in raw:
         rt = RUNTIMES.get(raw["runtime"].lower())

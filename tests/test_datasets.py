@@ -152,7 +152,9 @@ def test_eval_run_and_gate(tmp_path):
     d = evals.decide(tmp_path, "echo", "scripted/good", "scripted/bad", min_rows=5)
     assert d["promote"] and len(d["fixed"]) == n
     d = evals.decide(tmp_path, "echo", "scripted/bad", "scripted/good", min_rows=5)
-    assert not d["promote"] and any("regressed" in r for r in d["reasons"])
+    assert not d["promote"] and any("a gain under" in r for r in d["reasons"])
+    d = evals.decide(tmp_path, "echo", "scripted/bad", "scripted/good", min_rows=5, allow_regressions=False)
+    assert any("no row may regress" in r for r in d["reasons"])
     assert not evals.decide(tmp_path, "echo", "scripted/good", "scripted/bad", min_rows=10_000)["promote"]
 
 

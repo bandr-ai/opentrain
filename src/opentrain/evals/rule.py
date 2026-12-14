@@ -1,0 +1,114 @@
+"""The gate's bar: when a candidate counts as better than its baseline, read from the Trainfile's ``promote`` line.
+
+The defaults need no statistics from the person; each comes from the situation:
+
+- pass/fail rows are tested exactly (a sign test on the rows that changed), continuous scores by a sign-flip
+  permutation test of the mean difference; both hold at a few dozen rows (``stats.paired_test``);
+- a gain counts when chance alone would give one this size at most 1 time in 20 (``chance``), and the mean
+  is at least 5 points higher (``min_gain``);
+- regressions are weighed against fixes by that test: a row lost costs what a row fixed gains;
+- every version scored on the same held-out rows is another try at a lucky draw, so the 1-in-20 is split over
+  the versions tried (Bonferroni): the best of 5 must clear 1 in 100. Picking on training rows (a ladder's dev
+  slice) and confirming once on held-out spends one try.
+
+The person overrides any of it in plain words on the ``promote`` line (docs/REFERENCE.md, "The gate's bar"):
+
+    promote  beats current on held-out, no row may regress          strict: any lost row refuses
+    promote  beats current on held-out, regressions allowed         only the net gain counts
+    promote  beats current on held-out, chance 1 in 10              lenient on luck
+    promote  beats current on held-out, chance 1 in 100             strict on luck
+    promote  beats current on held-out, gain of at least 2 points   a smaller gain is enough
+    promote  beats current on held-out, any gain                    no size, only beyond chance
+    promote  beats current on held-out, each version on its own     no split over versions tried
+"""
+
+from __future__ import annotations
+
+import re
+from dataclasses import dataclass, replace
+
+DEFAULT_TEXT = "beats current on held-out by more than chance"
+LEGACY_DEFAULT = "beats current on held-out, no task regresses"
+"""The line every Trainfile was written with before the bar was spelled out. It was never the person's
+choice and the coding gate already let fixes outweigh regressions under it, so it reads as the default."""
+
+CHANCE = 0.05
+MIN_GAIN = 0.05
+CHANCE_RANGE = (0.001, 0.25)
+
+
+class RuleError(ValueError):
+    pass
+
+
+@dataclass(frozen=True)
+class Rule:
+    regressions: str = "weigh"
+    """``weigh`` (fixes against regressions, by the paired test), ``none`` (any lost row refuses) or ``allow``
+    (lost rows never refuse on their own: the coding gate's speed and cost goals stop vetoing them too)."""
+    chance: float = CHANCE
+    """How often chance alone may give the gain, one-sided, before splitting over versions tried."""
+    min_gain: float = MIN_GAIN
+    """How much higher the mean must be (0 to 1)."""
+    per_try: bool = True
+    """Split ``chance`` over the versions scored on the same held-out rows."""
+    text: str = DEFAULT_TEXT
+
+    def bar(self, tries: int = 1) -> float:
+        """The chance a gain must clear after ``tries`` versions were scored on the same rows."""
+        return self.chance / max(1, tries) if self.per_try else self.chance
+
+    def describe(self, tries: int = 1) -> str:
+        """The bar in plain words."""
+        parts = [f"a gain of at least {self.min_gain * 100:g} points" if self.min_gain > 0 else "any gain",
+                 f"that chance alone gives at most 1 time in {_n(self.chance)}"]
+        if self.per_try and tries > 1:
+            parts[-1] += f", split over the {tries} versions tried on these rows (1 in {_n(self.bar(tries))})"
+        parts.append({"weigh": "lost rows weighed against fixed ones",
+                      "none": "no row may regress",
+                      "allow": "lost rows allowed if the net gain holds"}[self.regressions])
+        return "; ".join(parts)
+
+
+def _n(p: float) -> str:
+    return f"{1 / p:.0f}" if 1 / p >= 10 else f"{1 / p:.1f}".rstrip("0").rstrip(".")
+
+
+def parse(text: str | None) -> Rule:
+    """The bar a ``promote`` line sets. Anything it does not mention keeps its default; a chance outside
+    1 in 4 to 1 in 1000 is refused (``RuleError``) rather than guessed."""
+    raw = (text or "").strip()
+    low = " ".join(raw.lower().split())
+    rule = Rule(text=raw or DEFAULT_TEXT)
+    if not low or low == LEGACY_DEFAULT:
+        return rule
+    for clause in re.split(r"[,;.]", low):
+        if "regress" not in clause:
+            continue
+        if re.search(r"weigh|outweigh|offset", clause):
+            rule = replace(rule, regressions="weigh")
+        elif re.search(r"\b(no|not|never|without|nothing|don'?t|zero|none)\b", clause):
+            rule = replace(rule, regressions="none")
+        elif re.search(r"allow|\bok\b|fine|may regress|can regress", clause):
+            rule = replace(rule, regressions="allow")
+    m = re.search(r"\b1\s+(?:time\s+)?in\s+(\d[\d,]*)", low) or re.search(r"\bp\s*(?:<=?|≤|=)\s*(0?\.\d+)", low)
+    if m:
+        v = m.group(1).replace(",", "")
+        chance = 1 / float(v) if m.re.pattern.startswith(r"\b1") and float(v) > 0 else float(v)
+        lo, hi = CHANCE_RANGE
+        if not lo <= chance <= hi:
+            raise RuleError(f"the promote line asks for a chance of {chance:.3g}; the gate takes 1 in 4 (lenient) to "
+                            "1 in 1000 (strict). The default is 1 in 20")
+        rule = replace(rule, chance=chance)
+    if re.search(r"\bany\s+(real\s+)?gain\b", low):
+        rule = replace(rule, min_gain=0.0)
+    m = re.search(r"(?:gain|better|higher)\s+(?:of\s+|by\s+)?(?:at\s+least\s+)?(\d+(?:\.\d+)?)\s*(?:points?|pts?|%)", low) \
+        or re.search(r"(?:at\s+least|\bby)\s+(\d+(?:\.\d+)?)\s*(?:points?|pts?|%)", low)
+    if m:
+        gain = float(m.group(1)) / 100
+        if not 0 <= gain <= 0.5:
+            raise RuleError(f"the promote line asks for a gain of {m.group(1)} points; the gate takes 0 to 50")
+        rule = replace(rule, min_gain=gain)
+    if re.search(r"each version on its own|no correction|don'?t (split|correct)", low):
+        rule = replace(rule, per_try=False)
+    return rule

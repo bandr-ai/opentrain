@@ -6,6 +6,25 @@ says so here.
 
 ## [Unreleased]
 
+### The gate's bar: exact tests, plain words, and a bar the person sets
+- The dataset gate weighs fixed rows against regressed ones by a paired test instead of refusing on any single
+  lost row, as the coding gate already did. Pass/fail rows use an exact sign test on the rows that changed
+  (4 fixed / 0 lost on 30 rows no longer passes: chance gives that 1 time in 16); scored rows a sign-flip
+  permutation test. Every verdict says it plainly: "better on 7 rows, worse on 2 of 100; a gain this size
+  happens by chance about 1 time in 25, so it counts".
+- The chance bar (1 in 20) is split over the versions scored on the same held-out rows, so the best of many is
+  not shipped on luck. The prompt bar for training runs is picked on training rows when it can be.
+- The Trainfile's `promote` line sets the bar in plain words: `no row may regress`, `chance 1 in 100`,
+  `gain of at least 2 points`, `any gain`, `each version on its own` (docs/REFERENCE.md, "The gate's bar").
+  The older default line (`..., no task regresses`) reads as the new default; write `no row may regress` to
+  keep the strict rule.
+- Held-out evals: one budget per model per dataset, whatever settings each ran with; the inference settings and
+  system prompt are fixed at the first held-out eval (the agent is told to make a new dataset instead).
+- Two evals answered through different paths (one batch on Modal, one request per row) are not compared when
+  both could have been batched; otherwise the verdict says the paths differ.
+- Recipe ladder: dev slices of 30-100 rows; a rung its dev slice cannot decide is "undecided" (the climb goes
+  on), not "no gain"; dev-slice and undecided comparisons never set another project's recipe.
+
 ### Coding SFT on your own sessions: one verified request at a time
 - `run build` trains the person's traces one request per example, not whole sessions. A request is kept when it
   changed code (an edit or write, or a shell command that writes a file in the repo), its checks passed, it was

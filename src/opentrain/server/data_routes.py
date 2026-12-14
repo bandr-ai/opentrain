@@ -219,8 +219,7 @@ async def gate_preview(request: web.Request):
     if not (q.get("dataset") and q.get("candidate") and q.get("baseline")):
         raise ApiError(400, "dataset, candidate and baseline are required")
     tf = trainfile.for_project(p.directory)
-    return ok(await _run(decide, p.state, q["dataset"], q["candidate"], q["baseline"],
-                         allow_regressions=tf.allow_regressions))
+    return ok(await _run(decide, p.state, q["dataset"], q["candidate"], q["baseline"], rule=tf.gate))
 
 
 @routes.post("/api/try")
@@ -264,8 +263,7 @@ async def promote(request: web.Request):
     if not v.dataset:
         raise ApiError(400, f"{version} was trained on coding tasks: ship it from its chat, where the gate scores it on the sealed coding tasks")
     tf = trainfile.for_project(p.directory)
-    d = await _run(gate_and_promote, p.state, v, b.get("baseline"), allow_regressions=tf.allow_regressions,
-                   where=" (web)")
+    d = await _run(gate_and_promote, p.state, v, b.get("baseline"), rule=tf.gate, where=" (web)")
     if d is None:
         raise ApiError(400, "name a baseline model you evaluated on the same dataset")
     return ok(d)

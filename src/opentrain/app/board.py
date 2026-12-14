@@ -161,7 +161,7 @@ def board(state: Path, directory: Path, *, dataset: str | None = None, jobs: lis
     newest = versions[-1].version if versions else None
     gate = None
     if newest and newest in proven and baselines:
-        gate = decide(state, name, newest, baselines[0]["target"], allow_regressions=False)
+        gate = decide(state, name, newest, baselines[0]["target"])
     if eval_running and any(_is_version(j.get("target") or "") for j in eval_running):
         stages["prove"] = {"state": "running", "summary": "evaluating…"}
     elif newest and newest in proven:
