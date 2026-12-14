@@ -1,20 +1,17 @@
 import { useState } from "react";
 import { useApp } from "../App";
 import { ago, money } from "../ui";
-import { caption, Climb, current, useModels } from "./Climb";
+import { current, useModels } from "./Climb";
 import { fillComposer } from "./Composer";
 import { Dock } from "./Dock";
-import { ClimbHero, GlyphCaret, GlyphClimb, GlyphTable, GlyphTerminal } from "./Glyphs";
+import { GlyphCaret, GlyphTable, GlyphTerminal } from "./Glyphs";
 import { planPending } from "./Plan";
 
-// Home: every model the project is building, each as its climb on its own sealed tasks, what is waiting on the
-// person, one line saying what is running (the live view is on Jobs), and the chat bar. Starting a new model is a chat.
-
 const TEMPLATES = [
-  { key: "coding", title: "Import coding traces", line: "Choose repositories and review examples from your coding sessions.", Glyph: GlyphTerminal,
+  { key: "coding", title: "Import coding traces", Glyph: GlyphTerminal,
     text: "Help me choose repositories and import coding traces for review. Show me the data before we plan training." },
-  { key: "dataset", title: "From a dataset", line: "Bring examples and a way to check answers.", Glyph: GlyphTable, text: "Make a new model from this dataset: " },
-  { key: "describe", title: "Describe it", line: "Say what it should get better at. The agent works out the rest.", Glyph: GlyphCaret, text: "Make a new model that " },
+  { key: "dataset", title: "Use a dataset", Glyph: GlyphTable, text: "Make a new model from this dataset: " },
+  { key: "describe", title: "Describe a model", Glyph: GlyphCaret, text: "Make a new model that " },
 ];
 
 const start = (kind: string, name: string, n: number) => kind === "coding"
@@ -29,44 +26,55 @@ export default function ModelsHome() {
   // sealed tasks with nothing scored on them yet are not a model: home offers to start one from them instead
   const models = all.filter((m) => m.scored), ready = all.filter((m) => !m.scored);
   const [about, setAbout] = useState("");
-  // on a home with no model yet, sealed coding tasks are the "Coding" starter itself (ready to score), not a banner above it
-  const codingReady = !models.length ? ready.find((m) => m.kind === "coding") : undefined;
-  const readyRows = ready.filter((m) => m !== codingReady);
+  const [creating, setCreating] = useState(false);
+  const recent = sessions.filter(s => !s.parent_id && !needsYou.has(s.id)).slice(0, 5);
   const waiting = sessions.filter((s) => !s.parent_id && needsYou.has(s.id)).slice(0, 4);
-  const climbed = models.filter((m) => m.base && m.best && m.best !== m.base.name).length;
 
   return (
     <div className="rv-page rv-home">
       <div className="rv-wrap">
-        <header className="rv-head rv-hero">
-          <div className="rv-hero-text">
-            <span className="ws-kicker">OpenTrain / {models.length ? "Overview" : "Getting started"}</span>
-            <h1>{models.length ? "Your models" : "Build your first model"}</h1>
-            <p>{!res.data ? "Loading…" : models.length
-              ? `${models.length} model${models.length === 1 ? "" : "s"}. ${climbed} ${climbed === 1 ? "has" : "have"} climbed past ${climbed === 1 ? "its" : "their"} base model. Each line is the score on that model's own sealed tasks.`
-              : "Choose a starting point to draft a chat. Review the plan and cost before training."}</p>
-          </div>
-          {res.data && <ClimbHero />}
+        <header className="ws-line">
+          <h1>Models</h1>
+          {!!models.length && <button className="btn primary" aria-expanded={creating}
+            onClick={() => setCreating(!creating)}>{creating ? "Cancel" : "+ New model"}</button>}
         </header>
-
-        <nav className="ws-steps" aria-label="Training workflow">
-          <a href="#/traces"><b>01</b> Review data</a>
-          <a href="#/tasks"><b>02</b> Check tasks</a>
-          <a href="#/experiments"><b>03</b> Compare runs</a>
-        </nav>
-        {readyRows.length > 0 && (
-          <section className="rv-card rv-list">
-            {readyRows.map((m) => (
-              <div key={m.id} className="rv-list-row">
-                <span className="rv-grow"><b>{m.tasks} sealed tasks{m.kind === "coding" ? " from your coding history" : ` from ${m.name}`}</b>
-                  <span className="rv-muted">Ready to score on. Nothing is trained on them yet, so there is no model.</span></span>
-                <button className="rv-btn" onClick={() => { setAbout(m.id); fillComposer(start(m.kind, m.name, m.tasks)); }}>
-                  Start your {m.kind === "coding" ? "coding" : m.name} model
-                </button>
-              </div>
+        {res.error && <div role="alert">Couldn’t load models. <button className="rv-btn" onClick={res.reload}>Retry</button></div>}
+        {!res.data && !res.error && <p role="status">Loading models…</p>}
+        {res.data && (!models.length || creating) && (
+          <section className="model-actions" aria-label="Start a model">
+            {TEMPLATES.map(({ key, title, Glyph, text }) => (
+              <button key={key} onClick={() => { setAbout(""); fillComposer(text); }}>
+                <Glyph size={19} />{title}
+              </button>
             ))}
           </section>
         )}
+        {!!models.length && <section aria-label="Models">
+          <div className="model-entry model-columns"><span>Model</span><span>Version</span><span>Tasks passed</span></div>
+          {models.map(m => {
+            const version = current(m);
+            return <a key={m.id} className="model-entry" href={`#/m/${encodeURIComponent(m.id)}`}>
+              <strong>{m.name}</strong>
+              <span className="rv-muted">{version?.name === "base" ? "Base" : version?.name || "—"}</span>
+              <span className="model-result">
+                {version && version.tasks > 0 ? <>
+                  <span className="ws-bar"><i style={{width: 100 * version.passed / version.tasks + "%"}} /></span>
+                  {version.passed} / {version.tasks}
+                </> : "Unscored"}
+              </span>
+              <span aria-hidden="true">→</span>
+            </a>;
+          })}
+        </section>}
+        {!!ready.length && <section>
+          <h2>Ready for evaluation</h2>
+          {ready.map(m => <div key={m.id} className="home-item">
+            <span>{m.name} <small className="rv-muted"> · {m.tasks} sealed tasks</small></span>
+            <button className="rv-btn" onClick={() => { setAbout(m.id); fillComposer(start(m.kind, m.name, m.tasks)); }}>
+              Draft evaluation
+            </button>
+          </div>)}
+        </section>}
 
         {waiting.length > 0 && (
           <section className="rv-card rv-list">
@@ -93,46 +101,13 @@ export default function ModelsHome() {
           </a>
         )}
 
-        {models.length > 0 && <div className="rv-starts">
-          {models.map((m) => {
-            const now = current(m);
-            const recent = sessions.find((s) => !s.parent_id && s.metadata?.about === m.id);
-            return (
-              <a key={m.id} className="rv-start rv-model" href={`#/m/${encodeURIComponent(m.id)}`}>
-                <span className="rv-model-name">{m.name}</span>
-                <span className="rv-muted rv-small">{m.tasks} {m.about}</span>
-                <span className="rv-big">{now ? <>{now.passed}<small> of {now.tasks} pass</small></> : <small>Not scored yet</small>}</span>
-                <Climb m={m} />
-                <span className="rv-muted rv-small">{caption(m)}</span>
-                {recent && <span className="rv-faint rv-small">Last chat: {recent.title || "untitled"}, {ago(recent.time?.updated ?? recent.time?.created)}</span>}
-              </a>
-            );
-          })}
-          <button className="rv-start" onClick={() => fillComposer("Make a new model that ")}>
-            <span className="rv-start-ico"><GlyphClimb size={26} /></span>
-            <span className="rv-start-title">New model</span>
-            <span className="rv-muted rv-small">Say what it should get better at. The agent works out the rest.</span>
-            <span className="rv-start-go">Draft chat <span aria-hidden="true">→</span></span>
-          </button>
-        </div>}
-
-        {!models.length && res.data && (
-          <section className="rv-starts" aria-label="Start a model">
-            {TEMPLATES.map(({ key, title, line, Glyph, text }) => {
-              const sealed = key === "coding" ? codingReady : undefined;
-              return (
-                <button key={key} className="rv-start"
-                  onClick={() => sealed ? (setAbout(sealed.id), fillComposer(start(sealed.kind, sealed.name, sealed.tasks))) : fillComposer(text)}>
-                  <span className="rv-start-ico"><Glyph size={26} /></span>
-                  <span className="rv-start-title">{title}</span>
-                  <span className="rv-muted rv-small">{line}</span>
-                  <span className="rv-start-go">Draft chat <span aria-hidden="true">→</span></span>
-                </button>
-              );
-            })}
-          </section>
-        )}
-
+        {!!recent.length && <section>
+          <h2>Recent chats</h2>
+          {recent.map(s => <a key={s.id} className="home-item" href={`#/c/${encodeURIComponent(s.id)}`}>
+            <span>{s.title || "Untitled chat"}</span>
+            <small className="rv-muted">{ago(s.time?.updated ?? s.time?.created)}</small>
+          </a>)}
+        </section>}
       </div>
       <Dock models={all} about={about} />
     </div>
