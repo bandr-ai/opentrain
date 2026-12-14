@@ -11,3 +11,8 @@ export function availableName(base: string, taken: Set<string>) {
     if (!taken.has(candidate)) return candidate;
   }
 }
+
+// Old generated titles can include the retired starter's name.
+export function displayTitle(title: string | undefined, fallback: string) {
+  return title?.replace(/^Hack Hour(?:\s*:\s*|\s+|$)/i, "").trim() || fallback;
+}

@@ -1,4 +1,4 @@
-import { sourceName } from "./names";
+import { displayTitle, sourceName } from "./names";
 import { useState } from "react";
 import { NewDataset } from "./Data";
 import { api } from "../api";
@@ -164,23 +164,41 @@ export function Experiments() {
   const runs = history.data ?? [];
   const selected = ids.flatMap(id => runs.filter(r=>r.id===id));
   const records = selected.map(r=>record(r,versions.data?.versions.find(v=>v.version===r.version)));
-  const keys = [...new Set(records.flatMap(r=>Object.keys(r)))];
+  const keys = [...new Set(records.flatMap(r=>Object.keys(r)))].filter(k => records.some(r => r[k] != null));
   const pair = records.length===2;
   const mismatch = pair && ["Dataset","Task pool hash","Training data hash","Evaluation hash","Split","Type"].some(k=>records[0][k]!==records[1][k]);
-  return <div className="rv-page"><div className="rv-wrap">
-    <header className="rv-head"><h1>Experiments</h1></header>
+  return <div className="rv-page"><div className="rv-wrap experiments">
+    <header className="ws-line">
+      <h1>Experiments</h1>
+      {!!runs.length && <div className="run-count">
+        {ids.length > 0 && <button className="rv-btn" onClick={()=>setIds([])}>Clear selection</button>}
+        {runs.length} {runs.length === 1 ? "run" : "runs"}
+      </div>}
+    </header>
     {history.error && <button className="rv-btn" onClick={history.reload}>Retry loading runs</button>}
     {versions.error && <p>Version details unavailable.</p>}
     {!history.data && !history.error && <p>Loading runs…</p>}
     {history.data && !runs.length && <p className="ws-panel">No training, evaluation or sampling runs yet. <a href="#/">Start a model →</a></p>}
-    {!!runs.length && <section className="ws-panel">
-      <div className="ws-line"><h2>{runs.length} runs</h2><button className="rv-btn" disabled={!ids.length} onClick={()=>setIds([])}>Clear selection</button></div>
-      <div className="ws-history">{runs.map(r=><label key={r.id} className="ws-run">
-        <input type="checkbox" checked={ids.includes(r.id)} disabled={pair && !ids.includes(r.id)}
-          onChange={e=>setIds(e.target.checked ? [...ids,r.id] : ids.filter(id=>id!==r.id))}/>
-        <span><b>{r.title || r.id}</b><small>{r.kind} · {r.time?.created ? new Date(r.time.created*1000).toLocaleDateString() : ""} · {r.version || r.model || r.id}</small></span>
-        <span>{r.state}</span><span>{r.cost_usd == null ? "—" : (r.cost_source==="estimate"?"~":"")+money(r.cost_usd)}</span>
-      </label>)}</div>
+    {!!runs.length && <section className="run-ledger" aria-label="Experiment runs">
+      <div className="run-grid run-head" aria-hidden="true">
+        <span /><span>Run</span><span>Model / version</span><span>Started</span><span>Status</span><span>Cost</span>
+      </div>
+      {runs.map(r => {
+        const started = r.time?.created ? new Date(r.time.created * 1000) : null;
+        const title = displayTitle(r.title, r.id);
+        const model = r.version || r.model || "—";
+        return <label key={r.id} className="run-grid ws-run">
+          <input type="checkbox" checked={ids.includes(r.id)} disabled={pair && !ids.includes(r.id)}
+            onChange={e=>setIds(e.target.checked ? [...ids,r.id] : ids.filter(id=>id!==r.id))}/>
+          <span className="run-name"><b title={title}>{title}</b><small title={r.id}>{r.kind} · {r.id.slice(-8).replace(/^[-_]+/, "") || r.id}</small></span>
+          <span className="run-model" title={model}>{model}</span>
+          <span className="run-date" title={started?.toLocaleString()}>{started?.toLocaleDateString(undefined,{month:"short",day:"numeric"}) || "—"}
+            <small>{started?.toLocaleTimeString(undefined,{hour:"2-digit", minute:"2-digit",hour12:false})}</small>
+          </span>
+          <span className="run-state" data-state={r.state}>{r.state}</span>
+          <span className="run-cost">{r.cost_usd == null ? "—" : (r.cost_source==="estimate"?"≈":"")+money(r.cost_usd)}</span>
+        </label>;
+      })}
     </section>}
     {!!records.length && <section className="ws-panel">
       <div className="ws-line"><h2>{pair ? "Run comparison" : "Run details"}</h2>

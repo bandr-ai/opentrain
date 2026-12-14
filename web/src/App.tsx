@@ -365,7 +365,7 @@ export default function App() {
           {needs.length > 0 && <a className="needs-t" href={needsHref} title={[
             ...Object.values(plans).filter((p) => p && !p.approved && needsYou.has(p.session_id)).map((p) => `a plan to approve (${sessions.find((x) => x.id === p!.session_id)?.title || "a chat"})`),
             ...open.map((a) => a.decision?.question || a.title),
-          ].join(" · ")}>{needs.length > 1 ? `${needs.length} chats are waiting on you` : sid && needs[0] === sid ? "Waiting on your answer" : "A chat is waiting on you"}</a>}
+          ].join(" · ")}>{needs.length > 1 ? `${needs.length} pending chats` : "1 pending chat"}</a>}
           {chatSpend && (
             <a className="chat-spend" href={`#/c/${encodeURIComponent(sid!)}`} title={chatSpend.title}>
               {money(chatSpend.usd)} <span className="faint">compute in this chat{chatSpend.running ? `, ${chatSpend.running} running` : ""}</span>

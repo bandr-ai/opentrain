@@ -1,3 +1,4 @@
+import { displayTitle } from "./names";
 import { useState } from "react";
 import { useApp } from "../App";
 import { ago, money } from "../ui";
@@ -88,18 +89,21 @@ export default function ModelsHome() {
         </section>}
 
         {waiting.length > 0 && (
-          <section className="rv-card rv-list">
-            {waiting.map((s) => {
+          <section className="attention" aria-label="Needs attention">
+            <h2>Needs attention</h2>
+            {waiting.map(s => {
               const plan = plans[s.id];
-              return (
-                <div key={s.id} className="rv-list-row">
-                  <span className="rv-grow"><b>{s.title || "A chat"}</b>{" "}
-                    <span className="rv-muted">{planPending(plan)
-                      ? `has a plan ready to approve: ${plan!.steps.length} step${plan!.steps.length === 1 ? "" : "s"}, about ${money(plan!.estimate_usd)}.`
-                      : "is waiting on your answer."}</span></span>
-                  <a className="rv-btn" href={`#/c/${encodeURIComponent(s.id)}`}>Open chat</a>
-                </div>
-              );
+              const review = planPending(plan);
+              const title = displayTitle(s.title, "Untitled chat");
+              return <a key={s.id} className="attention-row" href={`#/c/${encodeURIComponent(s.id)}`}>
+                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinejoin="round" aria-hidden="true">
+                  <path d="M5 4h14a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H9l-6 4V6a2 2 0 0 1 2-2Z" />
+                  <path d="M7 9h10M7 13h6" />
+                </svg>
+                <span title={title}>{title}</span>
+                {review && <small>Est. {money(plan!.estimate_usd)}</small>}
+                <strong>{review ? "Review plan" : "Reply"} →</strong>
+              </a>;
             })}
           </section>
         )}
@@ -115,7 +119,7 @@ export default function ModelsHome() {
         {!!recent.length && <section>
           <h2>Recent chats</h2>
           {recent.map(s => <a key={s.id} className="home-item" href={`#/c/${encodeURIComponent(s.id)}`}>
-            <span>{s.title || "Untitled chat"}</span>
+            <span>{displayTitle(s.title, "Untitled chat")}</span>
             <small className="rv-muted">{ago(s.time?.updated ?? s.time?.created)}</small>
           </a>)}
         </section>}

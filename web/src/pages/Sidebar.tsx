@@ -1,3 +1,4 @@
+import { displayTitle } from "./names";
 import { useEffect, useMemo, useState } from "react";
 import { api, ApiError, directory, type Session } from "../api";
 import { go, useApp } from "../App";
@@ -154,8 +155,8 @@ function Group(props: {
             const href = here ? `#/c/${encodeURIComponent(s.id)}` : projectHref(root, `#/c/${encodeURIComponent(s.id)}`);
             return (
               <div key={s.id} className={`side-chat ${on ? "on" : ""}`}>
-                <a href={href} onClick={here ? props.onPick : undefined} title={s.title || "new chat"}>
-                  <span className="side-t">{s.title || "New chat"}</span>
+                <a href={href} onClick={here ? props.onPick : undefined} title={displayTitle(s.title, "New chat")}>
+                  <span className="side-t">{displayTitle(s.title, "New chat")}</span>
                   {wt && <span className="side-tag" title={`started in ${s.directory}`}>{wt}</span>}
                   {st === "waiting" || props.needsYou?.has(s.id) ? <span className="side-state waiting">waiting on you</span>
                     : st && st !== "idle" ? <span className="side-state busy">working</span>
