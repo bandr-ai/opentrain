@@ -107,6 +107,23 @@ def test_an_upload_to_hugging_face_asks_with_a_card_that_says_where_and_how_publ
     assert meta == {"what": "v2's LoRA adapter", "publish": "me/m", "public": True}
 
 
+def test_autonomous_mode_never_publishes_weights_on_its_own(tmp_path):
+    from opentrain.kernel.permission import PermissionRejected
+
+    project, sid = _project(tmp_path)
+    project.store.update("session", sid, {"metadata": {"autonomous": True}})
+    plan.set_plan(project, sid, "r", [{"kind": "train", "label": "SFT", "estimate_usd": 1.0,
+                                       "approves": ["publish public me/model"]}])
+    plan.approve(project, sid, by="autonomous")  # the plan approved itself: it does not cover going public
+    assert not plan.covers(project, sid, "upload", {"publish": "me/model", "public": True})["ok"]
+    agent = SimpleNamespace(name="train", permissions=[{"action": "*", "resource": "*", "effect": "allow"}])
+    ctx = SimpleNamespace(session_id=sid, agent=agent, message_id="m", call_id="c", plan_step=None)
+    with pytest.raises(PermissionRejected, match="even in autonomous mode"):
+        asyncio.run(Permissions(project).assert_allowed(ctx, "upload", ["me/model (PUBLIC)"], metadata=
+                                                        {"publish": "me/model", "public": True}))
+    plan.approve(project, sid, by="person")  # no-op once approved: the record keeps who approved it
+
+
 def test_each_approved_proposal_keeps_its_own_grant(tmp_path):
     from opentrain.kernel.proposals import Proposals
 

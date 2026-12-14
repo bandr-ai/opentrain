@@ -469,6 +469,8 @@ def covers(project: Any, sid: str, action: str, metadata: dict[str, Any] | None 
         return {"ok": False}
     live = [s for s in rec["steps"] if not s.get("skipped")]
     if action in ("promote", "serve") or (action == "upload" and metadata.get("publish")):
+        if action == "upload" and rec.get("approved_by", "person") != "person":
+            return {"ok": False}  # weights going public: only a plan the person approved themselves covers it
         for s in live:
             ap = s.get("approves") or []
             if action == "upload" and _publish_ok(ap, str(metadata["publish"]), bool(metadata.get("public"))):

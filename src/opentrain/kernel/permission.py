@@ -157,6 +157,12 @@ class Permissions:
                 need.append(r)
         from opentrain.kernel import plan
 
+        if action == "upload" and metadata.get("publish") and not need:  # allowed by autonomous mode or --yes
+            if not plan.covers(self.project, ctx.session_id, action, metadata, getattr(ctx, "plan_step", None))["ok"]:
+                raise PermissionRejected(
+                    f"Not run: publishing weights to Hugging Face ({metadata['publish']}, "
+                    f"{'public' if metadata.get('public') else 'private'}) needs the person's own yes, even in "
+                    "autonomous mode. Stop here and say what you would publish; they can approve it in the app")
         if not need:
             if action == "spend" and getattr(ctx, "plan_step", None):  # allowed without a card (autonomous mode,
                 # the person's own rule): a step's real price still joins the plan, so its spend limit counts it
