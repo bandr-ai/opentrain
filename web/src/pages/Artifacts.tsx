@@ -5,7 +5,7 @@ import { api, ApiError, withDir } from "../api";
 import { useResource } from "../useResource";
 import { ago, Empty, money, toast, toastError } from "../ui";
 import { go, PLAN_PAGES, useApp } from "../App";
-import { useRecipes } from "./Climb";
+import { RecipeVersions } from "./RecipeVersions";
 
 // Artifacts: the pages that lead the work. Each one shows evidence for one step; a few ask the one
 // thing that is the person's to decide (spending on a plan, what goes live).
@@ -207,6 +207,7 @@ export function LiveDocument({ shown, headRef }: { shown: Artifact; headRef?: Re
   return (
     <article className="live-doc" aria-label={shown.title}>
       <DocHead a={shown} headRef={headRef} />
+      {shown.kind === "recipe_design" && <RecipeVersions page={shown.id} at={shown.version} latest={shown.version} />}
       <ArtifactFrame id={shown.id} version={shown.version} title={shown.title} />
     </article>
   );
@@ -319,14 +320,13 @@ function ArtifactView({ id, at }: { id: string; at?: number }) {
   return (
     <article className="artifact">
       <DocHead a={then && old ? then : a} old={!!(then && old)} />
-      {old && (
+      {a.kind === "recipe_design" && <RecipeVersions page={a.id} at={old || a.version} latest={a.version} />}
+      {old && a.kind !== "recipe_design" && (
         <div className="card card-pad art-old">
-          This is the page as it was at version {old}. It has changed since: it now shows <b>{a.title.replace(/^Recipe: /, "")}</b>.{" "}
-          <a href={`#/a/${encodeURIComponent(a.id)}`}>Open the current version</a>
+          This is the page as it was at version {old}. <a href={`#/a/${encodeURIComponent(a.id)}`}>Open the current version</a>
         </div>
       )}
       <ArtifactFrame key={old || a.version} id={a.id} version={old || a.version} title={a.title} />
-      {a.kind === "recipe_design" && <RecipeHistory page={a.id} at={old || a.version} />}
       {a.links.length > 0 && (
         <p className="small faint">Built on: {a.links.map((l, i) => (
           <span key={l}>{i ? ", " : ""}<a href={`#/a/${encodeURIComponent(l)}`}>{l}</a></span>))}</p>
@@ -364,42 +364,6 @@ function ArtifactView({ id, at }: { id: string; at?: number }) {
  *  nothing and load nothing from outside, sized to its content. A new version loads into the same frame: the
  *  old page stays on screen until the new one has loaded, and the frame keeps its height until the new page
  *  is measured, so an update never flashes blank or makes the panel jump. */
-/** Every recipe this chat's recipe page has shown, newest first: each design and each variant that ran, with
- * its score and a link to the page as it was then. */
-function RecipeHistory({ page, at }: { page: string; at: number }) {
-  const designed = useRecipes().data?.designed ?? [];
-  const rows = designed.filter((r) => r.here && r.page === page).flatMap((r) => [
-    { id: r.id, name: r.goal, what: "recipe", result: r.result, version: r.version },
-    ...(r.variants || []).filter((v) => v.page === page).map((v) => ({
-      id: v.id, result: v.result, version: v.version, what: "variant of " + r.goal,
-      name: Object.entries(v.changes).map(([k, x]) => changeText(k, x)).join(", "),
-    })),
-  ]).sort((x, y) => (y.version || 0) - (x.version || 0));
-  if (rows.length < 2) return null;
-  return (
-    <div className="card card-pad art-history">
-      <b>Recipes this page has shown</b>
-      <ul>
-        {rows.map((r) => (
-          <li key={r.id} title={r.id}>
-            <span className="art-history-v">v{r.version || "?"}</span>
-            {r.version && r.version !== at ? <a href={`#/a/${encodeURIComponent(page)}?v=${r.version}`}>{r.name}</a> : <b>{r.name}</b>}
-            <span className="faint"> · {r.what}{r.version === at ? " · you are reading this" : ""}</span>
-            <div className={`small ${r.result ? "" : "faint"}`}>{r.result || "not run yet"}</div>
-          </li>
-        ))}
-      </ul>
-    </div>
-  );
-}
-
-/** One change of a variant in words: `settings {"epochs":3}` reads "epochs 3". */
-function changeText(k: string, x: unknown): string {
-  if (x && typeof x === "object" && !Array.isArray(x))
-    return Object.entries(x as Record<string, unknown>).map(([kk, vv]) => `${kk} ${typeof vv === "object" ? JSON.stringify(vv) : String(vv)}`).join(", ");
-  return `${k} ${typeof x === "object" ? JSON.stringify(x) : String(x)}`;
-}
-
 function ArtifactFrame({ id, version, title }: { id: string; version: number; title: string }) {
   const ref = useRef<HTMLIFrameElement>(null);
   const [height, setHeight] = useState(0);
