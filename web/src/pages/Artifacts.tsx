@@ -232,12 +232,12 @@ export function EarlierPages({ pages }: { pages: Artifact[] }) {
 }
 
 /** A page's heading as the app draws it: kind and time, the title, and opening it in a new tab as a quiet action. */
-function DocHead({ a, headRef }: { a: Artifact; headRef?: Ref<HTMLHeadingElement> }) {
+function DocHead({ a, headRef, old }: { a: Artifact; headRef?: Ref<HTMLHeadingElement>; old?: boolean }) {
   return (
     <header className="doc-head">
       <div className="doc-meta">
-        <span>{kindLabel(a.kind)}{a.version > 1 ? ` · version ${a.version}` : ""} · updated {ago(a.created)}</span>
-        <a className="doc-open" href={withDir(`/api/artifacts/${encodeURIComponent(a.id)}/html`)} target="_blank" rel="noreferrer"
+        <span>{kindLabel(a.kind)}{a.version > 1 ? ` · version ${a.version}` : ""} · {old ? "saved" : "updated"} {ago(a.created)}</span>
+        <a className="doc-open" href={withDir(`/api/artifacts/${encodeURIComponent(a.id)}/html${old ? `?version=${a.version}` : ""}`)} target="_blank" rel="noreferrer"
           aria-label={`Open “${a.title}” in a new tab`} title="Open in a new tab">Open ↗</a>
       </div>
       <h2 className="doc-title" ref={headRef} tabIndex={-1}>{a.title}</h2>
@@ -300,6 +300,8 @@ function ArtifactView({ id, at }: { id: string; at?: number }) {
   const { artifact: a, error: err } = useArtifact(id);
   const [note, setNote] = useState("");
   const { decide: send, pending, stale } = useDecide(a);
+  // an older version, as it was saved: its own title, version and date for the header
+  const then = useResource<Artifact>(at ? `/api/artifacts/${encodeURIComponent(id)}?version=${at}` : null).data;
 
   if (err) return <div className="card"><Empty title="Not found">{err}</Empty></div>;
   if (!a) return <div className="faint">Loading…</div>;
@@ -316,11 +318,11 @@ function ArtifactView({ id, at }: { id: string; at?: number }) {
   const old = at && at < a.version ? at : undefined;
   return (
     <article className="artifact">
-      <DocHead a={a} />
+      <DocHead a={then && old ? then : a} old={!!(then && old)} />
       {old && (
         <div className="card card-pad art-old">
-          You are reading version {old} of this page, as it was then. It has changed since.{" "}
-          <a href={`#/a/${encodeURIComponent(a.id)}`}>Open the current page</a>
+          This is the page as it was at version {old}. It has changed since: it now shows <b>{a.title.replace(/^Recipe: /, "")}</b>.{" "}
+          <a href={`#/a/${encodeURIComponent(a.id)}`}>Open the current version</a>
         </div>
       )}
       <ArtifactFrame key={old || a.version} id={a.id} version={old || a.version} title={a.title} />
@@ -367,10 +369,10 @@ function ArtifactView({ id, at }: { id: string; at?: number }) {
 function RecipeHistory({ page, at }: { page: string; at: number }) {
   const designed = useRecipes().data?.designed ?? [];
   const rows = designed.filter((r) => r.here && r.page === page).flatMap((r) => [
-    { id: r.id, what: r.goal, result: r.result, version: r.version },
+    { id: r.id, name: r.goal, what: "recipe", result: r.result, version: r.version },
     ...(r.variants || []).filter((v) => v.page === page).map((v) => ({
-      id: v.id, result: v.result, version: v.version,
-      what: "variant: " + Object.entries(v.changes).map(([k, x]) => `${k} ${typeof x === "object" ? JSON.stringify(x) : String(x)}`).join(", "),
+      id: v.id, result: v.result, version: v.version, what: "variant of " + r.goal,
+      name: Object.entries(v.changes).map(([k, x]) => changeText(k, x)).join(", "),
     })),
   ]).sort((x, y) => (y.version || 0) - (x.version || 0));
   if (rows.length < 2) return null;
@@ -379,14 +381,23 @@ function RecipeHistory({ page, at }: { page: string; at: number }) {
       <b>Recipes this page has shown</b>
       <ul>
         {rows.map((r) => (
-          <li key={r.id}>
-            {r.version ? (r.version === at ? <b>{r.id}</b> : <a href={`#/a/${encodeURIComponent(page)}?v=${r.version}`}>{r.id}</a>) : r.id}
-            <span className="faint"> · {r.what} · {r.result || "not run yet"}</span>
+          <li key={r.id} title={r.id}>
+            <span className="art-history-v">v{r.version || "?"}</span>
+            {r.version && r.version !== at ? <a href={`#/a/${encodeURIComponent(page)}?v=${r.version}`}>{r.name}</a> : <b>{r.name}</b>}
+            <span className="faint"> · {r.what}{r.version === at ? " · you are reading this" : ""}</span>
+            <div className={`small ${r.result ? "" : "faint"}`}>{r.result || "not run yet"}</div>
           </li>
         ))}
       </ul>
     </div>
   );
+}
+
+/** One change of a variant in words: `settings {"epochs":3}` reads "epochs 3". */
+function changeText(k: string, x: unknown): string {
+  if (x && typeof x === "object" && !Array.isArray(x))
+    return Object.entries(x as Record<string, unknown>).map(([kk, vv]) => `${kk} ${typeof vv === "object" ? JSON.stringify(vv) : String(vv)}`).join(", ");
+  return `${k} ${typeof x === "object" ? JSON.stringify(x) : String(x)}`;
 }
 
 function ArtifactFrame({ id, version, title }: { id: string; version: number; title: string }) {

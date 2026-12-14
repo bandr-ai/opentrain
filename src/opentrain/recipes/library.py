@@ -126,10 +126,10 @@ def listing(state: Any = None) -> list[dict[str, Any]]:
     for r in rows:
         t = r.get("training") or {}
         uses = r.get("uses") or [{k: r.get(k) for k in ("project", "state", "page", "version")}]
-        mine = [u for u in uses if state and u.get("state") == str(state)]
+        mine = [u for u in uses if state and _same_dir(u.get("state"), state)]
         use = (mine or uses)[-1]
         variants = [{"id": v.get("id"), "changes": v.get("changes") or {}, "result": done.get(v.get("id") or ""),
-                     "page": v.get("page") if mine and v.get("state") == str(state) else None, "version": v.get("version")}
+                     "page": v.get("page") if mine and _same_dir(v.get("state"), state) else None, "version": v.get("version")}
                     for v in r.get("variants") or []]
         out.append({"id": r.get("id"), "goal": r.get("goal"), "kind": r.get("kind"), "base_model": r.get("base_model"),
                     "size_b": size_b(r.get("base_model") or ""), "method": t.get("method") or r.get("method"),
@@ -141,6 +141,16 @@ def listing(state: Any = None) -> list[dict[str, Any]]:
                     "projects": sorted({u.get("project") for u in uses if u.get("project")}),
                     "variants": variants, "saved_at": r.get("saved_at")})
     return out
+
+
+def _same_dir(a: Any, b: Any) -> bool:
+    """One folder however it was written (a symlink, /tmp and /private/tmp, a `..` in the path)."""
+    if not a or not b:
+        return False
+    try:
+        return Path(a).resolve() == Path(b).resolve()
+    except (OSError, ValueError):
+        return str(a) == str(b)
 
 
 def find(recipe_id: str) -> dict[str, Any] | None:

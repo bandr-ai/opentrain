@@ -672,7 +672,10 @@ tr.g-open td { background: var(--sunken); }
 .art-decision { margin-top: 24px; }
 .art-old { margin-bottom: 12px; }
 .art-history { margin-top: 16px; }
-.art-history ul { margin: 6px 0 0; padding-left: 18px; }
+.art-history ul { margin: 8px 0 0; padding: 0; list-style: none; }
+.art-history li { padding: 6px 0 6px 44px; position: relative; border-top: 1px solid var(--border); }
+.art-history li:first-child { border-top: 0; }
+.art-history-v { position: absolute; left: 0; top: 7px; font-size: 12px; color: var(--faint, #888); font-variant-numeric: tabular-nums; }
 .art-text { margin: 12px 0; }
 @media (max-width: 640px) { .art-pair { grid-template-columns: 1fr; } .art-bar { grid-template-columns: 1fr 1fr 56px; } }
 .art-inline { display: grid; gap: 4px; }
