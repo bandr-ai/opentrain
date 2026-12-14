@@ -326,17 +326,42 @@ def show_variant(ctx, vid: str, changes: dict[str, Any], ran: bool = True) -> No
     p = D.page(r)
     blocks, summary = p["blocks"], p["summary"]
     if changes and vid != r.id:
-        said = "; ".join(f"{k} {json.dumps(v, default=str)}" for k, v in changes.items())
-        blocks = [{"type": "callout", "tone": "info", "title": f"Now running: {vid}",
-                   "text": f"The recipe below with {said}. Its runs are scored as {vid}; the recipe as designed "
-                           "keeps its own score."}, *blocks]
-        summary = f"{vid}: the recipe with {', '.join(changes)} changed"
+        said = ", ".join(_change_words(r, changes))
+        try:  # the page shows the recipe as it runs now: the variant's method and settings, not the design's
+            t = {**(filed["recipe"].get("training") or {})}
+            if "method" in changes:
+                t = {**t, "method": changes["method"], "settings": {}}
+            if isinstance(changes.get("settings"), dict):
+                t["settings"] = {**(t.get("settings") or {}), **changes["settings"]}
+            data = changes["data_recipe"] if isinstance(changes.get("data_recipe"), dict) else filed["recipe"].get("data_recipe")
+            p = D.page(D.check({**filed["recipe"], "training": t, "data_recipe": data}))
+            blocks = p["blocks"]
+        except (D.RecipeError, KeyError, TypeError, ValueError):
+            pass
+        blocks = [{"type": "callout", "tone": "info", "title": f"Changed from the recipe as designed: {said}",
+                   "text": "Everything else is the recipe as designed. This variant's runs get their own score, so "
+                           "the two can be compared."}, *blocks]
+        summary = f"Variant: {said}"
     a = art.save(ctx.project.state, kind=p["kind"], title=p["title"], blocks=blocks, summary=summary,
                  session_id=chat, tab="live")
     if changes and vid != r.id and ran:  # the library keeps variants that trained, each with its score and the
         # page version that shows it; a planned change is only shown
         L.add_variant(r.id, {"id": vid, "changes": changes, "page": a["id"], "version": a["version"],
                              "state": str(ctx.project.state)})
+
+
+def _change_words(r, changes: dict[str, Any]) -> list[str]:
+    """A variant's changes as a person reads them: "epochs 2 → 3", "method sft → rl", "data recipe changed"."""
+    out = []
+    if "method" in changes:
+        out.append(f"method {r.method} → {changes['method']}")
+    for k, v in (changes.get("settings") or {}).items() if isinstance(changes.get("settings"), dict) else []:
+        was = (r.settings or {}).get(k)
+        out.append(f"{k.replace('_', ' ')} {was} → {v}" if was is not None else f"{k.replace('_', ' ')} {v}")
+    if "data_recipe" in changes:
+        out.append("data recipe changed")
+    out += [f"{k} changed" for k in changes if k not in ("method", "settings", "data_recipe")]
+    return out or ["no change"]
 
 
 def _words(text: str) -> list[str]:

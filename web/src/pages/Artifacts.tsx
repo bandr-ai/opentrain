@@ -5,7 +5,7 @@ import { api, ApiError, withDir } from "../api";
 import { useResource } from "../useResource";
 import { ago, Empty, money, toast, toastError } from "../ui";
 import { go, PLAN_PAGES, useApp } from "../App";
-import { RecipeVersions } from "./RecipeVersions";
+import { RecipeVersionBadge, RecipeVersionBar } from "./RecipeVersions";
 
 // Artifacts: the pages that lead the work. Each one shows evidence for one step; a few ask the one
 // thing that is the person's to decide (spending on a plan, what goes live).
@@ -206,8 +206,7 @@ export function livePages(artifacts: Artifact[] | null, sid: string): { main: Ar
 export function LiveDocument({ shown, headRef }: { shown: Artifact; headRef?: Ref<HTMLHeadingElement> }) {
   return (
     <article className="live-doc" aria-label={shown.title}>
-      <DocHead a={shown} headRef={headRef} />
-      {shown.kind === "recipe_design" && <RecipeVersions page={shown.id} at={shown.version} latest={shown.version} />}
+      <DocHead a={shown} headRef={headRef} compact={shown.kind === "recipe_design"} />
       <ArtifactFrame id={shown.id} version={shown.version} title={shown.title} />
     </article>
   );
@@ -233,11 +232,13 @@ export function EarlierPages({ pages }: { pages: Artifact[] }) {
 }
 
 /** A page's heading as the app draws it: kind and time, the title, and opening it in a new tab as a quiet action. */
-function DocHead({ a, headRef, old }: { a: Artifact; headRef?: Ref<HTMLHeadingElement>; old?: boolean }) {
+function DocHead({ a, headRef, old, compact }: { a: Artifact; headRef?: Ref<HTMLHeadingElement>; old?: boolean; compact?: boolean }) {
+  const recipe = a.kind === "recipe_design";
   return (
-    <header className="doc-head">
+    <header className={`doc-head${compact ? " compact" : ""}`}>
       <div className="doc-meta">
-        <span>{kindLabel(a.kind)}{a.version > 1 ? ` · version ${a.version}` : ""} · {old ? "saved" : "updated"} {ago(a.created)}</span>
+        {recipe && compact && <RecipeVersionBadge page={a.id} at={a.version} />}
+        <span>{kindLabel(a.kind)}{!recipe && a.version > 1 ? ` · version ${a.version}` : ""} · {old ? "saved" : "updated"} {ago(a.created)}</span>
         <a className="doc-open" href={withDir(`/api/artifacts/${encodeURIComponent(a.id)}/html${old ? `?version=${a.version}` : ""}`)} target="_blank" rel="noreferrer"
           aria-label={`Open “${a.title}” in a new tab`} title="Open in a new tab">Open ↗</a>
       </div>
@@ -320,7 +321,7 @@ function ArtifactView({ id, at }: { id: string; at?: number }) {
   return (
     <article className="artifact">
       <DocHead a={then && old ? then : a} old={!!(then && old)} />
-      {a.kind === "recipe_design" && <RecipeVersions page={a.id} at={old || a.version} latest={a.version} />}
+      {a.kind === "recipe_design" && <RecipeVersionBar page={a.id} at={old || a.version} latest={a.version} />}
       {old && a.kind !== "recipe_design" && (
         <div className="card card-pad art-old">
           This is the page as it was at version {old}. <a href={`#/a/${encodeURIComponent(a.id)}`}>Open the current version</a>

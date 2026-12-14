@@ -1,13 +1,14 @@
 import type { DesignedRecipe } from "../api";
 import { useRecipes } from "./Climb";
 
-// The versions of a chat's recipe page, as a strip of cards above the page: the recipe as first filed, each variant
-// that ran (what changed, e.g. "epochs 2 → 3"), each redesign, each with its score. A card opens the page as it was
-// then; the newest is the current recipe.
+// A chat's recipe changes over time: the recipe as filed, each variant that ran (e.g. "epochs 2 → 3"), each redesign.
+// They are numbered 1, 2, 3 in the order they happened (not by how often the page was saved), and each opens the page
+// as it was then. The recipe page shows them as a row of small pills with one line about the one on screen; the
+// chat's Live tab shows only which number it is.
 
 type Entry = {
-  version: number; kind: "Original" | "Variant" | "Redesign"; title: string; changes: string[];
-  result?: string | null; delta: number | null;
+  n: number; version: number; kind: "Original" | "Variant" | "Redesign"; changes: string[];
+  result?: string | null; delta: number | null; model?: string; of?: number;
 };
 
 const num = (x: unknown): string => {
@@ -58,65 +59,67 @@ export function useRecipeVersions(page: string): Entry[] {
   const designed = useRecipes().data?.designed ?? [];
   const mine = designed.filter((r) => r.here && r.page === page);
   const byId = new Map(designed.map((r) => [r.id, r]));
-  const out: Entry[] = [];
+  const raw: (Omit<Entry, "n" | "of"> & { design: number })[] = [];
   for (const r of mine) {
-    if (r.version) out.push({ version: r.version, kind: r.replaces ? "Redesign" : "Original", title: r.goal, result: r.result,
-      delta: deltaOf(r.result), changes: r.replaces ? redesignChanges(r, byId.get(r.replaces)) : [] });
+    if (r.version) raw.push({ version: r.version, design: r.version, kind: r.replaces ? "Redesign" : "Original", result: r.result,
+      delta: deltaOf(r.result), model: modelOf(r.result), changes: r.replaces ? redesignChanges(r, byId.get(r.replaces)) : [] });
     for (const v of r.variants || [])
       if (v.page === page && v.version)
-        out.push({ version: v.version, kind: "Variant", title: r.goal, changes: changesOf(r, v.changes), result: v.result, delta: deltaOf(v.result) });
+        raw.push({ version: v.version, design: r.version || 0, kind: "Variant", changes: changesOf(r, v.changes), result: v.result,
+          delta: deltaOf(v.result), model: modelOf(v.result) });
   }
-  return out.sort((a, b) => a.version - b.version);
+  raw.sort((x, y) => x.version - y.version);
+  const out = raw.map((e, i) => ({ ...e, n: i + 1 })) as (Entry & { design: number })[];
+  for (const e of out) if (e.kind === "Variant") e.of = out.find((d) => d.version === e.design)?.n;
+  return out;
 }
 
-/** The strip. ``at``: the version on screen; ``latest``: the page's newest version. */
-export function RecipeVersions({ page, at, latest }: { page: string; at: number; latest: number }) {
+const modelOf = (result?: string | null) => (result || "").split("; ")[0].match(/ on (\S+)$/)?.[1];
+const signed = (d: number) => `${d > 0 ? "+" : ""}${d.toFixed(3)}`;
+
+/** The version on screen, from the page version: the newest recipe at or before it. */
+export function shownEntry(entries: Entry[], at: number): Entry | undefined {
+  return [...entries].reverse().find((e) => e.version <= at) ?? entries[0];
+}
+
+/** "v3" for the chat's Live tab: which version of the recipe this is, and nothing more. */
+export function RecipeVersionBadge({ page, at }: { page: string; at: number }) {
+  const entries = useRecipeVersions(page);
+  const e = shownEntry(entries, at);
+  if (!e) return null;
+  return <span className="rv-badge" title={`Version ${e.n} of ${entries.length} of this recipe`}>v{e.n}</span>;
+}
+
+/** On the recipe page: a row of version pills, and one plain line about the version on screen. */
+export function RecipeVersionBar({ page, at, latest }: { page: string; at: number; latest: number }) {
   const entries = useRecipeVersions(page);
   if (entries.length < 2) return null;
-  const shown = [...entries].reverse().find((e) => e.version <= at) ?? entries[0];
+  const shown = shownEntry(entries, at)!;
   const current = entries[entries.length - 1];
   const best = entries.reduce<Entry | null>((b, e) => (e.delta !== null && e.delta > 0 && (!b || e.delta > (b.delta ?? -Infinity)) ? e : b), null);
   const href = (e: Entry) => `#/a/${encodeURIComponent(page)}${e === current && latest === current.version ? "" : `?v=${e.version}`}`;
+  const what = shown.kind === "Variant" ? `Variant of v${shown.of ?? "?"}: ${shown.changes.join(", ")}`
+    : shown.kind === "Redesign" ? `Redesign: ${shown.changes.join(", ")}` : "The recipe as first designed";
   const old = shown !== current;
   return (
-    <section className={`rver${old ? " rver-old" : ""}`} aria-label="Versions of this recipe">
-      <header className="rver-head">
-        {old ? (
-          <>
-            <span className="rver-note"><b>You are looking at v{shown.version}</b>, an earlier version. It is not what this chat runs now.</span>
-            <a className="btn sm" href={href(current)}>Go to current (v{current.version}) →</a>
-          </>
-        ) : (
-          <span className="rver-note"><b>{entries.length} versions</b> of this recipe. Click one to see it as it was.</span>
-        )}
-      </header>
-      <ol className="rver-track">
+    <nav className={`rvb${old ? " old" : ""}`} aria-label="Versions of this recipe">
+      <div className="rvb-pills">
         {entries.map((e) => (
-          <li key={e.version}>
-            <a href={href(e)} className={`rver-card${e === shown ? " on" : ""}`} aria-current={e === shown ? "page" : undefined}
-              title={e.result || "not run yet"}>
-              <span className="rver-top">
-                <span className="rver-v">v{e.version}</span>
-                <span className="rver-kind">{e.kind}</span>
-                {e === current && <span className="rver-tag rver-now">Current</span>}
-                {e === best && <span className="rver-tag rver-best">Best</span>}
-              </span>
-              <span className="rver-what">
-                {e.kind === "Variant" || e.kind === "Redesign"
-                  ? e.changes.slice(0, 3).map((c) => <span key={c}>{c}</span>)
-                  : <span>{e.title}</span>}
-                {e.changes.length > 3 && <span className="rver-more">+{e.changes.length - 3} more</span>}
-              </span>
-              <span className="rver-score">
-                {e.delta !== null
-                  ? <><b className={e.delta > 0 ? "up" : "down"}>{e.delta > 0 ? "+" : ""}{e.delta.toFixed(3)}</b>
-                    <span>{(e.result || "").match(/ on (\S+)$/)?.[1] ? `on ${(e.result || "").match(/ on (\S+)$/)![1]}` : "held-out gain"}</span></>
-                  : <span className="rver-none">Not run yet</span>}
-              </span>
-            </a>
-          </li>
+          <a key={e.n} href={href(e)} className={`rvb-pill${e === shown ? " on" : ""}`} aria-current={e === shown ? "page" : undefined}
+            title={`v${e.n}: ${e.kind}${e.delta !== null ? ` · ${signed(e.delta)}` : " · not run yet"}`}>
+            v{e.n}{e === current && <span className="rvb-cur">Current</span>}{e === best && <span className="rvb-best" aria-label="best score">★</span>}
+          </a>
         ))}
-      </ol>
-    </section>
+      </div>
+      <p className="rvb-line">
+        <span className="rvb-what">{what}</span>
+        <span className="rvb-score">
+          {shown.delta !== null
+            ? <><b className={shown.delta > 0 ? "up" : "down"}>{signed(shown.delta)}</b>{shown.model ? ` on ${shown.model}` : ""}{shown === best ? " · best so far" : ""}</>
+            : "not run yet"}
+        </span>
+        {old && <a className="rvb-go" href={href(current)}>Older version · go to v{current.n} →</a>}
+      </p>
+    </nav>
   );
 }

@@ -319,7 +319,11 @@ def page(r: Recipe) -> dict[str, Any]:
     if r.gaps:
         blocks.append({"type": "callout", "tone": "warn", "title": "Not confirmed", "text": r.gaps})
     if r.replaces:
-        blocks.append({"type": "text", "text": f"Replaces `{r.replaces}`."})
+        from opentrain.recipes.library import find
+
+        before = (find(r.replaces) or {}).get("goal")
+        blocks.append({"type": "text", "text": f"Replaces the earlier recipe “{before}”." if before
+                       else f"Replaces `{r.replaces}`."})
     return {"kind": "recipe_design", "title": f"Recipe: {r.goal[:60]}",
             "summary": f"{r.method} on {r.base_model or 'the chat model'} with {len(r.datasets)} dataset"
                        f"{'s' if len(r.datasets) != 1 else ''}" + (f", from {r.starts_from}" if r.starts_from else ""),
