@@ -1068,12 +1068,28 @@ def design_credit(planned: dict[str, Any], method: str) -> str | None:
     return planned.get("design") if planned.get("design") and planned.get("method") == method else None
 
 
-def design_for_job(project: Any, sid: str, method: str, smoke: bool = False) -> str | None:
-    """The designed recipe a training job trains from, read when the job starts: the chat may design another
-    recipe before this job is scored. None for a smoke run, which calibrates and is not the recipe's result."""
-    from opentrain.recipes.recipe import get as chat_recipe
+def design_of(project: Any, v: Any, job: dict[str, Any], method: str, sid: str | None) -> str | None:
+    """The designed recipe a model version came from, whatever made it (a training job, a prompt, an import): the
+    recipe its chat had when it was made (the job's start, else the version's creation), credited only when the
+    version was made with that recipe's method."""
+    from datetime import datetime
 
-    return None if smoke else design_credit(chat_recipe(project, sid).get("training") or {}, method)
+    from opentrain.recipes.recipe import training_at
+
+    chat = job.get("session_id") or sid
+    t = job.get("time") or {}
+    when = t.get("started") or t.get("created")
+    if when is None and getattr(v, "created_at", None):
+        try:
+            when = datetime.fromisoformat(v.created_at).timestamp()
+        except ValueError:
+            when = None
+    if not chat or when is None or job.get("smoke"):  # a smoke run calibrates; it is not the recipe's result
+        return None
+    try:
+        return design_credit(training_at(project, chat, float(when)), method)
+    except Exception:  # noqa: BLE001 - no chat behind this version: nothing to credit
+        return None
 
 
 def ledger_row(ctx: ToolContext, v: Any, baseline: str, bar: str | None = None) -> dict[str, Any] | None:
@@ -1099,9 +1115,9 @@ def ledger_row(ctx: ToolContext, v: Any, baseline: str, bar: str | None = None) 
     kind = task_kind(meta.get("grader"), [x for x in (reference_of(r) for r in _ds(ctx).rows(v.dataset)) if x])
     method = "prompt" if v.is_prompt else (job.get("method") or "sft")
     how = trained_with(state, v)
-    # the designed recipe the job was stamped with when it started (never the chat's current one: a later design
-    # would take the credit), and only for that job's own method
-    design = job.get("design") if job.get("design") and job.get("method") == method else None
+    # made outside OpenTrain's trainers (a custom recipe's own script, then imported): it can only be a custom recipe
+    made_by = method if job or v.is_prompt else "custom"
+    design = design_of(ctx.project, v, job, made_by, ctx.session_id)
     if job.get("recipe"):  # the recipe dataset_train chose, with its real values
         how["recipe"] = recipe_of({}, {**(how.get("recipe") or {}), **job["recipe"]})
     out = None

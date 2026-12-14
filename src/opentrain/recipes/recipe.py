@@ -34,6 +34,19 @@ def get(project: Any, sid: str) -> dict[str, Any]:
     return {"data": r.get("data") or {}, "training": r.get("training") or {}, "history": r.get("history") or []}
 
 
+def training_at(project: Any, sid: str, when: float) -> dict[str, Any]:
+    """The chat's training recipe as it stood at ``when``: its choices replayed up to then, without what tools
+    recorded as used. A chat designs a new recipe when one fails, so the current one says nothing about a model
+    made before it."""
+    state: dict[str, Any] = {}
+    for h in get(project, sid)["history"]:
+        if float(h.get("time") or 0) > when:
+            break
+        if h.get("part") == "training" and "used" not in (h.get("change") or {}):
+            state.update(h.get("change") or {})
+    return state
+
+
 def declared_data(project: Any, sid: str | None) -> dict[str, Any] | None:
     """The data recipe's steps this run declared (``recipe_set`` ``data.recipe``), or None."""
     if not sid:
@@ -52,7 +65,10 @@ def _save(project: Any, sid: str, part: str, change: dict[str, Any], by: str) ->
     meta = dict(session.get("metadata") or {})
     cur = get(project, root)
     merged = {**cur[part], **change}
-    history = [*cur["history"], {"part": part, "by": by, "time": time.time(), "change": change}][-40:]
+    history = [*cur["history"], {"part": part, "by": by, "time": time.time(), "change": change}]
+    # the last 40 changes, and every designed recipe however old: which recipe a model came from is read from here
+    keep = set(range(max(0, len(history) - 40), len(history)))
+    history = [h for i, h in enumerate(history) if i in keep or "design" in (h.get("change") or {})]
     meta["recipes"] = {**{p: cur[p] for p in PARTS}, part: merged, "history": history}
     project.store.update("session", root, {"metadata": meta})
     return get(project, root)

@@ -1225,11 +1225,7 @@ async def job_start(ctx: ToolContext, epochs: int | None = None, lora_rank: int 
         title = "Hack Hour RL · " + title
     job = _jobs(ctx).track_backend(ctx.session_id, r["job_id"], est["trainer"], title, srv.run.run_id,
                                    r.get("estimate_usd"), smoke=smoke)
-    from opentrain.kernel.tools.data import design_for_job
-
-    design = design_for_job(ctx.project, ctx.session_id, method or "sft", smoke)  # fixed now, scored later
-    ctx.project.store.update("job", job["id"], {"method": method or "sft",  # a smoke run calibrates its method only
-                                                **({"design": design} if design else {})})
+    ctx.project.store.update("job", job["id"], {"method": method or "sft"})  # a smoke run calibrates its method only
     _plan_link(ctx, step, job)
     from opentrain.recipes.recipe import used
 

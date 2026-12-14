@@ -231,16 +231,34 @@ def test_only_a_run_with_the_recipes_method_is_credited_to_it():
     assert design_credit({"method": "sft"}, "sft") is None  # no designed recipe in this chat
 
 
-def test_each_job_keeps_the_recipe_it_started_from_when_the_chat_designs_another(tmp_path):
+def test_every_model_is_credited_to_the_recipe_its_chat_had_when_it_was_made(tmp_path, monkeypatch):
+    """However a model was made (a training job, a prompt, an import) and however many recipes the chat designed."""
+    import types
+    from datetime import UTC, datetime
+
     from opentrain.kernel.project import Project
-    from opentrain.kernel.tools.data import design_for_job
-    from opentrain.recipes.recipe import intend
+    from opentrain.kernel.tools.data import design_of
+    from opentrain.recipes import recipe as rc
 
     p = Project(tmp_path)
     chat = p.store.create("session", {"title": "run"})["id"]
-    intend(p, chat, "training", {"name": "A", "method": "sft", "design": "recipe-a"})
-    first = design_for_job(p, chat, "sft")
-    intend(p, chat, "training", {"name": "B", "method": "sft", "design": "recipe-b"})  # A did not beat the base
-    second = design_for_job(p, chat, "sft")
-    assert (first, second) == ("recipe-a", "recipe-b")  # stamped at start: A's job is never credited to B
-    assert design_for_job(p, chat, "sft", smoke=True) is None and design_for_job(p, chat, "rl") is None
+    for at, name, method in [(100.0, "a", "sft"), (300.0, "b", "sft"), (500.0, "c", "prompt")]:  # A failed, then B, C
+        monkeypatch.setattr(rc.time, "time", lambda at=at: at)
+        rc.intend(p, chat, "training", {"name": name, "method": method, "design": f"recipe-{name}"})
+    v = types.SimpleNamespace(created_at=None)
+
+    def job(started, **kw):
+        return {"session_id": chat, "time": {"started": started}, **kw}
+
+    assert design_of(p, v, job(200), "sft", None) == "recipe-a"  # trained under A, scored after B was designed
+    assert design_of(p, v, job(400), "sft", None) == "recipe-b"
+    assert design_of(p, v, job(400), "rl", None) is None  # another method tried in the same chat
+    assert design_of(p, v, job(400, smoke=True), "sft", None) is None
+    assert design_of(p, v, job(50), "sft", None) is None  # made before any recipe was designed
+    made = types.SimpleNamespace(created_at=datetime.fromtimestamp(600, UTC).isoformat())
+    assert design_of(p, made, {}, "prompt", chat) == "recipe-c"  # a prompt version: no job, its creation time
+    assert design_of(p, made, {}, "sft", chat) is None
+    monkeypatch.setattr(rc.time, "time", lambda: 700.0)
+    rc.intend(p, chat, "training", {"name": "tts", "method": "custom", "design": "recipe-tts"})
+    imported = types.SimpleNamespace(created_at=datetime.fromtimestamp(800, UTC).isoformat())
+    assert design_of(p, imported, {}, "custom", chat) == "recipe-tts"  # trained by its own script, then imported
