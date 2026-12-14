@@ -88,6 +88,7 @@ export function PermissionAsk({ p, onDone }: { p: Permission; onDone: () => void
     <div className="ask">
       <h3>Wants to {describe(p)}</h3>
       {p.metadata?.command && p.action === "shell" && p.metadata.description && <div className="what muted">{p.metadata.description}</div>}
+      {p.metadata?.why && <div className="what muted">{p.metadata.why}</div>}
       <div className="row">
         <button className="btn primary sm" disabled={busy} onClick={() => reply("once")}>Allow</button>
         {p.action !== "spend" && <button className="btn sm" disabled={busy} onClick={() => reply("always")}>Always</button>}

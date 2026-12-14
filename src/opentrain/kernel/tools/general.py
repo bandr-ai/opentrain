@@ -499,11 +499,12 @@ def tools() -> list[Tool]:
                                                                "answers in a few minutes"}},
                  "required": ["question", "options"]}}}, ["questions"]),
              _question),
-        Tool("propose", "Propose the next step and wait for the user to approve, change or skip it. Use this for "
-             "anything that costs money, sends data out, trains or changes what is live: one step at a time, with "
-             "what it is, why, the cost and how long. Approving grants the gated actions listed in needs for this step "
-             "only, so the user is not asked again for each of them. Never for free steps (just do them), and "
-             "never for steps an approved plan already covers.",
+        Tool("propose", "Propose one paid or gated step that no plan covers (the chat has no plan, or its plan "
+             "finished and the person asks for one more thing) and wait for the user to approve, change or skip it: "
+             "what it is, why, the cost and how long. A run's paid work goes in the plan instead (plan set), "
+             "approved once. Approving grants the gated actions listed in needs for this step, up to its cost, so "
+             "the user is not asked again for each of them; each approved step keeps its own grant. Never for "
+             "free steps (just do them), and never for a step the plan holds.",
              schema({"title": {"type": "string", "description": "the step, imperative and short: 'Evaluate v2 on "
                                                                    "the 24 held-out rows'"},
                      "why": {"type": "string", "description": "one or two sentences: why this is the next step"},

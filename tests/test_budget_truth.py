@@ -81,7 +81,11 @@ def test_a_teacher_labelling_rows_charges_what_it_cost(tmp_path, monkeypatch):
     monkeypatch.setattr("opentrain.kernel.complete.complete",
                         lambda *a, **k: Completion(text="answer", seconds=0.1, cost=0.25))
     ctx = SimpleNamespace(project=project, session_id=sid)
+    with pytest.raises(ToolError, match="plan gate"):  # a paid teacher is a plan step, like any paid job
+        data.dataset_label(ctx, "d", teacher="some/teacher")
+    _approved(project, sid, [{"kind": "teach", "label": "Teacher writes answers", "estimate_usd": 1.0}])
     out = data.dataset_label(ctx, "d", teacher="some/teacher")
+    assert plan.show(project, sid)["steps"][0]["job_id"] == out.metadata["job_id"]  # it completes with its job
     job = project.services["jobs"].get(out.metadata["job_id"])
     for _ in range(100):
         job = project.services["jobs"].get(out.metadata["job_id"])

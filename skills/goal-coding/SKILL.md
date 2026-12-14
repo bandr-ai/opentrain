@@ -92,7 +92,7 @@ Ask only what to connect when none is.
 ## 4. One plan, one go-ahead
 
 Match the requested scope. When they ask for SFT only, build data directly from imported sessions
-(`run build` with `task_ids: []` for traces only), estimate it and propose the SFT training step.
+(`run build` with `task_ids: []` for traces only), estimate it and put the SFT training step in the plan (`plan set`): the person approves it once there.
 Do not require a task smoke test, mining, generated bugs, RFT or RL before that step. Add evaluation
 only when requested and there is an uncontaminated sealed set. A mining job does not block a
 separately approved SFT job; the server tracks and snapshots both independently.

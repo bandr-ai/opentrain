@@ -5,8 +5,22 @@ deny. Rules are read in layers, last match wins:
 
 1. the base: everything allowed, except reading ``.env`` files (ask)
 2. the agent's own rules (its Markdown front matter)
-3. ``permissions`` in ``opentrain.jsonc`` (global, then project)
-4. the session's rules
+3. the floor: ``spend``, ``upload``, ``promote`` and ``serve`` ask (``plan.GATED``). An agent's rules cannot
+   allow them; only the person can, below. Not for the ``outside`` agent (Claude Code through ``opentrain
+   mcp``): its own permission prompt, in front of the person, asks for each call
+4. ``permissions`` in ``opentrain.jsonc`` (global, then project)
+5. the session's rules
+
+An ask is settled without a card when the person already approved what it is (one approval, never two):
+
+- a job's spend, its training rows going to the person's own trainer, and its start: the approved plan step it
+  runs under (``plan.covers``), within that step's estimate or the plan's room. A step with no price, or a
+  job past its step's estimate, asks once with the real figure, and approving it prices the step;
+- ``promote``, ``serve`` and publishing weights: an approved plan step that names them (``approves``), or a
+  page's go-ahead (eval compare's "Ship it?");
+- anything else: an approved proposal (``ask approve``) that lists it, within its cost.
+
+Otherwise the person gets a card that says what goes where, or what goes live.
 
 An ``ask`` that the user once answered with "always" is settled by the saved approval. In an
 unattended session (``opentrain run`` without a terminal; ``--yes`` excluded) nobody can answer, so ask
@@ -38,6 +52,11 @@ BASE: list[dict[str, Any]] = [
     {"action": "read", "resource": "*.env.example", "effect": "allow"},
 ]
 REPLIES = ("once", "always", "reject")
+FLOOR: list[dict[str, Any]] = [{"action": a, "resource": "*", "effect": "ask"}
+                               for a in ("spend", "upload", "promote", "serve")]
+PLAN_GATED_TOOLS = frozenset({"sample_run", "tasks_teach", "rl_run", "tasks_from_history"})
+"""Tools whose spend (or upload) the plan gate checks inside, before anything runs (``plan.require``): the
+check named in their permission list is that one, never a card in front of it."""
 
 
 class PermissionRejected(ToolError):
@@ -83,6 +102,8 @@ class Permissions:
 
         cfg = config.load(self.project.directory)
         out = list(BASE) + list(getattr(agent, "permissions", []) or [])
+        if getattr(agent, "name", None) != "outside":  # a coding agent outside OpenTrain (`opentrain mcp`): its
+            out += FLOOR  # own permission prompt, in front of the person, is the approval (agent.OUTSIDE_DENIED)
         out += _rules(cfg.get("permissions"))
         if session:
             out += list(session.get("permissions") or [])
@@ -134,11 +155,25 @@ class Permissions:
                                          "that rule (opentrain.jsonc `permissions`)")
             if e == "ask":
                 need.append(r)
+        from opentrain.kernel import plan
+
         if not need:
+            if action == "spend" and getattr(ctx, "plan_step", None):  # allowed without a card (autonomous mode,
+                # the person's own rule): a step's real price still joins the plan, so its spend limit counts it
+                c = plan.covers(self.project, ctx.session_id, action, metadata, ctx.plan_step)
+                if c.get("reprice"):
+                    plan.reprice(self.project, ctx.session_id, c["reprice"], c.get("usd"))
             return
+        if action in ("spend", "upload") and metadata.get("tool") in PLAN_GATED_TOOLS:
+            return  # its plan gate runs first thing inside: an approved step of its kind, or it refuses
+        covered = plan.covers(self.project, ctx.session_id, action, metadata, getattr(ctx, "plan_step", None))
+        if covered["ok"]:
+            return  # the approved plan says this, and the person approved it
         props = self.project.services.get("proposals")
         if props is not None and props.granted(ctx.session_id, action, metadata):
             return  # the user approved the step this belongs to
+        if covered.get("why"):
+            metadata = {**metadata, "why": covered["why"]}
         req = self.store.create("permission", {
             "session_id": ctx.session_id, "message_id": ctx.message_id, "call_id": ctx.call_id,
             "agent": ctx.agent.name, "action": action, "resources": need, "metadata": metadata,
@@ -158,6 +193,8 @@ class Permissions:
         if reply == "reject":
             raise PermissionRejected("the user rejected this" + (f": {message}" if message else
                                                                  "; ask what they want instead"))
+        if covered.get("reprice"):  # the person approved the step's real price: the plan carries it
+            plan.reprice(self.project, ctx.session_id, covered["reprice"], covered.get("usd"))
 
     def reply(self, pid: str, reply: str, message: str | None = None) -> dict[str, Any]:
         if reply not in REPLIES:

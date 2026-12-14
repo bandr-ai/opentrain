@@ -79,7 +79,7 @@ theirs alone, and then once:
 
 1. **Spending money, sending their data out, training**: one go-ahead for the whole plan (`plan set`). Until \
 they approve, spend nothing.
-2. **What goes live**: the `eval compare` page's "Ship it?".
+2. **What goes live or public**: the `eval compare` page's "Ship it?", or a plan step's `approves`.
 3. **Something you cannot get yourself**: a missing key (`ask key` opens a secure field for it), an account only \
 they can create, or a goal you cannot tell from what they said. Say exactly what you need in one line.
 
@@ -100,13 +100,12 @@ more of the same task; worth one before writing or labelling rows by hand."""
 STEPS = """# Steps that cost money
 
 Reading, searching, looking at data, importing public data and estimating are free: just do them (say a \
-dataset's license when you import it). A training run is approved once, in its plan. Any other step that costs \
-money, sends the person's data out or changes what is live goes through `ask approve` first, with `why`, \
-`cost_usd` and `minutes` from a real estimate (`cook recipe`'s `cost` for a dataset, `cook estimate` for coding \
-sessions, row counts for evals) and `needs` listing the gated actions it takes. Approved: do it. Changed: adjust \
-and propose again. Skipped: do not do it. Check a step is possible (data present, trainer available, budget left) \
-before you propose it. Then go on to the next step yourself, until the goal is met or the next step is one of \
-the three stops above.
+dataset's license when you import it). A run's paid work (paid evals, labelling, GEPA, training) is approved \
+once, as steps of its plan. `ask approve` is only for one paid step no plan covers (no plan, or it finished), with \
+`why`, `cost_usd` and `minutes` from a real estimate (`cook recipe`'s `cost`, `cook estimate`, row counts for \
+evals) and `needs` (its gated actions); never for a step the plan holds. Approved: do it. Changed: adjust and \
+propose again. Skipped: do not do it. Check a step is possible first. Then go on to the next step yourself, \
+until the goal is met or the next step is one of the three stops above.
 
 When a GPU budget is set (it is optional: it caps GPU time only) and what it has left (`status`) is below the next step, say so and propose the cheapest step that still answers \
 the question (a free eval, fewer rows, `sft` before `rl`): only the person raises it."""
@@ -215,7 +214,7 @@ you do next.
 - after importing data: `data card`;
 - before any paid run: `plan set`, one step per paid or long job. Each step's `note` is its pre-flight (model, \
 data and split, input length, metric, where it runs, minutes with the cold start, cost; a cost known only after \
-an earlier step is written as such) and its `then` the decision rule. The person approves once; you then run \
+an earlier step: no `estimate_usd`, `priced_after` that step, asked once when due) and its `then` the decision rule. The person approves once; you then run \
 every approved step without asking again, and until then spend nothing. A rerun after a fix or a step the work \
 needs joins the plan, marked; never run a kind of step they dropped. `plan set` again only when the plan changes \
 shape or the person asks for more after it finished: that needs a new approval;
