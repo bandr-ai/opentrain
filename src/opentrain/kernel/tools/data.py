@@ -769,10 +769,11 @@ async def dataset_train(ctx: ToolContext, name: str, epochs: int | None = None, 
                                                "sources": manifest.get("sources"), "steps": steps or None})
     if jid and r.get("inference"):
         from opentrain.kernel.tools.train import _jobs
+        from opentrain.recipes.models import describe_thinking
 
         inf = r["inference"]
         _jobs(ctx).append_log(jid, f"{name} is scored with thinking "
-                                   f"{'n/a' if inf['thinking'] is None else 'on' if inf['thinking'] else 'off'} and up "
+                                   f"{describe_thinking(_tf(ctx).base_model, inf['thinking'])} and up "
                                    f"to {inf['max_tokens']} tokens per answer: the same settings as this run")
     if jid:
         ctx.project.store.update("job", jid, {"dataset": name, "title": f"{r['method']} on {name}",
@@ -845,15 +846,10 @@ THINKING_MAX_TOKENS = 8192
 
 def with_inference(r: dict[str, Any], inference: dict[str, Any] | None, base: str, name: str,
                    settings: dict[str, Any] | None = None) -> dict[str, Any]:
-    """The training recipe with the dataset's inference settings in it, so a model is trained the way it is
-    scored and then served. Thinking is decided once, by the dataset (``inference.thinking``, fixed before its
-    held-out rows are scored; off when unset, a no-op for a model that does not think: ``models.thinking_for``):
-    ``extra.thinking`` follows it, and a recipe asking otherwise is refused. A sampling method (rejection, opd,
-    rl) samples no longer than the eval lets a model answer (``inference.max_tokens``), and as long with thinking
-    on (a thinking answer cut at the recipe's few hundred tokens has no answer to grade), so a sampled answer is
-    scored as an eval would score it. With thinking off the recipe's shorter length stays (it sets the price and
-    the steps the budget fits; a direct answer rarely reaches it).
-    ``inference`` on the result says what was used; ``why`` says it too."""
+    """The recipe with the dataset's inference settings, so a model is trained as it is scored and served.
+    Thinking is the dataset's (``models.thinking_for``); a recipe asking otherwise is refused. A sampling method
+    samples up to ``inference.max_tokens`` with thinking on (a cut-off thinking answer has nothing to grade),
+    and keeps the recipe's shorter length with it off (that length sets the price and the steps)."""
     if r.get("method") == "prompt":
         return r
     from opentrain.evals.datasets import settings as eval_settings

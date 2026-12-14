@@ -78,10 +78,11 @@ def run(state: Path, base_model: str, *, tasks: list[str] | None = None, log: Ca
     from opentrain.evals.sample import sample_harbor
     from opentrain.kernel.plugs import TrainSpec
     from opentrain.recipes.backends import modal_backend
-    from opentrain.recipes.backends.harbor_rl import advantages, graded, masked_note, task_reward
-    from opentrain.recipes.defaults import _params_b, rl_learning_rate
+    from opentrain.recipes.backends.harbor_rl import advantages, graded, masked_note, task_reward, timed_out
+    from opentrain.recipes.defaults import rl_learning_rate
+    from opentrain.recipes.models import size_b
 
-    s = {**DEFAULTS, "learning_rate": rl_learning_rate(_params_b(base_model)),
+    s = {**DEFAULTS, "learning_rate": rl_learning_rate(size_b(base_model)),
          **{k: v for k, v in opts.items() if v is not None}}
     efficiency = float(s.get("efficiency", 0.0))
     if not 0 <= efficiency < 1:
@@ -130,7 +131,7 @@ def run(state: Path, base_model: str, *, tasks: list[str] | None = None, log: Ca
         learning_rewards = []
         for a in atts:
             if not graded(a) or (efficiency and a.passed and not a.tokens_out):
-                why = "ran out of time, not counted as a fail" if getattr(a, "end_reason", None) == "timed_out" \
+                why = "ran out of time, not counted as a fail" if timed_out(a) \
                     else (getattr(a, "end_reason", None) or "missing count or verdict")
                 log(f"{a.task_id} masked ({why})")
                 continue

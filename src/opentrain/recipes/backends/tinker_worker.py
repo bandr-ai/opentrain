@@ -228,9 +228,9 @@ def _hf_datums(rows: list[dict[str, Any]], tokenizer: Any, spec, log) -> list[An
 
     log("renderer: HF tokenizer chat template (tinker-cookbook not installed)")
     from opentrain.recipes.data.windows import split_windows
-    from opentrain.recipes.models import chat_template_kwargs
+    from opentrain.recipes.models import spec_template_kwargs
 
-    kw = chat_template_kwargs(spec.base_model, spec.extra.get("thinking"))
+    kw = spec_template_kwargs(spec)
     log(f"chat template switches: {kw or 'none (the template has no thinking switch)'}")
 
     def render(row):

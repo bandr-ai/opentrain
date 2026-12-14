@@ -189,9 +189,7 @@ def batch_target(target: str, state: Path | None = None) -> dict[str, Any] | Non
 
 
 def template_kwargs(base: str, thinking: bool | None) -> dict[str, Any]:
-    """The chat-template switches an open model we serve is asked with: the thinking setting the caller
-    carries (a dataset's ``inference.thinking``, a version's recorded one), off when unset
-    (``models.chat_template_kwargs``)."""
+    """``models.chat_template_kwargs``, imported lazily (``evals.datasets`` uses it from here)."""
     from opentrain.recipes.models import chat_template_kwargs
 
     return chat_template_kwargs(base, thinking)
