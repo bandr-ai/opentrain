@@ -13,8 +13,9 @@ def capabilities(trainer: str) -> Capabilities | None:
     if trainer != "tinker":
         return None
     return Capabilities("tinker", "tinker", ("sft", "rejection", "opd", "rl"),
-                        {"sft": ("lora_target",), "rejection": ("prefer", "lora_target"),
-                         "opd": ("lora_target",), "rl": ("length_penalty", "lora_target")},
+                        {"sft": ("thinking", "lora_target"), "rejection": ("thinking", "prefer", "lora_target"),
+                         "opd": ("thinking", "lora_target"), "rl": ("thinking", "length_penalty", "lora_target")},
                         traces=True, harbor=("rl",),
-                        note="thinking stays as each model's Tinker renderer has it; rl also runs on Harbor tasks "
+                        note="thinking picks the renderer (qwen3_5 or qwen3_5_disable_thinking) for training and "
+                             "sampling alike; Inkling keeps its own renderer's; rl also runs on Harbor tasks "
                              "(pi in each task's container, multi-turn, the verifier is the reward)")

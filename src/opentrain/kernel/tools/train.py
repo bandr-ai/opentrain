@@ -1232,6 +1232,7 @@ async def job_start(ctx: ToolContext, epochs: int | None = None, lora_rank: int 
     job = _jobs(ctx).track_backend(ctx.session_id, r["job_id"], est["trainer"], title, srv.run.run_id,
                                    r.get("estimate_usd"), smoke=smoke)
     ctx.project.store.update("job", job["id"], {"method": method or "sft"})  # a smoke run calibrates its method only
+    _jobs(ctx).append_log(job["id"], rendering_note(est["base_model"], method or "sft", extra))
     _plan_link(ctx, step, job)
     from opentrain.recipes.recipe import used
 
@@ -1247,6 +1248,21 @@ async def job_start(ctx: ToolContext, epochs: int | None = None, lora_rank: int 
                       f"${r['estimate_usd']:.2f}, reserved against the budget).{why} You will get a system reminder "
                       "when it ends; end your turn now unless there is other work.", title="training launched",
                       metadata={"job_id": job["id"], "estimate_usd": r["estimate_usd"]})
+
+
+def rendering_note(base: str, method: str, extra: dict[str, Any] | None) -> str:
+    """The job log's line on how the chat template renders this run (the thinking setting it is trained,
+    scored and served with) and, for a sampling method, how long a sampled answer may be."""
+    from opentrain.recipes.models import describe_thinking
+
+    line = (f"chat template: thinking {describe_thinking(base, (extra or {}).get('thinking'))} in training"
+            + (" and sampling" if method != "sft" else "") + ", as the version is scored and served")
+    if method != "sft" and (extra or {}).get("environment") != "harbor":
+        from opentrain.recipes.backends.algorithm import DEFAULTS
+
+        new = {**DEFAULTS.get(method, {}), **(extra or {})}.get("max_new_tokens")
+        line += f"; samples up to {new} new tokens" if new else ""
+    return line
 
 
 def jobs_list(ctx: ToolContext, active_only: bool = False) -> Any:

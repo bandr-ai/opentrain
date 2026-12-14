@@ -144,7 +144,8 @@ def test_a_framework_job_on_modal_uses_the_framework_image_and_records_its_steps
     modal_backend.run(store, job)
     got = store.load(job["job_id"])
     assert seen["OT_MODAL_MODE"] == "framework" and json.loads(seen["OT_FW"])["runner"] == "trl_run.py"
-    assert seen["rows"] == ROWS  # the runner gets the rows as they are
+    # the runner gets the rows as they are, stamped with the run's thinking switch (rendered by TRL per example)
+    assert seen["rows"] == [{**r, "chat_template_kwargs": {"enable_thinking": False}} for r in ROWS]
     assert got["state"] == "succeeded" and got["checkpoint"] == f"modal://{job['job_id']}" and got["reward"] == 0.75
     log = store.log_path(job["job_id"]).read_text()
     assert "CUDA out of memory" in log and "vllm chatter" not in log and "with trl" in log

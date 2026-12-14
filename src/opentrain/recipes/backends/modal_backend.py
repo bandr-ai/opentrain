@@ -400,10 +400,21 @@ def is_trace(row: dict[str, Any]) -> bool:
     return sum(1 for m in row.get("messages") or [] if m.get("role") == "assistant") > 1
 
 
+def template_rows(spec: TrainSpec, rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """``rows`` stamped with the run's chat-template switches (``chat_template_kwargs``: the one thinking
+    setting, ``models.chat_template_kwargs``). Every renderer reads them from the row: TRL's SFTTrainer
+    (per example), ``gpu_train.trace_tokens`` and the framework runners, so no trainer falls back to the
+    template's own default (Qwen3/3.5: thinking on, a prompt that ends ``<think>``)."""
+    from opentrain.recipes.models import chat_template_kwargs
+
+    kw = chat_template_kwargs(spec.base_model, (spec.extra or {}).get("thinking"))
+    return [{**r, "chat_template_kwargs": kw} for r in rows] if kw else rows
+
+
 def sft_row(row: dict[str, Any]) -> dict[str, Any]:
     """What the Modal trainer gets for one example: a prompt-completion pair (loss on the answer),
     or, for an agent trace or a masked session, the whole conversation (loss on every assistant turn not
-    marked ``train: false``; see ``gpu_train.trace_tokens``)."""
+    marked ``train: false``; see ``gpu_train.trace_tokens``). The row's ``chat_template_kwargs`` go with it."""
     if whole(row):
         from opentrain.recipes.backends.tinker import hf_messages
 
@@ -412,13 +423,16 @@ def sft_row(row: dict[str, Any]) -> dict[str, Any]:
             out["tools"] = row["tools"]
         if "advantage" in row:  # agent RL: the attempt's weight
             out["advantage"] = float(row["advantage"])
+        if row.get("chat_template_kwargs"):
+            out["chat_template_kwargs"] = dict(row["chat_template_kwargs"])
         return out
     return prompt_completion(row)
 
 
 def prompt_completion(row: dict[str, Any]) -> dict[str, Any]:
     """A chat example as TRL's prompt-completion pair: the loss falls on the last assistant turn only,
-    for any chat template (no generation markers needed)."""
+    for any chat template (no generation markers needed). ``chat_template_kwargs`` (the thinking switch) is
+    TRL's per-example field: without it TRL renders the template's default."""
     from opentrain.recipes.backends.tinker import hf_messages
 
     msgs = hf_messages(row["messages"])
@@ -427,6 +441,8 @@ def prompt_completion(row: dict[str, Any]) -> dict[str, Any]:
     out = {"prompt": msgs[:-1], "completion": msgs[-1:]}
     if row.get("tools"):
         out["tools"] = row["tools"]
+    if row.get("chat_template_kwargs"):
+        out["chat_template_kwargs"] = dict(row["chat_template_kwargs"])
     return out
 
 
@@ -442,11 +458,12 @@ def run(store: JobStore, job: dict[str, Any]) -> None:
     gpus = [gpus] if isinstance(gpus, str) else gpus
     fw = external(framework_of(spec, "modal"))
     if fw:  # another framework's loop: its runner reads the rows as they are
-        rows = _rows(spec.data)
+        rows = template_rows(spec, _rows(spec.data))
         mod = load_app(OT_MODAL_MODE="framework", OT_FW=json.dumps(fw.image()), OT_FW_GPU=json.dumps(gpus))
         fn = mod.train
     else:
-        rows = [sft_row(r) if spec.method == "sft" else prompt_completion(r) for r in _rows(spec.data)]
+        rows = [sft_row(r) if spec.method == "sft" else prompt_completion(r)
+                for r in template_rows(spec, _rows(spec.data))]
         # a GPU the person named is that GPU: Modal may otherwise run an H100 request on an H200 ("H100!" pins it)
         ask = [g + "!" if g == "H100" and spec.extra.get("gpu") else g for g in gpus]
         mod = load_app(OT_MODAL_MODE="train", OT_TRAIN_GPU=json.dumps(ask), OT_LOOP_GPU=json.dumps(ask))

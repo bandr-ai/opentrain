@@ -236,11 +236,13 @@ def dataset_edit(ctx: ToolContext, name: str, description: str | None = None, sy
         _controls(ctx, name, grader)
         _err(ds.update_meta)(name, grader=grader)
         out["grader"] = describe(grader)
-    if inference is not None:  # how every model answers this dataset in evals: {thinking, max_tokens}
-        asked = int(inference.get("max_tokens") or 2048)
+    if inference is not None:  # how every model answers this dataset: evals, training, RL sampling, serving
+        thinking = bool(inference.get("thinking", False))
+        # a thinking answer needs room for its reasoning: 2048 tokens cut most of them off before the answer
+        asked = int(inference.get("max_tokens") or (THINKING_MAX_TOKENS if thinking else 2048))
         if not 1 <= asked <= 32768:
             raise ToolError(f"inference.max_tokens must be from 1 to 32768; got {asked}")
-        clean = {"thinking": bool(inference.get("thinking", False)), "max_tokens": asked}
+        clean = {"thinking": thinking, "max_tokens": asked}
         _err(ds.update_meta)(name, inference=clean)
         out["inference"] = clean
     if description is not None or system is not None:
@@ -623,6 +625,7 @@ async def dataset_train(ctx: ToolContext, name: str, epochs: int | None = None, 
     if not smoke:  # a smoke run is a check of a few cents; the real run is the one that climbs
         refuse_untried(ctx, name, r["method"], r["plan"], skip_reason)
     r = with_overrides(r, epochs, lora_rank, learning_rate, settings)
+    r = with_inference(r, _ds(ctx).meta(name).get("inference"), _tf(ctx).base_model, name, settings)
     if r["method"] in ("rl", "opd") and "steps" not in (settings or {}):  # as many steps as the budget left pays for
         cost = await asyncio.to_thread(recipe_cost, ctx, name, r, True)
         if cost.get("over_budget") and not smoke:
@@ -639,6 +642,13 @@ async def dataset_train(ctx: ToolContext, name: str, epochs: int | None = None, 
                                                "recipe": manifest["recipe"], "recipe_hash": manifest["recipe_hash"],
                                                "recipe_from": manifest["recipe_from"],
                                                "sources": manifest.get("sources"), "steps": steps or None})
+    if jid and r.get("inference"):
+        from opentrain.kernel.tools.train import _jobs
+
+        inf = r["inference"]
+        _jobs(ctx).append_log(jid, f"{name} is scored with thinking "
+                                   f"{'n/a' if inf['thinking'] is None else 'on' if inf['thinking'] else 'off'} and up "
+                                   f"to {inf['max_tokens']} tokens per answer: the same settings as this run")
     if jid:
         ctx.project.store.update("job", jid, {"dataset": name, "title": f"{r['method']} on {name}",
                                               "method": r["method"], "recipe_hash": manifest["recipe_hash"],
@@ -699,9 +709,55 @@ def recipe_for(ctx: ToolContext, name: str, method: str | None = None,
         r = make(method)
         if method is None and r["method"] == "prompt" and len(r["plan"]) > 1 and prompt_done(ctx.project.state, name):
             r = {**make(r["plan"][1]), "prompt_step": "done: a prompt version exists for this dataset; it is the bar"}
-        return r
+        return with_inference(r, ds.meta(name).get("inference"), tf.base_model, name, settings)
     except ValueError as exc:
         raise ToolError(str(exc)) from None
+
+
+THINKING_MAX_TOKENS = 8192
+"""``inference.max_tokens`` when a dataset turns thinking on and names none."""
+
+
+def with_inference(r: dict[str, Any], inference: dict[str, Any] | None, base: str, name: str,
+                   settings: dict[str, Any] | None = None) -> dict[str, Any]:
+    """The training recipe with the dataset's inference settings in it, so a model is trained the way it is
+    scored and then served. Thinking is decided once, by the dataset (``inference.thinking``, fixed before its
+    held-out rows are scored; off when unset, a no-op for a model that does not think: ``models.thinking_for``):
+    ``extra.thinking`` follows it, and a recipe asking otherwise is refused. A sampling method (rejection, opd,
+    rl) samples no longer than the eval lets a model answer (``inference.max_tokens``), and as long with thinking
+    on (a thinking answer cut at the recipe's few hundred tokens has no answer to grade), so a sampled answer is
+    scored as an eval would score it. With thinking off the recipe's shorter length stays (it sets the price and
+    the steps the budget fits; a direct answer rarely reaches it).
+    ``inference`` on the result says what was used; ``why`` says it too."""
+    if r.get("method") == "prompt":
+        return r
+    from opentrain.evals.datasets import settings as eval_settings
+    from opentrain.recipes.models import describe_thinking, thinking_for
+
+    inf = eval_settings(inference)
+    t = thinking_for(base, inf["thinking"])
+    asked = (settings or {}).get("thinking")
+    if asked is not None and t is not None and bool(asked) != t:
+        raise ToolError(
+            f"thinking {'on' if asked else 'off'} differs from how {name} is scored (thinking "
+            f"{'on' if t else 'off'}): a model trained one way and scored and served another says nothing. "
+            f"Thinking is the dataset's setting: change it with `data edit` {name} inference={{thinking: "
+            f"{str(bool(asked)).lower()}, max_tokens: ...}} (before its held-out rows are scored, or score the base "
+            "again), and leave it out of the recipe.")
+    extra = {k: v for k, v in (r.get("extra") or {}).items() if k != "thinking"}
+    if t:
+        extra["thinking"] = True
+    cap, note = inf["max_tokens"], ""
+    if "max_new_tokens" in extra:
+        cur = int(extra["max_new_tokens"])
+        new = cap if t and "max_new_tokens" not in (settings or {}) else min(cur, cap)
+        extra["max_new_tokens"] = new
+        note = f"; samples up to {new} new tokens" + (f" (asked {cur}: capped)" if new < cur else "")
+    used = {"thinking": t, "max_tokens": cap, **({"max_new_tokens": extra["max_new_tokens"]}
+                                                 if "max_new_tokens" in extra else {})}
+    why = f"thinking {describe_thinking(base, inf['thinking'])} and up to {cap} tokens per answer, as {name} is scored"
+    base_why = str(r.get("why") or "").split("; thinking ")[0]
+    return {**r, "extra": extra, "inference": used, "why": f"{base_why}; {why}{note}" if base_why else why + note}
 
 
 async def dataset_search(ctx: ToolContext, query: str | None = None, queries: list[str] | None = None,
@@ -789,6 +845,7 @@ def dataset_recipe(ctx: ToolContext, name: str, method: str | None = None, epoch
     if isinstance((r.get("extra") or {}).get("grader"), dict):  # the reward's code is sent with the job, not shown
         r = {**r, "extra": {**r["extra"], "grader": {k: v for k, v in r["extra"]["grader"].items() if k != "source"}}}
     r = with_overrides(r, epochs, lora_rank, learning_rate, settings)
+    r = with_inference(r, _ds(ctx).meta(name).get("inference"), _tf(ctx).base_model, name, settings)
     cost = recipe_cost(ctx, name, r, fit="steps" not in (settings or {}))
     return {**fit_steps(r, cost), "cost": cost}
 

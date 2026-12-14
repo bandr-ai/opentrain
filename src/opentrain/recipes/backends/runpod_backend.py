@@ -346,12 +346,12 @@ def adapter_path(job_id: str) -> Path:
 
 
 def run(store: JobStore, job: dict[str, Any]) -> None:
-    from opentrain.recipes.backends.modal_backend import _rows, prompt_completion, sft_row
+    from opentrain.recipes.backends.modal_backend import _rows, prompt_completion, sft_row, template_rows
 
     jid = job["job_id"]
     spec = spec_from_dict(job["spec"])
     # sft keeps an agent trace whole (loss on every assistant turn); the sampling methods take prompts
-    rows = [sft_row(r) if spec.method == "sft" else prompt_completion(r) for r in _rows(spec.data)]
+    rows = [sft_row(r) if spec.method == "sft" else prompt_completion(r) for r in template_rows(spec, _rows(spec.data))]
     gpus = job.get("gpu") or ["L40S"]
 
     def log(line: str) -> None:

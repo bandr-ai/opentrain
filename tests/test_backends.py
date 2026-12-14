@@ -197,7 +197,7 @@ def test_split_example_unwraps_tools_and_system():
 class CharTokenizer:
     """A prefix-stable chat template over characters, standing in for an HF tokenizer."""
 
-    def apply_chat_template(self, messages, tokenize=False, add_generation_prompt=False, tools=None):
+    def apply_chat_template(self, messages, tokenize=False, add_generation_prompt=False, tools=None, **_):
         text = "".join(f"<{m['role']}>{m.get('content') or ''}{json.dumps(m.get('tool_calls') or '')}</>"
                        for m in messages)
         return text + ("<assistant>" if add_generation_prompt else "")

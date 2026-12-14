@@ -109,8 +109,11 @@ def run(store: JobStore, job: dict[str, Any]) -> None:
     dev = device()
     store.log(jid, f"device {dev}; base {spec.base_model}; LoRA rank {spec.lora_rank}")
 
-    rows = [{"messages": hf_messages(r["messages"]), "tools": r.get("tools") or []}
-            for r in read_examples(spec.data)]
+    from opentrain.recipes.models import chat_template_kwargs
+
+    kw = chat_template_kwargs(spec.base_model, spec.extra.get("thinking"))  # TRL reads it per example
+    rows = [{"messages": hf_messages(r["messages"]), "tools": r.get("tools") or [],
+             **({"chat_template_kwargs": kw} if kw else {})} for r in read_examples(spec.data)]
     dataset = Dataset.from_list(rows, on_mixed_types="use_json")
 
     import torch

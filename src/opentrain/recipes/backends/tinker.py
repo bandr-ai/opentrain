@@ -280,7 +280,8 @@ def tool_names_by_call_id(messages: list[dict[str, Any]]) -> dict[str, str]:
 
 
 def hf_supervised_tokens(tokenizer: Any, messages: list[dict[str, Any]],
-                         tools: list[dict[str, Any]] | None) -> tuple[list[int], list[float]]:
+                         tools: list[dict[str, Any]] | None,
+                         template: dict[str, Any] | None = None) -> tuple[list[int], list[float]]:
     """Fallback when tinker-cookbook is absent: tokens and per-token weights via the HF chat template.
 
     The whole conversation is rendered once; each assistant message's span is found by rendering
@@ -291,6 +292,7 @@ def hf_supervised_tokens(tokenizer: Any, messages: list[dict[str, Any]],
     trained with misplaced weights. Install tinker-cookbook to use its renderer for those.
     """
     kw = {"tools": tools} if tools else {}
+    kw.update(template or {})  # the run's thinking switch (``models.chat_template_kwargs``)
     full = tokenizer.apply_chat_template(messages, tokenize=False, **kw)
     spans = []
     for i, m in enumerate(messages):

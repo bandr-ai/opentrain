@@ -438,6 +438,11 @@ class RunService:
         from opentrain.recipes import hack_hour
 
         meta = _manifest(data)
+        if (kw.get("extra") or {}).get("thinking") and not meta.get("dataset"):
+            raise ToolError("thinking is off for coding runs: their tasks are scored (pi, thinking off) and the "
+                            "version served without a thinking block, so a model trained thinking would be "
+                            "measured and used another way. Leave thinking out; on a dataset it is the dataset's "
+                            "inference.thinking")
         if meta.get("format") == hack_hour.FORMAT:
             hack_hour.validate(data, meta)
             if (self.tf.trainer != "modal" or self.tf.base_model != hack_hour.BASE or smoke
@@ -484,9 +489,12 @@ class RunService:
             self.ledger.release(rid)  # nothing started: the reserved budget is free again
             raise ToolError(f"could not start training: {exc}") from None
         from opentrain.recipes.frameworks import framework_of
+        from opentrain.recipes.models import thinking_for
 
         self.run.add("job", job_id=job_id, backend=self.tf.trainer, framework=framework_of(spec, self.tf.trainer),
                      state="launched", estimate_usd=est,
+                     # the one thinking setting it is trained with: its version is scored and served with it
+                     thinking=thinking_for(spec.base_model, spec.extra.get("thinking")),
                      reservation=rid, spec={k: str(v) for k, v in asdict(spec).items()}, data_snapshot=snapshot)
         return {"job_id": job_id, "estimate_usd": est, **({"estimate": note} if note else {}),
                 **({"smoke": True} if smoke else {}),
@@ -556,9 +564,11 @@ class RunService:
             self.run.add("job", job_id=job_id, backend=launched["backend"], state=st.state)
             if st.state == "succeeded" and st.checkpoint:
                 rank = int((launched.get("spec") or {}).get("lora_rank") or 32)
+                thinking = launched.get("thinking")  # None: the model does not think (or a job from before)
                 v = Registry(self.state).add(run_id=self.run.run_id, base_model=self.tf.base_model,
                                              backend=launched["backend"], checkpoint=st.checkpoint,
-                                             serving={"lora_rank": rank})
+                                             serving={"lora_rank": rank,
+                                                      **({"thinking": thinking} if thinking is not None else {})})
                 self.run.add("checkpoint", version=v.version, checkpoint=st.checkpoint)
                 out["version"] = v.version
         return out
