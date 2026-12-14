@@ -41,9 +41,9 @@ def test_the_dev_slice_is_stable_and_leaves_rows_to_train_on():
 def test_the_goal_and_the_decisions():
     assert L.goal_from("80% exact match on held-out") == 0.8 and L.goal_from("mean score 0.85") == 0.85
     assert L.goal_from("the person is happy") is None
-    noise = {"rows": 20, "delta": 0.02, "ci": [-0.05, 0.1]}
-    flat = {"rows": 100, "delta": 0.0, "ci": [-0.03, 0.03]}
-    gain = {"rows": 20, "delta": 0.3, "ci": [0.15, 0.45]}
+    noise = {"rows": 20, "delta": 0.02, "ci": [-0.05, 0.1], "better": False, "decided": False}
+    flat = {"rows": 100, "delta": 0.0, "ci": [-0.03, 0.03], "better": False, "decided": True}
+    gain = {"rows": 20, "delta": 0.3, "ci": [0.15, 0.45], "better": True, "decided": True}
     assert L.judge("prompt", 0.5, noise, "base", 0.9)[1:] == (False, False)  # a prompt rung never stops the climb
     assert L.judge("prompt", 0.5, flat, "base", 0.9)[1:] == (False, False)
     # too few dev rows to tell: undecided, and said so; the climb goes on instead of stopping on "no gain"

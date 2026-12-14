@@ -2,13 +2,14 @@
 
 The unit is the case, not the sample: for each case and label, the arm's pass rate over its samples; the
 difference B - A per case is what gets tested. A bootstrap over cases gives the interval of the mean
-difference, a sign-flip permutation test gives its p-value, and Holm's correction keeps the chance of any
+difference, a sign-flip permutation test (``flip_p``) gives its p-value, and Holm's correction keeps the chance of any
 false "changed" across all labels at ``alpha``.
 """
 
 from __future__ import annotations
 
 import random
+from statistics import NormalDist
 from typing import Any
 
 
@@ -39,16 +40,6 @@ def bootstrap(diffs: list[float], *, reps: int = 2000, seed: int = 0, level: flo
     return round(lo, 4), round(hi, 4)
 
 
-def permutation_p(diffs: list[float], *, reps: int = 5000, seed: int = 0) -> float:
-    """Two-sided p-value of the mean difference under random sign flips (no change between arms)."""
-    if not diffs or all(d == 0 for d in diffs):
-        return 1.0
-    rng = random.Random(seed)
-    observed = abs(sum(diffs))
-    hits = sum(1 for _ in range(reps) if abs(sum(d if rng.random() < 0.5 else -d for d in diffs)) >= observed - 1e-12)
-    return round((hits + 1) / (reps + 1), 4)
-
-
 def holm(ps: dict[str, float]) -> dict[str, float]:
     """Holm-adjusted p-values (monotone, capped at 1)."""
     order = sorted(ps, key=ps.get)
@@ -68,14 +59,14 @@ def compare(rows: list[dict[str, Any]], labels: list[str], a: str = "A", b: str 
         rates = per_case(rows, label)
         out[label] = {"cases": len(d), "a": _mean([r[a] for r in rates.values() if a in r]),
                       "b": _mean([r[b] for r in rates.values() if b in r]),
-                      "diff": round(_mean(d), 4), "interval": bootstrap(d), "p": permutation_p(d)}
+                      "diff": round(_mean(d), 4), "interval": bootstrap(d), "p": round(flip_p(d, two_sided=True), 4)}
         if d:
             raw[label] = out[label]["p"]
     for label, p in holm(raw).items():
         out[label]["p_holm"] = p
     overall = [sum(ds) / len(ds) for ds in _overall(rows, labels, a, b).values() if ds]
     out["overall"] = {"cases": len(overall), "diff": round(_mean(overall), 4), "interval": bootstrap(overall),
-                      "p": permutation_p(overall)}
+                      "p": round(flip_p(overall, two_sided=True), 4)}
     out["overall"]["p_holm"] = out["overall"]["p"]
     return out
 
@@ -104,12 +95,12 @@ def _mean(xs: list[float]) -> float:
 
 EXACT_FLIPS = 16
 """Nonzero differences up to which the permutation test enumerates every sign flip instead of drawing them."""
-FLIP_DRAWS = 20000
+FLIP_DRAWS = 5000
 
 
 def is_binary(*scores: list[float]) -> bool:
     """Whether every score is a plain pass (1) or fail (0)."""
-    return all(s in (0, 1, 0.0, 1.0, True, False) for xs in scores for s in xs)
+    return all(s in (0, 1) for xs in scores for s in xs)
 
 
 def sign_p(fixed: int, regressed: int) -> float:
@@ -149,19 +140,21 @@ def clopper_pearson(k: int, n: int, chance: float) -> tuple[float, float]:
     return low, high
 
 
-def flip_p(diffs: list[float], *, draws: int = FLIP_DRAWS, seed: int = 0) -> float:
-    """One-sided p of the mean difference under random sign flips: exact up to ``EXACT_FLIPS`` nonzero rows."""
+def flip_p(diffs: list[float], *, two_sided: bool = False, draws: int = FLIP_DRAWS, seed: int = 0) -> float:
+    """The p of the mean difference under random sign flips (no change between arms): one-sided (a gain this size
+    or larger) unless ``two_sided``. Exact up to ``EXACT_FLIPS`` nonzero differences, else ``draws`` random ones."""
     nz = [d for d in diffs if abs(d) > 1e-12]
     if not nz:
         return 1.0
-    observed = sum(nz) - 1e-9
+    stat = abs if two_sided else (lambda x: x)
+    observed = stat(sum(nz)) - 1e-9
     if len(nz) <= EXACT_FLIPS:
         sums = [0.0]
         for d in nz:
             sums = [s + d for s in sums] + [s - d for s in sums]
-        return sum(1 for s in sums if s >= observed) / len(sums)
+        return sum(1 for s in sums if stat(s) >= observed) / len(sums)
     rng = random.Random(seed)
-    hits = sum(1 for _ in range(draws) if sum(d if rng.random() < 0.5 else -d for d in nz) >= observed)
+    hits = sum(1 for _ in range(draws) if stat(sum(d if rng.random() < 0.5 else -d for d in nz)) >= observed)
     return (hits + 1) / (draws + 1)
 
 
@@ -223,7 +216,7 @@ def paired_test(cand: list[float], base: list[float], *, chance: float = 0.05) -
         # the low end from the exact test (above 0 exactly when it passes); the high end also from Agresti-Min's
         # interval, which counts the chance that more rows would have changed: no change seen on a few rows is
         # never read as "no gain is possible"
-        z = _t_quantile(1 - chance, 10 ** 6)
+        z = NormalDist().inv_cdf(1 - chance)
         am = (fixed - regressed) / (n + 2)
         am_se = (((fixed + 0.5) + (regressed + 0.5) - (fixed - regressed) ** 2 / (n + 2)) ** 0.5) / (n + 2)
         interval = ((k * (2 * lo - 1) / n) if k else min(0.0, am - z * am_se),

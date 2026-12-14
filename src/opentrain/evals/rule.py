@@ -26,11 +26,11 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass, replace
+from typing import Any
 
 DEFAULT_TEXT = "beats current on held-out by more than chance"
 LEGACY_DEFAULT = "beats current on held-out, no task regresses"
-"""The line every Trainfile was written with before the bar was spelled out. It was never the person's
-choice and the coding gate already let fixes outweigh regressions under it, so it reads as the default."""
+"""Older Trainfiles' default line, not the person's choice: it reads as ``DEFAULT_TEXT``."""
 
 CHANCE = 0.05
 MIN_GAIN = 0.05
@@ -68,6 +68,27 @@ class Rule:
                       "none": "no row may regress",
                       "allow": "lost rows allowed if the net gain holds"}[self.regressions])
         return "; ".join(parts)
+
+    def gained(self, gain: float) -> bool:
+        """Whether a mean ``gain`` is big enough: at least ``min_gain``, and above 0 when any gain will do."""
+        return gain > 0 and gain >= self.min_gain
+
+    def needs(self, tries: int = 1) -> str:
+        """The chance bar in words, naming the versions tried when it was split over them."""
+        return f"1 in {1 / self.bar(tries):.0f}" + (
+            f" ({tries} versions tried on these rows)" if self.per_try and tries > 1 else "")
+
+    def verdict(self, counts: str, test: dict[str, Any], tries: int = 1) -> str:
+        """The paired ``test``'s outcome in plain words, after ``counts`` (which rows went which way)."""
+        return (f"{counts}; {luck(test['p'])}, " + ("so it counts" if test["better"] else "so it does not count yet")
+                + f" (the bar is {self.needs(tries)})")
+
+
+def luck(p: float) -> str:
+    """How often chance alone gives a gain this size, in words."""
+    from opentrain.evals.harness.decisions.stats import one_in
+
+    return f"a gain this size happens by chance {one_in(p)}"
 
 
 def _n(p: float) -> str:

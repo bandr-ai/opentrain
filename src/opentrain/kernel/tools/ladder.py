@@ -38,38 +38,27 @@ class _Capped(Exception):
     """The ladder's spend reached its cap while a rung ran: that rung was stopped."""
 
 
-def _eval_usd(target: str, rows: int) -> float:
-    """A rough price for ``rows`` answers from ``target`` (a model we host bills GPU time instead: 0 here)."""
-    from opentrain.kernel.engines import model_info
-    from opentrain.recipes.prompt_opt import TOKENS
-
-    try:
-        m = model_info(target)
-    except ValueError:
-        return 0.0
-    tin, tout = TOKENS["task"]
-    return rows * (tin * m.input_price + tout * m.output_price) / 1e6
-
-
 def _estimates(ctx: ToolContext, name: str, climb: list[str], pm: str, gepa: dict[str, Any],
                settings: dict[str, Any], dev: int) -> dict[str, float | None]:
     """Each rung's price: its job and its dev eval. None when a training rung cannot be priced here."""
     from opentrain.kernel.tools import data as D
     from opentrain.recipes.prompt_opt import estimate
 
-    ev = round(_eval_usd(pm, dev), 2)
+    mt = int((D._ds(ctx).meta(name).get("inference") or {}).get("max_tokens") or 2048)
+    usd = D.usd_estimate(ctx.project.state, pm, dev, mt)
+    ev = None if usd is None else round(usd, 2)
     out: dict[str, float | None] = {"base": ev}
     for rung in climb:
         if rung == "prompt":
             out[rung] = ev
         elif rung == "gepa":
             x = {**D.recipe_for(ctx, name, "prompt", gepa)["extra"], **gepa}
-            out[rung] = estimate(int(x["budget"]), int(x["minibatch"]), x["model"], x["reflection_model"])["usd"] + ev
+            out[rung] = D._plus(estimate(int(x["budget"]), int(x["minibatch"]), x["model"],
+                                         x["reflection_model"])["usd"], ev)
         else:
             r = D.recipe_for(ctx, name, rung)
             r = {**r, **_train_args(settings.get(rung)), "extra": {**r["extra"], **_train_settings(settings.get(rung))}}
-            usd = D.recipe_cost(ctx, name, r).get("usd")
-            out[rung] = None if usd is None else round(usd + ev, 2)
+            out[rung] = D._plus(D.recipe_cost(ctx, name, r).get("usd"), ev)
     return out
 
 

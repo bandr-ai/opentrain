@@ -11,7 +11,7 @@ pass/fail rows). The sealed held-out rows are never read here; only the winner i
 usual: picked on dev, confirmed once on held-out, so the gate counts it as one try.
 
 A rung's comparison ends one of three ways: better beyond chance (the new best), no gain worth climbing for
-(the interval rules out a gain of ``MIN_GAIN``: a training rung stops the climb), or undecided (the dev slice is
+(the interval rules out a gain of ``rule.MIN_GAIN``: a training rung stops the climb), or undecided (the dev slice is
 too small to tell; the climb goes on, and the table says so instead of "no gain"). The climb stops when a rung
 meets the goal, when the next rung's estimate is more than the cap has left, or when a training rung is decided
 no better. The two prompt rungs are the bar, not a reason to stop: a prompt that does not help says nothing
@@ -32,8 +32,6 @@ DEV_ROWS = (30, 100)
 pass/fail rows a gain must fix 5 rows and lose none to count, so smaller slices mostly come back undecided."""
 MIN_DEV = 12
 """The fewest a dev slice ever takes, and the fewest it leaves to train on."""
-MIN_GAIN = 0.05
-"""A gain smaller than this is not worth the next rung: a rung whose interval rules it out is decided."""
 
 
 class LadderError(ValueError):
@@ -75,13 +73,12 @@ def goal_from(text: str | None) -> float | None:
 def judge(rung: str, score: float, vs: dict[str, Any], bar: str, goal: float | None) -> tuple[str, bool, bool]:
     """(the decision in words, whether it is the new best, whether the climb stops) for a rung that scored
     ``score`` on the dev slice, ``vs`` its paired difference from the best so far (``bar``; ``ledger.paired``)."""
-    beats = vs.get("better", vs["ci"][0] > 0)
     if goal is not None and score >= goal:
         return f"meets the goal {goal:g}: stop here", True, True
-    if beats:
+    if vs["better"]:
         return f"beats {bar} beyond noise: the new best", True, False
     rows, (low, high) = vs.get("rows", 0), vs["ci"]
-    if high < MIN_GAIN:
+    if vs["decided"]:  # not better, and the interval rules out a gain worth having
         if rung in PROMPT:
             return f"within noise of {bar}", False, False
         return (f"no gain over {bar} worth the next rung: at most {high:+.3f} on {rows} dev rows; stop climbing",

@@ -25,7 +25,7 @@ import statistics
 from dataclasses import dataclass, field
 from typing import Any
 
-from opentrain.evals.harness.decisions.stats import one_in, paired_test
+from opentrain.evals.harness.decisions.stats import paired_test
 
 
 @dataclass(frozen=True)
@@ -84,24 +84,15 @@ def decide(
     candidate: list[Score],
     goal: str = "speed",
     *,
-    allow_regressions: bool | None = None,
     broken_verifiers: list[str] | None = None,
     flagged: list[str] | None = None,
-    min_gain: float | None = None,
     rule: Any = None,
 ) -> Decision:
     """``current`` None means there is no live version yet; the base model's scores stand in. ``rule``: the
-    Trainfile's bar (``opentrain.evals.rule.Rule``); ``allow_regressions`` True is the older switch for
-    regressions allowed, ``min_gain`` sets the gain alone."""
-    from dataclasses import replace
-
-    from opentrain.evals.rule import Rule
+    Trainfile's bar (``opentrain.evals.rule.Rule``)."""
+    from opentrain.evals.rule import Rule, luck
 
     rule = rule or Rule()
-    if allow_regressions:
-        rule = replace(rule, regressions="allow")
-    if min_gain is not None:
-        rule = replace(rule, min_gain=min_gain)
     min_gain = rule.min_gain
     base_graded = {s.task_id for s in current or [] if s.graded}
     lost = sorted({s.task_id for s in candidate if not s.graded} & base_graded)
@@ -209,19 +200,17 @@ def decide(
         reasons.append(f"pass rate {cur_rate:.0%} -> {cand_rate_shared:.0%} ({gain * 100:+.0f} points, "
                        f"{len(fixed)} fixed, {len(regressions)} regressed)")
         low, high = test["interval"]
-        luck = f"a gain this size happens by chance {one_in(test['p'])}"
         summary.update(gain_interval=[low, high], interval_level=test["level"], p=test["p"],
                        chance_bar=rule.bar(1), bar=rule.describe(1),
-                       verdict=f"better on {len(fixed)} tasks, worse on {len(regressions)} of {len(shared)}; {luck}, "
-                               + ("so it counts" if test["better"] else "so it does not count yet")
-                               + f" (the bar is 1 in {1 / rule.bar(1):.0f})")
-        if gain < min_gain or (min_gain == 0 and gain <= 0):
+                       verdict=rule.verdict(f"better on {len(fixed)} tasks, worse on {len(regressions)} of "
+                                            f"{len(shared)}", test))
+        if not rule.gained(gain):
             ok = False
             reasons.append(f"gain under {min_gain * 100:.0f} points" if min_gain > 0 else "no gain")
         elif not test["better"]:
             ok = False
-            reasons.append(f"{len(fixed)} fixed against {len(regressions)} regressed: {luck}, more often than the "
-                           f"bar of 1 in {1 / rule.bar(1):.0f}, so it may be noise (the gain's {test['level']:.0%} "
+            reasons.append(f"{len(fixed)} fixed against {len(regressions)} regressed: {luck(test['p'])}, more often "
+                           f"than the bar of {rule.needs(1)}, so it may be noise (the gain's {test['level']:.0%} "
                            f"interval is {low * 100:+.0f} to {high * 100:+.0f} points); "
                            + noise_hint(len(shared), cur_rate or 0.0, gain, "sealed tasks",
                                         "grow the sealed set (mine or generate more tasks)"))

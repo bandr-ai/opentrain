@@ -23,6 +23,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from opentrain.evals.rule import DEFAULT_TEXT
+
 GOALS = ("speed", "fix", "cost", "quality")
 """Goals with a built-in recipe for coding-agent work. Any other goal is written in plain words
 (``goal  draft support replies in our tone``) and is measured on the project's datasets."""
@@ -74,7 +76,7 @@ def render(raw: dict[str, str]) -> str:
 
 
 DEFAULT = render({"heldout": "30%", "eval cap": "8",
-                  "promote": "beats current on held-out by more than chance", "data": "local until I approve"})
+                  "promote": DEFAULT_TEXT, "data": "local until I approve"})
 
 
 def ready_trainer() -> str:
@@ -110,10 +112,6 @@ class Budget:
     """None: the budget is per run."""
     text: str
 
-    @property
-    def capped(self) -> bool:
-        return self.dollars is not None
-
     def describe(self) -> str:
         if self.dollars is None:
             return "no GPU budget"
@@ -141,7 +139,7 @@ class Trainfile:
     """The goal in the user's words."""
     budget: Budget = NO_BUDGET
     """Optional GPU spend cap; NO_BUDGET when the Trainfile has no budget line."""
-    promote: str = "beats current on held-out by more than chance"
+    promote: str = DEFAULT_TEXT
     """In plain words: when a candidate counts as better (``opentrain.evals.rule``; ``gate`` reads it)."""
     runtime: str = "claude"
     trainer: str = "tinker"
@@ -189,11 +187,6 @@ class Trainfile:
 
         return parse(self.promote)
 
-    @property
-    def allow_regressions(self) -> bool:
-        """Whether the promote line lets a lost row pass on its own (``regressions allowed``)."""
-        return self.gate.regressions == "allow"
-
     def allows(self, base_model: str) -> bool:
         """Whether a chat may train ``base_model`` (a trainer suffix such as ``:peft:65536`` is ignored)."""
         if not self.allowed_models:
@@ -206,18 +199,6 @@ def data_may_leave(text: str) -> bool:
     """Only a plain yes lets data leave; anything else keeps it here until the person approves."""
     low = " ".join(text.lower().split())
     return low in {"may leave", "may leave this machine", "allowed", "can leave", "can leave this machine"}
-
-
-def regressions_allowed(text: str) -> bool:
-    """A promote rule allows regressions only when it says so. Any other mention of regressing blocks them, so
-    'never let a task regress' and 'no task regresses' both block; a rule that does not mention it allows them."""
-    low = " ".join(text.lower().split())
-    if re.search(r"\b(not|never|no|don't|dont|without|nothing)\b[^,;.]*\ballow\w*\s+(\w+\s+)?regress"
-                 r"|regress\w*\s+(is|are)\s+(not|never)\b", low):
-        return False
-    if re.search(r"regress\w*\s+(is\s+|are\s+)?(allowed|ok|fine)|may regress|allow\w*\s+(\w+\s+)?regress", low):
-        return True
-    return "regress" not in low
 
 
 def _budget(text: str) -> Budget:

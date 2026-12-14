@@ -542,3 +542,27 @@ def test_the_prompt_bar_is_picked_on_training_rows_when_it_can_be(tmp_path, monk
     assert best_prompt_version(tmp_path, "d") == a  # only one was scored on training rows: held-out decides
     evals.run(tmp_path, tmp_path, "d", a, split="train")  # a, on training rows, at 1 in 3
     assert best_prompt_version(tmp_path, "d") == b
+
+
+def test_the_prompt_bar_keeps_a_strict_trainfile_strict(tmp_path, monkeypatch):
+    """Training must beat the best prompt version by the person's own bar: 'no row may regress' holds there too."""
+    from opentrain.evals.registry import Registry
+    from opentrain.evals.rule import parse
+    from opentrain.kernel.tools.data import gate_and_promote
+
+    _rows(tmp_path, "d", 40)
+    reg = Registry(tmp_path)
+    prompt = reg.add_prompt("scripted/m", "A", base_model="m", dataset="d", how="hand").version
+    trained = reg.update(reg.add(run_id=None, base_model="m", backend="fake", checkpoint="fake://y").version,
+                         dataset="d")
+    _model(monkeypatch, lambda n: n < 10)
+    evals.run(tmp_path, tmp_path, "d", "base")
+    _model(monkeypatch, lambda n: n < 20)
+    evals.run(tmp_path, tmp_path, "d", prompt)
+    _model(monkeypatch, lambda n: n < 32 and n != 0)  # 12 fixed, 1 lost against the prompt version
+    evals.run(tmp_path, tmp_path, "d", trained.version)
+    d = gate_and_promote(tmp_path, trained, "base")
+    assert d["promote"] and d["prompt_bar"]["beaten"]
+    d = gate_and_promote(tmp_path, reg.get(trained.version), "base", rule=parse("no row may regress"))
+    assert not d["promote"] and not d["prompt_bar"]["beaten"]
+    assert any("no row may regress" in r for r in d["reasons"])

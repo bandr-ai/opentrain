@@ -57,12 +57,12 @@ def test_removing_a_setting_takes_its_sentence_with_it(tmp_path):
 
 
 def test_a_rule_that_mentions_regressing_blocks_regressions():
-    from opentrain.kernel.trainfile import regressions_allowed
+    from opentrain.evals.rule import parse
 
-    assert not regressions_allowed("beats current on held-out, no task regresses")
-    assert not regressions_allowed("never let a task regress")
-    assert regressions_allowed("beats current on held-out")
-    assert regressions_allowed("beats current, regressions allowed")
+    assert parse("beats current on held-out, no task regresses").regressions == "weigh"  # the old default line
+    assert parse("never let a task regress").regressions == "none"
+    assert parse("beats current on held-out").regressions == "weigh"
+    assert parse("beats current, regressions allowed").regressions == "allow"
 
 
 def test_a_trainfile_in_home_does_not_govern_projects_under_it(tmp_path, monkeypatch):
@@ -106,16 +106,17 @@ def test_an_allowlist_without_the_cli_default_still_lets_a_chat_pick_an_allowed_
 
 
 def test_a_rule_that_forbids_regressions_is_not_read_as_allowing_them():
-    from opentrain.kernel.trainfile import parse, regressions_allowed
+    from opentrain.evals.rule import parse as rule
+    from opentrain.kernel.trainfile import parse
 
-    assert not parse("promote  do not allow regressions\n").allow_regressions
-    for rule in ("do not allow regressions", "never allow regressions", "don't allow any regressions",
-                 "beats current, does not allow task regressions", "regressions are not allowed",
-                 "regressions not allowed"):
-        assert not regressions_allowed(rule), rule
-    for rule in ("allow regressions", "beats current, allow regressions", "allows a regression",
-                 "regressions are ok", "a task may regress"):
-        assert regressions_allowed(rule), rule
+    assert parse("promote  do not allow regressions\n").gate.regressions == "none"
+    for words in ("do not allow regressions", "never allow regressions", "don't allow any regressions",
+                  "beats current, does not allow task regressions", "regressions are not allowed",
+                  "regressions not allowed"):
+        assert rule(words).regressions == "none", words
+    for words in ("allow regressions", "beats current, allow regressions", "allows a regression",
+                  "regressions are ok", "a task may regress"):
+        assert rule(words).regressions == "allow", words
 
 
 def test_the_gate_bar_is_set_in_plain_words_on_the_promote_line():
@@ -127,7 +128,7 @@ def test_the_gate_bar_is_set_in_plain_words_on_the_promote_line():
     assert (default.regressions, default.chance, default.min_gain, default.per_try) == ("weigh", 0.05, 0.05, True)
     # the line every Trainfile was written with: never the person's choice, so it reads as the default
     assert trainfile.parse(OLD).gate == type(default)(text=trainfile.parse(OLD).promote)
-    assert not trainfile.parse(OLD).allow_regressions
+    assert trainfile.parse(OLD).gate.regressions != "allow"
     for words in ("beats current on held-out, no row may regress", "do not allow regressions",
                   "regressions are not allowed", "never let a task regress"):
         assert rule(words).regressions == "none", words
