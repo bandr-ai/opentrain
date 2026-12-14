@@ -190,6 +190,11 @@ def chat_template_kwargs(model_id: str, thinking: bool | None) -> dict[str, Any]
     return {"enable_thinking": bool(thinking_for(model_id, thinking))}
 
 
+def spec_template_kwargs(spec: Any) -> dict[str, Any]:
+    """``chat_template_kwargs`` for a training run (a ``TrainSpec``): its base model and ``extra.thinking``."""
+    return chat_template_kwargs(spec.base_model, (spec.extra or {}).get("thinking"))
+
+
 def describe_thinking(model_id: str, thinking: bool | None) -> str:
     t = thinking_for(model_id, thinking)
     return "n/a (the model does not think)" if t is None else ("on" if t else "off")

@@ -795,6 +795,8 @@ def rl_run(ctx: ToolContext, rounds: int = 2, tasks_per_round: int = 8, attempts
     (``recipes.backends.modal_rl``); the last adapter is registered as a version to evaluate."""
     from opentrain.data.tasks import rl_ready
     from opentrain.recipes.backends.modal_rl import DEFAULTS
+    from opentrain.recipes.defaults import rl_learning_rate
+    from opentrain.recipes.models import size_b
 
     need_model(ctx)
     srv = _server(ctx)
@@ -813,6 +815,7 @@ def rl_run(ctx: ToolContext, rounds: int = 2, tasks_per_round: int = 8, attempts
         raise ToolError("Fewer than two verified training tasks: generate more before RL.")
     step = _plan_step(ctx, "train")
     base = srv.tf.base_model
+    lr = rl_learning_rate(size_b(base))
 
     def work(job: JobContext) -> Any:
         import hashlib
@@ -822,15 +825,16 @@ def rl_run(ctx: ToolContext, rounds: int = 2, tasks_per_round: int = 8, attempts
 
         job.note(model=base, method="rl", task_pool_hash=hashlib.sha256(json.dumps(pool).encode()).hexdigest(),
                  settings={"rounds": int(rounds), "tasks_per_round": int(tasks_per_round),
-                           "attempts_per_task": int(attempts), "learning_rate": DEFAULTS["learning_rate"], "lora_rank": 32})
+                           "attempts_per_task": int(attempts), "learning_rate": lr,
+                           "lora_rank": DEFAULTS["lora_rank"]})
         job.progress(None, f"{rounds} rounds of RL on {len(pool)} training tasks, {attempts} attempts each")
         stop = _metered(job, srv.tf, True)
         try:
             with reporting(job.log):
                 out = modal_rl.run(state, base, tasks=pool, log=job.log, cancelled=job.cancel_event.is_set,
                                    steps=int(rounds), per_step=int(tasks_per_round), k=int(attempts), where=where,
-                                   workers=16 if where != "docker" else 4,
-                                   lora_rank=32, calibrate=True, train_gpu="H100",
+                                   workers=16 if where != "docker" else 4, learning_rate=lr,
+                                   calibrate=True, train_gpu="H100",
                                    serve_gpu=srv.tf.serve_gpus or None)
         finally:
             stop()

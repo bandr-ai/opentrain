@@ -480,19 +480,14 @@ class Policy:
         traces are long.
 
         SFT: token mean over the batch. Agent RL (examples with an ``advantage``): each transcript's token mean,
-        then the mean over transcripts, so a long transcript (one that ran on and on) counts as much as a short
-        one instead of drowning it out. A transcript split into windows shares one denominator (``transcript``)."""
+        then the mean over transcripts (``algorithm.transcript_denominators``, as on Tinker)."""
         import torch
 
         self.model.train()
         labelled = [sum(1 for t in ex["labels"][1:] if t != -100) for ex in batch]
         if any("advantage" in ex for ex in batch):
-            per: dict[Any, int] = {}
-            for i, (ex, n) in enumerate(zip(batch, labelled)):
-                key = ex.get("transcript", ("example", i))
-                per[key] = per.get(key, 0) + n
-            count = sum(1 for n in per.values() if n) or 1
-            denoms = [per[ex.get("transcript", ("example", i))] * count or 1 for i, ex in enumerate(batch)]
+            denoms = algorithm.transcript_denominators(
+                labelled, [ex.get("transcript", ("example", i)) for i, ex in enumerate(batch)])
         else:
             denoms = [sum(labelled) or 1] * len(batch)
         total = 0.0
@@ -744,7 +739,7 @@ def _stopper(should_stop: Callable[[], bool] | None, log: Callable[[str], None],
     return stop
 
 
-_emit_step, _batches, _grade_groups = algorithm.emit_step, algorithm.batches, algorithm.grade_groups
+_emit_step, _batches = algorithm.emit_step, algorithm.batches
 _rejection, _rl, _opd = algorithm.rejection, algorithm.rl, algorithm.opd
 
 

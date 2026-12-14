@@ -43,7 +43,7 @@ from typing import Any
 from opentrain.kernel.plugs import Endpoint, JobStatus, TrainSpec
 from opentrain.recipes.backends import JobStore, check, missing_modules, spec_from_dict, spec_to_dict, worker_main
 from opentrain.recipes.frameworks import external, framework_of
-from opentrain.recipes.models import RUNTIME_MAX_RANK, SERVE_VLLM, serve_command
+from opentrain.recipes.models import RUNTIME_MAX_RANK, SERVE_VLLM, serve_command, spec_template_kwargs
 
 APP_FILE = Path(__file__).with_name("opentrain_modal.py")
 KEY_ENV = "OPENTRAIN_MODAL_KEY"
@@ -401,13 +401,9 @@ def is_trace(row: dict[str, Any]) -> bool:
 
 
 def template_rows(spec: TrainSpec, rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """``rows`` stamped with the run's chat-template switches (``chat_template_kwargs``: the one thinking
-    setting, ``models.chat_template_kwargs``). Every renderer reads them from the row: TRL's SFTTrainer
-    (per example), ``gpu_train.trace_tokens`` and the framework runners, so no trainer falls back to the
-    template's own default (Qwen3/3.5: thinking on, a prompt that ends ``<think>``)."""
-    from opentrain.recipes.models import chat_template_kwargs
-
-    kw = chat_template_kwargs(spec.base_model, (spec.extra or {}).get("thinking"))
+    """``rows`` stamped with the run's ``chat_template_kwargs``, which every renderer reads from the row, so
+    none falls back to the template's default (Qwen3/3.5: thinking on)."""
+    kw = spec_template_kwargs(spec)
     return [{**r, "chat_template_kwargs": kw} for r in rows] if kw else rows
 
 

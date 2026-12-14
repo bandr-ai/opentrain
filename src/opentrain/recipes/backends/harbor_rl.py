@@ -171,14 +171,12 @@ def masked_note(counts: dict[str, int]) -> str:
 
 
 def per_transcript(rendered: list[tuple[list[int], list[float], float, int]]) -> list[list[float]]:
-    """Per-token advantages for each rendered window ``(tokens, mask, advantage, transcript)``: each transcript's
-    token mean, then the mean over transcripts, so a long transcript does not outweigh short ones (the same
-    loss as Modal's ``gpu_train.masked_step``). A transcript split into windows shares one denominator."""
-    tokens: dict[int, float] = defaultdict(float)
-    for _, mask, _, t in rendered:
-        tokens[t] += sum(mask)
-    n = sum(1 for v in tokens.values() if v) or 1
-    return [[adv / (tokens[t] * n) if m else 0.0 for m in mask] for _, mask, adv, t in rendered]
+    """Per-token advantages for each rendered window ``(tokens, mask, advantage, transcript)``, weighted as
+    Modal's ``gpu_train.masked_step`` does (``algorithm.transcript_denominators``)."""
+    from opentrain.recipes.backends.algorithm import transcript_denominators
+
+    denoms = transcript_denominators([sum(mask) for _, mask, _, _ in rendered], [t for *_, t in rendered])
+    return [[adv / d if m else 0.0 for m in mask] for (_, mask, adv, _), d in zip(rendered, denoms)]
 
 
 def _tasks(state: Path, s: dict[str, Any]) -> list[Any]:
