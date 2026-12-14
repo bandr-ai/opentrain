@@ -7,6 +7,9 @@ trained, its sampler, and its optimizer. A policy offers these operations:
 * ``sample(prompts, n, temperature, max_new) -> [[completion ids] * n] * len(prompts)``: completions
   from the current weights (end-of-turn token included when the model stopped).
 * ``decode(ids) -> str``.
+* optional ``finished(ids) -> bool``: the completion ended on an end-of-turn token. A sample that used all
+  ``max_new`` tokens and did not is cut off, and scores 0 (``grade_groups``); without it, using the whole
+  budget counts as cut off.
 * ``step(seqs, advantages) -> loss``: one optimizer step on ``-sum(adv * logprob) / tokens`` over
   ``seqs = [(prompt ids, completion ids)]``; ``advantages[i]`` is a number (the whole completion) or a
   per-token list. Afterwards ``sample`` follows the new weights.
@@ -16,7 +19,8 @@ trained, its sampler, and its optimizer. A policy offers these operations:
   On-policy distillation only. ``load_teacher`` refuses a teacher that tokenizes differently.
 * attributes ``s`` (the method's settings: ``settings(spec)``) and ``spec``.
 
-This file is shipped to the GPU as it stands, next to ``gpu_train.py``: standard library only.
+This file is shipped to the GPU as it stands, next to ``gpu_train.py`` and ``defaults.py`` (its settings):
+standard library only.
 
 The methods:
 
@@ -39,17 +43,18 @@ import time
 from collections.abc import Callable
 from typing import Any
 
+try:  # the package, or ``defaults.py`` shipped as a loose file next to this one on a GPU
+    from opentrain.recipes import defaults as _defaults
+except ImportError:
+    import defaults as _defaults
+
 METHODS = ("sft", "rejection", "opd", "rl")
 SAMPLING = ("rejection", "opd", "rl")
 """The methods this file runs; ``sft`` stays with each policy, which knows its own data formats."""
 
-# Defaults per method; spec["extra"] overrides any of them.
-DEFAULTS: dict[str, dict[str, Any]] = {
-    "sft": {},
-    "rejection": {"rounds": 2, "samples": 8, "keep": 2, "temperature": 1.0, "max_new_tokens": 512},
-    "opd": {"steps": 40, "prompts_per_step": 16, "samples": 2, "temperature": 1.0, "max_new_tokens": 512},
-    "rl": {"steps": 40, "prompts_per_step": 16, "samples": 8, "temperature": 1.0, "max_new_tokens": 512},
-}
+# Defaults per method, from ``recipes/defaults.py`` (the one place they are written); spec["extra"] overrides
+# any of them.
+DEFAULTS: dict[str, dict[str, Any]] = {"sft": {}, **{m: dict(v) for m, v in _defaults.SAMPLING.items()}}
 
 
 def settings(spec: dict[str, Any]) -> dict[str, Any]:
@@ -91,13 +96,45 @@ def batches(items, size, rng):
     return [order[i:i + size] for i in range(0, len(order), size)]
 
 
-def grade_groups(pol, batch, groups, grade):
-    """Decoded answers and their scores, per prompt."""
+def cut_off(pol, ids, max_new: int | None) -> bool:
+    """A sample that used all ``max_new`` tokens without ending on its own: unfinished. A policy that can tell
+    (``finished(ids)``: ended on an end-of-turn token) says so; otherwise using the whole budget counts as cut."""
+    if not max_new or len(ids) < max_new:
+        return False
+    done = getattr(pol, "finished", None)
+    return not (done and done(ids))
+
+
+def grade_groups(pol, batch, groups, grade, max_new: int | None = None, cut: list[int] | None = None):
+    """Decoded answers and their scores, per prompt.
+
+    A sample cut off at ``max_new`` tokens scores 0 without being graded. Its "final answer" would be half its
+    reasoning (no ``</think>``, no end), and a lenient check (contains, a number) can pass on that, teaching
+    the model to ramble. Scoring it 0, rather than leaving it out, matches what a person sees when the model
+    is served with the same budget (an answer that never finished), and it pushes the model toward answers
+    that fit; when every sample of a group is cut off the group is flat and teaches nothing, which the step
+    log says (``cut_note``). ``cut`` (``[cut, sampled]``) counts them."""
     out = []
     for x, group in zip(batch, groups):
         answers = [pol.decode(c) for c in group]
-        out.append([(c, a, float(grade(x["text"], final_answer(a), x["reference"]))) for c, a in zip(group, answers)])
+        scored = []
+        for c, a in zip(group, answers):
+            unfinished = cut_off(pol, c, max_new)
+            if cut is not None:
+                cut[0] += unfinished
+                cut[1] += 1
+            scored.append((c, a, 0.0 if unfinished else float(grade(x["text"], final_answer(a), x["reference"]))))
+        out.append(scored)
     return out
+
+
+def cut_note(cut: list[int], max_new: int) -> str:
+    """The share of samples cut off at ``max_new_tokens``, in words, or "" when none were."""
+    if not cut[0]:
+        return ""
+    rate = cut[0] / max(1, cut[1])
+    return (f"{rate:.0%} of answers were cut off at max_new_tokens ({max_new}) before they finished and scored 0"
+            + (": raise max_new_tokens" if rate >= 0.1 else ""))
 
 
 def run(method: str, pol, items: list[dict[str, Any]], emit: Callable[[dict], None],
@@ -115,10 +152,11 @@ def rejection(pol, items, s, emit, grade, rng, t0):
     for rnd in range(rounds):
         if pol.stop():
             break
-        kept, solved, rewards, lengths = [], 0, [], []
+        kept, solved, rewards, lengths, cut = [], 0, [], [], [0, 0]
+        max_new = int(s["max_new_tokens"])
         for chunk in [items[i:i + 64] for i in range(0, len(items), 64)]:
-            groups = pol.sample([x["p"] for x in chunk], k, float(s["temperature"]), int(s["max_new_tokens"]))
-            for x, graded in zip(chunk, grade_groups(pol, chunk, groups, grade)):
+            groups = pol.sample([x["p"] for x in chunk], k, float(s["temperature"]), max_new)
+            for x, graded in zip(chunk, grade_groups(pol, chunk, groups, grade, max_new, cut)):
                 rewards += [g for _, _, g in graded]
                 seen, good = set(), []
                 for c, a, g in graded:
@@ -132,10 +170,11 @@ def rejection(pol, items, s, emit, grade, rng, t0):
                 kept += [(x["p"], c) for c in good[:keep]]
         rate = sum(rewards) / max(1, len(rewards))
         history.append({"round": rnd + 1, "sample_accuracy": round(rate, 4), "prompts_solved": solved,
-                        "kept": len(kept),
+                        "kept": len(kept), "cut_off": round(cut[0] / max(1, cut[1]), 4),
                         "correct_tokens_mean": round(sum(lengths) / len(lengths), 1) if lengths else None})
         emit({"event": "log", "note": f"round {rnd + 1}: {rate:.1%} of samples correct, {solved}/{len(items)} "
-                                      f"prompts solved, training on {len(kept)} answers",
+                                      f"prompts solved, training on {len(kept)} answers"
+                                      + (f"; {cut_note(cut, max_new)}" if cut[0] else ""),
               "seconds": round(time.time() - t0, 1)})
         if not kept:
             continue
@@ -156,16 +195,17 @@ def rl(pol, items, s, emit, grade, rng, t0):
     steps, n, k = int(s["steps"]), int(s["prompts_per_step"]), int(s["samples"])
     lr = float(pol.spec["learning_rate"])
     pool: list = []
-    rewards_seen = []
+    rewards_seen, cuts = [], []
     for step in range(steps):
         if pol.stop():
             break
         if len(pool) < n:
             pool += batches(items, len(items), rng)[0]
         batch, pool = pool[:n], pool[n:]
-        groups = pol.sample([x["p"] for x in batch], k, float(s["temperature"]), int(s["max_new_tokens"]))
-        seqs, advs, rs = [], [], []
-        for x, graded in zip(batch, grade_groups(pol, batch, groups, grade)):
+        max_new = int(s["max_new_tokens"])
+        groups = pol.sample([x["p"] for x in batch], k, float(s["temperature"]), max_new)
+        seqs, advs, rs, cut = [], [], [], [0, 0]
+        for x, graded in zip(batch, grade_groups(pol, batch, groups, grade, max_new, cut)):
             graded = [(c, a, shaped(g, len(c), s)) for c, a, g in graded]
             r = [g for _, _, g in graded]
             rs += r
@@ -180,10 +220,13 @@ def rl(pol, items, s, emit, grade, rng, t0):
         rewards_seen.append(reward)
         pol.set_lr(cosine(step, steps, lr, warmup=0.0))
         loss = pol.step(seqs, advs) if seqs else 0.0
-        emit_step(emit, t0, step + 1, steps, loss, reward=round(reward, 4),
-                  note=f"{len(seqs)} samples with signal")
+        cut_rate = cut[0] / max(1, cut[1])
+        cuts.append(cut_rate)
+        emit_step(emit, t0, step + 1, steps, loss, reward=round(reward, 4), cut_off=round(cut_rate, 4),
+                  note=f"{len(seqs)} samples with signal" + (f"; {cut_note(cut, max_new)}" if cut[0] else ""))
     return {"method": "rl", "steps": len(rewards_seen),
-            **({"reward_first": rewards_seen[0], "reward_last": rewards_seen[-1]} if rewards_seen else {})}
+            **({"reward_first": rewards_seen[0], "reward_last": rewards_seen[-1],
+                "cut_off": round(sum(cuts) / len(cuts), 4)} if rewards_seen else {})}
 
 
 def opd(pol, items, s, emit, grade, rng, t0):
@@ -211,7 +254,9 @@ def opd(pol, items, s, emit, grade, rng, t0):
             rs = []
             if grade is not None:
                 for x, g in zip(batch, groups):
-                    rs += [float(grade(x["text"], final_answer(pol.decode(c)), x["reference"])) for c in g]
+                    max_new = int(s["max_new_tokens"])
+                    rs += [0.0 if cut_off(pol, c, max_new) else
+                           float(grade(x["text"], final_answer(pol.decode(c)), x["reference"])) for c in g]
             pol.set_lr(cosine(step, steps, lr, warmup=0.0))
             loss = pol.step(seqs, advs)
             extra = {"reward": round(sum(rs) / len(rs), 4)} if rs else {}

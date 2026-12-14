@@ -6,11 +6,13 @@ Each step:
 1. The current model (the base at step 0, then the last step's adapter) is served on Modal and pi works
    ``per_step`` training tasks ``k`` times each in each task's own container (``sample_harbor``). The task's
    tests score each attempt: 1 passed, 0 not. Nothing grades itself.
-2. Advantage = reward minus the task's mean (Dr. GRPO, no std division). Attempts that errored or went ungraded
-   are masked; a task whose graded attempts all passed or all failed carries no signal and is skipped
+2. Advantage = reward minus the task's mean (Dr. GRPO, no std division). Attempts that errored, went ungraded
+   or ran out of time are masked (and counted in the log); a task whose graded attempts all passed or all failed carries no signal and is skipped
    (``harbor_rl.advantages``, the same as RL on Tinker).
 3. One optimizer step on Modal (OpenTrain's own loop, ``gpu_train``): every model turn of every attempt,
-   rendered in pi's format, weighted by its advantage, starting from the last step's adapter. The new adapter
+   rendered in pi's format, weighted by its advantage (each transcript's token mean, then the mean over
+   transcripts), starting from the last step's adapter and its optimizer state (``gpu_train.run`` saves both
+   at the end of each round and the next round's ``init_from`` restores them, so Adam's moments carry on). The new adapter
    is what step ``n + 1`` samples from, so every update is on-policy.
 
 Tasks are training tasks only (``sample_harbor`` refuses sealed ids). The final adapter is registered as a
@@ -30,8 +32,12 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
-DEFAULTS = {"steps": 1, "per_step": 4, "k": 4, "learning_rate": 3e-5, "lora_rank": 32, "where": "docker",
+from opentrain.recipes.defaults import AGENT_RL
+
+DEFAULTS = {**{k: AGENT_RL[k] for k in ("steps", "per_step", "k", "learning_rate", "lora_rank")}, "where": "docker",
             "workers": 4, "max_tokens": 16384}
+"""The rounds, tasks, attempts, learning rate and rank are agent RL's (``defaults.AGENT_RL``, as on Tinker);
+a model over 10B halves the learning rate (``defaults.rl_learning_rate``) unless one is given."""
 
 
 def rows_for(scored: list[tuple[Any, float]]) -> list[dict[str, Any]]:
@@ -72,9 +78,11 @@ def run(state: Path, base_model: str, *, tasks: list[str] | None = None, log: Ca
     from opentrain.evals.sample import sample_harbor
     from opentrain.kernel.plugs import TrainSpec
     from opentrain.recipes.backends import modal_backend
-    from opentrain.recipes.backends.harbor_rl import advantages, graded, task_reward
+    from opentrain.recipes.backends.harbor_rl import advantages, graded, masked_note, task_reward
+    from opentrain.recipes.defaults import _params_b, rl_learning_rate
 
-    s = {**DEFAULTS, **{k: v for k, v in opts.items() if v is not None}}
+    s = {**DEFAULTS, "learning_rate": rl_learning_rate(_params_b(base_model)),
+         **{k: v for k, v in opts.items() if v is not None}}
     efficiency = float(s.get("efficiency", 0.0))
     if not 0 <= efficiency < 1:
         raise ValueError("efficiency must be in [0, 1)")
@@ -122,7 +130,9 @@ def run(state: Path, base_model: str, *, tasks: list[str] | None = None, log: Ca
         learning_rewards = []
         for a in atts:
             if not graded(a) or (efficiency and a.passed and not a.tokens_out):
-                log(f"{a.task_id} masked ({a.end_reason or 'missing count or verdict'})")
+                why = "ran out of time, not counted as a fail" if getattr(a, "end_reason", None) == "timed_out" \
+                    else (getattr(a, "end_reason", None) or "missing count or verdict")
+                log(f"{a.task_id} masked ({why})")
                 continue
             value = task_reward(a.passed, a.tokens_out or 0, efficiency)
             learning_rewards.append(value)
@@ -137,7 +147,7 @@ def run(state: Path, base_model: str, *, tasks: list[str] | None = None, log: Ca
         rows = rows_for(scored)
         log(f"step {step + 1}: {adapter or 'base'} passed {sum(rewards):.0f}/{len(rewards)} graded "
             f"({reward:.0%}); {counts['flat_tasks']} of {counts['tasks']} tasks without signal, "
-            f"{counts['masked']} masked; {len(rows)} transcripts to train")
+            f"{masked_note(counts)}; {len(rows)} transcripts to train")
         if rows:
             data = state / "tmp" / "modal_rl" / f"step{step + 1}.jsonl"
             data.parent.mkdir(parents=True, exist_ok=True)
@@ -174,7 +184,7 @@ def run(state: Path, base_model: str, *, tasks: list[str] | None = None, log: Ca
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("--state", required=True)
-    ap.add_argument("--base-model", default="Qwen/Qwen3.5-4B")
+    ap.add_argument("--base-model", required=True, help="the Hugging Face id of the model to train")
     ap.add_argument("--tasks", default="")
     for k in ("steps", "per_step", "k", "workers", "lora_rank"):
         ap.add_argument(f"--{k.replace('_', '-')}", type=int)

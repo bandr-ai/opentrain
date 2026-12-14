@@ -32,13 +32,19 @@ def test_dedicated_server_requires_own_state(monkeypatch, tmp_path):
     assert app_name("Qwen/Qwen3.5-4B") == "ot-micro-serve-qwen-qwen3-5-4b"
 
 
-def test_verified_timeout_is_a_negative_reward_but_missing_verdict_is_masked():
+def test_a_timeout_is_masked_not_a_fail_and_counted():
+    """An agent that ran out of time is not evidence it was wrong: masked like a missing verdict, and counted."""
+    from opentrain.recipes.backends.harbor_rl import masked_note
+
     attempts = [SimpleNamespace(task_id="x", passed=v, error=err, end_reason=end)
                 for v, err, end in [(True, None, "finished"), (False, "expired", "timed_out"),
-                                    (None, "expired", "timed_out"), (False, "build failed", "environment")]]
+                                    (None, "expired", "timed_out"), (False, "build failed", "environment"),
+                                    (False, None, "finished"), (False, "too long", "out_of_tokens")]]
     scored, counts = advantages(attempts)
-    assert counts["masked"] == 2
-    assert [adv for _, adv in scored] == [0.5, -0.5]
+    assert counts["masked"] == 3 and counts["timed_out"] == 2
+    assert [a.end_reason for a, _ in scored] == ["finished", "finished", "out_of_tokens"]  # its own failure counts
+    assert [round(adv, 4) for _, adv in scored] == [0.6667, -0.3333, -0.3333]
+    assert masked_note(counts) == "3 masked (2 ran out of time, 1 errored or went ungraded; not counted as fails)"
 
 
 def test_efficiency_only_rewards_passes_and_masks_unknown_lengths():

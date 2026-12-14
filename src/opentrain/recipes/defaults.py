@@ -24,7 +24,7 @@ KINDS = {
     "label": "short answers from a fixed set (classification, routing, yes/no)",
     "extract": "structured output (JSON, fields, numbers)",
     "reason": "a checkable final answer after working (math, logic): long references, a number/regex/exact check",
-    "answer": "free-form answers graded by a judge or a check",
+    "answer": "free-form answers graded by a judge, a command or a python reward",
 }
 
 METHODS = {
@@ -46,6 +46,36 @@ PROVEN = {
 """Where each method is proven, shown with it on the Recipes page."""
 GRADED_HERE = ("exact", "contains", "regex", "json", "number", "python")
 """Graders that run inside the training loop (rejection sampling and RL need a score per sample)."""
+
+# The sampling methods' settings: the one place they are written down. ``recipe`` starts from these, and the
+# GPU loop (``backends/algorithm.py``, which this file is shipped next to) fills in any the spec leaves out.
+# This module imports only the standard library at the top so it can run there as a loose file.
+SAMPLING: dict[str, dict] = {
+    "rejection": {"rounds": 2, "samples": 8, "keep": 2, "temperature": 1.0, "max_new_tokens": 512},
+    "opd": {"steps": 40, "prompts_per_step": 16, "samples": 2, "temperature": 1.0, "max_new_tokens": 512},
+    "rl": {"steps": 40, "prompts_per_step": 16, "samples": 8, "temperature": 1.0, "max_new_tokens": 512},
+}
+"""``steps`` here is only the fallback for a spec that names none; ``recipe`` sizes it to the data
+(``sampling_steps``)."""
+
+RL_LEARNING_RATE = 4e-5
+"""RL's learning rate for a model up to 10B (single-turn and agent RL alike); larger models halve it."""
+
+
+def rl_learning_rate(params_b: float | None) -> float:
+    return RL_LEARNING_RATE if (params_b or 0) <= 10 else RL_LEARNING_RATE / 2
+
+
+def sampling_steps(rows: int, prompts_per_step: int = 16) -> int:
+    """About two passes over the training prompts at ``prompts_per_step`` a step, 20 to 100 steps:
+    ceil(2 * rows / 16) = rows / 8 by default."""
+    return max(20, min(100, -(-2 * rows // max(1, prompts_per_step))))
+
+
+AGENT_RL: dict = {"steps": 10, "per_step": 4, "k": 4, "learning_rate": RL_LEARNING_RATE, "lora_rank": 32,
+                  "max_new_tokens": 2048}
+"""Agent RL on Harbor tasks (Modal: ``modal_rl``; Tinker: ``harbor_rl``): ``steps`` rounds, each ``per_step``
+training tasks attempted ``k`` times by pi, one update per round."""
 
 # Student -> same-tokenizer teacher for on-policy distillation (a larger model of the same family,
 # small enough to share one GPU with the student and its sampler).
@@ -130,19 +160,19 @@ def recipe(kind: str, rows: int, base_model: str, *, labelled: int | None = None
     if method not in METHODS:
         raise ValueError(f"unknown method {method!r}; one of {', '.join(METHODS)}")
     gen = 512 if kind == "reason" else 384 if kind == "answer" else 96
-    steps = max(20, min(100, -(-2 * rows // 16)))  # about two passes over the prompts, 16 a step
     extra: dict[str, Any] = {}
     batch = 8
     if method == "rejection":
         lr, batch = lr / 2, 16
-        extra = {"rounds": 2, "samples": 8, "keep": 2, "temperature": 1.0, "max_new_tokens": gen}
+        extra = {**SAMPLING["rejection"], "max_new_tokens": gen}
     elif method == "rl":
-        lr, rank = (4e-5 if p <= 10 else 2e-5), min(rank, 32)
-        extra = {"steps": steps, "prompts_per_step": 16, "samples": 8, "temperature": 1.0, "max_new_tokens": gen}
+        lr, rank = rl_learning_rate(p), min(rank, 32)
+        extra = {**SAMPLING["rl"], "steps": sampling_steps(rows, SAMPLING["rl"]["prompts_per_step"]),
+                 "max_new_tokens": gen}
     elif method == "opd":
         lr = 1e-4 if p <= 10 else 5e-5
-        extra = {"steps": steps, "prompts_per_step": 16, "samples": 2, "temperature": 1.0, "max_new_tokens": gen,
-                 "teacher": teacher}
+        extra = {**SAMPLING["opd"], "steps": sampling_steps(rows, SAMPLING["opd"]["prompts_per_step"]),
+                 "max_new_tokens": gen, "teacher": teacher}
     if method in ("rejection", "rl"):
         if not graded_here:
             raise ValueError(f"{method} needs a grader that runs in the training loop ({', '.join(GRADED_HERE)}); "
@@ -256,7 +286,9 @@ def _train_plan(kind: str, graded_here: bool, teacher: str | None) -> list[str]:
     if kind == "reason":
         plan = ["sft", "rl", "rejection"] if graded_here else ["sft"]
     elif kind == "answer":
-        plan = ["sft"]
+        # free-form answers: a judge or command grader cannot score samples in the loop, but a python
+        # reward can, so then the model also learns from its own scored answers (rejection, then RL)
+        plan = ["sft", "rejection", "rl"] if graded_here else ["sft"]
     else:
         plan = ["sft", "rejection"] if graded_here else ["sft"]
     if teacher:

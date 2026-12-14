@@ -30,7 +30,7 @@ def test_infrastructure_failures_are_masked_and_flat_groups_carry_no_signal():
                 att("b", True), att("b", True),  # always passes: no signal
                 att("c", False, error="verifier crashed"), att("c", False)]  # one graded: no signal
     scored, counts = hr.advantages(attempts)
-    assert counts == {"masked": 2, "flat_tasks": 2, "tasks": 3}
+    assert counts == {"masked": 2, "timed_out": 0, "flat_tasks": 2, "tasks": 3}
     assert sorted(round(a, 3) for _, a in scored) == [-0.5, 0.5]  # reward minus the task's mean, task a only
     assert {x.task_id for x, _ in scored} == {"a"}
 

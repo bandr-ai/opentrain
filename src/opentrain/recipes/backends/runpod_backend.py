@@ -370,6 +370,7 @@ def run(store: JobStore, job: dict[str, Any]) -> None:
         wait_agent(pod, log=log, cancelled=lambda: store.cancel_requested(jid))
         files = {"gpu_train.py": (HERE / "gpu_train.py").read_text(),
                  "algorithm.py": (HERE / "algorithm.py").read_text(),
+                 "defaults.py": (HERE.parent / "defaults.py").read_text(),
                  "checkpoints.py": (HERE / "checkpoints.py").read_text(),
                  "windows.py": (HERE.parent / "data" / "windows.py").read_text(),
                  "graders.py": (HERE.parents[1] / "evals" / "graders.py").read_text()}

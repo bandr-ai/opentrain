@@ -288,7 +288,10 @@ class Policy:
         self.vllm = None
         self.version = 0
         self.lora_dir: str | None = None
-        self.done = 0  # optimizer steps taken (a resumed run counts the saved ones too)
+        self.done = 0  # optimizer steps taken (a resumed run, or an agent-RL round, counts the earlier ones too)
+        self.seed = int(self.s.get("seed", 0))
+        self._sampled = 0  # sampling calls so far: with the seed and the step, each call's sampling seed
+        torch.manual_seed(self.seed)  # the adapter's initial weights and transformers' sampling follow the seed
         self.saves: dict[str, Any] | None = None  # set by ``run``: where and how often to save
         if self.device == "cuda" and spec.get("method") != "sft" and not self.s.get("no_vllm"):
             self._start_vllm()  # before the training model, so vLLM sizes its memory against a free GPU
@@ -337,15 +340,27 @@ class Policy:
             from vllm.lora.request import LoRARequest
 
             sp = SamplingParams(n=n, temperature=temperature, top_p=1.0, max_tokens=max_new,
-                                seed=random.randint(0, 2**31 - 1))
+                                seed=self.sampling_seed())
             lora = LoRARequest(f"policy-{self.version}", self.version, self.lora_dir) if self.lora_dir else None
             outs = self.vllm.generate([{"prompt_token_ids": p} for p in prompts], sp, lora_request=lora,
                                       use_tqdm=False)
             return [[list(c.token_ids) for c in o.outputs] for o in outs]
         return self._hf_sample(prompts, n, temperature, max_new)
 
+    def sampling_seed(self) -> int:
+        """The seed of the next sampling call, from the spec's seed, the optimizer step and the calls before it at
+        that step, so the same spec samples the same answers run after run (not a fresh random number)."""
+        self._sampled += 1
+        return (self.seed * 1_000_003 + self.done * 10_007 + self._sampled) % (2**31 - 1)
+
+    def finished(self, ids: list[int]) -> bool:
+        """Whether a sampled completion ended on its own (an end-of-turn token), not cut off at ``max_new``."""
+        return bool(ids) and ids[-1] in self._stops()
+
     def _hf_sample(self, prompts, n, temperature, max_new):
         import torch
+
+        torch.manual_seed(self.sampling_seed())
 
         self.model.eval()
         self.model.config.use_cache = True
@@ -461,15 +476,28 @@ class Policy:
 
     def masked_step(self, batch: list[dict[str, list[int]]]) -> float:
         """One optimizer step of cross-entropy on the labelled tokens of each example (agent traces:
-        every assistant turn), token mean over the batch. One sequence per forward pass, and only
-        the labelled positions are scored: traces are long."""
+        every assistant turn). One sequence per forward pass, and only the labelled positions are scored:
+        traces are long.
+
+        SFT: token mean over the batch. Agent RL (examples with an ``advantage``): each transcript's token mean,
+        then the mean over transcripts, so a long transcript (one that ran on and on) counts as much as a short
+        one instead of drowning it out. A transcript split into windows shares one denominator (``transcript``)."""
         import torch
 
         self.model.train()
-        tokens = sum(1 for ex in batch for t in ex["labels"][1:] if t != -100) or 1
+        labelled = [sum(1 for t in ex["labels"][1:] if t != -100) for ex in batch]
+        if any("advantage" in ex for ex in batch):
+            per: dict[Any, int] = {}
+            for i, (ex, n) in enumerate(zip(batch, labelled)):
+                key = ex.get("transcript", ("example", i))
+                per[key] = per.get(key, 0) + n
+            count = sum(1 for n in per.values() if n) or 1
+            denoms = [per[ex.get("transcript", ("example", i))] * count or 1 for i, ex in enumerate(batch)]
+        else:
+            denoms = [sum(labelled) or 1] * len(batch)
         total = 0.0
         self.opt.zero_grad(set_to_none=True)
-        for ex in batch:
+        for ex, denom in zip(batch, denoms):
             labels = torch.tensor(ex["labels"][1:], device=self.device)
             keep = (labels != -100).nonzero()[:, 0]
             if not len(keep):
@@ -480,13 +508,13 @@ class Policy:
             if weight == 0.0:
                 continue
             ids = torch.tensor([ex["input_ids"]], device=self.device)
-            if "advantage" in ex and self.spec["base_model"] == "Qwen/Qwen3.5-4B":
-                # Project only positions predicting assistant tokens. A full 16k x 248k
-                # vocabulary projection can exhaust the GPU during backward.
+            if self._keeps_logits():
+                # Project only the positions that predict labelled tokens: the full sequence x vocabulary
+                # projection (16k x 248k for a long trace) can exhaust the GPU during backward. Same loss.
                 logits = self.model(input_ids=ids, logits_to_keep=keep).logits[0].float()
             else:
                 logits = self.model(input_ids=ids).logits[0, :-1][keep].float()
-            loss = weight * torch.nn.functional.cross_entropy(logits, labels[keep], reduction="sum") / tokens
+            loss = weight * torch.nn.functional.cross_entropy(logits, labels[keep], reduction="sum") / denom
             loss.backward()
             total += float(loss.detach())
             del logits, loss
@@ -495,6 +523,21 @@ class Policy:
         self.sync()
         self._stepped()
         return total
+
+    _keep_ok: bool | None = None
+
+    def _keeps_logits(self) -> bool:
+        """Whether the model's forward takes ``logits_to_keep`` (positions to project to the vocabulary): read
+        from the model's own signature, for every model, not from its name."""
+        if self._keep_ok is None:
+            import inspect
+
+            base = self.model.get_base_model() if hasattr(self.model, "get_base_model") else self.model
+            try:
+                self._keep_ok = "logits_to_keep" in inspect.signature(base.forward).parameters
+            except (TypeError, ValueError):
+                self._keep_ok = False
+        return self._keep_ok
 
     def set_lr(self, lr: float) -> None:
         for g in self.opt.param_groups:
@@ -543,8 +586,13 @@ class Policy:
             state = torch.load(os.path.join(path, "adapter_model.bin"), map_location=self.device)
         set_peft_model_state_dict(self.model, state)
         opt = os.path.join(path, "optimizer.pt")
+        self.opt_restored = False
         if os.path.exists(opt):
-            self.opt.load_state_dict(torch.load(opt, map_location=self.device))
+            try:
+                self.opt.load_state_dict(torch.load(opt, map_location=self.device))
+                self.opt_restored = True
+            except (ValueError, KeyError, RuntimeError) as exc:  # another rank or target layers: not this adapter's
+                self.log(f"the optimizer state at {path} does not fit this adapter ({exc}): starting it fresh")
         self.done = int(checkpoints.read_meta(path).get("step") or checkpoints.step_of(os.path.basename(path)) or 0)
         self.sync()
         return self.done
@@ -588,12 +636,12 @@ def run(spec: dict[str, Any], rows: list[dict[str, Any]], out_dir: str, emit: Ca
     if any(multi_turn(r) for r in rows):
         traced = [r for r in rows if multi_turn(r)]
         if any("advantage" in r for r in traced):  # agent RL: each window keeps its attempt's advantage
-            for r in traced:
+            for n, r in enumerate(traced):
                 windows = trace_tokens(tok, r, int(spec.get("max_tokens") or 8192))
                 if not windows:
                     raise ValueError("an RL attempt has no trainable assistant tokens")
-                for ex in windows:
-                    items.append({"trace": {**ex, "advantage": float(r.get("advantage", 1.0))}})
+                for ex in windows:  # the windows of one transcript share its loss denominator (``masked_step``)
+                    items.append({"trace": {**ex, "advantage": float(r.get("advantage", 1.0)), "transcript": n}})
         else:
             items = [{"trace": ex} for ex in windowed(tok, traced, int(spec.get("max_tokens") or 8192), log)]
     for r in rows:
@@ -612,7 +660,8 @@ def run(spec: dict[str, Any], rows: list[dict[str, Any]], out_dir: str, emit: Ca
             raise ValueError(f"no prompt fits the sampler's {limit}-token context with {max_new} tokens to sample; "
                              "raise max_tokens or lower max_new_tokens")
 
-    if any("advantage" in r for r in rows):
+    agent_rl = any("advantage" in r for r in rows)
+    if agent_rl:
         # Keep every window sampled from the same policy in one optimizer update.
         spec = {**spec, "batch_size": len(items), "epochs": 1}
     pol = Policy(spec, out_dir, log, tok=tok)
@@ -636,10 +685,21 @@ def run(spec: dict[str, Any], rows: list[dict[str, Any]], out_dir: str, emit: Ca
         start = pol.restore(found[1])
         pol.saves["cadence"].mark(start)
         log(f"resumed from the save at step {start}")
-    elif (spec.get("extra") or {}).get("init_dir"):  # agent RL: this step starts from the last step's adapter
-        pol.restore(spec["extra"]["init_dir"])
-        pol.done = 0
-        log(f"started from the adapter at {spec['extra']['init_dir']}")
+    elif (spec.get("extra") or {}).get("init_dir"):  # agent RL: this round starts where the last round ended
+        init = spec["extra"]["init_dir"]
+        state = checkpoints.latest(os.path.join(init, "checkpoints"))
+        if state and os.path.exists(os.path.join(state[1], "optimizer.pt")):
+            # the last round's adapter with its optimizer (Adam's moments and step count) and its step: without
+            # them every round would be a first Adam step, about lr times the sign of the gradient
+            carried = pol.restore(state[1])
+            pol.saves["cadence"].mark(carried)
+            log(f"started from the adapter at {init} with its optimizer state (step {carried})" if pol.opt_restored
+                else f"started from the adapter at {init} (step {carried}); its optimizer state did not load, so "
+                     "the optimizer starts fresh")
+        else:
+            pol.restore(init)
+            pol.done = 0
+            log(f"started from the adapter at {init}; it has no optimizer state saved, so the optimizer starts fresh")
     s = pol.s
     if start and method in ("rl", "opd"):  # the steps already taken are not taken again
         s["steps"] = max(0, int(s["steps"]) - start)
@@ -648,6 +708,8 @@ def run(spec: dict[str, Any], rows: list[dict[str, Any]], out_dir: str, emit: Ca
     if pol.stop.reason == "time_cap":
         pol.checkpoint()
         log(checkpoints.cap_note(pol.done))
+    elif agent_rl:  # the next round goes on from this save (``init_dir``): the adapter, the optimizer, the step
+        pol.checkpoint()
     pol.save()
     stopped = {"stopped_early": True} if pol.stop.reason == "budget" else \
         {"stopped_at_cap": True, "step": pol.done} if pol.stop.reason == "time_cap" else {}
