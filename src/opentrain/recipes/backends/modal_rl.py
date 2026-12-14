@@ -51,7 +51,7 @@ def rows_for(scored: list[tuple[Any, float]]) -> list[dict[str, Any]]:
     for att, adv in scored:
         msgs = transcript(att)
         if msgs and any(m.get("role") == "assistant" for m in msgs):
-            out.append({"messages": msgs, "tools": tools, "advantage": round(float(adv), 6)})
+            out.append({"messages": msgs, "tools": tools, "advantage": round(float(adv), 6), "group": att.task_id})
         else:
             incomplete.add(att.task_id)
     if incomplete:
@@ -70,7 +70,8 @@ def _wait(backend: Any, job_id: str, log: Callable[[str], None], poll: float = 1
 def run(state: Path, base_model: str, *, tasks: list[str] | None = None, log: Callable[[str], None] = print,
         cancelled: Callable[[], bool] | None = None, **opts: Any) -> dict[str, Any]:
     """Rounds of on-policy agent RL: sample ``per_step`` tasks ``k`` times with the newest adapter, weight each
-    attempt by its reward less its task's mean, one update, repeat. ``calibrate``: the first round tries every
+    attempt by its reward less its task's mean, a few small updates (``updates_per_round``, one per task by
+    default) at a learning rate that warms up over the first round (``warmup_rounds``), repeat. ``calibrate``: the first round tries every
     task in the pool (up to ``calibrate_cap``) and later rounds draw only from the tasks whose attempts came out
     both passing and failing there, where the update has something to learn (a task always or never solved
     teaches nothing). ``cancelled`` is checked before each round."""
@@ -120,7 +121,7 @@ def run(state: Path, base_model: str, *, tasks: list[str] | None = None, log: Ca
         atts = sample_harbor([store.get(i) for i in batch], ep, int(s["k"]), state, where=str(s["where"]),
                              name=f"rl-step{step}" + (f":{adapter}" if adapter else ":base"),
                              concurrent=int(s["workers"]), base_model=base_model)
-        scored, counts = advantages(atts, efficiency=efficiency)
+        scored, counts = advantages(atts, efficiency=efficiency, timeouts=s.get("timeouts"))
         weights = {id(a): adv for a, adv in scored}
         if calibrate and step == 0:
             mixed = sorted({a.task_id for a, _ in scored})
@@ -130,33 +131,40 @@ def run(state: Path, base_model: str, *, tasks: list[str] | None = None, log: Ca
                 pool_ids, queue = mixed, []
         learning_rewards = []
         for a in atts:
-            if not graded(a) or (efficiency and a.passed and not a.tokens_out):
-                why = "ran out of time, not counted as a fail" if timed_out(a) \
+            if not graded(a, s.get("timeouts")) or (efficiency and a.passed and not a.tokens_out):
+                why = "ran out of time, left out (timeouts=skip)" if timed_out(a) \
                     else (getattr(a, "end_reason", None) or "missing count or verdict")
                 log(f"{a.task_id} masked ({why})")
                 continue
-            value = task_reward(a.passed, a.tokens_out or 0, efficiency)
+            value = task_reward(bool(a.passed), a.tokens_out or 0, efficiency)
             learning_rewards.append(value)
             log(f"{a.task_id} {'PASS' if a.passed else 'FAIL'}  {a.tokens_out} output tokens  "
                 f"reward {value:.4f}  advantage {weights.get(id(a), 0.0):+.4f}")
-        rewards = [1.0 if a.passed else 0.0 for a in atts if graded(a)]
+        rewards = [1.0 if a.passed else 0.0 for a in atts if graded(a) or timed_out(a)]  # as evals count them
         reward = sum(rewards) / max(1, len(rewards))
         rec = {"step": step + 1, "efficiency": efficiency, "adapter": adapter or "base", "pass_rate": round(reward, 4),
                "reward": round(sum(learning_rewards) / len(learning_rewards), 4) if learning_rewards else None,
-               "graded": len(rewards),
+               "graded": len(rewards) - counts["timed_out"], "scored": len(rewards),
                "attempts": len(atts), **counts}
         rows = rows_for(scored)
-        log(f"step {step + 1}: {adapter or 'base'} passed {sum(rewards):.0f}/{len(rewards)} graded "
-            f"({reward:.0%}); {counts['flat_tasks']} of {counts['tasks']} tasks without signal, "
+        log(f"step {step + 1}: {adapter or 'base'} passed {sum(rewards):.0f}/{len(rewards)} "
+            f"({reward:.0%}; ran out of time counts as a fail, as evals count it); {counts['flat_tasks']} of "
+            f"{counts['tasks']} tasks without signal, "
             f"{masked_note(counts)}; {len(rows)} transcripts to train")
         if rows:
             data = state / "tmp" / "modal_rl" / f"step{step + 1}.jsonl"
             data.parent.mkdir(parents=True, exist_ok=True)
             data.write_text("".join(json.dumps(r) + "\n" for r in rows))
+            from opentrain.recipes.backends.algorithm import round_lrs, round_updates
+
+            updates = len(round_updates([r["group"] for r in rows], s.get("updates_per_round")))
+            lrs = round_lrs(step, int(s["steps"]), updates, float(s["learning_rate"]), s.get("warmup_rounds"))
+            log(f"step {step + 1}: {updates} update{'s' if updates > 1 else ''} at learning rate "
+                + ", ".join(f"{v:.2g}" for v in lrs))
             spec = TrainSpec(base_model=base_model, data=data, method="sft", lora_rank=int(s["lora_rank"]),
                              epochs=1, learning_rate=float(s["learning_rate"]), batch_size=len(rows),
                              max_tokens=int(s["max_tokens"]), name=f"rl-step{step + 1}",
-                             extra={"own_loop": True, **({"init_from": adapter} if adapter else {}),
+                             extra={"own_loop": True, "lrs": lrs, **({"init_from": adapter} if adapter else {}),
                                     **({"gpu": s["train_gpu"]} if s.get("train_gpu") else {})})
             jid = backend.launch(spec)
             log(f"training {jid}")

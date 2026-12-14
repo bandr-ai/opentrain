@@ -120,7 +120,9 @@ def test_rl_rolls_out_with_pi_on_tinker_and_trains_every_step(world, tmp_path):
     assert r0["base_url"] == tb.OPENAI_BASE and r0["key"] == tb.KEY_ENV and r0["where"] == "docker"
     assert r0["model"].endswith(f"{jid}-step0") and r1["model"].endswith(f"{jid}-step1")  # current weights each step
     assert r0["n"] == 2 and len(r0["tasks"]) == 2
-    assert [loss for loss, _ in world["steps"]] == ["importance_sampling"] * 2
+    # each round: one small update per task (its attempts together), the first round warming up
+    assert [loss for loss, _ in world["steps"]] == ["importance_sampling"] * 4
+    assert [p.learning_rate for p in world["adam"]] == pytest.approx([5e-6, 1e-5, 1e-5, 1e-5])
     for _, data in world["steps"]:
         for d in data:
             inp = d.loss_fn_inputs

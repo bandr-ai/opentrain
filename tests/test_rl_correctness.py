@@ -96,16 +96,28 @@ def test_no_model_name_is_special_cased_in_the_rl_path():
         assert '"Qwen/' not in src, mod.__name__
 
 
-def test_tinker_loss_is_the_mean_of_each_transcripts_token_mean():
-    # transcript 0: one window of 2 trained tokens; transcript 1: two windows, 6 trained tokens in all
-    rendered = [([1, 2, 3], [0.0, 1.0, 1.0], 1.0, 0),
-                ([1, 2, 3, 4, 5], [1.0, 1.0, 1.0, 1.0, 0.0], -1.0, 1),
-                ([1, 2, 3], [0.0, 1.0, 1.0], -1.0, 1)]
-    w = harbor_rl.per_transcript(rendered)
-    assert w[0] == [0.0, 0.25, 0.25]  # 1 / (2 tokens * 2 transcripts)
-    assert w[1][:4] == [-1 / 12] * 4 and w[1][4] == 0.0 and w[2][1:] == [-1 / 12] * 2
-    assert sum(sum(x) for x in w[:1]) == pytest.approx(0.5)  # each transcript's weight is 1 / transcripts
-    assert sum(sum(x) for x in w[1:]) == pytest.approx(-0.5)
+def test_tinker_loss_is_the_token_mean_over_the_update():
+    rendered = [([1, 2, 3], [0.0, 1.0, 1.0], 1.0, "a"),
+                ([1, 2, 3, 4, 5], [1.0, 1.0, 1.0, 1.0, 0.0], -1.0, "b"),
+                ([1, 2, 3], [0.0, 1.0, 1.0], -1.0, "b")]
+    w = harbor_rl.token_mean(rendered)  # 8 trained tokens: each weighs its advantage / 8, as on Modal
+    assert w[0] == [0.0, 0.125, 0.125] and w[1] == [-0.125] * 4 + [0.0] and w[2] == [0.0, -0.125, -0.125]
+
+
+def test_a_round_is_several_small_updates_that_warm_up():
+    # each task's attempts stay in one update; by default one update per task
+    groups = ["a", "a", "b", "b", "c", "c", "a"]
+    assert algorithm.round_updates(groups) == [[0, 1, 6], [2, 3], [4, 5]]
+    assert algorithm.round_updates(groups, 2) == [[0, 1, 4, 5, 6], [2, 3]]
+    assert algorithm.round_updates(groups, 1) == [list(range(7))] and algorithm.round_updates(groups, 9) == \
+        algorithm.round_updates(groups)
+    # the first round warms up from a fraction of the rate; later rounds run at it
+    first = algorithm.round_lrs(0, 3, 4, 4e-5)
+    assert first == pytest.approx([1e-5, 2e-5, 3e-5, 4e-5]) and algorithm.round_lrs(1, 3, 2, 4e-5) == [4e-5] * 2
+    assert algorithm.round_lrs(0, 1, 4, 4e-5) == pytest.approx([2e-5, 4e-5, 4e-5, 4e-5])  # a run of one round
+    assert algorithm.round_lrs(0, 3, 2, 4e-5, warmup_rounds=2) == pytest.approx([1e-5, 2e-5])  # set by the person
+    assert algorithm.round_lrs(1, 3, 2, 4e-5, warmup_rounds=2) == pytest.approx([3e-5, 4e-5])
+    assert algorithm.round_lrs(0, 3, 2, 4e-5, warmup_rounds=0) == [4e-5] * 2
 
 
 def test_rl_defaults_have_one_source():

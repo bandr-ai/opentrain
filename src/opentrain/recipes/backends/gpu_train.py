@@ -476,23 +476,15 @@ class Policy:
 
     def masked_step(self, batch: list[dict[str, list[int]]]) -> float:
         """One optimizer step of cross-entropy on the labelled tokens of each example (agent traces:
-        every assistant turn). One sequence per forward pass, and only the labelled positions are scored:
-        traces are long.
-
-        SFT: token mean over the batch. Agent RL (examples with an ``advantage``): each transcript's token mean,
-        then the mean over transcripts (``algorithm.transcript_denominators``, as on Tinker)."""
+        every assistant turn), token mean over the batch (as on Tinker). One sequence per forward pass, and
+        only the labelled positions are scored: traces are long."""
         import torch
 
         self.model.train()
-        labelled = [sum(1 for t in ex["labels"][1:] if t != -100) for ex in batch]
-        if any("advantage" in ex for ex in batch):
-            denoms = algorithm.transcript_denominators(
-                labelled, [ex.get("transcript", ("example", i)) for i, ex in enumerate(batch)])
-        else:
-            denoms = [sum(labelled) or 1] * len(batch)
+        denom = sum(1 for ex in batch for t in ex["labels"][1:] if t != -100) or 1
         total = 0.0
         self.opt.zero_grad(set_to_none=True)
-        for ex, denom in zip(batch, denoms):
+        for ex in batch:
             labels = torch.tensor(ex["labels"][1:], device=self.device)
             keep = (labels != -100).nonzero()[:, 0]
             if not len(keep):
@@ -635,8 +627,9 @@ def run(spec: dict[str, Any], rows: list[dict[str, Any]], out_dir: str, emit: Ca
                 windows = trace_tokens(tok, r, int(spec.get("max_tokens") or 8192))
                 if not windows:
                     raise ValueError("an RL attempt has no trainable assistant tokens")
-                for ex in windows:  # the windows of one transcript share its loss denominator (``masked_step``)
-                    items.append({"trace": {**ex, "advantage": float(r.get("advantage", 1.0)), "transcript": n}})
+                for ex in windows:  # a task's attempts train in the same update (``algorithm.round_updates``)
+                    items.append({"trace": {**ex, "advantage": float(r.get("advantage", 1.0)),
+                                            "group": r.get("group", n)}})
         else:
             items = [{"trace": ex} for ex in windowed(tok, traced, int(spec.get("max_tokens") or 8192), log)]
     for r in rows:
@@ -698,7 +691,8 @@ def run(spec: dict[str, Any], rows: list[dict[str, Any]], out_dir: str, emit: Ca
     s = pol.s
     if start and method in ("rl", "opd"):  # the steps already taken are not taken again
         s["steps"] = max(0, int(s["steps"]) - start)
-    summary = _sft(pol, items, s, emit, grade, rng, t0, start=start) if method == "sft" else \
+    summary = _agent_round(pol, items, emit, t0) if agent_rl else \
+        _sft(pol, items, s, emit, grade, rng, t0, start=start) if method == "sft" else \
         algorithm.run(method, pol, items, emit, grade, rng, t0)
     if pol.stop.reason == "time_cap":
         pol.checkpoint()
@@ -763,6 +757,23 @@ def _sft(pol, items, s, emit, grade, rng, t0, start: int = 0):
             step += 1
             _emit_step(emit, t0, step, total, loss)
     return {"method": "sft", "steps": step}
+
+
+def _agent_round(pol, items, emit, t0):
+    """One agent RL round: its updates (``algorithm.round_updates``) at the rates the run's schedule gives
+    them (``extra.lrs``, from ``algorithm.round_lrs``; one update at ``learning_rate`` without)."""
+    traces = [x["trace"] for x in items]
+    lrs = [float(v) for v in (pol.spec.get("extra") or {}).get("lrs") or [pol.spec["learning_rate"]]]
+    chunks = algorithm.round_updates([t.get("group") for t in traces], len(lrs))
+    done = 0
+    for idx, lr in zip(chunks, lrs):
+        if pol.stop():
+            break
+        pol.set_lr(lr)
+        loss = pol.masked_step([traces[j] for j in idx])
+        done += 1
+        _emit_step(emit, t0, done, len(chunks), loss)
+    return {"method": "sft", "steps": done}
 
 
 def _as_trace(x: dict[str, Any]) -> dict[str, list[int]]:

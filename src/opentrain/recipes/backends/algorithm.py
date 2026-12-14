@@ -96,14 +96,27 @@ def batches(items, size, rng):
     return [order[i:i + size] for i in range(0, len(order), size)]
 
 
-def transcript_denominators(labelled: list[float], keys: list[Any]) -> list[float]:
-    """Agent RL's per-window loss divisor: its transcript's labelled tokens times the transcripts with any, so
-    each transcript counts once however long it ran. Windows of one transcript (same key) share it."""
-    per: dict[Any, float] = {}
-    for k, n in zip(keys, labelled):
-        per[k] = per.get(k, 0) + n
-    count = sum(1 for n in per.values() if n) or 1
-    return [per[k] * count or 1 for k in keys]
+def round_updates(groups: list[Any], updates: int | None = None) -> list[list[int]]:
+    """Agent RL: the indices of one round's examples for each optimizer update. A task's attempts stay together
+    (their advantages sum to zero, so each update is balanced), and the tasks are dealt over ``updates``
+    updates: by default one per task, so a round is several small steps, not one big one."""
+    order = list(dict.fromkeys(groups))
+    n = max(1, min(len(order), int(updates or len(order))))
+    slot = {g: i % n for i, g in enumerate(order)}
+    out: list[list[int]] = [[] for _ in range(n)]
+    for i, g in enumerate(groups):
+        out[slot[g]].append(i)
+    return [u for u in out if u]
+
+
+def round_lrs(round_index: int, rounds: int, updates: int, lr: float, warmup_rounds: float | None = None) -> list[float]:
+    """The learning rate of each update in round ``round_index`` (from 0) of ``rounds``: a linear warmup over
+    the first ``warmup_rounds`` rounds (default: the first round; half of a run of one), then ``lr``. The
+    first update is never a full step from a fresh optimizer."""
+    w = float(warmup_rounds) if warmup_rounds is not None else (1.0 if rounds > 1 else 0.5)
+    if w <= 0:
+        return [lr] * updates
+    return [lr * min(1.0, (round_index + (i + 1) / updates) / w) for i in range(updates)]
 
 
 def cut_off(pol, ids, max_new: int | None) -> bool:

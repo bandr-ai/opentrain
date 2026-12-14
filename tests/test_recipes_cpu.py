@@ -241,13 +241,12 @@ def test_an_agent_rl_round_goes_on_with_the_last_rounds_optimizer_state(tmp_path
     assert not (second / "optimizer.pt").exists()  # the served adapter folder stays the PEFT files
 
 
-def test_agent_rl_loss_is_the_mean_of_each_transcripts_token_mean(tmp_path):
-    """A long transcript does not outweigh a short one: the loss is the mean over transcripts of each one's
-    token-mean, and windows of one transcript share its denominator."""
+def test_agent_rl_loss_is_the_token_mean_over_the_update(tmp_path):
+    """Every trained token counts the same, whichever transcript or window it is in (as on Tinker)."""
     pol = gpu_train.Policy(_spec("sft"), str(tmp_path), print)
-    short = {"input_ids": [1, 2, 3], "labels": [-100, 2, 3], "advantage": 1.0, "transcript": 0}
-    long_a = {"input_ids": [1, 2, 3, 4, 5, 6], "labels": [-100, 2, 3, 4, 5, 6], "advantage": 1.0, "transcript": 1}
-    long_b = {"input_ids": [1, 7, 8, 9], "labels": [-100, -100, 8, 9], "advantage": 1.0, "transcript": 1}
+    short = {"input_ids": [1, 2, 3], "labels": [-100, 2, 3], "advantage": 1.0, "group": "a"}
+    long_a = {"input_ids": [1, 2, 3, 4, 5, 6], "labels": [-100, 2, 3, 4, 5, 6], "advantage": 1.0, "group": "b"}
+    long_b = {"input_ids": [1, 7, 8, 9], "labels": [-100, -100, 8, 9], "advantage": 1.0, "group": "b"}
     batch = [short, long_a, long_b]
 
     def ce(ex):
@@ -259,7 +258,7 @@ def test_agent_rl_loss_is_the_mean_of_each_transcripts_token_mean(tmp_path):
         return float(torch.nn.functional.cross_entropy(logits, labels[keep], reduction="sum")), len(keep)
 
     (s0, n0), (s1, n1), (s2, n2) = (ce(ex) for ex in batch)
-    expected = (s0 / n0 + (s1 + s2) / (n1 + n2)) / 2
+    expected = (s0 + s1 + s2) / (n0 + n1 + n2)
     assert pol.masked_step(batch) == pytest.approx(expected, rel=1e-4)
 
 

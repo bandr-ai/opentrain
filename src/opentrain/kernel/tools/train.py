@@ -797,7 +797,9 @@ def sample_run(ctx: ToolContext, task_ids: list[str] | None = None, n: int = 4, 
 
 
 def rl_run(ctx: ToolContext, rounds: int = 2, tasks_per_round: int = 8, attempts: int = 4,
-           task_ids: list[str] | None = None, where: str = "modal") -> ToolResult:
+           task_ids: list[str] | None = None, where: str = "modal", learning_rate: float | None = None,
+           updates_per_round: int | None = None, warmup_rounds: float | None = None,
+           timeouts: str | dict[str, str] | None = None) -> ToolResult:
     """Rounds of RL on the base model's own attempts at verified training tasks, rewarded by their tests, on Modal
     (``recipes.backends.modal_rl``); the last adapter is registered as a version to evaluate."""
     from opentrain.data.tasks import rl_ready
@@ -811,6 +813,19 @@ def rl_run(ctx: ToolContext, rounds: int = 2, tasks_per_round: int = 8, attempts
         raise ToolError("RL on the model's own attempts trains on Modal: set the trainer to modal first.")
     if not (1 <= int(rounds) <= 6 and 2 <= int(tasks_per_round) <= 16 and 2 <= int(attempts) <= 8):
         raise ToolError("rounds 1-6, tasks_per_round 2-16, attempts 2-8")
+    if learning_rate is not None and not 1e-7 <= float(learning_rate) <= 1e-3:
+        raise ToolError("learning_rate 1e-7 to 1e-3 (LoRA RL usually 1e-5 to 1e-4)")
+    if updates_per_round is not None and not 1 <= int(updates_per_round) <= 64:
+        raise ToolError("updates_per_round 1-64")
+    if warmup_rounds is not None and not 0 <= float(warmup_rounds) <= int(rounds):
+        raise ToolError(f"warmup_rounds 0-{rounds} (0: no warmup)")
+    from opentrain.recipes.backends.harbor_rl import timeout_rule
+
+    try:
+        for t in [*(timeouts.keys() if isinstance(timeouts, dict) else []), "*"]:
+            timeout_rule(timeouts, t)
+    except ValueError as exc:
+        raise ToolError(str(exc)) from None
     where = _where(where, "base")
     state = ctx.project.state
     ready = rl_ready(state)
@@ -822,7 +837,7 @@ def rl_run(ctx: ToolContext, rounds: int = 2, tasks_per_round: int = 8, attempts
         raise ToolError("Fewer than two verified training tasks: generate more before RL.")
     step = _plan_step(ctx, "train", spend=f"RL ×{rounds} rounds")
     base = srv.tf.base_model
-    lr = rl_learning_rate(size_b(base))
+    lr = float(learning_rate) if learning_rate is not None else rl_learning_rate(size_b(base))
 
     def work(job: JobContext) -> Any:
         import hashlib
@@ -833,7 +848,8 @@ def rl_run(ctx: ToolContext, rounds: int = 2, tasks_per_round: int = 8, attempts
         job.note(model=base, method="rl", task_pool_hash=hashlib.sha256(json.dumps(pool).encode()).hexdigest(),
                  settings={"rounds": int(rounds), "tasks_per_round": int(tasks_per_round),
                            "attempts_per_task": int(attempts), "learning_rate": lr,
-                           "lora_rank": DEFAULTS["lora_rank"]})
+                           "lora_rank": DEFAULTS["lora_rank"], "updates_per_round": updates_per_round,
+                           "warmup_rounds": warmup_rounds, "timeouts": timeouts or "fail"})
         job.progress(None, f"{rounds} rounds of RL on {len(pool)} training tasks, {attempts} attempts each")
         stop = _metered(job, srv.tf, True)
         try:
@@ -841,6 +857,8 @@ def rl_run(ctx: ToolContext, rounds: int = 2, tasks_per_round: int = 8, attempts
                 out = modal_rl.run(state, base, tasks=pool, log=job.log, cancelled=job.cancel_event.is_set,
                                    steps=int(rounds), per_step=int(tasks_per_round), k=int(attempts), where=where,
                                    workers=16 if where != "docker" else 4, learning_rate=lr,
+                                   updates_per_round=updates_per_round, warmup_rounds=warmup_rounds,
+                                   timeouts=timeouts,
                                    calibrate=True, train_gpu="H100",
                                    serve_gpu=srv.tf.serve_gpus or None)
         finally:
@@ -852,7 +870,7 @@ def rl_run(ctx: ToolContext, rounds: int = 2, tasks_per_round: int = 8, attempts
         return out
 
     def summary(out: Any) -> str:
-        rows = "; ".join(f"round {s['step']} ({s['adapter']}): {s['pass_rate']:.0%} of {s['graded']} passed"
+        rows = "; ".join(f"round {s['step']} ({s['adapter']}): {s['pass_rate']:.0%} of {s.get('scored', s['graded'])} passed"
                          + (", trained" if s.get("trained") else ", no update") for s in out["steps"])
         got = f" Registered {out['version']}: evaluate it with eval_version beside base." if out.get("version") else (
             " No update was made: no round had a task both passed and failed.")
@@ -1721,12 +1739,19 @@ def tools() -> list[Tool]:
           sample_run, permission=lambda a: []),
         T("rl_run", "Job: rounds of RL on the base model's own attempts (trainer modal), each rewarded by the task's "
           "tests. Round 1 tries up to 16 training tasks `attempts` times (calibration: it finds the tasks the model "
-          "sometimes solves) and makes the first update; later rounds try `tasks_per_round` of those with the newest "
-          "adapter. Each round: reward 1 pass / 0 fail, less the task's mean, one LoRA update on an H100. Registers "
+          "sometimes solves); later rounds try `tasks_per_round` of those with the newest adapter. Each round: reward "
+          "1 pass / 0 fail, less the task's mean, then LoRA updates on an H100 (one per task by default, "
+          "`updates_per_round`), the learning rate warming up over the first round (`warmup_rounds`). "
+          "learning_rate: by model size unless set. timeouts: how an attempt that ran out of time trains, fail "
+          "(default, as evals count it: stalling to the cap is penalised) or skip (the cap is tight for the task), "
+          "one for all or per task {task_id: fail|skip, '*': ...}. Registers "
           "the last adapter as a version. where: modal (default: many attempts at once in Modal sandboxes) or "
           "docker. Needs the plan's train step. Metered against the budget.",
           S({"rounds": {"type": "integer"}, "tasks_per_round": {"type": "integer"}, "attempts": {"type": "integer"},
-             "task_ids": ids, "where": {"type": "string", "description": "modal (default) or docker"}}),
+             "task_ids": ids, "where": {"type": "string", "description": "modal (default) or docker"},
+             "learning_rate": {"type": "number"}, "updates_per_round": {"type": "integer"},
+             "warmup_rounds": {"type": "number"},
+             "timeouts": {"description": "fail (default) or skip; or per task {task_id: fail|skip, '*': ...}"}}),
           rl_run, permission=lambda a: []),
         T("attempt_show", "One saved attempt on a training task (the last, or `index`). It shows passed or not, how it ended "
           "(finished, stopped, out_of_tokens, max_steps, timed_out, model_error, crashed), the error, its settings, "
