@@ -56,7 +56,7 @@ def measured(kind: str, base_model: str) -> dict[str, Any]:
     """OpenTrain's measured runs for this task kind on this model family: ``{"measured": bool, "nearby": [...]}``,
     ``measured`` true only when one of them gained at this size."""
     size = size_b(base_model)
-    nearby = [m for m in MEASURED if m.kind == kind and re.search(m.family, base_model or "")]
+    nearby = [m for m in MEASURED if m.kind == kind and (not base_model or re.search(m.family, base_model))]
     hit = [m for m in nearby if m.gained and size is not None and m.min_b <= size <= m.max_b]
     return {"measured": bool(hit), "nearby": [m.note for m in nearby], "size_b": size, "kind": kind}
 

@@ -685,8 +685,12 @@ async def dataset_train(ctx: ToolContext, name: str, epochs: int | None = None, 
     manifest = await asyncio.to_thread(build_training_set, ctx, name, exclude)
     epochs, lora_rank, learning_rate, extra = r["epochs"], r["lora_rank"], r["learning_rate"], r["extra"]
     res = await job_start(ctx, epochs, lora_rank, learning_rate, r["method"], extra, r["batch_size"], smoke=smoke,
-                          skip_reason=skip_reason)
+                          skip_reason=skip_reason, credit=False)
     jid = res.metadata.get("job_id")
+    if jid and not smoke:
+        call = {k: v for k, v in (("epochs", epochs), ("lora_rank", lora_rank), ("learning_rate", learning_rate))
+                if v is not None and k in (r.get("overridden") or [])}
+        record_credit(ctx, jid, r["method"], {**call, **(settings or {})})
     from opentrain.recipes.recipe import used
 
     steps = _steps_said(manifest)
@@ -844,6 +848,98 @@ def chat_training(ctx: ToolContext) -> dict[str, Any]:
     except Exception:  # noqa: BLE001 - no chat behind this call
         return {}
     return t if t.get("method") else {}
+
+
+def _canon(settings: dict[str, Any] | None) -> dict[str, Any]:
+    return {_SETTING.get(str(k).lower(), str(k)): v for k, v in (settings or {}).items() if v is not None}
+
+
+def _same(a: Any, b: Any) -> bool:
+    try:
+        return float(a) == float(b)
+    except (TypeError, ValueError):
+        return a == b
+
+
+def _norm_data(d: Any, kind: str | None) -> Any:
+    from opentrain.recipes.data.recipe import DataRecipe
+
+    try:
+        return DataRecipe.parse(d or None, "coding" if kind == "coding" else "dataset").to_dict()
+    except ValueError:
+        return d
+
+
+def recipe_changes(pub: dict[str, Any], method: str | None, settings: dict[str, Any] | None,
+                   data_recipe: Any) -> dict[str, Any]:
+    """What a run (or the chat's recipe) does differently from the recipe as designed, like a diff: another method,
+    a setting with another value, another data recipe. Empty when it is the design itself. After a change of method
+    only the settings given for the new method count (the old method's do not carry over)."""
+    t = pub.get("training") or {}
+    out: dict[str, Any] = {}
+    if method and method != t.get("method"):
+        out["method"] = method
+    a = _canon(t.get("settings")) if not out.get("method") else {}
+    b = _canon(settings)
+    for k in sorted(set(a) | set(b)):
+        if not _same(a.get(k), b.get(k)):
+            out[k] = b.get(k)
+    if _norm_data(data_recipe, pub.get("kind")) != _norm_data(pub.get("data_recipe"), pub.get("kind")):
+        out["data_recipe"] = data_recipe or "OpenTrain's default"
+    return out
+
+
+def credit_id(pub: dict[str, Any], changes: dict[str, Any]) -> str:
+    """The recipe a run is scored as: the design itself, or its variant named by a hash of what changed (the same
+    change is always the same variant, in any project)."""
+    import hashlib
+
+    if not changes:
+        return pub["id"]
+    return f"{pub['id']}-{hashlib.sha1(json.dumps(changes, sort_keys=True, default=str).encode()).hexdigest()[:6]}"
+
+
+def filed_design(ctx: ToolContext) -> dict[str, Any] | None:
+    """The recipe this chat designed, as filed (the design, before any change)."""
+    from opentrain.kernel.plan import root_session
+
+    try:
+        meta = (ctx.project.session(root_session(ctx.project, ctx.session_id)) or {}).get("metadata") or {}
+    except Exception:  # noqa: BLE001 - no chat behind this call
+        return None
+    return (meta.get("recipe_design") or {}).get("recipe") or None
+
+
+def run_credit(ctx: ToolContext, method: str, call: dict[str, Any] | None = None) -> tuple[str | None, dict[str, Any]]:
+    """The recipe a run starting now is scored as, from what it actually trains with: the chat's recipe (its
+    method, settings and data recipe) and the call's own overrides, compared with the design. None without one."""
+    from opentrain.recipes.recipe import get as chat_recipe
+
+    pub = filed_design(ctx)
+    if not pub:
+        return None, {}
+    r = chat_recipe(ctx.project, ctx.session_id)
+    t = r.get("training") or {}
+    if t.get("design") != pub.get("id"):
+        return None, {}
+    settings = {**(t.get("settings") or {} if t.get("method") == method else {}), **(call or {})}
+    changes = recipe_changes(pub, method, settings, (r.get("data") or {}).get("recipe"))
+    return credit_id(pub, changes), changes
+
+
+def record_credit(ctx: ToolContext, job_id: str | None, method: str, call: dict[str, Any] | None = None) -> str | None:
+    """Score this run as the recipe it actually ran: the design, or its variant (shown on the Live page and kept in
+    the library for its own score)."""
+    vid, changes = run_credit(ctx, method, call)
+    if vid is None:
+        return None
+    if job_id:
+        ctx.project.store.update("job", job_id, {"credit": vid, **({"credit_changes": changes} if changes else {})})
+    if changes:
+        from opentrain.kernel.tools.recipe_design import show_variant
+
+        show_variant(ctx, vid, changes)
+    return vid
 
 
 def designed_args(t: dict[str, Any]) -> tuple[dict[str, Any], list[str]]:
@@ -1202,6 +1298,10 @@ def design_of(project: Any, v: Any, job: dict[str, Any], method: str, sid: str |
 
     from opentrain.recipes.recipe import training_at
 
+    if job.get("smoke"):
+        return None
+    if "credit" in job:  # what the run actually trained with, compared with the design when it started
+        return job["credit"]
     chat = job.get("session_id") or sid
     t = job.get("time") or {}
     when = t.get("started") or t.get("created")

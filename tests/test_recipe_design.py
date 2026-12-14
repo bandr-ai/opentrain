@@ -416,19 +416,39 @@ def test_a_redesign_replaces_the_recipe_that_runs_and_keeps_the_old_one_on_recor
     assert [h["change"].get("design") for h in now["history"] if h["part"] == "training" and h.get("replace")] == ["a", "b"]
 
 
-def test_changing_a_designed_recipe_makes_a_variant_with_its_own_credit(tmp_path):
-    from opentrain.kernel.tools.data import design_credit
+def test_every_run_is_scored_as_the_recipe_it_actually_ran(tmp_path):
+    """Design SFT, run it, switch to RL, tweak a setting, pass one on the call, set the same data recipe again."""
+    from opentrain.kernel.tools.data import credit_id, recipe_changes, run_credit
     from opentrain.recipes import recipe as rc
+    from opentrain.recipes.data.recipe import DataRecipe
 
     ctx = _chat(tmp_path)
     p, sid = ctx.project, ctx.session_id
-    rc.intend(p, sid, "training", {"method": "sft", "settings": {"lr": 1e-4}, "design": "a", "why": "w"}, replace=True)
-    rc.intend(p, sid, "training", {"method": "rl"})
-    vid = rc.vary(p, sid, {"method": "rl"})
-    t = rc.get(p, sid)["training"]
-    assert vid == "a-v2" and t["design"] == "a" and t["method"] == "rl" and "settings" not in t  # no SFT lr on RL
-    assert design_credit(rc.training_at(p, sid, 1e12), "rl") == "a-v2"  # its own score, never the SFT recipe's
-    assert rc.vary(p, sid, {"settings": {"lr": 5e-6}}) == "a-v3"
+    r = D.check({**RECIPE, "data_steps": [], "how": "", "data_recipe": {"filters": ["dedup"]},
+                 "training": {"method": "sft", "settings": {"lr": 1e-4, "epochs": 2, "lora_rank": 32}, "why": "w"}})
+    pub = r.public()
+    rc.write_meta(p, sid, {"recipe_design": {"recipe": pub, "page": "pg", "at": 1}})
+    rc.intend(p, sid, "data", {"recipe": r.data_recipe, "design": r.id}, replace=True)
+    rc.intend(p, sid, "training", {"method": "sft", "settings": r.settings, "design": r.id}, replace=True)
+
+    assert run_credit(ctx, "sft") == (r.id, {})  # the design as filed
+    rc.used(p, sid, "training", {"job": "j1"})  # a run happened
+    assert run_credit(ctx, "sft", {"learning_rate": 5e-5})[0] != r.id  # a call override is a variant, not the design
+
+    rc.intend(p, sid, "training", {"method": "rl"})  # it fell short: try RL
+    rl, changes = run_credit(ctx, "rl")
+    assert changes == {"method": "rl"} and rl == credit_id(pub, {"method": "rl"})  # same change, same name anywhere
+    assert "settings" not in rc.get(p, sid)["training"]  # SFT's learning rate never trains RL
+
+    rc.intend(p, sid, "training", {"method": "sft"})
+    rc.intend(p, sid, "training", {"settings": {"epochs": 3}})  # one setting tweaked
+    assert rc.get(p, sid)["training"]["settings"] == {"epochs": 3}  # (the switch away dropped the rest)
+    rc.intend(p, sid, "training", {"settings": {"lr": 1e-4, "lora_rank": 32}})
+    assert rc.get(p, sid)["training"]["settings"] == {"epochs": 3, "lr": 1e-4, "lora_rank": 32}  # merged, not replaced
+    assert run_credit(ctx, "sft")[1] == {"epochs": 3}
+
+    same = DataRecipe.parse(r.data_recipe, "dataset").to_dict()  # set again as the tool stores it
+    assert "data_recipe" not in recipe_changes(pub, "sft", r.settings, same)
 
 
 def test_reads_at_once_each_count_and_each_link_is_remembered(tmp_path):

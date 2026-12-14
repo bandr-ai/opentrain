@@ -1091,10 +1091,19 @@ def recipe_export(state: Path, recipe_id: str, fmt: str = "md") -> tuple[str, st
     r = library.find(recipe_id)
     if not r:
         raise NotFound(f"no saved recipe {recipe_id!r}")
-    keep = {k: v for k, v in r.items() if k not in ("state", "page", "saved_at", "project")}
+    keep = {k: v for k, v in r.items() if k not in ("state", "page", "saved_at", "project", "uses")}
+    done = library.results()
+    variants = [{"id": v.get("id"), "changes": v.get("changes"), "result": done.get(v.get("id") or "")}
+                for v in r.get("variants") or []]
+    keep["variants"] = variants
     if fmt != "json":
         try:
-            return design.render(design.check(keep)) + "\n", "text/markdown"
+            md = design.render(design.check(keep))
+            if variants:  # the recipe as designed, then each variant that ran, with its own score
+                md += "\n\n## Variants\n\n" + "\n".join(
+                    f"- {v['id']}: " + ", ".join(f"{k} {_json.dumps(x, default=str)}" for k, x in (v["changes"] or {}).items())
+                    + f" ({v['result'] or 'not run yet'})" for v in variants)
+            return md + "\n", "text/markdown"
         except design.RecipeError:  # saved under an older format: its JSON still says everything
             pass
     return _json.dumps(keep, indent=1, default=str) + "\n", "application/json"

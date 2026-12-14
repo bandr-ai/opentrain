@@ -1079,19 +1079,25 @@ def recipe_set(ctx: ToolContext, data: dict[str, Any] | None = None, training: d
         intend(ctx.project, ctx.session_id, "data", data)
     if training:
         intend(ctx.project, ctx.session_id, "training", training)
-    changed = {k: training[k] for k in ("method", "settings")
-               if training and k in training and training[k] != before["training"].get(k)}
-    if data and "recipe" in data and data["recipe"] != before["data"].get("recipe"):
-        changed["data_recipe"] = data["recipe"]
     out: dict[str, Any] = {}
-    if changed and before["training"].get("design"):  # a change to the designed recipe is a variant of it
+    from opentrain.kernel.tools.data import credit_id, filed_design, recipe_changes
+
+    pub = filed_design(ctx)
+    now = get(ctx.project, ctx.session_id)
+    if pub and now["training"].get("design") == pub.get("id") and (data or training):
+        # a change to the designed recipe is a variant of it, named by what changed; changing it back is the design
         from opentrain.kernel.tools.recipe_design import show_variant
         from opentrain.recipes.recipe import vary
 
-        if vid := vary(ctx.project, ctx.session_id, changed):
-            show_variant(ctx, vid)
-            out["variant"] = (f"{vid}: the designed recipe {before['training']['design']} with "
-                              f"{', '.join(changed)} changed. Its runs are scored as {vid}; the Live page shows it.")
+        t = now["training"]
+        changes = recipe_changes(pub, t.get("method"), t.get("settings"), (now.get("data") or {}).get("recipe"))
+        vid = credit_id(pub, changes) if changes else None
+        if vid != (before["training"].get("variant") or None):
+            vary(ctx.project, ctx.session_id, vid, changes)
+            show_variant(ctx, vid or pub["id"], changes)
+            out["variant"] = (f"{vid}: the designed recipe {pub['id']} with {', '.join(changes)} changed. Its runs are "
+                              f"scored as {vid}; the Live page shows it." if vid else
+                              f"back to the designed recipe {pub['id']} as filed")
     r = get(ctx.project, ctx.session_id)
     return {"data": r["data"], "training": r["training"], **out}
 
@@ -1209,13 +1215,18 @@ async def job_start(ctx: ToolContext, epochs: int | None = None, lora_rank: int 
                     learning_rate: float | None = None, method: str | None = None,
                     extra: dict[str, Any] | None = None, batch_size: int | None = None,
                     smoke: bool = False, max_tokens: int | None = None, gpu: str | None = None,
-                    override_data_check: str | None = None, skip_reason: str | None = None) -> ToolResult:
+                    override_data_check: str | None = None, skip_reason: str | None = None,
+                    credit: bool = True) -> ToolResult:
+    """``credit``: score the run against the chat's designed recipe here (``run dataset`` does it itself, with what
+    it knows of the call); not an argument the agent sees."""
     from opentrain.kernel.tools.recipe_design import refuse_undesigned
 
     if not smoke:
         refuse_undesigned(ctx, skip_reason)
         _smoke_gate(ctx)
     designed, unused = None, []
+    asked = {k: v for k, v in (("epochs", epochs), ("lora_rank", lora_rank), ("learning_rate", learning_rate),
+                               ("batch_size", batch_size)) if v is not None}  # what the call itself set
     if method is None:  # `run train` itself: the chat's designed recipe is what trains (run dataset passes its own)
         from opentrain.kernel.tools.data import chat_training, designed_args, refuse_custom
         from opentrain.recipes.defaults import METHODS
@@ -1223,6 +1234,9 @@ async def job_start(ctx: ToolContext, epochs: int | None = None, lora_rank: int 
         t = chat_training(ctx)
         if not smoke:
             refuse_custom(t, None, "the training set")
+        if t.get("method") == "prompt" and not smoke:
+            raise ToolError("Not started: this chat's recipe is the prompt method (a system prompt, no training). "
+                            "Make that version with `run prompt`, or pass method (sft, rejection, rl, opd) to train.")
         if t.get("method") in METHODS and t["method"] != "prompt":
             method = t["method"]
             top, unused = designed_args(t)
@@ -1268,6 +1282,10 @@ async def job_start(ctx: ToolContext, epochs: int | None = None, lora_rank: int 
                                                 **({"skip_reason": skip_reason.strip()[:300]}
                                                    if (skip_reason or "").strip() else {})})
     _plan_link(ctx, step, job)
+    if credit and not smoke:
+        from opentrain.kernel.tools.data import record_credit
+
+        record_credit(ctx, job["id"], method or "sft", asked)
     from opentrain.recipes.recipe import used
 
     used(ctx.project, ctx.session_id, "training", {

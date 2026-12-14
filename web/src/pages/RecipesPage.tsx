@@ -16,7 +16,8 @@ const SIZE: Record<Size, string> = { any: "Any size", small: "Under 2B", mid: "2
 const fits = (b: number | null | undefined, s: Size) =>
   s === "any" || (b != null && (s === "small" ? b < 2 : s === "mid" ? b >= 2 && b <= 10 : b > 10));
 // a real gain on some model: above zero, and when there is an interval, its low end above zero too
-const gained = (r: DesignedRecipe) => (r.result || "").split("; ").some((one) => {
+const gained = (r: DesignedRecipe): boolean => (r.variants || []).some((v) => gained({ ...r, variants: [], result: v.result }))
+  || (r.result || "").split("; ").some((one) => {
   const d = parseFloat(one);
   const lo = one.match(/CI ([+-]?\d*\.?\d+) to/);
   return d > 0 && (!lo || parseFloat(lo[1]) > 0);
@@ -118,7 +119,7 @@ function DesignedRow({ r, onUse }: { r: DesignedRecipe; onUse: () => void }) {
             {(r.projects?.length || 0) > 1 ? ` (used in ${r.projects!.length} projects)` : ""}{r.saved_at ? `, ${ago(r.saved_at)}` : ""}</span></span>
         {(r.variants || []).map((v) => (
           <span key={v.id} className="rv-small rv-faint">variant {v.id.slice(r.id.length + 1)}: {Object.entries(v.changes).map(([k, x]) => `${k} ${typeof x === "object" ? JSON.stringify(x) : String(x)}`).join(", ")}
-            {" · "}<span className={v.result ? (gained({ ...r, result: v.result }) ? "rv-good" : "rv-muted") : ""}>{v.result || "not run yet"}</span></span>
+            {" · "}<span className={v.result ? (gained({ ...r, variants: [], result: v.result }) ? "rv-good" : "rv-muted") : ""}>{v.result || "not run yet"}</span></span>
         ))}
       </span>
       {r.here && r.page && <a className="rv-btn" href={`#/a/${encodeURIComponent(r.page)}`}>Read it</a>}

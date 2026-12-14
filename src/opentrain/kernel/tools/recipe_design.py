@@ -172,7 +172,7 @@ def what_is_known(goal: str, kind: str, base: str) -> dict[str, str]:
     """For the brief: which parts of the recipe already have evidence here, so the agent searches what has none.
     Counts and names only, never a recipe to copy: the agent reads them with `recipe library`."""
     size = L.size_b(base) if base else None
-    ex = L.existing(goal, kind, base) if base else {"measured": {}, "past_runs": [], "saved": []}
+    ex = L.existing(goal, kind, base)  # without a model: every size, so what exists still informs the choice
     runs = ex.get("past_runs") or []
     gained = [r for r in runs if (r.get("ci") or [0])[0] > 0]
     nearby = (ex.get("measured") or {}).get("nearby") or []
@@ -309,31 +309,30 @@ def recipe_file(ctx, **payload: Any) -> ToolResult:
                       title="recipe filed", metadata={"artifact": a["id"], "recipe": r.id})
 
 
-def show_variant(ctx, vid: str) -> None:
-    """A variant of the chat's designed recipe is the one running now: the Live page says so (updated in place,
-    the design under it unchanged), and the library records the variant for its own score."""
+def show_variant(ctx, vid: str, changes: dict[str, Any]) -> None:
+    """What the chat runs now, on its Live page (updated in place): a variant of the designed recipe, with what
+    changed, or the design itself again. The library keeps each variant for its own score."""
     from opentrain.app import artifacts as art
-    from opentrain.recipes.recipe import get
 
     chat = _chat(ctx)
     filed = _meta(ctx, chat).get("recipe_design") or {}
-    t = get(ctx.project, chat).get("training") or {}
     if not filed.get("recipe"):
         return
     try:
         r = D.check(filed["recipe"])
     except D.RecipeError:
         return
-    changes = t.get("changes") or {}
-    said = "; ".join(f"{k} {json.dumps(v, default=str)}" for k, v in changes.items())
     p = D.page(r)
-    blocks = [{"type": "callout", "tone": "info", "title": f"Now running: {vid}",
-               "text": f"The recipe below with {said or 'changes'}. Its runs are scored as {vid}; the recipe as "
-                       "designed keeps its own score."}, *p["blocks"]]
-    art.save(ctx.project.state, kind=p["kind"], title=p["title"], blocks=blocks,
-             summary=f"{vid}: {t.get('method') or r.method}, changed {', '.join(changes) or 'settings'}",
+    blocks, summary = p["blocks"], p["summary"]
+    if changes and vid != r.id:
+        said = "; ".join(f"{k} {json.dumps(v, default=str)}" for k, v in changes.items())
+        blocks = [{"type": "callout", "tone": "info", "title": f"Now running: {vid}",
+                   "text": f"The recipe below with {said}. Its runs are scored as {vid}; the recipe as designed "
+                           "keeps its own score."}, *blocks]
+        summary = f"{vid}: the recipe with {', '.join(changes)} changed"
+        L.add_variant(r.id, {"id": vid, "changes": changes})
+    art.save(ctx.project.state, kind=p["kind"], title=p["title"], blocks=blocks, summary=summary,
              session_id=chat, tab="live")
-    L.add_variant(r.id, {"id": vid, "changes": changes})
 
 
 def _words(text: str) -> list[str]:
@@ -381,7 +380,13 @@ def _links(text: str) -> set[str]:
     from opentrain.recipes.research import link_key
 
     # a link ends where URL characters end: at a space, a quote, a bracket, or punctuation in any script (。、，)
-    return {link_key(u.rstrip(".,;:!?")) for u in re.findall(r"https?://[A-Za-z0-9\-._~:/?#\[\]@!$&'()*+,;=%]+", text or "")}
+    out = set()
+    for u in re.findall(r"https?://[A-Za-z0-9\-._~:/?#\[\]@!$&'()*+,;=%]+", text or ""):
+        u = u.rstrip(".,;:!?'")
+        while u.endswith(")") and u.count(")") > u.count("("):  # "(see https://x/y)": the bracket is the sentence's
+            u = u[:-1]
+        out.add(link_key(u))
+    return out
 
 
 def unsourced(ctx, r: D.Recipe, chat: str) -> list[str]:

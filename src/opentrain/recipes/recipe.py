@@ -42,10 +42,10 @@ def training_at(project: Any, sid: str, when: float) -> dict[str, Any]:
     for h in get(project, sid)["history"]:
         if float(h.get("time") or 0) > when:
             break
-        if h.get("part") == "training" and "used" not in (h.get("change") or {}):
+        if h.get("part") == "training":
             if h.get("replace"):  # a new design replaced the recipe: nothing of the old one carries on
                 state = {}
-            state.update(h.get("change") or {})
+            state.update({k: v for k, v in (h.get("change") or {}).items() if k != "used"})  # a choice, not a record
             state = {k: v for k, v in state.items() if v is not None}
     return state
 
@@ -89,8 +89,13 @@ def _save(project: Any, sid: str, part: str, change: dict[str, Any], by: str, re
         if replace:
             merged = dict(change)
         else:
-            merged = {**cur[part], **change}
             old = cur[part].get("method")
+            same = not change.get("method") or change.get("method") == old
+            if part == "training" and same and isinstance(change.get("settings"), dict) \
+                    and isinstance(cur[part].get("settings"), dict):  # one setting tweaked: the others stay
+                change = {**change, "settings": {k: v for k, v in {**cur[part]["settings"], **change["settings"]}.items()
+                                                 if v is not None}}
+            merged = {**cur[part], **change}
             if part == "training" and change.get("method") and old and change["method"] != old:
                 dropped = {k: None for k in DROPPED_WITH_METHOD if k in cur[part] and k not in change}
                 change = {**change, **dropped}
@@ -107,25 +112,12 @@ def _save(project: Any, sid: str, part: str, change: dict[str, Any], by: str, re
     return get(project, root)
 
 
-def vary(project: Any, sid: str, changed: dict[str, Any]) -> str | None:
-    """A change to a designed recipe after it was filed (another method, other settings, another data recipe) is a
-    variant of it: ``<design>-v2``, ``-v3``... with what changed. The design stays (training is never blocked, the
-    page and library keep it), and the variant's runs are credited to the variant, with their own score. None when
-    the chat has no design."""
-    from opentrain.kernel.store import lock_for
-
-    root = _root(project, sid)
-    with lock_for(root):
-        r = get(project, root)
-        t = r["training"]
-        design = t.get("design")
-        if not design or not changed:
-            return None
-        made = {(h.get("change") or {}).get("variant") for h in r["history"]}
-        n = 2 + sum(1 for v in made if isinstance(v, str) and v.startswith(f"{design}-v"))
-        vid = f"{design}-v{n}"
-        _save(project, root, "training", {"variant": vid, "changes": {**(t.get("changes") or {}), **changed}}, "agent")
-    return vid
+def vary(project: Any, sid: str, vid: str | None, changes: dict[str, Any]) -> None:
+    """Mark the chat's recipe as a variant of its design (``vid``, named by a hash of what changed, so the same
+    change is always the same variant), or as the design itself again when nothing differs (``vid`` None)."""
+    if (get(project, sid)["training"].get("variant") or None) == vid:
+        return
+    _save(project, sid, "training", {"variant": vid, "changes": changes or None}, "agent")
 
 
 def intend(project: Any, sid: str, part: str, fields: dict[str, Any], replace: bool = False) -> dict[str, Any]:
