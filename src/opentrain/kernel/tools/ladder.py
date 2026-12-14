@@ -375,7 +375,7 @@ class _Climb:
                 self.wait(i)
         except (RuntimeError, ToolError, _Capped) as exc:
             return {"error": str(exc)[:400]}
-        d = decide(state, self.name, version, self.pm, allow_regressions=D._tf(self.ctx).allow_regressions)
+        d = decide(state, self.name, version, self.pm, rule=D._tf(self.ctx).gate)
         return {"candidate_score": d.get("candidate_score"), "baseline_score": d.get("baseline_score"),
                 "gate_would_pass": bool(d.get("promote")), "reasons": d.get("reasons") or []}
 
@@ -385,7 +385,13 @@ class _Climb:
         lines = [f"Recipe ladder on {self.name}: {res['stopped']}. ${res['cost_usd']:.2f} spent of the ${self.cap:.2f} cap.",
                  table(res["rungs"])]
         w, h = res.get("winner"), res.get("heldout") or {}
-        if not w:
+        undecided = [r["rung"] for r in res["rungs"] if str(r.get("decision") or "").startswith("undecided")]
+        if not w and undecided:
+            lines.append(f"No rung beat {self.pm} beyond noise on the dev slice of {len(self.dev)} rows, and "
+                         f"{', '.join(undecided)} came back undecided: the slice is too small to tell, not a sign of no "
+                         "gain. Nothing was scored on the held-out rows. Add training rows or pass a larger dev_rows "
+                         "before reading this as a failure.")
+        elif not w:
             lines.append(f"No rung beat {self.pm} beyond noise on the dev slice, so nothing was scored on the held-out "
                          "rows. Run `eval doctor`, or research before another rung (skill research/after-failure).")
         elif h.get("error"):
@@ -423,7 +429,8 @@ def tools() -> list[Tool]:
            "goal": {"type": "number", "description": "mean dev score that is good enough (default: from the plan's "
                     "done line)"},
            "max_usd": {"type": "number", "description": "a lower cap than the plan step's estimate"},
-           "dev_rows": {"type": "integer", "description": "training rows in the dev slice (default a quarter, 12-60)"},
+           "dev_rows": {"type": "integer", "description": "training rows in the dev slice (default a quarter, 30-100; "
+                        "fewer rows decide less)"},
            "settings": {"type": "object", "description": "per rung overrides, e.g. {\"gepa\": {\"budget\": 80}, "
                         "\"sft\": {\"epochs\": 1}}"},
            "skip_reason": {"type": "string", "description": "why rungs below the first one you ask for are skipped "

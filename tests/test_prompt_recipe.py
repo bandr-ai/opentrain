@@ -76,7 +76,7 @@ def test_gepa_makes_a_prompt_version_that_is_scored_gated_and_ledgered(live, fak
 
     gate = _call(c, "dataset_promote", version=v, baseline="fake/task")
     assert gate["promote"] and gate["ledger"]["delta"] == 1.0 and gate["ledger"]["method"] == "prompt:gepa"
-    assert gate["ledger"]["ci"] == [1.0, 1.0] and gate["ledger"]["cost_usd"] > 0
+    assert gate["ledger"]["ci"][0] > 0.5 and gate["ledger"]["ci"][1] == 1.0 and gate["ledger"]["cost_usd"] > 0
 
     # with a prompt version in place, the recipe's default moves on to training, gated against it
     nxt = _call(c, "dataset_recipe", name="yn", settings={"model": "fake/task"})

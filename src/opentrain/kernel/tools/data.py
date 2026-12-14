@@ -237,14 +237,22 @@ def dataset_edit(ctx: ToolContext, name: str, description: str | None = None, sy
         _err(ds.update_meta)(name, grader=grader)
         out["grader"] = describe(grader)
     if inference is not None:  # how every model answers this dataset: evals, training, RL sampling, serving
+        from opentrain.evals.datasets import frozen_message, sealed_scoring, settings
+
         thinking = bool(inference.get("thinking", False))
         # a thinking answer needs room for its reasoning: 2048 tokens cut most of them off before the answer
         asked = int(inference.get("max_tokens") or (THINKING_MAX_TOKENS if thinking else 2048))
         if not 1 <= asked <= 32768:
             raise ToolError(f"inference.max_tokens must be from 1 to 32768; got {asked}")
         clean = {"thinking": thinking, "max_tokens": asked}
+        if _evaluated(ctx, name) and settings(clean) != settings(_err(ds.meta)(name).get("inference")):
+            raise ToolError(frozen_message(name, "inference settings", sealed_scoring(ctx.project.state, name)))
         _err(ds.update_meta)(name, inference=clean)
         out["inference"] = clean
+    if system is not None and _evaluated(ctx, name) and (system or None) != (_err(ds.meta)(name).get("system") or None):
+        from opentrain.evals.datasets import frozen_message
+
+        raise ToolError(frozen_message(name, "system prompt"))
     if description is not None or system is not None:
         _err(ds.update_meta)(name, description=description, system=system)
     if remove_ids:
@@ -374,26 +382,32 @@ _HELDOUT_SLOTS = threading.Lock()
 
 
 def _heldout_slot_free(ctx: ToolContext, name: str, model: str, now: dict[str, Any]) -> None:
-    """Refuse a held-out eval past the cap. Saved results count, and so do held-out evals of the same model and
-    settings still running or queued: each would reveal a score when it ends. One that fails or is cancelled
-    saves no result and shows no score, so its slot comes back."""
-    from opentrain.evals.datasets import comparable, heldout_eval_cap, latest
+    """Refuse a held-out eval past the cap: one budget per model on each dataset, whatever settings or system
+    prompt each eval ran with (a change of settings never buys fresh looks at the sealed rows). Saved results
+    count, and so do held-out evals of the same model still running or queued: each would reveal a score when it
+    ends. One that fails or is cancelled saves no result and shows no score, so its slot comes back."""
+    from opentrain.evals.datasets import get, heldout_eval_cap, latest, list_evals
 
-    made, cap = comparable(ctx.project.state, name, model), heldout_eval_cap()
+    state = ctx.project.state
+    made = [e for e in list_evals(state, name, model) if e["split"] == "heldout"
+            and not any(x.get("error") == "cancelled" for x in get(state, e["id"])["rows"])]
+    cap = heldout_eval_cap()
     going = [j for j in ctx.project.services["jobs"].list(active=True)
              if j.get("kind") == "eval" and j.get("split") == "heldout" and j.get("dataset") == name
-             and j.get("target") == model and j.get("settings") == now]
+             and j.get("target") == model]
     if len(made) + len(going) < cap:
         return
     if not made:
         raise ToolError(f"{model} already has {len(going)} held-out eval(s) on {name} running ({going[0]['id']}); "
                         f"the most is {cap}. Wait for it: the first full one is what the gate uses. To learn "
                         "more meanwhile, evaluate on training rows (split=train).")
-    raise ToolError(f"{model} already has {len(made)} held-out evals on {name} as it is now"
+    speaks = latest(state, name, model)
+    raise ToolError(f"{model} already has {len(made)} held-out evals on {name}"
                     + (f" and {len(going)} running" if going else "")
-                    + f" (the most is {cap}); the gate uses the first full one "
-                    f"({latest(ctx.project.state, name, model)['id']}), so another run changes nothing. To learn "
-                    "more, evaluate on training rows (split=train).")
+                    + f" (the most is {cap}, whatever settings each ran with)"
+                    + (f"; the gate uses the first full one ({speaks['id']}), so another run changes nothing"
+                       if speaks else "")
+                    + ". To learn more, evaluate on training rows (split=train).")
 
 
 def dataset_eval(ctx: ToolContext, name: str, model: str, limit: int | None = None,
@@ -1049,22 +1063,34 @@ def prompt_version(ctx: ToolContext, model: str, system: str | None = None, path
 
 
 def best_prompt_version(state: Path, dataset: str, exclude: str | None = None) -> str | None:
-    """The prompt version with the best held-out score on ``dataset``: the bar for training runs."""
-    from opentrain.evals.datasets import latest
+    """The best prompt version on ``dataset``: the bar for training runs. Picked on training rows when every
+    candidate was scored on the same ones (``dataset_eval split=train``, a ladder's dev slice), so the sealed rows
+    only confirm it; otherwise the best held-out score, which overstates the bar a little (best of N on the same
+    rows), never the candidate."""
+    from opentrain.evals.datasets import get, latest, list_evals
     from opentrain.evals.registry import Registry
 
-    best, score = None, None
+    held: dict[str, float] = {}
     for v in Registry(state).versions():
         if not v.is_prompt or v.dataset != dataset or v.version == exclude:
             continue
         ev = latest(state, dataset, v.version)
-        if ev and (score is None or ev["summary"]["mean_score"] > score):
-            best, score = v.version, ev["summary"]["mean_score"]
-    return best
+        if ev:
+            held[v.version] = ev["summary"]["mean_score"]
+    if len(held) > 1:
+        dev: dict[str, dict[str, float]] = {}
+        for version in held:
+            ev = next((e for e in list_evals(state, dataset, version) if e["split"] == "train"), None)
+            if ev:
+                dev[version] = {r["id"]: r["score"] for r in get(state, ev["id"])["rows"] if r.get("score") is not None}
+        shared = set.intersection(*(set(d) for d in dev.values())) if len(dev) == len(held) else set()
+        if shared:
+            return max(dev, key=lambda v: (sum(dev[v][i] for i in shared) / len(shared), held[v]))
+    return max(held, key=held.get) if held else None
 
 
-def gate_and_promote(state: Path, v: Any, baseline: str | None, *, allow_regressions: bool,
-                     where: str = "") -> dict[str, Any] | None:
+def gate_and_promote(state: Path, v: Any, baseline: str | None, *, allow_regressions: bool | None = None,
+                     where: str = "", rule: Any = None) -> dict[str, Any] | None:
     """The dataset gate for version ``v``, the one rule the agent and the web app both promote by: it must beat
     the baseline (``baseline``, else what is live, else the best prompt-only version), what is live whatever
     baseline was named, and, when it was trained, the best prompt-only version too. Records the verdict and
@@ -1079,15 +1105,15 @@ def gate_and_promote(state: Path, v: Any, baseline: str | None, *, allow_regress
     base = baseline or live or bar
     if not base:
         return None
-    d = decide(state, v.dataset, v.version, base, allow_regressions=allow_regressions)
+    d = decide(state, v.dataset, v.version, base, allow_regressions=allow_regressions, rule=rule)
     if live and live != base:  # a weaker baseline named by hand never lets a version past what is live
-        b2 = decide(state, v.dataset, v.version, live, allow_regressions=allow_regressions)
+        b2 = decide(state, v.dataset, v.version, live, allow_regressions=allow_regressions, rule=rule)
         d["live"] = {"version": live, "score": b2.get("baseline_score"), "beaten": b2["promote"]}
         if not b2["promote"]:
             d["promote"] = False
             d["reasons"] = [*d["reasons"], f"does not beat the live {live}: " + "; ".join(b2["reasons"])]
     if bar and bar != base:  # training must beat the best prompt-only version too, not just the bare base
-        b2 = decide(state, v.dataset, v.version, bar, allow_regressions=True)
+        b2 = decide(state, v.dataset, v.version, bar, allow_regressions=True, rule=rule)
         d["prompt_bar"] = {"version": bar, "score": b2.get("baseline_score"), "beaten": b2["promote"]}
         if not b2["promote"]:
             d["promote"] = False
@@ -1109,7 +1135,7 @@ def dataset_promote(ctx: ToolContext, version: str, baseline: str | None = None)
     if not v.dataset:
         raise ToolError(f"{version} was not trained on a dataset, so this gate does not apply; a coding "
                         "version ships with version_propose")
-    d = gate_and_promote(ctx.project.state, v, baseline, allow_regressions=_tf(ctx).allow_regressions)
+    d = gate_and_promote(ctx.project.state, v, baseline, rule=_tf(ctx).gate)
     if d is None:
         raise ToolError("nothing is live to compare with: name a baseline model you evaluated on the same dataset "
                         "(for example the base model's endpoint or the engine model)")
