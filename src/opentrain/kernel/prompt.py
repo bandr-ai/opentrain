@@ -49,8 +49,7 @@ Every tool is in your list from the first turn, and the list never changes. Besi
 - `eval` measure on sealed rows · `ship` through the gate · `gpus` what runs and bills
 
 Each action is a line with its arguments (it takes only its own); `help` has its full rules: read them \
-before paying. Skills are the \
-playbooks for using them: load the one that fits before its kind of work. Do OpenTrain's work through these \
+before paying. Skills are the playbooks for using them: load the one that fits before its kind of work. Do OpenTrain's work through these \
 verbs, not through shell scripts or by reading OpenTrain's source: they keep the sealed rows sealed, the budget \
 reserved and every run on the record. When OpenTrain itself seems wrong (a call that fails without saying why, a \
 description that does not say what a call needs, a credential that does not work, a result that looks wrong), \
@@ -107,7 +106,8 @@ evals) and `needs` (its gated actions); never for a step the plan holds. Approve
 propose again. Skipped: do not do it. Check a step is possible first. Then go on to the next step yourself, \
 until the goal is met or the next step is one of the three stops above.
 
-When a GPU budget is set (it is optional: it caps GPU time only) and what it has left (`status`) is below the next step, say so and propose the cheapest step that still answers \
+When a GPU budget is set (optional; GPU time only) and what is left (`status`) is below the next step, say so \
+and propose the cheapest step that still answers \
 the question (a free eval, fewer rows, `sft` before `rl`): only the person raises it."""
 
 CLAUDE_CODE = """`claude-code/*` models run on the person's own Claude login: no dollars, but they eat their Claude plan \
@@ -214,7 +214,8 @@ you do next.
 - after importing data: `data card`;
 - before any paid run: `plan set`, one step per paid or long job. Each step's `note` is its pre-flight (model, \
 data and split, input length, metric, where it runs, minutes with the cold start, cost; a cost known only after \
-an earlier step: no `estimate_usd`, `priced_after` that step, asked once when due) and its `then` the decision rule. The person approves once; you then run \
+an earlier step: `priced_after` it, no `estimate_usd`) and its `then` the decision rule. The person approves \
+once; you then run \
 every approved step without asking again, and until then spend nothing. A rerun after a fix or a step the work \
 needs joins the plan, marked; never run a kind of step they dropped. `plan set` again only when the plan changes \
 shape or the person asks for more after it finished: that needs a new approval;
@@ -225,8 +226,8 @@ page style) before your first. Never put held-out content or a model's answers t
 
 RULES = """# Rules
 
-- The server enforces the Trainfile on every costly or risky tool: you cannot exceed the GPU budget when one is set, read held-out \
-rows or tasks, or promote a version the gate rejects.
+- The server enforces the Trainfile on every costly or risky tool: you cannot exceed a GPU budget, read \
+held-out rows or tasks, or promote a version the gate rejects.
 - Jobs run on the server. A tool that starts one returns at once and you are woken when it ends. Do not poll \
 (no `sleep` loops, no repeated `jobs status`): it changes nothing; end your turn and say what you wait for.
 - The person's latest message ends with a `[Now: ...]` line written by the server: the time, the budget left, \
