@@ -28,15 +28,13 @@ per-turn render is a prefix of the whole render, the conversation trains once; o
 turn. On a real 140-row pi training set this is 1.06M tokens per epoch (about $0.78) instead of 12.2M (about
 $9) with the thinking renderer rendered per turn. The estimate counts the rendered tokens.
 
-## RL with pi on Harbor tasks (`run rl`)
+## RL with pi on Harbor tasks (`extra.environment = "harbor"`, method `rl`)
 
-The coding-task RL recipe (`recipes/backends/agent_rl.py`), the same as on Modal: start it with `run rl` (the
-`rl_run` tool) and it runs as a Tinker job (`extra.environment = "harbor"`, method `rl`). Each round saves the
-weights for sampling, pi attempts `tasks_per_round` training tasks `attempts` times each in their containers, the
-tasks' tests are the reward, errored or ungraded attempts are left out (never scored 0), a timeout counts as a
-fail or is left out as `timeouts` says, tasks whose attempts all agree are skipped, and Tinker trains the model's
-own turns with `importance_sampling` in a few small warmed-up updates. A run where no round had signal registers
-no adapter. `dry_run: true` plans the run and bills nothing.
+Each step saves the weights for sampling, pi attempts `prompts_per_step` training tasks `samples` times each in
+their containers, the tasks' tests are the reward, errored or ungraded attempts are masked (never scored 0),
+tasks whose graded attempts all agree are skipped, and Tinker trains the model's own turns with
+`importance_sampling`. A run where no step had signal registers no adapter. `dry_run: true` plans the run and
+bills nothing.
 
 ## Not yet verified (needs a paid smoke run)
 

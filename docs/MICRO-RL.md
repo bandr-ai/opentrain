@@ -1,6 +1,6 @@
 # Micro RL rehearsals (`recipes/backends/modal_rl.py`)
 
-In the app, RL on the model's own attempts at verified coding tasks is the `run rl` step: one recipe (`recipes/backends/agent_rl.py`) on Modal or Tinker, whichever the project trains on. It goes through the plan, the approvals and the optional GPU budget. Each round is a few small updates (one per task by default, `updates_per_round`), the learning rate warming up over the first round (`warmup_rounds`); an attempt that ran out of time counts as a fail (`timeouts: fail`, as evals count it) or is left out (`skip`), for every task or per task. Check its log for rewards and advantages. Zero variation means no update.
+In the app, RL on the model's own attempts at verified coding tasks is the `run rl` step (trainer modal): it goes through the plan, the approvals and the optional GPU budget. Check its log for rewards and advantages. Zero variation means no update.
 
 The standalone engineering commands below are for isolated rehearsals. They bypass the chat budget and have a different evaluation path.
 
@@ -17,11 +17,11 @@ export OPENTRAIN_TRACE_CAPTURE=0 OPENTRAIN_MICRO_SERVE=1
 export OPENTRAIN_MODAL_STATE="${STATE:?absolute path to dedicated project state}/deployments.json"
 docker info >/dev/null && modal app list
 python -m opentrain.recipes.backends.modal_rl --state "$STATE" \
-  --rounds 1 --tasks-per-round 4 --attempts 2 --efficiency 0.2 --workers 2 --learning-rate 0.00003 \
+  --steps 1 --per-step 4 --k 2 --efficiency 0.2 --workers 2 --learning-rate 0.00003 \
   --lora-rank 32 --train-gpu H100 --where docker
 ```
 
-This command is the short live preset. In the rehearsal, the first two graded attempts per task were taken from a four-attempt base run. A fresh two-attempt run can sample different trajectories. Use --attempts 4 --efficiency 0 for the binary test-reward variant. Both presets start from the unmodified base. The output length penalty only applies to passing attempts.
+This command is the short live preset. In the rehearsal, the first two graded attempts per task were taken from a four-attempt base run. A fresh two-attempt run can sample different trajectories. Use --k 4 --efficiency 0 for the binary test-reward variant. Both presets start from the unmodified base. The output length penalty only applies to passing attempts.
 
 Start the base score during rollouts in a second shell with the same virtual environment and exports. Once training registers an adapter, use its Modal job ID for the second score. Check that both scored four tasks.
 
