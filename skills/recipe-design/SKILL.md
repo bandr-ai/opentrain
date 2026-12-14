@@ -1,6 +1,6 @@
 ---
 name: recipe/design
-description: Before the first training run, design the recipe for the goal. A subagent keeps what the person said, compares the recipes that already exist with the datasets on Hugging Face and Kaggle and what papers measured, and files one recipe (datasets, data steps, method and settings, eval) where every choice has a source. It becomes the chat's recipe.
+description: Before the first training run, design the recipe for the goal. A subagent keeps what the person said, searches datasets on Hugging Face and Kaggle and what papers measured, compares that with the recipes that already exist, and files one recipe (datasets, data steps, method and settings, eval) where every choice has a source. It becomes the chat's recipe.
 ---
 
 # recipe/design
@@ -29,8 +29,8 @@ Goal in, one recipe out, then train from it.
    | part of it, firmly ("only this data") | keeps it and adds nothing to that part |
    | the whole recipe | checks it can run and files it as it is |
 
-   Existing recipes (OpenTrain's measured runs, past runs here, saved recipes with how they did) are
-   candidates it compares with what it finds, never a shortcut past searching.
+   It searches first, then compares what it found with the recipes that already exist (OpenTrain's
+   measured runs, past runs here, saved recipes with how they did). They are candidates, never a shortcut.
 3. It files one recipe. The recipe is on the Live tab, saved in the recipe library, and set as this chat's
    data and training recipe (`recipe show`).
 4. Reply with that one recipe in two lines: what it trains on and how. Never offer options; the person says

@@ -61,8 +61,8 @@ VERBS: dict[str, tuple[str, dict[str, str]]] = {
                "lint": "tasks_lint", "rewrite": "tasks_rewrite", "repo_env": "repo_env",
                "attempt": "attempt_show", "teach": "tasks_teach"}),
     "recipe": ("This run's recipe: what the model trains on, how, and how to tell it worked. `design`: before the "
-               "first training run, a subagent reads the recipes that already exist, finds datasets and what papers "
-               "measured, and writes one recipe with its sources; `show`, `export` (to share, no data); `set`: "
+               "first training run, a subagent finds datasets and what papers measured, compares that with the "
+               "recipes that already exist, and writes one recipe with its sources; `show`, `export` (to share, no data); `set`: "
                "write or change the data and training recipe by hand; `defaults`: the tested defaults and price for "
                "a dataset; `estimate`: what training on the current data costs; `students`, `backends`, "
                "`trainer`: which model trains where and which GPU serves it",

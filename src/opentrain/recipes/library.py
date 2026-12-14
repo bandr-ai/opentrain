@@ -1,4 +1,4 @@
-"""Recipes that already exist, read before any new one is designed.
+"""Recipes that already exist, compared with what a new search finds before a recipe is picked.
 
 Three places hold them:
 

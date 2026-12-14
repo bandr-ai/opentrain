@@ -1,9 +1,9 @@
 """Designing the training recipe: goal in, one recipe out, before the first training run.
 
-``recipe_design`` hands a brief to the recipe agent, which works in its own session: it reads what already
-exists (``recipe_library``), finds datasets (``dataset_search``, ``dataset_peek``) and what papers and
-practice measured (``research_search``, ``paper_read``, ``page_read``), then files one recipe with
-``recipe_file``. The recipe lands as a page on the chat's Live tab, is saved to the recipe library, and
+``recipe_design`` hands a brief to the recipe agent, which works in its own session: it finds datasets
+(``dataset_search``, ``dataset_peek``) and what papers and practice measured (``research_search``,
+``paper_read``, ``page_read``), then compares that with the recipes that already exist (``recipe_library``)
+and files one recipe with ``recipe_file``. The recipe lands as a page on the chat's Live tab, is saved to the recipe library, and
 becomes this chat's data and training recipe, so the run trains from it.
 """
 
@@ -77,8 +77,9 @@ def _goal(ctx, goal: str | None) -> str:
 
 
 def brief(ctx, goal: str, tried: str = "") -> tuple[str, dict[str, Any]]:
-    """What the recipe agent needs: the goal, the model and trainer, the budget, the data here, the recipes that
-    already exist, and what was tried. Never the person's code, data rows or task text: only shapes and sizes."""
+    """What the recipe agent needs: the goal, the model and trainer, the budget, the data here and what was tried.
+    The recipes that already exist are left out on purpose: the agent searches first, then compares with them
+    (``recipe_library``), so a past recipe does not decide what it looks for. Never the person's code, data rows or task text: only shapes and sizes."""
     base, trainer = _model(ctx)
     kind = _kind(ctx)
     facts: dict[str, Any] = {"goal": goal, "base_model": base, "trainer": trainer, "kind": kind}
@@ -106,20 +107,10 @@ def brief(ctx, goal: str, tried: str = "") -> tuple[str, dict[str, Any]]:
                          f"traces, {ts.get('from_tasks', 0)} from solved tasks).")
     except Exception:  # noqa: BLE001
         pass
-    have = L.existing(goal, kind, base)
-    facts["existing"] = have
-    m = have["measured"]
-    lines.append("Existing recipes:")
-    lines.append("- OpenTrain measured: " + ("; ".join(m["nearby"]) if m["nearby"] else "nothing for this kind")
-                 + (" (one gained at this size)" if m["measured"] else ""))
-    lines.append(f"- Past runs here: {len(have['past_runs'])}" + (
-        " (" + "; ".join(f"{r.get('method')} {r.get('delta')}" for r in have["past_runs"][:3]) + ")"
-        if have["past_runs"] else ""))
-    lines.append("- Saved recipes: " + ("; ".join(f"library:{r['id']} ({r['goal']}, {r['method']}, {r['result']})"
-                                                for r in have["saved"]) or "none close"))
     if tried:
         lines.append(f"Tried so far: {tried}")
-    lines.append("Return: file one recipe with `recipe file`, then three lines.")
+    lines.append("Search datasets and papers first. Then compare what you found with the recipes that already "
+                 "exist (`recipe library`), pick one, file it with `recipe file`, then three lines.")
     return "\n".join(lines), facts
 
 
@@ -145,7 +136,11 @@ async def recipe_design(ctx, goal: str | None = None, tried: str = "") -> ToolRe
 
 
 def recipe_library(ctx, goal: str | None = None, kind: str | None = None) -> Any:
-    """The recipes that already exist for this goal: measured, past runs here, saved."""
+    """The recipes that already exist for this goal: measured, past runs here, saved. The recipe agent sees them
+    only after it has searched, so they are compared with what it found rather than deciding what it looks for."""
+    if is_recipe_agent(ctx) and not R.Budget.load(_meta(ctx, ctx.session_id)).calls:
+        raise ToolError("search first: datasets (data search) and papers (research search), then compare what you "
+                        "found with the recipes that already exist")
     base, _ = _model(ctx)
     try:
         g = _goal(ctx, goal)
@@ -223,9 +218,9 @@ def tools() -> list[Tool]:
     strs = {"type": "array", "items": {"type": "string"}}
     return [
         T("recipe_design", "Design this run's training recipe before the first training run, in a subagent with "
-          "its own context: it reads the recipes that already exist (measured runs, past runs here, saved "
-          "recipes) and reuses a good match, finds datasets on Hugging Face and Kaggle, reads what papers and "
-          "practice measured, and files one recipe (datasets, data steps, method and settings, eval), every choice "
+          "its own context: it finds datasets on Hugging Face and Kaggle and what papers and practice measured, "
+          "compares that with the recipes that already exist (measured runs, past runs here, saved recipes), "
+          "and files one recipe (datasets, data steps, method and settings, eval), every choice "
           "with its source. The recipe becomes this chat's data and training recipe and a page on the Live tab. "
           "`goal`: what the model should do, plus anything they said about the data, method or settings, in their "
           "words; never their code, repo names or data rows (defaults to the chat's goal). `tried`: after a run fell short, what ran and the numbers.",

@@ -44,7 +44,7 @@ export default function RecipesPage() {
             <button key={k} className={`rv-chip ${show === k ? "on" : ""}`} onClick={() => setShow(k)}>{l}</button>
           ))}
           <button className="rv-btn rv-push" onClick={() => fillComposer(
-            `Design a training recipe for ${on}: check existing recipes first, then find datasets and papers for the rest.`, true)}>
+            `Design a training recipe for ${on}: find datasets and papers, then compare with the recipes that already exist.`, true)}>
             Design a recipe
           </button>
         </div>

@@ -1,7 +1,7 @@
 """One training recipe, designed for a goal: what to train on, how, and how to tell it worked.
 
-The recipe agent writes it after reading what already exists (``library.existing``) and what it found in
-datasets, papers and practice. ``check`` refuses a recipe that cannot be acted on or traced: a dataset with
+The recipe agent writes it after searching datasets, papers and practice, and comparing what it found with
+the recipes that already exist (``library.existing``). ``check`` refuses a recipe that cannot be acted on or traced: a dataset with
 no link, licence or size, a training method with no source, no way to evaluate it. Every choice points to
 where it came from, so the recipe can be checked, trained from and published.
 """

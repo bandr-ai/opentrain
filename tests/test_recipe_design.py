@@ -1,5 +1,5 @@
-"""Designing the recipe: existing recipes are read first, the recipe agent finds datasets and papers within a
-budget, files one checked recipe that lands on the Live tab and in the library, cannot spend, and the chat's
+"""Designing the recipe: the recipe agent finds datasets and papers within a budget, then compares them with the
+recipes that already exist, files one checked recipe that lands on the Live tab and in the library, cannot spend, and the chat's
 data and training recipe come from it."""
 
 from __future__ import annotations
@@ -126,7 +126,7 @@ def test_budget_warns_then_refuses_and_never_reads_the_same_thing_twice():
 ALLOW = [{"action": "*", "resource": "*", "effect": "allow"}]
 
 
-def test_recipe_agent_reads_existing_then_data_then_papers_and_files_the_chats_recipe(live, monkeypatch):
+def test_recipe_agent_searches_data_and_papers_then_compares_with_existing_and_files_the_chats_recipe(live, monkeypatch):
     from opentrain.data import datasets as dsm
 
     searched, read, found = [], [], []
@@ -142,11 +142,12 @@ def test_recipe_agent_reads_existing_then_data_then_papers_and_files_the_chats_r
         # the main agent hands the goal over
         [{"tool": "recipe_design", "input": {"goal": RECIPE["goal"]}}],
         # the recipe agent, in its own session
-        [{"tool": "recipe_library", "input": {}}],
+        [{"tool": "recipe_library", "input": {}}],  # existing recipes before any search: refused
         [{"tool": "dataset_search", "input": {"queries": ["tts speech dataset", "call center audio"]}}],
         [{"tool": "research_search", "input": {"queries": ["fine-tune tts small data"]}}],
         [{"tool": "paper_read", "input": {"paper": "2501.00001", "sections": ["method"]}}],
         [{"tool": "paper_read", "input": {"paper": "2501.00001", "sections": ["method"]}}],  # the same read twice
+        [{"tool": "recipe_library", "input": {}}],  # now: compare with what exists
         [{"tool": "job_start", "input": {}}],  # a spend tool: not its to use
         [{"tool": "recipe_file", "input": {**RECIPE, "eval": ""}}],  # refused: fix it
         [{"tool": "recipe_file", "input": RECIPE}],
@@ -168,16 +169,19 @@ def test_recipe_agent_reads_existing_then_data_then_papers_and_files_the_chats_r
     tools = [p["tool"] for m in c.get(f"/api/session/{child['id']}/message") for p in m["parts"]
              if p["type"] == "tool"]
     by = [(t["name"], t["state"]) for t in tools]
-    assert by[:4] == [("recipe_library", "completed"), ("dataset_search", "completed"),
-                      ("research_search", "completed"), ("paper_read", "completed")], by
+    assert by[0] == ("recipe_library", "error") and "search first" in tools[0]["error"]
+    assert by[1:4] == [("dataset_search", "completed"), ("research_search", "completed"),
+                       ("paper_read", "completed")], by
     assert by[4] == ("paper_read", "error") and "already read" in tools[4]["error"]
-    assert by[5] == ("job_start", "error")
-    assert by[6] == ("recipe_file", "error") and "eval" in tools[6]["error"]
-    assert by[7] == ("recipe_file", "completed")
+    assert by[5] == ("recipe_library", "completed")
+    assert by[6] == ("job_start", "error")
+    assert by[7] == ("recipe_file", "error") and "eval" in tools[7]["error"]
+    assert by[8] == ("recipe_file", "completed")
     assert len(read) == 1 and searched and found
 
     brief = c.get(f"/api/session/{child['id']}/message")[0]["parts"][0]["text"]
-    assert brief.startswith("Recipe brief") and "Existing recipes:" in brief and "Saved recipes: none" in brief
+    assert brief.startswith("Recipe brief") and "Search datasets and papers first" in brief
+    assert "library:" not in brief and "Past runs" not in brief  # existing recipes come after the search
 
     pages = [a for a in c.get("/api/artifacts") if a.get("kind") == "recipe_design"]
     assert len(pages) == 1 and pages[0]["session_id"] == s["id"] and pages[0]["tab"] == "live"
