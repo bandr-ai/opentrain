@@ -24,7 +24,7 @@ export function TermsPrompt({ status, onAnswer }: { status: TermsStatus; onAnswe
   };
   return (
     <Modal title="Welcome to OpenTrain" onClose={() => setLater(true)} foot={<>
-      <button className="btn" disabled={busy} onClick={() => say(false)}>Continue without agreeing</button>
+      <button className="btn" disabled={busy} onClick={() => say(false)}>I don't agree</button>
       <button className="btn primary" disabled={busy} onClick={() => say(true)}>I agree</button>
     </>}>
       <p className="terms-sum">Please read and agree to the <a href="#/terms" target="_blank" rel="noreferrer">Terms
