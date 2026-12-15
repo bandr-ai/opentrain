@@ -361,85 +361,89 @@ def _source_html(url: str) -> str:
     return f"<span>{inline(_source(url))}</span>"
 
 
-def _card(n: int, name: str, body: str, wide: bool = False) -> str:
-    return f'<div class="rc-card{" wide" if wide else ""}"><div class="rc-h">{n}. {name}</div>{body}</div>'
+def _sec(label: str, body: str, tone: str = "") -> str:
+    return f'<section class="rs-sec{" " + tone if tone else ""}"><h3>{label}</h3><div class="rs-body">{body}</div></section>'
+
+
+def _cap(text: str) -> str:
+    return text[:1].upper() + text[1:]
 
 
 def page(r: Recipe) -> dict[str, Any]:
-    """The recipe as a page for the chat's Live tab. Every recipe has the same three parts, so the page is those
-    three: Data (what goes in and how it is cleaned), Training (the method and its settings), Eval. The evidence
-    and what lost sit folded below. The same content as ``render``."""
+    """The recipe as a page for the chat's Live tab, laid out like a spec sheet: every recipe has the same parts
+    (Data, Training, Eval), each a labelled section; what is not confirmed, the evidence and what lost follow.
+    The same content as ``render``."""
     from opentrain.app.artifact_page import esc, inline
 
     model = r.base_model or "the chat model"
+    short_model = model.rsplit("/", 1)[-1]
     blocks: list[dict[str, Any]] = []
+    secs = []
     if len(r.goal) > 80:
-        blocks.append({"type": "text", "text": f"**Goal.** {r.goal}"})
+        secs.append(_sec("Goal", f"<p>{inline(_cap(r.goal))}</p>"))
 
-    rows = "".join(
-        f'<li><div class="rc-ds">{inline(_ds_link(d))}</div><div class="rc-meta">'
-        f'{esc(d.size)} · licence {esc(d.license)} · {esc(_use_words(d.use))}</div></li>'
-        for d in r.datasets)
-    data = f'<ul class="rc-list">{rows}</ul>'
+    data = '<ul class="rs-rows">' + "".join(
+        f'<li><span class="rs-name">{inline(_ds_link(d))}</span>'
+        f'<span class="rs-meta">{esc(d.size)} · licence {esc(d.license)} · {esc(_use_words(d.use))}</span></li>'
+        for d in r.datasets) + "</ul>"
     if r.method != CUSTOM:
         d = r.data_recipe or {}
-        if d.get("filters"):
-            items = "".join(f'<li title="{esc(f)}">{esc(_filter_words(f))}</li>' for f in d["filters"])
-        else:
-            items = "".join(f"<li>{w}</li>" for w in
-                            ("exact duplicates out", "near-duplicates out", "no overlap with eval", "well-formed rows"))
-        data += f'<div class="rc-sub">Cleaning{"" if d.get("filters") else " (OpenTrain default)"}</div>' \
-                f'<ul class="rc-plain">{items}</ul>'
+        words = ([_filter_words(f) for f in d["filters"]] if d.get("filters") else
+                 ["exact duplicates out", "near-duplicates out", "no overlap with eval", "well-formed rows"])
+        data += (f'<p class="rs-line"><span class="rs-k">Cleaned</span>{esc(", ".join(words))}'
+                 + ("" if d.get("filters") else ' <span class="rs-meta">(OpenTrain default)</span>') + "</p>")
         for key, label in (("mix", "Mix"), ("traces", "Traces")):
             if d.get(key):
-                data += f'<div class="rc-sub">{label}</div><dl class="rc-kv">' + "".join(
-                    f"<dt>{esc(k)}</dt><dd>{esc(_value(v))}</dd>" for k, v in d[key].items()) + "</dl>"
+                data += (f'<p class="rs-line"><span class="rs-k">{label}</span>'
+                         + esc(", ".join(f"{k} {_value(v)}" for k, v in d[key].items())) + "</p>")
         if d.get("preset"):
-            data += f'<div class="rc-sub">Preset</div><p class="rc-note">{esc(d["preset"])}</p>'
+            data += f'<p class="rs-line"><span class="rs-k">Preset</span>{esc(d["preset"])}</p>'
     if r.data_steps:
-        data += '<div class="rc-sub">Steps (its own script)</div><ol class="rc-steps">' + "".join(
+        data += '<p class="rs-line"><span class="rs-k">Steps</span>its own script</p><ol class="rs-steps">' + "".join(
             f"<li>{inline(s)}</li>" for s in r.data_steps) + "</ol>"
+    secs.append(_sec("Data", data))
 
-    kv = [("model", esc(model))] + ([("starts from", esc(r.starts_from))] if r.starts_from else [])
-    kv += [(_SETTING.get(k, k.replace("_", " ")), esc(_value(v))) for k, v in r.settings.items()]
-    train = (f'<div class="rc-method">{esc(_METHOD_NAME.get(r.method, r.method))}</div>'
-             + (f'<p class="rc-muted">{esc(_METHOD_PLAIN[r.method])}</p>' if r.method in _METHOD_PLAIN else "")
-             + '<dl class="rc-kv">' + "".join(f"<dt>{k}</dt><dd>{v}</dd>" for k, v in kv) + "</dl>"
-             + (f'<p class="rc-note">{inline(r.why[:1].upper() + r.why[1:])}</p>' if r.why else "")
-             + (f'<p class="rc-note"><b>How.</b> {inline(r.how)}</p>' if r.how else "")
-             + (f'<p class="rc-note"><b>Why {esc(model)}.</b> {inline(r.model_why["why"])} '
-                f'{_source_html(r.model_why["url"])}</p>' if r.model_why else ""))
-    if not r.settings:
-        train = train.replace('<dl class="rc-kv">', '<dl class="rc-kv"><dt>settings</dt><dd>the method\'s defaults</dd>', 1)
-    blocks.append({"type": "html", "html": '<div class="rc">' + _card(1, "Data", data) + _card(2, "Training", train)
-                   + _card(3, "Eval", f"<p>{inline(r.eval[:1].upper() + r.eval[1:])}</p>", wide=True) + "</div>"})
+    specs = [(short_model, "model")] + ([(r.starts_from, "starts from")] if r.starts_from else [])
+    specs += [(_value(v), _SETTING.get(k, k.replace("_", " "))) for k, v in r.settings.items()]
+    train = (f'<p class="rs-title">{esc(_METHOD_NAME.get(r.method, r.method))}</p>'
+             + (f'<p class="rs-meta">{esc(_METHOD_PLAIN[r.method])}</p>' if r.method in _METHOD_PLAIN else "")
+             + '<dl class="rs-specs">' + "".join(f"<div><dd>{esc(v)}</dd><dt>{esc(k)}</dt></div>" for v, k in specs)
+             + "</dl>"
+             + ("" if r.settings else '<p class="rs-meta">Settings: the method\'s defaults.</p>')
+             + (f"<p>{inline(_cap(r.why))}</p>" if r.why else "")
+             + (f"<p><b>How.</b> {inline(r.how)}</p>" if r.how else "")
+             + (f'<p><b>Why {esc(short_model)}.</b> {inline(r.model_why["why"])} '
+                f'<span class="rs-meta">{_source_html(r.model_why["url"])}</span></p>' if r.model_why else ""))
+    secs.append(_sec("Training", train))
+    secs.append(_sec("Eval", f"<p>{inline(_cap(r.eval))}</p>"))
     if r.suggest_model:
         sm = r.suggest_model
-        blocks.append({"type": "callout", "tone": "info", "title": f"Suggested model: {sm['model']}",
-                       "text": f"{sm['why']} ({_source(sm['url'])}). Only a suggestion: the recipe trains "
-                               f"{model} unless you switch."})
+        secs.append(_sec("Suggested", f'<p><b>{esc(sm["model"])}</b>. {inline(sm["why"])} '
+                                      f'<span class="rs-meta">{_source_html(sm["url"])}</span></p>'
+                                      f'<p class="rs-meta">Only a suggestion: the recipe trains {esc(model)} '
+                                      "unless you switch.</p>"))
     if r.gaps:
-        blocks.append({"type": "callout", "tone": "warn", "title": "Not confirmed", "text": r.gaps})
+        secs.append(_sec("Not confirmed", f"<p>{inline(_cap(r.gaps))}</p>", "warn"))
 
-    folds = []
+    folds = ""
     if r.sources:
-        folds.append(f'<details class="rc-fold"><summary>Sources <span>{len(r.sources)}</span></summary>'
-                     '<ul class="rc-list">' + "".join(
-                         f'<li><div class="rc-ds">{inline(s.claim)}</div><div class="rc-meta">{_source_html(s.url)}</div></li>'
-                         for s in r.sources) + "</ul></details>")
+        folds += (f'<details><summary>Sources ({len(r.sources)})</summary><ul class="rs-rows">' + "".join(
+            f'<li><span>{inline(_cap(s.claim))}</span><span class="rs-meta">{_source_html(s.url)}</span></li>'
+            for s in r.sources) + "</ul></details>")
     if r.alternatives:
-        folds.append(f'<details class="rc-fold"><summary>Also considered <span>{len(r.alternatives)}</span></summary>'
-                     '<ul class="rc-list">' + "".join(
-                         f'<li><div class="rc-ds">{inline(a["option"])}</div><div class="rc-muted">'
-                         f'{inline(a["why_not"])}</div></li>' for a in r.alternatives) + "</ul></details>")
+        folds += (f'<details><summary>Also considered ({len(r.alternatives)})</summary><ul class="rs-rows">'
+                  + "".join(f'<li><span>{inline(_cap(a["option"]))}</span>'
+                            f'<span class="rs-meta">{inline(a["why_not"])}</span></li>' for a in r.alternatives)
+                  + "</ul></details>")
     if r.replaces:
         from opentrain.recipes.library import find
 
         before = (find(r.replaces) or {}).get("goal")
-        folds.append('<p class="rc-muted">' + (f"Replaces the earlier recipe “{esc(before)}”." if before
-                                                else f"Replaces <code>{esc(r.replaces)}</code>.") + "</p>")
+        folds += '<p class="rs-meta">' + (f"Replaces the earlier recipe “{esc(before)}”." if before
+                                          else f"Replaces <code>{esc(r.replaces)}</code>.") + "</p>"
     if folds:
-        blocks.append({"type": "html", "html": '<div class="rc-folds">' + "".join(folds) + "</div>"})
+        secs.append(_sec("Evidence", folds))
+    blocks.append({"type": "html", "html": '<div class="rs">' + "".join(secs) + "</div>"})
     goal = _short(r.goal, 80)
     return {"kind": "recipe_design", "title": goal[:1].upper() + goal[1:], "summary": _gist(r),
             "blocks": blocks}
