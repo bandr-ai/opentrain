@@ -120,11 +120,17 @@ def _spill(ctx: ToolContext | None, text: str, limit: int) -> str | None:
         return None
 
 
-def _normalize(result: Any, ctx: ToolContext | None = None, limit: int = MAX_OUTPUT) -> ToolResult:
+def _normalize(result: Any, ctx: ToolContext | None = None, limit: int | None = None) -> ToolResult:
+    from opentrain.kernel import flags
+
+    if limit is None:
+        limit = flags.number("OPENTRAIN_TOOL_INLINE_CHARS", MAX_OUTPUT, least=2000)
     if isinstance(result, ToolResult):
         text, title, metadata = result.output, result.title, result.metadata
     elif isinstance(result, str):
         text, title, metadata = result, None, {}
+    elif flags.on("OPENTRAIN_COMPACT_JSON"):
+        text, title, metadata = json.dumps(result, separators=(",", ":"), ensure_ascii=False, default=str), None, {}
     else:
         text, title, metadata = json.dumps(result, indent=1, default=str), None, {}
     return ToolResult(clip(text, limit, _spill(ctx, text, limit)), title, metadata)

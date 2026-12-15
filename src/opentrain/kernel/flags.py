@@ -5,25 +5,21 @@ the switches that were on for each of its turns (``flags`` on the turn's message
 chats by arm. docs/token-efficiency/FINDINGS.md has what each one is expected to save and how to test it.
 
 - ``OPENTRAIN_CC_COMPACT_WINDOW``: tokens (at least 100000). Claude Code compacts the chat when its context nears
-  this, instead of near the model's 1M window (it never compacted in the measured chats; contexts reached 350k
-  tokens and every request re-read them). OpenTrain's own engine already compacts by 150k.
+  this, instead of at its own point (measured near 367k tokens in the recorded chats; until then every request
+  re-reads the whole context). OpenTrain's own engine already compacts by 150k.
 - ``OPENTRAIN_TOOL_INLINE_CHARS``: characters of a tool result shown inline (default 30000); the rest is saved
   to a file the agent can read (kernel/tool.py).
 - ``OPENTRAIN_COMPACT_JSON=1``: structured tool results as compact JSON, not indented.
-- ``OPENTRAIN_LEAN_PLAN=1``: `plan set` and `plan show` leave out the history of earlier approved revisions
-  (a count and the last one's revision stay); the store and the Plan page keep them all.
-- ``OPENTRAIN_READ_LINE_NUMBERS=sparse``: `read` numbers every 10th line (and the first) instead of every line.
 - ``OPENTRAIN_CC_TOOL_SEARCH=1``: Claude Code defers OpenTrain's tool schemas and loads them by search
   (``ENABLE_TOOL_SEARCH``); names stay in context.
-- ``OPENTRAIN_PROMPT=lean``: the train agent's system prompt with the edits in docs/token-efficiency/prompt-diff.md.
 """
 
 from __future__ import annotations
 
 import os
 
-NAMES = ("OPENTRAIN_CC_COMPACT_WINDOW", "OPENTRAIN_TOOL_INLINE_CHARS", "OPENTRAIN_COMPACT_JSON", "OPENTRAIN_LEAN_PLAN",
-         "OPENTRAIN_READ_LINE_NUMBERS", "OPENTRAIN_CC_TOOL_SEARCH", "OPENTRAIN_PROMPT")
+NAMES = ("OPENTRAIN_CC_COMPACT_WINDOW", "OPENTRAIN_TOOL_INLINE_CHARS", "OPENTRAIN_COMPACT_JSON",
+         "OPENTRAIN_CC_TOOL_SEARCH")
 
 
 def value(name: str) -> str:
