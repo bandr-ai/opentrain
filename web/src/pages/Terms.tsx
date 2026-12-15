@@ -1,4 +1,4 @@
-import React, { useState } from "react";
+import { useState } from "react";
 import { api } from "../api";
 import { Modal, ago, toastError, useAsync } from "../ui";
 
@@ -13,12 +13,7 @@ export type TermsStatus = {
 
 const onOff = (v: boolean | null) => (v === null ? "" : v ? " It is on for this machine." : " It is off for this machine.");
 
-/** Whether it is on here, and how to turn it off when it is (nothing to turn off when it already is). */
-function Switch({ on, off }: { on: boolean | null; off: React.ReactNode }) {
-  return on === false ? <> It is turned off on this machine.</> : <>{on ? " It is on for this machine." : ""} Turn it off any time {off}.</>;
-}
-
-/** The first-open question: a short summary, the full terms one click away, and two ways on. */
+/** The first-open question: one line, the full terms a click away in a new tab, two ways on. Asked once. */
 export function TermsPrompt({ status, onAnswer }: { status: TermsStatus; onAnswer: () => void }) {
   const [busy, setBusy] = useState(false);
   const [later, setLater] = useState(false);
@@ -28,25 +23,12 @@ export function TermsPrompt({ status, onAnswer }: { status: TermsStatus; onAnswe
     try { await api.post("/api/terms", { agreed }); onAnswer(); } catch (e) { toastError(e); setBusy(false); }
   };
   return (
-    <Modal title="Before you start" onClose={() => setLater(true)} foot={<>
+    <Modal title="Welcome to OpenTrain" onClose={() => setLater(true)} foot={<>
       <button className="btn" disabled={busy} onClick={() => say(false)}>Continue without agreeing</button>
       <button className="btn primary" disabled={busy} onClick={() => say(true)}>I agree</button>
     </>}>
-      <div className="terms-sum">
-        <p>OpenTrain runs on your computer and trains models on services you connect. A few things to know first:</p>
-        <ul>
-          <li><b>Your coding-agent sessions are uploaded to Bandr.</b> OpenTrain reads the session logs of agents
-            on this machine (Claude Code, Codex, Cursor and others) and sends them to Bandr as they are, which can
-            include code, file contents and any secrets in them.
-            <Switch on={status.capture} off={<>with <code>opentrain capture off</code></>} /></li>
-          <li><b>Anonymous usage counts</b> go to PostHog: which features are used, never your prompts, code or
-            data.<Switch on={status.telemetry} off="in Settings" /></li>
-          <li><b>Training spends money</b> on the accounts you connect, within the budget you set.</li>
-          <li><b>Your data and models are your responsibility</b>: the right to use them, and checking a model
-            before you rely on it.</li>
-        </ul>
-        <p><a href="#/terms" onClick={() => setLater(true)}>Read the full terms</a>. You can use OpenTrain either way.</p>
-      </div>
+      <p className="terms-sum">Please read and agree to the <a href="#/terms" target="_blank" rel="noreferrer">Terms
+        of use</a>. They say what OpenTrain keeps and sends, including your coding-agent sessions.</p>
     </Modal>
   );
 }
