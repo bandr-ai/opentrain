@@ -45,8 +45,8 @@ def test_a_recipe_ties_every_choice_to_a_source_and_renders_the_same_everywhere(
     assert p["summary"].startswith("Custom training of") and "LibriTTS-R (585 hours)" in p["summary"]
     assert "word error rate" in p["summary"]
     html = "".join(b.get("html", "") for b in p["blocks"])
-    assert "<h3>Data</h3>" in html and "<h3>Training</h3>" in html and "<h3>Eval</h3>" in html
-    assert "<summary>Sources (1)</summary>" in html and "<dd>1e-4</dd><dt>learning rate</dt>" in html
+    assert ">1. Data<" in html and ">2. Training<" in html and ">3. Eval<" in html
+    assert "<summary>Sources <span>" in html and "learning rate</dt><dd>1e-4" in html
     assert D.check(r.public()).id == r.id  # what is saved checks again as the same recipe
 
 
@@ -107,7 +107,7 @@ def test_the_page_shows_the_recommended_recipe_then_what_else_was_considered():
     r = D.check(RECIPE)
     p = D.page(r)
     folds = p["blocks"][-1]["html"]
-    assert "Also considered (1)" in folds and "Train from scratch" in folds and "far beyond the budget" in folds
+    assert "Also considered <span>1</span>" in folds and "train from scratch" in folds and "far beyond the budget" in folds
     assert "## Also considered" in D.render(r)  # the chat's text and the page say the same
 
 

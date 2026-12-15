@@ -132,33 +132,40 @@ footer{font-size:12.5px;color:var(--faint)}
 .fu-v{font:650 15px/1 var(--display);font-variant-numeric:tabular-nums;text-align:right}
 .fu-note{grid-column:2/-1;font-size:12.5px;color:var(--muted);margin-top:-2px}
 .fu-row.zero .fu-v{color:var(--bad)}
-/* a recipe, laid out like a spec sheet: a label column, hairlines between parts, no boxes */
-.rs{display:flex;flex-direction:column;border-top:1px solid var(--line)}
-.rs-sec{display:grid;grid-template-columns:120px minmax(0,1fr);gap:4px 24px;padding:18px 0;
-  border-bottom:1px solid var(--line)}
-.rs-sec h3{margin:0;padding-top:2px;font:500 13px/1.4 var(--text);color:var(--muted)}
-.rs-sec.warn h3{color:var(--warn)}
-.rs-body{display:flex;flex-direction:column;gap:10px;min-width:0;font-size:15px;line-height:1.55}
-.rs-body p{margin:0}
-.rs-title{font:600 17px/1.35 var(--display)}
-.rs-meta{color:var(--muted);font-size:14px}
-.rs-rows{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:8px;max-width:none}
-.rs-rows li{display:flex;flex-wrap:wrap;align-items:baseline;gap:2px 12px}
-.rs-name{font-weight:600}
-.rs-name a,.rs-meta a{text-decoration:none}.rs-name a:hover,.rs-meta a:hover{text-decoration:underline}
-.rs-line .rs-k{color:var(--muted);margin-right:10px}
-.rs-steps{margin:0;padding-left:20px;display:flex;flex-direction:column;gap:3px}
-.rs-specs{display:flex;flex-wrap:wrap;gap:12px 32px;margin:4px 0 2px}
-.rs-specs div{display:flex;flex-direction:column-reverse;gap:1px}
-.rs-specs dd{margin:0;font:600 17px/1.3 var(--display);font-variant-numeric:tabular-nums}
-.rs-specs dt{font-size:12.5px;color:var(--muted)}
-.rs details{border-top:1px solid var(--line);padding:2px 0}
-.rs details:first-child{border-top:0}
-.rs summary{cursor:pointer;padding:6px 0;color:var(--info);list-style:none}
-.rs summary::-webkit-details-marker{display:none}
-.rs details[open] summary{margin-bottom:6px}
-.rs details .rs-rows li{flex-direction:column;gap:0}
-@media (max-width:640px){h1{font-size:25px}.pair{grid-template-columns:1fr}.bars{grid-template-columns:minmax(90px,38%) 1fr auto}.rs-sec{grid-template-columns:1fr}}
+/* a recipe: Data, Training, Eval as cards; evidence folded below. Plain and large: it is read, not scanned */
+.rc{display:grid;grid-template-columns:1fr 1fr;gap:14px}
+.rc-card{border:1px solid var(--line);border-radius:12px;background:var(--raised);padding:18px 20px;
+  display:flex;flex-direction:column;gap:12px;min-width:0}
+.rc-card.wide{grid-column:1/-1}
+.rc-h{font:600 16px/1.3 var(--display);color:var(--ink)}
+.rc-list{list-style:none;padding:0;margin:0;gap:0;max-width:none}
+.rc-list li{padding:10px 0;border-top:1px solid var(--line);display:flex;flex-direction:column;gap:2px;min-width:0}
+.rc-list li:first-child{border-top:0;padding-top:0}
+.rc-ds{font:600 16px/1.4 var(--text);overflow-wrap:anywhere}
+.rc-ds a{text-decoration:none}.rc-ds a:hover{text-decoration:underline}
+.rc-meta{font-size:14.5px;line-height:1.5;color:var(--muted);overflow-wrap:anywhere}
+.rc-meta a{text-decoration:none}.rc-meta a:hover{text-decoration:underline}
+.rc-sub{font:600 13px/1.2 var(--text);color:var(--muted);margin-top:6px}
+.rc-plain{margin:0;padding-left:18px;display:flex;flex-direction:column;gap:3px;font-size:15px;max-width:none}
+.rc-method{font:650 22px/1.25 var(--display);letter-spacing:-.01em}
+.rc-kv{display:grid;grid-template-columns:auto 1fr;column-gap:24px;margin:0;font-size:15px}
+.rc-kv dt,.rc-kv dd{margin:0;padding:7px 0;border-top:1px solid var(--line)}
+.rc-kv dt:first-of-type,.rc-kv dt:first-of-type+dd{border-top:0}
+.rc-kv dt{color:var(--muted);white-space:nowrap}
+.rc-kv dd{font-weight:600;font-variant-numeric:tabular-nums;overflow-wrap:anywhere;min-width:0}
+.rc-muted{color:var(--muted);font-size:15px;line-height:1.55}
+.rc-note{font-size:15px;line-height:1.55}
+.rc-note b{font-weight:600}
+.rc-steps{margin:0;padding-left:20px;display:flex;flex-direction:column;gap:4px;font-size:15px}
+.rc-folds{display:flex;flex-direction:column;gap:10px}
+.rc-fold{border:1px solid var(--line);border-radius:12px;padding:0 20px}
+.rc-fold summary{cursor:pointer;padding:14px 0;font:600 15px/1.2 var(--text);list-style:none}
+.rc-fold summary::-webkit-details-marker{display:none}
+.rc-fold summary::before{content:"▸";color:var(--muted);display:inline-block;width:16px}
+.rc-fold[open] summary::before{content:"▾"}
+.rc-fold summary span{color:var(--muted);font-weight:500}
+.rc-fold .rc-list{padding-bottom:14px}
+@media (max-width:640px){h1{font-size:25px}.pair{grid-template-columns:1fr}.bars{grid-template-columns:minmax(90px,38%) 1fr auto}.rc{grid-template-columns:1fr}}
 @media print{.scroll{overflow:visible}}
 """
 
