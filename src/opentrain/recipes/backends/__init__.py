@@ -25,7 +25,8 @@ import os
 import subprocess
 import sys
 import uuid
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from dataclasses import asdict
 from datetime import UTC, datetime
 from pathlib import Path
@@ -51,6 +52,35 @@ def missing_modules(*names: str) -> list[str]:
         if not found:
             out.append(n)
     return out
+
+
+def serving_key_for(env: str, key_id: str) -> str:
+    """The key an OpenTrain serving endpoint requires: ``env`` if set, else generated once and kept in the auth
+    store under ``key_id``; exported to ``env`` either way."""
+    import secrets
+
+    from opentrain.kernel import credentials
+
+    key = os.environ.get(env) or credentials.get_or_create(key_id, lambda: "ot-" + secrets.token_urlsafe(24))
+    os.environ[env] = key
+    return key
+
+
+@contextmanager
+def answering_on(lock: Any, inflight: dict[str, int], cost_of: Callable[[float], float]) -> Iterator[Callable[[], float]]:
+    """Count an answer in flight on a server (``inflight["n"]``, under ``lock``); yields a function giving this
+    answer's share of the server's price: ``cost_of(seconds so far)`` over the answers in flight when it began."""
+    import time
+
+    with lock:
+        inflight["n"] += 1
+    t0 = time.time()
+    peak = [inflight["n"]]
+    try:
+        yield lambda: round(cost_of(time.time() - t0) / max(1, peak[0]), 6)
+    finally:
+        with lock:
+            inflight["n"] -= 1
 
 
 def pid_alive(pid: int | None) -> bool:

@@ -1,8 +1,8 @@
 """The promotion gate. The trainer proposes; the gate decides. A run cannot change it.
 
 Default rule (plan, "Limits the engine cannot change"): the candidate is better on the goal's
-objective, no held-out task regresses, and every verifier still passes its controls. "Better" is
-measured on the held-out set only, never on training scores.
+objective and every verifier still passes its controls. Regressions follow the Trainfile's bar (below); its
+default weighs them against fixes. "Better" is measured on the held-out set only, never on training scores.
 
 Objectives:
     speed  median seconds on tasks both versions pass, with pass rate not lower
@@ -35,6 +35,8 @@ class Score:
     seconds: float | None = None
     tokens: int | None = None
     graded: bool = True
+    """False when the attempt never reached a verdict about the model (the endpoint refused it, the box never
+    came up). Ungraded tasks are left out of every comparison, never counted as fails."""
     task_digest: str = field(default="", compare=False)
     protocol_digest: str = field(default="", compare=False)
     partial_credit: float | None = None
@@ -43,8 +45,6 @@ class Score:
     assistant_turns: int | None = None
     edited: bool | None = None
     ended_done: bool | None = None
-    """False when the attempt never reached a verdict about the model (the endpoint refused it, the box never
-    came up). Ungraded tasks are left out of every comparison, never counted as fails."""
 
 
 @dataclass

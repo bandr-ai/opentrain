@@ -414,8 +414,7 @@ def run(state: Path, directory: Path, dataset: str, target: str, *, split: str =
                            "comes from one version of the grader")
     record = {"id": eid, "dataset": dataset, "target": target, "split": split, "grader": spec, "time": time.time(),
               **({"session_id": session_id} if session_id else {}),  # the chat it ran in: the gate's tries
-              "inference": {"max_tokens": int(inference.get("max_tokens") or 2048),
-                            "thinking": bool(inference.get("thinking"))},
+              "inference": settings(inference),
               "answered": "one batch on Modal" if plan else f"{workers} requests at a time",
               "summary": summary, **({"heldout_sha": held_sha} if held_sha else {}),
               # the grader's code as well as its spec: a reward file edited in place makes these verdicts stale

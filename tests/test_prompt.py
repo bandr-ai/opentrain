@@ -38,7 +38,6 @@ def test_sections_that_do_not_apply_are_left_out(tmp_path, monkeypatch):
     assert "claude-code/*" not in plain
     coding = prompt.build(_project(tmp_path / "c", **{"traces/index.jsonl": "{}\n"}))
     assert "# Coding work" in coding  # the project has the person's traces
-    assert "# Coding work" in prompt.build(_project(tmp_path / "k"), kind="coding")
     monkeypatch.setattr(prompt, "_connected", lambda iid: iid == "modal")
     gpu = prompt.build(_project(tmp_path / "g"))
     assert "is not a hang" in gpu and "modal container stop" in gpu
@@ -72,7 +71,7 @@ def test_the_facts_are_worked_out_once_per_chat(tmp_path, monkeypatch):
     from opentrain.kernel import context
 
     calls = []
-    monkeypatch.setattr(prompt, "facts", lambda project=None, kind=None: calls.append(1) or
+    monkeypatch.setattr(prompt, "facts", lambda project=None: calls.append(1) or
                         {"coding": False, "gpu_accounts": False, "modal": False, "claude_code": False})
     sessions = {"s1": {"id": "s1", "metadata": {}}}
 
@@ -84,7 +83,6 @@ def test_the_facts_are_worked_out_once_per_chat(tmp_path, monkeypatch):
             sessions[oid]["metadata"].update(patch["metadata"])
 
     project = types.SimpleNamespace(store=Store(), directory=str(tmp_path))
-    monkeypatch.setattr(context, "chat_kind", lambda *_: None)
     first = context.chat_facts(project, "s1")
     (tmp_path / "tasks").mkdir()  # a folder that appears mid-chat changes nothing
     assert context.chat_facts(project, "s1") == first and len(calls) == 1

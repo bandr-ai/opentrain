@@ -959,8 +959,13 @@ def rl_update(ctx: ToolContext, sample: str, learning_rate: float | None = None,
     need_model(ctx)
     srv = _server(ctx)
     trainer, base, state = srv.tf.trainer, srv.tf.base_model, ctx.project.state
-    if trainer not in ("modal", "tinker"):
-        raise ToolError("an RL update from attempts trains on Modal or Tinker: set the trainer to one of them first")
+    from opentrain.recipes.frameworks import NATIVE, capabilities, everywhere
+
+    cap = capabilities(NATIVE[trainer], trainer) if trainer in NATIVE else None
+    if cap is None or "rl" not in cap.attempts:  # the trainers that say they run it (``Capabilities.attempts``)
+        there = sorted({c.trainer for c in everywhere() if "rl" in c.attempts})
+        raise ToolError(f"an RL update from attempts trains on {' or '.join(there)}: set the trainer to one of them "
+                        "first")
     rec = ctx.project.store.get("job", sample)
     if not rec or rec.get("kind") != "sample":
         raise ToolError(f"{sample} is not a sampling job: give the job id sample_run started")

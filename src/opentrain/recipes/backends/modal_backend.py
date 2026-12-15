@@ -31,7 +31,6 @@ import importlib.util
 import json
 import os
 import re
-import secrets
 import subprocess
 import sys
 import threading
@@ -41,7 +40,16 @@ from pathlib import Path
 from typing import Any
 
 from opentrain.kernel.plugs import Endpoint, JobStatus, TrainSpec
-from opentrain.recipes.backends import JobStore, check, missing_modules, spec_from_dict, spec_to_dict, worker_main
+from opentrain.recipes.backends import (
+    JobStore,
+    answering_on,
+    check,
+    missing_modules,
+    serving_key_for,
+    spec_from_dict,
+    spec_to_dict,
+    worker_main,
+)
 from opentrain.recipes.frameworks import external, framework_of
 from opentrain.recipes.models import RUNTIME_MAX_RANK, SERVE_VLLM, serve_command, spec_template_kwargs
 
@@ -824,11 +832,7 @@ def _ready_drop(base: str) -> None:
 
 def serving_key() -> str:
     """The key every OpenTrain endpoint on Modal requires; generated once, kept in the auth store."""
-    from opentrain.kernel import credentials
-
-    key = os.environ.get(KEY_ENV) or credentials.get_or_create(KEY_ID, lambda: "ot-" + secrets.token_urlsafe(24))
-    os.environ[KEY_ENV] = key
-    return key
+    return serving_key_for(KEY_ENV, KEY_ID)
 
 
 def modal_serve_command(base: str, adapters: dict[str, int] | None = None) -> list[str]:
@@ -944,10 +948,6 @@ def _slug(base: str) -> str:
 
 def app_name(base: str) -> str:
     """The Modal app that serves ``base``: one per base model in a Modal account and environment."""
-    if os.environ.get("OPENTRAIN_MICRO_SERVE") == "1":
-        if not os.environ.get("OPENTRAIN_MODAL_STATE"):
-            raise ValueError("use a dedicated OPENTRAIN_MODAL_STATE for the micro server")
-        return f"ot-micro-serve-{_slug(base)}"
     return f"opentrain-serve-{_slug(base)}"
 
 
@@ -1051,18 +1051,9 @@ def endpoint(base: str, adapter: str | None = None, rank: int = 32, gpu: str | l
                     extra=request_extra(base) or None)
 
 
-@contextmanager
 def answering(base: str):
     """Count answers in flight on a Modal endpoint; yields a function giving this answer's cost."""
-    with _lock:
-        _inflight["n"] += 1
-    t0 = time.time()
-    peak = [_inflight["n"]]
-    try:
-        yield lambda: round((time.time() - t0) * rate(serving_gpu(base)[0]) / max(1, peak[0]), 6)
-    finally:
-        with _lock:
-            _inflight["n"] -= 1
+    return answering_on(_lock, _inflight, lambda s: s * rate(serving_gpu(base)[0]))
 
 
 _ready: dict[tuple[str, str], float] = {}

@@ -110,16 +110,15 @@ def summarise(scores: list[Score]) -> dict[str, Any]:
 
 
 class Evaluator:
-    def __init__(self, state: Path, cap: int, *, timeout: float = 900, test_timeout: float = 900,
-                 workers: int | None = None, where: str | None = None):
+    def __init__(self, state: Path, cap: int, *, where: str | None = None):
         import os
 
         self.state = state
         self.where = where or os.environ.get("OPENTRAIN_EVAL_WHERE") or "local"
-        self.workers = workers or eval_workers()
+        self.workers = eval_workers()
         self.cap = cap
         self.heldout = HeldoutStore(state)
-        self.timeout, self.test_timeout = timeout, test_timeout
+        self.timeout, self.test_timeout = 900, 900
         self.excluded: dict[str, int] = {}
         """Why sealed tasks were set aside in the last scoring run, by reason (counts only, never task ids)."""
 

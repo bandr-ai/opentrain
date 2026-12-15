@@ -141,16 +141,6 @@ class Endpoint:
     vLLM. Base and trained versions of one model get the same ones, so before and after are comparable."""
 
 
-@runtime_checkable
-class Serving(Protocol):
-    """Deploy a version, report speed, switch versions without downtime."""
-
-    name: str
-
-    def deploy(self, checkpoint: str, base_model: str) -> Endpoint:
-        ...
-
-
 # ---------------------------------------------------------------- attempting tasks
 
 

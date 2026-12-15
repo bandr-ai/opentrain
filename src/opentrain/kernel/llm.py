@@ -12,7 +12,7 @@ Neutral messages::
     {"role": "tool", "content": [{"type": "tool_result", "id": ..., "output": "...", "is_error": False}]}
 
 Some providers are agents themselves (Claude Code, Codex): they run their own loop and call our
-tools back through the MCP bridge. Those implement ``AgentProvider`` instead of ``Provider``.
+tools back through the MCP bridge. Those implement ``run_turn`` (see ``kernel.engines.agents``) instead of ``Provider``.
 """
 
 from __future__ import annotations

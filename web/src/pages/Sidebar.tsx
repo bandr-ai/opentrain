@@ -2,7 +2,7 @@ import { displayTitle } from "./names";
 import { useEffect, useMemo, useState } from "react";
 import { api, ApiError, directory, type Session } from "../api";
 import { go, useApp } from "../App";
-import { toastError } from "../ui";
+import { ago, toastError } from "../ui";
 
 // The sidebar: chats grouped by project (a repository, or any folder). The project this tab is on is open on
 // top, with its chats live; every other project is folded under its name with a chat count and opens in place.
@@ -28,17 +28,7 @@ function startedIn(dir: string | undefined, root: string): string | null {
   return dir && root && dir.replace(/[\\/]+$/, "") !== root.replace(/[\\/]+$/, "") ? base(dir) : null;
 }
 
-function ago(t?: number): string {
-  if (!t) return "";
-  const s = Date.now() / 1000 - t;
-  if (s < 60) return "now";
-  if (s < 3600) return `${Math.floor(s / 60)}m`;
-  if (s < 86400) return `${Math.floor(s / 3600)}h`;
-  if (s < 86400 * 30) return `${Math.floor(s / 86400)}d`;
-  return `${Math.floor(s / 86400 / 30)}mo`;
-}
-
-export function useProjects(reloadKey: unknown) {
+function useProjects(reloadKey: unknown) {
   const [projects, setProjects] = useState<Project[] | null>(null);
   useEffect(() => {
     let live = true;
@@ -160,7 +150,7 @@ function Group(props: {
                   {wt && <span className="side-tag" title={`started in ${s.directory}`}>{wt}</span>}
                   {st === "waiting" || props.needsYou?.has(s.id) ? <span className="side-state waiting">waiting on you</span>
                     : st && st !== "idle" ? <span className="side-state busy">working</span>
-                    : <span className="side-when">{ago(s.updated)}</span>}
+                    : <span className="side-when">{ago(s.updated, { short: true })}</span>}
                 </a>
                 {here && (confirm === s.id ? (
                   <span className="side-confirm">

@@ -463,7 +463,7 @@ def unmixable(ctx, r: D.Recipe) -> list[str]:
     """Mix names the run could not find. A dataset run's mix draws rows by name: the person's datasets here, the
     recipe's own datasets (named as they will be imported), and ``traces``, the person's agent sessions already
     turned into chat examples. Mined tasks and attempts are not rows (a task is a repo and its tests): they train
-    through the coding run, ``data build``."""
+    through the coding run, ``run build``."""
     from opentrain.data.datasets import NAME
 
     mix = (r.data_recipe or {}).get("mix") or {}

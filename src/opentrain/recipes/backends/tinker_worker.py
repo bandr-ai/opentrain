@@ -20,6 +20,7 @@ import time
 from typing import Any
 
 from opentrain.recipes.backends import JobStore, missing_modules, spec_from_dict, worker_main
+from opentrain.recipes.backends.algorithm import ADAM
 from opentrain.recipes.backends.tinker import (
     hf_messages,
     hf_supervised_tokens,
@@ -640,8 +641,7 @@ class TinkerPolicy:
             data.append(tinker.Datum(model_input=tinker.ModelInput.from_ints(full[:-1]), loss_fn_inputs=inputs))
             self.usage["train"] += len(full)
         fwd = self.training.forward_backward(data, "cross_entropy" if supervised else "importance_sampling")
-        opt = self.training.optim_step(tinker.AdamParams(learning_rate=self.lr, beta1=0.9, beta2=0.99,
-                                                         grad_clip_norm=1.0))
+        opt = self.training.optim_step(tinker.AdamParams(learning_rate=self.lr, **ADAM))
         loss = fwd.result().metrics.get("loss:sum")
         opt.result()
         self.sampler = self.training.save_weights_and_get_sampling_client().result()  # sample the new weights
@@ -670,11 +670,61 @@ def loop_items(rows: list[dict[str, Any]], prompter: Prompter, method: str) -> l
     return items
 
 
-def run_loop(store: JobStore, job: dict[str, Any]) -> None:
-    """Rejection sampling, on-policy distillation or RL on Tinker, through ``algorithm``."""
-    from opentrain.recipes.backends import algorithm
+def loop_grader(spec: Any) -> Any:
+    """The grader the sampling loop runs here, beside the sealed rows (sandboxed); rejection and RL need one."""
     from opentrain.recipes.backends.gpu_train import grader_fn
 
+    grade = grader_fn(spec.extra.get("grader"), inprocess=False)
+    if grade is None and spec.method in ("rejection", "rl"):
+        raise RuntimeError(f"{spec.method} needs a grader that runs in the loop (exact, contains, regex, json, number, "
+                           "python)")
+    return grade
+
+
+def run_policy(store: JobStore, jid: str, spec: Any, pol: Any, items: list[dict[str, Any]], grade: Any,
+               cost: Any, provider: str, finish: Any) -> None:
+    """Run ``algorithm`` on a remote policy (Tinker, River): each step logged and stored with its cost, the
+    usage kept if sampling fails, then cancelled or ``finish(cost, detail, usage=, summary=)``."""
+    from opentrain.recipes.backends import algorithm
+    from opentrain.recipes.backends.algorithm import metrics_of
+
+    def log(line: str) -> None:
+        store.log(jid, line)
+
+    def emit(ev: dict[str, Any]) -> None:
+        if ev["event"] == "log":
+            log(ev["note"])
+            return
+        if ev["event"] != "step":
+            return
+        extra = {k: ev[k] for k in ("reward", "kl") if k in ev}
+        log(f"step {ev['step']}/{ev['total']} loss={ev['loss']}"
+            + "".join(f" {k}={v}" for k, v in extra.items()) + f" ~${cost()}")
+        store.update(jid, progress=round(ev["step"] / max(1, ev["total"]), 4), loss=ev["loss"], cost_usd=cost(),
+                     usage=dict(pol.usage), **({"reward": ev["reward"]} if "reward" in ev else {}),
+                     metrics=metrics_of(ev),
+                     detail=f"step {ev['step']}/{ev['total']}"
+                            + (f" · reward {ev['reward']:.0%}" if "reward" in ev else "")
+                            + f" · ~${cost()} (estimate; {provider} billing is authoritative)")
+
+    rng = random.Random(int(pol.s.get("seed", 0)))
+    try:
+        summary = algorithm.run(spec.method, pol, items, emit, grade, rng, time.time())
+    except RuntimeError:
+        store.update(jid, cost_usd=cost(), usage=dict(pol.usage))  # the sampling was paid for
+        raise
+    if store.cancel_requested(jid):
+        log("cancelled")
+        store.update(jid, state="cancelled", cost_usd=cost(), usage=dict(pol.usage),
+                     detail=f"cancelled; ~${cost()} accrued (estimate)")
+        return
+    finish(cost(), f"done: {spec.method}, {summary.get('steps')} steps, ~${cost()} (estimate; "
+                   f"{provider} billing is authoritative)", usage=dict(pol.usage),
+           summary={k: v for k, v in summary.items() if k != "method"})
+
+
+def run_loop(store: JobStore, job: dict[str, Any]) -> None:
+    """Rejection sampling, on-policy distillation or RL on Tinker, through ``algorithm``."""
     jid = job["job_id"]
     spec = spec_from_dict(job["spec"])
     prices = job.get("prices") or {"train": float(job["usd_per_mtok"])}
@@ -682,10 +732,7 @@ def run_loop(store: JobStore, job: dict[str, Any]) -> None:
     def log(line: str) -> None:
         store.log(jid, line)
 
-    grade = grader_fn(spec.extra.get("grader"), inprocess=False)  # runs here, beside the sealed rows: sandboxed
-    if grade is None and spec.method in ("rejection", "rl"):
-        raise RuntimeError(f"{spec.method} needs a grader that runs in the loop (exact, contains, regex, json, number, "
-                           "python)")
+    grade = loop_grader(spec)
     point = resume_point(store, spec.extra)
     service, training = _clients(spec, log, point[1] if point else None)
     tokenizer = None if tml_model(spec.base_model) else training.get_tokenizer()
@@ -707,38 +754,8 @@ def run_loop(store: JobStore, job: dict[str, Any]) -> None:
                       + u["prefill"] * prices.get("prefill", 0)
                       + u["teacher_prefill"] * prices.get("teacher_prefill", 0)) / 1e6, 4)
 
-    from opentrain.recipes.backends.algorithm import metrics_of
-
-    def emit(ev: dict[str, Any]) -> None:
-        if ev["event"] == "log":
-            log(ev["note"])
-            return
-        if ev["event"] != "step":
-            return
-        extra = {k: ev[k] for k in ("reward", "kl") if k in ev}
-        log(f"step {ev['step']}/{ev['total']} loss={ev['loss']}"
-            + "".join(f" {k}={v}" for k, v in extra.items()) + f" ~${cost()}")
-        store.update(jid, progress=round(ev["step"] / max(1, ev["total"]), 4), loss=ev["loss"], cost_usd=cost(),
-                     usage=dict(pol.usage), **({"reward": ev["reward"]} if "reward" in ev else {}),
-                     metrics=metrics_of(ev),
-                     detail=f"step {ev['step']}/{ev['total']}"
-                            + (f" · reward {ev['reward']:.0%}" if "reward" in ev else "")
-                            + f" · ~${cost()} (estimate; Tinker billing is authoritative)")
-
-    rng = random.Random(int(pol.s.get("seed", 0)))
-    try:
-        summary = algorithm.run(spec.method, pol, items, emit, grade, rng, time.time())
-    except RuntimeError:
-        store.update(jid, cost_usd=cost(), usage=dict(pol.usage))  # the sampling was paid for
-        raise
-    if store.cancel_requested(jid):
-        log("cancelled")
-        store.update(jid, state="cancelled", cost_usd=cost(), usage=dict(pol.usage),
-                     detail=f"cancelled; ~${cost()} accrued (estimate)")
-        return
-    _finish(store, jid, training, cost(), f"done: {spec.method}, {summary.get('steps')} steps, ~${cost()} (estimate; "
-                                          "Tinker billing is authoritative)", usage=dict(pol.usage),
-            summary={k: v for k, v in summary.items() if k != "method"})
+    run_policy(store, jid, spec, pol, items, grade, cost, "Tinker",
+               lambda c, detail, **fields: _finish(store, jid, training, c, detail, **fields))
 
 
 if __name__ == "__main__":

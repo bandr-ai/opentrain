@@ -1,22 +1,19 @@
 """The headless runtime: the user's own ``claude -p`` or ``codex exec``, under their own login.
 
-Two uses. The engine runs a ROLE turn (trainer, evaluator) with ``headless_command`` +
-``run_headless``, serving OpenTrain's train tools to the CLI as a local MCP server. And
 ``HeadlessRunner`` attempts a task with a frontier model, so it can be raced and benchmarked
 against the specialist on exactly the same terms (fresh worktree, same verifier, run afterwards).
 
 What is measured comes from the CLI's own report: Claude Code's ``stream-json`` result event
 (``total_cost_usd``, ``usage``, ``duration_api_ms``, ``num_turns``) and Codex's ``--json`` events.
 Under a subscription login there is no dollar bill: Claude Code still prints a list-price figure,
-which is kept as ``notional_usd`` while ``cost_usd`` is None, so the budget ledger is not charged
-money that was never spent. Credentials are never read: the CLI uses whatever login the user has,
+but ``cost_usd`` is None, so the budget ledger is not charged money that was never spent. Credentials are never read: the CLI uses whatever login the user has,
 and credential-looking fields are dropped from the events kept.
 
 Every attempt runs with ``--no-session-persistence``: a frontier attempt on a held-out task must not
 land in ``~/.claude/projects``, where the miner would turn it into a training task.
 
 Codex support follows its documented flags (``exec --json``, ``--sandbox``, ``-C``, ``-m``,
-``--output-schema``, ``-c`` overrides) and is untested against a real install.
+``-c`` overrides) and is untested against a real install.
 """
 
 from __future__ import annotations
@@ -63,8 +60,6 @@ class HeadlessResult:
     """Wall clock of the whole process, measured here."""
     exit_code: int | None = None
     error: str | None = None
-    notional_usd: float | None = None
-    """The list-price figure a subscription run reports; never charged to the budget."""
     billing: Literal["api", "subscription", "unknown"] = "unknown"
 
 
@@ -108,16 +103,14 @@ def _codex_mcp_overrides(mcp_config: Path) -> list[str]:
 
 
 def headless_command(kind: Kind, prompt: str, *, system_prompt_file: Path | None = None,
-                     mcp_config: Path | None = None, allowed_tools: list[str] | tuple[str, ...] | None = None,
+                     allowed_tools: list[str] | tuple[str, ...] | None = None,
                      cwd: Path | None = None, model: str | None = None, permission_mode: str = "acceptEdits",
-                     output_schema: Path | None = None, sandbox: str = "workspace-write",
                      tools: list[str] | tuple[str, ...] | None = None) -> list[str]:
     """The argv for one non-interactive turn. Run it with ``run_headless(argv, cwd, timeout)``.
 
-    claude: the prompt follows ``-p`` directly, because ``--allowedTools`` and ``--mcp-config``
-    take several values and would swallow a trailing prompt. ``--strict-mcp-config`` means only the
-    servers given here load, never the user's own. ``cwd`` is not a flag; run_headless sets it.
-    ``output_schema`` and ``sandbox`` are codex-only.
+    claude: the prompt follows ``-p`` directly, because ``--allowedTools`` takes several values and
+    would swallow a trailing prompt. ``--strict-mcp-config`` with no config means none of the user's
+    own MCP servers load. ``cwd`` is not a flag; run_headless sets it.
 
     codex: there is no system-prompt flag, so the file's text goes before the prompt; there is no
     per-tool allowlist, so ``allowed_tools`` is ignored and ``--sandbox`` is the confinement.
@@ -131,21 +124,15 @@ def headless_command(kind: Kind, prompt: str, *, system_prompt_file: Path | None
             argv += ["--allowedTools", ",".join(allowed_tools)]
         if system_prompt_file:
             argv += ["--append-system-prompt-file", str(system_prompt_file)]
-        if mcp_config:
-            argv += ["--mcp-config", str(mcp_config)]
         if model:
             argv += ["--model", model]
         return argv
     if kind == "codex":
-        argv = ["codex", "exec", "--json", "--sandbox", sandbox, "--skip-git-repo-check"]
+        argv = ["codex", "exec", "--json", "--sandbox", "workspace-write", "--skip-git-repo-check"]
         if cwd:
             argv += ["-C", str(cwd)]
         if model:
             argv += ["-m", model]
-        if output_schema:
-            argv += ["--output-schema", str(output_schema)]
-        if mcp_config:
-            argv += _codex_mcp_overrides(mcp_config)
         if system_prompt_file:
             prompt = Path(system_prompt_file).read_text().strip() + "\n\n" + prompt
         return argv + [_safe_prompt(prompt)]
@@ -198,11 +185,8 @@ def parse_events(lines: list[str]) -> HeadlessResult:
             res.text = ev.get("result") or ""
             if ev.get("duration_api_ms") is not None:
                 res.model_seconds = round(ev["duration_api_ms"] / 1000, 3)
-            cost = ev.get("total_cost_usd")
-            if res.billing == "subscription":
-                res.notional_usd = cost
-            else:
-                res.cost_usd = cost
+            if res.billing != "subscription":  # a subscription's list-price figure is never charged
+                res.cost_usd = ev.get("total_cost_usd")
             if ev.get("is_error") or ev.get("subtype") not in (None, "success"):
                 res.error = f"{ev.get('subtype') or 'error'}: {str(ev.get('result') or '')[:300]}"
         elif kind == "turn.completed":  # codex

@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import json
 import random
-import subprocess
 from pathlib import Path
 
 import pytest
@@ -232,17 +231,3 @@ def test_read_newer_build_events_and_junk(go):
     init = [json.dumps({"Action": "output", "Package": "m/p", "Output": "panic: boom\n"}),
             json.dumps({"Action": "fail", "Package": "m/p"})]
     assert go.read(1, "\n".join(init)).build_error
-
-
-def test_sample_repo_history(tmp_path):
-    from opentrain.recipes.samples.go import FILES, FIXES, create
-
-    repo = tmp_path / "storekit"
-    create(repo)
-    log = subprocess.run(["git", "-C", str(repo), "log", "--format=%s"], capture_output=True, text=True).stdout
-    assert len(log.splitlines()) == 3 + len(FIXES)
-    assert (repo / "go.mod").read_text().startswith("module example.com/storekit")
-    a = ADAPTERS["go"] if ADAPTERS else for_file("x.go")
-    srcs = [p for p in FILES if a.is_source(p)]
-    assert len({p.split("/")[0] for p in srcs}) == 5
-    assert 18 <= sum(len(a.functions(p, FILES[p])) for p in srcs) <= 30

@@ -449,10 +449,6 @@ def convert_rows(dataset: str, rows: list[dict[str, Any]], spec: dict[str, Any] 
     return traces, why, agents, models
 
 
-def rows_to_traces(dataset: str, rows: list[dict[str, Any]]) -> list[Trace]:
-    return convert_rows(dataset, rows)[0]
-
-
 def provenance(dataset: str, spec: dict[str, Any] | None, *, license: str | None = None,
                agents: Counter | None = None, models: Counter | None = None) -> dict[str, Any]:
     """License and who made the trajectories, for a spec or an import. Shown, never decided on: a dataset

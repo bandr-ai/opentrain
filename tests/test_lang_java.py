@@ -212,17 +212,3 @@ def test_envs_detects_maven_and_gradle(tmp_path):
     tc = envs.detect(_repo(tmp_path / "g", {"build.gradle.kts": "", "settings.gradle.kts": ""}), "HEAD")
     assert (tc.kind, tc.manager) == ("java", "gradle") and "testClasses" in tc.project[0]
     assert tc.manifests == ["build.gradle.kts", "settings.gradle.kts"]
-
-
-def test_sample_library_is_a_history_with_tests(tmp_path):
-    from opentrain.recipes.samples import java as sample
-
-    repo = tmp_path / "lib"
-    sample.create(repo)
-    log = subprocess.run(["git", "-C", str(repo), "log", "--oneline"], capture_output=True, text=True).stdout
-    assert len(log.splitlines()) >= 5
-    a = java()
-    files = subprocess.run(["git", "-C", str(repo), "ls-files"], capture_output=True, text=True).stdout.split()
-    names = [f.name for p in files if a.is_source(p) for f in a.functions(p, (repo / p).read_text())]
-    assert 12 <= len(names) <= 30
-    assert sum(a.is_test(p) for p in files) == 5

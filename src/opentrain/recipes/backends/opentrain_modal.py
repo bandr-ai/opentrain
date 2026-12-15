@@ -49,7 +49,8 @@ ADAPTER_REFRESH_S = 20
 
 
 def _runtime_adapter_env(adapters_dir: str) -> dict[str, str]:
-    """Mirrors ``opentrain.recipes.models.runtime_adapter_env`` (this file runs on Modal without OpenTrain)."""
+    """The vLLM settings that load an adapter by name from ``adapters_dir/<name>`` on its first request (vLLM's
+    ``lora_filesystem_resolver``; it checks the adapter's base model against the one served)."""
     return {"VLLM_ALLOW_RUNTIME_LORA_UPDATING": "True", "VLLM_LORA_RESOLVER_CACHE_DIR": adapters_dir}
 TRITON_CACHE = "/vol/triton-cache"
 

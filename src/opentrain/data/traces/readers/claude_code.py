@@ -18,7 +18,6 @@ inside the main log (``isSidechain``).
 from __future__ import annotations
 
 import re
-from datetime import UTC, datetime
 from pathlib import Path
 
 from opentrain.data.traces import Step, ToolKind, ToolUse, Trace
@@ -31,6 +30,7 @@ from opentrain.data.traces.readers._util import (
     finish,
     home,
     iter_jsonl,
+    parse_ts,
     split_instructions,
 )
 
@@ -41,17 +41,6 @@ _WRAPPERS = re.compile(
     r"local-command-stderr|local-command-caveat|artifact-view-context)\b[^>]*>.*?</\1>",
     re.DOTALL,
 )
-
-
-def _ts(record: dict) -> datetime | None:
-    raw = record.get("timestamp")
-    if not isinstance(raw, str):
-        return None
-    try:
-        ts = datetime.fromisoformat(raw.replace("Z", "+00:00"))
-    except ValueError:
-        return None
-    return ts if ts.tzinfo else ts.replace(tzinfo=UTC)
 
 
 def _content(record: dict) -> list[dict]:
@@ -163,7 +152,7 @@ def _records(path: Path) -> list[tuple[dict, bool]]:
     keyed = []
     last = None
     for i, (r, side) in enumerate(merged):
-        t = _ts(r) or last
+        t = parse_ts(r.get("timestamp")) or last
         last = t
         keyed.append((t.timestamp() if t else 0.0, i, r, side))
     keyed.sort(key=lambda k: (k[0], k[1]))
@@ -180,7 +169,7 @@ def read(loc: str) -> Trace | None:
             run = r.get("toolUseResult")
             for b in _content(r):
                 if b.get("type") == "tool_result" and isinstance(b.get("tool_use_id"), str):
-                    results[b["tool_use_id"]] = (b, _ts(r))
+                    results[b["tool_use_id"]] = (b, parse_ts(r.get("timestamp")))
                     if isinstance(run, dict) and isinstance(run.get("agentId"), str):
                         spawned[b["tool_use_id"]] = run["agentId"]
 
@@ -206,7 +195,7 @@ def read(loc: str) -> Trace | None:
             if r.get("sessionId"):
                 trace.trace_id = r["sessionId"] if trace.trace_id == path.stem else trace.trace_id
         side = bool(r.get("isSidechain")) or from_sub
-        at = _ts(r)
+        at = parse_ts(r.get("timestamp"))
 
         if rtype == "user":
             blocks = _content(r)

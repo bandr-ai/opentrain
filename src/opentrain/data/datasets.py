@@ -30,7 +30,7 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
-from collections.abc import Iterable
+from collections.abc import Iterable, Iterator
 from pathlib import Path
 from typing import Any
 
@@ -224,8 +224,7 @@ def parse_bytes(data: bytes, filename: str) -> list[dict[str, Any]]:
     text = data.decode("utf-8-sig", errors="replace")
     name = filename.lower()
     if name.endswith(".csv") or name.endswith(".tsv"):
-        reader = csv.DictReader(io.StringIO(text), delimiter="\t" if name.endswith(".tsv") else ",")
-        return [dict(r) for r in reader]
+        return list(csv_rows(io.StringIO(text), tsv=name.endswith(".tsv")))
     stripped = text.lstrip()
     if stripped.startswith("["):
         rows = json.loads(text)
@@ -242,14 +241,23 @@ def parse_bytes(data: bytes, filename: str) -> list[dict[str, Any]]:
                 if isinstance(obj.get(k), list):
                     return obj[k]
             return [obj]
-    rows = []
-    for n, line in enumerate(text.splitlines(), 1):
+    return list(json_lines(text.splitlines()))
+
+
+def csv_rows(fh: Iterable[str], *, tsv: bool = False) -> Iterator[dict[str, Any]]:
+    """The rows of a CSV (or TSV) text stream, read as they are asked for."""
+    csv.field_size_limit(1 << 30)
+    return (dict(r) for r in csv.DictReader(fh, delimiter="\t" if tsv else ","))
+
+
+def json_lines(lines: Iterable[str], label: str = "") -> Iterator[Any]:
+    """One JSON value per non-blank line, read as they are asked for; ``label`` prefixes the error."""
+    for n, line in enumerate(lines, 1):
         if line.strip():
             try:
-                rows.append(json.loads(line))
+                yield json.loads(line)
             except ValueError as exc:
-                raise DatasetError(f"line {n} is not JSON: {exc}") from None
-    return rows
+                raise DatasetError(f"{label}line {n} is not JSON: {exc}") from None
 
 
 def _get_json(url: str, timeout: float = 30) -> Any:
@@ -281,19 +289,26 @@ def _get_json(url: str, timeout: float = 30) -> Any:
         raise DatasetError(f"could not reach {site}: {getattr(exc, 'reason', exc)}") from None
 
 
+def hf_split(dataset: str, *, config: str | None = None, split: str | None = None,
+             fetch=_get_json) -> dict[str, Any]:
+    """The config and split of a Hugging Face dataset to read: among those matching ``config``/``split``
+    (either may be left out), its train split, else the first."""
+    splits = (fetch(f"{HF_ROWS}/splits?dataset={urllib.parse.quote(dataset)}") or {}).get("splits") or []
+    if not splits:
+        raise DatasetError(f"Hugging Face has no viewable splits for {dataset!r} (private, gated or not converted)")
+    pick = [s for s in splits if (not config or s["config"] == config) and (not split or s["split"] == split)]
+    if not pick:
+        avail = ", ".join(sorted({f"{s['config']}/{s['split']}" for s in splits}))
+        raise DatasetError(f"no split {config or '*'}/{split or '*'} in {dataset}; available: {avail}")
+    return next((x for x in pick if x["split"] == "train"), pick[0])
+
+
 def read_hf(dataset: str, *, split: str | None = None, config: str | None = None, limit: int = 2000,
             fetch=_get_json) -> tuple[list[dict[str, Any]], dict[str, Any]]:
     """Rows of a public Hugging Face dataset through the datasets server (no extra install)."""
     q = urllib.parse.quote
     dataset = dataset.strip().strip("/")
-    splits = fetch(f"{HF_ROWS}/splits?dataset={q(dataset)}").get("splits") or []
-    if not splits:
-        raise DatasetError(f"Hugging Face has no viewable splits for {dataset!r} (private, gated or not converted)")
-    pick = [s for s in splits if (config is None or s["config"] == config) and (split is None or s["split"] == split)]
-    if not pick:
-        avail = ", ".join(sorted({f"{s['config']}/{s['split']}" for s in splits}))
-        raise DatasetError(f"no split {config or '*'}/{split or '*'} in {dataset}; available: {avail}")
-    s = next((x for x in pick if x["split"] == "train"), pick[0])
+    s = hf_split(dataset, config=config, split=split, fetch=fetch)
     rows: list[dict[str, Any]] = []
     offset = 0
     while len(rows) < limit:
@@ -794,7 +809,6 @@ def peek_hf(dataset: str, fetch=_get_json, *, config: str | None = None, split: 
 
 
 KAGGLE = "https://www.kaggle.com/api/v1"
-TABULAR = (".csv", ".tsv", ".jsonl", ".ndjson", ".json")
 
 
 def kaggle_auth() -> dict[str, str]:
@@ -816,40 +830,17 @@ def kaggle_auth() -> dict[str, str]:
     raise DatasetError("Kaggle needs a key: connect Kaggle in Settings (username:key from kaggle.com/settings, or an API token)")
 
 
-def read_kaggle(dataset: str, *, file: str | None = None, limit: int = 2000, fetch=None,
+def read_kaggle(dataset: str, *, file: str | None = None, limit: int = 2000,
                 cache: Path | None = None) -> tuple[list[dict[str, Any]], dict[str, Any]]:
     """Rows of a Kaggle dataset (``owner/name``) or competition (``competitions/<name>``): downloaded to disk
-    and unpacked (``data/sources.py``), then one table read (the one named, else the largest). ``fetch``
-    (tests) hands over the zip's bytes instead."""
-    import zipfile
+    and unpacked (``data/sources.py``), then one table read (the one named, else the largest)."""
+    import tempfile
 
-    if not re.fullmatch(r"(competitions/)?[\w.-]+(/[\w.-]+)?", dataset or "") or "/" not in dataset:
-        raise DatasetError(f"{dataset!r} is not a Kaggle dataset (owner/name) or competition (competitions/<name>)")
-    if fetch is None:
-        import tempfile
+    from opentrain.data import sources
 
-        from opentrain.data import sources
-
-        rows, got = sources.read(f"kaggle:{dataset}", cache or Path(tempfile.gettempdir()) / "opentrain-sources",
-                                 file=file, limit=limit)
-        return rows, {"kaggle": dataset, "file": got["file"]}
-    try:
-        blob = fetch(f"{KAGGLE}/datasets/download/{dataset}")
-    except urllib.error.HTTPError as exc:
-        raise DatasetError(f"Kaggle refused {dataset}: HTTP {exc.code} (private, a competition, or a bad key)") from None
-    try:
-        z = zipfile.ZipFile(io.BytesIO(blob))
-    except zipfile.BadZipFile:
-        return parse_bytes(blob, file or "data.csv")[:limit], {"kaggle": dataset}
-    files = [i for i in z.infolist() if i.filename.lower().endswith(TABULAR)]
-    if file:
-        files = [i for i in files if i.filename == file or i.filename.endswith("/" + file)]
-    if not files:
-        names = ", ".join(i.filename for i in z.infolist()[:20])
-        raise DatasetError(f"no {'file ' + file if file else 'CSV/JSON/JSONL file'} in {dataset}; it has: {names}")
-    pick = max(files, key=lambda i: i.file_size)
-    rows = parse_bytes(z.read(pick), pick.filename)[:limit]
-    return rows, {"kaggle": dataset, "file": pick.filename}
+    rows, got = sources.read(f"kaggle:{dataset}", cache or Path(tempfile.gettempdir()) / "opentrain-sources",
+                             file=file, limit=limit)
+    return rows, {"kaggle": dataset, "file": got["file"]}
 
 
 # ---------------------------------------------------------------------- the store

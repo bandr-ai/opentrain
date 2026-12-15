@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Job } from "../api";
-import { useResource } from "../useResource";
+import { useJobTail } from "./JobPhase";
 
 // The log of the job in front of you, on the Live page itself: newest lines at the bottom, times in a quiet
 // column, passes and failures coloured, following along while you are at the bottom and holding still when
@@ -22,7 +22,7 @@ function parse(raw: string, i: number): Line {
 }
 
 /** The job whose log is worth showing: a running one (the newest), else the one that ended last. */
-export function logJob(jobs: Job[]): Job | undefined {
+function logJob(jobs: Job[]): Job | undefined {
   const running = jobs.filter((j) => j.state === "running").sort((a, b) => (b.time?.started || 0) - (a.time?.started || 0));
   if (running.length) return running[0];
   return [...jobs].sort((a, b) => (b.time?.ended || 0) - (a.time?.ended || 0))[0];
@@ -32,11 +32,8 @@ export function LiveLog({ jobs }: { jobs: Job[] }) {
   const [pick, setPick] = useState<string | null>(null);
   const job = jobs.find((j) => j.id === pick) ?? logJob(jobs);
   const running = job?.state === "running";
-  const res = useResource<{ lines: string[] }>(job ? `/api/job/${encodeURIComponent(job.id)}/logs?tail=${TAIL}` : null, {
-    events: (e) => e.type.startsWith("job.") && e.data?.id === job?.id,
-    poll: running ? 2000 : false,
-  });
-  const lines = useMemo(() => (res.data?.lines ?? []).map(parse).filter((l) => l.text), [res.data]);
+  const res = useJobTail(job, true, { tail: TAIL, every: 2000 });
+  const lines = useMemo(() => res.lines.map(parse).filter((l) => l.text), [res.lines]);
   const body = useRef<HTMLDivElement>(null);
   const [follow, setFollow] = useState(true);
 

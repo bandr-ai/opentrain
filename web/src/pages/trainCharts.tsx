@@ -10,7 +10,7 @@ import { LineChart, PROGRESS, Second, XAxis } from "./charts";
 type Pts = Pt[];
 type Choice = { live: string[]; metrics: string[]; why?: Record<string, string>; by?: string; x?: string };
 type Warning = { chart: string; why: string };
-export type JobCharts = { charts?: Choice | null; charts_auto?: (Choice & { warnings?: Warning[] }) | null };
+type JobCharts = { charts?: Choice | null; charts_auto?: (Choice & { warnings?: Warning[] }) | null };
 
 const count = (v: number) => String(Math.round(v));
 const toks = (v: number) => `${Math.round(v)} tok`;
@@ -43,7 +43,7 @@ function look(name: string, method: string): Look {
   }
 }
 
-export function methodOf(j: Job): string {
+function methodOf(j: Job): string {
   return j.method || (j.series?.best ? "prompt" : "");
 }
 

@@ -151,7 +151,7 @@ def data(project: Any, sid: str) -> dict[str, Any]:
             "chat": {"started": bool(training or frozen or _chat_did_data(project, sid))}}
 
 
-DATA_JOBS = {"import", "mine", "generate", "prove", "sample", "eval", "train", "rewrite", "hack", "command"}
+DATA_JOBS = {"import", "mine", "generate", "prove", "sample", "eval", "train", "rewrite", "command"}
 """Job kinds that mean a chat has started on data or training: its Data tab shows the project's data from then."""
 
 

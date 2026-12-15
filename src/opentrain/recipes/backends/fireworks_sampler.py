@@ -28,12 +28,12 @@ def main(argv: list[str]) -> int:
         from fireworks.training import sdk
         from transformers import AutoTokenizer
 
+        from opentrain.recipes.backends.fireworks import KEY_ENV, TRAIN_URL, full_name
         from opentrain.recipes.backends.tinker import hf_messages
 
         tok = AutoTokenizer.from_pretrained(tok_name)
-        service = sdk.FiretitanServiceClient(api_key=os.environ["FIREWORKS_API_KEY"],
-                                             base_url="https://api.fireworks.ai/training/v1/serverless")
-        client = service.create_sampling_client(model_path=snapshot, base_model=f"accounts/fireworks/models/{fid}")
+        service = sdk.FiretitanServiceClient(api_key=os.environ[KEY_ENV], base_url=TRAIN_URL)
+        client = service.create_sampling_client(model_path=snapshot, base_model=full_name(fid))
     except Exception as e:  # noqa: BLE001
         say({"error": f"{type(e).__name__}: {e}"[:500]})
         return 1

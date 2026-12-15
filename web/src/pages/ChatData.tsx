@@ -2,7 +2,7 @@ import { useApp } from "../App";
 import { measured } from "./Experiment";
 import { useMemo, useState } from "react";
 import { api } from "../api";
-import { Empty, Markdown, Modal, useAsync } from "../ui";
+import { Empty, Markdown, Modal, tokens, useAsync } from "../ui";
 import { useResource } from "../useResource";
 import { BarList, Histogram } from "./charts";
 import { TabPages } from "./Artifacts";
@@ -41,7 +41,6 @@ type TaskDetail = {
     end_reason?: string | null; error?: string | null; patch: string }[];
 };
 
-const k = (n: number) => (n >= 10000 ? `${Math.round(n / 1000)}k` : n >= 1000 ? `${(n / 1000).toFixed(1)}k` : String(n));
 const model = (m: string) => m.replace(/^teacher:/, "").replace(/^base:/, "base · ").replace(/^.*\//, (x) => (m.startsWith("base:") ? "" : x));
 
 export function ChatData({ sid }: { sid: string }) {
@@ -118,10 +117,10 @@ function TrainingSet({ sid, ts, onOpen, bare }: { sid: string; ts: NonNullable<C
     <section className="now-card">
       {!bare && <h2 className="label">Training set</h2>}
       <p className="small muted">
-        {ts.examples} examples, about {k(total)} tokens
+        {ts.examples} examples, about {tokens(total)} tokens
         {Object.keys(ts.models).length > 0 && <> (solved by {Object.entries(ts.models).map(([m, n]) => `${model(m)} ${n}`).join(", ")})</>}.
       </p>
-      <Histogram values={ts.sizes} label="example size, tokens" format={k} />
+      <Histogram values={ts.sizes} label="example size, tokens" format={tokens} />
       <table className="table fixed">
         <colgroup><col style={{ width: 44 }} /><col /><col style={{ width: 64 }} /><col style={{ width: 64 }} /><col style={{ width: 70 }} /></colgroup>
         <thead><tr><th>#</th><th>What was asked</th><th className="num">turns</th><th className="num">tools</th><th className="num">tokens</th></tr></thead>
@@ -130,7 +129,7 @@ function TrainingSet({ sid, ts, onOpen, bare }: { sid: string; ts: NonNullable<C
             <tr key={r.index} className="click" onClick={() => onOpen(r.index)}>
               <td className="faint mono small">{r.index + 1}</td>
               <td className="clip"><span className={`tag ${r.source}`}>{r.source}</span> {r.ask || <span className="faint">no request text</span>}</td>
-              <td className="num">{r.turns}</td><td className="num">{r.tool_calls}</td><td className="num">{k(r.approx_tokens)}</td>
+              <td className="num">{r.turns}</td><td className="num">{r.tool_calls}</td><td className="num">{tokens(r.approx_tokens)}</td>
             </tr>
           ))}
         </tbody>
@@ -215,7 +214,7 @@ export function TaskModal({ id, onClose }: { id: string; onClose: () => void }) 
             <details key={i} className="attempt">
               <summary>
                 <span className={a.passed == null ? "muted" : a.passed ? "ok" : "err"}>{a.passed == null ? "ungraded" : a.passed ? "passed" : "failed"}</span> {model(a.model)}
-                <span className="faint small"> · {Math.round(a.seconds)}s · {a.tool_calls} tool calls · {k(a.tokens_out)} tokens out{a.end_reason ? ` · ${a.end_reason}` : ""}</span>
+                <span className="faint small"> · {Math.round(a.seconds)}s · {a.tool_calls} tool calls · {tokens(a.tokens_out)} tokens out{a.end_reason ? ` · ${a.end_reason}` : ""}</span>
               </summary>
               {a.error && <pre className="err small">{a.error}</pre>}
               {a.patch ? <Diff text={a.patch} /> : <p className="faint small">No changes.</p>}
@@ -246,7 +245,7 @@ function RowModal({ sid, index, onClose }: { sid: string; index: number; onClose
       {!data && !error && <p className="faint"><span className="spinner" /> loading…</p>}
       {data && (
         <>
-          <p className="small muted">{data.turns} model turns, {data.tool_calls} tool calls, about {k(data.approx_tokens)} tokens.</p>
+          <p className="small muted">{data.turns} model turns, {data.tool_calls} tool calls, about {tokens(data.approx_tokens)} tokens.</p>
           <div className="turns">
             {data.messages.map((m, i) => (
               <div key={i} className={`turn ${m.role}`}>

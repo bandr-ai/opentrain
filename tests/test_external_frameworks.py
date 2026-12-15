@@ -413,13 +413,14 @@ def test_skyrl_env_scores_with_the_shared_reward(runners, monkeypatch, tmp_path)
 # ------------------------------------------------------------------ Harbor tasks, multi-turn, on Tinker
 
 
-def test_an_update_from_attempts_runs_on_tinker_only_and_applies_only_lora_target():
+def test_an_update_from_attempts_runs_on_modal_and_tinker_and_applies_only_lora_target():
     spec = TrainSpec(base_model="Qwen/Qwen3.5-4B", data=Path("d"), method="rl", extra={"environment": "attempts"})
     frameworks.check(spec, "tinker")
     frameworks.check(TrainSpec(**{**spec.__dict__, "extra": {"environment": "attempts", "lora_target": "attention"}}),
                      "tinker")
-    with pytest.raises(ValueError, match="does not run rl from scored attempts; it runs there on: tinker"):
-        frameworks.check(spec, "modal")
+    frameworks.check(spec, "modal")
+    with pytest.raises(ValueError, match="does not run rl from scored attempts; it runs there on: modal, tinker"):
+        frameworks.check(spec, "runpod")
     with pytest.raises(ValueError, match="does not apply length_penalty"):
         frameworks.check(TrainSpec(**{**spec.__dict__, "extra": {"environment": "attempts", "length_penalty": 0.2}}),
                          "tinker")

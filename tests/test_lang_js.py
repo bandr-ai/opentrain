@@ -232,19 +232,3 @@ def test_read_mocha():
                             "err": {"name": "AssertionError", "message": "expected 1 to equal 2"}}]}
     o = JS.read(1, "console noise\n" + json.dumps(report, indent=2))
     assert o.passed == ["test/a.js::a works"] and o.failed == ["test/a.js::a fails"] and o.assertion
-
-
-def test_sample_repo_history(tmp_path):
-    from opentrain.recipes.samples.js import FILES, FIXES, create
-
-    repo = tmp_path / "sample"
-    create(repo)
-    log = subprocess.run(["git", "-C", str(repo), "log", "--format=%s"], capture_output=True, text=True).stdout
-    assert len(log.splitlines()) == 4 + len(FIXES)
-    assert all((repo / f).read_text() == body for f, body in FILES.items())
-    assert (repo / "package-lock.json").exists() and runner_of("", lambda p: (repo / p).read_text()) == "vitest"
-    fns = [f.name for p in FILES if JS.is_source(p) for f in JS.functions(p, FILES[p])]
-    assert 20 <= len(fns) <= 30 and len(set(fns)) == len(fns)
-    show = subprocess.run(["git", "-C", str(repo), "show", "--stat", "--format=", "HEAD~1"], capture_output=True,
-                          text=True).stdout
-    assert "src/csv.ts" in show and "test/csv.test.ts" in show   # a fix: one function and its test

@@ -49,7 +49,7 @@ def test_a_trainer_the_catalog_does_not_list_for_a_model_is_refused(tmp_path):
     with pytest.raises(ValueError, match="trains on modal, runpod, not tinker"):
         check("tinker", TrainSpec(base_model="google/gemma-4-31B-it", data=_data(tmp_path)))
     check("modal", TrainSpec(base_model="someone/unknown-7b", data=_data(tmp_path)))  # not in the catalog: allowed
-    assert models.trainers_for("Qwen/Qwen3.5-4B") == ("modal", "runpod", "tinker")
+    assert models.get("Qwen/Qwen3.5-4B").trainers == ("modal", "runpod", "tinker")
 
 
 def test_every_catalog_model_on_a_self_hosted_trainer_is_servable_by_the_pinned_vllm():

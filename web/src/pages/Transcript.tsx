@@ -247,7 +247,7 @@ function JobToolDetails({ tool }: { tool: NonNullable<Part["tool"]> }) {
 
 /** A job as a card in the conversation: what it is in plain words, where it is (a phase track for model jobs,
  *  live counts for local ones), what it has cost, and the newest line it wrote. The raw log is one click away. */
-export function JobCard({ job }: { job: Job; lines?: string[] }) {
+export function JobCard({ job }: { job: Job }) {
   return ["sample", "eval"].includes(job.kind) ? <ExperimentCard job={job} compact /> : <ActivityCard job={job} compact />;
 }
 

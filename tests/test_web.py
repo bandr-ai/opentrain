@@ -69,14 +69,6 @@ def state(tmp_path: Path) -> Path:
     rows = [{"at": "2026-11-24T10:00:00+00:00", "model": "opentrain/v2"}] * 3 + [
         {"at": "2026-11-24T10:00:00+00:00", "model": "claude-opus", "fallback": True}]
     (s / "serving" / "requests.jsonl").write_text("".join(json.dumps(r) + "\n" for r in rows) + "{torn")
-    write_json(s / "bench" / "bench-20261120T000000Z.json", {
-        "at": "20261120T000000Z", "yield": {
-            "sessions": 10, "verified_candidates": 4, "repairable": 2, "yield_per_100": 40.0,
-            "funnel": [{"step": "instruction", "label": "no instruction", "dropped": 2, "remaining": 8},
-                       {"step": "edits", "label": "no code changed", "dropped": 4, "remaining": 4}],
-            "skip_details": {"no code changed: x": 4}},
-        "time": {"sessions": 10, "hours": {"model": 1.0, "tool": 2.0, "human": 3.0, "idle": 0.5},
-                 "model_share_of_working_time_pct": 33.3}})
     write_json(s / "races" / "race-1.json", {"winner": "v2", "contenders": [
         {"name": "v1", "pass_rate": 0.5, "tasks": [{"task_id": "h1", "passed": True, "instruction": SECRET}]},
         {"name": "v2", "pass_rate": 0.5, "tasks": [{"task_id": "h1", "passed": False}]}]})
@@ -137,7 +129,6 @@ def test_versions(state):
 
 def test_data_skills_policy_race(state):
     d = api.data(state)
-    assert d["bench"]["yield"]["sessions"] == 10 and len(d["bench"]["funnel"]) == 2
     assert {t["task_id"] for t in d["tasks"]} == {"t-train-1", "t-train-2"}
     assert d["built"]["heldout"] == 2
     assert api.task(state, "t-train-1")["instruction"].startswith("Make f return 2")
@@ -157,7 +148,6 @@ def test_empty_state_views(tmp_path):
     assert api.runs(s) == {"runs": []}
     assert api.evals(s)["choices"] == []
     assert api.versions(s)["versions"] == []
-    assert api.data(s)["bench"] is None
     assert api.race(s)["race"] is None
     assert not s.exists(), "reading views must not create the state folder"
 

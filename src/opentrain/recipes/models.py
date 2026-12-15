@@ -19,7 +19,7 @@ import re
 import urllib.error
 import urllib.parse
 import urllib.request
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from typing import Any
 
 SERVE_VLLM = "0.34.0"
@@ -56,8 +56,6 @@ class Model:
     """Vendor-reported coding numbers, quoted with the harness where known."""
     notes: str = ""
     source: str = ""
-    tinker_id: str | None = None
-    serve_args: tuple[str, ...] = field(default_factory=tuple)
 
     def public(self) -> dict[str, Any]:
         return {"id": self.id, "label": self.label, "tier": self.tier, "params": self.params(),
@@ -78,15 +76,15 @@ CATALOG: tuple[Model, ...] = (
           notes="Looped MoE (middle layers run three times). Tinker: $0.75/M train tokens at 64K context, $1.50/M "
                 "at 256K; free (rate-limited, 64K) as thinkingmachines/Inkling-2-Mini:peft:65536:free. Serving it "
                 "yourself needs a vLLM nightly, so OpenTrain trains and serves it on Tinker.",
-          source="https://thinkingmachines.ai/model-card/inkling-2-mini/", tinker_id="thinkingmachines/Inkling-2-Mini"),
+          source="https://thinkingmachines.ai/model-card/inkling-2-mini/"),
     Model("Qwen/Qwen3.5-4B", "Qwen3.5 4B", "small", 4, 4, "qwen3_coder", "qwen3",
           trainers=("modal", "runpod", "tinker"), context=65536,  # native 262144; 64K fits agent evals' long turns
           notes="Cheapest self-hosted student; trains on one L40S.",
-          source="https://recipes.vllm.ai/Qwen/Qwen3.5-4B.md", tinker_id="Qwen/Qwen3.5-4B"),
+          source="https://recipes.vllm.ai/Qwen/Qwen3.5-4B.md"),
     Model("Qwen/Qwen3.5-9B", "Qwen3.5 9B", "small", 9, 9, "qwen3_coder", "qwen3",
           trainers=("modal", "runpod", "tinker"), context=32768,
           notes="More headroom on real repos than 4B at about twice the cost.",
-          source="https://recipes.vllm.ai/Qwen/Qwen3.5-9B.md", tinker_id="Qwen/Qwen3.5-9B"),
+          source="https://recipes.vllm.ai/Qwen/Qwen3.5-9B.md"),
     Model("google/gemma-4-E4B-it", "Gemma 4 E4B", "small", 8, 4.5, "gemma4", "gemma4", min_vllm="0.22.0",
           trainers=("modal", "runpod"), context=32768,
           notes="Not on Tinker. Gemma 4 needs vLLM 0.19+ and transformers 5.5+, its tool parser vLLM 0.22+.",
@@ -96,12 +94,12 @@ CATALOG: tuple[Model, ...] = (
           trainers=("tinker", "modal", "runpod"), context=65536,
           coding="SWE-bench Pro 61.7, Terminal-Bench 2.1 73.0 (vendor, Claude Code harness)",
           notes="Dense, vision. Tinker $4.10/M train tokens; on Modal LoRA fits one H200.",
-          source="https://recipes.vllm.ai/Qwen/Qwen3.8-27B", tinker_id="Qwen/Qwen3.8-27B"),
+          source="https://recipes.vllm.ai/Qwen/Qwen3.8-27B"),
     Model("Qwen/Qwen3.6-35B-A3B", "Qwen3.6 35B-A3B", "mid", 35, 3, "qwen3_coder", "qwen3",
           trainers=("tinker", "modal", "runpod"), context=65536,
           coding="SWE-bench Verified 73.4% (secondary source)",
           notes="MoE with 3B active: fast and cheap to serve for its size. Tinker $1.18/M train tokens.",
-          source="https://huggingface.co/Qwen/Qwen3.6-35B-A3B", tinker_id="Qwen/Qwen3.6-35B-A3B"),
+          source="https://huggingface.co/Qwen/Qwen3.6-35B-A3B"),
     Model("google/gemma-4-31B-it", "Gemma 4 31B", "mid", 31, 31, "gemma4", "gemma4", min_vllm="0.22.0",
           trainers=("modal", "runpod"), context=32768, notes="Not on Tinker; needs an 80 GB GPU to serve.",
           source="https://docs.vllm.ai/projects/recipes/en/stable/Google/Gemma4.html"),
@@ -110,11 +108,10 @@ CATALOG: tuple[Model, ...] = (
           min_vllm="0.26.0", trainers=("tinker",), context=65536,
           coding="SWE-bench Verified 80.2% (bash only, vendor)",
           notes="Tinker $1.73/M train tokens. Serving it yourself needs 180 GB+ of GPU memory.",
-          source="https://thinkingmachines.ai/news/inkling-small/", tinker_id="thinkingmachines/Inkling-Small"),
+          source="https://thinkingmachines.ai/news/inkling-small/"),
     Model("thinkingmachines/Inkling-2-Small", "Inkling 2 Small", "large", 594, 17, "inkling", "inkling",
           min_vllm="0.26.0", trainers=("tinker",), context=65536, notes="Tinker $1.50/M train tokens.",
-          source="https://tinker-docs.thinkingmachines.ai/tinker/models/models_and_pricing/",
-          tinker_id="thinkingmachines/Inkling-2-Small"),
+          source="https://tinker-docs.thinkingmachines.ai/tinker/models/models_and_pricing/"),
 )
 
 BY_ID = {m.id: m for m in CATALOG}
@@ -220,11 +217,6 @@ def serve_context(model_id: str) -> int:
     return m.context if m else 32768
 
 
-def trainers_for(model_id: str) -> tuple[str, ...]:
-    m = BY_ID.get(model_id)
-    return m.trainers if m else ("modal", "runpod")
-
-
 def version_tuple(v: str) -> tuple[int, ...]:
     return tuple(int(x) for x in re.findall(r"\d+", v)[:3])
 
@@ -256,12 +248,6 @@ RUNTIME_MAX_RANK = 64
 """The largest adapter rank a runtime-loading server takes; OpenTrain trains rank 32 by default."""
 
 
-def runtime_adapter_env(adapters_dir: str) -> dict[str, str]:
-    """The vLLM settings that load an adapter by name from ``adapters_dir/<name>`` on its first request
-    (vLLM's ``lora_filesystem_resolver``; it checks the adapter's base model against the one served)."""
-    return {"VLLM_ALLOW_RUNTIME_LORA_UPDATING": "True", "VLLM_LORA_RESOLVER_CACHE_DIR": adapters_dir}
-
-
 def serve_command(model_id: str, *, adapters: dict[str, tuple[str, int]] | None = None, host: str = "0.0.0.0",
                   port: int = 8000, max_len: int | None = None, eager: bool = False,
                   served_name: str = "base", runtime_adapters: bool = False) -> list[str]:
@@ -272,7 +258,7 @@ def serve_command(model_id: str, *, adapters: dict[str, tuple[str, int]] | None 
     key is not part of it: each place adds ``--api-key`` from its own secret.
 
     ``runtime_adapters``: no adapter is named at start; the server loads any adapter by name on its first request
-    (vLLM's filesystem resolver, ``RUNTIME_ADAPTER_ENV``), so a newly trained model never needs a new server."""
+    (vLLM's filesystem resolver, set up by ``opentrain_modal._runtime_adapter_env``), so a newly trained model never needs a new server."""
     cmd = ["vllm", "serve", model_id, "--served-model-name", served_name, "--host", host, "--port", str(port),
            "--max-model-len", str(max_len or serve_context(model_id)), "--generation-config", "vllm",
            "--enable-prefix-caching"]  # asked by name: vLLM leaves it off for some hybrid models (Qwen3.5)

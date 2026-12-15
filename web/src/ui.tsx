@@ -176,14 +176,36 @@ export function dur(s?: number | null) {
   return `${Math.floor(m / 60)}h ${String(m % 60).padStart(2, "0")}m`;
 }
 
-export function ago(t?: number | string | null) {
+/** How long ago `t` was (seconds since the epoch, or an ISO string): "just now", "5m ago", "3h ago", then the date.
+ *  `short` is the terse form for tight lists: "now", "5m", "3h", "2d", "4mo". */
+export function ago(t?: number | string | null, { short = false } = {}) {
   if (!t) return "";
   const ms = typeof t === "string" ? Date.parse(t) : t * 1000;
   const s = (Date.now() - ms) / 1000;
+  if (short) {
+    if (s < 60) return "now";
+    if (s < 3600) return `${Math.floor(s / 60)}m`;
+    if (s < 86400) return `${Math.floor(s / 3600)}h`;
+    if (s < 86400 * 30) return `${Math.floor(s / 86400)}d`;
+    return `${Math.floor(s / 86400 / 30)}mo`;
+  }
   if (s < 60) return "just now";
   if (s < 3600) return `${Math.floor(s / 60)}m ago`;
   if (s < 86400) return `${Math.floor(s / 3600)}h ago`;
-  return new Date(ms).toLocaleDateString(undefined, { month: "short", day: "numeric" });
+  return shortDate(ms);
+}
+
+/** A date as "Mar 4" (from ms since the epoch or an ISO string); empty when there is none or it does not parse. */
+export function shortDate(t?: number | string | null) {
+  if (t == null || t === "") return "";
+  const d = new Date(t);
+  return Number.isNaN(d.getTime()) ? "" : d.toLocaleDateString(undefined, { month: "short", day: "numeric" });
+}
+
+/** A token count, short: 950, 1.5k, 12k, 1.2M. */
+export function tokens(n: number) {
+  const short = (x: number, d: number) => x.toFixed(d).replace(/\.0$/, "");
+  return n >= 1e6 ? `${short(n / 1e6, n >= 1e7 ? 0 : 1)}M` : n >= 1e3 ? `${short(n / 1e3, n >= 1e4 ? 0 : 1)}k` : `${n}`;
 }
 
 export function pct(x?: number | null) {

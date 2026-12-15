@@ -65,20 +65,14 @@ def scoreboard(state: Path, dataset: str, live: str | None) -> list[dict[str, An
 
 def _coding_counts(state: Path) -> dict[str, int]:
     """A coding project's data: verified tasks, the sealed share, and training examples read from traces."""
+    from opentrain.app.views import _count_lines
     from opentrain.data.tasks import HeldoutStore, Store
-
-    def lines(p: Path) -> int:
-        try:
-            with p.open("rb") as f:
-                return sum(1 for line in f if line.strip())
-        except OSError:
-            return 0
 
     try:
         tasks, heldout = len(Store(state).ids()), len(HeldoutStore(state).ids())
     except Exception:  # noqa: BLE001 - a half-written store must not take the board down
         tasks = heldout = 0
-    return {"tasks": tasks + heldout, "heldout": heldout, "examples": lines(state / "traces" / "examples.jsonl")}
+    return {"tasks": tasks + heldout, "heldout": heldout, "examples": _count_lines(state / "traces" / "examples.jsonl")}
 
 
 def board(state: Path, directory: Path, *, dataset: str | None = None, jobs: list[dict[str, Any]] | None = None,

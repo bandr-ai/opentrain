@@ -28,7 +28,6 @@ import subprocess
 
 _PATH = re.compile(r"(?<![\w/.-])((?:[\w.-]+/)*[\w.-]+\.(?:py|pyi|ts|tsx|js|jsx|mjs|cjs|go|rs|rb|java|kt|swift|"
                    r"c|cc|cpp|h|hpp|cs|php|scala|sh|sql|toml|yaml|yml|json|vue|svelte))(?![\w/])")
-_TEST_NAME = re.compile(r"(?<![\w/.-])(test_[A-Za-z0-9_]+|Test[A-Z][A-Za-z0-9_]+)(?![\w.])")  # not part of a path
 _OUTSIDE = re.compile(
     r"\b(?:PR|pull request|issue)\s*#?\s*\d+|(?<![\w&])#\d{2,}\b|github\.com/[^\s]+/(?:pull|issues)/\d+"
     r"|\bas (?:we )?discussed\b|\blike (?:u|you) said\b|\b(?:see|from|in) (?:the )?(?:chat|thread|slack)\b"

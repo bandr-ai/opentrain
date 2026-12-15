@@ -405,7 +405,10 @@ def test_the_direct_runner_speaks_pi_when_asked(tmp_path):
             "name": "bash", "arguments": '{"command":"cat a.py"}'}}]}}]},
         {"choices": [{"message": {"content": "Done."}}]},
     ])
-    r = DirectRunner(Endpoint(base_url="http://x", model="m"), scaffold="pi")
+    from opentrain.recipes.scaffolds import get
+
+    r = DirectRunner(Endpoint(base_url="http://x", model="m"))
+    r.scaffold = get("pi")
     sent = []
     r.complete = lambda messages, left: sent.append(messages[:2]) or next(calls)
     import subprocess
@@ -450,7 +453,10 @@ def test_the_direct_runner_stops_a_model_stuck_repeating_itself_and_gives_it_the
     subprocess.run(["git", "init", "-q"], cwd=ws)
     step = {"choices": [{"message": {"content": "", "tool_calls": [{"id": "c", "function": {
         "name": "bash", "arguments": '{"command":"python"}'}}]}}]}
-    r = DirectRunner(Endpoint(base_url="http://x", model="m"), scaffold="pi", max_steps=60)
+    from opentrain.recipes.scaffolds import get
+
+    r = DirectRunner(Endpoint(base_url="http://x", model="m"), max_steps=60)
+    r.scaffold = get("pi")
     r.complete = lambda messages, left: step
     att = r.attempt("fix it", ws, task_id="t", timeout=60)
     assert att.end_reason == "looping" and att.tool_calls == direct.LOOP_REPEATS
