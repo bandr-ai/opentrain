@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { ActivityCard } from "./ActivityCard";
 import { ExperimentCard } from "./Experiment";
 import { Job } from "../api";
@@ -156,43 +156,48 @@ function Ring({ fraction }: { fraction: number }) {
   );
 }
 
-/** Context and budget as one thin line; click it for the detail. Near a limit (80%) it turns amber and says so,
- *  since running out should never hide behind a click. */
+/** Budget (and context, once measured) as a small pill at the end of the tab row; a click opens the detail.
+ *  Near a limit (80%) it turns amber, since running out should never hide behind a click. */
 export function UsageStrip({ sid }: { sid: string }) {
   const { sessions, board } = useApp();
   const [open, setOpen] = useState(false);
+  const box = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!open) return;
+    const away = (e: MouseEvent) => { if (!box.current?.contains(e.target as Node)) setOpen(false); };
+    const esc = (e: KeyboardEvent) => { if (e.key === "Escape") setOpen(false); };
+    document.addEventListener("mousedown", away);
+    document.addEventListener("keydown", esc);
+    return () => { document.removeEventListener("mousedown", away); document.removeEventListener("keydown", esc); };
+  }, [open]);
   const ctx = sessions.find((x) => x.id === sid)?.context;
   const b = board?.budget;
   const used = ctx && ctx.used > 0 ? ctx.used : null;
   const full = used && ctx?.window ? used / ctx.window : null;
   const reserved = b?.reserved_usd ?? 0;
   const committed = b && b.limit_usd > 0 ? (b.spent_usd + reserved) / b.limit_usd : null;
-  const ctxHot = full != null && full >= 0.8, budgetHot = committed != null && committed >= 0.8;
+  const hot = (full != null && full >= 0.8) || (committed != null && committed >= 0.8);
   const ctxText = full == null ? (used ? k(used) : "—") : full < 0.01 ? "<1%" : `${Math.round(full * 100)}%`;
+  if (!b && full == null) return null;
   return (
-    <div className={`usage chat-usage${open ? " open" : ""}`} role="group" aria-label="Context and budget">
-      <button type="button" className="usage-line" aria-expanded={open} onClick={() => setOpen(!open)}
-        title={open ? "Hide the detail" : "Show context and budget in detail"}>
-        <span className={ctxHot ? "usage-i hot" : "usage-i"}>
-          Context {full != null && <Ring fraction={full} />}<b>{ctxText}</b>
-        </span>
-        <span className={budgetHot ? "usage-i hot" : "usage-i"}>
-          Budget {committed != null && <span className="usage-bar"><i style={{ width: `${Math.min(committed, 1) * 100}%` }} /></span>}
-          <b>{b ? `${money(b.remaining_usd)} left` : "—"}</b>
-        </span>
-        <span className="usage-chev" aria-hidden>{open ? "⌃" : "⌄"}</span>
+    <div className="usage-wrap" ref={box}>
+      <button type="button" className={`usage-pill${hot ? " hot" : ""}`} aria-expanded={open} onClick={() => setOpen(!open)}
+        title="Budget and context: click for the detail">
+        {committed != null && <Ring fraction={committed} />}
+        {b && <span>{money(b.remaining_usd)} left</span>}
+        {full != null && <><span className="usage-sep" aria-hidden>·</span><Ring fraction={full} /><span>{ctxText}</span></>}
       </button>
       {open && (
-        <div className="usage-detail">
-          <div className="usage-c">
-            <div>Context <b>{ctxText}</b></div>
-            <Meter label="Context used" fraction={full} />
-            <span>{used ? (ctx?.window ? `${k(used)} / ${k(ctx.window)} tokens` : "tokens used") : "Not measured yet"}</span>
-          </div>
+        <div className="usage-pop chat-usage" role="group" aria-label="Context and budget">
           <div className="usage-c">
             <div>Budget <b>{b ? `${money(b.remaining_usd)} left` : "—"}</b></div>
             <Meter label="Budget committed" fraction={committed} />
             <span>{b ? `${money(b.spent_usd)} spent${reserved ? ` · ${money(reserved)} reserved` : ""} · ${money(b.limit_usd)} limit` : "Unavailable"}</span>
+          </div>
+          <div className="usage-c">
+            <div>Context <b>{ctxText}</b></div>
+            <Meter label="Context used" fraction={full} />
+            <span>{used ? (ctx?.window ? `${k(used)} / ${k(ctx.window)} tokens` : "tokens used") : "Not measured yet"}</span>
           </div>
         </div>
       )}
