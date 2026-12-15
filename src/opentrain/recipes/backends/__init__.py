@@ -249,10 +249,11 @@ class JobStore:
         record, and return a note for its detail."""
         if not (job.get("modal_app") or job.get("pod")):
             return ""
-        from opentrain.serve.gpus import release_job
+        from opentrain.serve.gpus import release_job, write_release
 
         rec = release_job(job, log=lambda line: self.log(job["job_id"], line))
-        self.update(job["job_id"], release=rec)
+        write_release(self, job["job_id"], rec)
+        rec = self.load(job["job_id"])["release"]  # another process may have confirmed it meanwhile
         if rec["state"] == "failed":
             return "; " + rec["evidence"] + " (it may still be billing: opentrain gpus --stop)"
         if rec["state"] == "pending":

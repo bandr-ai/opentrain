@@ -366,11 +366,11 @@ class ModalBackend:
         job = self.store.load(job_id)
         if job["state"] not in ("succeeded", "failed", "cancelled") and job.get("modal_app") \
                 and not pid_alive(job.get("pid")):
-            from opentrain.serve.gpus import release_job
+            from opentrain.serve.gpus import release_job, write_release
 
             rec = release_job(job, log=lambda line: self.store.log(job["job_id"], line))
             # cancelled either way (nothing follows the job any more); the release says whether the app stopped
-            self.store.update(job["job_id"], state="cancelled", release=rec,
+            write_release(self.store, job["job_id"], rec, state="cancelled",
                               detail="cancelled; the Modal app was stopped from here" if rec["state"] != "failed"
                               else f"cancelled, but {rec['evidence']}: it may still be billing (opentrain gpus --stop)")
 

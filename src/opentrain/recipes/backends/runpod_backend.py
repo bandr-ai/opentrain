@@ -335,10 +335,12 @@ class RunPodBackend:
         self.store.request_cancel(job_id)
         job = self.store.load(job_id)
         if job["state"] not in ("succeeded", "failed", "cancelled") and job.get("pod") and not pid_alive(job.get("pid")):
+            from opentrain.serve.gpus import write_release
+
             got: dict[str, Any] = {}
             ok = delete_pod(job["pod"], log=lambda line: self.store.log(job["job_id"], line), record=got.update)
             # cancelled either way (nothing follows the job any more); the release says whether the pod is gone
-            self.store.update(job["job_id"], state="cancelled", release=got,
+            write_release(self.store, job["job_id"], got, state="cancelled",
                               detail="cancelled; the pod was terminated from here" if ok else
                               f"cancelled, but {got['evidence']}: it may still be billing (opentrain gpus --stop)")
 

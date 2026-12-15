@@ -91,10 +91,11 @@ def registry() -> dict[str, dict[str, Any]]:
 
 
 def _registry_known() -> dict[str, dict[str, Any]] | None:
-    """The registry, or None when it exists and could not be read: an absence there is then no evidence."""
+    """The registry, or None when it is missing or could not be read: an absence there is then no evidence (a
+    worker that started a GPU wrote it, so a missing file means something else is wrong)."""
     p = _path()
     if not p.exists():
-        return {}
+        return None
     try:
         return json.loads(p.read_text())
     except (OSError, ValueError):
@@ -345,15 +346,21 @@ def record_release(store: Any, jid: str, rid: str, rec: dict[str, Any]) -> None:
     """A worker writing its own job's release record after stopping ``rid``. A failure is not written over a
     release, and when ``rid`` is no longer in the registry someone else stopped it meanwhile and confirmed it
     (``gpus --stop``, ``reconcile``): released, not failed."""
-    with locked(store.path(jid)):  # one writer of the record at a time: this worker, reconcile, gpus --stop
-        if rec["state"] in ("failed", "pending"):
-            prior = (store.load(jid).get("release") or {}).get("state")
-            if prior == "released":
-                return
-            known = _registry_known()
-            if rec["state"] == "failed" and known is not None and rid not in known:
-                rec = release_record("released", f"stopped from outside this job ({rec['evidence']} here)")
-        store.update(jid, release=rec)
+    if rec["state"] == "failed":
+        known = _registry_known()
+        if known is not None and rid not in known:
+            rec = release_record("released", f"stopped from outside this job ({rec['evidence']} here)")
+    write_release(store, jid, rec)
+
+
+def write_release(store: Any, jid: str, rec: dict[str, Any], **fields: Any) -> None:
+    """Write a job's release record (and ``fields`` with it) under the job file's lock, never turning a
+    confirmed release back into failed or pending: whoever confirmed the stop first wins."""
+    with locked(store.path(jid)):  # one writer of the record at a time: the worker, reconcile, gpus --stop
+        prior = (store.load(jid).get("release") or {}).get("state")
+        if prior == "released" and rec["state"] in ("failed", "pending"):
+            rec = store.load(jid)["release"]
+        store.update(jid, release=rec, **fields)
 
 
 def _record_on_job(entry: dict[str, Any], rec: dict[str, Any]) -> None:
@@ -372,9 +379,7 @@ def _record_on_job(entry: dict[str, Any], rec: dict[str, Any]) -> None:
 
         if job.get("state") not in TERMINAL and pid_alive(job.get("pid")):
             return  # its worker is alive and writes the file: it records its own stop (record_release)
-        with locked(js.path(job["job_id"])):
-            if (js.load(job["job_id"]).get("release") or {}).get("state") != "released":
-                js.update(job["job_id"], release=rec)
+        write_release(js, job["job_id"], rec)
     except (KeyError, OSError, ValueError):
         pass
 

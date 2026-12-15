@@ -740,3 +740,29 @@ def test_runpod_handoff_writes_succeeded_and_its_release_together(monkeypatch, t
     done = [w for w in writes if w.get("state") == "succeeded"]
     assert done and done[0]["release"]["state"] == "not_needed"
     assert gpus.registry()["podH"]["kind"] == "serving"
+
+
+def test_a_missing_registry_is_no_proof_of_an_outside_stop(monkeypatch, tmp_path):
+    store, job, _ = _modal_job(monkeypatch, tmp_path, [START, DONE])
+
+    def stop_fails_and_registry_vanishes(a, **k):
+        os.remove(os.environ["OPENTRAIN_GPUS_FILE"])
+        return False, f"could not stop Modal app {a}: offline"
+
+    monkeypatch.setattr(gpus, "modal_stop", stop_fails_and_registry_vanishes)
+    modal_backend.run(store, job)
+    assert store.load(job["job_id"])["release"]["state"] == "failed"
+
+
+def test_a_dead_workers_cleanup_never_overwrites_a_release_made_elsewhere(monkeypatch, tmp_path):
+    store = JobStore(tmp_path)
+    job = _held(store, tmp_path, modal_app="ap-race")
+
+    def stop_fails_while_reconcile_confirms(a, **k):
+        store.update(job["job_id"], release=gpus.release_record("released", f"Modal app {a} stopped (reconcile)"))
+        return False, f"could not stop Modal app {a}: offline"
+
+    monkeypatch.setattr(gpus, "modal_stop", stop_fails_while_reconcile_confirms)
+    st = store.status(job["job_id"])
+    assert store.load(job["job_id"])["release"]["state"] == "released"
+    assert "may still be billing" not in st.detail
