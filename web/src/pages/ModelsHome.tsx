@@ -7,18 +7,33 @@ import { current, useModels } from "./Climb";
 import { fillComposer } from "./Composer";
 import { Dock } from "./Dock";
 import { ClimbHero, GlyphCaret, GlyphTable, GlyphTerminal } from "./Glyphs";
+import { HomeArt } from "./HomeArt";
 import { planPending } from "./Plan";
 
 const TEMPLATES = [
-  { key: "coding", title: "Import coding traces", Glyph: GlyphTerminal, hint: "Train on how you already work.",
+  { key: "coding", title: "Import coding traces", Glyph: GlyphTerminal, shape: "warp" as const, hint: "Your coding-agent sessions become the training data. The model learns from work you already did.",
     text: "Help me choose repositories and import coding traces for review. Show me the data before we plan training." },
-  { key: "dataset", title: "Use a dataset", Glyph: GlyphTable, hint: "Bring prompts or examples you have.", text: "Help me choose or import a dataset for a new model." },
-  { key: "describe", title: "Describe a model", Glyph: GlyphCaret, hint: "Say what it should do; the agent builds the data.", text: "Help me define a new model. Ask me what it should do and what data I have." },
+  { key: "dataset", title: "Use a dataset", Glyph: GlyphTable, shape: "wave" as const, hint: "Bring prompts or examples you have.", text: "Help me choose or import a dataset for a new model." },
+  { key: "describe", title: "Describe a model", Glyph: GlyphCaret, shape: "swirl" as const, hint: "Say what it should do; the agent builds the data.", text: "Help me define a new model. Ask me what it should do and what data I have." },
 ];
 
 const start = (kind: string, name: string, n: number) => kind === "coding"
   ? `Review my coding traces and suggest any additional imports. Keep my ${n} sealed tasks fixed and propose a baseline evaluation.`
   : `Start a model from ${name}: score the base model on its ${n} held-out rows, then plan a first post-training run.`;
+
+/** One way to start, on the empty home: its picture moves while the card is hovered or focused. */
+function StartCard({ title, hint, shape, tall, onPick }: {
+  title: string; hint: string; shape: "warp" | "wave" | "swirl"; tall: boolean; onPick: () => void;
+}) {
+  const [live, setLive] = useState(false);
+  return (
+    <button className={tall ? "tall" : ""} onClick={onPick} onMouseEnter={() => setLive(true)}
+      onMouseLeave={() => setLive(false)} onFocus={() => setLive(true)} onBlur={() => setLive(false)}>
+      <span className="home-pic"><HomeArt shape={shape} live={live} scale={tall ? 0.55 : 0.7} /></span>
+      <span className="home-words"><strong>{title}</strong><small>{hint}</small></span>
+    </button>
+  );
+}
 
 export default function ModelsHome() {
   const { sessions, needsYou, plans, jobs, open, asks } = useApp();
@@ -50,29 +65,33 @@ export default function ModelsHome() {
   return (
     <div className="rv-page rv-home">
       <div className="rv-wrap">
-        <header className="ws-line">
+        {!empty && <header className="ws-line">
           <h1>Models</h1>
           {(models.length > 1 || hasVersions) && <input type="search" className="ws-search" value={query}
             aria-label="Search models" placeholder="Search models or versions" onChange={e => setQuery(e.target.value)} />}
-        </header>
+        </header>}
         {res.error && <div role="alert">Couldn’t load models. <button className="rv-btn" onClick={res.reload}>Retry</button></div>}
         {!res.data && !res.error && <p role="status">Loading models…</p>}
         {!!open.length && <div className="decision-stack" aria-live="polite">
           {open.map(page => <PendingDecision key={page.id} page={page}
             chat={displayTitle(sessions.find(s => s.id === page.session_id)?.title, "Open chat")} />)}
         </div>}
-        {empty && <div className="home-hero">
-          <ClimbHero />
-          <p>Every run is scored on tasks it never trained on. Only improvements are kept.</p>
-        </div>}
-        <section className={"model-actions" + (empty ? " big" : "")} aria-label="Start a model">
-            {TEMPLATES.map(({ key, title, hint, Glyph, text }) => (
+        {empty ? <>
+          <div className="home-hero">
+            <h1>What should your model<br />get better at?</h1>
+            <ClimbHero />
+          </div>
+          <section className="home-bento" aria-label="Start a model">
+            {TEMPLATES.map(({ key, ...t }, i) => <StartCard key={key} {...t} tall={i === 0}
+              onPick={() => { setAbout(""); fillComposer(t.text); }} />)}
+          </section>
+        </> : <section className="model-actions" aria-label="Start a model">
+            {TEMPLATES.map(({ key, title, Glyph, text }) => (
               <button key={key} onClick={() => { setAbout(""); fillComposer(text); }}>
-                <Glyph size={empty ? 26 : 19} />
-                {empty ? <span><strong>{title}</strong><small>{hint}</small></span> : title}
+                <Glyph size={19} />{title}
               </button>
             ))}
-        </section>
+        </section>}
         {!!models.length && <section aria-label="Models">
           <div className="model-entry model-columns"><span>Model</span><span>Version</span><span>Tasks passed</span></div>
           {!shown.length && <p role="status">No matching models</p>}
