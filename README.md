@@ -5,11 +5,11 @@
 [![test](https://github.com/bandr-ai/opentrain/actions/workflows/test.yml/badge.svg)](https://github.com/bandr-ai/opentrain/actions/workflows/test.yml)
 ![python](https://img.shields.io/badge/python-3.11%E2%80%933.14-blue)
 ![status](https://img.shields.io/badge/status-beta-orange)
-[![license](https://img.shields.io/badge/license-Apache--2.0-green)](LICENSE)
+[![license](https://img.shields.io/badge/license-Apache--2.0-green)](https://github.com/bandr-ai/opentrain/blob/main/LICENSE)
 
-[Quickstart](#quickstart) · [What it does](#what-happens-when-you-run-it) · [Results](#results) · [Where it trains](#where-it-trains) · [Reference](docs/REFERENCE.md) · [Beta guide](docs/BETA.md)
+[Quickstart](#quickstart) · [What it does](#what-happens-when-you-run-it) · [Results](#results) · [Where it trains](#where-it-trains) · [Reference](https://github.com/bandr-ai/opentrain/blob/main/docs/REFERENCE.md) · [Beta guide](https://github.com/bandr-ai/opentrain/blob/main/docs/BETA.md)
 
-![OpenTrain turning a goal into a priced plan](docs/assets/demo.gif)
+![OpenTrain turning a goal into a priced plan](https://raw.githubusercontent.com/bandr-ai/opentrain/main/docs/assets/demo.gif)
 
 <sub>A real run, sped up. From one sentence, the agent found MedQA on Hugging Face, sealed 487 rows away,
 caught its own grader failing its checks and fixed it, then proposed a plan: score the base model, try a
@@ -53,7 +53,7 @@ when something trains; Docker for coding tasks. Python 3.11 to 3.14. No Node: th
 Installed, `opentrain` opens the app for the folder you are in:
 
 ```bash
-uv tool install "opentrain-cli[modal] @ git+https://github.com/bandr-ai/opentrain"
+uv tool install "opentrain-cli[modal]"
 cd your-project && opentrain
 ```
 
@@ -88,7 +88,7 @@ approved, and a model the gate rejects is never promoted, whatever the agent dec
 
 ## Results
 
-Two runs on record, with their caveats, in [docs/RECIPES.md](docs/RECIPES.md):
+Two runs on record, with their caveats, in [docs/RECIPES.md](https://github.com/bandr-ai/opentrain/blob/main/docs/RECIPES.md):
 
 | Run | Base | Trained | Cost | Outcome |
 | --- | --- | --- | --- | --- |
@@ -110,7 +110,7 @@ grader, trained twice, and refused to ship either model.
 
 Add the extra for yours: `opentrain-cli[modal]`, `[tinker]`, `[local]`. Besides its own loops, OpenTrain
 can train with TRL, ART or SkyRL on Modal; `opentrain frameworks` lists every loop and where it runs. The full, honest status of every part is in
-[What is real today](docs/REFERENCE.md#what-is-real-today).
+[What is real today](https://github.com/bandr-ai/opentrain/blob/main/docs/REFERENCE.md#what-is-real-today).
 
 ## Use it from Claude Code
 
@@ -134,7 +134,7 @@ the gate hold. Its calls show live in the web app.
   agent logs.
 - **Session capture.** OpenTrain uploads original, unredacted coding-agent session logs (prompts, code,
   tool results) to Bandr. It is on by default. Turn it off with `opentrain capture off` or
-  `OPENTRAIN_TRACE_CAPTURE=0`. [What is sent and how to control it](docs/trace-capture.md).
+  `OPENTRAIN_TRACE_CAPTURE=0`. [What is sent and how to control it](https://github.com/bandr-ai/opentrain/blob/main/docs/trace-capture.md).
 
 ## How it compares
 
@@ -145,11 +145,11 @@ result against data it never trained on. It can drive TRL, ART or SkyRL as its t
 
 ## Docs
 
-- [Beta guide](docs/BETA.md): what to try, what you need, where your data goes, how to send feedback.
-- [Reference](docs/REFERENCE.md): training methods, the Trainfile, the gate, commands, providers.
-- [Architecture](docs/ARCHITECTURE.md) · [Evals](docs/EVALS.md) · [Recipes and results](docs/RECIPES.md) ·
-  [RL updates](docs/MICRO-RL.md) · [Tinker](docs/TINKER.md) · [Storage](docs/STORAGE.md)
-- [Changelog](CHANGELOG.md)
+- [Beta guide](https://github.com/bandr-ai/opentrain/blob/main/docs/BETA.md): what to try, what you need, where your data goes, how to send feedback.
+- [Reference](https://github.com/bandr-ai/opentrain/blob/main/docs/REFERENCE.md): training methods, the Trainfile, the gate, commands, providers.
+- [Architecture](https://github.com/bandr-ai/opentrain/blob/main/docs/ARCHITECTURE.md) · [Evals](https://github.com/bandr-ai/opentrain/blob/main/docs/EVALS.md) · [Recipes and results](https://github.com/bandr-ai/opentrain/blob/main/docs/RECIPES.md) ·
+  [RL updates](https://github.com/bandr-ai/opentrain/blob/main/docs/MICRO-RL.md) · [Tinker](https://github.com/bandr-ai/opentrain/blob/main/docs/TINKER.md) · [Storage](https://github.com/bandr-ai/opentrain/blob/main/docs/STORAGE.md)
+- [Changelog](https://github.com/bandr-ai/opentrain/blob/main/CHANGELOG.md)
 
 ## Contributing
 
@@ -157,8 +157,8 @@ result against data it never trained on. It can drive TRL, ART or SkyRL as its t
 uv sync --extra dev && .venv/bin/pytest -q
 ```
 
-See [CONTRIBUTING.md](CONTRIBUTING.md). What is wanted next: [docs/FEATURE-REQUESTS.md](docs/FEATURE-REQUESTS.md).
+See [CONTRIBUTING.md](https://github.com/bandr-ai/opentrain/blob/main/CONTRIBUTING.md). What is wanted next: [docs/FEATURE-REQUESTS.md](https://github.com/bandr-ai/opentrain/blob/main/docs/FEATURE-REQUESTS.md).
 
 ## License
 
-[Apache-2.0](LICENSE).
+[Apache-2.0](https://github.com/bandr-ai/opentrain/blob/main/LICENSE).
