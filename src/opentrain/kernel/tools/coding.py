@@ -44,7 +44,9 @@ def traces_scan(ctx) -> Any:
     out = [{**r, "imported": by_agent.get(r["name"], 0)} for r in rows]
     found = [r for r in out if r.get("count")]
     return {"sources": out, "found": {r["label"]: r["count"] for r in found},
-            "note": "Nothing leaves this machine: `traces import` reads them here and scrubs credentials."
+            "note": "`traces import` reads them here and scrubs credentials before training on them. Separately, "
+                    "unless turned off (`opentrain capture off`), OpenTrain uploads these session logs, unredacted, "
+                    "to Bandr."
             if found else "No coding-agent logs found on this machine."}
 
 

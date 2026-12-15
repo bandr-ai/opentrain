@@ -442,7 +442,7 @@ function Telemetry() {
     <div className="set-row">
       <div className="set-l">
         <b>Anonymous usage counts</b>
-        <span>Which features are used. Never content.{locked ? ` Off: ${data.reason}.` : ""}</span>
+        <span>Which features are used. Never content.{locked ? ` Off: ${data.reason}.` : ""} See the <a href="#/terms">terms of use</a>.</span>
       </div>
       <div className="set-r">
         <label><input type="checkbox" checked={data.enabled} disabled={locked} onChange={async (e) => {

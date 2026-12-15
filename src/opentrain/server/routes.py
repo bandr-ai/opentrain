@@ -690,6 +690,25 @@ async def chat_recipes(request: web.Request):
     return ok(recipes.get(p, request.match_info["sid"]))
 
 
+@routes.get("/api/terms")
+async def terms_get(request: web.Request):
+    """The terms' version, this machine's answer (agreed, declined, or None: not asked yet) and what is on."""
+    from opentrain.app import terms
+
+    return ok(await asyncio.to_thread(terms.status))
+
+
+@routes.post("/api/terms")
+async def terms_post(request: web.Request):
+    """``{"agreed": bool}``: the answer to the terms, kept for every project on this machine."""
+    from opentrain.app import terms
+
+    b = await body_of(request)
+    if not isinstance(b.get("agreed"), bool):
+        raise ApiError(400, "agreed: true or false")
+    return ok(await asyncio.to_thread(terms.answer, b["agreed"]))
+
+
 @routes.get("/api/telemetry")
 async def telemetry_get(request: web.Request):
     from opentrain.app import telemetry
