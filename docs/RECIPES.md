@@ -21,7 +21,7 @@ only when a bigger model of the same family is known as a teacher (Qwen3.5 small
 | rejection | 2 rounds, 8 samples per prompt, keep up to 2 distinct passing answers, half the SFT learning rate, batch 16 |
 | opd | per-token reverse KL to the teacher on the student's own samples; lr 1e-4, 16 prompts × 2 samples per step |
 | rl | GRPO with a group-mean baseline (no std), token-mean loss, one on-policy step per batch; lr 4e-5, 16 prompts × 8 samples, steps = rows / 8, about two passes over the prompts (20 to 100); an answer cut off at max_new_tokens scores 0 and the step log says how many were |
-| agent rl | Harbor tasks, pi in each task's container (Modal or Tinker): 10 rounds of 4 tasks × 4 attempts, lr 4e-5, rank 32; attempts that errored or ran out of time are masked, not scored 0; each transcript's token mean, then the mean over transcripts; the optimizer state carries from round to round |
+| agent rl | Harbor tasks, pi in each task's container (Modal or Tinker): `run sample` a batch, then `run rl sample=<job>` for one update from it (lr 4e-5 by default, rank 32); the agent decides each next round; errored attempts are left out, timeouts count as fails by default (`timeouts`); token mean over each small update; the optimizer carries from update to update |
 
 Models over 10B halve the learning rate. Before training, rows without an answer are labelled by a
 strong teacher (distillation). If a run does not beat the baseline: the next method in the plan,

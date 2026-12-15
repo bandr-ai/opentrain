@@ -158,13 +158,15 @@ def test_an_update_is_priced_from_its_transcripts_and_needs_them(monkeypatch, tm
         backend.launch(TrainSpec(**{**spec.__dict__, "data": tmp_path / "missing.jsonl"}))
 
 
-def test_an_update_from_attempts_runs_on_tinker_only():
+def test_an_update_from_attempts_runs_where_a_trainer_says_it_does():
+    """Modal and Tinker both run rl_update, so both say so: the capability list is what `recipe backends` shows
+    the agent and what rl_update checks, never a hard-coded pair of names."""
     from opentrain.recipes.frameworks import check
 
     spec = TrainSpec(base_model="Qwen/Qwen3.5-4B", data="x", method="rl", extra={"environment": "attempts"})
-    assert "rl" in check(spec, "tinker").attempts
+    assert "rl" in check(spec, "tinker").attempts and "rl" in check(spec, "modal").attempts
     with pytest.raises(ValueError, match="from scored attempts"):
-        check(spec, "modal")
+        check(spec, "runpod")
 
 
 def test_the_base_model_is_called_on_tinker_by_its_saved_sampler_path(tmp_path):
