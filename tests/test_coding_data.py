@@ -238,7 +238,7 @@ def test_only_examples_that_touch_a_sealed_task_are_held_back(tmp_path, monkeypa
     assert len(keep) == 4 and dropped == {"edits a sealed task's files after its work began": 3}
 
 def test_public_trajectories_in_both_shapes_become_examples():
-    from opentrain.data.traces.public import rows_to_traces
+    from opentrain.data.traces.public import convert_rows
 
     tool_shape = [{"role": "system", "content": "sys"},
                   {"role": "user", "content": [{"type": "text", "text": "<uploaded_files>\n/testbed\n</uploaded_files> fix it"}]},
@@ -260,9 +260,9 @@ def test_public_trajectories_in_both_shapes_become_examples():
                                                    "<parameter=new_str>b</parameter>\n</function>"},
                   {"role": "user", "content": "Execution output of [file_editor]:\nok"},
                   {"role": "assistant", "content": "<function=finish>\n<parameter=command>submit</parameter>\n</function>"}]
-    one = rows_to_traces("SWE-bench/SWE-smith-trajectories", [{"messages": json.dumps(tool_shape), "resolved": True},
-                                                              {"messages": json.dumps(tool_shape), "resolved": False}])
-    two = rows_to_traces("R2E-Gym/R2EGym-SFT-Trajectories", [{"messages": text_shape}])
+    one = convert_rows("SWE-bench/SWE-smith-trajectories", [{"messages": json.dumps(tool_shape), "resolved": True},
+                                                            {"messages": json.dumps(tool_shape), "resolved": False}])[0]
+    two = convert_rows("R2E-Gym/R2EGym-SFT-Trajectories", [{"messages": text_shape}])[0]
     assert len(one) == 1  # unresolved trajectories are left out
     (a,), _ = examples(one[0])
     (b,), _ = examples(two[0])
@@ -327,11 +327,11 @@ def test_a_card_lines_up_in_unicode_and_in_ascii():
 
 def test_one_shot_runs_are_not_work_and_shell_edits_are():
     one = trace(Step("user", "You are grading one answer."), Step("agent", "8/10"))
-    assert one.one_shot and not one.changed_code
+    assert one.one_shot
     shell = trace(Step("user", "bump the version"),
                   Step("agent", "", [ToolUse("s", "Bash", "shell", {"command": "sed -i '' 's/0.1/0.2/' pyproject.toml"},
                                              output="", exit_code=0)]))
-    assert not shell.one_shot and shell.changed_code
+    assert not shell.one_shot
     (ex,), _ = examples(shell)
     assert ex["meta"]["outcome"]["changed_code"] is True
 

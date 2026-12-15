@@ -366,17 +366,6 @@ def is_weak(store: Store, task_id: str) -> bool:
     return bool(c and c.weak)
 
 
-def rl_ready(state: Path) -> list[str]:
-    """Training tasks RL may attempt: verified by their controls (not weak), graded by tests, never sealed."""
-    store, held = Store(state), HeldoutStore(state)
-    out = []
-    for task_id in store.ids():
-        c = store.controls(task_id)
-        if task_id not in held and c and c.valid and not c.weak and not is_judged_task(store.get(task_id)):
-            out.append(task_id)
-    return out
-
-
 PUBLIC = "hub:"
 """The ``repo`` of a task imported from a public task dataset (``data/hub.py``): ``hub:<dataset>``."""
 

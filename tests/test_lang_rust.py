@@ -86,8 +86,6 @@ def test_files_and_projects():
     assert not a.is_test("src/lib.rs") and a.is_source("src/text.rs") and not a.is_source("target/debug/x.rs")
     assert a.project(["Cargo.toml", "crates/core/Cargo.toml", "crates/core/src/lib.rs"], "crates/core/src/lib.rs") \
         == "crates/core"
-    assert a.inline_tests("src/lib.rs", SRC)
-    assert not a.inline_tests("src/lib.rs", SRC.split("#[cfg(test)]")[0])
 
 
 def test_functions_skip_test_items_and_trivial_bodies():

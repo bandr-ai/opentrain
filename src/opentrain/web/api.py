@@ -628,7 +628,6 @@ def home(state: Path) -> dict[str, Any]:
     vs = versions(state)
     cur = next((v for v in vs["versions"] if v["current"]), None)
     store = _training_store(state)
-    bench = _latest_bench(state)
     return {
         "state": str(state),
         "opentrain": __version__,
@@ -643,25 +642,12 @@ def home(state: Path) -> dict[str, Any]:
         "latest_run": latest,
         "last_note": last_note,
         "tasks": {"training": len(store.ids()) if store else 0, "heldout": _count_tasks(state / "heldout")},
-        "bench": ({"at": bench.get("at"), "yield": (bench.get("yield") or {}).get("verified_candidates"),
-                   "sessions": (bench.get("yield") or {}).get("sessions"),
-                   "model_share_pct": (bench.get("time") or {}).get("model_share_of_working_time_pct")}
-                  if bench else None),
         "trend": [{"version": v["version"], "pass_rate": v["pass_rate"], "median_seconds": v["median_seconds"]}
                   for v in vs["versions"]],
     }
 
 
 # ---------------------------------------------------------------- data
-
-
-def _latest_bench(state: Path) -> dict[str, Any] | None:
-    files = sorted((state / "bench").glob("bench-*.json")) if (state / "bench").is_dir() else []
-    for f in reversed(files):
-        data = _read_json(f)
-        if isinstance(data, dict):
-            return {**data, "file": f.name}
-    return None
 
 
 def _attempts(state: Path, task_id: str) -> dict[str, Any] | None:
@@ -703,24 +689,12 @@ def _task_row(store: Store, state: Path, tid: str) -> dict[str, Any]:
 
 
 def data(state: Path) -> dict[str, Any]:
-    bench = _latest_bench(state)
     store = _training_store(state)
     tasks = [_task_row(store, state, t) for t in store.ids()] if store else []
     tasks.sort(key=lambda r: r.get("created_at") or "", reverse=True)
     heldout_ids = _read_json(state / "heldout" / "ids.json")
     train_ids = _read_json(state / "tasks" / "train.json")
-    y = (bench or {}).get("yield") or {}
     return {
-        "bench": {
-            "file": bench.get("file"), "at": bench.get("at"), "source": bench.get("source"),
-            "yield": {k: y.get(k) for k in ("sessions", "verified_candidates", "repairable", "yield_per_100",
-                                            "coding_sessions", "yield_per_coding_session_pct",
-                                            "yield_with_repair_per_100", "multi_prompt_candidates")},
-            "funnel": y.get("funnel") or [],
-            "skip_details": y.get("skip_details") or {},
-            "time": bench.get("time"),
-            "split": bench.get("split"),
-        } if bench else None,
         "built": {
             "training": len(tasks),
             "heldout": _count_tasks(state / "heldout"),

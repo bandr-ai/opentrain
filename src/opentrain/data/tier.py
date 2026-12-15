@@ -47,7 +47,6 @@ TIERS = ("easy", "medium", "hard")
 MIX = {"easy": 0.15, "medium": 0.70, "hard": 0.15}
 """The share of each tier the sealed eval aims for."""
 
-FAR = 200
 WEIGHTS = {"intercept": -3.5609551435807645, "files": 2.291747702596072, "spread": 0.12488436394909054,
            "named": -0.7939298303991543, "added": 0.9960992472799457}
 EASY_MAX, HARD_MIN = -1.3043754494700268, 1.4024140194020613

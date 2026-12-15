@@ -1,7 +1,7 @@
 """Rust: cargo crates, the tests ``cargo test`` runs (``#[cfg(test)]`` modules in the source, ``tests/*.rs``).
 
 Unit tests usually sit in the file they test, under ``#[cfg(test)] mod tests``: no bug goes in such an item
-or in a ``#[test]`` fn, and a source file holding one is its own test file (``inline_tests``). Stable cargo
+or in a ``#[test]`` fn, and a source file holding one is its own test file (``synth.inline_tests_at``). Stable cargo
 has no machine-readable test output, so ``read`` parses libtest's text: ``test path::name ... ok|FAILED``,
 the ``---- name stdout ----`` failure blocks, and the ``Running <target>`` lines that say which test binary
 a name belongs to (stdout and stderr are merged so those stay in order).
@@ -94,13 +94,6 @@ class Rust(Adapter):
         parts = path.split("/")
         return "tests" in parts[:-1] or "benches" in parts[:-1] or parts[-1] in ("tests.rs", "test.rs") \
             or parts[-1].endswith("_test.rs")
-
-    def inline_tests(self, path: str, src: str) -> bool:
-        """A source file that holds its own unit tests (a ``#[cfg(test)]`` module or ``#[test]`` fns)."""
-        p = self.parser(path)
-        if not p or "test" not in src:
-            return False
-        return any(_is_test_item(n) for n in of_type(p.parse(src.encode()).root_node, "mod_item", "function_item"))
 
     # --- code
 
