@@ -31,18 +31,24 @@ from __future__ import annotations
 import base64
 import json
 import os
-import secrets
 import sys
 import threading
 import time
 import urllib.error
 import urllib.request
-from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
 
 from opentrain.kernel.plugs import Endpoint, JobStatus, TrainSpec
-from opentrain.recipes.backends import JobStore, check, spec_from_dict, spec_to_dict, worker_main
+from opentrain.recipes.backends import (
+    JobStore,
+    answering_on,
+    check,
+    serving_key_for,
+    spec_from_dict,
+    spec_to_dict,
+    worker_main,
+)
 from opentrain.recipes.backends.checkpoints import cap_note, saved_note
 from opentrain.recipes.models import SERVE_VLLM
 
@@ -168,12 +174,7 @@ def _api(method: str, path: str, body: dict | None = None, *, timeout: float = 6
 
 
 def serving_key() -> str:
-    from opentrain.kernel import credentials
-
-    key = os.environ.get(SERVE_KEY_ENV) or credentials.get_or_create(SERVE_KEY_ID,
-                                                                     lambda: "ot-" + secrets.token_urlsafe(24))
-    os.environ[SERVE_KEY_ENV] = key
-    return key
+    return serving_key_for(SERVE_KEY_ENV, SERVE_KEY_ID)
 
 
 def _job_gpus(spec: TrainSpec) -> list[str]:
@@ -567,18 +568,9 @@ def hourly(base: str) -> float:
     return float((_pods().get(base) or {}).get("hourly") or 1.0)
 
 
-@contextmanager
 def answering(base: str):
     """Count answers in flight on a pod; yields a function giving this answer's share of its price."""
-    with _lock:
-        _inflight["n"] += 1
-    t0 = time.time()
-    peak = [_inflight["n"]]
-    try:
-        yield lambda: round((time.time() - t0) * hourly(base) / 3600 / max(1, peak[0]), 6)
-    finally:
-        with _lock:
-            _inflight["n"] -= 1
+    return answering_on(_lock, _inflight, lambda s: s * hourly(base) / 3600)
 
 
 _ready: dict[tuple[str, str], float] = {}
