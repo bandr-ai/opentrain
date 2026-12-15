@@ -9,7 +9,12 @@
 
 [Quickstart](#quickstart) · [What it does](#what-happens-when-you-run-it) · [Results](#results) · [Where it trains](#where-it-trains) · [Reference](docs/REFERENCE.md) · [Beta guide](docs/BETA.md)
 
-<!-- Recording goes here: docs/assets/demo.gif (goal, plan, approval, training, held-out score). -->
+![OpenTrain turning a goal into a priced plan](docs/assets/demo.gif)
+
+<sub>A real run, sped up. From one sentence, the agent found MedQA on Hugging Face, sealed 487 rows away,
+caught its own grader failing its checks and fixed it, then proposed a plan: score the base model, try a
+better prompt, then RL, with prices, a stop rule, and no SFT on bare answer letters (that teaches the format,
+not the medicine). About 2.5 minutes; nothing spent until the plan is approved.</sub>
 
 You say what the model should get better at. OpenTrain's agent finds or builds the data, measures the base
 model, picks the cheapest method that could work (a better prompt, SFT, distillation, RL), trains it on
