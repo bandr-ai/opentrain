@@ -6,6 +6,10 @@ says so here.
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-15
+
+The first release on PyPI. Licensed under Apache-2.0.
+
 ### The gate's bar: exact tests, plain words, and a bar the person sets
 - The dataset gate weighs fixed rows against regressed ones by a paired test instead of refusing on any single
   lost row, as the coding gate already did. Pass/fail rows use an exact sign test on the rows that changed
@@ -700,5 +704,6 @@ The first release on PyPI, for beta users.
 - `opentrain report`: counts only, to send with feedback.
 - Logins other tools keep (Modal, Hugging Face, Kaggle, RunPod, Fireworks) are used as they are.
 
-[Unreleased]: https://github.com/bandr-ai/opentrain/compare/v0.2.0...HEAD
+[Unreleased]: https://github.com/bandr-ai/opentrain/compare/v0.3.0...HEAD
+[0.3.0]: https://github.com/bandr-ai/opentrain/releases/tag/v0.3.0
 [0.2.0]: https://github.com/bandr-ai/opentrain/releases/tag/v0.2.0

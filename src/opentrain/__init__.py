@@ -1,6 +1,6 @@
 """OpenTrain: the open harness for training models."""
 
-__version__ = "0.2.0"
+__version__ = "0.3.0"
 
 USER_AGENT = f"opentrain/{__version__} (+https://github.com/bandr-ai/opentrain)"
 """Sent on every HTTP call. Python's default (``Python-urllib/3.x``) is refused by the Cloudflare edge in front of
