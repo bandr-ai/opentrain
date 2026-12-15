@@ -14,6 +14,7 @@ import { EvalDetail } from "./pages/Evals";
 import Jobs from "./pages/Jobs";
 import Artifacts, { Artifact } from "./pages/Artifacts";
 import Settings from "./pages/Settings";
+import TermsPage, { TermsPrompt, TermsStatus } from "./pages/Terms";
 import { Experiments, Splits } from "./pages/Workspace";
 import { TraceExamples } from "./pages/TraceExamples";
 import { armAudio, hear, resetSoundWatch } from "./sounds";
@@ -283,6 +284,10 @@ export default function App() {
   );
 
   const stale = useStale();
+  // the terms, asked once per machine (agree, or carry on without agreeing)
+  const [terms, setTerms] = useState<TermsStatus | null>(null);
+  const reloadTerms = useCallback(() => { api.get<TermsStatus>("/api/terms").then(setTerms).catch(() => {}); }, []);
+  useEffect(reloadTerms, [reloadTerms]);
   useEffect(() => { setMenu(false); }, [route.page, route.arg]);
   // Usage counts. Everything goes to this machine's own server, which keeps only names it knows (a page, a stage,
   // a button's own label) and turns a chat's id into a stand-in before anything leaves.
@@ -346,6 +351,7 @@ export default function App() {
   else if (route.page === "models") main = <BoardPage stage="ship" />;
   else if (route.page === "jobs") { main = <Jobs id={route.arg} />; selected = "jobs"; }
   else if (route.page === "settings") { main = <Settings />; selected = "settings"; }
+  else if (route.page === "terms") main = <TermsPage key={terms?.answer || ""} />;
   else if (route.page === "m" && route.arg) {
     const [id, ...version] = route.arg.split("/");
     main = <ModelPage key={route.arg} id={id} version={version.join("/")} />;
@@ -393,6 +399,7 @@ export default function App() {
         </div>
       </div>
       <DropZone />
+      {terms && route.page !== "terms" && <TermsPrompt status={terms} onAnswer={reloadTerms} />}
       <Toasts />
     </Ctx.Provider>
   );

@@ -29,6 +29,7 @@ async function until(fn, ms = 10000) {
 const sidebarHas = (p, title) => p.locator(".side-chats").getByText(title, { exact: false }).count().then((n) => n > 0);
 
 before(async () => {
+  await api(A, "POST", "/api/terms", { agreed: true }); // answered once per machine, so the prompt stays out of the way
   browser = await chromium.launch({ executablePath: process.env.CHROME || undefined, channel: process.env.CHROME ? undefined : "chrome", headless: true });
 });
 after(async () => { await browser?.close(); });
