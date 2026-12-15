@@ -96,6 +96,19 @@ class JobContext:
                 moved[self.job_id] = time.time()
             self.jobs.store.update("job", self.job_id, patch)
 
+    def metrics(self, values: dict[str, float]) -> None:
+        """Numbers the work reports (``OPENTRAIN_METRIC name=value`` lines): one (progress, value) series each."""
+        from opentrain.kernel.charts import recommend
+
+        j = self.jobs.store.get("job", self.job_id) or {}
+        series = {k: list(v) for k, v in (j.get("series") or {}).items()}
+        x = float(j.get("progress") or 0.0)
+        for name, value in values.items():
+            pts = series.get(name) or []
+            series[name] = (pts + [[x, value]])[-200:]
+        self.jobs.store.update("job", self.job_id, {"series": series,
+                                                    "charts_auto": recommend({**j, "series": series})})
+
     def stop(self, reason: str) -> None:
         """End the job because it reached a limit of its own: it fails with ``reason``, not as a cancel."""
         self.log(reason)
@@ -456,6 +469,10 @@ class Jobs:
                 if not pts or pts[-1][1] != value:  # a number measured now and then (val_loss) is drawn once
                     series[name] = (pts + [point])[-200:]
             patch["series"] = series
+        if patch.get("curve") or patch.get("reward_curve") or patch.get("series"):
+            from opentrain.kernel.charts import recommend
+
+            patch["charts_auto"] = recommend({**j, **patch})  # what to show unless the agent chose (job_charts)
         now = _now()
         clock = track_steps(j, st.get("detail") or "", now)
         if clock:

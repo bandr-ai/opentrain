@@ -1323,8 +1323,34 @@ def job_status(ctx: ToolContext, job_id: str) -> Any:
     if j.get("backend_job") and j["state"] not in ("succeeded", "failed", "cancelled"):
         _jobs(ctx).refresh(job_id)
         j = _jobs(ctx).get(job_id)
-    return {k: j.get(k) for k in ("id", "kind", "title", "state", "progress", "detail", "cost_usd", "estimate_usd",
-                                  "version", "error", "result", "time")}
+    from opentrain.kernel.charts import for_agent
+
+    out = {k: j.get(k) for k in ("id", "kind", "title", "state", "progress", "detail", "cost_usd", "estimate_usd",
+                                 "version", "error", "result", "time")}
+    charts = for_agent(j)
+    if charts:
+        out["charts"] = charts  # every series it reported, what is recommended, warnings, and what is shown
+    return out
+
+
+def job_charts(ctx: ToolContext, job_id: str, live: list[str], metrics: list[str] | None = None,
+               why: dict[str, str] | None = None) -> Any:
+    """Choose which of a job's series the person sees: ``live`` on the Live tab (at most 3, first is the main
+    chart), ``metrics`` on the Metrics tab (default: all). ``why`` says, per chart, why it is worth watching."""
+    from opentrain.kernel.charts import LIVE_MAX, recommend, series_of
+
+    j = _jobs(ctx).get(job_id)
+    have = series_of(j)
+    names = list(live) + list(metrics or [])
+    unknown = [n for n in names if n not in have]
+    if unknown:
+        raise ToolError(f"{', '.join(unknown)}: not reported by this job. It has: {', '.join(have) or 'nothing yet'}")
+    if not live or len(live) > LIVE_MAX:
+        raise ToolError(f"live takes 1 to {LIVE_MAX} charts, the most important first")
+    chosen = {"live": list(dict.fromkeys(live)), "metrics": list(dict.fromkeys(metrics or recommend(j)["metrics"])),
+              "why": {k: str(v)[:240] for k, v in (why or {}).items() if k in have}, "by": "agent", "at": time.time()}
+    ctx.project.store.update("job", job_id, {"charts": chosen})
+    return {"shown": chosen}
 
 
 async def job_wait(ctx: ToolContext, job_id: str, timeout: int = 600) -> Any:
@@ -1838,6 +1864,15 @@ def tools() -> list[Tool]:
         T("jobs", "List jobs (mining, sampling, scoring, training).", S({"active_only": {"type": "boolean"}}), jobs_list),
         T("job_status", "One job's state, progress, cost and result.", S({"job_id": {"type": "string"}}, ["job_id"]),
           job_status),
+        T("job_charts", "Choose which of a training job's charts the person sees, and why. job_status lists every "
+          "series the job reports (loss, reward, val_loss, kl, signal, length, solved, kept, or a script's own "
+          "OPENTRAIN_METRIC lines), what is recommended, and any warning (e.g. no prompts with signal). "
+          "Recommended charts show until you choose; pin what matters for this run, with a one-line reason each.",
+          S({"job_id": {"type": "string"},
+             "live": {"type": "array", "items": {"type": "string"}, "description": "1 to 3 series for the Live tab, the main one first"},
+             "metrics": {"type": "array", "items": {"type": "string"}, "description": "series for the Metrics tab; left out: all"},
+             "why": {"type": "object", "additionalProperties": {"type": "string"}, "description": "per series: why to watch it, in one line"}},
+            ["job_id", "live"]), job_charts),
         T("job_wait", "Wait until a job ends (or up to `timeout` seconds, default 600) and return its result. Use it "
           "instead of polling job_status.", S({"job_id": {"type": "string"}, "timeout": {"type": "integer"}},
                                               ["job_id"]), job_wait),

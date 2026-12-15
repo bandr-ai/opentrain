@@ -79,8 +79,11 @@ VERBS: dict[str, tuple[str, dict[str, str]]] = {
             "`command`: your own script or someone's eval harness, tracked like any run",
             {"ladder": "dataset_ladder", "dataset": "dataset_train", "build": "data_build", "train": "job_start",
              "sample": "sample_run", "rl": "rl_run", "prompt": "prompt_version", "command": "job_command"}),
-    "jobs": ("Jobs: list, one job's state, its log (cleaned, the crash and its known fix first), wait, stop",
-             {"list": "jobs", "status": "job_status", "logs": "job_logs", "wait": "job_wait", "stop": "job_stop"}),
+    "jobs": ("Jobs: list, one job's state (with every number a training run reports, recommended charts and "
+             "warnings), its log (cleaned, the crash and its known fix first), wait, stop; `charts`: choose which "
+             "of a run's charts the person sees on Live and Metrics, each with why",
+             {"list": "jobs", "status": "job_status", "logs": "job_logs", "wait": "job_wait", "stop": "job_stop",
+              "charts": "job_charts"}),
     "eval": ("Measure. `dataset`: a model or version on a dataset's sealed rows; `version`: the evaluator on "
              "sealed coding tasks; `results`: past evals; `compare`: the before/after page; `try`: one prompt; "
              "`personal`: the person's own eval; `doctor`: why the latest run went the way it did",

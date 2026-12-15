@@ -55,6 +55,10 @@ def _stop(pid: int, group: bool) -> None:
             time.sleep(0.25)
 
 
+METRIC = re.compile(r"\bOPENTRAIN_METRIC\s+(.*)")
+"""A log line ``OPENTRAIN_METRIC loss=0.42 reward=0.7`` adds a point to each named series of the job."""
+
+
 class _Progress:
     """Progress read from the work itself: a regex on its log lines, or a count of files it writes."""
 
@@ -67,6 +71,12 @@ class _Progress:
         self.last = 0.0
 
     def line(self, text: str) -> None:
+        m = METRIC.search(text)
+        if m and self.job is not None:  # the script's own numbers, charted by name
+            vals = {k: float(v) for k, v in re.findall(r"([A-Za-z_][\w.]{0,40})=(-?\d+(?:\.\d+)?(?:[eE]-?\d+)?)",
+                                                         m.group(1))}
+            if vals:
+                self.job.metrics(vals)
         if not self.regex:
             return
         m = self.regex.search(text)
