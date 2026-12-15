@@ -6,8 +6,8 @@ import { ago, money } from "../ui";
 import { current, useModels } from "./Climb";
 import { fillComposer } from "./Composer";
 import { Dock } from "./Dock";
-import { ClimbHero, GlyphCaret, GlyphTable, GlyphTerminal } from "./Glyphs";
-import { HomeArt } from "./HomeArt";
+import { GlyphCaret, GlyphTable, GlyphTerminal } from "./Glyphs";
+import { ClimbDither, HomeArt } from "./HomeArt";
 import { planPending } from "./Plan";
 
 const TEMPLATES = [
@@ -79,7 +79,7 @@ export default function ModelsHome() {
         {empty ? <>
           <div className="home-hero">
             <h1>What should your model<br />get better at?</h1>
-            <ClimbHero />
+            <ClimbDither />
           </div>
           <section className="home-bento" aria-label="Start a model">
             {TEMPLATES.map(({ key, ...t }, i) => <StartCard key={key} {...t} tall={i === 0}
