@@ -90,6 +90,18 @@ def registry() -> dict[str, dict[str, Any]]:
         return {}
 
 
+def _registry_known() -> dict[str, dict[str, Any]] | None:
+    """The registry, or None when it is missing or could not be read: an absence there is then no evidence (a
+    worker that started a GPU wrote it, so a missing file means something else is wrong)."""
+    p = _path()
+    if not p.exists():
+        return None
+    try:
+        return json.loads(p.read_text())
+    except (OSError, ValueError):
+        return None
+
+
 def _write(d: dict[str, dict[str, Any]]) -> None:
     p = _path()
     p.parent.mkdir(parents=True, exist_ok=True)
@@ -272,44 +284,137 @@ def modal_gone(app_id: str, timeout: float = 30.0) -> bool | None:
         time.sleep(3)
 
 
+def confirm_modal_stopped(app_id: str, msg: str) -> tuple[bool, str, bool]:
+    """After ``modal app stop`` said yes: ``(ok, msg, confirmed)``. Stopping can leave the app deployed, so a
+    yes alone is not a release: still listed as running is a failure. When Modal cannot be asked, the stop
+    counts but is not confirmed, and the caller keeps its registry entry so the next ``reconcile`` checks it."""
+    gone = modal_gone(app_id)
+    if gone is False:
+        return False, f"asked Modal to stop app {app_id}, but it is still listed as running", False
+    if gone is None:
+        return True, msg + " (Modal could not be asked to confirm; the next reconcile checks)", False
+    return True, msg, True
+
+
 def stop(item: Running, *, how: str = "stopped on request") -> tuple[bool, str]:
     if item.provider == "modal":
         ok, msg = modal_stop(item.id)
+        confirmed = ok
         if ok:
-            gone = modal_gone(item.id)
-            if gone is False:
-                ok, msg = False, f"asked Modal to stop app {item.id}, but it is still listed as running"
-            elif gone is None:
-                msg += " (Modal could not be asked to confirm)"
+            ok, msg, confirmed = confirm_modal_stopped(item.id, msg)
         if ok and item.kind == "serving":
             from opentrain.recipes.backends.modal_backend import serving_stopped
 
             serving_stopped(item.name, how)  # no job deploys it again unless the person asks
     elif item.provider == "runpod":
         ok, msg = runpod_terminate(item.id)
+        confirmed = ok
     elif item.id.startswith("pid:"):
         ok, msg = kill_group(int(item.id[4:]))
+        confirmed = ok
     else:
         return False, f"nothing to stop for {item.provider} {item.id} (billed per token; no machine is held)"
-    if ok:
+    entry = registry().get(item.id)
+    if confirmed:
         forget(item.id)
+    if entry and item.provider in ("modal", "runpod"):
+        _record_on_job(entry, release_record(stopped_state(ok, confirmed), f"{msg} ({how})"))
     return ok, msg
 
 
-def release_job(job: dict[str, Any], log: Callable[[str], None] | None = None) -> list[str]:
+RELEASE_STATES = ("released", "failed", "pending", "not_needed")
+
+
+def stopped_state(ok: bool, confirmed: bool) -> str:
+    """A stop's release state: released only when the provider confirmed it; asked but unconfirmed stays
+    pending (its registry entry is kept, and the next reconcile settles it); refused is failed."""
+    return "failed" if not ok else ("released" if confirmed else "pending")
+
+
+def release_record(state: str, evidence: str) -> dict[str, Any]:
+    """What a training job's file says about the GPU it held: ``{state, at, evidence}``, shown on the Runs tab.
+
+    ``pending``: the job holds it now. ``released``: the provider said it is stopped or gone. ``failed``: the
+    stop was refused or could not be confirmed, so it may still bill; its registry entry is kept, so the next
+    ``reconcile`` tries again. ``not_needed``: the job never held one, or handed it to serving."""
+    if state not in RELEASE_STATES:
+        raise ValueError(f"release state {state!r} is not one of {RELEASE_STATES}")
+    return {"state": state, "at": time.time() if state in ("released", "failed") else None, "evidence": evidence}
+
+
+def record_release(store: Any, jid: str, rid: str, rec: dict[str, Any]) -> None:
+    """A worker writing its own job's release record after stopping ``rid``. A failure is not written over a
+    release, and when ``rid`` is no longer in the registry someone else stopped it meanwhile and confirmed it
+    (``gpus --stop``, ``reconcile``): released, not failed."""
+    if rec["state"] == "failed":
+        known = _registry_known()
+        if known is not None and rid not in known:
+            rec = release_record("released", f"stopped from outside this job ({rec['evidence']} here)")
+    write_release(store, jid, rec)
+
+
+def write_release(store: Any, jid: str, rec: dict[str, Any], **fields: Any) -> None:
+    """Write a job's release record (and ``fields`` with it) under the job file's lock, never turning a
+    confirmed release back into failed or pending: whoever confirmed the stop first wins."""
+    def change(job: dict[str, Any]) -> dict[str, Any]:
+        prior = job.get("release") or {}
+        keep = prior.get("state") == "released" and rec["state"] in ("failed", "pending")
+        return {"release": prior if keep else rec, **fields}
+
+    store.update_with(jid, change)  # under the job file's lock, as every job write is
+
+
+def _record_on_job(entry: dict[str, Any], rec: dict[str, Any]) -> None:
+    """Write ``rec`` on the training job a registry entry belongs to, when that job is over (or its worker is
+    gone) and not already released. A job with a live worker is left alone: the worker is the file's writer and
+    records its own stop. Best effort: the stop already happened, and a record that cannot be written must not
+    undo that."""
+    if entry.get("kind") != "training" or not entry.get("state_dir") or not entry.get("job_id"):
+        return
+    from opentrain.recipes.backends import JobStore
+
+    try:
+        js = JobStore(Path(entry["state_dir"]))
+        job = js.load(entry["job_id"])
+        from opentrain.recipes.backends import pid_alive
+
+        if job.get("state") not in TERMINAL and pid_alive(job.get("pid")):
+            return  # its worker is alive and writes the file: it records its own stop (record_release)
+        write_release(js, job["job_id"], rec)
+    except (KeyError, OSError, ValueError):
+        pass
+
+
+def release_job(job: dict[str, Any], log: Callable[[str], None] | None = None) -> dict[str, Any]:
     """Stop whatever GPU a training job still holds (its Modal app or RunPod pod). For a job whose worker
-    died or that was cancelled while nothing was following it. Returns what happened, one line each."""
-    out = []
+    died or that was cancelled while nothing was following it. Returns its ``release_record`` for the caller to
+    write on the job. A stop that failed keeps its registry entry, so ``reconcile`` tries it again; a job
+    already released is not stopped twice."""
+    if (job.get("release") or {}).get("state") == "released":
+        return job["release"]
+    lines, ok_all, confirmed_all, held = [], True, True, False
+    targets = []
     if job.get("modal_app"):
-        out.append(modal_stop(job["modal_app"])[1])
-        forget(job["modal_app"])
+        targets.append((job["modal_app"], modal_stop))
     if job.get("pod") and not str(job.get("checkpoint") or "").startswith("runpod://"):
-        out.append(runpod_terminate(job["pod"])[1])
-        forget(job["pod"])
-    for line in out:
+        targets.append((job["pod"], runpod_terminate))
+    for rid, stop_fn in targets:
+        held = True
+        ok, msg = stop_fn(rid)
+        confirmed = ok
+        if ok and stop_fn is modal_stop:
+            ok, msg, confirmed = confirm_modal_stopped(rid, msg)
+        lines.append(msg)
+        ok_all &= ok
+        confirmed_all &= confirmed
+        if confirmed:
+            forget(rid)  # only once it is known stopped: otherwise it stays listed for the next reconcile
+    for line in lines:
         if log:
             log(line)
-    return out
+    if not held:
+        return release_record("not_needed", "the job held no Modal app or RunPod pod")
+    return release_record(stopped_state(ok_all, confirmed_all), "; ".join(lines))
 
 
 # ---------------------------------------------------------------- what is running
@@ -528,21 +633,45 @@ def inventory(*, providers: tuple[str, ...] = ("modal", "runpod", "local")) -> t
     return items, notes
 
 
+def _still_orphan(it: Running) -> bool:
+    """Read again just before stopping it: listing the providers takes up to a minute, and in that time a RunPod
+    job can finish and hand its pod to serving (its checkpoint is then ``runpod://``, and its entry says serving)."""
+    entry = registry().get(it.id)
+    if not entry or entry.get("kind") != "training":
+        return False
+    if entry.get("provider") == "runpod" and entry.get("state_dir") and entry.get("job_id"):
+        from opentrain.recipes.backends import JobStore
+
+        try:
+            job = JobStore(Path(entry["state_dir"])).load(entry["job_id"])
+        except (KeyError, OSError, ValueError):
+            return True
+        if str(job.get("checkpoint") or "").startswith("runpod://"):
+            return False
+    return True
+
+
 def reconcile(*, stop_orphans: bool = True, log: Callable[[str], None] = lambda _: None) -> list[str]:
     """At server start: stop the training GPUs whose job is over (they bill for nothing), drop registry
     entries the provider no longer has, and say what else is up. Never stops a serving app, nor an app an
     agent's command started (it is flagged as a leftover instead: the agent may have meant it to stay up)."""
     lines: list[str] = []
+    listed_at = time.time()
     items, notes = inventory()
     seen = {i.id for i in items}
     for rid, entry in registry().items():
+        if float(entry.get("since") or 0) >= listed_at:
+            continue  # started while the providers were being listed: not in that listing, not gone
         if entry.get("provider") in ("modal", "runpod") and rid not in seen and not any(
                 n.startswith(entry["provider"]) for n in notes):
             forget(rid)  # the provider says it is gone
+            _record_on_job(entry, release_record("released", f"{entry['provider']} no longer lists {rid} as running"))
     for it in items:
         if it.orphan and it.kind == "command":  # an agent's own app: flagged, never stopped behind its back
             lines.append(f"LEFTOVER: Modal app {it.name} [{it.id}] was started by job {it.job_id}, which is over, "
                          f"and is still {it.state}. `opentrain gpus --stop` stops it")
+        elif it.orphan and stop_orphans and not _still_orphan(it):
+            continue  # it changed hands while the providers were listed (a pod now serving its adapter)
         elif it.orphan and stop_orphans:
             ok, msg = stop(it)
             lines.append(f"stopped a leftover {it.provider} training GPU (job {it.job_id} is over): {msg}" if ok else msg)

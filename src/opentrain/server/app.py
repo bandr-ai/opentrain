@@ -35,6 +35,7 @@ from opentrain.kernel.project import Project, default_directory
 Attacher = Callable[["Hub", Project], None]
 QUEUE_SIZE = 4096
 HEARTBEAT = 15.0
+GPU_RECONCILE_EVERY = 600.0  # seconds between passes that stop training GPUs whose job is over
 PAIR_TTL = 24 * 3600.0
 """A sign-in link works once, within a day (links are only needed when the server is shared)."""
 COOKIE = "opentrain_session"
@@ -665,15 +666,26 @@ def make_app(*, password: str, hub: Hub | None = None, local_only: bool = True,
 
         app[HUB].bills = asyncio.get_running_loop().create_task(bills())
 
-        async def gpus() -> None:  # once at start: a training GPU whose job is over gets stopped, the rest is named
+        async def gpus() -> None:
+            """At start, then every 10 minutes: a training GPU whose job is over gets stopped (a stop that failed
+            earlier stays in the registry, so this retries it), the rest is named. A line is logged only when
+            what it says changed, so a serving app left up does not repeat every pass."""
             if os.environ.get("OPENTRAIN_GPU_RECONCILE", "1") == "0":
                 return
             from opentrain.serve.gpus import reconcile
 
-            try:
-                await asyncio.to_thread(reconcile, log=lambda line: app.logger.warning("gpus: %s", line))
-            except Exception:  # noqa: BLE001 - never the server's problem
-                app.logger.exception("gpu reconcile failed")
+            said: set[str] = set()
+            while True:
+                lines: list[str] = []
+                try:
+                    lines = await asyncio.to_thread(reconcile)
+                except Exception:  # noqa: BLE001 - never the server's problem
+                    app.logger.exception("gpu reconcile failed")
+                for line in lines:
+                    if line not in said:
+                        app.logger.warning("gpus: %s", line)
+                said = set(lines)
+                await asyncio.sleep(GPU_RECONCILE_EVERY)
 
         app[HUB].gpus = asyncio.get_running_loop().create_task(gpus())
 

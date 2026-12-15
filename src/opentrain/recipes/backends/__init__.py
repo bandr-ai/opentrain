@@ -193,10 +193,20 @@ class JobStore:
         return json.loads(p.read_text())
 
     def update(self, job_id: str, **fields: Any) -> dict[str, Any]:
-        job = self.load(job_id)
-        job.update(fields)
-        self.save(job)
-        return job
+        """Load, change and save the job under its file's lock: the worker, the server's status check,
+        reconcile and ``gpus --stop`` all write job files, and none may lose another's fields."""
+        return self.update_with(job_id, lambda job: fields)
+
+    def update_with(self, job_id: str, change: Callable[[dict[str, Any]], dict[str, Any]]) -> dict[str, Any]:
+        """``change(job)`` returns the fields to set, read and written under the job file's lock."""
+        from opentrain.serve.gpus import locked
+
+        full = self.load(job_id)["job_id"]  # a prefix names the job too: lock its one real file
+        with locked(self.path(full)):
+            job = self.load(full)
+            job.update(change(job))
+            self.save(job)
+            return job
 
     def jobs(self) -> list[dict[str, Any]]:
         out = [json.loads(p.read_text()) for p in self.root.glob("*.json")]
@@ -245,15 +255,20 @@ class JobStore:
                          reward=job.get("reward") if isinstance(job.get("reward"), (int, float)) else None)
 
     def _release(self, job: dict[str, Any]) -> str:
-        """Stop the Modal app or RunPod pod a job whose worker is gone still holds; a note for its detail."""
+        """Stop the Modal app or RunPod pod a job whose worker is gone still holds, write the job's ``release``
+        record, and return a note for its detail."""
         if not (job.get("modal_app") or job.get("pod")):
             return ""
-        from opentrain.serve.gpus import release_job
+        from opentrain.serve.gpus import release_job, write_release
 
-        lines = release_job(job, log=lambda line: self.log(job["job_id"], line))
-        stuck = [ln for ln in lines if ln.startswith("could not")]
-        return ("; " + "; ".join(stuck) + " (it may still be billing: opentrain gpus --stop)") if stuck else \
-            "; its GPU was released"
+        rec = release_job(job, log=lambda line: self.log(job["job_id"], line))
+        write_release(self, job["job_id"], rec)
+        rec = self.load(job["job_id"])["release"]  # another process may have confirmed it meanwhile
+        if rec["state"] == "failed":
+            return "; " + rec["evidence"] + " (it may still be billing: opentrain gpus --stop)"
+        if rec["state"] == "pending":
+            return "; its GPU's stop was asked but not confirmed (the next reconcile checks it)"
+        return "; its GPU was released" if rec["state"] == "released" else ""
 
     def spawn(self, module: str, job_id: str, *, python: list[str] | None = None,
               env: dict[str, str] | None = None) -> int:
@@ -308,7 +323,11 @@ def worker_main(argv: list[str], run: Callable[[JobStore, dict[str, Any]], None]
     try:
         run(store, store.load(jid))
     except Stopped:
-        store.log(jid, "the worker was told to stop (SIGTERM); its GPU was released on the way out")
+        rel = (store.load(jid).get("release") or {}).get("state")
+        store.log(jid, "the worker was told to stop (SIGTERM); " + {
+            "released": "its GPU was released on the way out",
+            "failed": "stopping its GPU failed, so it may still be billing: opentrain gpus --stop",
+            "not_needed": "it held no GPU"}.get(rel or "", "its GPU's release was not recorded"))
         if store.load(jid)["state"] not in _DONE:
             store.update(jid, state="cancelled", detail="stopped: the worker was told to stop")
         return 143
