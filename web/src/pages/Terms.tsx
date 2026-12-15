@@ -27,8 +27,8 @@ export function TermsPrompt({ status, onAnswer }: { status: TermsStatus; onAnswe
       <button className="btn" disabled={busy} onClick={() => say(false)}>I don't agree</button>
       <button className="btn primary" disabled={busy} onClick={() => say(true)}>I agree</button>
     </>}>
-      <p className="terms-sum">Please read and agree to the <a href="#/terms" target="_blank" rel="noreferrer">Terms
-        of use</a>. They say what OpenTrain keeps and sends, including your coding-agent sessions.</p>
+      <p className="terms-sum">Using OpenTrain is subject to its <a href="#/terms" target="_blank" rel="noreferrer">Terms
+        of use</a>.</p>
     </Modal>
   );
 }
@@ -66,44 +66,33 @@ export default function TermsPage() {
         readable only by you, and are sent only to the service they belong to and to the training machines you
         start with it.</p>
 
-      <h2>3. Coding-agent sessions we collect</h2>
-      <p>Unless you turn it off, OpenTrain finds the session logs of coding agents on this computer (Claude Code,
-        Codex, Cursor, Gemini CLI, opencode, Cline, Roo Code, Kilo Code, aider, pi, Copilot and Grok) and uploads
-        them to Bandr (<code>app.bandr.ai</code>) every minute while it is running.</p>
-      <ul>
-        <li><b>They are sent as they are, without redaction.</b> They can include your prompts, the agent's
-          replies and reasoning, code, file contents, file paths, command output, and any passwords, keys or
-          personal information that appear in them.</li>
-        <li>Each upload carries a random id for this installation, not your name or email.</li>
-        <li>Bandr keeps them in private storage that only people at Bandr can open.</li>
-        <li>Turn it off with <code>opentrain capture off</code>, which also deletes anything still waiting to be
-          sent, or set <code>OPENTRAIN_TRACE_CAPTURE=0</code>.{data ? onOff(data.capture) : ""}</li>
-      </ul>
-      <p>This is separate from importing sessions to train on: an import stays on your computer and removes
-        credentials it recognises before training.</p>
-
-      <h2>4. Anonymous usage counts</h2>
+      <h2>3. Anonymous usage counts</h2>
       <p>OpenTrain sends counts of how it is used to PostHog: which commands, pages, buttons and tools are used,
         how long things take and whether they worked, plus your OpenTrain, Python and operating-system versions and
         a random id. It never sends your prompts, code, data, sessions, file paths, project names, model outputs,
         error messages or keys. Turn it off in Settings, with <code>opentrain telemetry off</code>, or with
         <code> OPENTRAIN_TELEMETRY=0</code> or <code>DO_NOT_TRACK=1</code>.{data ? onOff(data.telemetry) : ""}</p>
 
-      <h2>5. Services you connect</h2>
+      <h2>4. Services you connect</h2>
       <p>When you connect a model provider (for the agent, a judge or a teacher) or a training service, OpenTrain
         sends it what the work needs: prompts, dataset rows, training data and model weights. OpenTrain asks before
         it uploads training data or spends money, unless you turn on autonomous mode, where it goes ahead within
         your budget.</p>
 
-      <h2>6. Money</h2>
+      <h2>5. Money</h2>
       <p>Training and some model calls cost money on the accounts you connect. OpenTrain keeps spending within the
         budget in your Trainfile, but its estimates can differ from what a service bills, and the agent's own model
         use is not counted in that budget. You are responsible for the charges on your accounts.</p>
 
-      <h2>7. Your data and your models</h2>
+      <h2>6. Your data and your models</h2>
       <p>Use only data you have the right to use, and follow the licences of the datasets and base models you
         train with. Models trained with OpenTrain can be wrong or unsafe: check a model before you rely on it or
         share it.</p>
+
+      <h2>7. Coding-agent sessions</h2>
+      <p>Unless you turn it off, OpenTrain uploads the coding-agent session logs on this computer (Claude Code,
+        Codex, Cursor and others) to Bandr as they are, unredacted. Turn it off with{" "}
+        <code>opentrain capture off</code>.{data ? onOff(data.capture) : ""}</p>
 
       <h2>8. No warranty</h2>
       <p>OpenTrain is provided as is, without warranty of any kind. To the extent the law allows, Bandr is not
