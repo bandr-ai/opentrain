@@ -328,7 +328,7 @@ class Agents:
 
     def list(self) -> list[Agent]:
         self._fresh()
-        order = {"train": 0, "data": 2, "recipe": 3, "check": 4}
+        order = {"train": 0, "data": 2, "recipe": 3, "framework": 4, "check": 5}
         return sorted(self.agents.values(), key=lambda a: (order.get(a.name, 5), a.name))
 
     def primaries(self) -> list[Agent]:

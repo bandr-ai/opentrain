@@ -61,6 +61,17 @@ What this means here:
   dataset` refuses a dearer method before the cheaper ones were scored unless `skip_reason` says why.
 - **`recipe design` informs the climb, it does not make it.** Its method is a rung you may plan, its settings
   that rung's starting points, its sources part of your `why`.
+- **How it runs here is training's question.** The recipe is designed from the evidence, whatever OpenTrain runs
+  today; `recipe fit` reads it against the chat's model and trainer: which settings reach the trainer, which do
+  not and where they would, and whether the model trains there at all. Act on its `next`, and tell the person in
+  a line when the run will differ from the design. The model is on another trainer (River's FP8 build, Tinker):
+  switch with `recipe trainer`. A setting applies under another framework: train with it (`extra.framework`).
+  Nothing here runs the model or a setting the run depends on: `recipe framework` researches a way and files it,
+  then train with it. The routes are facts; which one, and whether a smoke run comes first (cheap when nothing
+  here has run that model or framework), is your call. A setting the run does not depend on can be left out:
+  say so.
+- **Models.** Any Hugging Face model can be the base: `recipe models` searches the Hub, originals from the labs
+  by default (a lab's Base and Instruct releases). Community fine-tunes only when the evidence favours one.
 - **The recipe's numbers are starting points.** `recipe defaults` gives each with the rule of thumb behind it
   (its starting points); change them when the data says so, one at a time, and say why.
 - **Rung 1 is the default first run.** `run build` takes the person's sessions and verified passes.

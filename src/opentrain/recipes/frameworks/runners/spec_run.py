@@ -1,0 +1,131 @@
+"""A researched framework on the GPU (``frameworks/specs.py``): any training command, run the way OpenTrain runs
+every framework.
+
+``python spec_run.py spec.json rows.jsonl <adapter dir>``, with the researched spec at ``/root/framework.json``.
+It writes the training set in the format the spec names, writes the spec's files, runs its setup lines and then its
+command with the placeholders filled in (paths and numbers quoted for the shell), turns the framework's own log
+into OpenTrain step events (loss and step counts, whatever the framework prints them like), and copies the PEFT
+adapter the framework left under its output folder into OpenTrain's adapter folder. Stop-early asks the command to
+end (SIGINT, as Ctrl-C would), so a framework that saves on interrupt keeps its adapter."""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+import shlex
+import shutil
+import signal
+import subprocess
+import threading
+import time
+from pathlib import Path
+from typing import Any
+
+import common
+
+FRAMEWORK = Path(os.environ.get("OT_FRAMEWORK_SPEC", "/root/framework.json"))
+WORK = Path(os.environ.get("OT_FRAMEWORK_WORK", "/tmp/ot/framework"))
+LOSS = re.compile(r"""['"]?\b(?:train_)?loss['"]?\s*[:=]\s*([0-9]+(?:\.[0-9]+)?(?:e-?\d+)?)""", re.I)
+STEP = re.compile(r"""\b(\d+)\s*/\s*(\d+)\b""")
+
+
+def data_rows(rows: list[dict[str, Any]], fmt: str) -> list[dict[str, Any]]:
+    """The training set in the spec's format: chat messages with tool calls kept, or prompt-completion pairs."""
+    out = []
+    for r in rows:
+        msgs = common.hf_chat(r.get("messages") or [*(r.get("prompt") or []), *(r.get("completion") or [])])
+        if not msgs or msgs[-1]["role"] != "assistant":
+            continue
+        tools = r.get("tools")
+        if isinstance(tools, str):
+            tools = json.loads(tools)
+        if fmt == "prompt_completion":
+            out.append({"prompt": msgs[:-1], "completion": msgs[-1:]})
+        else:
+            out.append({"messages": msgs, **({"tools": tools} if tools else {})})
+    if not out:
+        raise ValueError("no training examples ending with the assistant's answer")
+    return out
+
+
+def values(spec: dict[str, Any], fw: dict[str, Any], work: Path) -> dict[str, str]:
+    extra = spec.get("extra") or {}
+    v = {"model": spec["base_model"], "data": str(work / "train.jsonl"), "out": str(work / "out"),
+         "workdir": str(work), "epochs": spec.get("epochs"), "lr": spec.get("learning_rate"),
+         "lora_rank": spec.get("lora_rank"), "batch_size": spec.get("batch_size"),
+         "max_tokens": spec.get("max_tokens"), "gpus": int(extra.get("gpus") or fw.get("gpus") or 1),
+         "seed": int(extra.get("seed", 0))}
+    for name in fw.get("applies") or []:
+        if name in extra:
+            v[f"setting.{name}"] = extra[name]
+    return {k: ("" if x is None else str(x)) for k, x in v.items()}
+
+
+def fill(text: str, vals: dict[str, str], quote: bool) -> str:
+    def one(m: re.Match) -> str:
+        key = m.group(1)
+        if key not in vals:
+            raise ValueError(f"{{{key}}} has no value for this run (a setting the recipe did not give?)")
+        return shlex.quote(vals[key]) if quote else vals[key]
+
+    return re.sub(r"\{([^{}\s]+)\}", one, text)
+
+
+def adapter_dir(out: Path, pattern: str) -> Path:
+    found = sorted(out.glob(pattern), key=lambda p: p.stat().st_mtime)
+    if not found:
+        raise RuntimeError(f"the command finished without a PEFT adapter (no {pattern} under {out}); the spec must "
+                           "train LoRA and save the adapter under {out}")
+    return found[-1].parent
+
+
+def run(spec: dict[str, Any], rows: list[dict[str, Any]], out: str) -> None:
+    fw = json.loads(FRAMEWORK.read_text())
+    work = WORK
+    (work / "out").mkdir(parents=True, exist_ok=True)
+    data = data_rows(rows, fw.get("data_format") or "messages")
+    (work / "train.jsonl").write_text("\n".join(json.dumps(r) for r in data))
+    vals = values(spec, fw, work)
+    for name, text in (fw.get("files") or {}).items():
+        (work / name).write_text(fill(text, vals, quote=False))
+    common.log(f"{fw['name']}: {len(data)} examples as {fw.get('data_format') or 'messages'}; "
+               f"{fw.get('gpus', 1)} x {fw.get('gpu')}")
+    script = "set -euo pipefail\n" + "\n".join(fill(x, vals, quote=True) for x in fw.get("setup") or []) + "\n" + \
+        fill(fw["command"], vals, quote=True)
+    proc = subprocess.Popen(["bash", "-lc", script], cwd=work, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                            text=True, bufsize=1, start_new_session=True)
+    stopped = [False]
+
+    def watch() -> None:
+        while proc.poll() is None:
+            if common.stop_requested() and not stopped[0]:
+                stopped[0] = True
+                common.log("asked to stop early: interrupting the command so it saves")
+                os.killpg(proc.pid, signal.SIGINT)
+            time.sleep(5)
+
+    threading.Thread(target=watch, daemon=True).start()
+    n, total, last = 0, 0, ""
+    for line in proc.stdout:
+        line = line.rstrip("\n")
+        print(line, flush=True)  # the framework's own output, passed on
+        last = line or last
+        if m := LOSS.search(line):
+            if s := STEP.search(line):
+                n, total = int(s.group(1)), int(s.group(2))
+            else:
+                n += 1
+            common.step(n, total, float(m.group(1)))
+    code = proc.wait()
+    if code and not stopped[0]:
+        raise RuntimeError(f"the command exited with {code}: {last[:300]}")
+    src = adapter_dir(work / "out", fw.get("adapter_glob") or "**/adapter_config.json")
+    Path(out).mkdir(parents=True, exist_ok=True)
+    for f in src.iterdir():
+        (shutil.copytree if f.is_dir() else shutil.copy2)(f, Path(out) / f.name)
+    common.finish(out, method=spec.get("method"), steps=n, stopped_early=stopped[0], framework=fw["name"])
+
+
+if __name__ == "__main__":
+    common.main(run)

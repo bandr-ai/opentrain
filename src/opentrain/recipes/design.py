@@ -91,12 +91,36 @@ class Recipe:
         return d
 
 
-def _text(v: Any, name: str, cap: int = 400, required: bool = True) -> str:
+LIMITS = {"goal": 300, "base_model": 120, "model_why.why": 300, "suggest_model.why": 300, "datasets[].name": 120,
+          "datasets[].license": 80, "datasets[].size": 80, "datasets[].use": 120, "data_steps[]": 200, "how": 400,
+          "training.why": 400, "sources[].claim": 200, "alternatives[].option": 160, "alternatives[].why_not": 240,
+          "eval": 400, "gaps": 400}
+"""The longest each text may be, in characters: shown to the recipe agent before it writes (`recipe_help file`), so
+a recipe is written short once, not cut down one refusal at a time."""
+
+
+def limits_text() -> str:
+    return ", ".join(f"{k} {v}" for k, v in LIMITS.items())
+
+
+class _Problems(list):
+    """What is wrong with a recipe, collected while it is read: one refusal lists every one, so one more filing
+    fixes them all."""
+
+    def raise_any(self) -> None:
+        if self:
+            raise RecipeError("; ".join(dict.fromkeys(self)))
+
+
+def _text(v: Any, name: str, cap: int = 400, required: bool = True, problems: list[str] | None = None) -> str:
     s = " ".join(str(v or "").split())
-    if required and not s:
-        raise RecipeError(f"{name} is missing")
-    if len(s) > cap:  # refused, not cut: a sentence cut short says something it did not mean
-        raise RecipeError(f"{name} is too long ({len(s)} characters): say it in under {cap}")
+    why = (f"{name} is missing" if required and not s else
+           # refused, not cut: a sentence cut short says something it did not mean
+           f"{name} is too long ({len(s)} characters): say it in under {cap}" if len(s) > cap else None)
+    if why and problems is None:
+        raise RecipeError(why)
+    if why:
+        problems.append(why)
     return s
 
 
@@ -107,10 +131,19 @@ DATA_KINDS = ("https://", "http://", "project:", "library:", "run:", "measured:"
 PROJECT_SOURCES = ("traces", "attempts", "tasks")
 
 
-def _link(v: Any, name: str, kinds: tuple[str, ...] = SOURCE_KINDS) -> str:
-    s = _text(v, name, 300)
-    if not s.startswith(kinds):
-        raise RecipeError(f"{name} is one of: {', '.join(k.rstrip(':/') + ('...' if k.endswith('/') else '<...>') for k in kinds)}")
+LINK_FORMS = {"https://": "https://…", "http://": "http://…", "project:": "project:<name>",
+              "library:": "library:<id>", "run:": "run:<name>", "measured:": "measured:<note>",
+              "said:": "said:<their words>", "default:": "default:<what>"}
+"""Each source kind as it is written, prefix included: the refusal shows these, so the fix is copied, not guessed."""
+
+
+def _link(v: Any, name: str, kinds: tuple[str, ...] = SOURCE_KINDS, problems: list[str] | None = None) -> str:
+    s = _text(v, name, 300, problems=problems)
+    if s and not s.startswith(kinds):
+        why = f"{name} is one of: {', '.join(LINK_FORMS[k] for k in kinds)}"
+        if problems is None:
+            raise RecipeError(why)
+        problems.append(why)
     return s
 
 
@@ -137,22 +170,32 @@ def _data_recipe(v: Any, kind: str) -> dict[str, Any]:
 
 
 def check(payload: dict[str, Any]) -> Recipe:
-    """A recipe as the agent filed it, checked. Raises ``RecipeError`` saying what to fix."""
-    goal = _text(payload.get("goal"), "goal", 300)
-    base = _text(payload.get("base_model"), "base_model", 120, required=False)
+    """A recipe as the agent filed it, checked. Raises ``RecipeError`` listing everything to fix at once: a part
+    whose shape is wrong (not a list, not an object) stops the reading there, everything else is collected."""
+    P = _Problems()
+    L = LIMITS
+
+    def text(v: Any, name: str, key: str, required: bool = True) -> str:
+        return _text(v, name, L[key], required, P)
+
+    def link(v: Any, name: str, kinds: tuple[str, ...] = SOURCE_KINDS) -> str:
+        return _link(v, name, kinds, P)
+
+    goal = text(payload.get("goal"), "goal", "goal")
+    base = text(payload.get("base_model"), "base_model", "base_model", required=False)
     sm = payload.get("suggest_model") or {}
     if sm and not isinstance(sm, dict):
         raise RecipeError("suggest_model is {model, why, url}: another model the evidence favours, with its source")
     mw = payload.get("model_why") or {}
     if mw and not isinstance(mw, dict):
         raise RecipeError("model_why is {why, url}: why this model, and the source that says so")
-    model_why = ({"why": _text(mw.get("why"), "model_why.why", 300), "url": _link(mw.get("url"), "model_why.url")}
+    model_why = ({"why": text(mw.get("why"), "model_why.why", "model_why.why"), "url": link(mw.get("url"), "model_why.url")}
                  if mw else {})
     suggest = {}
     if sm:
-        suggest = {"model": _text(sm.get("model"), "suggest_model.model", 120),
-                   "why": _text(sm.get("why"), "suggest_model.why", 300),
-                   "url": _link(sm.get("url"), "suggest_model.url")}
+        suggest = {"model": text(sm.get("model"), "suggest_model.model", "base_model"),
+                   "why": text(sm.get("why"), "suggest_model.why", "suggest_model.why"),
+                   "url": link(sm.get("url"), "suggest_model.url")}
     ds_in = payload.get("datasets")
     if not isinstance(ds_in, list) or not ds_in:
         raise RecipeError("datasets is a list of the data to use, each with name, url, license, size and use")
@@ -161,57 +204,65 @@ def check(payload: dict[str, Any]) -> Recipe:
         if not isinstance(d, dict):
             raise RecipeError(f"datasets[{i}] is an object")
         where = f"datasets[{i}]"
-        datasets.append(Dataset(name=_text(d.get("name"), f"{where}.name", 120),
-                                url=_link(d.get("url"), f"{where}.url", DATA_KINDS),
-                                license=_text(d.get("license"), f"{where}.license (write 'unknown' if the card has none)", 80),
-                                size=_text(d.get("size"), f"{where}.size", 80),
-                                use=_text(d.get("use") or "train", f"{where}.use", 120)))
+        datasets.append(Dataset(name=text(d.get("name"), f"{where}.name", "datasets[].name"),
+                                url=link(d.get("url"), f"{where}.url", DATA_KINDS),
+                                license=text(d.get("license"), f"{where}.license (write 'unknown' if the card has none)",
+                                             "datasets[].license"),
+                                size=text(d.get("size"), f"{where}.size", "datasets[].size"),
+                                use=text(d.get("use") or "train", f"{where}.use", "datasets[].use")))
     steps = payload.get("data_steps") or []
     if not isinstance(steps, list):
         raise RecipeError("data_steps is a list of short steps, in order ('drop clips under 1s', 'mix 70/30')")
-    steps = [_text(s, f"data_steps[{i}]", 200) for i, s in enumerate(steps)]
+    steps = [text(s, f"data_steps[{i}]", "data_steps[]") for i, s in enumerate(steps)]
     kind = _text(payload.get("kind") or "other", "kind", 40)
-    data_recipe = _data_recipe(payload.get("data_recipe"), kind)
+    try:
+        data_recipe = _data_recipe(payload.get("data_recipe"), kind)
+    except RecipeError as exc:
+        P.append(str(exc))
+        data_recipe = {}
     t = payload.get("training") or {}
     if not isinstance(t, dict):
         raise RecipeError("training is {method, settings, why}")
     method = str(t.get("method") or "").strip().lower()
     if method not in (*METHODS, CUSTOM):
-        raise RecipeError(f"training.method is one of {', '.join(METHODS)}, or {CUSTOM} (with `how`) when "
-                          "OpenTrain has no built-in for it")
-    how = _text(payload.get("how") or t.get("how"), "how", 400, required=method == CUSTOM)
+        P.append(f"training.method is one of {', '.join(METHODS)}, or {CUSTOM} (with `how`) when OpenTrain has no "
+                 "built-in for it")
+    how = text(payload.get("how") or t.get("how"), "how", "how", required=method == CUSTOM)
     if steps and method != CUSTOM:  # words are not run: a built-in method's data goes through the data builder
-        raise RecipeError("data_steps in words are for a custom recipe, whose own script runs them. For a built-in "
-                          "method write them as data_recipe {filters: [...], mix: {...}}: filters dedup, "
-                          "near_dedup:0.9, decontaminate, format, min_chars:N, grader, teacher, rejection (datasets), "
-                          "or dedup, drop_tool_loops, max_turns:N, in_repo, edits_only, ended_well (coding); mix "
-                          "weighs sources by share. A step neither can do makes the method custom")
+        P.append("data_steps in words are for a custom recipe, whose own script runs them. For a built-in "
+                 "method write them as data_recipe {filters: [...], mix: {...}}: filters dedup, "
+                 "near_dedup:0.9, decontaminate, format, min_chars:N, grader, teacher, rejection (datasets), "
+                 "or dedup, drop_tool_loops, max_turns:N, in_repo, edits_only, ended_well (coding); mix "
+                 "weighs sources by share. A step neither can do makes the method custom")
     settings = t.get("settings") or {}
     if not isinstance(settings, dict):
         raise RecipeError("training.settings is an object: {\"lr\": 1e-4, \"epochs\": 2, ...}")
     src_in = payload.get("sources")
     if not isinstance(src_in, list) or not src_in:
         raise RecipeError("sources lists where each choice came from: {claim, url}; at least one for the training")
-    sources = [Source(claim=_text(s.get("claim") if isinstance(s, dict) else None, f"sources[{i}].claim", 200),
-                      url=_link(s.get("url") if isinstance(s, dict) else None, f"sources[{i}].url"))
+    sources = [Source(claim=text(s.get("claim") if isinstance(s, dict) else None, f"sources[{i}].claim",
+                                 "sources[].claim"),
+                      url=link(s.get("url") if isinstance(s, dict) else None, f"sources[{i}].url"))
                for i, s in enumerate(src_in)]
     alts = []
     for i, a in enumerate(payload.get("alternatives") or []):
         if not isinstance(a, dict):
             raise RecipeError(f"alternatives[{i}] is {{option, why_not}}")
-        alts.append({"option": _text(a.get("option"), f"alternatives[{i}].option", 160),
-                     "why_not": _text(a.get("why_not"), f"alternatives[{i}].why_not", 240)})
+        alts.append({"option": text(a.get("option"), f"alternatives[{i}].option", "alternatives[].option"),
+                     "why_not": text(a.get("why_not"), f"alternatives[{i}].why_not", "alternatives[].why_not")})
     starts = str(payload.get("starts_from") or "").strip()
     if starts:
-        starts = _link(starts, "starts_from", DATA_KINDS)
+        starts = link(starts, "starts_from", DATA_KINDS)
+    why = text(t.get("why"), "training.why", "training.why")
+    ev = text(payload.get("eval"), "eval (held-out data and the score that says it worked)", "eval")
+    gaps = text(payload.get("gaps"), "gaps", "gaps", required=False)
+    P.raise_any()
     settings = {str(k)[:40]: v for k, v in settings.items() if v not in (None, "")}
     rid = recipe_id(goal, base, {"datasets": [[d.name, d.url] for d in datasets], "data_recipe": data_recipe,
                                  "data_steps": steps, "method": method, "settings": settings, "how": how})
     r = Recipe(id=rid, goal=goal, kind=kind,
                base_model=base, datasets=datasets, data_steps=steps, method=method, settings=settings,
-               why=_text(t.get("why"), "training.why", 400), sources=sources,
-               eval=_text(payload.get("eval"), "eval (held-out data and the score that says it worked)", 400),
-               starts_from=starts, alternatives=alts, gaps=_text(payload.get("gaps"), "gaps", 400, False), how=how,
+               why=why, sources=sources, eval=ev, starts_from=starts, alternatives=alts, gaps=gaps, how=how,
                data_recipe=data_recipe, replaces=str(payload.get("replaces") or "")[:80], suggest_model=suggest,
                model_why=model_why)
     n = len(render(r).split())

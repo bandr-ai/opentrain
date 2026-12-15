@@ -300,7 +300,7 @@ def test_a_model_is_read_from_the_hub_once_and_cached(monkeypatch):
     m = models.resolve("someone/Tiny-Reasoner")
     assert m == {"id": "someone/Tiny-Reasoner", "architecture": "Qwen3ForCausalLM", "model_type": "qwen3",
                  "params_b": 4.02, "vision": False, "context": 40960, "chat_template": True, "thinking": True,
-                 "gated": False, "pipeline": "text-generation"}
+                 "gated": False, "pipeline": "text-generation", "transformers_version": None, "custom_code": False}
     monkeypatch.setattr(models, "_fetch", lambda *a, **k: (_ for _ in ()).throw(OSError("offline")))
     assert models.resolve("someone/Tiny-Reasoner") == m and len(calls) == 2  # from the cache
     # the size every recipe and GPU choice uses: from the Hub, not "8B" for a name without one

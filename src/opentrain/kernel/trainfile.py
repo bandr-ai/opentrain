@@ -298,10 +298,10 @@ def parse(text: str, path: str | None = None) -> Trainfile:
             raise TrainfileError(f"runtime must be one of {', '.join(RUNTIMES)}, not {raw['runtime']!r}")
         kw["runtime"] = rt
     if raw.get("framework"):
-        from opentrain.recipes.frameworks import FRAMEWORKS
+        from opentrain.recipes.frameworks import known
 
-        if raw["framework"].strip().lower() not in FRAMEWORKS:
-            raise TrainfileError(f"framework must be one of {', '.join(FRAMEWORKS)}, not {raw['framework']!r}")
+        if raw["framework"].strip().lower() not in known():
+            raise TrainfileError(f"framework must be one of {', '.join(known())}, not {raw['framework']!r}")
         kw["framework"] = raw["framework"].strip().lower()
     for key, attr in (("trainer", "trainer"), ("base model", "base_model"), ("data", "data"),
                       ("serve", "serve"), ("provider", "provider")):

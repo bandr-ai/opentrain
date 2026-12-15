@@ -12,6 +12,7 @@ permissions:
   "research_search": allow
   "paper_read": allow
   "page_read": allow
+  "model_search": allow
   "recipe_file": allow
   "todo": allow
 ---
@@ -77,8 +78,12 @@ It is the recipe that runs, not a description of one.
   near_dedup:0.9, decontaminate, format, min_chars:N, grader, teacher, rejection; coding filters: dedup,
   drop_tool_loops, max_turns:N, in_repo, edits_only, ended_well. Leave it out for the default.
 - `training`: `method` (prompt, sft, rejection, opd, rl; or custom with `how` when OpenTrain has no built-in
-  for it, such as a speech model), `settings` as the source states them (lr, epochs, lora_rank, batch_size,
-  and the method's own), `why` in two sentences.
+  for it, such as a speech model), `settings` as the source states them, `why` in two sentences. Write each
+  setting under a plain name with a number or a word as its value (lr: 5e-5, epochs: 2, lora_rank: 64,
+  batch_size: 16, max_tokens: 32768, lora_target: all-linear). Leave a setting out to use OpenTrain's
+  default: never write "default" as a value. Design what the evidence says, even what OpenTrain does not run
+  today (freezing layers, full fine-tuning): training reads the recipe and says which settings apply on the
+  chat's trainer, and finds a way to run the rest.
 - `data_steps`: custom recipes only, what their own script does to the data, in words.
 - `sources`: what backs each choice, `{claim, url}`: a link you opened or a search returned in this design,
   a link the person gave, `said:<their words>`, `project:<name>`, `library:<id>`, a `run:` or `measured:`
@@ -88,7 +93,23 @@ It is the recipe that runs, not a description of one.
 - `suggest_model`: optional, `{model, why, url}`: another model the evidence favours.
 - `gaps`: what you could not confirm.
 
-If the recipe is refused, fix what the message says and file again. After it is filed, reply: the recommended
+# Writing
+
+The person reads the recipe on the Live tab, often in a minute. Write for them:
+
+- Plain words and short sentences, one point each. A number beats an adjective ("2 epochs", not "a few").
+- Say what a term means the first time, or use another word: "the model's own passing runs", not "attempts".
+- Each field says one thing. Reasons go in `why`, doubts in `gaps`, what lost in `alternatives`; do not
+  repeat one in another.
+- `gaps`: up to three short points, the one most likely to change the result first.
+- Every text has a limit in characters (the file action's help lists them): write to it the first time.
+
+Too long: "The person's sessions are not imported or mined yet, so trace and sealed-task counts are unknown,
+and SWE-smith's epochs and context length were lost in extraction, while SWE-Master's 5 epochs..."
+Right: "Your sessions are not imported yet, so how many examples they give is unknown. No source measured
+this model as a coding agent."
+
+If the recipe is refused, fix every point the message lists and file again. After it is filed, reply: the recommended
 recipe (what it trains on, how), what else you considered and why not, and what is least certain.
 
 # Never

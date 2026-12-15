@@ -46,6 +46,13 @@ def _model(ctx) -> tuple[str, str]:
         return "", ""
 
 
+def _picked_by_recipe(ctx) -> bool:
+    """The chat's model was set by an earlier recipe, not by the person (or the agent at their word): a new recipe
+    chooses again from the evidence and from what the person says now."""
+    m = (_meta(ctx, _chat(ctx)).get("model") or {})
+    return m.get("by") == "recipe"
+
+
 def _models_here(ctx, trainer: str) -> str:
     """For a chat with no model yet: the models it may train, with their size, for the recipe to choose from."""
     from opentrain.recipes.models import CATALOG, refusal
@@ -59,8 +66,16 @@ def _models_here(ctx, trainer: str) -> str:
         allowed = []
     if allowed:
         return "allowed in this project: " + ", ".join(allowed)
-    ok = [f"{m.id} ({m.total_b:g}B)" for m in CATALOG if not refusal(m.id, trainer)]
-    return f"on {trainer or 'the trainer'}: " + ", ".join(ok[:14]) + " (or another open model the evidence favours)"
+    from opentrain.recipes.support import HOSTED, hosted_models
+
+    if trainer in HOSTED:  # a hosted trainer offers its own list, larger models included
+        ok = hosted_models(trainer)
+    else:
+        ok = [f"{m.id} ({m.total_b:g}B)" for m in CATALOG if not refusal(m.id, trainer)]
+    return (f"OpenTrain has trained on {trainer or 'the trainer'}: " + ", ".join(ok[:24]) + ". Any other model on "
+            "the Hugging Face Hub is open too (`recipe models` searches it, with sizes; originals from the labs by "
+            "default, community fine-tunes only when the evidence favours one): choose what the evidence favours, "
+            "whatever its size; training finds the way to run it")
 
 
 def _kind(ctx) -> str:
@@ -118,12 +133,19 @@ def brief(ctx, goal: str, tried: str = "") -> tuple[str, dict[str, Any]]:
     kind = _kind(ctx)
     facts: dict[str, Any] = {"goal": goal, "base_model": base, "trainer": trainer, "kind": kind}
     lines = ["Recipe brief", f"Goal: {goal}", f"Task kind: {kind}."]
-    if base:
+    if base and _picked_by_recipe(ctx):
+        lines.append(f"Base model: {base} on {trainer}, chosen by the last recipe here, not by the person. Choose "
+                     "again: the model the person names now (base_model, model_why with said:<their words>), else "
+                     "the one the evidence favours (keep this one if it still is). Filing makes it the chat's "
+                     f"model. Models {_models_here(ctx, trainer)}. Built-in methods: prompt, sft, rejection, opd, "
+                     "rl; anything else is custom.")
+    elif base:
         from opentrain.recipes.defaults import teacher_for
 
         teacher = teacher_for(base, trainer)
-        lines.append(f"Base model: {base} on {trainer}, LoRA (the chat's pick: the recipe trains it). Built-in "
-                     "methods: prompt, sft, rejection, rl"
+        lines.append(f"Base model: {base} on {trainer}, LoRA (the chat's pick: the recipe trains it, unless the "
+                     "person now names another: then that one in base_model, model_why with said:<their words>). "
+                     "Built-in methods: prompt, sft, rejection, rl"
                      + (f", opd (teacher {teacher})" if teacher else "") + "; anything else is custom.")
     else:
         lines.append("Base model: not picked yet. Choose it as part of the recipe, from the evidence (papers and "
@@ -204,10 +226,15 @@ async def recipe_design(ctx, goal: str | None = None, tried: str = "") -> ToolRe
     if not filed or filed.get("at", 0) < started:
         return ToolResult(res.output + "\n\nNo recipe was filed: these are notes, not a recipe. Say so, and do not "
                           "build a plan step on them.", title="recipe: none filed", metadata=res.metadata)
+    fit = filed.get("fit") or {}
     out = {"recipe": filed["recipe"], "page": filed["page"],
+           **({"runs_here": {"said": fit.get("said"), "next": fit.get("next")}} if fit and not fit.get("ok") else {}),
            "next": "Reply with the recommended recipe in two lines (what it trains on, how), what else was considered "
-                   "and why not, in a line, and that they can ask for another. Then plan from it: the chat's data and "
-                   "training recipe are set from it, and `run dataset` trains with its method and settings."}
+                   "and why not, in a line, and that they can ask for another"
+                   + (", and in a line how it runs here (runs_here) and what you will do about it" if fit and
+                      not fit.get("ok") else "")
+                   + ". Then plan from it: the chat's data and training recipe are set from it, and `run dataset` "
+                     "trains with its method and settings."}
     return ToolResult(json.dumps(out, indent=1, default=str), title="recipe: designed",
                       metadata={**(res.metadata or {}), "artifact": filed["page"]})
 
@@ -236,7 +263,19 @@ def recipe_file(ctx, **payload: Any) -> ToolResult:
     chat = _chat(ctx)
     before = (chat_recipe(ctx.project, chat).get("training") or {}).get("design")
     base, trainer = _model(ctx)  # a picked model is the one trained: another one the evidence favours is a suggestion
-    if base:
+    asked = " ".join(str(payload.get("base_model") or "").split())
+    switch, kept = False, ""
+    if base and asked and asked.lower() != base.lower():
+        mw = payload.get("model_why") if isinstance(payload.get("model_why"), dict) else {}
+        if _picked_by_recipe(ctx) or _person_said(ctx, chat, str(mw.get("url") or "")):
+            switch = True  # an earlier recipe's pick is not the person's; or they named this one
+        else:  # the evidence favours another: shown as a suggestion, never dropped without a word
+            if not payload.get("suggest_model") and mw.get("why") and mw.get("url"):
+                payload = {**payload, "suggest_model": {"model": asked, "why": mw["why"], "url": mw["url"]}}
+            kept = (f" The chat's model {base} is the one the person picked, so it is kept and {asked} is shown "
+                    f"as a suggestion. If they asked for {asked}, file again with their words in model_why "
+                    "(said:<their words>).")
+    if base and not switch:
         payload = {**payload, "base_model": base}
         sm = payload.get("suggest_model")
         if isinstance(sm, dict) and str(sm.get("model") or "").strip().lower() == base.lower():
@@ -250,11 +289,7 @@ def recipe_file(ctx, **payload: Any) -> ToolResult:
         problems.append("this chat has no model yet, so the recipe chooses it: base_model, and model_why {why, url} "
                         "saying why it fits (a paper or benchmark you saw, a past run here, the budget, or "
                         "said:<their words> when the person named it)")
-    elif not base:
-        from opentrain.recipes.models import refusal
-
-        if why := refusal(r.base_model, trainer):
-            problems.append(f"{why}: choose a model this trainer trains")
+    # where the model trains is training's question, not the design's: the fit below says it, never a refusal
     problems += unmixable(ctx, r)
     if missing := unsourced(ctx, r, chat):
         problems.append("; ".join(missing) + ". Cite what you opened or a search returned in this design or the "
@@ -263,21 +298,23 @@ def recipe_file(ctx, **payload: Any) -> ToolResult:
                         "OpenTrain default (default:<what>)")
     if problems:
         raise ToolError("Not filed: " + "; ".join(problems) + ". Fix and file again.")
-    if not base:  # the recipe chose the model: it becomes this chat's, as if picked with `recipe trainer`
+    if not base or switch:  # the recipe chose the model, or the person named it: it becomes this chat's
         from opentrain.kernel.tools.train import trainer_set
 
-        trainer_set(ctx, base_model=r.base_model)
+        trainer_set(ctx, base_model=r.base_model, by="recipe")
     if r.replaces == r.id or (L.find(r.replaces) or {}).get("replaces") == r.id:  # filing A again after B: no loop
         r.replaces = ""
     from opentrain.app import artifacts as art
     from opentrain.recipes.recipe import intend, write_meta
 
+    fit = recipe_fit_of(ctx, r)
     p = D.page(r)
-    a = art.save(ctx.project.state, kind=p["kind"], title=p["title"], blocks=p["blocks"], summary=p["summary"],
-                 session_id=chat, tab="live")
+    a = art.save(ctx.project.state, kind=p["kind"], title=p["title"], blocks=with_fit(p["blocks"], fit),
+                 summary=p["summary"], session_id=chat, tab="live")
     pub = r.public()
     meta = _meta(ctx, chat)
-    meta["recipe_design"] = {"recipe": pub, "page": a["id"], "version": a["version"], "at": time.time()}
+    meta["recipe_design"] = {"recipe": pub, "page": a["id"], "version": a["version"], "at": time.time(),
+                             **({"fit": fit} if fit else {})}
     write_meta(ctx.project, chat, meta)  # exactly this recipe: nothing of the one it replaces is kept
     L.save({**pub, "page": a["id"], "version": a["version"], "state": str(ctx.project.state),
             "project": ctx.project.directory.name})
@@ -287,10 +324,52 @@ def recipe_file(ctx, **payload: Any) -> ToolResult:
                                        "recipe": r.data_recipe, "steps": r.data_steps}, replace=True)
     intend(ctx.project, chat, "training", {"name": r.id, "method": r.method, "settings": r.settings,
                                            "why": r.why, "design": r.id, "base_model": r.base_model}, replace=True)
-    return ToolResult(D.render(r) + "\n\nFiled on the chat's Live tab and saved to the recipe library. Now reply: "
-                      "the recommended recipe (what it trains on, how), what else you considered and why not, and "
-                      "what is least certain.",
+    runs = f"\n\nHow it runs here (training reads it; nothing to fix in the recipe): {fit['said']}" \
+        if fit and not fit.get("ok") else ""
+    return ToolResult(D.render(r) + "\n\nFiled on the chat's Live tab and saved to the recipe library." + kept + runs
+                      + " Now reply: the recommended recipe (what it trains on, how), what else you considered and why "
+                      "not, and what is least certain.",
                       title="recipe filed", metadata={"artifact": a["id"], "recipe": r.id})
+
+
+def recipe_fit_of(ctx, r: D.Recipe) -> dict[str, Any] | None:
+    """How the recipe runs on this chat's model and trainer (``recipes.fit``); None when that cannot be read."""
+    from opentrain.recipes.fit import fit
+
+    try:
+        from opentrain.kernel import trainfile
+
+        tf = trainfile.for_chat(ctx.project, _chat(ctx))
+        return fit({"method": r.method, "settings": r.settings}, r.base_model or tf.base_model, tf.trainer,
+                   kind=r.kind, framework=getattr(tf, "framework", "") or "")
+    except Exception:  # noqa: BLE001 - the fit is a note on the recipe, never a reason filing fails
+        return None
+
+
+def with_fit(blocks: list[dict[str, Any]], fit: dict[str, Any] | None) -> list[dict[str, Any]]:
+    """The page with one note when the recipe does not run as designed here: what does not apply, and what
+    training does about it. Nothing is added when it runs as designed."""
+    if not fit or fit.get("ok"):
+        return blocks
+    return [*blocks, {"type": "callout", "tone": "info", "title": "How it runs here",
+                      "text": f"{fit['said']} {fit.get('next') or ''}".strip()}]
+
+
+def recipe_fit(ctx, framework: str | None = None, trainer: str | None = None, base_model: str | None = None) -> Any:
+    """How this chat's recipe runs here: which settings reach the trainer, which do not and where they would, whether
+    the model trains on the trainer, and what to do next. ``framework``/``trainer``/``base_model``: ask about another
+    choice before switching to it."""
+    from opentrain.kernel import trainfile
+    from opentrain.recipes.fit import fit
+    from opentrain.recipes.recipe import get
+
+    filed = _current(ctx)
+    r = D.check(filed["recipe"])
+    tf = trainfile.for_chat(ctx.project, _chat(ctx))
+    t = get(ctx.project, _chat(ctx)).get("training") or {}
+    training = {"method": t.get("method") or r.method, "settings": t.get("settings") or r.settings}
+    return fit(training, base_model or tf.base_model or r.base_model, trainer or tf.trainer, kind=r.kind,
+               framework=framework or getattr(tf, "framework", "") or "")
 
 
 def show_variant(ctx, vid: str, changes: dict[str, Any], ran: bool = True) -> None:
@@ -307,7 +386,7 @@ def show_variant(ctx, vid: str, changes: dict[str, Any], ran: bool = True) -> No
     except D.RecipeError:
         return
     p = D.page(r)
-    blocks, summary = p["blocks"], p["summary"]
+    blocks, summary = with_fit(p["blocks"], filed.get("fit")), p["summary"]
     if changes and vid != r.id:
         said = ", ".join(_change_words(r, changes))
         try:  # the page shows the recipe as it runs now: the variant's method and settings, not the design's
@@ -320,7 +399,7 @@ def show_variant(ctx, vid: str, changes: dict[str, Any], ran: bool = True) -> No
                 t["settings"] = with_settings(t.get("settings"), moved)
             data = changes["data_recipe"] if isinstance(changes.get("data_recipe"), dict) else filed["recipe"].get("data_recipe")
             p = D.page(D.check({**filed["recipe"], "training": t, "data_recipe": data}))
-            blocks = p["blocks"]
+            blocks = with_fit(p["blocks"], filed.get("fit"))
         except (D.RecipeError, KeyError, TypeError, ValueError):
             pass
         blocks = [{"type": "callout", "tone": "info", "title": f"Changed from the recipe as designed: {said}",
@@ -349,6 +428,14 @@ def _change_words(r, changes: dict[str, Any]) -> list[str]:
     if "data_recipe" in changes:
         out.append("data recipe changed")
     return out or ["no change"]
+
+
+def _person_said(ctx, chat: str, url: str) -> bool:
+    """``url`` is ``said:<words>`` and the words are the person's own, as `recipe design` recorded them."""
+    if not url.startswith("said:"):
+        return False
+    quote = " ".join(_words(url[5:]))
+    return bool(quote) and quote in " ".join(_words(_meta(ctx, chat).get("recipe_said") or ""))
 
 
 def _words(text: str) -> list[str]:
@@ -563,7 +650,8 @@ def tools() -> list[Tool]:
           "gaps. A url is a link this design opened or a search returned or the person gave, said:<the person's "
           "words>, project:<name> (their data here), library:<id>, a run: or measured: as `recipe library` lists "
           "it, or default:<what> for an OpenTrain default. Refused, with the reason, when a dataset has no link, "
-          "licence or size, a mix names data that is not here or listed, or a source was never seen.",
+          "licence or size, a mix names data that is not here or listed, or a source was never seen; every problem is "
+          "listed at once. Longest text per field, in characters: " + D.limits_text() + ".",
           S({"goal": {"type": "string"}, "kind": {"type": "string"}, "base_model": {"type": "string"},
              "datasets": arr, "data_recipe": obj, "data_steps": strs, "training": obj, "how": {"type": "string"},
              "sources": arr,
@@ -572,6 +660,11 @@ def tools() -> list[Tool]:
             ["goal", "datasets", "training", "sources", "eval"]),
           recipe_file),
         T("recipe_show", "The recipe designed for this chat and what the run has used of it.", S({}, []), recipe_show),
+        T("recipe_fit", "How this chat's recipe runs here: the settings that reach the trainer and those that do not, "
+          "whether the model trains on this trainer, and the next step. It also says where else it trains. Pass "
+          "trainer, base_model or framework to ask about another choice before switching.",
+          S({"trainer": {"type": "string"}, "base_model": {"type": "string"}, "framework": {"type": "string"}}, []),
+          recipe_fit),
         T("recipe_export", "Write this chat's recipe into the project as Markdown and JSON, to share or publish (no data "
           "rows: dataset links, steps, settings, sources). `out`: folder, default recipes/.",
           S({"out": {"type": "string"}}, []), recipe_export),

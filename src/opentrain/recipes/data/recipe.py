@@ -34,6 +34,41 @@ CODING_ONLY = {"drop_tool_loops", "edits_only"}
 DATASET_ONLY = {"format", "min_chars", "grader", "teacher", "rejection"}
 
 
+SOURCE_WORDS = {"attempts": "the model's own runs that passed a task's tests",
+                "traces": "the person's own agent sessions, once imported",
+                "public": "public agent trajectories, once imported"}
+
+
+def _mix(mix: Any, kind: str) -> dict[str, float]:
+    """The mix as shares, or a refusal that names the one thing wrong: a key that is not a source, a share that is
+    not a number, a negative share, or nothing with a share above zero."""
+    if kind == "dataset":
+        example, keys = '{"qa": 0.7, "faq": 0.3}', "dataset names"
+    else:
+        example = '{"traces": 0.5, "public": 0.5}'
+        keys = "the sources " + ", ".join(f"{k} ({w})" for k, w in SOURCE_WORDS.items())
+    if not isinstance(mix, dict) or not mix:
+        raise ValueError(f"mix maps each source to its share, e.g. {example}; its keys are {keys}")
+    if kind != "dataset" and (bad := [k for k in mix if k not in SOURCES]):
+        raise ValueError(f"mix keys are {keys}; {', '.join(map(repr, bad))} is not one of them. A public dataset is "
+                         "not a key: once imported, its rows come in as public")
+    out: dict[str, float] = {}
+    for k, v in mix.items():
+        try:
+            if isinstance(v, bool):
+                raise TypeError
+            out[k] = float(v)
+        except (TypeError, ValueError):
+            raise ValueError(f"mix[{k!r}] is a share, a number such as 0.5, not {json.dumps(v, default=str)[:80]}; "
+                             "which split, rows or filter of a dataset to take is set when it is imported, not in "
+                             "the mix") from None
+        if out[k] < 0:
+            raise ValueError(f"mix[{k!r}] is {v}: a share is 0 or more")
+    if not any(w > 0 for w in out.values()):
+        raise ValueError(f"every share in the mix is 0: give at least one a share above 0, e.g. {example}")
+    return out
+
+
 @dataclass
 class DataRecipe:
     filters: list[str] = field(default_factory=lambda: list(DEFAULT_FILTERS))
@@ -85,13 +120,7 @@ class DataRecipe:
                 raise ValueError(f"unknown filter {name!r} for {kind} data; known: {', '.join(known)}")
         mix = d.get("mix")
         if mix is not None:
-            if not isinstance(mix, dict):
-                raise ValueError("mix maps each source to a weight, e.g. {\"qa\": 0.7, \"faq\": 0.3}")
-            bad = [k for k in mix if k not in SOURCES] if kind != "dataset" else []
-            what = "dataset names" if kind == "dataset" else ", ".join(SOURCES)
-            if bad or any(float(v) < 0 for v in mix.values()) or not any(float(v) > 0 for v in mix.values()):
-                raise ValueError(f"mix weights are non-negative, for {what}, and not all zero")
-            mix = {k: float(v) for k, v in mix.items()}
+            mix = _mix(mix, kind)
         return cls(filters=[str(f) for f in filters], mix=mix, seed=int(d.get("seed", 0)), traces=traces)
 
     def to_dict(self) -> dict[str, Any]:

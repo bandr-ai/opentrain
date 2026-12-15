@@ -60,9 +60,10 @@ VERBS: dict[str, tuple[str, dict[str, str]]] = {
                "its sources (advice you plan the ladder with); `show`, `export`, `set`, `defaults` (the tested "
                "starting points and price for a dataset), `estimate`, and which model trains where",
                {"design": "recipe_design", "show": "recipe_show", "export": "recipe_export", "set": "recipe_set",
-                "defaults": "dataset_recipe", "estimate": "train_estimate", "trainer": "trainer_set",
+                "defaults": "dataset_recipe", "estimate": "train_estimate", "trainer": "trainer_set", "models": "model_search",
                 "backends": "backends", "students": "students", "library": "recipe_library",
-                "file": "recipe_file"}),
+                "file": "recipe_file", "fit": "recipe_fit", "framework": "framework_design",
+                "frameworks": "frameworks_list", "framework_file": "framework_file"}),
     "run": ("Run a recipe step as a job: it returns at once and you are woken when it ends. `build` then `train` "
             "is the coding training set and its run. Read an action's `help` before its first paid run: the "
             "pre-flight and the order rules it checks are there",

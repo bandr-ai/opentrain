@@ -37,6 +37,19 @@ ATTEMPT_OPTIONS = ("lora_target",)
 """What an RL update from scored attempts applies: the reward is each task's tests, so the sampling options do not."""
 
 
+def known() -> tuple[str, ...]:
+    """Every framework a job may name: the built-in ones, then the researched specs (``specs``)."""
+    from opentrain.recipes.frameworks import specs
+
+    return FRAMEWORKS + tuple(n for n in specs.names() if n not in FRAMEWORKS)
+
+
+def _spec(name: str):
+    from opentrain.recipes.frameworks import specs
+
+    return specs.load(name) if name not in FRAMEWORKS else None
+
+
 def framework_of(spec: TrainSpec, trainer: str) -> str:
     return spec.framework or str((spec.extra or {}).get("framework") or "") or NATIVE.get(trainer, "own")
 
@@ -44,9 +57,11 @@ def framework_of(spec: TrainSpec, trainer: str) -> str:
 def external(name: str):
     """The ``External`` description of a framework that runs its own loop on a GPU, or None for the loops
     that run inside OpenTrain's workers."""
-    if name not in FRAMEWORKS:
-        raise ValueError(f"no training framework {name!r}; known: {', '.join(FRAMEWORKS)}")
-    return getattr(import_module(f"{__name__}.{name}"), "FRAMEWORK", None)
+    if name in FRAMEWORKS:
+        return getattr(import_module(f"{__name__}.{name}"), "FRAMEWORK", None)
+    if sp := _spec(name):
+        return sp.external()
+    raise ValueError(f"no training framework {name!r}; known: {', '.join(known())}")
 
 
 def split_choice(extra: dict[str, Any] | None, default: str = "") -> tuple[str, dict[str, Any]]:
@@ -57,14 +72,16 @@ def split_choice(extra: dict[str, Any] | None, default: str = "") -> tuple[str, 
 
 def capabilities(framework: str, trainer: str) -> Capabilities | None:
     """What ``framework`` runs on ``trainer``; None when it does not run there at all."""
-    if framework not in FRAMEWORKS:
-        raise ValueError(f"no training framework {framework!r}; known: {', '.join(FRAMEWORKS)}")
-    return import_module(f"{__name__}.{framework}").capabilities(trainer)
+    if framework in FRAMEWORKS:
+        return import_module(f"{__name__}.{framework}").capabilities(trainer)
+    if sp := _spec(framework):
+        return sp.external().capabilities(trainer)
+    raise ValueError(f"no training framework {framework!r}; known: {', '.join(known())}")
 
 
 def everywhere() -> list[Capabilities]:
     """Every framework on every trainer it runs on."""
-    return [c for f in FRAMEWORKS for t in TRAINERS if (c := capabilities(f, t)) is not None]
+    return [c for f in known() for t in TRAINERS if (c := capabilities(f, t)) is not None]
 
 
 def _set(value: Any) -> bool:

@@ -77,7 +77,8 @@ def train_gpu(model: str) -> list[str]:
         return ["H100", "A100-80GB", "H200"]
     if p <= 40:
         return ["H200", "B200"]
-    raise ModalError(f"{model}: LoRA on one GPU supports models up to about 40B here")
+    raise ModalError(f"{model}: more than the built-in loop holds on one GPU (about 40B). It trains with a multi-GPU "
+                     "framework (`extra.framework`, one researched with `recipe framework`) or on a trainer that hosts it")
 
 
 def loop_gpu(model: str, method: str, teacher: str | None = None) -> list[str]:
@@ -92,8 +93,9 @@ def loop_gpu(model: str, method: str, teacher: str | None = None) -> list[str]:
         return ["A100-80GB", "H100", "H200"]
     if p <= 30:
         return ["H200", "B200"]
-    raise ModalError(f"{model} ({method}{', teacher ' + teacher if teacher else ''}): too large for one GPU here; "
-                     "use a smaller student or teacher")
+    raise ModalError(f"{model} ({method}{', teacher ' + teacher if teacher else ''}): more than the built-in loop "
+                     "holds on one GPU. Train it with SFT on a multi-GPU framework (`recipe framework`), or a smaller "
+                     "student or teacher for this method")
 
 
 SETUP_S = {"sft": 180, "loop": 360}

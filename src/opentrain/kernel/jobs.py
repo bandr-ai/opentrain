@@ -499,6 +499,11 @@ class Jobs:
                 patch["failure"] = classify(self.logs(job_id), patch.get("error"))
             if j.get("smoke"):
                 patch["smoke_result"] = smoke_result({**j, **patch}, st)
+                if patch["smoke_result"].get("passed") and j.get("framework"):  # a researched framework proved
+                    from opentrain.recipes.frameworks import specs
+
+                    if j["framework"] in specs.names():
+                        specs.passed_smoke(j["framework"], job_id, str(j.get("title") or ""))
         self.store.update("job", job_id, patch)
         if st["state"] in TERMINAL:
             v = st.get("version")
