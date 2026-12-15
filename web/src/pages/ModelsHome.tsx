@@ -7,14 +7,14 @@ import { current, useModels } from "./Climb";
 import { fillComposer } from "./Composer";
 import { Dock } from "./Dock";
 import { GlyphCaret, GlyphTable, GlyphTerminal } from "./Glyphs";
-import { ClimbDither, HomeArt } from "./HomeArt";
+import { ClimbDither, HomeArt, TileArt } from "./HomeArt";
 import { planPending } from "./Plan";
 
 const TEMPLATES = [
-  { key: "coding", title: "Import coding traces", Glyph: GlyphTerminal, shape: "warp" as const, hint: "Your coding-agent sessions become the training data. The model learns from work you already did.",
+  { key: "coding", title: "Import coding traces", Glyph: GlyphTerminal, art: "trace" as const, hint: "Your coding-agent sessions become the training data. The model learns from work you already did.",
     text: "Help me choose repositories and import coding traces for review. Show me the data before we plan training." },
-  { key: "dataset", title: "Use a dataset", Glyph: GlyphTable, shape: "wave" as const, hint: "Bring prompts or examples you have.", text: "Help me choose or import a dataset for a new model." },
-  { key: "describe", title: "Describe a model", Glyph: GlyphCaret, shape: "swirl" as const, hint: "Say what it should do; the agent builds the data.", text: "Help me define a new model. Ask me what it should do and what data I have." },
+  { key: "dataset", title: "Use a dataset", Glyph: GlyphTable, art: "dataset" as const, hint: "Bring prompts or examples you have.", text: "Help me choose or import a dataset for a new model." },
+  { key: "describe", title: "Describe a model", Glyph: GlyphCaret, art: "swirl" as const, hint: "Say what it should do; the agent builds the data.", text: "Help me define a new model. Ask me what it should do and what data I have." },
 ];
 
 const start = (kind: string, name: string, n: number) => kind === "coding"
@@ -22,14 +22,15 @@ const start = (kind: string, name: string, n: number) => kind === "coding"
   : `Start a model from ${name}: score the base model on its ${n} held-out rows, then plan a first post-training run.`;
 
 /** One way to start, on the empty home: its picture moves while the card is hovered or focused. */
-function StartCard({ title, hint, shape, tall, onPick }: {
-  title: string; hint: string; shape: "warp" | "wave" | "swirl"; tall: boolean; onPick: () => void;
+function StartCard({ title, hint, art, tall, onPick }: {
+  title: string; hint: string; art: "trace" | "dataset" | "swirl"; tall: boolean; onPick: () => void;
 }) {
   const [live, setLive] = useState(false);
   return (
     <button className={tall ? "tall" : ""} onClick={onPick} onMouseEnter={() => setLive(true)}
       onMouseLeave={() => setLive(false)} onFocus={() => setLive(true)} onBlur={() => setLive(false)}>
-      <span className="home-pic"><HomeArt shape={shape} live={live} scale={tall ? 0.55 : 0.7} /></span>
+      <span className="home-pic">{art === "swirl"
+        ? <HomeArt shape="swirl" live={live} scale={tall ? 0.55 : 0.7} /> : <TileArt kind={art} live={live} />}</span>
       <span className="home-words"><strong>{title}</strong><small>{hint}</small></span>
     </button>
   );
