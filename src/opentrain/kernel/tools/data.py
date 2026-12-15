@@ -1113,8 +1113,8 @@ def gepa_series(scores: list[float]) -> dict[str, list[list[float]]]:
     for i, v in enumerate(scores):
         x = round(i / max(1, n - 1), 4)
         best = max(best, v)
-        cand.append([x, v])
-        top.append([x, best])
+        cand.append([x, v, {"candidate": i + 1}])
+        top.append([x, best, {"candidate": i + 1}])
     return {"candidate": cand, "best": top} if n else {}
 
 

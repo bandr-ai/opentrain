@@ -80,8 +80,8 @@ def shaped(score: float, tokens: int, s: dict[str, Any]) -> float:
     return score * (1.0 - lp * min(1.0, tokens / max(1, int(s.get("max_new_tokens") or 512))))
 
 
-METRICS = ("kl", "signal", "length", "solved", "kept")
-"""Numbers a step event may carry besides loss and reward; each is charted over progress by name."""
+METRICS = ("kl", "signal", "length", "solved", "kept", "round")
+"""Numbers a step event may carry besides loss and reward; each is charted by name (``round`` is an x axis)."""
 
 
 def metrics_of(ev: dict) -> dict:
@@ -154,7 +154,7 @@ def rejection(pol, items, s, emit, grade, rng, t0):
             loss = pol.step(b, [1.0] * len(b))
             step += 1
             emit_step(emit, t0, step, max(est_total, step), loss, reward=round(rate, 4),
-                      solved=round(solved / max(1, len(items)), 4), kept=len(kept))
+                      solved=round(solved / max(1, len(items)), 4), kept=len(kept), round=rnd + 1)
     if not step:
         raise RuntimeError("no sampled answer was correct in any round: the base model cannot solve these prompts "
                            "yet; train with sft (or opd) first")

@@ -174,6 +174,8 @@ def test_rl_reports_the_share_of_prompts_with_signal_and_answer_length():
 def test_gepa_series_keeps_each_candidate_and_the_best_so_far():
     from opentrain.kernel.tools.data import gepa_series
 
-    assert gepa_series([0.4, 0.3, 0.6]) == {"candidate": [[0.0, 0.4], [0.5, 0.3], [1.0, 0.6]],
-                                            "best": [[0.0, 0.4], [0.5, 0.4], [1.0, 0.6]]}
+    s = gepa_series([0.4, 0.3, 0.6])
+    assert [p[:2] for p in s["candidate"]] == [[0.0, 0.4], [0.5, 0.3], [1.0, 0.6]]
+    assert [p[:2] for p in s["best"]] == [[0.0, 0.4], [0.5, 0.4], [1.0, 0.6]]
+    assert [p[2]["candidate"] for p in s["best"]] == [1, 2, 3]  # drawn by candidate number, not progress
     assert gepa_series([]) == {}

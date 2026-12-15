@@ -97,15 +97,18 @@ class JobContext:
             self.jobs.store.update("job", self.job_id, patch)
 
     def metrics(self, values: dict[str, float]) -> None:
-        """Numbers the work reports (``OPENTRAIN_METRIC name=value`` lines): one (progress, value) series each."""
-        from opentrain.kernel.charts import recommend
+        """Numbers the work reports (``OPENTRAIN_METRIC name=value`` lines): one series each. ``step``, ``epoch``,
+        ``round`` and ``candidate`` say where the run is (an x axis) rather than being charted themselves."""
+        from opentrain.kernel.charts import AXIS_KEYS, point, recommend, where
 
         j = self.jobs.store.get("job", self.job_id) or {}
         series = {k: list(v) for k, v in (j.get("series") or {}).items()}
-        x = float(j.get("progress") or 0.0)
+        at = where(j, j.get("detail") or "", values, time.time())
         for name, value in values.items():
+            if name in AXIS_KEYS:
+                continue
             pts = series.get(name) or []
-            series[name] = (pts + [[x, value]])[-200:]
+            series[name] = (pts + [point(j.get("progress"), value, at)])[-200:]
         self.jobs.store.update("job", self.job_id, {"series": series,
                                                     "charts_auto": recommend({**j, "series": series})})
 
@@ -447,33 +450,35 @@ class Jobs:
         st = srv.t_train_status(j["backend_job"])
         patch: dict[str, Any] = {"progress": st.get("progress"), "detail": st.get("detail") or "",
                                  "cost_usd": st.get("cost_usd", 0.0)}
-        if isinstance(st.get("loss"), (int, float)):  # a curve for clients: (progress, loss), at most 200 points
+        from opentrain.kernel.charts import AXIS_KEYS, point, where
+
+        now = _now()
+        at = where(j, st.get("detail") or "", st.get("metrics"), now)  # step, epoch, round, seconds in: x axes
+        if isinstance(st.get("loss"), (int, float)):  # a curve for clients: (progress, loss, at), ≤200 points
             curve = list(j.get("curve") or [])
-            point = [st.get("progress") or 0.0, st["loss"]]
-            if not curve or curve[-1] != point:
-                curve = (curve + [point])[-200:]
+            pt = point(st.get("progress"), st["loss"], at)
+            if not curve or curve[-1][:2] != pt[:2]:
+                curve = (curve + [pt])[-200:]
             patch.update(loss=st["loss"], curve=curve)
-        if isinstance(st.get("reward"), (int, float)):  # RL-style methods: (progress, mean reward)
+        if isinstance(st.get("reward"), (int, float)):  # RL-style methods: (progress, mean reward, at)
             rc = list(j.get("reward_curve") or [])
-            point = [st.get("progress") or 0.0, st["reward"]]
-            if not rc or rc[-1] != point:
-                rc = (rc + [point])[-200:]
+            pt = point(st.get("progress"), st["reward"], at)
+            if not rc or rc[-1][:2] != pt[:2]:
+                rc = (rc + [pt])[-200:]
             patch.update(reward=st["reward"], reward_curve=rc)
-        if st.get("metrics"):  # every other number the method reports: one (progress, value) series per name
+        if st.get("metrics"):  # every other number the method reports: one series per name
             series = {k: list(v) for k, v in (j.get("series") or {}).items()}
             for name, value in st["metrics"].items():
-                if not isinstance(value, (int, float)) or isinstance(value, bool):
+                if not isinstance(value, (int, float)) or isinstance(value, bool) or name in AXIS_KEYS:
                     continue
                 pts = series.get(name) or []
-                point = [st.get("progress") or 0.0, value]
                 if not pts or pts[-1][1] != value:  # a number measured now and then (val_loss) is drawn once
-                    series[name] = (pts + [point])[-200:]
+                    series[name] = (pts + [point(st.get("progress"), value, at)])[-200:]
             patch["series"] = series
         if patch.get("curve") or patch.get("reward_curve") or patch.get("series"):
             from opentrain.kernel.charts import recommend
 
             patch["charts_auto"] = recommend({**j, **patch})  # what to show unless the agent chose (job_charts)
-        now = _now()
         clock = track_steps(j, st.get("detail") or "", now)
         if clock:
             patch["steps_seen"] = clock

@@ -65,3 +65,36 @@ def test_a_scripts_own_numbers_become_series(ctx):
     prog.line("OPENTRAIN_METRIC wer=0.18")
     series = c.project.store.get("job", jid)["series"]
     assert [p[1] for p in series["wer"]] == [0.21, 0.18] and [p[1] for p in series["mos"]] == [3.9]
+
+
+def test_each_reading_knows_its_step_epoch_round_and_time_so_any_can_be_the_x_axis():
+    job = {"method": "sft", "epochs": 3, "time": {"started": 100.0}}
+    assert charts.where(job, "step 20/60; ~$0.10", {"val_loss": 1.2}, now=160.0) == {"step": 20, "epoch": 1.0, "t": 60.0}
+    assert charts.where({"method": "rejection"}, "", {"round": 2, "solved": 0.4}) == {"round": 2}
+    sft = {"method": "sft", "curve": [[i / 4, 2 - i * 0.1, {"step": i * 15, "epoch": i * 0.75, "t": i}] for i in range(5)]}
+    assert charts.axes_of(sft) == ["progress", "step", "epoch", "time"] and charts.recommend_x(sft) == "epoch"
+    one = {"method": "sft", "curve": [[i / 4, 2.0, {"step": i, "epoch": i / 4}] for i in range(5)]}
+    assert charts.recommend_x(one) == "step"  # a single epoch reads better in steps
+    assert charts.recommend_x({"method": "rl", "reward_curve": [[0.1, 0.3], [0.2, 0.4]]}) == "progress"  # older run
+
+
+def test_a_scripts_step_line_sets_the_x_axis_rather_than_becoming_a_chart(tmp_path):
+    p = Project(tmp_path)
+    p.services["jobs"] = Jobs(p)
+    sid = p.store.create("session", {"title": "t"})["id"]
+    job = p.store.create("job", {"session_id": sid, "kind": "command", "title": "x", "state": "running",
+                                 "time": {"started": 0.0}})
+    JobContext(p.services["jobs"], job["id"]).metrics({"step": 412, "reward": 0.77})
+    j = p.store.get("job", job["id"])
+    assert list(j["series"]) == ["reward"] and j["series"]["reward"][0][2]["step"] == 412
+
+
+def test_the_agent_picks_an_x_axis_the_readings_have(ctx):
+    c, jid = ctx
+    at = [[i / 9, 0.3, {"step": i}] for i in range(10)]
+    c.project.store.update("job", jid, {"reward_curve": at, "curve": at, "series": {"signal": at, "kl": at}})
+    assert job_status(c, jid)["charts"]["recommended"]["x"] == "step"
+    job_charts(c, jid, live=["reward"], x="progress")
+    assert c.project.store.get("job", jid)["charts"]["x"] == "progress"
+    with pytest.raises(ToolError, match="not taken by epoch"):
+        job_charts(c, jid, live=["reward"], x="epoch")

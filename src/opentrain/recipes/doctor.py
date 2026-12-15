@@ -351,7 +351,7 @@ def rule_budget(s: Signals) -> Finding | None:
 
 
 def _loss_fell(train: dict[str, Any] | None) -> tuple[bool | None, float | None, float | None]:
-    curve = [p for p in (train or {}).get("curve") or [] if isinstance(p, (list, tuple)) and len(p) == 2]
+    curve = [p for p in (train or {}).get("curve") or [] if isinstance(p, (list, tuple)) and len(p) >= 2]
     if len(curve) < 2:
         return None, None, None
     first, last = float(curve[0][1]), float(curve[-1][1])

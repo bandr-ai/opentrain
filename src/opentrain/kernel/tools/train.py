@@ -1286,7 +1286,7 @@ async def job_start(ctx: ToolContext, epochs: int | None = None, lora_rank: int 
         title = "Hack Hour RL · " + title
     job = _jobs(ctx).track_backend(ctx.session_id, r["job_id"], est["trainer"], title, srv.run.run_id,
                                    r.get("estimate_usd"), smoke=smoke)
-    ctx.project.store.update("job", job["id"], {"method": method or "sft",  # a smoke run calibrates its method only
+    ctx.project.store.update("job", job["id"], {"method": method or "sft", "epochs": epochs,  # smoke: method only
                                                 **({"skip_reason": skip_reason.strip()[:300]}
                                                    if (skip_reason or "").strip() else {})})
     _plan_link(ctx, step, job)
@@ -1334,10 +1334,12 @@ def job_status(ctx: ToolContext, job_id: str) -> Any:
 
 
 def job_charts(ctx: ToolContext, job_id: str, live: list[str], metrics: list[str] | None = None,
-               why: dict[str, str] | None = None) -> Any:
+               why: dict[str, str] | None = None, x: str | None = None) -> Any:
     """Choose which of a job's series the person sees: ``live`` on the Live tab (at most 3, first is the main
-    chart), ``metrics`` on the Metrics tab (default: all). ``why`` says, per chart, why it is worth watching."""
-    from opentrain.kernel.charts import LIVE_MAX, recommend, series_of
+    chart), ``metrics`` on the Metrics tab (default: all). ``why`` says, per chart, why it is worth watching.
+    ``x`` is the x axis for all of them: one of the job's ``x_axes`` (progress, step, epoch, round, candidate,
+    time); left out, the recommended one."""
+    from opentrain.kernel.charts import LIVE_MAX, axes_of, recommend, series_of
 
     j = _jobs(ctx).get(job_id)
     have = series_of(j)
@@ -1347,7 +1349,11 @@ def job_charts(ctx: ToolContext, job_id: str, live: list[str], metrics: list[str
         raise ToolError(f"{', '.join(unknown)}: not reported by this job. It has: {', '.join(have) or 'nothing yet'}")
     if not live or len(live) > LIVE_MAX:
         raise ToolError(f"live takes 1 to {LIVE_MAX} charts, the most important first")
-    chosen = {"live": list(dict.fromkeys(live)), "metrics": list(dict.fromkeys(metrics or recommend(j)["metrics"])),
+    rec = recommend(j)
+    if x and x not in axes_of(j):
+        raise ToolError(f"x={x}: this job's readings were not taken by {x}. It has: {', '.join(axes_of(j))}")
+    chosen = {"live": list(dict.fromkeys(live)), "metrics": list(dict.fromkeys(metrics or rec["metrics"])),
+              "x": x or rec["x"],
               "why": {k: str(v)[:240] for k, v in (why or {}).items() if k in have}, "by": "agent", "at": time.time()}
     ctx.project.store.update("job", job_id, {"charts": chosen})
     return {"shown": chosen}
@@ -1867,11 +1873,14 @@ def tools() -> list[Tool]:
         T("job_charts", "Choose which of a training job's charts the person sees, and why. job_status lists every "
           "series the job reports (loss, reward, val_loss, kl, signal, length, solved, kept, or a script's own "
           "OPENTRAIN_METRIC lines), what is recommended, and any warning (e.g. no prompts with signal). "
-          "Recommended charts show until you choose; pin what matters for this run, with a one-line reason each.",
+          "Recommended charts show until you choose; pin what matters for this run, with a one-line reason each, "
+          "and the x axis that reads best (step, epoch, round, candidate, time or progress).",
           S({"job_id": {"type": "string"},
              "live": {"type": "array", "items": {"type": "string"}, "description": "1 to 3 series for the Live tab, the main one first"},
              "metrics": {"type": "array", "items": {"type": "string"}, "description": "series for the Metrics tab; left out: all"},
-             "why": {"type": "object", "additionalProperties": {"type": "string"}, "description": "per series: why to watch it, in one line"}},
+             "why": {"type": "object", "additionalProperties": {"type": "string"}, "description": "per series: why to watch it, in one line"},
+             "x": {"type": "string", "enum": ["progress", "step", "epoch", "round", "candidate", "time"],
+                   "description": "x axis for these charts, one of job_status charts.x_axes; left out: the recommended one"}},
             ["job_id", "live"]), job_charts),
         T("job_wait", "Wait until a job ends (or up to `timeout` seconds, default 600) and return its result. Use it "
           "instead of polling job_status.", S({"job_id": {"type": "string"}, "timeout": {"type": "integer"}},

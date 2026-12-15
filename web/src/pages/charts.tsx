@@ -20,13 +20,20 @@ function useWidth<T extends HTMLElement>() {
 const tick = (v: number) => (Math.abs(v) >= 100 ? v.toFixed(0) : Math.abs(v) >= 1 ? v.toFixed(2)
   : Math.abs(v) >= 0.01 || v === 0 ? v.toFixed(3) : v.toPrecision(2));
 
-export type Second = { label: string; points: [number, number][]; dots?: boolean };
+type XY = [number, number, ...unknown[]];
+export type Second = { label: string; points: XY[]; dots?: boolean };
 
-/** `points`: [x in 0..1 (progress), y]. `second`: another series on the same axes (validation loss, or each
- *  candidate as a dot), drawn quieter and named in the caption. `note`: what to look for, in one line. */
-export function LineChart({ points, height = 150, label, format = tick, xLabel = "progress", live, second, note, domain }: {
-  points: [number, number][]; height?: number; label: string; format?: (v: number) => string; xLabel?: string; live?: boolean;
-  second?: Second; note?: string; domain?: [number, number];
+/** What the x axis counts. Progress (0..1 of training) unless told otherwise: steps, epochs, rounds, candidates,
+ *  time, or anything a run reports. `domain` keeps the axis this wide (all the steps planned, say). */
+export type XAxis = { label: string; format: (v: number) => string; domain?: [number, number]; whole?: boolean };
+export const PROGRESS: XAxis = { label: "progress", format: (v) => `${Math.round(v * 100)}%`, domain: [0, 1] };
+
+/** `points`: [x, y] on the `x` axis. `second`: another series on the same axes (validation loss, or each
+ *  candidate as a dot), drawn quieter and named in the caption. `note`: what to look for, in one line.
+ *  `describe(i)`: where point i was taken, for the hover ("step 412 of 640 · 1h 12m in"). */
+export function LineChart({ points, height = 150, label, format = tick, x = PROGRESS, describe, live, second, note, domain }: {
+  points: XY[]; height?: number; label: string; format?: (v: number) => string; x?: XAxis; describe?: (i: number) => string;
+  live?: boolean; second?: Second; note?: string; domain?: [number, number];
 }) {
   const { ref, w } = useWidth<HTMLDivElement>();
   const [hover, setHover] = useState<number | null>(null);
@@ -38,11 +45,12 @@ export function LineChart({ points, height = 150, label, format = tick, xLabel =
   const span = hi - lo || Math.abs(hi) || 1;
   const y0 = domain && lo === domain[0] ? lo : lo - span * 0.08, y1 = domain && hi === domain[1] ? hi : hi + span * 0.08;
   const ticks = domain ? [y0, (y0 + y1) / 2, y1] : [y0 + (y1 - y0) * 0.1, (y0 + y1) / 2, y1 - (y1 - y0) * 0.1];
-  const L = Math.max(44, 12 + 6.6 * Math.max(...ticks.map((v) => format(v).length))); // room for the widest label
+  // one gutter for nearly every label, so charts in a column start their x axes at the same place
+  const L = Math.max(64, 12 + 6.6 * Math.max(...ticks.map((v) => format(v).length)));
   const iw = Math.max(10, w - L - R), ih = height - T - B;
-  // x is progress in 0..1; anything else (raw step numbers) is scaled to fit rather than drawn off the edge
   const xs = both.map((p) => p[0]);
-  const xlo = Math.min(0, ...xs), xhi = Math.max(1, ...xs);
+  const xlo = Math.min(x.domain ? x.domain[0] : Math.min(...xs), ...xs);
+  const xhi = Math.max(x.domain ? x.domain[1] : Math.max(...xs), ...xs, xlo + 1e-9);
   const X = (v: number) => L + ((v - xlo) / (xhi - xlo)) * iw;
   const Y = (v: number) => T + ((y1 - v) / (y1 - y0)) * ih;
   const d = points.map((p, i) => `${i ? "L" : "M"}${X(p[0]).toFixed(1)},${Y(p[1]).toFixed(1)}`).join(" ");
@@ -70,9 +78,10 @@ export function LineChart({ points, height = 150, label, format = tick, xLabel =
               </g>
             ))}
             <line x1={L} x2={L + iw} y1={T + ih} y2={T + ih} className="axis" />
-            <text x={L} y={height - 6} className="axis-t">0%</text>
-            <text x={L + iw / 2} y={height - 6} textAnchor="middle" className="axis-t">50%</text>
-            <text x={L + iw} y={height - 6} textAnchor="end" className="axis-t">100% {xLabel}</text>
+            <text x={L} y={height - 6} className="axis-t">{x.format(xlo)}</text>
+            {!(x.whole && !Number.isInteger((xlo + xhi) / 2)) &&  /* no "round 2.5" */
+              <text x={L + iw / 2} y={height - 6} textAnchor="middle" className="axis-t">{x.format((xlo + xhi) / 2)}</text>}
+            <text x={L + iw} y={height - 6} textAnchor="end" className="axis-t">{x.format(xhi)} {x.label}</text>
             {second && !second.dots && second.points.length > 1 && <path className="line2"
               d={second.points.map((p, i) => `${i ? "L" : "M"}${X(p[0]).toFixed(1)},${Y(p[1]).toFixed(1)}`).join(" ")} />}
             {second?.dots && second.points.map((p, i) => <circle key={i} cx={X(p[0])} cy={Y(p[1])} r={3.5} className="dot2" />)}
@@ -87,8 +96,8 @@ export function LineChart({ points, height = 150, label, format = tick, xLabel =
           </svg>
         )}
         {h && (
-          <div className="tip" style={{ left: Math.min(Math.max(X(h[0]) - 90, 0), Math.max(0, w - 230)), top: 0 }}>
-            <b>{format(h[1])}</b> <span className="faint">{label} · {Math.round(((h[0] - xlo) / (xhi - xlo)) * 100)}% {xLabel === "progress" ? "through training" : xLabel}</span>
+          <div className="tip" style={{ left: Math.min(Math.max(X(h[0]) - 90, 0), Math.max(0, w - 320)), top: 0 }}>
+            <b>{format(h[1])}</b> <span className="faint">{label} · {describe ? describe(hover!) : `${x.format(h[0])} ${x === PROGRESS ? "through training" : x.label}`}</span>
           </div>
         )}
       </div>

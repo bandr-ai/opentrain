@@ -264,5 +264,5 @@ def test_a_methods_other_numbers_become_one_series_each_and_a_repeated_reading_i
     for _ in range(3):
         j.refresh(job["id"])
     series = j.get(job["id"])["series"]
-    assert series["kl"] == [[0.1, 0.5], [0.2, 0.4], [0.3, 0.3]]
-    assert series["val_loss"] == [[0.1, 2.1], [0.3, 1.9]]  # measured every so often: not repeated each poll
+    assert [p[:2] for p in series["kl"]] == [[0.1, 0.5], [0.2, 0.4], [0.3, 0.3]]
+    assert [p[:2] for p in series["val_loss"]] == [[0.1, 2.1], [0.3, 1.9]]  # measured now and then: drawn once

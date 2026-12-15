@@ -154,16 +154,23 @@ export type Job = {
   error?: string;
   result?: any;
   loss?: number | null;
-  curve?: [number, number][];
+  curve?: Pt[];
   reward?: number | null;
-  reward_curve?: [number, number][];
+  reward_curve?: Pt[];
   /** Other numbers the method reports as it trains (val_loss, kl, signal, length, solved, kept; best/candidate for GEPA). */
-  series?: Record<string, [number, number][]>;
+  series?: Record<string, Pt[]>;
   method?: string;
+  epochs?: number | null;
+  steps_seen?: { total?: number } | null;
   /** Running counts some local jobs report (generated bugs: kept, tried, dropped by reason). */
   counts?: { kept: number; tried: number; dropped: Record<string, number>; limit: number };
   time?: { created?: number; started?: number; ended?: number };
 };
+
+/** Where in a run a reading was taken; each is a possible x axis. `t` is seconds since the job started. */
+export type At = { step?: number; epoch?: number; round?: number; candidate?: number; t?: number };
+/** A chart point: [progress 0..1, value, where]. Older jobs have no `where`. */
+export type Pt = [number, number, At?];
 
 export type Permission = {
   id: string;
