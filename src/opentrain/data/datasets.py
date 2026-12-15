@@ -188,7 +188,8 @@ def reference_hash(row: dict[str, Any]) -> str:
 
 
 def prompt_text(row: dict[str, Any]) -> str:
-    return "\n\n".join(m["content"] for m in prompt_of(row) if m["role"] != "system")
+    """The prompt's text; an agent session's turns may be lists of content parts rather than strings."""
+    return "\n\n".join(_text(m.get("content")) for m in prompt_of(row) if m["role"] != "system")
 
 
 def norm_text(text: str) -> str:

@@ -532,6 +532,60 @@ def test_a_dataset_run_mixes_in_the_persons_agent_sessions_as_rows(tmp_path):
     assert any(r.get("tools") for r in rows) and any(not r.get("tools") for r in rows)  # both, the session with its tools
 
 
+@pytest.mark.parametrize("scaffold", ["pi", "opentrain"])
+def test_real_agent_sessions_pass_the_format_filter_and_are_mixed_in(tmp_path, scaffold):
+    """A session as traces_sft writes it: replies that only call tools (no text), several tool results in a
+    row when the agent called tools at once, content as parts in the pi format. None of it is out of order."""
+    from datetime import UTC, datetime
+
+    from opentrain.data.datasets import Datasets
+    from opentrain.data.traces import Step, ToolUse, Trace
+    from opentrain.recipes.data.traces_sft import examples
+
+    t0 = datetime(2026, 11, 20, 10, 0, tzinfo=UTC)
+
+    def tool(i, kind, name, out, **a):
+        return ToolUse(id=f"t{i}", name=name, kind=kind, args=a, output=out)
+
+    rows = []
+    for i in range(3):
+        steps = [Step("user", f"fix pager {i}"),
+                 Step("agent", "", [tool(1, "read", "Read", "x", path="/repo/a.py"),
+                                    tool(2, "read", "Read", "y", path="/repo/b.py")]),
+                 Step("agent", "", [tool(3, "edit", "Edit", "ok", path="/repo/a.py", old="x", new="z")]),
+                 Step("agent", "Fixed.")]
+        trace = Trace(trace_id=f"tr{i}", agent="claude-code", path="/x.jsonl", cwd="/repo", started_at=t0,
+                      ended_at=t0, steps=steps)
+        good, _ = examples(trace, scaffold=scaffold) if scaffold != "pi" else examples(trace)
+        rows += good
+    assert rows
+    from opentrain.recipes.data.recipe import fmt
+
+    kept, _ = fmt([("traces", r) for r in rows], None, {})
+    assert len(kept) == len(rows)
+    ds = Datasets(tmp_path)
+    ds.add("qa", [{"prompt": f"q{i}", "answer": f"a{i}"} for i in range(40)], heldout=0.0)
+    (tmp_path / "traces").mkdir()
+    (tmp_path / "traces" / "examples.jsonl").write_text("".join(json.dumps(r) + "\n" for r in rows))
+    m = ds.training_file("qa", tmp_path / "out.jsonl", {"filters": ["dedup", "decontaminate", "format"],
+                                                        "mix": {"qa": 0.5, "traces": 0.5}})
+    assert m["sources"].get("traces") == len(rows)
+
+
+def test_the_format_filter_still_drops_a_tool_result_nothing_asked_for_and_an_empty_reply():
+    from opentrain.recipes.data.recipe import fmt
+
+    user = {"role": "user", "content": "go"}
+    stray = {"messages": [user, {"role": "tool", "tool_call_id": "t1", "content": "out"},
+                          {"role": "assistant", "content": "done"}]}
+    empty = {"messages": [user, {"role": "assistant", "content": ""}]}
+    called = {"messages": [user, {"role": "assistant", "content": "", "tool_calls": [{"id": "t1"}]},
+                           {"role": "tool", "tool_call_id": "t1", "content": ""},
+                           {"role": "assistant", "content": "done"}]}
+    kept, _ = fmt([("a", stray), ("b", empty), ("c", called)], None, {})
+    assert [s for s, _ in kept] == ["c"]
+
+
 def test_filing_the_same_recipe_from_another_project_keeps_the_first(tmp_path, monkeypatch):
     monkeypatch.setattr(L, "library_dir", lambda: tmp_path / "lib")
     r = {"id": "tts-1234abcd", "goal": "tts", "training": {"method": "sft"}}
