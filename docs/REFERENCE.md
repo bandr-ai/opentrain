@@ -100,9 +100,11 @@ batch, from the weights that made it, on Modal or Tinker, registered as a versio
 which tasks, how many attempts, how a timeout counts and when to stop are the agent's choice each
 round; the guards (training tasks only, the model's own attempts, its own weights and optimizer, no
 update from a batch with no signal) hold whatever it chooses. Training tasks can also be public task
-environments in Harbor's format (`tasks import`: the Harbor registry, e.g. swesmith, swe-gen-js,
-swebench_multilingual, or any folder of Harbor tasks), filtered to the person's work, proved in their own
-container and never sealed. See [docs/MICRO-RL.md](./MICRO-RL.md).
+environments (`tasks import`: the Harbor registry, e.g. swesmith, swe-gen-js, swebench_multilingual; any
+folder of Harbor tasks; or any Hugging Face dataset of task rows, SWE-Gym, SWE-rebench, SWE-smith and the
+like, with `mapping` naming which column or template gives the id, instruction, image, reference diff and
+tests; the SWE-bench column names need none), filtered to the person's work, proved in their own container
+and never sealed. A wrong mapping fails its proof and is never trained on. See [docs/MICRO-RL.md](./MICRO-RL.md).
 
 `dataset_recipe` returns the plan, the settings for each method and its cost, GPU and minutes on
 your trainer, so every proposal carries a real price.

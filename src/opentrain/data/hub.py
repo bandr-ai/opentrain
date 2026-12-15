@@ -126,3 +126,181 @@ def convert(src: Path, dest_root: Path, dataset: str) -> Path:
     (dest / "meta.json").write_text(json.dumps({"source": "public", "dataset": dataset, "instance": src.name,
                                                 "metadata": md, "image": info["image"]}, indent=1, default=str))
     return dest
+
+
+# ---------------------------------------------------------------- any dataset of rows: a mapping onto task folders
+
+SWE_DEFAULTS = {"id": ("instance_id", "id", "task_id"), "instruction": ("problem_statement", "instruction", "prompt"),
+                "image": ("docker_image", "image_name", "image"), "reference": ("patch", "gold_patch", "solution"),
+                "test_patch": ("test_patch",), "fail_to_pass": ("FAIL_TO_PASS", "fail_to_pass"),
+                "pass_to_pass": ("PASS_TO_PASS", "pass_to_pass")}
+"""Column names many coding task datasets share (the SWE-bench layout): used when the mapping names none."""
+MAPPING_KEYS = ("id", "instruction", "image", "workdir", "setup", "reference", "reference_reverse", "test_patch",
+                "fail_to_pass", "pass_to_pass", "test_command", "timeout")
+PYTEST = ("if [ -f /opt/miniconda3/bin/activate ]; then . /opt/miniconda3/bin/activate testbed; fi; "
+          "python -m pytest -p no:cacheprovider -rA {tests}")
+"""The test command when the tests are pytest ids and the mapping names none (SWE-bench images keep their Python
+in a conda env called testbed; other images have it on the PATH)."""
+
+
+def render(template: str, row: dict[str, Any]) -> str:
+    """``{column}`` from the row, with ``{column|replace:old:new}`` and ``{column|lower}``."""
+    def one(m: re.Match) -> str:
+        col, *ops = m.group(1).split("|")
+        if col not in row:
+            raise HubError(f"no column {col!r} (columns: {', '.join(sorted(row))[:300]})")
+        v = str(row[col])
+        for op in ops:
+            name, *args = op.split(":")
+            if name == "replace" and len(args) == 2:
+                v = v.replace(args[0], args[1])
+            elif name == "lower":
+                v = v.lower()
+            else:
+                raise HubError(f"unknown template step {op!r}: use replace:old:new or lower")
+        return v
+    return re.sub(r"\{([^{}]+)\}", one, template)
+
+
+def _tests(v: Any) -> list[str]:
+    if isinstance(v, str):
+        import json
+
+        try:
+            v = json.loads(v) if v.strip().startswith("[") else [t for t in v.split() if t]
+        except ValueError:
+            v = [t for t in v.split() if t]
+    return [str(t) for t in (v or [])]
+
+
+def mapping_for(columns: list[str], given: dict[str, Any] | None) -> dict[str, Any]:
+    """The mapping to use: what was given, the rest from the shared column names. A column name alone means
+    that column (``"patch"``); anything with braces is a template (``"swebench/sweb.eval.x86_64.{instance_id}"``)."""
+    given = dict(given or {})
+    bad = [k for k in given if k not in MAPPING_KEYS]
+    if bad:
+        raise HubError(f"unknown mapping keys {', '.join(bad)}; the keys are {', '.join(MAPPING_KEYS)}")
+    out: dict[str, Any] = {}
+    for key, names in SWE_DEFAULTS.items():
+        col = next((c for c in names if c in columns), None)
+        if col:
+            out[key] = col
+    out.update({k: v for k, v in given.items() if v not in (None, "")})
+    missing = [k for k in ("id", "instruction", "image", "reference") if not out.get(k)]
+    if missing:
+        raise HubError(f"say which columns give {', '.join(missing)} in mapping (a column name, or a template such as "
+                       f"\"{{{columns[0]}}}\"); the columns are " + ", ".join(columns)[:400])
+    if not (out.get("fail_to_pass") or out.get("test_command")):
+        raise HubError("say how an answer is checked: a column of tests that must pass (fail_to_pass) or a "
+                       "test_command; the columns are " + ", ".join(columns)[:400])
+    return out
+
+
+def _value(spec: Any, row: dict[str, Any]) -> Any:
+    """A column's value, or a template filled from the row."""
+    if not isinstance(spec, str):
+        return spec
+    return render(spec, row) if "{" in spec else row.get(spec)
+
+
+def _literal(spec: Any, row: dict[str, Any]) -> str:
+    """A setting given as is (a path, a command), with ``{column}`` filled in when it has any."""
+    return render(spec, row) if isinstance(spec, str) and "{" in spec else str(spec)
+
+
+def row_task(row: dict[str, Any], m: dict[str, Any], dest_root: Path, dataset: str) -> Path:
+    """One row as a Harbor task folder: its image (and setup), its instruction, the reference diff as the
+    solution, and a verifier that puts the tests in place and runs them."""
+    import json
+    import shlex
+
+    tid = re.sub(r"[^A-Za-z0-9_.-]+", "-", str(_value(m["id"], row) or "")).strip("-.")
+    if not tid:
+        raise HubError("the row has no id")
+    instruction, image, ref = (str(_value(m[k], row) or "") for k in ("instruction", "image", "reference"))
+    if not instruction.strip() or not image.strip() or "diff --git" not in ref and "--- " not in ref:
+        raise HubError(f"{tid}: " + ("no instruction" if not instruction.strip() else "no image" if not image.strip()
+                                      else "its reference is not a diff"))
+    workdir = _literal(m.get("workdir") or "/testbed", row)
+    must = _tests(_value(m["fail_to_pass"], row)) if m.get("fail_to_pass") else []
+    if m.get("fail_to_pass") and not must:
+        raise HubError(f"{tid}: no tests that must pass")
+    tests = must + (_tests(_value(m["pass_to_pass"], row)) if m.get("pass_to_pass") else [])
+    if m.get("test_command"):  # {tests} is the tests' place, not a column
+        command = _literal(str(m["test_command"]).replace("{tests}", "\0"), row).replace("\0", "{tests}")
+    else:
+        command = PYTEST if tests and all("::" in t or t.endswith(".py") for t in tests) else ""
+    if not command:
+        raise HubError(f"{tid}: its tests are not pytest ids, so say the test_command (with {{tests}} for them)")
+    d = dest_root / tid
+    if d.exists():
+        shutil.rmtree(d)
+    for sub in ("environment", "tests", "solution"):
+        (d / sub).mkdir(parents=True)
+    timeout = float(m.get("timeout") or 1800)
+    (d / "task.toml").write_text(
+        'version = "1.0"\n\n[metadata]\n'
+        f"source = {json.dumps(dataset)}\ninstance_id = {json.dumps(tid)}\n"
+        f"repository = {json.dumps(str(row.get('repo') or row.get('repo_name') or ''))}\n"
+        f'category = "debugging"\n\n[verifier]\ntimeout_sec = {timeout}\n\n[agent]\ntimeout_sec = {timeout}\n')
+    (d / "instruction.md").write_text(instruction.strip() + "\n")
+    setup = "".join(f"RUN {_literal(s, row)}\n" for s in
+                    ([m["setup"]] if isinstance(m.get("setup"), str) else m.get("setup") or []))
+    (d / "environment" / "Dockerfile").write_text(f"FROM {image.strip()}\nWORKDIR {workdir}\n{setup}")
+    (d / "solution" / "reference.diff").write_text(ref if ref.endswith("\n") else ref + "\n")
+    (d / "solution" / "solve.sh").write_text(
+        f"#!/bin/bash\nset -e\ncd {shlex.quote(workdir)}\n"
+        f"git apply {'-R ' if m.get('reference_reverse') else ''}--whitespace=nowarn /solution/reference.diff\n")
+    test_patch = str(_value(m["test_patch"], row) or "") if m.get("test_patch") else ""
+    (d / "tests" / "test.patch").write_text(test_patch)
+    (d / "tests" / "tests.txt").write_text("\n".join(tests) + "\n")
+    run = command.replace("{tests}", '"${TESTS[@]}"')
+    (d / "tests" / "test.sh").write_text(
+        "#!/bin/bash\nmkdir -p /logs/verifier\necho 0 > /logs/verifier/reward.txt\n"
+        f"cd {shlex.quote(workdir)} || exit 0\n"
+        "if [ -s /tests/test.patch ]; then\n"
+        "  # the tests as the dataset wrote them, whatever the attempt did to those files\n"
+        "  for f in $(grep -E '^\\+\\+\\+ b/' /tests/test.patch | sed 's#^+++ b/##'); do\n"
+        '    git checkout -q HEAD -- "$f" 2>/dev/null || rm -f "$f"\n  done\n'
+        "  git apply --whitespace=nowarn /tests/test.patch || exit 0\nfi\n"
+        "mapfile -t TESTS < /tests/tests.txt\n"
+        f"{run}\n"
+        "if [ $? -eq 0 ]; then echo 1 > /logs/verifier/reward.txt; fi\n")
+    return d
+
+
+def hf_rows(dataset: str, *, config: str | None, split: str | None, limit: int, where: str | None = None,
+            fetch: Any = None) -> list[dict[str, Any]]:
+    """Rows of a Hugging Face dataset through its viewer (no download of the whole dataset)."""
+    import urllib.parse
+
+    from opentrain.data.datasets import HF_ROWS, DatasetError, _get_json
+    from opentrain.data.traces.public import read_rows
+
+    fetch = fetch or (lambda url: _get_json(url, timeout=120))
+    try:
+        splits = (fetch(f"{HF_ROWS}/splits?dataset={urllib.parse.quote(dataset)}") or {}).get("splits") or []
+        pick = [s for s in splits if (not config or s["config"] == config) and (not split or s["split"] == split)]
+        if not pick:
+            raise HubError(f"no viewable split {config or '*'}/{split or '*'} in {dataset} on Hugging Face")
+        s = next((x for x in pick if x["split"] == "train"), pick[0])
+        rows, _ = read_rows(dataset, config=s["config"], split=s["split"], limit=limit, where=where, fetch=fetch)
+    except DatasetError as exc:
+        raise HubError(str(exc)) from None
+    return rows
+
+
+def rows_to_folders(rows: list[dict[str, Any]], mapping: dict[str, Any] | None, dest: Path,
+                    dataset: str) -> tuple[list[Path], list[dict[str, str]], dict[str, Any]]:
+    """(task folders, rows that did not convert with why, the mapping used)."""
+    if not rows:
+        raise HubError(f"no rows read from {dataset}")
+    m = mapping_for(sorted({k for r in rows for k in r}), mapping)
+    folders, bad = [], []
+    for r in rows:
+        try:
+            folders.append(row_task(r, m, dest, dataset))
+        except HubError as exc:
+            bad.append({"row": str(r.get(m["id"]) if isinstance(m["id"], str) and "{" not in m["id"] else "?"),
+                        "why": str(exc)})
+    return folders, bad, m

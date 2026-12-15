@@ -45,7 +45,8 @@ Their history shows what they use their coding agent for (`traces profile`: repo
 what goes wrong) and gives their eval (the sealed newest work). Their own examples are rarely enough to train
 on alone, so find more that fits that work, the way data/find does for a dataset: public coding-agent
 trajectories (`data search`, `data public_traces`), public task environments for sampling, keep-what-passes
-and RL (`tasks import`, Harbor's registry or any folder of Harbor tasks; `preview` first), generated tasks in
+and RL (`tasks import`: Harbor's registry, a folder of Harbor tasks, or any Hugging Face dataset of task rows with
+`mapping`; `preview` first), generated tasks in
 their repos (`tasks generate`), a teacher's passes when they agreed to one. Which sources, how much of each and
 what to expect from them is your call from what you find, their goal and their budget; say it in the plan.
 

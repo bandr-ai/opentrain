@@ -103,3 +103,57 @@ def test_a_registry_dataset_is_downloaded_with_harbor(tmp_path, monkeypatch):
     assert seen[0][seen[0].index("datasets"):] == ["datasets", "download", "swesmith@1.0", "-o", str(tmp_path / "dl"),
                                                    "--overwrite"]
     assert [f.name for f in hub.task_folders(out)] == ["t1"]
+
+
+SWE_ROW = {"instance_id": "acme__api-7", "repo": "acme/api", "problem_statement": "Parsing drops the last token.",
+           "patch": "diff --git a/p.py b/p.py\n--- a/p.py\n+++ b/p.py\n@@ -1 +1 @@\n-x\n+y\n",
+           "test_patch": "diff --git a/t.py b/t.py\n--- a/t.py\n+++ b/t.py\n@@ -1 +1 @@\n-a\n+b\n",
+           "FAIL_TO_PASS": '["t.py::test_last"]', "PASS_TO_PASS": ["t.py::test_first"],
+           "docker_image": "example/acme_api:7"}
+
+
+def test_rows_in_the_swe_bench_layout_become_tasks_without_a_mapping(tmp_path):
+    folders, bad, used = hub.rows_to_folders([SWE_ROW, {**SWE_ROW, "instance_id": "x", "docker_image": ""}],
+                                             None, tmp_path, "acme/rows")
+    assert [f.name for f in folders] == ["acme__api-7"] and bad[0]["why"].endswith("no image")
+    t = folders[0]
+    assert (t / "environment" / "Dockerfile").read_text().startswith("FROM example/acme_api:7\nWORKDIR /testbed")
+    assert "git apply --whitespace=nowarn /solution/reference.diff" in (t / "solution" / "solve.sh").read_text()
+    test_sh = (t / "tests" / "test.sh").read_text()
+    assert "git apply --whitespace=nowarn /tests/test.patch" in test_sh and "pytest" in test_sh
+    assert (t / "tests" / "tests.txt").read_text().split() == ["t.py::test_last", "t.py::test_first"]
+    assert hub.describe(t)["metadata"]["repository"] == "acme/api" and used["image"] == "docker_image"
+
+
+def test_a_mapping_names_columns_templates_and_commands(tmp_path):
+    row = {"key": "a__b-1", "text": "Fix it.", "diff": SWE_ROW["patch"], "checks": "spec/a_spec.rb", "repo": "a/b"}
+    m = {"id": "key", "instruction": "text", "reference": "diff", "image": "reg/{key|replace:__:_1776_|lower}",
+         "fail_to_pass": "checks", "test_command": "bundle exec rspec {tests}", "workdir": "/src/{repo}",
+         "setup": ["git checkout {key}"]}
+    (t,), bad, _ = hub.rows_to_folders([row], m, tmp_path, "rows")
+    assert (t / "environment" / "Dockerfile").read_text() == \
+        "FROM reg/a_1776_b-1\nWORKDIR /src/a/b\nRUN git checkout a__b-1\n"
+    assert 'bundle exec rspec "${TESTS[@]}"' in (t / "tests" / "test.sh").read_text()
+
+
+def test_a_dataset_whose_columns_say_nothing_is_refused_with_its_columns(tmp_path):
+    with pytest.raises(hub.HubError, match="say which columns give id, instruction, image, reference.*columns are a, q"):
+        hub.rows_to_folders([{"q": "1+1", "a": "2"}], None, tmp_path, "math")
+    with pytest.raises(hub.HubError, match="unknown mapping keys colour"):
+        hub.rows_to_folders([SWE_ROW], {"colour": "x"}, tmp_path, "rows")
+    (_, ), _, _ = hub.rows_to_folders([SWE_ROW], None, tmp_path, "rows")
+    with pytest.raises(hub.HubError, match="not pytest ids"):
+        hub.row_task({**SWE_ROW, "FAIL_TO_PASS": ["it parses"]}, hub.mapping_for(list(SWE_ROW), None), tmp_path, "r")
+
+
+def test_a_hugging_face_dataset_is_previewed_then_proved_like_any_other(world, monkeypatch):
+    rows = [SWE_ROW, {**SWE_ROW, "instance_id": "acme__api-8"}, {**SWE_ROW, "instance_id": "acme__api-9",
+                                                                  "patch": "not a diff"}]
+    monkeypatch.setattr(hub, "hf_rows", lambda ds, **k: rows[:k["limit"]])
+    out = train.tasks_import(world.ctx, "acme/swe-rows", source="huggingface", preview=True)
+    assert out["source"] == "huggingface" and out["tasks"] == 2 and out["did_not_convert"] == 1
+    assert out["mapping"]["reference"] == "patch" and "pytest" in out["examples"][0]["test_command"]
+    train.tasks_import(world.ctx, "acme/swe-rows", source="huggingface", where="docker")
+    store = Store(world.state)
+    assert set(store.ids()) == {hub.task_id("acme/swe-rows", "acme__api-7"), hub.task_id("acme/swe-rows", "acme__api-8")}
+    assert all(is_public_task(store.get(i)) for i in store.ids())

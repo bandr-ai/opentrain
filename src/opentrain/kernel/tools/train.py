@@ -594,10 +594,14 @@ def _levels(text: str) -> tuple[int, ...]:
 
 
 def tasks_import(ctx: ToolContext, dataset: str, match: str | None = None, limit: int = 50, where: str = "auto",
-                 preview: bool = False, names: list[str] | None = None) -> ToolResult | Any:
-    """Public coding task environments (Harbor's format) as training tasks: ``data/hub.py``. ``preview`` lists
-    what fits without proving anything; otherwise each picked task is proved in a container and only proved
-    ones are stored (training only, never sealed)."""
+                 preview: bool = False, names: list[str] | None = None, source: str = "auto",
+                 mapping: dict[str, Any] | None = None, config: str | None = None, split: str | None = None,
+                 rows: int = 300, rows_where: str | None = None) -> ToolResult | Any:
+    """Public coding task environments as training tasks: ``data/hub.py``. ``source``: a Harbor registry dataset
+    or a local folder of Harbor tasks, or any Hugging Face dataset of rows (``mapping`` says which columns give
+    each part of a task; the SWE-bench column names are read without one). ``preview`` lists what fits without
+    proving anything; otherwise each picked task is proved in a container and only proved ones are stored
+    (training only, never sealed)."""
     import shutil
 
     from opentrain.data import hub
@@ -606,10 +610,24 @@ def tasks_import(ctx: ToolContext, dataset: str, match: str | None = None, limit
 
     state = ctx.project.state
     root = state / "tmp" / "hub" / hub.task_id(dataset, "x").removesuffix("--x")
+    if source == "auto":
+        source = "folder" if Path(dataset).expanduser().is_dir() else \
+            "huggingface" if mapping or rows_where or config or split else "harbor"
+    if source not in ("harbor", "folder", "huggingface"):
+        raise ToolError("source is harbor (the Harbor registry), folder (Harbor tasks on this machine) or huggingface")
+    unconverted: list[dict[str, str]] = []
+    used: dict[str, Any] | None = None
     try:
-        folders = hub.task_folders(hub.download(dataset, root))
+        if source == "huggingface":
+            got = hub.hf_rows(dataset, config=config, split=split, limit=max(1, min(int(rows), 2000)), where=rows_where)
+            shutil.rmtree(root, ignore_errors=True)
+            folders, unconverted, used = hub.rows_to_folders(got, mapping, root, dataset)
+        else:
+            folders = hub.task_folders(hub.download(dataset, root))
     except (hub.HubError, OSError) as exc:
         raise ToolError(str(exc)) from None
+    if not folders:
+        raise ToolError(f"no row of {dataset} became a task: " + "; ".join(f"{b['row']}: {b['why']}" for b in unconverted[:3]))
     infos = {f: hub.describe(f) for f in folders}
     fit = [f for f in folders if hub.matches(infos[f], match) and (not names or f.name in names)]
     if preview:
@@ -617,10 +635,19 @@ def tasks_import(ctx: ToolContext, dataset: str, match: str | None = None, limit
 
         repos = Counter(str(infos[f]["metadata"].get("repository") or f.name.split(".")[0]) for f in fit)
         kinds = Counter(str(infos[f]["metadata"].get("category") or "?") for f in fit)
-        return {"dataset": dataset, "tasks": len(folders), "matching": len(fit), "repos": dict(repos.most_common(12)),
+        canary = sum(1 for f in fit if "SHOULD NEVER APPEAR IN TRAINING" in
+                     " ".join(p.read_text(errors="replace")[:400] for p in (f / "solution").glob("*") if p.is_file()))
+        extra = {**({"mapping": used, "rows_read": len(folders) + len(unconverted)} if used else {}),
+                 **({"did_not_convert": len(unconverted), "why": unconverted[:3]} if unconverted else {}),
+                 **({"benchmark_canary": f"{canary} carry a 'never in training' canary: they are a benchmark's"}
+                    if canary else {})}
+        return {**extra, "dataset": dataset, "source": source, "tasks": len(folders), "matching": len(fit),
+                "repos": dict(repos.most_common(12)),
                 "kinds": dict(kinds.most_common(8)),
                 "provable": sum(1 for f in fit if infos[f]["has_solution"] and infos[f]["has_tests"]),
-                "examples": [{k: infos[f][k] for k in ("name", "first_line", "image")} for f in fit[:6]],
+                "examples": [{**{k: infos[f][k] for k in ("name", "first_line", "image")},
+                              **({"test_command": (f / "tests" / "test.sh").read_text().splitlines()[-2][:200]}
+                                 if used else {})} for f in fit[:6]],
                 "note": "a public benchmark you also report a score on must not be trained on: import it for "
                         "training only if no result here is measured on it"}
     if not fit:
@@ -1821,17 +1848,27 @@ def tools() -> list[Tool]:
           "environment bills its own account.",
           S({"task_ids": {"type": "array", "items": {"type": "string"}}, "where": {"type": "string"},
              "limit": {"type": "integer"}}), tasks_prove),
-        T("tasks_import", "Public coding task environments as training tasks (Harbor's format: each task its own "
-          "container, instruction, tests and reference solution). `dataset`: a Harbor registry name (swesmith, "
-          "swe-gen-js, swebench_multilingual, swebenchpro, LiteCoder/LiteCoder-rl, ...; `harbor datasets list`) or a "
-          "local folder of Harbor tasks. `match`: comma-separated words, any of which a task's metadata, image or "
+        T("tasks_import", "Public coding task environments as training tasks: each task its own container, "
+          "instruction, tests and reference solution. `dataset`: a Harbor registry name (swesmith, swe-gen-js, "
+          "swebench_multilingual, swebenchpro, LiteCoder/LiteCoder-rl, ...; `harbor datasets list`), a local folder "
+          "of Harbor tasks, or any Hugging Face dataset of task rows (source huggingface; `data peek` it first). For "
+          "rows, `mapping` says which column or template gives each part: id, instruction, image (a column or a "
+          "template like \"swebench/sweb.eval.x86_64.{instance_id|replace:__:_1776_}\"), workdir (default /testbed), "
+          "setup (commands run on the image, e.g. \"git checkout {instance_id}\"), reference (a diff column), "
+          "reference_reverse, test_patch, fail_to_pass, pass_to_pass, test_command (with {tests}), timeout; the "
+          "SWE-bench column names (problem_statement, patch, test_patch, FAIL_TO_PASS, docker_image, ...) are read "
+          "without one. A wrong mapping fails its proof, never trains. `match`: comma-separated words, any of which a task's metadata, image or "
           "first line must contain (a language, a repo, a kind of work). `preview` true: what fits, free, nothing "
           "proved. Otherwise a job proves up to `limit` of them (spread over their repos) in `where` (docker or a "
           "cloud environment) and keeps the proved ones as training tasks: never sealed, for sampling, keep-what-"
           "passes and RL. Never import a benchmark you also report a score on.",
           S({"dataset": {"type": "string"}, "match": {"type": "string"}, "limit": {"type": "integer"},
              "where": {"type": "string"}, "preview": {"type": "boolean"},
-             "names": {"type": "array", "items": {"type": "string"}, "description": "only these task folder names"}},
+             "names": {"type": "array", "items": {"type": "string"}, "description": "only these task folder names"},
+             "source": {"type": "string", "enum": ["auto", "harbor", "folder", "huggingface"]},
+             "mapping": {"type": "object"}, "config": {"type": "string"}, "split": {"type": "string"},
+             "rows": {"type": "integer", "description": "Hugging Face: rows to read (default 300)"},
+             "rows_where": {"type": "string", "description": "Hugging Face: a dataset-viewer row filter"}},
             ["dataset"]), tasks_import,
           permission=lambda a: [("download", f"Harbor dataset {a['dataset']}")], changes_state=True),
         T("plan_set", "Set this chat's plan: one step per paid or long job of the recipe you chose, in order; the "
