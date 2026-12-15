@@ -1633,8 +1633,8 @@ def _job_command(ctx: ToolContext, **kw: Any) -> ToolResult:
     return job_command(ctx, **kw)
 
 
-def job_stop(ctx: ToolContext, job_id: str) -> Any:
-    j = _jobs(ctx).cancel(job_id, by="the agent (job_stop)")
+def job_stop(ctx: ToolContext, job_id: str, keep: bool = False) -> Any:
+    j = _jobs(ctx).cancel(job_id, by="the agent (job_stop)", keep=bool(keep))
     return {"id": j["id"], "state": j["state"], "detail": j.get("detail")}
 
 
@@ -2191,8 +2191,12 @@ def tools() -> list[Tool]:
              "cost_usd": {"type": "number", "description": "what you expect it to cost in all: the estimate the "
                           "person approves. Past it you and the person are told, and the job goes on"},
              "usd_per_hour": {"type": "number", "description": "for a cost that grows with time (a GPU): metered"},
-             "timeout_minutes": {"type": "number", "description": "stop it after this long (only when the run "
-                                 "has a natural end you know; leave it out otherwise)"},
+             "expected_minutes": {"type": "number", "description": "how long you expect it to run; required for "
+                                  "work a provider bills. Past it (and at 2x, 4x) you are told and must tell the "
+                                  "person what it cost and whether it is still progressing. It is never stopped for it"},
+             "timeout_minutes": {"type": "number", "description": "a hard stop after this long: only when the person "
+                                 "gave a time or money limit up front, or as a hang guard on unpaid work. Leave it "
+                                 "out otherwise: paid work runs until the person says stop"},
              "cost_source": {"type": "string", "description": "who bills it (modal, litellm, openai…)"},
              "progress_regex": {"type": "string"}, "progress_files": {"type": "string"}, "total": {"type": "integer"},
              "attach_pid": {"type": "integer"}, "log_path": {"type": "string"}, "cancel_command": {"type": "string"},
@@ -2200,7 +2204,9 @@ def tools() -> list[Tool]:
                               "so far, read from whoever bills it (a gateway's usage API, the provider's CLI). "
                               "Checked every minute and at the end; its number replaces the estimate"}},
             ["title"]), _job_command),
-        T("job_stop", "Cancel a job.", S({"job_id": {"type": "string"}}, ["job_id"]), job_stop,
+        T("job_stop", "Cancel a job outright: a training job leaves no version. keep: true ends a training job at its "
+          "next step and keeps what it trained as a version; only when the person asked to keep it.",
+          S({"job_id": {"type": "string"}, "keep": {"type": "boolean"}}, ["job_id"]), job_stop,
           permission=lambda a: [("job.stop", a["job_id"])], changes_state=True),
         T("eval_request", "Job: the evaluator scores a version on held-out tasks (pass/fail and time per task id, "
           "never content). Capped per run. version='base' scores the untrained base model (Trainfile base_model, "

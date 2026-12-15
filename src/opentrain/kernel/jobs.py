@@ -539,24 +539,29 @@ class Jobs:
                 tail = "\n".join(self.logs(job_id, 10))
             except (KeyError, OSError):
                 tail = ""
+            money = all(w["kind"].startswith(("over_estimate", "over_time")) for w in new)
+            advice = ("Do not stop it for this: tell the person and let them decide." if money else
+                      "Read its log (jobs logs) before deciding: an image build or a weights download early on is "
+                      "not a hang. If the log shows it is stuck or broken, tell the person what you see and ask "
+                      "whether to stop it; stop it yourself only in autonomous mode, and say why.")
             self._tell(j, f"Job {job_id} ({j.get('kind')}: {j.get('title')}) is still running but: "
-                          + "; ".join(w["text"] for w in new) + ". Read its log (jobs logs) before deciding: an image "
-                          "build or a weights download early on is not a hang. Stop it only if the log shows it is stuck "
-                          "or wrong, and say why." + (f" Last log lines:\n{tail}" if tail else ""))
+                          + "; ".join(w["text"] for w in new) + ". " + advice
+                          + (f" Last log lines:\n{tail}" if tail else ""))
 
     # ------------------------------------------------------------------ control
 
-    def cancel(self, job_id: str, by: str = "the person") -> dict[str, Any]:
+    def cancel(self, job_id: str, by: str = "the person", keep: bool = False) -> dict[str, Any]:
         """Stop a job. ``by`` is who asked, so the job ends saying so (a person's cancel is not a failure).
-        A training job is first asked to end at its next step and keep its adapter; a second stop, or a
-        trainer that cannot be asked, cancels it outright."""
+        ``keep``: a training job is asked to end at its next step and keep its adapter (a version), for a run
+        the person wants what it has trained so far. Otherwise, and on a second stop or a trainer that cannot
+        be asked, it is cancelled outright and leaves no version."""
         j = self.get(job_id)
         if j["state"] in TERMINAL:
             return j
         if j.get("backend_job"):
             from opentrain.recipes.backends import get_backend
 
-            if j.get("run_id"):
+            if keep and j.get("run_id"):
                 from opentrain.recipes.service import RunService
 
                 try:

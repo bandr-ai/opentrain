@@ -135,9 +135,9 @@ def test_a_person_stop_ends_at_the_next_step_keeping_the_adapter_then_cancels_if
     monkeypatch.setattr(service, "STOP_GRACE_S", -1)
     out = srv.t_train_status("j")
     assert calls == ["stop", "cancel"] and out["cancelled"]
-    st["state"] = "succeeded"
+    st["state"] = "cancelled"  # it did not stop at a step: the note must not claim an adapter was kept
     out = srv.t_train_status("j")
-    assert "stopped early by the person" in out["why"] and "kept the adapter" in out["why"]
+    assert "stopped by the person" in out["why"] and "nothing was kept" in out["why"]
 
 
 def test_the_trainer_stops_when_asked():
@@ -170,7 +170,26 @@ def test_the_stop_button_keeps_the_adapter_first_and_cancels_on_a_second_press(t
     monkeypatch.setattr(RunService, "t_train_stop", lambda self, jid, by: asked.append(jid) or len(asked) == 1)
     monkeypatch.setattr("opentrain.recipes.backends.get_backend",
                         lambda name, state: types.SimpleNamespace(cancel=lambda jid: cancelled.append(jid)))
-    got = jobs.cancel(j["id"])
+    got = jobs.cancel(j["id"], keep=True)
     assert asked == ["bj1"] and not cancelled and "keeping the adapter" in got["detail"]
-    jobs.cancel(j["id"])  # a second press: the trainer was already asked, so it is cancelled outright
+    jobs.cancel(j["id"], keep=True)  # a second press: the trainer was already asked, so it is cancelled outright
     assert cancelled == ["bj1"]
+
+
+def test_the_agents_stop_cancels_outright_and_leaves_no_version(tmp_path, monkeypatch):
+    from opentrain.kernel.jobs import Jobs
+    from opentrain.kernel.project import Project
+    from opentrain.recipes.service import RunService
+
+    project = Project(tmp_path, state=tmp_path / "state")
+    sid = project.create_session()["id"]
+    jobs = Jobs(project, loop=None)
+    j = project.store.create("job", {"session_id": sid, "kind": "train", "title": "SFT", "state": "running",
+                                     "backend": "modal", "backend_job": "bj1", "run_id": "r1"})
+    asked, cancelled = [], []
+    monkeypatch.setattr(RunService, "__init__", lambda self, *a, **k: None)
+    monkeypatch.setattr(RunService, "t_train_stop", lambda self, jid, by: asked.append(jid) or True)
+    monkeypatch.setattr("opentrain.recipes.backends.get_backend",
+                        lambda name, state: types.SimpleNamespace(cancel=lambda jid: cancelled.append(jid)))
+    jobs.cancel(j["id"], by="the agent (job_stop)")  # relaunching a broken run: no junk version
+    assert asked == [] and cancelled == ["bj1"]

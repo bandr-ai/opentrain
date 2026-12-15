@@ -108,6 +108,21 @@ def test_the_wake_message_puts_cause_and_fix_before_the_log_tail(env):
 
 # ------------------------------------------------------------------ limits: timeout, cancel; never money
 
+def test_a_long_run_is_named_by_the_highest_multiple_of_its_expected_time():
+    assert failures.over_time(10, 9 * 60) == [] and failures.over_time(None, 10_000) == []
+    assert failures.over_time(10, 11 * 60)[0]["kind"] == "over_time_1x"
+    got = failures.over_time(10, 45 * 60)[0]
+    assert got["kind"] == "over_time_4x" and "keeps running" in got["text"] and "until they say stop" in got["text"]
+
+
+def test_a_paid_job_past_its_expected_time_warns_and_runs_to_the_end(env):
+    jid = _run(env, title="sft", command="sleep 2; echo done", cost_usd=0.05, expected_minutes=0.01)
+    j = _wait(env, jid)
+    assert j["state"] == "succeeded", j  # never stopped for running long
+    assert any(k.startswith("over_time_") for k in j["warned"])
+    assert any("past" in t and "expected" in t and "until they say stop" in t for t in env.told)
+
+
 def test_an_overrun_is_named_by_the_highest_multiple_passed():
     assert failures.over_estimate(2.0, 2.9) == []  # inside 1.5x: no alarm
     assert failures.over_estimate(2.0, 3.1)[0]["kind"] == "over_estimate_1.5x"
@@ -137,7 +152,7 @@ def test_a_timeout_fails_the_job_saying_so(env):
 
 def test_detached_work_at_its_timeout_fails_and_runs_its_stop(env):
     stopped = env.dir / "stopped"
-    jid = _run(env, title="deploy", command="echo 'modal deploy app.py (pretend)'", cost_usd=0.5,
+    jid = _run(env, title="deploy", command="echo 'modal deploy app.py (pretend)'", cost_usd=0.5, expected_minutes=30,
                timeout_minutes=0.02, cancel_command=f"touch {stopped}")
     j = _wait(env, jid)
     assert j["state"] == "failed" and "stopped at its timeout" in j["error"], j
@@ -147,7 +162,7 @@ def test_detached_work_at_its_timeout_fails_and_runs_its_stop(env):
 
 def test_a_persons_cancel_of_detached_work_is_a_cancel(env):
     stopped = env.dir / "stopped"
-    jid = _run(env, title="deploy", command="echo 'modal deploy app.py (pretend)'", cost_usd=0.5,
+    jid = _run(env, title="deploy", command="echo 'modal deploy app.py (pretend)'", cost_usd=0.5, expected_minutes=30,
                timeout_minutes=5, cancel_command=f"touch {stopped}")
     for _ in range(100):
         if any("keeps running" in ln for ln in env.jobs.logs(jid)):
@@ -170,7 +185,7 @@ def test_detached_work_that_stops_on_the_provider_ends_the_job_without_claiming_
     monkeypatch.setattr(command, "REMOTE_POLL", 0.05)
     stopped = env.dir / "stopped"
     jid = _run(env, title="detached", command="echo 'modal run --detach app.py; View run at .../ap-abc123'",
-               cost_usd=0.5, timeout_minutes=5, cancel_command=f"touch {stopped}")
+               cost_usd=0.5, expected_minutes=30, timeout_minutes=5, cancel_command=f"touch {stopped}")
     j = _wait(env, jid)
     assert j["state"] == "succeeded" and j["result"]["remote"] == {"app": "ap-abc123", "state": "stopped"}
     msg = _ended(env, jid)

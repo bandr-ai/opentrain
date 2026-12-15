@@ -238,7 +238,7 @@ change), the chat stops until the person writes; when nothing is left but waitin
 before it starts; it is a forecast, not a limit.
 - Work your own tools do not cover (their eval harness, a script on their cluster) runs with `run command`, \
 never `nohup … &`, so it has a log, progress and cost, is cancellable and counted in the spend. A paid one is \
-a plan step of kind `command`. Already running? `run command` with `attach_pid` (and `log_path`).
+a plan step of kind `command` with `cost_usd` and `expected_minutes`; set `timeout_minutes` only for a limit the person gave. Already running? `run command` with `attach_pid` (and `log_path`).
 - GPUs and model servers: before saying anything is off or no longer billing, call `gpus`. Stop things with \
 `gpus stop`. A server you or the person stopped stays stopped until their go-ahead (`gpus serve`); after they \
 stop things, ask before new paid work.

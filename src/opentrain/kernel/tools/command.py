@@ -217,12 +217,20 @@ def remote_state(command: str | None, lines: list[str], cwd: Path) -> tuple[str,
     return (app_id or name, str((live or mine)[0].get("State") or "").lower())
 
 
+def _late(job: JobContext, expected_minutes: Any, seconds: float) -> None:
+    """Past its expected run time (and 2x, 4x): the agent and the person are told once each. Never a stop."""
+    from opentrain.kernel.failures import over_time
+
+    for w in over_time(expected_minutes, seconds):
+        job.warn(w["kind"], w["text"])
+
+
 def job_command(ctx: ToolContext, title: str, command: str | None = None, workdir: str | None = None,
                 cost_usd: float | None = None, usd_per_hour: float | None = None, cost_source: str | None = None,
                 progress_regex: str | None = None, progress_files: str | None = None, total: int | None = None,
                 attach_pid: int | None = None, log_path: str | None = None, cancel_command: str | None = None,
                 cost_command: str | None = None, kind: str = "command",
-                timeout_minutes: float | None = None) -> ToolResult:
+                timeout_minutes: float | None = None, expected_minutes: float | None = None) -> ToolResult:
     from opentrain.kernel.jobs import fingerprint
     from opentrain.kernel.tools.general import resolve
     from opentrain.kernel.tools.paths import guard
@@ -243,10 +251,12 @@ def job_command(ctx: ToolContext, title: str, command: str | None = None, workdi
     if usd_per_hour and not cost_usd:
         raise ToolError("a job billed by the hour needs cost_usd too: what you expect it to cost in all, the "
                         "estimate the person approves. The meter shows what it has spent as it runs")
-    if (launch := paid_launch(command)) and not cost_usd:
-        raise ToolError(f"`{launch}` starts work a provider bills, so it cannot run as free: give cost_usd (what "
-                        "you expect it to cost; it needs an approved plan step of kind `command`), and usd_per_hour "
-                        "or cost_command so its spend is seen as it runs")
+    if (launch := paid_launch(command)) and not (cost_usd and expected_minutes):
+        raise ToolError(f"`{launch}` starts work a provider bills, so it cannot run as free or open-ended: give "
+                        "cost_usd (what you expect it to cost; it needs an approved plan step of kind `command`) and "
+                        "expected_minutes (how long you expect it to run: past it, and at 2x and 4x, you and the "
+                        "person are told; it is never stopped for it). Add usd_per_hour or cost_command so its spend "
+                        "is seen as it runs")
     if leaves_remote(command) and not cancel_command:
         raise ToolError(f"`{paid_launch(command)}` starts work that keeps running (and billing) after this job's own "
                         "process stops, so stopping the job alone cannot stop it: give cancel_command, the provider's "
@@ -263,7 +273,7 @@ def job_command(ctx: ToolContext, title: str, command: str | None = None, workdi
         job.note(command=command, workdir=str(cwd), pid=attach_pid, log_path=str(log_file) if log_file else None,
                  usd_per_hour=usd_per_hour, provider=source if source not in (None, "estimate") else None,
                  estimate_usd=cost_usd, reservation=rid, began=time.time(), cancel_command=cancel_command,
-                 cost_command=cost_command,
+                 cost_command=cost_command, expected_minutes=expected_minutes,
                  deadline=time.time() + timeout_minutes * 60 if timeout_minutes else None)  # a restart keeps it
         billed: list[float] = []  # the latest real cost cost_command reported
         checked = [0.0]
@@ -293,10 +303,12 @@ def job_command(ctx: ToolContext, title: str, command: str | None = None, workdi
 
         def _check() -> None:
             """Keep the spend current (the biller's figure; past the estimate the agent and the person are told,
-            and the job goes on), and stop the job at its timeout, a failure that says so."""
+            and the job goes on), say when it runs past its expected time (it goes on), and stop the job at its
+            timeout, a failure that says so."""
             _bill()
             if watch is not None:
                 watch.check()
+            _late(job, expected_minutes, time.time() - t0)
             if timeout_minutes and time.time() - t0 >= timeout_minutes * 60 and not job.cancel_event.is_set():
                 job.stop(f"stopped at its timeout ({timeout_minutes:g} min) {where(job.jobs.get(job.job_id))}. "
                          "Raise timeout_minutes and run it again, or resume it from its last save.")
@@ -514,6 +526,7 @@ def resume(jobs: Any, j: dict[str, Any]) -> bool:
         stop_meter = job.meter(per_hour / 3600) if per_hour else (lambda: None)
         try:
             while _alive(pid, group) or holding:
+                _late(job, j.get("expected_minutes"), time.time() - t0)
                 if deadline and time.time() >= float(deadline) and not job.cancel_event.is_set():
                     # also when it passed while the server was down: the first look stops it
                     job.stop(f"stopped at its timeout {where(j)}. Raise timeout_minutes and run "

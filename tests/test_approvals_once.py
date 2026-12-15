@@ -62,7 +62,7 @@ def test_the_plan_step_covers_its_jobs_asks_whatever_they_cost(tmp_path):
     assert over == {"ok": True, "reprice": step, "usd": 20.0}  # over its estimate: recorded, never re-asked
     plan.reprice(project, sid, step, 20.0)
     got = plan.show(project, sid)["steps"][0]
-    assert got["estimate_usd"] == 20.0 and got["first_estimate_usd"] == 5.0  # estimate and actual side by side
+    assert got["estimate_usd"] == 5.0 and got["priced_usd"] == 20.0  # the approved estimate stays; the price beside it
     # a quick look outside any step: the plan is approved, whatever it costs
     for usd in (1.0, 300.0, None):
         assert plan.covers(project, sid, "spend", {"usd": usd}, None)["ok"]
@@ -219,14 +219,15 @@ def test_autonomous_mode_goes_on_past_a_step_price_and_records_it(tmp_path):
     asyncio.run(perms.assert_allowed(ctx, "spend", ["$500 training"], metadata={"usd": 500.0}))
     assert not perms.pending(sid)  # no card: an approved plan never stops over money
     got = plan.show(project, sid)["steps"][0]
-    assert got["estimate_usd"] == 500.0 and got["first_estimate_usd"] == 5.0
+    assert got["estimate_usd"] == 5.0 and got["priced_usd"] == 500.0
 
 
 def test_an_unattended_run_goes_on_past_a_price_over_its_step(tmp_path):
     project, sid, ctx = _autonomous_sft(tmp_path, unattended=True, auto_approve=["*"])
     asyncio.run(Permissions(project).assert_allowed(ctx, "spend", ["$6"], metadata={"usd": 6.0}))
     asyncio.run(Permissions(project).assert_allowed(ctx, "spend", ["$500"], metadata={"usd": 500.0}))
-    assert plan.show(project, sid)["steps"][0]["estimate_usd"] == 500.0  # recorded on the plan, not refused
+    got = plan.show(project, sid)["steps"][0]
+    assert got["estimate_usd"] == 5.0 and got["priced_usd"] == 500.0  # recorded beside the estimate, not refused
 
 
 def _publish(project, sid, perms=None):

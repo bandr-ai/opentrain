@@ -242,7 +242,11 @@ function StepRow({ group, n, now, pending, kept, onToggle, disabled, needs, para
   const elapsed = s.started ? (running ? now - s.started : s.ended ? s.ended - s.started : null) : null;
   const failed = finished && !!s.error && state !== "succeeded";
   const out = failed ? s.error : (finished || running) ? s.result : null;
-  const cost = s.cost_usd && (running || finished) ? `${s.cost_source === "modal" ? "" : "≈"}${money(s.cost_usd)}` : s.estimate_usd ? money(s.estimate_usd) : "";
+  // what it cost beside what was approved, so a step that went over shows it
+  const spentText = s.cost_usd && (running || finished) ? `${s.cost_source === "modal" ? "" : "≈"}${money(s.cost_usd)}` : "";
+  const over = !!(s.cost_usd && s.estimate_usd && s.cost_usd > s.estimate_usd * 1.05);
+  const cost = spentText ? (s.estimate_usd ? `${spentText} of est ${money(s.estimate_usd)}${over ? " · over" : ""}` : spentText)
+    : s.estimate_usd ? `est ${money(s.estimate_usd)}` : "";
   const time = elapsed !== null ? dur(elapsed) : s.minutes ? hours(s.minutes) : "";
   const shown = (needs || []).filter((x) => x.name !== "room" && x.state !== "ready");
   return (
@@ -255,7 +259,7 @@ function StepRow({ group, n, now, pending, kept, onToggle, disabled, needs, para
         <span className="pstep-label">{s.label}
           {parallel && state !== "skipped" && <small className="plan-parallel">Planned in parallel · {s.parallel_group}</small>}
         </span>
-        <span className="pstep-nums" title={costText(s, running, finished)}>{[cost, time].filter(Boolean).join(" · ") || STATE_LABEL[state]}</span>
+        <span className={`pstep-nums${over ? " over" : ""}`} title={costText(s, running, finished)}>{[cost, time].filter(Boolean).join(" · ") || STATE_LABEL[state]}</span>
       </div>
       {(out || shown.length > 0 || group.runs.length > 0 || s.job_id || s.note || (s.then?.length ?? 0) > 0) && (
         <div className="pstep-sub">

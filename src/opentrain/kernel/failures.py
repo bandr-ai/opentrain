@@ -258,6 +258,26 @@ OVER = (1.5, 3.0)
 person does (the Stop button, or a limit they gave the agent)."""
 
 
+LATE = (1, 2, 4)
+"""Multiples of a paid job's expected run time at which the agent and the person are told it is still going."""
+
+
+def over_time(expected_minutes: Any, seconds: float) -> list[dict[str, str]]:
+    """The run-time alert a paid job has reached against what it was expected to take: the highest multiple
+    passed, each its own kind so each is said once. It never stops the job: only the person does."""
+    if not (isinstance(expected_minutes, (int, float)) and expected_minutes > 0):
+        return []
+    passed = [m for m in LATE if seconds > expected_minutes * 60 * m]
+    if not passed:
+        return []
+    m = passed[-1]
+    took = f"{seconds / 60:.0f} min" if seconds < 5400 else f"{seconds / 3600:.1f} h"
+    return [{"kind": f"over_time_{m}x",
+             "text": f"it has run {took}, past {'its' if m == 1 else f'{m}x its'} expected {expected_minutes:g} min, "
+                     "and it keeps running (and billing). Tell the person what it has cost, whether it is still "
+                     "making progress, and that it runs until they say stop"}]
+
+
 def over_estimate(est: Any, cost: Any) -> list[dict[str, str]]:
     """The overrun warning ``cost`` has reached against ``est``: the highest multiple passed, each multiple a kind
     of its own so each is said once."""

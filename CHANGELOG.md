@@ -16,18 +16,19 @@ stops work over money.
   its estimate. The agent's own model is not included. The figure appears on the `[Now: ...]` line, in the
   chat's spend pill, the top bar, `status`, the board and Settings.
 - An approved plan never stops over money. If a step costs more than its estimate, or a step planned
-  "priced after" gets its first price, the new price is recorded on the plan (`first_estimate_usd` keeps the
-  approved figure, `cost_usd` the actual) and the step goes on. Autonomous and unattended runs work the same
+  "priced after" gets its first price, the new price is recorded on the plan and the step goes on. A step
+  keeps the estimate the person approved; a higher price goes beside it (`priced_usd`), and the plan card shows
+  each step's cost against its estimate, marked "over" when it went past. Autonomous and unattended runs work the same
   way. The plan spend limit, the 1.25x and 1.5x re-asks and the proposal grant slack are gone.
 - A job that runs past 1.5x or 3x its estimate warns the agent (`over_estimate_1.5x` / `_3x`) and keeps
   running. The agent is told to tell the person and say whether the run is still improving.
 - Only the person stops paid work. The Stop button first asks a training job to end at its next step and keep
-  its adapter. A second press, or 15 minutes without stopping, cancels it outright. The mid-run "over budget"
+  its adapter. A second press, or 5 minutes without stopping, cancels it outright. The agent's own stops (and the ladder's) cancel outright and leave no version unless the person asked to keep it. The mid-run "over budget"
   kill is gone.
 - Removed:
   - the agent model's own $50 cap (`OPENTRAIN_AGENT_USD_CAP`, `agent_usd_cap`, Claude Code's
     `--max-budget-usd`). The no-progress limit (8 idle turns) stays, in `kernel/idle.py`.
-  - the command-job cost ceiling: `job_command` needs `cost_usd` but no longer requires a timeout.
+  - the command-job cost ceiling. Paid launches now need `cost_usd` and `expected_minutes`: past that time (and at 2x and 4x) the agent and the person are told, and the job keeps running. `timeout_minutes` is a hard stop only when the person gave a limit (or as a hang guard on unpaid work).
   - GEPA's `max_usd`, the ladder's money cap and the rule that refused an untried rung.
   - the rule that refused dearer methods before cheaper ones were scored ("cheapest first"), and the
     `cheap_recipe_first` decision label.

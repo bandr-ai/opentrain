@@ -502,27 +502,29 @@ def covers(project: Any, sid: str, action: str, metadata: dict[str, Any] | None 
         return {"ok": True}  # a job with no figure up front: its spend is recorded as it runs
     of = next((s for s in rec["steps"] if s["id"] == step.get("of")), step)
     unpriced = step.get("unpriced") and not step.get("priced_at")
-    if unpriced or usd > max(step.get("estimate_usd") or 0.0, of.get("estimate_usd") or 0.0) + 0.005:
+    known = max(step.get("estimate_usd") or 0.0, of.get("estimate_usd") or 0.0, step.get("priced_usd") or 0.0)
+    if unpriced or usd > known + 0.005:  # a new high is recorded once
         return {"ok": True, "reprice": step["id"], "usd": usd}  # the real price joins the plan; nothing waits
     return {"ok": True}
 
 
 def reprice(project: Any, sid: str, step_id: str, usd: float | None) -> None:
-    """A step's real price, higher than its estimate or its first one: the plan shows it, beside the estimate
-    the person approved (``first_estimate_usd``), so estimate and actual stay side by side."""
+    """A step's real price. A step planned with no price ("priced after" an earlier one) gets it as its estimate.
+    A step that had an estimate keeps it: the estimate the person approved stays the plan's figure, and the
+    higher price is recorded beside it (``priced_usd``), so the plan shows the step went over."""
     rec = _record(project, sid)
     if rec is None:
         return
     now = time.time()
 
-    def first(s: dict[str, Any]) -> dict[str, Any]:
-        if "first_estimate_usd" in s or s.get("estimate_usd") is None:
-            return {}
-        return {"first_estimate_usd": s["estimate_usd"]}
+    def priced(s: dict[str, Any]) -> dict[str, Any]:
+        if usd is None:
+            return {"open_price": True}
+        if s.get("unpriced") and not s.get("priced_at"):
+            return {"estimate_usd": round(float(usd), 2)}  # its first price: nothing was approved before it
+        return {"priced_usd": round(max(float(usd), float(s.get("priced_usd") or 0.0)), 2)}
 
-    steps = [{**s, **first(s), "priced_at": now, **({"estimate_usd": round(float(usd), 2)} if usd is not None
-                                                    else {"open_price": True})}
-             if s["id"] == step_id else s for s in rec["steps"]]
+    steps = [{**s, **priced(s), "priced_at": now} if s["id"] == step_id else s for s in rec["steps"]]
     project.store.update("plan", rec["id"], {"steps": steps})
 
 

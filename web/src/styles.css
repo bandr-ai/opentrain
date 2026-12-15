@@ -1679,3 +1679,5 @@ body { letter-spacing: -0.005em; }
 .live-recipe-completed { color: var(--text); }
 .live-recipe-error, .live-recipe-fixing { color: var(--warn, #b45309); }
 .live-recipe-web { margin: var(--sp-2) 0 0; font: var(--t-label); color: var(--faint, var(--muted)); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+.pstep-nums.over { color: var(--warn, #b45309); }

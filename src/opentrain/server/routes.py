@@ -204,7 +204,9 @@ async def job_logs(request: web.Request):
 
 @routes.post("/api/job/{jid}/cancel")
 async def job_cancel(request: web.Request):
-    return ok(project_of(request).services["jobs"].cancel(request.match_info["jid"]))
+    """The person's Stop (``?keep=1``: end at the next step and keep what it trained) or Cancel (outright)."""
+    keep = request.query.get("keep") in ("1", "true")
+    return ok(project_of(request).services["jobs"].cancel(request.match_info["jid"], keep=keep))
 
 
 @routes.get("/api/session/{sid}/todo")

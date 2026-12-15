@@ -134,7 +134,7 @@ def _edited(att: Any) -> bool:
                for m in att.messages or [] for c in m.get("tool_calls") or [])
 
 
-STOP_GRACE_S = 900
+STOP_GRACE_S = 300  # a step is seconds to a couple of minutes, plus saving the adapter
 """How long a training job asked to stop at its next step may take before it is cancelled outright."""
 
 
@@ -497,7 +497,10 @@ class RunService:
                                "reward": st.reward, "metrics": dict(st.metrics or {})}
         why = self._note(job_id, "cancel")
         if why and st.done:
-            out["why"] = why  # who ended it and how, for the agent and the user
+            # who ended it and how, for the agent and the user: said only once the job has ended, so it is true
+            kept = st.state == "succeeded" and bool(st.checkpoint)
+            out["why"] = (f"stopped early by {why}: it ended at a step and kept the adapter trained so far" if kept
+                          else f"stopped by {why}: it did not end at a step, so it was cancelled and nothing was kept")
         asked = self._stop_asked(job_id)
         if not st.done and asked is not None and time.time() - asked > STOP_GRACE_S:
             # asked to end at its next step and keep its adapter, and still running: stop it outright
@@ -532,7 +535,7 @@ class RunService:
                 or not backend.stop_early(job_id):
             return False
         self._stop_asked(job_id, time.time())
-        self._note(job_id, "cancel", f"stopped early by {by}: it ended at a step and kept the adapter trained so far")
+        self._note(job_id, "cancel", by)  # who asked; what came of it is said when the job ends
         return True
 
     def _note(self, job_id: str, kind: str, text: str | None = None) -> str | None:

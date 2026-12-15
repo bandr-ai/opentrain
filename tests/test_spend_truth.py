@@ -183,15 +183,17 @@ def test_starting_a_model_server_needs_a_plan_step_and_counts_its_first_start(tm
 
 @pytest.mark.parametrize("command", ["modal run train.py", "cd x && modal deploy app.py", "sky launch task.yaml",
                                      "runpodctl create pod --gpuType A100"])
-def test_a_command_that_starts_paid_provider_work_needs_an_estimate_but_no_limit(tmp_path, command):
+def test_a_command_that_starts_paid_provider_work_needs_a_cost_and_a_run_time_but_no_limit(tmp_path, command):
     from opentrain.kernel.tools.command import job_command
 
     project, sid = _project(tmp_path)
     ctx = SimpleNamespace(project=project, session_id=sid)
     with pytest.raises(ToolError, match="cost_usd"):
         job_command(ctx, "launch", command=command)
-    try:  # with an estimate, no timeout is required: the refusal is the plan or the provider's own stop
+    with pytest.raises(ToolError, match="expected_minutes"):  # open-ended paid work is never started
         job_command(ctx, "launch", command=command, cost_usd=3.0)
+    try:  # no timeout needed: the next refusal is the plan or the provider's own stop, never a limit
+        job_command(ctx, "launch", command=command, cost_usd=3.0, expected_minutes=20)
     except ToolError as exc:
         assert "plan gate" in str(exc) or "give cancel_command" in str(exc)  # the next gate, never a limit
 
@@ -310,7 +312,7 @@ def test_work_that_outlives_its_process_needs_the_providers_own_stop(tmp_path, c
     project, sid = _project(tmp_path)
     ctx = SimpleNamespace(project=project, session_id=sid)
     try:
-        job_command(ctx, "launch", command=command, cost_usd=3.0, timeout_minutes=30)
+        job_command(ctx, "launch", command=command, cost_usd=3.0, expected_minutes=30)
         refused = None
     except ToolError as exc:
         refused = str(exc)
