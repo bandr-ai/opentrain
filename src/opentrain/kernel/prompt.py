@@ -13,7 +13,7 @@ Two habits to keep when editing:
 - Restate a guarantee at each place it can be broken. "Spend nothing until the plan is approved" is said in
   NEVER, in DECIDE and in the plan rules, because one mention is not enough to stop a paid run started early.
 
-The assembly depends only on facts that stay put for a chat (its kind, the trainers connected, whether the
+The assembly depends only on facts that stay put for a chat (the trainers connected, whether the
 project has coding data), so the prompt is the same turn after turn and the engine's prompt cache holds.
 A ``train.md`` with a body, in the person's or the project's agents folder, replaces all of this.
 """
@@ -300,16 +300,13 @@ def _trainer(project: Any) -> str:
         return ""
 
 
-def _coding(project: Any, kind: str | None) -> bool:
-    """Coding work is on the table: the chat was started as a coding agent, or the project has the person's
-    traces or coding tasks."""
-    if kind == "coding":
-        return True
+def _coding(project: Any) -> bool:
+    """Coding work is on the table: the project has the person's traces or coding tasks."""
     state = getattr(project, "state", None)
     return bool(state) and any((Path(state) / p).exists() for p in ("traces/index.jsonl", "tasks", "heldout/tasks"))
 
 
-def facts(project: Any = None, kind: str | None = None) -> dict[str, bool]:
+def facts(project: Any = None) -> dict[str, bool]:
     """What the assembly depends on. Worked out once when a chat starts and kept in its session
     (``context.chat_facts``), so a folder or a connection that appears mid-chat does not change the prompt."""
     if project is None:  # everything on: the full prompt, for reading and for agents.get("train").prompt
@@ -319,14 +316,14 @@ def facts(project: Any = None, kind: str | None = None) -> dict[str, bool]:
     trainer = _trainer(project)
     modal = trainer == "modal" or _connected("modal")
     runpod = trainer == "runpod" or _connected("runpod")
-    return {"coding": _coding(project, kind), "gpu_accounts": modal or runpod, "modal": modal,
+    return {"coding": _coding(project), "gpu_accounts": modal or runpod, "modal": modal,
             "claude_code": bool(shutil.which("claude"))}
 
 
-def build(project: Any = None, kind: str | None = None, known: dict[str, bool] | None = None) -> str:
+def build(project: Any = None, known: dict[str, bool] | None = None) -> str:
     """The train agent's prompt for one chat (``project`` None: every section; ``known``: the facts kept for a
     chat, so it is not worked out again)."""
-    f = {**facts(None), **known} if known is not None else facts(project, kind)
+    f = {**facts(None), **known} if known is not None else facts(project)
     steps = STEPS + "".join(f"\n\n{note}" for on, note in ((f["claude_code"], CLAUDE_CODE),
                                                           (f["gpu_accounts"], GPU_ACCOUNTS)) if on)
     rules = RULES + (f"\n{MODAL_RULES}" if f["modal"] else "")

@@ -235,7 +235,7 @@ def check_target(target: str, state: Path | None = None) -> None:
         return
     if "://" in t or t.startswith("/") or "/adapters/" in t:
         raise CompletionError(f"{t!r} is where weights are stored, not a model to ask: a trained adapter is asked "
-                              "through its version (v3, as `eval version` and `run status` name it). Weights made "
+                              "through its version (v3, as `eval version` and `ship versions` name it). Weights made "
                               "outside OpenTrain (a Hugging Face model or LoRA adapter, an adapter on the opentrain "
                               "Modal volume) become a version with `ship register` (source=, base_model=)")
     if "/" not in t:

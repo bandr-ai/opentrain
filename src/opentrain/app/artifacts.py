@@ -36,7 +36,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-from opentrain.kernel.state import write_json
+from opentrain.kernel.state import read_jsonl, write_json
 
 ID = re.compile(r"^[a-z0-9][a-z0-9._-]{0,63}$")
 BLOCKS = {
@@ -371,13 +371,6 @@ def approval(art: dict[str, Any]) -> dict[str, Any] | None:
 # ---------------------------------------------------------------------------- built-in artifacts
 
 
-def _jsonl(path: Path) -> list[dict[str, Any]]:
-    try:
-        return [json.loads(x) for x in path.read_text().splitlines() if x.strip()]
-    except (OSError, ValueError):
-        return []
-
-
 AGENTS = {"claude-code": "Claude Code", "codex": "Codex", "opencode": "opencode", "gemini-cli": "Gemini CLI",
           "cursor": "Cursor", "cline": "Cline", "aider": "aider", "pi": "pi", "copilot": "GitHub Copilot",
           "grok": "Grok"}
@@ -437,7 +430,8 @@ def data_card(state: Path, *, id: str | None = None, session_id: str | None = No
     if dataset:
         return dataset_card(state, dataset, session_id=session_id)
     d = state / "traces"
-    index, examples, moments = _jsonl(d / "index.jsonl"), _jsonl(d / "examples.jsonl"), _jsonl(d / "moments.jsonl")
+    index, examples, moments = (read_jsonl(d / f"{name}.jsonl", tolerant=True)
+                                for name in ("index", "examples", "moments"))
     if not index:
         from opentrain.data.datasets import Datasets
 
@@ -481,7 +475,7 @@ def data_card(state: Path, *, id: str | None = None, session_id: str | None = No
     elif mom:
         blocks.append({"type": "bars", "title": "Worth a closer look",
                        "items": [{"label": MOMENTS.get(k, k), "value": n, "max": max(mom.values())} for k, n in mom.most_common(5)]})
-    public = {p: len(_jsonl(p)) for p in sorted(d.glob("public-*.jsonl"))}
+    public = {p: len(read_jsonl(p, tolerant=True)) for p in sorted(d.glob("public-*.jsonl"))}
     if public:  # public trajectories: name, size, license and provider terms, always on the card
         from opentrain.kernel.tools.coding import public_sources
 
