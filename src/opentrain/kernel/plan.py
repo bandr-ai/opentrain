@@ -66,20 +66,6 @@ class PlanError(ValueError):
 
 ENDED_BADLY = ("failed", "cancelled")
 ENDED = ("succeeded", *ENDED_BADLY)
-GO = re.compile(r"^\s*(go|go ahead|yes|yep|yeah|ok|okay|approve[d]?|proceed|do it|start|run it|lgtm|sure)\b[\s.!]*$",
-                re.I)
-"""A bare go-ahead: approves the plan only as a reply to the plan card (``reply_to: plan``)."""
-_PLAN = r"(?:the|this|that|your)\s+plan"
-PLAN_GO = re.compile(
-    r"^\s*(?:(?:yes|yep|yeah|ok|okay|sure|great|good)[,.!]*\s+)?(?:please\s+)?"
-    r"(?:(?:i\s+)?approve(?:d)?|go\s+ahead\s+with|go\s+with|run|start|proceed\s+with|yes\s+to|ok(?:ay)?\s+with|"
-    r"execute|do)\s+" + _PLAN + r"(?:[,.!]*\s*(?:go(?:\s+ahead)?|please|thanks?))?[\s.!]*$"
-    r"|^\s*(?:the\s+)?plan\s+(?:is\s+)?(?:approved|looks\s+good|lgtm)(?:[,.!]*\s*(?:go(?:\s+ahead)?|run\s+it))?[\s.!]*$",
-    re.I)
-"""Words clearly about the plan ("approve the plan", "go ahead with the plan", "plan approved"): these approve it
-typed anywhere in the chat. A bare "yes" does not: it may answer something else ("yes, use that dataset")."""
-
-
 def _job(project: Any, step: dict[str, Any]) -> dict[str, Any]:
     return (project.store.get("job", step["job_id"]) if step.get("job_id") else None) or {}
 
@@ -277,20 +263,34 @@ def by_person(rec: dict[str, Any]) -> bool:
     return str(rec.get("approved_by") or "person").startswith("person")
 
 
-def approve_in_words(project: Any, sid: str, text: str, reply_to: str | None = None) -> bool:
-    """The person approved the waiting plan in words: a reply clearly about the plan ("approve the plan", "go
-    ahead with the plan"), or a bare go-ahead ("yes", "go") sent as a reply to the plan card
-    (``reply_to="plan"``). Recorded as given in words. A "yes" typed in the chat otherwise approves nothing (it
-    may answer something else); a question or a longer message neither: the agent reads it as usual. The
-    plan's Approve button is the other way (``approve``)."""
+def _norm(text: str) -> str:
+    return " ".join((text or "").split()).casefold()
+
+
+def approve_from_reply(project: Any, sid: str, quote: str) -> dict[str, Any]:
+    """The agent read the person's reply as a go-ahead for the waiting plan and approves it for them, recorded as
+    the person's own words. The agent decides what the reply means (any wording); this checks only that it is
+    the person's: ``quote`` must be in the latest message they typed in this chat, and that message came after
+    the plan was set, so a page, a tool result or an older message can never approve it."""
     rec = _record(project, sid)
-    if rec is None or rec.get("approved"):
-        return False
-    text = text or ""
-    if not (PLAN_GO.match(text) or (reply_to == "plan" and GO.match(text))):
-        return False
-    approve(project, sid, by="person (in words)")
-    return True
+    if rec is None:
+        raise PlanError("this chat has no plan to approve")
+    if rec.get("approved"):
+        return show(project, sid) or {}
+    q = _norm(quote)
+    if not q:
+        raise PlanError("quote: the person's words that approve the plan, copied from their latest message")
+    root = root_session(project, sid)
+    typed = [m for m in project.store.find("message", session_id=root) if m.get("role") == "user"]
+    last = max(typed, key=lambda m: float((m.get("time") or {}).get("created") or 0), default=None)
+    if last is None or float((last.get("time") or {}).get("created") or 0) <= float(rec.get("updated") or 0):
+        raise PlanError("the person has not replied since this plan was set: wait for their answer (or the "
+                        "Approve button)")
+    said = " ".join(p.get("text") or "" for p in project.store.find("part", session_id=root)
+                    if p.get("message_id") == last["id"] and p.get("type") == "text")
+    if q not in _norm(said):
+        raise PlanError("quote is not in the person's latest message: copy their words exactly")
+    return approve(project, sid, by="person (in words)")
 
 
 def reopen_if_autonomous(project: Any, sid: str) -> bool:

@@ -104,7 +104,7 @@ environments (`tasks import`: the Harbor registry, e.g. swesmith, swe-gen-js, sw
 folder of Harbor tasks; or any Hugging Face dataset of task rows, SWE-Gym, SWE-rebench, SWE-smith and the
 like, with `mapping` naming which column or template gives the id, instruction, image, reference diff and
 tests; the SWE-bench column names need none), filtered to the person's work, proved in their own container
-and never sealed. A wrong mapping fails its proof and is never trained on. See [docs/MICRO-RL.md](./MICRO-RL.md).
+and never sealed. A wrong mapping fails its proof and is never trained on.
 
 `dataset_recipe` returns the plan, the settings for each method and its cost, GPU and minutes on
 your trainer, so every proposal carries a real price.

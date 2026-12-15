@@ -256,7 +256,9 @@ def test_a_plan_approved_in_words_or_a_saved_always_lets_weights_publish(tmp_pat
     project, sid = _project(tmp_path)
     plan.set_plan(project, sid, "r", [{"kind": "train", "label": "SFT", "estimate_usd": 1.0,
                                        "approves": ["publish public me/model"]}])
-    assert plan.approve_in_words(project, sid, "approve the plan")
+    m = project.store.create("message", {"session_id": sid, "role": "user", "time": {"created": time.time() + 5}})
+    project.store.create("part", {"session_id": sid, "message_id": m["id"], "type": "text", "text": "yes go"})
+    assert plan.approve_from_reply(project, sid, "yes go")["approved"]
     assert plan.covers(project, sid, "upload", {"publish": "me/model", "public": True})["ok"]
     project2, sid2 = _project(tmp_path / "b")  # no plan names it, but the person once answered "Always"
     project2.store.create("approval", {"action": "upload", "resource": "me/model (PUBLIC)", "effect": "allow"})
