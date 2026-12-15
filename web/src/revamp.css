@@ -375,3 +375,4 @@
 .climb-dither > * { position:absolute; inset:0; width:100%; height:100%; }
 .climb-dither-trail { overflow:visible; }
 @media (max-width: 860px) { .climb-dither { display:none; } }
+.climb-dither .rv-flag { animation: none; }  /* no trail to wait for: the flag is there from the start */
