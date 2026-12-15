@@ -7,8 +7,8 @@ of two or more spaces, or after the key when the key is known.
 
     # Trainfile
     goal         speed
-    budget       $40 a week, model tokens and compute together
-    promote      beats current on held-out, no task regresses
+    budget       $40 a week
+    promote      beats current on held-out, by more than chance
     runtime      claude -p
     trainer      tinker
     base model   qwen-27b
@@ -22,6 +22,8 @@ import re
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
+
+from opentrain.evals.rule import DEFAULT_TEXT
 
 GOALS = ("speed", "fix", "cost", "quality")
 """Goals with a built-in recipe for coding-agent work. Any other goal is written in plain words
@@ -37,14 +39,14 @@ SHOWN = {v: k for k, v in NAMES.items()}
 
 EXPLAIN = {
     "goal": "What the promotion gate weighs besides the pass rate: speed (time per task), cost (tokens), fix, or plain words. In the app each chat has its own goal.",
-    "budget": "The most OpenTrain may spend, GPU time and model calls together. It stops at this line.",
+    "budget": "Optional: the most OpenTrain may spend on GPU time (training, serving, scoring), per chat or a day, week or month. Left out: no cap, and spend is still shown.",
     "base model": "For the command line only: the model it trains. In the app each chat picks its own, from its goal.",
     "models": "Which base models a chat may post-train: any, or a list separated by commas.",
     "trainer": "For the command line only: where it trains (modal, runpod, tinker, river or fireworks). Chats pick their own.",
     "framework": "Whose training loop runs on the trainer: left out, the trainer's own; on modal also trl, art or skyrl.",
     "heldout": "Share of your tasks kept sealed: used only to score models, never trained on.",
     "eval cap": "How many times one chat may score a model on the sealed tasks (so nothing is tuned to them).",
-    "promote": "When a trained model may replace the current one.",
+    "promote": "When a trained model may replace the current one. By default: higher on the sealed rows by at least 5 points, by more than chance gives 1 time in 20, lost rows weighed against fixed ones. Say 'no row may regress', 'chance 1 in 100' or 'gain of at least 2 points' to change it.",
     "data": "Whether your data may leave this machine.",
     "runtime": "What runs the coding agent during attempts: claude, codex or direct.",
     "provider": "For the direct runtime: an OpenAI-compatible URL or a named provider.",
@@ -73,8 +75,8 @@ def render(raw: dict[str, str]) -> str:
     return "\n".join(out)
 
 
-DEFAULT = render({"budget": "$20 per chat", "heldout": "30%", "eval cap": "8",
-                  "promote": "beats current on held-out, no task regresses", "data": "local until I approve"})
+DEFAULT = render({"heldout": "30%", "eval cap": "8",
+                  "promote": DEFAULT_TEXT, "data": "local until I approve"})
 
 
 def ready_trainer() -> str:
@@ -104,15 +106,21 @@ class TrainfileError(ValueError):
 
 @dataclass(frozen=True)
 class Budget:
-    dollars: float
+    """A cap on GPU spend (``kernel.budget``). ``dollars`` None: no cap (the default)."""
+    dollars: float | None
     period_days: int | None
     """None: the budget is per run."""
     text: str
 
     def describe(self) -> str:
+        if self.dollars is None:
+            return "no GPU budget"
         if self.period_days is None:  # a run is one chat: its own budget
-            return f"${self.dollars:g} per chat"
-        return f"${self.dollars:g} a {({1: 'day', 7: 'week', 30: 'month'})[self.period_days]}"
+            return f"${self.dollars:g} GPU budget per chat"
+        return f"${self.dollars:g} GPU budget a {({1: 'day', 7: 'week', 30: 'month'})[self.period_days]}"
+
+
+NO_BUDGET = Budget(None, None, "")
 
 
 @dataclass(frozen=True)
@@ -129,8 +137,10 @@ class Trainfile:
     held-out pass rate): see ``objective``."""
     objective: str = ""
     """The goal in the user's words."""
-    budget: Budget = field(default_factory=lambda: Budget(20.0, None, "$20 per chat"))
-    promote: str = "beats current on held-out, no task regresses"
+    budget: Budget = NO_BUDGET
+    """Optional GPU spend cap; NO_BUDGET when the Trainfile has no budget line."""
+    promote: str = DEFAULT_TEXT
+    """In plain words: when a candidate counts as better (``opentrain.evals.rule``; ``gate`` reads it)."""
     runtime: str = "claude"
     trainer: str = "tinker"
     framework: str = ""
@@ -171,8 +181,11 @@ class Trainfile:
         return gpu_list(self.train_gpu) if self.train_gpu else None
 
     @property
-    def allow_regressions(self) -> bool:
-        return regressions_allowed(self.promote)
+    def gate(self) -> Any:
+        """The gate's bar (``opentrain.evals.rule.Rule``) the promote line sets."""
+        from opentrain.evals.rule import parse
+
+        return parse(self.promote)
 
     def allows(self, base_model: str) -> bool:
         """Whether a chat may train ``base_model`` (a trainer suffix such as ``:peft:65536`` is ignored)."""
@@ -188,19 +201,9 @@ def data_may_leave(text: str) -> bool:
     return low in {"may leave", "may leave this machine", "allowed", "can leave", "can leave this machine"}
 
 
-def regressions_allowed(text: str) -> bool:
-    """A promote rule allows regressions only when it says so. Any other mention of regressing blocks them, so
-    'never let a task regress' and 'no task regresses' both block; a rule that does not mention it allows them."""
-    low = " ".join(text.lower().split())
-    if re.search(r"\b(not|never|no|don't|dont|without|nothing)\b[^,;.]*\ballow\w*\s+(\w+\s+)?regress"
-                 r"|regress\w*\s+(is|are)\s+(not|never)\b", low):
-        return False
-    if re.search(r"regress\w*\s+(is\s+|are\s+)?(allowed|ok|fine)|may regress|allow\w*\s+(\w+\s+)?regress", low):
-        return True
-    return "regress" not in low
-
-
 def _budget(text: str) -> Budget:
+    if text.strip().lower() in ("none", "no", "off", "no cap", "unlimited"):
+        return NO_BUDGET
     m = re.search(r"\$\s*(\d+(?:\.\d+)?)", text)
     if not m:
         raise TrainfileError(f"budget needs a dollar amount, like '$40 a week': {text!r}")
@@ -282,6 +285,12 @@ def parse(text: str, path: str | None = None) -> Trainfile:
     if "budget" in raw:
         kw["budget"] = _budget(raw["budget"])
     if "promote" in raw:
+        from opentrain.evals.rule import RuleError, parse
+
+        try:
+            parse(raw["promote"])
+        except RuleError as exc:
+            raise TrainfileError(str(exc)) from None
         kw["promote"] = raw["promote"]
     if "runtime" in raw:
         rt = RUNTIMES.get(raw["runtime"].lower())
@@ -463,7 +472,7 @@ def set_values(directory: Path, values: dict[str, str]) -> Path:
         if key not in KEYS:
             raise TrainfileError(f"unknown setting {key!r}")
         v = str(value).strip()
-        if not v and key in ("budget", "trainer", "base model"):
+        if not v and key in ("trainer", "base model"):
             raise TrainfileError(f"{SHOWN.get(key, key)} cannot be empty")
         clean[key] = v or None
     if not path.exists() or text.startswith(OLD_HEAD) or text.startswith(HEAD.splitlines()[0]) and _stock(text):

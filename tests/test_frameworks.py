@@ -76,18 +76,32 @@ def test_the_menu_follows_the_model_catalog():
     assert {c["trainer"] for c in frameworks.menu("someone/unknown-model")} == set(frameworks.TRAINERS)
 
 
-def test_every_place_that_ships_gpu_train_ships_algorithm_next_to_it():
-    for f in ("backends/opentrain_modal.py", "backends/runpod_backend.py"):
+def test_every_place_that_ships_gpu_train_ships_algorithm_and_its_defaults_next_to_it():
+    for f in ("backends/opentrain_modal.py", "backends/runpod_backend.py", "frameworks/remote.py"):
         src = (ROOT / f).read_text()
-        assert src.count('"gpu_train.py"') == src.count('"algorithm.py"'), f
+        assert src.count('"gpu_train.py"') == src.count('"algorithm.py"') == src.count('"defaults.py"'), f
 
 
-def test_algorithm_imports_only_the_standard_library():
-    """It runs on a GPU as a loose file next to gpu_train, where opentrain is not installed."""
-    tree = ast.parse((ROOT / "backends/algorithm.py").read_text())
-    names = {a.name.split(".")[0] for n in ast.walk(tree) if isinstance(n, ast.Import) for a in n.names}
-    names |= {n.module.split(".")[0] for n in ast.walk(tree) if isinstance(n, ast.ImportFrom) and n.module}
-    assert names <= {"__future__", "math", "time", "collections", "typing"}, names
+def _top_imports(path):
+    tree = ast.parse(path.read_text())
+    names = {a.name.split(".")[0] for n in tree.body for a in getattr(n, "names", []) if isinstance(n, ast.Import)}
+    names |= {n.module.split(".")[0] for n in tree.body if isinstance(n, ast.ImportFrom) and n.module}
+    for n in tree.body:  # ``try: from opentrain... except ImportError: import defaults`` (a loose file on a GPU)
+        if isinstance(n, ast.Try):
+            for m in ast.walk(n):
+                if isinstance(m, ast.Import):
+                    names |= {a.name.split(".")[0] for a in m.names}
+                elif isinstance(m, ast.ImportFrom) and m.module:
+                    names.add(m.module.split(".")[0])
+    return names
+
+
+def test_algorithm_and_its_defaults_import_only_the_standard_library():
+    """They run on a GPU as loose files next to gpu_train, where opentrain is not installed: algorithm reads its
+    settings from ``defaults`` (the package's, or the loose copy beside it), and defaults imports nothing else."""
+    assert _top_imports(ROOT / "backends/algorithm.py") <= {"__future__", "math", "time", "collections", "typing",
+                                                            "opentrain", "defaults"}
+    assert _top_imports(ROOT / "defaults.py") <= {"__future__", "re", "typing"}
 
 
 def test_gpu_train_keeps_the_names_other_modules_import():

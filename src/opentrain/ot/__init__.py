@@ -25,28 +25,22 @@ from opentrain.kernel.tool import Tool, ToolError
 # name of the operation it replaces (status, traces, jobs, gpus): an old call still means the same thing.
 VERBS: dict[str, tuple[str, dict[str, str]]] = {
     # ---------------------------------------------------------------- talking to the person, the plan, pages
-    "ask": ("Ask the person, only when they alone can answer. `question`: one question with options and your "
-            "recommendation; `approve`: a step that costs money, sends data out or changes what is live, with its "
-            "price; `key`: one API key through a secure field",
+    "ask": ("Ask the person, only when they alone can answer",
             {"question": "question", "approve": "propose", "key": "key_request"}),
     "plan": ("This chat's plan: one step per paid or long job, each with its estimate and decision rule; approved "
              "once by the person, then every approved step runs without asking again",
              {"set": "plan_set", "show": "plan_show"}),
-    "artifact": ("Pages beside the chat that lead the work (read skill artifact-design before your first make)",
+    "artifact": ("Pages beside the chat that lead the work (load skill artifact-design before your first make)",
                  {"make": "artifact_make", "list": "artifacts", "show": "artifact_show"}),
     # ---------------------------------------------------------------- the post-training loop
-    "status": ("Where this project and chat stand: the Trainfile policy, budget left, what is live, versions, "
-               "running jobs. `init` writes a Trainfile; `goal` records this chat's goal in the person's words; "
-               "`report` records a problem with OpenTrain itself for the people who fix it",
+    "status": ("Where this project and chat stand, its Trainfile and goal, and problems with OpenTrain itself",
                {"show": "status", "init": "init", "goal": "goal_set", "report": "problem_report"}),
-    "research": ("Search papers, Hugging Face, GitHub and the web (also for an error you have not seen); `paper` "
-                 "reads one paper cheaply; `page` reads a model card, dataset card or README; `engine`: what web "
-                 "search uses, and turns the local SearXNG on or off when the person asks",
+    "research": ("Search papers and practice, read a paper or a page, and what web search uses. For a recipe "
+                 "with its sources, `recipe design`",
                  {"search": "research_search", "paper": "paper_read", "page": "page_read",
                   "engine": "web_search_engine"}),
-    "data": ("Datasets: find the best public data for a use case (`search`, `peek` on Hugging Face and Kaggle), "
-             "bring data in (`import`; `public_traces` for public coding-agent runs), read and shape it, say how "
-             "answers are graded, label with a teacher, and show the data card",
+    "data": ("Datasets: find the best public data for a use case, bring it in, read and shape it, say how answers "
+             "are graded, label it with a teacher, and show the data card",
              {"search": "dataset_search", "peek": "dataset_peek", "import": "dataset_import",
               "public_traces": "coding_data_import", "list": "datasets", "show": "dataset_show",
               "add": "dataset_add", "edit": "dataset_edit", "label": "dataset_label", "grade": "dataset_grade",
@@ -55,60 +49,74 @@ VERBS: dict[str, tuple[str, dict[str, str]]] = {
                "import them, score them as training examples, and name what goes wrong (moments, themes)",
                {"list": "traces", "scan": "traces_scan", "import": "traces_import", "score": "traces_score",
                 "show": "trace_show", "moments": "moments", "themes": "themes", "themes_set": "themes_set",
-                "themes_choose": "themes_choose"}),
+                "themes_choose": "themes_choose", "profile": "traces_profile"}),
     "tasks": ("Verified coding tasks, each with a check that runs the repo's tests: mined from sessions and "
               "commits or generated from covered code, proved by controls, solved by a teacher, the newest sealed",
               {"mine": "tasks_mine", "from_history": "tasks_from_history", "generate": "tasks_generate",
-               "prove": "tasks_prove", "pick": "tasks_pick", "list": "tasks_list", "show": "task_show", "add": "task_add",
+               "prove": "tasks_prove", "import": "tasks_import", "pick": "tasks_pick", "list": "tasks_list", "show": "task_show", "add": "task_add",
                "lint": "tasks_lint", "rewrite": "tasks_rewrite", "repo_env": "repo_env",
                "attempt": "attempt_show", "teach": "tasks_teach"}),
-    "recipe": ("This run's recipe: what the model trains on, how, and how to tell it worked. `design`: before the "
-               "first training run, a subagent finds datasets and what papers measured, compares that with the "
-               "recipes that already exist, and writes one recipe with its sources; `show`, `export` (to share, no data); `set`: "
-               "write or change the data and training recipe by hand; `defaults`: the tested defaults and price for "
-               "a dataset; `estimate`: what training on the current data costs; `students`, `backends`, "
-               "`trainer`: which model trains where and which GPU serves it",
+    "recipe": ("This run's recipe: what it trains on, how, and how to tell it worked. `design` researches one with "
+               "its sources (advice you plan the ladder with); `show`, `export`, `set`, `defaults` (the tested "
+               "starting points and price for a dataset), `estimate`, and which model trains where",
                {"design": "recipe_design", "show": "recipe_show", "export": "recipe_export", "set": "recipe_set",
                 "defaults": "dataset_recipe", "estimate": "train_estimate", "trainer": "trainer_set",
                 "backends": "backends", "students": "students", "library": "recipe_library",
                 "file": "recipe_file"}),
-    "run": ("Run a recipe step as a job (returns at once; you are woken when it ends). `ladder`: try a "
-            "dataset's recipes cheapest first (prompt, GEPA, SFT, then RL) and stop at the first good enough; "
-            "`dataset`: train on a dataset with one method; `build` then `train`: the coding training set and its "
-            "run; `sample`: attempts on training tasks; `rl`: Hack Hour rounds of RL on Qwen's own attempts; `prompt`: a version that is a model plus a system prompt; "
-            "`command`: your own script or someone's eval harness, tracked like any run",
+    "run": ("Run a recipe step as a job: it returns at once and you are woken when it ends. `build` then `train` "
+            "is the coding training set and its run. Read an action's `help` before its first paid run: the "
+            "pre-flight and the order rules it checks are there",
             {"ladder": "dataset_ladder", "dataset": "dataset_train", "build": "data_build", "train": "job_start",
-             "sample": "sample_run", "rl": "rl_run", "prompt": "prompt_version", "command": "job_command"}),
-    "jobs": ("Jobs: list, one job's state (with every number a training run reports, recommended charts and "
-             "warnings), its log (cleaned, the crash and its known fix first), wait, stop; `charts`: choose which "
-             "of a run's charts the person sees on Live and Metrics, each with why",
+             "sample": "sample_run", "rl": "rl_update", "prompt": "prompt_version", "command": "job_command"}),
+    "jobs": ("Jobs: what runs, one job's state and charts, its log (cleaned, the crash and its known fix first); "
+             "`charts`: choose which of a run's charts the person sees, and on what x axis",
              {"list": "jobs", "status": "job_status", "logs": "job_logs", "wait": "job_wait", "stop": "job_stop",
               "charts": "job_charts"}),
-    "eval": ("Measure. `dataset`: a model or version on a dataset's sealed rows; `version`: the evaluator on "
-             "sealed coding tasks; `results`: past evals; `compare`: the before/after page; `try`: one prompt; "
-             "`personal`: the person's own eval; `doctor`: why the latest run went the way it did",
+    "eval": ("Measure: score on sealed rows or tasks, past results, the before/after page, one prompt, the "
+             "person's own eval, and why the latest run went the way it did",
              {"dataset": "dataset_eval", "version": "eval_request", "results": "evals",
               "compare": "eval_comparison", "try": "model_try", "personal": "personal_eval",
               "doctor": "run_doctor"}),
-    "ship": ("Ship through the gate, which decides: `propose` a scored coding version, `promote` one trained on "
-             "a dataset; `versions`, `register` (weights trained outside OpenTrain as a version), `use` (what "
-             "serving answers with), `export` (open formats; with version, its adapter), `history` (past runs, spend, gate decisions)",
+    "ship": ("Ship through the gate, which decides; versions, what serving answers with, export, and the record "
+             "of past runs",
              {"propose": "version_propose", "promote": "dataset_promote", "versions": "versions",
               "register": "version_register", "use": "version_use", "export": "export", "history": "record_query"}),
-    "gpus": ("What OpenTrain runs on a GPU now and what it bills; stop it (`stop`), deploy a stopped server "
-             "again (`serve`, with the person's go-ahead), restart this OpenTrain server (`restart`)",
+    "gpus": ("What OpenTrain runs on a GPU now and what it bills, stopping and serving it, and restarting this "
+             "OpenTrain server",
              {"list": "gpus", "stop": "gpu_stop", "serve": "serving_start", "restart": "server_restart"}),
 }
 
 DEFAULTS = {"status": "show", "traces": "list", "jobs": "list", "gpus": "list"}
 
-INTERNAL: frozenset[str] = frozenset(t for _, acts in VERBS.values() for t in acts.values()) - set(VERBS)
+HELP = "help"
+"""Every verb's last action: the full description of its actions. A verb's own description carries one line per
+action (the first sentence of the operation's description); the rules, defaults, costs and formats in the rest of
+it are read through ``help``, so the tool list stays small and nothing in a description is out of reach."""
+
+INTERNAL: frozenset[str] = (frozenset(t for _, acts in VERBS.values() for t in acts.values()) - set(VERBS)) | {
+    f"{v}_help" for v in VERBS}
 """Operations reached only through a verb: registered (the API and tests call them by name), never listed."""
 
 
-def _first_sentence(text: str) -> str:
-    m = re.match(r"(.+?[.:;])(\s|$)", " ".join(text.split()))
-    return (m.group(1) if m else text)[:220].rstrip(".:;")
+SUMMARY_MAX = 180
+"""The longest an action's line in its verb's description may be: the line is the first sentence of the
+operation's description, whole, so that sentence is written to stand alone."""
+
+
+def summary(text: str) -> str:
+    """An operation's one-line summary: the first sentence of its description, never cut. A sentence ends at a
+    period followed by a space (or the end) outside brackets; ``e.g.`` and ``i.e.`` do not end one."""
+    words = " ".join(text.split())
+    depth = 0
+    for i, ch in enumerate(words):
+        if ch in "([{":
+            depth += 1
+        elif ch in ")]}":
+            depth = max(0, depth - 1)
+        elif (ch == "." and depth == 0 and (i + 1 == len(words) or words[i + 1] == " ")
+              and not re.search(r"\b(e\.g|i\.e|etc|vs)$", words[:i])):
+            return words[:i]
+    return words.rstrip(".")
 
 
 def _args(t: Tool) -> str:
@@ -155,7 +163,7 @@ def build_verb(verb: str, about: str, inner: dict[str, Tool]) -> Tool:
     default = DEFAULTS.get(verb)
     lines = [f"{about}.", "", "Actions (* = required; each action takes only its own arguments):"]
     for action, t in inner.items():
-        lines.append(f"- {action}: {speak(_first_sentence(t.description))}. Args: {_args(t) or 'none'}")
+        lines.append(f"- {action}: {speak(summary(t.description))}. Args: {_args(t) or 'none'}")
     props = {"action": {"type": "string", "enum": list(inner),
                         "description": "which action" + (f" (default {default})" if default else "")},
              **_merge(inner)}
@@ -236,21 +244,57 @@ def operation(reg: Any, name: str, args: dict[str, Any]) -> tuple[str, dict[str,
         return name, args
 
 
+def explain(verb: str, inner: dict[str, Tool], topic: str | None = None) -> str:
+    """The full description of a verb's actions (or of one, ``topic``), with each argument's meaning, in the
+    verbs the model calls."""
+    acts = {a: t for a, t in inner.items() if a != HELP}
+    if topic:
+        if topic not in acts:
+            raise ToolError(f"{verb} help: `{topic}` is not one of its actions: {', '.join(acts)}.")
+        acts = {topic: acts[topic]}
+    out = []
+    for action, t in acts.items():
+        req = set(t.schema.get("required", []))
+        args = [f"  - {k}{'*' if k in req else ''}: {' '.join(str(v.get('description') or v.get('type') or '').split())}"
+                for k, v in t.schema.get("properties", {}).items()]
+        out.append(f"## {verb} {action}\n{' '.join(t.description.split())}\n"
+                   + ("Arguments (* = required):\n" + "\n".join(args) if args else "Arguments: none"))
+    return speak("\n\n".join(out))
+
+
+def _help_tool(verb: str, inner: dict[str, Tool]) -> Tool:
+    async def execute(ctx: Any, topic: str | None = None) -> str:
+        perms = ctx.project.services.get("permissions") if ctx is not None else None
+        rules = perms.rules(ctx.agent) if perms is not None and ctx.agent is not None else None
+        shown = {a: t for a, t in inner.items() if rules is None or not perms.hidden(ctx.agent, t.name, rules)}
+        return explain(verb, shown, topic)
+
+    return Tool(f"{verb}_{HELP}",
+                "Any action's full description: its rules, defaults and costs. `topic`: one action (default all). "
+                "Free; read it before an action's first paid or long call. It names every argument and what it means.",
+                {"type": "object", "properties": {"topic": {"type": "string", "description": "an action (default: all)"}},
+                 "required": [], "additionalProperties": False}, execute, permission=lambda a: [], group="general")
+
+
 def register(reg: Any) -> None:
-    """Add the verbs to a registry that already holds every internal tool."""
+    """Add the verbs to a registry that already holds every internal tool, each with its ``help`` action."""
     for verb, (about, actions) in VERBS.items():
-        inner = {a: reg.tools[name] for a, name in actions.items() if name in reg.tools}
+        inner = {a: reg.tools[name] for a, name in actions.items() if name in reg.tools and a != HELP}
         if inner:
+            reg.add(_help_tool(verb, inner))
+            inner[HELP] = reg.tools[f"{verb}_{HELP}"]
             reg.add(build_verb(verb, about, inner))
 
 
-def view(t: Tool, agent: Any, perms: Any) -> Tool | None:
-    """The verb as this agent sees it: only the actions it may use (None when it may use none)."""
+def view(t: Tool, agent: Any, perms: Any, rules: list[dict[str, Any]] | None = None) -> Tool | None:
+    """The verb as this agent sees it: only the actions it may use (None when it may use none but ``help``).
+    ``rules``: the agent's permission rules, when already read."""
     inner = t.actions
     if inner is None or perms is None:
         return t
-    allowed = {a: x for a, x in inner.items() if not perms.hidden(agent, x.name)}
-    if not allowed:
+    rules = perms.rules(agent) if rules is None else rules
+    allowed = {a: x for a, x in inner.items() if not perms.hidden(agent, x.name, rules)}
+    if not set(allowed) - {HELP}:
         return None
     if len(allowed) == len(inner):
         return t
@@ -260,7 +304,7 @@ def view(t: Tool, agent: Any, perms: Any) -> Tool | None:
 # ---------------------------------------------------------------- one vocabulary in everything the model reads
 
 SAY: dict[str, str] = {name: f"{verb} {action}" for verb, (_, acts) in VERBS.items() for action, name in acts.items()
-                       if name != verb}
+                       if name != verb} | {f"{v}_help": f"{v} help" for v in VERBS}
 """Each internal operation's name -> how the model calls it (``dataset_recipe`` -> ``recipe defaults``)."""
 
 _LONG = re.compile(r'(?<![\w/.-])(' + "|".join(sorted((n for n in SAY if "_" in n), key=len, reverse=True))

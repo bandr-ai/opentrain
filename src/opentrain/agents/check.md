@@ -5,6 +5,7 @@ color: red
 steps: 40
 permissions:
   "*": deny
+  "*_help": allow
   "status": allow
   "jobs": allow
   "job_status": allow

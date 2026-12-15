@@ -24,7 +24,7 @@ KINDS = {
     "label": "short answers from a fixed set (classification, routing, yes/no)",
     "extract": "structured output (JSON, fields, numbers)",
     "reason": "a checkable final answer after working (math, logic): long references, a number/regex/exact check",
-    "answer": "free-form answers graded by a judge or a check",
+    "answer": "free-form answers graded by a judge, a command or a python reward",
 }
 
 METHODS = {
@@ -46,6 +46,32 @@ PROVEN = {
 """Where each method is proven, shown with it on the Recipes page."""
 GRADED_HERE = ("exact", "contains", "regex", "json", "number", "python")
 """Graders that run inside the training loop (rejection sampling and RL need a score per sample)."""
+
+# The sampling methods' settings: the one place they are written down. ``recipe`` starts from these, and the
+# GPU loop (``backends/algorithm.py``, which this file is shipped next to) fills in any the spec leaves out.
+# This module imports only the standard library at the top so it can run there as a loose file.
+SAMPLING: dict[str, dict] = {
+    "rejection": {"rounds": 2, "samples": 8, "keep": 2, "temperature": 1.0, "max_new_tokens": 512},
+    "opd": {"steps": 40, "prompts_per_step": 16, "samples": 2, "temperature": 1.0, "max_new_tokens": 512},
+    "rl": {"steps": 40, "prompts_per_step": 16, "samples": 8, "temperature": 1.0, "max_new_tokens": 512},
+}
+"""``steps`` here is only the fallback for a spec that names none; ``recipe`` sizes it to the data
+(``sampling_steps``)."""
+
+RL_LEARNING_RATE = 4e-5
+"""RL's default learning rate for a model up to 10B (single-turn RL and ``rl_update`` alike); larger models halve
+it. The agent can set its own."""
+
+
+def rl_learning_rate(params_b: float | None) -> float:
+    return RL_LEARNING_RATE if (params_b or 0) <= 10 else RL_LEARNING_RATE / 2
+
+
+def sampling_steps(rows: int, prompts_per_step: int = 16) -> int:
+    """About two passes over the training prompts at ``prompts_per_step`` a step, 20 to 100 steps:
+    ceil(2 * rows / 16) = rows / 8 by default."""
+    return max(20, min(100, -(-2 * rows // max(1, prompts_per_step))))
+
 
 # Student -> same-tokenizer teacher for on-policy distillation (a larger model of the same family,
 # small enough to share one GPU with the student and its sampler).
@@ -130,19 +156,19 @@ def recipe(kind: str, rows: int, base_model: str, *, labelled: int | None = None
     if method not in METHODS:
         raise ValueError(f"unknown method {method!r}; one of {', '.join(METHODS)}")
     gen = 512 if kind == "reason" else 384 if kind == "answer" else 96
-    steps = max(20, min(100, -(-2 * rows // 16)))  # about two passes over the prompts, 16 a step
     extra: dict[str, Any] = {}
     batch = 8
     if method == "rejection":
         lr, batch = lr / 2, 16
-        extra = {"rounds": 2, "samples": 8, "keep": 2, "temperature": 1.0, "max_new_tokens": gen}
+        extra = {**SAMPLING["rejection"], "max_new_tokens": gen}
     elif method == "rl":
-        lr, rank = (4e-5 if p <= 10 else 2e-5), min(rank, 32)
-        extra = {"steps": steps, "prompts_per_step": 16, "samples": 8, "temperature": 1.0, "max_new_tokens": gen}
+        lr, rank = rl_learning_rate(p), min(rank, 32)
+        extra = {**SAMPLING["rl"], "steps": sampling_steps(rows, SAMPLING["rl"]["prompts_per_step"]),
+                 "max_new_tokens": gen}
     elif method == "opd":
         lr = 1e-4 if p <= 10 else 5e-5
-        extra = {"steps": steps, "prompts_per_step": 16, "samples": 2, "temperature": 1.0, "max_new_tokens": gen,
-                 "teacher": teacher}
+        extra = {**SAMPLING["opd"], "steps": sampling_steps(rows, SAMPLING["opd"]["prompts_per_step"]),
+                 "max_new_tokens": gen, "teacher": teacher}
     if method in ("rejection", "rl"):
         if not graded_here:
             raise ValueError(f"{method} needs a grader that runs in the training loop ({', '.join(GRADED_HERE)}); "
@@ -180,11 +206,24 @@ def recipe(kind: str, rows: int, base_model: str, *, labelled: int | None = None
                          "targets than hand-written ones")
     shown = ", ".join(f"{k} {v}" for k, v in extra.items() if k not in ("grader", "temperature"))
     seen = [r for r in priors or [] if str(r.get("method") or "").split(":")[0] == method]
+    starting = {"epochs": "by rows: 4 under 100, 3 under 500, 2 under 5,000, else 1",
+                "learning_rate": (f"{RL_LEARNING_RATE:g} for RL, halved above 10B" if method == "rl" else
+                                  "by task kind (2e-4 for labels, extraction and reasoning, else 1e-4), halved "
+                                  "above 10B" + (", halved again for rejection" if method == "rejection" else "")),
+                "lora_rank": "16 for labels, else 32", "batch_size": "8 (16 for rejection)"}
+    if method in SAMPLING:
+        table = ", ".join(f"{k} {v}" for k, v in SAMPLING[method].items() if k not in ("steps", "max_new_tokens"))
+        starting["extra"] = (f"{table} from the {method} table"
+                             + ("; steps about two passes over the rows, 20 to 100" if "steps" in extra else "")
+                             + "; max_new_tokens by task kind")
+    if learned:
+        starting["learned"] = learned["said"]
     return {**({"learned": learned["said"]} if learned else
                {"learned": f"{len(seen)} past runs of {method} on similar work; none gained for certain with "
                            "other settings, so these are the defaults"} if seen else {}),"kind": kind, "about": KINDS.get(kind, kind), "method": method, "method_about": METHODS[method],
             "plan": plan, "epochs": epochs, "lora_rank": rank, "learning_rate": lr, "batch_size": batch,
             "extra": extra, "before": before, "if_it_does_not_beat_the_baseline": if_not,
+            "starting_points": {**starting, "yours_to_change": STARTING_NOTE},
             "why": f"{kind} task, {rows} rows, {p:g}B base, {method}: rank {rank}, lr {lr:g}"
                    + (f", {epochs} epochs" if method == "sft" else f", {shown}")
                    + (f"; {learned['said']}" if learned else "")}
@@ -197,10 +236,13 @@ def _size_unknown(base_model: str) -> bool:
 
 
 def _learned(priors: list[dict[str, Any]], method: str, defaults: dict[str, Any]) -> dict[str, Any] | None:
-    """The settings to start from when past runs of ``method`` say so: the run with the highest certain gain (95%
-    interval above zero), if it trained with other settings than ``defaults``. ``{"use": {...}, "said": text}``."""
-    runs = [r for r in priors if str(r.get("method") or "").split(":")[0] == method and r.get("recipe")]
-    sure = [r for r in runs if (r.get("ci") or [0, 0])[0] > 0]
+    """The settings to start from when past runs of ``method`` say so: the run with the highest certain gain (its
+    interval above zero, decided on held-out rows), if it trained with other settings than ``defaults``.
+    ``{"use": {...}, "said": text}``. A ladder's dev-slice rows and undecided comparisons never teach another
+    project anything: a noisy result on a few rows would carry its luck to every project after it."""
+    runs = [r for r in priors if str(r.get("method") or "").split(":")[0] == method and r.get("recipe")
+            and r.get("split") != "dev" and r.get("decided") is not False]
+    sure = [r for r in runs if (r.get("ci") or [0, 0])[0] > 0 and r.get("better", True)]
     if not sure:
         return None
     best = max(sure, key=lambda r: r["ci"][0])
@@ -214,8 +256,8 @@ def _learned(priors: list[dict[str, Any]], method: str, defaults: dict[str, Any]
     said = (f"based on {len(runs)} past runs ({gained} with a certain gain): "
             + ", ".join(f"{k.replace('_', ' ')} {v:g}" if isinstance(v, float) else f"{k.replace('_', ' ')} {v}"
                         for k, v in use.items())
-            + f" instead of the default, from {best.get('base_model')} on {where} (+{best['delta']:.3f}, 95% "
-              f"interval {best['ci'][0]:.3f} to {best['ci'][1]:.3f}{cost})")
+            + f" instead of the default, from {best.get('base_model')} on {where} (+{best['delta']:.3f}, "
+              f"{round(100 * best.get('level', 0.95)):g}% interval {best['ci'][0]:.3f} to {best['ci'][1]:.3f}{cost})")
     return {"use": use, "said": said}
 
 
@@ -231,10 +273,15 @@ def _prompt_recipe(kind: str, rows: int, base_model: str, plan: list[str], promp
     budget = max(val * 3, min(400, DEFAULTS["budget"] + 2 * val))
     extra = {"model": prompt_model, "reflection_model": reflection_model, "budget": budget,
              "minibatch": DEFAULTS["minibatch"], "val_rows": val}
+    starting = {"budget": f"{DEFAULTS['budget']} metric calls plus two per validation row, at least three per "
+                          "validation row, at most 400",
+                "val_rows": f"a third of the rows, 3 to {DEFAULTS['val_rows']}",
+                "minibatch": f"{DEFAULTS['minibatch']} rows per reflection step",
+                "reflection_model": "the chat's own model", "yours_to_change": STARTING_NOTE}
     before = [f"only {rows} training rows: GEPA needs at least 6, and a validation split under ~15 rows is noisy"] \
         if rows < 30 else []
     return {"kind": kind, "about": KINDS.get(kind, kind), "method": "prompt", "method_about": METHODS["prompt"],
-            "plan": plan, "extra": extra, "before": before,
+            "plan": plan, "extra": extra, "before": before, "starting_points": starting,
             "cost_estimate": estimate(budget, extra["minibatch"], prompt_model, reflection_model),
             "if_it_does_not_beat_the_baseline": [
                 "hand-write the prompt you would give a careful contractor (prompt_version) and score that",
@@ -242,6 +289,11 @@ def _prompt_recipe(kind: str, rows: int, base_model: str, plan: list[str], promp
                 "prompt version"],
             "why": f"{kind} task, {rows} rows: try the base with a better system prompt first ({budget} metric calls "
                    f"on training rows, {val} of them for validation; reflection by {reflection_model})"}
+
+
+STARTING_NOTE = ("these are rules of thumb, not measured on this data: set any of them (run dataset settings and "
+                 "arguments, run ladder settings per rung) when the rows, the model or the budget call for it, and "
+                 "say why; `plan` is the order methods are usually worth trying, not one to follow")
 
 
 def _plan(kind: str, graded_here: bool, teacher: str | None, prompt_ok: bool = False) -> list[str]:
@@ -256,7 +308,9 @@ def _train_plan(kind: str, graded_here: bool, teacher: str | None) -> list[str]:
     if kind == "reason":
         plan = ["sft", "rl", "rejection"] if graded_here else ["sft"]
     elif kind == "answer":
-        plan = ["sft"]
+        # free-form answers: a judge or command grader cannot score samples in the loop, but a python
+        # reward can, so then the model also learns from its own scored answers (rejection, then RL)
+        plan = ["sft", "rejection", "rl"] if graded_here else ["sft"]
     else:
         plan = ["sft", "rejection"] if graded_here else ["sft"]
     if teacher:

@@ -29,8 +29,8 @@ its own scored attempts (``ability``). Fit, data and caveats (Python only, scaff
 research_notes/task-creation/calibration/report.md.
 
 What the instruction shows (the failing test command, a file name) is a separate setting. It changes
-which part of the work is measured (finding the place vs changing it), not the tier; see the hack-hour
-skill for the fixed aids per tier.
+which part of the work is measured (finding the place vs changing it), not the tier; see
+skills/goal-coding/references/task-levels.md for what each level shows.
 """
 
 from __future__ import annotations
@@ -49,7 +49,6 @@ FAR = 200
 WEIGHTS = {"intercept": -3.5609551435807645, "files": 2.291747702596072, "spread": 0.12488436394909054,
            "named": -0.7939298303991543, "added": 0.9960992472799457}
 EASY_MAX, HARD_MIN = -1.3043754494700268, 1.4024140194020613
-KAPPA = 0.5297975460914743
 _HUNK = re.compile(r"^@@ -(\d+)(?:,(\d+))? \+\d+(?:,\d+)? @@ ?(.*)$")
 _NAME = re.compile(r"(?:def|class|function|func|fn|async def|interface|struct|impl)\s+([A-Za-z_][\w]*)"
                    r"|([A-Za-z_][\w]*)\s*(?:=\s*(?:async\s*)?\(|\()")
@@ -130,28 +129,6 @@ def difficulty(f: dict[str, Any]) -> float:
     w = WEIGHTS
     return (w["intercept"] + w["files"] * math.log1p(f["files"]) + w["spread"] * math.log1p(f["spread"])
             + w["named"] * (1.0 if f["named"] else 0.0) + w["added"] * math.log1p(f.get("added", 0)))
-
-
-def pass_chance(b_hat: float, theta: float) -> float:
-    """Predicted pass probability for a model of ability ``theta`` on a task of predicted difficulty ``b_hat``."""
-    import math
-
-    return 1.0 / (1.0 + math.exp(-KAPPA * (theta - b_hat)))
-
-
-def ability(results: list[tuple[float, bool]]) -> float:
-    """A model's ability theta from (b_hat, passed) pairs of its own scored attempts, with the task
-    difficulties held fixed (maximum likelihood, by bisection on the score equation)."""
-    import math
-
-    if not results:
-        raise ValueError("no scored attempts")
-    lo, hi = -10.0, 10.0
-    for _ in range(80):
-        mid = (lo + hi) / 2
-        grad = sum((1.0 if ok else 0.0) - 1.0 / (1.0 + math.exp(-KAPPA * (mid - b))) for b, ok in results)
-        lo, hi = (mid, hi) if grad > 0 else (lo, mid)
-    return (lo + hi) / 2
 
 
 def tier(f: dict[str, Any]) -> str:

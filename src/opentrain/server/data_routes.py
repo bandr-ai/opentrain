@@ -155,7 +155,7 @@ async def start_eval(request: web.Request):
     """Start an eval job: {model, split?, limit?}. Free with Claude Code; metered otherwise."""
     from opentrain.evals.datasets import admit, run
     from opentrain.kernel import trainfile
-    from opentrain.kernel.budget import Ledger, Meter, chat_run_id
+    from opentrain.kernel.budget import API, Ledger, Meter, chat_run_id
     from opentrain.kernel.engines import default_model
 
     b = await body_of(request)
@@ -169,13 +169,13 @@ async def start_eval(request: web.Request):
     admitted = await _run(admit, p.state, p.directory, name, split)  # what the job runs with, however long it waits
     tf = trainfile.for_project(p.directory)
     # each row is reserved before it runs and settled after it: a stop part-way still records what was spent
-    meter = Meter(Ledger(p.state, tf.budget), f"eval {model} on {name}", chat_run_id(p, b.get("session_id")))
+    meter = Meter(Ledger(p.state, tf.budget), f"eval {model} on {name}", chat_run_id(p, b.get("session_id")), kind=API)
 
     def work(job):
         job.progress(0.0, f"running {model} on {split} rows")
         rec = run(p.state, p.directory, name, model, split=split, limit=b.get("limit"), judge_model=default_model(),
                   admitted=admitted, budget=meter, progress=lambda d, n: job.progress(d / n, f"{d}/{n} rows"),
-                  cancelled=lambda: job.cancel_event.is_set())
+                  cancelled=lambda: job.cancel_event.is_set(), session_id=b.get("session_id"))
         return {"eval": rec["id"], "model": model, "dataset": name, "split": split, **rec["summary"]}
 
     job = p.services["jobs"].start_local(b.get("session_id"), "eval", f"eval {model} on {name}", work)
@@ -219,8 +219,7 @@ async def gate_preview(request: web.Request):
     if not (q.get("dataset") and q.get("candidate") and q.get("baseline")):
         raise ApiError(400, "dataset, candidate and baseline are required")
     tf = trainfile.for_project(p.directory)
-    return ok(await _run(decide, p.state, q["dataset"], q["candidate"], q["baseline"],
-                         allow_regressions=tf.allow_regressions))
+    return ok(await _run(decide, p.state, q["dataset"], q["candidate"], q["baseline"], rule=tf.gate))
 
 
 @routes.post("/api/try")
@@ -264,8 +263,7 @@ async def promote(request: web.Request):
     if not v.dataset:
         raise ApiError(400, f"{version} was trained on coding tasks: ship it from its chat, where the gate scores it on the sealed coding tasks")
     tf = trainfile.for_project(p.directory)
-    d = await _run(gate_and_promote, p.state, v, b.get("baseline"), allow_regressions=tf.allow_regressions,
-                   where=" (web)")
+    d = await _run(gate_and_promote, p.state, v, b.get("baseline"), rule=tf.gate, where=" (web)")
     if d is None:
         raise ApiError(400, "name a baseline model you evaluated on the same dataset")
     return ok(d)

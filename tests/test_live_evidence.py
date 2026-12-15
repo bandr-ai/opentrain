@@ -213,13 +213,16 @@ def test_chat_comparison_reads_repeated_attempts_by_rate(tmp_path):
     assert c["rates"]["baseline"] == pytest.approx(0.75) and c["rates"]["candidate"] == pytest.approx(0.5)
 
 
-def test_verdict_uses_an_exact_sign_test():
-    from opentrain.evals.attempts import sign_test_p
+def test_the_pages_call_a_gain_exactly_when_the_gate_does():
+    from opentrain.evals.harness.decisions.stats import paired_test
 
-    assert sign_test_p(5, 0) == pytest.approx(0.0625)
-    assert api.verdict(5, 0) == "close"  # five of five improving is still too few to call a gain
-    assert api.verdict(6, 0) == "better" and api.verdict(0, 6) == "worse"
-    assert api.verdict(7, 3) == "close" and api.verdict(0, 0) == "same"
+    assert api.verdict(5, 0) == "better" and api.verdict(4, 0) == "close"  # p = 1/32 and 1/16, as the gate's
+    assert api.verdict(0, 5) == "worse" and api.verdict(7, 3) == "close" and api.verdict(0, 0) == "same"
+    for fixed, lost in [(5, 0), (4, 0), (8, 2), (7, 3), (12, 4), (0, 6)]:  # the gate's test on the same counts
+        rows = 40
+        cand = [1.0] * fixed + [0.0] * lost + [0.0] * (rows - fixed - lost)
+        base = [0.0] * fixed + [1.0] * lost + [0.0] * (rows - fixed - lost)
+        assert (api.verdict(fixed, lost) == "better") == paired_test(cand, base)["better"], (fixed, lost)
 
 
 def test_chat_comparison_is_provisional_while_an_eval_runs_and_empty_alone(tmp_path):

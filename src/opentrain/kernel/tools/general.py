@@ -86,8 +86,8 @@ async def _shell(ctx: ToolContext, command: str, timeout: float = 120, descripti
         left = follow_leftovers(ctx, proc.pid, command, cwd)
     if left:
         out += (f"\n[this command left processes running in the background; OpenTrain follows them as job {left}: "
-                "it shows in Live and Runs, job_stop ends them, and you are told when they finish. Do not poll it. "
-                "Next time start long work with job_command, which also tracks progress and cost]")
+                "it shows in Live and Runs, `jobs stop` ends them, and you are told when they finish. Do not poll it. "
+                "Next time start long work with `run command`, which also tracks progress and cost]")
     return ToolResult(out + (f"\n[exit code {code}]" if code else ""), title=description or command[:80],
                       metadata={"exit": code, "timed_out": timed_out, **({"job_id": left} if left else {})})
 
@@ -447,23 +447,24 @@ def tools() -> list[Tool]:
              schema({"command": {"type": "string"}, "timeout": {"type": "number", "description": "seconds, default 120"},
                      "description": {"type": "string", "description": "5-10 words on what it does"},
                      "workdir": {"type": "string"}}, ["command"]),
-             _shell, permission=lambda a: [("shell", a["command"])], title=lambda a: a.get("description") or a["command"][:80]),
+             _shell, permission=lambda a: [("shell", a["command"])], title=lambda a: a.get("description") or a["command"][:80],
+             verbatim=True),
         Tool("read", "Read a file (line-numbered) or list a directory. Paths are relative to the project.",
              schema({"path": {"type": "string"}, "offset": {"type": "integer"}, "limit": {"type": "integer"}}, ["path"]),
-             _read, permission=_path_perm("read"), title=lambda a: a["path"]),
+             _read, permission=_path_perm("read"), title=lambda a: a["path"], verbatim=True),
         Tool("write", "Create or overwrite a file. Read an existing file first.",
              schema({"path": {"type": "string"}, "content": {"type": "string"}}, ["path", "content"]),
-             _write, permission=_path_perm("write"), title=lambda a: a["path"]),
+             _write, permission=_path_perm("write"), title=lambda a: a["path"], verbatim=True, changes_state=True),
         Tool("edit", "Replace exact text in a file. old must match exactly once unless replace_all.",
              schema({"path": {"type": "string"}, "old": {"type": "string"}, "new": {"type": "string"},
                      "replace_all": {"type": "boolean"}}, ["path", "old", "new"]),
-             _edit, permission=_path_perm("edit"), title=lambda a: a["path"]),
+             _edit, permission=_path_perm("edit"), title=lambda a: a["path"], verbatim=True, changes_state=True),
         Tool("glob", "Find files by name pattern (e.g. **/*.py), newest first.",
              schema({"pattern": {"type": "string"}, "path": {"type": "string"}}, ["pattern"]),
-             _glob, permission=lambda a: [("glob", a.get("path") or "*")], title=lambda a: a["pattern"]),
+             _glob, permission=lambda a: [("glob", a.get("path") or "*")], title=lambda a: a["pattern"], verbatim=True),
         Tool("grep", "Search file contents with a regular expression.",
              schema({"pattern": {"type": "string"}, "path": {"type": "string"}, "include": {"type": "string"}}, ["pattern"]),
-             _grep, permission=lambda a: [("grep", a.get("path") or "*")], title=lambda a: a["pattern"]),
+             _grep, permission=lambda a: [("grep", a.get("path") or "*")], title=lambda a: a["pattern"], verbatim=True),
         Tool("todo", "Keep a short checklist for multi-step work. Send the whole list each time.",
              schema({"todos": {"type": "array", "items": {"type": "object", "properties": {
                  "content": {"type": "string"}, "status": {"type": "string",
@@ -471,7 +472,7 @@ def tools() -> list[Tool]:
                  "required": ["content", "status"]}}}, ["todos"]),
              _todo),
         Tool("key_request", "Ask the person for one service's API key with a secure field in the chat (like a "
-             "password box): the key goes straight into OpenTrain's key store and never into the conversation, and you "
+             "password box). The key goes straight into OpenTrain's key store and never into the conversation, and you "
              "never see it. Use it whenever a key is missing (a trainer, a model provider, Hugging Face). Never ask "
              "for a key in a message, and never send the person to Settings for one.",
              schema({"service": {"type": "string", "description": "anthropic, openai, openrouter, together, groq, "
@@ -499,11 +500,12 @@ def tools() -> list[Tool]:
                                                                "answers in a few minutes"}},
                  "required": ["question", "options"]}}}, ["questions"]),
              _question),
-        Tool("propose", "Propose the next step and wait for the user to approve, change or skip it. Use this for "
-             "anything that costs money, sends data out, trains or changes what is live: one step at a time, with "
-             "what it is, why, the cost and how long. Approving grants the gated actions listed in needs for this step "
-             "only, so the user is not asked again for each of them. Never for free steps (just do them), and "
-             "never for steps an approved plan already covers.",
+        Tool("propose", "Propose one paid or gated step that no plan covers, and wait for the person to approve, "
+             "change or skip it. Use it when the chat has no plan, or its plan finished and the person asks for one "
+             "more thing; say what it is, why, the cost and how long. A run's paid work goes in the plan instead (plan set), "
+             "approved once. Approving grants the gated actions listed in needs for this step, up to its cost, so "
+             "the user is not asked again for each of them; each approved step keeps its own grant. Never for "
+             "free steps (just do them), and never for a step the plan holds.",
              schema({"title": {"type": "string", "description": "the step, imperative and short: 'Evaluate v2 on "
                                                                    "the 24 held-out rows'"},
                      "why": {"type": "string", "description": "one or two sentences: why this is the next step"},
@@ -516,7 +518,7 @@ def tools() -> list[Tool]:
                      "kind": {"type": "string", "enum": list(PLAN_KINDS),
                               "description": "the kind of job this step runs; the approval covers that kind only"},
                      "dataset": {"type": "string"}}, ["title"]),
-             propose_tool, title=lambda a: a["title"]),
+             propose_tool, title=lambda a: a["title"], changes_state=True),
         Tool("skill", "Load a playbook (skill) by name, e.g. goal/coding, data/mine, data/find, data/tasks, "
              "train/post-train (the method for any training run; its reference files sit beside its SKILL.md), "
              "and read it before running that playbook.",
@@ -530,5 +532,5 @@ def tools() -> list[Tool]:
              _subagent, title=lambda a: a.get("description") or a["agent"]),
         Tool("webfetch", "Fetch a web page as text (docs, model cards, papers).",
              schema({"url": {"type": "string"}}, ["url"]), _webfetch,
-             permission=lambda a: [("webfetch", a["url"])], title=lambda a: a["url"]),
+             permission=lambda a: [("webfetch", a["url"])], title=lambda a: a["url"], verbatim=True),
     ]

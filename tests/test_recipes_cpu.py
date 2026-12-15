@@ -34,8 +34,15 @@ def _spec(method):
                       "teacher": TINY}}
 
 
+@pytest.fixture
+def ends_answers(monkeypatch):
+    """The tiny random model never emits its end-of-turn token in a few tokens, so every sample would be cut off
+    (and score 0): count its samples as finished where a test needs graded answers."""
+    monkeypatch.setattr(gpu_train.Policy, "finished", lambda self, ids: True)
+
+
 @pytest.mark.parametrize("method", gpu_train.METHODS)
-def test_every_method_trains_and_saves_an_adapter(method, tmp_path):
+def test_every_method_trains_and_saves_an_adapter(method, tmp_path, ends_answers):
     events = []
     grade = (lambda p, a, r: 1.0) if method in ("rejection", "rl") else None
     summary = gpu_train.run(_spec(method), _rows(), str(tmp_path), events.append, grade)
@@ -113,7 +120,7 @@ def test_a_sampling_method_refuses_traces_before_loading_a_model(tmp_path):
                       lambda e: None, lambda p, a, r: 1.0)
 
 
-def test_rl_with_a_reward_that_varies_updates_the_adapter(tmp_path):
+def test_rl_with_a_reward_that_varies_updates_the_adapter(tmp_path, ends_answers):
     from safetensors.torch import load_file
 
     steps = []
@@ -200,8 +207,66 @@ def test_selective_projection_matches_full_signed_update(tmp_path):
     full = policy.masked_step(batch)
     weights = [p.detach().clone() for p in policy.params]
     torch.manual_seed(123)
+    policy_keeps = policy._keeps_logits()
+    assert policy_keeps  # read from the model's forward, not its name: tiny Qwen2 takes logits_to_keep
     sparse = gpu_train.Policy(spec.copy(), str(tmp_path), print)
-    sparse.spec["base_model"] = "Qwen/Qwen3.5-4B"  # exercise the same logits_to_keep interface on tiny Qwen
+    sparse._keep_ok = False  # the full projection, for a model whose forward does not take it
     assert sparse.masked_step(batch) == pytest.approx(full, abs=1e-5)
     for expected, actual in zip(weights, sparse.params, strict=True):
         torch.testing.assert_close(actual, expected, atol=1e-5, rtol=1e-5)
+
+
+def test_an_agent_rl_round_goes_on_with_the_last_rounds_optimizer_state(tmp_path):
+    """Each Modal agent-RL round is its own job: the second must load the first round's Adam state and step,
+    or every round is a first Adam step (about lr times the sign of the gradient)."""
+    from opentrain.recipes.backends import checkpoints
+
+    first, second = tmp_path / "a", tmp_path / "b"
+    rows = [{**sft_row(_trace(n)), "advantage": adv} for n, adv in (("a", 0.5), ("b", -0.5))]
+    spec = {**_spec("sft"), "max_tokens": 8192}
+    gpu_train.run(spec, rows, str(first), lambda e: None)
+    saved = checkpoints.latest(str(first / "checkpoints"))
+    assert saved and saved[0] == 1 and (first / "checkpoints" / "step-1" / "optimizer.pt").exists()
+    one = torch.load(first / "checkpoints" / "step-1" / "optimizer.pt")
+    assert one["state"] and all(int(v["step"]) == 1 for v in one["state"].values())
+
+    logs: list[str] = []
+    gpu_train.run({**spec, "extra": {**spec["extra"], "init_dir": str(first)}}, rows, str(second),
+                  lambda e: logs.append(e.get("note", "")))
+    assert any("with its optimizer state (step 1)" in line for line in logs), logs
+    two = torch.load(second / "checkpoints" / "step-2" / "optimizer.pt")
+    assert all(int(v["step"]) == 2 for v in two["state"].values())  # Adam's own count went on: 1, then 2
+    k = next(iter(one["state"]))
+    assert not torch.equal(one["state"][k]["exp_avg_sq"], two["state"][k]["exp_avg_sq"])
+    assert not (second / "optimizer.pt").exists()  # the served adapter folder stays the PEFT files
+
+
+def test_agent_rl_loss_is_the_token_mean_over_the_update(tmp_path):
+    """Every trained token counts the same, whichever transcript or window it is in (as on Tinker)."""
+    pol = gpu_train.Policy(_spec("sft"), str(tmp_path), print)
+    short = {"input_ids": [1, 2, 3], "labels": [-100, 2, 3], "advantage": 1.0, "group": "a"}
+    long_a = {"input_ids": [1, 2, 3, 4, 5, 6], "labels": [-100, 2, 3, 4, 5, 6], "advantage": 1.0, "group": "b"}
+    long_b = {"input_ids": [1, 7, 8, 9], "labels": [-100, -100, 8, 9], "advantage": 1.0, "group": "b"}
+    batch = [short, long_a, long_b]
+
+    def ce(ex):
+        ids = torch.tensor([ex["input_ids"]])
+        labels = torch.tensor(ex["labels"][1:])
+        keep = (labels != -100).nonzero()[:, 0]
+        with torch.no_grad():
+            logits = pol.model(input_ids=ids).logits[0, :-1][keep].float()
+        return float(torch.nn.functional.cross_entropy(logits, labels[keep], reduction="sum")), len(keep)
+
+    (s0, n0), (s1, n1), (s2, n2) = (ce(ex) for ex in batch)
+    expected = (s0 + s1 + s2) / (n0 + n1 + n2)
+    assert pol.masked_step(batch) == pytest.approx(expected, rel=1e-4)
+
+
+def test_a_sample_cut_off_by_max_new_tokens_scores_zero_on_the_real_policy(tmp_path):
+    """Without an end-of-turn token in its budget, the tiny model's every answer is cut off: scored 0 whatever the
+    grader says, and the step log says so."""
+    steps = []
+    gpu_train.run(_spec("rl"), _rows(), str(tmp_path), lambda e: steps.append(e) if e["event"] == "step" else None,
+                  lambda p, a, r: 1.0)
+    assert steps and all(e["cut_off"] == 1.0 and e["reward"] == 0 for e in steps)
+    assert "100% of answers were cut off at max_new_tokens (4)" in steps[0]["note"]

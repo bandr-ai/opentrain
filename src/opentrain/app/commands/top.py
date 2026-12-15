@@ -19,7 +19,7 @@ import sys
 import threading
 import time
 from pathlib import Path
-from typing import Any
+from typing import Any, NamedTuple
 
 from opentrain import __version__
 
@@ -109,9 +109,13 @@ def cmd_run(a: argparse.Namespace) -> int:
                 elif t == "session.status":
                     if d.get("status") == "busy":
                         busy_seen = True
+                        follow["busy_at"] = follow.get("busy_at") or time.time()
                         follow["idle_since"] = None
                     elif d.get("status") == "idle" and busy_seen:
-                        if a.detach or not _active_jobs(c, sid):
+                        began, follow["busy_at"] = follow.get("busy_at"), None
+                        # a job that ended while the turn ran wakes the agent in a new turn, even when it ended
+                        # before that turn was idle (a fast eval): keep following for the turn it wakes
+                        if a.detach or not (_active_jobs(c, sid) or _ended_since(c, sid, began)):
                             done.set()
                             return
                         # the agent started work that outlives its turn: the server wakes it when the
@@ -184,6 +188,17 @@ def _active_jobs(c, sid: str) -> list[dict[str, Any]]:
         return c.get("/api/job", session=sid, active="1")
     except Exception:  # noqa: BLE001 - an unreachable server ends the follow, not the run
         return []
+
+
+def _ended_since(c, sid: str, began: float | None) -> bool:
+    """Whether a job of this session ended after ``began`` (a turn's start): the server wakes the agent for it."""
+    if not began:
+        return False
+    try:
+        jobs = c.get("/api/job", session=sid)
+    except Exception:  # noqa: BLE001 - an unreachable server ends the follow, not the run
+        return False
+    return any(((j.get("time") or {}).get("ended") or 0) >= began for j in jobs)
 
 
 def _show_job(j: dict[str, Any], shown: dict[str, str]) -> None:
@@ -292,7 +307,7 @@ def _describe_permission(req: dict[str, Any]) -> str:
     who = f"{req.get('agent', 'agent')} wants to "
     if a == "spend":
         left = meta.get("budget_remaining_usd")
-        return who + f"spend {res[0] if res else ''}" + (f"   (budget left ${left:.2f})" if left is not None else "")
+        return who + f"spend {res[0] if res else ''}" + (f"   (GPU budget left ${left:.2f})" if left is not None else "")
     if a == "upload":
         return who + f"upload {meta.get('what', 'data')} to {res[0] if res else 'the trainer'}"
     if a == "job.start":
@@ -332,62 +347,63 @@ def cmd_serve(a: argparse.Namespace) -> int:
     return run(a.host, a.port, register=a.register, default=Path(a.dir).resolve() if a.dir else None)
 
 
-HACK_TRAINFILE = """\
-# Use your history to find repos and compare models on verified coding tasks.
-# Change anything here or in Settings. Where it trains and serves is a proposal: the plan says it with its
-# price before anything runs, and you can switch (trainer modal or runpod, serve gpu).
-goal         my own coding model
-budget       $30 per chat
-base model   Qwen/Qwen3.5-4B
-trainer      {trainer}
-serve gpu    L40S
-heldout      30%
-eval cap     4
-"""
-
-GPU_PROVIDERS = ("modal", "runpod")
-"""Where Hack Hour can train and serve the 4B: a GPU account of the person's own."""
+GPU_ACCOUNTS = ("modal", "runpod", "tinker", "fireworks")
+"""Where a model trains and serves on an account of the person's own (billed to them)."""
 
 
-def hack_provider() -> str | None:
-    """The GPU account already set up on this machine (Modal first, then RunPod), or None."""
-    from opentrain.kernel import credentials
-    from opentrain.recipes.backends.modal_backend import configured
-    from opentrain.recipes.backends.runpod_backend import api_key
+def gpu_account() -> str | None:
+    """The first GPU account set up on this machine, or None."""
+    from opentrain.kernel.readiness import _trainer as trainer_need
+    from opentrain.kernel.state import state_dir
 
-    try:
-        if configured()[0] or (credentials.get("modal") or {}).get("key"):
-            return "modal"
-        if api_key():
-            return "runpod"
-    except Exception:  # noqa: BLE001 - a check must never fail the command
-        pass
-    return None
+    return next((n for n in GPU_ACCOUNTS if trainer_need(n, state_dir())["state"] == "ready"), None)
 
 
-def hack_trainfile(provider: str | None = None) -> str:
-    """The Hack Hour Trainfile, proposing the GPU account set up here (Modal when there is none yet)."""
-    return HACK_TRAINFILE.format(trainer=provider or hack_provider() or "modal")
+class Check(NamedTuple):
+    what: str
+    ready: bool | None  # None: could not tell
+    fix: str
 
 
-def hack_checks(directory: Path) -> list[tuple[str, bool, str]]:
-    """What Hack Hour needs on this machine: (thing, ready, how to fix)."""
+def first_run_checks(directory: Path) -> tuple[list[Check], list[Check]]:
+    """What this machine has for OpenTrain: (required, optional). Only the agent's model is required to start;
+    the rest is needed only by the plans that use it."""
     import shutil
 
     from opentrain.evals.harbor import docker_ready
+    from opentrain.kernel.engines import claude_signed_in, engine_check
 
-    checks = [("Docker (runs every attempt in its own container)", docker_ready(),
-               "install Docker Desktop and start it"),
-              ("uv (runs Harbor and the trainer)", bool(shutil.which("uvx")), "curl -LsSf https://astral.sh/uv/install.sh | sh"),
-              ("a GPU account to train and serve the model (Modal or RunPod; billed to you)", hack_provider() is not None,
-               "connect one in Settings (`modal setup`, or a RunPod API key), then restart the server"),
-              ("a git repo with tests in this folder or below", any(directory.glob("*/.git")) or (directory / ".git").exists(),
-               "run this in the folder that holds your repos")]
+    try:
+        ref, why = engine_check()
+    except Exception as exc:  # noqa: BLE001 - a check must never fail the command
+        ref, why = "?", f"could not check the agent's model: {exc}"
+    required = [Check(f"the agent's model ({ref})", why is None, why or "")]
+    if why is None and ref.startswith("claude-code/") and claude_signed_in() is not True:
+        required.append(Check("Claude Code signed in", None, "run `claude` once and sign in, if you have not"))
+    optional = [
+        Check("a GPU account, to train and serve a model (Modal, RunPod, Tinker or Fireworks; billed to you)",
+              gpu_account() is not None, "connect one in Settings > Connections when a plan trains"),
+        Check("Docker, for coding tasks (each attempt runs in its own container)", docker_ready(),
+              "install Docker Desktop and start it, if you train on code"),
+        Check("uv, for coding tasks (runs Harbor)", bool(shutil.which("uvx")),
+              "curl -LsSf https://astral.sh/uv/install.sh | sh")]
     if _trainer(directory) == "modal":
-        checks.append(("the modal package in this OpenTrain install (the Trainfile trains on Modal)",
-                       modal_installed(), "`uv pip install modal` in OpenTrain's environment, or reinstall with the "
-                       "modal extra: `uv tool install --force \"opentrain-cli[modal]\"`; then restart the server"))
-    return checks
+        optional.append(Check("the modal package in this OpenTrain install (the Trainfile trains on Modal)",
+                              modal_installed(), "`uv pip install modal` in OpenTrain's environment, or reinstall "
+                              "with the modal extra: `uv tool install --force \"opentrain-cli[modal]\"`; then "
+                              "restart the server"))
+    return required, optional
+
+
+def print_checks(directory: Path) -> None:
+    required, optional = first_run_checks(directory)
+    for c in required:
+        mark = "ok  " if c.ready else "TODO" if c.ready is False else "?   "
+        print(f"  {mark} {c.what}" + (f": {c.fix}" if c.fix and not c.ready else ""))
+    if optional:
+        print("  Only when a plan needs them:")
+    for c in optional:
+        print(f"    {'ok  ' if c.ready else '--  '} {c.what}" + ("" if c.ready else f": {c.fix}"))
 
 
 def modal_installed() -> bool:
@@ -411,17 +427,8 @@ def cmd_web(a: argparse.Namespace) -> int:
     import webbrowser
 
     directory = Path(a.dir).resolve()
-    # every project starts ready for a coding model: its Trainfile, then what this machine still needs
-    tf = directory / "Trainfile"
-    if not tf.exists():
-        text = hack_trainfile()
-        tf.write_text(text)
-        trainer = next(ln.split()[1] for ln in text.splitlines() if ln.startswith("trainer"))
-        print(f"Wrote {tf} (Qwen3.5-4B, $30 per chat; proposed: train and serve on {trainer}, "
-              "change it in the Trainfile or Settings)")
-    for what, ready, fix in hack_checks(directory):
-        print(f"  {'ok ' if ready else 'TODO'} {what}" + ("" if ready else f": {fix}"))
-    print('In the app: "Hack Hour", then Start')
+    # nothing is written here: no Trainfile is needed, and what to train is decided in the chat
+    print_checks(directory)
     c = _client(directory, a.server, a.password)
     page = f"/?directory={urllib.parse.quote(str(directory))}"
     if link := _person_link(c, f"/?directory={directory}"):  # this machine's server: the person's own link
@@ -598,8 +605,6 @@ def parser() -> argparse.ArgumentParser:
 
     w = sub.add_parser("web", help="open the dashboard in a browser")
     w.add_argument("--no-open", action="store_true", help="print the link only")
-    w.add_argument("--hack", action="store_true", help="kept for old instructions: `opentrain web` now always "
-                   "sets a project up for a coding model and checks what this machine needs")
     server_opts(w)
     w.set_defaults(fn=cmd_web)
 
@@ -704,7 +709,7 @@ def cmd_frameworks(a) -> int:
         for c in everywhere():
             p = c.public()
             print(f"{c.framework:10} on {c.trainer:10} {', '.join(p['methods'])}"
-                  + (f"  (harbor tasks: {', '.join(p['harbor_tasks'])})" if p.get("harbor_tasks") else "")
+                  + (f"  (from scored attempts: {', '.join(p['from_attempts'])})" if p.get("from_attempts") else "")
                   + (f"  - {p['note']}" if p.get("note") else ""))
         return 0
     extra = {}

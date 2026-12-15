@@ -466,31 +466,6 @@ def _note(state: Path, task_id: str, info: dict[str, Any]) -> None:
             path.write_text(json.dumps(meta, indent=2))
 
 
-def recheck_instruction(state: Path, task_id: str) -> list[str]:
-    """Run the instruction check on a stored task's current instruction (after the session messages were
-    linked in). A path it can fix is fixed in place; a task with problems left is removed from the store,
-    and the problems are returned."""
-    import shutil
-
-    from opentrain.data.instruction_check import check
-    from opentrain.data.tasks import HeldoutStore, Store
-
-    for store in (Store(state), HeldoutStore(state)):
-        if task_id not in store:
-            continue
-        t = store.get(task_id)
-        text, problems = check(t.instruction, t.repo, t.base_commit, t.reference_commit, t.test_files)
-        if problems:
-            if isinstance(store, HeldoutStore):
-                return problems  # a sealed task is never removed here; the caller only reports it
-            shutil.rmtree(store.folder(task_id))
-            return problems
-        if text != t.instruction:
-            (store.folder(task_id) / "instruction.md").write_text(text)
-        return []
-    return []
-
-
 def mine_history(state: Path, repos: list[str], *, author: str | None = None, since: str | None = None,
                  limit: int = 200, timeout: float = 180, rewrite_with: str | None = None,
                  verifier: str = "tests", checks: list[str] | None = None, max_lines: int = MAX_LINES,

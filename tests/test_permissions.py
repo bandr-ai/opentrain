@@ -108,7 +108,8 @@ def test_an_approved_step_covers_its_gated_actions(live):
     assert c.get("/api/permission") == []  # the spend did not ask again
 
 
-def test_a_skipped_step_is_not_done_and_ungranted_actions_still_ask(live, asking):
+def test_a_skipped_step_is_not_done_and_ungranted_actions_still_ask(live, asking, monkeypatch):
+    monkeypatch.setattr("opentrain.kernel.tools.data.usd_estimate", lambda *a, **k: 0.5)  # a paid model
     c = live.client(live.proj)
     _dataset(c, "pq")
     ScriptedProvider.register("pq-eval", [])
@@ -249,3 +250,16 @@ def test_by_default_nothing_asks_but_sealed_data_stays_closed(live):
     rules = rules_from({"*": "allow", "read secrets/**": "deny"}, "t")
     assert evaluate(rules, "read", "secrets/key.txt") == "deny"
     assert evaluate(rules, "spend", "$5") == "allow"
+
+
+def test_an_agent_cannot_allow_a_gated_action_but_can_deny_it():
+    from opentrain.kernel.permission import BASE, evaluate, floored
+
+    def agent(*rules):
+        return floored(list(BASE) + [dict(zip(("action", "resource", "effect"), r)) for r in rules])
+
+    assert evaluate(agent(), "spend", "modal") == "ask"  # the base allows everything: spend still asks
+    assert evaluate(agent(("spend", "*", "allow")), "spend", "modal") == "ask"
+    assert evaluate(agent(("*", "*", "deny"), ("dataset_eval", "*", "allow")), "spend", "modal") == "deny"
+    assert evaluate(agent(("*", "*", "deny"), ("dataset_eval", "*", "allow")), "dataset_eval", "x") == "allow"
+    assert evaluate(agent(("*", "*", "allow"), ("upload", "*", "deny")), "upload", "tinker") == "deny"

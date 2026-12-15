@@ -8,7 +8,7 @@ import { money, pct } from "../ui";
 // The chat's work as one loop you can read at a glance: a rail of stations (where in the loop each job sits),
 // one card per job saying in plain words what it is doing, where it runs and whether it costs anything, live
 // counters instead of a bare spinner, and a feed of what it just did. A strip on top says what the chat has
-// used so far: model tokens, dollars, and the budget left.
+// used so far: model tokens, and GPU dollars against the optional GPU budget.
 
 type StationKey = "history" | "public" | "tasks" | "bugs" | "prove" | "practice" | "score" | "train";
 
@@ -175,24 +175,28 @@ export function UsageStrip({ sid }: { sid: string }) {
   const used = ctx && ctx.used > 0 ? ctx.used : null;
   const full = used && ctx?.window ? used / ctx.window : null;
   const reserved = b?.reserved_usd ?? 0;
-  const committed = b && b.limit_usd > 0 ? (b.spent_usd + reserved) / b.limit_usd : null;
+  const capped = b != null && b.limit_usd != null && b.limit_usd > 0;
+  const committed = capped ? (b.spent_usd + reserved) / (b.limit_usd as number) : null;
+  const api = b?.api_usd ? ` · ${money(b.api_usd)} model APIs` : "";
   const hot = (full != null && full >= 0.8) || (committed != null && committed >= 0.8);
   const ctxText = full == null ? (used ? k(used) : "—") : full < 0.01 ? "<1%" : `${Math.round(full * 100)}%`;
+  const gpuText = b ? (capped ? `${money(b.remaining_usd ?? 0)} left` : `${money(b.spent_usd + reserved)} GPU`) : "";
   if (!b && full == null) return null;
   return (
     <div className="usage-wrap" ref={box}>
       <button type="button" className={`usage-pill${hot ? " hot" : ""}`} aria-expanded={open} onClick={() => setOpen(!open)}
-        title="Budget and context: click for the detail">
+        title="GPU spend and context: click for the detail">
         {committed != null && <Ring fraction={committed} />}
-        {b && <span>{money(b.remaining_usd)} left</span>}
+        {b && <span>{gpuText}</span>}
         {full != null && <><span className="usage-sep" aria-hidden>·</span><Ring fraction={full} /><span>{ctxText}</span></>}
       </button>
       {open && (
-        <div className="usage-pop chat-usage" role="group" aria-label="Context and budget">
+        <div className="usage-pop chat-usage" role="group" aria-label="Context and GPU spend">
           <div className="usage-c">
-            <div>Budget <b>{b ? `${money(b.remaining_usd)} left` : "—"}</b></div>
-            <Meter label="Budget committed" fraction={committed} />
-            <span>{b ? `${money(b.spent_usd)} spent${reserved ? ` · ${money(reserved)} reserved` : ""} · ${money(b.limit_usd)} limit` : "Unavailable"}</span>
+            <div title="GPU time for training, serving and scoring. The agent's own model is not counted here.">
+              GPU spend <b>{b ? (capped ? `${money(b.remaining_usd ?? 0)} left` : money(b.spent_usd + reserved)) : "—"}</b></div>
+            <Meter label="GPU budget committed" fraction={committed} />
+            <span>{b ? `${money(b.spent_usd)} spent${reserved ? ` · ${money(reserved)} reserved` : ""} · ${capped ? `${money(b.limit_usd as number)} cap` : "no cap set"}${api}` : "Unavailable"}</span>
           </div>
           <div className="usage-c">
             <div>Context <b>{ctxText}</b></div>

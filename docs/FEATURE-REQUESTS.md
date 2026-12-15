@@ -41,5 +41,4 @@ Product shape: https://claude.ai/artifact/BaTFKJX7hy1GbAcHF9575J
 ## Surfaces and ship
 - Claude Code / Codex plugin.
 - Shareable results page.
-- Event mode for Hack Hour: boxes on Modal, everything parallel, under an hour on $30; fallback for thin history.
 - Shadow mode beside the frontier, then routing what the trained model wins; its traces back in as data.

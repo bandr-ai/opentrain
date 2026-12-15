@@ -27,7 +27,12 @@ You talk to one agent. It runs the whole post-training loop:
 5. **Proves it.** A version ships only when it beats your current agent on tasks it never trained
    on, with nothing regressing.
 
-Anything that costs money or trains comes to you first as one step with a price.
+Anything that costs money or trains comes to you first as one step with a price. GPU spend so far is always
+shown; set a GPU budget in Settings to cap it (there is none by default).
+
+**What you need:** Claude Code signed in (or an API key) for the agent, a GPU account of your own (Modal,
+RunPod, Tinker or Fireworks) when it trains, and Docker running for coding tasks. `opentrain` says what is
+missing. Python 3.11 to 3.14.
 
 Coding is the main use case, but the same loop works for anything: bring your data, or name a use case
 and it finds the data for you.

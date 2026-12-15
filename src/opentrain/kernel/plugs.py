@@ -66,15 +66,15 @@ class Capabilities:
     """Per method, the ``RECIPE_OPTIONS`` its loop applies. Any other one set is refused."""
     traces: bool = False
     """SFT on multi-turn agent traces (tool calls, many turns), not only prompt-answer pairs."""
-    harbor: tuple[str, ...] = ()
-    """Methods that also learn from Harbor task folders (``extra["environment"] = "harbor"``): the agent works
-    each task over many turns with tools, and the task's verifier is the reward."""
+    attempts: tuple[str, ...] = ()
+    """Methods that learn from a batch of scored attempts at coding tasks (``extra["environment"] = "attempts"``,
+    ``rl_update``): pi's transcripts over many turns with tools, each task's tests the reward."""
     note: str = ""
 
     def public(self) -> dict[str, Any]:
         return {"framework": self.framework, "trainer": self.trainer, "methods": list(self.methods),
                 "options": {m: list(self.options.get(m, ())) for m in self.methods}, "agent_traces": self.traces,
-                **({"harbor_tasks": list(self.harbor)} if self.harbor else {}),
+                **({"from_attempts": list(self.attempts)} if self.attempts else {}),
                 **({"note": self.note} if self.note else {})}
 
 
@@ -197,6 +197,8 @@ class Attempt:
     """The inference settings the attempt ran with (max tokens per turn, temperature, request extras)."""
     session_id: str = ""
     """The chat whose job made this attempt, so that chat's tabs show it (empty for older attempts)."""
+    job_id: str = ""
+    """The sampling job that made it: one batch from one model, what an RL update learns from (``rl_update``)."""
 
     @property
     def steps(self) -> int:

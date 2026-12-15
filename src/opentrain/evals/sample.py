@@ -25,7 +25,7 @@ from typing import Any
 
 from opentrain.data import workspace as ws_mod
 from opentrain.data.tasks import HeldoutStore, Task
-from opentrain.kernel.budget import BudgetExceeded, Ledger
+from opentrain.kernel.budget import API, BudgetExceeded, Ledger
 from opentrain.kernel.plugs import AgentRunner, Attempt
 from opentrain.kernel.record import Run
 
@@ -144,17 +144,18 @@ def _next_index(folder: Path) -> int:
 
 
 def save_attempt(state: Path, att: Attempt, index: int) -> Path:
-    if not att.session_id:
-        from opentrain.kernel.progress import current_session
+    from opentrain.kernel.progress import current_job, current_session
 
-        att.session_id = current_session() or ""
+    att.session_id = att.session_id or current_session() or ""
+    att.job_id = att.job_id or current_job() or ""
     path = attempts_dir(state) / att.task_id / f"{index}.json"
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(asdict(att), indent=1, default=str))
     return path
 
 
-def load_attempts(state: Path, task_ids: list[str] | None = None) -> list[Attempt]:
+def load_attempts(state: Path, task_ids: list[str] | None = None, job_id: str | None = None) -> list[Attempt]:
+    """Saved attempts, oldest first per task: ``task_ids`` only, and only one sampling job's (``job_id``)."""
     root = attempts_dir(state)
     if not root.is_dir():
         return []
@@ -163,7 +164,9 @@ def load_attempts(state: Path, task_ids: list[str] | None = None) -> list[Attemp
         if task_ids is not None and folder.name not in task_ids:
             continue
         for p in sorted(folder.glob("*.json"), key=lambda p: int(p.stem) if p.stem.isdigit() else -1):
-            out.append(Attempt(**json.loads(p.read_text())))
+            att = Attempt(**json.loads(p.read_text()))
+            if job_id is None or att.job_id == job_id:
+                out.append(att)
     return out
 
 
@@ -206,7 +209,8 @@ def sample(tasks: list[Task], runner: AgentRunner, n: int, state: Path, ledger: 
             # caller's estimate: a flat $0 reservation would let every worker spend past the budget.
             est = max(est_usd_per_attempt, 1.5 * max(observed, default=0.0))
             try:
-                rid = ledger.reserve(est, f"attempt {task.task_id}#{index} ({runner.name})", run_id)
+                # the attempt's model calls (a served model's GPU time is held by whoever serves it)
+                rid = ledger.reserve(est, f"attempt {task.task_id}#{index} ({runner.name})", run_id, kind=API)
             except BudgetExceeded as exc:
                 stop.set()
                 refused.append(str(exc))

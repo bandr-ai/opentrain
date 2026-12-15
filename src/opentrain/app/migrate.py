@@ -254,20 +254,6 @@ def move(old: Path, target: Path, tag: str | None = None) -> Report:
     return rep
 
 
-def adopt(folder: str | Path, target: Path) -> list[Report]:
-    """The server's first open of a project: move the old folder of ``folder`` and of its repository's
-    main checkout, when they still hold data."""
-    seen, out = set(), []
-    for f in (Path(folder).resolve(), project_root(folder)):
-        old = legacy(f)
-        if old in seen or old.resolve() == Path(target).resolve():
-            continue
-        seen.add(old)
-        if pending(old):
-            out.append(move(old, target))
-    return out
-
-
 def run(folders: list[str], *, dry_run: bool = False, force: bool = False,
         say: Any = print) -> int:
     """``opentrain migrate``: the given folders, or this repository's checkout and worktrees."""

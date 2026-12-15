@@ -16,14 +16,6 @@ from opentrain.kernel.engines.scripted import ScriptedProvider
 from opentrain.recipes.data.recipe import DATASET_FILTERS, DataRecipe, apply, preset_of
 
 
-@pytest.fixture(autouse=True)
-def _designed(monkeypatch):
-    """These tests are about training itself; refusing to train without a designed recipe is tested in
-    test_recipe_design."""
-    monkeypatch.setattr("opentrain.kernel.tools.recipe_design.refuse_undesigned", lambda ctx, skip_reason: None)
-
-
-
 def words(seed: int, n: int = 40) -> str:
     return " ".join(f"w{seed}_{j}" for j in range(n))
 

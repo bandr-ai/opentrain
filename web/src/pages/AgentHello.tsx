@@ -19,7 +19,8 @@ type TraceView = { sources: TraceSource[]; imported: number; coding: number; exa
   repos: { repo: string; traces: number }[]; moments: Record<string, number>;
   themes: { name: string; description: string; count: number; chosen: boolean }[] };
 
-const MOMENT: Record<string, string> = { pushback: "pushback to review", corrected: "pushback to review", interrupted: "you stopped it",
+// The moment kinds the server emits (data/traces/signals.py `moments`); an unknown kind shows by its name.
+const MOMENT: Record<string, string> = { pushback: "pushback to review", interrupted: "you stopped it",
   failing_check: "a check kept failing", churn: "same file edited over and over", tool_errors: "tool errors" };
 
 // Like Paxel: show what coding-agent traces this machine has, import them locally, then what went wrong.
@@ -73,10 +74,24 @@ export function TracesPanel() {
   );
 }
 
+// When nothing on this machine can run the agent, say what to install before the first message fails.
+function EngineNotice() {
+  const [missing, setMissing] = useState<string | null>(null);
+  useEffect(() => { api.get<{ model: string; missing: string | null }>("/api/engine").then((r) => setMissing(r.missing)).catch(() => {}); }, []);
+  if (!missing) return null;
+  return (
+    <div className="proj-note" role="status">
+      <p><b>Before your first chat:</b> {missing}</p>
+      <a className="btn sm" href="#/settings?s=agent">Choose the agent's model</a>
+    </div>
+  );
+}
+
 export function AgentHello() {
   return (
     <div className="hello">
       <pre className="logo">{"opentrain"}</pre>
+      <EngineNotice />
       <p>What should your model get better at?</p>
       <TracesPanel />
       <div className="starters">

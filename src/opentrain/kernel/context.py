@@ -1,15 +1,18 @@
-"""What the engine's model is told: the agent's instructions, the environment, the policy, and
-the project's own instructions (AGENTS.md / CLAUDE.md)."""
+"""What the engine's model is told: the agent's instructions, the environment, the policy, the skills and the
+instruction files the person named for OpenTrain (``instructions`` in opentrain.jsonc).
+
+The repository's own AGENTS.md / CLAUDE.md are not part of it: they are written for coding in that repository,
+not for post-training a model on it. What in them a post-training run needs (how the repo runs its tests) is the
+task environment's to read (``tasks repo_env``, from the person's sessions), not the agent's instructions."""
 
 from __future__ import annotations
 
 import platform
 import subprocess
+from collections import OrderedDict
 from datetime import date
 from pathlib import Path
 from typing import Any
-
-INSTRUCTION_FILES = ("AGENTS.md", "CLAUDE.md")
 
 
 def _git(directory: Path) -> str:
@@ -19,20 +22,6 @@ def _git(directory: Path) -> str:
         return f"git repo, branch {branch}" if branch else "not a git repo"
     except (OSError, subprocess.SubprocessError):
         return "not a git repo"
-
-
-def instructions(directory: Path) -> list[tuple[str, str]]:
-    """Project instruction files, nearest first; AGENTS.md wins over CLAUDE.md in the same folder."""
-    out = []
-    for d in [directory, *directory.parents][:4]:
-        for name in INSTRUCTION_FILES:
-            f = d / name
-            if f.is_file():
-                out.append((str(f), f.read_text(errors="replace")[:20_000]))
-                break
-        if (d / ".git").exists():
-            break
-    return out
 
 
 def environment(project: Any) -> str:
@@ -46,7 +35,8 @@ def environment(project: Any) -> str:
         f"Today: {date.today().isoformat()}",
     ]
     if pol:
-        lines.append("Trainfile policy (enforced by the server; you cannot change it): "
+        lines.append("Trainfile policy as this chat started (enforced by the server; you cannot change it; `status "
+                     "show` has it as it is now): "
                      f"budget {pol['budget']}, {int(pol['heldout'] * 100)}% of tasks sealed, "
                      f"scores per run {pol['eval_cap']} (how many times this chat may score a model on all the sealed "
                      f"tasks, not a number of tasks). The goal is not in the Trainfile: each chat has its own, "
@@ -136,7 +126,43 @@ def kind_note(project: Any, session_id: str | None) -> str:
               "they ask for something else.")
 
 
+FROZEN_CHATS = 256
+"""How many chats' prompts one server process keeps (the oldest is put together again if its chat comes back)."""
+
+_frozen: OrderedDict[tuple[str, str, str, int], str] = OrderedDict()
+
+
 def system_prompt(project: Any, agent: Any, extra: list[str] | None = None, session_id: str | None = None) -> str:
+    """The system prompt for one step of a chat.
+
+    Its body (the agent's prompt, the environment, the skills index, the configured instruction files, the chat's
+    kind) is put together once per chat, at its first step, and every later step of that chat gets it byte for
+    byte: the engine's prompt cache holds, and no step re-reads every SKILL.md, the Trainfile and the config or
+    runs git. So a skill, the Trainfile or opentrain.jsonc edited mid-chat reaches the prompt at the next chat
+    (or the chat's first step after this server restarts), never between two steps. The tools that read them
+    (``skill``, ``status show``) read them live. Only the tail can change within a chat: autonomy, which the
+    person switches, and ``extra`` (the step-limit note on a turn's last step)."""
+    key = (str(getattr(project, "directory", "")), session_id, getattr(agent, "name", ""),
+           hash(getattr(agent, "prompt", ""))) if session_id else None
+    body = _frozen.get(key) if key else None
+    if body is None:
+        body = _body(project, agent, session_id)
+        if key:
+            _frozen[key] = body
+            while len(_frozen) > FROZEN_CHATS:
+                _frozen.popitem(last=False)
+    elif key:
+        _frozen.move_to_end(key)
+    parts = [body]
+    from opentrain.kernel import autonomy
+
+    if autonomy.is_on(project, session_id):
+        parts.append(autonomy.SYSTEM)
+    parts.extend(extra or [])
+    return "\n\n".join(p for p in parts if p)
+
+
+def _body(project: Any, agent: Any, session_id: str | None) -> str:
     from opentrain.kernel import prompt as built_in
     from opentrain.kernel.skills import Skills
     from opentrain.ot import speak
@@ -148,12 +174,7 @@ def system_prompt(project: Any, agent: Any, extra: list[str] | None = None, sess
     index = Skills(project.directory).index()
     if index:
         parts.append("# Skills (load one with the skill tool before running that recipe)\n" + speak(index))
-    for path, text in instructions(project.directory) + configured_instructions(project.directory):
+    for path, text in configured_instructions(project.directory):
         parts.append(f"# Instructions from {path}\n{text.strip()}")
     parts.append(kind_note(project, session_id))
-    from opentrain.kernel import autonomy
-
-    if autonomy.is_on(project, session_id):
-        parts.append(autonomy.SYSTEM)
-    parts.extend(extra or [])
     return "\n\n".join(p for p in parts if p)

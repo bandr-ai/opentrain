@@ -8,7 +8,7 @@ dataset (`src/opentrain/recipes/defaults.py`):
 | label | exact / contains grader, a small set of short answers | 16 | 2e-4 | sft, rejection |
 | extract | json / number / regex grader, or long exact answers | 32 | 2e-4 | sft, rejection |
 | reason | number / regex grader on long worked answers (GSM8K-like) | 32 | 2e-4 | sft, opd, rl, rejection |
-| answer | judge or command grader | 32 | 1e-4 | opd then sft when a teacher exists, else sft (distil from the best baseline first) |
+| answer | judge, command or python reward | 32 | 1e-4 | opd then sft when a teacher exists, else sft (distil from the best baseline first); then rejection, rl with a python reward |
 
 The plan lists the methods worth trying, in order. `rl` and `rejection` appear only when the grader
 runs inside the training loop (exact, contains, regex, json, number, or a `python` reward); `opd`
@@ -20,7 +20,8 @@ only when a bigger model of the same family is known as a teacher (Qwen3.5 small
 | sft | the kind's rank and learning rate; epochs fall with the data: 4 under 100 rows, 3 under 500, 2 under 5,000, then 1 |
 | rejection | 2 rounds, 8 samples per prompt, keep up to 2 distinct passing answers, half the SFT learning rate, batch 16 |
 | opd | per-token reverse KL to the teacher on the student's own samples; lr 1e-4, 16 prompts × 2 samples per step |
-| rl | GRPO with a group-mean baseline (no std), token-mean loss, one on-policy step per batch; lr 4e-5, 16 prompts × 8 samples, steps = rows / 4 (20 to 100) |
+| rl | GRPO with a group-mean baseline (no std), token-mean loss, one on-policy step per batch; lr 4e-5, 16 prompts × 8 samples, steps = rows / 8, about two passes over the prompts (20 to 100); an answer cut off at max_new_tokens scores 0 and the step log says how many were |
+| agent rl | Harbor tasks, pi in each task's container (Modal or Tinker): 10 rounds of 4 tasks × 4 attempts, lr 4e-5, rank 32; attempts that errored or ran out of time are masked, not scored 0; each transcript's token mean, then the mean over transcripts; the optimizer state carries from round to round |
 
 Models over 10B halve the learning rate. Before training, rows without an answer are labelled by a
 strong teacher (distillation). If a run does not beat the baseline: the next method in the plan,

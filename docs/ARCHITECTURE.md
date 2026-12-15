@@ -79,7 +79,8 @@ opentrain/
 
 ## The tools the agent sees
 
-One fixed set for every chat, engine and turn: 24 tools, about 8k tokens (it was 91 tools and 14.5k, with
+One fixed set for every chat, engine and turn: 24 tools, about 11k tokens (45 KB of names, descriptions and
+schemas; it was 91 tools and 14.5k, with
 tool packs that changed the list when a skill loaded, broke the prompt cache and hid tools a playbook
 named). Two kinds:
 
@@ -99,7 +100,13 @@ A verb is a table row in `ot/__init__.py`: each action is one of OpenTrain's typ
 a call under the operation it ran (the app, the plan and the guards read the same records as before) and
 keeps the verb call in the model's history. An agent sees only the actions its permissions allow (the
 research subagent's `research` has no `recipes`). Everything the model reads (tool results, skills, agent
-prompts, job wake-ups) names operations as verbs (`ot.speak`), so there is one vocabulary.
+prompts, job wake-ups) names operations as verbs (`ot.speak`), so there is one vocabulary; results that are
+someone else's words (dataset rows, traces, logs, pages: `ot.VERBATIM`) pass through as they are.
+
+Each action is one line in its verb's description: the first sentence of the operation's own description,
+whole (`ot.summary`; under 180 characters, never cut mid-sentence), so that sentence is written to stand alone.
+The rest of the description (rules, defaults, costs, formats) is one call away: every verb's last action is
+`help` (`topic`: one action), and `ot help <verb> [action]` prints the same from the server's own registry.
 
 Each verb is served three ways from the same table: the engine's tool, over MCP (`opentrain mcp`, where
 Claude Code sees 15 tools, not 76), and `ot <verb> [action] key=value` for an agent's shell (`ot help`,
@@ -108,6 +115,11 @@ Claude Code sees 15 tools, not 76), and `ot <verb> [action] key=value` for an ag
 The system prompt should be a map, not a manual: who the agent is, the loop above, the hard rules, how to
 ask and how to finish, and the skill index. Today it opens with that map of the tools; cutting the rest of
 its 27 KB waits for a harness eval that can show nothing it guards was lost.
+
+It is put together once per chat (`kernel/context.py`) and every step of that chat gets the same bytes, so the
+prompt cache holds: a skill, the Trainfile or the config edited mid-chat reaches the next chat. The repository's
+own AGENTS.md / CLAUDE.md are not in it (they are for coding in that repo, not for post-training a model on it);
+files the person names under `instructions` in opentrain.jsonc are.
 
 ## Skills
 

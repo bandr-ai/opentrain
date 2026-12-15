@@ -11,9 +11,12 @@ modal setup                     # once: signs in to your Modal account
 cd your-project && opentrain web
 ```
 
-Python 3.11+. The engine runs on whatever you already have: your own **Claude Code** login (no key
+Python 3.11 to 3.14. The engine runs on whatever you already have: your own **Claude Code** login (no key
 needed), or an Anthropic, OpenAI, OpenRouter, Together, Groq or Fireworks key, or a local model.
-`/connect` adds keys; `/models` picks one.
+Keys go in Settings > Connections (or the provider's environment variable); Settings > The agent's model
+picks one. `opentrain web` checks first and says what to install when nothing here can run the agent.
+Docker is needed for coding tasks (each attempt runs in its task's container); a GPU account (Modal,
+RunPod, Tinker, Fireworks) only when something trains or is served.
 
 Beta users: start with [docs/BETA.md](./BETA.md) (what you need, what to try, where your data goes, how to send feedback).
 
@@ -43,7 +46,7 @@ Beta users: start with [docs/BETA.md](./BETA.md) (what you need, what to try, wh
    Each comes with its trainer, serving flags and price.
 6. *Proof.* Held-out tasks for what you use today, the untrained student (`eval_request base`) and
    each trained version: pass rate, time and cost per task. The gate ships a version only when it
-   wins with nothing regressing.
+   wins by more than chance, its regressions weighed against its fixes ("The gate's bar" below).
 
 **"Here is my data."** Drop a file or name one. The agent reads it in batches until it can say how
 good it is (`data/triage`: what share of rows are right, the top problems with examples) and
@@ -73,6 +76,11 @@ The math for `rejection`, `opd` and `rl` is one file (`recipes/backends/algorith
 each trainer runs, and which recipe settings it applies, is declared in `opentrain/frameworks` and
 shown by the `backends` tool. A setting a trainer would not apply is refused before anything is paid.
 
+With thinking on (the dataset's `inference.thinking`), `sft` needs answers that show their reasoning
+(a `<think>...</think>` block): on answer-only rows it would teach the model to skip its thinking. The
+recipe says so and lists what would work (add the reasoning, turn thinking off, or `rejection` / `rl`,
+which learn from the model's own reasoning); the agent chooses, and an `sft` run waits until it has.
+
 Graders that run in the loop: exact, contains, regex, json, number, and `python`, your own
 environment:
 
@@ -85,6 +93,18 @@ def reward(prompt: str, answer: str, reference: str | None) -> float:   # 0..1
 Its code goes to the GPU with every job. Before proposing RL the agent asks whether you have an
 environment, wraps it, and proves it on controls (the reference scores high, an empty or stuffed
 answer does not). Multi-turn environments are not supported in the loop yet.
+
+On coding tasks, RL is two building blocks the agent drives: `run sample` (pi's attempts at training
+tasks, each scored by the task's tests) and `run rl sample=<job>` (`rl_update`: one update from that
+batch, from the weights that made it, on Modal or Tinker, registered as a version). How many rounds,
+which tasks, how many attempts, how a timeout counts and when to stop are the agent's choice each
+round; the guards (training tasks only, the model's own attempts, its own weights and optimizer, no
+update from a batch with no signal) hold whatever it chooses. Training tasks can also be public task
+environments (`tasks import`: the Harbor registry, e.g. swesmith, swe-gen-js, swebench_multilingual; any
+folder of Harbor tasks; or any Hugging Face dataset of task rows, SWE-Gym, SWE-rebench, SWE-smith and the
+like, with `mapping` naming which column or template gives the id, instruction, image, reference diff and
+tests; the SWE-bench column names need none), filtered to the person's work, proved in their own container
+and never sealed. A wrong mapping fails its proof and is never trained on. See [docs/MICRO-RL.md](./MICRO-RL.md).
 
 `dataset_recipe` returns the plan, the settings for each method and its cost, GPU and minutes on
 your trainer, so every proposal carries a real price.
@@ -218,28 +238,77 @@ keeps the parts that must be trusted out of the training agent's hands:
   a capped number of times per run.
 - **Every verifier is proven before it counts**: the reference passes, doing nothing fails, a
   known-wrong answer fails; re-checked at every evaluation.
-- **The gate decides, not the agent**: better on the goal, no held-out task regresses, and a
+- **The gate decides, not the agent**: better on the goal by more than chance (regressions weighed
+  against fixes, or none at all if the Trainfile says so), and a
   provenance check from the checkpoint back (enough held-out tasks, records intact, the Trainfile's
   base model, no held-out task or its text in the training data).
-- **The budget is enforced by the server** across training, compute and the API calls jobs make
-  (sampling, evals, judges): reserve first, settle to actual. The agent's own model is your own spend,
-  shown on each chat, and never drawn from the budget.
+- **The GPU budget is enforced by the server**, when you set one: GPU time for training, serving and
+  scoring on your accounts is reserved first and settled to actual, and nothing starts past the cap. It is
+  optional: with no budget nothing is refused for money, and GPU spend so far is still shown (Settings, the
+  chat). The API calls jobs make (sampling, evals, judges, labels, an API teacher) are recorded and shown
+  beside it, not capped by it. The agent's own model is shown on each chat and capped separately.
 - **Nothing leaves your machine without an approval** that says what would be uploaded.
 
 ## The Trainfile
 
-The policy, enforced by the server. Written with defaults the first time you use OpenTrain in a
-repo; edit it any time (or ask the agent: `recipe trainer`).
+The policy, enforced by the server. Optional: OpenTrain never writes one on its own (saving Settings
+creates it), and without one the defaults apply (no GPU budget, 30% sealed, 8 scores per run). Each chat
+picks its own base model and trainer (`recipe trainer`); a Trainfile's `trainer` and `base model` lines are for
+the command line.
 
 ```
 goal         draft our support replies as well as the current model, much cheaper
-budget       $40 a week, model tokens and compute together
-promote      beats current on held-out, no task regresses
+budget       $40 a week
+promote      beats current on held-out, by more than chance
 trainer      modal
 base model   Qwen/Qwen3.5-4B
 heldout      30%
 eval cap     8 per run
 ```
+
+### The gate's bar
+
+The `promote` line says, in plain words, when a candidate counts as better than its baseline on the
+sealed rows. Left as it is, the defaults come from the situation, and no statistics are needed:
+
+- **Pass/fail rows** are compared with an exact test on the rows that changed (fixed against lost:
+  McNemar's exact test); **scored rows** (a judge's 0.7, a reward) with an exact or many-draw
+  sign-flip test of the mean difference. Both hold at a few dozen rows.
+- **A gain counts** when the mean is at least 5 points higher and chance alone would give one that
+  size at most 1 time in 20.
+- **Lost rows are weighed against fixed ones**: losing 2 rows and fixing 10 can pass; losing 2 and
+  fixing 3 cannot.
+- **Every version scored on the same sealed rows is another try at a lucky draw**, so the 1 in 20
+  is split over the versions tried in that chat: the best of 4 must clear 1 in 80. A new chat is a new
+  climb and starts its own count, so the bar never tightens for good. Picking on training rows (a
+  recipe ladder's dev slice) and confirming once on the sealed rows spends one try.
+- **Too few rows** (under 30 graded, `OPENTRAIN_MIN_HELDOUT`) never ship, and the gate says how many
+  would detect a gain of this size.
+
+Every verdict says it plainly, e.g. *better on 7 rows, worse on 2 of 100; a gain this size happens by
+chance about 1 time in 25, so it counts (the bar is 1 in 20)*.
+
+Change any part on the same line, in your words:
+
+| You write | The gate |
+| --- | --- |
+| `no row may regress` (or `never let a task regress`) | refuses any lost row, whatever it fixed |
+| `regressions allowed` | only the net gain counts; on coding speed and cost goals a lost task no longer refuses |
+| `chance 1 in 100` (or `p < 0.01`) | stricter on luck; `chance 1 in 10` is more lenient (1 in 4 to 1 in 1000) |
+| `gain of at least 2 points` (or `by 2 points`) | a smaller gain is enough; `any gain` drops the size, keeps the chance bar |
+| `each version on its own` | no split over versions tried (not recommended: the best of many is then likely luck) |
+
+For example `promote  beats current on held-out, no row may regress, chance 1 in 50`. A Trainfile
+still on the older default line (`beats current on held-out, no task regresses`) reads as the
+default above; write `no row may regress` to keep the strict rule. A phrase the gate cannot read
+(`only if every task passes`, `alpha 0.01`) is refused with the phrases that work, never read as the default.
+
+The sealed rows are also protected from repeated looks: a model has at most
+`OPENTRAIN_HELDOUT_EVALS` (3) held-out evals on a dataset, whatever settings each ran with, and how
+the rows are asked (inference settings, system prompt) is fixed at the first held-out eval; to ask
+another way, make a new dataset with new evaluation rows. Two models are compared only when they
+were answered the same way (one batch on Modal, or one request per row to a server), unless one of
+them cannot be batched, which the verdict then says.
 
 `opentrain.jsonc` (global and per project) sets up the harness itself: `model`, `default_agent`,
 `agents`, `permissions`, `providers`, `mcp` servers, `commands`, `instructions`, `skills`.
@@ -251,13 +320,21 @@ eval cap     8 per run
 | `opentrain [dir]` | the web app for that folder (same as `opentrain web`) |
 | `opentrain run "..."` | one instruction, no interface (`--yes` approves asks, `--json` streams events) |
 | `opentrain serve` | the server in the foreground (`--host`, `--password` for a remote box) |
-| `opentrain web` | the web app in a browser (one-time sign-in link) |
+| `opentrain web` | the web app in a browser (one-time sign-in link), after checking what this machine has |
+| `opentrain pair` | print a one-time link that signs a browser in |
+| `opentrain stop` / `restart` | stop (or restart) the background server; jobs on remote trainers go on |
 | `opentrain mcp` | OpenTrain's tools for Claude Code or any MCP client (`--install` adds it to Claude Code) |
 | `opentrain login runpod` | sign in to RunPod in the browser |
 | `opentrain export` | tasks and training set in open formats, for any trainer |
 | `opentrain model serve` | a trained version as an OpenAI-compatible endpoint (`model ls`, `model use`, `model connect`) |
 | `opentrain traces` | every coding agent's logs on this machine: what is there, and import it |
 | `opentrain gpus` | everything OpenTrain has running on any GPU provider, with $/hour (`--stop` stops it all) |
+| `opentrain frameworks` | training loops and where they run; with a name, a dry run of one job |
+| `opentrain report` | what happened in this project, counts only, to send with feedback |
+| `opentrain evals` | evaluate OpenTrain itself (decision evals, tool errors) |
+| `opentrain telemetry` / `capture` | anonymous usage counts, and session sharing with Bandr: status, on or off |
+| `opentrain migrate` | move old `.opentrain/` folders into `~/.opentrain` |
+| `opentrain help [verb]` | these commands and the agent's verbs (`opentrain <verb> [action] key=value`, as `ot` in its shell) |
 
 In a chat, slash commands:
 `/train` `/status` `/data` `/mine` `/fix <what is wrong>` `/eval <version>` `/export`. Add your own as
@@ -265,10 +342,17 @@ Markdown in `.opentrain/commands/`.
 
 ## Recipes
 
-For datasets, `dataset_recipe` picks the settings from the task kind (labels, structured output,
+For datasets, `dataset_recipe` gives starting settings from the task kind (labels, structured output,
 free-form answers, read from the grader and the answers), the number of rows and the base model's
 size, says what to do first (distil missing answers with a strong teacher) and what to try if the
-run does not beat the baseline. `dataset_train` applies it unless told otherwise. Measured results
+run does not beat the baseline. Each setting comes with the rule of thumb it came from
+(`starting_points`): they are fallbacks, not measured on your data, and the agent sets its own when
+the rows, the model or the budget call for it. `dataset_train` applies them unless told otherwise.
+
+`run ladder` climbs the rungs the agent planned, in its order, with its reasons (`rungs`, `why`):
+prompt and GEPA first as the bar when asked for, then the training rungs. Each is decided on a dev
+slice of training rows; the climb stops at the goal or the cap, and at a training rung that adds
+nothing unless the plan said to go on (`on_no_gain: continue`). Measured results
 are in [docs/RECIPES.md](./RECIPES.md).
 
 ### Coding-agent work: recipes are skills

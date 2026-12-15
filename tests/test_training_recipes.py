@@ -18,14 +18,6 @@ from opentrain.recipes import ledger, models
 from opentrain.recipes.backends import modal_backend as mb
 from opentrain.recipes.defaults import recipe
 
-
-@pytest.fixture(autouse=True)
-def _designed(monkeypatch):
-    """These tests are about training itself; refusing to train without a designed recipe is tested in
-    test_recipe_design."""
-    monkeypatch.setattr("opentrain.kernel.tools.recipe_design.refuse_undesigned", lambda ctx, skip_reason: None)
-
-
 PROMPT = ("Natalia sold clips to 48 of her friends in April, and then she sold half as many clips in May. "
           "How many clips did Natalia sell altogether in April and May? ") * 2
 def _distinct(i: int) -> str:
@@ -366,6 +358,17 @@ def test_a_recipe_starts_from_what_past_runs_measured():
     assert "based on 2 past runs" in r["why"]
     unsure = recipe("label", 100, "Qwen/Qwen3-4B", priors=[_row(ci=[-0.1, 0.3])])
     assert unsure["learning_rate"] == 2e-4 and "none gained for certain" in unsure["learned"]
+    # a ladder's dev-slice row, or a comparison its rows could not decide, teaches no other project anything
+    for noisy in (_row(split="dev"), _row(decided=False), _row(better=False)):
+        assert recipe("label", 100, "Qwen/Qwen3-4B", priors=[noisy])["learning_rate"] == 2e-4, noisy
+
+
+def test_the_ledger_compares_with_the_gates_exact_test():
+    four = ledger.paired({f"r{i}": float(i < 4) for i in range(30)}, {f"r{i}": 0.0 for i in range(30)})
+    assert four["rows"] == 30 and four["p"] == 0.0625 and not four["better"] and four["ci"][0] <= 0
+    assert not four["decided"]  # 30 rows cannot rule a 5-point gain in or out here
+    flat = ledger.paired({f"r{i}": 1.0 for i in range(200)}, {f"r{i}": 1.0 for i in range(200)})
+    assert flat["decided"] and not flat["better"] and flat["ci"][1] < 0.05
 
 
 def test_a_ledger_row_says_what_the_version_trained_with(tmp_path):

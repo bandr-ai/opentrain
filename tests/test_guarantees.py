@@ -124,7 +124,7 @@ def test_training_refuses_a_stale_training_set(tmp_path):
 # ------------------------------------------------------------------ budget
 
 
-def test_sampling_cannot_spend_past_the_budget(tmp_path):
+def test_gpu_spend_cannot_pass_the_budget_and_api_spend_is_recorded(tmp_path):
     from opentrain.evals.sample import sample
 
     class Pricey:
@@ -144,9 +144,15 @@ def test_sampling_cannot_spend_past_the_budget(tmp_path):
     base = git(repo, "rev-parse", "HEAD")
     task = Task("t", "x", str(repo), base, base, "true")
     led = Ledger(tmp_path / "state", trainfile.Budget(10, 7, "$10 a week"))
+    sample([task], Pricey(), 5, tmp_path / "state", led, workers=1)  # API calls: not capped by the GPU budget
+    assert led.committed() == 0 and led.committed(kind="api") == 20.0
+    led.reserve(6, "training")
     with pytest.raises(BudgetExceeded):
-        sample([task], Pricey(), 5, tmp_path / "state", led, workers=1)
-    assert led.committed() <= 10
+        led.reserve(6, "more training")  # GPU time past the cap is refused before it starts
+    assert led.committed() == 6
+    free = Ledger(tmp_path / "state2", trainfile.NO_BUDGET)
+    free.reserve(1000, "training")  # no budget set: nothing is refused for money, and it is still recorded
+    assert free.committed() == 1000
 
 
 # ------------------------------------------------------------------ evaluator

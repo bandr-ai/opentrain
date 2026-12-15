@@ -167,21 +167,22 @@ def refused(command: str) -> str | None:
 
 def tools() -> list[Tool]:
     return [
-        Tool("gpus", "What OpenTrain has running on a GPU now (Modal training and serving apps, Modal apps a "
-             "job_command started, RunPod pods, local servers), whether each is billing, its price per hour, and "
-             "LEFTOVER when its job is over. Ask this before saying anything is off.",
+        Tool("gpus", "What OpenTrain has running on a GPU now, whether each is billing, its price per hour, and "
+             "LEFTOVER when its job is over. It lists Modal training and serving apps, Modal apps a job_command started, "
+             "RunPod pods, local servers. Ask this before saying anything is off.",
              schema(), _gpus, title=lambda a: "what is running"),
         Tool("gpu_stop", "Stop something OpenTrain runs on a GPU, by `id` or name from `gpus`, or all=true (this "
              "project's only: a server other projects use too is left running unless named). A Modal app is stopped "
              "as a whole (never one container, which Modal replaces) and checked; a stopped serving app stays "
              "stopped until serving_start. Only on the person's request or with their agreement.",
              schema({"id": {"type": "string"}, "all": {"type": "boolean"}}), _gpu_stop,
-             title=lambda a: "stop " + (a.get("id") or "everything")),
+             title=lambda a: "stop " + (a.get("id") or "everything"), changes_state=True),
         Tool("serving_start", "Deploy the Modal server for a base model again after it was stopped. It bills while a "
              "container is up, so it needs an approved plan step of kind `serve` (or an approved proposal), and "
              "its first start is reserved from the budget.",
              schema({"base_model": {"type": "string", "description": "Hugging Face id, e.g. Qwen/Qwen3.5-4B"}},
-                    ["base_model"]), _serving_start, title=lambda a: "start the " + a["base_model"] + " server"),
+                    ["base_model"]), _serving_start, title=lambda a: "start the " + a["base_model"] + " server",
+                    changes_state=True),
         Tool("server_restart", "Restart the OpenTrain server this chat runs in, e.g. after editing OpenTrain's own "
              "code. It restarts once your turn ends and comes back within a minute on the same address. Refuses while "
              "jobs that run inside the server are going (force=true ends them, with the person's agreement). Never "

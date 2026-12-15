@@ -280,7 +280,8 @@ def tool_names_by_call_id(messages: list[dict[str, Any]]) -> dict[str, str]:
 
 
 def hf_supervised_tokens(tokenizer: Any, messages: list[dict[str, Any]],
-                         tools: list[dict[str, Any]] | None) -> tuple[list[int], list[float]]:
+                         tools: list[dict[str, Any]] | None,
+                         template: dict[str, Any] | None = None) -> tuple[list[int], list[float]]:
     """Fallback when tinker-cookbook is absent: tokens and per-token weights via the HF chat template.
 
     The whole conversation is rendered once; each assistant message's span is found by rendering
@@ -291,6 +292,7 @@ def hf_supervised_tokens(tokenizer: Any, messages: list[dict[str, Any]],
     trained with misplaced weights. Install tinker-cookbook to use its renderer for those.
     """
     kw = {"tools": tools} if tools else {}
+    kw.update(template or {})  # the run's thinking switch (``models.chat_template_kwargs``)
     full = tokenizer.apply_chat_template(messages, tokenize=False, **kw)
     spans = []
     for i, m in enumerate(messages):
@@ -362,10 +364,11 @@ class TinkerBackend:
 
     def estimate(self, spec: TrainSpec) -> float:
         check("tinker", spec)
-        if spec.extra.get("environment") == "harbor":  # pi's attempts on task folders, not the rows of a file
-            from opentrain.recipes.backends.harbor_rl import tokens_estimate, usd
+        if spec.extra.get("environment") == "attempts":  # rl_update: a logprob pass and a training pass per token
+            from opentrain.recipes.backends.harbor_rl import update_tokens, usd
 
-            return usd(tokens_estimate(spec.extra), loop_prices(spec))
+            n = update_tokens(read_examples(spec.data))
+            return usd({"prefill": n, "train": n}, loop_prices(spec))
         if spec.method != "sft":
             rows = read_examples(spec.data)
             chars = sum(len(json.dumps(r["messages"][:-1] if r["messages"][-1].get("role") == "assistant"
@@ -390,7 +393,7 @@ class TinkerBackend:
         if not ok:
             raise RuntimeError(f"tinker backend unavailable: {why}")
         preflight()
-        if spec.extra.get("environment") != "harbor" and not Path(spec.data).is_file():  # harbor reads task folders
+        if not Path(spec.data).is_file():
             raise FileNotFoundError(f"training data {spec.data} does not exist")
         price = price_per_mtok(spec)
         prices = loop_prices(spec) if spec.method != "sft" else None

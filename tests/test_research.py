@@ -163,10 +163,10 @@ def test_arxiv_word_search_is_only_asked_by_name():
 
 # ---------------------------------------------------------------- the open web: SearXNG and DuckDuckGo together
 
-_DDG_PAGE = ('<a class="result__a" href="https://duckduckgo.com/l/?uddg=https%3A%2F%2Fa.example%2Fpost">A post</a>'
-             '<a class="result__snippet" href="x">about grpo</a>'
-             '<a class="result__a" href="https://duckduckgo.com/l/?uddg=https%3A%2F%2Fshared.example%2F">Shared</a>'
-             '<a class="result__snippet" href="x">both found it</a>').encode()
+_DDG_PAGE = (b'<a class="result__a" href="https://duckduckgo.com/l/?uddg=https%3A%2F%2Fa.example%2Fpost">A post</a>'
+             b'<a class="result__snippet" href="x">about grpo</a>'
+             b'<a class="result__a" href="https://duckduckgo.com/l/?uddg=https%3A%2F%2Fshared.example%2F">Shared</a>'
+             b'<a class="result__snippet" href="x">both found it</a>')
 
 
 def test_open_web_merges_searxng_and_duckduckgo_and_drops_redirect_stubs():

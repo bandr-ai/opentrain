@@ -1,6 +1,6 @@
 ---
 name: goal/coding
-description: The playbook for "make my own coding model", "train on my coding", "build my own Claude Code", "Hack Hour", "my agent keeps doing X". Verified tasks from the person's sessions, commits and generated bugs; the base student scored by pi in each task's container on the sealed ones; trained on their history; scored again on the same tasks; reported with an interval.
+description: The playbook for "make my own coding model", "train on my coding", "build my own Claude Code", "my agent keeps doing X". Verified tasks from the person's sessions, commits and generated bugs; the base student scored by pi in each task's container on the sealed ones; trained on their history; scored again on the same tasks; reported with an interval.
 ---
 
 # goal/coding
@@ -34,10 +34,21 @@ their Claude plan's limits, and it is not needed. Their history already is the f
 only they know it: what should their model be better at (repos or folders, kinds of work), and how do
 they want it done? Their CLAUDE.md is a good start for the rules (show lists the rules files it found). Save it with
 `eval personal` (`step=focus`: `about`, `repos`, `folders`, `rules`); items they want checked go in with
-`items`. Then `traces scan`, `traces import`, and `eval personal` (`step=build`). One line: sessions, repos,
-each track's sealed items. Its result gives **how their
+`items`. Then `traces scan`, `traces import`, `traces profile` and `eval personal` (`step=build`). One line: sessions,
+repos, main languages, each track's sealed items. Its result gives **how their
 agent did on this work, from their history**: the frontier reference for every later comparison; call
 it exactly that, never a measured score.
+
+## Their history says what to train on; finding the data is yours
+
+Their history shows what they use their coding agent for (`traces profile`: repos, languages, kinds of work,
+what goes wrong) and gives their eval (the sealed newest work). Their own examples are rarely enough to train
+on alone, so find more that fits that work, the way data/find does for a dataset: public coding-agent
+trajectories (`data search`, `data public_traces`), public task environments for sampling, keep-what-passes
+and RL (`tasks import`: Harbor's registry, a folder of Harbor tasks, or any Hugging Face dataset of task rows with
+`mapping`; `preview` first), generated tasks in
+their repos (`tasks generate`), a teacher's passes when they agreed to one. Which sources, how much of each and
+what to expect from them is your call from what you find, their goal and their budget; say it in the plan.
 
 ## SFT does not depend on task mining
 
@@ -64,9 +75,10 @@ mining status belong on that page even before a paid approval plan can be estima
   `rejections` first: environment and reference failures are usually the machine (a missing tool, the
   wrong runner), fixed per repo with `tasks repo_env` and then mined again; only then raise `limit` (mining
   again reaches older commits) or `max_lines`.
-- `tasks generate` on each repo with tests (Python, pytest today), `limit` 100 to start: bugs its own
+- `tasks generate` on each repo with tests (Python; TypeScript/JavaScript, Go, Rust and Java in Docker), `limit` 100 to start: bugs its own
   tests catch, in their code. This is the volume the ladder needs (hundreds of verified training
   tasks); SWE-smith and R2E-Gym found such synthetic tasks train about as well as real ones.
+  What each level is and which languages need Docker: references/task-levels.md.
 - `tasks prove` is optional: mining already certified every task on this machine. Use it before
   scoring in Docker or a cloud environment, so tasks that only pass on the laptop are dropped.
 - While jobs run, read `traces moments` (skill data/diagnose). A trainable theme seen in 5+ sessions goes in
@@ -80,18 +92,17 @@ references/students.md). Pick one `ready_on` a connected trainer, say why in a l
 Ask only what to connect when none is.
 
 `recipe set` both recipes, with the idea under test:
-- **data**: their sessions that ended well, verified passes, generated tasks' passes, the chosen
-  themes; whether and how much public data (`data public_traces`, the recipe's mix.public weight) is your call
-  from evidence: few good examples of their own or a large personal eval gap argue for it, and an ablation
-  on the sealed personal eval (with vs without the share) settles it; state sources, shares and licenses;
-  what is left out (sealed tasks' sessions, sessions that did not end well, loops) and why.
-- **training**: rung 1 then rung 2 of the ladder (SFT, then a keep-what-passes round); the student;
+- **data**: what you found for their work and why each source fits, with its share and license; what is left
+  out (sealed tasks' sessions, sessions that did not end well, loops) and why. An ablation on the sealed
+  personal eval (with vs without a source) settles a share you are unsure of.
+- **training**: rung 1 then rung 2 (SFT, then a keep-what-passes round); RL rounds (`run rl`, post-train
+  "Driving RL rounds") only when sampling shows enough training tasks it solves sometimes; the student;
   rank 32, lr 1e-4, 2 epochs unless the data says otherwise (references/recipes.md), and why.
 
 ## 4. One plan, one go-ahead
 
 Match the requested scope. When they ask for SFT only, build data directly from imported sessions
-(`run build` with `task_ids: []` for traces only), estimate it and propose the SFT training step.
+(`run build` with `task_ids: []` for traces only), estimate it and put the SFT training step in the plan (`plan set`): the person approves it once there.
 Do not require a task smoke test, mining, generated bugs, RFT or RL before that step. Add evaluation
 only when requested and there is an uncontaminated sealed set. A mining job does not block a
 separately approved SFT job; the server tracks and snapshots both independently.

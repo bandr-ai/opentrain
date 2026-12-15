@@ -98,7 +98,7 @@ export function Playground({ versions }: { versions: Version[] }) {
         <input className="input" placeholder="System prompt (optional)" value={system} onChange={(e) => setSystem(e.target.value)} />
         <textarea className="textarea" placeholder="A prompt to try…" value={prompt} onChange={(e) => setPrompt(e.target.value)}
           onKeyDown={(e) => { if (e.key === "Enter" && (e.metaKey || e.ctrlKey) && prompt.trim()) run(); }} />
-        <div className="row"><span className="small faint grow">⌘/Ctrl+Enter to run. Paid models count against your budget.</span>
+        <div className="row"><span className="small faint grow">⌘/Ctrl+Enter to run. Paid models are billed per token: shown in spend, not capped by the GPU budget.</span>
           <button className="btn primary" disabled={!prompt.trim()} onClick={run}>Run</button></div>
         {answers.length > 0 && (
           <div className="compare">

@@ -59,7 +59,7 @@ export function describe(p: Permission) {
   const r = p.resources.join(", ");
   const md = p.metadata || {};
   switch (p.action) {
-    case "spend": return <>spend <b>{r}</b>{md.budget_remaining_usd !== undefined && <> (budget left {money(md.budget_remaining_usd)})</>}</>;
+    case "spend": return <>spend <b>{r}</b>{md.budget_remaining_usd != null && <> (GPU budget left {money(md.budget_remaining_usd)})</>}</>;
     case "upload": return <>upload <b>{md.what || "data"}</b> to <b>{r}</b></>;
     case "job.start": return <>start training on <b>{r}</b>{md.base_model && <> with {md.base_model}</>}</>;
     case "shell": return <>run <code>{md.command || r}</code></>;
@@ -88,6 +88,7 @@ export function PermissionAsk({ p, onDone }: { p: Permission; onDone: () => void
     <div className="ask">
       <h3>Wants to {describe(p)}</h3>
       {p.metadata?.command && p.action === "shell" && p.metadata.description && <div className="what muted">{p.metadata.description}</div>}
+      {p.metadata?.why && <div className="what muted">{p.metadata.why}</div>}
       <div className="row">
         <button className="btn primary sm" disabled={busy} onClick={() => reply("once")}>Allow</button>
         {p.action !== "spend" && <button className="btn sm" disabled={busy} onClick={() => reply("always")}>Always</button>}

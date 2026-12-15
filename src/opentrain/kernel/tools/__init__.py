@@ -9,9 +9,14 @@ from typing import Any
 
 
 def register_all(project: Any) -> None:
+    add_all(project.services["tools"])
+
+
+def add_all(reg: Any) -> Any:
+    """Every operation and the verbs over them, added to ``reg`` (the server's registry, or a fresh one for
+    ``ot help``: one list, so the two never differ)."""
     from opentrain.kernel.tools import artifacts, coding, data, general, ladder, ops, recipe_design, research, train
 
-    reg = project.services["tools"]
     reg.add(*general.tools())
     reg.add(*ops.tools())
     reg.add(*data.tools())
@@ -24,3 +29,4 @@ def register_all(project: Any) -> None:
     from opentrain import ot
 
     ot.register(reg)
+    return reg

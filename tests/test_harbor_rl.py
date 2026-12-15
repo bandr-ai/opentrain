@@ -30,7 +30,7 @@ def test_infrastructure_failures_are_masked_and_flat_groups_carry_no_signal():
                 att("b", True), att("b", True),  # always passes: no signal
                 att("c", False, error="verifier crashed"), att("c", False)]  # one graded: no signal
     scored, counts = hr.advantages(attempts)
-    assert counts == {"masked": 2, "flat_tasks": 2, "tasks": 3}
+    assert counts == {"masked": 2, "timed_out": 0, "flat_tasks": 2, "tasks": 3}
     assert sorted(round(a, 3) for _, a in scored) == [-0.5, 0.5]  # reward minus the task's mean, task a only
     assert {x.task_id for x, _ in scored} == {"a"}
 
@@ -52,7 +52,7 @@ def test_an_attempt_stopped_mid_step_is_cut_at_its_last_model_turn(tmp_path):
 
 @pytest.fixture
 def world(monkeypatch, tmp_path):
-    w = {"steps": [], "adam": [], "rollouts": [], "finished": False, "outcomes": None}
+    w = {"steps": [], "adam": [], "saves": [], "resumed": None, "sampler": None}
 
     class Training:
         def get_tokenizer(self):
@@ -60,6 +60,10 @@ def world(monkeypatch, tmp_path):
 
         def get_console_url(self):
             return "console"
+
+        def save_state(self, name):
+            w["saves"].append(name)
+            return Future(types.SimpleNamespace(path=f"tinker://run/state/{name}"))
 
         def save_weights_for_sampler(self, name):
             return Future(types.SimpleNamespace(path=f"tinker://run/sampler_weights/{name}"))
@@ -83,92 +87,83 @@ def world(monkeypatch, tmp_path):
         def create_lora_training_client(self, **kw):
             return Future(Training())
 
+        def create_training_client_from_state_with_optimizer(self, path):
+            w["resumed"] = path
+            return Future(Training())
+
         def create_sampling_client(self, model_path=None, base_model=None):
+            w["sampler"] = model_path or base_model
             return Future(Sampler())
 
     fake = types.ModuleType("tinker")
     fake.ServiceClient, fake.ModelInput, fake.Datum, fake.AdamParams = Service, ModelInput, Datum, Params
     monkeypatch.setitem(sys.modules, "tinker", fake)
-    tasks = [types.SimpleNamespace(task_id=t) for t in ("a", "b")]
-    monkeypatch.setattr(hr, "_tasks", lambda state, s: tasks)
-
-    def sample_harbor(batch, ep, n, state, *, where, name, concurrent):
-        w["rollouts"].append({"model": ep.model, "base_url": ep.base_url, "key": ep.api_key_env, "where": where,
-                              "tasks": [t.task_id for t in batch], "n": n})
-        outcomes = w["outcomes"] or [True, False]
-        return [att(t.task_id, outcomes[i % len(outcomes)]) for t in batch for i in range(n)]
-
-    monkeypatch.setattr("opentrain.evals.sample.sample_harbor", sample_harbor)
     monkeypatch.setattr(hr, "token_rows", lambda msgs, tok, spec, log: [([1, 2, 3, 4], [0.0, 1.0, 1.0])])
     return w
 
 
-def _job(tmp_path, **extra):
-    spec = TrainSpec(base_model="Qwen/Qwen3.5-4B", data=tmp_path / "unused.jsonl", method="rl", learning_rate=1e-5,
-                     extra={"environment": "harbor", "steps": 2, "prompts_per_step": 2, "samples": 2, **extra})
+def _job(tmp_path, scored, **extra):
+    data = tmp_path / "rows.jsonl"
+    data.write_text("".join(json.dumps(r) + "\n" for r in hr.rows_for(scored)))
+    spec = TrainSpec(base_model="Qwen/Qwen3.5-4B", data=data, method="rl", learning_rate=1e-5,
+                     extra={"environment": "attempts", "lrs": [5e-6, 1e-5], **extra})
     store = JobStore(tmp_path / ".opentrain")
     job = store.new("tinker", spec, usd_per_mtok=tb.price_per_mtok(spec), prices=tb.loop_prices(spec))
     return store, job["job_id"]
 
 
-def test_rl_rolls_out_with_pi_on_tinker_and_trains_every_step(world, tmp_path):
-    store, jid = _job(tmp_path)
-    tw.run(store, store.load(jid))  # the worker dispatches harbor jobs to run_harbor
+def test_one_update_trains_each_task_together_against_the_weights_that_sampled(world, tmp_path):
+    scored, _ = hr.advantages([att("a", True), att("a", False), att("b", False), att("b", True)])
+    store, jid = _job(tmp_path, scored)
+    tw.run(store, store.load(jid))  # the worker dispatches attempts jobs to run_update
     job = store.load(jid)
     assert job["state"] == "succeeded" and job["checkpoint"] == f"tinker://run/sampler_weights/{jid}"
-    r0, r1 = world["rollouts"]
-    assert r0["base_url"] == tb.OPENAI_BASE and r0["key"] == tb.KEY_ENV and r0["where"] == "docker"
-    assert r0["model"].endswith(f"{jid}-step0") and r1["model"].endswith(f"{jid}-step1")  # current weights each step
-    assert r0["n"] == 2 and len(r0["tasks"]) == 2
-    assert [loss for loss, _ in world["steps"]] == ["importance_sampling"] * 2
+    assert world["resumed"] is None and world["sampler"] == "Qwen/Qwen3.5-4B"  # a fresh LoRA from the base
+    assert [loss for loss, _ in world["steps"]] == ["importance_sampling"] * 2  # one small step per task
+    assert [len(data) for _, data in world["steps"]] == [2, 2]
+    assert [p.learning_rate for p in world["adam"]] == pytest.approx([5e-6, 1e-5])
     for _, data in world["steps"]:
         for d in data:
             inp = d.loss_fn_inputs
             assert len(inp["target_tokens"]) == len(inp["logprobs"]) == len(inp["advantages"]) == 3
             assert inp["advantages"][0] == 0.0  # only the model's own tokens carry the advantage
-    assert job["summary"]["agent"] == "pi" and job["summary"]["trained_steps"] == 2
-    assert job["usage"]["sample"] == 2 * 2 * 2 * 10 and job["cost_usd"] > 0
+    assert job["resume"]["path"] == f"tinker://run/state/{jid}-step2"  # the next update goes on from here
+    assert job["summary"]["updates"] == 2 and job["usage"]["train"] == job["usage"]["prefill"] == 4 * 4
 
 
-def test_no_adapter_is_registered_when_no_step_had_signal(world, tmp_path):
-    world["outcomes"] = [False]  # every attempt fails: every group is flat
-    store, jid = _job(tmp_path)
-    hr.run_harbor(store, store.load(jid))
-    job = store.load(jid)
-    assert job["state"] == "failed" and "no step trained" in job["error"] and not job.get("checkpoint")
-    assert world["steps"] == []
+def test_an_update_from_a_version_resumes_its_save_and_its_sampler(world, tmp_path):
+    scored, _ = hr.advantages([att("a", True), att("a", False)])
+    store, first = _job(tmp_path, scored)
+    tw.run(store, store.load(first))
+    _, nxt = _job(tmp_path, scored, resume_from=first, sampler=f"tinker://run/sampler_weights/{first}")
+    tw.run(store, store.load(nxt))
+    assert world["resumed"] == f"tinker://run/state/{first}-step1"  # one task: one small step
+    assert world["sampler"] == f"tinker://run/sampler_weights/{first}"
+    assert store.load(nxt)["resume"]["path"] == f"tinker://run/state/{nxt}-step2"  # steps count on
 
 
-def test_dry_run_plans_and_bills_nothing(monkeypatch, tmp_path):
-    monkeypatch.setitem(sys.modules, "tinker", None)  # any tinker import would fail the test
-    monkeypatch.setattr(hr, "_tasks", lambda state, s: [types.SimpleNamespace(task_id="a")])
-    store, jid = _job(tmp_path, dry_run=True)
-    hr.run_harbor(store, store.load(jid))
-    job = store.load(jid)
-    assert job["state"] == "succeeded" and job["cost_usd"] == 0.0
-    plan = job["summary"]["dry_run"]
-    assert plan["steps"] == 2 and plan["attempts_per_step"] == 4 and plan["usd"] > 0
-
-
-def test_harbor_rl_estimates_from_prices_and_launches_without_a_data_file(monkeypatch, tmp_path):
-    spec = TrainSpec(base_model="Qwen/Qwen3.5-4B", data=tmp_path / "missing.jsonl", method="rl",
-                     extra={"environment": "harbor", "steps": 1, "prompts_per_step": 1, "samples": 1,
-                            "max_turns": 1, "context_tokens": 2000, "max_new_tokens": 1000})
-    backend = tb.TinkerBackend(tmp_path / ".opentrain")
-    # 1000 prefill, 1000 sample, 4000 train tokens at the 4B list prices
-    assert backend.estimate(spec) == round((1000 * 0.33 + 1000 * 1.005 + 4000 * 0.737) / 1e6, 4)
+def test_an_update_is_priced_from_its_transcripts_and_needs_them(monkeypatch, tmp_path):
+    long = att("a", True)
+    long.messages[-1]["content"] = "x" * 400_000
+    scored, _ = hr.advantages([long, att("a", False)])
+    data = tmp_path / "rows.jsonl"
+    data.write_text("".join(json.dumps(r) + "\n" for r in hr.rows_for(scored)))
+    spec = TrainSpec(base_model="Qwen/Qwen3.5-4B", data=data, method="rl", extra={"environment": "attempts"})
+    n = hr.update_tokens(hr.rows_for(scored))
+    assert n > 100_000 and tb.TinkerBackend(tmp_path).estimate(spec) == round((n * 0.33 + n * 0.737) / 1e6, 4)
+    backend = tb.TinkerBackend(tmp_path)
     monkeypatch.setattr(backend, "available", lambda: (True, ""))
     monkeypatch.setattr(tb, "preflight", lambda *a, **k: None)
-    monkeypatch.setattr(backend.store, "spawn", lambda *a, **k: None)
-    assert backend.launch(spec)
+    with pytest.raises(FileNotFoundError):
+        backend.launch(TrainSpec(**{**spec.__dict__, "data": tmp_path / "missing.jsonl"}))
 
 
-def test_harbor_rl_runs_on_tinker_only():
+def test_an_update_from_attempts_runs_on_tinker_only():
     from opentrain.recipes.frameworks import check
 
-    spec = TrainSpec(base_model="Qwen/Qwen3.5-4B", data="x", method="rl", extra={"environment": "harbor"})
-    assert "rl" in check(spec, "tinker").harbor
-    with pytest.raises(ValueError, match="Harbor tasks"):
+    spec = TrainSpec(base_model="Qwen/Qwen3.5-4B", data="x", method="rl", extra={"environment": "attempts"})
+    assert "rl" in check(spec, "tinker").attempts
+    with pytest.raises(ValueError, match="from scored attempts"):
         check(spec, "modal")
 
 

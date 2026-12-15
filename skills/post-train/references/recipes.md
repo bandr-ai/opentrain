@@ -115,6 +115,32 @@ on-policy step per batch, lr 4e-5, 16 prompts x 8 samples, temperature 1.0. For 
   when a vLLM upgrade turned on top_k / min_p: a truncated sampling distribution biases the
   importance ratio. Sample at temperature 1.0 with no extra filters [6].
 
+## Driving RL rounds on coding tasks (`run sample`, `run rl`)
+
+There is no fixed number of rounds, tasks or attempts: they depend on the person's tasks, the student and the
+budget, so you choose them each round and say why.
+
+1. **Find the signal.** `run sample` on training tasks with the current model (the base, or the latest
+   version), n 4 to 8. Training tasks are theirs, generated in their repos, or public task environments that
+   fit their work (`tasks import`). Only tasks it passes sometimes teach anything; the result lists them. If none are
+   mixed, RL is the wrong rung for now: more or easier tasks, SFT first, or more attempts per task.
+2. **Update once.** `run rl sample=<job>`. Decide per update:
+   - `timeouts`: `fail` when stalling to the cap is the model's own fault (the default, as evals count it);
+     `skip` for a task whose cap is tight for honest work. Per task: `{"slow-task": "skip", "*": "fail"}`.
+   - `updates`: small optimizer steps, one per task by default. Fewer with many small groups.
+   - `learning_rate`: by model size by default (4e-5, 2e-5 above 10B). Lower it if pass rates swing round to round.
+   - `warmup`: a fresh optimizer ramps up over the update by default; set 0 to run at the rate.
+   - `efficiency`: a little less reward for long passes, when the person cares about speed.
+3. **Look before the next round.** Sample the new version on the same mixed tasks: did their pass rate move?
+   Tasks it now always passes drop out; tasks that turned mixed come in. Every few rounds score it on sealed
+   tasks (`eval version`) beside base.
+4. **Stop** when the sealed score or the mixed tasks' pass rate stops rising for two rounds, when no task is
+   mixed, or at the budget. Each round costs a sampling job plus a short GPU update; say so in the plan step.
+
+Guards that hold whatever you choose: attempts come from training tasks only; an update learns only from the
+model that made them (never a frontier teacher's attempts: those are SFT data); it goes on from that model's
+own weights and optimizer, so a version trained elsewhere is refused; a batch with no signal trains nothing.
+
 ## What our own runs measured (docs/RECIPES.md, docs/FINDINGS.md)
 
 | Run | Setting | Result |

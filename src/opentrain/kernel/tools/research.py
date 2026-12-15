@@ -188,8 +188,8 @@ def tools() -> list[Tool]:
     T = lambda *a, **k: Tool(*a, group="train", **k)  # noqa: E731
     strs = {"type": "array", "items": {"type": "string"}}
     return [
-        T("research_search", "Search papers and practice at once, free and keyless: Hugging Face Papers, OpenAlex, "
-          "OpenReview, Semantic Scholar (papers, merged across sources and ranked by agreement, code, citations, "
+        T("research_search", "Search papers and practice at once, free and keyless. Papers: Hugging Face Papers, "
+          "OpenAlex, OpenReview, Semantic Scholar (papers, merged across sources and ranked by agreement, code, citations, "
           "upvotes, venue, recency; arXiv's own word search only when named in `sources`), plus GitHub, Hacker News "
           "and the web, X and Reddit (practice: leads, not evidence). `foundations`: the papers most of the results "
           "cite, which is where the original method paper turns up when the results are its follow-ups. Give 3 or "
@@ -198,22 +198,21 @@ def tools() -> list[Tool]:
           "two-sentence TL;DR. Read abstracts here before reading any paper. `unavailable` lists sources that did "
           "not answer.",
           S({"queries": strs, "sources": strs, "limit": {"type": "integer"},
-             "since_year": {"type": "integer"}}, ["queries"]), research_search,
+             "since_year": {"type": "integer"}}, ["queries"]), research_search, verbatim=True,
           title=lambda a: "; ".join(a.get("queries") or []) if isinstance(a.get("queries"), list) else str(a.get("queries") or "")),
-        T("paper_read", "Read one paper cheaply: without `sections`, its title, abstract, code links and outline "
+        T("paper_read", "Read one paper cheaply. Without `sections`, its title, abstract, code links and outline "
           "(section names and sizes); then call again with `sections` (words from the outline: \"method\", "
           "\"ablation\", \"limitations\", \"4.2\") for only those. arXiv ids or URLs, Hugging Face paper URLs; "
           "OpenReview forums when OpenReview allows it. Ask only for the sections you need.",
-          S({"paper": {"type": "string"}, "sections": strs}, ["paper"]), paper_read,
+          S({"paper": {"type": "string"}, "sections": strs}, ["paper"]), paper_read, verbatim=True,
           title=lambda a: str(a.get("paper") or "")),
-        T("page_read", "Read the start of one web page as text: a model card, a dataset card, a repository's "
+        T("page_read", "Read the start of one web page as text. A model card, a dataset card, a repository's "
           "README (training settings are often there), a blog post, a Reddit thread (the post and its top comments "
           "by score) or an X post. Sites that refuse plain readers are read through free public readers. For the "
           "recipe agent.",
-          S({"url": {"type": "string"}}, ["url"]), page_read, title=lambda a: a.get("url", "")),
-        T("web_search_engine", "What web search is using (the local SearXNG in Docker, which asks Google, Bing, "
-          "Brave and others, plus DuckDuckGo), and turn the local SearXNG on or off for this machine when the "
-          "person asks: off stops its container and search goes on with DuckDuckGo alone. Without `on`, only "
+          S({"url": {"type": "string"}}, ["url"]), page_read, title=lambda a: a.get("url", ""), verbatim=True),
+        T("web_search_engine", "What web search is using, and turn the local SearXNG on or off when the person asks. "
+          "SearXNG runs in Docker and asks Google, Bing, Brave and others, plus DuckDuckGo; off stops its container and search goes on with DuckDuckGo alone. Without `on`, only "
           "says what is in use.",
           S({"on": {"type": "boolean"}}, []), web_search_engine),
     ]

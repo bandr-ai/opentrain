@@ -5,6 +5,7 @@ color: purple
 steps: 40
 permissions:
   "*": deny
+  "*_help": allow
   "recipe_library": allow
   "dataset_search": allow
   "dataset_peek": allow

@@ -186,7 +186,7 @@ class RunService:
                 "rejections_log": str(self.state / REJECTIONS), "personal_eval": personal_report(self.state)}
 
     def t_sample_run(self, task_ids: list[str] | None = None, n: int = 4, teacher: str = "base",
-                     cancelled: Any = None, where: str = "local", hack_hour: bool = False) -> Any:
+                     cancelled: Any = None, where: str = "local") -> Any:
         """``teacher``: "frontier" (the user's Claude Code or Codex, headless), "base" (the untrained base
         model: through the Trainfile's provider, else served on its trainer) or a trained version (v1, v2...),
         served the way the evaluator serves it. Attempts on training tasks only."""
@@ -196,19 +196,15 @@ class RunService:
 
         store = Store(self.state)
         ids = task_ids or store.ids()
-        if hack_hour:
-            from opentrain.kernel.runspace import training_set
-            from opentrain.recipes import hack_hour as practice
-
-            if (teacher != "base" or where != "docker" or n != 2 or self.tf.trainer != "modal"
-                    or self.tf.base_model != practice.BASE or parse_provider(self.tf.provider) is not None):
-                raise ToolError("Hack Hour requires Qwen/Qwen3.5-4B on Modal, base, Docker and n=2.")
-            if any(p.exists() for p in training_set(self.state, self.run.run_id)):
-                raise ToolError("This chat already has training data. Start a fresh Hack Hour chat.")
-            ids = practice.choose(self.state, task_ids)
         missing = [i for i in ids if i not in store]
         if missing:
             raise ToolError(f"not training tasks: {', '.join(missing[:5])}")
+        from opentrain.data.tasks import is_public_task
+
+        public = [i for i in ids if is_public_task(store.get(i))]
+        if public and where == "local":
+            raise ToolError(f"{len(public)} of these are public tasks ({public[0]}, ...): each runs in its own "
+                            "published container, so sample them with where docker or a cloud environment")
         if teacher == "frontier":
             runner, who = teacher_runner(dataclasses.replace(self.tf, provider=None))
         elif teacher == "base":
@@ -241,20 +237,10 @@ class RunService:
                         raise ToolError("only a served model (base or a trained version) runs in containers; "
                                         "frontier attempts run with where=local")
                     try:
-                        def collect(batch):
-                            return sample_harbor(batch, ep, n, self.state, where=where,
-                                                 name=getattr(runner, "name", "") or who, run=self.run,
-                                                 instructions=getattr(runner, "instructions", None),
-                                                 base_model=self.tf.base_model,
-                                                 **({"concurrent": 2} if hack_hour else {}))
-
-                        tasks = [store.get(i) for i in ids]
-                        if hack_hour:
-                            from opentrain.kernel.progress import say
-
-                            atts = practice.calibrate(tasks, collect, cancelled, say)
-                        else:
-                            atts = collect(tasks)
+                        atts = sample_harbor([store.get(i) for i in ids], ep, n, self.state, where=where,
+                                             name=getattr(runner, "name", "") or who, run=self.run,
+                                             instructions=getattr(runner, "instructions", None),
+                                             base_model=self.tf.base_model)
                     except HarborError as exc:
                         raise ToolError(str(exc)) from None
                 else:
@@ -263,15 +249,8 @@ class RunService:
             except BudgetExceeded as exc:
                 raise ToolError(str(exc)) from None
         gpu = charged[0]
-        practice_result = {}
-        if hack_hour:
-            from opentrain.kernel.progress import say
-
-            if cancelled and cancelled():
-                raise ToolError("Practice cancelled.")
-            practice_result = practice.draft(self.state, self.run.run_id, atts, 0.0, say)
         fr = filter_tasks(atts)
-        return {"practice": practice_result, "teacher": who, "attempts": len(atts), "passed": sum(a.passed is True for a in atts),
+        return {"teacher": who, "attempts": len(atts), "passed": sum(a.passed is True for a in atts),
                 "ungraded": sum(not a.graded for a in atts),
                 "ended": dict(Counter(a.end_reason or "?" for a in atts)),
                 "model_errors": sorted({(a.error or "")[:200] for a in atts if a.end_reason == "model_error"})[:3],
@@ -279,7 +258,7 @@ class RunService:
                 "no_record": sum(1 for a in atts if not _known(a)),
                 "where": where,
                 "gpu_cost_usd": gpu,
-                "never_passed": fr.none_passed, "always_passed": fr.all_passed, "rates": fr.rates}
+                "never_passed": fr.none_passed, "always_passed": fr.all_passed, "mixed": fr.mixed, "rates": fr.rates}
 
     HOLD_SECONDS = 1800  # reserved up front for serving: half an hour of the GPU, settled to what was used
 
@@ -335,11 +314,6 @@ class RunService:
         """``traces``: "auto" (imported trace examples scoring at or above the recipe's ``traces.min_score``,
         default 0.5, best first), "all" (every one, whatever its score), "themes" (only requests a chosen theme
         points at), or "none". Teacher passes on training tasks always come first."""
-        from opentrain.kernel.runspace import training_set
-        from opentrain.recipes.hack_hour import FORMAT
-
-        if _manifest(training_set(self.state, self.run.run_id)[0]).get("format") == FORMAT:
-            raise ToolError("This chat has a weighted RL draft. Use run train or start a new chat for supervised training.")
         from opentrain.evals.sample import load_attempts, shortest_per_model
         from opentrain.kernel.tools.coding import public_examples, request_training_examples
         from opentrain.recipes.data.recipe import DataRecipe
@@ -435,17 +409,12 @@ class RunService:
                                    "method": method, "extra": settings if extra is not None else None,
                                    "batch_size": batch_size}.items()
                  if v is not None}}
-        from opentrain.recipes import hack_hour
-
         meta = _manifest(data)
-        if meta.get("format") == hack_hour.FORMAT:
-            hack_hour.validate(data, meta)
-            if (self.tf.trainer != "modal" or self.tf.base_model != hack_hour.BASE or smoke
-                    or (method or "sft") != "sft" or framework not in ("", "own")):
-                raise ToolError("Use the native Modal loop with Qwen3.5-4B for this signed update.")
-            kw.update(epochs=1, lora_rank=32, learning_rate=3e-5, batch_size=meta["examples"],
-                      extra={"own_loop": True, "gpu": "H100"})
-            max_tokens = 16384
+        if (kw.get("extra") or {}).get("thinking") and not meta.get("dataset"):
+            raise ToolError("thinking is off for coding runs: their tasks are scored (pi, thinking off) and the "
+                            "version served without a thinking block, so a model trained thinking would be "
+                            "measured and used another way. Leave thinking out; on a dataset it is the dataset's "
+                            "inference.thinking")
         manifest_data = data  # the built set beside its manifest, before the job's frozen copy
         data, snapshot = _freeze_training_data(self.state, data, manifest, self.run.run_id)
         name = f"opentrain-{self.run.run_id}"
@@ -484,9 +453,12 @@ class RunService:
             self.ledger.release(rid)  # nothing started: the reserved budget is free again
             raise ToolError(f"could not start training: {exc}") from None
         from opentrain.recipes.frameworks import framework_of
+        from opentrain.recipes.models import thinking_for
 
         self.run.add("job", job_id=job_id, backend=self.tf.trainer, framework=framework_of(spec, self.tf.trainer),
                      state="launched", estimate_usd=est,
+                     # the one thinking setting it is trained with: its version is scored and served with it
+                     thinking=thinking_for(spec.base_model, spec.extra.get("thinking")),
                      reservation=rid, spec={k: str(v) for k, v in asdict(spec).items()}, data_snapshot=snapshot)
         return {"job_id": job_id, "estimate_usd": est, **({"estimate": note} if note else {}),
                 **({"smoke": True} if smoke else {}),
@@ -556,9 +528,11 @@ class RunService:
             self.run.add("job", job_id=job_id, backend=launched["backend"], state=st.state)
             if st.state == "succeeded" and st.checkpoint:
                 rank = int((launched.get("spec") or {}).get("lora_rank") or 32)
+                thinking = launched.get("thinking")  # None: the model does not think (or a job from before)
                 v = Registry(self.state).add(run_id=self.run.run_id, base_model=self.tf.base_model,
                                              backend=launched["backend"], checkpoint=st.checkpoint,
-                                             serving={"lora_rank": rank})
+                                             serving={"lora_rank": rank,
+                                                      **({"thinking": thinking} if thinking is not None else {})})
                 self.run.add("checkpoint", version=v.version, checkpoint=st.checkpoint)
                 out["version"] = v.version
         return out
@@ -805,8 +779,7 @@ class RunService:
             except EvalBroken as exc:
                 raise ToolError(f"could not score the baseline {name}: {exc}") from None
         broken = [r["task_id"] for r in lint(self.state, only_heldout=True)["broken"]]
-        d = gate_mod.decide(cur_scores, cand, self.tf.goal, allow_regressions=self.tf.allow_regressions,
-                            broken_verifiers=broken)
+        d = gate_mod.decide(cur_scores, cand, self.tf.goal, rule=self.tf.gate, broken_verifiers=broken)
         reg.record_gate(version, d.explain(), {**summarise(cand), "per_task": [asdict(s) for s in cand]})
         self.run.add("gate", promote=d.promote, version=version, reasons=d.reasons,
                      regressions=d.regressions, fixed=d.fixed, summary=d.summary)

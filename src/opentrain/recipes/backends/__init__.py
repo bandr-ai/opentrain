@@ -90,6 +90,9 @@ def check(trainer: str, spec: TrainSpec) -> None:
         raise ValueError("RunPod jobs cannot resume: a job's saves are on its pod, which is deleted when the job "
                          "ends. Start the run again, or train on modal, which keeps saves on a volume")
     cap = framework_check(spec, trainer)
+    if trainer == "tinker" and (spec.extra or {}).get("thinking") and spec.base_model.startswith("thinkingmachines/"):
+        raise ValueError("Inkling trains and samples as tml-renderers renders it, with no thinking switch: leave "
+                         "thinking out (set the dataset's inference.thinking off), or train another model")
     if trainer in ("modal", "runpod") and spec.method != "sft":
         from opentrain.recipes.backends.gpu_train import sampler_len, settings
 

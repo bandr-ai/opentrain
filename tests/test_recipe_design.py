@@ -245,7 +245,7 @@ def test_the_recipe_agent_can_only_read_and_file():
     a = Agents(P(Path(tempfile.mkdtemp()))).find("recipe")
     assert a is not None and a.subagent and not a.primary and a.steps <= 40
     allowed = {r["action"] for r in a.permissions if r["effect"] == "allow"}
-    assert allowed == {"recipe_library", "dataset_search", "dataset_peek", "research_search", "paper_read",
+    assert allowed == {"*_help", "recipe_library", "dataset_search", "dataset_peek", "research_search", "paper_read",
                        "page_read", "recipe_file", "todo"}
     assert {"action": "*", "resource": "*", "effect": "deny"} in a.permissions
 
@@ -291,50 +291,6 @@ def test_every_model_is_credited_to_the_recipe_its_chat_had_when_it_was_made(tmp
     rc.intend(p, chat, "training", {"name": "tts", "method": "custom", "design": "recipe-tts"})
     imported = types.SimpleNamespace(created_at=datetime.fromtimestamp(800, UTC).isoformat())
     assert design_of(p, imported, {}, "custom", chat) == "recipe-tts"  # trained by its own script, then imported
-
-
-def test_training_is_refused_without_a_designed_recipe_unless_skip_reason_says_why(tmp_path):
-    import types
-
-    from opentrain.kernel.project import Project
-    from opentrain.kernel.tool import ToolError
-    from opentrain.kernel.tools.recipe_design import refuse_undesigned
-    from opentrain.recipes.recipe import intend
-
-    p = Project(tmp_path)
-    ctx = types.SimpleNamespace(project=p, session_id=p.store.create("session", {"title": "run"})["id"])
-    with pytest.raises(ToolError, match="no designed recipe. Run `recipe design`"):
-        refuse_undesigned(ctx, None)
-    with pytest.raises(ToolError):
-        refuse_undesigned(ctx, "   ")
-    refuse_undesigned(ctx, "the person: 'just train SFT on my traces now'")
-    intend(p, ctx.session_id, "training", {"name": "set by hand", "method": "sft"})
-    with pytest.raises(ToolError):  # a recipe set by hand is not a designed one
-        refuse_undesigned(ctx, None)
-    intend(p, ctx.session_id, "training", {"name": "A", "method": "sft", "design": "recipe-a"})
-    refuse_undesigned(ctx, None)
-
-
-@pytest.mark.parametrize("tool", ["job_start", "dataset_train", "dataset_ladder"])
-def test_run_train_dataset_and_ladder_all_check_for_a_designed_recipe(tool, monkeypatch):
-    import asyncio
-    import types
-
-    from opentrain.kernel.tool import ToolError
-    from opentrain.kernel.tools import data, ladder, recipe_design, train
-
-    seen = []
-
-    def gate(ctx, skip_reason):
-        seen.append(skip_reason)
-        raise ToolError("refused")
-
-    monkeypatch.setattr(recipe_design, "refuse_undesigned", gate)
-    fn = {"job_start": train.job_start, "dataset_train": data.dataset_train, "dataset_ladder": ladder.dataset_ladder}[tool]
-    args = {} if tool == "job_start" else {"name": "tickets"}
-    with pytest.raises(ToolError, match="refused"):
-        asyncio.run(fn(types.SimpleNamespace(), **args, skip_reason="why"))
-    assert seen == ["why"]  # checked first, with the caller's reason
 
 
 def test_training_uses_the_designed_method_and_settings_not_the_tested_defaults():

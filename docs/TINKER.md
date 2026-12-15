@@ -1,7 +1,7 @@
-# Tinker for Hack Hour: train and serve on one API
+# Tinker: train and serve on one API
 
 Tinker trains the LoRA and serves both the base model and every trained version through its
-OpenAI-compatible endpoint, so a Hack Hour run has no GPU to start and nothing on Modal. pi works each task
+OpenAI-compatible endpoint, so a coding run has no GPU to start and nothing on Modal. pi works each task
 in its own container (Harbor, Docker) against that endpoint, for the eval, for sampling and for RL rollouts:
 the model is trained in the harness it is scored in.
 
@@ -28,13 +28,15 @@ per-turn render is a prefix of the whole render, the conversation trains once; o
 turn. On a real 140-row pi training set this is 1.06M tokens per epoch (about $0.78) instead of 12.2M (about
 $9) with the thinking renderer rendered per turn. The estimate counts the rendered tokens.
 
-## RL with pi on Harbor tasks (`extra.environment = "harbor"`, method `rl`)
+## One RL update from scored attempts (`rl_update`, `extra.environment = "attempts"`, method `rl`)
 
-Each step saves the weights for sampling, pi attempts `prompts_per_step` training tasks `samples` times each in
-their containers, the tasks' tests are the reward, errored or ungraded attempts are masked (never scored 0),
-tasks whose graded attempts all agree are skipped, and Tinker trains the model's own turns with
-`importance_sampling`. A run where no step had signal registers no adapter. `dry_run: true` plans the run and
-bills nothing.
+The agent samples (`sample_run`: pi in each task's container, the task's tests the reward) and asks for one
+update from that batch. Errored or ungraded attempts are left out (never scored 0), timeouts count as a fail or
+are left out as the update says, and tasks whose attempts all agree are skipped. The worker (`run_update`)
+starts from the version that sampled them (its `save_state` save, with the optimizer) or a fresh LoRA for the
+base, trains the model's own turns with `importance_sampling` against the sampler's logprobs, a task's attempts
+in one small step, and saves its state so the next update goes on from it. A version with no training save on
+Tinker is refused: a fresh LoRA would not be the weights that made the attempts.
 
 ## Not yet verified (needs a paid smoke run)
 

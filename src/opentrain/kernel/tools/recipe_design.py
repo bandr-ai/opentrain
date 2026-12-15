@@ -132,11 +132,9 @@ def brief(ctx, goal: str, tried: str = "") -> tuple[str, dict[str, Any]]:
                      f"model. Models {_models_here(ctx, trainer)}. Built-in methods: prompt, sft, rejection, opd, "
                      "rl; anything else is custom.")
     try:
-        from opentrain.kernel import trainfile
-        from opentrain.kernel.budget import budget_left
+        from opentrain.kernel.budget import left_text
 
-        tf = trainfile.for_chat(ctx.project, _chat(ctx))
-        lines.append(f"Budget left: ${budget_left(ctx.project, _chat(ctx)):.2f} of {tf.budget.describe()}.")
+        lines.append(left_text(ctx.project, _chat(ctx)) + ".")
     except Exception:  # noqa: BLE001
         pass
     try:
@@ -186,21 +184,6 @@ def what_is_known(goal: str, kind: str, base: str) -> dict[str, str]:
     context = (f"task kind {kind}" + (f", base model {base}" + (f" ({size:g}B)" if size else "") if base else "")
                + ". Add the field's own terms for the method and the data.")
     return {"data": data, "method": method, "context": context}
-
-
-def refuse_undesigned(ctx: Any, skip_reason: str | None) -> None:
-    """Training starts from a designed recipe: `run train`, `run dataset` and `run ladder` refuse without one, unless
-    ``skip_reason`` says why (recorded with the run). A smoke run is a check and is never refused here."""
-    from opentrain.recipes.recipe import get as chat_recipe
-
-    if (skip_reason or "").strip():
-        return
-    if (chat_recipe(ctx.project, ctx.session_id).get("training") or {}).get("design"):
-        return
-    raise ToolError("Not started: this chat has no designed recipe. Run `recipe design` with the goal and what the "
-                    "person said first: it keeps their choices and fills in the rest, and when they gave the whole "
-                    "recipe it only checks it runs. If the person asked to train now without one, pass skip_reason "
-                    "quoting them: it is recorded with the run.")
 
 
 async def recipe_design(ctx, goal: str | None = None, tried: str = "") -> ToolResult:
@@ -551,11 +534,12 @@ def tools() -> list[Tool]:
     obj, arr = {"type": "object"}, {"type": "array", "items": {"type": "object"}}
     strs = {"type": "array", "items": {"type": "string"}}
     return [
-        T("recipe_design", "Design this run's training recipe before the first training run, in a subagent with "
-          "its own context: it finds datasets on Hugging Face and Kaggle and what papers and practice measured, "
+        T("recipe_design", "Design a training recipe with its sources, to plan the ladder with. A subagent with "
+          "its own context finds datasets on Hugging Face and Kaggle and what papers and practice measured, "
           "compares that with the recipes that already exist (measured runs, past runs here, saved recipes), "
           "and files one recipe (datasets, data steps, method and settings, eval), every choice "
-          "with its source. The recipe becomes this chat's data and training recipe and a page on the Live tab. "
+          "with its source. The recipe becomes this chat's data and training recipe (its settings the starting points "
+          "for its method's rung) and a page on the Live tab. "
           "`goal`: what the model should do, plus anything they said about the data, method or settings, in their "
           "words; never their code, repo names or data rows (defaults to the chat's goal). `tried`: after a run fell short, what ran and the numbers.",
           S({"goal": {"type": "string"}, "tried": {"type": "string"}}, []), recipe_design,

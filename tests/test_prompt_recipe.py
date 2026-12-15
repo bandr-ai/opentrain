@@ -13,14 +13,6 @@ from opentrain.kernel import complete as complete_mod
 from opentrain.kernel.complete import Completion
 from opentrain.kernel.state import state_dir
 
-
-@pytest.fixture(autouse=True)
-def _designed(monkeypatch):
-    """These tests are about training itself; refusing to train without a designed recipe is tested in
-    test_recipe_design."""
-    monkeypatch.setattr("opentrain.kernel.tools.recipe_design.refuse_undesigned", lambda ctx, skip_reason: None)
-
-
 pytest.importorskip("gepa")
 
 KEY = "Reply with yes- and the number."
@@ -84,7 +76,7 @@ def test_gepa_makes_a_prompt_version_that_is_scored_gated_and_ledgered(live, fak
 
     gate = _call(c, "dataset_promote", version=v, baseline="fake/task")
     assert gate["promote"] and gate["ledger"]["delta"] == 1.0 and gate["ledger"]["method"] == "prompt:gepa"
-    assert gate["ledger"]["ci"] == [1.0, 1.0] and gate["ledger"]["cost_usd"] > 0
+    assert gate["ledger"]["ci"][0] > 0.5 and gate["ledger"]["ci"][1] == 1.0 and gate["ledger"]["cost_usd"] > 0
 
     # with a prompt version in place, the recipe's default moves on to training, gated against it
     nxt = _call(c, "dataset_recipe", name="yn", settings={"model": "fake/task"})

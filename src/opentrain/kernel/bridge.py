@@ -65,6 +65,13 @@ their data, trains or changes what is live; say the price (dataset_recipe gives 
 The server enforces the budget and never lets anyone read held-out rows."""
 
 
+def instructions() -> str:
+    """The MCP server's instructions in the verbs an outside agent calls (``job_status`` is ``jobs status``)."""
+    from opentrain.ot import speak
+
+    return speak(INSTRUCTIONS)
+
+
 class Bridge:
     def __init__(self, outside: bool = False) -> None:
         env = os.environ
@@ -100,7 +107,7 @@ class Bridge:
             if method == "initialize":
                 result: Any = {"protocolVersion": msg.get("params", {}).get("protocolVersion", PROTOCOL),
                                "capabilities": {"tools": {"listChanged": True}}, "serverInfo": {"name": "opentrain", "version": __version__},
-                               **({"instructions": INSTRUCTIONS} if self.outside else {})}
+                               **({"instructions": instructions()} if self.outside else {})}
             elif method == "tools/list":
                 result = {"tools": self.tools()}
             elif method == "tools/call":

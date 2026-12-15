@@ -144,7 +144,8 @@ def test_a_framework_job_on_modal_uses_the_framework_image_and_records_its_steps
     modal_backend.run(store, job)
     got = store.load(job["job_id"])
     assert seen["OT_MODAL_MODE"] == "framework" and json.loads(seen["OT_FW"])["runner"] == "trl_run.py"
-    assert seen["rows"] == ROWS  # the runner gets the rows as they are
+    # the runner gets the rows as they are, stamped with the run's thinking switch (rendered by TRL per example)
+    assert seen["rows"] == [{**r, "chat_template_kwargs": {"enable_thinking": False}} for r in ROWS]
     assert got["state"] == "succeeded" and got["checkpoint"] == f"modal://{job['job_id']}" and got["reward"] == 0.75
     log = store.log_path(job["job_id"]).read_text()
     assert "CUDA out of memory" in log and "vllm chatter" not in log and "with trl" in log
@@ -412,31 +413,19 @@ def test_skyrl_env_scores_with_the_shared_reward(runners, monkeypatch, tmp_path)
 # ------------------------------------------------------------------ Harbor tasks, multi-turn, on Tinker
 
 
-def test_harbor_rl_runs_on_tinker_only_and_applies_only_lora_target():
-    spec = TrainSpec(base_model="Qwen/Qwen3.5-4B", data=Path("d"), method="rl", extra={"environment": "harbor"})
+def test_an_update_from_attempts_runs_on_tinker_only_and_applies_only_lora_target():
+    spec = TrainSpec(base_model="Qwen/Qwen3.5-4B", data=Path("d"), method="rl", extra={"environment": "attempts"})
     frameworks.check(spec, "tinker")
-    frameworks.check(TrainSpec(**{**spec.__dict__, "extra": {"environment": "harbor", "lora_target": "attention"}}),
+    frameworks.check(TrainSpec(**{**spec.__dict__, "extra": {"environment": "attempts", "lora_target": "attention"}}),
                      "tinker")
-    with pytest.raises(ValueError, match="does not run rl on Harbor tasks; it runs there on: tinker"):
+    with pytest.raises(ValueError, match="does not run rl from scored attempts; it runs there on: tinker"):
         frameworks.check(spec, "modal")
     with pytest.raises(ValueError, match="does not apply length_penalty"):
-        frameworks.check(TrainSpec(**{**spec.__dict__, "extra": {"environment": "harbor", "length_penalty": 0.2}}),
+        frameworks.check(TrainSpec(**{**spec.__dict__, "extra": {"environment": "attempts", "length_penalty": 0.2}}),
                          "tinker")
-    with pytest.raises(ValueError, match="does not run sft on Harbor"):
+    with pytest.raises(ValueError, match="does not run sft from scored attempts"):
         frameworks.check(TrainSpec(**{**spec.__dict__, "method": "sft"}), "tinker")
-    assert frameworks.capabilities("tinker", "tinker").public()["harbor_tasks"] == ["rl"]
-
-
-def test_harbor_rl_is_priced_from_the_attempts_not_the_rows(tmp_path):
-    from opentrain.recipes.backends import tinker as tb
-
-    data = tmp_path / "d.jsonl"
-    data.write_text(json.dumps(ROWS[0]))
-    spec = TrainSpec(base_model="Qwen/Qwen3.5-4B", data=data, method="rl",
-                     extra={"environment": "harbor", "steps": 1, "prompts_per_step": 1, "samples": 2})
-    one = tb.TinkerBackend(tmp_path).estimate(spec)
-    more = tb.TinkerBackend(tmp_path).estimate(TrainSpec(**{**spec.__dict__, "extra": {**spec.extra, "steps": 4}}))
-    assert 0 < one and more == pytest.approx(4 * one, rel=1e-3)
+    assert frameworks.capabilities("tinker", "tinker").public()["from_attempts"] == ["rl"]
 
 
 TRACE = {"tools": [{"type": "function", "function": {"name": "bash", "parameters": {"type": "object"}}}],

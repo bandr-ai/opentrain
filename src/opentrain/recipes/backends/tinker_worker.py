@@ -44,9 +44,10 @@ def renderer_names(renderers: Any) -> set[str]:
 
 def renderer_name(spec, family: str) -> str:
     """The tinker-cookbook renderer for this run. An explicit ``extra["renderer"]`` wins. Otherwise a reasoning
-    model is trained the way OpenTrain serves it, with thinking off (``models.request_extra``; Tinker refuses
-    the ``thinking`` option), so it takes the family's no-thinking renderer when the cookbook has one
-    (``qwen3_5_disable_thinking``): training and inference then render the same tokens."""
+    model is trained with the run's thinking setting (``extra.thinking``: the dataset's ``inference.thinking``,
+    which evals and serving use too), off by default, so it takes the family's no-thinking renderer when the
+    cookbook has one (``qwen3_5_disable_thinking``). The sampler (``Prompter``) takes the same renderer:
+    training, sampling and inference render the same tokens."""
     from tinker_cookbook import model_info, renderers
 
     from opentrain.recipes.models import family_of
@@ -227,9 +228,13 @@ def _hf_datums(rows: list[dict[str, Any]], tokenizer: Any, spec, log) -> list[An
 
     log("renderer: HF tokenizer chat template (tinker-cookbook not installed)")
     from opentrain.recipes.data.windows import split_windows
+    from opentrain.recipes.models import spec_template_kwargs
+
+    kw = spec_template_kwargs(spec)
+    log(f"chat template switches: {kw or 'none (the template has no thinking switch)'}")
 
     def render(row):
-        return hf_supervised_tokens(tokenizer, hf_messages(row["messages"]), row.get("tools"))
+        return hf_supervised_tokens(tokenizer, hf_messages(row["messages"]), row.get("tools"), template=kw)
 
     out = []
     too_big: list[dict[str, Any]] = []
@@ -340,10 +345,10 @@ def _clients(spec, log, resume: str | None = None):
 
 
 def run(store: JobStore, job: dict[str, Any]) -> None:
-    if spec_from_dict(job["spec"]).extra.get("environment") == "harbor":  # RL with pi on task folders
-        from opentrain.recipes.backends.harbor_rl import run_harbor
+    if spec_from_dict(job["spec"]).extra.get("environment") == "attempts":  # rl_update: one batch of scored attempts
+        from opentrain.recipes.backends.harbor_rl import run_update
 
-        return run_harbor(store, job)
+        return run_update(store, job)
     if spec_from_dict(job["spec"]).method == "sft":
         return run_sft(store, job)
     return run_loop(store, job)
@@ -483,13 +488,15 @@ class Prompter:
             self.renderer = renderers.Inkling2() if family.split("/")[-1].startswith("Inkling-2") else renderers.Inkling()
             self.kind = "tml"
         elif not missing_modules("tinker_cookbook"):
-            from tinker_cookbook import model_info, renderers
+            from tinker_cookbook import renderers
 
-            name = spec.extra.get("renderer") or model_info.get_recommended_renderer_name(family)
+            name = renderer_name(spec, family)  # the renderer SFT on Tinker trains with: same thinking switch
             self.renderer = renderers.get_renderer(name, tokenizer, model_name=family)
             self.kind = "cookbook"
+        self.thinking = bool(spec.extra.get("thinking"))
         log(f"prompts rendered with {self.kind}"
-            + (f" ({type(self.renderer).__name__})" if self.kind != "hf" else " (HF chat template, thinking off)"))
+            + (f" ({type(self.renderer).__name__})" if self.kind != "hf"
+               else f" (HF chat template, thinking {'on' if self.thinking else 'off'})"))
 
     def prompt(self, messages: list[dict[str, Any]]) -> list[int]:
         if self.kind == "tml":
@@ -503,7 +510,7 @@ class Prompter:
             return list(self.renderer.build_generation_prompt(msgs).to_ints())
         from opentrain.recipes.backends.gpu_train import render
 
-        return render(self.tokenizer, messages, generation=True)
+        return render(self.tokenizer, messages, generation=True, thinking=self.thinking)
 
     def stop(self) -> list:
         if self.kind == "tml":

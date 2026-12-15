@@ -7,7 +7,6 @@ Two models are compared task by task on those rates: higher is fixed, lower is r
 """
 from __future__ import annotations
 
-from math import comb
 from typing import Any
 
 
@@ -50,20 +49,18 @@ def change(a: float | None, b: float | None) -> str:
     return "unchanged_pass" if a == 1 else "unchanged_fail"
 
 
-def sign_test_p(learned: int, lost: int) -> float:
-    """Exact two-sided sign test on the tasks that changed: the chance of a split at least this lopsided."""
-    n = learned + lost
-    if not n:
-        return 1.0
-    k = min(learned, lost)
-    return min(1.0, 2 * sum(comb(n, i) for i in range(k + 1)) / 2 ** n)
+def verdict(learned: int, lost: int, chance: float | None = None) -> str:
+    """``better``, ``worse``, ``close`` or ``same``, by the gate's own test (``stats.sign_p``, one-sided, at the
+    gate's chance): a page calls a gain exactly when the gate's test would. Five of five improving is p = 1/32:
+    ``better``; four of four is 1/16: ``close``."""
+    from opentrain.evals.harness.decisions.stats import sign_p
+    from opentrain.evals.rule import CHANCE
 
-
-def verdict(learned: int, lost: int, alpha: float = 0.05) -> str:
-    """``better``, ``worse``, ``close`` or ``same``: a gap is called only when the exact sign test puts chance below
-    ``alpha``. Five of five improving is p = 0.0625: still ``close``, too few tasks to call a gain."""
+    chance = CHANCE if chance is None else chance
     if not learned + lost:
         return "same"
-    if sign_test_p(learned, lost) >= alpha:
-        return "close"
-    return "better" if learned > lost else "worse"
+    if sign_p(learned, lost) <= chance:
+        return "better"
+    if sign_p(lost, learned) <= chance:
+        return "worse"
+    return "close"

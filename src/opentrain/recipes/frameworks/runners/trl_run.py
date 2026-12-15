@@ -106,6 +106,7 @@ def grpo(spec, rows, s):
         max_completion_length=int(s["max_new_tokens"]), temperature=float(s["temperature"]),
         use_vllm=True, vllm_mode="colocate", vllm_gpu_memory_utilization=float(s.get("vllm_memory", 0.3)),
         scale_rewards="none", loss_type="dapo", beta=0.0,  # Dr. GRPO advantages, token-mean loss, no KL term
+        chat_template_kwargs=common.template_kwargs(rows) or None,  # the run's thinking switch
         **common_args(spec, s))
     return lambda cb: GRPOTrainer(model=spec["base_model"], reward_funcs=grpo_reward(common.reward(spec)), args=cfg,
                                   train_dataset=Dataset.from_list(items), peft_config=lora(spec), callbacks=[cb])
@@ -124,7 +125,9 @@ def gkd(spec, rows, s):
         gradient_accumulation_steps=max(1, math.ceil(per_step / 4)),
         lmbda=1.0, beta=1.0, seq_kd=False, temperature=float(s["temperature"]),
         max_new_tokens=int(s["max_new_tokens"]), max_length=int(spec["max_tokens"]), **common_args(spec, s))
-    data = [{"messages": x["prompt"] + [{"role": "assistant", "content": x["reference"]}]} for x in items]
+    kw = common.template_kwargs(rows)
+    data = [{"messages": x["prompt"] + [{"role": "assistant", "content": x["reference"]}],
+             **({"chat_template_kwargs": kw} if kw else {})} for x in items]
     return lambda cb: GKDTrainer(model=spec["base_model"], teacher_model=s["teacher"], args=cfg,
                                  train_dataset=Dataset.from_list(data), peft_config=lora(spec), callbacks=[cb])
 

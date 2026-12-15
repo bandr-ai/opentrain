@@ -16,6 +16,7 @@ from typing import Any
 from opentrain.data.datasets import KAGGLE_FILETYPES
 from opentrain.kernel.jobs import JobContext
 from opentrain.kernel.tool import Tool, ToolContext, ToolError, ToolResult, schema
+from opentrain.kernel.tools.train import _plan_link, _plan_step
 from opentrain.recipes.defaults import METHODS
 
 
@@ -48,6 +49,110 @@ def _engine_model(ctx: ToolContext) -> str:
     from opentrain.kernel.engines import default_model
 
     return s.get("model") or default_model()
+
+
+# ---------------------------------------------------------------------- what a job costs, and its plan step
+
+FREE_LOCAL = ("scripted", "fake", "ollama", "lmstudio")
+"""Providers that cost no dollars besides the agent logins (``engines.agents.AGENTS``, on plan limits): local
+servers and tests."""
+
+
+def usd_estimate(state: Path, target: str, rows: int, max_tokens: int = 2048, prompt_tokens: int = 800) -> float | None:
+    """Dollars ``rows`` answers from ``target`` may cost: 0 for a free model, None when it cannot be priced
+    before it runs (an API model with no list price). Rough on purpose: it is what the person approves."""
+    from opentrain.kernel.complete import VERSION
+
+    m = VERSION.match(target or "")
+    if m:
+        from opentrain.evals.registry import Registry, RegistryError
+
+        try:
+            v = Registry(state).get(m.group(1))
+        except RegistryError:
+            return None
+        if v.is_prompt:
+            return usd_estimate(state, v.checkpoint, rows, max_tokens, prompt_tokens) \
+                if "/" in v.checkpoint or VERSION.match(v.checkpoint) else None
+        if v.backend in ("fake", "local"):
+            return 0.0
+        if v.backend in ("modal", "runpod", "tinker"):
+            return _hosted_usd(v.backend, v.base_model, rows, max_tokens, prompt_tokens)
+        return None
+    from opentrain.kernel.engines.agents import AGENTS
+
+    provider, _, mid = (target or "").partition("/")
+    if provider in AGENTS or provider in FREE_LOCAL:
+        return 0.0
+    if provider in ("modal", "runpod", "tinker"):
+        return _hosted_usd(provider, mid, rows, max_tokens, prompt_tokens)
+    try:
+        from opentrain.kernel.engines import model_info
+
+        info = model_info(target)
+    except Exception:  # noqa: BLE001 - an unknown model is priced as unknown, never free
+        return None
+    if not (info.input_price or info.output_price):
+        return None
+    return round(rows * (prompt_tokens * info.input_price + max_tokens * info.output_price) / 1e6, 4)
+
+
+def _hosted_usd(host: str, base: str, rows: int, max_tokens: int, prompt_tokens: int) -> float:
+    """A model on the person's own GPU or Tinker account: Modal and RunPod bill GPU time (RunPod's GPUs cost
+    less than Modal's, so Modal's estimate is the ceiling for both); Tinker bills tokens at its list price, the
+    dearest listed one for a model not on the list."""
+    if host == "tinker":
+        from opentrain.recipes.backends.tinker import PREFILL_USD_PER_MTOK as P
+        from opentrain.recipes.backends.tinker import SAMPLE_USD_PER_MTOK as S
+
+        sample, prefill = S.get(base, max(S.values())), P.get(base, max(P.values()))
+        return round(rows * (prompt_tokens * prefill + max_tokens * sample) / 1e6, 4)
+    from opentrain.recipes.backends.modal_backend import eval_estimate
+
+    return eval_estimate(base, rows, max_tokens)
+
+
+def _plus(a: float | None, b: float | None) -> float | None:
+    return None if a is None or b is None else round(a + b, 4)
+
+
+def _pick_step(ctx: ToolContext, kind: str, usd: float | None, about: str | None = None,
+               planned: bool = True) -> str:
+    """The plan step a dataset job runs under. Free work (``usd`` 0) joins an open approved step of its kind if
+    there is one, so that step completes when the job ends, and otherwise needs nothing. Paid work must be an
+    approved plan step (or an approved proposal) of ``kind``. ``planned=False``: a quick paid look (an eval on
+    training rows) that takes no step. A rung of a ladder runs under the ladder's step ("")."""
+    from opentrain.kernel import plan
+
+    if getattr(ctx, "under_ladder", False):
+        return ""  # the ladder's own step and approval cover its rungs
+    if usd == 0:
+        return plan.attach(ctx.project, ctx.session_id, kind, about) if planned else ""
+    return _plan_step(ctx, kind, about=about) if planned else ""
+
+
+def _paid_step(ctx: ToolContext, kind: str, usd: float | None, what: str, about: str | None = None,
+               planned: bool = True) -> str:
+    """The plan step a dataset job runs under (``_pick_step``), and the person's yes to its spend: checked against
+    that step's estimate, asking once with the real figure when the step had none; with no step, its spend fits
+    the approved plan's room or the person is asked."""
+    step = _pick_step(ctx, kind, usd, about, planned)
+    if usd != 0 and not getattr(ctx, "under_ladder", False):
+        _ask_now(ctx, "spend", [what if usd is None else f"~${usd:.2f}: {what}"],
+                 {"usd": usd, "what": what, "kind": kind})
+    return step
+
+
+def _ask_now(ctx: ToolContext, action: str, resources: list[str], metadata: dict[str, Any]) -> None:
+    """``ctx.ask`` from a tool that runs in a worker thread (the event loop is free meanwhile)."""
+    perms = (getattr(ctx.project, "services", None) or {}).get("permissions")
+    if perms is None:
+        return  # no permission service (a script, a test): nothing to ask
+    loop = getattr(ctx, "loop", None)
+    if loop is None:
+        raise ToolError(f"Not run: this needs the person's yes ({action}: {', '.join(resources)}) and cannot ask "
+                        "from here")
+    asyncio.run_coroutine_threadsafe(ctx.ask(action, resources, metadata=metadata), loop).result()
 
 
 def summarize(state: Path, name: str) -> dict[str, Any]:
@@ -112,17 +217,22 @@ async def dataset_import(ctx: ToolContext, name: str, path: str | None = None, h
                          system: str | None = None, kaggle: str | None = None, file: str | None = None,
                          input_template: str | None = None, output_template: str | None = None,
                          heldout: float | None = None) -> Any:
-    from opentrain.data.datasets import DatasetError, apply_template, read_file, read_hf, read_kaggle
+    from opentrain.data import sources
+    from opentrain.data.datasets import DatasetError, apply_template, read_hf, read_kaggle
 
     if sum(map(bool, (path, hf, kaggle))) != 1:
-        raise ToolError("give exactly one of path (a JSONL/JSON/CSV file), hf (a Hugging Face dataset id) or kaggle "
-                        "(a Kaggle dataset id, owner/name)")
+        raise ToolError("give exactly one of path (a file, folder or archive here, a URL, or s3:// / gs://), hf (a "
+                        "Hugging Face dataset id) or kaggle (owner/name, or competitions/<name>)")
     tf = _tf(ctx)
     remote_limit = max(1, min(int(limit or 2000), 50_000))
     if heldout is not None and not 0 <= float(heldout) <= 1:
         raise ToolError("heldout is a fraction from 0 to 1 (1: every row is for evaluation only)")
     heldout = _heldout_side(ctx, name, heldout)
-    if path:
+    cache = ctx.project.state / "tmp" / "sources"
+    if path and sources.is_remote(path):
+        await ctx.ask("download", [path], metadata={"url": path})
+        raws, source = await asyncio.to_thread(_err(sources.read), path, cache, file=file, limit=remote_limit)
+    elif path:
         p = Path(path).expanduser()
         p = p if p.is_absolute() else ctx.project.directory / p
         from opentrain.kernel.tools.paths import guard
@@ -130,11 +240,11 @@ async def dataset_import(ctx: ToolContext, name: str, path: str | None = None, h
         guard(ctx.project, p)
         if ctx.agent.name != "outside":  # an outside agent reads files under its own permissions
             await ctx.ask("read", [str(p)], metadata={"path": str(p)})  # the user's read rules (.env, keys)
-        raws = await asyncio.to_thread(_err(read_file), p)
-        source = {"file": str(p)}
+        raws, got = await asyncio.to_thread(_err(sources.read), str(p), cache, file=file, limit=10**9)
+        source = {"file": str(p) if p.is_file() and got["file"] == p.name else f"{p}:{got['file']}"}
     elif kaggle:
         await ctx.ask("download", [f"kaggle.com/datasets/{kaggle}"], metadata={"dataset": kaggle})
-        raws, source = await asyncio.to_thread(_err(read_kaggle), kaggle, file=file, limit=remote_limit)
+        raws, source = await asyncio.to_thread(_err(read_kaggle), kaggle, file=file, limit=remote_limit, cache=cache)
     else:
         await ctx.ask("download", [f"huggingface.co/datasets/{hf}"], metadata={"dataset": hf})
         raws, source = await asyncio.to_thread(_err(read_hf), hf, split=split, config=config, limit=remote_limit)
@@ -237,13 +347,23 @@ def dataset_edit(ctx: ToolContext, name: str, description: str | None = None, sy
         _controls(ctx, name, grader)
         _err(ds.update_meta)(name, grader=grader)
         out["grader"] = describe(grader)
-    if inference is not None:  # how every model answers this dataset in evals: {thinking, max_tokens}
-        asked = int(inference.get("max_tokens") or 2048)
+    if inference is not None:  # how every model answers this dataset: evals, training, RL sampling, serving
+        from opentrain.evals.datasets import frozen_message, sealed_scoring, settings
+
+        thinking = bool(inference.get("thinking", False))
+        # a thinking answer needs room for its reasoning: 2048 tokens cut most of them off before the answer
+        asked = int(inference.get("max_tokens") or (THINKING_MAX_TOKENS if thinking else 2048))
         if not 1 <= asked <= 32768:
             raise ToolError(f"inference.max_tokens must be from 1 to 32768; got {asked}")
-        clean = {"thinking": bool(inference.get("thinking", False)), "max_tokens": asked}
+        clean = {"thinking": thinking, "max_tokens": asked}
+        if _evaluated(ctx, name) and settings(clean) != settings(_err(ds.meta)(name).get("inference")):
+            raise ToolError(frozen_message(name, "inference settings", sealed_scoring(ctx.project.state, name)))
         _err(ds.update_meta)(name, inference=clean)
         out["inference"] = clean
+    if system is not None and _evaluated(ctx, name) and (system or None) != (_err(ds.meta)(name).get("system") or None):
+        from opentrain.evals.datasets import frozen_message
+
+        raise ToolError(frozen_message(name, "system prompt"))
     if description is not None or system is not None:
         _err(ds.update_meta)(name, description=description, system=system)
     if remove_ids:
@@ -289,6 +409,9 @@ def dataset_label(ctx: ToolContext, name: str, teacher: str | None = None, only_
         raise ToolError(f"every training row in {name} already has a reference answer")
     model = teacher or _engine_model(ctx)
     state = ctx.project.state
+    step = _paid_step(ctx, "teach", usd_estimate(state, model, len(todo)),
+                      f"{model} writes reference answers for {len(todo)} training rows of {name} (the rows' prompts "
+                      "go to it)")
     meter = _meter(ctx, f"label {name} with {model}")
 
     def work(job: JobContext) -> Any:
@@ -320,6 +443,7 @@ def dataset_label(ctx: ToolContext, name: str, teacher: str | None = None, only_
         ctx.session_id, "label", f"label {name} with {model}", work,
         summarize=lambda r: f"{r['labelled']} rows labelled by {r['teacher']}, {r['failed']} failed, "
                             f"${r['cost_usd']:.2f}.")
+    _plan_link(ctx, step, job)
     return ToolResult(f"Started job {job['id']} (labelling {len(todo)} rows of {name} with {model}). You will get "
                       "a system reminder when it ends.", title=f"label {name}", metadata={"job_id": job["id"]})
 
@@ -344,15 +468,19 @@ def _run_id(ctx: ToolContext) -> str | None:
 
 
 def _meter(ctx: ToolContext, what: str, estimate: float = 0.0):
-    from opentrain.kernel.budget import Meter
+    """API calls row by row (labels, judges, an API model scored): recorded, not capped by the GPU budget. A
+    served model's GPU time is reserved on its own (``evals.datasets``) and is capped."""
+    from opentrain.kernel.budget import API, Meter
 
-    return Meter(_ledger(ctx), what, _run_id(ctx), estimate)
+    return Meter(_ledger(ctx), what, _run_id(ctx), estimate, kind=API)
 
 
 def _charge(ctx: ToolContext, usd: float, what: str) -> None:
     """Record what a call already spent: always, even past the budget (the money is gone)."""
     if usd > 0:
-        _ledger(ctx).charge(usd, what, _run_id(ctx))
+        from opentrain.kernel.budget import API
+
+        _ledger(ctx).charge(usd, what, _run_id(ctx), kind=API)
 
 
 def _model_ok(ctx: ToolContext, model: str) -> None:
@@ -368,27 +496,34 @@ def _model_ok(ctx: ToolContext, model: str) -> None:
 _HELDOUT_SLOTS = threading.Lock()
 
 
-def _heldout_slot_free(ctx: ToolContext, name: str, model: str, now: dict[str, Any]) -> None:
-    """Refuse a held-out eval past the cap. Saved results count, and so do held-out evals of the same model and
-    settings still running or queued: each would reveal a score when it ends. One that fails or is cancelled
-    saves no result and shows no score, so its slot comes back."""
-    from opentrain.evals.datasets import comparable, heldout_eval_cap, latest
+def _heldout_slot_free(ctx: ToolContext, name: str, model: str) -> None:
+    """Refuse a held-out eval past the cap: one budget per model on each dataset, whatever settings or system
+    prompt each eval ran with (a change of settings never buys fresh looks at the sealed rows). Saved results
+    count, and so do held-out evals of the same model still running or queued: each would reveal a score when it
+    ends. One that fails or is cancelled saves no result and shows no score, so its slot comes back."""
+    from opentrain.evals.datasets import heldout_eval_cap, latest, list_evals
 
-    made, cap = comparable(ctx.project.state, name, model), heldout_eval_cap()
+    state = ctx.project.state
+    made = [e for e in list_evals(state, name, model) if e["split"] == "heldout" and not e.get("cancelled")]
+    cap = heldout_eval_cap()
     going = [j for j in ctx.project.services["jobs"].list(active=True)
              if j.get("kind") == "eval" and j.get("split") == "heldout" and j.get("dataset") == name
-             and j.get("target") == model and j.get("settings") == now]
+             and j.get("target") == model]
     if len(made) + len(going) < cap:
         return
     if not made:
         raise ToolError(f"{model} already has {len(going)} held-out eval(s) on {name} running ({going[0]['id']}); "
                         f"the most is {cap}. Wait for it: the first full one is what the gate uses. To learn "
                         "more meanwhile, evaluate on training rows (split=train).")
-    raise ToolError(f"{model} already has {len(made)} held-out evals on {name} as it is now"
+    speaks = latest(state, name, model)
+    raise ToolError(f"{model} already has {len(made)} held-out evals on {name}"
                     + (f" and {len(going)} running" if going else "")
-                    + f" (the most is {cap}); the gate uses the first full one "
-                    f"({latest(ctx.project.state, name, model)['id']}), so another run changes nothing. To learn "
-                    "more, evaluate on training rows (split=train).")
+                    + f" (the most is {cap}, whatever settings each ran with)"
+                    + (f"; the gate uses the first full one ({speaks['id']}), so another run changes nothing"
+                       if speaks else "; none of them can speak at the gate now (the dataset's grader, held-out "
+                       "rows or system prompt changed since), so the gate cannot score it on this dataset until "
+                       "the person allows more held-out evals (OPENTRAIN_HELDOUT_EVALS); say so to them")
+                    + ". To learn more, evaluate on training rows (split=train).")
 
 
 def dataset_eval(ctx: ToolContext, name: str, model: str, limit: int | None = None,
@@ -412,13 +547,25 @@ def dataset_eval(ctx: ToolContext, name: str, model: str, limit: int | None = No
     meter = _meter(ctx, f"eval {model} on {name}")
     admitted = _err(admit)(state, directory, name, split)  # what the job runs with, however long it waits
     now = admitted["inference"]
+    from opentrain.kernel.complete import is_version
+
+    n = len(ids) if ids else (limit or (len(_ds(ctx).heldout_ids(name)) if split == "heldout" else
+                                        len(_err(_ds(ctx).rows)(name))))
+    mt = int((now or {}).get("max_tokens") or 2048)
+    usd = usd_estimate(state, model, n, mt)
+    if (meta.get("grader") or {"type": "judge"}).get("type") == "judge":
+        usd = _plus(usd, usd_estimate(state, (meta.get("grader") or {}).get("model") or judge, n, 300, 2000))
+    # which planned step: the untrained model (a provider/model) or a trained or prompt version, by structure
+    step = _paid_step(ctx, "eval", usd, f"{model} answers {n} {'held-out' if split == 'heldout' else 'training'} "
+                      f"rows of {name}, graded", about="version" if is_version(model) else "base",
+                      planned=split == "heldout")
 
     def work(job: JobContext) -> Any:
         job.progress(0.0, f"running {model} on {split} rows of {name}")
         rec = run(state, directory, name, model, split=split, limit=limit, ids=ids, judge_model=judge,
                   admitted=admitted, budget=meter,  # each row is reserved before it runs and settled after: none goes unrecorded
                   progress=lambda d, n: job.progress(d / n, f"{d}/{n} rows done"), batched=batched,
-                  cancelled=lambda: job.cancel_event.is_set())
+                  cancelled=lambda: job.cancel_event.is_set(), session_id=ctx.session_id)
         out = {"eval": rec["id"], "model": model, "dataset": name, "split": split, **rec["summary"]}
         if split == "train":  # held-out results are aggregate only: which rows fail is part of the seal
             out["failed_ids"] = [r["id"] for r in rec["rows"] if r["passed"] is False][:40]
@@ -431,11 +578,12 @@ def dataset_eval(ctx: ToolContext, name: str, model: str, limit: int | None = No
 
     with _HELDOUT_SLOTS:  # counted and started together: two calls at once cannot both take the last slot
         if split == "heldout":
-            _heldout_slot_free(ctx, name, model, now)
+            _heldout_slot_free(ctx, name, model)
         job = ctx.project.services["jobs"].start_local(ctx.session_id, "eval", f"eval {model} on {name}", work,
                                                        summarize=summary)
         ctx.project.store.update("job", job["id"], {"dataset": name, "target": model, "split": split,
                                                     "settings": now, "eval_hash": admitted.get("heldout_sha")})
+    _plan_link(ctx, step, job)
     return ToolResult(f"Started job {job['id']} (evaluating {model} on {name}, {split}). You will get a system "
                       "reminder with the score when it ends. Do not poll.", title=f"eval {model}",
                       metadata={"job_id": job["id"]})
@@ -655,11 +803,8 @@ async def dataset_train(ctx: ToolContext, name: str, epochs: int | None = None, 
                         settings: dict[str, Any] | None = None, smoke: bool = False, skip_reason: str | None = None,
                         exclude: list[str] | None = None) -> ToolResult:
     """``exclude``: training rows kept out of training (a ladder's dev slice); not an argument the agent sees."""
-    from opentrain.kernel.tools.recipe_design import refuse_undesigned
     from opentrain.kernel.tools.train import job_start
 
-    if not smoke:
-        refuse_undesigned(ctx, skip_reason)
     t = chat_training(ctx)  # the designed recipe's method and settings are this run's, unless the call says otherwise
     refuse_custom(t, method, name)
     method = method or (t.get("method") if t.get("method") in METHODS else None)
@@ -671,12 +816,14 @@ async def dataset_train(ctx: ToolContext, name: str, epochs: int | None = None, 
             res.output += f" Not used, the prompt method has no place for them: {', '.join(p['design_unused'])}."
         return res
     refuse_unimported(ctx, name)  # a prompt run builds no training set: only training reads the mix
-    r = with_design(recipe_for(ctx, name, method, settings), t)
+    r = with_design(recipe_for(ctx, name, method, settings), t)  # the designed settings: this rung's starting points
+    refuse_thinking_conflict(r)
     if not (skip_reason or "").strip() and r.get("from_design"):  # the recipe's sources are its reason to start here
         skip_reason = f"the designed recipe {r['from_design']} starts at {r['method']}"
     if not smoke:  # a smoke run is a check of a few cents; the real run is the one that climbs
         refuse_untried(ctx, name, r["method"], r["plan"], skip_reason)
     r = with_overrides(r, epochs, lora_rank, learning_rate, settings)
+    r = with_inference(r, _ds(ctx).meta(name).get("inference"), _tf(ctx).base_model, name, settings)
     if r["method"] in ("rl", "opd") and "steps" not in (settings or {}):  # as many steps as the budget left pays for
         cost = await asyncio.to_thread(recipe_cost, ctx, name, r, True)
         if cost.get("over_budget") and not smoke:
@@ -704,6 +851,14 @@ async def dataset_train(ctx: ToolContext, name: str, epochs: int | None = None, 
     data_said = {"dataset": name, "examples": manifest.get("examples"), "recipe": manifest["recipe"],
                  "recipe_hash": manifest["recipe_hash"], "recipe_from": manifest["recipe_from"],
                  "sources": manifest.get("sources"), "steps": steps or None}
+    if jid and r.get("inference"):
+        from opentrain.kernel.tools.train import _jobs
+        from opentrain.recipes.models import describe_thinking
+
+        inf = r["inference"]
+        notes += after_launch(ctx, jid, "the scoring note", _jobs(ctx).append_log, jid,
+                              f"{name} is scored with thinking {describe_thinking(_tf(ctx).base_model, inf['thinking'])}"
+                              f" and up to {inf['max_tokens']} tokens per answer: the same settings as this run")
     if jid:
         notes += after_launch(ctx, jid, "the data recipe", used, ctx.project, ctx.session_id, "data", data_said)
         notes += after_launch(ctx, jid, "the job's dataset", ctx.project.store.update, "job", jid, {
@@ -769,9 +924,96 @@ def recipe_for(ctx: ToolContext, name: str, method: str | None = None,
         r = make(method)
         if method is None and r["method"] == "prompt" and len(r["plan"]) > 1 and prompt_done(ctx.project.state, name):
             r = {**make(r["plan"][1]), "prompt_step": "done: a prompt version exists for this dataset; it is the bar"}
-        return r
+        r = _thinking_fit(r, rows, ds.meta(name).get("inference"), tf.base_model, name)
+        return with_inference(r, ds.meta(name).get("inference"), tf.base_model, name, settings)
     except ValueError as exc:
         raise ToolError(str(exc)) from None
+
+
+IMITATES = ("sft",)
+"""Methods that train on the rows' own answers; the others train on what the model samples itself."""
+
+
+def _reasons(row: dict[str, Any]) -> bool:
+    """The row's answer carries its reasoning (a think block, or a reasoning field the template renders)."""
+    m = (row.get("messages") or [{}])[-1]
+    return m.get("role") == "assistant" and bool(m.get("reasoning_content") or "</think>" in (m.get("content") or ""))
+
+
+def _thinking_fit(r: dict[str, Any], rows: list[dict[str, Any]], inference: dict[str, Any] | None, base: str,
+                  name: str) -> dict[str, Any]:
+    """With thinking on, a method that imitates the rows needs rows that show their reasoning: answer-only rows
+    teach the model to open its think block and close it at once, so it stops reasoning. The methods that
+    sample the model's own answers (rejection, RL, distillation) keep it. The recipe says so and lists what
+    would work (``thinking_conflict``); which way to go is the agent's choice, and a training run of the
+    conflicting method is refused until it is made (``refuse_thinking_conflict``)."""
+    from opentrain.evals.datasets import settings as eval_settings
+    from opentrain.recipes.models import thinking_for
+
+    if r.get("method") not in IMITATES or not thinking_for(base, eval_settings(inference)["thinking"]):
+        return r
+    labelled = [x for x in rows if (x.get("messages") or [{}])[-1].get("role") == "assistant"]
+    bare = sum(1 for x in labelled if not _reasons(x))
+    if not bare:
+        return r
+    why = (f"{name} is scored with thinking on, but {bare} of its {len(labelled)} answers show no reasoning: "
+           f"{r['method']} on them teaches the model to skip its thinking")
+    sampling = [m for m in r.get("plan") or [] if m not in IMITATES and m != "prompt"]
+    options = ["add the reasoning to those answers (a <think>...</think> block before each)",
+               f"turn thinking off (`data edit` {name} inference={{thinking: false}}, before its held-out rows are "
+               "scored)",
+               (f"train with {' or '.join(sampling)}, which train on the model's own reasoning" if sampling else
+                "give the dataset a python grader so rejection sampling or RL can train on the model's own "
+                "reasoning")]
+    return {**r, "thinking_conflict": {"why": why, "options": options}}
+
+
+def refuse_thinking_conflict(r: dict[str, Any]) -> None:
+    """A training run that would teach the model to skip its thinking does not start until the agent chose."""
+    c = r.get("thinking_conflict")
+    if c:
+        raise ToolError(f"{c['why']}. Choose one: " + "; or ".join(c["options"]) + ".")
+
+
+THINKING_MAX_TOKENS = 8192
+"""``inference.max_tokens`` when a dataset turns thinking on and names none."""
+
+
+def with_inference(r: dict[str, Any], inference: dict[str, Any] | None, base: str, name: str,
+                   settings: dict[str, Any] | None = None) -> dict[str, Any]:
+    """The recipe with the dataset's inference settings, so a model is trained as it is scored and served.
+    Thinking is the dataset's (``models.thinking_for``); a recipe asking otherwise is refused. A sampling method
+    samples up to ``inference.max_tokens`` with thinking on (a cut-off thinking answer has nothing to grade),
+    and keeps the recipe's shorter length with it off (that length sets the price and the steps)."""
+    if r.get("method") == "prompt":
+        return r
+    from opentrain.evals.datasets import settings as eval_settings
+    from opentrain.recipes.models import describe_thinking, thinking_for
+
+    inf = eval_settings(inference)
+    t = thinking_for(base, inf["thinking"])
+    asked = (settings or {}).get("thinking")
+    if asked is not None and t is not None and bool(asked) != t:
+        raise ToolError(
+            f"thinking {'on' if asked else 'off'} differs from how {name} is scored (thinking "
+            f"{'on' if t else 'off'}): a model trained one way and scored and served another says nothing. "
+            f"Thinking is the dataset's setting: change it with `data edit` {name} inference={{thinking: "
+            f"{str(bool(asked)).lower()}, max_tokens: ...}} (before its held-out rows are scored, or score the base "
+            "again), and leave it out of the recipe.")
+    extra = {k: v for k, v in (r.get("extra") or {}).items() if k != "thinking"}
+    if t:
+        extra["thinking"] = True
+    cap, note = inf["max_tokens"], ""
+    if "max_new_tokens" in extra:
+        cur = int(extra["max_new_tokens"])
+        new = cap if t and "max_new_tokens" not in (settings or {}) else min(cur, cap)
+        extra["max_new_tokens"] = new
+        note = f"; samples up to {new} new tokens" + (f" (asked {cur}: capped)" if new < cur else "")
+    used = {"thinking": t, "max_tokens": cap, **({"max_new_tokens": extra["max_new_tokens"]}
+                                                 if "max_new_tokens" in extra else {})}
+    why = f"thinking {describe_thinking(base, inf['thinking'])} and up to {cap} tokens per answer, as {name} is scored"
+    base_why = str(r.get("why") or "").split("; thinking ")[0]
+    return {**r, "extra": extra, "inference": used, "why": f"{base_why}; {why}{note}" if base_why else why + note}
 
 
 async def dataset_search(ctx: ToolContext, query: str | None = None, queries: list[str] | None = None,
@@ -821,11 +1063,11 @@ async def dataset_search(ctx: ToolContext, query: str | None = None, queries: li
         elif not isinstance(res, list):
             out[name] = res
     out["candidates"] = await asyncio.to_thread(rank_candidates, qs[:4], found, limit)
-    out["next"] = ("dataset_peek the promising ones (hf=, where query/where look inside the rows; or kaggle=), then "
-                   "dataset_import a small slice (limit 200) to look at")
+    out["next"] = ("`data peek` the promising ones (hf=, where query/where look inside the rows; or kaggle=), then "
+                   "`data import` a small slice (limit 200) to look at")
     if "github" in wanted:
         out["next"] += ("; for a GitHub repo, webfetch its README to find the data files, download one into the "
-                        "project and dataset_import path=")
+                        "project and `data import` path=")
     return out
 
 
@@ -1015,6 +1257,7 @@ def dataset_recipe(ctx: ToolContext, name: str, method: str | None = None, epoch
     if isinstance((r.get("extra") or {}).get("grader"), dict):  # the reward's code is sent with the job, not shown
         r = {**r, "extra": {**r["extra"], "grader": {k: v for k, v in r["extra"]["grader"].items() if k != "source"}}}
     r = with_overrides(r, epochs, lora_rank, learning_rate, settings)
+    r = with_inference(r, _ds(ctx).meta(name).get("inference"), _tf(ctx).base_model, name, settings)
     cost = recipe_cost(ctx, name, r, fit="steps" not in (settings or {}))
     return {**fit_steps(r, cost), "cost": cost}
 
@@ -1142,16 +1385,21 @@ async def prompt_optimize(ctx: ToolContext, name: str, settings: dict[str, Any],
         out = prompt_version(ctx, x["model"], system=x["system"], dataset=name)
         return ToolResult(json.dumps(out), title=f"prompt on {name}")
     est = estimate(int(x["budget"]), int(x["minibatch"]), x["model"], x["reflection_model"])
-    from opentrain.kernel.budget import BudgetExceeded, budget_left
+    from opentrain.kernel.budget import API, BudgetExceeded
 
-    left = min(budget_left(ctx.project, ctx.session_id), float(x.get("max_usd") or float("inf")))
+    left = float(x.get("max_usd") or float("inf"))  # API calls: the GPU budget does not cap them
     if est["usd"] > left:
-        raise ToolError(f"prompt optimization is estimated at ${est['usd']:.2f}; the budget has ${left:.2f} left")
-    await ctx.ask("spend", [f"~${est['usd']:.2f} optimizing a prompt on {name}"], metadata={"dataset": name, **est})
+        raise ToolError(f"prompt optimization is estimated at ${est['usd']:.2f}, over max_usd ${left:.2f}")
+    free = all(usd_estimate(ctx.project.state, m, 1) == 0 for m in (x["model"], x["reflection_model"]))
+    step = _pick_step(ctx, "prompt", 0 if free else None)
+    if not free and not getattr(ctx, "under_ladder", False):  # GEPA on paid models: a paid run, asked under its step
+        await ctx.ask("spend", [f"~${est['usd']:.2f}: GEPA rewrites the prompt on {name}'s training rows "
+                                f"(they go to {x['model']} and {x['reflection_model']})"],
+                      metadata={"dataset": name, "usd": est["usd"], **est})
     state, directory, judge, tf = ctx.project.state, ctx.project.directory, _engine_model(ctx), _tf(ctx)
     ledger = _ledger(ctx)
     try:  # the estimate is held from the start, and settled to what it really cost
-        rid = ledger.reserve(est["usd"], f"prompt optimization on {name}", _run_id(ctx))
+        rid = ledger.reserve(est["usd"], f"prompt optimization on {name}", _run_id(ctx), kind=API)
     except BudgetExceeded as exc:
         raise ToolError(str(exc)) from None
 
@@ -1191,6 +1439,7 @@ async def prompt_optimize(ctx: ToolContext, name: str, settings: dict[str, Any],
         ledger.release(rid)
         raise
     ctx.project.store.update("job", job["id"], {"dataset": name, "method": "prompt", "recipe": {**r, "extra": x}})
+    _plan_link(ctx, step, job)
     return ToolResult(f"Started job {job['id']} (GEPA prompt optimization on {name}'s training rows, ~"
                       f"${est['usd']:.2f}). You will get a system reminder when it ends. Do not poll.",
                       title=f"prompt on {name}", metadata={"job_id": job["id"]})
@@ -1225,46 +1474,60 @@ def prompt_version(ctx: ToolContext, model: str, system: str | None = None, path
             "next": f"{nxt}: it is scored, gated and served like any version"}
 
 
-def best_prompt_version(state: Path, dataset: str, exclude: str | None = None) -> str | None:
-    """The prompt version with the best held-out score on ``dataset``: the bar for training runs."""
-    from opentrain.evals.datasets import latest
+def best_prompt_version(state: Path, dataset: str, exclude: str | None = None, scan: Any = None) -> str | None:
+    """The best prompt version on ``dataset``: the bar for training runs. Picked on training rows when every
+    candidate was scored on the same ones (``dataset_eval split=train``, a ladder's dev slice), so the sealed rows
+    only confirm it; otherwise the best held-out score, which overstates the bar a little (best of N on the same
+    rows), never the candidate."""
+    from opentrain.evals.datasets import Scan, latest
     from opentrain.evals.registry import Registry
 
-    best, score = None, None
+    scan = scan or Scan(state, dataset)
+    held: dict[str, float] = {}
     for v in Registry(state).versions():
         if not v.is_prompt or v.dataset != dataset or v.version == exclude:
             continue
-        ev = latest(state, dataset, v.version)
-        if ev and (score is None or ev["summary"]["mean_score"] > score):
-            best, score = v.version, ev["summary"]["mean_score"]
-    return best
+        ev = latest(state, dataset, v.version, scan=scan)
+        if ev:
+            held[v.version] = ev["summary"]["mean_score"]
+    if len(held) > 1:
+        dev: dict[str, dict[str, float]] = {}
+        for version in held:
+            ev = next((r for r in scan.records if r["target"] == version and r["split"] == "train"), None)
+            if ev:
+                dev[version] = {r["id"]: r["score"] for r in ev["rows"] if r.get("score") is not None}
+        shared = set.intersection(*(set(d) for d in dev.values())) if len(dev) == len(held) else set()
+        if shared:
+            return max(dev, key=lambda v: (sum(dev[v][i] for i in shared) / len(shared), held[v]))
+    return max(held, key=held.get) if held else None
 
 
-def gate_and_promote(state: Path, v: Any, baseline: str | None, *, allow_regressions: bool,
-                     where: str = "") -> dict[str, Any] | None:
+def gate_and_promote(state: Path, v: Any, baseline: str | None, *, where: str = "",
+                     rule: Any = None) -> dict[str, Any] | None:
     """The dataset gate for version ``v``, the one rule the agent and the web app both promote by: it must beat
     the baseline (``baseline``, else what is live, else the best prompt-only version), what is live whatever
     baseline was named, and, when it was trained, the best prompt-only version too. Records the verdict and
     promotes a pass. None when there is nothing to compare with."""
-    from opentrain.evals.datasets import decide
+    from opentrain.evals.datasets import Scan, decide
     from opentrain.evals.registry import Registry
 
     reg = Registry(state)
     cur = reg.current()
+    scan = Scan(state, v.dataset)
     live = cur.version if cur and cur.version != v.version else None
-    bar = None if v.is_prompt else best_prompt_version(state, v.dataset, exclude=v.version)
+    bar = None if v.is_prompt else best_prompt_version(state, v.dataset, exclude=v.version, scan=scan)
     base = baseline or live or bar
     if not base:
         return None
-    d = decide(state, v.dataset, v.version, base, allow_regressions=allow_regressions)
+    d = decide(state, v.dataset, v.version, base, rule=rule, scan=scan)
     if live and live != base:  # a weaker baseline named by hand never lets a version past what is live
-        b2 = decide(state, v.dataset, v.version, live, allow_regressions=allow_regressions)
+        b2 = decide(state, v.dataset, v.version, live, rule=rule, scan=scan)
         d["live"] = {"version": live, "score": b2.get("baseline_score"), "beaten": b2["promote"]}
         if not b2["promote"]:
             d["promote"] = False
             d["reasons"] = [*d["reasons"], f"does not beat the live {live}: " + "; ".join(b2["reasons"])]
     if bar and bar != base:  # training must beat the best prompt-only version too, not just the bare base
-        b2 = decide(state, v.dataset, v.version, bar, allow_regressions=True)
+        b2 = decide(state, v.dataset, v.version, bar, rule=rule, scan=scan)
         d["prompt_bar"] = {"version": bar, "score": b2.get("baseline_score"), "beaten": b2["promote"]}
         if not b2["promote"]:
             d["promote"] = False
@@ -1286,7 +1549,7 @@ def dataset_promote(ctx: ToolContext, version: str, baseline: str | None = None)
     if not v.dataset:
         raise ToolError(f"{version} was not trained on a dataset, so this gate does not apply; a coding "
                         "version ships with version_propose")
-    d = gate_and_promote(ctx.project.state, v, baseline, allow_regressions=_tf(ctx).allow_regressions)
+    d = gate_and_promote(ctx.project.state, v, baseline, rule=_tf(ctx).gate)
     if d is None:
         raise ToolError("nothing is live to compare with: name a baseline model you evaluated on the same dataset "
                         "(for example the base model's endpoint or the engine model)")
@@ -1393,7 +1656,7 @@ def tools() -> list[Tool]:
     obj = {"type": "object"}
     return [
         T("dataset_search", "Find public datasets for a use case on Hugging Face (dataset cards searched in full, "
-          "and names) and Kaggle, both at once: one ranked list of candidates, each with its relevance, license "
+          "and names) and Kaggle, both at once. One ranked list of candidates, each with its relevance, license "
           "('none declared' when the card names none), size, downloads, and for the best Hugging Face ones a sample "
           "row and its format match (prompt+answer imports as is; prompt only needs labels). Several phrasings in one call "
           "(queries: the task, the domain, benchmark names); filters narrow Hugging Face results by tag. "
@@ -1411,7 +1674,8 @@ def tools() -> list[Tool]:
              "filetype": {"type": "string", "enum": list(KAGGLE_FILETYPES),
                           "description": "Kaggle only"}}),
           noting(dataset_search, "data"), title=lambda a: a.get("query") or ", ".join(a.get("queries") or [])),
-        T("dataset_peek", "A dataset before importing it. kaggle=: license, size, description, tags and files. hf=: "
+        T("dataset_peek", "Look at a Hugging Face (hf=) or Kaggle (kaggle=) dataset before importing it, and search or "
+          "filter its rows. kaggle=: license, size, description, tags and files. hf=: "
           "license, gated, the start of its card, "
           "configs and splits with row counts, columns, whether rows can be searched and filtered, three example "
           "rows and the common values of small categorical columns. query: search the rows' text; where: a filter "
@@ -1420,8 +1684,9 @@ def tools() -> list[Tool]:
           S({"hf": {"type": "string"}, "config": {"type": "string"}, "split": {"type": "string"},
              "query": {"type": "string"}, "where": {"type": "string"}, "stats": {"type": "boolean"},
              "kaggle": {"type": "string"}}),
-          noting(dataset_peek), title=lambda a: a.get("hf") or a.get("kaggle") or ""),
-        T("dataset_recipe", "The tested training recipe for a dataset, with its cost on the Trainfile's trainer: task kind, the plan (which methods suit it, in "
+          noting(dataset_peek), title=lambda a: a.get("hf") or a.get("kaggle") or "", verbatim=True),
+        T("dataset_recipe", "The tested training recipe for a dataset, with its cost on the Trainfile's trainer. It gives the "
+          "task kind, the plan (which methods suit it, in "
           "order: prompt = GEPA on the base model's system prompt, no training; sft, opd = on-policy distillation, "
           "rl = GRPO, rejection = rejection sampling), the settings for "
           "one method (default: the plan's first), what to do first and what to try if the run does not beat the "
@@ -1437,15 +1702,19 @@ def tools() -> list[Tool]:
           "(the reference it came with, who labelled it since and when).",
           S({"name": {"type": "string"}, "offset": {"type": "integer"}, "limit": {"type": "integer"},
              "row_id": {"type": "string"}}, ["name"]),
-          dataset_show),
-        T("dataset_import", "Create or extend a dataset from a file (JSONL, JSON, CSV: chat 'messages', or "
-          "prompt/completion-like columns), a public Hugging Face dataset, or a Kaggle dataset. Rows are split "
+          dataset_show, verbatim=True),
+        T("dataset_import", "Create or extend a dataset from a table here, at a URL, in s3:// or gs://, on Hugging Face "
+          "or on Kaggle. Tables: CSV, TSV, JSON, JSONL, Parquet or Excel, gzipped or in an archive, with chat "
+          "'messages' or prompt/completion-like columns; Kaggle also takes competitions/<name>. Rows are split "
           "train/held-out by the Trainfile.",
           S({"name": {"type": "string", "description": "lowercase, e.g. support-replies"},
-             "path": {"type": "string"}, "hf": {"type": "string", "description": "e.g. openai/gsm8k"},
-             "kaggle": {"type": "string", "description": "owner/name, e.g. uciml/sms-spam-collection-dataset"},
-             "file": {"type": "string", "description": "Kaggle: which file in the dataset (default: the largest "
-                                                       "CSV/JSON/JSONL)"},
+             "path": {"type": "string", "description": "a file, folder or archive here, an https:// URL, or "
+                                                       "s3:// / gs:// (your own aws or gcloud login)"},
+             "hf": {"type": "string", "description": "e.g. openai/gsm8k"},
+             "kaggle": {"type": "string", "description": "owner/name (uciml/sms-spam-collection-dataset), or "
+                                                         "competitions/<name> once its rules are accepted"},
+             "file": {"type": "string", "description": "which table in a folder, archive or Kaggle dataset (default: "
+                                                       "the largest)"},
              "split": {"type": "string"}, "config": {"type": "string"}, "limit": {"type": "integer"},
              "input_key": {"type": "string"}, "output_key": {"type": "string"},
              "input_template": {"type": "string", "description": "build the prompt from columns, e.g. "
@@ -1455,34 +1724,34 @@ def tools() -> list[Tool]:
              "heldout": {"type": "number", "description": "share of new rows sealed for evaluation (default: the "
                          "Trainfile's); 1 makes an eval-only dataset, e.g. a benchmark's test split"},
              "description": {"type": "string"}, "system": {"type": "string"}}, ["name"]),
-          dataset_import, permission=lambda a: [("import", a["path"])] if a.get("path") else []),
+          dataset_import, permission=lambda a: [("import", a["path"])] if a.get("path") else [], changes_state=True),
         T("dataset_add", "Add rows you wrote or generated: objects with 'messages' (chat) or prompt and completion. "
           "Use this to build a dataset from the user's description, from documents, or from examples they paste.",
           S({"name": {"type": "string"}, "rows": {"type": "array", "items": obj},
              "description": {"type": "string"}, "system": {"type": "string"},
              "heldout": {"type": "number", "description": "share sealed for evaluation (default: the Trainfile's); "
                          "1 for evaluation rows you wrote first, 0 for training rows written after them"}},
-            ["name", "rows"]), dataset_add),
-        T("dataset_edit", "Change a dataset: description, system prompt, grader ({type: exact|contains|regex|json|"
+            ["name", "rows"]), dataset_add, changes_state=True),
+        T("dataset_edit", "Change a dataset: its description, system prompt, grader, rows, reference answers, or how "
+          "every model answers it in evals. grader: {type: exact|contains|regex|json|"
           "number|judge|command|python, rubric, pattern, model, command, path, threshold}; python: a .py file "
           "with reward(prompt, answer, reference) -> 0..1, which also runs inside RL; command: prints a 0-1 score, "
-          "or set exit_code: true; a grader that passes an empty or wrong answer is refused), remove rows by id, set reference "
-          "answers ({row_id: answer}), or set `inference` ({thinking: bool, max_tokens}): how every model answers "
-          "this dataset in evals, the same for the base and each trained version.",
+          "or set exit_code: true; a grader that passes an empty or wrong answer is refused. remove_ids: rows to "
+          "remove; label: reference answers ({row_id: answer}); `inference` ({thinking: bool, max_tokens}): how "
+          "every model answers this dataset in evals, the same for the base and each trained version.",
           S({"name": {"type": "string"}, "description": {"type": "string"}, "system": {"type": "string"},
              "grader": obj, "remove_ids": {"type": "array", "items": {"type": "string"}}, "inference": obj,
              "label": {"type": "object", "additionalProperties": {"type": "string"}}}, ["name"]),
-          dataset_edit, permission=lambda a: []),
+          dataset_edit, permission=lambda a: [], changes_state=True),
         T("dataset_label", "Job: write reference answers for training rows with a teacher model (distillation). "
           "Each row keeps the reference it came with and records the teacher and when (dataset_show row_id=); the "
           "data recipe's teacher step keeps a teacher's answer only where the grader passes it. Costs model tokens.",
           S({"name": {"type": "string"}, "teacher": {"type": "string", "description": "provider/model"},
              "only_missing": {"type": "boolean"}, "limit": {"type": "integer"}}, ["name"]),
-          dataset_label, permission=lambda a: [] if str(a.get("teacher") or "").startswith("claude-code/")
-          else [("spend", f"labelling {a['name']}")]),
+          dataset_label, permission=lambda a: []),  # paid labelling is a plan step; its spend is checked inside
         T("dataset_eval", "Job: run a model (provider/model, or a trained version like v3) on a dataset's held-out "
-          "rows and grade every answer. Held-out results are aggregate only (no row ids, no content), and a model "
-          "gets at most 3 held-out evals per dataset as it is now. Use it for the baseline before training and "
+          "rows and grade every answer, at most 3 held-out evals per model and dataset. Held-out results are "
+          "aggregate only (no row ids, no content). Use it for the baseline before training and "
           "for every new version; the gate uses each model's first full held-out eval. split=train is a quick look you may read: limit "
           "samples across the set, ids picks rows (e.g. a batch you just added), and evals eval_id= shows "
           "each answer. Score versions on the same tasks with the same settings, or the comparison means nothing; ungraded attempts (infrastructure) are not the model failing, and a surprising win gets the same checks as a loss. "
@@ -1493,11 +1762,10 @@ def tools() -> list[Tool]:
              "split": {"type": "string", "enum": ["heldout", "train"]},
              "ids": {"type": "array", "items": {"type": "string"}}, "batched": {"type": "boolean"}},
             ["name", "model"]),
-          dataset_eval, permission=lambda a: [] if str(a.get("model") or "").startswith("claude-code/")
-          else [("spend", f"eval {a['model']}")]),
+          dataset_eval, permission=lambda a: []),  # a paid held-out eval is a plan step; its spend is checked inside
         T("evals", "Past evals (a dataset's, or one eval's per-row scores and answers on split=train; a held-out "
           "eval shows its summary only).",
-          S({"dataset": {"type": "string"}, "eval_id": {"type": "string"}}), evals_list),
+          S({"dataset": {"type": "string"}, "eval_id": {"type": "string"}}), evals_list, verbatim=True),
         T("dataset_grade", "Grade an answer you give with the dataset's grader, against a training row "
           "(row_id) or a prompt and reference. Check a grader or a reward on controls before spending: the "
           "reference should pass; an empty, off-task or stuffed answer should not.",
@@ -1505,9 +1773,9 @@ def tools() -> list[Tool]:
              "prompt": {"type": "string"}, "reference": {"type": "string"}}, ["name", "answer"]), dataset_grade),
         T("model_try", "Ask one model one prompt and see its answer (a version like v3, or provider/model).",
           S({"model": {"type": "string"}, "prompt": {"type": "string"}, "system": {"type": "string"}},
-            ["model", "prompt"]), model_try),
+            ["model", "prompt"]), model_try, verbatim=True),
         T("dataset_train", "Train the Trainfile's base model on a dataset's training rows with one method (prompt, sft, "
-          "rejection, opd, rl; default: the recipe's first) on the Trainfile's trainer, with the recipe's settings. "
+          "rejection, opd, rl; default: the recipe's first). It runs on the Trainfile's trainer with the recipe's settings. "
           "prompt trains nothing: GEPA rewrites the system prompt on training rows (settings: model, "
           "reflection_model, budget in metric calls (0: no GEPA, measure settings.system as written), minibatch, system = "
           "the seed) and registers a prompt version. "
@@ -1521,19 +1789,19 @@ def tools() -> list[Tool]:
              "epochs": {"type": "integer"}, "lora_rank": {"type": "integer"}, "learning_rate": {"type": "number"},
              "settings": obj, "smoke": {"type": "boolean", "description": "about 5 steps on the same GPU, batch "
                                         "and sequence length first, a few cents; needed after two failed runs"},
-             "skip_reason": {"type": "string", "description": "why the cheaper rungs, or `recipe design`, are "
-                             "skipped: the person's own words when they asked for this method (\"just do RL\") "
-                             "or to train without a designed recipe, or what was measured; recorded with the run"}},
+             "skip_reason": {"type": "string", "description": "why the cheaper rungs are skipped: the person's "
+                             "own words when they asked for this method (\"just do RL\"), or what was measured; "
+                             "recorded with the run"}},
             ["name"]), dataset_train, permission=lambda a: []),
         T("prompt_version", "A version that is a model with a hand-written system prompt (system), or a file such as "
           "the repo's CLAUDE.md (path): the cheap baseline training must beat. model: a target (modal/<base>), "
           "'base' (the coding base model) or a version. Scored, gated and served like any version; spends nothing.",
           S({"model": {"type": "string"}, "system": {"type": "string"}, "path": {"type": "string"},
              "dataset": {"type": "string"}}, ["model"]), prompt_version,
-          permission=lambda a: [("read", a["path"])] if a.get("path") else []),
-        T("dataset_promote", "The gate for a version trained on a dataset: it must beat the baseline (what is live, or "
+          permission=lambda a: [("read", a["path"])] if a.get("path") else [], changes_state=True),
+        T("dataset_promote", "The gate for a version trained on a dataset, which decides whether it ships. It must beat the baseline (what is live, or "
           "the model you name) on the same held-out rows, with no regressions unless the Trainfile allows them; a "
           "trained version must also beat the best prompt version. Records the run in the recipe ledger.",
           S({"version": {"type": "string"}, "baseline": {"type": "string"}}, ["version"]), dataset_promote,
-          permission=lambda a: [("promote", a["version"])]),
+          permission=lambda a: [("promote", a["version"])], changes_state=True),
     ]
