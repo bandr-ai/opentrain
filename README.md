@@ -148,7 +148,7 @@ result. It can drive TRL, ART or SkyRL as its training loop, or yours
 - [Beta guide](https://github.com/bandr-ai/opentrain/blob/main/docs/BETA.md): what to try, what you need, where your data goes, how to send feedback.
 - [Reference](https://github.com/bandr-ai/opentrain/blob/main/docs/REFERENCE.md): training methods, the Trainfile, the gate, commands, providers.
 - [Architecture](https://github.com/bandr-ai/opentrain/blob/main/docs/ARCHITECTURE.md) · [Evals](https://github.com/bandr-ai/opentrain/blob/main/docs/EVALS.md) · [Recipes and results](https://github.com/bandr-ai/opentrain/blob/main/docs/RECIPES.md) ·
-  [RL updates](https://github.com/bandr-ai/opentrain/blob/main/docs/MICRO-RL.md) · [Tinker](https://github.com/bandr-ai/opentrain/blob/main/docs/TINKER.md) · [Storage](https://github.com/bandr-ai/opentrain/blob/main/docs/STORAGE.md)
+  [Tinker](https://github.com/bandr-ai/opentrain/blob/main/docs/TINKER.md) · [Storage](https://github.com/bandr-ai/opentrain/blob/main/docs/STORAGE.md)
 - [Changelog](https://github.com/bandr-ai/opentrain/blob/main/CHANGELOG.md)
 
 ## Contributing

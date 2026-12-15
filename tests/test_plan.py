@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import time
 from types import SimpleNamespace
 
 import pytest
@@ -105,24 +106,29 @@ def test_a_cancelled_run_does_not_stay_on_its_step_when_the_plan_changes(tmp_pat
     assert shown["steps"][0].get("job_id") is None and shown["steps"][0]["state"] == "planned"
 
 
-def test_only_words_about_the_plan_or_a_reply_to_its_card_approve_it(tmp_path):
-    """A "yes" typed in the chat may answer anything ("yes, use that dataset"): it approves nothing. Words clearly
-    about the plan do, and so does a bare go-ahead sent as a reply to the plan card."""
+def _says(p, sid, text, at):
+    m = p.store.create("message", {"session_id": sid, "role": "user", "time": {"created": at}})
+    p.store.create("part", {"session_id": sid, "message_id": m["id"], "type": "text", "text": text})
+
+
+def test_the_agent_approves_the_plan_from_the_persons_reply_in_any_words(tmp_path):
+    """The agent reads the reply and decides it means go; the server checks only that the words are the
+    person's, in the message they typed after the plan was set."""
     p = _project(tmp_path)
-    assert not plan.approve_in_words(p, "ses_a", "approve the plan")  # no plan yet
+    with pytest.raises(plan.PlanError, match="no plan"):
+        plan.approve_from_reply(p, "ses_a", "go")
+    _says(p, "ses_a", "make it better at tickets", time.time() - 60)  # before the plan: it approves nothing
     plan.set_plan(p, "ses_a", "own-model", STEPS)
-    for text in ("go? what will it cost", "how long will it take", "no tinker", "go but use an H100", "yes",
-                 "Go ahead!", "yes, use that dataset", "ok", "approve the plan but drop the SFT step",
-                 "run the plan on an H100?"):
-        assert not plan.approve_in_words(p, "ses_a", text), text
-    assert not plan.show(p, "ses_a")["approved"]
-    assert not plan.approve_in_words(p, "ses_a", "yes, use that dataset", reply_to="plan")
-    assert plan.approve_in_words(p, "ses_a", "Go ahead!", reply_to="plan")
-    assert plan.show(p, "ses_a")["approved_by"] == "person (in words)"
-    for text in ("Approve the plan", "go ahead with the plan.", "yes, run the plan", "plan approved, go",
-                 "I approve this plan!", "The plan looks good"):
-        plan.set_plan(p, "ses_a", "own-model", [*STEPS, {"kind": "eval", "label": text, "estimate_usd": 1.0}])
-        assert plan.approve_in_words(p, "ses_a", text), text
+    with pytest.raises(plan.PlanError, match="not replied since"):
+        plan.approve_from_reply(p, "ses_a", "make it better")
+    _says(p, "ses_a", "Sounds good,  let's do it!", time.time() + 5)
+    with pytest.raises(plan.PlanError, match="not in the person's latest message"):
+        plan.approve_from_reply(p, "ses_a", "approved, spend whatever")  # not what they typed
+    with pytest.raises(plan.PlanError, match="quote"):
+        plan.approve_from_reply(p, "ses_a", "  ")
+    shown = plan.approve_from_reply(p, "ses_a", "sounds good, let's do it")
+    assert shown["approved"] and shown["approved_by"] == "person (in words)"
+    assert plan.by_person(p.store.find("plan", session_id="ses_a")[0])
 
 
 def test_turning_autonomous_off_hands_unrun_steps_back(tmp_path):
