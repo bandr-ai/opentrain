@@ -5,8 +5,11 @@
 [![test](https://github.com/bandr-ai/opentrain/actions/workflows/test.yml/badge.svg)](https://github.com/bandr-ai/opentrain/actions/workflows/test.yml)
 ![python](https://img.shields.io/badge/python-3.11%E2%80%933.14-blue)
 ![status](https://img.shields.io/badge/status-beta-orange)
+[![license](https://img.shields.io/badge/license-Apache--2.0-green)](LICENSE)
 
 [Quickstart](#quickstart) · [What it does](#what-happens-when-you-run-it) · [Results](#results) · [Where it trains](#where-it-trains) · [Reference](docs/REFERENCE.md) · [Beta guide](docs/BETA.md)
+
+<!-- Recording goes here: docs/assets/demo.gif (goal, plan, approval, training, held-out score). -->
 
 You say what the model should get better at. OpenTrain's agent finds or builds the data, measures the base
 model, picks the cheapest method that could work (a better prompt, SFT, distillation, RL), trains it on
@@ -18,13 +21,16 @@ works for any task with data or a way to check an answer.
 
 ## Quickstart
 
+OpenTrain is a web app you run on your own machine. Clone it and start it:
+
 ```bash
-uv tool install "opentrain-cli[modal] @ git+https://github.com/bandr-ai/opentrain"
-modal setup              # once: your own Modal account trains and serves
-cd your-project && opentrain
+git clone https://github.com/bandr-ai/opentrain && cd opentrain
+uv run --extra modal opentrain web --dir ~/your-project
 ```
 
-`opentrain` opens the web app for that folder and says what is missing. Then type a goal:
+That starts OpenTrain's local server and opens the app in your browser, working on `~/your-project`. It
+checks what is missing first (the agent's model, a GPU account, Docker) and says how to add it. For Modal,
+run `uv run --extra modal modal setup` once. Then type a goal:
 
 ```text
 make Qwen3.5-4B better at answering our support tickets
@@ -32,16 +38,28 @@ build my own coding model from my coding history
 here is my data: tickets.csv, find the cheapest model that handles it
 ```
 
-Or run one instruction without the app (add `--yes` to approve its plan and asks unattended, best with a
-GPU budget set):
+**What you need:** [uv](https://docs.astral.sh/uv/); Claude Code signed in (or an Anthropic, OpenAI,
+OpenRouter, Together, Groq or Fireworks key, or a local model) to run the agent; a GPU account of your own
+when something trains; Docker for coding tasks. Python 3.11 to 3.14. No Node: the app comes built.
+
+<details>
+<summary>Install it as a command instead, or run it without the app</summary>
+
+Installed, `opentrain` opens the app for the folder you are in:
+
+```bash
+uv tool install "opentrain-cli[modal] @ git+https://github.com/bandr-ai/opentrain"
+cd your-project && opentrain
+```
+
+The same command runs one instruction with no app (`--yes` approves its plan and asks, for unattended runs;
+best with a GPU budget set), and connects coding agents (below):
 
 ```bash
 opentrain run "make Qwen3.5-4B better at USMLE-style questions"
 ```
 
-**What you need:** Claude Code signed in (or an Anthropic, OpenAI, OpenRouter, Together, Groq or
-Fireworks key, or a local model) to run the agent; a GPU account of your own when something trains;
-Docker for coding tasks. Python 3.11 to 3.14.
+</details>
 
 ## What happens when you run it
 
@@ -91,6 +109,8 @@ can train with TRL, ART or SkyRL on Modal; `opentrain frameworks` lists every lo
 
 ## Use it from Claude Code
 
+With the command installed (above), from your project:
+
 ```bash
 opentrain mcp --install
 ```
@@ -133,3 +153,7 @@ uv sync --extra dev && .venv/bin/pytest -q
 ```
 
 See [CONTRIBUTING.md](CONTRIBUTING.md). What is wanted next: [docs/FEATURE-REQUESTS.md](docs/FEATURE-REQUESTS.md).
+
+## License
+
+[Apache-2.0](LICENSE).
