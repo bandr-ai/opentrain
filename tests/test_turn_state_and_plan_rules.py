@@ -44,3 +44,12 @@ def test_plan_keeps_goal_change_and_each_steps_decision_rule(tmp_path):
     assert show(p, sid)["goal"].startswith("A 4B coding model")  # a revision without a goal keeps it
     with pytest.raises(PlanError, match="then"):
         set_plan(p, sid, "sft", [{"kind": "train", "label": "SFT", "then": [{"if": "x"}]}])
+
+
+def test_a_rule_written_as_one_sentence_is_kept_not_refused(tmp_path):
+    """Agents wrote `then` as a sentence in 4 of 41 real plan sets and were refused; the plan keeps it as said."""
+    p = Project(tmp_path)
+    sid = p.store.create("session", {"title": "t"})["id"]
+    said = "Beats base beyond chance: offer to ship. Within noise or worse: eval doctor, one change."
+    set_plan(p, sid, "sft", [{"kind": "train", "label": "SFT", "estimate_usd": 2, "then": said}])
+    assert show(p, sid)["steps"][0]["then"] == [{"if": "when it ends", "next": said}]
