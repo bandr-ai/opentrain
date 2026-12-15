@@ -126,6 +126,28 @@ def test_the_whole_hub_is_searchable_with_how_each_model_trains_here(tmp_path, m
     assert any("acme/coder-7b" in u for u in seen_by(ctx).get("links") or [])  # a found model may be cited
 
 
+def test_every_catalog_model_trainer_and_method_gets_an_answer():
+    """2026-12-16: support asked where() for routes and where() asked support again: opd on any catalog model and
+    rejection or RL on the 31B and 35B ones recursed without end, and opd's size check, asked without a teacher,
+    crashed into "more than one GPU" even for a 4B model."""
+    from opentrain.recipes.models import CATALOG
+
+    for m in CATALOG:
+        for t in ("modal", "runpod", "tinker", "river", "fireworks", "local"):
+            for method in ("sft", "rejection", "opd", "rl"):
+                assert S.support(m.id, t, method, look=False).status in ("ready", "check", "route")
+    assert S.support("Qwen/Qwen3.5-4B", "modal", "opd", look=False).status == "ready"
+    assert S.support("google/gemma-4-31B-it", "modal", "rl", look=False).status == "route"
+
+
+def test_a_run_as_designed_has_no_note_and_no_options():
+    f = F.fit({"method": "sft", "settings": {"lr": 1e-4}}, "Qwen/Qwen3.5-9B", "modal", look=False)
+    assert f["ok"] and f["summary"] == "" and f["options"] == [] and f["constraints"] == []
+    from opentrain.kernel.tools.recipe_design import with_fit
+
+    assert with_fit([{"type": "text"}], f) == [{"type": "text"}]
+
+
 def test_the_pinned_transformers_is_read_from_the_modal_app():
     assert S.pinned_transformers() and S.pinned_transformers()[0].isdigit()
 
@@ -150,7 +172,11 @@ def test_the_fit_applies_what_the_loop_takes_and_names_what_it_does_not():
     lost = {x["setting"]: x for x in f["not_applied"]}
     assert set(lost) == {"full_parameter", "lora_rank"}
     assert "not a number" in lost["lora_rank"]["why"] and "no training loop here applies it" in lost["full_parameter"]["why"]
-    assert not f["ok"] and "recipe framework" in f["next"]
+    assert not f["ok"] and {"setting:full_parameter", "setting:lora_rank"} <= {c["id"] for c in f["constraints"]}
+    dos = {o["do"]: o["solves"] for o in f["options"]}
+    assert dos["recipe framework"] == ["setting:full_parameter"] and dos["train as is"] == ["setting:full_parameter"]
+    assert dos["recipe design"] == ["setting:lora_rank"]
+    assert len(f["summary"].split(". ")) <= 3 and "2 settings" in f["summary"]
     assert F.fit({"method": "sft", "settings": {"lr": 1e-4}}, "Qwen/Qwen3.5-9B", "modal", look=False)["ok"]
 
 
@@ -165,8 +191,10 @@ def test_the_coding_run_takes_the_core_settings_and_says_so_for_the_rest():
 def test_a_model_on_another_trainer_is_switched_to_not_trained_around():
     _hub("Qwen/Qwen3.8-Flash-Next", params_b=180.0)
     f = F.fit({"method": "sft", "settings": {}}, "Qwen/Qwen3.8-Flash-Next", "modal")
-    assert f["model"]["status"] == "route"
-    assert f["next"].startswith("Switch the chat's trainer") and "river" in f["next"] and "-FP8" in f["next"]
+    assert f["model"]["status"] == "route" and f["constraints"][0]["id"] == "model"
+    dos = {o["do"] for o in f["options"]}
+    assert "recipe trainer trainer=river base_model=Qwen/Qwen3.8-Flash-Next-FP8" in dos and "recipe framework" in dos
+    assert "not ranked" in f["next"]
 
 
 def test_a_setting_a_researched_framework_applies_points_to_it():
@@ -174,7 +202,8 @@ def test_a_setting_a_researched_framework_applies_points_to_it():
     f = F.fit({"method": "sft", "settings": {"freeze_router": True}}, "Qwen/Qwen3.8-Flash-Next", "modal", look=False)
     assert f["not_applied"][0]["where"] == ["swift-flash-lora@modal"]
     assert f["researched"] == [{"name": "swift-flash-lora", "smoke": False}]
-    assert "swift-flash-lora" in f["next"] and "nothing has run it yet" in f["next"]
+    fw = next(o for o in f["options"] if o["do"] == "extra.framework=swift-flash-lora")
+    assert fw["solves"] == ["model", "setting:freeze_router"] and "proved" not in fw
     other = F.fit({"method": "sft", "settings": {"freeze_router": True}}, "Qwen/Qwen3.5-9B", "modal", look=False)
     assert "where" not in other["not_applied"][0]  # researched for another model: not offered here
 
@@ -353,3 +382,45 @@ def test_the_brief_gives_the_contract_and_the_model_as_the_hub_describes_it(tmp_
     assert text.startswith("Framework brief") and "180B parameters" in text and "transformers 5.30.0" in text
     assert "{data}" in text and "{out}" in text and "PEFT adapter" in text and "freeze_router" in text
     assert "1 to 8" in text
+
+
+def test_training_asks_the_framework_agent_which_reads_and_files_a_framework(live, monkeypatch):
+    """`recipe framework` end to end: the train agent asks, the framework agent reads in its own session (a source
+    it never read is sent back to fix), files the spec, and training gets it with the call to train with it."""
+    from opentrain.kernel.engines.scripted import ScriptedProvider
+    from opentrain.recipes import research as R
+
+    _hub("Qwen/Qwen3.8-Flash-Next", params_b=180.0, architecture="Qwen4ExpForCausalLM")
+    read = []
+    monkeypatch.setattr(R, "read_page", lambda url: read.append(url) or ("ms-swift supports Qwen MoE LoRA.", "direct"))
+    unseen = {**SPEC, "sources": [*SPEC["sources"], {"claim": "8 x H200", "url": "https://blog.example/gpus"}]}
+    allow = [{"action": "*", "resource": "*", "effect": "allow"}]
+    c = live.client(live.proj)
+    ScriptedProvider.register("fw", [
+        [{"tool": "framework_design", "input": {"base_model": "Qwen/Qwen3.8-Flash-Next", "settings": {
+            "freeze_router": True}, "why": "180B does not fit one GPU"}}],
+        [{"tool": "page_read", "input": {"url": "https://github.com/modelscope/ms-swift"}}],
+        [{"tool": "job_start", "input": {}}],  # a spend tool: not its to use
+        [{"tool": "framework_file", "input": unseen}],  # refused: a source it never read
+        [{"tool": "framework_file", "input": SPEC}],
+        ["Filed swift-flash-lora: ms-swift LoRA on 8 x H200. Least certain: the router setting."],
+        ["Researched a framework for it: ms-swift LoRA on 8 H200s."],
+    ])
+    s = c.post("/api/session", {"model": "scripted/fw", "permissions": allow})
+    c.post(f"/api/session/{s['id']}/prompt", {"text": "find a way to train the 180B qwen"})
+    c.post(f"/api/session/{s['id']}/wait", {"timeout": 30})
+
+    parent = [p["tool"] for m in c.get(f"/api/session/{s['id']}/message") for p in m["parts"] if p["type"] == "tool"]
+    assert parent[0]["name"] == "framework_design" and parent[0]["state"] == "completed", parent[0]
+    out = json.loads(parent[0]["output"])
+    assert out["framework"]["name"] == "swift-flash-lora" and "extra={framework: swift-flash-lora}" in out["next"]
+
+    child = next(x for x in c.get("/api/session", children="1") if x.get("parent_id") == s["id"])
+    assert child["agent"] == "framework"
+    by = [(t["name"], t["state"]) for m in c.get(f"/api/session/{child['id']}/message") for p in m["parts"]
+          if p["type"] == "tool" for t in [p["tool"]]]
+    assert by == [("page_read", "completed"), ("job_start", "error"), ("framework_file", "error"),
+                  ("framework_file", "completed")], by
+    brief = c.get(f"/api/session/{child['id']}/message")[0]["parts"][0]["text"]
+    assert brief.startswith("Framework brief") and "180B parameters" in brief and "freeze_router" in brief
+    assert read == ["https://github.com/modelscope/ms-swift"] and specs.load("swift-flash-lora")

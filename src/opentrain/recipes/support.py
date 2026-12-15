@@ -3,8 +3,8 @@ planned on it or a GPU is paid for.
 
 Three answers, and none of them is a dead end. **ready**: it trains as it is (the catalog, or the hosted trainer
 lists it). **check**: nothing here has trained it yet (an architecture newer than OpenTrain's pinned transformers,
-code of its own): a smoke run is the cheap first look. **route**: it trains another way, and ``routes`` says how, best
-first: a framework researched for it, a trainer that hosts it under the id it uses (River trains
+code of its own): a smoke run is the cheap first look. **route**: it trains another way, and ``routes`` lists how,
+unranked: a framework researched for it, a trainer that hosts it under the id it uses (River trains
 ``Qwen/Qwen3.8-Flash-Next`` as its FP8 build), Modal for any Hugging Face model, or a framework to research.
 These are facts for the agent: which route to take, and whether to smoke-test first, is the agent's call.
 
@@ -37,7 +37,7 @@ class Support:
     """The id the trainer knows the model by, when it is another (a hosted trainer's FP8 build)."""
     why: list[str] = field(default_factory=list)
     routes: list[dict[str, str]] = field(default_factory=list)
-    """How it trains when not as it is, best first: ``{"how": "trainer", "trainer", "id"}`` (switch to a trainer
+    """How it trains when not as it is, not ranked (the agent chooses): ``{"how": "trainer", "trainer", "id"}`` (switch to a trainer
     that has it), ``{"how": "framework", "name"}`` (a researched framework for it), ``{"how": "research"}`` (a
     framework agent finds one: `recipe framework`)."""
     size_b: float | None = None
@@ -124,9 +124,9 @@ def _hub(model_id: str, look: bool) -> dict[str, Any]:
         return {}
 
 
-def _size_limit(trainer: str, method: str, size: float) -> str | None:
+def _size_limit(trainer: str, method: str, size: float, teacher: str | None = None) -> str | None:
     """Why the built-in loop of a self-hosted trainer does not fit a model of ``size`` billions for ``method`` on
-    one GPU, or None."""
+    one GPU, or None. ``teacher``: the distillation teacher (opd), sized with the student."""
     from opentrain.recipes.backends import modal_backend as mb
 
     probe = f"probe/model-{size:g}B"  # sized by name: the GPU rule reads the size from it
@@ -134,10 +134,18 @@ def _size_limit(trainer: str, method: str, size: float) -> str | None:
         if method == "sft":
             mb.train_gpu(probe)
         else:
-            mb.loop_gpu(probe, method)
-    except Exception:  # noqa: BLE001 - ModalError: past one GPU
+            mb.loop_gpu(probe, method, (teacher or "probe/teacher-8B") if method == "opd" else None)
+    except mb.ModalError:  # the GPU rule's own answer: past one GPU. Any other error is a bug, and is raised
         return f"about {size:g}B is more than one GPU holds for the built-in {method} loop"
     return None
+
+
+def _teacher(model_id: str, trainer: str, method: str) -> str | None:
+    if method != "opd":
+        return None
+    from opentrain.recipes.defaults import teacher_for
+
+    return teacher_for(model_id, trainer)
 
 
 def support(model_id: str, trainer: str, method: str = "sft", *, look: bool = True,
@@ -162,7 +170,8 @@ def support(model_id: str, trainer: str, method: str = "sft", *, look: bool = Tr
     elif why := models.refusal(base, trainer):
         s.status = "route"
         s.why.append(why)
-    elif size and trainer in ("modal", "runpod") and (why := _size_limit(trainer, method, size)):
+    elif size and trainer in ("modal", "runpod") and (
+            why := _size_limit(trainer, method, size, _teacher(base, trainer, method))):
         s.status = "route"
         s.why.append(why)
     elif cat and trainer in cat.trainers:
@@ -184,9 +193,9 @@ def support(model_id: str, trainer: str, method: str = "sft", *, look: bool = Tr
 
 def routes(model_id: str, trainer: str, method: str = "sft", size: float | None = None, *,
            look: bool = True) -> list[dict[str, str]]:
-    """Every way the model trains other than this trainer's built-in loop, best first: a researched framework for
-    it (proved by a smoke run first), a trainer that hosts it, Modal for any Hugging Face model that fits one GPU,
-    and a framework to research when none fits."""
+    """Every way the model trains other than this trainer's built-in loop, not ranked: a researched framework for
+    it (``proved`` once a smoke run of it passed), a trainer that hosts it, Modal for any Hugging Face model that
+    fits one GPU, and a framework to research when none is there."""
     from opentrain.recipes.frameworks import specs
 
     out: list[dict[str, str]] = []
@@ -195,7 +204,7 @@ def routes(model_id: str, trainer: str, method: str = "sft", size: float | None 
     for e in where(model_id, method, look=look):
         if e["trainer"] != trainer:
             out.append({"how": "trainer", **e})
-    fits = not size or not _size_limit("modal", method, size)
+    fits = not size or not _size_limit("modal", method, size, _teacher(model_id, "modal", method))
     if trainer in HOSTED and fits and not any(r.get("trainer") == "modal" for r in out):
         out.append({"how": "trainer", "trainer": "modal", "id": model_id})  # any Hugging Face model trains there
     if not any(r["how"] == "framework" for r in out) and (not fits or trainer in SELF_HOSTED):
@@ -204,18 +213,21 @@ def routes(model_id: str, trainer: str, method: str = "sft", size: float | None 
 
 
 def where(model_id: str, method: str = "sft", *, look: bool = True) -> list[dict[str, str]]:
-    """Every trainer that has the model ready, with the id it takes."""
+    """Every trainer that has the model ready, with the id it takes. Decided here, never through ``support`` (which
+    asks this for its routes)."""
+    from opentrain.recipes import models
+
     out = []
     for t in HOSTED:
         if hit := _hosted_match(model_id, t):
             out.append({"trainer": t, "id": hit})
-    from opentrain.recipes.models import get
-
-    cat = get(model_id.split(":")[0])
+    base = model_id.split(":")[0]
+    cat = models.get(base)
+    size = models.size_b(base)
     for t in ("modal", "runpod"):
-        if cat and t in cat.trainers and not any(e["trainer"] == t for e in out):
-            if support(model_id, t, method, look=False).status == "ready":
-                out.append({"trainer": t, "id": model_id})
+        if (cat and t in cat.trainers and not models.refusal(base, t)
+                and not (size and _size_limit(t, method, size, _teacher(base, t, method)))):
+            out.append({"trainer": t, "id": base})
     return out
 
 

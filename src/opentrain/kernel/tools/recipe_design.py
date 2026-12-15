@@ -228,10 +228,11 @@ async def recipe_design(ctx, goal: str | None = None, tried: str = "") -> ToolRe
                           "build a plan step on them.", title="recipe: none filed", metadata=res.metadata)
     fit = filed.get("fit") or {}
     out = {"recipe": filed["recipe"], "page": filed["page"],
-           **({"runs_here": {"said": fit.get("said"), "next": fit.get("next")}} if fit and not fit.get("ok") else {}),
+           **({"runs_here": {k: fit.get(k) for k in ("summary", "constraints", "options", "next")}}
+              if fit and not fit.get("ok") else {}),
            "next": "Reply with the recommended recipe in two lines (what it trains on, how), what else was considered "
                    "and why not, in a line, and that they can ask for another"
-                   + (", and in a line how it runs here (runs_here) and what you will do about it" if fit and
+                   + (", and runs_here.summary with what you will do about it, in a line" if fit and
                       not fit.get("ok") else "")
                    + ". Then plan from it: the chat's data and training recipe are set from it, and `run dataset` "
                      "trains with its method and settings."}
@@ -324,7 +325,7 @@ def recipe_file(ctx, **payload: Any) -> ToolResult:
                                        "recipe": r.data_recipe, "steps": r.data_steps}, replace=True)
     intend(ctx.project, chat, "training", {"name": r.id, "method": r.method, "settings": r.settings,
                                            "why": r.why, "design": r.id, "base_model": r.base_model}, replace=True)
-    runs = f"\n\nHow it runs here (training reads it; nothing to fix in the recipe): {fit['said']}" \
+    runs = f"\n\nHow it runs here (training reads it; nothing to fix in the recipe): {fit['summary']}" \
         if fit and not fit.get("ok") else ""
     return ToolResult(D.render(r) + "\n\nFiled on the chat's Live tab and saved to the recipe library." + kept + runs
                       + " Now reply: the recommended recipe (what it trains on, how), what else you considered and why "
@@ -347,12 +348,12 @@ def recipe_fit_of(ctx, r: D.Recipe) -> dict[str, Any] | None:
 
 
 def with_fit(blocks: list[dict[str, Any]], fit: dict[str, Any] | None) -> list[dict[str, Any]]:
-    """The page with one note when the recipe does not run as designed here: what does not apply, and what
-    training does about it. Nothing is added when it runs as designed."""
-    if not fit or fit.get("ok"):
+    """The page with one short note (one to three sentences) when the recipe does not run as designed here. Nothing
+    is added when it runs as designed."""
+    if not fit or fit.get("ok") or not fit.get("summary"):
         return blocks
     return [*blocks, {"type": "callout", "tone": "info", "title": "How it runs here",
-                      "text": f"{fit['said']} {fit.get('next') or ''}".strip()}]
+                      "text": fit["summary"]}]
 
 
 def recipe_fit(ctx, framework: str | None = None, trainer: str | None = None, base_model: str | None = None) -> Any:

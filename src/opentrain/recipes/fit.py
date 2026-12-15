@@ -5,8 +5,13 @@ The recipe is designed from the evidence, whatever OpenTrain runs today (``agent
 training side reading it. It never refuses a recipe: it says what will happen, so the person and the agent see it
 before a run, not in a run's log after. Every answer comes from what the loops declare (``frameworks``: each
 framework's methods and the recipe options it applies, built-in or researched) and from ``support`` (whether the
-model trains on the trainer). A setting no loop applies is named with the next step: train where it applies, or
-research a way to run it (`recipe framework`), or leave it out.
+model trains on the trainer).
+
+Two lists for the agent, neither ranked: ``constraints`` (each way the run would differ from the design: the
+model, the method, a setting) and ``options`` (every action that solves some of them, with which ones, and whether
+it has run here). Several may be needed together (another trainer for the model and a framework for a setting);
+which, and in what order, is the agent's call. ``summary`` is for the person: one to three short sentences, only
+when the run would differ from the design.
 """
 
 from __future__ import annotations
@@ -106,56 +111,126 @@ def fit(training: dict[str, Any], base_model: str, trainer: str, *, kind: str = 
                               + (", ".join(F.where(method)) or "none yet"))
     out["researched"] = [{"name": s.name, "smoke": bool(s.smoke)} for s in researched]
     out["ok"] = sup.status == "ready" and runs and not out["not_applied"]
-    out["said"] = said(out)
-    out["next"] = next_step(out, base_model)
+    out["constraints"] = constraints(out)
+    out["options"] = [] if out["ok"] else options(out, base_model, trainer, method, sup)
+    out["summary"] = summary(out, base_model)
+    out["said"] = out["summary"]
+    out["next"] = ("Train as designed." if out["ok"] else
+                   "The constraints and options are not ranked. Choose the options that solve the constraints this "
+                   "run depends on, several together if needed, in the order you judge; leave out what it does not "
+                   "depend on. Tell the person in a line what you chose.")
     return out
 
 
-def said(f: dict[str, Any]) -> str:
-    """The fit in plain words, for the page and the agent."""
-    if f.get("model") is None:
-        return f.get("said") or ""
-    parts = []
-    m = f["model"]
-    if m.get("status") != "ready":
-        parts.append(m["said"])
-    if f.get("method_note"):
-        parts.append(f["method_note"] + ".")
-    if f["not_applied"]:
-        parts.append("Not applied on this trainer: " + "; ".join(
-            f"{x['setting']} ({x['why']}" + (f"; applies on {', '.join(x['where'])}" if x.get("where") else "") + ")"
-            for x in f["not_applied"]) + ".")
-    if not parts:
-        return f"Runs as designed on {f['trainer']}: every setting applies."
-    return " ".join(parts)
-
-
-def next_step(f: dict[str, Any], base_model: str) -> str:
-    """What training does about it, in one line: the route the model trains by, a framework that applies the
-    settings, or one to research. Always a way forward."""
+def constraints(f: dict[str, Any]) -> list[dict[str, str]]:
+    """Each way the run would differ from the design, with why: ``model``, ``method``, ``setting:<name>``."""
+    out = []
     m = f.get("model") or {}
-    if f.get("ok"):
-        return "Train as designed."
-    if m.get("status") == "route" and (r := (m.get("routes") or [{}])[0]):
-        if r.get("how") == "framework":
-            return (f"Train with the researched framework {r['name']} (`extra.framework={r['name']}`)"
-                    + ("." if r.get("proved") else "; nothing has run it yet, so a smoke run is the cheap first look."))
-        if r.get("how") == "trainer":
-            return (f"Switch the chat's trainer: `recipe trainer trainer={r['trainer']} base_model={r['id']}`, then "
-                    "train as designed.")
-        return (f"`recipe framework` researches how to train {base_model} (the model card, its repo, the frameworks "
-                "that support it) and files a framework to run it; then a smoke run with it.")
-    if f.get("researched"):
-        r = f["researched"][0]
-        return (f"Train with the researched framework {r['name']} (`extra.framework={r['name']}`)"
-                + ("." if r["smoke"] else "; nothing has run it yet, so a smoke run is the cheap first look."))
-    lost = [x for x in f["not_applied"] if not x.get("where") and not str(x.get("why", "")).startswith("not a number")]
-    where = sorted({w for x in f["not_applied"] for w in x.get("where", [])})
-    if where:
-        return f"Train with framework {where[0].split('@')[0]} (`extra.framework=...`) where these apply."
+    if m.get("status") == "route":
+        out.append({"id": "model", "what": f"the model does not train on {f['trainer']} as it is",
+                    "why": "; ".join(m.get("why") or [])})
+    elif m.get("status") == "check":
+        out.append({"id": "model", "what": "nothing here has trained this model yet",
+                    "why": "; ".join(m.get("why") or [])})
+    if f.get("method_note"):
+        out.append({"id": "method", "what": f"{f['method']} does not run on {f['framework']}@{f['trainer']}",
+                    "why": f["method_note"]})
+    for x in f["not_applied"]:
+        out.append({"id": f"setting:{x['setting']}", "what": f"{x['setting']} is not applied", "why": x["why"]})
+    return out
+
+
+def _native_solves(trainer: str, method: str, lost: list[str]) -> tuple[bool, list[str]]:
+    """Whether ``trainer``'s own loop runs ``method``, and which of the ``lost`` settings it applies."""
+    from opentrain.recipes import frameworks as F
+
+    try:
+        cap = F.capabilities(F.NATIVE.get(trainer, "own"), trainer)
+    except ValueError:
+        cap = None
+    if not cap or method not in cap.methods:
+        return False, []
+    return True, [k for k in lost if canon(k) in cap.options.get(method, ())]
+
+
+def options(f: dict[str, Any], base_model: str, trainer: str, method: str, sup: Any) -> list[dict[str, Any]]:
+    """Every action that solves some of the constraints: ``action`` (what), ``do`` (the call), ``solves`` (the
+    constraint ids), ``proved`` when it has run here. Not ranked."""
+    from opentrain.recipes.frameworks import specs
+
+    ids = {c["id"] for c in f["constraints"]}
+    lost = [x["setting"] for x in f["not_applied"] if not str(x["why"]).startswith("not a number")]
+    model_c = ["model"] if "model" in ids else []
+    out: list[dict[str, Any]] = []
+    for r in sup.routes if sup.status == "route" else []:
+        if r["how"] == "trainer":
+            runs, sets = _native_solves(r["trainer"], method, lost)
+            out.append({"action": f"switch the trainer to {r['trainer']}" + (f" (as {r['id']})" if r["id"] != base_model
+                                                                               else ""),
+                        "do": f"recipe trainer trainer={r['trainer']} base_model={r['id']}",
+                        "solves": model_c + (["method"] if runs and "method" in ids else [])
+                        + [f"setting:{k}" for k in sets]})
+    for sp in specs.for_model(base_model, method):
+        sets = [k for k in lost if canon(k) in sp.applies or k in sp.applies]
+        out.append({"action": f"train with the researched framework {sp.name} ({sp.gpus} x {sp.gpu})",
+                    "do": f"extra.framework={sp.name}", "solves": model_c + ["method"] * ("method" in ids)
+                    + [f"setting:{k}" for k in sets], **({"proved": True} if sp.smoke else {})})
+    seen = {o["do"] for o in out}
+    for x in f["not_applied"]:
+        for w in x.get("where", []):
+            name, on = w.split("@")
+            do = f"extra.framework={name}" + ("" if on == trainer else f" on trainer {on}")
+            if do in seen:
+                next(o for o in out if o["do"] == do)["solves"].append(f"setting:{x['setting']}")
+                continue
+            seen.add(do)
+            out.append({"action": f"train with framework {name} on {on}", "do": do,
+                        "solves": [f"setting:{x['setting']}"]})
+    if f.get("method_note"):
+        from opentrain.recipes import frameworks as F
+
+        for w in F.where(method):
+            name, on = w.split("@")
+            if (do := f"extra.framework={name}" + ("" if on == trainer else f" on trainer {on}")) not in seen:
+                seen.add(do)
+                out.append({"action": f"train {method} with {name} on {on}", "do": do, "solves": ["method"]})
+    researchable = model_c if sup.status == "route" else []
+    if researchable or lost:
+        out.append({"action": f"research a framework for {base_model}" + (f" with {', '.join(lost)}" if lost else ""),
+                    "do": "recipe framework", "solves": researchable + [f"setting:{k}" for k in lost]})
+    if "model" in ids and sup.status == "check":
+        out.append({"action": "a smoke run first: the cheap look at a model nothing here has trained",
+                    "do": "run train smoke=true", "solves": ["model"]})
     if lost:
-        return (f"`recipe framework` researches a way to train {base_model} with "
-                f"{', '.join(x['setting'] for x in lost)} and files it; meanwhile the run trains without them.")
-    if m.get("status") == "check":
-        return "Nothing here has trained this model yet: a smoke run (`run train smoke=true`) is the cheap first look."
-    return "Give the settings that are words a number (or leave them out for OpenTrain's choice)."
+        out.append({"action": f"train without {', '.join(lost)}", "do": "train as is",
+                    "solves": [f"setting:{k}" for k in lost]})
+    for x in f["not_applied"]:
+        if str(x["why"]).startswith("not a number"):
+            out.append({"action": f"give {x['setting']} a number, or leave it out for OpenTrain's choice",
+                        "do": "recipe design", "solves": [f"setting:{x['setting']}"]})
+    for o in out:
+        o["solves"] = list(dict.fromkeys(o["solves"]))
+    return out
+
+
+def summary(f: dict[str, Any], base_model: str) -> str:
+    """For the person, one to three short sentences: what differs from the design and that there is a way. Empty
+    when the run is as designed."""
+    if f.get("ok"):
+        return ""
+    c = f["constraints"]
+    parts = []
+    m = next((x for x in c if x["id"] == "model"), None)
+    if m and (f.get("model") or {}).get("status") == "route":
+        parts.append(f"{base_model.rsplit('/', 1)[-1]} does not train on {f['trainer']} as it is.")
+    elif m:
+        parts.append(f"Nothing here has trained {base_model.rsplit('/', 1)[-1]} yet.")
+    if any(x["id"] == "method" for x in c):
+        parts.append(f"{f['method']} does not run on {f['trainer']}'s own loop.")
+    sets = [x["id"].split(":", 1)[1] for x in c if x["id"].startswith("setting:")]
+    if sets:
+        parts.append(f"{len(sets)} setting{'s' * (len(sets) > 1)} ({', '.join(sets[:3])}"
+                     f"{', …' if len(sets) > 3 else ''}) {'are' if len(sets) > 1 else 'is'} not applied here.")
+    head = " ".join(parts[:2])
+    n = len(f.get("options") or [])
+    return f"{head} There {'are' if n != 1 else 'is'} {n} way{'s' * (n != 1)} forward; the agent picks and says which." if n else head

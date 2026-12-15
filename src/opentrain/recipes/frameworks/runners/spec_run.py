@@ -1,7 +1,10 @@
 """A researched framework on the GPU (``frameworks/specs.py``): any training command, run the way OpenTrain runs
 every framework.
 
-``python spec_run.py spec.json rows.jsonl <adapter dir>``, with the researched spec at ``/root/framework.json``.
+``python spec_run.py spec.json rows.jsonl <adapter dir>``, with the researched spec at ``OT_FRAMEWORK_SPEC``
+(``/root/framework.json`` where the execution backend ships it; Modal today). Nothing here is tied to a provider:
+it needs a shell, the spec's packages and GPUs, and writes only to its work folder and the adapter folder. SFT,
+with a PEFT adapter as the output.
 It writes the training set in the format the spec names, writes the spec's files, runs its setup lines and then its
 command with the placeholders filled in (paths and numbers quoted for the shell), turns the framework's own log
 into OpenTrain step events (loss and step counts, whatever the framework prints them like), and copies the PEFT

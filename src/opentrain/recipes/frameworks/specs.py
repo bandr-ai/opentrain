@@ -2,15 +2,16 @@
 
 The framework agent reads how a model is trained (its card, its official repo, the frameworks that support its
 architecture) and files a spec: the pinned packages, the command that trains, the GPUs, which recipe settings the
-command uses, and a source for each choice. A spec runs exactly as TRL, ART and SkyRL do (``remote.External``):
-Modal builds its pinned image, ships the generic runner (``runners/spec_run.py``) next to the spec, and the runner
-writes the training set where the command reads it, runs the command, and hands back the PEFT adapter it left. So
-the cost, cancel, stop-early, smoke gate, serving and scoring are the ones every Modal job has.
+command uses, and a source for each choice. A spec runs exactly as TRL, ART and SkyRL do (``remote.External``): the
+execution backend (Modal today) builds its pinned image, ships the generic runner (``runners/spec_run.py``, which
+knows no provider) next to the spec, and the runner writes the training set where the command reads it, runs the
+command, and hands back the PEFT adapter it left. So the cost, cancel, stop-early, serving and scoring are the ones
+every job on that backend has. SFT only for now.
 
 What the code holds fixed, whatever the agent researched: every package pinned to an exact version or commit (the
 image is the same in the smoke run and the real one), the command reads OpenTrain's training set and writes to
 OpenTrain's adapter folder (``{data}``, ``{out}``), a LoRA adapter comes out (the eval and vLLM serve one), and a
-spec with no passed smoke run says so wherever it is offered. Specs live in the OpenTrain home, so one researched
+spec nothing has run yet says so wherever it is offered. Specs live in the OpenTrain home, so one researched
 for a model serves every project.
 """
 
@@ -91,7 +92,8 @@ class Spec:
 
 @dataclass(frozen=True)
 class SpecExternal(External):
-    """A researched spec as Modal runs it: the generic runner, with the spec itself shipped beside it."""
+    """A researched spec as the execution backend (Modal today) runs it: the generic runner, with the spec itself
+    shipped beside it."""
 
     spec: Spec | None = None
 
