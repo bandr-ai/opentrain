@@ -13,7 +13,6 @@ import math
 import os
 import random
 import sys
-import time
 from contextlib import closing
 from typing import Any
 
@@ -21,7 +20,7 @@ from opentrain.recipes.backends import JobStore, spec_from_dict, worker_main
 from opentrain.recipes.backends.algorithm import ADAM
 from opentrain.recipes.backends.river import CONSOLE, KEY_ENV
 from opentrain.recipes.backends.tinker import read_examples
-from opentrain.recipes.backends.tinker_worker import PROBE, loop_items
+from opentrain.recipes.backends.tinker_worker import PROBE, loop_grader, loop_items, run_policy
 
 
 def lora_config(river: Any, spec) -> Any:
@@ -288,9 +287,6 @@ class RiverPolicy:
 
 def run_loop(store: JobStore, job: dict[str, Any], session: Any, model: Any, renderer: Any) -> None:
     """Rejection sampling, on-policy distillation or RL on River, through ``algorithm``."""
-    from opentrain.recipes.backends import algorithm
-    from opentrain.recipes.backends.gpu_train import grader_fn
-
     jid = job["job_id"]
     spec = spec_from_dict(job["spec"])
     prices = job.get("prices") or {"train": float(job["usd_per_mtok"])}
@@ -298,10 +294,7 @@ def run_loop(store: JobStore, job: dict[str, Any], session: Any, model: Any, ren
     def log(line: str) -> None:
         store.log(jid, line)
 
-    grade = grader_fn(spec.extra.get("grader"), inprocess=False)
-    if grade is None and spec.method in ("rejection", "rl"):
-        raise RuntimeError(f"{spec.method} needs a grader that runs in the loop (exact, contains, regex, json, number, "
-                           "python)")
+    grade = loop_grader(spec)
     prompter = RiverPrompter(renderer)
     items = loop_items(read_examples(spec.data), prompter, spec.method)
     log(f"{len(items)} prompts; {spec.method}")
@@ -311,38 +304,8 @@ def run_loop(store: JobStore, job: dict[str, Any], session: Any, model: Any, ren
         u = pol.usage
         return round(sum(u[k] * prices.get(k, 0.0) for k in u) / 1e6, 4)
 
-    from opentrain.recipes.backends.algorithm import metrics_of
-
-    def emit(ev: dict[str, Any]) -> None:
-        if ev["event"] == "log":
-            log(ev["note"])
-            return
-        if ev["event"] != "step":
-            return
-        extra = {k: ev[k] for k in ("reward", "kl") if k in ev}
-        log(f"step {ev['step']}/{ev['total']} loss={ev['loss']}"
-            + "".join(f" {k}={v}" for k, v in extra.items()) + f" ~${cost()}")
-        store.update(jid, progress=round(ev["step"] / max(1, ev["total"]), 4), loss=ev["loss"], cost_usd=cost(),
-                     usage=dict(pol.usage), **({"reward": ev["reward"]} if "reward" in ev else {}),
-                     metrics=metrics_of(ev),
-                     detail=f"step {ev['step']}/{ev['total']}"
-                            + (f" · reward {ev['reward']:.0%}" if "reward" in ev else "")
-                            + f" · ~${cost()} (estimate; River billing is authoritative)")
-
-    rng = random.Random(int(pol.s.get("seed", 0)))
-    try:
-        summary = algorithm.run(spec.method, pol, items, emit, grade, rng, time.time())
-    except RuntimeError:
-        store.update(jid, cost_usd=cost(), usage=dict(pol.usage))  # the sampling was paid for
-        raise
-    if store.cancel_requested(jid):
-        log("cancelled")
-        store.update(jid, state="cancelled", cost_usd=cost(), usage=dict(pol.usage),
-                     detail=f"cancelled; ~${cost()} accrued (estimate)")
-        return
-    _finish(store, jid, model, cost(), f"done: {spec.method}, {summary.get('steps')} steps, ~${cost()} (estimate; "
-                                       "River billing is authoritative)", usage=dict(pol.usage),
-            summary={k: v for k, v in summary.items() if k != "method"})
+    run_policy(store, jid, spec, pol, items, grade, cost, "River",
+               lambda c, detail, **fields: _finish(store, jid, model, c, detail, **fields))
 
 
 if __name__ == "__main__":
