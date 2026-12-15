@@ -63,7 +63,7 @@ export default function ModelsHome() {
     (!decisionChats.has(s.id) || otherAsks.has(s.id) || planPending(plans[s.id]))).slice(0, 4);
 
   return (
-    <div className="rv-page rv-home">
+    <div className={"rv-page rv-home" + (empty ? " is-empty" : "")}>
       <div className="rv-wrap">
         {!empty && <header className="ws-line">
           <h1>Models</h1>
