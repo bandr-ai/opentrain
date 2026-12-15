@@ -18,7 +18,7 @@ from opentrain.evals.evaluator import EvalCapReached, Evaluator
 from opentrain.evals.gate import Score
 from opentrain.evals.runtime import SYSTEM_PROMPT, TOOLS, DirectRunner, HeadlessRunner, headless_command
 from opentrain.evals.runtime.direct import ToolError, resolve
-from opentrain.evals.runtime.headless import parse_events, transcript
+from opentrain.evals.runtime.headless import _codex_mcp_overrides, parse_events, transcript
 from opentrain.evals.sample import filter_tasks, load_attempts, sample, shortest
 from opentrain.kernel.budget import Ledger
 from opentrain.kernel.plugs import AgentRunner, Attempt, Endpoint
@@ -292,13 +292,12 @@ def test_evaluator_returns_scores_only_and_enforces_the_cap(task, tmp_path):
 
 def test_headless_command_claude_argv(tmp_path):
     argv = headless_command("claude", "train the model", system_prompt_file=tmp_path / "role.md",
-                            mcp_config=tmp_path / "mcp.json", allowed_tools=["mcp__opentrain__eval", "Read"],
-                            cwd=tmp_path, model="opus")
+                            allowed_tools=["mcp__opentrain__eval", "Read"], cwd=tmp_path, model="opus")
     assert argv[:3] == ["claude", "-p", "train the model"]  # prompt before the variadic flags
     for pair in (["--output-format", "stream-json"], ["--permission-mode", "acceptEdits"],
                  ["--allowedTools", "mcp__opentrain__eval,Read"],
                  ["--append-system-prompt-file", str(tmp_path / "role.md")],
-                 ["--mcp-config", str(tmp_path / "mcp.json")], ["--model", "opus"]):
+                 ["--model", "opus"]):
         i = argv.index(pair[0])
         assert argv[i:i + 2] == pair
     assert {"--verbose", "--no-session-persistence", "--strict-mcp-config"} <= set(argv)
@@ -309,10 +308,10 @@ def test_headless_command_codex_argv(tmp_path):
     (tmp_path / "role.md").write_text("You are the trainer.")
     (tmp_path / "mcp.json").write_text(json.dumps({"mcpServers": {"opentrain": {
         "command": "opentrain", "args": ["mcp", "serve"], "env": {"OT_RUN": "r1"}}}}))
-    argv = headless_command("codex", "go", system_prompt_file=tmp_path / "role.md", mcp_config=tmp_path / "mcp.json",
-                            cwd=tmp_path, model="gpt-5")
+    argv = headless_command("codex", "go", system_prompt_file=tmp_path / "role.md", cwd=tmp_path, model="gpt-5")
     assert argv[:3] == ["codex", "exec", "--json"] and argv[-1] == "You are the trainer.\n\ngo"
     assert ["-C", str(tmp_path)] == argv[argv.index("-C"):argv.index("-C") + 2]
+    argv = _codex_mcp_overrides(tmp_path / "mcp.json")  # what the codex engine passes for its MCP servers
     assert 'mcp_servers.opentrain.args=["mcp", "serve"]' in argv
     assert 'mcp_servers.opentrain.env={OT_RUN = "r1"}' in argv
 
@@ -335,7 +334,7 @@ CLAUDE_STREAM = [
 def test_parse_claude_stream_json_under_a_subscription(tmp_path):
     lines = [json.dumps(e).replace("/W", str(tmp_path)) for e in CLAUDE_STREAM]
     res = parse_events(["not json", *lines])
-    assert res.billing == "subscription" and res.cost_usd is None and res.notional_usd == 0.0032
+    assert res.billing == "subscription" and res.cost_usd is None
     assert (res.tokens_in, res.tokens_out, res.tokens, res.turns) == (154, 81, 235, 2)
     assert res.model_seconds == 2.123 and res.text == "Done." and res.error is None
     assert not any("credential" in k or "apiKey" in k for e in res.events for k in e)

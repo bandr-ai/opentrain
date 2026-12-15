@@ -95,17 +95,6 @@ class Trial:
             return None
         return atif_example(json.loads(p.read_text()), scaffold)
 
-    def trajectory(self) -> Path | None:
-        """The agent's own log (pi writes JSON lines; Harbor's ATIF ``trajectory.json`` when present)."""
-        if not self.trial_dir:
-            return None
-        for name in ("agent/trajectory.json", "agent/pi.txt", "agent/pi.jsonl"):
-            p = self.trial_dir / name
-            if p.exists():
-                return p
-        found = sorted((self.trial_dir / "agent").glob("*")) if (self.trial_dir / "agent").exists() else []
-        return found[0] if found else None
-
 
 MODEL_OWN = {"AgentTimeoutError": "timed_out", "ContextLengthExceededError": "out_of_tokens",
              "ContextWindowExceededError": "out_of_tokens", "AgentSafetyRefusalError": "refused"}

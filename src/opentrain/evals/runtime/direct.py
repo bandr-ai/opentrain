@@ -165,16 +165,12 @@ class DirectRunner:
     def __init__(self, endpoint: Endpoint, max_steps: int = 60, *, name: str | None = None,
                  temperature: float | None = 0.0, max_tokens: int | None = None, bash_timeout: float = 120,
                  request_timeout: float = 300, retries: int = 5, backoff: float = 1.0,
-                 usd_per_mtok_in: float = 0.0, usd_per_mtok_out: float = 0.0, instructions: str | None = None,
-                 scaffold: str | None = None):
+                 usd_per_mtok_in: float = 0.0, usd_per_mtok_out: float = 0.0, instructions: str | None = None):
         self.endpoint = endpoint
         self.scaffold = None
         """``"pi"``: speak pi's system prompt, tools (read, bash, edit, write) and results, as a model trained on
-        pi-format data is trained on and the sealed eval (pi in a container) serves it; else OpenTrain's own."""
-        if scaffold and scaffold != "opentrain":
-            from opentrain.recipes.scaffolds import get
-
-            self.scaffold = get(scaffold)
+        pi-format data is trained on and the sealed eval (pi in a container) serves it; else OpenTrain's own.
+        Set after construction (``recipes.service`` sets it for the behavior check)."""
         self.instructions = instructions
         """A prompt version's text, after ``SYSTEM_PROMPT`` (in a container: before pi's task, see ``harbor.run``)."""
         self.max_steps = max_steps
