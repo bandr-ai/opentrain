@@ -52,13 +52,13 @@ student that already does something right. Numbers are the papers' own, on SWE-b
 What this means here:
 - **Rung 0 comes before any paid run**: score the base with a good prompt first; skip it only with a reason.
 - **On a dataset, plan the climb, then `run ladder` runs it**: pick the rungs that suit this data, base model
-  and budget and say why (`rungs`, `why`). A few hundred rows with good answers: prompt, GEPA, SFT. A python
-  grader and answers without reasoning on a thinking model: prompt, then rl or rejection, not SFT. A tight
-  budget: the prompt rungs alone. Each rung is decided on a dev slice of training rows (size it with
-  `dev_rows`: under 30 rows most comparisons come back undecided); the climb stops at the goal or the cap (one
-  plan step of kind ladder), and at a training rung that adds nothing unless you pass `on_no_gain: continue`
-  (SFT that adds nothing does not always mean RL will not). Only the winner is scored on held-out rows. `run
-  dataset` refuses a dearer method before the cheaper ones were scored unless `skip_reason` says why.
+  and goal and say why (`rungs`, `why`). A few hundred rows with good answers: prompt, GEPA, SFT. A python
+  grader and answers without reasoning on a thinking model: prompt, then rl or rejection, not SFT. Each rung
+  is decided on a dev slice of training rows (size it with `dev_rows`: under 30 rows most comparisons come
+  back undecided); the climb stops at the goal (one plan step of kind ladder, its estimate the sum of its
+  rungs), and at a training rung that adds nothing unless you pass `on_no_gain: continue` (SFT that adds
+  nothing does not always mean RL will not). Only the winner is scored on held-out rows. Money never picks
+  the method: go straight to the one the evidence points at, and say why in `skip_reason`.
 - **`recipe design` informs the climb, it does not make it.** Its method is a rung you may plan, its settings
   that rung's starting points, its sources part of your `why`.
 - **How it runs here is training's question.** The recipe is designed from the evidence, whatever OpenTrain runs
@@ -142,7 +142,7 @@ traces are long. Change one per run.
 ## When a run ends short
 
 `eval doctor` first; it names the most likely cause with evidence and one next change. Broken (setup,
-format, budget, infrastructure, flaky verifier) means fix and re-run the same step; spend nothing new.
+format, budget (tokens, turns or steps), infrastructure, flaky verifier) means fix and re-run the same step; spend nothing new.
 Weak (noise, overfit, data) means change one thing. `references/debug.md` maps every finding to what
 it looks like and the fix. Only a weak run that is not noise goes back to `recipe design` with `tried`, which reads what others did.
 

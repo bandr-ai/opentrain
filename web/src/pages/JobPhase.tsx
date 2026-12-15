@@ -9,7 +9,7 @@ const LOG_TAIL = 20; // read back this far for a phase line; show only the newes
 const SHOWN = 5;
 
 /** The phase a running job is in, from its newest log lines (newest first wins), else from its detail. */
-export function phaseOf(job: Job, lines: string[]): string {
+function phaseOf(job: Job, lines: string[]): string {
   void lines; // logs are diagnostics, not lifecycle evidence
   if (job.detail && !looksRaw(job.detail)) return job.detail;
   if (job.kind === "train" && job.loss != null) return `Training · loss ${job.loss.toFixed(3)}`;
@@ -21,22 +21,26 @@ function looksRaw(s: string): boolean {
 }
 
 /** What a job has cost so far, and whether that is an estimate or Modal's bill. */
-export function costLine(job: Job): string {
+function costLine(job: Job): string {
   const est = job.estimate_usd ? ` of about ${money(job.estimate_usd)}` : "";
   if (!job.cost_usd) return job.estimate_usd ? `about ${money(job.estimate_usd)} planned` : "";
   if (job.cost_source === "modal") return `${money(job.cost_usd)} · billed by Modal`;
   return job.state === "running" ? `≈${money(job.cost_usd)} so far${est} (estimate)` : `≈${money(job.cost_usd)} (estimate)`;
 }
 
-/** The job's newest log lines, refetched on its events and, while it runs, every few seconds. Nothing is
- *  fetched when `enabled` is false. */
-export function useJobTail(job: Job, enabled = true) {
-  const running = job.state === "running";
-  const logs = useResource<{ lines: string[] }>(enabled ? `/api/job/${encodeURIComponent(job.id)}/logs?tail=${LOG_TAIL}` : null, {
-    events: (e) => e.type.startsWith("job.") && e.data?.id === job.id,
-    poll: running ? 3000 : false,
+const NO_LINES: string[] = [];
+
+/** A job's newest `tail` log lines, refetched on its events and, while it runs, every `every` ms. Nothing is
+ *  fetched when `enabled` is false or there is no job. */
+export function useJobTail(job: Pick<Job, "id" | "state"> | undefined, enabled = true,
+  { tail = LOG_TAIL, every = 3000 }: { tail?: number; every?: number } = {}) {
+  const id = job?.id;
+  const running = job?.state === "running";
+  const logs = useResource<{ lines: string[] }>(enabled && id ? `/api/job/${encodeURIComponent(id)}/logs?tail=${tail}` : null, {
+    events: (e) => e.type.startsWith("job.") && e.data?.id === id,
+    poll: running ? every : false,
   });
-  return { lines: logs.data?.lines ?? [], loading: logs.loading };
+  return { lines: logs.data?.lines ?? NO_LINES, loading: logs.loading };
 }
 
 /** Phase, elapsed time, cost: the one line that says how a running job is doing. */

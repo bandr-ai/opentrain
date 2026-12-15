@@ -21,6 +21,9 @@ import tarfile
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from opentrain.data.synth import _files
+from opentrain.data.synth import _show as _show_at
+
 APP = "/app"
 
 _PY_MANIFESTS = ("pyproject.toml", "uv.lock", "poetry.lock", "setup.py", "setup.cfg", "Pipfile", "Pipfile.lock",
@@ -42,17 +45,10 @@ class Toolchain:
     subdir: str = ""                                    # the folder the tests run in, "" for the root
 
 
-def _git(repo: str | Path, *args: str) -> str:
-    return subprocess.run(["git", "-C", str(repo), *args], capture_output=True, text=True, check=True).stdout
-
-
-def _files_at(repo: str | Path, commit: str) -> set[str]:
-    return set(_git(repo, "ls-tree", "-r", "--name-only", commit).splitlines())
-
-
 def _show(repo: str | Path, commit: str, path: str) -> str:
+    """The file at ``commit``, "" when it is not there."""
     try:
-        return _git(repo, "show", f"{commit}:{path}")
+        return _show_at(repo, commit, path)
     except subprocess.CalledProcessError:
         return ""
 
@@ -81,7 +77,7 @@ def project_dir(test_command: str | None) -> str:
 
 def detect(repo: str | Path, commit: str, test_command: str | None = None) -> Toolchain:
     """What the repo needs at ``commit``: the manifests in the folder the tests run in (else the root)."""
-    files = _files_at(repo, commit)
+    files = set(_files(repo, commit))
     sub = project_dir(test_command)
     if sub and not any(f.startswith(sub + "/") for f in files):
         sub = ""

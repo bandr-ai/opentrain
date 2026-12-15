@@ -28,7 +28,7 @@ disk, no network volume. peft and transformers are pinned at boot to the Modal i
 **Training.**
 - **Create:** the pod id goes into the job file (`pod`) and `gpus.json`.
 - **While training:** the worker follows the agent's events.
-- **Failure, cancel, budget stop, or SIGTERM to the worker:** the pod is **terminated**
+- **Failure, cancel, a stop the person asked for, or SIGTERM to the worker:** the pod is **terminated**
   (`DELETE /v2/pods/{id}`), not stopped. A stopped pod still bills for its disk.
 - **Success:** the adapter is downloaded and the same pod starts serving it. It is recorded as a
   serving pod and deletes itself when idle.

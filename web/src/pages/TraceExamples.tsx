@@ -1,6 +1,6 @@
 import { useMemo, useState } from "react";
 import { api } from "../api";
-import { Modal, toastError, useAsync } from "../ui";
+import { Modal, shortDate, toastError, useAsync } from "../ui";
 import { SEALED_NOTE, usePerson, useResource } from "../useResource";
 import "./traceExamples.css";
 
@@ -35,12 +35,6 @@ function headline(r: Row): { dir: "up" | "down" | "flat"; text: string } {
   const top = [...rs].sort((a, b) => Math.abs(b.delta) - Math.abs(a.delta))[0];
   return top && top.delta !== 0 ? top : { dir: "flat", text: "no evidence either way" };
 }
-
-const when = (at?: string | null) => {
-  if (!at) return "";
-  const d = new Date(at);
-  return Number.isNaN(d.getTime()) ? "" : d.toLocaleDateString(undefined, { month: "short", day: "numeric" });
-};
 
 export function TraceExamples({ explorer = false }: { explorer?: boolean }) {
   const { data, reload, error } = useResource<Review>("/api/traces/examples", {
@@ -161,7 +155,7 @@ export function TraceExamples({ explorer = false }: { explorer?: boolean }) {
                 </button>
                 <div className="tx-meta">
                   {explorer && <span className={`tx-why ${h.dir}`}>{h.dir === "up" ? "▲" : h.dir === "down" ? "▼" : "·"} {h.text}</span>}
-                  <span className="faint">{[r.agent, r.repo, when(r.at), r.turns ? `${r.turns} turns` : ""].filter(Boolean).join(" · ")}</span>
+                  <span className="faint">{[r.agent, r.repo, shortDate(r.at), r.turns ? `${r.turns} turns` : ""].filter(Boolean).join(" · ")}</span>
                 </div>
                 {!r.in && !r.sealed && r.why_out && <div className="tx-out">{r.why_out}</div>}
               </div>

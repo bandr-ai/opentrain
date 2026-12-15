@@ -216,3 +216,22 @@ def test_web_pages_never_carry_ids():
     assert telemetry.web_page("s", "train") == "stage_train"
     assert telemetry.web_page("s", "../etc") == "board"
     assert telemetry.web_page("whatever") == "other"
+
+
+def test_the_allowlists_name_what_the_code_really_has():
+    """A value missing from an allowlist is sent as "other": a new agent, CLI command or job kind would vanish into
+    it unnoticed. Each list follows the code: agents from agents/*.md, commands from the CLI's parser, job kinds
+    from every ``start_local`` call."""
+    import argparse
+    import re
+    from pathlib import Path
+
+    from opentrain.app.commands.top import parser
+
+    pkg = Path(telemetry.__file__).parent.parent
+    assert {p.stem for p in (pkg / "agents").glob("*.md")} <= telemetry.AGENTS
+    sub = next(a for a in parser()._actions if isinstance(a, argparse._SubParsersAction))
+    assert set(sub.choices) == telemetry.VERBS - {"none"}
+    started = {m.group(1) for p in pkg.rglob("*.py")
+               for m in re.finditer(r"start_local\(\s*[^,()]+(?:\([^)]*\))?,\s*\"([a-z_]+)\"", p.read_text())}
+    assert started == telemetry.JOB_KINDS - {"other"}

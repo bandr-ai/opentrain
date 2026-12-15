@@ -1,15 +1,11 @@
 import { useEffect, useMemo, useState } from "react";
 import { api, Grid } from "../api";
-import { go, useApp } from "../App";
+import { go, stored, useApp } from "../App";
 import { Empty, pct } from "../ui";
 import { SEALED_NOTE } from "../useResource";
 
 // Every held-out row against every model's latest held-out eval. The truth behind the scoreboard. The rows' text
 // and the answers to them are sealed: the server sends them only to the person's own browser (`opentrain web`).
-
-function stored(k: string) {
-  try { return localStorage.getItem(k); } catch { return null; }
-}
 
 export default function GridPage({ dataset }: { dataset: string }) {
   const { board } = useApp();

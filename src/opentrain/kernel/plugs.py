@@ -112,7 +112,7 @@ class TrainerBackend(Protocol):
         ...
 
     def estimate(self, spec: TrainSpec) -> float:
-        """Dollars this job is expected to cost. Reserved against the budget before launch."""
+        """Dollars this job is expected to cost. Counted in the spend from launch until it settles."""
         ...
 
     def launch(self, spec: TrainSpec) -> str:
@@ -139,16 +139,6 @@ class Endpoint:
     extra: dict[str, Any] | None = None
     """Fields added to every chat request, e.g. ``chat_template_kwargs`` to turn a model's thinking off on
     vLLM. Base and trained versions of one model get the same ones, so before and after are comparable."""
-
-
-@runtime_checkable
-class Serving(Protocol):
-    """Deploy a version, report speed, switch versions without downtime."""
-
-    name: str
-
-    def deploy(self, checkpoint: str, base_model: str) -> Endpoint:
-        ...
 
 
 # ---------------------------------------------------------------- attempting tasks

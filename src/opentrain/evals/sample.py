@@ -2,9 +2,8 @@
 
 ``sample`` runs each training task ``n`` times, each in a fresh worktree, then runs the task's
 verifier on that same worktree after the runner has finished. The runner never verifies, so no
-model grades itself. Every attempt is reserved against the budget before it starts and settled
-with its real cost after; a reservation the budget cannot cover stops the sampling before that
-attempt launches.
+model grades itself. Every attempt is recorded in the chat's spend before it starts (at what attempts
+have been costing) and settled with its real cost after.
 
 Attempts are written to ``.opentrain/attempts/<task>/<n>.json``. Held-out tasks are refused:
 their transcripts must never exist on disk where the trainer can read them.
@@ -25,9 +24,9 @@ from typing import Any
 
 from opentrain.data import workspace as ws_mod
 from opentrain.data.tasks import HeldoutStore, Task
-from opentrain.kernel.budget import API, BudgetExceeded, Ledger
 from opentrain.kernel.plugs import AgentRunner, Attempt
 from opentrain.kernel.record import Run
+from opentrain.kernel.spend import API, Ledger
 
 
 def fresh_checkout(task: Task):
@@ -173,11 +172,7 @@ def load_attempts(state: Path, task_ids: list[str] | None = None, job_id: str | 
 def sample(tasks: list[Task], runner: AgentRunner, n: int, state: Path, ledger: Ledger, run: Run | None = None,
            est_usd_per_attempt: float = 0.0, *, workers: int = 1, timeout: float = 900,
            test_timeout: float = 900, cancelled: Any = None) -> list[Attempt]:
-    """Every task ``n`` times, verified afterwards, budgeted, recorded, saved.
-
-    Raises ``BudgetExceeded`` once the budget refuses a reservation; attempts finished before then are
-    already saved (``load_attempts``) and in the record.
-    """
+    """Every task ``n`` times, verified afterwards, priced, recorded, saved."""
     held = HeldoutStore(state)
     leaked = [t.task_id for t in tasks if t.task_id in held]
     if leaked:
@@ -187,8 +182,6 @@ def sample(tasks: list[Task], runner: AgentRunner, n: int, state: Path, ledger: 
 
     lock = threading.Lock()  # the ledger and the run record are read-then-append files
     observed: list[float] = []
-    stop = threading.Event()
-    refused: list[str] = []
     jobs: list[tuple[Task, int]] = []
     for task in tasks:
         first = _next_index(attempts_dir(state) / task.task_id)
@@ -202,19 +195,13 @@ def sample(tasks: list[Task], runner: AgentRunner, n: int, state: Path, ledger: 
 
     def one(job: tuple[Task, int]) -> Attempt | None:
         task, index = job
-        if stop.is_set() or (cancelled and cancelled()):  # cancelled: no new attempt starts
+        if cancelled and cancelled():  # cancelled: no new attempt starts
             return None
         with lock:
-            # Reserve what attempts have actually been costing (with headroom), never less than the
-            # caller's estimate: a flat $0 reservation would let every worker spend past the budget.
-            est = max(est_usd_per_attempt, 1.5 * max(observed, default=0.0))
-            try:
-                # the attempt's model calls (a served model's GPU time is held by whoever serves it)
-                rid = ledger.reserve(est, f"attempt {task.task_id}#{index} ({runner.name})", run_id, kind=API)
-            except BudgetExceeded as exc:
-                stop.set()
-                refused.append(str(exc))
-                return None
+            # running work counts at what attempts have been costing, never less than the caller's estimate
+            est = max(est_usd_per_attempt, max(observed, default=0.0))
+            # the attempt's model calls (a served model's GPU time is recorded by whoever serves it)
+            rid = ledger.reserve(est, f"attempt {task.task_id}#{index} ({runner.name})", run_id, kind=API)
         def stage(kind):
             with lock:
                 event({"event": kind, "id": f"{task.task_id}:{index}", "task": task.task_id, "at": time.time()})
@@ -260,12 +247,7 @@ def sample(tasks: list[Task], runner: AgentRunner, n: int, state: Path, ledger: 
         results = _run_all(one, jobs, workers)
     finally:
         watcher_done.set()
-    done = [a for a in results if a is not None]
-    if refused:
-        if run:
-            run.add("note", text=f"sampling stopped by the budget after {len(done)} of {len(jobs)} attempts")
-        raise BudgetExceeded(f"{refused[0]} ({len(done)} of {len(jobs)} attempts ran and are saved)")
-    return done
+    return [a for a in results if a is not None]
 
 
 def container_url(base_url: str, where: str) -> str:

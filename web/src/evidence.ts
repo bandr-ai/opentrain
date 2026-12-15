@@ -23,7 +23,7 @@ export type Manifest = {
   final_examples: { index: number; ask: string; answer: string; turns: number; source: string | null }[];
 };
 
-export type Side = { name: string; at: number; tasks: number; attempts: number; graded: number; passed: number; pass_rate: number | null };
+type Side = { name: string; at: number; tasks: number; attempts: number; graded: number; passed: number; pass_rate: number | null };
 export type Change = "regressed" | "fixed" | "ungraded" | "incomparable" | "new" | "dropped" | "unchanged_fail" | "unchanged_pass";
 
 /** A task scored several times: its graded passes and attempts. Rows compare these rates, never a threshold. */
@@ -40,7 +40,7 @@ export type Comparison = {
   verdict?: "better" | "worse" | "close" | "same";
 };
 
-export type Release = { state: "pending" | "released" | "failed" | "not_needed" | "unknown" | string; at: number | null; evidence: string | null };
+type Release = { state: "pending" | "released" | "failed" | "not_needed" | "unknown" | string; at: number | null; evidence: string | null };
 export type CostStatus = { usd: number | null; source: string; settlement: "billed" | "estimate" | "pending" | "running" | "unknown"; final_cost_pending: boolean };
 export type JobEvidence = { release?: Release; cost_status?: CostStatus };
 

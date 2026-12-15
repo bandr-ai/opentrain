@@ -77,16 +77,6 @@ def test_resolve_prefers_longest_name():
     assert resolve_vanished("/w/other/x", ["/r/acme"]) is None
 
 
-def test_funnel_accounts_for_everyone(tmp_path, writer, repo):
-    _commit_fix(repo)
-    a = yield_.judge(_coding_session(writer, tmp_path, repo, sid="a"))
-    b = yield_.judge(load_session(writer(str(repo), session_id="b").prompt(0, "hi").say(1, "x").write(tmp_path / "b.jsonl")))
-    summary = yield_.summarise([a, b])
-    assert summary["verified_candidates"] == 1
-    assert summary["funnel"][-1]["remaining"] == 1
-    assert sum(f["dropped"] for f in summary["funnel"]) == 1
-
-
 def test_split_by_date_holds_out_latest():
     items = [(f"t{i}", T0 + timedelta(days=i)) for i in range(10)]
     sp = split.split_by_date(items, heldout_fraction=0.3)

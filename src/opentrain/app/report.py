@@ -17,12 +17,7 @@ from collections import Counter
 from pathlib import Path
 from typing import Any
 
-
-def _jsonl(path: Path) -> list[dict[str, Any]]:
-    try:
-        return [json.loads(x) for x in path.read_text().splitlines() if x.strip()]
-    except (OSError, ValueError):
-        return []
+from opentrain.kernel.state import read_jsonl
 
 
 def _clean(text: str) -> str:
@@ -45,12 +40,12 @@ def collect(directory: Path, *, names: bool = False) -> dict[str, Any]:
                            "os": f"{platform.system()} {platform.machine()}"}
     try:
         tf = trainfile.for_project(directory)
-        out["trainer"], out["base_model"], out["budget"] = tf.trainer, tf.base_model, tf.budget.describe()
+        out["trainer"], out["base_model"] = tf.trainer, tf.base_model
     except Exception as exc:  # noqa: BLE001 - a broken Trainfile is itself worth reporting
         out["trainfile_error"] = _clean(str(exc))
 
     out["agents_found"] = {r["label"]: r["count"] for r in scan() if r.get("count")}
-    idx = _jsonl(state / "traces" / "index.jsonl")
+    idx = read_jsonl(state / "traces" / "index.jsonl", tolerant=True)
     if idx:
         coding = [r for r in idx if r.get("edits")]
         moments: Counter = Counter()
@@ -66,7 +61,7 @@ def collect(directory: Path, *, names: bool = False) -> dict[str, Any]:
         out["themes"] = {"named": len(themes), "chosen": sum(1 for t in themes if t.get("chosen"))}
         if names:
             out["themes"]["names"] = [t["name"] for t in themes]
-    public = {p.stem.removeprefix("public-").replace("__", "/"): len(_jsonl(p))
+    public = {p.stem.removeprefix("public-").replace("__", "/"): len(read_jsonl(p, tolerant=True))
               for p in (state / "traces").glob("public-*.jsonl")}
     if public:
         out["public_examples"] = public
@@ -109,7 +104,7 @@ def collect(directory: Path, *, names: bool = False) -> dict[str, Any]:
         except (OSError, ValueError):
             pass
 
-    ledger = _jsonl(state / "runs" / "ledger.jsonl")
+    ledger = read_jsonl(state / "runs" / "ledger.jsonl", tolerant=True)
     if ledger:
         spent: dict[str, float] = {}
         for e in ledger:  # a reservation counts at what it settled for; an open one at its estimate

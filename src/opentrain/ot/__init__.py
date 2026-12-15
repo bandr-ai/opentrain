@@ -1,7 +1,7 @@
 """The tools the agent sees: a fixed set of post-training verbs, the same in every chat, engine and turn.
 
 Each verb is one tool with an ``action``. An action runs one of OpenTrain's typed operations (the internal
-tools in ``kernel/tools``), with that operation's own arguments, validation, permission check and budget:
+tools in ``kernel/tools``), with that operation's own arguments, validation, permission check and spend record:
 the verb only chooses which. So the whole surface the model sees is this table, and nothing about what a
 call is allowed to do changes with it.
 
@@ -29,7 +29,7 @@ VERBS: dict[str, tuple[str, dict[str, str]]] = {
             {"question": "question", "approve": "propose", "key": "key_request"}),
     "plan": ("This chat's plan: one step per paid or long job, each with its estimate and decision rule; approved "
              "once by the person, then every approved step runs without asking again",
-             {"set": "plan_set", "show": "plan_show"}),
+             {"set": "plan_set", "show": "plan_show", "approve": "plan_approve"}),
     "artifact": ("Pages beside the chat that lead the work (load skill artifact-design before your first make)",
                  {"make": "artifact_make", "list": "artifacts", "show": "artifact_show"}),
     # ---------------------------------------------------------------- the post-training loop

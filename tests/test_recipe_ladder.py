@@ -62,7 +62,7 @@ def test_the_goal_and_the_decisions():
     assert (new, stop) == (False, True) and "stop climbing" in said
     assert L.judge("sft", 0.8, gain, "v2", 0.9)[1:] == (True, False)
     assert L.judge("sft", 0.95, gain, "v2", 0.9)[1:] == (True, True)
-    assert L.fits("sft", 5.0, 1.0) and L.fits("sft", None, 9.0) and L.fits("sft", 0.5, 1.0) is None
+    assert not hasattr(L, "fits")  # money never decides whether a rung runs
 
 
 # ---------------------------------------------------------------------- the ladder on a live server
@@ -95,8 +95,7 @@ def ladder(live, monkeypatch):
     monkeypatch.setenv("OPENTRAIN_MIN_HELDOUT", "5")
     monkeypatch.setattr(ladder_tool, "POLL", 0.05)
     monkeypatch.setattr(complete_mod, "_version", _trained)
-    (live.proj / "Trainfile").write_text("trainer      fake\nbase model   Qwen/Qwen2.5-0.5B-Instruct\n"
-                                         "budget       $20 a week\n")
+    (live.proj / "Trainfile").write_text("trainer      fake\nbase model   Qwen/Qwen2.5-0.5B-Instruct\n")
     c = live.client(live.proj)
     rows = "".join(json.dumps({"question": f"item {i}", "answer": f"yes-{i}"}) + "\n" for i in range(80))
     c.post("/api/dataset/yn/upload", {"filename": "yn.jsonl", "content": rows})
@@ -190,38 +189,24 @@ def test_the_ladder_climbs_to_sft_when_the_prompt_falls_short(ladder, monkeypatc
     assert len(woke) == 1 and "rung | version | dev score" in woke[0] and "within noise" in woke[0]
 
 
-def test_the_ladder_stops_before_a_rung_it_cannot_afford(ladder, monkeypatch):
+def test_the_ladder_climbs_to_a_rung_dearer_than_its_estimate(ladder, monkeypatch):
     from opentrain.recipes.backends.fake import FakeBackend
 
     monkeypatch.setattr(complete_mod, "_provider", _provider("Be brief."))
     monkeypatch.setattr(FakeBackend, "estimate", lambda self, spec: 5.0)
     ladder.plan("ladder", 1.0)
     res, _ = _climb(ladder, system="Be brief.", goal=0.9, rungs=["prompt", "gepa", "sft"])
-    assert res["stopped"].startswith("sft is estimated at $5.00, more than the $")
-    assert "sft" not in _methods(ladder) and res["winner"] is None and "heldout" not in res
+    assert not res.get("stopped", "").startswith("sft is estimated") and "sft" in _methods(ladder)
 
 
-def test_a_dearer_method_waits_for_the_cheaper_ones_unless_the_person_asked(ladder, monkeypatch):
-    from opentrain.kernel.tools import data as D
-
+def test_any_method_starts_when_planned_with_no_cheaper_one_first(ladder, monkeypatch):
     monkeypatch.setattr(complete_mod, "_provider", _provider(KEY))
     ladder.plan("train", 1.0)
-    r = ladder.c.post("/api/outside/call", {"name": "dataset_train", "input": {"name": "yn", "method": "rejection"}})
-    assert r["is_error"] and "Not started yet: sft costs less than rejection" in r["output"]
-    assert "rejection" not in _methods(ladder)
     out = _call(ladder.c, "dataset_train", name="yn", method="rejection", skip_reason="the person said: just do RL")
     jid = re.search(r"job (\w+)", out).group(1)
     assert ladder.project.store.get("job", jid)["skip_reason"] == "the person said: just do RL"
     step = next(s for s in _call(ladder.c, "plan_show")["steps"] if s.get("job_id") == jid)
     assert step["skip_reason"] == "the person said: just do RL"
-    # SFT needs a scored prompt version where the base can be called; one made and scored counts as tried
-    ctx = SimpleNamespace(project=ladder.project)
-    assert D.untried(ctx, "yn", "sft", ["prompt", "sft"]) == ["prompt"]
-    v = _call(ladder.c, "prompt_version", model="fake/task", system=KEY, dataset="yn")["version"]
-    from opentrain.evals.datasets import run
-
-    run(ladder.project.state, ladder.project.directory, "yn", v, split="train", limit=5)
-    assert D.untried(ctx, "yn", "sft", ["prompt", "sft"]) == []
 
 
 def test_a_climb_is_planned_by_the_agent_with_its_reasons(ladder, monkeypatch):

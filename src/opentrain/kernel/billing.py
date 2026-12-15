@@ -2,8 +2,8 @@
 
 While a job runs, its cost is OpenTrain's estimate (GPU time at the list price), marked ``estimate``.
 Once the provider's own billing has the hours the job ran in, the job's cost is replaced by what the
-provider charged, marked with the provider's name, and the budget ledger is corrected by the difference
-(more spent than estimated counts against the budget; less frees it). Modal: ``modal.billing.workspace_billing_report`` per
+provider charged, marked with the provider's name, and the spend ledger is corrected by the difference
+(more spent than estimated adds to the chat's spend; less takes it off). Modal: ``modal.billing.workspace_billing_report`` per
 app, hourly (Team and Enterprise plans; usually minutes behind). RunPod: ``GET /v2/billing/pods`` per
 pod, hourly (a key with billing:read). Each hour's bill is split among the jobs that used that app or pod
 in it; a Modal app an agent's command job started (``gpus.ModalWatch``) is billed to that job until the app
@@ -125,15 +125,14 @@ def runpod_cost(*, pod_id: str, start: float, end: float, others: list[tuple[flo
 
 
 def _correct(project: Any, j: dict[str, Any], usd: float, source: str) -> None:
-    """The bill replaces the job's estimate, in the budget ledger first and then on the job. The ledger keeps
+    """The bill replaces the job's estimate, in the spend ledger first and then on the job. The ledger keeps
     one correction per job, set to the bill less the estimate it first charged (a total, not an addition), so
     a retry, or a later and larger bill after the job's own write failed, never charges a correction twice.
     The job is marked billed only once the ledger has it: a failed ledger write leaves it for the next try."""
     estimate = float(j.get("estimate_usd_was", j.get("cost_usd")) or 0.0)
-    from opentrain.kernel import trainfile
-    from opentrain.kernel.budget import Ledger
+    from opentrain.kernel.spend import Ledger
 
-    Ledger(project.state, trainfile.for_project(project.directory).budget).correct(
+    Ledger(project.state).correct(
         f"bill:{j['id']}", round(usd - estimate, 6),
         f"{source} bill for {j.get('title') or j['id']} (correction of the estimate)", j.get("run_id"))
     project.store.update("job", j["id"], {"cost_usd": usd, "cost_source": source, "estimate_usd_was": estimate})
@@ -194,7 +193,7 @@ def reconcile(project: Any, now: float | None = None, report=None, apps: Any = .
             usd = round(sum(c or 0.0 for c in costs), 4)
             if None not in stops.values() and now - last >= SETTLE_AFTER:  # all stopped, last hour billed: final
                 done += _try_correct(project, j, usd, "modal")
-            elif usd > float(j.get("cost_usd") or 0.0):  # still up: the budget gets what it has billed so far
+            elif usd > float(j.get("cost_usd") or 0.0):  # still up: the spend gets what it has billed so far
                 done += _try_correct(project, j, usd, "estimate")
             continue
         if now - end > GIVE_UP_AFTER:

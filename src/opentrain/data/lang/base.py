@@ -69,11 +69,6 @@ class Adapter:
     def is_source(self, path: str) -> bool:
         return path.endswith(self.extensions) and not self.is_test(path) and not SKIP_DIRS.search(path)
 
-    def inline_tests(self, path: str, src: str) -> bool:
-        """A source file that also holds tests (Rust's ``#[cfg(test)]`` modules): it is one of its own
-        functions' test files, and the grader restores its test part from the reference."""
-        return False
-
     def project(self, files: list[str], path: str) -> str:
         """The folder of the project ``path`` belongs to (the nearest marker), "" for the repo root."""
         parts = path.split("/")[:-1]

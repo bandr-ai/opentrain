@@ -64,7 +64,7 @@ const deltaOf = (result?: string | null) => {
   return Number.isFinite(d) ? d : null;
 };
 
-export function useRecipeVersions(page: string): Entry[] {
+function useRecipeVersions(page: string): Entry[] {
   const designed = useRecipes().data?.designed ?? [];
   const mine = designed.filter((r) => r.here && r.page === page);
   const byId = new Map(designed.map((r) => [r.id, r]));
@@ -87,7 +87,7 @@ const modelOf = (result?: string | null) => (result || "").split("; ")[0].match(
 const signed = (d: number) => `${d > 0 ? "+" : ""}${d.toFixed(3)}`;
 
 /** The version on screen, from the page version: the newest recipe at or before it. */
-export function shownEntry(entries: Entry[], at: number): Entry | undefined {
+function shownEntry(entries: Entry[], at: number): Entry | undefined {
   return [...entries].reverse().find((e) => e.version <= at) ?? entries[0];
 }
 

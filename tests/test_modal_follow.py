@@ -74,22 +74,19 @@ def test_a_clean_run_stops_its_app(monkeypatch, tmp_path):
     assert store.load("j")["state"] == "succeeded" and stopped == ["ap-test"]
 
 
-def test_over_budget_a_job_ends_early_and_keeps_its_adapter(tmp_path, monkeypatch):
-    """Out of budget mid-run: first ask the job to stop at its next step (adapter kept); cancel only if
-    it runs on well past the limit."""
+def test_a_job_far_past_its_estimate_is_never_stopped_for_money(tmp_path, monkeypatch):
     from opentrain.kernel import trainfile
     from opentrain.recipes.backends import JobStatus
     from opentrain.recipes.service import RunService
 
     state = tmp_path / ".opentrain"
     state.mkdir()
-    srv = RunService(state, "trainer", None, trainfile.parse("trainer  modal\nbudget  $2 a week"))
+    srv = RunService(state, "trainer", None, trainfile.parse("trainer  modal"))
     calls = []
-    cost = {"usd": 1.3}
 
     class B:
         def status(self, jid):
-            return JobStatus(job_id=jid, state="running", progress=0.5, cost_usd=cost["usd"])
+            return JobStatus(job_id=jid, state="running", progress=0.5, cost_usd=40.0)  # 40x its estimate
 
         def stop_early(self, jid):
             calls.append("stop")
@@ -100,14 +97,47 @@ def test_over_budget_a_job_ends_early_and_keeps_its_adapter(tmp_path, monkeypatc
 
     monkeypatch.setattr(srv, "_job_event", lambda jid: {"backend": "modal", "estimate_usd": 1.0, "reservation": "r"})
     monkeypatch.setattr("opentrain.recipes.backends.get_backend", lambda name, st: B())
-    monkeypatch.setattr(srv.ledger, "remaining", lambda run_id=None: 0.1)
     out = srv.t_train_status("j")
-    assert calls == ["stop"] and "keeping the adapter" in out["stopping"]
+    assert calls == [] and "cancelled" not in out and "stopping" not in out
+
+
+def test_a_person_stop_ends_at_the_next_step_keeping_the_adapter_then_cancels_if_it_runs_on(tmp_path, monkeypatch):
+    """The person's Stop: first ask the job to end at its next step (adapter kept); cancel only if it is still
+    running STOP_GRACE_S later."""
+    from opentrain.kernel import trainfile
+    from opentrain.recipes import service
+    from opentrain.recipes.backends import JobStatus
+    from opentrain.recipes.service import RunService
+
+    state = tmp_path / ".opentrain"
+    state.mkdir()
+    srv = RunService(state, "trainer", None, trainfile.parse("trainer  modal"))
+    calls, st = [], {"state": "running"}
+
+    class B:
+        def status(self, jid):
+            return JobStatus(job_id=jid, state=st["state"], progress=0.5, cost_usd=1.3)
+
+        def stop_early(self, jid):
+            calls.append("stop")
+            return True
+
+        def cancel(self, jid):
+            calls.append("cancel")
+
+    monkeypatch.setattr(srv, "_job_event", lambda jid: {"backend": "modal", "estimate_usd": 1.0, "reservation": "r"})
+    monkeypatch.setattr("opentrain.recipes.backends.get_backend", lambda name, s: B())
+    monkeypatch.setattr(srv.ledger, "settle", lambda rid, usd: None)
+    assert srv.t_train_stop("j") is True and calls == ["stop"]
+    assert srv.t_train_stop("j") is False and calls == ["stop"]  # asked once: a second stop cancels instead
     srv.t_train_status("j")
-    assert calls == ["stop"]  # asked once; give it its next step
-    cost["usd"] = 1.3 * 1.25 + 0.5
+    assert calls == ["stop"]  # give it its next step
+    monkeypatch.setattr(service, "STOP_GRACE_S", -1)
     out = srv.t_train_status("j")
-    assert calls == ["stop", "cancel"] and out["cancelled"] == "over budget"
+    assert calls == ["stop", "cancel"] and out["cancelled"]
+    st["state"] = "cancelled"  # it did not stop at a step: the note must not claim an adapter was kept
+    out = srv.t_train_status("j")
+    assert "stopped by the person" in out["why"] and "nothing was kept" in out["why"]
 
 
 def test_the_trainer_stops_when_asked():
@@ -123,28 +153,45 @@ def test_the_trainer_stops_when_asked():
     assert not _stopper(lambda: 1 / 0, said.append)()  # a failed lookup is not a stop
 
 
-def test_the_reason_a_job_was_stopped_reaches_the_agent(tmp_path, monkeypatch):
-    from opentrain.kernel import trainfile
-    from opentrain.recipes.backends import JobStatus
+
+
+def test_the_stop_button_keeps_the_adapter_first_and_cancels_on_a_second_press(tmp_path, monkeypatch):
+    from opentrain.kernel.jobs import Jobs
+    from opentrain.kernel.project import Project
     from opentrain.recipes.service import RunService
 
-    state = tmp_path / ".opentrain"
-    state.mkdir()
-    srv = RunService(state, "trainer", None, trainfile.parse("trainer  modal\nbudget  $2 a week"))
-    st = {"state": "running", "cost": 3.0}
+    project = Project(tmp_path, state=tmp_path / "state")
+    sid = project.create_session()["id"]
+    jobs = Jobs(project, loop=None)
+    j = project.store.create("job", {"session_id": sid, "kind": "train", "title": "SFT", "state": "running",
+                                     "backend": "modal", "backend_job": "bj1", "run_id": "r1"})
+    asked, cancelled = [], []
+    monkeypatch.setattr(RunService, "__init__", lambda self, *a, **k: None)
+    monkeypatch.setattr(RunService, "t_train_stop", lambda self, jid, by: asked.append(jid) or len(asked) == 1)
+    monkeypatch.setattr("opentrain.recipes.backends.get_backend",
+                        lambda name, state: types.SimpleNamespace(cancel=lambda jid: cancelled.append(jid)))
+    got = jobs.cancel(j["id"], keep=True)
+    assert asked == ["bj1"] and not cancelled and "keeping the adapter" in got["detail"]
+    again = jobs.cancel(j["id"], keep=True)  # a second Stop (a double click) changes nothing: the adapter is safe
+    assert asked == ["bj1"] and not cancelled and again["stopping"]
+    jobs.cancel(j["id"])  # Cancel is the outright stop
+    assert cancelled == ["bj1"]
 
-    class B:
-        def status(self, jid):
-            return JobStatus(job_id=jid, state=st["state"], progress=0.5, cost_usd=st["cost"])
 
-        def cancel(self, jid):
-            pass
+def test_the_agents_stop_cancels_outright_and_leaves_no_version(tmp_path, monkeypatch):
+    from opentrain.kernel.jobs import Jobs
+    from opentrain.kernel.project import Project
+    from opentrain.recipes.service import RunService
 
-    monkeypatch.setattr(srv, "_job_event", lambda jid: {"backend": "x", "estimate_usd": 1.0, "reservation": "r"})
-    monkeypatch.setattr("opentrain.recipes.backends.get_backend", lambda name, s: B())
-    monkeypatch.setattr(srv.ledger, "remaining", lambda run_id=None: 0.0)
-    monkeypatch.setattr(srv.ledger, "settle", lambda rid, usd: None)
-    assert srv.t_train_status("j")["cancelled"] == "over budget"
-    st["state"] = "cancelled"
-    out = srv.t_train_status("j")
-    assert "budget had left" in out["why"] and "$3.00" in out["why"]
+    project = Project(tmp_path, state=tmp_path / "state")
+    sid = project.create_session()["id"]
+    jobs = Jobs(project, loop=None)
+    j = project.store.create("job", {"session_id": sid, "kind": "train", "title": "SFT", "state": "running",
+                                     "backend": "modal", "backend_job": "bj1", "run_id": "r1"})
+    asked, cancelled = [], []
+    monkeypatch.setattr(RunService, "__init__", lambda self, *a, **k: None)
+    monkeypatch.setattr(RunService, "t_train_stop", lambda self, jid, by: asked.append(jid) or True)
+    monkeypatch.setattr("opentrain.recipes.backends.get_backend",
+                        lambda name, state: types.SimpleNamespace(cancel=lambda jid: cancelled.append(jid)))
+    jobs.cancel(j["id"], by="the agent (job_stop)")  # relaunching a broken run: no junk version
+    assert asked == [] and cancelled == ["bj1"]

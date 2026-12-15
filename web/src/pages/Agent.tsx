@@ -15,7 +15,7 @@ import { Working } from "./Working";
 //   Agent.tsx       the panel: one chat's conversation, live
 //   Transcript.tsx  messages, steps, jobs · Composer.tsx  the box you type in · Asks.tsx  what waits on you
 
-export function merge<T extends Record<string, any>>(base: T, patch: Record<string, any>): T {
+function merge<T extends Record<string, any>>(base: T, patch: Record<string, any>): T {
   const out: Record<string, any> = { ...base };
   for (const [k, v] of Object.entries(patch)) {
     if (v === null) delete out[k];

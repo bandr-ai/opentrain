@@ -26,12 +26,7 @@ async def prompt(request: web.Request):
     sid = request.match_info["sid"]
     if not b.get("decided"):  # typed in the chat: it answers any decision this chat's pages are waiting on
         from opentrain.app import artifacts
-        from opentrain.kernel.plan import approve_in_words
 
-        # only words clearly about the plan, or a go-ahead sent as a reply to the plan card (reply_to: plan),
-        # approve it; a "yes" that answers something else ("yes, use that dataset") does not
-        if approve_in_words(project_of(request), sid, text, reply_to=b.get("reply_to")):
-            text += "\n\n(The person approved the plan by typing this: run its steps now.)"
         closed = artifacts.answer_in_words(project_of(request).state, sid, text)
         if closed:
             text += f"\n\n(This answers the open decision on {', '.join(closed)}: they wrote it instead of picking an option.)"
@@ -209,7 +204,9 @@ async def job_logs(request: web.Request):
 
 @routes.post("/api/job/{jid}/cancel")
 async def job_cancel(request: web.Request):
-    return ok(project_of(request).services["jobs"].cancel(request.match_info["jid"]))
+    """The person's Stop (``?keep=1``: end at the next step and keep what it trained) or Cancel (outright)."""
+    keep = request.query.get("keep") in ("1", "true")
+    return ok(project_of(request).services["jobs"].cancel(request.match_info["jid"], keep=keep))
 
 
 @routes.get("/api/session/{sid}/todo")
@@ -598,7 +595,7 @@ def _chat_runs(p: Any, sid: str) -> list[dict[str, Any]]:
 
 @routes.get("/api/settings")
 async def settings_get(request: web.Request):
-    """The project's rules (its Trainfile), setting by setting, with what has been spent in the budget's window, how
+    """The project's rules (its Trainfile), setting by setting, with what the project has spent, how
     many tasks are sealed, and a Trainfile above the project that no longer applies. No model: each chat picks its own."""
     from opentrain.kernel import trainfile
 
@@ -610,7 +607,7 @@ async def settings_get(request: web.Request):
         raw = tf.raw
     except trainfile.TrainfileError as exc:
         tf, raw, error = None, {}, str(exc)
-    keys = [k for k in trainfile.ORDER if k != "goal" and (k in raw or k in ("budget", "heldout", "eval cap", "promote",
+    keys = [k for k in trainfile.ORDER if k != "goal" and (k in raw or k in ("heldout", "eval cap", "promote",
                                                                              "data"))]
     extra = await asyncio.to_thread(_settings_facts, p, tf)
     ign = trainfile.ignored(p.directory)
@@ -629,15 +626,14 @@ def _settings_facts(p: Any, tf: Any) -> dict[str, Any]:
         out["sealed"] = {"sealed": len(HeldoutStore(p.state).ids()), "training": len(Store(p.state).ids())}
     except Exception:  # noqa: BLE001 - counts are a help; the form works without them
         pass
-    if tf is not None:
-        try:
-            from opentrain.kernel.budget import API, Ledger
+    try:  # what the whole project's work has spent: GPU time and API calls by jobs
+        from opentrain.kernel.spend import API, GPU, Ledger
 
-            ledger = Ledger(p.state, tf.budget)  # GPU spend in the budget's window (all of it, per chat or no budget)
-            out["spent"] = round(ledger.committed(None), 2)
-            out["api_spent"] = round(ledger.committed(None, kind=API), 2)
-        except Exception:  # noqa: BLE001
-            pass
+        ledger = Ledger(p.state)
+        out["spent"] = round(ledger.committed(None, kind=GPU), 2)
+        out["api_spent"] = round(ledger.committed(None, kind=API), 2)
+    except Exception:  # noqa: BLE001
+        pass
     return out
 
 

@@ -49,7 +49,8 @@ ADAPTER_REFRESH_S = 20
 
 
 def _runtime_adapter_env(adapters_dir: str) -> dict[str, str]:
-    """Mirrors ``opentrain.recipes.models.runtime_adapter_env`` (this file runs on Modal without OpenTrain)."""
+    """The vLLM settings that load an adapter by name from ``adapters_dir/<name>`` on its first request (vLLM's
+    ``lora_filesystem_resolver``; it checks the adapter's base model against the one served)."""
     return {"VLLM_ALLOW_RUNTIME_LORA_UPDATING": "True", "VLLM_LORA_RESOLVER_CACHE_DIR": adapters_dir}
 TRITON_CACHE = "/vol/triton-cache"
 
@@ -141,7 +142,7 @@ class EventLog:
         return ev
 
     def stop_requested(self) -> bool:
-        """OpenTrain asks a job to end early (its budget ran out) by setting ``<job>/stop``."""
+        """OpenTrain asks a job to end early (the person asked it to stop) by setting ``<job>/stop``."""
         return bool(self.d.get(f"{self.job_id}/stop", False))
 
 
@@ -253,7 +254,7 @@ if MODE == "train":
                     checked = [0.0]
 
                     def on_step_end(self, args, state, control, **kw):
-                        # asked to end early (the budget ran out): stop here and save what was trained
+                        # asked to end early (the person asked): stop here and save what was trained
                         if time.time() - self.checked[0] > 10:
                             self.checked[0] = time.time()
                             if keep.stop_requested():

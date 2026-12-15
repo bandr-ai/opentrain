@@ -235,7 +235,7 @@ def check_target(target: str, state: Path | None = None) -> None:
         return
     if "://" in t or t.startswith("/") or "/adapters/" in t:
         raise CompletionError(f"{t!r} is where weights are stored, not a model to ask: a trained adapter is asked "
-                              "through its version (v3, as `eval version` and `run status` name it). Weights made "
+                              "through its version (v3, as `eval version` and `ship versions` name it). Weights made "
                               "outside OpenTrain (a Hugging Face model or LoRA adapter, an adapter on the opentrain "
                               "Modal volume) become a version with `ship register` (source=, base_model=)")
     if "/" not in t:
@@ -474,7 +474,7 @@ def _claude_code(model: str, messages, timeout, t0) -> Completion:
     if out.get("is_error"):
         raise CompletionError(f"claude: {out.get('result') or out.get('subtype')}")
     u = out.get("usage") or {}
-    # Under a subscription the reported cost is notional: nothing is billed, so nothing is drawn from the budget.
+    # Under a subscription the reported cost is notional: nothing is billed, so nothing is counted in the spend.
     cost = float(out.get("total_cost_usd") or 0.0) if billing == "api" else 0.0
     return Completion(text=out.get("result") or "", seconds=time.time() - t0, cost=cost,
                       input_tokens=(u.get("input_tokens") or 0) + (u.get("cache_read_input_tokens") or 0),

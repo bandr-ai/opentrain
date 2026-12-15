@@ -318,7 +318,7 @@ export default function App() {
   }
 
   const running = jobs.filter((j) => j.state === "running");
-  const chatSpend = sid ? spendOf(sid, jobs, sessions) : null;
+  const chatSpend = sid ? spendOf(sid, jobs, sessions, board?.spend?.total_usd) : null;
   const mac = /Mac|iP(hone|ad)/.test(navigator.platform || navigator.userAgent);
   const needs = [...needsYou];
   const needsHref = needs[0] ? `#/c/${encodeURIComponent(needs[0])}` : open[0] ? `#/a/${encodeURIComponent(open[0].id)}` : "#/";
@@ -378,7 +378,7 @@ export default function App() {
           ].join(" · ")}>{needs.length > 1 ? `${needs.length} pending chats` : "1 pending chat"}</a>}
           {chatSpend && (
             <a className="chat-spend" href={`#/c/${encodeURIComponent(sid!)}`} title={chatSpend.title}>
-              {money(chatSpend.usd)} <span className="faint">compute in this chat{chatSpend.running ? `, ${chatSpend.running} running` : ""}</span>
+              {money(chatSpend.usd)} <span className="faint">spent in this chat{chatSpend.running ? `, ${chatSpend.running} running` : ""}</span>
             </a>
           )}
           <span className={`conn ${connected ? "" : "off"}`} title={connected ? "connected" : "reconnecting…"}><i /></span>
@@ -437,7 +437,7 @@ const madeAPage = (e: ServerEvent) =>
 
 /** Pages with a decision nobody has made yet, newest first. A plan is approved on the chat's live plan, not on
  *  a page, so an older plan page's open question is not one. */
-export function openDecisions(artifacts: Artifact[] | null): Artifact[] {
+function openDecisions(artifacts: Artifact[] | null): Artifact[] {
   return (artifacts || []).filter((a) => a.decision && !a.decision.chosen && !PLAN_PAGES.has(a.kind));
 }
 
@@ -471,13 +471,13 @@ function usePlans(_sessions: Session[]) {
 }
 
 
-/** What one chat's jobs (its subagents' too) have cost in compute: the providers' bills where they are in,
+/** What one chat has spent (the ledger: GPU time and API calls; its jobs as the detail): the providers' bills where they are in,
  *  estimates until then. Null when the chat has run nothing that costs. */
-function spendOf(sid: string, jobs: Job[], sessions: Session[]) {
+function spendOf(sid: string, jobs: Job[], sessions: Session[], ledger?: number) {
   const mine = new Set([sid, ...sessions.filter((s) => s.parent_id === sid).map((s) => s.id)]);
   const js = jobs.filter((j) => j.session_id && mine.has(j.session_id) && (j.cost_usd || j.state === "running"));
   if (!js.length) return null;
-  const usd = js.reduce((a, j) => a + (j.cost_usd || 0), 0);
+  const usd = ledger ?? js.reduce((a, j) => a + (j.cost_usd || 0), 0);  // the ledger: GPU and API, settled
   const running = js.filter((j) => j.state === "running").length;
   const estimated = js.filter((j) => (j.cost_usd || 0) > 0 && (!j.cost_source || j.cost_source === "estimate"));
   return {

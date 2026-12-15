@@ -97,10 +97,6 @@ class Trace:
         return len(self.prompts) <= 1 and not self.tool_uses(main_only=False)
 
     @property
-    def changed_code(self) -> bool:
-        return any(changes_files(t) for t in self.tool_uses())
-
-    @property
     def edited_files(self) -> list[str]:
         out: list[str] = []
         for t in self.tool_uses():

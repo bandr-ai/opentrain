@@ -1,7 +1,7 @@
 // When a chat sound may play. This is pure state: no audio, no browser, so the
 // cases that must stay quiet (interrupt, error, a tool step, a reload) can be tested.
 
-export type SoundMode = "off" | "background" | "all";
+type SoundMode = "off" | "background" | "all";
 
 export type Cue = "reply-complete" | "needs-input";
 
@@ -45,12 +45,12 @@ export function resetWatch(watch: Watch): void {
  * Background: the chat is not the one on screen, or the tab is hidden, or the window is not focused.
  * A page with no chat selected treats every chat as background.
  */
-export function isBackground(sessionId: string, ctx: Pick<HearCtx, "selectedId" | "hidden" | "focused">): boolean {
+function isBackground(sessionId: string, ctx: Pick<HearCtx, "selectedId" | "hidden" | "focused">): boolean {
   if (ctx.hidden || !ctx.focused) return true;
   return sessionId !== ctx.selectedId;
 }
 
-export function shouldPlay(sessionId: string, ctx: HearCtx): boolean {
+function shouldPlay(sessionId: string, ctx: HearCtx): boolean {
   if (ctx.mode === "off") return false;
   if (ctx.mode === "all") return true;
   return isBackground(sessionId, ctx);

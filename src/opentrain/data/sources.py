@@ -8,7 +8,6 @@ takes any table: CSV, TSV, JSON, JSONL, Parquet, Excel, gzipped or not, reading 
 
 from __future__ import annotations
 
-import csv
 import gzip
 import io
 import json
@@ -22,7 +21,7 @@ from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 
-from opentrain.data.datasets import KAGGLE, DatasetError, kaggle_auth, parse_bytes
+from opentrain.data.datasets import KAGGLE, DatasetError, csv_rows, json_lines, kaggle_auth, parse_bytes
 
 TABLES = (".csv", ".tsv", ".jsonl", ".ndjson", ".json", ".parquet", ".pq", ".xlsx", ".xls")
 """Table files, also gzipped (``.csv.gz``)."""
@@ -132,12 +131,7 @@ def _open_text(path: Path):
 
 def _lines(path: Path) -> Iterator[dict[str, Any]]:
     with _open_text(path) as fh:
-        for n, line in enumerate(fh, 1):
-            if line.strip():
-                try:
-                    yield json.loads(line)
-                except ValueError as exc:
-                    raise DatasetError(f"{path.name} line {n} is not JSON: {exc}") from None
+        yield from json_lines(fh, f"{path.name} ")
 
 
 def _with_library(module: str, package: str, code: str, path: Path, limit: int) -> list[dict[str, Any]]:
@@ -200,10 +194,8 @@ def read_table(path: Path, limit: int) -> list[dict[str, Any]]:
     if kind in (".xlsx", ".xls"):
         return _with_library("openpyxl", "openpyxl", EXCEL, path, limit)
     if kind in (".csv", ".tsv"):
-        csv.field_size_limit(1 << 30)
         with _open_text(path) as fh:
-            reader = csv.DictReader(fh, delimiter="\t" if kind == ".tsv" else ",")
-            return [dict(r) for _, r in zip(range(limit), reader)]
+            return [r for _, r in zip(range(limit), csv_rows(fh, tsv=kind == ".tsv"))]
     if kind in (".jsonl", ".ndjson"):
         return [r for _, r in zip(range(limit), _lines(path))]
     with _open_text(path) as fh:  # .json: a list, an object holding one, or JSON lines under a .json name

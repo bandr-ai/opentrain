@@ -1,6 +1,6 @@
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import { api, Permission, Proposal, Question } from "../api";
-import { money, toastError } from "../ui";
+import { money, toastError, useNow } from "../ui";
 
 // What the agent waits on you for: a proposed next step, a permission, a question.
 
@@ -55,11 +55,11 @@ const NEEDS: Record<string, string> = {
   serve: "serves a model", webfetch: "fetches from the web",
 };
 
-export function describe(p: Permission) {
+function describe(p: Permission) {
   const r = p.resources.join(", ");
   const md = p.metadata || {};
   switch (p.action) {
-    case "spend": return <>spend <b>{r}</b>{md.budget_remaining_usd != null && <> (GPU budget left {money(md.budget_remaining_usd)})</>}</>;
+    case "spend": return <>spend <b>{r}</b>{md.chat_spend_usd != null && <> (this chat has spent {money(md.chat_spend_usd)})</>}</>;
     case "upload": return <>upload <b>{md.what || "data"}</b> to <b>{r}</b></>;
     case "job.start": return <>start training on <b>{r}</b>{md.base_model && <> with {md.base_model}</>}</>;
     case "shell": return <>run <code>{md.command || r}</code></>;
@@ -100,12 +100,7 @@ export function PermissionAsk({ p, onDone }: { p: Permission; onDone: () => void
 
 /** Seconds left until the agent goes on without an answer, ticking. */
 function useCountdown(deadline?: number) {
-  const [now, setNow] = useState(() => Date.now() / 1000);
-  useEffect(() => {
-    if (!deadline) return;
-    const t = setInterval(() => setNow(Date.now() / 1000), 1000);
-    return () => clearInterval(t);
-  }, [deadline]);
+  const now = useNow(!!deadline);
   return deadline ? Math.max(0, Math.round(deadline - now)) : null;
 }
 

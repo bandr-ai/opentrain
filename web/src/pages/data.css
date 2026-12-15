@@ -3,7 +3,6 @@
    face with tabular numerals, identifiers in mono, accent only for marks. */
 
 .ev-answer { margin: 6px 0 0; font-size: 15px; line-height: 23px; color: var(--text); max-width: 68ch; text-wrap: pretty; }
-.ev-sub { margin: 4px 0 0; font-size: 13px; line-height: 19px; color: var(--muted); }
 
 .df-tag { font: 600 11px/16px var(--mono); letter-spacing: .06em; text-transform: uppercase; color: var(--faint); }
 .df-id { font-size: 12px; line-height: 18px; color: var(--faint); overflow-wrap: anywhere; }
@@ -125,7 +124,6 @@ p.df-diff { padding: 0 4px; margin: 0 -4px; }
 .cmp-group > h3 { font-size: 13px; line-height: 19px; font-weight: 600; color: var(--muted); margin: 0 0 6px; display: flex; gap: 8px; align-items: baseline; }
 .cmp-group > h3 small { font-weight: 400; color: var(--faint); }
 .cmp-groups { display: grid; gap: 18px; }
-.cmp-pick { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; font-size: 13px; color: var(--muted); }
 
 /* run evidence: release and settlement */
 .rel { display: flex; flex-wrap: wrap; gap: 4px 14px; font-size: 13px; line-height: 19px; color: var(--muted); margin-top: 6px; }

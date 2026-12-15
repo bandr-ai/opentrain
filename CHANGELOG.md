@@ -6,6 +6,51 @@ says so here.
 
 ## [Unreleased]
 
+### Spend, not a budget
+OpenTrain now estimates each paid step and counts what each chat has spent. It no longer caps spend or
+stops work over money.
+- The Trainfile `budget` line is retired. An old Trainfile still loads, the line is ignored, and Settings no
+  longer shows it. `kernel/budget.py` is now `kernel/spend.py`: the ledger records every reserve, settle and
+  charge, and refuses none of them.
+- Every chat shows one spend figure: GPU time plus the API calls its jobs make, with running work counted at
+  its estimate. The agent's own model is not included. The figure appears on the `[Now: ...]` line, in the
+  chat's spend pill, the top bar, `status`, the board and Settings.
+- An approved plan never stops over money. If a step costs more than its estimate, or a step planned
+  "priced after" gets its first price, the new price is recorded on the plan and the step goes on.
+  - A step keeps the estimate the person approved; a higher price goes beside it (`priced_usd`).
+  - The plan card shows each step's cost over all its runs (reruns included) against its estimate, with the
+    number of runs, marked "over" when it went past.
+  - Autonomous and unattended runs work the same way.
+  - The plan spend limit, the 1.25x and 1.5x re-asks and the proposal grant slack are gone.
+- What the approval covers is unchanged in scope:
+  - Paid work the plan does not list asks the person, with its price (autonomous mode answers for them).
+  - A proposal approves one job: a relaunch, or a second job under it, asks again. A plan page's go-ahead
+    still covers its whole run.
+- Overrun alerts never go quiet. A job's cost is reported at 1.5x and 3x its estimate, then at every doubling
+  (6x, 12x, ...); a paid command's run time at 1x and 2x its `expected_minutes`, then every doubling. A rerun
+  is also measured with its planned step's earlier runs against what the person approved for that step
+  (`plan_step_over_*`). Each alert tells the agent to tell the person and not stop the job. A job that has
+  ended is not reported as still running.
+- Only the person stops paid work.
+  - The Stop button asks a training job to end at its next step and keep its adapter, on trainers that can
+    (Modal); elsewhere Stop cancels.
+  - While it is ending, the button reads "Stopping at next step…" and a second Stop changes nothing.
+  - Cancel cancels outright. A stop that has not happened in time (5 minutes; 15 for RL, rejection and
+    distillation, whose steps sample rollouts first) becomes a cancel.
+  - The agent's own stops, and the ladder's, cancel outright and leave no version unless the person asked to
+    keep it.
+  - The stop note is written when the job ends, and says the adapter was kept only if it was.
+  - The mid-run "over budget" kill is gone.
+- Removed:
+  - the agent model's own $50 cap (`OPENTRAIN_AGENT_USD_CAP`, `agent_usd_cap`, Claude Code's
+    `--max-budget-usd`). The no-progress limit (8 idle turns) stays, in `kernel/idle.py`.
+  - the command-job cost ceiling. Paid launches now need `cost_usd` and `expected_minutes` (see the alerts above); the job keeps running past them. `timeout_minutes` is a hard stop only when the person gave a limit (or as a hang guard on unpaid work).
+  - GEPA's `max_usd`, the ladder's money cap and the rule that refused an untried rung.
+  - the rule that refused dearer methods before cheaper ones were scored ("cheapest first"), and the
+    `cheap_recipe_first` decision label.
+  - cutting RL steps before launch to fit the money left (`fit_steps`, `steps_for`).
+  - stopping evals, sampling and labelling part-way when money ran out.
+
 ## [0.3.0] - 2026-12-15
 
 The first release on PyPI. Licensed under Apache-2.0.

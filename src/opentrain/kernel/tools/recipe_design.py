@@ -126,7 +126,7 @@ def _goal(ctx, goal: str | None) -> str:
 
 
 def brief(ctx, goal: str, tried: str = "") -> tuple[str, dict[str, Any]]:
-    """What the recipe agent needs: the goal, the model and trainer, the budget, the data here and what was tried.
+    """What the recipe agent needs: the goal, the model and trainer, the data here and what was tried.
     The recipes that already exist are left out on purpose: the agent searches first, then compares with them
     (``recipe_library``), so a past recipe does not decide what it looks for. Never the person's code, data rows or task text: only shapes and sizes."""
     base, trainer = _model(ctx)
@@ -149,16 +149,10 @@ def brief(ctx, goal: str, tried: str = "") -> tuple[str, dict[str, Any]]:
                      + (f", opd (teacher {teacher})" if teacher else "") + "; anything else is custom.")
     else:
         lines.append("Base model: not picked yet. Choose it as part of the recipe, from the evidence (papers and "
-                     "benchmarks for this task, past runs here, what the budget trains and serves), unless the "
+                     "benchmarks for this task, past runs here, what the trainer here trains and serves), unless the "
                      "person named one: put it in base_model with model_why {why, url}; filing makes it the chat's "
                      f"model. Models {_models_here(ctx, trainer)}. Built-in methods: prompt, sft, rejection, opd, "
                      "rl; anything else is custom.")
-    try:
-        from opentrain.kernel.budget import left_text
-
-        lines.append(left_text(ctx.project, _chat(ctx)) + ".")
-    except Exception:  # noqa: BLE001
-        pass
     try:
         from opentrain.app import views
 
@@ -288,7 +282,7 @@ def recipe_file(ctx, **payload: Any) -> ToolResult:
     problems = []  # every one at once, so one more filing fixes them all
     if not base and not (r.base_model and r.model_why):
         problems.append("this chat has no model yet, so the recipe chooses it: base_model, and model_why {why, url} "
-                        "saying why it fits (a paper or benchmark you saw, a past run here, the budget, or "
+                        "saying why it fits (a paper or benchmark you saw, a past run here, or "
                         "said:<their words> when the person named it)")
     # where the model trains is training's question, not the design's: the fit below says it, never a refusal
     problems += unmixable(ctx, r)
@@ -551,7 +545,7 @@ def unmixable(ctx, r: D.Recipe) -> list[str]:
     """Mix names the run could not find. A dataset run's mix draws rows by name: the person's datasets here, the
     recipe's own datasets (named as they will be imported), and ``traces``, the person's agent sessions already
     turned into chat examples. Mined tasks and attempts are not rows (a task is a repo and its tests): they train
-    through the coding run, ``data build``."""
+    through the coding run, ``run build``."""
     from opentrain.data.datasets import NAME
 
     mix = (r.data_recipe or {}).get("mix") or {}

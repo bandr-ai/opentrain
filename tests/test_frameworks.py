@@ -71,11 +71,6 @@ def test_a_framework_on_a_trainer_it_does_not_run_on_is_refused():
         check("modal", TrainSpec(base_model="x", data=Path("d"), framework="tinker"))
 
 
-def test_the_menu_follows_the_model_catalog():
-    assert {c["trainer"] for c in frameworks.menu("thinkingmachines/Inkling-2-Mini")} == {"tinker"}
-    assert {c["trainer"] for c in frameworks.menu("someone/unknown-model")} == set(frameworks.TRAINERS)
-
-
 def test_every_place_that_ships_gpu_train_ships_algorithm_and_its_defaults_next_to_it():
     for f in ("backends/opentrain_modal.py", "backends/runpod_backend.py", "frameworks/remote.py"):
         src = (ROOT / f).read_text()

@@ -32,7 +32,7 @@ def test_every_line_is_explained_and_values_survive_a_rewrite(tmp_path):
     assert "scores per run  8\n" in text and "heldout" not in text.split("sealed")[0].splitlines()[-1]
     tf = trainfile.parse(text)
     assert (tf.trainer, tf.base_model, tf.eval_cap, tf.heldout_fraction) == ("modal", "Qwen/Qwen3.8-27B", 8, 0.2)
-    assert tf.budget.dollars == 30
+    assert "budget" not in text and not hasattr(tf, "budget")  # retired: a rewrite drops the old line
     assert "goal" not in tf.raw  # the old project-wide goal goes: in the app each chat has its own
 
 
@@ -42,8 +42,6 @@ def test_required_settings_cannot_be_emptied(tmp_path):
 
     with pytest.raises(trainfile.TrainfileError, match="trainer cannot be empty"):
         trainfile.set_values(tmp_path, {"trainer": ""})
-    trainfile.set_values(tmp_path, {"budget": ""})  # the GPU budget is optional: removing it means no cap
-    assert trainfile.parse((tmp_path / "Trainfile").read_text()).budget == trainfile.NO_BUDGET
     trainfile.set_values(tmp_path, {"promote": ""})  # an optional one can go
     assert "promote" not in trainfile.parse((tmp_path / "Trainfile").read_text()).raw
 
@@ -69,13 +67,13 @@ def test_a_trainfile_in_home_does_not_govern_projects_under_it(tmp_path, monkeyp
     from opentrain.kernel import trainfile
 
     monkeypatch.setattr(trainfile.Path, "home", classmethod(lambda cls: tmp_path))
-    (tmp_path / "Trainfile").write_text("budget  $1 a week\n")
+    (tmp_path / "Trainfile").write_text("sealed  20%\n")
     proj = tmp_path / "work" / "proj"
     proj.mkdir(parents=True)
     assert trainfile.find(proj) is None
     assert trainfile.ignored(proj) == tmp_path / "Trainfile"
     (tmp_path / "work" / ".git").mkdir()  # inside a repo: its root's Trainfile governs
-    (tmp_path / "work" / "Trainfile").write_text("budget  $2 a week\n")
+    (tmp_path / "work" / "Trainfile").write_text("sealed  25%\n")
     assert trainfile.find(proj) == tmp_path / "work" / "Trainfile"
 
 
@@ -124,7 +122,7 @@ def test_the_gate_bar_is_set_in_plain_words_on_the_promote_line():
 
     from opentrain.evals.rule import parse as rule
 
-    default = trainfile.parse("budget  $5\n").gate
+    default = trainfile.parse("sealed  30%\n").gate
     assert (default.regressions, default.chance, default.min_gain, default.per_try) == ("weigh", 0.05, 0.05, True)
     # the line every Trainfile was written with: never the person's choice, so it reads as the default
     assert trainfile.parse(OLD).gate == type(default)(text=trainfile.parse(OLD).promote)

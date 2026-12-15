@@ -38,7 +38,6 @@ def test_sections_that_do_not_apply_are_left_out(tmp_path, monkeypatch):
     assert "claude-code/*" not in plain
     coding = prompt.build(_project(tmp_path / "c", **{"traces/index.jsonl": "{}\n"}))
     assert "# Coding work" in coding  # the project has the person's traces
-    assert "# Coding work" in prompt.build(_project(tmp_path / "k"), kind="coding")
     monkeypatch.setattr(prompt, "_connected", lambda iid: iid == "modal")
     gpu = prompt.build(_project(tmp_path / "g"))
     assert "is not a hang" in gpu and "modal container stop" in gpu
@@ -72,7 +71,7 @@ def test_the_facts_are_worked_out_once_per_chat(tmp_path, monkeypatch):
     from opentrain.kernel import context
 
     calls = []
-    monkeypatch.setattr(prompt, "facts", lambda project=None, kind=None: calls.append(1) or
+    monkeypatch.setattr(prompt, "facts", lambda project=None: calls.append(1) or
                         {"coding": False, "gpu_accounts": False, "modal": False, "claude_code": False})
     sessions = {"s1": {"id": "s1", "metadata": {}}}
 
@@ -84,7 +83,6 @@ def test_the_facts_are_worked_out_once_per_chat(tmp_path, monkeypatch):
             sessions[oid]["metadata"].update(patch["metadata"])
 
     project = types.SimpleNamespace(store=Store(), directory=str(tmp_path))
-    monkeypatch.setattr(context, "chat_kind", lambda *_: None)
     first = context.chat_facts(project, "s1")
     (tmp_path / "tasks").mkdir()  # a folder that appears mid-chat changes nothing
     assert context.chat_facts(project, "s1") == first and len(calls) == 1
@@ -93,7 +91,7 @@ def test_the_facts_are_worked_out_once_per_chat(tmp_path, monkeypatch):
 def test_rules_for_the_agents_own_code_and_the_turn_state():
     text = prompt.DEFAULT
     for rule in ("renamed or removed", "disk is gone when the job ends", "Do not compile flash-attention",
-                 "No placeholders", "`[Now: ...]`", "holds $2.00, expected about $0.80",
+                 "No placeholders", "`[Now: ...]`", "a forecast, not a limit",
                  "check it against the real inputs", "`status report`"):
         assert rule in text, rule
 
@@ -112,7 +110,7 @@ def test_what_the_model_reads_names_each_call_once_and_no_internal_names(tmp_pat
 
     root = Path(__file__).resolve().parents[1]
     tools = {t.name: t for m in (general, ops, data, train, coding, artifacts, research) for t in m.tools()}
-    pol = {"budget": 10, "trainer": "tinker", "base_model": "m", "heldout": 0.2, "eval_cap": 3}
+    pol = {"trainer": "tinker", "base_model": "m", "heldout": 0.2, "eval_cap": 3}
     project = types.SimpleNamespace(directory=tmp_path, state=tmp_path / ".opentrain", info=lambda: {"policy": pol})
     texts = {"prompt": ot.speak(prompt.DEFAULT), "skills index": ot.speak(Skills(root).index()),
              "environment": context.environment(project), "autonomy": autonomy.SYSTEM + autonomy.NUDGE}

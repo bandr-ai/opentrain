@@ -1,4 +1,4 @@
-"""One policy for reading evaluation rows, shared by Metrics (``web.api``), the doctor and the comparison verdict.
+"""One policy for reading evaluation rows, used by Metrics (``web.api``) for its rows and its comparison verdict.
 
 A task scored once keeps its binary verdict. A task scored several times keeps its pass rate over its graded
 attempts (2 of 4 is 2/4, 50%), never a threshold that would call 4/4 and 2/4 both "passed", and never its last

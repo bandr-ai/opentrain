@@ -59,11 +59,6 @@ ENV_DIRS = (".venv", "venv", "node_modules", ".tox", "vendor/bundle")
 from the main clone, read-only in spirit: an attempt that changes dependencies changes them for
 the user too, so the agent's prompt says not to install packages."""
 
-_git_lock = threading.Lock()
-"""``git worktree add/remove/prune`` on one repo from several threads at once races on the
-repo's shared metadata. Worktrees are independent once they exist, so only those calls lock."""
-
-
 @dataclass(frozen=True)
 class Verdict:
     passed: bool

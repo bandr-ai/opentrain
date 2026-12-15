@@ -10,7 +10,6 @@ Neither runtime verifies anything: callers run the task's verifier on the worksp
 """
 
 from opentrain.evals.runtime.direct import SYSTEM_PROMPT, TOOLS, DirectRunner
-from opentrain.evals.runtime.headless import HeadlessResult, HeadlessRunner, headless_command, run_headless
+from opentrain.evals.runtime.headless import HeadlessRunner, headless_command
 
-__all__ = ["SYSTEM_PROMPT", "TOOLS", "DirectRunner", "HeadlessResult", "HeadlessRunner", "headless_command",
-           "run_headless"]
+__all__ = ["SYSTEM_PROMPT", "TOOLS", "DirectRunner", "HeadlessRunner", "headless_command"]

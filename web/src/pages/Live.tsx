@@ -2,9 +2,8 @@ import { measured } from "./Experiment";
 import { Fragment, ReactNode, RefObject, useEffect, useRef, useState } from "react";
 import { api, events, Job, Message, Permission, Proposal, Question } from "../api";
 import { useApp } from "../App";
-import { dur, toastError, useNow } from "../ui";
+import { ago, dur, toastError, useNow } from "../ui";
 import { useResource } from "../useResource";
-import { LoopJob } from "./LoopLive";
 import { LiveLog } from "./LiveLog";
 import { LiveRun } from "./LiveRun";
 import { Artifact, EarlierPages, LiveDocument, livePages } from "./Artifacts";
@@ -15,7 +14,6 @@ import { RecipeDesignLive } from "./RecipeLive";
 
 // Live views, so nobody has to ask the agent "how is it going". Everything here updates from server events.
 //   ChatLive       one chat: what it is doing this minute, its jobs with live curves, what waits for you
-//   RunningNow     jobs running anywhere in the project, live
 
 export type Step = { id: string; name: string; title: string; label?: string; error?: string; state: string; at: number; output?: string };
 
@@ -266,24 +264,6 @@ function ResultRow({ job: j }: { job: Job }) {
       {pct !== null && <span className="sk-meter" aria-hidden="true"><i style={{ width: `${Math.max(pct * 100, 3)}%` }} /></span>}
       <span aria-hidden="true" className="faint">↗</span>
     </a>
-  );
-}
-
-function ago(t: number) {
-  const s = Date.now() / 1000 - t;
-  return s < 90 ? "just now" : s < 5400 ? `${Math.round(s / 60)} min ago` : s < 129600 ? `${Math.round(s / 3600)} h ago` : `${Math.round(s / 86400)} d ago`;
-}
-
-/** Jobs running anywhere in the project; nothing at all when nothing runs. */
-export function RunningNow() {
-  const { jobs } = useApp();
-  const running = jobs.filter((j) => j.state === "running");
-  if (!running.length) return null;
-  return (
-    <section className="now-card">
-      <h2><span className="dot busy" /> Running now</h2>
-      {running.map((j) => <LoopJob key={j.id} job={j} />)}
-    </section>
   );
 }
 

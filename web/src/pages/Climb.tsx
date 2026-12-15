@@ -80,20 +80,6 @@ export function Climb({ m, wide }: { m: ModelCard; wide?: boolean }) {
   );
 }
 
-/** One sentence on where the climb stands. */
-export function caption(m: ModelCard): string {
-  const now = current(m);
-  if (!now) return m.tasks ? `${m.tasks} sealed tasks, nothing scored yet.` : "No sealed tasks yet.";
-  if (!m.attempts.length) return "Base model scored. No trained versions yet.";
-  const n = m.attempts.length;
-  const tries = `${n} trained version${n === 1 ? "" : "s"}`;
-  if (m.base && m.best && m.best !== m.base.name) {
-    const best = m.attempts.find((a) => a.name === m.best)!;
-    return `Up ${best.passed - m.base.passed} from the base model in ${tries}.`;
-  }
-  return `${tries}, none clearly better than the ${m.base ? "base model" : "first"} yet.`;
-}
-
 export function useRecipes() {
   return useResource<{ data: Recipe[]; methods: Recipe[]; designed?: DesignedRecipe[] }>("/api/recipes");
 }

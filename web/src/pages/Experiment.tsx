@@ -109,9 +109,9 @@ export function ExperimentCard({ job, compact = false }: { job: Job; compact?: b
       <div><h3>{job.state === "failed" ? "No result recorded" : "Progress unavailable"}</h3><p>{job.state === "failed" ? "The job failed before it recorded a result; its log below says why." : "This job does not report progress attempt by attempt."}</p></div></div>}
     <footer className="experiment-foot"><span>{job.time?.started ? `${dur((job.time.ended ?? now) - job.time.started)} elapsed` : ""}</span><span className="grow" />
       {!running && job.session_id && <button className="btn sm ghost" onClick={() => api.post(`/api/session/${job.session_id}/prompt`, {
-        text: `Run job ${job.id} (${job.title}) again as a new job, keeping the earlier results. Read why it failed and check the approved plan and budget first.`,
+        text: `Run job ${job.id} (${job.title}) again as a new job, keeping the earlier results. Read why it failed and check the approved plan and its estimate first.`,
       }).then(() => toast("Retry requested in the conversation")).catch(toastError)}>Request retry</button>}
-      {running && <button className="btn sm ghost" disabled={job.detail === "cancelling"} onClick={() => api.post(`/api/job/${job.id}/cancel`).catch(toastError)}>Stop</button>}
+      {running && <button className="btn sm ghost" disabled={job.detail === "cancelling" || !!job.stopping} title={job.stopping ? `Stopping ${job.stopping}` : "Stop: training ends at its next step and keeps its adapter where the trainer can (Modal); elsewhere it is cancelled"} onClick={() => api.post(`/api/job/${job.id}/cancel?keep=1`).catch(toastError)}>Stop</button>}
     </footer>
     <details className="experiment-diagnostics" onToggle={(e) => setShowLogs(e.currentTarget.open)}><summary>Run details & log</summary>
       <p>{experimentCost(job)}</p>{job.error && <p className="err">{job.error}</p>}

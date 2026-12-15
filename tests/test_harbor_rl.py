@@ -15,6 +15,7 @@ from test_tinker_loop import Datum, Future, ModelInput, Params, Tok
 from opentrain.kernel.plugs import Attempt, TrainSpec
 from opentrain.recipes.backends import JobStore
 from opentrain.recipes.backends import harbor_rl as hr
+from opentrain.recipes.backends import modal_backend as mb
 from opentrain.recipes.backends import tinker as tb
 from opentrain.recipes.backends import tinker_worker as tw
 
@@ -158,23 +159,68 @@ def test_an_update_is_priced_from_its_transcripts_and_needs_them(monkeypatch, tm
         backend.launch(TrainSpec(**{**spec.__dict__, "data": tmp_path / "missing.jsonl"}))
 
 
-def test_an_update_from_attempts_runs_on_tinker_only():
+def test_an_update_from_attempts_runs_where_a_trainer_says_it_does():
+    """Modal and Tinker both run rl_update, so both say so: the capability list is what `recipe backends` shows
+    the agent and what rl_update checks, never a hard-coded pair of names."""
     from opentrain.recipes.frameworks import check
 
     spec = TrainSpec(base_model="Qwen/Qwen3.5-4B", data="x", method="rl", extra={"environment": "attempts"})
-    assert "rl" in check(spec, "tinker").attempts
+    assert "rl" in check(spec, "tinker").attempts and "rl" in check(spec, "modal").attempts
     with pytest.raises(ValueError, match="from scored attempts"):
-        check(spec, "modal")
+        check(spec, "runpod")
 
 
-def test_the_base_model_is_called_on_tinker_by_its_saved_sampler_path(tmp_path):
-    state = tmp_path / ".opentrain"
-    assert tb.base_endpoint("Qwen/Qwen3.5-4B", state).model == "Qwen/Qwen3.5-4B"
-    p = tb._base_file(state, "Qwen/Qwen3.5-4B")
-    p.parent.mkdir(parents=True)
-    p.write_text(json.dumps({"path": "tinker://base/sampler_weights/b"}))
-    ep = tb.base_endpoint("Qwen/Qwen3.5-4B", state)
-    assert ep.model == "tinker://base/sampler_weights/b" and ep.base_url == tb.OPENAI_BASE
+def test_the_base_model_is_called_on_tinker_by_its_name(tmp_path):
+    ep = tb.base_endpoint("Qwen/Qwen3.5-4B", tmp_path / ".opentrain")
+    assert ep.model == "Qwen/Qwen3.5-4B" and ep.base_url == tb.OPENAI_BASE and ep.api_key_env == tb.KEY_ENV
+
+
+
+def test_one_turn_failure_keeps_negative_weight():
+    messages = [{"role": "user", "content": "fix"}, {"role": "assistant", "content": "done"}]
+    attempts = [types.SimpleNamespace(task_id="x", messages=messages, passed=v, error=None)
+                for v in (True, False, False, False, None)]
+    scored, counts = hr.advantages(attempts)
+    assert counts["masked"] == 1
+    assert [mb.sft_row(row)["advantage"] for row in hr.rows_for(scored)] == [.75, -.25, -.25, -.25]
+    attempts[1].messages = messages[:1]
+    with pytest.raises(ValueError, match="missing transcript"):
+        hr.rows_for(scored)
+
+
+def test_how_a_timeout_trains_is_a_setting_per_run_or_per_task():
+    """fail (the default, as evals count it): a model that stalls to the cap is penalised. skip: left out and
+    counted, for a cap tight for the task. Infrastructure errors are always left out."""
+    attempts = [types.SimpleNamespace(task_id="x", passed=v, error=err, end_reason=end)
+                for v, err, end in [(True, None, "finished"), (False, "expired", "timed_out"),
+                                    (None, "expired", "timed_out"), (False, "build failed", "environment"),
+                                    (False, None, "finished"), (False, "too long", "out_of_tokens")]]
+    scored, counts = hr.advantages(attempts)  # default: a timeout is a fail
+    assert counts["masked"] == 1 and counts["timed_out"] == 0
+    assert [a.end_reason for a, _ in scored].count("timed_out") == 2
+    skip, counts = hr.advantages(attempts, timeouts="skip")
+    assert counts["masked"] == 3 and counts["timed_out"] == 2
+    assert [a.end_reason for a, _ in skip] == ["finished", "finished", "out_of_tokens"]  # its own failure counts
+    assert [round(adv, 4) for _, adv in skip] == [0.6667, -0.3333, -0.3333]
+    assert hr.masked_note(counts) == "3 masked (2 ran out of time, 1 errored or went ungraded; not counted as fails)"
+    per_task = {"x": "skip", "*": "fail"}
+    assert hr.timeout_rule(per_task, "x") == "skip" and hr.timeout_rule(per_task, "y") == "fail"
+    assert hr.advantages(attempts, timeouts=per_task)[1]["timed_out"] == 2
+    with pytest.raises(ValueError, match="fail or skip"):
+        hr.timeout_rule("ignore", "x")
+
+
+def test_efficiency_only_rewards_passes_and_masks_unknown_lengths():
+    attempts = [types.SimpleNamespace(task_id="x", passed=v, tokens_out=n, error=None)
+                for v, n in [(True, 1024), (True, 16384), (True, 0), (False, 5)]]
+    assert not hr.advantages(attempts[:2])[0]
+    scored, counts = hr.advantages(attempts, efficiency=0.2)
+    assert counts["masked"] == 1
+    weights = [adv for _, adv in scored]
+    assert sum(weights) == pytest.approx(0)
+    assert weights[0] > weights[1] > 0 > weights[2]
+    assert weights[0] - weights[2] == pytest.approx(0.975)
+    assert weights[1] - weights[2] == pytest.approx(0.8)
 
 
 # ---------------------------------------------------------------- SFT rendering on Tinker

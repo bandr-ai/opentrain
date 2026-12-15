@@ -1,46 +1,12 @@
 import { LineChart } from "./charts";
 import { useEffect, useState } from "react";
-import { api, Board as BoardT, ScoreRow, Stage, StageKey, TrainRun } from "../api";
+import { api, Board as BoardT, ScoreRow, StageKey, TrainRun } from "../api";
 import { go, useApp } from "../App";
 import { ago, dur, Empty, Icon, money, pct, toast, toastError } from "../ui";
 import { fillComposer } from "./Composer";
 import { DatasetView, GraderModal, NewDataset } from "./Data";
 import { RunEvalModal } from "./Evals";
 import { Playground, PromoteModal } from "./Models";
-
-// ------------------------------------------------------------------ the strip
-
-// One line, like a terminal status bar: where the loop is, each stage a key away.
-export function StageStrip({ board, active, chat }: { board: BoardT; active: StageKey | ""; chat?: boolean }) {
-  const asks = new Set(board.proposals.map((p) => p.stage).filter(Boolean));
-  const cur = board.stages.find((s) => s.current);
-  return (
-    <nav className="strip">
-      <a className={`st ${chat ? "on" : ""}`} href="#/" title="the conversation (esc)"><span className="n">0</span>chat</a>
-      <span className="sep">│</span>
-      {board.stages.map((s, i) => (
-        <button key={s.key} className={`st ${s.state} ${active === s.key ? "on" : ""} ${s.current ? "cur" : ""}`}
-          onClick={() => go("s", s.key)} title={`${s.label}: ${s.summary}`}>
-          <span className="n">{i + 1}</span>{s.label.toLowerCase()}{glyph(s)}
-          {asks.has(s.key) && <span className="dot waiting" title="a step waits for your OK" />}
-        </button>
-      ))}
-      <span className="grow" />
-      {cur && <span className="st-now faint" title="where the loop is">{cur.summary}</span>}
-      <span className="sep">│</span>
-      <a className="st" href="#/jobs">jobs</a>
-      <a className="st" href="#/settings">settings</a>
-    </nav>
-  );
-}
-
-function glyph(s: Stage) {
-  if (s.state === "done") return <span className="ok"> ✓</span>;
-  if (s.state === "running") return <> <span className="dot busy" /></>;
-  return s.current ? <span className="cur-g"> ←</span> : null;
-}
-
-// ------------------------------------------------------------------ the page
 
 export default function BoardPage({ stage }: { stage?: string }) {
   const { board } = useApp();
@@ -143,7 +109,7 @@ function GoalStage({ board }: { board: BoardT }) {
         </div>
       ) : goalSet ? <div className="goal-text">“{board.goal}”</div> : null}
       <div className="facts">
-        <div><span>GPU budget</span><b>{board.budget.limit_usd != null ? board.budget.text : "no cap"}</b><i>{money(board.budget.spent_usd)} of GPU time</i></div>
+        <div><span>spent</span><b>{money(board.spend.project_usd)}</b><i>GPU time and API calls, never capped</i></div>
         <div><span>base model</span><b className="mono">{board.policy.base_model}</b><i>what training starts from</i></div>
         <div><span>trainer</span><b>{board.policy.trainer}</b><i><a href="#/settings">change</a></i></div>
         <div><span>ships when</span><b>it beats the baseline</b><i>on held-out rows, no regressions</i></div>
@@ -246,7 +212,7 @@ function GradeStage({ board }: { board: BoardT }) {
 
 // ------------------------------------------------------------------ scoreboard
 
-export function Scoreboard({ rows, dataset, highlight }: { rows: ScoreRow[]; dataset: string; highlight?: string | null }) {
+function Scoreboard({ rows, dataset, highlight }: { rows: ScoreRow[]; dataset: string; highlight?: string | null }) {
   const n = rows[0]?.rows ?? 0;
   return (
     <div className="card">
@@ -311,7 +277,7 @@ function RunningFor({ board, kind }: { board: BoardT; kind: string }) {
 
 // ------------------------------------------------------------------ train
 
-export function Curve({ run, height = 110 }: { run: TrainRun; height?: number }) {
+function Curve({ run, height = 110 }: { run: TrainRun; height?: number }) {
   const pts = run.curve || [];
   if (pts.length < 2) {
     return <div className="curve-empty">{run.state === "running" ? "the loss curve appears once the trainer reports steps" : "no loss reported"}</div>;

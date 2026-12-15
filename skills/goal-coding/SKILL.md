@@ -48,7 +48,7 @@ trajectories (`data search`, `data public_traces`), public task environments for
 and RL (`tasks import`: Harbor's registry, a folder of Harbor tasks, or any Hugging Face dataset of task rows with
 `mapping`; `preview` first), generated tasks in
 their repos (`tasks generate`), a teacher's passes when they agreed to one. Which sources, how much of each and
-what to expect from them is your call from what you find, their goal and their budget; say it in the plan.
+what to expect from them is your call from what you find, their goal and any limit they gave; say it in the plan.
 
 ## SFT does not depend on task mining
 
@@ -170,7 +170,7 @@ the person in plain words what failed, what it means for their goal, and the one
 them, then wait for it. A refusal does not change on retry, and a different job is not a fix: do not
 re-mine, re-prove, rebuild data or retry to have something running. Fix and re-run only what the error
 names, and only when the fix is yours to make (a setting, a step order), not theirs (Docker closed, a
-key, their budget). Docker not running is theirs: say "start Docker", nothing else.
+key, a limit they set). Docker not running is theirs: say "start Docker", nothing else.
 
 ## Never
 

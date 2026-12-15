@@ -1,7 +1,7 @@
 """``ot <verb> [action] [key=value ...]``: the verbs from a shell, for an agent that has a shell and no MCP.
 
 The call goes to the user's OpenTrain server like an MCP call does (``/api/outside/call``): the same
-operation, checks, budget and record. Output is the operation's own text; the exit code is 1 when it
+operation, checks, spend and record. Output is the operation's own text; the exit code is 1 when it
 refused or failed, so ``&&`` chains stop where they should.
 
     ot help                      the verbs, one line each

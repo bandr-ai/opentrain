@@ -18,12 +18,11 @@ from opentrain.evals.evaluator import EvalCapReached, Evaluator
 from opentrain.evals.gate import Score
 from opentrain.evals.runtime import SYSTEM_PROMPT, TOOLS, DirectRunner, HeadlessRunner, headless_command
 from opentrain.evals.runtime.direct import ToolError, resolve
-from opentrain.evals.runtime.headless import parse_events, transcript
+from opentrain.evals.runtime.headless import _codex_mcp_overrides, parse_events, transcript
 from opentrain.evals.sample import filter_tasks, load_attempts, sample, shortest
-from opentrain.kernel.budget import Ledger
 from opentrain.kernel.plugs import AgentRunner, Attempt, Endpoint
 from opentrain.kernel.record import RunRecord
-from opentrain.kernel.trainfile import Budget
+from opentrain.kernel.spend import Ledger
 from opentrain.recipes.data.sft import HeldoutLeak, build_sft
 
 # ---------------------------------------------------------------- fixtures
@@ -197,7 +196,7 @@ def test_sample_verifies_records_and_shortest_picks_fewest_steps(task, tmp_path)
     state = tmp_path / ".opentrain"
     add_to(Store(state), task, tmp_path)
     run = RunRecord(state).open("test", {})
-    ledger = Ledger(state, Budget(10.0, 7, "$10 a week"))
+    ledger = Ledger(state)
     runner = ScriptedRunner([(4, True), (2, True), (1, False)])
     atts = sample([task], runner, 3, state, ledger, run, est_usd_per_attempt=0.5, workers=2)
 
@@ -214,20 +213,20 @@ def test_sample_verifies_records_and_shortest_picks_fewest_steps(task, tmp_path)
     assert rep.mixed == ["t1"] and rep.rates["t1"] == (2, 3)
 
 
-def test_sample_api_calls_are_recorded_not_capped_by_the_gpu_budget(task, tmp_path):
+def test_sample_api_calls_are_recorded_as_api_spend(task, tmp_path):
     state = tmp_path / ".opentrain"
-    ledger = Ledger(state, Budget(1.0, 7, "$1 a week"))
+    ledger = Ledger(state)
     run = RunRecord(state).open("test", {})
     sample([task], ScriptedRunner([(1, True)] * 3), 3, state, ledger, run, est_usd_per_attempt=0.95)
     assert len(load_attempts(state)) == 3
-    assert ledger.committed() == 0 and ledger.committed(kind="api") == pytest.approx(0.3)
+    assert ledger.committed(kind="gpu") == 0 and ledger.committed(kind="api") == pytest.approx(0.3)
 
 
 def test_sample_refuses_heldout_tasks(task, tmp_path):
     state = tmp_path / ".opentrain"
     add_to(HeldoutStore(state), task, tmp_path)
     with pytest.raises(ValueError, match="held-out"):
-        sample([task], ScriptedRunner([(1, True)]), 1, state, Ledger(state, Budget(5, None, "$5")))
+        sample([task], ScriptedRunner([(1, True)]), 1, state, Ledger(state))
 
 
 def test_build_sft_writes_chat_jsonl_and_refuses_heldout(task, tmp_path):
@@ -292,13 +291,12 @@ def test_evaluator_returns_scores_only_and_enforces_the_cap(task, tmp_path):
 
 def test_headless_command_claude_argv(tmp_path):
     argv = headless_command("claude", "train the model", system_prompt_file=tmp_path / "role.md",
-                            mcp_config=tmp_path / "mcp.json", allowed_tools=["mcp__opentrain__eval", "Read"],
-                            cwd=tmp_path, model="opus")
+                            allowed_tools=["mcp__opentrain__eval", "Read"], cwd=tmp_path, model="opus")
     assert argv[:3] == ["claude", "-p", "train the model"]  # prompt before the variadic flags
     for pair in (["--output-format", "stream-json"], ["--permission-mode", "acceptEdits"],
                  ["--allowedTools", "mcp__opentrain__eval,Read"],
                  ["--append-system-prompt-file", str(tmp_path / "role.md")],
-                 ["--mcp-config", str(tmp_path / "mcp.json")], ["--model", "opus"]):
+                 ["--model", "opus"]):
         i = argv.index(pair[0])
         assert argv[i:i + 2] == pair
     assert {"--verbose", "--no-session-persistence", "--strict-mcp-config"} <= set(argv)
@@ -309,10 +307,10 @@ def test_headless_command_codex_argv(tmp_path):
     (tmp_path / "role.md").write_text("You are the trainer.")
     (tmp_path / "mcp.json").write_text(json.dumps({"mcpServers": {"opentrain": {
         "command": "opentrain", "args": ["mcp", "serve"], "env": {"OT_RUN": "r1"}}}}))
-    argv = headless_command("codex", "go", system_prompt_file=tmp_path / "role.md", mcp_config=tmp_path / "mcp.json",
-                            cwd=tmp_path, model="gpt-5")
+    argv = headless_command("codex", "go", system_prompt_file=tmp_path / "role.md", cwd=tmp_path, model="gpt-5")
     assert argv[:3] == ["codex", "exec", "--json"] and argv[-1] == "You are the trainer.\n\ngo"
     assert ["-C", str(tmp_path)] == argv[argv.index("-C"):argv.index("-C") + 2]
+    argv = _codex_mcp_overrides(tmp_path / "mcp.json")  # what the codex engine passes for its MCP servers
     assert 'mcp_servers.opentrain.args=["mcp", "serve"]' in argv
     assert 'mcp_servers.opentrain.env={OT_RUN = "r1"}' in argv
 
@@ -335,7 +333,7 @@ CLAUDE_STREAM = [
 def test_parse_claude_stream_json_under_a_subscription(tmp_path):
     lines = [json.dumps(e).replace("/W", str(tmp_path)) for e in CLAUDE_STREAM]
     res = parse_events(["not json", *lines])
-    assert res.billing == "subscription" and res.cost_usd is None and res.notional_usd == 0.0032
+    assert res.billing == "subscription" and res.cost_usd is None
     assert (res.tokens_in, res.tokens_out, res.tokens, res.turns) == (154, 81, 235, 2)
     assert res.model_seconds == 2.123 and res.text == "Done." and res.error is None
     assert not any("credential" in k or "apiKey" in k for e in res.events for k in e)
@@ -414,7 +412,7 @@ def test_sampling_writes_a_line_per_attempt_with_how_it_ended(task, tmp_path):
 
     state = tmp_path / ".opentrain"
     add_to(Store(state), task, tmp_path)
-    ledger = Ledger(state, Budget(10.0, 7, "$10 a week"))
+    ledger = Ledger(state)
     lines: list[str] = []
     with reporting(lines.append):
         sample([task], ScriptedRunner([(2, True), (1, False)]), 2, state, ledger, None, workers=2)

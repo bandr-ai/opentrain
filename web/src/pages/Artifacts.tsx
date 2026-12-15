@@ -32,10 +32,10 @@ const KIND: Record<string, string> = {
   data_card: "Data card", eval_comparison: "Eval", recipe_plan: "Plan", run_page: "Run", release: "Release",
   cost_ledger: "Spend",
 };
-export const kindLabel = (k: string) => KIND[k] || (k.charAt(0).toUpperCase() + k.slice(1)).replace(/_/g, " ");
+const kindLabel = (k: string) => KIND[k] || (k.charAt(0).toUpperCase() + k.slice(1)).replace(/_/g, " ");
 
 /** The tools whose result is an artifact; the chat shows it as a card and opens it. */
-export const ARTIFACT_TOOLS = new Set(["data_card", "eval_comparison", "artifact_make"]);
+const ARTIFACT_TOOLS = new Set(["data_card", "eval_comparison", "artifact_make"]);
 
 /** The artifact id in such a tool's result, if it finished. */
 export function artifactIdOf(tool: { name: string; state: string; output?: string }): string | null {
@@ -48,7 +48,7 @@ const PLAN_NOTE = "Plans are approved in the chat's Live tab, step by step.";
 
 /** Record a decision and hand it to the agent's conversation, so the work goes on from there. `version` is the
  *  version on screen: if the page changed since, the server refuses (409) instead of deciding the new one blind. */
-export async function decideArtifact(id: string, option: string, note: string, sid: string | null,
+async function decideArtifact(id: string, option: string, note: string, sid: string | null,
   version?: number): Promise<Artifact> {
   const a = await api.post<Artifact>(`/api/artifacts/${encodeURIComponent(id)}/decide`,
     { option, note, ...(version ? { version } : {}) });

@@ -46,23 +46,13 @@ export default function Settings() {
 
 // ------------------------------------------------------------------ this project: the Trainfile as a form
 //
-// Only the rules every chat shares: the server keeps them and no chat can change them (the optional GPU budget,
-// data, the gate, the sealed share). What to post-train is not here: each chat picks its base model and trainer from its own goal.
+// Only the rules every chat shares: the server keeps them and no chat can change them (data, the gate,
+// the sealed share). What to post-train is not here: each chat picks its base model and trainer from its own goal.
 // Every rule is a real control, not free text, so no phrasing can quietly flip a safety rule.
 
-const PERIODS = [["week", "a week"], ["day", "a day"], ["month", "a month"], ["run", "per chat"]] as const;
 const ASK = "local until I approve";
 const LEAVE = "may leave this machine";
 
-function parseBudget(v: string): { dollars: string; period: string } {
-  const d = v.match(/\$\s*(\d+(?:\.\d+)?)/)?.[1] ?? "";
-  const low = v.toLowerCase();
-  const period = /day|daily/.test(low) ? "day" : /month/.test(low) ? "month" : /week/.test(low) ? "week" : "run";
-  return { dollars: d, period };
-}
-// No dollars: no budget line, so no cap (spend is still shown).
-const budgetText = (dollars: string, period: string) =>
-  dollars ? `$${dollars} ${PERIODS.find(([p]) => p === period)?.[1] ?? "a week"}` : "";
 const mayLeave = (v: string) => ["may leave", "may leave this machine", "allowed", "can leave", "can leave this machine"]
   .includes(v.toLowerCase().split(/\s+/).join(" "));
 const home = (p?: string | null) => (p || "").replace(/^\/Users\/[^/]+/, "~");
@@ -93,13 +83,9 @@ function Project() {
   };
 
   if (!data) return <p className="faint"><span className="spinner" /> loading…</p>;
-  const b = parseBudget(draft.budget ?? "");
   const leave = mayLeave(draft.data ?? "");
   const customData = !!draft.data && ![ASK, LEAVE].includes(draft.data);
   const pct = (draft.heldout ?? "30%").replace(/\s*%\s*$/, "");
-  const win = { week: "this week", day: "today", month: "this month", run: "" }[b.period] ?? "";
-  const limit = Number(b.dollars) || 0;
-  const windowed = limit > 0 && b.period !== "run";  // spend in the budget's window, against the cap
 
   return (
     <section className="proj-set">
@@ -118,29 +104,17 @@ function Project() {
 
       {asText ? <AsText data={data} onSaved={() => { setAsText(false); after(); }} /> : (
         <>
-          <Row title="GPU budget" explain="Optional. Caps GPU spend: training, serving and scoring on your GPU accounts. Empty: no cap.">
-            <div className="budget-in">
-              <span>$</span>
-              <input className="input" inputMode="decimal" value={b.dollars} aria-label="Dollars" placeholder="no cap"
-                onChange={(e) => set({ budget: budgetText(e.target.value.replace(/[^\d.]/g, ""), b.period) })} />
-              <select className="input" value={b.period} aria-label="Per" disabled={!b.dollars}
-                onChange={(e) => set({ budget: budgetText(b.dollars, e.target.value) })}>
-                {PERIODS.map(([p, l]) => <option key={p} value={p}>{l}</option>)}
-              </select>
-            </div>
-            {data.spent != null && (
+          {data.spent != null && (
+            <Row title="Spent" explain="What this project's work has cost: GPU time for training, serving and scoring, and the API calls jobs make. Each chat shows its own. Never capped: paid work stops only when you stop it.">
               <div className="spend">
-                {windowed && <div className="spend-bar"><i style={{ width: `${Math.min(100, (data.spent / limit) * 100)}%` }} /></div>}
                 <span className="small muted">
-                  {windowed
-                    ? `$${data.spent.toFixed(2)} of GPU time ${win} · $${Math.max(0, limit - data.spent).toFixed(2)} left`
-                    : `$${data.spent.toFixed(2)} of GPU time in this project so far${limit > 0 ? " · the cap applies to each chat" : ""}`}
-                  {data.api_spent ? ` · $${data.api_spent.toFixed(2)} on model APIs by jobs (not capped)` : ""}
+                  {`$${data.spent.toFixed(2)} of GPU time in this project so far`}
+                  {data.api_spent ? ` · $${data.api_spent.toFixed(2)} on model APIs by jobs` : ""}
                 </span>
-                <span className="small faint">The agent's own model is not counted here; its cost shows on each chat.</span>
+                <span className="small faint">The agent's own model is not counted here.</span>
               </div>
-            )}
-          </Row>
+            </Row>
+          )}
 
           <Row title="Your data" explain="Uploading your code and sessions to a provider.">
             <Choice value={leave ? "leave" : "ask"} onChange={(v) => set({ data: v === "leave" ? LEAVE : ASK })} options={[
@@ -173,7 +147,7 @@ function Project() {
             <p className="small faint legacy">The file's model and trainer lines are ignored in chats.</p>
           )}
 
-          {data.settings.filter((s) => !["goal", "budget", "trainer", "base model", "models", "heldout", "eval cap", "promote", "data"].includes(s.key))
+          {data.settings.filter((s) => !["goal", "trainer", "base model", "models", "heldout", "eval cap", "promote", "data"].includes(s.key))
             .map((s) => (
               <Row key={s.key} title={s.name} explain={s.explain}>
                 <input className="input" value={draft[s.key] ?? ""} onChange={(e) => set({ [s.key]: e.target.value })} />

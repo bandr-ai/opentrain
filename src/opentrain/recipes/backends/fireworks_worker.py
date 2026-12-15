@@ -13,9 +13,8 @@ import sys
 from typing import Any
 
 from opentrain.recipes.backends import JobStore, spec_from_dict, worker_main
+from opentrain.recipes.backends.fireworks import KEY_ENV, TRAIN_URL, full_name
 from opentrain.recipes.backends.tinker import datum_parts, hf_messages, hf_supervised_tokens, read_examples
-
-TRAIN_URL = "https://api.fireworks.ai/training/v1/serverless"
 
 
 def snapshot_name(job_id: str) -> str:
@@ -36,7 +35,7 @@ def run_sft(store: JobStore, job: dict[str, Any]) -> None:
     jid = job["job_id"]
     spec = spec_from_dict(job["spec"])
     price = float(job["usd_per_mtok"])
-    base = f"accounts/fireworks/models/{job['fireworks_model']}"
+    base = full_name(job["fireworks_model"])
 
     def log(line: str) -> None:
         store.log(jid, line)
@@ -51,7 +50,7 @@ def run_sft(store: JobStore, job: dict[str, Any]) -> None:
         lengths.append(len(inp))
     log(f"{len(datums)} examples, {sum(lengths)} tokens per epoch ({job['tokenizer']})")
 
-    service = sdk.FiretitanServiceClient(api_key=os.environ["FIREWORKS_API_KEY"], base_url=TRAIN_URL)
+    service = sdk.FiretitanServiceClient(api_key=os.environ[KEY_ENV], base_url=TRAIN_URL)
     try:
         training = service.create_lora_training_client(base_model=base, rank=spec.lora_rank)
         log(f"serverless session ready: {base}, LoRA rank {spec.lora_rank}")
@@ -118,7 +117,7 @@ def run_loop(store: JobStore, job: dict[str, Any]) -> None:
     if grade is None:
         raise RuntimeError(f"{spec.method} needs a grader that runs in the loop (exact, contains, regex, json, number, python)")
     train_price, sample_price = float(job["usd_per_mtok"]), float(job.get("usd_per_mtok_sample") or 0)
-    base = f"accounts/fireworks/models/{job['fireworks_model']}"
+    base = full_name(job["fireworks_model"])
     tok = AutoTokenizer.from_pretrained(job["tokenizer"])
     items = []
     for row in read_examples(spec.data):
@@ -137,7 +136,7 @@ def run_loop(store: JobStore, job: dict[str, Any]) -> None:
     def log(line: str) -> None:
         store.log(jid, line)
 
-    service = sdk.FiretitanServiceClient(api_key=os.environ["FIREWORKS_API_KEY"], base_url=TRAIN_URL)
+    service = sdk.FiretitanServiceClient(api_key=os.environ[KEY_ENV], base_url=TRAIN_URL)
     adam = lambda lr: sdk.AdamParams(learning_rate=lr)  # noqa: E731
     norm = sdk.GradAccNormalization.NUM_LOSS_TOKENS
     try:

@@ -84,12 +84,12 @@ def _projects(item: Any) -> list[str]:
 
 
 WARMUP_SECONDS = 600
-"""Held from the budget when a server is deployed: a cold start and the idle minutes before it scales to zero."""
+"""Counted in the chat's spend when a server is deployed: a cold start and the idle minutes before it scales to
+zero."""
 
 
 def _serving_start(ctx: ToolContext, base_model: str) -> Any:
     from opentrain.kernel import trainfile
-    from opentrain.kernel.budget import BudgetExceeded
     from opentrain.kernel.tools.train import _plan_step, _server
     from opentrain.recipes.backends import modal_backend
 
@@ -97,10 +97,7 @@ def _serving_start(ctx: ToolContext, base_model: str) -> Any:
     srv = _server(ctx)
     gpus = modal_backend.serve_gpu(base_model, trainfile.for_chat(ctx.project, ctx.session_id).serve_gpus)
     hold = round(modal_backend.rate(gpus) * WARMUP_SECONDS, 4)
-    try:
-        rid = srv.ledger.reserve(hold, f"serving {base_model} on Modal (its first start)", srv.run.run_id)
-    except BudgetExceeded as exc:
-        raise ToolError(f"no budget left to start the server: {exc}") from None
+    rid = srv.ledger.reserve(hold, f"serving {base_model} on Modal (its first start)", srv.run.run_id)
     try:
         ep = modal_backend.serving_start(base_model, gpus)
     except BaseException:
@@ -108,10 +105,10 @@ def _serving_start(ctx: ToolContext, base_model: str) -> Any:
         raise
     srv.ledger.settle(rid, hold)  # its first start is counted; jobs that use it hold their own serving time
     modal_backend.used_by(base_model, str(ctx.project.state))
-    return {"deployed": base_model, "base_url": ep.base_url, "budget_usd": hold,
+    return {"deployed": base_model, "base_url": ep.base_url, "counted_usd": hold,
             "note": f"Deployed. It starts a container on the first request and bills while one is up; it scales to "
                     f"zero after a few idle minutes. ${hold:.2f} (a cold start and its idle minutes) is counted "
-                    "against the budget."}
+                    "in this chat's spend."}
 
 
 def _server_restart(ctx: ToolContext, why: str, force: bool = False) -> ToolResult:
@@ -179,7 +176,7 @@ def tools() -> list[Tool]:
              title=lambda a: "stop " + (a.get("id") or "everything"), changes_state=True),
         Tool("serving_start", "Deploy the Modal server for a base model again after it was stopped. It bills while a "
              "container is up, so it needs an approved plan step of kind `serve` (or an approved proposal), and "
-             "its first start is reserved from the budget.",
+             "its first start is counted in the chat's spend.",
              schema({"base_model": {"type": "string", "description": "Hugging Face id, e.g. Qwen/Qwen3.5-4B"}},
                     ["base_model"]), _serving_start, title=lambda a: "start the " + a["base_model"] + " server",
                     changes_state=True),

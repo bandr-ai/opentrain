@@ -1,7 +1,7 @@
 """Each chat is a run: what belongs to one experiment, and what the whole project shares.
 
 Shared by every chat in a project, read-only to a run: the person's imported history, the tasks and the
-sealed set, the attempts on tasks, the budget, the registry of versions. Owned by one run (one chat):
+sealed set, the attempts on tasks, the spend ledger, the registry of versions. Owned by one run (one chat):
 its training-set drafts (here), its pages and their decisions (``artifacts``, by ``session_id``) and its
 run record (``record``). Two chats can therefore prepare two experiments at once without overwriting
 each other's training set, and a "Run it" given in one chat never approves another. Deleting a chat

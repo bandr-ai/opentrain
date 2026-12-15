@@ -61,14 +61,18 @@ MAX_QUEUE = 500
 
 # ---------------------------------------------------------------------- the allowlist
 
-VERBS = frozenset({"run", "serve", "web", "mcp", "login", "traces", "report", "pair", "stop", "export", "model",
-                   "help", "telemetry", "gpus", "frameworks", "attach", "watch", "debug", "none"})
+VERBS = frozenset({"run", "serve", "web", "mcp", "login", "traces", "report", "pair", "stop", "restart", "export",
+                   "model", "telemetry", "gpus", "frameworks", "evals", "migrate", "capture", "none"})
+"""The CLI's commands (``app.commands.top.parser``; a test keeps them in step)."""
 PROVIDERS = frozenset({"anthropic", "claude-code", "codex", "cursor", "openai", "openrouter", "together", "groq", "fireworks",
                        "ollama", "lmstudio", "vllm", "scripted", "custom"})
-AGENTS = frozenset({"train", "plan", "data", "monitor", "outside", "system", "other"})
+AGENTS = frozenset({p.stem for p in (Path(__file__).parent.parent / "agents").glob("*.md")}
+                   | {"outside", "system", "other"})
+"""OpenTrain's own agents (``agents/*.md``), Claude Code through ``opentrain mcp`` (outside), and the harness."""
 FINISH = frozenset({"stop", "error", "interrupted", "length", "other"})
-JOB_KINDS = frozenset({"train", "command", "eval", "score", "generate", "hack", "import", "label", "mine", "prove", "rewrite",
-                       "sample", "other"})
+JOB_KINDS = frozenset({"train", "command", "eval", "score", "generate", "import", "label", "ladder", "lint", "mine", "prove",
+                       "rewrite", "sample", "teach", "other"})
+"""Every kind a job is started as (``jobs.start_local``; a test keeps them in step)."""
 BACKENDS = frozenset({"tinker", "river", "modal", "runpod", "local", "fireworks", "fake", "other", "none"})
 JOB_STATES = frozenset({"succeeded", "failed", "cancelled", "other"})
 OUTCOMES = frozenset({"ok", "error", "interrupted"})
@@ -95,7 +99,7 @@ PERMISSION_REPLIES = frozenset({"once", "always", "reject", "cancelled", "other"
 PROPOSAL_REPLIES = frozenset({"approved", "changed", "skipped", "answered", "superseded", "cancelled", "other"})
 QUESTION_REPLIES = frozenset({"answered", "defaulted", "rejected", "cancelled", "other"})
 TOOL_STATES = frozenset({"ok", "error"})
-SETTINGS = frozenset({"goal", "budget", "promote", "runtime", "trainer", "base model", "data", "watch", "serve",
+SETTINGS = frozenset({"goal", "promote", "runtime", "trainer", "base model", "data", "watch", "serve",
                       "heldout", "eval cap", "provider"})
 RUNTIMES = frozenset({"claude", "codex", "direct"})
 GOAL_KINDS = frozenset({"speed", "fix", "cost", "custom"})

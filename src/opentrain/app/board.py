@@ -65,27 +65,21 @@ def scoreboard(state: Path, dataset: str, live: str | None) -> list[dict[str, An
 
 def _coding_counts(state: Path) -> dict[str, int]:
     """A coding project's data: verified tasks, the sealed share, and training examples read from traces."""
+    from opentrain.app.views import _count_lines
     from opentrain.data.tasks import HeldoutStore, Store
-
-    def lines(p: Path) -> int:
-        try:
-            with p.open("rb") as f:
-                return sum(1 for line in f if line.strip())
-        except OSError:
-            return 0
 
     try:
         tasks, heldout = len(Store(state).ids()), len(HeldoutStore(state).ids())
     except Exception:  # noqa: BLE001 - a half-written store must not take the board down
         tasks = heldout = 0
-    return {"tasks": tasks + heldout, "heldout": heldout, "examples": lines(state / "traces" / "examples.jsonl")}
+    return {"tasks": tasks + heldout, "heldout": heldout, "examples": _count_lines(state / "traces" / "examples.jsonl")}
 
 
 def board(state: Path, directory: Path, *, dataset: str | None = None, jobs: list[dict[str, Any]] | None = None,
           proposals: list[dict[str, Any]] | None = None, run_id: str | None = None) -> dict[str, Any]:
-    """``run_id``: the chat's run, for a budget set per run (``budget.chat_run_id``)."""
+    """``run_id``: the chat's run (``spend.chat_run_id``), whose spend the board shows."""
     from opentrain.kernel import trainfile
-    from opentrain.kernel.budget import API, GPU, Ledger, left, shown
+    from opentrain.kernel.spend import summary
     from opentrain.kernel.tools.data import summarize
 
     jobs = jobs or []
@@ -99,14 +93,10 @@ def board(state: Path, directory: Path, *, dataset: str | None = None, jobs: lis
     summaries = [summarize(state, n) for n in ds.names()]
     focus = next((s for s in summaries if s["name"] == name), None)
 
-    ledger = Ledger(state, tf.budget)
-    totals = ledger.totals(run_id)
-    held = totals[GPU]["reserved"]
-    # GPU spend (what the optional budget caps); the API calls jobs made are shown beside it, never capped
-    gpu, api = (totals[GPU]["committed"], totals[API]["committed"]) if ledger.windowed(run_id) else (0.0, 0.0)
-    budget = {"spent_usd": round(gpu - held, 4), "reserved_usd": round(held, 4),
-              "remaining_usd": shown(left(ledger, run_id, totals[GPU]["committed"])), "limit_usd": tf.budget.dollars,
-              "api_usd": round(api, 4), "text": tf.budget.describe()}
+    # what this chat's work has spent (zeros before its first paid step), and the whole project beside it
+    chat = summary(state, run_id) if run_id else {"gpu_usd": 0.0, "api_usd": 0.0, "total_usd": 0.0,
+                                                   "running_usd": 0.0}
+    spend = {**chat, "project_usd": summary(state, None)["total_usd"]}
 
     versions = [v for v in reg.versions() if name and v.dataset == name]
     board_rows = scoreboard(state, name, live) if name else []
@@ -192,7 +182,7 @@ def board(state: Path, directory: Path, *, dataset: str | None = None, jobs: lis
         "project": {"name": directory.name, "directory": str(directory)},
         "goal": objective, "trainfile": tf_path.exists(),
         "policy": {"trainer": tf.trainer, "base_model": tf.base_model},
-        "budget": budget,
+        "spend": spend,
         "datasets": summaries, "dataset": name, "focus": focus,
         "coding": coding if coding is not None else _coding_counts(state),
         "stages": [stages[k] for k in STAGES], "current": current,

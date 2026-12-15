@@ -95,17 +95,6 @@ class Trial:
             return None
         return atif_example(json.loads(p.read_text()), scaffold)
 
-    def trajectory(self) -> Path | None:
-        """The agent's own log (pi writes JSON lines; Harbor's ATIF ``trajectory.json`` when present)."""
-        if not self.trial_dir:
-            return None
-        for name in ("agent/trajectory.json", "agent/pi.txt", "agent/pi.jsonl"):
-            p = self.trial_dir / name
-            if p.exists():
-                return p
-        found = sorted((self.trial_dir / "agent").glob("*")) if (self.trial_dir / "agent").exists() else []
-        return found[0] if found else None
-
 
 MODEL_OWN = {"AgentTimeoutError": "timed_out", "ContextLengthExceededError": "out_of_tokens",
              "ContextWindowExceededError": "out_of_tokens", "AgentSafetyRefusalError": "refused"}
@@ -413,14 +402,13 @@ def cleanup_job_networks(trials_dir: Path) -> None:
             continue  # cleanup cannot replace the evaluation's result with an infrastructure error
 
 
-def stop_job_containers(job_dir: Path) -> list[str]:
-    """Remove every container Harbor started for this job: those whose Compose folder is inside ``job_dir``
-    (``<job>/tasks/<task>/environment``). Docker runs them, not Harbor's process, so killing Harbor on a
-    cancel or a timeout leaves them running, and the agent inside keeps calling the model (a GPU kept awake
-    and billed for a job that says it is cancelled). Returns the names removed."""
+def _job_containers(job_dir: Path, *flags: str) -> list[tuple[str, str]]:
+    """(id, name) of the containers Harbor started for this job: those whose Compose folder is inside
+    ``job_dir``. ``flags`` go to ``docker ps`` (``-a`` for stopped ones too, ``--no-trunc`` for full ids).
+    Empty when Docker cannot be asked."""
     root = str(job_dir.resolve()) + os.sep
     try:
-        listed = subprocess.run(["docker", "ps", "-a", "--format",
+        listed = subprocess.run(["docker", "ps", *flags, "--format",
                                  '{{.ID}}\t{{.Names}}\t{{.Label "com.docker.compose.project.working_dir"}}'],
                                 capture_output=True, text=True, timeout=10)
     except (OSError, subprocess.TimeoutExpired):
@@ -430,6 +418,15 @@ def stop_job_containers(job_dir: Path) -> list[str]:
         cid, name, wd = (line.split("\t") + ["", ""])[:3]
         if wd and str(Path(wd).resolve()).startswith(root):
             mine.append((cid, name))
+    return mine
+
+
+def stop_job_containers(job_dir: Path) -> list[str]:
+    """Remove every container Harbor started for this job: those whose Compose folder is inside ``job_dir``
+    (``<job>/tasks/<task>/environment``). Docker runs them, not Harbor's process, so killing Harbor on a
+    cancel or a timeout leaves them running, and the agent inside keeps calling the model (a GPU kept awake
+    and billed for a job that says it is cancelled). Returns the names removed."""
+    mine = _job_containers(job_dir, "-a")
     if mine:
         try:
             subprocess.run(["docker", "rm", "-f", *[cid for cid, _ in mine]], capture_output=True, timeout=60)
@@ -470,18 +467,7 @@ def stop_overdue_containers(job_dir: Path, max_seconds: float) -> list[str]:
     verifier caps raise a timeout in Harbor but can leave the process in the container running (Dec 9: a
     verifier ran 74 min and an agent 77 min against 900 s caps, holding the whole eval for over an hour).
     Removing the container ends the trial; it is reported as an error, never as a pass."""
-    root = str(job_dir.resolve()) + os.sep
-    try:
-        listed = subprocess.run(["docker", "ps", "--no-trunc", "--format",
-                                 '{{.ID}}\t{{.Names}}\t{{.Label "com.docker.compose.project.working_dir"}}'],
-                                capture_output=True, text=True, timeout=10)
-    except (OSError, subprocess.TimeoutExpired):
-        return []
-    mine = {}
-    for line in listed.stdout.splitlines() if listed.returncode == 0 else []:
-        cid, name, wd = (line.split("\t") + ["", ""])[:3]
-        if wd and str(Path(wd).resolve()).startswith(root):
-            mine[cid] = name
+    mine = dict(_job_containers(job_dir, "--no-trunc"))
     if not mine:
         return []
     over = [cid for cid, age in _started(list(mine)).items() if age > max_seconds]
@@ -519,18 +505,7 @@ def stop_overdue_agents(job_dir: Path, agent_seconds: float, done: set[str]) -> 
     pi ends Harbor's exec, so the trial goes on to its tests and is graded on what the agent left: a hung
     agent is a scored attempt, not an hour lost. Each box is stopped once (``done``); a box already past its
     agent runs no pi, so this does nothing there."""
-    root = str(job_dir.resolve()) + os.sep
-    try:
-        listed = subprocess.run(["docker", "ps", "--no-trunc", "--format",
-                                 '{{.ID}}\t{{.Names}}\t{{.Label "com.docker.compose.project.working_dir"}}'],
-                                capture_output=True, text=True, timeout=10)
-    except (OSError, subprocess.TimeoutExpired):
-        return []
-    mine = {}
-    for line in listed.stdout.splitlines() if listed.returncode == 0 else []:
-        cid, name, wd = (line.split("\t") + ["", ""])[:3]
-        if wd and cid not in done and str(Path(wd).resolve()).startswith(root):
-            mine[cid] = name
+    mine = {cid: name for cid, name in _job_containers(job_dir, "--no-trunc") if cid not in done}
     stopped = []
     for cid, age in _started(list(mine)).items() if mine else []:
         if age <= agent_seconds + AGENT_SETUP_SECONDS:

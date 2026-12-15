@@ -120,7 +120,7 @@ def loop_prices(spec: TrainSpec) -> dict[str, float]:
             return table[model]
         raise ValueError(f"no Tinker {what} price on file for {model!r}. Look it up at "
                          "https://tinker-docs.thinkingmachines.ai/tinker/models/models_and_pricing/ and pass it as "
-                         f"extra {key}, so the budget can be reserved.")
+                         f"extra {key}, so its cost can be estimated.")
 
     out = {"train": price_per_mtok(spec),
            "sample": look(SAMPLE_USD_PER_MTOK, spec.base_model, "usd_per_mtok_sample", "sampling"),
@@ -135,7 +135,7 @@ def loop_prices(spec: TrainSpec) -> dict[str, float]:
 
 def loop_tokens(spec: TrainSpec, prompt_tokens: int, rows: int) -> dict[str, int]:
     """Upper bounds on the tokens a sampling method reads, samples and trains on: every completion runs to
-    ``max_new_tokens`` (so the budget is over-, never under-reserved)."""
+    ``max_new_tokens`` (so the estimate is over, never under)."""
     from opentrain.recipes.backends.algorithm import settings
 
     s = settings({"method": spec.method, "extra": spec.extra})
@@ -157,7 +157,7 @@ def loop_tokens(spec: TrainSpec, prompt_tokens: int, rows: int) -> dict[str, int
 
 CHARS_PER_TOKEN = 3.0
 """For the pre-launch estimate only (no tokenizer needed). Code and JSON tokenize at roughly 3 to 4
-characters per token; using the low end over-reserves rather than under-reserves the budget. The
+characters per token; using the low end over-estimates rather than under-estimates. The
 worker reports cost from the real token counts."""
 
 
@@ -198,35 +198,12 @@ def preflight(timeout: float = 20) -> None:
         raise RuntimeError(f"could not reach Tinker: {getattr(exc, 'reason', exc)}") from None
 
 
-def _base_file(state: Path, base_model: str) -> Path:
-    return state / "tinker" / f"base-{re.sub(r'[^A-Za-z0-9._-]+', '_', base_model)}.json"
-
-
 def base_endpoint(base_model: str, state: Path | None = None):
-    """The untrained base model on Tinker's OpenAI-compatible endpoint, for pi in a task's container: the
-    ``tinker://`` sampler path saved for it (``save_base_sampler``) when there is one, so base and trained
-    versions are called the same way, else the model name. Tinker, not Modal, serves it: no GPU to start."""
+    """The untrained base model on Tinker's OpenAI-compatible endpoint, by name, for pi in a task's container.
+    Tinker, not Modal, serves it: no GPU to start. ``state`` is accepted for callers and not read."""
     from opentrain.kernel.plugs import Endpoint
 
-    model = base_model
-    if state is not None and (p := _base_file(state, base_model)).exists():
-        model = json.loads(p.read_text()).get("path") or base_model
-    return Endpoint(base_url=OPENAI_BASE, model=model, api_key_env=KEY_ENV)
-
-
-def save_base_sampler(base_model: str, state: Path, rank: int = 32) -> str:
-    """Save sampler weights for the untrained base (a fresh LoRA, whose update starts at zero) and remember the
-    ``tinker://`` path, for endpoints that take only sampler paths. It creates a training client but trains
-    nothing; whether Tinker bills that is not documented, so it is never called on its own: the smoke test
-    calls it once, and the path is kept."""
-    import tinker
-
-    training = tinker.ServiceClient().create_lora_training_client(base_model=base_model, rank=rank)
-    path = training.save_weights_for_sampler(name=f"base-{re.sub(r'[^A-Za-z0-9]+', '-', base_model)}").result().path
-    p = _base_file(state, base_model)
-    p.parent.mkdir(parents=True, exist_ok=True)
-    p.write_text(json.dumps({"base_model": base_model, "path": path, "rank": rank}))
-    return path
+    return Endpoint(base_url=OPENAI_BASE, model=base_model, api_key_env=KEY_ENV)
 
 
 def price_per_mtok(spec: TrainSpec) -> float:
@@ -238,7 +215,7 @@ def price_per_mtok(spec: TrainSpec) -> float:
         raise ValueError(
             f"no Tinker training price on file for {spec.base_model!r}. Look it up at "
             "https://tinker-docs.thinkingmachines.ai/tinker/models/models_and_pricing/ and pass it as "
-            "extra usd_per_mtok, so the budget can be reserved."
+            "extra usd_per_mtok, so its cost can be estimated."
         ) from None
 
 

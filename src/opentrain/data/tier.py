@@ -41,21 +41,18 @@ from collections import Counter
 from pathlib import Path
 from typing import Any
 
+from opentrain.data.synth import _git
+
 TIERS = ("easy", "medium", "hard")
 MIX = {"easy": 0.15, "medium": 0.70, "hard": 0.15}
 """The share of each tier the sealed eval aims for."""
 
-FAR = 200
 WEIGHTS = {"intercept": -3.5609551435807645, "files": 2.291747702596072, "spread": 0.12488436394909054,
            "named": -0.7939298303991543, "added": 0.9960992472799457}
 EASY_MAX, HARD_MIN = -1.3043754494700268, 1.4024140194020613
 _HUNK = re.compile(r"^@@ -(\d+)(?:,(\d+))? \+\d+(?:,\d+)? @@ ?(.*)$")
 _NAME = re.compile(r"(?:def|class|function|func|fn|async def|interface|struct|impl)\s+([A-Za-z_][\w]*)"
                    r"|([A-Za-z_][\w]*)\s*(?:=\s*(?:async\s*)?\(|\()")
-
-
-def _git(repo: str, *args: str) -> str:
-    return subprocess.run(["git", "-C", repo, *args], capture_output=True, text=True, check=True).stdout
 
 
 def _context_name(header: str) -> str | None:

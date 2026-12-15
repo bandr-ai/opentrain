@@ -59,8 +59,8 @@ MODELS: dict[str, tuple[str, float, float]] = {
 ALIASES = {tok.lower(): fid for fid, (tok, _, _) in MODELS.items()}
 
 CHARS_PER_TOKEN = 3.0
-"""Pre-launch estimate only; the worker reports cost from real token counts. Low end, so the budget
-is over- rather than under-reserved."""
+"""Pre-launch estimate only; the worker reports cost from real token counts. Low end, so the estimate
+is over rather than under."""
 
 
 def refuse_tool_calls(spec: TrainSpec) -> None:

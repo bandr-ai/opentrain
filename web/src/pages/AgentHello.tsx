@@ -24,7 +24,7 @@ const MOMENT: Record<string, string> = { pushback: "pushback to review", interru
   failing_check: "a check kept failing", churn: "same file edited over and over", tool_errors: "tool errors" };
 
 // Like Paxel: show what coding-agent traces this machine has, import them locally, then what went wrong.
-export function TracesPanel() {
+function TracesPanel() {
   const [v, setV] = useState<TraceView | null>(null);
   const [busy, setBusy] = useState(false);
   const load = useCallback(() => { api.get<TraceView>("/api/traces").then(setV).catch(() => {}); }, []);

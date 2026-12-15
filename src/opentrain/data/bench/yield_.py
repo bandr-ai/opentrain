@@ -19,7 +19,6 @@ still build a task from them by running the tests itself, at a higher cost.
 
 from __future__ import annotations
 
-from collections import Counter
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -105,38 +104,6 @@ def judge(s: Session, known_repos: list[str] | None = None) -> Verdict:
             return Verdict(s, repo, passed, label, why)
         passed.append(key)
     return Verdict(s, repo, passed, None)
-
-
-def funnel(verdicts: list[Verdict]) -> list[dict[str, Any]]:
-    """How many sessions remain after each step, and how many each step drops."""
-    out = []
-    remaining = len(verdicts)
-    for key, label in STEPS:
-        dropped = sum(1 for v in verdicts if v.skip == label)
-        out.append({"step": key, "label": label, "dropped": dropped, "remaining": remaining - dropped})
-        remaining -= dropped
-    return out
-
-
-def summarise(verdicts: list[Verdict]) -> dict[str, Any]:
-    total = len(verdicts)
-    verified = sum(v.verified for v in verdicts)
-    repairable = sum(v.repairable for v in verdicts)
-    details = Counter(f"{v.skip}: {v.detail}" for v in verdicts if v.skip and v.detail)
-    return {
-        "sessions": total,
-        "verified_candidates": verified,
-        "repairable": repairable,
-        "yield_per_100": round(100 * verified / total, 1) if total else 0.0,
-        "coding_sessions": sum(1 for v in verdicts if v.session.edited),
-        "yield_per_coding_session_pct": round(
-            100 * verified / max(1, sum(1 for v in verdicts if v.session.edited)), 1
-        ),
-        "yield_with_repair_per_100": round(100 * (verified + repairable) / total, 1) if total else 0.0,
-        "funnel": funnel(verdicts),
-        "skip_details": dict(details.most_common()),
-        "multi_prompt_candidates": sum(1 for v in verdicts if v.verified and v.session.human_turns > 3),
-    }
 
 
 def known_repos(sessions: list[Session], extra: list[str]) -> list[str]:

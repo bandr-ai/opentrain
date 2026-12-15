@@ -5,7 +5,7 @@ import type { ModelRow } from "../api";
 // The model menu: a provider rail and that provider's models. Same shape as a two-pane picker
 // (click Claude, see Claude), drawn with OpenTrain's square paper and the orange mark.
 
-export type ModelChoice = { value: string; label: string };
+type ModelChoice = { value: string; label: string };
 export type ModelGroup = { id: string; label: string; options: ModelChoice[] };
 
 const ORDER = ["claude-code", "codex", "cursor", "anthropic", "openai", "fireworks", "openrouter", "together", "groq", "ollama", "lmstudio", "vllm"];
@@ -26,7 +26,7 @@ function shortModel(who: string, name: string) {
   return n.replace(/^Code\s*(?:·|-)?\s*/i, "").replace(/^[·-]\s*/, "").trim();
 }
 
-export function modelGroups(models: ModelRow[], keep: string[], extra: ModelGroup[] = []): ModelGroup[] {
+function modelGroups(models: ModelRow[], keep: string[], extra: ModelGroup[] = []): ModelGroup[] {
   const shown = models.filter((m) => m.connected || keep.includes(m.ref));
   const by = new Map<string, ModelRow[]>();
   for (const m of shown) {

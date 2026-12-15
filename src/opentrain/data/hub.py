@@ -272,18 +272,14 @@ def row_task(row: dict[str, Any], m: dict[str, Any], dest_root: Path, dataset: s
 def hf_rows(dataset: str, *, config: str | None, split: str | None, limit: int, where: str | None = None,
             fetch: Any = None) -> list[dict[str, Any]]:
     """Rows of a Hugging Face dataset through its viewer (no download of the whole dataset)."""
-    import urllib.parse
-
-    from opentrain.data.datasets import HF_ROWS, DatasetError, _get_json
+    from opentrain.data.datasets import DatasetError, _get_json, hf_split, read_hf
     from opentrain.data.traces.public import read_rows
 
     fetch = fetch or (lambda url: _get_json(url, timeout=120))
     try:
-        splits = (fetch(f"{HF_ROWS}/splits?dataset={urllib.parse.quote(dataset)}") or {}).get("splits") or []
-        pick = [s for s in splits if (not config or s["config"] == config) and (not split or s["split"] == split)]
-        if not pick:
-            raise HubError(f"no viewable split {config or '*'}/{split or '*'} in {dataset} on Hugging Face")
-        s = next((x for x in pick if x["split"] == "train"), pick[0])
+        if not where:  # read_hf picks the split itself: one look at the splits
+            return read_hf(dataset, config=config, split=split, limit=limit, fetch=fetch)[0]
+        s = hf_split(dataset, config=config, split=split, fetch=fetch)
         rows, _ = read_rows(dataset, config=s["config"], split=s["split"], limit=limit, where=where, fetch=fetch)
     except DatasetError as exc:
         raise HubError(str(exc)) from None

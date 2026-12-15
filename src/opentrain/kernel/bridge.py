@@ -62,7 +62,7 @@ Jobs run on the OpenTrain server and return at once; job_wait waits up to its ti
 again if the job is still running), jobs / job_status / job_logs look. The user watches the same
 project in the web app (opentrain web). Ask the user before any call that spends money, uploads
 their data, trains or changes what is live; say the price (dataset_recipe gives it for training).
-The server enforces the budget and never lets anyone read held-out rows."""
+The server counts what each call spends and never lets anyone read held-out rows."""
 
 
 def instructions() -> str:

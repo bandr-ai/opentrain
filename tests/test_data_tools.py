@@ -188,14 +188,13 @@ def test_rows_you_write_go_where_you_say(live):
 
 
 def test_spent_and_held_are_told_apart(tmp_path):
-    from opentrain.kernel.budget import Ledger
-    from opentrain.kernel.trainfile import Budget
+    from opentrain.kernel.spend import Ledger
 
-    led = Ledger(tmp_path, Budget(2.0, 7, "$2 a week"))
+    led = Ledger(tmp_path)
     a = led.reserve(1.5, "train")
     b = led.reserve(0.1, "eval")
     led.settle(b, 0.11)
-    assert led.reserved() == 1.5 and led.committed() == 1.61 and led.remaining() == 0.39
+    assert led.reserved() == 1.5 and led.committed() == 1.61
     led.settle(a, 0.6)
     assert led.reserved() == 0 and led.committed() == 0.71
 

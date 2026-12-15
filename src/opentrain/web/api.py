@@ -27,8 +27,8 @@ from opentrain import __version__
 from opentrain.data.tasks import Store
 from opentrain.evals.registry import Registry, Version
 from opentrain.kernel import trainfile as trainfile_mod
-from opentrain.kernel.budget import Ledger
 from opentrain.kernel.record import Run, RunRecord
+from opentrain.kernel.spend import summary as spend_summary
 
 RUN_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
 SCORE_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._@+-]{0,127}$")
@@ -616,19 +616,16 @@ def home(state: Path) -> dict[str, Any]:
             if s["note"]:
                 last_note = {"run_id": s["run_id"], "at": s["last_at"], "text": s["note"]}
                 break
-    committed = remaining = None
+    spend = None
     if (state / "runs").is_dir():
-        try:
-            ledger = Ledger(state, tf.budget)
-            run_id = latest["run_id"] if tf.budget.period_days is None and latest else None
-            committed = ledger.committed(run_id)
-            remaining = None if tf.budget.dollars is None else round(ledger.remaining(run_id, committed), 4)
+        try:  # what the latest chat's work has spent, and the whole project's
+            chat = spend_summary(state, latest["run_id"]) if latest else None
+            spend = {"chat": chat, "project": spend_summary(state, None)}
         except (ValueError, KeyError, TypeError, OSError):
-            committed = None
+            spend = None
     vs = versions(state)
     cur = next((v for v in vs["versions"] if v["current"]), None)
     store = _training_store(state)
-    bench = _latest_bench(state)
     return {
         "state": str(state),
         "opentrain": __version__,
@@ -636,32 +633,18 @@ def home(state: Path) -> dict[str, Any]:
         "share": _serving_share(state),
         "current": cur,
         "versions": len(vs["versions"]),
-        "budget": {"dollars": tf.budget.dollars, "period_days": tf.budget.period_days,
-                   "describe": tf.budget.describe(), "committed_usd": committed, "remaining_usd": remaining},
+        "spend": spend,
         "goal": tf.goal,
         "trainfile_error": tf_error,
         "latest_run": latest,
         "last_note": last_note,
         "tasks": {"training": len(store.ids()) if store else 0, "heldout": _count_tasks(state / "heldout")},
-        "bench": ({"at": bench.get("at"), "yield": (bench.get("yield") or {}).get("verified_candidates"),
-                   "sessions": (bench.get("yield") or {}).get("sessions"),
-                   "model_share_pct": (bench.get("time") or {}).get("model_share_of_working_time_pct")}
-                  if bench else None),
         "trend": [{"version": v["version"], "pass_rate": v["pass_rate"], "median_seconds": v["median_seconds"]}
                   for v in vs["versions"]],
     }
 
 
 # ---------------------------------------------------------------- data
-
-
-def _latest_bench(state: Path) -> dict[str, Any] | None:
-    files = sorted((state / "bench").glob("bench-*.json")) if (state / "bench").is_dir() else []
-    for f in reversed(files):
-        data = _read_json(f)
-        if isinstance(data, dict):
-            return {**data, "file": f.name}
-    return None
 
 
 def _attempts(state: Path, task_id: str) -> dict[str, Any] | None:
@@ -703,24 +686,12 @@ def _task_row(store: Store, state: Path, tid: str) -> dict[str, Any]:
 
 
 def data(state: Path) -> dict[str, Any]:
-    bench = _latest_bench(state)
     store = _training_store(state)
     tasks = [_task_row(store, state, t) for t in store.ids()] if store else []
     tasks.sort(key=lambda r: r.get("created_at") or "", reverse=True)
     heldout_ids = _read_json(state / "heldout" / "ids.json")
     train_ids = _read_json(state / "tasks" / "train.json")
-    y = (bench or {}).get("yield") or {}
     return {
-        "bench": {
-            "file": bench.get("file"), "at": bench.get("at"), "source": bench.get("source"),
-            "yield": {k: y.get(k) for k in ("sessions", "verified_candidates", "repairable", "yield_per_100",
-                                            "coding_sessions", "yield_per_coding_session_pct",
-                                            "yield_with_repair_per_100", "multi_prompt_candidates")},
-            "funnel": y.get("funnel") or [],
-            "skip_details": y.get("skip_details") or {},
-            "time": bench.get("time"),
-            "split": bench.get("split"),
-        } if bench else None,
         "built": {
             "training": len(tasks),
             "heldout": _count_tasks(state / "heldout"),
@@ -854,7 +825,6 @@ def skills(state: Path) -> dict[str, Any]:
 def _describe(tf: trainfile_mod.Trainfile) -> dict[str, Any]:
     return {
         "goal": tf.goal,
-        "budget": tf.budget.describe(),
         "promote": tf.promote,
         "allow_regressions": tf.gate.regressions == "allow",
         "runtime": tf.runtime,
