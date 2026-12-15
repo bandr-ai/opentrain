@@ -3,7 +3,8 @@
 A tool is a name, a description, a JSON schema and an ``execute`` function (sync functions run in
 a worker thread). ``permission`` maps an input to the (action, resource) pairs the call needs; the
 permission service decides allow / ask / deny for each before ``execute`` runs. Outputs are
-clipped, head and tail kept, so one noisy command cannot flood the context.
+clipped, head and tail kept, so one noisy command cannot flood the context; the whole output is saved to a
+file the agent can read back, so nothing in the middle is lost.
 """
 
 from __future__ import annotations
@@ -11,8 +12,11 @@ from __future__ import annotations
 import asyncio
 import inspect
 import json
+import re
+import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
@@ -81,19 +85,49 @@ def schema(props: dict[str, Any] | None = None, required: list[str] | None = Non
     return {"type": "object", "properties": props or {}, "required": required or [], "additionalProperties": False}
 
 
-def clip(text: str, limit: int = MAX_OUTPUT) -> str:
+def clip(text: str, limit: int = MAX_OUTPUT, saved: str | None = None) -> str:
+    """``text`` within ``limit`` characters, head and tail kept. ``saved``: where the whole of it was written, so
+    the middle is not lost but one ``read`` or ``grep`` away."""
     if len(text) <= limit:
         return text
     head, tail = text[: limit * 2 // 3], text[-limit // 3:]
-    return f"{head}\n\n... [{len(text) - len(head) - len(tail)} characters cut] ...\n\n{tail}"
+    cut = len(text) - len(head) - len(tail)
+    if saved:
+        lines = text.count("\n") + 1
+        note = (f"[{cut} characters not shown here. The whole output ({len(text)} characters, {lines} lines) is "
+                f"saved at {saved}: `read` it with offset and limit, or `grep` it, for the part you need.]")
+    else:
+        note = f"[{cut} characters cut]"
+    return f"{head}\n\n... {note} ...\n\n{tail}"
 
 
-def _normalize(result: Any) -> ToolResult:
+SPILL_DIR = "tool-output"
+"""Under the project's state folder: the full text of tool results too long to show inline, one file per call."""
+
+
+def _spill(ctx: ToolContext | None, text: str, limit: int) -> str | None:
+    """Write a result longer than ``limit`` to a file the agent can read back, and say where (None: not saved)."""
+    if ctx is None or len(text) <= limit:
+        return None
+    try:
+        d = Path(ctx.project.state) / SPILL_DIR / (ctx.session_id or "outside")
+        d.mkdir(parents=True, exist_ok=True)
+        name = re.sub(r"[^A-Za-z0-9_.-]", "_", ctx.call_id or ctx.part_id or "") or f"{time.time_ns()}"
+        path = d / f"{name}.txt"
+        path.write_text(text)
+        return str(path)
+    except (OSError, AttributeError, TypeError):  # no state folder (a bare context in tests): clip as before
+        return None
+
+
+def _normalize(result: Any, ctx: ToolContext | None = None, limit: int = MAX_OUTPUT) -> ToolResult:
     if isinstance(result, ToolResult):
-        return ToolResult(clip(result.output), result.title, result.metadata)
-    if isinstance(result, str):
-        return ToolResult(clip(result))
-    return ToolResult(clip(json.dumps(result, indent=1, default=str)))
+        text, title, metadata = result.output, result.title, result.metadata
+    elif isinstance(result, str):
+        text, title, metadata = result, None, {}
+    else:
+        text, title, metadata = json.dumps(result, indent=1, default=str), None, {}
+    return ToolResult(clip(text, limit, _spill(ctx, text, limit)), title, metadata)
 
 
 def validate(tool: Tool, args: dict[str, Any]) -> dict[str, Any]:
@@ -197,7 +231,7 @@ async def run(tool: Tool, ctx: ToolContext, args: dict[str, Any]) -> ToolResult:
     else:
         ctx.loop = asyncio.get_running_loop()
         result = await asyncio.to_thread(tool.execute, ctx, **args)
-    return _normalize(result)
+    return _normalize(result, ctx)
 
 
 class Registry:

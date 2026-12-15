@@ -140,7 +140,7 @@ def report(files: list[Path], since: float | None = None) -> dict:
                     tools[key]["calls"] += 1
                     tools[key]["chars"] += len(text)
                     tools[key]["errors"] += bool(b.get("is_error"))
-                    tools[key]["clipped"] += "characters cut]" in text
+                    tools[key]["clipped"] += "characters cut]" in text or "characters not shown here" in text
                     tool_chats[name].add(f.name)
         per_chat.append((nreq, chat_cost))
     total = sum(cost.values())
