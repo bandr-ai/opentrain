@@ -28,15 +28,19 @@ function costLine(job: Job): string {
   return job.state === "running" ? `≈${money(job.cost_usd)} so far${est} (estimate)` : `≈${money(job.cost_usd)} (estimate)`;
 }
 
-/** The job's newest log lines, refetched on its events and, while it runs, every few seconds. Nothing is
- *  fetched when `enabled` is false. */
-export function useJobTail(job: Job, enabled = true) {
-  const running = job.state === "running";
-  const logs = useResource<{ lines: string[] }>(enabled ? `/api/job/${encodeURIComponent(job.id)}/logs?tail=${LOG_TAIL}` : null, {
-    events: (e) => e.type.startsWith("job.") && e.data?.id === job.id,
-    poll: running ? 3000 : false,
+const NO_LINES: string[] = [];
+
+/** A job's newest `tail` log lines, refetched on its events and, while it runs, every `every` ms. Nothing is
+ *  fetched when `enabled` is false or there is no job. */
+export function useJobTail(job: Pick<Job, "id" | "state"> | undefined, enabled = true,
+  { tail = LOG_TAIL, every = 3000 }: { tail?: number; every?: number } = {}) {
+  const id = job?.id;
+  const running = job?.state === "running";
+  const logs = useResource<{ lines: string[] }>(enabled && id ? `/api/job/${encodeURIComponent(id)}/logs?tail=${tail}` : null, {
+    events: (e) => e.type.startsWith("job.") && e.data?.id === id,
+    poll: running ? every : false,
   });
-  return { lines: logs.data?.lines ?? [], loading: logs.loading };
+  return { lines: logs.data?.lines ?? NO_LINES, loading: logs.loading };
 }
 
 /** Phase, elapsed time, cost: the one line that says how a running job is doing. */

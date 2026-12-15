@@ -1,14 +1,9 @@
 import { useEffect, useRef, useState } from "react";
 import { useApp } from "../App";
-import { money } from "../ui";
+import { money, tokens } from "../ui";
 
 // A strip on top of the chat says what it has used so far: model tokens, and GPU dollars against the optional
 // GPU budget.
-
-function k(n: number) {
-  const short = (x: number, d: number) => x.toFixed(d).replace(/\.0$/, "");
-  return n >= 1e6 ? `${short(n / 1e6, n >= 1e7 ? 0 : 1)}M` : n >= 1e3 ? `${short(n / 1e3, n >= 1e4 ? 0 : 1)}K` : `${n}`;
-}
 
 function Meter({ label, fraction }: { label: string; fraction: number | null }) {
   if (fraction == null) return null;
@@ -56,7 +51,7 @@ export function UsageStrip({ sid }: { sid: string }) {
   const committed = capped ? (b.spent_usd + reserved) / (b.limit_usd as number) : null;
   const api = b?.api_usd ? ` · ${money(b.api_usd)} model APIs` : "";
   const hot = (full != null && full >= 0.8) || (committed != null && committed >= 0.8);
-  const ctxText = full == null ? (used ? k(used) : "—") : full < 0.01 ? "<1%" : `${Math.round(full * 100)}%`;
+  const ctxText = full == null ? (used ? tokens(used) : "—") : full < 0.01 ? "<1%" : `${Math.round(full * 100)}%`;
   const gpuText = b ? (capped ? `${money(b.remaining_usd ?? 0)} left` : `${money(b.spent_usd + reserved)} GPU`) : "";
   if (!b && full == null) return null;
   return (
@@ -78,7 +73,7 @@ export function UsageStrip({ sid }: { sid: string }) {
           <div className="usage-c">
             <div>Context <b>{ctxText}</b></div>
             <Meter label="Context used" fraction={full} />
-            <span>{used ? (ctx?.window ? `${k(used)} / ${k(ctx.window)} tokens` : "tokens used") : "Not measured yet"}</span>
+            <span>{used ? (ctx?.window ? `${tokens(used)} / ${tokens(ctx.window)} tokens` : "tokens used") : "Not measured yet"}</span>
           </div>
         </div>
       )}

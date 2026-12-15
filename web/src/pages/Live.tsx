@@ -2,7 +2,7 @@ import { measured } from "./Experiment";
 import { Fragment, ReactNode, RefObject, useEffect, useRef, useState } from "react";
 import { api, events, Job, Message, Permission, Proposal, Question } from "../api";
 import { useApp } from "../App";
-import { dur, toastError, useNow } from "../ui";
+import { ago, dur, toastError, useNow } from "../ui";
 import { useResource } from "../useResource";
 import { LiveLog } from "./LiveLog";
 import { LiveRun } from "./LiveRun";
@@ -265,11 +265,6 @@ function ResultRow({ job: j }: { job: Job }) {
       <span aria-hidden="true" className="faint">↗</span>
     </a>
   );
-}
-
-function ago(t: number) {
-  const s = Date.now() / 1000 - t;
-  return s < 90 ? "just now" : s < 5400 ? `${Math.round(s / 60)} min ago` : s < 129600 ? `${Math.round(s / 3600)} h ago` : `${Math.round(s / 86400)} d ago`;
 }
 
 /** One line saying the chat waits on you, and a jump to where you answer: the question in the chat, or the page

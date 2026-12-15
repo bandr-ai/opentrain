@@ -5,6 +5,7 @@ import { useResource } from "../useResource";
 import { go, useApp } from "../App";
 import { ago, dur, Empty, money, toastError } from "../ui";
 import { JobCard } from "./Transcript";
+import { useJobTail } from "./JobPhase";
 
 export default function Jobs({ id }: { id?: string }) {
   const { jobs } = useApp();
@@ -55,15 +56,12 @@ export function JobDetail({ id, job }: { id: string; job?: Job }) {
   // The job and its log, refreshed every 2 s while it runs and on its events, so the log follows along.
   const fetched = useResource<Job>(`/api/job/${encodeURIComponent(id)}`, { events: (e) => ofJob(e, id) });
   const j = job ?? fetched.data;
-  const running = (j?.state ?? "running") === "running";
-  const log = useResource<{ lines: string[] }>(`/api/job/${encodeURIComponent(id)}/logs?tail=1000`, {
-    events: (e) => ofJob(e, id), poll: running ? 2000 : false,
-  });
-  const lines = log.data?.lines ?? [];
+  // not loaded yet counts as running, so the log polls until the job says otherwise
+  const { lines } = useJobTail({ id, state: j?.state ?? "running" }, true, { tail: 1000, every: 2000 });
   const pre = useRef<HTMLPreElement>(null);
   useEffect(() => {
     if (pre.current) pre.current.scrollTop = pre.current.scrollHeight;
-  }, [log.data]);
+  }, [lines]);
   if (!j) return <div className="page"><div className="page-inner row muted"><span className="spinner" /> Loading…</div></div>;
   return (
     <div className="page"><div className="page-inner">
@@ -74,7 +72,7 @@ export function JobDetail({ id, job }: { id: string; job?: Job }) {
           {j.state === "running" && <button className="btn danger" onClick={() => api.post(`/api/job/${j.id}/cancel`).catch(toastError)}>Cancel</button>}
         </div>
       </div>
-      <div style={{ marginBottom: 16 }}>{["sample", "eval"].includes(j.kind) ? <ExperimentCard job={j} /> : <JobCard job={j} lines={lines.slice(-20)} />}</div>
+      <div style={{ marginBottom: 16 }}>{["sample", "eval"].includes(j.kind) ? <ExperimentCard job={j} /> : <JobCard job={j} />}</div>
       {j.result && !["sample", "eval"].includes(j.kind) && <div className="card card-pad" style={{ marginBottom: 16 }}>
         <h3 style={{ marginBottom: 8 }}>Result</h3>
         {j.result.eval && <p style={{ marginTop: 0 }}><a href={`#/evals/${j.result.eval}`}>Open the eval</a></p>}
