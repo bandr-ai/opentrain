@@ -251,3 +251,16 @@ print(json.dumps({"type": "result", "subtype": "success", "num_turns": 7, "total
     assert msg["model_usage"]["claude-opus-5-5"]["cacheCreationEphemeral1hInputTokens"] == 1200
     tokens = live.hub.project(live.proj).session(s["id"])["tokens"]
     assert tokens["cache_write"] == 1200 and tokens["cache_read"] == 9000 and tokens["requests"] == 7
+
+
+def test_the_per_chat_part_of_the_system_prompt_comes_after_the_cached_part():
+    from opentrain.kernel.context import VOLATILE
+    from opentrain.kernel.engines.anthropic import _params
+
+    system = "You are the agent.\n\n# Skills\n- a\n\n" + VOLATILE + "Today: 2026-12-15\n\nstep-limit note"
+    params = _params(llm.Request(model="claude-opus-5-5", system=system,
+                                 messages=[{"role": "user", "content": [{"type": "text", "text": "hi"}]}]))
+    shared, per_chat = params["system"]
+    assert shared["cache_control"] == {"type": "ephemeral"} and "Today" not in shared["text"]
+    assert per_chat["text"].startswith(VOLATILE) and "cache_control" not in per_chat
+    assert shared["text"] + "\n\n" + per_chat["text"] == system  # nothing added or lost

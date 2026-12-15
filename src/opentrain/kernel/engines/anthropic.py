@@ -56,8 +56,17 @@ def _params(req: Request) -> dict[str, Any]:
     """The Messages API request for ``req``."""
     tools = [{"name": t.name, "description": t.description, "input_schema": t.schema,
               "eager_input_streaming": True} for t in req.tools]
+    # tools -> the system prompt's shared part [breakpoint] -> its per-chat part -> the history [breakpoint]: the
+    # tools and shared instructions are cached once for every chat (and subagent) with the same facts, and a
+    # per-chat date or a step-limit note in the tail no longer rewrites them
+    from opentrain.kernel.context import split_volatile
+
+    shared, per_chat = split_volatile(req.system)
+    system = [{"type": "text", "text": shared, "cache_control": {"type": "ephemeral"}}]
+    if per_chat:
+        system.append({"type": "text", "text": per_chat})
     kwargs: dict[str, Any] = {"model": req.model, "max_tokens": max(req.max_tokens, 16_000),
-                              "system": [{"type": "text", "text": req.system, "cache_control": {"type": "ephemeral"}}],
+                              "system": system,
                               "messages": _messages(req),
                               "thinking": {"type": "adaptive", "display": "summarized"}}
     if tools:
