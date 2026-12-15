@@ -99,7 +99,7 @@ A verb is a table row in `ot/__init__.py`: each action is one of OpenTrain's typ
 (`kernel/tools/*`), which keeps its own arguments, validation, permission check and budget. The loop records
 a call under the operation it ran (the app, the plan and the guards read the same records as before) and
 keeps the verb call in the model's history. An agent sees only the actions its permissions allow (the
-research subagent's `research` has no `recipes`). Everything the model reads (tool results, skills, agent
+recipe subagent's `recipe` has only `library` and `file`). Everything the model reads (tool results, skills, agent
 prompts, job wake-ups) names operations as verbs (`ot.speak`), so there is one vocabulary; results that are
 someone else's words (dataset rows, traces, logs, pages: `ot.VERBATIM`) pass through as they are.
 

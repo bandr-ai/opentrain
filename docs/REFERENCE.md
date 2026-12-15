@@ -218,9 +218,10 @@ the GPU while it ran; at real traffic, with many requests batched, it is far low
 
 | Agent | Can |
 | --- | --- |
-| `train` (the one you talk to) | starts from what you ask; data, grading, evals, training and the gate. Proposes each costly or risky step (`propose`) and asks before shell commands and edits |
+| `train` (the one you talk to) | starts from what you ask; data, grading, evals, training and the gate. Puts each paid step in the plan you approve once |
 | `data` (subagent) | import, write and clean dataset rows, propose graders; mine and repair coding tasks |
 | `recipe` (subagent) | searches datasets and papers for a goal, compares them with the recipes that already exist, and files one recipe with its sources; started by `recipe design` |
+| `check` (subagent) | checks one claim or result (a score, a diagnosis, a cost) against the logs and records before you hear it; read-only |
 
 Agents are Markdown files with front matter (description, mode, model, steps, permissions). Add
 or override them in `~/.config/opentrain/agents/` or `.opentrain/agents/`.
