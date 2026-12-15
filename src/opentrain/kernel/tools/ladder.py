@@ -98,9 +98,6 @@ async def dataset_ladder(ctx: ToolContext, name: str, rungs: list[str] | None = 
     from opentrain.recipes import ladder as L
     from opentrain.recipes.prompt_opt import SEED
 
-    # what would fail anyway is said before any spend: a recipe that runs its own script, data not imported yet
-    D.refuse_custom(D.chat_training(ctx), None, name)
-    D.refuse_unimported(ctx, name)
     tf = D._tf(ctx)
     pm = model or D.prompt_model(tf)
     if not pm:
@@ -121,6 +118,8 @@ async def dataset_ladder(ctx: ToolContext, name: str, rungs: list[str] | None = 
         raise ToolError(f"say why these rungs ({', '.join(climb)}) suit {name}, its base model and the budget: it is "
                         "recorded with the climb and shown to the person")
     training = [r for r in climb if r not in L.PROMPT]
+    if training:  # what would fail anyway is said before any spend; only training reads the data recipe's mix
+        D.refuse_unimported(ctx, name)
     for rung in training:  # a rung that would teach the model to skip its thinking: the agent chooses first
         D.refuse_thinking_conflict(D.recipe_for(ctx, name, rung))
     if training:  # the first training rung needs its cheaper rungs, here or scored before

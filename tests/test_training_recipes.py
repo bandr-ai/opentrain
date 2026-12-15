@@ -524,3 +524,29 @@ def test_after_launch_logs_the_error_on_the_job_and_returns_a_note(tmp_path):
     note = after_launch(ctx, job["id"], "the plan link", lambda: 1 / 0)
     assert "ZeroDivisionError" in note and "do not launch it again" in note
     assert any("the plan link was not recorded" in line for line in p.services["jobs"].logs(job["id"]))
+
+
+def test_a_run_on_another_method_is_credited_with_what_the_agent_set_not_the_methods_defaults(live, monkeypatch):
+    """A run that switched method was scored under a hash of every default it ran with, while `recipe set` had
+    announced the variant by what the agent set: the announced variant stayed "not run yet"."""
+    _no_ladder_rule(monkeypatch)
+    c, started = _rl_project(live, monkeypatch, "$3.00")
+    credited = []
+
+    async def job_start(ctx, *a, **kw):
+        from opentrain.kernel.tool import ToolResult
+
+        job = ctx.project.store.create("job", {"session_id": ctx.session_id, "kind": "train", "title": "rl",
+                                               "state": "running"})
+        started.append(job["id"])
+        return ToolResult(f"Training job {job['id']} launched", metadata={"job_id": job["id"]})
+
+    monkeypatch.setattr("opentrain.kernel.tools.train.job_start", job_start)
+    monkeypatch.setattr("opentrain.kernel.tools.data.record_credit",
+                        lambda ctx, jid, method, call=None: credited.append((method, call)))
+    r = c.post("/api/outside/call", {"name": "dataset_train", "input": {"name": "gsm", "method": "rl"}})
+    assert not r["is_error"], r["output"]
+    assert credited == [("rl", {})]  # the method's defaults are not a change
+    r = c.post("/api/outside/call", {"name": "dataset_train", "input": {"name": "gsm", "method": "rl", "lora_rank": 64}})
+    assert not r["is_error"], r["output"]
+    assert credited[-1] == ("rl", {"lora_rank": 64})  # what the call set is

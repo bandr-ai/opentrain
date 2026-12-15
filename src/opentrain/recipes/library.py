@@ -201,9 +201,9 @@ def _brief_saved(r: dict[str, Any], done: dict[str, str]) -> dict[str, Any]:
 
 
 def _brief_run(r: dict[str, Any]) -> dict[str, Any]:
-    keep = ("method", "recipe", "delta", "ci", "cost_usd", "minutes", "model", "dataset", "goal")
+    keep = ("method", "recipe", "delta", "ci", "cost_usd", "minutes", "base_model", "model_b", "dataset", "goal")
     out = {k: r[k] for k in keep if r.get(k) not in (None, "", {})}
-    name = "/".join(str(r[k]) for k in ("dataset", "method", "model") if r.get(k))
+    name = "/".join(str(r[k]) for k in ("dataset", "method", "base_model") if r.get(k))
     return {**out, **({"cite": f"run:{name}"} if name else {})}
 
 

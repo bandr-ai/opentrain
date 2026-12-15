@@ -250,3 +250,25 @@ def test_a_ladder_on_tinker_or_runpod_prices_its_dev_evals(tmp_path):
     for host in ("tinker", "runpod", "modal"):  # the prompt model there; an unpriced one stopped every rung
         assert (usd_estimate(tmp_path, f"{host}/Qwen/Qwen3-8B", 50) or 0) > 0
     assert usd_estimate(tmp_path, "tinker/someone/unlisted", 50) >= usd_estimate(tmp_path, "tinker/Qwen/Qwen3-8B", 50)
+
+
+def test_a_prompt_only_ladder_is_not_stopped_by_checks_only_training_needs(ladder, monkeypatch):
+    """A data recipe mixing in a dataset not imported yet, or a custom recipe, refused every ladder, though only
+    the training rungs read the data recipe and the ladder names its own methods."""
+    from opentrain.kernel.tools import data as D
+
+    monkeypatch.setattr(complete_mod, "_provider", _provider(KEY))
+    monkeypatch.setattr(D, "chat_training", lambda ctx: {"method": "custom", "design": "d1"})
+    checked = []
+
+    def unimported(ctx, name):
+        checked.append(name)
+        raise D.ToolError("Not started: other_set is not imported yet")
+
+    monkeypatch.setattr(D, "refuse_unimported", unimported)
+    ladder.plan("ladder", 2.0)
+    res, _ = _climb(ladder, rungs=["prompt", "gepa"], system=KEY, goal=0.9)
+    assert res["winner"]["rung"] == "prompt" and not checked
+    r = ladder.c.post("/api/outside/call", {"name": "run", "input": {
+        "action": "ladder", "name": "yn", "model": "fake/task", "rungs": ["prompt", "sft"], "why": "w"}})
+    assert r["is_error"] and "not imported yet" in r["output"] and checked == ["yn"]

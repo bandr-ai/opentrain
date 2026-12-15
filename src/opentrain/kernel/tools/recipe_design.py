@@ -314,8 +314,10 @@ def show_variant(ctx, vid: str, changes: dict[str, Any], ran: bool = True) -> No
             t = {**(filed["recipe"].get("training") or {})}
             if "method" in changes:
                 t = {**t, "method": changes["method"], "settings": {}}
-            if isinstance(changes.get("settings"), dict):
-                t["settings"] = {**(t.get("settings") or {}), **changes["settings"]}
+            from opentrain.kernel.tools.data import changed_settings, with_settings
+
+            if moved := changed_settings(changes):
+                t["settings"] = with_settings(t.get("settings"), moved)
             data = changes["data_recipe"] if isinstance(changes.get("data_recipe"), dict) else filed["recipe"].get("data_recipe")
             p = D.page(D.check({**filed["recipe"], "training": t, "data_recipe": data}))
             blocks = p["blocks"]
@@ -338,12 +340,14 @@ def _change_words(r, changes: dict[str, Any]) -> list[str]:
     out = []
     if "method" in changes:
         out.append(f"method {r.method} → {changes['method']}")
-    for k, v in (changes.get("settings") or {}).items() if isinstance(changes.get("settings"), dict) else []:
-        was = (r.settings or {}).get(k)
+    from opentrain.kernel.tools.data import _SETTING, changed_settings
+
+    design = {_SETTING.get(str(k).lower(), str(k)): v for k, v in (r.settings or {}).items()}
+    for k, v in changed_settings(changes).items():
+        was = None if "method" in changes else design.get(_SETTING.get(k.lower(), k))
         out.append(f"{k.replace('_', ' ')} {was} → {v}" if was is not None else f"{k.replace('_', ' ')} {v}")
     if "data_recipe" in changes:
         out.append("data recipe changed")
-    out += [f"{k} changed" for k in changes if k not in ("method", "settings", "data_recipe")]
     return out or ["no change"]
 
 

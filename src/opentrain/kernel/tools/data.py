@@ -839,12 +839,11 @@ async def dataset_train(ctx: ToolContext, name: str, epochs: int | None = None, 
 
     notes = ""
     if jid and not smoke:
-        pub = filed_design(ctx) or {}
-        switched = r["method"] != (pub.get("training") or {}).get("method")
         ran = (("epochs", epochs), ("lora_rank", lora_rank), ("learning_rate", learning_rate),
                ("batch_size", r.get("batch_size")))
-        # another method: the variant is what it really trained with; the same method: what differs from the design
-        call = {k: v for k, v in ran if v is not None and (switched or k in (r.get("overridden") or []))}
+        # only what this call set counts, as `recipe set` counts it: the method's defaults are not a change, so a
+        # run on another method is scored as the variant the chat announced for it
+        call = {k: v for k, v in ran if v is not None and k in (r.get("overridden") or [])}
         notes += after_launch(ctx, jid, "the recipe credit", record_credit, ctx, jid, r["method"],
                               {**call, **(settings or {})})
     steps = _steps_said(manifest)
@@ -1137,6 +1136,20 @@ def recipe_changes(pub: dict[str, Any], method: str | None, settings: dict[str, 
     if _norm_data(data_recipe, pub.get("kind")) != _norm_data(pub.get("data_recipe"), pub.get("kind")):
         out["data_recipe"] = data_recipe or "OpenTrain's default"
     return out
+
+
+def changed_settings(changes: dict[str, Any]) -> dict[str, Any]:
+    """A variant's changed settings: everything in ``recipe_changes`` but the method and the data recipe (an older
+    record kept them under ``settings``)."""
+    nested = changes.get("settings") if isinstance(changes.get("settings"), dict) else {}
+    return {**{k: v for k, v in changes.items() if k not in ("method", "data_recipe", "settings")}, **nested}
+
+
+def with_settings(settings: dict[str, Any] | None, changed: dict[str, Any]) -> dict[str, Any]:
+    """The design's settings with a variant's changes in, one key per setting (``lr`` and ``learning_rate`` are
+    one)."""
+    out = {k: v for k, v in (settings or {}).items() if _SETTING.get(str(k).lower(), str(k)) not in changed}
+    return {**out, **changed}
 
 
 def credit_id(pub: dict[str, Any], changes: dict[str, Any]) -> str:

@@ -98,3 +98,12 @@ def test_the_agent_picks_an_x_axis_the_readings_have(ctx):
     assert c.project.store.get("job", jid)["charts"]["x"] == "progress"
     with pytest.raises(ToolError, match="not taken by epoch"):
         job_charts(c, jid, live=["reward"], x="epoch")
+
+
+def test_a_metric_in_pythons_exponent_format_is_read_whole(ctx):
+    """1.5e+01 is how Python prints 15.0 in exponent form: read without its "+", it was charted as 1.5."""
+    c, jid = ctx
+    prog = _Progress(JobContext(c.project.services["jobs"], jid), c.project.directory, None, None, None)
+    prog.line("OPENTRAIN_METRIC loss=1.5e+01 lr=2e-05 acc=3E2")
+    series = c.project.store.get("job", jid)["series"]
+    assert [series[k][0][1] for k in ("loss", "lr", "acc")] == [15.0, 2e-05, 300.0]

@@ -579,3 +579,28 @@ def test_an_older_recipe_opens_its_page_as_it_was_filed_and_a_variant_its_own_ve
     assert row["version"] == 1  # "Read it" opens the page as this recipe was filed, not what it shows now
     v = row["variants"][0]
     assert v["page"] and v["version"] >= 1
+
+
+def test_a_changed_setting_is_shown_with_its_new_value(tmp_path):
+    """`recipe_changes` stores a setting flat ({"epochs": 3}); the page read only {"settings": {...}}, so it showed
+    the old value, labelled "epochs changed"."""
+    from opentrain.kernel.tools.data import changed_settings, recipe_changes, with_settings
+    from opentrain.kernel.tools.recipe_design import _change_words
+
+    r = D.check({**RECIPE, "data_steps": [], "how": "", "training": {**RECIPE["training"], "method": "sft"}})  # lr 1e-4, epochs 2
+    changes = recipe_changes(r.public(), "sft", {"lr": 1e-4, "epochs": 3}, r.public().get("data_recipe"))
+    assert changes == {"epochs": 3}
+    assert _change_words(r, changes) == ["epochs 2 → 3"]
+    assert with_settings(r.settings, changed_settings(changes)) == {"lr": 1e-4, "epochs": 3}
+    assert with_settings({"lr": 1e-4}, {"learning_rate": 5e-5}) == {"learning_rate": 5e-5}  # one key per setting
+    assert _change_words(r, {"method": "rl", "learning_rate": 1e-5}) == ["method sft → rl", "learning rate 1e-05"]
+    assert _change_words(r, {"settings": {"epochs": 4}}) == ["epochs 2 → 4"]  # an older record's shape
+
+
+def test_past_runs_say_which_model_they_trained(tmp_path, monkeypatch):
+    """The ledger keeps the model as base_model; the library looked for "model", so runs on a 4B and a 32B model
+    looked the same."""
+    row = {"method": "sft", "delta": 0.1, "base_model": "Qwen/Qwen3.5-4B", "model_b": 4.0, "dataset": "gsm"}
+    got = L._brief_run(row)
+    assert got["base_model"] == "Qwen/Qwen3.5-4B" and got["model_b"] == 4.0
+    assert got["cite"] == "run:gsm/sft/Qwen/Qwen3.5-4B"

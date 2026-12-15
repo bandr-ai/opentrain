@@ -28,13 +28,22 @@ function diff(before: Record<string, unknown>, after: Record<string, unknown>): 
   return out;
 }
 
+// one name per setting, as the server compares them: `lr` and `learning_rate` are the same setting
+const ALIAS: Record<string, string> = { lr: "learning_rate", num_epochs: "epochs", rank: "lora_rank", lora_r: "lora_rank" };
+const canonKey = (k: string) => ALIAS[k.toLowerCase()] || k;
+const canon = (s: Record<string, unknown>) => Object.fromEntries(Object.entries(s).map(([k, v]) => [canonKey(k), v]));
+
 function changesOf(r: DesignedRecipe, changes: Record<string, unknown>): string[] {
   const out: string[] = [];
   if (changes.method) out.push(`method ${r.method || "?"} → ${num(changes.method)}`);
-  if (changes.settings && typeof changes.settings === "object")
-    out.push(...diff(r.settings || {}, { ...(r.settings || {}), ...(changes.settings as Record<string, unknown>) }));
+  // a changed setting is stored flat ({epochs: 3}); an older record kept them under `settings`
+  const nested = changes.settings && typeof changes.settings === "object" ? changes.settings as Record<string, unknown> : {};
+  const moved: Record<string, unknown> = { ...nested };
+  for (const [k, v] of Object.entries(changes)) if (!["method", "settings", "data_recipe"].includes(k)) moved[k] = v;
+  // after a change of method the design's settings do not carry over, so each one is shown as set, not as a change
+  const was = changes.method ? {} : canon(r.settings || {});
+  out.push(...diff(Object.fromEntries(Object.keys(moved).map((k) => [k, was[canonKey(k)]])), moved));
   if (changes.data_recipe) out.push("data recipe changed");
-  for (const k of Object.keys(changes)) if (!["method", "settings", "data_recipe"].includes(k)) out.push(`${k} changed`);
   return out;
 }
 

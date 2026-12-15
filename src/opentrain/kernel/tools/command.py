@@ -73,7 +73,7 @@ class _Progress:
     def line(self, text: str) -> None:
         m = METRIC.search(text)
         if m and self.job is not None:  # the script's own numbers, charted by name
-            vals = {k: float(v) for k, v in re.findall(r"([A-Za-z_][\w.]{0,40})=(-?\d+(?:\.\d+)?(?:[eE]-?\d+)?)",
+            vals = {k: float(v) for k, v in re.findall(r"([A-Za-z_][\w.]{0,40})=(-?\d+(?:\.\d+)?(?:[eE][-+]?\d+)?)",
                                                          m.group(1))}
             if vals:
                 self.job.metrics(vals)

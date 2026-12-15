@@ -182,6 +182,14 @@ def reference_of(row: dict[str, Any]) -> str | None:
     return msgs[-1]["content"] if msgs and msgs[-1]["role"] == "assistant" else None
 
 
+def answered(row: dict[str, Any]) -> bool:
+    """Whether the row has something to learn from: an assistant turn (text or tool calls) after the last user
+    turn. An agent session ends in its work; a function-calling row with only a prompt and tools has nothing."""
+    msgs = row.get("messages") or []
+    last = max((i for i, m in enumerate(msgs) if m.get("role") == "user"), default=-1)
+    return any(m.get("role") == "assistant" and (m.get("content") or m.get("tool_calls")) for m in msgs[last + 1:])
+
+
 def reference_hash(row: dict[str, Any]) -> str:
     """The row's reference as a short hash: a training-row eval records it, so a later relabel shows."""
     return _sha(reference_of(row))[:16]
@@ -1102,7 +1110,7 @@ class Datasets:
                "grader": {"type": spec.get("type"), "fingerprint": grader_id},
                "regrade": {name} if grade is not None and spec.get("type") in LOCAL_GRADERS else set(),
                # a trace row is a whole agent session: its answer is the work it ends with, not a reference
-               "require": ("labelled", lambda ex: bool(ex.get("tools")) or reference_of(ex) is not None,
+               "require": ("labelled", lambda ex: reference_of(ex) is not None or (bool(ex.get("tools")) and answered(ex)),
                            "no answer yet (label it with a teacher, or sample answers and add a rejection step)")}
         try:
             kept, report = apply(recipe, rows, ctx)
