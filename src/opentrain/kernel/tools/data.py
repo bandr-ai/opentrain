@@ -75,20 +75,16 @@ def usd_estimate(state: Path, target: str, rows: int, max_tokens: int = 2048, pr
                 if "/" in v.checkpoint or VERSION.match(v.checkpoint) else None
         if v.backend in ("fake", "local"):
             return 0.0
-        if v.backend == "modal":
-            from opentrain.recipes.backends.modal_backend import eval_estimate
-
-            return eval_estimate(v.base_model, rows, max_tokens)
+        if v.backend in ("modal", "runpod", "tinker"):
+            return _hosted_usd(v.backend, v.base_model, rows, max_tokens, prompt_tokens)
         return None
     from opentrain.kernel.engines.agents import AGENTS
 
     provider, _, mid = (target or "").partition("/")
     if provider in AGENTS or provider in FREE_LOCAL:
         return 0.0
-    if provider == "modal":
-        from opentrain.recipes.backends.modal_backend import eval_estimate
-
-        return eval_estimate(mid, rows, max_tokens)
+    if provider in ("modal", "runpod", "tinker"):
+        return _hosted_usd(provider, mid, rows, max_tokens, prompt_tokens)
     try:
         from opentrain.kernel.engines import model_info
 
@@ -98,6 +94,21 @@ def usd_estimate(state: Path, target: str, rows: int, max_tokens: int = 2048, pr
     if not (info.input_price or info.output_price):
         return None
     return round(rows * (prompt_tokens * info.input_price + max_tokens * info.output_price) / 1e6, 4)
+
+
+def _hosted_usd(host: str, base: str, rows: int, max_tokens: int, prompt_tokens: int) -> float:
+    """A model on the person's own GPU or Tinker account: Modal and RunPod bill GPU time (RunPod's GPUs cost
+    less than Modal's, so Modal's estimate is the ceiling for both); Tinker bills tokens at its list price, the
+    dearest listed one for a model not on the list."""
+    if host == "tinker":
+        from opentrain.recipes.backends.tinker import PREFILL_USD_PER_MTOK as P
+        from opentrain.recipes.backends.tinker import SAMPLE_USD_PER_MTOK as S
+
+        sample, prefill = S.get(base, max(S.values())), P.get(base, max(P.values()))
+        return round(rows * (prompt_tokens * prefill + max_tokens * sample) / 1e6, 4)
+    from opentrain.recipes.backends.modal_backend import eval_estimate
+
+    return eval_estimate(base, rows, max_tokens)
 
 
 def _plus(a: float | None, b: float | None) -> float | None:
@@ -205,17 +216,22 @@ async def dataset_import(ctx: ToolContext, name: str, path: str | None = None, h
                          system: str | None = None, kaggle: str | None = None, file: str | None = None,
                          input_template: str | None = None, output_template: str | None = None,
                          heldout: float | None = None) -> Any:
-    from opentrain.data.datasets import DatasetError, apply_template, read_file, read_hf, read_kaggle
+    from opentrain.data import sources
+    from opentrain.data.datasets import DatasetError, apply_template, read_hf, read_kaggle
 
     if sum(map(bool, (path, hf, kaggle))) != 1:
-        raise ToolError("give exactly one of path (a JSONL/JSON/CSV file), hf (a Hugging Face dataset id) or kaggle "
-                        "(a Kaggle dataset id, owner/name)")
+        raise ToolError("give exactly one of path (a file, folder or archive here, a URL, or s3:// / gs://), hf (a "
+                        "Hugging Face dataset id) or kaggle (owner/name, or competitions/<name>)")
     tf = _tf(ctx)
     remote_limit = max(1, min(int(limit or 2000), 50_000))
     if heldout is not None and not 0 <= float(heldout) <= 1:
         raise ToolError("heldout is a fraction from 0 to 1 (1: every row is for evaluation only)")
     heldout = _heldout_side(ctx, name, heldout)
-    if path:
+    cache = ctx.project.state / "tmp" / "sources"
+    if path and sources.is_remote(path):
+        await ctx.ask("download", [path], metadata={"url": path})
+        raws, source = await asyncio.to_thread(_err(sources.read), path, cache, file=file, limit=remote_limit)
+    elif path:
         p = Path(path).expanduser()
         p = p if p.is_absolute() else ctx.project.directory / p
         from opentrain.kernel.tools.paths import guard
@@ -223,11 +239,11 @@ async def dataset_import(ctx: ToolContext, name: str, path: str | None = None, h
         guard(ctx.project, p)
         if ctx.agent.name != "outside":  # an outside agent reads files under its own permissions
             await ctx.ask("read", [str(p)], metadata={"path": str(p)})  # the user's read rules (.env, keys)
-        raws = await asyncio.to_thread(_err(read_file), p)
-        source = {"file": str(p)}
+        raws, got = await asyncio.to_thread(_err(sources.read), str(p), cache, file=file, limit=10**9)
+        source = {"file": str(p) if p.is_file() and got["file"] == p.name else f"{p}:{got['file']}"}
     elif kaggle:
         await ctx.ask("download", [f"kaggle.com/datasets/{kaggle}"], metadata={"dataset": kaggle})
-        raws, source = await asyncio.to_thread(_err(read_kaggle), kaggle, file=file, limit=remote_limit)
+        raws, source = await asyncio.to_thread(_err(read_kaggle), kaggle, file=file, limit=remote_limit, cache=cache)
     else:
         await ctx.ask("download", [f"huggingface.co/datasets/{hf}"], metadata={"dataset": hf})
         raws, source = await asyncio.to_thread(_err(read_hf), hf, split=split, config=config, limit=remote_limit)
@@ -503,7 +519,9 @@ def _heldout_slot_free(ctx: ToolContext, name: str, model: str) -> None:
                     + (f" and {len(going)} running" if going else "")
                     + f" (the most is {cap}, whatever settings each ran with)"
                     + (f"; the gate uses the first full one ({speaks['id']}), so another run changes nothing"
-                       if speaks else "")
+                       if speaks else "; none of them can speak at the gate now (the dataset's grader, held-out "
+                       "rows or system prompt changed since), so the gate cannot score it on this dataset until "
+                       "the person allows more held-out evals (OPENTRAIN_HELDOUT_EVALS); say so to them")
                     + ". To learn more, evaluate on training rows (split=train).")
 
 
@@ -1407,14 +1425,18 @@ def tools() -> list[Tool]:
           S({"name": {"type": "string"}, "offset": {"type": "integer"}, "limit": {"type": "integer"},
              "row_id": {"type": "string"}}, ["name"]),
           dataset_show, verbatim=True),
-        T("dataset_import", "Create or extend a dataset from a file (JSONL, JSON, CSV: chat 'messages', or "
-          "prompt/completion-like columns), a public Hugging Face dataset, or a Kaggle dataset. Rows are split "
+        T("dataset_import", "Create or extend a dataset from a table here, at a URL, in s3:// or gs://, on Hugging Face "
+          "or on Kaggle. Tables: CSV, TSV, JSON, JSONL, Parquet or Excel, gzipped or in an archive, with chat "
+          "'messages' or prompt/completion-like columns; Kaggle also takes competitions/<name>. Rows are split "
           "train/held-out by the Trainfile.",
           S({"name": {"type": "string", "description": "lowercase, e.g. support-replies"},
-             "path": {"type": "string"}, "hf": {"type": "string", "description": "e.g. openai/gsm8k"},
-             "kaggle": {"type": "string", "description": "owner/name, e.g. uciml/sms-spam-collection-dataset"},
-             "file": {"type": "string", "description": "Kaggle: which file in the dataset (default: the largest "
-                                                       "CSV/JSON/JSONL)"},
+             "path": {"type": "string", "description": "a file, folder or archive here, an https:// URL, or "
+                                                       "s3:// / gs:// (your own aws or gcloud login)"},
+             "hf": {"type": "string", "description": "e.g. openai/gsm8k"},
+             "kaggle": {"type": "string", "description": "owner/name (uciml/sms-spam-collection-dataset), or "
+                                                         "competitions/<name> once its rules are accepted"},
+             "file": {"type": "string", "description": "which table in a folder, archive or Kaggle dataset (default: "
+                                                       "the largest)"},
              "split": {"type": "string"}, "config": {"type": "string"}, "limit": {"type": "integer"},
              "input_key": {"type": "string"}, "output_key": {"type": "string"},
              "input_template": {"type": "string", "description": "build the prompt from columns, e.g. "

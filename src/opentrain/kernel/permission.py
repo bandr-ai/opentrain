@@ -6,7 +6,7 @@ deny. Rules are read in layers, last match wins:
 1. the base: everything allowed, except reading ``.env`` files (ask)
 2. the agent's own rules (its Markdown front matter)
 3. the floor: ``spend``, ``upload``, ``promote`` and ``serve`` ask (``plan.GATED``). An agent's rules cannot
-   allow them; only the person can, below. Not for the ``outside`` agent (Claude Code through ``opentrain
+   allow them (only the person can, below), though they can deny them. Not for the ``outside`` agent (Claude Code through ``opentrain
    mcp``): its own permission prompt, in front of the person, asks for each call
 4. ``permissions`` in ``opentrain.jsonc`` (global, then project)
 5. the session's rules
@@ -52,7 +52,16 @@ BASE: list[dict[str, Any]] = [
     {"action": "read", "resource": "*.env.example", "effect": "allow"},
 ]
 REPLIES = ("once", "always", "reject")
-FLOOR: list[dict[str, Any]] = [{"action": a, "resource": "*", "effect": "ask"} for a in plan.GATED]
+def floored(rules: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """The floor on the base and agent rules: wherever one allows a gated action, it asks instead, right
+    there, so a later rule of the agent's that denies it still denies it."""
+    out: list[dict[str, Any]] = []
+    for r in rules:
+        out.append(r)
+        if r.get("effect") == "allow":
+            out += [{"action": a, "resource": r.get("resource", "*"), "effect": "ask"}
+                    for a in plan.GATED if fnmatch.fnmatchcase(a, r.get("action", "*"))]
+    return out
 
 
 class PermissionRejected(ToolError):
@@ -112,7 +121,7 @@ class Permissions:
         cfg = config.load(self.project.directory)
         out = list(BASE) + list(getattr(agent, "permissions", []) or [])
         if getattr(agent, "name", None) != "outside":  # a coding agent outside OpenTrain (`opentrain mcp`): its
-            out += FLOOR  # own permission prompt, in front of the person, is the approval (agent.OUTSIDE_DENIED)
+            out = floored(out)  # own permission prompt, in front of the person, is the approval (OUTSIDE_DENIED)
         out += _rules(cfg.get("permissions"))
         if session:
             out += list(session.get("permissions") or [])

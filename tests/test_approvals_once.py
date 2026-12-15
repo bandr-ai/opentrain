@@ -283,3 +283,20 @@ def test_autonomous_mode_asks_the_person_before_publishing_and_never_answers_its
         await asyncio.wait_for(ask, 5)
 
     asyncio.run(run())
+
+
+def test_a_step_approved_with_no_price_says_what_caps_it_and_its_cost_counts(tmp_path):
+    project, sid = _project(tmp_path)
+    _approved(project, sid, [{"kind": "train", "label": "SFT", "priced_after": "s0"},
+                             {"kind": "eval", "label": "Score SFT", "estimate_usd": 0.5}])
+    step = plan.require(project, sid, "train")
+    ask = plan.covers(project, sid, "spend", {"usd": None}, step)
+    assert not ask["ok"] and "no GPU budget is set, so nothing caps what it spends" in ask["why"]
+    (tmp_path / "Trainfile").write_text((tmp_path / "Trainfile").read_text() + "\nbudget $10 a week\n"
+                                        if (tmp_path / "Trainfile").exists() else "budget $10 a week\n")
+    assert "stops its GPU time" in plan.covers(project, sid, "spend", {"usd": None}, step)["why"]
+    plan.reprice(project, sid, step, None)  # the person said yes: an open price
+    job = project.store.create("job", {"session_id": sid, "kind": "train", "state": "succeeded", "cost_usd": 50.0})
+    plan.link(project, sid, step, job["id"])
+    assert plan._counted_spend(plan.show(project, sid)) == 50.0  # what it spent leaves the plan no room
+    assert not plan.covers(project, sid, "spend", {"usd": 1.0}, None)["ok"]

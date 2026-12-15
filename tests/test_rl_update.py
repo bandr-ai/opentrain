@@ -63,8 +63,15 @@ def world(tmp_path, monkeypatch):
                                                   services={"jobs": Jobs()}), session_id="c1")
     w.ctx = ctx
     monkeypatch.setattr(train, "need_model", lambda c: None)
+    from opentrain.kernel import trainfile
+    from opentrain.kernel.budget import Ledger
+
+    w.budget = None  # no cap, the default
+    w.spends = []
     monkeypatch.setattr(train, "_server", lambda c: SimpleNamespace(
-        tf=SimpleNamespace(trainer=w.trainer, base_model=BASE), run=SimpleNamespace(run_id="r1")))
+        tf=SimpleNamespace(trainer=w.trainer, base_model=BASE),
+        run=SimpleNamespace(run_id="r1", add=lambda kind, **d: w.spends.append(d)),
+        ledger=Ledger(state, trainfile.Budget(w.budget, None, f"${w.budget} per run" if w.budget else ""))))
     monkeypatch.setattr(train, "_plan_step", lambda *a, **kw: "")
     monkeypatch.setattr(train, "_plan_link", lambda *a: None)
     monkeypatch.setattr(train, "_sft_ready_alongside", lambda c: "")
@@ -155,3 +162,17 @@ def test_on_tinker_an_update_resumes_the_training_save_of_the_weights_that_sampl
     with pytest.raises(ToolError, match="no training save on Tinker"):
         train.rl_update(world.ctx, sample="s3")
 
+
+
+def test_an_update_is_held_against_the_gpu_budget_and_shows_in_the_ledger(world):
+    from opentrain.kernel import trainfile
+    from opentrain.kernel.budget import Ledger
+
+    world.sampled("s1", "base", [("a", True), ("a", False)])
+    world.budget = 1e-9  # less than any update costs
+    with pytest.raises(ToolError, match="GPU time"):
+        train.rl_update(world.ctx, sample="s1")
+    world.budget = None
+    train.rl_update(world.ctx, sample="s1")
+    led = Ledger(world.state, trainfile.Budget(None, None, ""))
+    assert led.committed() > 0 and not led.reserved() and world.spends

@@ -807,19 +807,23 @@ def kaggle_auth() -> dict[str, str]:
     raise DatasetError("Kaggle needs a key: connect Kaggle in Settings (username:key from kaggle.com/settings, or an API token)")
 
 
-def read_kaggle(dataset: str, *, file: str | None = None, limit: int = 2000,
-                fetch=None) -> tuple[list[dict[str, Any]], dict[str, Any]]:
-    """Rows of a Kaggle dataset (``owner/name``): its zip is downloaded and one tabular file read (the
-    one named, else the largest CSV/JSON/JSONL)."""
+def read_kaggle(dataset: str, *, file: str | None = None, limit: int = 2000, fetch=None,
+                cache: Path | None = None) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+    """Rows of a Kaggle dataset (``owner/name``) or competition (``competitions/<name>``): downloaded to disk
+    and unpacked (``data/sources.py``), then one table read (the one named, else the largest). ``fetch``
+    (tests) hands over the zip's bytes instead."""
     import zipfile
 
-    if not re.fullmatch(r"[\w.-]+/[\w.-]+", dataset or ""):
-        raise DatasetError(f"{dataset!r} is not a Kaggle dataset id (owner/name)")
+    if not re.fullmatch(r"(competitions/)?[\w.-]+(/[\w.-]+)?", dataset or "") or "/" not in dataset:
+        raise DatasetError(f"{dataset!r} is not a Kaggle dataset (owner/name) or competition (competitions/<name>)")
     if fetch is None:
-        def fetch(url):
-            req = urllib.request.Request(url, headers={"User-Agent": "opentrain", **kaggle_auth()})
-            with urllib.request.urlopen(req, timeout=300) as r:  # noqa: S310 - fixed https host
-                return r.read()
+        import tempfile
+
+        from opentrain.data import sources
+
+        rows, got = sources.read(f"kaggle:{dataset}", cache or Path(tempfile.gettempdir()) / "opentrain-sources",
+                                 file=file, limit=limit)
+        return rows, {"kaggle": dataset, "file": got["file"]}
     try:
         blob = fetch(f"{KAGGLE}/datasets/download/{dataset}")
     except urllib.error.HTTPError as exc:

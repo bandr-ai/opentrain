@@ -38,6 +38,8 @@ modal = ["modal>=1.6"]  # train and serve on your Modal account
 langs = ["tree-sitter>=0.25", "tree-sitter-language-pack>=2.1"]
 # Step 0 of every recipe: optimize the base model's system prompt (GEPA) before paying to train.
 prompt = ["gepa>=0.1.4"]
+# Parquet and Excel tables in data import (without them OpenTrain reads those through uv when it is installed).
+data = ["pyarrow>=15", "openpyxl>=3.1"]
 serve-local = ["vllm"]  # Linux + CUDA only
 dev = ["pytest>=8", "pytest-asyncio>=0.24", "ruff>=0.9", "gepa>=0.1.4"]
 

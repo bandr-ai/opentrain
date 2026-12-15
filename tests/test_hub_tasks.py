@@ -157,3 +157,14 @@ def test_a_hugging_face_dataset_is_previewed_then_proved_like_any_other(world, m
     store = Store(world.state)
     assert set(store.ids()) == {hub.task_id("acme/swe-rows", "acme__api-7"), hub.task_id("acme/swe-rows", "acme__api-8")}
     assert all(is_public_task(store.get(i)) for i in store.ids())
+
+
+def test_task_rows_from_any_table_import_like_hugging_face_ones(world, tmp_path):
+    import json
+
+    f = tmp_path / "rows.jsonl"
+    f.write_text("".join(json.dumps({**SWE_ROW, "instance_id": f"acme__api-{i}"}) + "\n" for i in (1, 2)))
+    out = train.tasks_import(world.ctx, str(f), preview=True)
+    assert out["source"] == "rows" and out["tasks"] == 2
+    with pytest.raises(ToolError, match="source is harbor"):
+        train.tasks_import(world.ctx, str(f), source="ftp")

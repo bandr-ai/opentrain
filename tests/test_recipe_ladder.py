@@ -242,3 +242,11 @@ def test_a_climb_is_planned_by_the_agent_with_its_reasons(ladder, monkeypatch):
     job = ladder.project.store.get("job", jid)
     assert job["planned"] == ["prompt"] and job["why"] == "the prompt may be enough" and job["on_no_gain"] == "stop"
     assert [r["rung"] for r in res["rungs"]] == ["base", "prompt"]
+
+
+def test_a_ladder_on_tinker_or_runpod_prices_its_dev_evals(tmp_path):
+    from opentrain.kernel.tools.data import usd_estimate
+
+    for host in ("tinker", "runpod", "modal"):  # the prompt model there; an unpriced one stopped every rung
+        assert (usd_estimate(tmp_path, f"{host}/Qwen/Qwen3-8B", 50) or 0) > 0
+    assert usd_estimate(tmp_path, "tinker/someone/unlisted", 50) >= usd_estimate(tmp_path, "tinker/Qwen/Qwen3-8B", 50)

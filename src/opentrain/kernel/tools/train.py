@@ -596,7 +596,7 @@ def _levels(text: str) -> tuple[int, ...]:
 def tasks_import(ctx: ToolContext, dataset: str, match: str | None = None, limit: int = 50, where: str = "auto",
                  preview: bool = False, names: list[str] | None = None, source: str = "auto",
                  mapping: dict[str, Any] | None = None, config: str | None = None, split: str | None = None,
-                 rows: int = 300, rows_where: str | None = None) -> ToolResult | Any:
+                 rows: int = 300, rows_where: str | None = None, file: str | None = None) -> ToolResult | Any:
     """Public coding task environments as training tasks: ``data/hub.py``. ``source``: a Harbor registry dataset
     or a local folder of Harbor tasks, or any Hugging Face dataset of rows (``mapping`` says which columns give
     each part of a task; the SWE-bench column names are read without one). ``preview`` lists what fits without
@@ -605,26 +605,35 @@ def tasks_import(ctx: ToolContext, dataset: str, match: str | None = None, limit
     import shutil
 
     from opentrain.data import hub
+    from opentrain.data.datasets import DatasetError
     from opentrain.data.tasks import Controls, Store, TaskRejected
     from opentrain.evals import harbor
 
     state = ctx.project.state
     root = state / "tmp" / "hub" / hub.task_id(dataset, "x").removesuffix("--x")
+    from opentrain.data import sources
+
+    local = Path(dataset).expanduser()
     if source == "auto":
-        source = "folder" if Path(dataset).expanduser().is_dir() else \
+        source = "folder" if local.is_dir() else "rows" if sources.is_remote(dataset) or local.exists() else \
             "huggingface" if mapping or rows_where or config or split else "harbor"
-    if source not in ("harbor", "folder", "huggingface"):
-        raise ToolError("source is harbor (the Harbor registry), folder (Harbor tasks on this machine) or huggingface")
+    if source == "kaggle":
+        source, dataset = "rows", "kaggle:" + dataset.removeprefix("kaggle:")
+    if source not in ("harbor", "folder", "huggingface", "rows"):
+        raise ToolError("source is harbor (the Harbor registry), folder (Harbor tasks on this machine), huggingface, "
+                        "kaggle, or rows (a table of task rows here, at a URL, or in s3:// / gs://)")
     unconverted: list[dict[str, str]] = []
     used: dict[str, Any] | None = None
     try:
-        if source == "huggingface":
-            got = hub.hf_rows(dataset, config=config, split=split, limit=max(1, min(int(rows), 2000)), where=rows_where)
+        n = max(1, min(int(rows), 2000))
+        if source in ("huggingface", "rows"):
+            got = hub.hf_rows(dataset, config=config, split=split, limit=n, where=rows_where) \
+                if source == "huggingface" else sources.read(dataset, state / "tmp" / "sources", file=file, limit=n)[0]
             shutil.rmtree(root, ignore_errors=True)
             folders, unconverted, used = hub.rows_to_folders(got, mapping, root, dataset)
         else:
             folders = hub.task_folders(hub.download(dataset, root))
-    except (hub.HubError, OSError) as exc:
+    except (hub.HubError, DatasetError, OSError) as exc:
         raise ToolError(str(exc)) from None
     if not folders:
         raise ToolError(f"no row of {dataset} became a task: " + "; ".join(f"{b['row']}: {b['why']}" for b in unconverted[:3]))
@@ -1001,6 +1010,15 @@ def rl_update(ctx: ToolContext, sample: str, learning_rate: float | None = None,
     except (ValueError, RuntimeError) as exc:
         raise ToolError(str(exc)) from None
     step = _plan_step(ctx, "train", spend=f"one RL update on {trainer}", usd=usd)
+    from opentrain.kernel.budget import BudgetExceeded
+    from opentrain.kernel.tools.data import _ask_now
+
+    _ask_now(ctx, "upload", [trainer], {"what": f"{len(rows)} attempts of {sample} (prompts, answers, rewards)",
+                                        "trainer": trainer})
+    try:  # GPU time: the budget caps it, and the ledger shows it
+        rid = srv.ledger.reserve(usd, f"RL update on {trainer} from {sample}", srv.run.run_id)
+    except BudgetExceeded as exc:
+        raise ToolError(str(exc)) from None
     settings = {"sample": sample, "from": who, "updates": n, "lrs": lrs, "learning_rate": lr, "lora_rank": rank,
                 "timeouts": timeouts or "fail", "efficiency": float(efficiency), "optimizer": "carried" if carried
                 else "fresh, warming up", "attempts": len(atts), "trained_on": len(rows), **counts}
@@ -1009,15 +1027,27 @@ def rl_update(ctx: ToolContext, sample: str, learning_rate: float | None = None,
         job.note(model=base, method="rl", settings=settings)
         job.progress(None, f"one RL update from {len(rows)} of {sample}'s attempts: {n} small updates at "
                            + ", ".join(f"{v:.2g}" for v in lrs))
-        jid = backend.launch(spec)
+        try:
+            jid = backend.launch(spec)
+        except Exception:
+            srv.ledger.release(rid)  # nothing started: nothing spent
+            raise
         job.log(f"training {jid} on {trainer}")
-        while True:
-            st = backend.status(jid)
-            if st.state in ("succeeded", "failed", "cancelled"):
-                break
-            if job.cancel_event.is_set():
-                backend.cancel(jid)
-            time.sleep(10)
+        try:
+            while True:
+                st = backend.status(jid)
+                if st.state in ("succeeded", "failed", "cancelled"):
+                    break
+                if job.cancel_event.is_set():
+                    backend.cancel(jid)
+                time.sleep(10)
+        except BaseException:
+            srv.ledger.settle(rid, usd)  # lost track of it: the most it could have spent
+            raise
+        spent = float(st.cost_usd if st.cost_usd is not None else usd)
+        srv.ledger.settle(rid, spent)
+        if spent:
+            srv.run.add("spend", usd=spent, what=f"RL update on {trainer}")
         job.cost(float(st.cost_usd or 0.0))
         if st.state != "succeeded":
             raise RuntimeError(f"training {jid} {st.state}: {st.detail}")
@@ -1851,7 +1881,8 @@ def tools() -> list[Tool]:
         T("tasks_import", "Public coding task environments as training tasks: each task its own container, "
           "instruction, tests and reference solution. `dataset`: a Harbor registry name (swesmith, swe-gen-js, "
           "swebench_multilingual, swebenchpro, LiteCoder/LiteCoder-rl, ...; `harbor datasets list`), a local folder "
-          "of Harbor tasks, or any Hugging Face dataset of task rows (source huggingface; `data peek` it first). For "
+          "of Harbor tasks, any Hugging Face dataset of task rows (source huggingface; `data peek` it first), or task rows in any table "
+          "(source kaggle with owner/name, or rows: a file, folder or archive here, a URL, s3:// or gs://). For "
           "rows, `mapping` says which column or template gives each part: id, instruction, image (a column or a "
           "template like \"swebench/sweb.eval.x86_64.{instance_id|replace:__:_1776_}\"), workdir (default /testbed), "
           "setup (commands run on the image, e.g. \"git checkout {instance_id}\"), reference (a diff column), "
@@ -1865,12 +1896,13 @@ def tools() -> list[Tool]:
           S({"dataset": {"type": "string"}, "match": {"type": "string"}, "limit": {"type": "integer"},
              "where": {"type": "string"}, "preview": {"type": "boolean"},
              "names": {"type": "array", "items": {"type": "string"}, "description": "only these task folder names"},
-             "source": {"type": "string", "enum": ["auto", "harbor", "folder", "huggingface"]},
+             "source": {"type": "string", "enum": ["auto", "harbor", "folder", "huggingface", "kaggle", "rows"]},
+             "file": {"type": "string", "description": "rows or kaggle: which table in a folder or archive"},
              "mapping": {"type": "object"}, "config": {"type": "string"}, "split": {"type": "string"},
              "rows": {"type": "integer", "description": "Hugging Face: rows to read (default 300)"},
              "rows_where": {"type": "string", "description": "Hugging Face: a dataset-viewer row filter"}},
             ["dataset"]), tasks_import,
-          permission=lambda a: [("download", f"Harbor dataset {a['dataset']}")], changes_state=True),
+          permission=lambda a: [("download", f"task dataset {a['dataset']}")], changes_state=True),
         T("plan_set", "Set this chat's plan: one step per paid or long job of the recipe you chose, in order; the "
           "person approves it once. Each step is {id?, kind: sample_base|sample_version|eval|train|prompt|ladder|teach|rewrite|command|serve|sample_frontier, "
           "label (a few words), note?, estimate_usd, minutes, then?, needs?, about?, priced_after?, approves?}. "

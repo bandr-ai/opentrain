@@ -426,13 +426,9 @@ def _is_smoke(step: dict[str, Any]) -> bool:
 
 
 def _counted_spend(shown: dict[str, Any]) -> float:
-    """What the plan has spent against its estimate. A step the person approved at run time without a price
-    (its cost was not known before it ran) counts its estimate only: its own approval said so."""
-    total = 0.0
-    for s in shown.get("steps") or []:
-        cost = float(s.get("cost_usd") or 0.0)
-        total += min(cost, s.get("estimate_usd") or 0.0) if s.get("open_price") else cost
-    return total
+    """What the plan has spent against its estimate, every step at what it cost: one approved at run time without
+    a price was allowed to run, not to spend the other steps' share, so what it spent leaves them less room."""
+    return sum(float(s.get("cost_usd") or 0.0) for s in shown.get("steps") or [])
 
 
 GATED = ("spend", "upload", "promote", "serve")
@@ -524,7 +520,7 @@ def covers(project: Any, sid: str, action: str, metadata: dict[str, Any] | None 
         return {"ok": False, "reprice": step["id"], "usd": usd,
                 "why": f"'{step['label']}' had no price when you approved the plan{after}. It is "
                        + (f"now estimated at ${usd:.2f}." if usd is not None else
-                          "priced only as it runs; your budget still stops it.")
+                          "priced only as it runs; " + _what_stops_it(project))
                        + " Approving it adds that to the plan."}
     if usd is None:
         return {"ok": True}  # a job with no figure up front: the plan's spend limit and the budget hold it
@@ -537,6 +533,19 @@ def covers(project: Any, sid: str, action: str, metadata: dict[str, Any] | None 
     return {"ok": False, "reprice": step["id"], "usd": usd,
             "why": f"'{step['label']}' was approved at ${of.get('estimate_usd') or 0.0:.2f}; this run is estimated at "
                    f"${usd:.2f}. Approving it raises the step to that."}
+
+
+def _what_stops_it(project: Any) -> str:
+    """What caps a step with no price, said as it is: the GPU budget when there is one, else nothing does."""
+    try:
+        from opentrain.kernel import trainfile
+
+        b = trainfile.for_project(project.directory).budget
+    except Exception:  # noqa: BLE001 - no readable Trainfile: no budget to promise
+        b = None
+    if b is not None and b.dollars is not None:
+        return f"the {b.describe()} stops its GPU time (API spend is not capped)."
+    return "no GPU budget is set, so nothing caps what it spends: set one in the Trainfile first if that matters."
 
 
 def _room(shown: dict[str, Any], step_id: str | None) -> float:
