@@ -157,6 +157,8 @@ export type Job = {
   curve?: [number, number][];
   reward?: number | null;
   reward_curve?: [number, number][];
+  /** Other numbers the method reports as it trains (val_loss, kl, signal, length, solved, kept; best/candidate for GEPA). */
+  series?: Record<string, [number, number][]>;
   method?: string;
   /** Running counts some local jobs report (generated bugs: kept, tried, dropped by reason). */
   counts?: { kept: number; tried: number; dropped: Record<string, number>; limit: number };

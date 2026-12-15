@@ -529,7 +529,7 @@ class RunService:
         st = get_backend(launched["backend"], self.state).status(job_id)
         out: dict[str, Any] = {"state": st.state, "progress": st.progress, "cost_usd": st.cost_usd,
                                "detail": st.detail, "logs": st.logs[-10:], "loss": st.loss,
-                               "reward": st.reward}
+                               "reward": st.reward, "metrics": dict(st.metrics or {})}
         why = self._note(job_id, "cancel")
         if why and st.done:
             out["why"] = why  # why the server ended it, for the agent and the user

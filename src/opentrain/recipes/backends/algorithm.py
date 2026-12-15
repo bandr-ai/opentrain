@@ -80,6 +80,14 @@ def shaped(score: float, tokens: int, s: dict[str, Any]) -> float:
     return score * (1.0 - lp * min(1.0, tokens / max(1, int(s.get("max_new_tokens") or 512))))
 
 
+METRICS = ("kl", "signal", "length", "solved", "kept")
+"""Numbers a step event may carry besides loss and reward; each is charted over progress by name."""
+
+
+def metrics_of(ev: dict) -> dict:
+    return {k: ev[k] for k in METRICS if isinstance(ev.get(k), (int, float))}
+
+
 def emit_step(emit, t0, step, total, loss, **kw):
     emit({"event": "step", "step": step, "total": total, "loss": round(loss, 5),
           "seconds": round(time.time() - t0, 1), **kw})
@@ -145,7 +153,8 @@ def rejection(pol, items, s, emit, grade, rng, t0):
             pol.set_lr(cosine(min(step, est_total - 1), est_total, lr))
             loss = pol.step(b, [1.0] * len(b))
             step += 1
-            emit_step(emit, t0, step, max(est_total, step), loss, reward=round(rate, 4))
+            emit_step(emit, t0, step, max(est_total, step), loss, reward=round(rate, 4),
+                      solved=round(solved / max(1, len(items)), 4), kept=len(kept))
     if not step:
         raise RuntimeError("no sampled answer was correct in any round: the base model cannot solve these prompts "
                            "yet; train with sft (or opd) first")
@@ -164,7 +173,8 @@ def rl(pol, items, s, emit, grade, rng, t0):
             pool += batches(items, len(items), rng)[0]
         batch, pool = pool[:n], pool[n:]
         groups = pol.sample([x["p"] for x in batch], k, float(s["temperature"]), int(s["max_new_tokens"]))
-        seqs, advs, rs = [], [], []
+        seqs, advs, rs, live = [], [], [], 0
+        lens = [len(c) for g in groups for c in g if c]
         for x, graded in zip(batch, grade_groups(pol, batch, groups, grade)):
             graded = [(c, a, shaped(g, len(c), s)) for c, a, g in graded]
             r = [g for _, _, g in graded]
@@ -172,6 +182,7 @@ def rl(pol, items, s, emit, grade, rng, t0):
             mean = sum(r) / len(r)
             if max(r) - min(r) < 1e-6:
                 continue  # every sample scored the same: no signal in this group
+            live += 1
             for (c, _, g) in graded:
                 if c:
                     seqs.append((x["p"], c))
@@ -181,6 +192,8 @@ def rl(pol, items, s, emit, grade, rng, t0):
         pol.set_lr(cosine(step, steps, lr, warmup=0.0))
         loss = pol.step(seqs, advs) if seqs else 0.0
         emit_step(emit, t0, step + 1, steps, loss, reward=round(reward, 4),
+                  signal=round(live / max(1, len(batch)), 4),
+                  **({"length": round(sum(lens) / len(lens), 1)} if lens else {}),
                   note=f"{len(seqs)} samples with signal")
     return {"method": "rl", "steps": len(rewards_seen),
             **({"reward_first": rewards_seen[0], "reward_last": rewards_seen[-1]} if rewards_seen else {})}

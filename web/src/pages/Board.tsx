@@ -1,3 +1,4 @@
+import { LineChart } from "./charts";
 import { useEffect, useState } from "react";
 import { api, Board as BoardT, ScoreRow, Stage, StageKey, TrainRun } from "../api";
 import { go, useApp } from "../App";
@@ -353,7 +354,7 @@ function TrainStage({ board }: { board: BoardT }) {
             <button className="btn sm ghost" onClick={() => go("jobs", r.id)}>log</button>
           </div>
           <div className="card-pad">
-            <Curve run={r} />
+            {(r.curve?.length || 0) > 1 ? <LineChart label="loss" points={r.curve!} live={r.state === "running"} /> : <Curve run={r} />}
             <div className="run-facts">
               {r.progress != null && <span>{Math.round(r.progress * 100)}%</span>}
               {r.loss != null && <span>loss {r.loss.toFixed(3)}</span>}

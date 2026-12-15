@@ -156,3 +156,24 @@ def test_opd_frees_the_teacher_when_a_step_fails():
 def test_no_trainer_names_methods_by_hand_any_more():
     for f in (ROOT / "backends").glob("*.py"):
         assert not re.search(r"only_methods|UNSUPPORTED\s*=", f.read_text()), f.name
+
+
+def test_rl_reports_the_share_of_prompts_with_signal_and_answer_length():
+    pol, events = FakePolicy(), []
+    pol.s = {**algorithm.DEFAULTS["rl"], "steps": 1, "prompts_per_step": 2, "samples": 2}
+    pol.sample = lambda prompts, n, t, m: [[[1, 2, 3], [4]] for _ in prompts]
+    items = [{"p": [7], "text": "a", "reference": "r"}, {"p": [8], "text": "b", "reference": "r"}]
+    # prompt "a" scores its two samples differently (signal); prompt "b" scores both 0 (none)
+    grade = lambda text, answer, ref: 1.0 if text == "a" and answer == "1 2 3" else 0.0  # noqa: E731
+    algorithm.run("rl", pol, items, events.append, grade, random.Random(0), 0.0)
+    step = next(e for e in events if e["event"] == "step")
+    assert step["signal"] == 0.5 and step["length"] == 2.0
+    assert algorithm.metrics_of(step) == {"signal": 0.5, "length": 2.0}
+
+
+def test_gepa_series_keeps_each_candidate_and_the_best_so_far():
+    from opentrain.kernel.tools.data import gepa_series
+
+    assert gepa_series([0.4, 0.3, 0.6]) == {"candidate": [[0.0, 0.4], [0.5, 0.3], [1.0, 0.6]],
+                                            "best": [[0.0, 0.4], [0.5, 0.4], [1.0, 0.6]]}
+    assert gepa_series([]) == {}

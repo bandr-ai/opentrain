@@ -17,22 +17,31 @@ function useWidth<T extends HTMLElement>() {
   return { ref, w };
 }
 
-const tick = (v: number) => (Math.abs(v) >= 100 ? v.toFixed(0) : Math.abs(v) >= 1 ? v.toFixed(2) : v.toFixed(3));
+const tick = (v: number) => (Math.abs(v) >= 100 ? v.toFixed(0) : Math.abs(v) >= 1 ? v.toFixed(2)
+  : Math.abs(v) >= 0.01 || v === 0 ? v.toFixed(3) : v.toPrecision(2));
 
-/** `points`: [x in 0..1 (progress), y]. */
-export function LineChart({ points, height = 150, label, format = tick, xLabel = "progress", live }: {
+export type Second = { label: string; points: [number, number][]; dots?: boolean };
+
+/** `points`: [x in 0..1 (progress), y]. `second`: another series on the same axes (validation loss, or each
+ *  candidate as a dot), drawn quieter and named in the caption. `note`: what to look for, in one line. */
+export function LineChart({ points, height = 150, label, format = tick, xLabel = "progress", live, second, note, domain }: {
   points: [number, number][]; height?: number; label: string; format?: (v: number) => string; xLabel?: string; live?: boolean;
+  second?: Second; note?: string; domain?: [number, number];
 }) {
   const { ref, w } = useWidth<HTMLDivElement>();
   const [hover, setHover] = useState<number | null>(null);
-  const L = 44, R = 10, T = 10, B = 22;
-  const ys = points.map((p) => p[1]);
-  const lo = Math.min(...ys), hi = Math.max(...ys);
+  const R = 10, T = 10, B = 22;
+  const both = second && second.points.length ? [...points, ...second.points] : points;
+  const ys = both.map((p) => p[1]);
+  // `domain`: values the axis always spans (0..1 for a rate), so noise near zero is not blown up into a trend
+  const lo = Math.min(...ys, ...(domain ? [domain[0]] : [])), hi = Math.max(...ys, ...(domain ? [domain[1]] : []));
   const span = hi - lo || Math.abs(hi) || 1;
-  const y0 = lo - span * 0.08, y1 = hi + span * 0.08;
+  const y0 = domain && lo === domain[0] ? lo : lo - span * 0.08, y1 = domain && hi === domain[1] ? hi : hi + span * 0.08;
+  const ticks = domain ? [y0, (y0 + y1) / 2, y1] : [y0 + (y1 - y0) * 0.1, (y0 + y1) / 2, y1 - (y1 - y0) * 0.1];
+  const L = Math.max(44, 12 + 6.6 * Math.max(...ticks.map((v) => format(v).length))); // room for the widest label
   const iw = Math.max(10, w - L - R), ih = height - T - B;
   // x is progress in 0..1; anything else (raw step numbers) is scaled to fit rather than drawn off the edge
-  const xs = points.map((p) => p[0]);
+  const xs = both.map((p) => p[0]);
   const xlo = Math.min(0, ...xs), xhi = Math.max(1, ...xs);
   const X = (v: number) => L + ((v - xlo) / (xhi - xlo)) * iw;
   const Y = (v: number) => T + ((y1 - v) / (y1 - y0)) * ih;
@@ -47,12 +56,14 @@ export function LineChart({ points, height = 150, label, format = tick, xLabel =
   const last = points[points.length - 1];
   return (
     <figure className="chart">
-      <figcaption><span className="label">{label}</span>{last && <b>{format(last[1])}</b>}{live && <span className="faint small"> live</span>}</figcaption>
+      <figcaption><span className="label">{label}</span>{last && <b>{format(last[1])}</b>}
+        {second && second.points.length > 0 && <span className="chart-second"><i className={second.dots ? "dot" : ""} />{second.label} <b>{format(second.points[second.points.length - 1][1])}</b></span>}
+        {live && <span className="faint small"> live</span>}</figcaption>
       <div ref={ref} className="chart-box" style={{ height }}>
         {w > 0 && points.length > 1 && (
           <svg width={w} height={height} onPointerMove={move} onPointerLeave={() => setHover(null)} role="img"
             aria-label={`${label}: from ${format(points[0][1])} to ${format(last[1])}`}>
-            {[y0 + (y1 - y0) * 0.1, (y0 + y1) / 2, y1 - (y1 - y0) * 0.1].map((v) => (
+            {ticks.map((v) => (
               <g key={v}>
                 <line x1={L} x2={L + iw} y1={Y(v)} y2={Y(v)} className="grid" />
                 <text x={L - 6} y={Y(v) + 4} textAnchor="end" className="axis-t">{format(v)}</text>
@@ -60,7 +71,11 @@ export function LineChart({ points, height = 150, label, format = tick, xLabel =
             ))}
             <line x1={L} x2={L + iw} y1={T + ih} y2={T + ih} className="axis" />
             <text x={L} y={height - 6} className="axis-t">0%</text>
+            <text x={L + iw / 2} y={height - 6} textAnchor="middle" className="axis-t">50%</text>
             <text x={L + iw} y={height - 6} textAnchor="end" className="axis-t">100% {xLabel}</text>
+            {second && !second.dots && second.points.length > 1 && <path className="line2"
+              d={second.points.map((p, i) => `${i ? "L" : "M"}${X(p[0]).toFixed(1)},${Y(p[1]).toFixed(1)}`).join(" ")} />}
+            {second?.dots && second.points.map((p, i) => <circle key={i} cx={X(p[0])} cy={Y(p[1])} r={3.5} className="dot2" />)}
             <path d={d} className="line" />
             <circle cx={X(last[0])} cy={Y(last[1])} r={4} className="end" />
             {h && (
@@ -72,11 +87,12 @@ export function LineChart({ points, height = 150, label, format = tick, xLabel =
           </svg>
         )}
         {h && (
-          <div className="tip" style={{ left: Math.min(Math.max(X(h[0]) - 60, 0), Math.max(0, w - 130)), top: 0 }}>
-            <b>{format(h[1])}</b> <span className="faint">at {Math.round(((h[0] - xlo) / (xhi - xlo)) * 100)}%</span>
+          <div className="tip" style={{ left: Math.min(Math.max(X(h[0]) - 90, 0), Math.max(0, w - 230)), top: 0 }}>
+            <b>{format(h[1])}</b> <span className="faint">{label} · {Math.round(((h[0] - xlo) / (xhi - xlo)) * 100)}% {xLabel === "progress" ? "through training" : xLabel}</span>
           </div>
         )}
       </div>
+      {note && <p className="chart-note">{note}</p>}
     </figure>
   );
 }

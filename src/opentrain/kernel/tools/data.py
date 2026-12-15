@@ -1107,6 +1107,17 @@ def prompt_done(state: Path, dataset: str) -> bool:
     return any(v.is_prompt and v.dataset == dataset for v in Registry(state).versions())
 
 
+def gepa_series(scores: list[float]) -> dict[str, list[list[float]]]:
+    """GEPA's candidates in the order it tried them: each one's validation score, and the best so far."""
+    n, best, cand, top = len(scores), float("-inf"), [], []
+    for i, v in enumerate(scores):
+        x = round(i / max(1, n - 1), 4)
+        best = max(best, v)
+        cand.append([x, v])
+        top.append([x, best])
+    return {"candidate": cand, "best": top} if n else {}
+
+
 async def prompt_optimize(ctx: ToolContext, name: str, settings: dict[str, Any],
                           exclude: list[str] | None = None) -> ToolResult:
     """The ``prompt`` method: GEPA on training rows (less ``exclude``), the result registered as a prompt version.
@@ -1154,6 +1165,7 @@ async def prompt_optimize(ctx: ToolContext, name: str, settings: dict[str, Any],
                 raise ToolError(str(exc)) from None
             raise
         ledger.settle(rid, res["cost_usd"])
+        job.jobs.store.update("job", job.job_id, {"series": gepa_series(res.get("candidate_scores") or [])})
         reg = Registry(state)
         v = reg.add_prompt(x["model"], res["prompt"], base_model=tf.base_model, dataset=name, how="gepa")
         reg.update(v.version, serving={"how": "gepa", "minutes": round((time.time() - t0) / 60, 1),

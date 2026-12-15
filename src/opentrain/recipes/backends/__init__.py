@@ -239,7 +239,9 @@ class JobStore:
                          checkpoint=job.get("checkpoint"), progress=job.get("progress"),
                          detail=job.get("detail") or "", logs=self.logs(jid, tail=20),
                          loss=job.get("loss") if isinstance(job.get("loss"), (int, float)) else None,
-                         reward=job.get("reward") if isinstance(job.get("reward"), (int, float)) else None)
+                         reward=job.get("reward") if isinstance(job.get("reward"), (int, float)) else None,
+                         metrics={k: v for k, v in (job.get("metrics") or {}).items()
+                                  if isinstance(v, (int, float)) and not isinstance(v, bool)})
 
     def _release(self, job: dict[str, Any]) -> str:
         """Stop the Modal app or RunPod pod a job whose worker is gone still holds; a note for its detail."""

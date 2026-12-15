@@ -446,6 +446,16 @@ class Jobs:
             if not rc or rc[-1] != point:
                 rc = (rc + [point])[-200:]
             patch.update(reward=st["reward"], reward_curve=rc)
+        if st.get("metrics"):  # every other number the method reports: one (progress, value) series per name
+            series = {k: list(v) for k, v in (j.get("series") or {}).items()}
+            for name, value in st["metrics"].items():
+                if not isinstance(value, (int, float)) or isinstance(value, bool):
+                    continue
+                pts = series.get(name) or []
+                point = [st.get("progress") or 0.0, value]
+                if not pts or pts[-1][1] != value:  # a number measured now and then (val_loss) is drawn once
+                    series[name] = (pts + [point])[-200:]
+            patch["series"] = series
         now = _now()
         clock = track_steps(j, st.get("detail") or "", now)
         if clock:

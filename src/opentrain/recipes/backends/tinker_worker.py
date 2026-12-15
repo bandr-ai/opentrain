@@ -435,7 +435,7 @@ def run_sft(store: JobStore, job: dict[str, Any]) -> None:
                     losses.append(float(vr.metrics["loss:sum"]))
                 val_loss = sum(a * b for a, b in zip(losses, counts)) / sum(counts)
                 log(f"validation step {step}: per-token loss={val_loss}")
-                store.update(jid, validation_loss=val_loss)
+                store.update(jid, validation_loss=val_loss, metrics={"val_loss": round(val_loss, 5)})
             log(f"epoch {epoch + 1} step {step}/{total} loss:sum={loss} tokens={tokens_done} ~${cost}")
             store.update(jid, progress=round(step / total, 4), cost_usd=cost, tokens=tokens_done,
                          loss=smoothed, detail=f"step {step}/{total}; ~${cost} from {tokens_done} tokens "
@@ -700,6 +700,8 @@ def run_loop(store: JobStore, job: dict[str, Any]) -> None:
                       + u["prefill"] * prices.get("prefill", 0)
                       + u["teacher_prefill"] * prices.get("teacher_prefill", 0)) / 1e6, 4)
 
+    from opentrain.recipes.backends.algorithm import metrics_of
+
     def emit(ev: dict[str, Any]) -> None:
         if ev["event"] == "log":
             log(ev["note"])
@@ -711,6 +713,7 @@ def run_loop(store: JobStore, job: dict[str, Any]) -> None:
             + "".join(f" {k}={v}" for k, v in extra.items()) + f" ~${cost()}")
         store.update(jid, progress=round(ev["step"] / max(1, ev["total"]), 4), loss=ev["loss"], cost_usd=cost(),
                      usage=dict(pol.usage), **({"reward": ev["reward"]} if "reward" in ev else {}),
+                     metrics=metrics_of(ev),
                      detail=f"step {ev['step']}/{ev['total']}"
                             + (f" · reward {ev['reward']:.0%}" if "reward" in ev else "")
                             + f" · ~${cost()} (estimate; Tinker billing is authoritative)")

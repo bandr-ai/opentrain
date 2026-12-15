@@ -484,8 +484,11 @@ def run(store: JobStore, job: dict[str, Any]) -> None:
             extra = {k: ev[k] for k in ("reward", "kl") if k in ev}
             shown = (f" · reward {ev['reward']:.0%}" if "reward" in ev else "") + (
                 f" · kl {ev['kl']:.3f}" if "kl" in ev else "")
+            from opentrain.recipes.backends.algorithm import metrics_of
+
             store.update(jid, progress=round(ev["step"] / total, 4), loss=ev["loss"], cost_usd=cost,
-                         detail=f"step {ev['step']}/{total} · loss {ev['loss']:.3f}{shown} · {gpu}", **extra)
+                         detail=f"step {ev['step']}/{total} · loss {ev['loss']:.3f}{shown} · {gpu}", **extra,
+                         metrics=metrics_of(ev))
             store.log(jid, f"step {ev['step']}/{total} loss {ev['loss']:.4f}"
                            + "".join(f" {k}={v}" for k, v in extra.items()) + (f" ({ev['note']})" if ev.get("note") else ""))
         elif ev["event"] == "log":

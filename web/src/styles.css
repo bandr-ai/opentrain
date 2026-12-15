@@ -1066,6 +1066,12 @@ svg.monkey > rect { fill: var(--pixel) !important; }
 .chart .axis-t { fill: var(--faint); font: 10.5px var(--mono); }
 .chart .line { fill: none; stroke: var(--series); stroke-width: 2; stroke-linejoin: round; stroke-linecap: round; }
 .chart .end { fill: var(--series); stroke: var(--raised); stroke-width: 2; }
+.chart .line2 { fill: none; stroke: var(--muted); stroke-width: 1.6; stroke-dasharray: 5 4; }
+.chart .dot2 { fill: var(--muted); opacity: .7; }
+.chart-second { display: inline-flex; align-items: center; gap: 6px; color: var(--faint); font-size: var(--fs-xs); }
+.chart-second i { width: 14px; border-top: 2px dashed var(--muted); }
+.chart-second i.dot { width: 7px; height: 7px; border: 0; border-radius: 50%; background: var(--muted); }
+.chart-note { margin: 4px 0 0; font-size: 12.5px; color: var(--muted); line-height: 1.45; }
 .chart .cross { stroke: var(--line-strong); stroke-width: 1; stroke-dasharray: 3 3; }
 .chart .tip { position: absolute; pointer-events: none; background: var(--raised); border: 1px solid var(--line-strong); padding: 2px 8px; font-size: var(--fs-xs); white-space: nowrap; box-shadow: var(--shadow); }
 .chart-pair { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 16px; }

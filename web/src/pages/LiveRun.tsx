@@ -1,7 +1,7 @@
 import { ReactNode, useEffect, useState } from "react";
 import { api, events, ExperimentAttempt, Job } from "../api";
 import { dur, money, toastError, useNow } from "../ui";
-import { Curve } from "./Board";
+import { TrainCharts } from "./trainCharts";
 
 // The job running now, readable in one look: what it is, how far, what each attempt is doing this second,
 // and whether updates are still arriving. Nothing to read twice and nothing to ask the agent.
@@ -119,7 +119,6 @@ export function LiveRun({ job }: { job: Job }) {
 
   // no attempt data: training, mining, or a run that has not reported yet
   const known = job.progress != null;
-  const curve = (job.curve?.length ?? 0) > 1 ? job.curve : (job.reward_curve?.length ?? 0) > 1 ? job.reward_curve : null;
   return (
     <section className="lr" aria-label={job.title}>
       {head}
@@ -137,7 +136,7 @@ export function LiveRun({ job }: { job: Job }) {
         <div className="lr-fig"><b className="sk-hand">{job.counts.tried}</b><span>tried</span></div>
         <div className="lr-fig bad"><b className="sk-hand">{Object.values(job.counts.dropped).reduce((a, b) => a + b, 0)}</b><span>dropped</span></div>
       </div>}
-      {curve && <figure className="lr-curve"><Curve run={{ ...job, curve }} height={110} /><figcaption>{job.curve === curve ? "loss" : "reward"}</figcaption></figure>}
+      <TrainCharts job={job} only="main" />
       {job.error && <p className="lr-pulse warn">{job.error.slice(0, 240)}</p>}
       <Foot job={job} />
     </section>
