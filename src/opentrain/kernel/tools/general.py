@@ -520,11 +520,11 @@ def tools() -> list[Tool]:
                      "dataset": {"type": "string"}}, ["title"]),
              propose_tool, title=lambda a: a["title"], changes_state=True),
         Tool("skill", "Load a playbook (skill) by name, e.g. goal/coding, data/mine, data/find, data/tasks, "
-             "train/post-train (the method for any training run; its reference files sit beside its SKILL.md) or "
-             "research/after-failure, and read it before running that playbook.",
+             "train/post-train (the method for any training run; its reference files sit beside its SKILL.md), "
+             "and read it before running that playbook.",
              schema({"name": {"type": "string"}}, ["name"]), _skill, title=lambda a: a["name"]),
-        Tool("subagent", "Hand a self-contained job to a subagent (data: mine and repair tasks; research: "
-             "recipes from papers, best started with `research recipes`, which writes its brief; check: whether a "
+        Tool("subagent", "Hand a self-contained job to a subagent (data: mine and repair tasks; recipe: "
+             "designs one training recipe, best started with `recipe design`, which writes its brief; check: whether a "
              "score, diagnosis or estimate holds, from the logs and records). "
              "It runs in its own session and returns its final report. Pass session_id to follow up.",
              schema({"agent": {"type": "string"}, "prompt": {"type": "string"}, "description": {"type": "string"},

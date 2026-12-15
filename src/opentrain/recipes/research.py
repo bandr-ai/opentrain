@@ -1,4 +1,5 @@
-"""Research for the agent when a run falls short: find what others tried, read only what matters.
+"""Search for the recipe agent (and for the main agent on an unknown error): find what others tried, read only
+what matters.
 
 No keys, no paid search. The open scholarly sources and community sources are queried in parallel:
 
@@ -6,8 +7,9 @@ No keys, no paid search. The open scholarly sources and community sources are qu
   venue), OpenReview (peer-reviewed venues and their reviews), Semantic Scholar (TL;DRs; keyless calls
   share a rate limit, so it is skipped when busy; ``S2_API_KEY`` lifts it);
 - code: GitHub repositories;
-- practice: Hacker News, and the open web through DuckDuckGo (``site:x.com`` and ``site:reddit.com``
-  for what practitioners report).
+- practice: Hacker News, and the open web through a local SearXNG (started when Docker is here; see
+  ``searxng.py``) and DuckDuckGo together, with ``site:x.com`` and ``site:reddit.com`` for what practitioners
+  report. Reddit's and X's own search refuse logged-out callers, so they are reached through the web engines.
 
 The shape follows the open deep-research agents (Open Deep Research, STORM, PaperQA2): search wide
 from several angles, merge and rank, read abstracts before papers, and read only the sections that
@@ -19,22 +21,29 @@ Queries leave this machine: they describe the method and the failure, never the 
 
 from __future__ import annotations
 
+import hashlib
 import html
 import json
 import os
 import re
+import threading
 import time
 import urllib.parse
 import urllib.request
 import xml.etree.ElementTree as ET
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass, field
 from typing import Any
 
 UA = "opentrain-research/1.0 (+https://github.com/bandr-ai/opentrain)"
 PAPERS = ("arxiv", "hf", "openalex", "openreview", "s2")
 PRACTICE = ("github", "hn", "web", "x", "reddit")
 SOURCES = PAPERS + PRACTICE
+DEFAULT = tuple(x for x in SOURCES if x != "arxiv")
+"""What a search asks when no sources are named. arXiv's own search matches words, not meaning, and blocks a machine
+for an hour after a burst; Hugging Face Papers, OpenAlex and Semantic Scholar list the same arXiv papers with better
+search. arXiv stays available by name, and is where papers are read."""
 
 
 MAX_BYTES = 8 << 20  # a paper's HTML is a few MB; nothing read here needs more
@@ -75,7 +84,7 @@ _STOP = set("a an and are as at be by does doesn't did do for from has have how 
 
 
 def _keywords(q: str, k: int) -> str:
-    """Keyword engines (GitHub, Hacker News, arXiv) AND every term: give them the few that carry the query."""
+    """The few words that carry the query, for keyword engines (GitHub and Hacker News AND every term)."""
     words = [w for w in re.findall(r"[\w-]+", q) if w.lower() not in _STOP and len(w) > 1]
     return " ".join(words[:k])
 
@@ -87,11 +96,59 @@ def _arxiv_id(s: str) -> str | None:
 
 # ---------------------------------------------------------------- sources: papers
 
+def _stem(w: str) -> str:
+    w = w.lower()
+    for suf in ("ing", "ies", "es", "ed", "s"):
+        if len(w) > len(suf) + 3 and w.endswith(suf):
+            return w[: -len(suf)]
+    return w
+
+
+_ARXIV_GAP = 3.0
+"""arXiv's API terms: one request every three seconds. Faster, and it answers 429 for a while."""
+_ARXIV_COOL = 120.0
+_arxiv_lock = threading.Lock()
+_arxiv_at = {"last": 0.0, "blocked_until": 0.0}
+
+
+def _arxiv_get(url: str, get: Callable) -> bytes:
+    """One arXiv API call at a time, three seconds apart. After a 429 arXiv is skipped for two minutes (Hugging Face
+    Papers, Semantic Scholar and OpenAlex still return arXiv papers) instead of every query waiting on it."""
+    with _arxiv_lock:
+        now = time.time()
+        if now < _arxiv_at["blocked_until"]:
+            raise RuntimeError("arXiv rate-limited this machine; skipped for now (other sources still list its papers)")
+        time.sleep(max(0.0, _arxiv_at["last"] + _ARXIV_GAP - now))
+        try:
+            return get(url, timeout=30)
+        except Exception as exc:
+            if "429" in str(exc):
+                _arxiv_at["blocked_until"] = time.time() + _ARXIV_COOL
+            raise
+        finally:
+            _arxiv_at["last"] = time.time()
+
+
 def _arxiv(q: str, n: int, get: Callable = _get) -> list[dict]:
-    terms = _keywords(q, 5).split()
-    query = " AND ".join(f"all:{t}" for t in terms) or f"all:{q}"
-    return _arxiv_entries(get(f"https://export.arxiv.org/api/query?search_query={_q(query)}&max_results={n}"
-                              "&sortBy=relevance"))
+    """arXiv's own search matches words, not meaning, and ANDing every word drops a paper that words one of them
+    differently. So: any of the query's terms (up to 8), ranked by relevance, over-fetched, then kept only when the
+    title and abstract share at least two of them, the papers that share the most first: a paper worded differently
+    still makes the list, below the closer matches."""
+    terms = _keywords(q, 8).split()
+    if not terms:
+        return []
+    query = " OR ".join(f"all:{t}" for t in terms)
+    rows = _arxiv_entries(_arxiv_get(f"https://export.arxiv.org/api/query?search_query={_q(query)}"
+                                     f"&max_results={min(3 * n, 30)}&sortBy=relevance", get))
+    want = {_stem(t) for t in terms}
+    need = min(len(want), 2)  # two shared words keep a paper worded differently; one is mostly noise
+
+    def hits(r: dict) -> int:
+        text = {_stem(w) for w in re.findall(r"[\w-]+", f"{r.get('title') or ''} {r.get('abstract') or ''}")}
+        return len(want & text)
+
+    scored = [(hits(r), i, r) for i, r in enumerate(rows)]
+    return [r for h, _, r in sorted(scored, key=lambda x: (-x[0], x[1])) if h >= need][:n]
 
 
 def _arxiv_entries(raw: bytes) -> list[dict]:
@@ -117,9 +174,16 @@ def _hf(q: str, n: int, get: Callable = _json) -> list[dict]:
     return out
 
 
+def _oa(url: str) -> str:
+    """OpenAlex answers without a key from a small daily budget shared by everyone on this IP; a free key
+    (``OPENALEX_API_KEY``, openalex.org) gives this machine its own."""
+    key = os.environ.get("OPENALEX_API_KEY")
+    return f"{url}&api_key={_q(key)}" if key else url
+
+
 def _openalex(q: str, n: int, get: Callable = _json) -> list[dict]:
     fields = "title,publication_year,cited_by_count,doi,ids,primary_location,abstract_inverted_index"
-    d = get(f"https://api.openalex.org/works?search={_q(q)}&per-page={n}&select={fields}")
+    d = get(_oa(f"https://api.openalex.org/works?search={_q(q)}&per-page={n}&select={fields}"))
     out = []
     for w in d.get("results") or []:
         inv = w.get("abstract_inverted_index") or {}
@@ -200,44 +264,147 @@ def _strip(s: str) -> str:
     return html.unescape(re.sub(r"<[^>]+>", "", s or ""))
 
 
-def _searxng(base: str, q: str, n: int, get: Callable = _json) -> list[dict]:
+def _real(url: str | None) -> bool:
+    """A link a person can open: SearXNG passes some engines' redirect stubs through (Brave's ``http:///go/v1/...``)."""
+    p = urllib.parse.urlparse(url or "")
+    return p.scheme in ("http", "https") and bool(p.netloc)
+
+
+def _local_json(url: str, timeout: float = 20) -> Any:
+    """GET from the local SearXNG: plain http to this machine, which ``_get`` refuses for every other host."""
+    req = urllib.request.Request(url, headers={"User-Agent": UA})
+    with urllib.request.urlopen(req, timeout=timeout) as r:  # noqa: S310 - the person's own SearXNG
+        return json.loads(r.read(MAX_BYTES))
+
+
+def _searxng(base: str, q: str, n: int, get: Callable = _local_json) -> list[dict]:
     d = get(f"{base.rstrip('/')}/search?q={_q(q)}&format=json")
     return [{"title": _clip(r.get("title"), 160), "url": r.get("url"), "snippet": _clip(r.get("content"), 220)}
-            for r in (d.get("results") or [])[:n]]
+            for r in (d.get("results") or []) if _real(r.get("url"))][:n]
 
 
 def _ddg(q: str, n: int, get: Callable = _get) -> list[dict]:
-    """The open web: the person's own SearXNG when ``OPENTRAIN_SEARXNG`` names one (open source, keyless,
-    many engines), else DuckDuckGo's HTML page, which blocks automated callers at times."""
-    if base := os.environ.get("OPENTRAIN_SEARXNG"):
-        return _searxng(base, q, n)
+    """DuckDuckGo's HTML page: keyless, and it refuses automated callers at times."""
     page = get(f"https://html.duckduckgo.com/html/?q={_q(q)}").decode(errors="replace")
     links, snips = _DDG_A.findall(page), _DDG_S.findall(page)
     if not links and "result" not in page[:20000]:
-        raise RuntimeError("DuckDuckGo refused an automated search; set OPENTRAIN_SEARXNG to a SearXNG instance")
+        raise RuntimeError("DuckDuckGo refused an automated search")
     out = []
     for i, (href, title) in enumerate(links[:n]):
         u = urllib.parse.parse_qs(urllib.parse.urlparse(html.unescape(href)).query).get("uddg", [href])[0]
-        out.append({"title": _clip(_strip(title), 160), "url": u,
-                    "snippet": _clip(_strip(snips[i]) if i < len(snips) else "", 220)})
+        if _real(u):
+            out.append({"title": _clip(_strip(title), 160), "url": u,
+                        "snippet": _clip(_strip(snips[i]) if i < len(snips) else "", 220)})
     return out
 
 
+def _open_web(q: str, n: int, get: Callable = _get, searx: Callable | None = None,
+              base: str | None = None) -> list[dict]:
+    """The open web from every keyless engine at once: the local SearXNG (Google, Bing, Brave, Startpage and more,
+    started by ``searxng.address()`` when Docker is here) and DuckDuckGo, interleaved and deduplicated. One of them
+    refusing is fine; both refusing is the error."""
+    from . import searxng
+
+    base = base if base is not None else searxng.address()
+    asks: list[tuple[str, Callable[[], list[dict]]]] = [("duckduckgo", lambda: _ddg(q, n, get))]
+    if base:
+        asks.insert(0, ("searxng", lambda: _searxng(base, q, n, searx or _local_json)))
+    lists, errors = [], []
+    with ThreadPoolExecutor(max_workers=len(asks)) as pool:
+        for name, fut in [(name, pool.submit(f)) for name, f in asks]:
+            try:
+                lists.append(fut.result())
+            except Exception as exc:  # noqa: BLE001
+                errors.append(f"{name}: {_clip(str(exc), 80)}")
+                if name == "searxng" and base == searxng.LOCAL:  # ours went away: start it again next search
+                    searxng.lost()
+    out, seen = [], set()
+    for row in (r for group in zip(*[x + [None] * (n - len(x)) for x in lists]) for r in group if r):
+        key = row["url"].split("#")[0].rstrip("/")
+        if key not in seen:
+            seen.add(key)
+            out.append(row)
+    if not out and errors:
+        raise RuntimeError("; ".join(errors + ([] if base else [searxng.status()])))
+    return out[:n]
+
+
 def _web(q: str, n: int, get: Callable = _get) -> list[dict]:
-    return _ddg(q, n, get)
+    return _open_web(q, n, get)
 
 
 def _x(q: str, n: int, get: Callable = _get) -> list[dict]:
-    return _ddg(f"site:x.com {q}", n, get)
+    return _open_web(f"site:x.com {q}", n, get)
 
 
 def _reddit(q: str, n: int, get: Callable = _get) -> list[dict]:
-    return _ddg(f"site:reddit.com {q}", n, get)
+    return _open_web(f"site:reddit.com {q}", n, get)
 
 
 FETCH: dict[str, Callable[[str, int], list[dict]]] = {
     "arxiv": _arxiv, "hf": _hf, "openalex": _openalex, "openreview": _openreview, "s2": _s2,
     "github": _github, "hn": _hn, "web": _web, "x": _x, "reddit": _reddit}
+
+
+# ---------------------------------------------------------------- read a page a search found
+
+_REDDIT = re.compile(r"^https?://(?:www\.|old\.|new\.)?reddit\.com/r/[^/]+/comments/([a-z0-9]+)", re.I)
+_CODE = re.compile(r"<(script|style|noscript|svg|template)\b[^>]*>.*?</\1\s*>|<!--.*?-->", re.S | re.I)
+_TWEET = re.compile(r"^https?://(?:www\.|mobile\.)?(?:x|twitter)\.com/([^/]+)/status/(\d+)", re.I)
+
+
+def _reddit_thread(post: str, get: Callable = _json) -> str:
+    """Reddit refuses logged-out readers; Arctic Shift, a free public archive of Reddit, serves the post and its
+    comments. The comments are listed by score, so what the thread agreed on comes first."""
+    base = "https://arctic-shift.photon-reddit.com/api"
+    p = ((get(f"{base}/posts/ids?ids={post}") or {}).get("data") or [{}])[0]
+    try:
+        cs = (get(f"{base}/comments/search?link_id={post}&limit=100&fields=body,score,author") or {}).get("data") or []
+    except Exception:  # noqa: BLE001 - the post alone still reads
+        cs = []
+    cs = sorted((c for c in cs if (c.get("body") or "") not in ("[deleted]", "[removed]")),
+                key=lambda c: -(c.get("score") or 0))
+    head = f"r/{p.get('subreddit')} · {p.get('score')} points · {p.get('num_comments')} comments\n{p.get('title')}\n\n"
+    return head + (p.get("selftext") or "") + "\n\nTop comments:\n" + "\n".join(
+        f"[{c.get('score')}] {' '.join((c.get('body') or '').split())}" for c in cs)
+
+
+def _tweet(user: str, status: str, get: Callable = _json) -> str:
+    """X refuses logged-out readers; FxTwitter, a free public embed service, serves a post as JSON."""
+    t = (get(f"https://api.fxtwitter.com/{user}/status/{status}") or {}).get("tweet") or {}
+    if not t:
+        raise RuntimeError("the post is gone or private")
+    quote = (t.get("quote") or {}).get("text")
+    return (f"@{(t.get('author') or {}).get('screen_name') or user} · {t.get('created_at')} · {t.get('likes')} likes\n"
+            f"{t.get('text') or ''}" + (f"\n\nQuoting: {quote}" if quote else ""))
+
+
+def _jina(url: str, get: Callable = _get) -> str:
+    """Jina Reader: a free reader that loads a page the way a browser does and returns it as text. Used when a site
+    refuses a plain request, or serves a PDF."""
+    return get(f"https://r.jina.ai/{url}", timeout=40).decode("utf-8", errors="replace")
+
+
+def read_page(url: str, get: Callable = _get, get_json: Callable = _json) -> tuple[str, str]:
+    """A page as plain text, and how it was read. Reddit threads through Arctic Shift, X posts through FxTwitter,
+    everything else directly, then through Jina Reader when the site refuses or the page is a PDF."""
+    if m := _REDDIT.match(url):
+        return _reddit_thread(m.group(1), get_json), "arctic-shift"
+    if m := _TWEET.match(url):
+        return _tweet(m.group(1), m.group(2), get_json), "fxtwitter"
+    try:
+        raw = get(url, timeout=20)
+        if raw[:5] == b"%PDF-":
+            raise RuntimeError("a PDF")
+        text = raw.decode("utf-8", errors="replace")
+        if "<" in text[:500]:
+            text = " ".join(_strip(_CODE.sub(" ", text)).split())
+        return text, "direct"
+    except Exception as first:  # noqa: BLE001
+        try:
+            return _jina(url, get), "jina-reader"
+        except Exception as exc:  # noqa: BLE001
+            raise RuntimeError(f"{_clip(str(first), 80)}; Jina Reader: {_clip(str(exc), 80)}") from None
 
 
 # ---------------------------------------------------------------- search: fan out, merge, rank
@@ -297,11 +464,54 @@ def leaks(queries: list[str], sealed_texts: list[str], n: int = 6) -> bool:
     return bool(q) and any(q & _shingles(t, n) for t in sealed_texts)
 
 
+def _oa_id(url: str) -> str:
+    return (url or "").rsplit("/", 1)[-1]
+
+
+def foundations(papers: list[dict], n: int = 5, at_least: int = 3, get: Callable = _json) -> list[dict]:
+    """The papers the search's results build on: what most of the top results cite. A search by words or meaning
+    returns many follow-ups of a method and often not the method's own paper (ten DPO variants, not DPO); the
+    follow-ups all cite it, so counting their references finds it. Cited by ``at_least`` of the top results."""
+    aids = [p["arxiv"] for p in papers if p.get("arxiv")][:15]
+    if len(aids) < at_least:
+        return []
+    dois = "|".join(f"10.48550/arxiv.{a}" for a in aids)
+    d = get(_oa(f"https://api.openalex.org/works?filter=doi:{_q(dois)}&per-page=25&select=id,referenced_works"))
+    have = {_oa_id(w.get("id")) for w in d.get("results") or []}
+    counts: dict[str, int] = {}
+    for w in d.get("results") or []:
+        for ref in dict.fromkeys(w.get("referenced_works") or []):  # in order: ties rank the same every run
+            counts[_oa_id(ref)] = counts.get(_oa_id(ref), 0) + 1
+    top = sorted((k for k, c in counts.items() if c >= at_least and k not in have), key=lambda k: -counts[k])[:n]
+    if not top:
+        return []
+    fields = "id,title,publication_year,cited_by_count,doi,ids,abstract_inverted_index"
+    t = get(_oa(f"https://api.openalex.org/works?filter=openalex:{'|'.join(top)}&per-page={len(top)}&select={fields}"))
+    by = {_oa_id(w.get("id")): w for w in t.get("results") or []}
+    out = []
+    for k in top:
+        w = by.get(k)
+        if not w:
+            continue
+        inv = w.get("abstract_inverted_index") or {}
+        words = sorted((i, wd) for wd, idx in inv.items() for i in idx)
+        aid = _arxiv_id(json.dumps(w.get("ids") or {}) + (w.get("doi") or ""))
+        out.append({"id": f"arxiv:{aid}" if aid else (w.get("doi") or w.get("title")), "arxiv": aid,
+                    "title": _clip(w.get("title"), 200), "year": w.get("publication_year"),
+                    "citations": w.get("cited_by_count"), "cited_by_results": counts[k],
+                    "tldr": _tldr(" ".join(wd for _, wd in words)),
+                    "url": f"https://arxiv.org/abs/{aid}" if aid else (w.get("doi") or "")})
+    return out
+
+
 def search(queries: list[str], sources: list[str] | None = None, limit: int = 10, since: int | None = None,
-           fetch: dict[str, Callable] | None = None) -> dict[str, Any]:
-    """Every query on every source at once; papers merged and ranked, practice kept as leads."""
+           fetch: dict[str, Callable] | None = None, chase: Callable | None = None) -> dict[str, Any]:
+    """Every query on every source at once; papers merged and ranked, then the papers most of them cite
+    (``foundations``); practice kept as leads."""
+    if chase is None and fetch is None:
+        chase = foundations
     fetch = fetch or FETCH
-    srcs = [s for s in (sources or SOURCES) if s in fetch]
+    srcs = [s for s in (sources or DEFAULT) if s in fetch]
     per = max(5, min(12, limit))
     jobs = [(s, q) for q in queries[:4] for s in srcs]
     found: dict[str, list[dict]] = {}
@@ -324,14 +534,22 @@ def search(queries: list[str], sources: list[str] | None = None, limit: int = 10
                 found.setdefault(s, []).extend(r)
             else:
                 leads += [{**x, "source": s} for x in r]
-    papers = _merge_papers(found, since)[:limit]
+    merged = _merge_papers(found, since)
+    papers = merged[:limit]
+    base: list[dict] = []
+    if chase and merged:
+        try:
+            listed = {p.get("arxiv") for p in papers}
+            base = [f for f in chase(merged) if f.get("arxiv") not in listed or not f.get("arxiv")]
+        except Exception as exc:  # noqa: BLE001 - the search stands without its foundations
+            errors["foundations"] = _clip(str(exc), 120)
     seen, practice = set(), []
     for x in leads:
         if x["url"] in seen:
             continue
         seen.add(x["url"])
         practice.append(x)
-    return {"papers": papers, "practice": practice[: max(6, limit)],
+    return {"papers": papers, "foundations": base or None, "practice": practice[: max(6, limit)],
             "unavailable": errors or None}
 
 
@@ -422,3 +640,125 @@ def _read_openreview(forum: str, get_json: Callable = _json) -> dict[str, Any]:
             "venue": (c.get("venue") or {}).get("value"), "decision": decision,
             "abstract": _clip((c.get("abstract") or {}).get("value"), 2000), "ratings": ratings or None,
             "weaknesses": weak[:4] or None, "pdf": f"https://openreview.net/pdf?id={forum}"}
+
+
+# ------------------------------------------------------------------ what a design actually saw
+
+_URL = re.compile(r"https?://[^\s\"'<>)\]\\]+")
+_ARXIV_FIELD = re.compile(r'"arxiv":\s*"(\d{4}\.\d{4,5})')
+
+
+def link_key(url: str) -> str:
+    """One key per thing a link points at: every arXiv form of a paper (abs, pdf, html, Hugging Face Papers) is the
+    paper; otherwise the host and path, without scheme, www, query, fragment or trailing slash."""
+    if aid := _arxiv_id(url):
+        return f"arxiv:{aid}"
+    p = urllib.parse.urlparse(url.strip())
+    host = (p.netloc or "").lower().removeprefix("www.")
+    return f"{host}{p.path.rstrip('/')}".lower()
+
+
+def links_in(out: Any, args: dict[str, Any] | None = None) -> set[str]:
+    """Every link a read returned or opened: URLs, arXiv ids, and the dataset pages of Hugging Face and Kaggle rows."""
+    text = json.dumps(out, default=str)
+    keys = {link_key(u) for u in _URL.findall(text)} | {f"arxiv:{a}" for a in _ARXIV_FIELD.findall(text)}
+
+    def walk(x: Any) -> None:
+        if isinstance(x, dict):
+            src, rid = x.get("source"), x.get("id")
+            if isinstance(rid, str) and src in ("hf", "huggingface"):
+                keys.add(link_key(f"https://huggingface.co/datasets/{rid}"))
+            elif isinstance(rid, str) and src == "kaggle":
+                keys.add(link_key(f"https://www.kaggle.com/datasets/{rid}"))
+            for v in x.values():
+                walk(v)
+        elif isinstance(x, list):
+            for v in x:
+                walk(v)
+
+    walk(out)
+    a = args or {}
+    for k in ("url", "paper"):
+        if isinstance(a.get(k), str) and a[k].startswith("http"):
+            keys.add(link_key(a[k]))
+    if isinstance(a.get("paper"), str) and (aid := _arxiv_id(a["paper"])):
+        keys.add(f"arxiv:{aid}")
+    if isinstance(a.get("hf"), str):
+        keys.add(link_key(f"https://huggingface.co/datasets/{a['hf']}"))
+    if isinstance(a.get("kaggle"), str):
+        keys.add(link_key(f"https://www.kaggle.com/datasets/{a['kaggle']}"))
+    return keys
+
+
+# ------------------------------------------------------------------ the session's reading budget
+
+
+@dataclass
+class Budget:
+    """What one recipe-agent session may read. Kept on the session (``metadata.research_budget``), so it holds
+    whichever engine runs the subagent. Every read counts; past the warning share each result says how much
+    is left; at the limit reads are refused and only filing the recipe remains. The same read twice is
+    refused: the first result is already in the agent's context."""
+
+    calls: int = 0
+    chars: int = 0
+    seen: list[str] = field(default_factory=list)
+
+    MAX_CALLS = 30
+    MAX_CHARS = 180_000
+    WARN = 0.75
+
+    @classmethod
+    def load(cls, meta: dict[str, Any] | None) -> Budget:
+        d = (meta or {}).get("research_budget") or {}
+        return cls(calls=int(d.get("calls") or 0), chars=int(d.get("chars") or 0), seen=list(d.get("seen") or []))
+
+    def dump(self) -> dict[str, Any]:
+        return {"calls": self.calls, "chars": self.chars, "seen": self.seen[-200:]}
+
+    @staticmethod
+    def key(tool: str, args: dict[str, Any]) -> str:
+        norm = json.dumps({k: v for k, v in sorted(args.items()) if v not in (None, "", [])}, sort_keys=True,
+                          default=str).lower()
+        return hashlib.sha1(f"{tool}:{norm}".encode()).hexdigest()[:16]
+
+    def used(self) -> float:
+        return max(self.calls / self.MAX_CALLS, self.chars / self.MAX_CHARS)
+
+    def refuse(self, tool: str, args: dict[str, Any]) -> str | None:
+        """Why this read may not run, or None."""
+        if self.used() >= 1:
+            return ("Reading budget spent. File the recipe now with what you have (recipe file); say in `gaps` "
+                    "what you could not confirm.")
+        if self.key(tool, args) in self.seen:
+            return "You already read exactly this; its result is above. Use it, or read something else."
+        return None
+
+    def charge(self, tool: str, args: dict[str, Any], chars: int) -> str:
+        """Count a read; return the note to add to its result (empty while there is room)."""
+        self.calls += 1
+        self.chars += max(0, int(chars))
+        self.seen.append(self.key(tool, args))
+        return self.note()
+
+    def refund(self, tool: str, args: dict[str, Any]) -> Budget:
+        """Hand back a read that failed: it may be tried again."""
+        key = self.key(tool, args)
+        if key in self.seen:
+            self.seen.reverse()
+            self.seen.remove(key)
+            self.seen.reverse()
+            self.calls = max(0, self.calls - 1)
+        return self
+
+    def note(self) -> str:
+        """What to add to a read's result about the budget left (empty while there is room)."""
+        u = self.used()
+        left = max(0, self.MAX_CALLS - self.calls)
+        if u >= 1:
+            return "Reading budget spent with this read. File the recipe now (recipe file)."
+        if u >= 0.9:
+            return f"About 10% of the reading budget left ({left} reads). Stop searching; file the recipe next."
+        if u >= self.WARN:
+            return f"A quarter of the reading budget left ({left} reads). Read only what decides the recipe."
+        return ""

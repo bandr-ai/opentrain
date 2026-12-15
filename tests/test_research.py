@@ -75,7 +75,7 @@ def test_a_trained_version_that_does_not_beat_the_base_points_to_research(monkey
     flat = {"per_task": [{"task_id": "t1", "passed": True}, {"task_id": "t2", "passed": False},
                          {"task_id": "t3", "passed": False}]}
     msg = train._next_after_score(None, "v1", flat)
-    assert "not better" in msg and "research/after-failure" in msg
+    assert "not better" in msg and "recipe_design" in msg
     better = {"per_task": [{"task_id": "t1", "passed": True}, {"task_id": "t2", "passed": True},
                            {"task_id": "t3", "passed": False}]}
     assert "version_propose v1" in train._next_after_score(None, "v1", better)
@@ -90,3 +90,177 @@ def test_a_query_that_repeats_a_sealed_task_is_caught_and_an_endpoint_error_keep
     said = _endpoint_said('HTTP 400: prompt "' + "the sealed task text " * 4 + '" is too long\ntrace')
     assert said == 'HTTP 400: prompt "…" is too long'
     assert _endpoint_said('HTTP 401: {"error": "X-Api-Key token is empty"}') == 'HTTP 401: {"error": "X-Api-Key token is empty"}'
+
+
+def _atom(*papers):
+    entries = "".join(f"<entry><id>http://arxiv.org/abs/2501.0000{i}v1</id><title>{t}</title><published>2025-01-01"
+                      f"</published><summary>{a}</summary></entry>" for i, (t, a) in enumerate(papers, 1))
+    return f'<feed xmlns="http://www.w3.org/2005/Atom">{entries}</feed>'.encode()
+
+
+def test_arxiv_matches_any_term_and_keeps_the_papers_that_cover_most_of_the_query(monkeypatch):
+    monkeypatch.setattr(R, "_ARXIV_GAP", 0)
+    asked = []
+
+    def get(url, timeout=15):
+        asked.append(url)
+        return _atom(("Weather forecasting", "rain and models"),
+                     ("Few-shot speaker adaptation", "speech synthesis from a few hours of a new voice"),
+                     ("Speaker adaptation for TTS", "fine-tuning voice cloning with few hours of speech"),
+                     ("Voice cloning for support calls", "TTS voice cloning trained on hours of call audio"))
+
+    got = R._arxiv("TTS support call voice cloning hours", 8, get=get)
+    assert "OR" in asked[0] and "AND" not in asked[0]  # one word worded differently no longer drops a paper
+    assert [r["title"] for r in got] == ["Voice cloning for support calls", "Speaker adaptation for TTS",
+                                         "Few-shot speaker adaptation"]  # worded differently: kept, ranked last
+
+
+def test_arxiv_calls_wait_their_turn_and_a_429_skips_arxiv_for_a_while(monkeypatch):
+    monkeypatch.setattr(R, "_ARXIV_GAP", 0)
+    monkeypatch.setitem(R._arxiv_at, "blocked_until", 0.0)
+    calls = []
+
+    def limited(url, timeout=15):
+        calls.append(url)
+        raise RuntimeError("HTTP Error 429: Too Many Requests")
+
+    with pytest.raises(RuntimeError, match="429"):
+        R._arxiv("rejection sampling coding agents", 5, get=limited)
+    with pytest.raises(RuntimeError, match="rate-limited"):
+        R._arxiv("rejection sampling coding agents", 5, get=limited)
+    assert len(calls) == 1  # the second query did not hit arXiv again
+    monkeypatch.setitem(R._arxiv_at, "blocked_until", 0.0)
+
+
+def test_foundations_are_what_most_results_cite_and_the_search_lists_them(monkeypatch):
+    followups = [{"arxiv": f"2410.0000{i}", "title": f"DPO variant {i}"} for i in range(5)]
+    refs = {f"W{i}": ["https://openalex.org/WDPO", "https://openalex.org/WRLHF"] + (["https://openalex.org/WX"] if i == 0
+                                                                                   else []) for i in range(5)}
+
+    def get(url, **kw):
+        if "filter=doi:" in url:
+            return {"results": [{"id": f"https://openalex.org/W{i}", "referenced_works": refs[f"W{i}"]}
+                                for i in range(5)]}
+        assert "WX" not in url  # cited by one result only: not a foundation
+        return {"results": [{"id": "https://openalex.org/WDPO", "title": "Direct Preference Optimization",
+                             "publication_year": 2023, "cited_by_count": 13000, "ids": {"doi": "10.48550/arXiv.2305.18290"},
+                             "abstract_inverted_index": {"DPO": [0], "works": [1]}},
+                            {"id": "https://openalex.org/WRLHF", "title": "InstructGPT", "publication_year": 2022,
+                             "cited_by_count": 30000, "ids": {"doi": "10.48550/arXiv.2203.02155"}}]}
+
+    got = R.foundations(followups, get=get)
+    assert {f["title"] for f in got} == {"Direct Preference Optimization", "InstructGPT"}
+    assert got[0]["cited_by_results"] == 5 and got[0]["url"].startswith("https://arxiv.org/abs/")
+    out = R.search(["preference tuning"], sources=["hf"], fetch={"hf": lambda q, n: followups},
+                   chase=lambda merged: got)
+    assert [f["arxiv"] for f in out["foundations"]] == ["2305.18290", "2203.02155"]
+    assert R.search(["x"], sources=["hf"], fetch={"hf": lambda q, n: followups})["foundations"] is None  # no chase
+
+
+def test_arxiv_word_search_is_only_asked_by_name():
+    assert "arxiv" not in R.DEFAULT and "hf" in R.DEFAULT and "arxiv" in R.SOURCES
+
+
+# ---------------------------------------------------------------- the open web: SearXNG and DuckDuckGo together
+
+_DDG_PAGE = (b'<a class="result__a" href="https://duckduckgo.com/l/?uddg=https%3A%2F%2Fa.example%2Fpost">A post</a>'
+             b'<a class="result__snippet" href="x">about grpo</a>'
+             b'<a class="result__a" href="https://duckduckgo.com/l/?uddg=https%3A%2F%2Fshared.example%2F">Shared</a>'
+             b'<a class="result__snippet" href="x">both found it</a>')
+
+
+def test_open_web_merges_searxng_and_duckduckgo_and_drops_redirect_stubs():
+    def searx(url):
+        assert url.startswith("http://127.0.0.1:8899/search?q=") and url.endswith("&format=json")
+        return {"results": [{"title": "Shared", "url": "https://shared.example", "content": "x"},
+                            {"title": "Brave stub", "url": "http:///go/v1/abc", "content": "x"},
+                            {"title": "B thread", "url": "https://www.reddit.com/r/LocalLLaMA/comments/1/", "content": "y"}]}
+
+    rows = R._open_web("grpo small models", 5, get=lambda url: _DDG_PAGE, searx=searx, base="http://127.0.0.1:8899")
+    urls = [r["url"] for r in rows]
+    assert urls == ["https://shared.example", "https://a.example/post",
+                    "https://www.reddit.com/r/LocalLLaMA/comments/1/"]  # interleaved, the shared link once, no stub
+
+
+def test_open_web_keeps_going_when_one_engine_refuses():
+    def refused(url):
+        return b"<html>are you a robot</html>"
+
+    rows = R._open_web("grpo", 5, get=refused, base="http://127.0.0.1:8899",
+                       searx=lambda url: {"results": [{"title": "T", "url": "https://t.example/", "content": ""}]})
+    assert [r["url"] for r in rows] == ["https://t.example/"]
+    with pytest.raises(RuntimeError, match="duckduckgo: DuckDuckGo refused"):
+        R._open_web("grpo", 5, get=refused, base="")
+
+
+def test_searxng_off_starts_nothing(monkeypatch):
+    from opentrain.recipes import searxng
+
+    monkeypatch.setattr(searxng.threading, "Thread", lambda *a, **k: pytest.fail("started a container"))
+    assert searxng.address() is None  # conftest sets OPENTRAIN_SEARXNG=off
+    monkeypatch.setenv("OPENTRAIN_SEARXNG", "http://10.0.0.5:8080/")
+    assert searxng.address() == "http://10.0.0.5:8080"
+
+
+def test_searxng_start_never_waits_and_says_why_it_failed(monkeypatch):
+    from opentrain.recipes import searxng
+
+    monkeypatch.delenv("OPENTRAIN_SEARXNG")
+    monkeypatch.setattr(searxng, "_state", {"ready": False, "starting": False, "failed_at": 0.0, "why": None})
+    monkeypatch.setattr(searxng, "_answers", lambda base, timeout=3: False)
+    monkeypatch.setattr(searxng.shutil, "which", lambda name: None)
+    started = []
+
+    class Now:
+        def __init__(self, target, **kw):
+            started.append(target)
+
+        def start(self):
+            started[-1]()  # run it here so the test can read the outcome
+
+    monkeypatch.setattr(searxng.threading, "Thread", Now)
+    assert searxng.address() is None
+    assert "Docker is not installed" in searxng.status()
+    assert searxng.address() is None and len(started) == 1  # no second try inside the retry window
+
+
+# ---------------------------------------------------------------- reading what the web search found
+
+def test_read_page_reads_reddit_threads_from_the_archive_top_comments_first():
+    def get_json(url):
+        if "/posts/ids?ids=1iv9oio" in url:
+            return {"data": [{"subreddit": "LocalLLaMA", "score": 120, "num_comments": 3,
+                              "title": "GRPO on small models", "selftext": "Tried it on 1.5B."}]}
+        assert "/comments/search?link_id=1iv9oio" in url
+        return {"data": [{"body": "meh", "score": 1}, {"body": "[deleted]", "score": 99},
+                         {"body": "lr 1e-6 worked, 5e-6 collapsed", "score": 40}]}
+
+    text, via = R.read_page("https://www.reddit.com/r/LocalLLaMA/comments/1iv9oio/grpo_on_small/",
+                            get=lambda *a, **k: pytest.fail("asked Reddit itself"), get_json=get_json)
+    assert via == "arctic-shift" and "GRPO on small models" in text and "[deleted]" not in text
+    assert text.index("lr 1e-6 worked") < text.index("meh")
+
+
+def test_read_page_reads_x_posts_through_fxtwitter():
+    def get_json(url):
+        assert url == "https://api.fxtwitter.com/burkov/status/1895540325772300327"
+        return {"tweet": {"text": "GRPO from scratch on Qwen 1.5B: 90% GSM8K", "likes": 999,
+                          "author": {"screen_name": "burkov"}, "created_at": "Fri Feb 28 2025"}}
+
+    text, via = R.read_page("https://x.com/burkov/status/1895540325772300327", get_json=get_json)
+    assert via == "fxtwitter" and "90% GSM8K" in text and "999 likes" in text
+
+
+def test_read_page_falls_back_to_jina_reader_when_refused_or_a_pdf():
+    def get(url, timeout=20):
+        if url.startswith("https://r.jina.ai/"):
+            return b"Title: The paper\n\nMarkdown Content: we train for 3 epochs"
+        if url.endswith(".pdf"):
+            return b"%PDF-1.7 binary"
+        raise RuntimeError("HTTP Error 403: Forbidden")
+
+    for url in ("https://blocked.example/post", "https://aclanthology.org/2024.x.pdf"):
+        text, via = R.read_page(url, get=get)
+        assert via == "jina-reader" and "3 epochs" in text
+    text, via = R.read_page("https://ok.example/", get=lambda url, timeout=20: b"<html><p>plain page</p></html>")
+    assert (text, via) == ("plain page", "direct")

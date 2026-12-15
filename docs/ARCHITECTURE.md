@@ -37,7 +37,7 @@ approvals and questions (the agent's recommended choice is taken), not a stream 
 **B. The run (the post-training loop).** Driven by the agent, guarded by code:
 
 ```
-goal -> eval set sealed -> baseline scored -> cook a recipe -> run it -> score -> gate -> ship
+goal -> eval set sealed -> baseline scored -> design a recipe -> run it -> score -> gate -> ship
                                                    ^                         |
                                                    +---- research, retry ----+   (or stop: a result too)
 ```
@@ -90,7 +90,7 @@ named). Two kinds:
 - **OpenTrain verbs: post-training, nothing generic.** `status` (where things stand, the chat's goal),
   `research` (papers, model and dataset cards and the web, for a recipe or an error), `data` (find the best
   public datasets on Hugging Face and Kaggle, import, shape, grade, label, the data card), `traces` (the
-  person's agent logs and what went wrong), `tasks` (verified coding tasks), `cook` (the data and training
+  person's agent logs and what went wrong), `tasks` (verified coding tasks), `recipe` (the data and training
   recipes with their price), `run` (a recipe step or the agent's own script as a job), `jobs`, `eval` (score
   on sealed rows, compare, try a prompt, why a run went as it did), `ship` (the gate, versions, export),
   `gpus`.

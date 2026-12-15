@@ -116,6 +116,7 @@ export default function ChatView({ sid }: { sid: string }) {
         aria-label="Resize the chat and the live panel" aria-valuenow={split.width ?? undefined} tabIndex={0}
         title="Drag to resize; double-click to reset" {...split.handle} />
       <section id="pane-panel-body" className="panel-col" {...(narrow ? { role: "tabpanel", "aria-labelledby": "pane-panel" } : {})}>
+        <div className="ptabs-row">
         <div className="ptabs" role="tablist" aria-label="Chat panels" onKeyDown={tabKeys}>
           {FIXED.map(([id, label]) => (
             <button key={id} id={`ptab-${id}`} role="tab" aria-selected={open === id} aria-controls="ptab-panel" tabIndex={open === id ? 0 : -1}
@@ -134,7 +135,8 @@ export default function ChatView({ sid }: { sid: string }) {
             </button>
           ))}
         </div>
-        {open === "live" && <UsageStrip sid={sid} />}
+        <UsageStrip sid={sid} />
+        </div>
         <div className="panel-body" id="ptab-panel" role="tabpanel" aria-labelledby={`ptab-${open}`}>
           {open === "live" ? <ChatLive sid={sid} onPlan={() => setTab("plan")} /> : open === "data" ? <ChatData sid={sid} />
             : open === "plan" ? <PlanView sid={sid} /> : open === "metrics" ? <ChatMetrics sid={sid} /> : open === "runs" ? <ChatRuns sid={sid} /> : <Artifacts key={open} id={open} />}

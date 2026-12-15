@@ -93,6 +93,8 @@ class JobStatus:
     """The latest training loss, when the backend reports one (drawn as a curve by clients)."""
     reward: float | None = None
     """RL-style methods: the mean reward (grader score) of the latest step's samples."""
+    metrics: dict[str, float] = field(default_factory=dict)
+    """Other numbers the method reports as it trains (val_loss, kl, signal, length, solved, kept), latest value."""
 
     @property
     def done(self) -> bool:

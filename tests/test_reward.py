@@ -123,7 +123,7 @@ def test_the_entry_skills_ship_and_name_real_tools(live):
     for name in ("data/find", "data/triage", "data/tasks", "train/env"):
         body = sk[name].body
         assert not set(re.findall(r"`([a-z]+_[a-z_]+)`", body)) & set(SAY), name  # no operation names left
-        for verb in re.findall(r"`(data|eval|run|cook|status) [a-z_]+`", body):
+        for verb in re.findall(r"`(data|eval|run|recipe|status) [a-z_]+`", body):
             assert verb in tools, (name, verb)
     r = c.post("/api/outside/call", {"name": "skill", "input": {"name": "data/find"}})
     assert not r["is_error"] and "data search" in r["output"]

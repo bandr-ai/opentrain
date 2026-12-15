@@ -27,7 +27,7 @@ skill result printed. `read` the one the moment needs; each cites its sources:
   enough, say so and stop. A gain is only ever measured against this number, on the same tasks.
 - **Smoke before scale.** Three tasks, one attempt each, cents: the model serves, the box builds, the
   tests grade, the attempts edit files. Most failed runs fail here, cheaply.
-- **One change per run.** Data, method, a setting, or the student: one, written with `cook set` before
+- **One change per run.** Data, method, a setting, or the student: one, written with `recipe set` before
   the run, with what should move and how you will know. Two changes at once teach nothing.
 - **Watch every run.** After launch: did it start, are the first steps sane (loss falling, not NaN, the
   example count and settings you meant)? After it ends: `eval doctor`, then read two or three attempts
@@ -59,7 +59,9 @@ What this means here:
   plan step of kind ladder), and at a training rung that adds nothing unless you pass `on_no_gain: continue`
   (SFT that adds nothing does not always mean RL will not). Only the winner is scored on held-out rows. `run
   dataset` refuses a dearer method before the cheaper ones were scored unless `skip_reason` says why.
-- **The recipe's numbers are starting points.** `cook recipe` gives each with the rule of thumb behind it
+- **`recipe design` informs the climb, it does not make it.** Its method is a rung you may plan, its settings
+  that rung's starting points, its sources part of your `why`.
+- **The recipe's numbers are starting points.** `recipe defaults` gives each with the rule of thumb behind it
   (its starting points); change them when the data says so, one at a time, and say why.
 - **Rung 1 is the default first run.** `run build` takes the person's sessions and verified passes.
   A public share (`data public_traces`, weighted by the recipe's mix.public) is your decision per person: more when their own
@@ -81,7 +83,7 @@ What this means here:
   1 and 2; thousands of container-proven tasks with mid pass rates before rung 4 is worth its cost.
 - **A small-model alternative**: SWE-Protégé (Kon et al., 2026) trains a 7B to call a strong expert
   only when stuck (about 4 calls, ~11% of tokens per task): 42.4% Verified from Qwen2.5-Coder-7B.
-  An idea for research/after-failure, not a tool here.
+  An idea for `recipe design` after a weak run, not a tool here.
 
 ## Data that teaches
 
@@ -130,7 +132,7 @@ traces are long. Change one per run.
 `eval doctor` first; it names the most likely cause with evidence and one next change. Broken (setup,
 format, budget, infrastructure, flaky verifier) means fix and re-run the same step; spend nothing new.
 Weak (noise, overfit, data) means change one thing. `references/debug.md` maps every finding to what
-it looks like and the fix. Only a weak run that is not noise goes on to research/after-failure, which searches for what others did.
+it looks like and the fix. Only a weak run that is not noise goes back to `recipe design` with `tried`, which reads what others did.
 
 ## Never
 

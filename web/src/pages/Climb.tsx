@@ -1,7 +1,7 @@
 import { useApp } from "../App";
 import { sourceName } from "./names";
 import { useResource } from "../useResource";
-import type { Attempt, DataUsed, ModelCard, Recipe, Verdict } from "../api";
+import type { Attempt, DataUsed, DesignedRecipe, ModelCard, Recipe, Verdict } from "../api";
 
 // A model's climb: its score on its own sealed tasks, from the base model through every trained version. The
 // line steps up only where a version was clearly better than the best before it; every version is a dot.
@@ -95,7 +95,7 @@ export function caption(m: ModelCard): string {
 }
 
 export function useRecipes() {
-  return useResource<{ data: Recipe[]; methods: Recipe[] }>("/api/recipes");
+  return useResource<{ data: Recipe[]; methods: Recipe[]; designed?: DesignedRecipe[] }>("/api/recipes");
 }
 
 export const METHOD: Record<string, string> = {

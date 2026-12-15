@@ -35,10 +35,10 @@ VERBS: dict[str, tuple[str, dict[str, str]]] = {
     # ---------------------------------------------------------------- the post-training loop
     "status": ("Where this project and chat stand, its Trainfile and goal, and problems with OpenTrain itself",
                {"show": "status", "init": "init", "goal": "goal_set", "report": "problem_report"}),
-    "research": ("Recipes and fixes from papers and practice, before spending, after a run falls short or for an "
-                 "unknown error",
-                 {"recipes": "research_recipes", "search": "research_search", "paper": "paper_read",
-                  "page": "page_read", "report": "recipes_report"}),
+    "research": ("Search papers and practice, read a paper or a page, and what web search uses. For a recipe "
+                 "with its sources, `recipe design`",
+                 {"search": "research_search", "paper": "paper_read", "page": "page_read",
+                  "engine": "web_search_engine"}),
     "data": ("Datasets: find the best public data for a use case, bring it in, read and shape it, say how answers "
              "are graded, label it with a teacher, and show the data card",
              {"search": "dataset_search", "peek": "dataset_peek", "import": "dataset_import",
@@ -56,17 +56,22 @@ VERBS: dict[str, tuple[str, dict[str, str]]] = {
                "prove": "tasks_prove", "import": "tasks_import", "pick": "tasks_pick", "list": "tasks_list", "show": "task_show", "add": "task_add",
                "lint": "tasks_lint", "rewrite": "tasks_rewrite", "repo_env": "repo_env",
                "attempt": "attempt_show", "teach": "tasks_teach"}),
-    "cook": ("Choose and write this run's recipes, cheapest rung first: the data recipe (what the training set is "
-             "made of) and the training recipe (method, base model, settings), with their price and where they run",
-             {"recipe": "dataset_recipe", "set": "recipe_set", "estimate": "train_estimate",
-              "trainer": "trainer_set", "backends": "backends", "students": "students"}),
+    "recipe": ("This run's recipe: what it trains on, how, and how to tell it worked. `design` researches one with "
+               "its sources (advice you plan the ladder with); `show`, `export`, `set`, `defaults` (the tested "
+               "starting points and price for a dataset), `estimate`, and which model trains where",
+               {"design": "recipe_design", "show": "recipe_show", "export": "recipe_export", "set": "recipe_set",
+                "defaults": "dataset_recipe", "estimate": "train_estimate", "trainer": "trainer_set",
+                "backends": "backends", "students": "students", "library": "recipe_library",
+                "file": "recipe_file"}),
     "run": ("Run a recipe step as a job: it returns at once and you are woken when it ends. `build` then `train` "
             "is the coding training set and its run. Read an action's `help` before its first paid run: the "
             "pre-flight and the order rules it checks are there",
             {"ladder": "dataset_ladder", "dataset": "dataset_train", "build": "data_build", "train": "job_start",
              "sample": "sample_run", "rl": "rl_update", "prompt": "prompt_version", "command": "job_command"}),
-    "jobs": ("Jobs: what runs, one job's state, its log (cleaned, the crash and its known fix first)",
-             {"list": "jobs", "status": "job_status", "logs": "job_logs", "wait": "job_wait", "stop": "job_stop"}),
+    "jobs": ("Jobs: what runs, one job's state and charts, its log (cleaned, the crash and its known fix first); "
+             "`charts`: choose which of a run's charts the person sees, and on what x axis",
+             {"list": "jobs", "status": "job_status", "logs": "job_logs", "wait": "job_wait", "stop": "job_stop",
+              "charts": "job_charts"}),
     "eval": ("Measure: score on sealed rows or tasks, past results, the before/after page, one prompt, the "
              "person's own eval, and why the latest run went the way it did",
              {"dataset": "dataset_eval", "version": "eval_request", "results": "evals",
@@ -300,7 +305,7 @@ def view(t: Tool, agent: Any, perms: Any, rules: list[dict[str, Any]] | None = N
 
 SAY: dict[str, str] = {name: f"{verb} {action}" for verb, (_, acts) in VERBS.items() for action, name in acts.items()
                        if name != verb} | {f"{v}_help": f"{v} help" for v in VERBS}
-"""Each internal operation's name -> how the model calls it (``dataset_recipe`` -> ``cook recipe``)."""
+"""Each internal operation's name -> how the model calls it (``dataset_recipe`` -> ``recipe defaults``)."""
 
 _LONG = re.compile(r'(?<![\w/.-])(' + "|".join(sorted((n for n in SAY if "_" in n), key=len, reverse=True))
                    + r')(?![\w"])')
@@ -309,7 +314,7 @@ _TICKED = re.compile(r"`(" + "|".join(sorted((n for n in SAY if "_" not in n), k
 
 def speak(text: str) -> str:
     """Text the model reads (a playbook, a tool's result or error, a job's reminder) in the verbs it can call:
-    ``dataset_recipe`` becomes ``cook recipe``. One-word names (``datasets``, ``versions``) change only when
+    ``dataset_recipe`` becomes ``recipe defaults``. One-word names (``datasets``, ``versions``) change only when
     quoted as code, so plain words stay plain; a name that is a whole quoted value or key (an artifact kind
     "data_card", a JSON field) stays as it is."""
     if not text:

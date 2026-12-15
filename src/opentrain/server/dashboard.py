@@ -103,7 +103,8 @@ async def _call(fn, *args):
 
 
 SIMPLE = {"home": api.home, "runs": api.runs, "versions": api.versions, "race": api.race, "data": api.data,
-          "skills": api.skills, "policy": api.policy, "models": api.models, "recipes": api.recipes}
+          "skills": api.skills, "policy": api.policy, "models": api.models, "recipes": api.recipes,
+          "web_search": api.web_search}
 
 for _name, _fn in SIMPLE.items():
     def _make(fn):
@@ -111,6 +112,19 @@ for _name, _fn in SIMPLE.items():
             return await _call(fn, _state(request))
         return handler
     routes.get(f"/api/{_name}")(_make(_fn))
+
+
+@routes.get("/api/recipes/{rid}/export")
+async def recipe_export(request: web.Request):
+    """A saved recipe as a file to share: ``?format=md`` (default) or ``json``."""
+    fmt = "json" if request.query.get("format") == "json" else "md"
+    try:
+        body, kind = await asyncio.to_thread(api.recipe_export, _state(request), request.match_info["rid"], fmt)
+    except api.NotFound as exc:
+        raise ApiError(404, str(exc), "not_found") from None
+    name = re.sub(r"[^a-z0-9-]", "", request.match_info["rid"].lower()) or "recipe"
+    return web.Response(text=body, content_type=kind, headers={
+        **SECURITY, "Content-Disposition": f'attachment; filename="{name}.{fmt}"'})
 
 
 @routes.get("/api/evals")

@@ -118,9 +118,14 @@ async def dataset_ladder(ctx: ToolContext, name: str, rungs: list[str] | None = 
         raise ToolError(f"say why these rungs ({', '.join(climb)}) suit {name}, its base model and the budget: it is "
                         "recorded with the climb and shown to the person")
     training = [r for r in climb if r not in L.PROMPT]
+    if training:  # what would fail anyway is said before any spend; only training reads the data recipe's mix
+        D.refuse_unimported(ctx, name)
     for rung in training:  # a rung that would teach the model to skip its thinking: the agent chooses first
         D.refuse_thinking_conflict(D.recipe_for(ctx, name, rung))
     if training:  # the first training rung needs its cheaper rungs, here or scored before
+        t = D.chat_training(ctx)
+        if not (skip_reason or "").strip() and t.get("design") and t.get("method") == training[0]:
+            skip_reason = f"the designed recipe {t.get('variant') or t['design']} starts at {training[0]}"
         covered = set(climb) | ({"prompt"} if set(L.PROMPT) & set(climb) else set())
         D.refuse_untried(ctx, name, training[0], [m for m in plan if m not in covered], skip_reason)
     hand = (system or SEED).strip()
@@ -398,7 +403,7 @@ class _Climb:
                          "before reading this as a failure.")
         elif not w:
             lines.append(f"No rung beat {self.pm} beyond noise on the dev slice, so nothing was scored on the held-out "
-                         "rows. Run `eval doctor`, or research before another rung (skill research/after-failure).")
+                         "rows. Run `eval doctor`, or `recipe design` with `tried` before another rung.")
         elif h.get("error"):
             lines.append(f"Winner {w['version']} ({w['rung']}); its held-out eval failed: {h['error']}")
         else:

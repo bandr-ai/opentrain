@@ -220,7 +220,7 @@ the GPU while it ran; at real traffic, with many requests batched, it is far low
 | --- | --- |
 | `train` (the one you talk to) | starts from what you ask; data, grading, evals, training and the gate. Proposes each costly or risky step (`propose`) and asks before shell commands and edits |
 | `data` (subagent) | import, write and clean dataset rows, propose graders; mine and repair coding tasks |
-| `research` (subagent) | reads papers and cards for one training question and returns ranked recipes; started by `research recipes` |
+| `recipe` (subagent) | searches datasets and papers for a goal, compares them with the recipes that already exist, and files one recipe with its sources; started by `recipe design` |
 
 Agents are Markdown files with front matter (description, mode, model, steps, permissions). Add
 or override them in `~/.config/opentrain/agents/` or `.opentrain/agents/`.
@@ -253,7 +253,7 @@ keeps the parts that must be trusted out of the training agent's hands:
 
 The policy, enforced by the server. Optional: OpenTrain never writes one on its own (saving Settings
 creates it), and without one the defaults apply (no GPU budget, 30% sealed, 8 scores per run). Each chat
-picks its own base model and trainer (`cook trainer`); a Trainfile's `trainer` and `base model` lines are for
+picks its own base model and trainer (`recipe trainer`); a Trainfile's `trainer` and `base model` lines are for
 the command line.
 
 ```
@@ -359,9 +359,18 @@ are in [docs/RECIPES.md](./RECIPES.md).
 
 The agent loads a playbook from `skills/` before it runs that recipe. `goal/coding` is the main one:
 mine tasks from your sessions and commits (`data/mine`, `data/history`), score the base model on the
-sealed ones, train (`train/post-train`: SFT, then a keep-what-passes round), score again on the same tasks. When
-a run does not beat the base, `research/after-failure` searches papers and practice for at most three
-ideas, and you pick one.
+sealed ones, train (`train/post-train`: SFT, then a keep-what-passes round), score again on the same tasks. Before the
+first run, `recipe design` writes the recipe: datasets and papers first, then a comparison with existing recipes. When a run does
+not beat the base, it runs again with what was tried.
+
+Search is free and keyless. Papers: Hugging Face Papers, OpenAlex (plus the papers most results cite), OpenReview,
+Semantic Scholar. Code and practice: GitHub, Hacker News, and the web, Reddit and X through a local SearXNG and
+DuckDuckGo together. When Docker is running, OpenTrain starts SearXNG on 127.0.0.1:8899 the first time it searches
+(container `opentrain-searxng`, ~380 MB once); without Docker the web comes from DuckDuckGo alone.
+`OPENTRAIN_SEARXNG=off` never starts it; `OPENTRAIN_SEARXNG=http://host:port` uses your own instance. Reddit
+threads are read through the Arctic Shift archive and X posts through FxTwitter, since both sites refuse logged-out
+readers; pages that refuse a plain request, and PDFs, through Jina Reader. Optional free keys raise rate limits:
+`OPENALEX_API_KEY`, `S2_API_KEY`.
 
 ## Where this is going
 
