@@ -1,7 +1,7 @@
 # OpenTrain beta: getting started
 
 OpenTrain trains a coding agent on your own repos and sessions, and ships it only when it beats the
-one you use today on tasks it never saw. This page is for beta users: what you need, what to try, where your data goes, and how to
+one you use today. This page is for beta users: what you need, what to try, where your data goes, and how to
 send feedback.
 
 ## What you need
