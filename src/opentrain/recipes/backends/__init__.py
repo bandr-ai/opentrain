@@ -193,10 +193,20 @@ class JobStore:
         return json.loads(p.read_text())
 
     def update(self, job_id: str, **fields: Any) -> dict[str, Any]:
-        job = self.load(job_id)
-        job.update(fields)
-        self.save(job)
-        return job
+        """Load, change and save the job under its file's lock: the worker, the server's status check,
+        reconcile and ``gpus --stop`` all write job files, and none may lose another's fields."""
+        return self.update_with(job_id, lambda job: fields)
+
+    def update_with(self, job_id: str, change: Callable[[dict[str, Any]], dict[str, Any]]) -> dict[str, Any]:
+        """``change(job)`` returns the fields to set, read and written under the job file's lock."""
+        from opentrain.serve.gpus import locked
+
+        full = self.load(job_id)["job_id"]  # a prefix names the job too: lock its one real file
+        with locked(self.path(full)):
+            job = self.load(full)
+            job.update(change(job))
+            self.save(job)
+            return job
 
     def jobs(self) -> list[dict[str, Any]]:
         out = [json.loads(p.read_text()) for p in self.root.glob("*.json")]

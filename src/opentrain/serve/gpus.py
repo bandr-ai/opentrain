@@ -356,11 +356,12 @@ def record_release(store: Any, jid: str, rid: str, rec: dict[str, Any]) -> None:
 def write_release(store: Any, jid: str, rec: dict[str, Any], **fields: Any) -> None:
     """Write a job's release record (and ``fields`` with it) under the job file's lock, never turning a
     confirmed release back into failed or pending: whoever confirmed the stop first wins."""
-    with locked(store.path(jid)):  # one writer of the record at a time: the worker, reconcile, gpus --stop
-        prior = (store.load(jid).get("release") or {}).get("state")
-        if prior == "released" and rec["state"] in ("failed", "pending"):
-            rec = store.load(jid)["release"]
-        store.update(jid, release=rec, **fields)
+    def change(job: dict[str, Any]) -> dict[str, Any]:
+        prior = job.get("release") or {}
+        keep = prior.get("state") == "released" and rec["state"] in ("failed", "pending")
+        return {"release": prior if keep else rec, **fields}
+
+    store.update_with(jid, change)  # under the job file's lock, as every job write is
 
 
 def _record_on_job(entry: dict[str, Any], rec: dict[str, Any]) -> None:

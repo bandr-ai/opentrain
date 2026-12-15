@@ -766,3 +766,24 @@ def test_a_dead_workers_cleanup_never_overwrites_a_release_made_elsewhere(monkey
     st = store.status(job["job_id"])
     assert store.load(job["job_id"])["release"]["state"] == "released"
     assert "may still be billing" not in st.detail
+
+
+def test_concurrent_job_updates_never_lose_each_others_fields(tmp_path):
+    """The worker, the server's status check, reconcile and gpus --stop all write one job file."""
+    import threading
+
+    store = JobStore(tmp_path)
+    data = tmp_path / "d.jsonl"
+    data.write_text("{}\n")
+    jid = store.new("modal", TrainSpec(base_model="x", data=data))["job_id"]
+
+    def writer(key):
+        for i in range(100):
+            store.update(jid, **{key: i})
+
+    threads = [threading.Thread(target=writer, args=(k,)) for k in ("a", "b", "c", "d")]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    assert {k: store.load(jid)[k] for k in "abcd"} == {k: 99 for k in "abcd"}
