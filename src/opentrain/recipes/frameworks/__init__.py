@@ -9,7 +9,7 @@ trainer's own loop runs.
 
 Each framework module declares ``capabilities(trainer) -> Capabilities | None``: which methods its loop
 runs there and which recipe options it applies. Everything that offers, checks or refuses training
-reads them: ``check`` before a job is priced or launched, ``menu`` for what a model can do and where.
+reads them: ``check`` before a job is priced or launched.
 
 A framework whose loop runs outside OpenTrain's own workers (``remote.External``) also gives
 ``build(spec)`` (the pinned image, GPU, runner and settings: printed by a dry run), ``parse(line)`` (its
@@ -115,11 +115,3 @@ def _applies(pair: str, method: str, keys: list[str]) -> bool:
     return bool(cap) and all(k in cap.options.get(method, ()) for k in keys)
 
 
-def menu(base_model: str | None = None) -> list[dict[str, Any]]:
-    """What can train ``base_model`` and how: one entry per framework and trainer, limited to the trainers
-    the model catalog lists for it (any trainer for a model the catalog does not know)."""
-    from opentrain.recipes.models import get as model
-
-    m = model(base_model) if base_model else None
-    allowed = set(m.trainers) if m else set(TRAINERS)
-    return [c.public() for c in everywhere() if c.trainer in allowed]

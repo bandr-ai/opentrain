@@ -175,7 +175,7 @@ def test_serving_flags_turn_tool_calls_on_for_known_families():
     assert models.vllm_tool_args("Qwen/Qwen2.5-7B-Instruct")[:3] == ["--enable-auto-tool-choice",
                                                                     "--tool-call-parser", "hermes"]
     assert models.vllm_tool_args("some/unknown-model") == []
-    assert models.trainers_for("thinkingmachines/Inkling-2-Mini") == ("tinker",)
+    assert models.get("thinkingmachines/Inkling-2-Mini").trainers == ("tinker",)
     assert all(m.source for m in models.CATALOG)
 
 

@@ -141,12 +141,8 @@ def test_a_new_adapter_needs_no_redeploy_and_an_outdated_server_is_replaced_once
 
 
 def test_the_server_loads_adapters_by_name_from_the_volume():
-    from opentrain.recipes import models
-
     cmd = mb.modal_serve_command("Qwen/Qwen3.5-9B", {"job-v1": 32})
     assert "--enable-lora" in cmd and "--lora-modules" not in cmd
-    env = models.runtime_adapter_env("/vol/adapters")
-    assert env == {"VLLM_ALLOW_RUNTIME_LORA_UPDATING": "True", "VLLM_LORA_RESOLVER_CACHE_DIR": "/vol/adapters"}
     app = (mb.APP_FILE).read_text()
     assert "_runtime_adapter_env(ADAPTERS)" in app and "vol.reload()" in app
     assert '"VLLM_ALLOW_RUNTIME_LORA_UPDATING": "True", "VLLM_LORA_RESOLVER_CACHE_DIR": adapters_dir' in app

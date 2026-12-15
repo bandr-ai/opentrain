@@ -948,10 +948,6 @@ def _slug(base: str) -> str:
 
 def app_name(base: str) -> str:
     """The Modal app that serves ``base``: one per base model in a Modal account and environment."""
-    if os.environ.get("OPENTRAIN_MICRO_SERVE") == "1":
-        if not os.environ.get("OPENTRAIN_MODAL_STATE"):
-            raise ValueError("use a dedicated OPENTRAIN_MODAL_STATE for the micro server")
-        return f"ot-micro-serve-{_slug(base)}"
     return f"opentrain-serve-{_slug(base)}"
 
 

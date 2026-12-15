@@ -42,7 +42,7 @@ Tinker is refused: a fresh LoRA would not be the weights that made the attempts.
 
 - That Tinker's OpenAI-compatible endpoint returns pi's tool calls in a form pi parses, for the base and for a
   trained sampler path.
-- Whether the endpoint accepts a base model name, or only a `tinker://` sampler path. `save_base_sampler`
-  saves one for the base (a fresh LoRA, nothing trained) and `base_endpoint` uses it once saved.
+- Whether the endpoint accepts a base model name, or only a `tinker://` sampler path (`base_endpoint` sends
+  the name).
 - Whether thinking is off on Tinker's endpoint for pi's requests (it decides the length of each turn).
 - Seconds and dollars per RL step with pi in Docker.

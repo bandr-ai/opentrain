@@ -104,7 +104,6 @@ SOURCE_KINDS = ("https://", "http://", "project:", "library:", "run:", "measured
 DATA_KINDS = ("https://", "http://", "project:", "library:", "run:", "measured:")
 """``project:<name>`` is the person's own data here: a dataset in this project by name, or ``project:traces``,
 ``project:attempts``, ``project:tasks`` for a coding project's sessions, agent attempts and mined tasks."""
-PROJECT_SOURCES = ("traces", "attempts", "tasks")
 
 
 def _link(v: Any, name: str, kinds: tuple[str, ...] = SOURCE_KINDS) -> str:
