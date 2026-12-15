@@ -1,3 +1,4 @@
+import { useState } from "react";
 import { ActivityCard } from "./ActivityCard";
 import { ExperimentCard } from "./Experiment";
 import { Job } from "../api";
@@ -144,27 +145,57 @@ function Meter({ label, fraction }: { label: string; fraction: number | null }) 
   );
 }
 
-/** Keep both readings visible, including before the first usage report. */
+/** A small ring: how full something is. */
+function Ring({ fraction }: { fraction: number }) {
+  const r = 6, c = 2 * Math.PI * r, v = Math.max(0, Math.min(fraction, 1));
+  return (
+    <svg className="usage-ring" viewBox="0 0 16 16" width="14" height="14" aria-hidden>
+      <circle cx="8" cy="8" r={r} />
+      <circle cx="8" cy="8" r={r} className="on" strokeDasharray={`${v * c} ${c}`} transform="rotate(-90 8 8)" />
+    </svg>
+  );
+}
+
+/** Context and budget as one thin line; click it for the detail. Near a limit (80%) it turns amber and says so,
+ *  since running out should never hide behind a click. */
 export function UsageStrip({ sid }: { sid: string }) {
   const { sessions, board } = useApp();
+  const [open, setOpen] = useState(false);
   const ctx = sessions.find((x) => x.id === sid)?.context;
   const b = board?.budget;
   const used = ctx && ctx.used > 0 ? ctx.used : null;
   const full = used && ctx?.window ? used / ctx.window : null;
   const reserved = b?.reserved_usd ?? 0;
   const committed = b && b.limit_usd > 0 ? (b.spent_usd + reserved) / b.limit_usd : null;
+  const ctxHot = full != null && full >= 0.8, budgetHot = committed != null && committed >= 0.8;
+  const ctxText = full == null ? (used ? k(used) : "—") : full < 0.01 ? "<1%" : `${Math.round(full * 100)}%`;
   return (
-    <div className="usage chat-usage" role="group" aria-label="Context and budget">
-      <div className="usage-c">
-        <div>Context <b>{full == null ? (used ? k(used) : "—") : full < 0.01 ? "<1%" : `${Math.round(full * 100)}%`}</b></div>
-        <Meter label="Context used" fraction={full} />
-        <span>{used ? (ctx?.window ? `${k(used)} / ${k(ctx.window)} tokens` : "tokens used") : "Not measured yet"}</span>
-      </div>
-      <div className="usage-c">
-        <div>Budget <b>{b ? `${money(b.remaining_usd)} left` : "—"}</b></div>
-        <Meter label="Budget committed" fraction={committed} />
-        <span>{b ? `${money(b.spent_usd)} spent${reserved ? ` · ${money(reserved)} reserved` : ""} · ${money(b.limit_usd)} limit` : "Unavailable"}</span>
-      </div>
+    <div className={`usage chat-usage${open ? " open" : ""}`} role="group" aria-label="Context and budget">
+      <button type="button" className="usage-line" aria-expanded={open} onClick={() => setOpen(!open)}
+        title={open ? "Hide the detail" : "Show context and budget in detail"}>
+        <span className={ctxHot ? "usage-i hot" : "usage-i"}>
+          Context {full != null && <Ring fraction={full} />}<b>{ctxText}</b>
+        </span>
+        <span className={budgetHot ? "usage-i hot" : "usage-i"}>
+          Budget {committed != null && <span className="usage-bar"><i style={{ width: `${Math.min(committed, 1) * 100}%` }} /></span>}
+          <b>{b ? `${money(b.remaining_usd)} left` : "—"}</b>
+        </span>
+        <span className="usage-chev" aria-hidden>{open ? "⌃" : "⌄"}</span>
+      </button>
+      {open && (
+        <div className="usage-detail">
+          <div className="usage-c">
+            <div>Context <b>{ctxText}</b></div>
+            <Meter label="Context used" fraction={full} />
+            <span>{used ? (ctx?.window ? `${k(used)} / ${k(ctx.window)} tokens` : "tokens used") : "Not measured yet"}</span>
+          </div>
+          <div className="usage-c">
+            <div>Budget <b>{b ? `${money(b.remaining_usd)} left` : "—"}</b></div>
+            <Meter label="Budget committed" fraction={committed} />
+            <span>{b ? `${money(b.spent_usd)} spent${reserved ? ` · ${money(reserved)} reserved` : ""} · ${money(b.limit_usd)} limit` : "Unavailable"}</span>
+          </div>
+        </div>
+      )}
     </div>
   );
 }
