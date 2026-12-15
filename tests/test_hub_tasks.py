@@ -168,3 +168,17 @@ def test_task_rows_from_any_table_import_like_hugging_face_ones(world, tmp_path)
     assert out["source"] == "rows" and out["tasks"] == 2
     with pytest.raises(ToolError, match="source is harbor"):
         train.tasks_import(world.ctx, str(f), source="ftp")
+
+
+def test_hf_rows_looks_at_the_splits_once():
+    urls = []
+
+    def fetch(url):
+        urls.append(url)
+        if "/splits?" in url:
+            return {"splits": [{"config": "default", "split": "test"}, {"config": "default", "split": "train"}]}
+        return {"rows": [{"row": {"id": 1}}], "num_rows_total": 1}
+
+    assert hub.hf_rows("o/d", config=None, split=None, limit=5, fetch=fetch) == [{"id": 1}]
+    assert hub.hf_rows("o/d", config=None, split=None, limit=5, where='"id"=1', fetch=fetch) == [{"id": 1}]
+    assert sum("/splits?" in u for u in urls) == 2 and all("split=train" in u for u in urls if "/splits?" not in u)

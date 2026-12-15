@@ -289,19 +289,26 @@ def _get_json(url: str, timeout: float = 30) -> Any:
         raise DatasetError(f"could not reach {site}: {getattr(exc, 'reason', exc)}") from None
 
 
+def hf_split(dataset: str, *, config: str | None = None, split: str | None = None,
+             fetch=_get_json) -> dict[str, Any]:
+    """The config and split of a Hugging Face dataset to read: among those matching ``config``/``split``
+    (either may be left out), its train split, else the first."""
+    splits = (fetch(f"{HF_ROWS}/splits?dataset={urllib.parse.quote(dataset)}") or {}).get("splits") or []
+    if not splits:
+        raise DatasetError(f"Hugging Face has no viewable splits for {dataset!r} (private, gated or not converted)")
+    pick = [s for s in splits if (not config or s["config"] == config) and (not split or s["split"] == split)]
+    if not pick:
+        avail = ", ".join(sorted({f"{s['config']}/{s['split']}" for s in splits}))
+        raise DatasetError(f"no split {config or '*'}/{split or '*'} in {dataset}; available: {avail}")
+    return next((x for x in pick if x["split"] == "train"), pick[0])
+
+
 def read_hf(dataset: str, *, split: str | None = None, config: str | None = None, limit: int = 2000,
             fetch=_get_json) -> tuple[list[dict[str, Any]], dict[str, Any]]:
     """Rows of a public Hugging Face dataset through the datasets server (no extra install)."""
     q = urllib.parse.quote
     dataset = dataset.strip().strip("/")
-    splits = fetch(f"{HF_ROWS}/splits?dataset={q(dataset)}").get("splits") or []
-    if not splits:
-        raise DatasetError(f"Hugging Face has no viewable splits for {dataset!r} (private, gated or not converted)")
-    pick = [s for s in splits if (config is None or s["config"] == config) and (split is None or s["split"] == split)]
-    if not pick:
-        avail = ", ".join(sorted({f"{s['config']}/{s['split']}" for s in splits}))
-        raise DatasetError(f"no split {config or '*'}/{split or '*'} in {dataset}; available: {avail}")
-    s = next((x for x in pick if x["split"] == "train"), pick[0])
+    s = hf_split(dataset, config=config, split=split, fetch=fetch)
     rows: list[dict[str, Any]] = []
     offset = 0
     while len(rows) < limit:
