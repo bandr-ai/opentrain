@@ -750,6 +750,7 @@ async def dataset_train(ctx: ToolContext, name: str, epochs: int | None = None, 
     if (method or recipe_for(ctx, name, None, settings)["method"]) == "prompt":
         return await prompt_optimize(ctx, name, settings or {}, exclude=exclude)
     r = recipe_for(ctx, name, method, settings)
+    refuse_thinking_conflict(r)
     if not smoke:  # a smoke run is a check of a few cents; the real run is the one that climbs
         refuse_untried(ctx, name, r["method"], r["plan"], skip_reason)
     r = with_overrides(r, epochs, lora_rank, learning_rate, settings)
@@ -838,7 +839,7 @@ def recipe_for(ctx: ToolContext, name: str, method: str | None = None,
         r = make(method)
         if method is None and r["method"] == "prompt" and len(r["plan"]) > 1 and prompt_done(ctx.project.state, name):
             r = {**make(r["plan"][1]), "prompt_step": "done: a prompt version exists for this dataset; it is the bar"}
-        r = _thinking_fit(r, rows, ds.meta(name).get("inference"), tf.base_model, name, method, make)
+        r = _thinking_fit(r, rows, ds.meta(name).get("inference"), tf.base_model, name)
         return with_inference(r, ds.meta(name).get("inference"), tf.base_model, name, settings)
     except ValueError as exc:
         raise ToolError(str(exc)) from None
@@ -855,11 +856,12 @@ def _reasons(row: dict[str, Any]) -> bool:
 
 
 def _thinking_fit(r: dict[str, Any], rows: list[dict[str, Any]], inference: dict[str, Any] | None, base: str,
-                  name: str, asked: str | None, make: Any) -> dict[str, Any]:
+                  name: str) -> dict[str, Any]:
     """With thinking on, a method that imitates the rows needs rows that show their reasoning: answer-only rows
     teach the model to open its think block and close it at once, so it stops reasoning. The methods that
-    sample the model's own answers (rejection, RL, distillation) keep it. Chosen for the person: the plan's
-    next sampling method; asked for by name, or with none in the plan: refused, with what would work."""
+    sample the model's own answers (rejection, RL, distillation) keep it. The recipe says so and lists what
+    would work (``thinking_conflict``); which way to go is the agent's choice, and a training run of the
+    conflicting method is refused until it is made (``refuse_thinking_conflict``)."""
     from opentrain.evals.datasets import settings as eval_settings
     from opentrain.recipes.models import thinking_for
 
@@ -872,14 +874,20 @@ def _thinking_fit(r: dict[str, Any], rows: list[dict[str, Any]], inference: dict
     why = (f"{name} is scored with thinking on, but {bare} of its {len(labelled)} answers show no reasoning: "
            f"{r['method']} on them teaches the model to skip its thinking")
     sampling = [m for m in r.get("plan") or [] if m not in IMITATES and m != "prompt"]
-    if asked is None and sampling:
-        return {**make(sampling[0]), "thinking_step": f"{r['method']} skipped: {why}. {sampling[0]} trains on "
-                                                     "the model's own reasoning instead"}
-    raise ToolError(
-        f"{why}. Either add the reasoning to those answers (a <think>...</think> block before each), turn thinking "
-        f"off (`data edit` {name} inference={{thinking: false}}, before its held-out rows are scored), or "
-        + (f"use {sampling[0]}, which trains on the model's own reasoning." if sampling else
-           "give the dataset a python grader so rejection sampling or RL can train on the model's own reasoning."))
+    options = ["add the reasoning to those answers (a <think>...</think> block before each)",
+               f"turn thinking off (`data edit` {name} inference={{thinking: false}}, before its held-out rows are "
+               "scored)",
+               (f"train with {' or '.join(sampling)}, which train on the model's own reasoning" if sampling else
+                "give the dataset a python grader so rejection sampling or RL can train on the model's own "
+                "reasoning")]
+    return {**r, "thinking_conflict": {"why": why, "options": options}}
+
+
+def refuse_thinking_conflict(r: dict[str, Any]) -> None:
+    """A training run that would teach the model to skip its thinking does not start until the agent chose."""
+    c = r.get("thinking_conflict")
+    if c:
+        raise ToolError(f"{c['why']}. Choose one: " + "; or ".join(c["options"]) + ".")
 
 
 THINKING_MAX_TOKENS = 8192

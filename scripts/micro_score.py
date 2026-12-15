@@ -1,4 +1,4 @@
-"""Score an isolated validation folder with the same pi/Harbor runtime as modal_rl."""
+"""Score an isolated validation folder with the same pi/Harbor runtime sample_run uses."""
 import json
 import sys
 from pathlib import Path

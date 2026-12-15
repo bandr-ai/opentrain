@@ -345,10 +345,10 @@ def _clients(spec, log, resume: str | None = None):
 
 
 def run(store: JobStore, job: dict[str, Any]) -> None:
-    if spec_from_dict(job["spec"]).extra.get("environment") == "harbor":  # RL with pi on task folders
-        from opentrain.recipes.backends.harbor_rl import run_harbor
+    if spec_from_dict(job["spec"]).extra.get("environment") == "attempts":  # rl_update: one batch of scored attempts
+        from opentrain.recipes.backends.harbor_rl import run_update
 
-        return run_harbor(store, job)
+        return run_update(store, job)
     if spec_from_dict(job["spec"]).method == "sft":
         return run_sft(store, job)
     return run_loop(store, job)

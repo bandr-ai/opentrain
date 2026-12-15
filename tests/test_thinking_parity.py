@@ -198,7 +198,7 @@ def test_a_version_from_before_or_of_a_non_thinking_model_serves_off(tmp_path, m
 
 def test_sft_with_thinking_on_needs_answers_that_show_their_reasoning():
     from opentrain.kernel.tool import ToolError
-    from opentrain.kernel.tools.data import _thinking_fit
+    from opentrain.kernel.tools.data import _thinking_fit, refuse_thinking_conflict
 
     def row(answer):
         return {"messages": [{"role": "user", "content": "2+2?"}, {"role": "assistant", "content": answer}]}
@@ -210,14 +210,17 @@ def test_sft_with_thinking_on_needs_answers_that_show_their_reasoning():
         return {"method": m, "plan": plan}
 
     sft = make("sft")
-    assert _thinking_fit(sft, bare, {"thinking": False}, BASE, "gsm", None, make) is sft  # thinking off: fine
-    assert _thinking_fit(sft, shown, on, BASE, "gsm", None, make) is sft  # the rows show their reasoning
-    assert _thinking_fit(sft, bare, on, "Qwen/Qwen2.5-1.5B-Instruct", "gsm", None, make) is sft  # does not think
-    picked = _thinking_fit(sft, bare, on, BASE, "gsm", None, make)  # chosen for the person: the next that samples
-    assert picked["method"] == "rl" and "3 of its 3 answers show no reasoning" in picked["thinking_step"]
-    assert _thinking_fit(make("rl"), bare, on, BASE, "gsm", None, make)["method"] == "rl"  # samples its own
-    with pytest.raises(ToolError, match="use rl, which trains on the model's own reasoning"):
-        _thinking_fit(sft, bare, on, BASE, "gsm", "sft", make)  # asked for by name: refused, with what works
+    assert _thinking_fit(sft, bare, {"thinking": False}, BASE, "gsm") is sft  # thinking off: fine
+    assert _thinking_fit(sft, shown, on, BASE, "gsm") is sft  # the rows show their reasoning
+    assert _thinking_fit(sft, bare, on, "Qwen/Qwen2.5-1.5B-Instruct", "gsm") is sft  # does not think
+    said = _thinking_fit(sft, bare, on, BASE, "gsm")  # explained, never switched for the agent
+    assert said["method"] == "sft" and "3 of its 3 answers show no reasoning" in said["thinking_conflict"]["why"]
+    assert "train with rl or rejection" in said["thinking_conflict"]["options"][2]
+    assert _thinking_fit(make("rl"), bare, on, BASE, "gsm")["method"] == "rl"  # samples its own: no conflict
+    assert "thinking_conflict" not in _thinking_fit(make("rl"), bare, on, BASE, "gsm")
+    with pytest.raises(ToolError, match="Choose one: add the reasoning.*train with rl or rejection"):
+        refuse_thinking_conflict(said)  # a training run waits for the agent's choice
+    refuse_thinking_conflict(make("rl"))
     plan = ["sft"]
     with pytest.raises(ToolError, match="python grader"):
-        _thinking_fit({"method": "sft", "plan": plan}, bare, on, BASE, "gsm", None, make)
+        refuse_thinking_conflict(_thinking_fit({"method": "sft", "plan": plan}, bare, on, BASE, "gsm"))

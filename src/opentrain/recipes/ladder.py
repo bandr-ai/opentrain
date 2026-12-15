@@ -1,9 +1,11 @@
-"""The recipe ladder: try the cheap recipes first and climb only while climbing pays, measured.
+"""The recipe ladder: a climb the agent plans (which rungs, in what order, why, when to stop), measured.
 
-Rungs in cost order: ``prompt`` (a hand-written system prompt on the base model), ``gepa`` (GEPA rewrites it
-from graded answers), ``sft``, then ``opd``, ``rejection`` and ``rl`` where the dataset's recipe has them (a
-same-family teacher, a grader that runs in the training loop). ``run ladder`` (``kernel/tools/ladder.py``)
-runs each rung as an ordinary job; this module holds the rules that decide between them.
+Rungs: ``prompt`` (a hand-written system prompt on the base model), ``gepa`` (GEPA rewrites it from graded
+answers), ``sft``, ``opd``, ``rejection`` and ``rl`` where the dataset's recipe has them (a same-family teacher,
+a grader that runs in the training loop). Which of them suit this person's data, model and budget is the
+agent's call, made with its reasons; the prompt rungs, when asked for, run first and together as the bar, and
+the training rungs run in the order given. ``run ladder`` (``kernel/tools/ladder.py``) runs each as an ordinary
+job; this module holds the rules that measure them.
 
 Every decision is made on a dev slice: training rows kept out of every rung's training (GEPA's and SFT's
 alike), scored against the best so far, row by row (the gate's paired test, ``stats.paired_test``: exact for
@@ -13,9 +15,10 @@ usual: picked on dev, confirmed once on held-out, so the gate counts it as one t
 A rung's comparison ends one of three ways: better beyond chance (the new best), no gain worth climbing for
 (the interval rules out a gain of ``rule.MIN_GAIN``: a training rung stops the climb), or undecided (the dev slice is
 too small to tell; the climb goes on, and the table says so instead of "no gain"). The climb stops when a rung
-meets the goal, when the next rung's estimate is more than the cap has left, or when a training rung is decided
-no better. The two prompt rungs are the bar, not a reason to stop: a prompt that does not help says nothing
-about training.
+meets the goal or when the next rung's estimate is more than the cap has left. A training rung decided no better
+stops it too unless the plan said to go on (``on_no_gain: "continue"``: SFT that adds nothing does not always
+mean RL will not). The two prompt rungs are the bar, not a reason to stop: a prompt that does not help says
+nothing about training.
 """
 
 from __future__ import annotations
@@ -25,7 +28,7 @@ import re
 from typing import Any
 
 ORDER = ("prompt", "gepa", "sft", "opd", "rejection", "rl")
-"""Every rung, cheapest first."""
+"""Every rung, cheapest first: how the rungs are listed, not the order they run in."""
 PROMPT = ("prompt", "gepa")
 DEV_ROWS = (30, 100)
 """The most and the usual fewest training rows a dev slice takes (a quarter of them in between): under 30
@@ -38,16 +41,23 @@ class LadderError(ValueError):
     pass
 
 
-def rungs(plan: list[str], asked: list[str] | None = None) -> list[str]:
-    """The rungs to climb for a recipe ``plan`` (``prompt`` in it: the base model can be called), cheapest first;
-    ``asked`` picks some of them."""
-    have = [r for r in ORDER if r in plan or (r == "gepa" and "prompt" in plan)]
+def available(plan: list[str]) -> list[str]:
+    """The rungs a recipe ``plan`` has (``prompt`` in it: the base model can be called)."""
+    return [r for r in ORDER if r in plan or (r == "gepa" and "prompt" in plan)]
+
+
+def rungs(plan: list[str], asked: list[str] | None) -> list[str]:
+    """The rungs the agent asked for, in its order; each must be one the recipe has, and none twice."""
+    have = available(plan)
     if not asked:
-        return have
+        raise LadderError(f"name the rungs to climb, in order, and why: this dataset has {', '.join(have)}. Which "
+                          "suit it depends on its rows, the base model and the budget")
     bad = [r for r in asked if r not in have]
     if bad:
         raise LadderError(f"{', '.join(bad)} is not a rung for this dataset; its rungs are {', '.join(have)}")
-    return [r for r in have if r in asked]
+    if len(set(asked)) != len(asked):
+        raise LadderError("a rung appears twice: each runs once per climb")
+    return list(asked)
 
 
 def dev_slice(ids: list[str], size: int | None = None) -> list[str]:
@@ -70,9 +80,11 @@ def goal_from(text: str | None) -> float | None:
     return float(m.group(1)) if m else None
 
 
-def judge(rung: str, score: float, vs: dict[str, Any], bar: str, goal: float | None) -> tuple[str, bool, bool]:
+def judge(rung: str, score: float, vs: dict[str, Any], bar: str, goal: float | None,
+          on_no_gain: str = "stop") -> tuple[str, bool, bool]:
     """(the decision in words, whether it is the new best, whether the climb stops) for a rung that scored
-    ``score`` on the dev slice, ``vs`` its paired difference from the best so far (``bar``; ``ledger.paired``)."""
+    ``score`` on the dev slice, ``vs`` its paired difference from the best so far (``bar``; ``ledger.paired``).
+    ``on_no_gain``: what a training rung decided no better does to the climb (stop, or continue)."""
     if goal is not None and score >= goal:
         return f"meets the goal {goal:g}: stop here", True, True
     if vs["better"]:
@@ -81,6 +93,8 @@ def judge(rung: str, score: float, vs: dict[str, Any], bar: str, goal: float | N
     if vs["decided"]:  # not better, and the interval rules out a gain worth having
         if rung in PROMPT:
             return f"within noise of {bar}", False, False
+        if on_no_gain == "continue":
+            return f"no gain over {bar}: at most {high:+.3f} on {rows} dev rows; climbing on as planned", False, False
         return (f"no gain over {bar} worth the next rung: at most {high:+.3f} on {rows} dev rows; stop climbing",
                 False, True)
     undecided = (f"undecided against {bar}: {rows} dev rows cannot tell this gain from noise (interval {low:+.3f} "

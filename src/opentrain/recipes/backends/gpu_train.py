@@ -760,8 +760,8 @@ def _sft(pol, items, s, emit, grade, rng, t0, start: int = 0):
 
 
 def _agent_round(pol, items, emit, t0):
-    """One agent RL round: its updates (``algorithm.round_updates``) at the rates the run's schedule gives
-    them (``extra.lrs``, from ``algorithm.round_lrs``; one update at ``learning_rate`` without)."""
+    """One RL update from scored attempts (``rl_update``): its small steps (``algorithm.round_updates``) at
+    ``extra.lrs`` (``algorithm.update_lrs``; one step at ``learning_rate`` without)."""
     traces = [x["trace"] for x in items]
     lrs = [float(v) for v in (pol.spec.get("extra") or {}).get("lrs") or [pol.spec["learning_rate"]]]
     chunks = algorithm.round_updates([t.get("group") for t in traces], len(lrs))

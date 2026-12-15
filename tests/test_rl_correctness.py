@@ -9,7 +9,7 @@ from types import SimpleNamespace
 import pytest
 
 from opentrain.recipes import defaults
-from opentrain.recipes.backends import algorithm, gpu_train, harbor_rl, modal_rl
+from opentrain.recipes.backends import algorithm, gpu_train, harbor_rl
 
 
 class Pol:
@@ -90,7 +90,7 @@ def test_the_sampling_seed_follows_the_spec_seed_and_the_step():
 
 
 def test_no_model_name_is_special_cased_in_the_rl_path():
-    for mod in (gpu_train, algorithm, modal_rl, harbor_rl):
+    for mod in (gpu_train, algorithm, harbor_rl):
         src = open(mod.__file__).read()
         assert 'base_model"] ==' not in src and "base_model ==" not in src, mod.__name__
         assert '"Qwen/' not in src, mod.__name__
@@ -111,22 +111,17 @@ def test_a_round_is_several_small_updates_that_warm_up():
     assert algorithm.round_updates(groups, 2) == [[0, 1, 4, 5, 6], [2, 3]]
     assert algorithm.round_updates(groups, 1) == [list(range(7))] and algorithm.round_updates(groups, 9) == \
         algorithm.round_updates(groups)
-    # the first round warms up from a fraction of the rate; later rounds run at it
-    first = algorithm.round_lrs(0, 3, 4, 4e-5)
-    assert first == pytest.approx([1e-5, 2e-5, 3e-5, 4e-5]) and algorithm.round_lrs(1, 3, 2, 4e-5) == [4e-5] * 2
-    assert algorithm.round_lrs(0, 1, 4, 4e-5) == pytest.approx([2e-5, 4e-5, 4e-5, 4e-5])  # a run of one round
-    assert algorithm.round_lrs(0, 3, 2, 4e-5, warmup_rounds=2) == pytest.approx([1e-5, 2e-5])  # set by the person
-    assert algorithm.round_lrs(1, 3, 2, 4e-5, warmup_rounds=2) == pytest.approx([3e-5, 4e-5])
-    assert algorithm.round_lrs(0, 3, 2, 4e-5, warmup_rounds=0) == [4e-5] * 2
+    # from a fresh optimizer the small steps ramp up; from a carried one they run at the rate
+    assert algorithm.update_lrs(4, 4e-5) == pytest.approx([8e-6, 1.6e-5, 2.4e-5, 3.2e-5])
+    assert algorithm.update_lrs(2, 4e-5, fresh=False) == [4e-5] * 2
+    assert algorithm.update_lrs(3, 4e-5, warmup=1) == pytest.approx([2e-5, 4e-5, 4e-5])
 
 
 def test_rl_defaults_have_one_source():
     assert {m: algorithm.DEFAULTS[m] for m in defaults.SAMPLING} == defaults.SAMPLING
     assert gpu_train.DEFAULTS is algorithm.DEFAULTS
-    assert modal_rl.DEFAULTS["learning_rate"] == defaults.RL_LEARNING_RATE == defaults.rl_learning_rate(4)
+    assert defaults.RL_LEARNING_RATE == defaults.rl_learning_rate(4)
     assert defaults.rl_learning_rate(30) == defaults.RL_LEARNING_RATE / 2
-    assert (modal_rl.DEFAULTS["steps"], modal_rl.DEFAULTS["per_step"], modal_rl.DEFAULTS["k"]) == \
-        (harbor_rl.DEFAULTS["steps"], harbor_rl.DEFAULTS["prompts_per_step"], harbor_rl.DEFAULTS["samples"])
     grader = {"type": "number"}
     r = defaults.recipe("reason", 400, "Qwen/Qwen3.5-4B", method="rl", grader=grader)
     assert r["learning_rate"] == defaults.RL_LEARNING_RATE and r["extra"]["steps"] == 50  # rows / 8

@@ -64,7 +64,7 @@ VERBS: dict[str, tuple[str, dict[str, str]]] = {
             "is the coding training set and its run. Read an action's `help` before its first paid run: the "
             "pre-flight and the order rules it checks are there",
             {"ladder": "dataset_ladder", "dataset": "dataset_train", "build": "data_build", "train": "job_start",
-             "sample": "sample_run", "rl": "rl_run", "prompt": "prompt_version", "command": "job_command"}),
+             "sample": "sample_run", "rl": "rl_update", "prompt": "prompt_version", "command": "job_command"}),
     "jobs": ("Jobs: what runs, one job's state, its log (cleaned, the crash and its known fix first)",
              {"list": "jobs", "status": "job_status", "logs": "job_logs", "wait": "job_wait", "stop": "job_stop"}),
     "eval": ("Measure: score on sealed rows or tasks, past results, the before/after page, one prompt, the "

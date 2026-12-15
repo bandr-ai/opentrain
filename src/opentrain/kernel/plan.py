@@ -41,8 +41,8 @@ KINDS = {
     "train": "train on a cluster (SFT or another method)",
     "prompt": "GEPA rewrites the system prompt on training rows (`run dataset method=prompt`): calls to the task "
               "and reflection models",
-    "ladder": "climb the recipe ladder (`run ladder`): prompt, GEPA, SFT, then RL, cheapest first, stopping when one "
-              "is good enough; its estimate is the cap for every rung",
+    "ladder": "climb the rungs the agent chose (`run ladder`), each measured on a dev slice, stopping when one is "
+              "good enough; its estimate is the cap for every rung",
     "command": "a command or script run as a job (the user's own environment, harness, cluster): its cost counts",
     "rewrite": "send commit diffs to Claude to write clearer task instructions (code leaves this machine)",
     "serve": "deploy a model server on Modal (bills while a container is up)",

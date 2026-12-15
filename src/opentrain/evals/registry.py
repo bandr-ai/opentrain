@@ -47,7 +47,8 @@ class Version:
     A ``prompt`` version (``backend == "prompt"``) is nothing else: ``checkpoint`` names the model it
     wraps (a target like ``modal/<base>``, ``base`` for the coding base model, or a trained version)."""
     origin: dict[str, Any] | None = None
-    """For weights registered from outside OpenTrain: what was given, where it was found, the revision checked."""
+    """Where the weights came from: from outside OpenTrain (what was given, where it was found, the revision
+    checked), or an RL update (``kind: rl_update``: the batch it learned from, the version it went on from)."""
     recipe_hash: str | None = None
     """The hash of the data recipe its training set was built with, so the scoreboard can compare data recipes."""
 

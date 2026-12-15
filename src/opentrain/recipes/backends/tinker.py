@@ -364,10 +364,11 @@ class TinkerBackend:
 
     def estimate(self, spec: TrainSpec) -> float:
         check("tinker", spec)
-        if spec.extra.get("environment") == "harbor":  # pi's attempts on task folders, not the rows of a file
-            from opentrain.recipes.backends.harbor_rl import tokens_estimate, usd
+        if spec.extra.get("environment") == "attempts":  # rl_update: a logprob pass and a training pass per token
+            from opentrain.recipes.backends.harbor_rl import update_tokens, usd
 
-            return usd(tokens_estimate(spec.extra), loop_prices(spec))
+            n = update_tokens(read_examples(spec.data))
+            return usd({"prefill": n, "train": n}, loop_prices(spec))
         if spec.method != "sft":
             rows = read_examples(spec.data)
             chars = sum(len(json.dumps(r["messages"][:-1] if r["messages"][-1].get("role") == "assistant"
@@ -392,7 +393,7 @@ class TinkerBackend:
         if not ok:
             raise RuntimeError(f"tinker backend unavailable: {why}")
         preflight()
-        if spec.extra.get("environment") != "harbor" and not Path(spec.data).is_file():  # harbor reads task folders
+        if not Path(spec.data).is_file():
             raise FileNotFoundError(f"training data {spec.data} does not exist")
         price = price_per_mtok(spec)
         prices = loop_prices(spec) if spec.method != "sft" else None

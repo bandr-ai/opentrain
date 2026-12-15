@@ -51,10 +51,16 @@ student that already does something right. Numbers are the papers' own, on SWE-b
 
 What this means here:
 - **Rung 0 comes before any paid run**: score the base with a good prompt first; skip it only with a reason.
-- **On a dataset, `run ladder` climbs for you**: prompt, GEPA, SFT, then RL where the recipe has them, each
-  decided on a dev slice of training rows, stopping at the goal, the cap (one plan step of kind ladder) or a
-  rung that adds nothing beyond noise; only the winner is scored on held-out rows. `run dataset` refuses a
-  dearer method before the cheaper ones were scored unless `skip_reason` says why.
+- **On a dataset, plan the climb, then `run ladder` runs it**: pick the rungs that suit this data, base model
+  and budget and say why (`rungs`, `why`). A few hundred rows with good answers: prompt, GEPA, SFT. A python
+  grader and answers without reasoning on a thinking model: prompt, then rl or rejection, not SFT. A tight
+  budget: the prompt rungs alone. Each rung is decided on a dev slice of training rows (size it with
+  `dev_rows`: under 30 rows most comparisons come back undecided); the climb stops at the goal or the cap (one
+  plan step of kind ladder), and at a training rung that adds nothing unless you pass `on_no_gain: continue`
+  (SFT that adds nothing does not always mean RL will not). Only the winner is scored on held-out rows. `run
+  dataset` refuses a dearer method before the cheaper ones were scored unless `skip_reason` says why.
+- **The recipe's numbers are starting points.** `cook recipe` gives each with the rule of thumb behind it
+  (its starting points); change them when the data says so, one at a time, and say why.
 - **Rung 1 is the default first run.** `run build` takes the person's sessions and verified passes.
   A public share (`data public_traces`, weighted by the recipe's mix.public) is your decision per person: more when their own
   good examples are few or the personal eval gap is large, settled by an ablation on the sealed personal eval. Review source
@@ -64,9 +70,12 @@ What this means here:
   `run sample` with `teacher` = the SFT version, n 4 on training tasks; `run build` keeps the shortest
   pass per task; `run train`. Call it "a reinforcement round (keep what passes)", not GRPO. SWE-Gym's
   negative result is why it is a separate, scored run and never assumed to help.
-- **Rungs 3 and 4 are not coding tools here yet.** `run dataset` runs `opd` and `rl` on single-turn
-  data only. For a coding student, propose them only when the person has their own harness (the
-  tinker-cookbook harbor_rl recipe, rLLM, SkyRL), run through `run command` as a `command` plan step.
+- **Rung 4 is blocks you drive, not a loop that runs for you.** `run sample` makes a batch of the
+  model's own attempts (its result names the tasks that came out both passing and failing); `run rl
+  sample=<that job>` makes one update from that batch, starting from the weights that made it, and
+  registers a version. You decide each round from what the last one showed (`references/recipes.md`,
+  "Driving RL rounds"). Rung 3 on a coding agent is still an external harness (rLLM, SkyRL) through
+  `run command` as a `command` plan step; `run dataset` runs `opd` and `rl` on single-turn data.
 - **Rough task counts** (starting point, sweep it: no paper measured this split on personal repos):
   under ~100 verified training tasks, stay on rung 1 and mine or generate more; ~100 to 1,000, rungs
   1 and 2; thousands of container-proven tasks with mid pass rates before rung 4 is worth its cost.

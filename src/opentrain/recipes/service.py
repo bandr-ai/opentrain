@@ -252,7 +252,7 @@ class RunService:
                 "no_record": sum(1 for a in atts if not _known(a)),
                 "where": where,
                 "gpu_cost_usd": gpu,
-                "never_passed": fr.none_passed, "always_passed": fr.all_passed, "rates": fr.rates}
+                "never_passed": fr.none_passed, "always_passed": fr.all_passed, "mixed": fr.mixed, "rates": fr.rates}
 
     HOLD_SECONDS = 1800  # reserved up front for serving: half an hour of the GPU, settled to what was used
 

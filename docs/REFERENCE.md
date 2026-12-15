@@ -77,9 +77,9 @@ each trainer runs, and which recipe settings it applies, is declared in `opentra
 shown by the `backends` tool. A setting a trainer would not apply is refused before anything is paid.
 
 With thinking on (the dataset's `inference.thinking`), `sft` needs answers that show their reasoning
-(a `<think>...</think>` block): on answer-only rows it would teach the model to skip its thinking. Then
-the plan moves on to `rejection` or `rl`, which learn from the model's own reasoning, or says what
-would work.
+(a `<think>...</think>` block): on answer-only rows it would teach the model to skip its thinking. The
+recipe says so and lists what would work (add the reasoning, turn thinking off, or `rejection` / `rl`,
+which learn from the model's own reasoning); the agent chooses, and an `sft` run waits until it has.
 
 Graders that run in the loop: exact, contains, regex, json, number, and `python`, your own
 environment:
@@ -93,6 +93,13 @@ def reward(prompt: str, answer: str, reference: str | None) -> float:   # 0..1
 Its code goes to the GPU with every job. Before proposing RL the agent asks whether you have an
 environment, wraps it, and proves it on controls (the reference scores high, an empty or stuffed
 answer does not). Multi-turn environments are not supported in the loop yet.
+
+On coding tasks, RL is two building blocks the agent drives: `run sample` (pi's attempts at training
+tasks, each scored by the task's tests) and `run rl sample=<job>` (`rl_update`: one update from that
+batch, from the weights that made it, on Modal or Tinker, registered as a version). How many rounds,
+which tasks, how many attempts, how a timeout counts and when to stop are the agent's choice each
+round; the guards (training tasks only, the model's own attempts, its own weights and optimizer, no
+update from a batch with no signal) hold whatever it chooses. See [docs/MICRO-RL.md](./MICRO-RL.md).
 
 `dataset_recipe` returns the plan, the settings for each method and its cost, GPU and minutes on
 your trainer, so every proposal carries a real price.
@@ -330,10 +337,17 @@ Markdown in `.opentrain/commands/`.
 
 ## Recipes
 
-For datasets, `dataset_recipe` picks the settings from the task kind (labels, structured output,
+For datasets, `dataset_recipe` gives starting settings from the task kind (labels, structured output,
 free-form answers, read from the grader and the answers), the number of rows and the base model's
 size, says what to do first (distil missing answers with a strong teacher) and what to try if the
-run does not beat the baseline. `dataset_train` applies it unless told otherwise. Measured results
+run does not beat the baseline. Each setting comes with the rule of thumb it came from
+(`starting_points`): they are fallbacks, not measured on your data, and the agent sets its own when
+the rows, the model or the budget call for it. `dataset_train` applies them unless told otherwise.
+
+`run ladder` climbs the rungs the agent planned, in its order, with its reasons (`rungs`, `why`):
+prompt and GEPA first as the bar when asked for, then the training rungs. Each is decided on a dev
+slice of training rows; the climb stops at the goal or the cap, and at a training rung that adds
+nothing unless the plan said to go on (`on_no_gain: continue`). Measured results
 are in [docs/RECIPES.md](./RECIPES.md).
 
 ### Coding-agent work: recipes are skills

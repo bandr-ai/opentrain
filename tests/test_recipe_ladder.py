@@ -20,12 +20,21 @@ KEY = "Reply with yes- and the number."
 # ---------------------------------------------------------------------- the rules
 
 
-def test_rungs_follow_cost_order_and_the_recipe():
-    assert L.rungs(["prompt", "sft", "opd", "rejection"]) == ["prompt", "gepa", "sft", "opd", "rejection"]
-    assert L.rungs(["sft"]) == ["sft"]  # the base cannot be called: no prompt rungs
-    assert L.rungs(["prompt", "sft", "rl"], ["rl", "prompt"]) == ["prompt", "rl"]
+def test_the_agent_picks_the_rungs_and_their_order_from_what_the_recipe_has():
+    assert L.available(["prompt", "sft", "opd", "rejection"]) == ["prompt", "gepa", "sft", "opd", "rejection"]
+    assert L.available(["sft"]) == ["sft"]  # the base cannot be called: no prompt rungs
+    assert L.rungs(["prompt", "sft", "rl"], ["rl", "prompt"]) == ["rl", "prompt"]  # its order, not cost order
+    assert L.rungs(["prompt", "sft", "opd"], ["opd", "sft"]) == ["opd", "sft"]
     with pytest.raises(L.LadderError, match="rl is not a rung"):
         L.rungs(["prompt", "sft"], ["rl"])
+    with pytest.raises(L.LadderError, match="name the rungs to climb, in order, and why: this dataset has prompt"):
+        L.rungs(["prompt", "sft"], None)
+    with pytest.raises(L.LadderError, match="twice"):
+        L.rungs(["prompt", "sft"], ["sft", "sft"])
+    nothing = {"better": False, "decided": True, "rows": 40, "ci": (-0.1, 0.02)}
+    assert L.judge("sft", 0.5, nothing, "v1", None)[2] is True  # stops by default
+    said, new, stop = L.judge("sft", 0.5, nothing, "v1", None, on_no_gain="continue")
+    assert not new and not stop and "climbing on as planned" in said
 
 
 def test_the_dev_slice_is_stable_and_leaves_rows_to_train_on():
@@ -111,6 +120,8 @@ def _call(c, tool, **inp):
 
 
 def _climb(t, **inp):
+    inp.setdefault("rungs", ["prompt", "gepa", "sft"])
+    inp.setdefault("why", "few rows and a callable base: the prompt rungs first, then SFT")
     out = _call(t.c, "run", action="ladder", name="yn", model="fake/task", settings={"gepa": {"budget": 30,
                 "reflection_model": "fake/reflect"}}, **inp)
     jid = out.split("job ")[1].split(":")[0]
@@ -211,3 +222,23 @@ def test_a_dearer_method_waits_for_the_cheaper_ones_unless_the_person_asked(ladd
 
     run(ladder.project.state, ladder.project.directory, "yn", v, split="train", limit=5)
     assert D.untried(ctx, "yn", "sft", ["prompt", "sft"]) == []
+
+
+def test_a_climb_is_planned_by_the_agent_with_its_reasons(ladder, monkeypatch):
+    monkeypatch.setattr(complete_mod, "_provider", _provider(KEY))
+    ladder.plan("ladder", 2.0)
+
+    def refused(**inp):
+        r = ladder.c.post("/api/outside/call", {"name": "dataset_ladder", "input": {"name": "yn", "model": "fake/task",
+                                                                                   **inp}})
+        assert r["is_error"]
+        return r["output"]
+
+    assert "rungs" in refused(why="x")  # no default climb
+    assert "say why these rungs (prompt, sft)" in refused(rungs=["prompt", "sft"], why=" ")
+    assert '"stop", "continue"' in refused(rungs=["sft"], why="x", on_no_gain="maybe")
+    assert "sft" not in _methods(ladder)
+    res, jid = _climb(ladder, system=KEY, goal=0.9, rungs=["prompt"], why="the prompt may be enough")
+    job = ladder.project.store.get("job", jid)
+    assert job["planned"] == ["prompt"] and job["why"] == "the prompt may be enough" and job["on_no_gain"] == "stop"
+    assert [r["rung"] for r in res["rungs"]] == ["base", "prompt"]

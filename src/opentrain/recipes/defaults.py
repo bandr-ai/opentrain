@@ -59,7 +59,8 @@ SAMPLING: dict[str, dict] = {
 (``sampling_steps``)."""
 
 RL_LEARNING_RATE = 4e-5
-"""RL's learning rate for a model up to 10B (single-turn and agent RL alike); larger models halve it."""
+"""RL's default learning rate for a model up to 10B (single-turn RL and ``rl_update`` alike); larger models halve
+it. The agent can set its own."""
 
 
 def rl_learning_rate(params_b: float | None) -> float:
@@ -71,11 +72,6 @@ def sampling_steps(rows: int, prompts_per_step: int = 16) -> int:
     ceil(2 * rows / 16) = rows / 8 by default."""
     return max(20, min(100, -(-2 * rows // max(1, prompts_per_step))))
 
-
-AGENT_RL: dict = {"steps": 10, "per_step": 4, "k": 4, "learning_rate": RL_LEARNING_RATE, "lora_rank": 32,
-                  "max_new_tokens": 2048}
-"""Agent RL on Harbor tasks (Modal: ``modal_rl``; Tinker: ``harbor_rl``): ``steps`` rounds, each ``per_step``
-training tasks attempted ``k`` times by pi, one update per round."""
 
 # Student -> same-tokenizer teacher for on-policy distillation (a larger model of the same family,
 # small enough to share one GPU with the student and its sampler).
@@ -210,11 +206,24 @@ def recipe(kind: str, rows: int, base_model: str, *, labelled: int | None = None
                          "targets than hand-written ones")
     shown = ", ".join(f"{k} {v}" for k, v in extra.items() if k not in ("grader", "temperature"))
     seen = [r for r in priors or [] if str(r.get("method") or "").split(":")[0] == method]
+    starting = {"epochs": "by rows: 4 under 100, 3 under 500, 2 under 5,000, else 1",
+                "learning_rate": (f"{RL_LEARNING_RATE:g} for RL, halved above 10B" if method == "rl" else
+                                  "by task kind (2e-4 for labels, extraction and reasoning, else 1e-4), halved "
+                                  "above 10B" + (", halved again for rejection" if method == "rejection" else "")),
+                "lora_rank": "16 for labels, else 32", "batch_size": "8 (16 for rejection)"}
+    if method in SAMPLING:
+        table = ", ".join(f"{k} {v}" for k, v in SAMPLING[method].items() if k not in ("steps", "max_new_tokens"))
+        starting["extra"] = (f"{table} from the {method} table"
+                             + ("; steps about two passes over the rows, 20 to 100" if "steps" in extra else "")
+                             + "; max_new_tokens by task kind")
+    if learned:
+        starting["learned"] = learned["said"]
     return {**({"learned": learned["said"]} if learned else
                {"learned": f"{len(seen)} past runs of {method} on similar work; none gained for certain with "
                            "other settings, so these are the defaults"} if seen else {}),"kind": kind, "about": KINDS.get(kind, kind), "method": method, "method_about": METHODS[method],
             "plan": plan, "epochs": epochs, "lora_rank": rank, "learning_rate": lr, "batch_size": batch,
             "extra": extra, "before": before, "if_it_does_not_beat_the_baseline": if_not,
+            "starting_points": {**starting, "yours_to_change": STARTING_NOTE},
             "why": f"{kind} task, {rows} rows, {p:g}B base, {method}: rank {rank}, lr {lr:g}"
                    + (f", {epochs} epochs" if method == "sft" else f", {shown}")
                    + (f"; {learned['said']}" if learned else "")}
@@ -264,10 +273,15 @@ def _prompt_recipe(kind: str, rows: int, base_model: str, plan: list[str], promp
     budget = max(val * 3, min(400, DEFAULTS["budget"] + 2 * val))
     extra = {"model": prompt_model, "reflection_model": reflection_model, "budget": budget,
              "minibatch": DEFAULTS["minibatch"], "val_rows": val}
+    starting = {"budget": f"{DEFAULTS['budget']} metric calls plus two per validation row, at least three per "
+                          "validation row, at most 400",
+                "val_rows": f"a third of the rows, 3 to {DEFAULTS['val_rows']}",
+                "minibatch": f"{DEFAULTS['minibatch']} rows per reflection step",
+                "reflection_model": "the chat's own model", "yours_to_change": STARTING_NOTE}
     before = [f"only {rows} training rows: GEPA needs at least 6, and a validation split under ~15 rows is noisy"] \
         if rows < 30 else []
     return {"kind": kind, "about": KINDS.get(kind, kind), "method": "prompt", "method_about": METHODS["prompt"],
-            "plan": plan, "extra": extra, "before": before,
+            "plan": plan, "extra": extra, "before": before, "starting_points": starting,
             "cost_estimate": estimate(budget, extra["minibatch"], prompt_model, reflection_model),
             "if_it_does_not_beat_the_baseline": [
                 "hand-write the prompt you would give a careful contractor (prompt_version) and score that",
@@ -275,6 +289,11 @@ def _prompt_recipe(kind: str, rows: int, base_model: str, plan: list[str], promp
                 "prompt version"],
             "why": f"{kind} task, {rows} rows: try the base with a better system prompt first ({budget} metric calls "
                    f"on training rows, {val} of them for validation; reflection by {reflection_model})"}
+
+
+STARTING_NOTE = ("these are rules of thumb, not measured on this data: set any of them (run dataset settings and "
+                 "arguments, run ladder settings per rung) when the rows, the model or the budget call for it, and "
+                 "say why; `plan` is the order methods are usually worth trying, not one to follow")
 
 
 def _plan(kind: str, graded_here: bool, teacher: str | None, prompt_ok: bool = False) -> list[str]:
