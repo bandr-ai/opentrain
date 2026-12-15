@@ -794,7 +794,6 @@ def peek_hf(dataset: str, fetch=_get_json, *, config: str | None = None, split: 
 
 
 KAGGLE = "https://www.kaggle.com/api/v1"
-TABULAR = (".csv", ".tsv", ".jsonl", ".ndjson", ".json")
 
 
 def kaggle_auth() -> dict[str, str]:
@@ -816,40 +815,17 @@ def kaggle_auth() -> dict[str, str]:
     raise DatasetError("Kaggle needs a key: connect Kaggle in Settings (username:key from kaggle.com/settings, or an API token)")
 
 
-def read_kaggle(dataset: str, *, file: str | None = None, limit: int = 2000, fetch=None,
+def read_kaggle(dataset: str, *, file: str | None = None, limit: int = 2000,
                 cache: Path | None = None) -> tuple[list[dict[str, Any]], dict[str, Any]]:
     """Rows of a Kaggle dataset (``owner/name``) or competition (``competitions/<name>``): downloaded to disk
-    and unpacked (``data/sources.py``), then one table read (the one named, else the largest). ``fetch``
-    (tests) hands over the zip's bytes instead."""
-    import zipfile
+    and unpacked (``data/sources.py``), then one table read (the one named, else the largest)."""
+    import tempfile
 
-    if not re.fullmatch(r"(competitions/)?[\w.-]+(/[\w.-]+)?", dataset or "") or "/" not in dataset:
-        raise DatasetError(f"{dataset!r} is not a Kaggle dataset (owner/name) or competition (competitions/<name>)")
-    if fetch is None:
-        import tempfile
+    from opentrain.data import sources
 
-        from opentrain.data import sources
-
-        rows, got = sources.read(f"kaggle:{dataset}", cache or Path(tempfile.gettempdir()) / "opentrain-sources",
-                                 file=file, limit=limit)
-        return rows, {"kaggle": dataset, "file": got["file"]}
-    try:
-        blob = fetch(f"{KAGGLE}/datasets/download/{dataset}")
-    except urllib.error.HTTPError as exc:
-        raise DatasetError(f"Kaggle refused {dataset}: HTTP {exc.code} (private, a competition, or a bad key)") from None
-    try:
-        z = zipfile.ZipFile(io.BytesIO(blob))
-    except zipfile.BadZipFile:
-        return parse_bytes(blob, file or "data.csv")[:limit], {"kaggle": dataset}
-    files = [i for i in z.infolist() if i.filename.lower().endswith(TABULAR)]
-    if file:
-        files = [i for i in files if i.filename == file or i.filename.endswith("/" + file)]
-    if not files:
-        names = ", ".join(i.filename for i in z.infolist()[:20])
-        raise DatasetError(f"no {'file ' + file if file else 'CSV/JSON/JSONL file'} in {dataset}; it has: {names}")
-    pick = max(files, key=lambda i: i.file_size)
-    rows = parse_bytes(z.read(pick), pick.filename)[:limit]
-    return rows, {"kaggle": dataset, "file": pick.filename}
+    rows, got = sources.read(f"kaggle:{dataset}", cache or Path(tempfile.gettempdir()) / "opentrain-sources",
+                             file=file, limit=limit)
+    return rows, {"kaggle": dataset, "file": got["file"]}
 
 
 # ---------------------------------------------------------------------- the store
