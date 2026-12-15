@@ -20,5 +20,5 @@ def test_the_profile_says_what_the_person_works_on_and_how_much_of_their_own_dat
     assert p["coding_sessions"] == 3 and p["languages"] == {"go": 4, "typescript": 2, "docs": 1}
     assert p["repos"][0] == {"repo": "/r/api", "sessions": 2, "requests": 3, "languages": {"go": 4, "docs": 1}}
     assert p["own_data"]["examples"] == 2 and p["own_data"]["ended_well"] == 1
-    assert p["volume_sources"]["generated_tasks"] == ["go", "typescript"] and "note" not in p
+    assert "note" not in p
     assert coding.languages_of(["a/b.py", "c.TSX", "Makefile"]) == {"python": 1, "typescript": 1, "other": 1}

@@ -39,31 +39,15 @@ repos, main languages, each track's sealed items. Its result gives **how their
 agent did on this work, from their history**: the frontier reference for every later comparison; call
 it exactly that, never a measured score.
 
-## What their history is for, and where the volume comes from
+## Their history says what to train on; finding the data is yours
 
-Their history is a **profile** and an **eval** first, and only a small part of the training data:
-- **Profile**: `traces profile` says which repos, languages and kinds of work they use the agent for, and what
-  goes wrong. Every data choice below follows it.
-- **Eval**: the newest ~30% of each repo's work is sealed. That is what "better" means for them.
-- **Their own examples**: the sessions that ended well teach their conventions and style. They are usually
-  tens to a few hundred after sealing, far fewer than a model needs to get more capable: SWE-Gym trained on
-  491 trajectories, SWE-smith on 5,016, and R2E-Gym's 14B kept improving to 800.
-
-So size the volume before you plan training, from the profile's counts, and say it in one line ("312
-examples of yours, 40 training tasks: enough to learn your style, not enough to get better at the work").
-Then add volume matched to the profile, cheapest and closest first:
-1. **Generated tasks in their repos** (`tasks generate`, step 2): their code, their tests, hundreds per repo.
-   The best volume there is, when their main languages are ones it supports (the profile says).
-2. **Public trajectories matched to the profile** (`data public_traces`): same languages (`where` on the
-   dataset's language column), same kinds of work. This is the coding version of searching for data
-   (data/find); weight it in the data recipe's mix.
-3. **A teacher's passes on generated tasks** (`tasks teach`): only when the person agreed to use their
-   Claude plan or a key for it.
-
-Expect what the volume allows, and say it: their examples alone move style and conventions; a capability
-gain needs the volume above, and the sealed eval is the judge. Without any volume source (an unsupported
-language, no tests, no public data that fits), say so before proposing paid training: a better prompt
-(`run prompt` with their CLAUDE.md) may be the honest first step.
+Their history shows what they use their coding agent for (`traces profile`: repos, languages, kinds of work,
+what goes wrong) and gives their eval (the sealed newest work). Their own examples are rarely enough to train
+on alone, so find more that fits that work, the way data/find does for a dataset: public coding-agent
+trajectories (`data search`, `data public_traces`), public task environments for sampling, keep-what-passes
+and RL (`tasks import`, Harbor's registry or any folder of Harbor tasks; `preview` first), generated tasks in
+their repos (`tasks generate`), a teacher's passes when they agreed to one. Which sources, how much of each and
+what to expect from them is your call from what you find, their goal and their budget; say it in the plan.
 
 ## SFT does not depend on task mining
 
@@ -107,11 +91,9 @@ references/students.md). Pick one `ready_on` a connected trainer, say why in a l
 Ask only what to connect when none is.
 
 `cook set` both recipes, with the idea under test:
-- **data**: their sessions that ended well, verified passes, generated tasks' passes, the chosen
-  themes, and public trajectories matched to the profile. The shares follow the volume count above: few
-  examples of their own means a larger public share. An ablation on the sealed personal eval (with vs
-  without the public share) settles it. State sources, shares and licenses, and what is left out (sealed
-  tasks' sessions, sessions that did not end well, loops) and why.
+- **data**: what you found for their work and why each source fits, with its share and license; what is left
+  out (sealed tasks' sessions, sessions that did not end well, loops) and why. An ablation on the sealed
+  personal eval (with vs without a source) settles a share you are unsure of.
 - **training**: rung 1 then rung 2 (SFT, then a keep-what-passes round); RL rounds (`run rl`, post-train
   "Driving RL rounds") only when sampling shows enough training tasks it solves sometimes; the student;
   rank 32, lr 1e-4, 2 epochs unless the data says otherwise (references/recipes.md), and why.

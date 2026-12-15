@@ -593,6 +593,82 @@ def _levels(text: str) -> tuple[int, ...]:
     return out
 
 
+def tasks_import(ctx: ToolContext, dataset: str, match: str | None = None, limit: int = 50, where: str = "auto",
+                 preview: bool = False, names: list[str] | None = None) -> ToolResult | Any:
+    """Public coding task environments (Harbor's format) as training tasks: ``data/hub.py``. ``preview`` lists
+    what fits without proving anything; otherwise each picked task is proved in a container and only proved
+    ones are stored (training only, never sealed)."""
+    import shutil
+
+    from opentrain.data import hub
+    from opentrain.data.tasks import Controls, Store, TaskRejected
+    from opentrain.evals import harbor
+
+    state = ctx.project.state
+    root = state / "tmp" / "hub" / hub.task_id(dataset, "x").removesuffix("--x")
+    try:
+        folders = hub.task_folders(hub.download(dataset, root))
+    except (hub.HubError, OSError) as exc:
+        raise ToolError(str(exc)) from None
+    infos = {f: hub.describe(f) for f in folders}
+    fit = [f for f in folders if hub.matches(infos[f], match) and (not names or f.name in names)]
+    if preview:
+        from collections import Counter
+
+        repos = Counter(str(infos[f]["metadata"].get("repository") or f.name.split(".")[0]) for f in fit)
+        kinds = Counter(str(infos[f]["metadata"].get("category") or "?") for f in fit)
+        return {"dataset": dataset, "tasks": len(folders), "matching": len(fit), "repos": dict(repos.most_common(12)),
+                "kinds": dict(kinds.most_common(8)),
+                "provable": sum(1 for f in fit if infos[f]["has_solution"] and infos[f]["has_tests"]),
+                "examples": [{k: infos[f][k] for k in ("name", "first_line", "image")} for f in fit[:6]],
+                "note": "a public benchmark you also report a score on must not be trained on: import it for "
+                        "training only if no result here is measured on it"}
+    if not fit:
+        raise ToolError(f"none of {dataset}'s {len(folders)} tasks match {match!r}; preview with another match")
+    if where == "auto":
+        where = "docker" if shutil.which("docker") and shutil.which("uvx") else ""
+    if where not in harbor.ENVIRONMENTS:
+        raise ToolError("public tasks are proved and run in their own published containers: Docker here (start it), "
+                        f"or a cloud environment you have connected ({', '.join(e for e in harbor.ENVIRONMENTS if e != 'docker')})")
+    picked = hub.spread(fit, max(1, min(int(limit), 500)))
+
+    def work(job: JobContext) -> Any:
+        staged = state / "tmp" / "hub" / f"import-{job.job_id}"
+        made, rows = [], []
+        for f in picked:
+            try:
+                made.append(hub.convert(f, staged, dataset))
+            except hub.HubError as exc:
+                rows.append({"task": f.name, "kept": False, "why": str(exc)})
+        job.progress(None, f"proving {len(made)} public tasks in {where}: the reference must pass, doing nothing fail")
+        proofs = harbor.prove(made, env=where, work=state / "tmp" / "harbor", concurrent=4) if made else {}
+        store = Store(state)
+        for folder in made:
+            p = proofs.get(folder.name)
+            try:
+                if p is None:
+                    raise TaskRejected("did not run")
+                store.add(folder, Controls(reference=p.reference is True, noop=p.noop, detail=p.detail))
+                rows.append({"task": folder.name, "kept": True})
+            except TaskRejected as exc:
+                rows.append({"task": folder.name, "kept": False, "why": str(exc) + (f" ({p.detail})" if p and p.detail else "")})
+        shutil.rmtree(staged, ignore_errors=True)
+        return {"dataset": dataset, "where": where, "kept": sum(r["kept"] for r in rows), "tried": len(rows),
+                "tasks": rows}
+
+    def summary(r: Any) -> str:
+        bad = [t for t in r["tasks"] if not t["kept"]]
+        return (f"{r['kept']} of {r['tried']} public tasks from {dataset} proved in {r['where']} and added as training "
+                "tasks (never sealed)." + (f" Not kept: {'; '.join(t['task'] + ': ' + t['why'][:80] for t in bad[:3])}."
+                                           if bad else "")
+                + " Sample them (`run sample` with their task_ids, where docker or a cloud environment) to find the "
+                  "ones the model solves sometimes.")
+
+    job = _jobs(ctx).start_local(ctx.session_id, "prove", f"import {len(picked)} public tasks from {dataset}", work,
+                                 summarize=summary)
+    return _started(job, "importing public tasks", ctx)
+
+
 def tasks_prove(ctx: ToolContext, task_ids: list[str] | None = None, where: str = "auto", limit: int = 40) -> ToolResult:
     """Prove training tasks: the reference must pass, doing nothing must fail. In their own container
     (Harbor: docker, modal, ...) when one is available or named, else again in a fresh local box. ``auto``
@@ -1745,6 +1821,19 @@ def tools() -> list[Tool]:
           "environment bills its own account.",
           S({"task_ids": {"type": "array", "items": {"type": "string"}}, "where": {"type": "string"},
              "limit": {"type": "integer"}}), tasks_prove),
+        T("tasks_import", "Public coding task environments as training tasks (Harbor's format: each task its own "
+          "container, instruction, tests and reference solution). `dataset`: a Harbor registry name (swesmith, "
+          "swe-gen-js, swebench_multilingual, swebenchpro, LiteCoder/LiteCoder-rl, ...; `harbor datasets list`) or a "
+          "local folder of Harbor tasks. `match`: comma-separated words, any of which a task's metadata, image or "
+          "first line must contain (a language, a repo, a kind of work). `preview` true: what fits, free, nothing "
+          "proved. Otherwise a job proves up to `limit` of them (spread over their repos) in `where` (docker or a "
+          "cloud environment) and keeps the proved ones as training tasks: never sealed, for sampling, keep-what-"
+          "passes and RL. Never import a benchmark you also report a score on.",
+          S({"dataset": {"type": "string"}, "match": {"type": "string"}, "limit": {"type": "integer"},
+             "where": {"type": "string"}, "preview": {"type": "boolean"},
+             "names": {"type": "array", "items": {"type": "string"}, "description": "only these task folder names"}},
+            ["dataset"]), tasks_import,
+          permission=lambda a: [("download", f"Harbor dataset {a['dataset']}")], changes_state=True),
         T("plan_set", "Set this chat's plan: one step per paid or long job of the recipe you chose, in order; the "
           "person approves it once. Each step is {id?, kind: sample_base|sample_version|eval|train|prompt|ladder|teach|rewrite|command|serve|sample_frontier, "
           "label (a few words), note?, estimate_usd, minutes, then?, needs?, about?, priced_after?, approves?}. "

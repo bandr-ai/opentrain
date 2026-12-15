@@ -236,8 +236,6 @@ LANGUAGES = {".py": "python", ".ts": "typescript", ".tsx": "typescript", ".js": 
              ".rb": "ruby", ".php": "php", ".c": "c", ".h": "c", ".cc": "c++", ".cpp": "c++", ".cs": "c#",
              ".scala": "scala", ".sql": "sql", ".sh": "shell", ".css": "css", ".html": "html", ".md": "docs",
              ".ipynb": "python"}
-GENERATES = ("python", "typescript", "javascript", "go", "rust", "java")
-"""Languages ``tasks generate`` makes tasks in (``data/lang``; all but Python need Docker)."""
 
 
 def languages_of(paths: list[str]) -> dict[str, int]:
@@ -246,10 +244,8 @@ def languages_of(paths: list[str]) -> dict[str, int]:
 
 
 def traces_profile(ctx) -> Any:
-    """What the person uses their coding agent for, and how much of their own data there is to learn from.
-    A history is a profile and an eval more than a training set: it says which repos, languages and kinds of
-    work matter, and seals the newest work to measure on; its examples are usually far fewer than training
-    needs, so the volume comes from sources matched to this profile."""
+    """What the person uses their coding agent for (repos, languages, what goes wrong) and how much of their own
+    data there is: facts for the agent to find training data that fits their work."""
     from opentrain.data.tasks import HeldoutStore, Store
 
     state = ctx.project.state
@@ -270,7 +266,6 @@ def traces_profile(ctx) -> Any:
     moments = Counter()
     for r in coding:
         moments.update(r.get("moments") or {})
-    top = [k for k, _ in langs.most_common() if k not in ("other", "docs")][:4]
     out = {"coding_sessions": len(coding), "sessions": len(index),
            "repos": [{"repo": k, "sessions": v["sessions"], "requests": v["requests"],
                       "languages": dict(v["languages"].most_common(3))}
@@ -278,13 +273,7 @@ def traces_profile(ctx) -> Any:
            "languages": dict(langs.most_common(8)),
            "what_goes_wrong": dict(moments.most_common(6)),
            "own_data": {"examples": len(exs), "ended_well": well, "training_tasks": len(Store(state).ids()),
-                        "sealed_tasks": len(HeldoutStore(state).ids())},
-           "volume_sources": {
-               "generated_tasks": [lang for lang in top if lang in GENERATES] or "none of the main languages: "
-               "generated tasks need Python, TypeScript/JavaScript, Go, Rust or Java with tests",
-               "public_trajectories": "`data public_traces` filtered to these languages (where= on the "
-                                      "dataset's language column) and kinds of work",
-               "teacher_passes": "a teacher solving generated tasks (`tasks teach`), only with the person's say"}}
+                        "sealed_tasks": len(HeldoutStore(state).ids())}}
     if not any(r.get("languages") for r in coding):
         out["note"] = "these traces were imported before languages were recorded: `traces import` again for them"
     return out
@@ -1044,9 +1033,8 @@ def tools() -> list[Tool]:
           S({"themes": {"type": "array", "items": {"type": "object"}}}, ["themes"]), themes_set, changes_state=True),
         T("themes", "The saved themes and which ones the person chose to fix.", S(), themes, verbatim=True),
         T("traces_profile", "What the person uses their coding agent for, and how much of their own data there is. "
-          "Repos, languages and what goes wrong; examples that ended well, training and sealed tasks; and which "
-          "sources can add volume matched to it (generated tasks in these languages, public trajectories, a "
-          "teacher). Read it before planning training: a history is a profile and an eval, rarely enough data.",
+          "Repos, languages and what goes wrong in their sessions; examples that ended well; training and sealed "
+          "tasks.",
           S(), traces_profile),
         T("themes_choose", "Train against these themes: the trainable ones seen in 5+ sessions you read as real "
           "(data/diagnose), or ones the person named. Decide and say so in a line; never offer a menu of themes.",

@@ -121,7 +121,8 @@ There is no fixed number of rounds, tasks or attempts: they depend on the person
 budget, so you choose them each round and say why.
 
 1. **Find the signal.** `run sample` on training tasks with the current model (the base, or the latest
-   version), n 4 to 8. Only tasks it passes sometimes teach anything; the result lists them. If none are
+   version), n 4 to 8. Training tasks are theirs, generated in their repos, or public task environments that
+   fit their work (`tasks import`). Only tasks it passes sometimes teach anything; the result lists them. If none are
    mixed, RL is the wrong rung for now: more or easier tasks, SFT first, or more attempts per task.
 2. **Update once.** `run rl sample=<job>`. Decide per update:
    - `timeouts`: `fail` when stalling to the cap is the model's own fault (the default, as evals count it);
