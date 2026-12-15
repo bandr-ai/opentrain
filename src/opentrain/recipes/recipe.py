@@ -34,6 +34,22 @@ def get(project: Any, sid: str) -> dict[str, Any]:
     return {"data": r.get("data") or {}, "training": r.get("training") or {}, "history": r.get("history") or []}
 
 
+def training_at(project: Any, sid: str, when: float) -> dict[str, Any]:
+    """The chat's training recipe as it stood at ``when``: its choices replayed up to then, without what tools
+    recorded as used. A chat designs a new recipe when one fails, so the current one says nothing about a model
+    made before it."""
+    state: dict[str, Any] = {}
+    for h in get(project, sid)["history"]:
+        if float(h.get("time") or 0) > when:
+            break
+        if h.get("part") == "training":
+            if h.get("replace"):  # a new design replaced the recipe: nothing of the old one carries on
+                state = {}
+            state.update({k: v for k, v in (h.get("change") or {}).items() if k != "used"})  # a choice, not a record
+            state = {k: v for k, v in state.items() if v is not None}
+    return state
+
+
 def declared_data(project: Any, sid: str | None) -> dict[str, Any] | None:
     """The data recipe's steps this run declared (``recipe_set`` ``data.recipe``), or None."""
     if not sid:
@@ -44,24 +60,71 @@ def declared_data(project: Any, sid: str | None) -> dict[str, Any] | None:
         return None
 
 
-def _save(project: Any, sid: str, part: str, change: dict[str, Any], by: str) -> dict[str, Any]:
+def write_meta(project: Any, sid: str, meta: dict[str, Any], keys: tuple[str, ...] = ("recipes", "recipe_design")) -> None:
+    """Make the session's ``keys`` exactly what ``meta`` has for them: the store merges, so a nested key left out
+    would otherwise survive (a redesign keeping the old recipe's settings). Every other key is left alone, so a
+    model pick saved at the same moment is never undone."""
+    from opentrain.kernel.store import exact, lock_for
+
+    with lock_for(sid):
+        cur = dict((project.session(sid) or {}).get("metadata") or {})
+        patch = exact({k: cur[k] for k in keys if k in cur}, {k: meta[k] for k in keys if k in meta})
+        if patch:
+            project.store.update("session", sid, {"metadata": patch})
+
+
+DROPPED_WITH_METHOD = ("settings", "used")
+"""A change of method drops the old method's settings (unless new ones are given) and what it used: SFT's learning
+rate is never trained with RL. The design stays: the change is a variant of it (``vary``)."""
+
+
+def _save(project: Any, sid: str, part: str, change: dict[str, Any], by: str, replace: bool = False) -> dict[str, Any]:
+    from opentrain.kernel.store import lock_for
+
     if part not in PARTS:
         raise ValueError(f"a recipe part is data or training, not {part!r}")
     root = _root(project, sid)
-    session = project.session(root)
-    meta = dict(session.get("metadata") or {})
-    cur = get(project, root)
-    merged = {**cur[part], **change}
-    history = [*cur["history"], {"part": part, "by": by, "time": time.time(), "change": change}][-40:]
-    meta["recipes"] = {**{p: cur[p] for p in PARTS}, part: merged, "history": history}
-    project.store.update("session", root, {"metadata": meta})
+    with lock_for(root):
+        cur = get(project, root)
+        if replace:
+            merged = dict(change)
+        else:
+            old = cur[part].get("method")
+            same = not change.get("method") or change.get("method") == old
+            if part == "training" and same and isinstance(change.get("settings"), dict) \
+                    and isinstance(cur[part].get("settings"), dict):  # one setting tweaked: the others stay
+                change = {**change, "settings": {k: v for k, v in {**cur[part]["settings"], **change["settings"]}.items()
+                                                 if v is not None}}
+            merged = {**cur[part], **change}
+            if part == "training" and change.get("method") and old and change["method"] != old:
+                dropped = {k: None for k in DROPPED_WITH_METHOD if k in cur[part] and k not in change}
+                change = {**change, **dropped}
+                merged = {k: v for k, v in merged.items() if k not in dropped}
+        entry = {"part": part, "by": by, "time": time.time(), "change": change,
+                 **({"replace": True} if replace else {})}
+        history = [*cur["history"], entry]
+        # the last 40 changes, and every designed recipe and variant however old: credit is read from here
+        keep = set(range(max(0, len(history) - 40), len(history)))
+        history = [h for i, h in enumerate(history)
+                   if i in keep or {"design", "variant"} & set(h.get("change") or {})]
+        write_meta(project, root, {"recipes": {**{p: cur[p] for p in PARTS}, part: merged, "history": history}},
+                   ("recipes",))
     return get(project, root)
 
 
-def intend(project: Any, sid: str, part: str, fields: dict[str, Any]) -> dict[str, Any]:
-    """The agent's side: the recipe's name, why, and the choices it made (free-form, short)."""
+def vary(project: Any, sid: str, vid: str | None, changes: dict[str, Any]) -> None:
+    """Mark the chat's recipe as a variant of its design (``vid``, named by a hash of what changed, so the same
+    change is always the same variant), or as the design itself again when nothing differs (``vid`` None)."""
+    if (get(project, sid)["training"].get("variant") or None) == vid:
+        return
+    _save(project, sid, "training", {"variant": vid, "changes": changes or None}, "agent")
+
+
+def intend(project: Any, sid: str, part: str, fields: dict[str, Any], replace: bool = False) -> dict[str, Any]:
+    """The agent's side: the recipe's name, why, and the choices it made (free-form, short). ``replace``: a new
+    design, which is the whole part: nothing of the recipe before it (settings, filters, what it used) is kept."""
     clean = {str(k)[:40]: v for k, v in (fields or {}).items() if k != "used" and v not in (None, "")}
-    return _save(project, sid, part, clean, "agent")
+    return _save(project, sid, part, clean, "agent", replace)
 
 
 def used(project: Any, sid: str | None, part: str, fields: dict[str, Any]) -> None:

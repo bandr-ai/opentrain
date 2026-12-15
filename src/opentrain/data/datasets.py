@@ -182,13 +182,22 @@ def reference_of(row: dict[str, Any]) -> str | None:
     return msgs[-1]["content"] if msgs and msgs[-1]["role"] == "assistant" else None
 
 
+def answered(row: dict[str, Any]) -> bool:
+    """Whether the row has something to learn from: an assistant turn (text or tool calls) after the last user
+    turn. An agent session ends in its work; a function-calling row with only a prompt and tools has nothing."""
+    msgs = row.get("messages") or []
+    last = max((i for i, m in enumerate(msgs) if m.get("role") == "user"), default=-1)
+    return any(m.get("role") == "assistant" and (m.get("content") or m.get("tool_calls")) for m in msgs[last + 1:])
+
+
 def reference_hash(row: dict[str, Any]) -> str:
     """The row's reference as a short hash: a training-row eval records it, so a later relabel shows."""
     return _sha(reference_of(row))[:16]
 
 
 def prompt_text(row: dict[str, Any]) -> str:
-    return "\n\n".join(m["content"] for m in prompt_of(row) if m["role"] != "system")
+    """The prompt's text; an agent session's turns may be lists of content parts rather than strings."""
+    return "\n\n".join(_text(m.get("content")) for m in prompt_of(row) if m["role"] != "system")
 
 
 def norm_text(text: str) -> str:
@@ -860,6 +869,19 @@ class Datasets:
     def names(self) -> list[str]:
         return sorted(p.name for p in self.root.iterdir() if (p / "meta.json").exists()) if self.root.exists() else []
 
+    TRACES = "traces"
+    """The mix name for the person's agent sessions, already turned into chat examples (``traces import``): a dataset
+    run can mix them in as rows. A dataset named ``traces`` is read as itself."""
+
+    def traces(self) -> list[dict[str, Any]]:
+        """The person's agent sessions as rows ``{id, messages, tools}``: the examples ``traces import`` made."""
+        rows = []
+        for i, ex in enumerate(_read(self.state / "traces" / "examples.jsonl")):
+            if isinstance(ex.get("messages"), list) and ex["messages"]:
+                rows.append({"id": str(ex.get("id") or f"trace-{i}"), "messages": ex["messages"],
+                             **({"tools": ex["tools"]} if ex.get("tools") else {})})
+        return rows
+
     def exists(self, name: str) -> bool:
         return (self._dir(name) / "meta.json").exists()
 
@@ -1031,6 +1053,9 @@ class Datasets:
         heldout: list[tuple[str, str]] = []
         held_keys: set[str] = set()
         for n in names:
+            if n == self.TRACES and n != name and not self.exists(n):  # the agent sessions, as chat rows
+                rows += [(n, r) for r in self.traces()]
+                continue
             if not self.exists(n):
                 raise DatasetError(f"the data recipe mixes in {n!r}, which is not a dataset"
                                    + (f"; have: {', '.join(self.names())}" if self.names() else ""))
@@ -1084,7 +1109,8 @@ class Datasets:
                "split": {"id": split_id(held_ids), "heldout": len(held_ids)},
                "grader": {"type": spec.get("type"), "fingerprint": grader_id},
                "regrade": {name} if grade is not None and spec.get("type") in LOCAL_GRADERS else set(),
-               "require": ("labelled", lambda ex: reference_of(ex) is not None,
+               # a trace row is a whole agent session: its answer is the work it ends with, not a reference
+               "require": ("labelled", lambda ex: reference_of(ex) is not None or (bool(ex.get("tools")) and answered(ex)),
                            "no answer yet (label it with a teacher, or sample answers and add a rejection step)")}
         try:
             kept, report = apply(recipe, rows, ctx)
@@ -1102,7 +1128,8 @@ class Datasets:
         out.parent.mkdir(parents=True, exist_ok=True)
         with open(out, "w") as f:
             for _, r in kept:
-                f.write(json.dumps({"messages": r["messages"]}, ensure_ascii=False) + "\n")
+                f.write(json.dumps({"messages": r["messages"], **({"tools": r["tools"]} if r.get("tools") else {})},
+                                   ensure_ascii=False) + "\n")
         ids = [r["id"] if s == name else f"{s}/{r['id']}" for s, r in kept]
         return {"dataset": name, "rows": ids, "examples": len(kept), "tasks": [],
                 "sha256": hashlib.sha256(out.read_bytes()).hexdigest(), "recipe": report["recipe"],

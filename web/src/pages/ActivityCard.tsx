@@ -1,7 +1,7 @@
 import { Job } from "../api";
 import { api } from "../api";
 import { dur, Icon, pct, toastError, useNow } from "../ui";
-import { Curve } from "./Board";
+import { TrainCharts } from "./trainCharts";
 import { experimentCost } from "./Experiment";
 
 /** Unknown progress is a distinct state, never a moving progress bar or a guessed location/cost. */
@@ -28,8 +28,7 @@ export function ActivityCard({ job, compact = false }: { job: Job; compact?: boo
     {known && <div className="activity-measured"><strong>{pct(job.progress)}</strong><span>reported progress</span>
       <div className="observed-progress" role="progressbar" aria-label="Reported progress" aria-valuenow={Math.round(job.progress! * 100)} aria-valuemin={0} aria-valuemax={100}><i style={{ width: `${job.progress! * 100}%` }} /></div></div>}
     {job.counts && <div className="activity-counts"><span><b>{job.counts.kept}</b> kept</span><span><b>{job.counts.tried}</b> tried</span><span><b>{Object.values(job.counts.dropped).reduce((a, b) => a + b, 0)}</b> excluded</span></div>}
-    {(job.curve?.length ?? 0) > 1 && <figure><Curve run={job} height={120} /><figcaption>Training loss</figcaption></figure>}
-    {(job.reward_curve?.length ?? 0) > 1 && <figure><Curve run={{ ...job, curve: job.reward_curve }} height={120} /><figcaption>Reward</figcaption></figure>}
+    <TrainCharts job={job} />
     {job.error && <p className="err">{job.error}</p>}
     <footer><a href={`#/jobs/${job.id}`}>{monitor ? "Inspect process" : "Inspect run"} ↗</a>
       <span className="grow" />{running && <button className="btn sm ghost" disabled={job.detail === "cancelling"} onClick={() => api.post(`/api/job/${job.id}/cancel`).catch(toastError)}>Stop</button>}</footer>

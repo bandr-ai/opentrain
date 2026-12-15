@@ -409,6 +409,8 @@ def run(store: JobStore, job: dict[str, Any]) -> None:
                 time.sleep(10)
                 continue
             n = got["next"]
+            from opentrain.recipes.backends.algorithm import metrics_of
+
             for ev in got["events"]:
                 if ev["event"] == "step":
                     total = ev["total"] or 1
@@ -417,7 +419,7 @@ def run(store: JobStore, job: dict[str, Any]) -> None:
                         f" · kl {ev['kl']:.3f}" if "kl" in ev else "")
                     store.update(jid, progress=round(ev["step"] / total, 4), loss=ev["loss"], cost_usd=cost,
                                  detail=f"step {ev['step']}/{total} · loss {ev['loss']:.3f}{shown} · {pod['gpu']}",
-                                 **extra)
+                                 **extra, metrics=metrics_of(ev))
                     log(f"step {ev['step']}/{total} loss {ev['loss']:.4f}"
                         + "".join(f" {k}={v}" for k, v in extra.items()))
                 elif ev["event"] == "log":

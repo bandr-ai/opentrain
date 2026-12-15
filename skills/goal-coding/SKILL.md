@@ -86,12 +86,12 @@ mining status belong on that page even before a paid approval plan can be estima
 
 ## 3. Student and recipes
 
-The student is from `cook students`, by exact id, unless they named one: Qwen3.5-4B or 9B for a first run,
+The student is from `recipe students`, by exact id, unless they named one: Qwen3.5-4B or 9B for a first run,
 Qwen3.8-27B or Qwen3.6-35B-A3B when traces are long or the small base scores near zero (post-train
-references/students.md). Pick one `ready_on` a connected trainer, say why in a line, `cook trainer`.
+references/students.md). Pick one `ready_on` a connected trainer, say why in a line, `recipe trainer`.
 Ask only what to connect when none is.
 
-`cook set` both recipes, with the idea under test:
+`recipe set` both recipes, with the idea under test:
 - **data**: what you found for their work and why each source fits, with its share and license; what is left
   out (sealed tasks' sessions, sessions that did not end well, loops) and why. An ablation on the sealed
   personal eval (with vs without a source) settles a share you are unsure of.
@@ -109,7 +109,7 @@ separately approved SFT job; the server tracks and snapshots both independently.
 
 For the full base → SFT → RFT → evaluation loop, use the plan below:
 
-`plan set`, one step per paid or long job with its estimate (`cook estimate`), in this order:
+`plan set`, one step per paid or long job with its estimate (`recipe estimate`), in this order:
 1. `train` "SFT" (the person's own sessions; needs no tasks and no score),
 2. `sample_base` "Smoke test: base on 3 tasks" (cents: the model serves, boxes build, tests grade),
 3. `eval` "Score the base, bare and with a good prompt" (`run prompt` `model` "base", `path` the repo's
@@ -156,7 +156,7 @@ gate decides.
 
 Short of the goal: `eval doctor` first (broken, noise or weak: references/debug.md). Broken: fix and
 re-run. Noise: more sealed tasks. Weak: one change (more generated tasks, n 8 in the round, the
-themes-only data, a bigger student), or research/after-failure when those are used up.
+themes-only data, a bigger student), or `recipe design` with `tried` when those are used up.
 
 ## When the person asks something
 

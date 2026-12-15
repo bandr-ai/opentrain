@@ -313,6 +313,8 @@ def run_loop(store: JobStore, job: dict[str, Any], session: Any, model: Any, ren
         u = pol.usage
         return round(sum(u[k] * prices.get(k, 0.0) for k in u) / 1e6, 4)
 
+    from opentrain.recipes.backends.algorithm import metrics_of
+
     def emit(ev: dict[str, Any]) -> None:
         if ev["event"] == "log":
             log(ev["note"])
@@ -324,6 +326,7 @@ def run_loop(store: JobStore, job: dict[str, Any], session: Any, model: Any, ren
             + "".join(f" {k}={v}" for k, v in extra.items()) + f" ~${cost()}")
         store.update(jid, progress=round(ev["step"] / max(1, ev["total"]), 4), loss=ev["loss"], cost_usd=cost(),
                      usage=dict(pol.usage), **({"reward": ev["reward"]} if "reward" in ev else {}),
+                     metrics=metrics_of(ev),
                      detail=f"step {ev['step']}/{ev['total']}"
                             + (f" · reward {ev['reward']:.0%}" if "reward" in ev else "")
                             + f" · ~${cost()} (estimate; River billing is authoritative)")

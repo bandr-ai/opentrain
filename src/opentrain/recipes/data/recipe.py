@@ -440,18 +440,29 @@ def _answer(ex: dict[str, Any]) -> str | None:
 
 def fmt(rows: list[Row], arg: str | None, ctx: dict[str, Any]) -> tuple[list[Row], str]:
     """Rows a trainer can learn from: turns in order (system first, then user and assistant taking turns),
-    no empty turn, and an answer that is not the prompt repeated. A row with no answer yet is left alone."""
+    no empty turn, and an answer that is not the prompt repeated. A row with no answer yet is left alone.
+
+    An agent session is in order too: a reply that only calls tools has no text, its tool results follow it
+    (several in a row when it called several tools at once), and a tool may print nothing."""
     def ok(ex: dict[str, Any]) -> bool:
         msgs = [m for m in ex.get("messages") or [] if m.get("role") != "system"]
         if not msgs or msgs[0].get("role") != "user" or any(m.get("role") == "system" for m in
                                                                (ex.get("messages") or [])[1:]):
             return False
-        if any(a.get("role") == b.get("role") for a, b in zip(msgs, msgs[1:])):
-            return False
-        if any(not str(m.get("content") or "").strip() for m in msgs):
-            return False
+        calling = False  # the last reply called tools, so tool results may follow
+        for prev, m in zip([None, *msgs], msgs):
+            role = m.get("role")
+            if role == "tool":
+                if not calling:
+                    return False
+                continue
+            if prev is not None and prev.get("role") == role:
+                return False
+            calling = role == "assistant" and bool(m.get("tool_calls"))
+            if not _content(m).strip() and not calling:
+                return False
         ans = _answer(ex)
-        return ans is None or " ".join(ans.split()) != " ".join(_prompt(ex).split())
+        return ans is None or " ".join(_content(msgs[-1]).split()) != " ".join(_prompt(ex).split())
     return [(s, ex) for s, ex in rows if ok(ex)], "turns out of order, an empty turn, or the prompt as its answer"
 
 

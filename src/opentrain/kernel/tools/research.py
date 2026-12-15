@@ -1,23 +1,17 @@
-"""Research tools: search the literature and what practitioners report, read only what answers, and hand
-back recipes.
-
-The main agent does not read papers itself. ``research_recipes`` hands a brief to the research subagent,
-which works in its own session: ``research_search``, ``paper_read`` and ``page_read`` (model and dataset
-cards, a repository's README) within a reading budget, then ``recipes_report`` files the ranked table, which
-lands as a page in the chat's Live tab. The main agent gets the rows back and cites them in the plan.
+"""Search tools: papers and what practitioners report, one paper's sections, one page (a model or dataset card,
+a README). The recipe agent reads with them inside a reading budget; the main agent uses ``research_search``
+for an error it has not seen.
 """
 
 from __future__ import annotations
 
 import json
-import time
 from typing import Any
 
-from opentrain.kernel.tool import Tool, ToolError, ToolResult, schema
+from opentrain.kernel.tool import Tool, ToolError, schema
 from opentrain.recipes import research as R
-from opentrain.recipes import research_recipes as RR
 
-RESEARCH_AGENT = "research"
+RECIPE_AGENT = "recipe"
 PAGE_CHARS = 6000
 
 
@@ -33,23 +27,107 @@ def _sealed_texts(ctx) -> list[str]:
         return []
 
 
-def _is_research(ctx) -> bool:
-    return getattr(getattr(ctx, "agent", None), "name", "") == RESEARCH_AGENT
+def is_recipe_agent(ctx) -> bool:
+    return getattr(getattr(ctx, "agent", None), "name", "") == RECIPE_AGENT
+
+
+MAX_LINKS = 4000
+
+def session_lock(sid: str):
+    """One lock per recipe session: reads run in parallel (one step can open four pages), and each one reads,
+    changes and writes the session's metadata; without it the last write drops the others' links and charges."""
+    from opentrain.kernel.store import lock_for
+
+    return lock_for(sid)
+
+
+def _update_meta(ctx, change) -> Any:
+    """Change the session's metadata under its lock: ``change(meta)`` edits it in place and returns a value."""
+    with session_lock(ctx.session_id):
+        meta = dict((ctx.project.session(ctx.session_id) or {}).get("metadata") or {})
+        out = change(meta)
+        ctx.project.store.update("session", ctx.session_id, {"metadata": meta})
+        return out
+
+
+def note_links(ctx, out: Any, args: dict[str, Any] | None = None, kind: str | None = None,
+               cites: list[str] | None = None) -> None:
+    """Remember, on the recipe agent's session, every link a read returned or opened, and which kinds of search
+    ran (``data``, ``papers``): `recipe file` accepts a source only when the design saw it. ``cites``: the
+    ``run:`` and ``measured:`` sources `recipe library` showed."""
+    if not is_recipe_agent(ctx) or not getattr(ctx, "session_id", None):
+        return
+    found = sorted(R.links_in(out, args))
+
+    def add(meta: dict[str, Any]) -> None:
+        seen = dict(meta.get("recipe_seen") or {})
+        links = list(dict.fromkeys([*(seen.get("links") or []), *found]))[-MAX_LINKS:]
+        kinds = sorted({*(seen.get("kinds") or []), *([kind] if kind else [])})
+        known = list(dict.fromkeys([*(seen.get("cites") or []), *(cites or [])]))[-500:]
+        meta["recipe_seen"] = {"links": links, "kinds": kinds, **({"cites": known} if known else {})}
+
+    _update_meta(ctx, add)
+
+
+def seen_by(ctx) -> dict[str, Any]:
+    return dict((ctx.project.session(ctx.session_id) or {}).get("metadata") or {}).get("recipe_seen") or {}
+
+
+def noting(fn, kind: str | None = None):
+    """A data tool that also records what the recipe agent saw (``note_links``)."""
+    import functools
+    import inspect
+
+    if inspect.iscoroutinefunction(fn):
+        @functools.wraps(fn)
+        async def run(ctx, *a, **kw):
+            out = await fn(ctx, *a, **kw)
+            note_links(ctx, out, kw, kind)
+            return out
+    else:
+        @functools.wraps(fn)
+        def run(ctx, *a, **kw):
+            out = fn(ctx, *a, **kw)
+            note_links(ctx, out, kw, kind)
+            return out
+    return run
 
 
 def _budgeted(ctx, tool: str, args: dict[str, Any], read) -> Any:
-    """Run a read under the research session's budget. The main agent's own reads are not budgeted here."""
-    if not _is_research(ctx) or not getattr(ctx, "session_id", None):
+    """Run a read under the recipe agent's budget. The main agent's own reads are not budgeted here. The read is
+    counted before it runs (so reads in parallel each count, and the same read twice in one step is refused) and
+    handed back if it fails."""
+    if not is_recipe_agent(ctx) or not getattr(ctx, "session_id", None):
         return read()
-    meta = dict((ctx.project.session(ctx.session_id) or {}).get("metadata") or {})
-    budget = RR.Budget.load(meta)
-    why = budget.refuse(tool, args)
-    if why:
+
+    def take(meta: dict[str, Any]) -> str | None:
+        budget = R.Budget.load(meta)
+        why = budget.refuse(tool, args)
+        if not why:
+            budget.charge(tool, args, 0)
+            meta["research_budget"] = budget.dump()
+        return why
+
+    if why := _update_meta(ctx, take):
         raise ToolError(why)
-    out = read()
-    note = budget.charge(tool, args, len(json.dumps(out, default=str)))
-    meta["research_budget"] = budget.dump()
-    ctx.project.store.update("session", ctx.session_id, {"metadata": meta})
+    try:
+        out = read()
+    except BaseException:
+        def give_back(meta: dict[str, Any]) -> None:
+            meta["research_budget"] = R.Budget.load(meta).refund(tool, args).dump()
+
+        _update_meta(ctx, give_back)
+        raise
+    size = len(json.dumps(out, default=str))
+
+    def count(meta: dict[str, Any]) -> str:
+        budget = R.Budget.load(meta)
+        budget.chars += size
+        meta["research_budget"] = budget.dump()
+        return budget.note()
+
+    note = _update_meta(ctx, count)
+    note_links(ctx, out, args, "papers" if tool == "research_search" else None)
     if note and isinstance(out, dict):
         out = {**out, "budget": note}
     return out
@@ -82,155 +160,27 @@ def paper_read(ctx, paper: str, sections: list[str] | None = None) -> Any:
 
 
 def page_read(ctx, url: str) -> Any:
-    """The start of a model card, a dataset card or a repository's README, as plain text."""
+    """A page a search found, as plain text: a model card, dataset card, README, blog post, Reddit thread or X post."""
     if not url.startswith(("http://", "https://")):
-        raise ToolError("url is a link (https://...) to a model card, a dataset card or a README")
+        raise ToolError("url is a link (https://...) to a page: a card, a README, a post, a thread")
 
     def read() -> Any:
         try:
-            raw = R._get(url, timeout=20).decode("utf-8", errors="replace")
+            text, via = R.read_page(url)
         except Exception as exc:  # noqa: BLE001 - a page that does not answer is said plainly, not a crash
             raise ToolError(f"{url} did not answer: {str(exc)[:160]}") from None
-        text = " ".join(R._strip(raw).split()) if "<" in raw[:500] else raw
-        return {"url": url, "text": text[:PAGE_CHARS], "clipped": len(text) > PAGE_CHARS}
+        return {"url": url, "via": via, "text": text[:PAGE_CHARS], "clipped": len(text) > PAGE_CHARS}
 
     return _budgeted(ctx, "page_read", {"url": url}, read)
 
 
-# ------------------------------------------------------------------ the report and the brief
+def web_search_engine(ctx, on: bool | None = None) -> Any:
+    from opentrain.recipes import searxng
 
-
-def _chat(ctx) -> str:
-    """The chat a research session works for (its parent), or this session when it is the chat."""
-    from opentrain.kernel.plan import root_session
-
-    return root_session(ctx.project, ctx.session_id)
-
-
-def recipes_report(ctx, question: str, rows: list[dict[str, Any]], try_first: str, thin: str = "",
-                   dropped: str = "", trigger: str = "before_first_run") -> ToolResult:
-    if not _is_research(ctx):
-        raise ToolError("only the research subagent files a recipes report: use research_recipes")
-    try:
-        report = RR.check_report({"question": question, "rows": rows, "try_first": try_first, "thin": thin,
-                                  "dropped": dropped, "trigger": trigger})
-    except RR.ReportError as exc:
-        raise ToolError(f"{exc}. Fix it and file again.") from None
-    from opentrain.app import artifacts as art
-
-    chat = _chat(ctx)
-    p = RR.page(report)
-    a = art.save(ctx.project.state, kind=p["kind"], title=p["title"], blocks=p["blocks"], summary=p["summary"],
-                 session_id=chat, tab="live")
-    meta = dict((ctx.project.session(chat) or {}).get("metadata") or {})
-    meta["research"] = {**report.public(), "page": a["id"], "at": time.time()}
-    ctx.project.store.update("session", chat, {"metadata": meta})
-    return ToolResult(RR.render(report) + "\n\nFiled on the chat's Live tab. Now end with three lines: the first "
-                      "pick and why, what to watch for when it runs, and how thin the evidence is.",
-                      title="recipes filed", metadata={"artifact": a["id"], "rows": len(report.rows)})
-
-
-def _guess_kind(project: Any) -> str:
-    """``coding`` when the project's work is coding tasks, else unknown."""
-    try:
-        from opentrain.data.tasks import Store
-
-        if Store(project.state).ids():
-            return "coding"
-    except Exception:  # noqa: BLE001
-        pass
-    return "unknown"
-
-
-def brief(ctx, question: str, trigger: str, kind: str | None = None, tried: str = "") -> tuple[str, dict[str, Any]]:
-    """What the research subagent needs to know, from what this chat and project already hold: the goal, the
-    model and trainer, the task kind, the data's shape and size, what was measured here and what was tried.
-    Never their code, data rows or task text: only shapes, sizes and outcomes."""
-    from opentrain.kernel import trainfile
-    from opentrain.kernel.plan import show
-    from opentrain.recipes.recipe import get as recipes
-
-    project, chat = ctx.project, _chat(ctx)
-    facts: dict[str, Any] = {"trigger": trigger}
-    when = "after a run that fell short" if trigger == "after_failure" else "before the first paid run"
-    lines = [f"Research brief ({when})", f"Question: {question.strip()}"]
-    meta = (project.session(chat) or {}).get("metadata") or {}
-    try:
-        goal = (show(project, chat) or {}).get("goal")
-    except Exception:  # noqa: BLE001
-        goal = None
-    goal = goal or meta.get("goal")
-    if goal:
-        lines.append(f"Goal: {goal}")
-    try:
-        from opentrain.kernel.budget import left_text
-        from opentrain.recipes.defaults import teacher_for
-
-        tf = trainfile.for_chat(project, chat)
-        facts.update(base_model=tf.base_model, trainer=tf.trainer)
-        teacher = teacher_for(tf.base_model, tf.trainer)
-        lines.append(f"Base model: {tf.base_model} on {tf.trainer}, LoRA; methods here: sft, rejection, rl"
-                     + (f", opd (teacher {teacher})" if teacher else "") + ".")
-        lines.append(left_text(project, chat) + ".")
-    except Exception:  # noqa: BLE001 - a brief without the Trainfile still helps
-        pass
-    rec = recipes(project, chat)
-    kind = kind or (rec.get("data") or {}).get("kind") or _guess_kind(project)
-    facts["kind"] = kind
-    lines.append(f"Task kind: {kind}.")
-    try:
-        from opentrain.app import views
-
-        ts = views.data(project, chat).get("training_set") or {}
-        if ts.get("examples"):
-            sizes = sorted(ts.get("sizes") or [])
-            spread = (f"; example size p50 {sizes[len(sizes) // 2]}, p95 {sizes[max(0, int(len(sizes) * 0.95) - 1)]} "
-                      "tokens" if len(sizes) >= 5 else "")
-            lines.append(f"Data built for this chat: {ts['examples']} examples ({ts.get('from_traces', 0)} from the "
-                         f"person's traces, {ts.get('from_tasks', 0)} from solved tasks){spread}.")
-    except Exception:  # noqa: BLE001
-        pass
-    m = RR.measured(kind, facts.get("base_model", ""))
-    facts["measured"] = m["measured"]
-    lines.append("Measured here: " + ("a recipe that worked at this size" if m["measured"]
-                                     else "nothing that worked for this kind at this size")
-                 + (f" (nearby: {'; '.join(m['nearby'])})" if m["nearby"] else "") + ".")
-    done = [h for h in (rec.get("history") or [])[-4:] if h.get("part") == "training"]
-    tried_parts = [json.dumps(h.get("change") or h, default=str)[:200] for h in done] + ([tried] if tried else [])
-    if tried_parts:
-        lines.append("Tried so far: " + "; ".join(tried_parts))
-    lines.append("Return: file recipes_report (at most 6 rows, best first, each a measured result tied to its "
-                 "recipe), then three lines.")
-    return "\n".join(lines), facts
-
-
-async def research_recipes(ctx, question: str, trigger: str = "before_first_run", kind: str | None = None,
-                           tried: str = "") -> ToolResult:
-    if trigger not in ("before_first_run", "after_failure"):
-        raise ToolError("trigger is before_first_run or after_failure")
-    if not question or not question.strip():
-        raise ToolError("question: what to find out, in one line and your own words (no code, repo names or data)")
-    if R.leaks([question, tried or ""], _sealed_texts(ctx)):
-        raise ToolError("the question repeats text from a sealed task; describe the method and the failure instead")
-    from opentrain.kernel.tools.general import _subagent
-
-    chat = _chat(ctx)
-    started = time.time()
-    text, facts = brief(ctx, question, trigger, kind, tried)
-    res = await _subagent(ctx, RESEARCH_AGENT, text, description="research: recipes")
-    filed = ((ctx.project.session(chat) or {}).get("metadata") or {}).get("research") or {}
-    if not filed or filed.get("at", 0) < started:
-        return ToolResult(res.output + "\n\nNo recipe table was filed: these are notes, not recipes. Say so, and "
-                          "do not build a plan step on them.", title="research: no table", metadata=res.metadata)
-    rows = [{"cite": RR.label(i), "source": r["source"], "url": r["url"], "result": r["result"],
-             "run_as": r["run_as"], "evidence": r["evidence"], "format_match": r["format_match"]}
-            for i, r in enumerate(filed["rows"])]
-    out = {"page": filed["page"], "try_first": filed["try_first"], "thin": filed.get("thin") or "", "rows": rows,
-           "measured_here": facts.get("measured"),
-           "next": "Reply in two lines: the first pick and what it changes. Its recipe goes in the training step's "
-                   "note as part of the pre-flight, citing the row (R1), with `then` rules; recipe_set the idea."}
-    return ToolResult(json.dumps(out, indent=1), title="research: recipes",
-                      metadata={**(res.metadata or {}), "artifact": filed["page"]})
+    if is_recipe_agent(ctx) and on is not None:
+        raise ToolError("only the person turns web search on or off")
+    note = searxng.set_enabled(bool(on)) if on is not None else None
+    return {**searxng.engines(), **({"done": note} if note else {})}
 
 
 def tools() -> list[Tool]:
@@ -238,41 +188,31 @@ def tools() -> list[Tool]:
     T = lambda *a, **k: Tool(*a, group="train", **k)  # noqa: E731
     strs = {"type": "array", "items": {"type": "string"}}
     return [
-        T("research_search", "Search papers (arXiv, Hugging Face Papers, OpenAlex, OpenReview, Semantic Scholar) and "
-          "practice (GitHub, Hacker News, the web, X, Reddit) at once, free and keyless. Papers are merged across "
-          "sources and ranked by agreement, code, citations, upvotes, venue, recency; practice gives leads, not "
-          "evidence. Give 2 to 4 short queries from different angles (the method, the symptom, the setting), "
-          "each describing the technique and the failure, never the person's code, repo names or data. Rows are "
-          "compact: title, year, venue, citations, code, a two-sentence TL;DR. Read abstracts here before reading "
-          "any paper. `unavailable` lists sources that did not answer.",
+        T("research_search", "Search papers and practice at once, free and keyless. Papers: Hugging Face Papers, "
+          "OpenAlex, OpenReview, Semantic Scholar (papers, merged across sources and ranked by agreement, code, citations, "
+          "upvotes, venue, recency; arXiv's own word search only when named in `sources`), plus GitHub, Hacker News "
+          "and the web, X and Reddit (practice: leads, not evidence). `foundations`: the papers most of the results "
+          "cite, which is where the original method paper turns up when the results are its follow-ups. Give 3 or "
+          "4 short queries worded differently: one in plain words, one in the field's terms, one about the setting, "
+          "never the person's code, repo names or data. Rows are compact: title, year, venue, citations, code, a "
+          "two-sentence TL;DR. Read abstracts here before reading any paper. `unavailable` lists sources that did "
+          "not answer.",
           S({"queries": strs, "sources": strs, "limit": {"type": "integer"},
-             "since_year": {"type": "integer"}}, ["queries"]), research_search, verbatim=True),
+             "since_year": {"type": "integer"}}, ["queries"]), research_search, verbatim=True,
+          title=lambda a: "; ".join(a.get("queries") or []) if isinstance(a.get("queries"), list) else str(a.get("queries") or "")),
         T("paper_read", "Read one paper cheaply. Without `sections`, its title, abstract, code links and outline "
           "(section names and sizes); then call again with `sections` (words from the outline: \"method\", "
           "\"ablation\", \"limitations\", \"4.2\") for only those. arXiv ids or URLs, Hugging Face paper URLs; "
           "OpenReview forums when OpenReview allows it. Ask only for the sections you need.",
-          S({"paper": {"type": "string"}, "sections": strs}, ["paper"]), paper_read, verbatim=True),
-        T("page_read", "Read the start of one web page as text: a model card, a dataset card, a repository's "
-          "README (training settings are often there). For the research subagent.",
+          S({"paper": {"type": "string"}, "sections": strs}, ["paper"]), paper_read, verbatim=True,
+          title=lambda a: str(a.get("paper") or "")),
+        T("page_read", "Read the start of one web page as text. A model card, a dataset card, a repository's "
+          "README (training settings are often there), a blog post, a Reddit thread (the post and its top comments "
+          "by score) or an X post. Sites that refuse plain readers are read through free public readers. For the "
+          "recipe agent.",
           S({"url": {"type": "string"}}, ["url"]), page_read, title=lambda a: a.get("url", ""), verbatim=True),
-        T("recipes_report", "File the research result: the question, up to 6 recipe rows best first, the first pick "
-          "and why, and what is thin. Each row: source (short name), url, result (the measured number, on what, "
-          "from what), data (kind, size), format_match (yes|partly|no: their data has our shape?), method (as the "
-          "source states it, with settings), why (what made it work, from their ablation), run_as {method: "
-          "sft|rejection|opd|rl, rank?, lr?, epochs?, max_tokens?, trainer?, teacher?, notes?}, evidence "
-          "(strong|medium|weak). Under 800 words in all. Refused, with the reason, when a row has no link, no "
-          "number or no mapping.",
-          S({"question": {"type": "string"}, "rows": {"type": "array", "items": {"type": "object"}},
-             "try_first": {"type": "string"}, "thin": {"type": "string"}, "dropped": {"type": "string"},
-             "trigger": {"type": "string"}}, ["question", "rows", "try_first"]), recipes_report),
-        T("research_recipes", "Find recipes that worked elsewhere for this job, in a research subagent with its own "
-          "context. It reads papers and model and dataset cards and returns a ranked table, each row a measured "
-          "result tied to its recipe and mapped onto OpenTrain's methods, filed as a page in the Live tab. Use it "
-          "before the first paid run when nothing measured here fits the task kind and model size, and after a run "
-          "that fell short and is not noise (run_doctor says weak). `question`: what to find out, one line, in your "
-          "own words, never their code, repo names or data. `trigger`: before_first_run | after_failure. `tried`: "
-          "what ran and how it fell short, with numbers. No dollars; it uses the subagent's model and a few minutes.",
-          S({"question": {"type": "string"}, "trigger": {"type": "string"}, "kind": {"type": "string"},
-             "tried": {"type": "string"}}, ["question"]), research_recipes,
-          title=lambda a: "research: " + (a.get("question") or "")[:60]),
+        T("web_search_engine", "What web search is using, and turn the local SearXNG on or off when the person asks. "
+          "SearXNG runs in Docker and asks Google, Bing, Brave and others, plus DuckDuckGo; off stops its container and search goes on with DuckDuckGo alone. Without `on`, only "
+          "says what is in use.",
+          S({"on": {"type": "boolean"}}, []), web_search_engine),
     ]

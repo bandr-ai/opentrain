@@ -17,6 +17,7 @@ from opentrain.data.datasets import KAGGLE_FILETYPES
 from opentrain.kernel.jobs import JobContext
 from opentrain.kernel.tool import Tool, ToolContext, ToolError, ToolResult, schema
 from opentrain.kernel.tools.train import _plan_link, _plan_step
+from opentrain.recipes.defaults import METHODS
 
 
 def _ds(ctx: ToolContext):
@@ -651,7 +652,7 @@ def model_try(ctx: ToolContext, model: str, prompt: str, system: str | None = No
 
 
 def data_recipe_for(ctx: ToolContext):
-    """The data recipe a dataset's training set is built with: the one this run declared (``cook set`` with
+    """The data recipe a dataset's training set is built with: the one this run declared (``recipe set`` with
     ``data.recipe``), else the ``clean`` preset. Returns the recipe and where it came from."""
     from opentrain.recipes.data.recipe import DataRecipe
     from opentrain.recipes.recipe import declared_data
@@ -663,7 +664,7 @@ def data_recipe_for(ctx: ToolContext):
         return DataRecipe.parse({"preset": "clean"}, "dataset"), "default"
     except ValueError as exc:
         raise ToolError(f"this run's declared data recipe does not fit a dataset: {exc}. Declare one that does "
-                        "with cook set data={recipe: {...}}") from None
+                        "with recipe set data={recipe: {...}}") from None
 
 
 def _row_grader(ctx: ToolContext, name: str):
@@ -693,8 +694,45 @@ def _row_grader(ctx: ToolContext, name: str):
     return one
 
 
+def refuse_custom(t: dict[str, Any], method: str | None, what: str) -> None:
+    """A custom recipe runs its own script: a built-in run on it stops once, unless the call names the method."""
+    if t.get("method") == "custom" and not method:
+        raise ToolError(f"Not started: this chat's recipe {t.get('variant') or t.get('design') or t.get('name') or ''} "
+                        "is custom: it runs its own script, not a built-in method (see `recipe show`, its `how`). Run "
+                        "it with `run command`, or pass method (sft, rejection, rl, opd, prompt) to train a built-in "
+                        f"one on {what} instead.")
+
+
+def refuse_unimported(ctx: ToolContext, name: str) -> None:
+    """The data recipe mixes datasets in by name: one not imported yet stops the run with how to import it (from
+    the link the designed recipe gave), rather than 'not a dataset'."""
+    import re as _re
+
+    from opentrain.recipes.recipe import get as chat_recipe
+
+    recipe, _ = data_recipe_for(ctx)
+    ds = _ds(ctx)
+    missing = [n for n in (recipe.mix or {}) if n != name and not ds.exists(n) and not (n == "traces" and ds.traces())]
+    if not missing:
+        return
+    try:
+        listed = (chat_recipe(ctx.project, ctx.session_id).get("data") or {}).get("datasets") or []
+    except Exception:  # noqa: BLE001
+        listed = []
+    how = []
+    for n in missing:
+        url = next((str(x)[len(n) + 2:-1] for x in listed if str(x).startswith(f"{n} (") and str(x).endswith(")")), "")
+        hf = _re.search(r"huggingface\.co/datasets/([^/?#\s]+/[^/?#\s]+|[^/?#\s]+)", url)
+        kg = _re.search(r"kaggle\.com/datasets/([^/?#\s]+/[^/?#\s]+)", url)
+        cmd = (f"`data import name={n} hf={hf.group(1)}`" if hf else f"`data import name={n} kaggle={kg.group(1)}`"
+               if kg else f"import it as {n} ({url})" if url else f"import or add a dataset named {n}")
+        how.append(f"{n}: {cmd}")
+    raise ToolError(f"Not started: the data recipe mixes in {', '.join(missing)}, not imported yet. "
+                    + "; ".join(how) + ". Or change the mix with `recipe set`.")
+
+
 def build_training_set(ctx: ToolContext, name: str, exclude: list[str] | None = None) -> dict[str, Any]:
-    """This chat's training set from a dataset, built through the run's data recipe (declared with ``cook set``,
+    """This chat's training set from a dataset, built through the run's data recipe (declared with ``recipe set``,
     else the clean preset). The manifest says what the recipe was, its hash and what each step dropped."""
     from opentrain.evals.datasets import contamination
     from opentrain.kernel.runspace import training_set
@@ -712,7 +750,7 @@ def build_training_set(ctx: ToolContext, name: str, exclude: list[str] | None = 
     if leaks:  # a count only: which held-out rows matched is never said
         out.unlink(missing_ok=True)
         raise ToolError(f"{leaks} held-out rows overlap the training set this data recipe built, so it was not "
-                        "written. The decontaminate step takes such rows out: keep it in the data recipe (cook set "
+                        "written. The decontaminate step takes such rows out: keep it in the data recipe (recipe set "
                         "data={recipe: ...}), then run again.")
     mpath.write_text(json.dumps(manifest, indent=1))
     return manifest
@@ -748,14 +786,16 @@ def untried(ctx: ToolContext, name: str, method: str, plan: list[str]) -> list[s
 
 
 def refuse_untried(ctx: ToolContext, name: str, method: str, plan: list[str], skip_reason: str | None) -> None:
+    """A recommendation, not a rule: a dearer method waits once for the cheaper ones nothing has tried, and starts
+    with any reason given (the person asked, the designed recipe's sources, a measurement), recorded with the run."""
     missing = untried(ctx, name, method, plan)
     if missing and not (skip_reason or "").strip():
         raise ToolError(
-            f"Not started: {method} costs more than {' and '.join(missing)}, which no scored run on {name} with "
-            f"{_tf(ctx).base_model} has tried. Climb from the cheapest: `run ladder` on {name} tries them in order "
-            f"and stops at the first good enough; or `run dataset` with method {missing[0]}. If the person asked "
-            f"for {method} directly, or you measured why the cheaper rungs cannot work, pass skip_reason quoting "
-            "that: it is recorded with the run and shown in the plan.")
+            f"Not started yet: {' and '.join(missing)} cost{'s' if len(missing) == 1 else ''} less than {method} and "
+            f"nothing scored on {name} with {_tf(ctx).base_model} has tried {'it' if len(missing) == 1 else 'them'}; "
+            f"they may be enough. `run ladder` tries them cheapest first, or `run dataset` with method {missing[0]}. "
+            f"To start at {method}, pass skip_reason saying why (the person asked, a source, a measurement): it is "
+            "recorded with the run.")
 
 
 async def dataset_train(ctx: ToolContext, name: str, epochs: int | None = None, lora_rank: int | None = None,
@@ -765,10 +805,21 @@ async def dataset_train(ctx: ToolContext, name: str, epochs: int | None = None, 
     """``exclude``: training rows kept out of training (a ladder's dev slice); not an argument the agent sees."""
     from opentrain.kernel.tools.train import job_start
 
+    t = chat_training(ctx)  # the designed recipe's method and settings are this run's, unless the call says otherwise
+    refuse_custom(t, method, name)
+    method = method or (t.get("method") if t.get("method") in METHODS else None)
     if (method or recipe_for(ctx, name, None, settings)["method"]) == "prompt":
-        return await prompt_optimize(ctx, name, settings or {}, exclude=exclude)
-    r = recipe_for(ctx, name, method, settings)
+        p = with_design(recipe_for(ctx, name, "prompt", settings), t)  # the recipe's budget, models: then the call's
+        designed = {k: v for k, v in (p.get("extra") or {}).items() if k in (t.get("settings") or {})}
+        res = await prompt_optimize(ctx, name, {**designed, **(settings or {})}, exclude=exclude)
+        if p.get("design_unused"):
+            res.output += f" Not used, the prompt method has no place for them: {', '.join(p['design_unused'])}."
+        return res
+    refuse_unimported(ctx, name)  # a prompt run builds no training set: only training reads the mix
+    r = with_design(recipe_for(ctx, name, method, settings), t)  # the designed settings: this rung's starting points
     refuse_thinking_conflict(r)
+    if not (skip_reason or "").strip() and r.get("from_design"):  # the recipe's sources are its reason to start here
+        skip_reason = f"the designed recipe {r['from_design']} starts at {r['method']}"
     if not smoke:  # a smoke run is a check of a few cents; the real run is the one that climbs
         refuse_untried(ctx, name, r["method"], r["plan"], skip_reason)
     r = with_overrides(r, epochs, lora_rank, learning_rate, settings)
@@ -780,35 +831,50 @@ async def dataset_train(ctx: ToolContext, name: str, epochs: int | None = None, 
         r = fit_steps(r, cost)
     manifest = await asyncio.to_thread(build_training_set, ctx, name, exclude)
     epochs, lora_rank, learning_rate, extra = r["epochs"], r["lora_rank"], r["learning_rate"], r["extra"]
-    res = await job_start(ctx, epochs, lora_rank, learning_rate, r["method"], extra, r["batch_size"], smoke=smoke)
+    res = await job_start(ctx, epochs, lora_rank, learning_rate, r["method"], extra, r["batch_size"], smoke=smoke,
+                          skip_reason=skip_reason, credit=False)
     jid = res.metadata.get("job_id")
+    from opentrain.kernel.tools.train import after_launch
     from opentrain.recipes.recipe import used
 
+    notes = ""
+    if jid and not smoke:
+        ran = (("epochs", epochs), ("lora_rank", lora_rank), ("learning_rate", learning_rate),
+               ("batch_size", r.get("batch_size")))
+        # only what this call set counts, as `recipe set` counts it: the method's defaults are not a change, so a
+        # run on another method is scored as the variant the chat announced for it
+        call = {k: v for k, v in ran if v is not None and k in (r.get("overridden") or [])}
+        notes += after_launch(ctx, jid, "the recipe credit", record_credit, ctx, jid, r["method"],
+                              {**call, **(settings or {})})
     steps = _steps_said(manifest)
-    used(ctx.project, ctx.session_id, "data", {"dataset": name, "examples": manifest.get("examples"),
-                                               "recipe": manifest["recipe"], "recipe_hash": manifest["recipe_hash"],
-                                               "recipe_from": manifest["recipe_from"],
-                                               "sources": manifest.get("sources"), "steps": steps or None})
+    data_said = {"dataset": name, "examples": manifest.get("examples"), "recipe": manifest["recipe"],
+                 "recipe_hash": manifest["recipe_hash"], "recipe_from": manifest["recipe_from"],
+                 "sources": manifest.get("sources"), "steps": steps or None}
     if jid and r.get("inference"):
         from opentrain.kernel.tools.train import _jobs
         from opentrain.recipes.models import describe_thinking
 
         inf = r["inference"]
-        _jobs(ctx).append_log(jid, f"{name} is scored with thinking "
-                                   f"{describe_thinking(_tf(ctx).base_model, inf['thinking'])} and up "
-                                   f"to {inf['max_tokens']} tokens per answer: the same settings as this run")
+        notes += after_launch(ctx, jid, "the scoring note", _jobs(ctx).append_log, jid,
+                              f"{name} is scored with thinking {describe_thinking(_tf(ctx).base_model, inf['thinking'])}"
+                              f" and up to {inf['max_tokens']} tokens per answer: the same settings as this run")
     if jid:
-        ctx.project.store.update("job", jid, {"dataset": name, "title": f"{r['method']} on {name}",
-                                              "method": r["method"], "recipe_hash": manifest["recipe_hash"],
-                                              "data_recipe": {"recipe": manifest["recipe"],
-                                                              "from": manifest["recipe_from"], "steps": steps},
-                                              **({"skip_reason": skip_reason.strip()[:300]}
-                                                 if (skip_reason or "").strip() else {}),
-                                              "recipe": {**r, "epochs": epochs, "lora_rank": lora_rank,
-                                                         "learning_rate": learning_rate, "extra": extra}})
+        notes += after_launch(ctx, jid, "the data recipe", used, ctx.project, ctx.session_id, "data", data_said)
+        notes += after_launch(ctx, jid, "the job's dataset", ctx.project.store.update, "job", jid, {
+            "dataset": name, "title": f"{r['method']} on {name}", "method": r["method"],
+            "recipe_hash": manifest["recipe_hash"],
+            "data_recipe": {"recipe": manifest["recipe"], "from": manifest["recipe_from"], "steps": steps},
+            **({"skip_reason": skip_reason.strip()[:300]} if (skip_reason or "").strip() else {}),
+            "recipe": {**r, "epochs": epochs, "lora_rank": lora_rank, "learning_rate": learning_rate,
+                       "extra": extra}})
+    else:
+        used(ctx.project, ctx.session_id, "data", data_said)
+    unused = r.get("design_unused") or []
     res.output = (f"{manifest['examples']} examples from {name} (data recipe {manifest['recipe_hash']}, "
                   f"{manifest['recipe_from']}{': ' + '; '.join(steps) if steps else ''}); recipe: {r['why']} (used: "
-                  f"rank {lora_rank}, lr {learning_rate:g}, {epochs} epochs). " + res.output)
+                  f"rank {lora_rank}, lr {learning_rate:g}, {epochs} epochs). "
+                  + (f"Not used, this trainer has no place for them: {', '.join(unused)}; say so if the recipe "
+                     "counted on them. " if unused else "") + res.output + notes)
     return res
 
 
@@ -1018,11 +1084,181 @@ async def dataset_peek(ctx: ToolContext, hf: str | None = None, config: str | No
                                    stats=stats)
 
 
+_SETTING = {"lr": "learning_rate", "learning_rate": "learning_rate", "epochs": "epochs", "num_epochs": "epochs",
+            "lora_rank": "lora_rank", "rank": "lora_rank", "lora_r": "lora_rank", "batch_size": "batch_size"}
+
+
+def chat_training(ctx: ToolContext) -> dict[str, Any]:
+    """The chat's training recipe, as `recipe design` filed it or `recipe set` changed it: method, settings, design."""
+    from opentrain.recipes.recipe import get as chat_recipe
+
+    try:
+        t = chat_recipe(ctx.project, ctx.session_id).get("training") or {}
+    except Exception:  # noqa: BLE001 - no chat behind this call
+        return {}
+    return t if t.get("method") else {}
+
+
+def _canon(settings: dict[str, Any] | None) -> dict[str, Any]:
+    return {_SETTING.get(str(k).lower(), str(k)): v for k, v in (settings or {}).items() if v is not None}
+
+
+def _same(a: Any, b: Any) -> bool:
+    try:
+        return float(a) == float(b)
+    except (TypeError, ValueError):
+        return a == b
+
+
+def _norm_data(d: Any, kind: str | None) -> Any:
+    from opentrain.recipes.data.recipe import DataRecipe
+
+    try:
+        return DataRecipe.parse(d or None, "coding" if kind == "coding" else "dataset").to_dict()
+    except ValueError:
+        return d
+
+
+def recipe_changes(pub: dict[str, Any], method: str | None, settings: dict[str, Any] | None,
+                   data_recipe: Any) -> dict[str, Any]:
+    """What a run (or the chat's recipe) does differently from the recipe as designed, like a diff: another method,
+    a setting with another value, another data recipe. Empty when it is the design itself. After a change of method
+    only the settings given for the new method count (the old method's do not carry over)."""
+    t = pub.get("training") or {}
+    out: dict[str, Any] = {}
+    if method and method != t.get("method"):
+        out["method"] = method
+    a = _canon(t.get("settings")) if not out.get("method") else {}
+    b = _canon(settings)
+    for k in sorted(set(a) | set(b)):
+        if not _same(a.get(k), b.get(k)):
+            out[k] = b.get(k)
+    if _norm_data(data_recipe, pub.get("kind")) != _norm_data(pub.get("data_recipe"), pub.get("kind")):
+        out["data_recipe"] = data_recipe or "OpenTrain's default"
+    return out
+
+
+def changed_settings(changes: dict[str, Any]) -> dict[str, Any]:
+    """A variant's changed settings: everything in ``recipe_changes`` but the method and the data recipe (an older
+    record kept them under ``settings``)."""
+    nested = changes.get("settings") if isinstance(changes.get("settings"), dict) else {}
+    return {**{k: v for k, v in changes.items() if k not in ("method", "data_recipe", "settings")}, **nested}
+
+
+def with_settings(settings: dict[str, Any] | None, changed: dict[str, Any]) -> dict[str, Any]:
+    """The design's settings with a variant's changes in, one key per setting (``lr`` and ``learning_rate`` are
+    one)."""
+    out = {k: v for k, v in (settings or {}).items() if _SETTING.get(str(k).lower(), str(k)) not in changed}
+    return {**out, **changed}
+
+
+def credit_id(pub: dict[str, Any], changes: dict[str, Any]) -> str:
+    """The recipe a run is scored as: the design itself, or its variant named by a hash of what changed (the same
+    change is always the same variant, in any project)."""
+    import hashlib
+
+    if not changes:
+        return pub["id"]
+    return f"{pub['id']}-{hashlib.sha1(json.dumps(changes, sort_keys=True, default=str).encode()).hexdigest()[:6]}"
+
+
+def filed_design(ctx: ToolContext) -> dict[str, Any] | None:
+    """The recipe this chat designed, as filed (the design, before any change)."""
+    from opentrain.kernel.plan import root_session
+
+    try:
+        meta = (ctx.project.session(root_session(ctx.project, ctx.session_id)) or {}).get("metadata") or {}
+    except Exception:  # noqa: BLE001 - no chat behind this call
+        return None
+    return (meta.get("recipe_design") or {}).get("recipe") or None
+
+
+def run_credit(ctx: ToolContext, method: str, call: dict[str, Any] | None = None) -> tuple[str | None, dict[str, Any]]:
+    """The recipe a run starting now is scored as, from what it actually trains with: the chat's recipe (its
+    method, settings and data recipe) and the call's own overrides, compared with the design. None without one."""
+    from opentrain.recipes.recipe import get as chat_recipe
+
+    pub = filed_design(ctx)
+    if not pub:
+        return None, {}
+    r = chat_recipe(ctx.project, ctx.session_id)
+    t = r.get("training") or {}
+    if t.get("design") != pub.get("id"):
+        return None, {}
+    settings = {**(t.get("settings") or {} if t.get("method") == method else {}), **(call or {})}
+    changes = recipe_changes(pub, method, settings, (r.get("data") or {}).get("recipe"))
+    return credit_id(pub, changes), changes
+
+
+def record_credit(ctx: ToolContext, job_id: str | None, method: str, call: dict[str, Any] | None = None) -> str | None:
+    """Score this run as the recipe it actually ran: the design, or its variant (shown on the Live page and kept in
+    the library for its own score)."""
+    vid, changes = run_credit(ctx, method, call)
+    if vid is None:
+        return None
+    if job_id:
+        ctx.project.store.update("job", job_id, {"credit": vid, **({"credit_changes": changes} if changes else {})})
+    from opentrain.kernel.tools.recipe_design import show_variant
+
+    show_variant(ctx, vid, changes)  # the Live page says what is running now: a variant, or the design itself again
+    return vid
+
+
+def designed_args(t: dict[str, Any]) -> tuple[dict[str, Any], list[str]]:
+    """The designed recipe's settings as a training call's own arguments (epochs, lora_rank, learning_rate,
+    batch_size), and the ones no argument takes."""
+    top: dict[str, Any] = {}
+    rest: list[str] = []
+    for k, v in (t.get("settings") or {}).items():
+        key = _SETTING.get(str(k).lower())
+        try:
+            if key in ("epochs", "lora_rank", "batch_size"):
+                top[key] = int(v)
+            elif key == "learning_rate":
+                top[key] = float(v)
+            else:
+                rest.append(str(k))
+        except (TypeError, ValueError):
+            rest.append(str(k))
+    return top, rest
+
+
+def with_design(r: dict[str, Any], t: dict[str, Any]) -> dict[str, Any]:
+    """The method's recipe with the chat's designed settings in it, when the design is for this method: the run
+    trains with what the recipe says, not the tested defaults. Settings the method has no place for are listed
+    (``design_unused``), never passed to the trainer."""
+    if not t or t.get("method") != r.get("method"):
+        return r
+    top: dict[str, Any] = {}
+    extra: dict[str, Any] = {}
+    unused: list[str] = []
+    for k, v in (t.get("settings") or {}).items():
+        key = _SETTING.get(str(k).lower())
+        try:
+            if key in ("epochs", "lora_rank", "batch_size"):
+                top[key] = int(v)
+            elif key == "learning_rate":
+                top[key] = float(v)
+            elif k in (r.get("extra") or {}):
+                extra[k] = v
+            else:
+                unused.append(str(k))
+        except (TypeError, ValueError):
+            unused.append(str(k))
+    name = t.get("variant") or t.get("design") or t.get("name") or "this chat's recipe"
+    return {**r, **top, "extra": {**(r.get("extra") or {}), **extra},
+            "why": f"the recipe {name}: {t.get('why') or r.get('why', '')}".strip(),
+            "from_design": t.get("variant") or t.get("design"),
+            **({"design_unused": unused} if unused else {})}
+
+
 def dataset_recipe(ctx: ToolContext, name: str, method: str | None = None, epochs: int | None = None,
                    lora_rank: int | None = None, learning_rate: float | None = None,
                    settings: dict[str, Any] | None = None) -> Any:
     """The recipe, with any overrides you plan to pass to dataset_train applied, priced as it would run."""
-    r = recipe_for(ctx, name, method, settings)
+    t = chat_training(ctx)
+    method = method or (t.get("method") if t.get("method") in METHODS else None)
+    r = with_design(recipe_for(ctx, name, method, settings), t)
     dr, origin = data_recipe_for(ctx)
     r = {**r, "data_recipe": {**dr.to_dict(), "hash": dr.hash(), "from": origin}}
     if r["method"] == "prompt":
@@ -1131,6 +1367,17 @@ def prompt_done(state: Path, dataset: str) -> bool:
     return any(v.is_prompt and v.dataset == dataset for v in Registry(state).versions())
 
 
+def gepa_series(scores: list[float]) -> dict[str, list[list[float]]]:
+    """GEPA's candidates in the order it tried them: each one's validation score, and the best so far."""
+    n, best, cand, top = len(scores), float("-inf"), [], []
+    for i, v in enumerate(scores):
+        x = round(i / max(1, n - 1), 4)
+        best = max(best, v)
+        cand.append([x, v, {"candidate": i + 1}])
+        top.append([x, best, {"candidate": i + 1}])
+    return {"candidate": cand, "best": top} if n else {}
+
+
 async def prompt_optimize(ctx: ToolContext, name: str, settings: dict[str, Any],
                           exclude: list[str] | None = None) -> ToolResult:
     """The ``prompt`` method: GEPA on training rows (less ``exclude``), the result registered as a prompt version.
@@ -1183,6 +1430,7 @@ async def prompt_optimize(ctx: ToolContext, name: str, settings: dict[str, Any],
                 raise ToolError(str(exc)) from None
             raise
         ledger.settle(rid, res["cost_usd"])
+        job.jobs.store.update("job", job.job_id, {"series": gepa_series(res.get("candidate_scores") or [])})
         reg = Registry(state)
         v = reg.add_prompt(x["model"], res["prompt"], base_model=tf.base_model, dataset=name, how="gepa")
         reg.update(v.version, serving={"how": "gepa", "minutes": round((time.time() - t0) / 60, 1),
@@ -1328,6 +1576,43 @@ def dataset_promote(ctx: ToolContext, version: str, baseline: str | None = None)
     return d
 
 
+def design_credit(planned: dict[str, Any], method: str) -> str | None:
+    """The designed recipe a scored run is credited to: only a run with the recipe's own method, and to the variant
+    when the recipe was changed after it was designed (``recipe.vary``): each variant has its own score. The prompt
+    rung's gain, or another method tried in the same chat, is not the designed recipe's result."""
+    if not planned.get("design") or planned.get("method") != method:
+        return None
+    return planned.get("variant") or planned.get("design")
+
+
+def design_of(project: Any, v: Any, job: dict[str, Any], method: str, sid: str | None) -> str | None:
+    """The designed recipe a model version came from, whatever made it (a training job, a prompt, an import): the
+    recipe its chat had when it was made (the job's start, else the version's creation), credited only when the
+    version was made with that recipe's method."""
+    from datetime import datetime
+
+    from opentrain.recipes.recipe import training_at
+
+    if job.get("smoke"):
+        return None
+    if "credit" in job:  # what the run actually trained with, compared with the design when it started
+        return job["credit"]
+    chat = job.get("session_id") or sid
+    t = job.get("time") or {}
+    when = t.get("started") or t.get("created")
+    if when is None and getattr(v, "created_at", None):
+        try:
+            when = datetime.fromisoformat(v.created_at).timestamp()
+        except ValueError:
+            when = None
+    if not chat or when is None or job.get("smoke"):  # a smoke run calibrates; it is not the recipe's result
+        return None
+    try:
+        return design_credit(training_at(project, chat, float(when)), method)
+    except Exception:  # noqa: BLE001 - no chat behind this version: nothing to credit
+        return None
+
+
 def ledger_row(ctx: ToolContext, v: Any, baseline: str, bar: str | None = None) -> dict[str, Any] | None:
     """Record how this version's recipe did: against the baseline it was gated on (and against the prompt bar)."""
     from opentrain.data.datasets import reference_of
@@ -1351,6 +1636,9 @@ def ledger_row(ctx: ToolContext, v: Any, baseline: str, bar: str | None = None) 
     kind = task_kind(meta.get("grader"), [x for x in (reference_of(r) for r in _ds(ctx).rows(v.dataset)) if x])
     method = "prompt" if v.is_prompt else (job.get("method") or "sft")
     how = trained_with(state, v)
+    # made outside OpenTrain's trainers (a custom recipe's own script, then imported): it can only be a custom recipe
+    made_by = method if job or v.is_prompt else "custom"
+    design = design_of(ctx.project, v, job, made_by, ctx.session_id)
     if job.get("recipe"):  # the recipe dataset_train chose, with its real values
         how["recipe"] = recipe_of({}, {**(how.get("recipe") or {}), **job["recipe"]})
     out = None
@@ -1367,12 +1655,15 @@ def ledger_row(ctx: ToolContext, v: Any, baseline: str, bar: str | None = None) 
                              "baseline_score": base["summary"]["mean_score"],
                              "cost_usd": cost, "minutes": minutes,
                              **({"skip_reason": job["skip_reason"]} if job.get("skip_reason") else {}),
-                             "recipe_hash": v.recipe_hash or job.get("recipe_hash")})
+                             "recipe_hash": v.recipe_hash or job.get("recipe_hash"),
+                             **({"design": design} if design and b == baseline else {})})  # vs base only
         out = out or row
     return out
 
 
 def tools() -> list[Tool]:
+    from opentrain.kernel.tools.research import noting
+
     S = schema
     T = lambda *a, **k: Tool(*a, group="data", **k)  # noqa: E731
     obj = {"type": "object"}
@@ -1395,7 +1686,7 @@ def tools() -> list[Tool]:
              "author": {"type": "string", "description": "the owner, e.g. nebius"},
              "filetype": {"type": "string", "enum": list(KAGGLE_FILETYPES),
                           "description": "Kaggle only"}}),
-          dataset_search, title=lambda a: a.get("query") or ", ".join(a.get("queries") or [])),
+          noting(dataset_search, "data"), title=lambda a: a.get("query") or ", ".join(a.get("queries") or [])),
         T("dataset_peek", "Look at a Hugging Face (hf=) or Kaggle (kaggle=) dataset before importing it, and search or "
           "filter its rows. kaggle=: license, size, description, tags and files. hf=: "
           "license, gated, the start of its card, "
@@ -1406,7 +1697,7 @@ def tools() -> list[Tool]:
           S({"hf": {"type": "string"}, "config": {"type": "string"}, "split": {"type": "string"},
              "query": {"type": "string"}, "where": {"type": "string"}, "stats": {"type": "boolean"},
              "kaggle": {"type": "string"}}),
-          dataset_peek, title=lambda a: a.get("hf") or a.get("kaggle") or "", verbatim=True),
+          noting(dataset_peek), title=lambda a: a.get("hf") or a.get("kaggle") or "", verbatim=True),
         T("dataset_recipe", "The tested training recipe for a dataset, with its cost on the Trainfile's trainer. It gives the "
           "task kind, the plan (which methods suit it, in "
           "order: prompt = GEPA on the base model's system prompt, no training; sft, opd = on-policy distillation, "
@@ -1502,16 +1793,17 @@ def tools() -> list[Tool]:
           "reflection_model, budget in metric calls (0: no GEPA, measure settings.system as written), minibatch, system = "
           "the seed) and registers a prompt version. "
           "`settings` overrides the method's own (steps, samples, rounds, teacher, max_new_tokens...). The training "
-          "set is built through this run's data recipe (cook set data={recipe}; default: the clean preset) and the "
+          "set is built through this run's data recipe (recipe set data={recipe}; default: the clean preset) and the "
           "result says what each step dropped and the recipe's hash. Checks held-out contamination, then asks before uploading and spending. Before it: the pre-flight is in the plan step (model, data and split, input length, metric, where it runs, minutes with the cold start, cost) and nothing on it is a guess; one run first, more only after it gets past its first steps. "
           "sft needs a scored prompt version on the dataset first (where the base can be called), and opd, "
-          "rejection and rl a scored sft run too, unless skip_reason says why not (`run ladder` climbs them in order).",
+          "rejection and rl a scored sft run too, unless skip_reason says why not (`run ladder` climbs them in order). "
+          "Refused before the chat has a designed recipe (`recipe design`), unless skip_reason says why.",
           S({"name": {"type": "string"}, "method": {"type": "string", "enum": ["prompt", "sft", "rejection", "opd", "rl"]},
              "epochs": {"type": "integer"}, "lora_rank": {"type": "integer"}, "learning_rate": {"type": "number"},
              "settings": obj, "smoke": {"type": "boolean", "description": "about 5 steps on the same GPU, batch "
                                         "and sequence length first, a few cents; needed after two failed runs"},
-             "skip_reason": {"type": "string", "description": "why the cheaper rungs are skipped: the person's own "
-                             "words when they asked for this method (\"just do RL\"), or what was measured; "
+             "skip_reason": {"type": "string", "description": "why the cheaper rungs are skipped: the person's "
+                             "own words when they asked for this method (\"just do RL\"), or what was measured; "
                              "recorded with the run"}},
             ["name"]), dataset_train, permission=lambda a: []),
         T("prompt_version", "A version that is a model with a hand-written system prompt (system), or a file such as "

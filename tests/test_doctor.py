@@ -285,4 +285,4 @@ def test_a_version_that_is_not_better_points_to_the_doctor_first(monkeypatch):
 
     monkeypatch.setattr(api, "version_scores", lambda state, v: {"t1": {"passed": True}})
     msg = train._next_after_score(None, "v1", {"per_task": [{"task_id": "t1", "passed": False}]})
-    assert msg.index("run_doctor") < msg.index("research/after-failure")
+    assert msg.index("run_doctor") < msg.index("recipe_design")

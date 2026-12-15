@@ -76,12 +76,12 @@ def test_help_and_the_verb_show_only_what_the_agent_may_call(tmp_path):
     reg = _reg()
     agents, _ = load(None)
     perms = Permissions(SimpleNamespace(directory=tmp_path, store=SimpleNamespace(find=lambda *_: [])))
-    research = agents["research"]
-    v = ot.view(reg.tools["research"], research, perms)
-    assert v is not None and "help" in v.actions and "recipes" not in v.actions
-    ctx = SimpleNamespace(project=SimpleNamespace(services={"permissions": perms}), agent=research)
+    recipe = agents["recipe"]  # the recipe agent may search and read, never turn web search on or off
+    v = ot.view(reg.tools["research"], recipe, perms)
+    assert v is not None and "help" in v.actions and "search" in v.actions and "engine" not in v.actions
+    ctx = SimpleNamespace(project=SimpleNamespace(services={"permissions": perms}), agent=recipe)
     out = asyncio.run(v.actions["help"].execute(ctx))
-    assert "## research search" in out and "## research recipes" not in out
+    assert "## research search" in out and "## research engine" not in out
     jobs = ot.view(reg.tools["jobs"], agents["train"], perms)  # the train agent is denied job_wait
     assert "wait" not in jobs.actions and "wait" not in jobs.description
 

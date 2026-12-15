@@ -1,5 +1,5 @@
 """A dataset's data recipe: each step (dedup, near dedup, decontaminate, format, grader, teacher, rejection,
-mix) drops what it names and says so; the recipe declared with `cook set` is the one training uses and is
+mix) drops what it names and says so; the recipe declared with `recipe set` is the one training uses and is
 recorded on the job, the version and the ledger; held-out rows only ever show up as counts."""
 
 from __future__ import annotations
@@ -502,3 +502,17 @@ def test_search_asks_every_source_at_once_and_ranks_one_list_with_format_and_sam
     kg = next(x for x in c if x["source"] == "kaggle")
     assert kg["size"] == "3.0 MB" and kg["relevance"] > 0 and kg["license"] == "CC0"
     assert c[-1]["id"] == "c/unrelated"  # downloads do not outrank relevance
+
+
+def test_a_row_with_tools_but_no_answer_is_not_labelled():
+    """Any row with a tools key counted as labelled, so a function-calling row from Hugging Face with only a
+    prompt got into training. An agent session ends in its work, so it still counts."""
+    from opentrain.data.datasets import answered
+
+    tools = [{"type": "function", "function": {"name": "get_weather", "parameters": {}}}]
+    asked = {"messages": [{"role": "user", "content": "weather in Pune?"}], "tools": tools}
+    called = {"messages": [*asked["messages"], {"role": "assistant", "content": "",
+              "tool_calls": [{"function": {"name": "get_weather", "arguments": "{}"}}]}], "tools": tools}
+    session = {"messages": [*called["messages"], {"role": "tool", "content": "31C"}], "tools": tools}
+    assert not answered(asked) and answered(called) and answered(session)
+    assert not answered({"messages": [*session["messages"], {"role": "user", "content": "and tomorrow?"}]})

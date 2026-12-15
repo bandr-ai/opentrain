@@ -42,7 +42,7 @@ def environment(project: Any) -> str:
                      f"tasks, not a number of tasks). The goal is not in the Trainfile: each chat has its own, "
                      f"from what the person asks in it (`status goal` records it for this chat). Neither is the model "
                      f"to post-train: each chat picks its own base model and trainer from its goal "
-                     f"(`cook trainer`), within the project's allowed models.")
+                     f"(`recipe trainer`), within the project's allowed models.")
     elif info.get("policy_error"):
         lines.append(f"Trainfile problem: {info['policy_error']}")
     else:

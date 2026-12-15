@@ -128,7 +128,7 @@ def _rl_project(live, monkeypatch, budget: str):
     c.patch("/api/dataset/gsm", {"grader": {"type": "number"}})
     started: list[dict] = []
 
-    async def job_start(ctx, epochs, lora_rank, learning_rate, method, extra, batch_size, smoke=False):
+    async def job_start(ctx, epochs, lora_rank, learning_rate, method, extra, batch_size, smoke=False, **kw):
         from opentrain.kernel.tool import ToolResult
 
         started.append({"epochs": epochs, "lora_rank": lora_rank, "learning_rate": learning_rate, "method": method,
@@ -217,7 +217,7 @@ def _session(n_requests: int = 6) -> dict:
 
 
 def test_a_long_masked_session_trains_on_modal_in_windows(tmp_path, monkeypatch):
-    """Live failure, 2026-12-10: `cook estimate` on modal refused a coding session ("whole-session SFT with masking
+    """Live failure, 2026-12-10: `recipe estimate` on modal refused a coding session ("whole-session SFT with masking
     and lossless windows currently requires trainer tinker"), and the agent asked the person to switch to Tinker.
     Now OpenTrain's own loop on Modal and RunPod windows long sessions and honours masks, as Tinker does."""
     from opentrain.recipes.backends import get_backend
@@ -481,3 +481,72 @@ def test_the_smoke_run_that_prices_a_launch_is_one_of_its_method():
     ctx = types.SimpleNamespace(session_id="s", project=types.SimpleNamespace(store=Store()))
     assert last_smoke(ctx, "rl") == passed and last_smoke(ctx, "sft")["seconds_per_step"] == 2.0
     assert last_smoke(ctx, "opd") is None
+
+
+def test_a_bookkeeping_error_after_a_paid_launch_does_not_fail_the_tool_or_invite_a_second_launch(live, monkeypatch):
+    """Laxman's 6: record_credit (and the records after it) ran unguarded after the paid job started, so an
+    error there made the tool fail with no job id, and the agent launched, and paid, again."""
+    _no_ladder_rule(monkeypatch)
+    c, started = _rl_project(live, monkeypatch, "$3.00")
+
+    async def job_start(ctx, *a, **kw):
+        from opentrain.kernel.tool import ToolResult
+
+        job = ctx.project.store.create("job", {"session_id": ctx.session_id, "kind": "train", "title": "rl",
+                                               "state": "running"})
+        started.append(job["id"])
+        return ToolResult(f"Training job {job['id']} launched", metadata={"job_id": job["id"]})
+
+    def broken(*a, **k):
+        raise OSError("library folder is read-only")
+
+    monkeypatch.setattr("opentrain.kernel.tools.train.job_start", job_start)
+    monkeypatch.setattr("opentrain.kernel.tools.data.record_credit", broken)
+    r = c.post("/api/outside/call", {"name": "dataset_train", "input": {"name": "gsm", "method": "rl"}})
+    assert not r["is_error"], r["output"]
+    (jid,) = started
+    assert jid in r["output"] and "the recipe credit was not recorded" in r["output"]
+    assert "do not launch it again" in r["output"]
+
+
+def test_after_launch_logs_the_error_on_the_job_and_returns_a_note(tmp_path):
+    from types import SimpleNamespace
+
+    from opentrain.kernel.jobs import Jobs
+    from opentrain.kernel.project import Project
+    from opentrain.kernel.tools.train import after_launch
+
+    p = Project(tmp_path)
+    p.services["jobs"] = Jobs(p)
+    job = p.store.create("job", {"session_id": "s", "kind": "train", "title": "x", "state": "running"})
+    ctx = SimpleNamespace(project=p, session_id="s")
+    assert after_launch(ctx, job["id"], "the plan link", lambda: None) == ""
+    note = after_launch(ctx, job["id"], "the plan link", lambda: 1 / 0)
+    assert "ZeroDivisionError" in note and "do not launch it again" in note
+    assert any("the plan link was not recorded" in line for line in p.services["jobs"].logs(job["id"]))
+
+
+def test_a_run_on_another_method_is_credited_with_what_the_agent_set_not_the_methods_defaults(live, monkeypatch):
+    """A run that switched method was scored under a hash of every default it ran with, while `recipe set` had
+    announced the variant by what the agent set: the announced variant stayed "not run yet"."""
+    _no_ladder_rule(monkeypatch)
+    c, started = _rl_project(live, monkeypatch, "$3.00")
+    credited = []
+
+    async def job_start(ctx, *a, **kw):
+        from opentrain.kernel.tool import ToolResult
+
+        job = ctx.project.store.create("job", {"session_id": ctx.session_id, "kind": "train", "title": "rl",
+                                               "state": "running"})
+        started.append(job["id"])
+        return ToolResult(f"Training job {job['id']} launched", metadata={"job_id": job["id"]})
+
+    monkeypatch.setattr("opentrain.kernel.tools.train.job_start", job_start)
+    monkeypatch.setattr("opentrain.kernel.tools.data.record_credit",
+                        lambda ctx, jid, method, call=None: credited.append((method, call)))
+    r = c.post("/api/outside/call", {"name": "dataset_train", "input": {"name": "gsm", "method": "rl"}})
+    assert not r["is_error"], r["output"]
+    assert credited == [("rl", {})]  # the method's defaults are not a change
+    r = c.post("/api/outside/call", {"name": "dataset_train", "input": {"name": "gsm", "method": "rl", "lora_rank": 64}})
+    assert not r["is_error"], r["output"]
+    assert credited[-1] == ("rl", {"lora_rank": 64})  # what the call set is
