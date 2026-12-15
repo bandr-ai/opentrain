@@ -1044,9 +1044,7 @@ body { letter-spacing: -0.005em; }
 /* This project: the rules */
 .proj-note { display: flex; gap: 14px; align-items: center; padding: 10px 14px; margin: 8px 0; background: var(--accent-soft); font-size: var(--fs-s); }
 .proj-note p { margin: 0; flex: 1; }
-.budget-in, .unit-in { display: flex; align-items: center; gap: 8px; }
-.budget-in .input { width: 96px; }
-.budget-in select.input { width: auto; }
+.unit-in { display: flex; align-items: center; gap: 8px; }
 .unit-in .input { width: 80px; }
 .unit-in span { color: var(--muted); font-size: var(--fs-s); }
 .spend { margin-top: 10px; display: grid; gap: 4px; max-width: 320px; }

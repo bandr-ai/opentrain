@@ -44,7 +44,7 @@ def _rl_spec(tmp_path: Path, rows: int = 400) -> TrainSpec:
 
 
 def test_rl_quote_for_a_small_reasoning_run_is_not_inflated(tmp_path):
-    """Audit, 2026-12-10: Qwen3-4B, 400 reasoning rows, RL was quoted $16-17.50 against a ~$3 budget, so the agent
+    """Audit, 2026-12-10: Qwen3-4B, 400 reasoning rows, RL was quoted $16-17.50 for a ~$3 job, so the agent
     trained outside OpenTrain. Causes: 100 steps from the row count, a sampler at half speed, training tokens
     counted twice, the dearest GPU's price on the first GPU's time, and a 30% pad."""
     spec = _rl_spec(tmp_path)
@@ -74,18 +74,11 @@ def test_a_smoke_run_prices_every_method_from_its_measured_speed(tmp_path):
     assert mb.quote(rej, {"seconds_per_step": 5.0})["basis"] == "measured by the smoke run"
 
 
-def test_rl_steps_fit_the_budget_left(tmp_path):
-    spec = _rl_spec(tmp_path)
-    n = mb.steps_for(spec, 1.0)
-    assert 10 <= n < 50
-    at = lambda k: mb.quote(replace(spec, extra={**spec.extra, "steps": k}))["usd"]  # noqa: E731
-    assert at(n) <= 1.0 < at(n + 1)
-    assert mb.steps_for(spec, 0.05) == 0  # not even the start-up fits
-
-
-def test_dataset_recipe_cuts_rl_steps_to_the_budget_and_shows_why(live, monkeypatch):
+def test_dataset_recipe_never_cuts_rl_steps_to_fit_money(live, monkeypatch):
+    """RL steps used to be cut before launch to fit what a budget had left (50 to 34, say), and the run then
+    proved little. Now the quote is for the steps the recipe or the agent chose; the price is just said."""
     monkeypatch.setattr(mb.ModalBackend, "available", lambda self: (True, "ready"))
-    (live.proj / "Trainfile").write_text("budget       $0.90 a week\ntrainer      modal\nbase model   Qwen/Qwen3-4B\n")
+    (live.proj / "Trainfile").write_text("trainer      modal\nbase model   Qwen/Qwen3-4B\n")
     c = live.client(live.proj)
     c.post("/api/outside/call", {"name": "trainer_set", "input": {"base_model": "Qwen/Qwen3-4B"}})  # each chat picks its model
     content = "".join(json.dumps({"question": f"{_distinct(i)} {PROMPT}", "answer": f"{_distinct(1000 + i)} {ANSWER}"}) + "\n" for i in range(300))
@@ -94,32 +87,17 @@ def test_dataset_recipe_cuts_rl_steps_to_the_budget_and_shows_why(live, monkeypa
     r = c.post("/api/outside/call", {"name": "dataset_recipe", "input": {"name": "gsm", "method": "rl"}})
     assert not r["is_error"], r["output"]
     out = json.loads(r["output"])
-    fitted = out["cost"]["fitted"]
-    assert fitted["was"] > 20 and out["extra"]["steps"] == fitted["steps"] < fitted["was"]
-    assert out["cost"]["usd"] <= 0.90 and "so the run fits the $0.90 the budget has left" in out["why"]
+    assert "fitted" not in out["cost"] and "over_budget" not in out["cost"] and "fits" not in out["why"]
+    assert out["extra"]["steps"] >= 20 and out["cost"]["usd"] > 0
     assert "steps x 16 prompts x 8 samples" in out["cost"]["estimate"]
     r = c.post("/api/outside/call", {"name": "dataset_recipe", "input": {"name": "gsm", "method": "rl",
                                                                          "settings": {"steps": 30}}})
-    assert json.loads(r["output"])["extra"]["steps"] == 30  # steps the agent chose are not cut
+    assert json.loads(r["output"])["extra"]["steps"] == 30
 
 
-def test_rl_steps_are_fitted_with_the_callers_samples(tmp_path):
-    """Review of #115: steps were fitted to the default 8 samples, then samples=24 was merged in, so a run
-    "fitted" to $1 quoted $2.32 and the launch hold refused it. Fitting the merged spec keeps it under $1."""
-    data = tmp_path / "one.jsonl"
-    data.write_text(json.dumps({"messages": [{"role": "user", "content": PROMPT},
-                                             {"role": "assistant", "content": ANSWER}]}) + "\n")
-    spec = TrainSpec(base_model="Qwen/Qwen3-4B", data=data, method="rl")
-    stale = mb.steps_for(spec, 1.0)  # what the old path fitted
-    assert mb.quote(replace(spec, extra={"samples": 24, "steps": stale}))["usd"] > 1.0
-    merged = replace(spec, extra={"samples": 24})
-    n = mb.steps_for(merged, 1.0)
-    assert 0 < n < stale and mb.quote(replace(merged, extra={"samples": 24, "steps": n}))["usd"] <= 1.0
-
-
-def _rl_project(live, monkeypatch, budget: str):
+def _rl_project(live, monkeypatch):
     monkeypatch.setattr(mb.ModalBackend, "available", lambda self: (True, "ready"))
-    (live.proj / "Trainfile").write_text(f"budget       {budget} a week\ntrainer      modal\nbase model   Qwen/Qwen3-4B\n")
+    (live.proj / "Trainfile").write_text("trainer      modal\nbase model   Qwen/Qwen3-4B\n")
     c = live.client(live.proj)
     c.post("/api/outside/call", {"name": "trainer_set", "input": {"base_model": "Qwen/Qwen3-4B"}})  # each chat picks its model
     content = "".join(json.dumps({"question": f"{_distinct(i)} {PROMPT}", "answer": f"{_distinct(1000 + i)} #### 72"})
@@ -139,35 +117,16 @@ def _rl_project(live, monkeypatch, budget: str):
     return c, started
 
 
-def _no_ladder_rule(monkeypatch):
-    """These tests are about fitting RL steps to the budget, not about the order recipes are tried in: where the
-    recipe ladder refuses RL before cheaper methods were scored, that rule is switched off here."""
-    from opentrain.kernel.tools import data as data_tools
-
-    monkeypatch.setattr(data_tools, "refuse_untried", lambda *a, **k: None, raising=False)
-
-
-def test_dataset_train_fits_rl_steps_with_the_callers_settings_and_launches_what_it_quoted(live, monkeypatch):
-    _no_ladder_rule(monkeypatch)
-    c, started = _rl_project(live, monkeypatch, "$3.00")
+def test_dataset_train_launches_what_it_quoted_with_the_callers_settings(live, monkeypatch):
+    c, started = _rl_project(live, monkeypatch)
     ask = {"name": "gsm", "method": "rl", "settings": {"samples": 24}}
     plan = json.loads(c.post("/api/outside/call", {"name": "dataset_recipe", "input": ask})["output"])
-    assert plan["extra"]["samples"] == 24 and plan["cost"]["usd"] <= 3.0 and plan["cost"]["fitted"]
-    r = c.post("/api/outside/call", {"name": "dataset_train", "input": ask})
+    assert plan["extra"]["samples"] == 24 and plan["cost"]["usd"] > 0 and "fitted" not in plan["cost"]
+    r = c.post("/api/outside/call", {"name": "dataset_train", "input": {**ask, "skip_reason": "testing RL alone"}})
     assert not r["is_error"], r["output"]
     (job,) = started
     assert job["extra"]["samples"] == 24 and job["extra"]["steps"] == plan["extra"]["steps"]  # one path, one answer
     assert "x 8 samples" not in plan["cost"]["estimate"] and "x 24 samples" in plan["cost"]["estimate"]
-
-
-def test_dataset_train_says_plainly_when_no_step_count_fits(live, monkeypatch):
-    _no_ladder_rule(monkeypatch)
-    c, started = _rl_project(live, monkeypatch, "$0.30")
-    ask = {"name": "gsm", "method": "rl", "settings": {"samples": 24}}
-    plan = json.loads(c.post("/api/outside/call", {"name": "dataset_recipe", "input": ask})["output"])
-    assert "fitted" not in plan["cost"] and "no step count fits" in plan["cost"]["over_budget"]
-    r = c.post("/api/outside/call", {"name": "dataset_train", "input": ask})
-    assert r["is_error"] and "no step count fits" in r["output"] and not started
 
 
 # ------------------------------------------------------------------ 3. masked sessions on Modal
@@ -187,7 +146,7 @@ class CharTokenizer:
 
 def test_masked_session_rows_train_on_modal_with_their_mask():
     """Coding data with default filters marks some turns ``train: false``; Modal refused such rows only after
-    launch, with the budget already held. Now the masked turns are context, and the rest are trained."""
+    launch, with its estimate already counted. Now the masked turns are context, and the rest are trained."""
     from opentrain.recipes.backends.gpu_train import trace_tokens
 
     row = {"messages": [{"role": "user", "content": "what is my wifi password"},
@@ -486,8 +445,7 @@ def test_the_smoke_run_that_prices_a_launch_is_one_of_its_method():
 def test_a_bookkeeping_error_after_a_paid_launch_does_not_fail_the_tool_or_invite_a_second_launch(live, monkeypatch):
     """Laxman's 6: record_credit (and the records after it) ran unguarded after the paid job started, so an
     error there made the tool fail with no job id, and the agent launched, and paid, again."""
-    _no_ladder_rule(monkeypatch)
-    c, started = _rl_project(live, monkeypatch, "$3.00")
+    c, started = _rl_project(live, monkeypatch)
 
     async def job_start(ctx, *a, **kw):
         from opentrain.kernel.tool import ToolResult
@@ -529,8 +487,7 @@ def test_after_launch_logs_the_error_on_the_job_and_returns_a_note(tmp_path):
 def test_a_run_on_another_method_is_credited_with_what_the_agent_set_not_the_methods_defaults(live, monkeypatch):
     """A run that switched method was scored under a hash of every default it ran with, while `recipe set` had
     announced the variant by what the agent set: the announced variant stayed "not run yet"."""
-    _no_ladder_rule(monkeypatch)
-    c, started = _rl_project(live, monkeypatch, "$3.00")
+    c, started = _rl_project(live, monkeypatch)
     credited = []
 
     async def job_start(ctx, *a, **kw):

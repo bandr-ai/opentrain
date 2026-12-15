@@ -593,7 +593,7 @@ def run(spec: dict[str, Any], rows: list[dict[str, Any]], out_dir: str, emit: Ca
         should_stop: Callable[[], bool] | None = None, *, time_cap_s: float | None = None,
         on_saved: Callable[[int, str], None] | None = None) -> dict[str, Any]:
     """Train; return a summary. ``grade(prompt_text, answer, reference) -> score in [0, 1]``.
-    ``should_stop()`` is asked before each step: when it says yes (the budget ran out), training ends
+    ``should_stop()`` is asked before each step: when it says yes (the person asked it to stop), training ends
     there and the adapter as it stands is saved, so the steps already paid for are kept.
 
     Along the way it saves under ``out_dir/checkpoints`` (see ``checkpoints``) and calls
@@ -700,14 +700,14 @@ def run(spec: dict[str, Any], rows: list[dict[str, Any]], out_dir: str, emit: Ca
     elif agent_rl:  # the next round goes on from this save (``init_dir``): the adapter, the optimizer, the step
         pol.checkpoint()
     pol.save()
-    stopped = {"stopped_early": True} if pol.stop.reason == "budget" else \
+    stopped = {"stopped_early": True} if pol.stop.reason == "asked" else \
         {"stopped_at_cap": True, "step": pol.done} if pol.stop.reason == "time_cap" else {}
     return {**summary, **stopped, **({"resumed_from": start} if start else {}), "seconds": round(time.time() - t0, 1)}
 
 
 def _stopper(should_stop: Callable[[], bool] | None, log: Callable[[str], None], deadline=None):
     """``stop()`` is True once ``should_stop`` says so (checked at most every 10 s; errors mean no), or once
-    ``deadline`` (a ``checkpoints.Deadline``) is reached. ``stop.reason``: "budget" or "time_cap"."""
+    ``deadline`` (a ``checkpoints.Deadline``) is reached. ``stop.reason``: "asked" or "time_cap"."""
     state = {"at": 0.0}
 
     def stop() -> bool:
@@ -725,7 +725,7 @@ def _stopper(should_stop: Callable[[], bool] | None, log: Callable[[str], None],
         except Exception:  # noqa: BLE001 - a lookup that fails is not a request to stop
             return False
         if stop.fired:
-            stop.reason = "budget"
+            stop.reason = "asked"
             log("asked to stop early: saving the adapter as it stands")
         return stop.fired
 

@@ -2,7 +2,7 @@
 
 The server holds one Project per repository a client has asked about (opencode's "location"); every
 worktree of a repository opens the same one (home.py, docs/STORAGE.md). Everything a request touches
-is reached through it, so two repos never share a session, a budget or a held-out set.
+is reached through it, so two repos never share a session, a spend ledger or a held-out set.
 """
 
 from __future__ import annotations
@@ -50,7 +50,7 @@ class Project:
                                "git": (self.directory / ".git").exists()}
         try:
             tf = trainfile.for_project(self.directory)
-            out["policy"] = {"goal": tf.goal, "budget": tf.budget.describe(), "trainer": tf.trainer,
+            out["policy"] = {"goal": tf.goal, "trainer": tf.trainer,
                              "base_model": tf.base_model, "runtime": tf.runtime, "heldout": tf.heldout_fraction,
                              "eval_cap": tf.eval_cap}
         except Exception as exc:  # noqa: BLE001 - a broken Trainfile is shown, not fatal

@@ -2,7 +2,7 @@
 
 Rungs: ``prompt`` (a hand-written system prompt on the base model), ``gepa`` (GEPA rewrites it from graded
 answers), ``sft``, ``opd``, ``rejection`` and ``rl`` where the dataset's recipe has them (a same-family teacher,
-a grader that runs in the training loop). Which of them suit this person's data, model and budget is the
+a grader that runs in the training loop). Which of them suit this person's data, model and goal is the
 agent's call, made with its reasons; the prompt rungs, when asked for, run first and together as the bar, and
 the training rungs run in the order given. ``run ladder`` (``kernel/tools/ladder.py``) runs each as an ordinary
 job; this module holds the rules that measure them.
@@ -15,7 +15,7 @@ usual: picked on dev, confirmed once on held-out, so the gate counts it as one t
 A rung's comparison ends one of three ways: better beyond chance (the new best), no gain worth climbing for
 (the interval rules out a gain of ``rule.MIN_GAIN``: a training rung stops the climb), or undecided (the dev slice is
 too small to tell; the climb goes on, and the table says so instead of "no gain"). The climb stops when a rung
-meets the goal or when the next rung's estimate is more than the cap has left. A training rung decided no better
+meets the goal. A training rung decided no better
 stops it too unless the plan said to go on (``on_no_gain: "continue"``: SFT that adds nothing does not always
 mean RL will not). The two prompt rungs are the bar, not a reason to stop: a prompt that does not help says
 nothing about training.
@@ -28,7 +28,7 @@ import re
 from typing import Any
 
 ORDER = ("prompt", "gepa", "sft", "opd", "rejection", "rl")
-"""Every rung, cheapest first: how the rungs are listed, not the order they run in."""
+"""Every rung, simplest first: how the rungs are listed, not the order they run in."""
 PROMPT = ("prompt", "gepa")
 DEV_ROWS = (30, 100)
 """The most and the usual fewest training rows a dev slice takes (a quarter of them in between): under 30
@@ -51,7 +51,7 @@ def rungs(plan: list[str], asked: list[str] | None) -> list[str]:
     have = available(plan)
     if not asked:
         raise LadderError(f"name the rungs to climb, in order, and why: this dataset has {', '.join(have)}. Which "
-                          "suit it depends on its rows, the base model and the budget")
+                          "suit it depends on its rows, the base model and the goal")
     bad = [r for r in asked if r not in have]
     if bad:
         raise LadderError(f"{', '.join(bad)} is not a rung for this dataset; its rungs are {', '.join(have)}")
@@ -102,15 +102,6 @@ def judge(rung: str, score: float, vs: dict[str, Any], bar: str, goal: float | N
     if rung in PROMPT:
         return f"within noise of {bar} ({undecided})", False, False
     return f"{undecided}; climbing on", False, False
-
-
-def fits(rung: str, estimate: float | None, left: float) -> str | None:
-    """Why the next rung does not start for money, or None when it fits."""
-    if estimate is None:
-        return f"{rung} could not be priced, so it does not start"
-    if estimate > left + 1e-9:
-        return f"{rung} is estimated at ${estimate:.2f}, more than the ${left:.2f} left: stop climbing"
-    return None
 
 
 def table(rows: list[dict[str, Any]]) -> str:

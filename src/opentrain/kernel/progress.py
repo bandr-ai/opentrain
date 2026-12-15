@@ -30,7 +30,7 @@ def current_session() -> str | None:
 
 
 def current_job() -> str | None:
-    """The job this code runs in: budget reservations made here are tagged with it."""
+    """The job this code runs in: spend recorded here is tagged with it."""
     return _job.get()
 
 

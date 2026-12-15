@@ -13,8 +13,8 @@ In it:
   decision and ends the turn. Finished work is left alone: once a version shipped through the gate, or the
   approved plan has no steps left, the run ends there, and a closing offer ("Anything else?") is not a question.
 
-What it never changes: the Trainfile budget is enforced by the ledger, so no step spends past it, and every
-decision taken this way is recorded with ``by: autonomous`` so the person can see what was decided for them.
+What it never changes: every paid step is still counted in the chat's spend, and every decision taken this way
+is recorded with ``by: autonomous`` so the person can see what was decided for them.
 """
 
 from __future__ import annotations
@@ -26,13 +26,13 @@ APPROVED = "approved automatically (autonomous mode)"
 NUDGE = ("Autonomous mode is on: nobody will answer or approve, so do not wait for the person. Make the call "
          "yourself (take your recommended option), say in one line what you chose, and carry on with the work "
          "until it is done. Stop only when the work is finished or something outside your reach blocks it "
-         "(a missing key or account, the budget), and then say exactly what. If it is already finished, or the "
+         "(a missing key or account), and then say exactly what. If it is already finished, or the "
          "plan's steps left are not needed, say so in one line: this reminder is not repeated.")
 SYSTEM = ("# Autonomous mode\n"
           "The person turned on autonomous mode for this chat: they will not approve, answer or click anything. "
           "Your plan is approved when you set it, steps you propose are approved, and questions take your "
-          "recommended answer at once. So decide as they would want, within the Trainfile budget: prefer the "
-          "cheapest recipe that can meet the goal, check results before spending more, and carry the work through "
+          "recommended answer at once. So decide as they would want: pick the recipe most likely to meet the "
+          "goal, check results before spending more, keep to any limit they gave, and carry the work through "
           "to the end (shipped, with the result checked) without stopping to ask. Say what you decided as you go.")
 TURNED_ON = ("Autonomous mode is now on for this chat: the person will not approve or answer anything. Carry on "
              "with the work, make each call yourself, and finish it.")

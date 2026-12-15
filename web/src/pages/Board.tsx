@@ -109,7 +109,7 @@ function GoalStage({ board }: { board: BoardT }) {
         </div>
       ) : goalSet ? <div className="goal-text">“{board.goal}”</div> : null}
       <div className="facts">
-        <div><span>GPU budget</span><b>{board.budget.limit_usd != null ? board.budget.text : "no cap"}</b><i>{money(board.budget.spent_usd)} of GPU time</i></div>
+        <div><span>spent</span><b>{money(board.spend.project_usd)}</b><i>GPU time and API calls, never capped</i></div>
         <div><span>base model</span><b className="mono">{board.policy.base_model}</b><i>what training starts from</i></div>
         <div><span>trainer</span><b>{board.policy.trainer}</b><i><a href="#/settings">change</a></i></div>
         <div><span>ships when</span><b>it beats the baseline</b><i>on held-out rows, no regressions</i></div>

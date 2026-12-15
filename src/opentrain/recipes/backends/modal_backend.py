@@ -108,8 +108,8 @@ SETUP_S = {"sft": 180, "loop": 360}
 """Seconds before the first step, on top of the GPU's start-up (``hardware.STARTUP_MIN``): the model and
 tokenizer loading, and for the sampling methods vLLM starting next to the policy."""
 PAD = 1.1
-"""The budget holds the estimate plus 10%; the job reports the real cost and stops early (keeping its
-adapter) if it runs past what the budget had left."""
+"""The estimate counted while the job runs is the run's time plus 10%; the job reports the real cost when
+it ends."""
 
 
 def breakdown(spec: TrainSpec, rows: list[dict[str, Any]]) -> dict[str, Any]:
@@ -189,10 +189,10 @@ def gpu_seconds(spec: TrainSpec, rows: list[dict[str, Any]]) -> float:
 def quote(spec: TrainSpec, smoke: dict[str, Any] | None = None, rows: list[dict[str, Any]] | None = None
           ) -> dict[str, Any]:
     """What the run should cost, and why: the time breakdown, minutes and dollars on each GPU Modal may run it on
-    (``opentrain.recipes.hardware``), and the dollars the budget holds. Modal starts it on the first of those GPUs
+    (``opentrain.recipes.hardware``), and the dollars counted while it runs. Modal starts it on the first of those GPUs
     with capacity, so the hold is that GPU's price for its own time, plus ``PAD``; each other GPU is priced for its
     own time too (a faster one costs more per hour and finishes sooner), and the dearest is named. A run that lands
-    on a dearer GPU and passes what the budget has left stops early, keeping its adapter. A passed smoke run of the
+    on a dearer GPU costs more than the hold, and the agent is told once it passes the estimate. A passed smoke run of the
     same settings
     (``smoke``: its ``seconds_per_step`` and ``gpu``) replaces the throughput estimate with measured speed, for
     every method."""
@@ -243,22 +243,6 @@ def _work_line(spec: TrainSpec, b: dict[str, Any]) -> str:
     out = (f"{shape} = {b['answers_sampled']} answers, ~{b['sampled_tokens'] / 1e6:.2f}M tokens sampled "
            f"(~{b['sample_s'] / 60:.0f} min), {train}")
     return out + (f", teacher ~{b['teacher_s'] / 60:.0f} min" if b["teacher_s"] else "")
-
-
-def steps_for(spec: TrainSpec, usd: float, smoke: dict[str, Any] | None = None) -> int:
-    """The most RL or distillation steps whose hold fits in ``usd`` (the cost is linear in steps)."""
-    from dataclasses import replace
-
-    rows = _rows(spec.data)
-
-    def at(n: int) -> float:
-        return quote(replace(spec, extra={**spec.extra, "steps": n}), smoke, rows)["usd"]
-
-    one, per = at(1), (at(101) - at(1)) / 100
-    n = max(0, int((usd - one) / per) + 1) if per > 0 and usd >= one else 0
-    while n and at(n) > usd:  # the prices are rounded to cents: step back past the edge
-        n -= 1
-    return n
 
 
 def serve_gpu(model: str, choice: str | list[str] | None = None) -> list[str]:
@@ -342,7 +326,7 @@ class ModalBackend:
         return (True, f"ready ({how})") if ok else (False, how)
 
     def estimate(self, spec: TrainSpec) -> float:
-        """The dollars the budget holds for the run: see ``quote``. The job reports the real cost."""
+        """The dollars counted for the run while it runs: see ``quote``. The job reports the real cost."""
         return self.quote(spec)["usd"]
 
     def quote(self, spec: TrainSpec, smoke: dict[str, Any] | None = None) -> dict[str, Any]:
@@ -383,7 +367,7 @@ class ModalBackend:
                               else f"cancelled, but {rec['evidence']}: it may still be billing (opentrain gpus --stop)")
 
     def stop_early(self, job_id: str) -> bool:
-        """End at the next step and keep the adapter (the budget ran out); False if it could not ask."""
+        """End at the next step and keep the adapter (the person asked it to stop); False if it could not ask."""
         return request_stop(job_id)
 
 
@@ -533,7 +517,7 @@ def run(store: JobStore, job: dict[str, Any]) -> None:
                 store.update(jid, rounds=ev["rounds"])
             from opentrain.recipes.backends.checkpoints import cap_note
 
-            early = "stopped early (budget), adapter kept · " if ev.get("stopped_early") else \
+            early = "stopped early when asked, adapter kept · " if ev.get("stopped_early") else \
                 f"{cap_note(ev.get('step') or 0)} · " if ev.get("stopped_at_cap") else ""
             store.update(jid, state="succeeded", progress=1.0, checkpoint=f"modal://{jid}", cost_usd=cost,
                          adapter_rank=spec.lora_rank, stopped_early=bool(ev.get("stopped_early")),
@@ -1334,7 +1318,7 @@ def eval_gpus(base: str) -> list[str]:
 
 
 def eval_estimate(base: str, rows: int, max_tokens: int) -> float:
-    """Dollars a batched eval may cost, to hold from the budget: a cold start and the answers at a rule-of-thumb
+    """Dollars a batched eval may cost, counted while it runs: a cold start and the answers at a rule-of-thumb
     batched throughput (most answers stop well before ``max_tokens``), on the dearest GPU it may get."""
     p = max(params_b(base) or 8, 0.5)
     seconds = 600 + rows * max_tokens * 0.6 / (3000 / max(1.0, p / 2))

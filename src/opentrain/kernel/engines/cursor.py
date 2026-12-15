@@ -2,7 +2,7 @@
 
 The same shape as ``codex``: each turn runs the user's installed ``cursor-agent`` once
 (``-p --output-format stream-json``), with OpenTrain's tools served to it by the MCP bridge, so every
-OpenTrain tool call comes back to this server where it is recorded, budgeted and checked like any
+OpenTrain tool call comes back to this server where it is recorded, counted and checked like any
 other. The chat continues across turns with ``--resume <chat id>``. No token is read or reused:
 Cursor signs in itself (``cursor-agent login``, or ``CURSOR_API_KEY`` for an API key).
 

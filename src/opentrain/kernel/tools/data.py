@@ -99,7 +99,7 @@ def usd_estimate(state: Path, target: str, rows: int, max_tokens: int = 2048, pr
 
 def _hosted_usd(host: str, base: str, rows: int, max_tokens: int, prompt_tokens: int) -> float:
     """A model on the person's own GPU or Tinker account: Modal and RunPod bill GPU time (RunPod's GPUs cost
-    less than Modal's, so Modal's estimate is the ceiling for both); Tinker bills tokens at its list price, the
+    less than Modal's, so Modal's estimate is the upper figure for both); Tinker bills tokens at its list price, the
     dearest listed one for a model not on the list."""
     if host == "tinker":
         from opentrain.recipes.backends.tinker import PREFILL_USD_PER_MTOK as P
@@ -399,7 +399,6 @@ def dataset_label(ctx: ToolContext, name: str, teacher: str | None = None, only_
                   limit: int = 500) -> ToolResult:
     """Fill reference answers on training rows with a teacher model (distillation)."""
     from opentrain.data.datasets import prompt_of, reference_of, with_system
-    from opentrain.kernel.budget import BudgetExceeded
     from opentrain.kernel.complete import CompletionError, complete
 
     ds = _ds(ctx)
@@ -415,15 +414,10 @@ def dataset_label(ctx: ToolContext, name: str, teacher: str | None = None, only_
     meter = _meter(ctx, f"label {name} with {model}")
 
     def work(job: JobContext) -> Any:
-        done, failed, cost, stopped = 0, 0, 0.0, None
+        done, failed, cost = 0, 0, 0.0
         for r in todo:
             job.check()
-            try:
-                rid = meter.hold()
-            except BudgetExceeded as exc:
-                stopped = str(exc)
-                job.log(f"stopped by the budget: {exc}")
-                break
+            rid = meter.hold()
             c = None
             try:
                 c = complete(model, prompt_of(with_system(r, ds.meta(name).get("system"))), state=state)
@@ -436,8 +430,8 @@ def dataset_label(ctx: ToolContext, name: str, teacher: str | None = None, only_
             finally:  # the teacher's answer is paid for once it came back, whatever happens next
                 meter.settle(rid, c.cost if c is not None else 0.0)
             job.progress((done + failed) / len(todo), f"{done} labelled, {failed} failed")
-        return {"labelled": done, "failed": failed, "teacher": model, "cost_usd": round(cost, 4),
-                **({"stopped_by_budget": stopped} if stopped else {})}
+            job.cost(cost, "measured")
+        return {"labelled": done, "failed": failed, "teacher": model, "cost_usd": round(cost, 4)}
 
     job = ctx.project.services["jobs"].start_local(
         ctx.session_id, "label", f"label {name} with {model}", work,
@@ -452,13 +446,13 @@ def dataset_label(ctx: ToolContext, name: str, teacher: str | None = None, only_
 
 
 def _ledger(ctx: ToolContext):
-    from opentrain.kernel.budget import Ledger
+    from opentrain.kernel.spend import Ledger
 
-    return Ledger(ctx.project.state, _tf(ctx).budget)
+    return Ledger(ctx.project.state)
 
 
 def _run_id(ctx: ToolContext) -> str | None:
-    """The run this chat spends under (opened on its first spend), so a per-run budget counts dataset costs."""
+    """The run this chat spends under (opened on its first spend), so the chat's spend counts dataset costs."""
     from opentrain.kernel.tools.train import _server
 
     try:
@@ -468,17 +462,17 @@ def _run_id(ctx: ToolContext) -> str | None:
 
 
 def _meter(ctx: ToolContext, what: str, estimate: float = 0.0):
-    """API calls row by row (labels, judges, an API model scored): recorded, not capped by the GPU budget. A
-    served model's GPU time is reserved on its own (``evals.datasets``) and is capped."""
-    from opentrain.kernel.budget import API, Meter
+    """API calls row by row (labels, judges, an API model scored), recorded in the chat's spend. A served
+    model's GPU time is recorded on its own (``evals.datasets``)."""
+    from opentrain.kernel.spend import API, Meter
 
     return Meter(_ledger(ctx), what, _run_id(ctx), estimate, kind=API)
 
 
 def _charge(ctx: ToolContext, usd: float, what: str) -> None:
-    """Record what a call already spent: always, even past the budget (the money is gone)."""
+    """Record what a call already spent."""
     if usd > 0:
-        from opentrain.kernel.budget import API
+        from opentrain.kernel.spend import API
 
         _ledger(ctx).charge(usd, what, _run_id(ctx), kind=API)
 
@@ -563,7 +557,7 @@ def dataset_eval(ctx: ToolContext, name: str, model: str, limit: int | None = No
     def work(job: JobContext) -> Any:
         job.progress(0.0, f"running {model} on {split} rows of {name}")
         rec = run(state, directory, name, model, split=split, limit=limit, ids=ids, judge_model=judge,
-                  admitted=admitted, budget=meter,  # each row is reserved before it runs and settled after: none goes unrecorded
+                  admitted=admitted, meter=meter,  # each row is recorded before it runs and settled after: none goes unrecorded
                   progress=lambda d, n: job.progress(d / n, f"{d}/{n} rows done"), batched=batched,
                   cancelled=lambda: job.cancel_event.is_set(), session_id=ctx.session_id)
         out = {"eval": rec["id"], "model": model, "dataset": name, "split": split, **rec["summary"]}
@@ -669,19 +663,15 @@ def data_recipe_for(ctx: ToolContext):
 
 def _row_grader(ctx: ToolContext, name: str):
     """The dataset's grader as ``(row, answer, reference) -> passed | None``, each grading metered."""
-    from opentrain.data.datasets import DatasetError, prompt_text
+    from opentrain.data.datasets import prompt_text
     from opentrain.evals.graders import GraderError, grade
-    from opentrain.kernel.budget import BudgetExceeded
 
     spec = _ds(ctx).meta(name).get("grader") or {"type": "judge"}
     meter = _meter(ctx, f"grading training rows of {name}")
     directory, judge = ctx.project.directory, _engine_model(ctx)
 
     def one(row: dict[str, Any], answer: str, reference: str | None) -> bool | None:
-        try:
-            rid = meter.hold()
-        except BudgetExceeded as exc:
-            raise DatasetError(f"the budget ran out while grading training rows: {exc}") from None
+        rid = meter.hold()
         cost = 0.0
         try:
             g = grade(spec, prompt_text(row), answer, reference, directory=directory, default_model=judge)
@@ -760,44 +750,6 @@ def _steps_said(manifest: dict[str, Any]) -> list[str]:
     return [f"{s['step']}: -{s['dropped']} ({s['why']})" for s in manifest.get("recipe_steps") or [] if s.get("dropped")]
 
 
-CHEAPER = {"sft": ("prompt",), "opd": ("prompt", "sft"), "rejection": ("prompt", "sft"), "rl": ("prompt", "sft")}
-"""The rungs tried first on a dataset, with the same base model, before each training method (where the recipe
-has them): ``prompt`` only where the base model can be called."""
-
-
-def tried(ctx: ToolContext, name: str) -> set[str]:
-    """Methods scored on ``name`` with the Trainfile's base model: a prompt version or a trained version with an
-    eval on the dataset (dev or held-out)."""
-    from opentrain.evals.datasets import list_evals
-    from opentrain.evals.registry import Registry
-
-    state, base = ctx.project.state, _tf(ctx).base_model
-    scored = {e["target"] for e in list_evals(state, name)}
-    made = {j["version"]: j.get("method") for j in ctx.project.store.find("job") if j.get("version")}
-    return {"prompt" if v.is_prompt else made.get(v.version) or "sft" for v in Registry(state).versions()
-            if v.dataset == name and v.base_model == base and v.version in scored}
-
-
-def untried(ctx: ToolContext, name: str, method: str, plan: list[str]) -> list[str]:
-    """The cheaper rungs the recipe has for ``name`` that were never tried before ``method``."""
-    need = [m for m in CHEAPER.get(method, ()) if m in plan]
-    have = tried(ctx, name) if need else set()
-    return [m for m in need if m not in have]
-
-
-def refuse_untried(ctx: ToolContext, name: str, method: str, plan: list[str], skip_reason: str | None) -> None:
-    """A recommendation, not a rule: a dearer method waits once for the cheaper ones nothing has tried, and starts
-    with any reason given (the person asked, the designed recipe's sources, a measurement), recorded with the run."""
-    missing = untried(ctx, name, method, plan)
-    if missing and not (skip_reason or "").strip():
-        raise ToolError(
-            f"Not started yet: {' and '.join(missing)} cost{'s' if len(missing) == 1 else ''} less than {method} and "
-            f"nothing scored on {name} with {_tf(ctx).base_model} has tried {'it' if len(missing) == 1 else 'them'}; "
-            f"they may be enough. `run ladder` tries them cheapest first, or `run dataset` with method {missing[0]}. "
-            f"To start at {method}, pass skip_reason saying why (the person asked, a source, a measurement): it is "
-            "recorded with the run.")
-
-
 async def dataset_train(ctx: ToolContext, name: str, epochs: int | None = None, lora_rank: int | None = None,
                         learning_rate: float | None = None, method: str | None = None,
                         settings: dict[str, Any] | None = None, smoke: bool = False, skip_reason: str | None = None,
@@ -820,15 +772,8 @@ async def dataset_train(ctx: ToolContext, name: str, epochs: int | None = None, 
     refuse_thinking_conflict(r)
     if not (skip_reason or "").strip() and r.get("from_design"):  # the recipe's sources are its reason to start here
         skip_reason = f"the designed recipe {r['from_design']} starts at {r['method']}"
-    if not smoke:  # a smoke run is a check of a few cents; the real run is the one that climbs
-        refuse_untried(ctx, name, r["method"], r["plan"], skip_reason)
     r = with_overrides(r, epochs, lora_rank, learning_rate, settings)
     r = with_inference(r, _ds(ctx).meta(name).get("inference"), _tf(ctx).base_model, name, settings)
-    if r["method"] in ("rl", "opd") and "steps" not in (settings or {}):  # as many steps as the budget left pays for
-        cost = await asyncio.to_thread(recipe_cost, ctx, name, r, True)
-        if cost.get("over_budget") and not smoke:
-            raise ToolError(cost["over_budget"])
-        r = fit_steps(r, cost)
     manifest = await asyncio.to_thread(build_training_set, ctx, name, exclude)
     epochs, lora_rank, learning_rate, extra = r["epochs"], r["lora_rank"], r["learning_rate"], r["extra"]
     res = await job_start(ctx, epochs, lora_rank, learning_rate, r["method"], extra, r["batch_size"], smoke=smoke,
@@ -1271,13 +1216,12 @@ def dataset_recipe(ctx: ToolContext, name: str, method: str | None = None, epoch
         r = {**r, "extra": {**r["extra"], "grader": {k: v for k, v in r["extra"]["grader"].items() if k != "source"}}}
     r = with_overrides(r, epochs, lora_rank, learning_rate, settings)
     r = with_inference(r, _ds(ctx).meta(name).get("inference"), _tf(ctx).base_model, name, settings)
-    cost = recipe_cost(ctx, name, r, fit="steps" not in (settings or {}))
-    return {**fit_steps(r, cost), "cost": cost}
+    return {**r, "cost": recipe_cost(ctx, name, r)}
 
 
 def with_overrides(r: dict[str, Any], epochs: int | None, lora_rank: int | None, learning_rate: float | None,
                    settings: dict[str, Any] | None) -> dict[str, Any]:
-    """The recipe with the caller's overrides in it, so it is priced, and its steps fitted, as it will run."""
+    """The recipe with the caller's overrides in it, so it is priced as it will run."""
     over = {k: v for k, v in (("epochs", epochs), ("lora_rank", lora_rank), ("learning_rate", learning_rate))
             if v is not None}
     if not (over or settings):
@@ -1285,19 +1229,13 @@ def with_overrides(r: dict[str, Any], epochs: int | None, lora_rank: int | None,
     return {**r, **over, "extra": {**r["extra"], **(settings or {})}, "overridden": sorted(over) + sorted(settings or {})}
 
 
-MIN_LOOP_STEPS = 10
-"""Fewer RL or distillation steps than this move nothing worth measuring: below it the run is not cut to fit."""
-
-
-def recipe_cost(ctx: ToolContext, name: str, r: dict[str, Any], fit: bool = False) -> dict[str, Any]:
-    """What training with this recipe would cost on the Trainfile's trainer (nothing is uploaded), and why. With
-    ``fit``, an RL or distillation run quoted above the budget left gets the most steps that fit
-    (``fitted``: the steps, what they were, the budget left)."""
+def recipe_cost(ctx: ToolContext, name: str, r: dict[str, Any]) -> dict[str, Any]:
+    """What training with this recipe would cost on the Trainfile's trainer (nothing is uploaded), and why: an
+    estimate for the person to approve, never a reason to change the recipe."""
     from opentrain.kernel.tools.train import need_model
 
     need_model(ctx)
     import tempfile
-    from dataclasses import replace
 
     from opentrain.kernel.plugs import TrainSpec
     from opentrain.recipes.backends import get_backend
@@ -1320,23 +1258,9 @@ def recipe_cost(ctx: ToolContext, name: str, r: dict[str, Any], fit: bool = Fals
                              epochs=r["epochs"], learning_rate=r["learning_rate"], batch_size=r["batch_size"],
                              name="estimate", extra=settings, framework=framework)
             if hasattr(backend, "quote"):
-                from opentrain.kernel.budget import budget_left
                 from opentrain.kernel.tools.train import last_smoke
-                from opentrain.recipes.backends.modal_backend import steps_for
 
-                smoke = last_smoke(ctx, spec.method)
-                q = backend.quote(spec, smoke)
-                left = budget_left(ctx.project, ctx.session_id)
-                if fit and spec.method in ("rl", "opd") and q["usd"] > left:
-                    n = steps_for(spec, left, smoke)
-                    fitted = backend.quote(replace(spec, extra={**spec.extra, "steps": n}), smoke)
-                    if MIN_LOOP_STEPS <= n < q["steps"] and fitted["usd"] <= left:  # the run as it will launch
-                        out["fitted"] = {"steps": n, "was": q["steps"], "budget_left_usd": round(left, 2)}
-                        q = fitted
-                    else:
-                        out["over_budget"] = (f"even {MIN_LOOP_STEPS} steps of this recipe cost more than the "
-                                              f"${left:.2f} the budget has left, so no step count fits: raise the "
-                                              "budget, lower samples or prompts per step, or train with sft")
+                q = backend.quote(spec, last_smoke(ctx, spec.method))
                 out.update(usd=round(q["usd"], 2), gpu=" or ".join(q["gpus"]), minutes=round(q["minutes"]),
                            estimate=q["note"], basis=q["basis"])
             else:
@@ -1349,16 +1273,6 @@ def recipe_cost(ctx: ToolContext, name: str, r: dict[str, Any], fit: bool = Fals
         except (ToolError, ValueError, RuntimeError) as exc:
             return {**out, "error": str(exc)}
     return out
-
-
-def fit_steps(r: dict[str, Any], cost: dict[str, Any]) -> dict[str, Any]:
-    """The recipe with the steps ``recipe_cost`` fitted to the budget, saying so in its ``why``."""
-    f = cost.get("fitted")
-    if not f:
-        return r
-    return {**r, "extra": {**r["extra"], "steps": f["steps"]},
-            "why": f"{r['why']}; steps cut from {f['was']} to {f['steps']} so the run fits the "
-                   f"${f['budget_left_usd']:.2f} the budget has left (${cost['usd']:.2f})"}
 
 
 def prompt_done(state: Path, dataset: str) -> bool:
@@ -1380,8 +1294,7 @@ def gepa_series(scores: list[float]) -> dict[str, list[list[float]]]:
 
 async def prompt_optimize(ctx: ToolContext, name: str, settings: dict[str, Any],
                           exclude: list[str] | None = None) -> ToolResult:
-    """The ``prompt`` method: GEPA on training rows (less ``exclude``), the result registered as a prompt version.
-    ``settings.max_usd`` caps what GEPA may spend below the budget left."""
+    """The ``prompt`` method: GEPA on training rows (less ``exclude``), the result registered as a prompt version."""
     from opentrain.kernel.tools.train import need_model
 
     need_model(ctx)
@@ -1398,11 +1311,8 @@ async def prompt_optimize(ctx: ToolContext, name: str, settings: dict[str, Any],
         out = prompt_version(ctx, x["model"], system=x["system"], dataset=name)
         return ToolResult(json.dumps(out), title=f"prompt on {name}")
     est = estimate(int(x["budget"]), int(x["minibatch"]), x["model"], x["reflection_model"])
-    from opentrain.kernel.budget import API, BudgetExceeded
+    from opentrain.kernel.spend import API
 
-    left = float(x.get("max_usd") or float("inf"))  # API calls: the GPU budget does not cap them
-    if est["usd"] > left:
-        raise ToolError(f"prompt optimization is estimated at ${est['usd']:.2f}, over max_usd ${left:.2f}")
     free = all(usd_estimate(ctx.project.state, m, 1) == 0 for m in (x["model"], x["reflection_model"]))
     step = _pick_step(ctx, "prompt", 0 if free else None)
     if not free and not getattr(ctx, "under_ladder", False):  # GEPA on paid models: a paid run, asked under its step
@@ -1411,10 +1321,8 @@ async def prompt_optimize(ctx: ToolContext, name: str, settings: dict[str, Any],
                       metadata={"dataset": name, "usd": est["usd"], **est})
     state, directory, judge, tf = ctx.project.state, ctx.project.directory, _engine_model(ctx), _tf(ctx)
     ledger = _ledger(ctx)
-    try:  # the estimate is held from the start, and settled to what it really cost
-        rid = ledger.reserve(est["usd"], f"prompt optimization on {name}", _run_id(ctx), kind=API)
-    except BudgetExceeded as exc:
-        raise ToolError(str(exc)) from None
+    # the estimate counts as running work from the start, and settles to what it really cost
+    rid = ledger.reserve(est["usd"], f"prompt optimization on {name}", _run_id(ctx), kind=API)
 
     def work(job: JobContext) -> Any:
         t0 = time.time()
@@ -1422,7 +1330,7 @@ async def prompt_optimize(ctx: ToolContext, name: str, settings: dict[str, Any],
         try:
             res = optimize(state, directory, name, task_model=x["model"], reflection_model=x["reflection_model"],
                            seed_prompt=x.get("system"), budget=int(x["budget"]), minibatch=int(x["minibatch"]),
-                           val_rows=int(x["val_rows"]), judge_model=judge, max_usd=left,
+                           val_rows=int(x["val_rows"]), judge_model=judge,
                            cancelled=job.cancel_event.is_set, log=job.log, exclude=exclude)
         except BaseException as exc:  # what it spent before failing is unknown: count the estimate it held
             ledger.settle(rid, est["usd"])
@@ -1795,19 +1703,19 @@ def tools() -> list[Tool]:
           "`settings` overrides the method's own (steps, samples, rounds, teacher, max_new_tokens...). The training "
           "set is built through this run's data recipe (recipe set data={recipe}; default: the clean preset) and the "
           "result says what each step dropped and the recipe's hash. Checks held-out contamination, then asks before uploading and spending. Before it: the pre-flight is in the plan step (model, data and split, input length, metric, where it runs, minutes with the cold start, cost) and nothing on it is a guess; one run first, more only after it gets past its first steps. "
-          "sft needs a scored prompt version on the dataset first (where the base can be called), and opd, "
-          "rejection and rl a scored sft run too, unless skip_reason says why not (`run ladder` climbs them in order). "
+          "Start at the method most likely to meet the goal on the evidence (the designed recipe, a measurement, "
+          "what the person asked); `run ladder` climbs several in order. "
           "Refused before the chat has a designed recipe (`recipe design`), unless skip_reason says why.",
           S({"name": {"type": "string"}, "method": {"type": "string", "enum": ["prompt", "sft", "rejection", "opd", "rl"]},
              "epochs": {"type": "integer"}, "lora_rank": {"type": "integer"}, "learning_rate": {"type": "number"},
              "settings": obj, "smoke": {"type": "boolean", "description": "about 5 steps on the same GPU, batch "
                                         "and sequence length first, a few cents; needed after two failed runs"},
-             "skip_reason": {"type": "string", "description": "why the cheaper rungs are skipped: the person's "
+             "skip_reason": {"type": "string", "description": "why this run starts where it does: the person's "
                              "own words when they asked for this method (\"just do RL\"), or what was measured; "
                              "recorded with the run"}},
             ["name"]), dataset_train, permission=lambda a: []),
         T("prompt_version", "A version that is a model with a hand-written system prompt (system), or a file such as "
-          "the repo's CLAUDE.md (path): the cheap baseline training must beat. model: a target (modal/<base>), "
+          "the repo's CLAUDE.md (path): a baseline training must beat. model: a target (modal/<base>), "
           "'base' (the coding base model) or a version. Scored, gated and served like any version; spends nothing.",
           S({"model": {"type": "string"}, "system": {"type": "string"}, "path": {"type": "string"},
              "dataset": {"type": "string"}}, ["model"]), prompt_version,

@@ -120,7 +120,7 @@ def loop_prices(spec: TrainSpec) -> dict[str, float]:
             return table[model]
         raise ValueError(f"no Tinker {what} price on file for {model!r}. Look it up at "
                          "https://tinker-docs.thinkingmachines.ai/tinker/models/models_and_pricing/ and pass it as "
-                         f"extra {key}, so the budget can be reserved.")
+                         f"extra {key}, so its cost can be estimated.")
 
     out = {"train": price_per_mtok(spec),
            "sample": look(SAMPLE_USD_PER_MTOK, spec.base_model, "usd_per_mtok_sample", "sampling"),
@@ -135,7 +135,7 @@ def loop_prices(spec: TrainSpec) -> dict[str, float]:
 
 def loop_tokens(spec: TrainSpec, prompt_tokens: int, rows: int) -> dict[str, int]:
     """Upper bounds on the tokens a sampling method reads, samples and trains on: every completion runs to
-    ``max_new_tokens`` (so the budget is over-, never under-reserved)."""
+    ``max_new_tokens`` (so the estimate is over, never under)."""
     from opentrain.recipes.backends.algorithm import settings
 
     s = settings({"method": spec.method, "extra": spec.extra})
@@ -157,7 +157,7 @@ def loop_tokens(spec: TrainSpec, prompt_tokens: int, rows: int) -> dict[str, int
 
 CHARS_PER_TOKEN = 3.0
 """For the pre-launch estimate only (no tokenizer needed). Code and JSON tokenize at roughly 3 to 4
-characters per token; using the low end over-reserves rather than under-reserves the budget. The
+characters per token; using the low end over-estimates rather than under-estimates. The
 worker reports cost from the real token counts."""
 
 
@@ -215,7 +215,7 @@ def price_per_mtok(spec: TrainSpec) -> float:
         raise ValueError(
             f"no Tinker training price on file for {spec.base_model!r}. Look it up at "
             "https://tinker-docs.thinkingmachines.ai/tinker/models/models_and_pricing/ and pass it as "
-            "extra usd_per_mtok, so the budget can be reserved."
+            "extra usd_per_mtok, so its cost can be estimated."
         ) from None
 
 

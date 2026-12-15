@@ -16,8 +16,8 @@ from opentrain.evals import gate
 from opentrain.evals.evaluator import EvalBroken, Evaluator
 from opentrain.evals.registry import Registry
 from opentrain.kernel import trainfile
-from opentrain.kernel.budget import BudgetExceeded, Ledger
 from opentrain.kernel.plugs import Attempt
+from opentrain.kernel.spend import Ledger
 
 S = gate.Score
 
@@ -121,10 +121,10 @@ def test_training_refuses_a_stale_training_set(tmp_path):
         srv.t_train_launch()
 
 
-# ------------------------------------------------------------------ budget
+# ------------------------------------------------------------------ spend
 
 
-def test_gpu_spend_cannot_pass_the_budget_and_api_spend_is_recorded(tmp_path):
+def test_spend_is_recorded_by_kind_and_never_refused(tmp_path):
     from opentrain.evals.sample import sample
 
     class Pricey:
@@ -143,16 +143,11 @@ def test_gpu_spend_cannot_pass_the_budget_and_api_spend_is_recorded(tmp_path):
     git(repo, "commit", "-qm", "base", when=T0)
     base = git(repo, "rev-parse", "HEAD")
     task = Task("t", "x", str(repo), base, base, "true")
-    led = Ledger(tmp_path / "state", trainfile.Budget(10, 7, "$10 a week"))
-    sample([task], Pricey(), 5, tmp_path / "state", led, workers=1)  # API calls: not capped by the GPU budget
-    assert led.committed() == 0 and led.committed(kind="api") == 20.0
-    led.reserve(6, "training")
-    with pytest.raises(BudgetExceeded):
-        led.reserve(6, "more training")  # GPU time past the cap is refused before it starts
-    assert led.committed() == 6
-    free = Ledger(tmp_path / "state2", trainfile.NO_BUDGET)
-    free.reserve(1000, "training")  # no budget set: nothing is refused for money, and it is still recorded
-    assert free.committed() == 1000
+    led = Ledger(tmp_path / "state")
+    sample([task], Pricey(), 5, tmp_path / "state", led, workers=1)  # every attempt runs: money never stops it
+    assert led.committed(kind="gpu") == 0 and led.committed(kind="api") == 20.0
+    led.reserve(1000, "training")  # nothing is refused for money, and it is still recorded
+    assert led.committed(kind="gpu") == 1000 and led.committed() == 1020
 
 
 # ------------------------------------------------------------------ evaluator

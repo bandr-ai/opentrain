@@ -6,7 +6,7 @@ against the specialist on exactly the same terms (fresh worktree, same verifier,
 What is measured comes from the CLI's own report: Claude Code's ``stream-json`` result event
 (``total_cost_usd``, ``usage``, ``duration_api_ms``, ``num_turns``) and Codex's ``--json`` events.
 Under a subscription login there is no dollar bill: Claude Code still prints a list-price figure,
-but ``cost_usd`` is None, so the budget ledger is not charged money that was never spent. Credentials are never read: the CLI uses whatever login the user has,
+but ``cost_usd`` is None, so the spend ledger is not charged money that was never spent. Credentials are never read: the CLI uses whatever login the user has,
 and credential-looking fields are dropped from the events kept.
 
 Every attempt runs with ``--no-session-persistence``: a frontier attempt on a held-out task must not

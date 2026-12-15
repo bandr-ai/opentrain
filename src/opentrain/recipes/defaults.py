@@ -297,7 +297,7 @@ def _prompt_recipe(kind: str, rows: int, base_model: str, plan: list[str], promp
 
 
 STARTING_NOTE = ("these are rules of thumb, not measured on this data: set any of them (run dataset settings and "
-                 "arguments, run ladder settings per rung) when the rows, the model or the budget call for it, and "
+                 "arguments, run ladder settings per rung) when the rows, the model or the goal call for it, and "
                  "say why; `plan` is the order methods are usually worth trying, not one to follow")
 
 

@@ -68,7 +68,7 @@ class JobContext:
     def __init__(self, jobs: Jobs, job_id: str):
         self.jobs, self.job_id = jobs, job_id
         self.cancel_event = threading.Event()
-        self.stopped: str | None = None  # why the job stopped itself (its ceiling, its timeout): it failed
+        self.stopped: str | None = None  # why the job stopped itself (its timeout, a failed check): it failed
         self.cancelled_by: str | None = None  # who cancelled it: the person, the agent
         from opentrain.kernel.experiments import Observer
 
@@ -126,8 +126,14 @@ class JobContext:
         self.jobs.append_log(self.job_id, line)
 
     def cost(self, usd: float, source: str = "estimate") -> None:
-        """What the job has spent so far, shown with the job, and where the figure comes from."""
+        """What the job has spent so far, shown with the job, and where the figure comes from. Past its estimate
+        the agent and the person are told (``failures.over_estimate``); the job goes on."""
         self.jobs.store.update("job", self.job_id, {"cost_usd": round(float(usd), 4), "cost_source": source})
+        from opentrain.kernel.failures import over_estimate
+
+        j = self.jobs.get(self.job_id)
+        if found := over_estimate(j.get("estimate_usd"), usd):
+            self.jobs.say_warnings(self.job_id, j, found)
 
     def note(self, **fields: Any) -> None:
         """Extra facts on the job record (which model server it used, for its bill)."""
@@ -182,10 +188,9 @@ class Jobs:
         attempts) is settled at what it held, the most it could have spent, since what it used is unknown.
         A command's own reservation is settled at its estimate once its process ran, else given back."""
         try:
-            from opentrain.kernel import trainfile
-            from opentrain.kernel.budget import Ledger
+            from opentrain.kernel.spend import Ledger
 
-            ledger = Ledger(self.project.state, trainfile.for_project(self.project.directory).budget)
+            ledger = Ledger(self.project.state)
             held = ledger.settle_job(j["id"])
             if rid := j.get("reservation"):
                 if j.get("pid"):
@@ -194,7 +199,7 @@ class Jobs:
                 else:
                     ledger.release(rid)
         except Exception:  # noqa: BLE001 - a broken Trainfile must not stop the server starting
-            log.exception("could not settle the budget held by job %s", j["id"])
+            log.exception("could not settle the spend held by job %s", j["id"])
             return {}
         return {"cost_usd": round(held, 4), "cost_source": "estimate"} if held > (j.get("cost_usd") or 0) else {}
 
@@ -492,7 +497,7 @@ class Jobs:
                          error=None if st["state"] == "succeeded" else (st.get("detail") or st["state"]))
             if st.get("cancelled"):
                 patch["error"] = f"cancelled: {st['cancelled']}"
-            if st.get("why"):  # the server ended it (budget): say so, so nobody wonders who did
+            if st.get("why"):  # someone stopped it early (it kept its adapter): say so, so nobody wonders who did
                 patch["error" if st["state"] != "succeeded" else "detail"] = (
                     f"{st['why']}" + ("" if st["state"] != "succeeded" else f" · {st.get('detail') or ''}"))
             if st["state"] == "failed":
@@ -542,13 +547,25 @@ class Jobs:
     # ------------------------------------------------------------------ control
 
     def cancel(self, job_id: str, by: str = "the person") -> dict[str, Any]:
-        """Stop a job. ``by`` is who asked, so the job ends saying so (a person's cancel is not a failure)."""
+        """Stop a job. ``by`` is who asked, so the job ends saying so (a person's cancel is not a failure).
+        A training job is first asked to end at its next step and keep its adapter; a second stop, or a
+        trainer that cannot be asked, cancels it outright."""
         j = self.get(job_id)
         if j["state"] in TERMINAL:
             return j
         if j.get("backend_job"):
             from opentrain.recipes.backends import get_backend
 
+            if j.get("run_id"):
+                from opentrain.recipes.service import RunService
+
+                try:
+                    kept = RunService(self.project.state, "trainer", j["run_id"]).t_train_stop(j["backend_job"], by)
+                except Exception:  # noqa: BLE001 - a job this run did not launch, or an offline trainer: cancel
+                    kept = False
+                if kept:
+                    self.store.update("job", job_id, {"detail": "stopping at the next step, keeping the adapter"})
+                    return self.get(job_id)
             get_backend(j["backend"], self.project.state).cancel(j["backend_job"])
             self.store.update("job", job_id, {"detail": "cancelling"})
         elif job_id in self.contexts:

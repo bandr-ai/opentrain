@@ -13,7 +13,7 @@ trained, its sampler, and its optimizer. A policy offers these operations:
 * ``step(seqs, advantages) -> loss``: one optimizer step on ``-sum(adv * logprob) / tokens`` over
   ``seqs = [(prompt ids, completion ids)]``; ``advantages[i]`` is a number (the whole completion) or a
   per-token list. Afterwards ``sample`` follows the new weights.
-* ``set_lr(lr)``, ``stop() -> bool`` (asked before each step: the budget ran out or a cancel came).
+* ``set_lr(lr)``, ``stop() -> bool`` (asked before each step: the person asked it to stop or a cancel came).
 * ``token_logprobs(seqs, teacher=False) -> [[float]]``: per-token logprobs of each completion under the
   policy, or under the teacher once ``load_teacher(id)`` loaded one; ``drop_teacher()`` frees it.
   On-policy distillation only. ``load_teacher`` refuses a teacher that tokenizes differently.

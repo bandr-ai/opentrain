@@ -76,7 +76,7 @@ class Recipe:
     """For a custom method: how it is run (framework, script, hardware)."""
     model_why: dict[str, str] = field(default_factory=dict)
     """When the chat had no model: why the recipe chose ``base_model``, ``{why, url}``, from the evidence (papers,
-    benchmarks, past runs here, the budget). Filing makes it the chat's model."""
+    benchmarks, past runs here). Filing makes it the chat's model."""
     suggest_model: dict[str, str] = field(default_factory=dict)
     """Optional: another model the evidence favours, ``{model, why, url}``. Shown as a suggestion; nothing switches
     to it. The recipe trains the chat's model (``base_model``) either way."""

@@ -58,7 +58,7 @@ cd your-project && opentrain
 ```
 
 The same command runs one instruction with no app (`--yes` approves its plan and asks, for unattended runs;
-best with a GPU budget set), and connects coding agents (below):
+it never stops paid work over money; you do), and connects coding agents (below):
 
 ```bash
 opentrain run "make Qwen3.5-4B better at USMLE-style questions"
@@ -121,15 +121,16 @@ opentrain mcp --install
 ```
 
 Then ask Claude Code: *"use opentrain to find the cheapest model that handles my tickets dataset, and
-train one if it's worth it."* Every call runs on the OpenTrain server, so the budget and
-the gate hold. Its calls show live in the web app.
+train one if it's worth it."* Every call runs on the OpenTrain server, so the spend is counted and
+the gate holds. Its calls show live in the web app.
 
 ## Approvals, money and your data
 
-- **Approvals.** The plan is approved once; each paid step runs within its estimate. Going past it, going
-  live, or publishing weights asks again. `--yes` approves everything for unattended runs.
-- **Money.** GPU spend so far is always shown. There is no GPU budget by default; set one in the Trainfile
-  or Settings (`budget $10 a week`) and nothing trains past it.
+- **Approvals.** The plan is approved once, with an estimate for each paid step. Going live or publishing
+  weights asks again. `--yes` approves everything for unattended runs.
+- **Money.** Each chat shows what its work has spent (GPU time and API calls). Estimates are forecasts,
+  never caps: a job that runs past its estimate keeps going and you are told, and paid work stops only
+  when you stop it (tell the agent a limit and it keeps to it).
 - **Your data.** Training rows go only to the trainer you chose. Credentials are scrubbed from imported
   agent logs.
 - **Session capture.** OpenTrain uploads original, unredacted coding-agent session logs (prompts, code,

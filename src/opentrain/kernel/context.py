@@ -37,7 +37,7 @@ def environment(project: Any) -> str:
     if pol:
         lines.append("Trainfile policy as this chat started (enforced by the server; you cannot change it; `status "
                      "show` has it as it is now): "
-                     f"budget {pol['budget']}, {int(pol['heldout'] * 100)}% of tasks sealed, "
+                     f"{int(pol['heldout'] * 100)}% of tasks sealed, "
                      f"scores per run {pol['eval_cap']} (how many times this chat may score a model on all the sealed "
                      f"tasks, not a number of tasks). The goal is not in the Trainfile: each chat has its own, "
                      f"from what the person asks in it (`status goal` records it for this chat). Neither is the model "

@@ -46,7 +46,6 @@ from typing import Any
 
 from opentrain.data.datasets import DatasetError, Datasets, norm_text, prompt_of, prompt_text, reference_of, with_system
 from opentrain.evals.graders import DEFAULT_JUDGE, Grade, GraderError, fingerprint, grade, is_script
-from opentrain.kernel.budget import BudgetExceeded, Meter
 from opentrain.kernel.complete import (
     THINK_OPEN,
     Completion,
@@ -61,6 +60,7 @@ from opentrain.kernel.complete import (
     with_prompt,
 )
 from opentrain.kernel.progress import carry, say
+from opentrain.kernel.spend import Meter
 
 CONCURRENCY = {"claude-code": 4, "anthropic": 8, "openai": 8, "openrouter": 8, "fireworks": 16, "tinker": 16,
                "river": 16, "modal": 32, "runpod": 32}
@@ -73,7 +73,6 @@ ROW_SECONDS = 300  # the longest one request waits for its answer (``complete``'
 STALL_SECONDS = 600
 DOWN_AFTER = 3  # requests in a row that got no answer: the server stopped answering
 WATCH_SECONDS = 1.0
-UNPAID = "not run: the budget is spent"
 
 
 def _dir(state: Path) -> Path:
@@ -117,7 +116,7 @@ HELDOUT_EVALS = 3
 
 def heldout_eval_cap() -> int:
     """Held-out evals one model may have on one dataset, whatever settings or system prompt each ran with: one
-    budget per dataset, never a fresh one per setting (``OPENTRAIN_HELDOUT_EVALS``)."""
+    cap per dataset, never a fresh one per setting (``OPENTRAIN_HELDOUT_EVALS``)."""
     import os
 
     return int(os.environ.get("OPENTRAIN_HELDOUT_EVALS", str(HELDOUT_EVALS)))
@@ -227,7 +226,7 @@ def admit(state: Path, directory: Path, dataset: str, split: str = "heldout") ->
 
 
 def run(state: Path, directory: Path, dataset: str, target: str, *, split: str = "heldout", limit: int | None = None,
-        judge_model: str | None = None, budget: Meter | None = None,
+        judge_model: str | None = None, meter: Meter | None = None,
         progress: Callable[[int, int], None] | None = None, cancelled: Callable[[], bool] | None = None,
         ids: list[str] | None = None, batched: bool | None = None,
         admitted: dict[str, Any] | None = None, session_id: str | None = None) -> dict[str, Any]:
@@ -274,7 +273,6 @@ def run(state: Path, directory: Path, dataset: str, target: str, *, split: str =
     eid = "eval_" + time.strftime("%Y%m%d%H%M%S") + "_" + uuid.uuid4().hex[:6]
     lock = threading.Lock()
     st: dict[str, Any] = {"done": 0, "streak": 0, "answered": None, "over": False, "gpu_usd": 0.0}
-    stopped: list[str] = []  # the budget refused the next row: no row after it starts
     down: list[str] = []  # the model's server is down or stopped answering: every row stops, none waits on its own
 
     def one(row: dict[str, Any], answer: Callable[[dict[str, Any]], Completion]) -> dict[str, Any]:
@@ -282,15 +280,7 @@ def run(state: Path, directory: Path, dataset: str, target: str, *, split: str =
             return {"id": row["id"], "score": None, "passed": None, "error": "cancelled"}
         if down:
             return {"id": row["id"], "score": None, "passed": None, "error": "not run: the server is down"}
-        if stopped:
-            return {"id": row["id"], "score": None, "passed": None, "error": UNPAID}
-        rid = None
-        if budget is not None:
-            try:
-                rid = budget.hold()
-            except BudgetExceeded as exc:
-                stopped.append(str(exc))
-                return {"id": row["id"], "score": None, "passed": None, "error": UNPAID}
+        rid = meter.hold() if meter is not None else None
         out: dict[str, Any] = {"id": row["id"]}
         try:
             c = answer(row)
@@ -315,7 +305,7 @@ def run(state: Path, directory: Path, dataset: str, target: str, *, split: str =
             out.update(score=None, passed=None, error=str(exc)[:300])
         finally:
             if rid is not None:  # what the row cost is recorded whatever happened after it was paid for
-                budget.settle(rid, out.get("cost", 0.0))
+                meter.settle(rid, out.get("cost", 0.0))
         with lock:
             st["done"] += 1
             n_done = st["done"]
@@ -361,7 +351,7 @@ def run(state: Path, directory: Path, dataset: str, target: str, *, split: str =
             for p in plan["prompts"]:
                 convs = [with_prompt(p, c) for c in convs]
             deadline = t0 + deadline_seconds(len(rows), BATCH_ROWS, max_tokens)
-            futs, why = _batched(target, plan, rows, convs, inference, pool, one, st, budget,
+            futs, why = _batched(target, plan, rows, convs, inference, pool, one, st, meter,
                                  deadline=deadline, why_stop=why_stop)
         else:
             deadline = t0 + deadline_seconds(len(rows), workers, max_tokens)
@@ -387,10 +377,6 @@ def run(state: Path, directory: Path, dataset: str, target: str, *, split: str =
                               "server's own lines), then run it again; OPENTRAIN_EVAL_STALL and OPENTRAIN_EVAL_DEADLINE "
                               "(seconds) give a slow model longer.")
     results = [f.result() for f in futs]
-    if stopped:  # rows the budget never paid for are not scored: the eval covers the rows that ran
-        results = [r for r in results if r.get("error") != UNPAID]
-        if not results:
-            raise BudgetExceeded(f"the eval did not start: {stopped[0]}")
     errors = [r for r in results if r.get("error")]
     if errors and len(errors) == len(results):
         raise CompletionError(f"every row failed; first error: {errors[0]['error']}")
@@ -400,8 +386,7 @@ def run(state: Path, directory: Path, dataset: str, target: str, *, split: str =
                "mean_score": round(statistics.fmean(r["score"] for r in graded), 4),
                "errors": len(errors), "median_seconds": round(statistics.median(secs), 3) if secs else None,
                "cost_usd": round(sum(r.get("cost", 0.0) for r in results) + st["gpu_usd"], 4),
-               "wall_seconds": round(time.time() - t0, 1),
-               **({"stopped_by_budget": stopped[0]} if stopped else {})}
+               "wall_seconds": round(time.time() - t0, 1)}
     summary["pass_rate"] = round(summary["passed"] / summary["graded"], 4)
     toks = [r["tokens"] for r in graded if r.get("tokens")]
     passed_toks = [r["tokens"] for r in results if r.get("tokens") and r.get("passed")]
@@ -435,12 +420,12 @@ def run(state: Path, directory: Path, dataset: str, target: str, *, split: str =
 
 def _batched(target: str, plan: dict[str, Any], rows: list[dict[str, Any]], convs: list[list[dict[str, str]]],
              inference: dict[str, Any], pool: ThreadPoolExecutor, one: Callable[..., dict[str, Any]],
-             st: dict[str, Any], budget: Meter | None, *, deadline: float,
+             st: dict[str, Any], meter: Meter | None, *, deadline: float,
              why_stop: Callable[[float, float | None], str | None]) -> tuple[list[Any], str | None]:
     """Answer every row in one batch on Modal (``modal_backend.batch_generate``) and hand each part of answers to
     ``one`` to be graded here as it arrives. Returns the rows' futures and why it stopped early (None: every row
-    was answered). Only prompts go to Modal; references and grading stay here. The GPU's time is held from the
-    budget before it starts and settled at what it ran."""
+    was answered). Only prompts go to Modal; references and grading stay here. The GPU's time is recorded as
+    running work before it starts and settled at what it ran."""
     from opentrain.recipes.backends import modal_backend as mb
     from opentrain.recipes.models import serve_context
 
@@ -448,9 +433,9 @@ def _batched(target: str, plan: dict[str, Any], rows: list[dict[str, Any]], conv
     spec = {"base": base, "adapter": plan["adapter"], "max_tokens": max_tokens, "max_model_len": serve_context(base),
             "chat_template_kwargs": template_kwargs(base, inference.get("thinking")), "chunk": BATCH_ROWS}
     rid = None
-    if budget is not None:  # refused (BudgetExceeded) before anything starts when the budget cannot cover it
-        rid = budget.ledger.reserve(mb.eval_estimate(base, len(rows), max_tokens), f"{budget.what} (Modal GPU)",
-                                    budget.run_id)
+    if meter is not None:
+        rid = meter.ledger.reserve(mb.eval_estimate(base, len(rows), max_tokens), f"{meter.what} (Modal GPU)",
+                                   meter.run_id)
     events: queue.Queue = queue.Queue()
 
     def produce() -> None:
@@ -513,7 +498,7 @@ def _batched(target: str, plan: dict[str, Any], rows: list[dict[str, Any]], conv
         cost = round((time.time() - started) * per_s, 6) if started else 0.0
         st["gpu_usd"] = cost
         if rid is not None:
-            budget.ledger.settle(rid, cost)
+            meter.ledger.settle(rid, cost)
         if why and app:  # stopped early: stop the GPU now, not when Modal's time limit ends it
             ok, msg = mb.stop_app(app)
             say(msg if ok else f"{msg}. It may still be billing: `opentrain gpus --stop` stops it")

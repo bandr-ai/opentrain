@@ -13,7 +13,7 @@ that nothing is left running.
 
 ## Rules every provider follows
 
-1. **Every way out stops the GPU.** Success, failure, cancel, a budget stop, and a worker told to stop
+1. **Every way out stops the GPU.** Success, failure, cancel, a stop asked by the person, and a worker told to stop
    (SIGTERM) all run the same teardown. The job log ends with `GPU released: ...`, or says the GPU
    may still be billing and how to stop it.
 2. **What OpenTrain starts, it records.** `~/.local/share/opentrain/gpus.json` lists each Modal

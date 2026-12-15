@@ -593,7 +593,7 @@ def _chat_runs(p: Any, sid: str) -> list[dict[str, Any]]:
 
 @routes.get("/api/settings")
 async def settings_get(request: web.Request):
-    """The project's rules (its Trainfile), setting by setting, with what has been spent in the budget's window, how
+    """The project's rules (its Trainfile), setting by setting, with what the project has spent, how
     many tasks are sealed, and a Trainfile above the project that no longer applies. No model: each chat picks its own."""
     from opentrain.kernel import trainfile
 
@@ -605,7 +605,7 @@ async def settings_get(request: web.Request):
         raw = tf.raw
     except trainfile.TrainfileError as exc:
         tf, raw, error = None, {}, str(exc)
-    keys = [k for k in trainfile.ORDER if k != "goal" and (k in raw or k in ("budget", "heldout", "eval cap", "promote",
+    keys = [k for k in trainfile.ORDER if k != "goal" and (k in raw or k in ("heldout", "eval cap", "promote",
                                                                              "data"))]
     extra = await asyncio.to_thread(_settings_facts, p, tf)
     ign = trainfile.ignored(p.directory)
@@ -624,15 +624,14 @@ def _settings_facts(p: Any, tf: Any) -> dict[str, Any]:
         out["sealed"] = {"sealed": len(HeldoutStore(p.state).ids()), "training": len(Store(p.state).ids())}
     except Exception:  # noqa: BLE001 - counts are a help; the form works without them
         pass
-    if tf is not None:
-        try:
-            from opentrain.kernel.budget import API, Ledger
+    try:  # what the whole project's work has spent: GPU time and API calls by jobs
+        from opentrain.kernel.spend import API, GPU, Ledger
 
-            ledger = Ledger(p.state, tf.budget)  # GPU spend in the budget's window (all of it, per chat or no budget)
-            out["spent"] = round(ledger.committed(None), 2)
-            out["api_spent"] = round(ledger.committed(None, kind=API), 2)
-        except Exception:  # noqa: BLE001
-            pass
+        ledger = Ledger(p.state)
+        out["spent"] = round(ledger.committed(None, kind=GPU), 2)
+        out["api_spent"] = round(ledger.committed(None, kind=API), 2)
+    except Exception:  # noqa: BLE001
+        pass
     return out
 
 

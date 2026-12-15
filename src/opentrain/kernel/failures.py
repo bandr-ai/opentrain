@@ -37,8 +37,6 @@ _HTTP = r"(?:HTTP(?:/[\d.]+| ?Error)?|status(?: code)?|response|error(?: code)?|
 # The kinds in DECISIVE win wherever they appear (error first, then log); otherwise the newest matching line wins.
 # Within a line, and among decisive kinds, the first kind listed here does. Patterns are case-insensitive.
 SIGNS: list[tuple[str, str]] = [
-    # the job was stopped by its own limits: the error says so, and that is the cause
-    ("ceiling", r"stopped at its cost ceiling"),
     ("ungraded", r"nothing was graded"),
     # known crashes with a known fix: listed first so they win over the generic kinds below
     ("flashinfer", r"flashinfer.*(?:error|fail|jit|compile|abort)|(?:error|fail).*flashinfer|"
@@ -48,8 +46,7 @@ SIGNS: list[tuple[str, str]] = [
     ("server_crash", r"crashed while starting|failed during startup|Runner failed with exception"),
     ("oom", r"out of memory|OutOfMemoryError|CUBLAS_STATUS_ALLOC_FAILED|exit(?:ed)? (?:with )?code 137|"
             r"\bOOM\b|Killed.*memory|memory limit|^Killed$|\b\d+ Killed\s"),
-    ("refused", r"BudgetExceeded|over (?:the )?budget|budget (?:is )?(?:spent|exceeded)|budget's? .*(?:spent|limit)|"
-                r"refused by the (?:server|plan|budget|gate)|plan is waiting|removed this step|sealed (?:task|row)"),
+    ("refused", r"refused by the (?:server|plan|gate)|plan is waiting|removed this step|sealed (?:task|row)"),
     ("auth", _HTTP + r"40[13]\b|\b40[13] (?:Unauthori[sz]ed|Forbidden|Client Error)|unauthori[sz]ed|forbidden|"
              r"permission denied|invalid (?:api )?key|authentication|"
              r"error code: 1010|gated repo|access to model .* is restricted"),
@@ -67,7 +64,7 @@ SIGNS: list[tuple[str, str]] = [
                        r"server restarted"),
 ]
 _SIGNS = [(kind, re.compile(rx, re.IGNORECASE)) for kind, rx in SIGNS]
-DECISIVE = {"ceiling", "ungraded", "flashinfer", "hub_kernels", "server_crash", "oom", "refused"}
+DECISIVE = {"ungraded", "flashinfer", "hub_kernels", "server_crash", "oom", "refused"}
 """Kinds that are the cause wherever they show: a retry warning or a step counter after them is not."""
 
 OOM_LADDER = [
@@ -81,8 +78,6 @@ OOM_LADDER = [
 each would make the run that succeeds a run of something else."""
 
 FIXES: dict[str, str] = {
-    "ceiling": "It was stopped at its cost ceiling before it finished. Raise cost_usd (the plan step's estimate "
-               "too, if the person must approve it) and run it again, or resume it from its last save.",
     "ungraded": "Nothing was graded, so nothing about the model was measured. Read how one attempt ended "
                 "(attempt_show, or the job's log): a setup, verifier or connection problem, not the model. Fix "
                 "that and run again.",
@@ -95,7 +90,7 @@ FIXES: dict[str, str] = {
                    "where the model loads and run again. job_command sets them for the command itself; a Modal (or "
                    f"other remote) image needs `{SAFE_ENV_CODE}`. OpenTrain's own images already set both.",
     "oom": "Out of memory. Work down the ladder, one rung per smoke run: " + "; then ".join(OOM_LADDER) + ".",
-    "refused": "The server refused it (budget, the plan, sealed data). A refusal does not change on retry: say what "
+    "refused": "The server refused it (the plan, sealed data). A refusal does not change on retry: say what "
                "was refused and why, and change the plan with the person if the work needs it.",
     "auth": "A key or permission was refused. It does not change on retry: check which service, endpoint and key "
             "the job used (`status`), fix that, then try once more.",
@@ -140,7 +135,7 @@ def classify(lines: list[str], error: str | None = None) -> dict[str, str]:
 
 
 def _fix(kind: str) -> str:
-    return FIXES[kind] + ("" if kind in ("refused", "auth", "server_crash", "flashinfer", "hub_kernels", "ceiling",
+    return FIXES[kind] + ("" if kind in ("refused", "auth", "server_crash", "flashinfer", "hub_kernels",
                                          "ungraded")
                           else CHEAP_FIRST)
 
@@ -250,16 +245,32 @@ def warnings(job: dict[str, Any], status: dict[str, Any], now: float | None = No
         head, tail = sum(curve[:5]) / 5, sum(curve[-5:]) / 5
         if math.isfinite(head) and tail > head * 1.2:
             out.append({"kind": "loss_rising", "text": f"loss rising: {head:.3f} at the start → {tail:.3f} lately"})
-    est, cost = job.get("estimate_usd"), status.get("cost_usd") or job.get("cost_usd")
-    # a job with a cost ceiling is warned as it nears the ceiling instead (job_command), not here
-    if (not job.get("ceiling_usd") and isinstance(est, (int, float)) and est > 0 and isinstance(cost, (int, float))
-            and cost > est * 1.25):
-        out.append({"kind": "over_estimate", "text": f"cost ${cost:.2f} is past its estimate ${est:.2f}"})
+    out += over_estimate(job.get("estimate_usd"), status.get("cost_usd") or job.get("cost_usd"))
     saved, every = status.get("last_save_at"), status.get("save_every_s")
     if isinstance(saved, (int, float)) and isinstance(every, (int, float)) and now - saved > 2 * every:
         out.append({"kind": "saves_stopped", "text": f"no save for {int((now - saved) // 60)} min (every "
                                                     f"{int(every // 60)} min expected)"})
     return out
+
+
+OVER = (1.5, 3.0)
+"""Multiples of its estimate at which a running job's cost is reported, once each. Nothing stops it: only the
+person does (the Stop button, or a limit they gave the agent)."""
+
+
+def over_estimate(est: Any, cost: Any) -> list[dict[str, str]]:
+    """The overrun warning ``cost`` has reached against ``est``: the highest multiple passed, each multiple a kind
+    of its own so each is said once."""
+    if not (isinstance(est, (int, float)) and est > 0 and isinstance(cost, (int, float))):
+        return []
+    passed = [m for m in OVER if cost > est * m]
+    if not passed:
+        return []
+    m = passed[-1]
+    return [{"kind": f"over_estimate_{m:g}x",
+             "text": f"it has cost ${cost:.2f}, more than {m:g}x its ${est:.2f} estimate, and it keeps running. "
+                     "Tell the person, with whether the run is still improving, so they can decide whether to let "
+                     "it finish"}]
 
 
 def where(job: dict[str, Any]) -> str:

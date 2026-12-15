@@ -1,6 +1,6 @@
 """A job's result is true, and the agent learns why it ended: a crash inside a script fails it, a limit it hit
 says which limit and how far it got, a person's cancel is a cancel, nothing graded is not a result, and a local
-job going quiet or nearing its ceiling wakes the agent."""
+job going quiet or running past its estimate wakes the agent, and money never stops it."""
 
 from __future__ import annotations
 
@@ -14,15 +14,13 @@ from opentrain.kernel import experiments, failures, plan
 from opentrain.kernel.jobs import Jobs
 from opentrain.kernel.project import Project
 from opentrain.kernel.tools import command
-from opentrain.kernel.tools.command import ceiling_for, job_command, unsafe_image
-from opentrain.kernel.trainfile import set_value
+from opentrain.kernel.tools.command import job_command, unsafe_image
 
 DONE = ("succeeded", "failed", "cancelled")
 
 
 @pytest.fixture
 def env(tmp_path):
-    set_value(tmp_path, "budget", "$20 a week")
     project = Project(tmp_path, state=tmp_path / "state")
     sid = project.create_session()["id"]
     told: list[str] = []
@@ -108,27 +106,26 @@ def test_the_wake_message_puts_cause_and_fix_before_the_log_tail(env):
     assert msg.index("Error: exit code 3") < msg.index("Failure: oom")
 
 
-# ------------------------------------------------------------------ limits: ceiling, timeout, cancel
+# ------------------------------------------------------------------ limits: timeout, cancel; never money
 
-def test_the_ceiling_has_headroom_but_never_passes_the_budget():
-    assert ceiling_for(0.40, 100) == 0.90  # +$0.50 beats half again on a small estimate
-    assert ceiling_for(10.0, 100) == 15.0
-    assert ceiling_for(10.0, 12.0) == 12.0  # what the budget has left
-    assert ceiling_for(10.0, 5.0) == 10.0  # never below the estimate (the reservation refuses that)
+def test_an_overrun_is_named_by_the_highest_multiple_passed():
+    assert failures.over_estimate(2.0, 2.9) == []  # inside 1.5x: no alarm
+    assert failures.over_estimate(2.0, 3.1)[0]["kind"] == "over_estimate_1.5x"
+    got = failures.over_estimate(2.0, 6.5)[0]
+    assert got["kind"] == "over_estimate_3x" and "$6.50" in got["text"] and "keeps running" in got["text"]
+    assert failures.over_estimate(None, 100.0) == [] and failures.over_estimate(0, 100.0) == []
 
 
-def test_a_metered_job_warns_near_its_ceiling_then_stops_saying_where(env):
-    # 10 cents a second; estimate $0.02, so the ceiling is $0.52 (checked once a second)
-    jid = _run(env, title="sft", command="for i in $(seq 1 100); do echo step $i/100; sleep 0.1; done",
-               cost_usd=0.02, usd_per_hour=360, progress_regex=r"step (\d+)/(\d+)")
+def test_a_metered_job_past_its_estimate_warns_and_runs_to_the_end(env):
+    # 10 cents a second; estimate $0.05: it passes 1.5x and 3x of it and is never stopped for money
+    jid = _run(env, title="sft", command="for i in $(seq 1 30); do echo step $i/30; sleep 0.1; done",
+               cost_usd=0.05, usd_per_hour=360, progress_regex=r"step (\d+)/(\d+)")
     j = _wait(env, jid)
-    assert j["state"] == "failed", j
-    assert j["error"].startswith("stopped at its cost ceiling ($0.52 of $0.52")
-    assert "estimate was $0.02" in j["error"] and "of 100" in j["error"] and "Raise cost_usd" in j["error"]
-    assert j["failure"]["kind"] == "ceiling"
-    warned = [t for t in env.told if "still running" in t]
-    assert len(warned) == 1 and "cost ceiling" in warned[0] and "step " in warned[0]
-    assert "near_ceiling" in j["warned"]
+    assert j["state"] == "succeeded", j
+    assert j["cost_usd"] > 0.15  # what it ran, well past the estimate
+    assert "over_estimate_3x" in j["warned"]  # the highest multiple it has passed, said once
+    warned = [t for t in env.told if "more than" in t and "estimate" in t]
+    assert warned and "keeps running" in warned[0] and "Tell the person" in warned[0]
 
 
 def test_a_timeout_fails_the_job_saying_so(env):

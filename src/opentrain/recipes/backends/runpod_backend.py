@@ -310,7 +310,7 @@ class RunPodBackend:
 
         gpus = _job_gpus(spec)
         seconds = gpu_seconds(spec, _rows(spec.data)) + 300  # the 10 GB image pull, on top of Modal's startup
-        # the pod lands on whichever GPU has capacity: price the dearest, so the budget's hold covers it
+        # the pod lands on whichever GPU has capacity: price the dearest, so the estimate covers it
         return round(seconds / 3600 * max(HOURLY.get(g, 2.0) for g in gpus) * 1.3, 4)
 
     def launch(self, spec: TrainSpec) -> str:

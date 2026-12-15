@@ -82,7 +82,7 @@ def _price(model: str, extra: dict, key: str, slot: int, what: str) -> float:
     if model in PRICES:
         return PRICES[model][slot]
     raise ValueError(f"no River {what} price on file for {model!r}. Look it up at {PRICING_URL} and pass it as "
-                     f"extra {key}, so the budget can be reserved.")
+                     f"extra {key}, so its cost can be estimated.")
 
 
 def price_per_mtok(spec: TrainSpec) -> float:

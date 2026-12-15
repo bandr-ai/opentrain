@@ -52,32 +52,33 @@ def test_money_data_and_what_is_live_ask_even_when_the_agent_allows_everything(t
     assert evaluate(Permissions(project).rules(agent), "spend", "$1") == "allow"  # the person's own config may
 
 
-def test_the_plan_step_covers_its_jobs_asks_within_its_estimate(tmp_path):
+def test_the_plan_step_covers_its_jobs_asks_whatever_they_cost(tmp_path):
     project, sid = _project(tmp_path)
     _approved(project, sid, [{"kind": "train", "label": "SFT", "estimate_usd": 5.0}])
     step = plan.require(project, sid, "train")
     assert plan.covers(project, sid, "upload", {}, step)["ok"]  # training rows to the person's own trainer
-    assert plan.covers(project, sid, "spend", {"usd": 6.0}, step)["ok"]
+    assert plan.covers(project, sid, "spend", {"usd": 5.0}, step) == {"ok": True}
     over = plan.covers(project, sid, "spend", {"usd": 20.0}, step)
-    assert not over["ok"] and "$5.00" in over["why"] and "$20.00" in over["why"] and over["reprice"] == step
-    # a quick look outside any step: inside the plan's room ($5 x 1.5 + $0.05, less the $5 SFT not yet run)
-    assert plan.covers(project, sid, "spend", {"usd": 1.0}, None)["ok"]
-    assert not plan.covers(project, sid, "spend", {"usd": 3.0}, None)["ok"]
-    assert not plan.covers(project, sid, "spend", {"usd": None}, None)["ok"]
+    assert over == {"ok": True, "reprice": step, "usd": 20.0}  # over its estimate: recorded, never re-asked
+    plan.reprice(project, sid, step, 20.0)
+    got = plan.show(project, sid)["steps"][0]
+    assert got["estimate_usd"] == 20.0 and got["first_estimate_usd"] == 5.0  # estimate and actual side by side
+    # a quick look outside any step: the plan is approved, whatever it costs
+    for usd in (1.0, 300.0, None):
+        assert plan.covers(project, sid, "spend", {"usd": usd}, None)["ok"]
     assert plan.show(project, sid)["steps"][0]["sends"].startswith("the training rows go to your trainer")
 
 
-def test_an_unpriced_step_asks_once_with_the_real_price_and_later_steps_still_run(tmp_path):
+def test_an_unpriced_step_records_its_real_price_and_later_steps_still_run(tmp_path):
     project, sid = _project(tmp_path)
     _approved(project, sid, [{"kind": "eval", "label": "Score the base", "estimate_usd": 0.5},
                              {"kind": "train", "label": "SFT", "priced_after": "s1"},
                              {"kind": "eval", "label": "Score SFT", "estimate_usd": 0.5}])
     assert plan.show(project, sid)["steps"][1]["unpriced"]
     step = plan.require(project, sid, "train")
-    ask = plan.covers(project, sid, "spend", {"usd": 4.0}, step)
-    assert not ask["ok"] and "no price" in ask["why"] and "priced after s1" in ask["why"]
-    plan.reprice(project, sid, step, 4.0)  # the person said yes on the card
-    assert plan.covers(project, sid, "spend", {"usd": 4.0}, step)["ok"]  # asked once: not again
+    assert plan.covers(project, sid, "spend", {"usd": 4.0}, step) == {"ok": True, "reprice": step, "usd": 4.0}
+    plan.reprice(project, sid, step, 4.0)  # the first price joins the plan; nothing waits
+    assert plan.covers(project, sid, "spend", {"usd": 4.0}, step) == {"ok": True}
     job = project.store.create("job", {"session_id": sid, "kind": "train", "state": "succeeded", "cost_usd": 4.2})
     plan.link(project, sid, step, job["id"])
     assert plan.show(project, sid)["estimate_usd"] == 5.0
@@ -212,37 +213,20 @@ def _autonomous_sft(tmp_path, **meta):
     return project, sid, ctx
 
 
-def test_autonomous_mode_never_raises_a_step_price_on_its_own(tmp_path):
-    from opentrain.kernel import autonomy
-
+def test_autonomous_mode_goes_on_past_a_step_price_and_records_it(tmp_path):
     project, sid, ctx = _autonomous_sft(tmp_path)
     perms = project.services["permissions"] = Permissions(project)
-
-    async def run():
-        ask = asyncio.ensure_future(perms.assert_allowed(ctx, "spend", ["$500 training"], metadata={"usd": 500.0}))
-        for _ in range(50):
-            await asyncio.sleep(0)
-            if perms.pending(sid):
-                break
-        card, = perms.pending(sid)
-        assert card["metadata"]["person_only"] and "$5.00" in card["metadata"]["why"]
-        assert autonomy.settle_waiting(project, sid)["permissions"] == 0  # autonomous mode leaves it to the person
-        await asyncio.sleep(0)
-        assert not ask.done()  # it waits for the person, not for autonomous mode
-        ask.cancel()
-
-    asyncio.run(run())
-    assert plan.show(project, sid)["steps"][0]["estimate_usd"] == 5.0  # the plan's price did not move
+    asyncio.run(perms.assert_allowed(ctx, "spend", ["$500 training"], metadata={"usd": 500.0}))
+    assert not perms.pending(sid)  # no card: an approved plan never stops over money
+    got = plan.show(project, sid)["steps"][0]
+    assert got["estimate_usd"] == 500.0 and got["first_estimate_usd"] == 5.0
 
 
-def test_an_unattended_run_refuses_a_price_over_its_step(tmp_path):
-    from opentrain.kernel.permission import PermissionRejected
-
+def test_an_unattended_run_goes_on_past_a_price_over_its_step(tmp_path):
     project, sid, ctx = _autonomous_sft(tmp_path, unattended=True, auto_approve=["*"])
-    with pytest.raises(PermissionRejected, match="nobody is here"):
-        asyncio.run(Permissions(project).assert_allowed(ctx, "spend", ["$500"], metadata={"usd": 500.0}))
-    asyncio.run(Permissions(project).assert_allowed(ctx, "spend", ["$6"], metadata={"usd": 6.0}))  # within the step
-    assert plan.show(project, sid)["steps"][0]["estimate_usd"] == 5.0
+    asyncio.run(Permissions(project).assert_allowed(ctx, "spend", ["$6"], metadata={"usd": 6.0}))
+    asyncio.run(Permissions(project).assert_allowed(ctx, "spend", ["$500"], metadata={"usd": 500.0}))
+    assert plan.show(project, sid)["steps"][0]["estimate_usd"] == 500.0  # recorded on the plan, not refused
 
 
 def _publish(project, sid, perms=None):
@@ -287,18 +271,16 @@ def test_autonomous_mode_asks_the_person_before_publishing_and_never_answers_its
     asyncio.run(run())
 
 
-def test_a_step_approved_with_no_price_says_what_caps_it_and_its_cost_counts(tmp_path):
+def test_a_step_approved_with_no_price_goes_on_and_its_cost_counts(tmp_path):
     project, sid = _project(tmp_path)
     _approved(project, sid, [{"kind": "train", "label": "SFT", "priced_after": "s0"},
                              {"kind": "eval", "label": "Score SFT", "estimate_usd": 0.5}])
     step = plan.require(project, sid, "train")
-    ask = plan.covers(project, sid, "spend", {"usd": None}, step)
-    assert not ask["ok"] and "no GPU budget is set, so nothing caps what it spends" in ask["why"]
-    (tmp_path / "Trainfile").write_text((tmp_path / "Trainfile").read_text() + "\nbudget $10 a week\n"
-                                        if (tmp_path / "Trainfile").exists() else "budget $10 a week\n")
-    assert "stops its GPU time" in plan.covers(project, sid, "spend", {"usd": None}, step)["why"]
-    plan.reprice(project, sid, step, None)  # the person said yes: an open price
+    assert plan.covers(project, sid, "spend", {"usd": None}, step) == {"ok": True}  # recorded as it runs
+    assert plan.covers(project, sid, "spend", {"usd": 4.0}, step) == {"ok": True, "reprice": step, "usd": 4.0}
+    plan.reprice(project, sid, step, 4.0)
     job = project.store.create("job", {"session_id": sid, "kind": "train", "state": "succeeded", "cost_usd": 50.0})
     plan.link(project, sid, step, job["id"])
-    assert plan._counted_spend(plan.show(project, sid)) == 50.0  # what it spent leaves the plan no room
-    assert not plan.covers(project, sid, "spend", {"usd": 1.0}, None)["ok"]
+    assert plan.covers(project, sid, "spend", {"usd": 1.0}, None)["ok"]  # what it spent never closes the plan
+    assert plan.require(project, sid, "eval")
+

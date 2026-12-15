@@ -6,9 +6,10 @@ The person sees it live beside the chat, drops any step they do not want and app
 From then on each such job must match an approved step of its kind: a dropped step cannot run, and
 nothing paid runs before the approval. After it, a step the plan has run again (a retry after a fix, a
 smoke run before the real one) runs and joins the plan, marked as added, so nothing is hidden. A kind of
-step the plan never listed, a kind the person dropped, anything paid after the plan has finished and the
-person asked for more, and any job once the plan has spent more than its estimate allows all need the plan
-set again, which needs approving again (at once in autonomous mode). Turning autonomous mode off hands the
+step the plan never listed, a kind the person dropped, and anything paid after the plan has finished and the
+person asked for more need the plan set again, which needs approving again (at once in autonomous mode). Money
+never stops an approved plan: a step that costs more than its estimate records its real price on the plan and
+goes on (``failures.warnings`` tells the agent and the person when a job runs past its estimate). Turning autonomous mode off hands the
 steps it approved but did not run back to the person. The checks are code, not prompts.
 
 A step's state, cost and result are read from its job as it runs; nobody hand-updates them. Every paid job
@@ -17,8 +18,8 @@ completes when its job ends. Which eval step a job takes is structural: a step's
 given or read from where it stands (before any training step: the base), never its label.
 
 What approving the plan covers (``covers``, checked in ``kernel.permission``): each step's job, its spend
-within the step's estimate (or the plan's room), and what the step ``sends`` (training rows to the person's own
-trainer, ...). A step planned ``priced_after`` an earlier one is asked once, with the real price, when it comes
+(the real price joins the plan when it differs from the estimate), and what the step ``sends`` (training rows
+to the person's own trainer, ...). A step planned ``priced_after`` an earlier one gets its price when it comes
 due; that price joins the plan. Promoting, serving and publishing weights are covered only by a step whose
 ``approves`` names them; otherwise they ask with a card when they come. A typed "approve the plan" (or a
 go-ahead sent as a reply to the plan card) approves it like the button; a bare "yes" does not.
@@ -42,7 +43,7 @@ KINDS = {
     "prompt": "GEPA rewrites the system prompt on training rows (`run dataset method=prompt`): calls to the task "
               "and reflection models",
     "ladder": "climb the rungs the agent chose (`run ladder`), each measured on a dev slice, stopping when one is "
-              "good enough; its estimate is the cap for every rung",
+              "good enough",
     "command": "a command or script run as a job (the user's own environment, harness, cluster): its cost counts",
     "rewrite": "send commit diffs to Claude to write clearer task instructions (code leaves this machine)",
     "serve": "deploy a model server on Modal (bills while a container is up)",
@@ -310,8 +311,7 @@ def require(project: Any, sid: str, kind: str, smoke: bool = False, about: str |
     """The plan step this job is for. Before the person approves the plan nothing paid runs (PlanError,
     shown to the agent). After it, a planned step may run again (a retry after a fix, a smoke run first):
     such a job is added to the plan, marked, so the person sees it with its cost. A kind the approved plan
-    never listed, or one the person dropped, is refused, and so is everything once the plan's spend passes
-    its estimate times ``SPEND_SLACK``: the approval covers what the person saw, no more."""
+    never listed, or one the person dropped, is refused. Spend never refuses a job."""
     rec = _record(project, sid)
     proposal = _approved_proposal(project, sid, kind)
     if proposal is not None and (rec is None or not rec.get("approved")):
@@ -344,13 +344,6 @@ def require(project: Any, sid: str, kind: str, smoke: bool = False, about: str |
                         "since. To clear it: set a new plan for this request (plan_set: every paid or long step, "
                         "with its estimate, or priced_after <step> where it is not known yet)"
                         + (f"; it is approved automatically ({by})" if by else "; the person approves it on the Plan tab"))
-    from opentrain.kernel.proposals import SPEND_SLACK, slack
-
-    shown = show(project, sid) or {}
-    if _counted_spend(shown) > slack(shown.get("estimate_usd") or 0.0):
-        raise PlanError(f"Not run (plan spend limit): the approved plan has spent ${shown['spent_usd']:.2f}, more "
-                        f"than its ${shown.get('estimate_usd') or 0.0:.2f} estimate allows (x{SPEND_SLACK:g} + $0.05). "
-                        f"To clear it: {again}, with what the rest really costs")
     of_kind = [s for s in rec["steps"] if s["kind"] == kind]
     if not of_kind and proposal is not None:
         # the plan has no step of this kind, but the person approved this very job through `propose`: that is
@@ -425,12 +418,6 @@ def _is_smoke(step: dict[str, Any]) -> bool:
     return "smoke" in str(step.get("label") or "").lower()
 
 
-def _counted_spend(shown: dict[str, Any]) -> float:
-    """What the plan has spent against its estimate, every step at what it cost: one approved at run time without
-    a price was allowed to run, not to spend the other steps' share, so what it spent leaves them less room."""
-    return sum(float(s.get("cost_usd") or 0.0) for s in shown.get("steps") or [])
-
-
 GATED = ("spend", "upload", "promote", "serve")
 """Actions that never pass silently: money, data or weights leaving the machine, and what is live. Each needs an
 approval that names it: the plan step its job runs under (``covers``), an approved proposal or page
@@ -476,13 +463,12 @@ def _publish_ok(approves: list[str], repo: str, public: bool) -> bool:
 def covers(project: Any, sid: str, action: str, metadata: dict[str, Any] | None = None,
            step_id: str | None = None, view: View | None = None) -> dict[str, Any]:
     """Does the person's approval of the plan cover this gated action? ``{"ok": True}``, or ``{"ok": False,
-    "why": ...}`` with what the ask card should say, and ``reprice`` when approving it prices a step.
+    "why": ...}`` with what the ask card should say. ``reprice``: the step whose price the real figure sets.
 
     - a job's ``spend``, ``upload`` (its training rows to the person's own trainer) and ``job.start`` are
-      covered by the approved step it runs under (``step_id``, from ``require``), when its spend fits that
-      step's estimate (x``SPEND_SLACK`` + $0.05) or what the plan's estimate still has room for. A step
-      planned as "priced after" an earlier one has no price the person saw: its first spend asks once, with the
-      real figure, and approving it sets the step's estimate.
+      covered by the approved step it runs under (``step_id``, from ``require``), whatever it costs: a price
+      above the step's estimate, or the first price of a step planned "priced after" an earlier one, is
+      recorded on the plan (``reprice``) and the job goes on.
     - ``promote``, ``serve`` and publishing (``upload`` with ``metadata.publish``) are covered only by an
       approved step whose ``approves`` names them.
 
@@ -504,68 +490,38 @@ def covers(project: Any, sid: str, action: str, metadata: dict[str, Any] | None 
                 return {"ok": True}
         return {"ok": False}
     step = next((s for s in live if step_id and s["id"] == step_id), None)
-    if step is None and action == "spend" and isinstance(metadata.get("usd"), (int, float)):
-        # a quick paid look outside any step (an eval on a few training rows): inside the plan's room, or it asks
-        return {"ok": float(metadata["usd"]) <= _room(view.shown, None)}
+    if step is None and action == "spend":
+        return {"ok": True}  # a quick paid look outside any step (an eval on a few training rows): the plan is approved
     if step is None or action not in ("spend", "upload", "job.start"):
         return {"ok": False}
     if action != "spend":
         return {"ok": True}
     usd = metadata.get("usd")
     usd = float(usd) if isinstance(usd, (int, float)) and not isinstance(usd, bool) else None
-    after = f" (planned as priced after {step['priced_after']})" if step.get("priced_after") else ""
-    if step.get("unpriced") and not step.get("priced_at"):
-        if usd is not None and usd <= 0.05:
-            return {"ok": True}
-        return {"ok": False, "reprice": step["id"], "usd": usd,
-                "why": f"'{step['label']}' had no price when you approved the plan{after}. It is "
-                       + (f"now estimated at ${usd:.2f}." if usd is not None else
-                          "priced only as it runs; " + _what_stops_it(project))
-                       + " Approving it adds that to the plan."}
     if usd is None:
-        return {"ok": True}  # a job with no figure up front: the plan's spend limit and the budget hold it
+        return {"ok": True}  # a job with no figure up front: its spend is recorded as it runs
     of = next((s for s in rec["steps"] if s["id"] == step.get("of")), step)
-    from opentrain.kernel.proposals import slack
-
-    own = slack(max(step.get("estimate_usd") or 0.0, of.get("estimate_usd") or 0.0))
-    if usd <= max(own, _room(view.shown, step["id"])):
-        return {"ok": True}
-    return {"ok": False, "reprice": step["id"], "usd": usd,
-            "why": f"'{step['label']}' was approved at ${of.get('estimate_usd') or 0.0:.2f}; this run is estimated at "
-                   f"${usd:.2f}. Approving it raises the step to that."}
-
-
-def _what_stops_it(project: Any) -> str:
-    """What caps a step with no price, said as it is: the GPU budget when there is one, else nothing does."""
-    try:
-        from opentrain.kernel import trainfile
-
-        b = trainfile.for_project(project.directory).budget
-    except Exception:  # noqa: BLE001 - no readable Trainfile: no budget to promise
-        b = None
-    if b is not None and b.dollars is not None:
-        return f"the {b.describe()} stops its GPU time (API spend is not capped)."
-    return "no GPU budget is set, so nothing caps what it spends: set one in the Trainfile first if that matters."
-
-
-def _room(shown: dict[str, Any], step_id: str | None) -> float:
-    """What the approved plan's estimate (x``SPEND_SLACK`` + $0.05) still has room for, after what it spent and
-    what its other steps not yet run were approved at. ``shown``: the plan's live view (``show``)."""
-    from opentrain.kernel.proposals import slack
-
-    unrun = sum(s.get("estimate_usd") or 0.0 for s in shown.get("steps") or []
-                if s["id"] != step_id and not s.get("skipped") and s.get("state") in ("ready", "planned"))
-    return slack(shown.get("estimate_usd") or 0.0) - _counted_spend(shown) - unrun
+    unpriced = step.get("unpriced") and not step.get("priced_at")
+    if unpriced or usd > max(step.get("estimate_usd") or 0.0, of.get("estimate_usd") or 0.0) + 0.005:
+        return {"ok": True, "reprice": step["id"], "usd": usd}  # the real price joins the plan; nothing waits
+    return {"ok": True}
 
 
 def reprice(project: Any, sid: str, step_id: str, usd: float | None) -> None:
-    """The person approved a step's real price on an ask card: the plan shows it, and its spend limit counts it."""
+    """A step's real price, higher than its estimate or its first one: the plan shows it, beside the estimate
+    the person approved (``first_estimate_usd``), so estimate and actual stay side by side."""
     rec = _record(project, sid)
     if rec is None:
         return
     now = time.time()
-    steps = [{**s, "priced_at": now, **({"estimate_usd": round(float(usd), 2)} if usd is not None
-                                        else {"open_price": True})}
+
+    def first(s: dict[str, Any]) -> dict[str, Any]:
+        if "first_estimate_usd" in s or s.get("estimate_usd") is None:
+            return {}
+        return {"first_estimate_usd": s["estimate_usd"]}
+
+    steps = [{**s, **first(s), "priced_at": now, **({"estimate_usd": round(float(usd), 2)} if usd is not None
+                                                    else {"open_price": True})}
              if s["id"] == step_id else s for s in rec["steps"]]
     project.store.update("plan", rec["id"], {"steps": steps})
 

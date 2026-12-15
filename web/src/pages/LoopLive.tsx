@@ -2,8 +2,8 @@ import { useEffect, useRef, useState } from "react";
 import { useApp } from "../App";
 import { money, tokens } from "../ui";
 
-// A strip on top of the chat says what it has used so far: model tokens, and GPU dollars against the optional
-// GPU budget.
+// A strip on top of the chat says what it has used so far: model tokens, and what its work has spent (GPU time and
+// API calls by jobs; never the agent's own model). Spend is shown, never capped.
 
 function Meter({ label, fraction }: { label: string; fraction: number | null }) {
   if (fraction == null) return null;
@@ -28,8 +28,8 @@ function Ring({ fraction }: { fraction: number }) {
   );
 }
 
-/** Budget (and context, once measured) as a small pill at the end of the tab row; a click opens the detail.
- *  Near a limit (80%) it turns amber, since running out should never hide behind a click. */
+/** This chat's spend (and context, once measured) as a small pill at the end of the tab row; a click opens the
+ *  detail. Near the context limit (80%) it turns amber, since running out should never hide behind a click. */
 export function UsageStrip({ sid }: { sid: string }) {
   const { sessions, board } = useApp();
   const [open, setOpen] = useState(false);
@@ -43,32 +43,28 @@ export function UsageStrip({ sid }: { sid: string }) {
     return () => { document.removeEventListener("mousedown", away); document.removeEventListener("keydown", esc); };
   }, [open]);
   const ctx = sessions.find((x) => x.id === sid)?.context;
-  const b = board?.budget;
+  const b = board?.spend;
   const used = ctx && ctx.used > 0 ? ctx.used : null;
   const full = used && ctx?.window ? used / ctx.window : null;
-  const reserved = b?.reserved_usd ?? 0;
-  const capped = b != null && b.limit_usd != null && b.limit_usd > 0;
-  const committed = capped ? (b.spent_usd + reserved) / (b.limit_usd as number) : null;
-  const api = b?.api_usd ? ` · ${money(b.api_usd)} model APIs` : "";
-  const hot = (full != null && full >= 0.8) || (committed != null && committed >= 0.8);
+  const hot = full != null && full >= 0.8;
   const ctxText = full == null ? (used ? tokens(used) : "—") : full < 0.01 ? "<1%" : `${Math.round(full * 100)}%`;
-  const gpuText = b ? (capped ? `${money(b.remaining_usd ?? 0)} left` : `${money(b.spent_usd + reserved)} GPU`) : "";
+  const spentText = b ? `${money(b.total_usd)} spent` : "";
+  const parts = b ? [`${money(b.gpu_usd)} GPU`, `${money(b.api_usd)} model APIs`,
+    ...(b.running_usd ? [`${money(b.running_usd)} of it running work at its estimate`] : [])].join(" · ") : "";
   if (!b && full == null) return null;
   return (
     <div className="usage-wrap" ref={box}>
       <button type="button" className={`usage-pill${hot ? " hot" : ""}`} aria-expanded={open} onClick={() => setOpen(!open)}
-        title="GPU spend and context: click for the detail">
-        {committed != null && <Ring fraction={committed} />}
-        {b && <span>{gpuText}</span>}
+        title="This chat's spend and context: click for the detail">
+        {b && <span>{spentText}</span>}
         {full != null && <><span className="usage-sep" aria-hidden>·</span><Ring fraction={full} /><span>{ctxText}</span></>}
       </button>
       {open && (
-        <div className="usage-pop chat-usage" role="group" aria-label="Context and GPU spend">
+        <div className="usage-pop chat-usage" role="group" aria-label="Context and spend">
           <div className="usage-c">
-            <div title="GPU time for training, serving and scoring. The agent's own model is not counted here.">
-              GPU spend <b>{b ? (capped ? `${money(b.remaining_usd ?? 0)} left` : money(b.spent_usd + reserved)) : "—"}</b></div>
-            <Meter label="GPU budget committed" fraction={committed} />
-            <span>{b ? `${money(b.spent_usd)} spent${reserved ? ` · ${money(reserved)} reserved` : ""} · ${capped ? `${money(b.limit_usd as number)} cap` : "no cap set"}${api}` : "Unavailable"}</span>
+            <div title="GPU time for training, serving and scoring, and the API calls jobs make. The agent's own model is not counted here. Never capped: only you stop paid work.">
+              This chat spent <b>{b ? money(b.total_usd) : "—"}</b></div>
+            <span>{b ? parts : "Unavailable"}</span>
           </div>
           <div className="usage-c">
             <div>Context <b>{ctxText}</b></div>

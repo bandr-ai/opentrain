@@ -154,9 +154,8 @@ async def delete_dataset(request: web.Request):
 async def start_eval(request: web.Request):
     """Start an eval job: {model, split?, limit?}. Free with Claude Code; metered otherwise."""
     from opentrain.evals.datasets import admit, run
-    from opentrain.kernel import trainfile
-    from opentrain.kernel.budget import API, Ledger, Meter, chat_run_id
     from opentrain.kernel.engines import default_model
+    from opentrain.kernel.spend import API, Ledger, Meter, chat_run_id
 
     b = await body_of(request)
     p, name = project_of(request), request.match_info["name"]
@@ -167,14 +166,13 @@ async def start_eval(request: web.Request):
     if split not in ("heldout", "train"):
         raise ApiError(400, "split is heldout or train")
     admitted = await _run(admit, p.state, p.directory, name, split)  # what the job runs with, however long it waits
-    tf = trainfile.for_project(p.directory)
-    # each row is reserved before it runs and settled after it: a stop part-way still records what was spent
-    meter = Meter(Ledger(p.state, tf.budget), f"eval {model} on {name}", chat_run_id(p, b.get("session_id")), kind=API)
+    # each row is recorded before it runs and settled after it: a stop part-way still records what was spent
+    meter = Meter(Ledger(p.state), f"eval {model} on {name}", chat_run_id(p, b.get("session_id")), kind=API)
 
     def work(job):
         job.progress(0.0, f"running {model} on {split} rows")
         rec = run(p.state, p.directory, name, model, split=split, limit=b.get("limit"), judge_model=default_model(),
-                  admitted=admitted, budget=meter, progress=lambda d, n: job.progress(d / n, f"{d}/{n} rows"),
+                  admitted=admitted, meter=meter, progress=lambda d, n: job.progress(d / n, f"{d}/{n} rows"),
                   cancelled=lambda: job.cancel_event.is_set(), session_id=b.get("session_id"))
         return {"eval": rec["id"], "model": model, "dataset": name, "split": split, **rec["summary"]}
 
@@ -275,7 +273,7 @@ async def promote(request: web.Request):
 @routes.get("/api/board")
 async def board_view(request: web.Request):
     from opentrain.app.board import board
-    from opentrain.kernel.budget import chat_run_id
+    from opentrain.kernel.spend import chat_run_id
 
     p = project_of(request)
     jobs = p.services["jobs"].list() if "jobs" in p.services else []

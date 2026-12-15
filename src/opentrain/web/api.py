@@ -27,8 +27,8 @@ from opentrain import __version__
 from opentrain.data.tasks import Store
 from opentrain.evals.registry import Registry, Version
 from opentrain.kernel import trainfile as trainfile_mod
-from opentrain.kernel.budget import Ledger
 from opentrain.kernel.record import Run, RunRecord
+from opentrain.kernel.spend import summary as spend_summary
 
 RUN_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
 SCORE_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._@+-]{0,127}$")
@@ -616,15 +616,13 @@ def home(state: Path) -> dict[str, Any]:
             if s["note"]:
                 last_note = {"run_id": s["run_id"], "at": s["last_at"], "text": s["note"]}
                 break
-    committed = remaining = None
+    spend = None
     if (state / "runs").is_dir():
-        try:
-            ledger = Ledger(state, tf.budget)
-            run_id = latest["run_id"] if tf.budget.period_days is None and latest else None
-            committed = ledger.committed(run_id)
-            remaining = None if tf.budget.dollars is None else round(ledger.remaining(run_id, committed), 4)
+        try:  # what the latest chat's work has spent, and the whole project's
+            chat = spend_summary(state, latest["run_id"]) if latest else None
+            spend = {"chat": chat, "project": spend_summary(state, None)}
         except (ValueError, KeyError, TypeError, OSError):
-            committed = None
+            spend = None
     vs = versions(state)
     cur = next((v for v in vs["versions"] if v["current"]), None)
     store = _training_store(state)
@@ -635,8 +633,7 @@ def home(state: Path) -> dict[str, Any]:
         "share": _serving_share(state),
         "current": cur,
         "versions": len(vs["versions"]),
-        "budget": {"dollars": tf.budget.dollars, "period_days": tf.budget.period_days,
-                   "describe": tf.budget.describe(), "committed_usd": committed, "remaining_usd": remaining},
+        "spend": spend,
         "goal": tf.goal,
         "trainfile_error": tf_error,
         "latest_run": latest,
@@ -828,7 +825,6 @@ def skills(state: Path) -> dict[str, Any]:
 def _describe(tf: trainfile_mod.Trainfile) -> dict[str, Any]:
     return {
         "goal": tf.goal,
-        "budget": tf.budget.describe(),
         "promote": tf.promote,
         "allow_regressions": tf.gate.regressions == "allow",
         "runtime": tf.runtime,

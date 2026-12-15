@@ -20,10 +20,9 @@ from opentrain.evals.runtime import SYSTEM_PROMPT, TOOLS, DirectRunner, Headless
 from opentrain.evals.runtime.direct import ToolError, resolve
 from opentrain.evals.runtime.headless import _codex_mcp_overrides, parse_events, transcript
 from opentrain.evals.sample import filter_tasks, load_attempts, sample, shortest
-from opentrain.kernel.budget import Ledger
 from opentrain.kernel.plugs import AgentRunner, Attempt, Endpoint
 from opentrain.kernel.record import RunRecord
-from opentrain.kernel.trainfile import Budget
+from opentrain.kernel.spend import Ledger
 from opentrain.recipes.data.sft import HeldoutLeak, build_sft
 
 # ---------------------------------------------------------------- fixtures
@@ -197,7 +196,7 @@ def test_sample_verifies_records_and_shortest_picks_fewest_steps(task, tmp_path)
     state = tmp_path / ".opentrain"
     add_to(Store(state), task, tmp_path)
     run = RunRecord(state).open("test", {})
-    ledger = Ledger(state, Budget(10.0, 7, "$10 a week"))
+    ledger = Ledger(state)
     runner = ScriptedRunner([(4, True), (2, True), (1, False)])
     atts = sample([task], runner, 3, state, ledger, run, est_usd_per_attempt=0.5, workers=2)
 
@@ -214,20 +213,20 @@ def test_sample_verifies_records_and_shortest_picks_fewest_steps(task, tmp_path)
     assert rep.mixed == ["t1"] and rep.rates["t1"] == (2, 3)
 
 
-def test_sample_api_calls_are_recorded_not_capped_by_the_gpu_budget(task, tmp_path):
+def test_sample_api_calls_are_recorded_as_api_spend(task, tmp_path):
     state = tmp_path / ".opentrain"
-    ledger = Ledger(state, Budget(1.0, 7, "$1 a week"))
+    ledger = Ledger(state)
     run = RunRecord(state).open("test", {})
     sample([task], ScriptedRunner([(1, True)] * 3), 3, state, ledger, run, est_usd_per_attempt=0.95)
     assert len(load_attempts(state)) == 3
-    assert ledger.committed() == 0 and ledger.committed(kind="api") == pytest.approx(0.3)
+    assert ledger.committed(kind="gpu") == 0 and ledger.committed(kind="api") == pytest.approx(0.3)
 
 
 def test_sample_refuses_heldout_tasks(task, tmp_path):
     state = tmp_path / ".opentrain"
     add_to(HeldoutStore(state), task, tmp_path)
     with pytest.raises(ValueError, match="held-out"):
-        sample([task], ScriptedRunner([(1, True)]), 1, state, Ledger(state, Budget(5, None, "$5")))
+        sample([task], ScriptedRunner([(1, True)]), 1, state, Ledger(state))
 
 
 def test_build_sft_writes_chat_jsonl_and_refuses_heldout(task, tmp_path):
@@ -413,7 +412,7 @@ def test_sampling_writes_a_line_per_attempt_with_how_it_ended(task, tmp_path):
 
     state = tmp_path / ".opentrain"
     add_to(Store(state), task, tmp_path)
-    ledger = Ledger(state, Budget(10.0, 7, "$10 a week"))
+    ledger = Ledger(state)
     lines: list[str] = []
     with reporting(lines.append):
         sample([task], ScriptedRunner([(2, True), (1, False)]), 2, state, ledger, None, workers=2)

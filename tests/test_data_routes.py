@@ -164,8 +164,8 @@ def test_board_walks_the_loop(live):
     b = c.get("/api/board")
     st = {s["key"]: s for s in b["stages"]}
     assert st["goal"]["state"] == "done" and st["goal"]["summary"] == "sort tickets into four labels"
-    assert st["data"]["state"] == "done" and b["current"] == "baseline" and b["budget"]["limit_usd"] is None
-    assert b["budget"]["remaining_usd"] is None and b["budget"]["text"] == "no GPU budget"  # optional, none set
+    assert st["data"]["state"] == "done" and b["current"] == "baseline"
+    assert b["spend"]["total_usd"] == 0.0 and "limit_usd" not in b["spend"]  # spend is shown, never a cap
     ScriptedProvider.register("bd-good", [])
     c.post("/api/dataset/bd/eval", {"model": "scripted/bd-good"})
     _wait_job(c)

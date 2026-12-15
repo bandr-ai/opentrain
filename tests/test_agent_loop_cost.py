@@ -10,7 +10,7 @@ import stat
 
 import pytest
 
-from opentrain.kernel import agent_cap, llm
+from opentrain.kernel import idle, llm
 from opentrain.kernel.engines import FIREWORKS_AGENT, model_info
 from opentrain.kernel.engines.scripted import ScriptedProvider
 
@@ -119,7 +119,8 @@ def test_a_long_transcript_is_summarised_in_parts_and_the_calls_are_paid_for(liv
     _on_loop(r, r.compact(s["id"], prov, "scripted/cost_compact"))
     summaries = prov.requests[n:]
     assert len(summaries) > 2 and all(q.system == runner_mod.SUMMARY_PROMPT for q in summaries)
-    sent = " ".join(q.messages[0]["content"][0]["text"] for q in summaries)
+    # the parts put back together (a part may cut a message anywhere): the whole transcript
+    sent = "".join(q.messages[0]["content"][0]["text"].split("goes on from there:\n\n", 1)[-1] for q in summaries)
     for i in range(1, 8 - runner_mod.KEEP_RECENT // 2):  # every old message reached the summarizer, middle too
         assert f"message number {i}" in sent
     assert "SIGNATURE" not in sent
@@ -164,39 +165,8 @@ def test_a_failed_summary_call_is_tried_once_more(live):
 # ---------------------------------------------------------------- runaway control
 
 
-def test_the_cap_defaults_to_at_least_50_dollars_and_can_be_turned_off(tmp_path, monkeypatch):
-    from opentrain.kernel.project import Project
-
-    monkeypatch.delenv("OPENTRAIN_AGENT_USD_CAP", raising=False)
-    monkeypatch.setenv("OPENTRAIN_CONFIG_CONTENT", "{}")
-    p = Project(tmp_path)
-    assert agent_cap.cap(p) == 50.0  # the default Trainfile budget is $20: the larger wins
-    (tmp_path / "Trainfile").write_text("budget  $200 a week\n")
-    assert agent_cap.cap(p) == 200.0
-    monkeypatch.setenv("OPENTRAIN_CONFIG_CONTENT", '{"agent_usd_cap": 12}')
-    assert agent_cap.cap(p) == 12.0
-    monkeypatch.setenv("OPENTRAIN_AGENT_USD_CAP", "off")
-    assert agent_cap.cap(p) is None
-
-
-def test_the_agents_own_spend_stops_at_its_cap_and_the_agent_sees_it_coming(live, monkeypatch):
-    monkeypatch.setenv("OPENTRAIN_AGENT_USD_CAP", "0.05")
-    c = live.client(live.proj)
-    _echo(live)
-    prov = ScriptedProvider.register("cost_cap", [[{"tool": "echo", "input": {"text": str(i)}}] for i in range(10)],
-                                     cost=0.02)
-    s = c.post("/api/session", {"model": "scripted/cost_cap"})
-    _run(c, s["id"], "go")
-    assert len(prov.requests) == 3  # $0.02, $0.04, $0.06: no fourth call
-    assert "agent model $0.00 spent of a $0.05 cap" in prov.requests[0].messages[0]["content"][-1]["text"]
-    note = c.get(f"/api/session/{s['id']}/message")[-1]["error"]
-    assert "$0.06" in note and "cap of $0.05" in note and "OPENTRAIN_AGENT_USD_CAP" in note
-    _run(c, s["id"], "and again")
-    assert len(prov.requests) == 3  # a new turn does not start past the cap
-
-
 def test_turns_without_the_person_that_change_nothing_stop_after_a_run(live, monkeypatch):
-    monkeypatch.setattr(agent_cap, "IDLE_TURNS", 2)
+    monkeypatch.setattr(idle, "IDLE_TURNS", 2)
     c = live.client(live.proj)
     p = _echo(live)
     prov = ScriptedProvider.register("cost_idle", [])  # answers "done" and calls nothing
@@ -231,7 +201,7 @@ def test_codex_reports_what_an_api_key_turn_cost_and_nothing_under_a_chatgpt_log
     assert turn_cost("gpt-6.1", u, "subscription") == 0.0
 
 
-def test_a_claude_code_turn_is_bounded_by_the_step_limit_and_the_cap(live, tmp_path, monkeypatch):
+def test_a_claude_code_turn_is_bounded_by_the_step_limit_and_never_by_money(live, tmp_path, monkeypatch):
     argv_file = tmp_path / "argv.jsonl"
     script = tmp_path / "bin" / "claude"
     script.parent.mkdir()
@@ -244,13 +214,12 @@ print(json.dumps({{"type": "result", "subtype": "error_max_turns", "usage": {{}}
 """)
     script.chmod(script.stat().st_mode | stat.S_IEXEC)
     monkeypatch.setenv("PATH", f"{script.parent}{os.pathsep}{os.environ['PATH']}")
-    monkeypatch.setenv("OPENTRAIN_AGENT_USD_CAP", "10")
     c = live.client(live.proj)
     s = c.post("/api/session", {"model": "claude-code/opus", "agent": "train"})
     _run(c, s["id"], "one")
     _run(c, s["id"], "two")
     first, second = (json.loads(x) for x in argv_file.read_text().splitlines())
-    assert first[first.index("--max-turns") + 1] == "200" and "--max-budget-usd" not in first
-    assert second[second.index("--max-budget-usd") + 1] == "9.50"  # billed to a key: what the cap has left
+    assert first[first.index("--max-turns") + 1] == "200"
+    assert "--max-budget-usd" not in first and "--max-budget-usd" not in second  # the agent's model is never capped
     err = [m for m in c.get(f"/api/session/{s['id']}/message") if m["role"] == "assistant"][0]["error"]
     assert "limit of 200 model calls" in err

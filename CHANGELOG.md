@@ -6,6 +6,34 @@ says so here.
 
 ## [Unreleased]
 
+### Spend, not a budget
+OpenTrain now estimates each paid step and counts what each chat has spent. It no longer caps spend or
+stops work over money.
+- The Trainfile `budget` line is retired. An old Trainfile still loads, the line is ignored, and Settings no
+  longer shows it. `kernel/budget.py` is now `kernel/spend.py`: the ledger records every reserve, settle and
+  charge, and refuses none of them.
+- Every chat shows one spend figure: GPU time plus the API calls its jobs make, with running work counted at
+  its estimate. The agent's own model is not included. The figure appears on the `[Now: ...]` line, in the
+  chat's spend pill, the top bar, `status`, the board and Settings.
+- An approved plan never stops over money. If a step costs more than its estimate, or a step planned
+  "priced after" gets its first price, the new price is recorded on the plan (`first_estimate_usd` keeps the
+  approved figure, `cost_usd` the actual) and the step goes on. Autonomous and unattended runs work the same
+  way. The plan spend limit, the 1.25x and 1.5x re-asks and the proposal grant slack are gone.
+- A job that runs past 1.5x or 3x its estimate warns the agent (`over_estimate_1.5x` / `_3x`) and keeps
+  running. The agent is told to tell the person and say whether the run is still improving.
+- Only the person stops paid work. The Stop button first asks a training job to end at its next step and keep
+  its adapter. A second press, or 15 minutes without stopping, cancels it outright. The mid-run "over budget"
+  kill is gone.
+- Removed:
+  - the agent model's own $50 cap (`OPENTRAIN_AGENT_USD_CAP`, `agent_usd_cap`, Claude Code's
+    `--max-budget-usd`). The no-progress limit (8 idle turns) stays, in `kernel/idle.py`.
+  - the command-job cost ceiling: `job_command` needs `cost_usd` but no longer requires a timeout.
+  - GEPA's `max_usd`, the ladder's money cap and the rule that refused an untried rung.
+  - the rule that refused dearer methods before cheaper ones were scored ("cheapest first"), and the
+    `cheap_recipe_first` decision label.
+  - cutting RL steps before launch to fit the money left (`fit_steps`, `steps_for`).
+  - stopping evals, sampling and labelling part-way when money ran out.
+
 ## [0.3.0] - 2026-12-15
 
 The first release on PyPI. Licensed under Apache-2.0.

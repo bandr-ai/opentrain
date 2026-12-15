@@ -142,11 +142,10 @@ def test_tinker_preflight_asks_the_deployment_the_sdk_will_use(monkeypatch):
     assert tk.api_base() == "https://example.test/tinker/api/v1"
 
 
-def test_a_launch_that_fails_gives_the_budget_back(tmp_path, monkeypatch):
+def test_a_launch_that_fails_takes_its_estimate_back_off_the_spend(tmp_path, monkeypatch):
     import types
 
-    from opentrain.kernel.budget import Ledger
-    from opentrain.kernel.trainfile import Budget
+    from opentrain.kernel.spend import Ledger
     from opentrain.recipes import backends
     from opentrain.recipes.service import RunService, ToolError
 
@@ -167,9 +166,9 @@ def test_a_launch_that_fails_gives_the_budget_back(tmp_path, monkeypatch):
 
     monkeypatch.setattr(backends, "get_backend", lambda name, state: Refusing())
     t = RunService.__new__(RunService)  # only what t_train_launch reads
-    t.state, t.ledger = tmp_path, Ledger(tmp_path, Budget(5.0, 7, "$5 a week"))
+    t.state, t.ledger = tmp_path, Ledger(tmp_path)
     t.tf = types.SimpleNamespace(trainer="tinker", base_model="m")
     t.run = types.SimpleNamespace(run_id="r1", add=lambda *a, **k: None, events=lambda: [])
     with pytest.raises(ToolError, match="billing"):
         t.t_train_launch()
-    assert t.ledger.reserved() == 0 and t.ledger.remaining() == 5.0
+    assert t.ledger.reserved() == 0 and t.ledger.committed() == 0

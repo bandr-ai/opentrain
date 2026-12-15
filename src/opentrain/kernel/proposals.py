@@ -4,11 +4,10 @@ The approval model (see ``kernel.permission``): a run's paid work is approved on
 (``kernel.plan``); a single gated step with no plan step for it (one eval the person asked for, an import,
 a push to Hugging Face) is a proposal. It says what the step is, why, what it costs and how long it takes,
 and which gated actions it needs (``spend``, ``upload``, ``job.start``, ``promote``, ``serve``,
-``webfetch``, ``download``). Approving it grants exactly those actions, for that step and up to its cost
-(x``SPEND_SLACK`` + $0.05), so the person answers once instead of once per permission; anything beyond
-that asks with a card. Each approval is its own grant: a second approved step never replaces the first. A
-plan page's go-ahead (``approves``) is a grant too. The Trainfile budget is still enforced by the ledger, and
-a grant never covers ``shell``, ``edit`` or ``write``.
+``webfetch``, ``download``). Approving it grants exactly those actions for that step, so the person answers
+once instead of once per permission; what the step spends is recorded on the grant, never refused. Each
+approval is its own grant: a second approved step never replaces the first. A plan page's go-ahead
+(``approves``) is a grant too. A grant never covers ``shell``, ``edit`` or ``write``.
 
 The ``propose`` tool blocks on the answer like ``question`` does; clients answer through
 ``POST /api/session/{sid}/proposal/{pid}/reply``.
@@ -30,12 +29,6 @@ REPLIES = ("approve", "change", "skip")
 FREE = "free and gated by nothing, so it went ahead without asking"
 GRANT_SECONDS = 2 * 3600
 PLAN_GRANT_SECONDS = 12 * 3600  # an approved plan covers its whole run: baseline, training, scoring
-SPEND_SLACK = 1.5  # a granted step may spend up to 1.5x its estimate (+5 cents) before asking again
-
-
-def slack(usd: float) -> float:
-    """What an approved estimate of ``usd`` lets spend before asking again: x``SPEND_SLACK`` + $0.05."""
-    return usd * SPEND_SLACK + 0.05
 
 
 class Proposals:
@@ -93,7 +86,7 @@ class Proposals:
     def grant(self, sid: str, needs: list[str], cap_usd: float, *, source: str,
               seconds: float = GRANT_SECONDS, kinds: list[str] | None = None) -> None:
         """The person approved a step (a proposal, or a page's go-ahead): its gated actions need no further
-        asking, and its spending up to about ``cap_usd``. ``kinds``: the plan kinds of job it covers (none
+        asking. ``cap_usd``: the step's estimate, shown with it. ``kinds``: the plan kinds of job it covers (none
         named: the first kind it is used for). Grants add up: each approval keeps its own."""
         g = {"id": f"grant-{source}", "session_id": sid, "source": source,
              "needs": [n for n in needs if n in GRANTABLE], "cap_usd": float(cap_usd or 0.0),
@@ -159,18 +152,13 @@ class Proposals:
     # ------------------------------------------------------------------ grants
 
     def granted(self, sid: str, action: str, metadata: dict[str, Any]) -> bool:
-        """True when an approved step covers this action; a spend is counted against the first grant whose
-        estimate it still fits."""
+        """True when an approved step covers this action; a spend is recorded on the grant."""
         for g in self.live(sid):
             if action not in g["needs"]:
                 continue
-            if action == "spend":
-                usd = metadata.get("usd")
-                if isinstance(usd, (int, float)):
-                    if g["spent_usd"] + usd > slack(g["cap_usd"]):
-                        continue
-                    g["spent_usd"] += usd
-                    self.save(g)
+            if action == "spend" and isinstance(metadata.get("usd"), (int, float)):
+                g["spent_usd"] += float(metadata["usd"])
+                self.save(g)
             return True
         return False
 
