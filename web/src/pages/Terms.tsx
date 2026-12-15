@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { api } from "../api";
-import { Modal, ago, toastError, useAsync } from "../ui";
+import { ago, toastError, useAsync } from "../ui";
 
 // The terms of use. Asked once, the first time OpenTrain opens: agree, or carry on without agreeing. Either
 // answer is kept for the whole machine and nothing is asked again until the terms change. Not agreeing does not
@@ -16,20 +16,22 @@ const onOff = (v: boolean | null) => (v === null ? "" : v ? " It is on for this 
 /** The first-open question: one line, the full terms a click away in a new tab, two ways on. Asked once. */
 export function TermsPrompt({ status, onAnswer }: { status: TermsStatus; onAnswer: () => void }) {
   const [busy, setBusy] = useState(false);
-  const [later, setLater] = useState(false);
-  if (status.answer || later) return null;
+  if (status.answer) return null;
   const say = async (agreed: boolean) => {
     setBusy(true);
     try { await api.post("/api/terms", { agreed }); onAnswer(); } catch (e) { toastError(e); setBusy(false); }
   };
   return (
-    <Modal title="Welcome to OpenTrain" onClose={() => setLater(true)} foot={<>
-      <button className="btn" disabled={busy} onClick={() => say(false)}>I don't agree</button>
-      <button className="btn primary" disabled={busy} onClick={() => say(true)}>I agree</button>
-    </>}>
-      <p className="terms-sum">Using OpenTrain is subject to its <a href="#/terms" target="_blank" rel="noreferrer">Terms
-        of use</a>.</p>
-    </Modal>
+    <div className="modal-back">
+      <div className="terms-card" role="dialog" aria-modal="true" aria-labelledby="terms-title">
+        <h2 id="terms-title">Welcome to OpenTrain</h2>
+        <p>Using OpenTrain is subject to its <a href="#/terms" target="_blank" rel="noreferrer">Terms of use</a>.</p>
+        <div className="terms-card-foot">
+          <button className="btn" disabled={busy} onClick={() => say(false)}>I don't agree</button>
+          <button className="btn primary" disabled={busy} onClick={() => say(true)}>I agree</button>
+        </div>
+      </div>
+    </div>
   );
 }
 
