@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import time
 from pathlib import Path
 from typing import Any
@@ -129,6 +130,23 @@ def _refuse(fn):
         except McpToolError as exc:
             raise ToolError(str(exc)) from None
     return wrapped
+
+
+def after_launch(ctx: ToolContext, job_id: str, what: str, fn: Any, *args: Any, **kw: Any) -> str:
+    """Bookkeeping once a paid job is running (credit, plan link, the recipe's record). It never fails the tool:
+    an error here would read as "the launch failed" and the agent would launch, and pay, a second time. The
+    error goes to the job's log and comes back as a note instead."""
+    try:
+        fn(*args, **kw)
+        return ""
+    except Exception as e:  # noqa: BLE001 - the job is running and paid for whatever went wrong here
+        line = f"{what} was not recorded ({type(e).__name__}: {e}); the job itself is running"
+        logging.getLogger("opentrain").warning("%s: %s", job_id, line)
+        try:
+            _jobs(ctx).append_log(job_id, line)
+        except Exception:  # noqa: BLE001
+            pass
+        return f" Note: {line}; do not launch it again."
 
 
 def _jobs(ctx: ToolContext):
@@ -1289,14 +1307,15 @@ async def job_start(ctx: ToolContext, epochs: int | None = None, lora_rank: int 
     ctx.project.store.update("job", job["id"], {"method": method or "sft", "epochs": epochs,  # smoke: method only
                                                 **({"skip_reason": skip_reason.strip()[:300]}
                                                    if (skip_reason or "").strip() else {})})
-    _plan_link(ctx, step, job)
+    from opentrain.recipes.recipe import used
+
+    notes = after_launch(ctx, job["id"], "the plan link", _plan_link, ctx, step, job)
     if credit and not smoke:
         from opentrain.kernel.tools.data import record_credit
 
-        record_credit(ctx, job["id"], method or "sft", asked)
-    from opentrain.recipes.recipe import used
-
-    used(ctx.project, ctx.session_id, "training", {
+        notes += after_launch(ctx, job["id"], "the recipe credit", record_credit, ctx, job["id"], method or "sft",
+                              asked)
+    notes += after_launch(ctx, job["id"], "the training settings", used, ctx.project, ctx.session_id, "training", {
         "method": method or "sft", "base_model": est["base_model"], "trainer": est["trainer"],
         "framework": (est.get("trainer_runs") or {}).get("framework"), "epochs": epochs,
         "lora_rank": lora_rank, "learning_rate": learning_rate, "batch_size": batch_size,
@@ -1309,7 +1328,7 @@ async def job_start(ctx: ToolContext, epochs: int | None = None, lora_rank: int 
             f"; not used, this trainer has no place for them: {', '.join(unused)}" if unused else "") + "."
     return ToolResult(f"Training job {job['id']} launched on {est['trainer']} (backend id {r['job_id']}, estimated "
                       f"${r['estimate_usd']:.2f}, reserved against the budget).{why} You will get a system reminder "
-                      "when it ends; end your turn now unless there is other work.", title="training launched",
+                      "when it ends; end your turn now unless there is other work." + notes, title="training launched",
                       metadata={"job_id": job["id"], "estimate_usd": r["estimate_usd"]})
 
 

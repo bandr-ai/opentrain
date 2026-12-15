@@ -687,6 +687,10 @@ async def dataset_train(ctx: ToolContext, name: str, epochs: int | None = None, 
     res = await job_start(ctx, epochs, lora_rank, learning_rate, r["method"], extra, r["batch_size"], smoke=smoke,
                           skip_reason=skip_reason, credit=False)
     jid = res.metadata.get("job_id")
+    from opentrain.kernel.tools.train import after_launch
+    from opentrain.recipes.recipe import used
+
+    notes = ""
     if jid and not smoke:
         pub = filed_design(ctx) or {}
         switched = r["method"] != (pub.get("training") or {}).get("method")
@@ -694,29 +698,29 @@ async def dataset_train(ctx: ToolContext, name: str, epochs: int | None = None, 
                ("batch_size", r.get("batch_size")))
         # another method: the variant is what it really trained with; the same method: what differs from the design
         call = {k: v for k, v in ran if v is not None and (switched or k in (r.get("overridden") or []))}
-        record_credit(ctx, jid, r["method"], {**call, **(settings or {})})
-    from opentrain.recipes.recipe import used
-
+        notes += after_launch(ctx, jid, "the recipe credit", record_credit, ctx, jid, r["method"],
+                              {**call, **(settings or {})})
     steps = _steps_said(manifest)
-    used(ctx.project, ctx.session_id, "data", {"dataset": name, "examples": manifest.get("examples"),
-                                               "recipe": manifest["recipe"], "recipe_hash": manifest["recipe_hash"],
-                                               "recipe_from": manifest["recipe_from"],
-                                               "sources": manifest.get("sources"), "steps": steps or None})
+    data_said = {"dataset": name, "examples": manifest.get("examples"), "recipe": manifest["recipe"],
+                 "recipe_hash": manifest["recipe_hash"], "recipe_from": manifest["recipe_from"],
+                 "sources": manifest.get("sources"), "steps": steps or None}
     if jid:
-        ctx.project.store.update("job", jid, {"dataset": name, "title": f"{r['method']} on {name}",
-                                              "method": r["method"], "recipe_hash": manifest["recipe_hash"],
-                                              "data_recipe": {"recipe": manifest["recipe"],
-                                                              "from": manifest["recipe_from"], "steps": steps},
-                                              **({"skip_reason": skip_reason.strip()[:300]}
-                                                 if (skip_reason or "").strip() else {}),
-                                              "recipe": {**r, "epochs": epochs, "lora_rank": lora_rank,
-                                                         "learning_rate": learning_rate, "extra": extra}})
+        notes += after_launch(ctx, jid, "the data recipe", used, ctx.project, ctx.session_id, "data", data_said)
+        notes += after_launch(ctx, jid, "the job's dataset", ctx.project.store.update, "job", jid, {
+            "dataset": name, "title": f"{r['method']} on {name}", "method": r["method"],
+            "recipe_hash": manifest["recipe_hash"],
+            "data_recipe": {"recipe": manifest["recipe"], "from": manifest["recipe_from"], "steps": steps},
+            **({"skip_reason": skip_reason.strip()[:300]} if (skip_reason or "").strip() else {}),
+            "recipe": {**r, "epochs": epochs, "lora_rank": lora_rank, "learning_rate": learning_rate,
+                       "extra": extra}})
+    else:
+        used(ctx.project, ctx.session_id, "data", data_said)
     unused = r.get("design_unused") or []
     res.output = (f"{manifest['examples']} examples from {name} (data recipe {manifest['recipe_hash']}, "
                   f"{manifest['recipe_from']}{': ' + '; '.join(steps) if steps else ''}); recipe: {r['why']} (used: "
                   f"rank {lora_rank}, lr {learning_rate:g}, {epochs} epochs). "
                   + (f"Not used, this trainer has no place for them: {', '.join(unused)}; say so if the recipe "
-                     "counted on them. " if unused else "") + res.output)
+                     "counted on them. " if unused else "") + res.output + notes)
     return res
 
 
