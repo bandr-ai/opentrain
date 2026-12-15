@@ -443,6 +443,8 @@ def run(store: JobStore, job: dict[str, Any]) -> None:
                     capped = f"{cap_note(ev.get('step') or 0)} · " if ev.get("stopped_at_cap") else ""
                     store.update(jid, state="succeeded", progress=1.0, checkpoint=f"runpod://{jid}", cost_usd=cost,
                                  adapter_rank=spec.lora_rank, **patch,
+                                 release=release_record("not_needed", f"pod {pod['id']} was handed to serving the "
+                                                        "adapter; it deletes itself after 15 idle minutes"),
                                  detail=f"{capped}done in {round((time.time() - t0) / 60, 1)} min on {pod['gpu']} · "
                                         f"${cost:.2f}; the pod now serves it and stops itself after 15 idle minutes")
                     return
@@ -453,11 +455,10 @@ def run(store: JobStore, job: dict[str, Any]) -> None:
 
             remember("runpod", "serving", pod["id"], name=f"opentrain-{jid}", base=spec.base_model,
                      usd_per_hour=pod["hourly"])
-            store.update(jid, release=release_record(
-                "not_needed", f"pod {pod['id']} was handed to serving the adapter; it deletes itself after 15 idle "
-                              "minutes"))
         else:
-            delete_pod(pod["id"], log=log, record=lambda rec: store.update(jid, release=rec))
+            from opentrain.serve.gpus import record_release
+
+            delete_pod(pod["id"], log=log, record=lambda rec: record_release(store, jid, pod["id"], rec))
 
 
 # ------------------------------------------------------------------ serving

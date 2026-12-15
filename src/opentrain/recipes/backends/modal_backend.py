@@ -572,7 +572,7 @@ def run(store: JobStore, job: dict[str, Any]) -> None:
 def release(st: dict[str, Any], store: JobStore, jid: str) -> None:
     """Stop the job's Modal app once, say in the job log whether its GPU is released, and write the job's
     ``release`` record (``not_needed`` when no app was started)."""
-    from opentrain.serve.gpus import confirm_modal_stopped, forget, release_record
+    from opentrain.serve.gpus import confirm_modal_stopped, forget, record_release, release_record, stopped_state
 
     if st.get("released"):
         return
@@ -584,12 +584,13 @@ def release(st: dict[str, Any], store: JobStore, jid: str) -> None:
             pass
         return
     ok, msg = stop_app(st["app"])
+    confirmed = ok
     if ok:
-        ok, msg = confirm_modal_stopped(st["app"], msg)
+        ok, msg, confirmed = confirm_modal_stopped(st["app"], msg)
     st["released"] = ok
-    if ok:
+    if confirmed:
         forget(st["app"])
-    store.update(jid, release=release_record("released" if ok else "failed", msg))
+    record_release(store, jid, st["app"], release_record(stopped_state(ok, confirmed), msg))
     store.log(jid, ("GPU released: " + msg) if ok else
               f"{msg}. It may still be billing: run `opentrain gpus --stop`, or `modal app stop -y {st['app']}`")
 

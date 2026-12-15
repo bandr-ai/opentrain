@@ -255,6 +255,8 @@ class JobStore:
         self.update(job["job_id"], release=rec)
         if rec["state"] == "failed":
             return "; " + rec["evidence"] + " (it may still be billing: opentrain gpus --stop)"
+        if rec["state"] == "pending":
+            return "; its GPU's stop was asked but not confirmed (the next reconcile checks it)"
         return "; its GPU was released" if rec["state"] == "released" else ""
 
     def spawn(self, module: str, job_id: str, *, python: list[str] | None = None,

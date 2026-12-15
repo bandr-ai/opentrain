@@ -93,6 +93,7 @@ def _modal_job(monkeypatch, tmp_path, events, *, raise_in_stream=None):
     monkeypatch.setitem(sys.modules, "modal", types.SimpleNamespace(enable_output=contextlib.nullcontext))
     monkeypatch.setattr(modal_backend, "load_app", lambda **env: mod)
     monkeypatch.setattr(gpus, "modal_stop", lambda a, **k: (stopped.append(a), (True, f"Modal app {a} stopped"))[1])
+    monkeypatch.setattr(gpus, "modal_gone", lambda app_id, timeout=30.0: True)  # Modal confirms the stop
     data = tmp_path / "d.jsonl"
     data.write_text('{"messages": [{"role": "user", "content": "q"}, {"role": "assistant", "content": "a"}]}\n')
     store = JobStore(tmp_path)
@@ -161,6 +162,7 @@ def test_a_worker_that_died_releases_its_gpu_when_noticed(monkeypatch, tmp_path)
     job = store.new("modal", TrainSpec(base_model="x", data=data), state="running", pid=999999, modal_app="ap-z")
     stopped = []
     monkeypatch.setattr(gpus, "modal_stop", lambda a, **k: (stopped.append(a), (True, "stopped"))[1])
+    monkeypatch.setattr(gpus, "modal_gone", lambda app_id, timeout=30.0: True)  # Modal confirms the stop
     st = store.status(job["job_id"])
     assert st.state == "failed" and "GPU was released" in st.detail and stopped == ["ap-z"]
     store.status(job["job_id"])
@@ -457,6 +459,7 @@ def test_a_dead_worker_whose_stop_works_is_released_and_forgotten(monkeypatch, t
     store = JobStore(tmp_path)
     job = _held(store, tmp_path, modal_app="ap-ok")
     monkeypatch.setattr(gpus, "modal_stop", lambda a, **k: (True, f"Modal app {a} stopped"))
+    monkeypatch.setattr(gpus, "modal_gone", lambda app_id, timeout=30.0: True)
     st = store.status(job["job_id"])
     assert "GPU was released" in st.detail and "ap-ok" not in gpus.registry()
     assert store.load(job["job_id"])["release"]["state"] == "released"
@@ -623,3 +626,117 @@ def test_a_stop_from_outside_never_writes_a_running_jobs_file(monkeypatch, tmp_p
     gpus.stop(gpus.Running("modal", "training", "ap-live", "opentrain-train", "running", job_id=job["job_id"],
                            tracked=True))
     assert "release" not in store.load(job["job_id"])
+
+
+# ---------------------------------------------------------------- races with a live job (second review)
+
+
+def test_an_unconfirmed_modal_stop_stays_listed_for_reconcile_to_check(monkeypatch, tmp_path):
+    store = JobStore(tmp_path)
+    job = _held(store, tmp_path, modal_app="ap-unk")
+    monkeypatch.setattr(gpus, "modal_stop", lambda a, **k: (True, f"Modal app {a} stopped"))
+    monkeypatch.setattr(gpus, "modal_gone", lambda app_id, timeout=30.0: None)  # Modal could not be asked
+    store.status(job["job_id"])
+    rel = store.load(job["job_id"])["release"]
+    assert "ap-unk" in gpus.registry()
+    assert rel["state"] == "pending" and "next reconcile" in rel["evidence"]  # never "released" unconfirmed
+
+
+def test_an_unconfirmed_stop_that_later_fails_shows_failed(monkeypatch, tmp_path):
+    store = JobStore(tmp_path)
+    job = _held(store, tmp_path, modal_app="ap-unk2")
+    monkeypatch.setattr(gpus, "modal_stop", lambda a, **k: (True, f"Modal app {a} stopped"))
+    monkeypatch.setattr(gpus, "modal_gone", lambda app_id, timeout=30.0: None)
+    store.status(job["job_id"])
+    monkeypatch.setattr(gpus, "modal_stop", lambda a, **k: (False, f"could not stop Modal app {a}: offline"))
+    gpus.stop(gpus.Running("modal", "training", "ap-unk2", "opentrain-train", "running", job_id=job["job_id"],
+                           tracked=True, orphan=True), how="stopped by reconcile")
+    assert store.load(job["job_id"])["release"]["state"] == "failed"
+
+
+def test_an_unreadable_registry_is_no_proof_of_an_outside_stop(monkeypatch, tmp_path):
+    store, job, _ = _modal_job(monkeypatch, tmp_path, [START, DONE])
+
+    def stop_fails_and_registry_breaks(a, **k):
+        open(os.environ["OPENTRAIN_GPUS_FILE"], "w").write("{not json")
+        return False, f"could not stop Modal app {a}: offline"
+
+    monkeypatch.setattr(gpus, "modal_stop", stop_fails_and_registry_breaks)
+    modal_backend.run(store, job)
+    assert store.load(job["job_id"])["release"]["state"] == "failed"
+
+
+def test_reconcile_never_forgets_a_gpu_registered_while_it_listed(monkeypatch):
+    def listing():
+        gpus.remember("modal", "training", "ap-new", job_id="j-new")  # a job starts mid-pass
+        return []
+
+    monkeypatch.setattr(gpus, "_modal_apps", listing)
+    monkeypatch.setattr(gpus, "_runpod_pods", lambda: None)
+    monkeypatch.setattr(gpus, "_processes", lambda: [])
+    gpus.reconcile()
+    assert "ap-new" in gpus.registry()
+
+
+def test_a_stop_from_outside_writes_a_job_whose_worker_is_gone(monkeypatch, tmp_path):
+    store = JobStore(tmp_path)
+    job = _held(store, tmp_path, modal_app="ap-dw")  # state running, pid not alive
+    monkeypatch.setattr(gpus, "modal_stop", lambda a, **k: (True, "stopped"))
+    monkeypatch.setattr(gpus, "modal_gone", lambda app_id, timeout=30.0: True)
+    gpus.stop(gpus.Running("modal", "training", "ap-dw", "opentrain-train", "running", job_id=job["job_id"],
+                           tracked=True, orphan=True))
+    assert store.load(job["job_id"])["release"]["state"] == "released"
+
+
+def test_a_workers_failed_stop_never_overwrites_a_release_made_elsewhere(monkeypatch, tmp_path):
+    store, job, _ = _modal_job(monkeypatch, tmp_path, [START, DONE])
+
+    def stop_fails_after_someone_else_stopped_it(a, **k):
+        gpus.forget(a)  # gpus --stop / reconcile confirmed it meanwhile
+        store.update(job["job_id"], release=gpus.release_record("released", f"Modal app {a} stopped (reconcile)"))
+        return False, f"could not stop Modal app {a}: offline"
+
+    monkeypatch.setattr(gpus, "modal_stop", stop_fails_after_someone_else_stopped_it)
+    modal_backend.run(store, job)
+    assert store.load(job["job_id"])["release"]["state"] == "released"
+
+
+def test_a_workers_failed_stop_after_an_outside_stop_it_could_not_record_reads_released(monkeypatch, tmp_path):
+    """gpus --stop skipped the live job's file; the worker's own stop then fails: the GPU is still gone."""
+    store, job, _ = _modal_job(monkeypatch, tmp_path, [START, DONE])
+
+    def stop_fails_after_outside_stop(a, **k):
+        gpus.forget(a)
+        return False, f"could not stop Modal app {a}: offline"
+
+    monkeypatch.setattr(gpus, "modal_stop", stop_fails_after_outside_stop)
+    modal_backend.run(store, job)
+    rel = store.load(job["job_id"])["release"]
+    assert rel["state"] == "released" and "from outside" in rel["evidence"]
+
+
+def test_runpod_handoff_writes_succeeded_and_its_release_together(monkeypatch, tmp_path):
+    """A worker dying right after the handoff must not leave the job pending forever: one write holds both."""
+    monkeypatch.setenv("OPENTRAIN_RUNPOD_ADAPTERS", str(tmp_path / "adapters"))
+    monkeypatch.setattr(runpod_backend, "create_pod", lambda name, gpus_, log=print: {
+        "id": "podH", "gpu": "L40S", "gpu_id": "NVIDIA L40S", "hourly": 0.79, "url": "https://podH-8000"})
+    monkeypatch.setattr(runpod_backend, "wait_agent", lambda pod, **k: {})
+    monkeypatch.setattr(runpod_backend, "_remember", lambda *a, **k: None)
+
+    def agent(url, method, path, body=None, **k):
+        if path.startswith("/events"):
+            return {"next": 1, "events": [{"event": "done"}]}
+        return b"tar" if path.startswith("/adapter") else {}
+
+    monkeypatch.setattr(runpod_backend, "_agent", agent)
+    data = tmp_path / "d.jsonl"
+    data.write_text('{"messages": [{"role": "user", "content": "q"}, {"role": "assistant", "content": "a"}]}\n')
+    store = JobStore(tmp_path)
+    job = store.new("runpod", TrainSpec(base_model="Qwen/Qwen2.5-0.5B-Instruct", data=data))
+    writes = []
+    real = store.update
+    monkeypatch.setattr(store, "update", lambda jid, **f: (writes.append(f), real(jid, **f))[1])
+    runpod_backend.run(store, job)
+    done = [w for w in writes if w.get("state") == "succeeded"]
+    assert done and done[0]["release"]["state"] == "not_needed"
+    assert gpus.registry()["podH"]["kind"] == "serving"
