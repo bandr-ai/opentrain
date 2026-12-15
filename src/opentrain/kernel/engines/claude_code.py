@@ -127,6 +127,7 @@ class ClaudeCodeProvider:
                                                     limit=64 * 1024 * 1024)
         turn.process = proc
         usage, cost, billing, finish, error = llm.Usage(), 0.0, "api", "stop", None
+        reported = False  # a turn stopped before Claude Code's result event reports no total
         by_model: dict[str, dict[str, int]] = {}
         context, window = 0, None  # what the latest model call read, and the model's window
         try:
@@ -165,7 +166,7 @@ class ClaudeCodeProvider:
                     # and side calls (titles, summaries) run on other models; the turn's totals hide both
                     by_model = {name: {k: int((m or {}).get(k) or 0) for k in USAGE_KEYS}
                                 for name, m in (ev.get("modelUsage") or {}).items()}
-                    cost = float(ev.get("total_cost_usd") or 0.0)
+                    cost, reported = float(ev.get("total_cost_usd") or 0.0), True
                     window = max((int((m or {}).get("contextWindow") or 0) for m in
                                   (ev.get("modelUsage") or {}).values()), default=0) or window
                     if ev.get("is_error") or ev.get("subtype") not in (None, "success"):
@@ -180,8 +181,10 @@ class ClaudeCodeProvider:
                 proc.kill()
             runner._flush(turn)
             turn.process = None
-            total = cost
             same = bool(resumed_from) and claude_session == resumed_from
+            # a stopped turn has no total: keep the last one, or the next turn records the whole chat again
+            # (12-09 to 12-14: each turn after an interruption recorded the running total; $125 kept for $48 spent)
+            total = cost if reported or not same else before
             cost = (total - before) if same and total >= before else total
             store.update("session", sid, {"metadata": {"claude_session": claude_session,
                                                        "claude_seen": sorted(seen | set(ids)),

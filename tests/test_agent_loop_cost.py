@@ -253,6 +253,31 @@ print(json.dumps({"type": "result", "subtype": "success", "num_turns": 7, "total
     assert tokens["cache_write"] == 1200 and tokens["cache_read"] == 9000 and tokens["requests"] == 7
 
 
+def test_a_stopped_claude_code_turn_does_not_make_the_next_turn_record_the_whole_chat(live, tmp_path, monkeypatch):
+    """Claude Code reports the resumed session's running total. A turn stopped before its result event used to reset
+    the kept total to 0, so the next turn recorded everything the chat had spent so far."""
+    calls = tmp_path / "calls"
+    script = tmp_path / "bin" / "claude"
+    script.parent.mkdir()
+    script.write_text(f"""#!/usr/bin/env python3
+import json, sys, pathlib
+p = pathlib.Path({str(calls)!r}); n = int(p.read_text()) + 1 if p.exists() else 1; p.write_text(str(n))
+sid = sys.argv[sys.argv.index("--resume") + 1] if "--resume" in sys.argv else sys.argv[sys.argv.index("--session-id") + 1]
+print(json.dumps({{"type": "system", "subtype": "init", "session_id": sid, "apiKeySource": "ANTHROPIC_API_KEY"}}))
+if n == 2:
+    sys.exit(1)  # stopped: no result event
+print(json.dumps({{"type": "result", "subtype": "success", "usage": {{}}, "total_cost_usd": 0.3 * n}}))
+""")
+    script.chmod(script.stat().st_mode | stat.S_IEXEC)
+    monkeypatch.setenv("PATH", f"{script.parent}{os.pathsep}{os.environ['PATH']}")
+    c = live.client(live.proj)
+    s = c.post("/api/session", {"model": "claude-code/opus", "agent": "train"})
+    for text in ("one", "two", "three"):
+        _run(c, s["id"], text)
+    costs = [m["cost"] for m in c.get(f"/api/session/{s['id']}/message") if m["role"] == "assistant"]
+    assert costs == pytest.approx([0.3, 0.0, 0.6])  # not 0.9 on the third turn
+
+
 def test_the_per_chat_part_of_the_system_prompt_comes_after_the_cached_part():
     from opentrain.kernel.context import VOLATILE
     from opentrain.kernel.engines.anthropic import _params
