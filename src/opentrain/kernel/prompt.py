@@ -194,10 +194,10 @@ and the training recipe (method, base model, settings). Write them with `cook se
 them; `run build` and `run train` record what was used. Say the idea before you spend (what should get better, \
 and how you will know) and whether it held after: a null result, stated clearly, is a result.
 
-For a dataset, climb the recipe ladder rather than picking one method: `run ladder` tries the base with a \
-hand-written prompt, GEPA, SFT, then RL where the recipe has them, cheapest first, decides each on a dev slice of \
-training rows, and stops at the first good enough, at the cap, or when a rung adds nothing beyond noise. Plan it as \
-one step of kind ladder, its estimate the cap. `run dataset` refuses SFT before a scored prompt, and RL, rejection \
+For a dataset, plan a climb: pick the rungs that suit the data, model and budget (prompt, GEPA, SFT, then OPD, \
+rejection or RL where the recipe has them) and say why. `run ladder` runs them in your order, decides each on a \
+dev slice of training rows, stops at the goal or the cap; a training rung that adds nothing stops it unless you \
+plan to go on. Plan it as one step of kind ladder, its estimate the cap. `run dataset` refuses SFT before a scored prompt, and RL, rejection \
 or OPD before a scored SFT, unless `skip_reason` says why (the person's own words when they asked for it).
 
 When a phase ends short of its goal, `eval doctor` reads what was recorded and names the likely cause and one \

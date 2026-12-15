@@ -49,11 +49,11 @@ VERBS: dict[str, tuple[str, dict[str, str]]] = {
                "import them, score them as training examples, and name what goes wrong (moments, themes)",
                {"list": "traces", "scan": "traces_scan", "import": "traces_import", "score": "traces_score",
                 "show": "trace_show", "moments": "moments", "themes": "themes", "themes_set": "themes_set",
-                "themes_choose": "themes_choose"}),
+                "themes_choose": "themes_choose", "profile": "traces_profile"}),
     "tasks": ("Verified coding tasks, each with a check that runs the repo's tests: mined from sessions and "
               "commits or generated from covered code, proved by controls, solved by a teacher, the newest sealed",
               {"mine": "tasks_mine", "from_history": "tasks_from_history", "generate": "tasks_generate",
-               "prove": "tasks_prove", "pick": "tasks_pick", "list": "tasks_list", "show": "task_show", "add": "task_add",
+               "prove": "tasks_prove", "import": "tasks_import", "pick": "tasks_pick", "list": "tasks_list", "show": "task_show", "add": "task_add",
                "lint": "tasks_lint", "rewrite": "tasks_rewrite", "repo_env": "repo_env",
                "attempt": "attempt_show", "teach": "tasks_teach"}),
     "cook": ("Choose and write this run's recipes, cheapest rung first: the data recipe (what the training set is "
@@ -64,7 +64,7 @@ VERBS: dict[str, tuple[str, dict[str, str]]] = {
             "is the coding training set and its run. Read an action's `help` before its first paid run: the "
             "pre-flight and the order rules it checks are there",
             {"ladder": "dataset_ladder", "dataset": "dataset_train", "build": "data_build", "train": "job_start",
-             "sample": "sample_run", "rl": "rl_run", "prompt": "prompt_version", "command": "job_command"}),
+             "sample": "sample_run", "rl": "rl_update", "prompt": "prompt_version", "command": "job_command"}),
     "jobs": ("Jobs: what runs, one job's state, its log (cleaned, the crash and its known fix first)",
              {"list": "jobs", "status": "job_status", "logs": "job_logs", "wait": "job_wait", "stop": "job_stop"}),
     "eval": ("Measure: score on sealed rows or tasks, past results, the before/after page, one prompt, the "

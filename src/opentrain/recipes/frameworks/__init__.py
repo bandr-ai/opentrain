@@ -33,8 +33,8 @@ NATIVE = {"modal": "own", "runpod": "own", "local": "own", "tinker": "tinker", "
 
 TRAINERS = tuple(NATIVE)
 
-HARBOR_OPTIONS = ("lora_target",)
-"""What RL on Harbor tasks applies: the reward is the task's verifier, so the sampling options do not apply."""
+ATTEMPT_OPTIONS = ("lora_target",)
+"""What an RL update from scored attempts applies: the reward is each task's tests, so the sampling options do not."""
 
 
 def framework_of(spec: TrainSpec, trainer: str) -> str:
@@ -90,14 +90,15 @@ def check(spec: TrainSpec, trainer: str) -> Capabilities:
         raise ValueError(f"{who} runs {', '.join(cap.methods)}, not {spec.method}; "
                          f"{spec.method} runs on: {', '.join(where(spec.method)) or 'none yet'}")
     env = (spec.extra or {}).get("environment")
-    if env not in (None, "", "prompts", "harbor"):
-        raise ValueError(f"environment {env!r}: use prompts (graded prompts) or harbor (task folders)")
-    if env == "harbor" and spec.method not in cap.harbor:
+    if env not in (None, "", "prompts", "attempts"):
+        raise ValueError(f"environment {env!r}: use prompts (graded prompts) or attempts (scored attempts at coding "
+                         "tasks, rl_update)")
+    if env == "attempts" and spec.method not in cap.attempts:
         there = [f"{c.framework}@{c.trainer}" if c.framework != NATIVE.get(c.trainer) else c.trainer
-                 for c in everywhere() if spec.method in c.harbor]
-        raise ValueError(f"{who} does not run {spec.method} on Harbor tasks; it runs there on: "
+                 for c in everywhere() if spec.method in c.attempts]
+        raise ValueError(f"{who} does not run {spec.method} from scored attempts; it runs there on: "
                          f"{', '.join(there) or 'none yet'}")
-    applied = HARBOR_OPTIONS if env == "harbor" else cap.options.get(spec.method, ())
+    applied = ATTEMPT_OPTIONS if env == "attempts" else cap.options.get(spec.method, ())
     bad = [k for k in RECIPE_OPTIONS if _set((spec.extra or {}).get(k)) and k not in applied]
     if bad:
         elsewhere = [w for w in where(spec.method) if _applies(w, spec.method, bad)]

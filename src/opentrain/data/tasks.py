@@ -218,6 +218,13 @@ def task_toml(t: Task, timeout: float | None = None) -> str:
         "[agent]",
         f"timeout_sec = {float(timeout)}",
         "",
+    ]
+    return "\n".join(lines) + "\n" + opentrain_section(t)
+
+
+def opentrain_section(t: Task, **extra: str) -> str:
+    """The ``[opentrain]`` part of a task.toml: who the task is to OpenTrain (Harbor ignores it)."""
+    lines = [
         "[opentrain]",
         f"task_id = {_toml_str(t.task_id)}",
         f"repo = {_toml_str(t.repo)}",
@@ -230,6 +237,8 @@ def task_toml(t: Task, timeout: float | None = None) -> str:
         f"created_at = {_toml_str(t.created_at or '')}",
         f"digest = {_toml_str(t.digest())}",
     ]
+    for k, v in extra.items():
+        lines.append(f"{k} = {_toml_str(v)}")
     if t.start_patch:
         lines.append(f"start_patch = {_toml_str('environment/start.patch')}")
     if t.instruction_source:
@@ -368,9 +377,20 @@ def rl_ready(state: Path) -> list[str]:
     return out
 
 
+PUBLIC = "hub:"
+"""The ``repo`` of a task imported from a public task dataset (``data/hub.py``): ``hub:<dataset>``."""
+
+
+def is_public_task(t: Task) -> bool:
+    """Imported from a public task dataset: its own environment, never the person's work, never sealed."""
+    return t.repo.startswith(PUBLIC)
+
+
 def task_source(t: Task) -> str:
-    """Where a task came from: "generated" (a planted bug), "replay" (a small commit undone at HEAD), "commit"
-    (a repo's history) or "session"."""
+    """Where a task came from: "public" (a public task dataset), "generated" (a planted bug), "replay" (a small
+    commit undone at HEAD), "commit" (a repo's history) or "session"."""
+    if is_public_task(t):
+        return "public"
     if (t.meta or {}).get("source") == "replay":
         return "replay"
     if t.start_patch:
@@ -425,8 +445,8 @@ def _split(state: Path, fraction: float, cutoff: str | None) -> dict[str, Any]:
     train, held = Store(state), HeldoutStore(state)
     by_repo: dict[str, list[tuple[str, datetime]]] = defaultdict(list)
     for t in list(train) + list(held):
-        if (is_judged_task(t) or t.start_patch or is_weak(train, t.task_id)) and t.task_id in train:
-            continue  # judged, generated and weak tasks train only: the sealed set is real work decided by tests
+        if (is_judged_task(t) or t.start_patch or is_public_task(t) or is_weak(train, t.task_id)) and t.task_id in train:
+            continue  # judged, generated, public and weak tasks train only: the sealed set is their work, by tests
         when = datetime.fromisoformat(t.created_at) if t.created_at else datetime.min
         when = when if when.tzinfo else when.replace(tzinfo=UTC)
         by_repo[repo_identity(t.repo)].append((t.task_id, when))

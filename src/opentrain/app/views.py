@@ -377,7 +377,7 @@ def experiments(project: Any) -> list[dict[str, Any]]:
                     row["metrics"]["last_round_" + key] = steps[-1][key]
         settings = info.get("settings") or job.get("settings") or {}
         row["settings"] = {k: v for k, v in settings.items()
-                           if k in ("rounds", "tasks_per_round", "attempts_per_task", "method", "lora_rank",
+                           if k in ("sample", "from", "updates", "timeouts", "attempts_per_task", "method", "lora_rank",
                                     "epochs", "learning_rate", "batch_size", "framework",
                                     "max_tokens", "seed", "steps", "temperature", "max_steps", "top_p")
                            and isinstance(v, (str, int, float, bool))} if isinstance(settings, dict) else {}

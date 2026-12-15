@@ -199,6 +199,12 @@ class RunService:
         missing = [i for i in ids if i not in store]
         if missing:
             raise ToolError(f"not training tasks: {', '.join(missing[:5])}")
+        from opentrain.data.tasks import is_public_task
+
+        public = [i for i in ids if is_public_task(store.get(i))]
+        if public and where == "local":
+            raise ToolError(f"{len(public)} of these are public tasks ({public[0]}, ...): each runs in its own "
+                            "published container, so sample them with where docker or a cloud environment")
         if teacher == "frontier":
             runner, who = teacher_runner(dataclasses.replace(self.tf, provider=None))
         elif teacher == "base":
@@ -252,7 +258,7 @@ class RunService:
                 "no_record": sum(1 for a in atts if not _known(a)),
                 "where": where,
                 "gpu_cost_usd": gpu,
-                "never_passed": fr.none_passed, "always_passed": fr.all_passed, "rates": fr.rates}
+                "never_passed": fr.none_passed, "always_passed": fr.all_passed, "mixed": fr.mixed, "rates": fr.rates}
 
     HOLD_SECONDS = 1800  # reserved up front for serving: half an hour of the GPU, settled to what was used
 

@@ -109,14 +109,13 @@ def round_updates(groups: list[Any], updates: int | None = None) -> list[list[in
     return [u for u in out if u]
 
 
-def round_lrs(round_index: int, rounds: int, updates: int, lr: float, warmup_rounds: float | None = None) -> list[float]:
-    """The learning rate of each update in round ``round_index`` (from 0) of ``rounds``: a linear warmup over
-    the first ``warmup_rounds`` rounds (default: the first round; half of a run of one), then ``lr``. The
-    first update is never a full step from a fresh optimizer."""
-    w = float(warmup_rounds) if warmup_rounds is not None else (1.0 if rounds > 1 else 0.5)
-    if w <= 0:
-        return [lr] * updates
-    return [lr * min(1.0, (round_index + (i + 1) / updates) / w) for i in range(updates)]
+def update_lrs(updates: int, lr: float, warmup: int | None = None, fresh: bool = True) -> list[float]:
+    """The learning rate of each of an RL update's ``updates`` small steps: from a fresh optimizer (Adam has no
+    estimate of the gradient's scale yet, so its first steps are its largest) a linear ramp over ``warmup``
+    steps (default all of them, so the first is never a full step), then ``lr``; going on from a carried
+    optimizer, ``lr`` throughout unless ``warmup`` says otherwise."""
+    w = (updates if fresh else 0) if warmup is None else max(0, int(warmup))
+    return [round(lr * min(1.0, (i + 1) / (w + 1)), 12) if i < w else lr for i in range(updates)]
 
 
 def cut_off(pol, ids, max_new: int | None) -> bool:

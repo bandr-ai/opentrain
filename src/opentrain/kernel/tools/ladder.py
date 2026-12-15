@@ -1,4 +1,4 @@
-"""`run ladder`: climb the recipe ladder on a dataset, cheapest rung first, and stop when climbing stops paying.
+"""`run ladder`: climb the rungs the agent planned on a dataset, in its order, measured on a dev slice.
 
 One plan step (kind ``ladder``), approved once with its estimate as the cap for every rung. The ladder is a job
 that starts each rung as the ordinary job it would be on its own (``prompt_version``, ``prompt_optimize``,
@@ -84,10 +84,14 @@ def _cap(ctx: ToolContext, max_usd: float | None) -> tuple[float, dict[str, Any]
     return (min(float(c) for c in caps) if caps else 0.0), step, shown
 
 
-async def dataset_ladder(ctx: ToolContext, name: str, model: str | None = None, system: str | None = None,
-                         rungs: list[str] | None = None, goal: float | None = None, max_usd: float | None = None,
-                         dev_rows: int | None = None, settings: dict[str, Any] | None = None,
-                         skip_reason: str | None = None) -> ToolResult:
+ON_NO_GAIN = ("stop", "continue")
+
+
+async def dataset_ladder(ctx: ToolContext, name: str, rungs: list[str] | None = None, why: str = "",
+                         model: str | None = None, system: str | None = None, goal: float | None = None,
+                         max_usd: float | None = None, dev_rows: int | None = None,
+                         settings: dict[str, Any] | None = None, skip_reason: str | None = None,
+                         on_no_gain: str = "stop") -> ToolResult:
     from opentrain.kernel.budget import budget_left
     from opentrain.kernel.tools import data as D
     from opentrain.kernel.tools.train import _plan_link, _plan_step
@@ -110,7 +114,12 @@ async def dataset_ladder(ctx: ToolContext, name: str, model: str | None = None, 
         dev = L.dev_slice([r["id"] for r in rows], dev_rows)
     except L.LadderError as exc:
         raise ToolError(str(exc)) from None
+    if not (why or "").strip():
+        raise ToolError(f"say why these rungs ({', '.join(climb)}) suit {name}, its base model and the budget: it is "
+                        "recorded with the climb and shown to the person")
     training = [r for r in climb if r not in L.PROMPT]
+    for rung in training:  # a rung that would teach the model to skip its thinking: the agent chooses first
+        D.refuse_thinking_conflict(D.recipe_for(ctx, name, rung))
     if training:  # the first training rung needs its cheaper rungs, here or scored before
         covered = set(climb) | ({"prompt"} if set(L.PROMPT) & set(climb) else set())
         D.refuse_untried(ctx, name, training[0], [m for m in plan if m not in covered], skip_reason)
@@ -137,16 +146,22 @@ async def dataset_ladder(ctx: ToolContext, name: str, model: str | None = None, 
     climber = _Climb(_Rung(**{**{f.name: getattr(ctx, f.name) for f in fields(ctx)}, "abort": asyncio.Event()}),
                      asyncio.get_running_loop(), name=name, pm=pm, hand=hand, gepa=gepa, climb=climb, dev=dev,
                      ests=ests, cap=cap, goal=goal, settings=settings, skip_reason=skip_reason,
+                     on_no_gain=on_no_gain,
                      kind=D.recipe_for(ctx, name, "sft")["kind"], left=lambda: budget_left(ctx.project, ctx.session_id))
     job = ctx.project.services["jobs"].start_local(ctx.session_id, "ladder", f"recipe ladder on {name}", climber.run,
                                                    summarize=climber.summary)
     ctx.project.store.update("job", job["id"], {"dataset": name, "method": "ladder", "dev_ids": dev, "cap_usd": cap,
-                                                "goal": goal, "estimates": ests})
+                                                "goal": goal, "estimates": ests, "planned": climb, "why": why.strip(),
+                                                "on_no_gain": on_no_gain})
     _plan_link(ctx, step, job)
     return ToolResult(
         f"Started job {job['id']}: the recipe ladder on {name}, rungs {', '.join(climb)} (estimates: {priced}), cap "
-        f"${cap:.2f}, goal {goal if goal is not None else 'none (climbs while each rung beats the last)'}, dev slice of "
-        f"{len(dev)} training rows kept out of every rung's training. You are woken once per rung with the table; "
+        f"${cap:.2f}, goal {goal if goal is not None else 'none'}, "
+        f"{'stopping at' if on_no_gain == 'stop' else 'going on past'} a training rung that adds nothing, dev slice of "
+        f"{len(dev)} training rows kept out of every rung's training"
+        + ("" if dev_rows else f" (the default size, a quarter of the rows within {L.DEV_ROWS[0]}-{L.DEV_ROWS[1]}: "
+           "pass dev_rows to size it yourself)")
+        + ". You are woken once per rung with the table; "
         "the ladder starts each rung itself, so start none of them yourself. End your turn.",
         title=f"ladder on {name}", metadata={"job_id": job["id"]})
 
@@ -255,7 +270,8 @@ class _Climb:
             row["decision"] = f"failed: {row['error']}"
             return False, row["rung"] not in L.PROMPT
         row["vs"], row["bar"] = paired(row["scores"], bar["scores"]), bar["version"]
-        row["decision"], new, stop = L.judge(row["rung"], row["score"], row["vs"], bar["version"], self.goal)
+        row["decision"], new, stop = L.judge(row["rung"], row["score"], row["vs"], bar["version"], self.goal,
+                                             self.on_no_gain)
         self.ledger(row, bar)
         return new, stop
 
@@ -402,19 +418,25 @@ def _base_model(ctx: ToolContext) -> str:
 def tools() -> list[Tool]:
     S = schema
     return [Tool(
-        "dataset_ladder", "Job: climb the recipe ladder on a dataset, cheapest rung first, and stop at the first rung "
-        "good enough. Rungs: the base model with a hand-written system prompt (system), GEPA on that prompt, SFT, then opd, rejection and rl where the recipe "
-        "has them. Each rung is an ordinary job scored on a dev slice of training rows kept out of every rung's "
-        "training (never the held-out rows). The climb stops when a rung meets the goal, when the next rung costs "
-        "more than the cap has left, or when a training rung does not beat the best so far beyond noise; only the "
-        "winner is scored on the held-out rows. Needs an approved plan step of kind ladder whose estimate is the "
-        "cap for all rungs. You are woken once per rung with a table.",
+        "dataset_ladder", "Job: climb the rungs you planned on a dataset, measured. You choose the rungs and their "
+        "order (rungs) and say why they suit this data, base model and budget (why): the base model with a "
+        "hand-written system prompt (prompt), GEPA on that prompt (gepa), sft, then opd, rejection and rl where the "
+        "recipe has them. The prompt rungs, when asked for, run first and together as the bar; the training rungs "
+        "run in your order. Each rung is an ordinary job scored on a dev slice of training rows kept out of every "
+        "rung's training (never the held-out rows; size it with dev_rows). The climb stops when a rung meets the "
+        "goal or the next rung costs more than the cap has left; a training rung that does not beat the best so "
+        "far stops it too unless on_no_gain is continue. Only the winner is scored on the held-out rows. Needs an "
+        "approved plan step of kind ladder whose estimate is the cap for all rungs. You are woken once per rung.",
         S({"name": {"type": "string"},
            "model": {"type": "string", "description": "how the base model is called (default modal/<base> on Modal)"},
            "system": {"type": "string", "description": "the hand-written prompt: rung prompt, and GEPA's seed"},
            "rungs": {"type": "array", "items": {"type": "string", "enum": ["prompt", "gepa", "sft", "opd",
                                                                           "rejection", "rl"]},
-                     "description": "only these rungs (default: every rung the recipe has)"},
+                     "description": "the rungs to climb, training rungs in the order to run them"},
+           "why": {"type": "string", "description": "why these rungs, in this order, suit this dataset, base model "
+                   "and budget"},
+           "on_no_gain": {"type": "string", "enum": list(ON_NO_GAIN), "description": "a training rung that adds "
+                          "nothing: stop the climb (default) or continue to the next"},
            "goal": {"type": "number", "description": "mean dev score that is good enough (default: from the plan's "
                     "done line)"},
            "max_usd": {"type": "number", "description": "a lower cap than the plan step's estimate"},
@@ -423,5 +445,6 @@ def tools() -> list[Tool]:
            "settings": {"type": "object", "description": "per rung overrides, e.g. {\"gepa\": {\"budget\": 80}, "
                         "\"sft\": {\"epochs\": 1}}"},
            "skip_reason": {"type": "string", "description": "why rungs below the first one you ask for are skipped "
-                           "(the person's words, or what was measured); recorded with each run"}}, ["name"]),
+                           "(the person's words, or what was measured); recorded with each run"}},
+          ["name", "rungs", "why"]),
         dataset_ladder, permission=lambda a: [], group="data")]

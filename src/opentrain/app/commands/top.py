@@ -709,7 +709,7 @@ def cmd_frameworks(a) -> int:
         for c in everywhere():
             p = c.public()
             print(f"{c.framework:10} on {c.trainer:10} {', '.join(p['methods'])}"
-                  + (f"  (harbor tasks: {', '.join(p['harbor_tasks'])})" if p.get("harbor_tasks") else "")
+                  + (f"  (from scored attempts: {', '.join(p['from_attempts'])})" if p.get("from_attempts") else "")
                   + (f"  - {p['note']}" if p.get("note") else ""))
         return 0
     extra = {}

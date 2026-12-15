@@ -5,7 +5,9 @@ description: A goal with no data, or thin data (a few dozen rows, one narrow sou
 
 # data/find
 
-Start: "make Qwen3.5-4B better at X" with no data, or with too little to train and measure on. The job:
+Start: "make Qwen3.5-4B better at X" with no data, or with too little to train and measure on. For a
+coding agent the same search finds trajectories (`data public_traces`) and task environments with tests
+(`tasks import`, `preview` first) that fit what the person works on. The job:
 data that teaches X and data that measures X, honestly. Searching is free; when the person's own data
 already covers the task well, skip it.
 
@@ -35,8 +37,8 @@ needs labels, `preference` is pairs). Shortlist a few by:
 columns hold the prompt and the answer, whether they need reshaping; `query` or `where` to count the
 rows that fit. On Kaggle (`kaggle`) its license, description and files (pick one with `file` on import). Nothing fits: rephrase (narrower, the benchmark's name,
 another language) and search again. Still nothing, or the data lives with a paper's code: search GitHub
-(`source="github"`), `webfetch` the repo's README to find its data files, download one into the project
-and `data import path=`. After a few rounds with nothing, say so and offer to build data with the
+(`source="github"`), `webfetch` the repo's README to find its data files, and `data import path=` with the
+file's link (a URL, s3:// or gs://; Parquet, Excel, gzipped and archives read as well). After a few rounds with nothing, say so and offer to build data with the
 user instead (`data/tasks`).
 
 ## 3. Import and look

@@ -172,6 +172,9 @@ def materialize(folder: Path, dest_root: Path) -> Path:
     if dest.exists():
         shutil.rmtree(dest)
     shutil.copytree(folder, dest, ignore=shutil.ignore_patterns("controls.json", "meta.json"))
+    if meta.get("environment") == "own":  # a public task: its Dockerfile and tests are whole as published
+        _set_agent_seconds(dest)
+        return dest
     env_dir = dest / "environment"
     if not (env_dir / "repo.tar").exists():
         if not meta.get("repo") or not Path(meta["repo"]).is_dir():

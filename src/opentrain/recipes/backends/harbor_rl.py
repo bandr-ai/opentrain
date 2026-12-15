@@ -1,65 +1,31 @@
-"""Multi-turn RL on Harbor tasks, on Tinker (``extra["environment"] = "harbor"``, method ``rl``).
+"""RL from one batch of pi's attempts at Harbor training tasks: the building block ``rl_update`` runs.
 
-The agent is pi, in each task's own container: the same harness, tools and request format the evaluator
-scores with, so the model is trained in the harness it is measured in. Each step:
+The agent drives the rounds: it samples (``sample_run``: pi works training tasks in each task's own container,
+the task's tests score each attempt), then asks for one update from that batch (``rl_update``), samples again
+with the new version, and decides what to do next from what each round showed. Nothing here loops.
 
-1. The current weights are saved for sampling, and pi works ``prompts_per_step`` training tasks
-   ``samples`` times each through Tinker's OpenAI-compatible endpoint (``sample_harbor``, Harbor, Docker
-   by default). The task's own tests score each attempt: 1 passed, 0 not. Nothing grades itself.
-2. An attempt that errored or was never graded (the container did not build, the verifier crashed, the
-   endpoint failed) is masked: it is neither a 0 nor a 1, because training on an infrastructure failure
-   teaches the model to cause one. So is one that ran out of time: running out of time is not evidence the
-   agent was wrong. The step log counts both. A task whose graded attempts all passed or all failed carries no signal
-   and is skipped (Dr. GRPO advantage: the attempt's reward minus its task's mean).
-3. Each graded transcript is rendered with pi's own tools (``scaffolds.get("pi")``) by the same renderer
-   SFT on Tinker uses, so only the model's turns carry the advantage (tool output and instructions do
-   not), and trained with Tinker's ``importance_sampling`` loss against the sampling weights' logprobs of
-   that rendering (``compute_logprobs``), token mean over each update. A round is several updates, one
-   per task by default (``algorithm.round_updates``), at the run's warmed-up rates (``algorithm.round_lrs``),
-   as on Modal.
+From one batch:
 
-A run that never takes a step (every group was all-pass or all-fail, or every attempt was masked) registers
-no adapter: an adapter nothing trained is the base model under a new name.
-
-Held-out tasks are never read: the task store here is the training store, and ``sample_harbor`` refuses
-sealed ids. ``extra["dry_run"]`` plans the run (tasks, batches, the token and dollar estimate, the pi
-rendering of a saved attempt) and makes no billed call.
+1. Each attempt's reward is 1 passed, 0 not (``task_reward``, optionally less for long passes). Attempts that
+   errored or went ungraded are left out: training on an infrastructure failure teaches the model to cause one.
+   An attempt that ran out of time counts as a fail or is left out, as the update's ``timeouts`` says, for every
+   task or per task (``timeout_rule``). A task whose attempts all agree carries no signal and is skipped.
+2. Advantage = reward minus the task's mean (Dr. GRPO, no std division, ``advantages``).
+3. One training row per attempt with signal (``rows_for``): pi's transcript, pi's tools, its advantage and its
+   task. The trainer splits them into a few small updates, a task's attempts together
+   (``algorithm.round_updates``), token mean over each. Modal runs it in OpenTrain's own loop
+   (``gpu_train``); Tinker in ``run_update`` here, with ``importance_sampling`` against the logprobs of the
+   weights that made the attempts.
 """
 
 from __future__ import annotations
 
 import json
-import random
-import time
 from collections import defaultdict
 from pathlib import Path
 from typing import Any
 
 from opentrain.recipes.backends import JobStore, missing_modules, spec_from_dict
-from opentrain.recipes.defaults import AGENT_RL
-
-DEFAULTS = {"steps": AGENT_RL["steps"], "prompts_per_step": AGENT_RL["per_step"], "samples": AGENT_RL["k"],
-            "temperature": 1.0, "max_new_tokens": AGENT_RL["max_new_tokens"],
-            "max_turns": 30, "workers": 8, "context_tokens": 16000, "where": "docker"}
-"""Per step: ``prompts_per_step`` tasks, ``samples`` attempts each, run ``workers`` at a time in ``where``
-(docker, or a Harbor cloud environment). ``context_tokens`` and ``max_turns`` are only for the estimate:
-pi decides its own turns, and its request caps each answer."""
-
-
-def settings(extra: dict[str, Any]) -> dict[str, Any]:
-    return {**DEFAULTS, **{k: v for k, v in (extra or {}).items()
-                           if k in DEFAULTS or k in ("seed", "tasks", "dry_run", "updates_per_round", "warmup_rounds",
-                                                     "timeouts")}}
-
-
-def tokens_estimate(extra: dict[str, Any]) -> dict[str, int]:
-    """Upper-ish bounds for the budget's hold: every attempt runs ``max_turns`` turns, its context growing to
-    ``context_tokens`` (so the average turn re-reads half of it), and its whole transcript is trained on."""
-    s = settings(extra)
-    attempts = int(s["steps"]) * int(s["prompts_per_step"]) * int(s["samples"])
-    turns, ctx, new = int(s["max_turns"]), int(s["context_tokens"]), int(s["max_new_tokens"])
-    return {"prefill": attempts * turns * ctx // 2, "sample": attempts * turns * min(new, 1024),
-            "train": attempts * ctx * 2}  # forward on the logprob pass and the training pass
 
 
 def usd(tokens: dict[str, int], prices: dict[str, float]) -> float:
@@ -196,157 +162,89 @@ def token_mean(rendered: list[tuple[list[int], list[float], float, Any]]) -> lis
     return [[adv / trained if m else 0.0 for m in mask] for _, mask, adv, _ in rendered]
 
 
-def _tasks(state: Path, s: dict[str, Any]) -> list[Any]:
-    from opentrain.data.tasks import Store
+def rows_for(scored: list[tuple[Any, float]]) -> list[dict[str, Any]]:
+    """One training row per attempt with signal: its pi transcript, pi's tools, its advantage and its task. A
+    mixed group with a transcript missing is refused: training on part of a group biases the update."""
+    from opentrain.recipes.scaffolds import get
 
-    tasks = list(Store(state))  # the training store: held-out tasks live elsewhere and stay sealed
-    if s.get("tasks"):
-        want = set(s["tasks"])
-        tasks = [t for t in tasks if t.task_id in want]
-    if not tasks:
-        raise RuntimeError("no training tasks to run: mine or add Harbor tasks first (tasks_mine, tasks_generate)")
-    return tasks
-
-
-def plan(state: Path, spec, prices: dict[str, float]) -> dict[str, Any]:
-    """What a run would do, with no billed call: the tasks, the batches, the token and dollar estimate, and
-    (when a saved pi attempt exists and the tokenizer loads) how many model tokens its rendering trains."""
-    s = settings(spec.extra)
-    tasks = _tasks(state, s)
-    tokens = tokens_estimate(spec.extra)
-    per_step = {k: v // max(1, int(s["steps"])) for k, v in tokens.items()}
-    out = {"base_model": spec.base_model, "tasks": len(tasks), "steps": int(s["steps"]),
-           "attempts_per_step": int(s["prompts_per_step"]) * int(s["samples"]), "where": s["where"],
-           "tokens": tokens, "usd": usd(tokens, prices), "usd_per_step": usd(per_step, prices)}
-    from opentrain.evals.sample import attempts_dir, load_attempts
-
-    for a in load_attempts(state) if attempts_dir(state).exists() else []:
-        if (a.settings or {}).get("scaffold") == "pi" and transcript(a):
-            out["sample_attempt"] = a.task_id
-            try:
-                from transformers import AutoTokenizer
-
-                tok = AutoTokenizer.from_pretrained(spec.base_model)
-                rows = token_rows(transcript(a), tok, spec, lambda _line: None)
-                out["sample_trained_tokens"] = int(sum(sum(m) for _, m in rows))
-                out["sample_total_tokens"] = int(sum(len(f) for f, _ in rows))
-            except Exception as exc:  # noqa: BLE001 - a plan still prints without the tokenizer
-                out["render_error"] = f"{type(exc).__name__}: {exc}"
-            break
+    tools = get("pi").tools
+    out = []
+    incomplete = set()
+    for att, adv in scored:
+        msgs = transcript(att)
+        if msgs and any(m.get("role") == "assistant" for m in msgs):
+            out.append({"messages": msgs, "tools": tools, "advantage": round(float(adv), 6), "group": att.task_id})
+        else:
+            incomplete.add(att.task_id)
+    if incomplete:
+        raise ValueError(f"missing transcript in a mixed group ({', '.join(sorted(incomplete))}), refusing a "
+                         "biased update")
     return out
 
 
-def run_harbor(store: JobStore, job: dict[str, Any]) -> None:
-    from opentrain.kernel.plugs import Endpoint
-    from opentrain.recipes.backends.tinker import KEY_ENV, OPENAI_BASE
+def update_tokens(rows: list[dict[str, Any]]) -> int:
+    """About how many tokens the rows' transcripts render to (characters / 4)."""
+    return sum(len(json.dumps(r["messages"])) for r in rows) // 4
+
+
+def run_update(store: JobStore, job: dict[str, Any]) -> None:
+    """One RL update on Tinker from a batch of scored attempts (the rows ``rows_for`` wrote): from the version
+    that made them (its save, ``extra.resume_from``, with its optimizer) or a fresh LoRA, a few small
+    ``importance_sampling`` updates at ``extra.lrs`` against the logprobs of the weights that sampled them
+    (``extra.sampler``, else the base model). Saves its state, so the next update goes on from here."""
+    import tinker
+
+    from opentrain.recipes.backends.algorithm import round_updates
+    from opentrain.recipes.backends.tinker import read_examples
+    from opentrain.recipes.backends.tinker_worker import StateSaves, _clients, _finish, resume_point, tml_model
 
     jid = job["job_id"]
     spec = spec_from_dict(job["spec"])
+    extra = spec.extra
     prices = job.get("prices") or {"train": float(job["usd_per_mtok"])}
-    s = settings(spec.extra)
-    state = store.root.parent
 
     def log(line: str) -> None:
         store.log(jid, line)
 
-    if s.get("dry_run"):
-        p = plan(state, spec, prices)
-        log("dry run, nothing billed: " + json.dumps(p))
-        store.update(jid, state="succeeded", progress=1.0, cost_usd=0.0, summary={"dry_run": p},
-                     detail=f"dry run: {p['tasks']} tasks, {p['steps']} steps x {p['attempts_per_step']} attempts, "
-                            f"about ${p['usd']} if run (${p['usd_per_step']} a step)")
-        return
-
-    import tinker
-
-    from opentrain.evals.sample import sample_harbor
-    from opentrain.recipes.backends.tinker_worker import _clients, _finish, tml_model
-
-    tasks = _tasks(state, s)
-    service, training = _clients(spec, log)
+    point = resume_point(store, extra)
+    service, training = _clients(spec, log, resume=point[1] if point else None)
     tokenizer = None if tml_model(spec.base_model) else training.get_tokenizer()
-    steps, per_step, k = int(s["steps"]), int(s["prompts_per_step"]), int(s["samples"])
-    log(f"{len(tasks)} Harbor tasks; {steps} steps of {per_step} tasks x {k} attempts by pi in {s['where']}")
     usage = {"prefill": 0, "sample": 0, "train": 0}
-
-    def cost() -> float:
-        return usd(usage, prices)
-
-    rng = random.Random(int(s.get("seed", 0)))
-    pool: list[Any] = []
-    rewards_seen: list[float] = []
-    done = trained_steps = timeouts_seen = 0
-    t0 = time.time()
-    for step in range(steps):
-        if store.cancel_requested(jid):
-            log("cancelled")
-            store.update(jid, state="cancelled", cost_usd=cost(), usage=dict(usage),
-                         detail=f"cancelled at step {step}/{steps}; ~${cost()} accrued (estimate)")
-            return
-        path = training.save_weights_for_sampler(name=f"{jid}-step{step}").result().path
-        ep = Endpoint(base_url=OPENAI_BASE, model=path, api_key_env=KEY_ENV)
-        if len(pool) < per_step:
-            pool += rng.sample(tasks, len(tasks))
-        batch, pool = pool[:per_step], pool[per_step:]
-        attempts = sample_harbor(batch, ep, k, state, where=str(s["where"]), name=f"rl-step{step}",
-                                 concurrent=max(1, int(s["workers"])))
-        for att in attempts:
-            usage["prefill"] += att.tokens_in
-            usage["sample"] += att.tokens_out
-        scored, counts = advantages(attempts, timeouts=s.get("timeouts"))
-        rewards = [1.0 if a.passed else 0.0 for a in attempts if graded(a) or timed_out(a)]  # as evals count
-        rewards_seen += rewards
-        timeouts_seen += counts["timed_out"]
-        rendered: list[tuple[list[int], list[float], float, Any]] = []
-        for att, adv in scored:
-            msgs = transcript(att)
-            if msgs:
-                rendered += [(full, mask, adv, att.task_id) for full, mask in token_rows(msgs, tokenizer, spec, log)]
-        loss = 0.0
-        if rendered:
-            from opentrain.recipes.backends.algorithm import round_lrs, round_updates
-
-            sampler = service.create_sampling_client(model_path=path).result()
-            futures = [sampler.compute_logprobs(tinker.ModelInput.from_ints(full)) for full, _, _, _ in rendered]
-            lps = [[float(v) if v is not None else 0.0 for v in list(f.result())[1:]] for f in futures]
-            chunks = round_updates([g for *_, g in rendered], s.get("updates_per_round"))
-            lrs = round_lrs(step, steps, len(chunks), float(spec.learning_rate), s.get("warmup_rounds"))
-            for idx, lr in zip(chunks, lrs):  # several small updates, each a task's attempts together
-                part = [rendered[i] for i in idx]
-                data = []
-                for (full, _, _, _), w, lp in zip(part, token_mean(part), [lps[i] for i in idx]):
-                    usage["prefill"] += len(full)
-                    usage["train"] += len(full)
-                    data.append(tinker.Datum(model_input=tinker.ModelInput.from_ints(full[:-1]), loss_fn_inputs={
-                        "target_tokens": full[1:], "logprobs": lp, "advantages": w}))
-                fwd = training.forward_backward(data, "importance_sampling")
-                opt = training.optim_step(tinker.AdamParams(learning_rate=lr, beta1=0.9, beta2=0.99,
-                                                            grad_clip_norm=1.0))
-                loss += float(fwd.result().metrics.get("loss:sum") or 0.0)
-                opt.result()
-            log(f"step {step + 1}: {len(chunks)} updates at learning rate " + ", ".join(f"{v:.2g}" for v in lrs))
-            trained_steps += 1
-        done = step + 1
-        reward = sum(rewards) / max(1, len(rewards))
-        passed = sum(1 for a in attempts if a.passed)
-        log(f"step {done}/{steps} loss={loss} reward={reward:.3f} ({passed}/{len(attempts)} attempts passed, "
-            f"{masked_note(counts)}, {counts['flat_tasks']} of {counts['tasks']} tasks without signal, "
-            f"{len({t for *_, t in rendered})} transcripts trained) ~${cost()} ({round(time.time() - t0)}s)")
-        store.update(jid, progress=round(done / steps, 4), loss=loss, reward=reward, cost_usd=cost(),
-                     usage=dict(usage), detail=f"step {done}/{steps} · {passed}/{len(attempts)} attempts passed · "
-                                               f"~${cost()} (estimate; Tinker billing is authoritative)")
-    mean = sum(rewards_seen) / max(1, len(rewards_seen))
-    if not trained_steps:  # an adapter nothing trained is the base model under a new name: never register it
-        store.update(jid, state="failed", cost_usd=cost(), usage=dict(usage),
-                     error="no step trained: every task's graded attempts all passed or all failed (or every "
-                           "attempt was an infrastructure error), so there was no signal. Pick tasks the model "
-                           "solves sometimes (sample_run n 4, keep the mixed ones), then run again.",
-                     detail=f"no adapter: 0 of {done} steps had signal; ~${cost()} spent on attempts")
+    rendered: list[tuple[list[int], list[float], float, Any]] = []
+    for row in read_examples(spec.data):
+        rendered += [(full, mask, float(row["advantage"]), row.get("group"))
+                     for full, mask in token_rows(row["messages"], tokenizer, spec, log)]
+    if not rendered:
+        store.update(jid, state="failed", error="no attempt rendered to trainable tokens: nothing to learn from")
         return
-    _finish(store, jid, training, cost(), f"done: Harbor RL with pi, {done} steps ({trained_steps} trained), "
-                                          f"{mean:.0%} of attempts passed"
-                                          + (f" ({timeouts_seen} ran out of time: counted as fails here, as "
-                                             "evals count them, and left out of training: timeouts=skip)" if timeouts_seen else "") + f", ~${cost()} "
-                                          "(estimate; Tinker billing is authoritative)", usage=dict(usage),
-            summary={"steps": done, "trained_steps": trained_steps, "environment": "harbor", "agent": "pi",
-                     "tasks": len(tasks), "pass_rate": round(mean, 4), "timed_out": timeouts_seen})
+    sampler = service.create_sampling_client(model_path=extra["sampler"]).result() if extra.get("sampler") else \
+        service.create_sampling_client(base_model=spec.base_model).result()
+    futures = [sampler.compute_logprobs(tinker.ModelInput.from_ints(full)) for full, _, _, _ in rendered]
+    lps = [[float(v) if v is not None else 0.0 for v in list(f.result())[1:]] for f in futures]
+    lrs = [float(v) for v in extra.get("lrs") or [spec.learning_rate]]
+    chunks = round_updates([g for *_, g in rendered], len(lrs))
+    loss = 0.0
+    for n, (idx, lr) in enumerate(zip(chunks, lrs), 1):
+        if store.cancel_requested(jid):
+            store.update(jid, state="cancelled", cost_usd=usd(usage, prices), usage=dict(usage),
+                         detail=f"cancelled after {n - 1} of {len(chunks)} updates")
+            return
+        part = [rendered[i] for i in idx]
+        data = []
+        for (full, _, _, _), w, lp in zip(part, token_mean(part), [lps[i] for i in idx]):
+            usage["prefill"] += len(full)
+            usage["train"] += len(full)
+            data.append(tinker.Datum(model_input=tinker.ModelInput.from_ints(full[:-1]), loss_fn_inputs={
+                "target_tokens": full[1:], "logprobs": lp, "advantages": w}))
+        fwd = training.forward_backward(data, "importance_sampling")
+        opt = training.optim_step(tinker.AdamParams(learning_rate=lr, beta1=0.9, beta2=0.99, grad_clip_norm=1.0))
+        loss += float(fwd.result().metrics.get("loss:sum") or 0.0)
+        opt.result()
+        log(f"update {n}/{len(chunks)}: learning rate {lr:.2g}, {len(part)} windows")
+        store.update(jid, progress=round(n / len(chunks), 4), loss=loss, cost_usd=usd(usage, prices),
+                     usage=dict(usage))
+    StateSaves(store, jid, training, extra, service).save((point[0] if point else 0) + len(chunks))
+    _finish(store, jid, training, usd(usage, prices),
+            f"done: one RL update from {len({g for *_, g in rendered})} tasks' attempts, {len(chunks)} small "
+            f"updates, ~${usd(usage, prices)} (estimate; Tinker billing is authoritative)", usage=dict(usage),
+            loss=loss, summary={"updates": len(chunks), "lrs": lrs, "windows": len(rendered)})

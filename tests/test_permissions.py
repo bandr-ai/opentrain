@@ -250,3 +250,16 @@ def test_by_default_nothing_asks_but_sealed_data_stays_closed(live):
     rules = rules_from({"*": "allow", "read secrets/**": "deny"}, "t")
     assert evaluate(rules, "read", "secrets/key.txt") == "deny"
     assert evaluate(rules, "spend", "$5") == "allow"
+
+
+def test_an_agent_cannot_allow_a_gated_action_but_can_deny_it():
+    from opentrain.kernel.permission import BASE, evaluate, floored
+
+    def agent(*rules):
+        return floored(list(BASE) + [dict(zip(("action", "resource", "effect"), r)) for r in rules])
+
+    assert evaluate(agent(), "spend", "modal") == "ask"  # the base allows everything: spend still asks
+    assert evaluate(agent(("spend", "*", "allow")), "spend", "modal") == "ask"
+    assert evaluate(agent(("*", "*", "deny"), ("dataset_eval", "*", "allow")), "spend", "modal") == "deny"
+    assert evaluate(agent(("*", "*", "deny"), ("dataset_eval", "*", "allow")), "dataset_eval", "x") == "allow"
+    assert evaluate(agent(("*", "*", "allow"), ("upload", "*", "deny")), "upload", "tinker") == "deny"
