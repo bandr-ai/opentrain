@@ -29,7 +29,7 @@ VERBS: dict[str, tuple[str, dict[str, str]]] = {
             {"question": "question", "approve": "propose", "key": "key_request"}),
     "plan": ("This chat's plan: one step per paid or long job, each with its estimate and decision rule; approved "
              "once by the person, then every approved step runs without asking again",
-             {"set": "plan_set", "show": "plan_show"}),
+             {"set": "plan_set", "show": "plan_show", "approve": "plan_approve"}),
     "artifact": ("Pages beside the chat that lead the work (load skill artifact-design before your first make)",
                  {"make": "artifact_make", "list": "artifacts", "show": "artifact_show"}),
     # ---------------------------------------------------------------- the post-training loop

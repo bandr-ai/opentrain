@@ -122,6 +122,16 @@ def plan_set(ctx: ToolContext, recipe: str, steps: list[dict[str, Any]], goal: s
     return out
 
 
+def plan_approve(ctx: ToolContext, quote: str) -> Any:
+    from opentrain.kernel.plan import PlanError, approve_from_reply
+
+    try:
+        out = approve_from_reply(ctx.project, ctx.session_id, quote)
+    except PlanError as exc:
+        raise ToolError(str(exc)) from None
+    return {**out, "note": "Approved in the person's words. Run its first step now and carry on to the end."}
+
+
 def plan_show(ctx: ToolContext) -> Any:
     from opentrain.kernel.plan import show
 
@@ -2051,6 +2061,11 @@ def tools() -> list[Tool]:
              "assumes": {"type": "array", "items": {"type": "string"}},
              "steps": {"type": "array", "items": {"type": "object"}}}, ["recipe", "steps"]), plan_set,
              changes_state=True),
+        T("plan_approve", "Approve the plan for the person when their reply to it means go ahead as it stands, in "
+          "any words ('sounds good', 'yes', 'perfect, run it'). Not when they ask for a change, ask a question, or "
+          "answer something else: change the plan (plan set) or answer. "
+          "`quote`: their words that say go, copied exactly from that reply; the server checks it is theirs.",
+          S({"quote": {"type": "string"}}, ["quote"]), plan_approve, changes_state=True),
         T("plan_show", "This chat's plan as it stands: each step's state, job, estimate, cost so far and result, "
           "whether it is approved, and the totals. States: planned, skipped, ready, running, succeeded, failed, "
           "cancelled.", S(), plan_show),

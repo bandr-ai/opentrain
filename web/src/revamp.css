@@ -179,6 +179,17 @@
   background:linear-gradient(90deg, transparent 35%, var(--raised) 98%); }
 .home-bento .tall .home-pic::after { background:linear-gradient(180deg, transparent 50%, var(--raised)); }
 .home-art { position:absolute; inset:0; width:100%; height:100%; }
+/* the session picture, three tiles tall: hovering scrolls it one tile, which looks just like where it began */
+.home-tile { position:absolute; left:0; top:0; width:150%; aspect-ratio:420/780; display:block;
+  animation:home-scroll 9s linear infinite paused; }
+.home-bento .tall .home-tile { width:100%; }
+.home-tile.live { animation-play-state:running; }
+.home-tile-px { position:absolute; inset:0; width:100%; height:100%; }
+@keyframes home-scroll { to { transform:translateY(-33.3333%); } }
+/* a real object drawn over the live dither in the card's ink, with windows cut through where its content goes */
+.home-stencil, .home-stencil-ink { position:absolute; inset:0; display:block; }
+.home-stencil-ink { background-size:cover; background-position:left center; background-repeat:no-repeat; pointer-events:none; }
+.home-bento .tall .home-stencil-ink { background-position:center top; }
 .home-words { display:flex; flex-direction:column; justify-content:flex-end; gap:7px; padding:22px 24px; }
 .home-bento .tall .home-words { padding:4px 28px 28px; }
 .home-words strong { font:600 18px/1.25 var(--sans); }
@@ -352,7 +363,17 @@
 .climb-dither > * { position:absolute; inset:0; width:100%; height:100%; }
 .climb-dither-trail { overflow:visible; }
 @media (max-width: 860px) { .climb-dither { display:none; } }
-.climb-dither .rv-flag { animation: none; }  /* no trail to wait for: the flag is there from the start */
+/* the climb: the trail draws itself up from the foot, then the flag is planted on the summit and the dashes walk on */
+.climb-dither .rv-flag { animation:none; }
+.climb-reveal { fill:none; stroke:#fff; stroke-width:9; stroke-linecap:round; stroke-linejoin:round; stroke-dasharray:1 1;
+  stroke-dashoffset:1; animation:climb-draw 1.9s cubic-bezier(.45,.05,.3,1) .35s forwards; }
+.climb-flag-in { transform-box:fill-box; transform-origin:50% 100%; animation:climb-plant .5s cubic-bezier(.2,.9,.3,1.35) 2.15s backwards; }
+@keyframes climb-draw { to { stroke-dashoffset:0; } }
+@keyframes climb-plant { from { opacity:0; transform:translateY(5px) scaleY(.2); } }
+@media (prefers-reduced-motion: reduce) {
+  .climb-reveal { animation:none; stroke-dashoffset:0; }
+  .climb-flag-in { animation:none; }
+}
 
 /* the empty home is one screen: the question and the hill on top, the starts in the height left above the chat bar,
    so nothing scrolls under it */
