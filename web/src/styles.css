@@ -2065,7 +2065,11 @@ body { letter-spacing: -0.005em; }
 .activity-steps pre { margin: 0 0 10px 24px; color: var(--muted); font: 12px/1.5 var(--mono); max-height: 160px; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; }
 
 /* Terms: the first-open summary and the full page */
-.terms-sum { margin: 0; line-height: 1.6; }
+.terms-card { width: min(400px, 100%); background: var(--raised); border: 1px solid var(--line-strong); border-radius: 14px; box-shadow: var(--shadow); padding: 22px 22px 18px; }
+.terms-card h2 { margin: 0 0 8px; font-size: 17px; letter-spacing: -.01em; }
+.terms-card p { margin: 0; color: var(--muted); line-height: 1.55; }
+.terms-card p a { color: var(--accent); }
+.terms-card-foot { display: flex; justify-content: flex-end; gap: 8px; margin-top: 20px; }
 .rv-wrap.terms { max-width: 760px; gap: 0; }
 .rv-wrap.terms .rv-head { margin-bottom: 18px; }
 .rv-wrap.terms > p { margin: 0 0 10px; }
