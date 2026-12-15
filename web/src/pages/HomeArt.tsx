@@ -21,7 +21,7 @@ const read = () => {
   const s = getComputedStyle(document.documentElement);
   const v = (k: string, d: string) => s.getPropertyValue(k).trim() || d;
   const back = v("--sunken", "#0a0b0c"), front = v("--accent", "#e0663f");
-  return { back, front, dim: mix(back, v("--muted", "#a5a9af"), 0.62) };
+  return { back, front, dim: mix(back, v("--muted", "#a5a9af"), 0.62), card: v("--raised", "#17191c") };
 };
 
 /** The theme's colours, read again when the theme changes. */
@@ -118,6 +118,87 @@ export function TileArt({ kind, live }: { kind: "trace" | "dataset"; live: boole
     <span className={`home-tile ${kind}${live && !still ? " live" : ""}`}>
       <ImageDithering className="home-tile-px" image={kind === "trace" ? TRACE_IMG : DATASET_IMG} colorBack={back}
         colorFront={dim} colorHighlight={front} type="4x4" size={2} colorSteps={2} fit="cover" speed={0} />
+    </span>
+  );
+}
+
+/* Concrete pictures that keep the live shader: the same moving dither as the other cards fills the picture, and a
+   real object is drawn over it in the card's dark ink with windows cut through it (a table's cells, a terminal's
+   screen, the face of an example card), so the live pattern shows through exactly where the object holds its
+   content. The stencil is scaled to cover the box from the left, like the picture under it. */
+
+type StencilKind = "table" | "terminal" | "cards";
+const svgUrl = (vb: [number, number], body: string) =>
+  `url("data:image/svg+xml;charset=utf-8,${encodeURIComponent(
+    `<svg xmlns="http://www.w3.org/2000/svg" width="${vb[0]}" height="${vb[1]}" viewBox="0 0 ${vb[0]} ${vb[1]}">${body}</svg>`)}")`;
+/** a rounded rectangle as path data, for cutting windows out of the ink with the even-odd rule */
+const rp = (x: number, y: number, w: number, h: number, r: number) =>
+  `M${x + r} ${y}H${x + w - r}Q${x + w} ${y} ${x + w} ${y + r}V${y + h - r}Q${x + w} ${y + h} ${x + w - r} ${y + h}`
+  + `H${x + r}Q${x} ${y + h} ${x} ${y + h - r}V${y + r}Q${x} ${y} ${x + r} ${y}Z`;
+const ink = (vb: [number, number], holes: string, c: string) =>
+  `<path fill-rule="evenodd" fill="${c}" d="M-20 -20H${vb[0] + 20}V${vb[1] + 20}H-20Z ${holes}"/>`;
+const tick = (x: number, y: number, w: number, c: string, sw = w * 0.26) =>
+  `<path d="M${x} ${y} l${w * 0.36} ${w * 0.36} ${w * 0.64} -${w * 0.7}" fill="none" stroke="${c}" stroke-width="${sw}" stroke-linecap="round" stroke-linejoin="round"/>`;
+const blk = (x: number, y: number, w: number, h: number, c: string, r = h / 2) =>
+  `<rect x="${x.toFixed(1)}" y="${y.toFixed(1)}" width="${w.toFixed(1)}" height="${h}" rx="${r}" fill="${c}"/>`;
+
+/** a dataset as a table: a header, then rows of prompt, answer and label, every cell a window on live data */
+function tableArt(c: string) {
+  const vb: [number, number] = [280, 300], cols = [[12, 118], [136, 72], [214, 46]], rowH = 34, g = 6;
+  let holes = "", over = "";
+  for (let k = 0; k * rowH < vb[1]; k++) {
+    const y = 10 + k * rowH;
+    cols.forEach(([x, w], j) => {
+      holes += rp(x, y, w, rowH - g, 5) + " ";
+      if (k === 0) over += blk(x + 8, y + 10, j === 2 ? 18 : w * 0.42, 8, c);       // the header's names
+      else if (j === 2) over += tick(x + 13, y + 15, 20, c, 5.5);                    // each row's label
+    });
+  }
+  return { vb, shape: "simplex" as const, scale: 0.4, over: svgUrl(vb, ink(vb, holes, c) + over) };
+}
+
+/** a dataset as a stack of examples: the cards behind show their edges, the front one its question, answer, check */
+function cardsArt(c: string) {
+  const vb: [number, number] = [280, 300];
+  const holes = rp(56, 26, 196, 40, 12) + " " + rp(38, 50, 196, 40, 12) + " " + rp(18, 76, 200, 196, 14);
+  const gaps = blk(48, 62, 200, 8, c, 4) + blk(30, 88, 200, 8, c, 4);                // each card's edge over the next
+  const face = blk(36, 100, 26, 14, c, 4) + blk(70, 100, 120, 14, c) + blk(36, 128, 150, 9, c) + blk(36, 146, 128, 9, c)
+    + blk(36, 182, 26, 14, c, 4) + blk(70, 182, 96, 14, c) + blk(36, 210, 140, 9, c) + tick(176, 236, 26, c, 7);
+  return { vb, shape: "swirl" as const, scale: 0.42, over: svgUrl(vb, ink(vb, holes, c) + gaps + face) };
+}
+
+/** a coding-agent session as a terminal: its window, and the prompt and code knocked out of a live screen */
+function terminalArt(c: string) {
+  const r = rng(3), vb: [number, number] = [470, 320];
+  const holes = [30, 48, 66].map((x) => rp(x - 5.5, 24.5, 11, 11, 5.5)).join(" ") + " " + rp(16, 46, 438, 320, 10);
+  let over = "", y = 70;
+  const prompt = (w: number) => {
+    over += `<path d="M34 ${y} l11 9 -11 9" fill="none" stroke="${c}" stroke-width="6" stroke-linecap="round" stroke-linejoin="round"/>`;
+    over += blk(60, y + 1, w, 16, c, 5); y += 36;
+  };
+  const code = (n: number) => {
+    for (let k = 0; k < n; k++) {
+      let x = 60 + [0, 22, 44, 44, 22, 0][k % 6];
+      for (let t = 0, m = 2 + Math.floor(r() * 3); t < m && x < 410; t++) {
+        const w = 26 + r() * 70; over += blk(x, y, w, 13, c, 4); x += w + 11;
+      }
+      y += 24;
+    }
+    y += 12;
+  };
+  prompt(200); code(6); prompt(150);
+  over += blk(60, y, 12, 18, c, 2);                                                  // the cursor, waiting
+  return { vb, shape: "simplex" as const, scale: 0.5, over: svgUrl(vb, ink(vb, holes, c) + over) };
+}
+
+export function StencilArt({ kind, live }: { kind: StencilKind; live: boolean }) {
+  const { back, front, card } = useInk();
+  const a = (kind === "table" ? tableArt : kind === "cards" ? cardsArt : terminalArt)(card);
+  return (
+    <span className={`home-stencil ${kind}`}>
+      <Dithering className="home-art" colorBack={mix(back, front, 0.2)} colorFront={front} shape={a.shape} type="4x4"
+        size={2} scale={a.scale} speed={live && !still ? 0.5 : 0} frame={12000} />
+      <span className="home-stencil-ink" style={{ backgroundImage: a.over }} />
     </span>
   );
 }
