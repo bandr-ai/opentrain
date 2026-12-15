@@ -58,7 +58,7 @@ export function GlyphCaret({ size = 28, className }: P) {
    slices lower on the page and each hiding what is behind it) make a mound, and a switchback trail climbs it from
    the near foot to the summit. The trail draws itself once, then its dashes keep walking uphill. */
 
-const W = 360, H = 170, N = 15, XC = 222, PEAK = 7;
+export const W = 360, H = 170, N = 15, XC = 222, PEAK = 7;
 
 function ridge(i: number, x: number) {
   const base = 34 + i * 8.2;
@@ -68,7 +68,7 @@ function ridge(i: number, x: number) {
   return base - height * shape - rough * (0.4 + shape);
 }
 
-const RIDGES = Array.from({ length: N }, (_, i) => {
+export const RIDGES = Array.from({ length: N }, (_, i) => {
   let d = "";
   for (let x = 0; x <= W; x += 4) d += `${x ? "L" : "M"}${x} ${ridge(i, x).toFixed(1)} `;
   return { i, line: d, fill: `${d}L${W} ${H} L0 ${H} Z` };
@@ -85,42 +85,6 @@ const TRAIL = (() => {
   }
   return pts;
 })();
-const TRAIL_D = TRAIL.map(([x, y], k) => `${k ? "L" : "M"}${x.toFixed(1)} ${y.toFixed(1)}`).join(" ");
-const TOP = TRAIL[TRAIL.length - 1];
+export const TRAIL_D = TRAIL.map(([x, y], k) => `${k ? "L" : "M"}${x.toFixed(1)} ${y.toFixed(1)}`).join(" ");
+export const TOP = TRAIL[TRAIL.length - 1];
 
-export function ClimbHero() {
-  return (
-    <svg className="rv-hill" viewBox={`0 0 ${W} ${H}`} fill="none" aria-hidden="true">
-      <defs>
-        <linearGradient id="rv-hill-fade" x1="0" x2="0" y1="0" y2="1">
-          <stop offset=".55" stopColor="#fff" />
-          <stop offset="1" stopColor="#fff" stopOpacity="0" />
-        </linearGradient>
-        <linearGradient id="rv-hill-side" x1="0" x2="1" y1="0" y2="0">
-          <stop offset="0" stopColor="#fff" stopOpacity="0" />
-          <stop offset=".18" stopColor="#fff" />
-          <stop offset=".9" stopColor="#fff" />
-          <stop offset="1" stopColor="#fff" stopOpacity="0" />
-        </linearGradient>
-        <mask id="rv-hill-m"><rect width={W} height={H} fill="url(#rv-hill-fade)" /></mask>
-        <mask id="rv-hill-s"><rect width={W} height={H} fill="url(#rv-hill-side)" /></mask>
-        <mask id="rv-hill-reveal"><path className="rv-hill-reveal" d={TRAIL_D} pathLength={1} stroke="#fff" strokeWidth="6" /></mask>
-      </defs>
-      <g mask="url(#rv-hill-m)">
-        <g mask="url(#rv-hill-s)">
-          {RIDGES.map((r) => (
-            <g key={r.i} className="rv-ridge" style={{ animationDelay: `${r.i * 45}ms`, opacity: 0.35 + (r.i / N) * 0.65 }}>
-              <path d={r.fill} className="rv-ridge-fill" />
-              <path d={r.line} className="rv-ridge-line" />
-            </g>
-          ))}
-        </g>
-        <path d={TRAIL_D} className="rv-trail" mask="url(#rv-hill-reveal)" />
-      </g>
-      <g className="rv-flag" transform={`translate(${TOP[0].toFixed(1)} ${TOP[1].toFixed(1)})`}>
-        <path d="M0 0V-17" className="rv-flag-pole" />
-        <path d="M0 -17L10 -13.5L0 -10Z" className="rv-flag-cloth" />
-      </g>
-    </svg>
-  );
-}
