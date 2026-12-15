@@ -27,8 +27,17 @@ def _sealed_texts(ctx) -> list[str]:
         return []
 
 
+FRAMEWORK_AGENT = "framework"
+READERS = (RECIPE_AGENT, FRAMEWORK_AGENT)
+"""The subagents that read under a budget, and whose filed sources must be things they read."""
+
+
 def is_recipe_agent(ctx) -> bool:
     return getattr(getattr(ctx, "agent", None), "name", "") == RECIPE_AGENT
+
+
+def is_reader(ctx) -> bool:
+    return getattr(getattr(ctx, "agent", None), "name", "") in READERS
 
 
 MAX_LINKS = 4000
@@ -55,7 +64,7 @@ def note_links(ctx, out: Any, args: dict[str, Any] | None = None, kind: str | No
     """Remember, on the recipe agent's session, every link a read returned or opened, and which kinds of search
     ran (``data``, ``papers``): `recipe file` accepts a source only when the design saw it. ``cites``: the
     ``run:`` and ``measured:`` sources `recipe library` showed."""
-    if not is_recipe_agent(ctx) or not getattr(ctx, "session_id", None):
+    if not is_reader(ctx) or not getattr(ctx, "session_id", None):
         return
     found = sorted(R.links_in(out, args))
 
@@ -97,7 +106,7 @@ def _budgeted(ctx, tool: str, args: dict[str, Any], read) -> Any:
     """Run a read under the recipe agent's budget. The main agent's own reads are not budgeted here. The read is
     counted before it runs (so reads in parallel each count, and the same read twice in one step is refused) and
     handed back if it fails."""
-    if not is_recipe_agent(ctx) or not getattr(ctx, "session_id", None):
+    if not is_reader(ctx) or not getattr(ctx, "session_id", None):
         return read()
 
     def take(meta: dict[str, Any]) -> str | None:

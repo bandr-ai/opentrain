@@ -340,10 +340,72 @@ def resolve(model_id: str, *, refresh: bool = False) -> dict[str, Any]:
            "vision": bool(config.get("vision_config")) or info.get("pipeline_tag") == "image-text-to-text",
            "context": text.get("max_position_embeddings"), "chat_template": bool(template) if tok is not None else None,
            "thinking": ("enable_thinking" in template or "<think>" in template) if template else None,
-           "gated": bool(info.get("gated")), "pipeline": info.get("pipeline_tag")}
+           "gated": bool(info.get("gated")), "pipeline": info.get("pipeline_tag"),
+           # what loading it needs: the transformers it was saved with, and its own code (``auto_map``)
+           "transformers_version": config.get("transformers_version"), "custom_code": bool(config.get("auto_map"))}
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(out, indent=1))
     return out
+
+
+SEARCH_TASKS = ("text-generation", "image-text-to-text")
+"""What the Hub calls the models OpenTrain post-trains: language models, and the ones that also read images."""
+
+
+def lineage(model_id: str, tags: list[str]) -> dict[str, str]:
+    """Where a model comes from, read from the Hub's ``base_model:<relation>:<id>`` tags. ``original``: released by
+    the lab that made it (no parent, or a parent of its own org, as Qwen/Qwen3-8B is of Qwen/Qwen3-8B-Base);
+    ``finetune``, ``quantized``, ``adapter`` or ``merge`` of another org's model otherwise (``of``: the parent)."""
+    org = model_id.split("/")[0].lower()
+    parents = [(t.split(":", 2)[1], t.split(":", 2)[2]) for t in tags if t.startswith("base_model:") and t.count(":") >= 2]
+    for rel, parent in parents:
+        if rel in ("quantized", "adapter", "merge"):
+            return {"kind": rel, "of": parent}
+    for _rel, parent in parents:
+        if parent.split("/")[0].lower() != org:
+            return {"kind": "finetune", "of": parent}
+    return {"kind": "original"}
+
+
+def search(query: str = "", *, limit: int = 20, sort: str = "downloads", task: str = "text-generation",
+           author: str = "", originals: bool = True) -> list[dict[str, Any]]:
+    """Any model on the Hugging Face Hub, not a list written here: ids matching ``query`` (words in the id; empty
+    for the most downloaded), with their size, architecture, downloads, whether they are gated and where they come
+    from (``lineage``). ``originals``: only models released by the lab that made them, the base models a
+    post-training run starts from (their Base and Instruct releases); off, community fine-tunes, quantized copies,
+    adapters and merges too. ``sort``: downloads, likes, trending or updated. ``author``: one org (Qwen,
+    meta-llama). ``OSError`` when the Hub cannot be reached."""
+    sorts = {"downloads": "downloads", "likes": "likes", "trending": "trendingScore", "updated": "lastModified"}
+    want = max(1, min(int(limit), 50))
+    params = [("limit", str(min(100, want * 4) if originals else want)), ("sort", sorts.get(sort, "downloads")), ("direction", "-1"),
+              ("pipeline_tag", task if task in SEARCH_TASKS else "text-generation")]
+    if query.strip():
+        params.append(("search", " ".join(query.split())))
+    if author.strip():
+        params.append(("author", author.strip()))
+    params += [("expand[]", k) for k in ("safetensors", "config", "downloads", "likes", "gated", "lastModified",
+                                          "pipeline_tag", "tags")]
+    try:
+        rows = _fetch(f"{HF}/api/models?{urllib.parse.urlencode(params)}")
+    except urllib.error.HTTPError as exc:
+        raise OSError(f"Hugging Face answered HTTP {exc.code}") from None
+    out = []
+    for m in rows or []:
+        total = (m.get("safetensors") or {}).get("total")
+        cfg = m.get("config") or {}
+        archs = cfg.get("architectures") or []
+        mid = m.get("id") or m.get("modelId")
+        if not mid:
+            continue
+        line = lineage(mid, m.get("tags") or [])
+        if originals and line["kind"] != "original":
+            continue
+        out.append({"id": mid, "params_b": round(total / 1e9, 2) if total else None,
+                    "architecture": archs[0] if archs else None, "model_type": cfg.get("model_type"),
+                    "downloads": m.get("downloads"), "likes": m.get("likes"), "gated": bool(m.get("gated")),
+                    "updated": (m.get("lastModified") or "")[:10] or None, "pipeline": m.get("pipeline_tag"),
+                    **line})
+    return out[:want]
 
 
 def cached(model_id: str) -> dict[str, Any] | None:

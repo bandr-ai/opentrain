@@ -18,6 +18,7 @@ from opentrain.kernel.jobs import JobContext
 from opentrain.kernel.tool import Tool, ToolContext, ToolError, ToolResult, schema
 from opentrain.kernel.tools.train import _plan_link, _plan_step
 from opentrain.recipes.defaults import METHODS
+from opentrain.recipes.fit import NAMES
 
 
 def _ds(ctx: ToolContext):
@@ -769,6 +770,14 @@ async def dataset_train(ctx: ToolContext, name: str, epochs: int | None = None, 
         return res
     refuse_unimported(ctx, name)  # a prompt run builds no training set: only training reads the mix
     r = with_design(recipe_for(ctx, name, method, settings), t)  # the designed settings: this rung's starting points
+    if r.get("from_design"):  # the recipe options this run's loop applies, and the context length it designed
+        opts = designed_options(ctx, t, r["method"], settings)
+        if opts:
+            r = {**r, "extra": {**r["extra"], **opts},
+                 "design_unused": [k for k in r.get("design_unused") or [] if _SETTING.get(k.lower(), k) not in opts]}
+        if (mt := designed_args(t)[0].get("max_tokens")) is not None:
+            r = {**r, "design_max_tokens": mt,
+                 "design_unused": [k for k in r.get("design_unused") or [] if _SETTING.get(k.lower(), k) != "max_tokens"]}
     refuse_thinking_conflict(r)
     if not (skip_reason or "").strip() and r.get("from_design"):  # the recipe's sources are its reason to start here
         skip_reason = f"the designed recipe {r['from_design']} starts at {r['method']}"
@@ -777,7 +786,7 @@ async def dataset_train(ctx: ToolContext, name: str, epochs: int | None = None, 
     manifest = await asyncio.to_thread(build_training_set, ctx, name, exclude)
     epochs, lora_rank, learning_rate, extra = r["epochs"], r["lora_rank"], r["learning_rate"], r["extra"]
     res = await job_start(ctx, epochs, lora_rank, learning_rate, r["method"], extra, r["batch_size"], smoke=smoke,
-                          skip_reason=skip_reason, credit=False)
+                          skip_reason=skip_reason, credit=False, max_tokens=r.get("design_max_tokens"))
     jid = res.metadata.get("job_id")
     from opentrain.kernel.tools.train import after_launch
     from opentrain.recipes.recipe import used
@@ -1029,8 +1038,8 @@ async def dataset_peek(ctx: ToolContext, hf: str | None = None, config: str | No
                                    stats=stats)
 
 
-_SETTING = {"lr": "learning_rate", "learning_rate": "learning_rate", "epochs": "epochs", "num_epochs": "epochs",
-            "lora_rank": "lora_rank", "rank": "lora_rank", "lora_r": "lora_rank", "batch_size": "batch_size"}
+_SETTING = NAMES
+"""Every name a setting goes by, to the one runs read (``fit.NAMES``)."""
 
 
 def chat_training(ctx: ToolContext) -> dict[str, Any]:
@@ -1151,14 +1160,16 @@ def record_credit(ctx: ToolContext, job_id: str | None, method: str, call: dict[
 
 def designed_args(t: dict[str, Any]) -> tuple[dict[str, Any], list[str]]:
     """The designed recipe's settings as a training call's own arguments (epochs, lora_rank, learning_rate,
-    batch_size), and the ones no argument takes."""
+    batch_size, max_tokens), and the ones no argument takes."""
     top: dict[str, Any] = {}
     rest: list[str] = []
     for k, v in (t.get("settings") or {}).items():
         key = _SETTING.get(str(k).lower())
         try:
-            if key in ("epochs", "lora_rank", "batch_size"):
-                top[key] = int(v)
+            if key in ("epochs", "lora_rank", "batch_size", "max_tokens"):
+                if isinstance(v, bool) or float(v) != int(float(v)):
+                    raise ValueError
+                top[key] = int(float(v))
             elif key == "learning_rate":
                 top[key] = float(v)
             else:
@@ -1166,6 +1177,22 @@ def designed_args(t: dict[str, Any]) -> tuple[dict[str, Any], list[str]]:
         except (TypeError, ValueError):
             rest.append(str(k))
     return top, rest
+
+
+def designed_options(ctx: ToolContext, t: dict[str, Any], method: str, extra: dict[str, Any] | None) -> dict[str, Any]:
+    """The designed settings this run's training loop applies as recipe options (``lora_target`` on OpenTrain's
+    own SFT, a researched framework's own settings), under the name the loop reads; the rest stay unused."""
+    from opentrain.recipes import frameworks as F
+
+    tf = _tf(ctx)
+    name = str((extra or {}).get("framework") or getattr(tf, "framework", "") or F.NATIVE.get(tf.trainer, "own"))
+    try:
+        cap = F.capabilities(name, tf.trainer)
+    except ValueError:
+        return {}
+    ok = set(cap.options.get(method, ())) if cap else set()
+    return {_SETTING.get(str(k).lower(), str(k)): v for k, v in (t.get("settings") or {}).items()
+            if _SETTING.get(str(k).lower(), str(k)) in ok}
 
 
 def with_design(r: dict[str, Any], t: dict[str, Any]) -> dict[str, Any]:

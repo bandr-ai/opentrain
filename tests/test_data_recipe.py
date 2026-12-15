@@ -44,9 +44,31 @@ def test_the_mix_samples_each_source_to_its_weight():
 def test_a_bad_recipe_is_refused_with_what_is_allowed():
     with pytest.raises(ValueError, match="unknown filter"):
         DataRecipe.parse({"filters": ["shuffle"]})
-    with pytest.raises(ValueError, match="mix weights"):
+    with pytest.raises(ValueError, match="'web' is not one of them"):
         DataRecipe.parse({"mix": {"web": 1}})
     assert DataRecipe.parse(None).hash() == DataRecipe.parse({}).hash()
+
+
+@pytest.mark.parametrize("mix, said", [
+    # what all four recipe agents wrote first: a dataset's name as a key, so the refusal says keys are sources
+    ({"swe-smith-trajectories": 0.25, "traces": 0.75}, "'swe-smith-trajectories' is not one of them"),
+    ({"project:coding-sessions": 0.5}, "A public dataset is not a key"),
+    # a split, rows and filter written as the share: refused saying where those go, never a TypeError
+    ({"public": {"rows": 2000, "split": "tool"}}, "is a share, a number such as 0.5"),
+    ({"public": "lots"}, "set when it is imported"),
+    ({"public": True}, "is a share"),
+    ({"traces": -1}, "a share is 0 or more"),
+    ({"traces": 0, "public": 0}, "every share in the mix is 0"),
+])
+def test_a_bad_mix_is_refused_with_the_one_thing_wrong(mix, said):
+    with pytest.raises(ValueError, match=said):
+        DataRecipe.parse({"mix": mix})
+
+
+def test_a_dataset_mix_weighs_datasets_by_name():
+    assert DataRecipe.parse({"mix": {"qa": 0.7, "faq": "0.3"}}, "dataset").mix == {"qa": 0.7, "faq": 0.3}
+    with pytest.raises(ValueError, match=r"mix\['qa'\] is a share"):
+        DataRecipe.parse({"mix": {"qa": [1]}}, "dataset")
 
 
 def test_decontaminate_ignores_the_line_every_generated_task_shares_but_still_drops_a_sealed_twin():

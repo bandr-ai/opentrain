@@ -64,6 +64,15 @@ def test_a_recipe_without_links_sources_or_an_eval_is_refused(bad, why):
         D.check({**RECIPE, **bad})
 
 
+def test_a_bad_link_is_refused_showing_each_form_as_it_is_written():
+    bad = {**RECIPE, "datasets": [{**RECIPE["datasets"][0], "url": "default:the person's sessions"}]}
+    with pytest.raises(D.RecipeError) as e:
+        D.check(bad)
+    said = str(e.value)
+    assert "project:<name>" in said and "library:<id>" in said and "https://…" in said
+    assert "default:" not in said.split("one of:")[1]  # a dataset is real data: no default: form offered
+
+
 def test_a_built_in_method_needs_no_how_and_a_reused_recipe_is_named():
     r = D.check({**RECIPE, "how": "", "training": {"method": "sft", "why": "measured here"}, "data_steps": [],
                  "starts_from": "library:old-1", "sources": [{"claim": "the whole recipe", "url": "library:old-1"}]})
@@ -246,7 +255,7 @@ def test_the_recipe_agent_can_only_read_and_file():
     assert a is not None and a.subagent and not a.primary and a.steps <= 40
     allowed = {r["action"] for r in a.permissions if r["effect"] == "allow"}
     assert allowed == {"*_help", "recipe_library", "dataset_search", "dataset_peek", "research_search", "paper_read",
-                       "page_read", "recipe_file", "todo"}
+                       "page_read", "model_search", "recipe_file", "todo"}
     assert {"action": "*", "resource": "*", "effect": "deny"} in a.permissions
 
 
@@ -604,3 +613,79 @@ def test_past_runs_say_which_model_they_trained(tmp_path, monkeypatch):
     got = L._brief_run(row)
     assert got["base_model"] == "Qwen/Qwen3.5-4B" and got["model_b"] == 4.0
     assert got["cite"] == "run:gsm/sft/Qwen/Qwen3.5-4B"
+
+
+def test_every_problem_in_a_recipe_is_listed_in_one_refusal():
+    long = "x " * 400
+    with pytest.raises(D.RecipeError) as e:
+        D.check({**RECIPE, "gaps": long, "eval": "", "how": long,
+                 "sources": [{"claim": "c", "url": "blog.example/a"}]})
+    said = str(e.value)
+    assert "gaps" in said and "eval" in said and "how" in said and "https://…" in said
+    assert said.count(";") >= 3
+    assert "gaps 400" in D.limits_text()
+
+
+def test_the_model_the_person_named_is_trained_and_another_stays_a_suggestion(tmp_path):
+    from opentrain.kernel.tools import recipe_design as RD
+
+    ctx = _chat(tmp_path)
+    meta = ctx.project.session(ctx.session_id).get("metadata") or {}
+    ctx.project.store.update("session", ctx.session_id, {"metadata": {**meta, "recipe_said": "train qwen 180B on my repo"}})
+    assert RD._person_said(ctx, ctx.session_id, "said:qwen 180B")
+    assert not RD._person_said(ctx, ctx.session_id, "said:a 27B model is enough")
+    assert not RD._person_said(ctx, ctx.session_id, "https://huggingface.co/Qwen")
+
+
+def _filing(tmp_path):
+    from opentrain.kernel.tools.research import note_links
+
+    ctx = _chat(tmp_path)
+    note_links(ctx, {"urls": ["https://arxiv.org/abs/2501.00001", "https://huggingface.co/datasets/example/support",
+                              "https://huggingface.co/datasets/mythicinfinity/libritts_r",
+                              "https://huggingface.co/Qwen/Qwen3.8-Flash-Next"]})
+    return ctx
+
+
+def _said(ctx, words):
+    meta = ctx.project.session(ctx.session_id).get("metadata") or {}
+    ctx.project.store.update("session", ctx.session_id, {"metadata": {**meta, "recipe_said": words}})
+
+
+def _trains(ctx):
+    from opentrain.kernel import trainfile
+
+    return trainfile.for_chat(ctx.project, ctx.session_id).base_model
+
+
+def test_a_model_an_earlier_recipe_chose_is_replaced_by_the_one_the_person_asks_for_next(tmp_path):
+    """2026-12-15: the first recipe chose Qwen3.8-27B; the person then said "lets post train qwen 180B"; the next
+    recipe was designed for Qwen3.8-Flash-Next and filed as 27B, because filing took the first recipe's pick for
+    the person's."""
+    from opentrain.kernel.tools import recipe_design as RD
+
+    ctx = _filing(tmp_path)
+    why = {"why": "the paper fine-tuned it", "url": "https://arxiv.org/abs/2501.00001"}
+    RD.recipe_file(ctx, **{**RECIPE, "base_model": "Qwen/Qwen3.8-27B", "model_why": why})
+    assert _trains(ctx) == "Qwen/Qwen3.8-27B"
+    _said(ctx, "lets move on to bigger models, lets post train qwen 180B")
+    out = RD.recipe_file(ctx, **{**RECIPE, "base_model": "Qwen/Qwen3.8-Flash-Next", "model_why": {
+        "why": "the person asked for the 180B Qwen", "url": "https://huggingface.co/Qwen/Qwen3.8-Flash-Next"}}).output
+    assert _trains(ctx) == "Qwen/Qwen3.8-Flash-Next" and "**Trains:** Qwen/Qwen3.8-Flash-Next" in out
+    assert "suggestion" not in out
+
+
+def test_a_model_the_person_picked_stays_unless_they_name_another(tmp_path):
+    from opentrain.kernel.tools import recipe_design as RD
+    from opentrain.kernel.tools.train import trainer_set
+
+    ctx = _filing(tmp_path)
+    trainer_set(ctx, base_model="Qwen/Qwen3.5-4B")  # the person's pick
+    out = RD.recipe_file(ctx, **{**RECIPE, "base_model": "Qwen/Qwen3.5-9B", "model_why": {
+        "why": "the paper used 9B", "url": "https://arxiv.org/abs/2501.00001"}}).output
+    assert _trains(ctx) == "Qwen/Qwen3.5-4B" and "Suggested model:** Qwen/Qwen3.5-9B" in out
+    assert "the person picked" in out
+    _said(ctx, "use the 9B qwen instead")
+    RD.recipe_file(ctx, **{**RECIPE, "base_model": "Qwen/Qwen3.5-9B",
+                           "model_why": {"why": "they asked", "url": "said:use the 9B qwen instead"}})
+    assert _trains(ctx) == "Qwen/Qwen3.5-9B"

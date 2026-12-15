@@ -15,7 +15,18 @@ def register_all(project: Any) -> None:
 def add_all(reg: Any) -> Any:
     """Every operation and the verbs over them, added to ``reg`` (the server's registry, or a fresh one for
     ``ot help``: one list, so the two never differ)."""
-    from opentrain.kernel.tools import artifacts, coding, data, general, ladder, ops, recipe_design, research, train
+    from opentrain.kernel.tools import (
+        artifacts,
+        coding,
+        data,
+        framework_design,
+        general,
+        ladder,
+        ops,
+        recipe_design,
+        research,
+        train,
+    )
 
     reg.add(*general.tools())
     reg.add(*ops.tools())
@@ -26,6 +37,7 @@ def add_all(reg: Any) -> Any:
     reg.add(*artifacts.tools())
     reg.add(*research.tools())
     reg.add(*recipe_design.tools())
+    reg.add(*framework_design.tools())
     from opentrain import ot
 
     ot.register(reg)

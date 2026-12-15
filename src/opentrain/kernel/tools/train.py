@@ -375,9 +375,10 @@ def problem_report(ctx: ToolContext, kind: str, seen: str, tool: str | None = No
 
 
 def trainer_set(ctx: ToolContext, trainer: str | None = None, base_model: str | None = None,
-                serve_gpu: str | None = None, train_gpu: str | None = None) -> ToolResult:
+                serve_gpu: str | None = None, train_gpu: str | None = None, by: str | None = None) -> ToolResult:
     """This chat's trainer, base model and GPUs. The project's Trainfile (its defaults for new chats, its allowed
-    models and gate) is the person's and does not change."""
+    models and gate) is the person's and does not change. ``by="recipe"``: a filed recipe chose the model,
+    not the person, so the next recipe may choose again (any other pick is the chat's own)."""
     from opentrain.kernel import trainfile
     from opentrain.recipes.backends import BACKENDS, get_backend
 
@@ -385,6 +386,10 @@ def trainer_set(ctx: ToolContext, trainer: str | None = None, base_model: str | 
         raise ToolError("give trainer, base_model, serve_gpu, train_gpu or several")
     tf = trainfile.for_chat(ctx.project, ctx.session_id)
     pick = dict(trainfile.chat_choice(ctx.project, ctx.session_id))
+    s = ctx.project.session(ctx.session_id)
+    was_by = ((ctx.project.session(s.get("parent_id") or s["id"]) or {}).get("metadata") or {}).get("model", {}).get("by")
+    if was_by and not base_model:  # only the trainer or GPUs change: who chose the model does not
+        pick["by"] = was_by
     said = []
     if trainer:
         if trainer not in BACKENDS or trainer == "fake":
@@ -399,6 +404,8 @@ def trainer_set(ctx: ToolContext, trainer: str | None = None, base_model: str | 
                             f"{', '.join(tf.allowed_models)}. Only the person can widen the list, in Settings.")
         facts = _resolve_model(base_model, trainer or tf.trainer)
         pick["base_model"] = base_model
+        if by:
+            pick["by"] = by
         said.append(f"base model {base_model}{f' ({facts})' if facts else ''}")
     for key, value in (("serve_gpu", serve_gpu), ("train_gpu", train_gpu)):
         if value is None:
@@ -420,8 +427,51 @@ def trainer_set(ctx: ToolContext, trainer: str | None = None, base_model: str | 
     ctx.project.store.update("session", root, {"metadata": {"model": pick}})
     if serve_gpu is not None:
         said.append(_serve_gpu_moved(ctx))
+    note = ""
+    if trainer or base_model:  # whether the pair trains here, and where else the model does
+        from opentrain.recipes.support import support
+
+        try:
+            sup = support(pick.get("base_model") or tf.base_model, pick.get("trainer") or tf.trainer)
+            note = "" if sup.status == "ready" else " " + sup.said()
+        except Exception:  # noqa: BLE001 - a note, never a reason the pick fails
+            note = ""
     return ToolResult("This chat now uses " + " and ".join(said) + " (the project default is unchanged). "
-                      "dataset_recipe shows the new cost.", title="trainer")
+                      "dataset_recipe shows the new cost." + note, title="trainer")
+
+
+def model_search(ctx: ToolContext, query: str = "", trainer: str | None = None, limit: int = 15,
+                 sort: str = "downloads", author: str = "", max_b: float | None = None,
+                 finetunes: bool = False) -> Any:
+    """Any base model on the Hugging Face Hub, each with its size and how it trains on this chat's trainer (as it
+    is, a smoke run first, or the route: another trainer, a framework). Originals only unless ``finetunes``."""
+    from opentrain.kernel import trainfile
+    from opentrain.recipes import models
+    from opentrain.recipes.support import support
+
+    trainer = trainer or trainfile.for_chat(ctx.project, ctx.session_id).trainer
+    try:
+        found = models.search(query, limit=limit if max_b is None else min(50, limit * 3), sort=sort, author=author,
+                              originals=not finetunes)
+    except OSError as exc:
+        raise ToolError(f"The Hugging Face Hub did not answer ({exc}); any model id still works with "
+                        "`recipe trainer base_model=<id>`, which reads it from the Hub when it answers.") from None
+    if max_b is not None:
+        found = [m for m in found if m["params_b"] is None or m["params_b"] <= max_b]
+    out = []
+    for m in found[:limit]:
+        sup = support(m["id"], trainer, look=False, size_b=m["params_b"])
+        out.append({**{k: v for k, v in m.items() if v not in (None, "")}, "url": f"{models.HF}/{m['id']}",
+                    "trains": sup.status, **({"how": sup.said()} if sup.status != "ready" else {})})
+    res = {"trainer": trainer, "models": out,
+           "note": ("Originals only: models released by the lab that made them. finetunes=true adds community "
+                    "fine-tunes, quantized copies and merges, for when the evidence favours one. " if not finetunes
+                    else "") + "Any of these, or any other Hugging Face id: `recipe trainer base_model=<id>` picks "
+                               "it for this chat."}
+    from opentrain.kernel.tools.research import note_links
+
+    note_links(ctx, res)  # a model found here is one a recipe may cite
+    return res
 
 
 def _serve_gpu_moved(ctx: ToolContext) -> str:
@@ -1440,6 +1490,19 @@ def last_smoke(ctx: ToolContext, method: str) -> dict[str, Any] | None:
 # ---------------------------------------------------------------------- jobs
 
 
+def _ways(ctx: ToolContext, method: str | None) -> str:
+    """The ways the chat's model does train, for a launch that cannot go as asked: the agent picks one."""
+    from opentrain.kernel import trainfile
+    from opentrain.recipes.support import support
+
+    try:
+        tf = trainfile.for_chat(ctx.project, ctx.session_id)
+        sup = support(tf.base_model, tf.trainer, method or "sft", look=False)
+    except Exception:  # noqa: BLE001 - the error stands on its own
+        return ""
+    return f" Ways it trains: {sup.said()}" if sup.status == "route" else ""
+
+
 def _smoke_gate(ctx: ToolContext) -> None:
     """Two failed full runs in this chat and no passing smoke run since: the next full run waits for one."""
     from opentrain.kernel.failures import smoke_gate
@@ -1481,12 +1544,18 @@ async def job_start(ctx: ToolContext, epochs: int | None = None, lora_rank: int 
             lora_rank = lora_rank if lora_rank is not None else top.get("lora_rank")
             learning_rate = learning_rate if learning_rate is not None else top.get("learning_rate")
             batch_size = batch_size if batch_size is not None else top.get("batch_size")
+            max_tokens = max_tokens if max_tokens is not None else top.get("max_tokens")
+            from opentrain.kernel.tools.data import designed_options
+
+            opts = designed_options(ctx, t, method, extra)  # the recipe options this run's loop applies
+            extra = {**opts, **(extra or {})} if opts else extra
+            unused = [k for k in unused if k not in opts]
             designed = t.get("variant") or t.get("design") or t.get("name")
     extra = _with_train_gpu(ctx, extra, gpu)
     try:
         est = await asyncio.to_thread(train_estimate, ctx, epochs, lora_rank, method, extra, max_tokens)
-    except (ValueError, RuntimeError) as exc:  # a backend that cannot run this method says why
-        raise ToolError(str(exc)) from None
+    except (ValueError, RuntimeError) as exc:  # a backend that cannot run this method says why, and the ways it can
+        raise ToolError(str(exc) + _ways(ctx, method)) from None
     if not est.get("backend_available"):
         raise ToolError(f"trainer {est['trainer']} is not available here: {est['backend_detail']}")
     if not est.get("examples"):
@@ -1509,7 +1578,9 @@ async def job_start(ctx: ToolContext, epochs: int | None = None, lora_rank: int 
     title = f"{'smoke run: ' if smoke else ''}{est['base_model']} on {est['trainer']}"
     job = _jobs(ctx).track_backend(ctx.session_id, r["job_id"], est["trainer"], title, srv.run.run_id,
                                    r.get("estimate_usd"), smoke=smoke)
+    fw_name = (est.get("trainer_runs") or {}).get("framework")
     ctx.project.store.update("job", job["id"], {"method": method or "sft", "epochs": epochs,  # smoke: method only
+                                                **({"framework": fw_name} if fw_name else {}),
                                                 **({"skip_reason": skip_reason.strip()[:300]}
                                                    if (skip_reason or "").strip() else {})})
     _jobs(ctx).append_log(job["id"], rendering_note(est["base_model"], method or "sft", extra))
@@ -1912,6 +1983,14 @@ def tools() -> list[Tool]:
                            "GPU exactly; 'auto': by model size and method"}}), trainer_set,
           title=lambda a: " ".join(x for x in (a.get("trainer"), a.get("base_model"), a.get("serve_gpu"),
                                                a.get("train_gpu")) if x), changes_state=True),
+        T("model_search", "Search every base model on the Hugging Face Hub, each with its size and how it trains on "
+          "this chat's trainer. Originals from the labs by default; finetunes=true adds community fine-tunes. "
+          "query: words in the id (empty: the most downloaded); author: one org; sort: downloads, likes, trending "
+          "or updated; max_b: largest size in billions; trainer: ask about another.",
+          S({"query": {"type": "string"}, "author": {"type": "string"}, "sort": {"type": "string"},
+             "finetunes": {"type": "boolean"},
+             "max_b": {"type": "number"}, "limit": {"type": "integer"}, "trainer": {"type": "string"}}, []),
+          model_search, title=lambda a: "models: " + (a.get("query") or a.get("author") or "most downloaded")),
         T("backends", "Trainer backends: whether each can run here, which methods its loop runs, and whether it "
                       "trains the base model. Also which recipe settings each applies per method, and other "
                       "frameworks that run there (TRL, ART, SkyRL on modal: pick one with settings "
