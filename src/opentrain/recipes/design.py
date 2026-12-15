@@ -419,7 +419,7 @@ def page(r: Recipe) -> dict[str, Any]:
                        "text": f"{sm['why']} ({_source(sm['url'])}). Only a suggestion: the recipe trains "
                                f"{model} unless you switch."})
     if r.gaps:
-        blocks.append({"type": "callout", "tone": "warn", "title": "Not confirmed", "text": r.gaps})
+        blocks.append({"type": "callout", "tone": "warn", "title": "Not confirmed", "text": r.gaps[:1].upper() + r.gaps[1:]})
 
     folds = []
     if r.sources:
