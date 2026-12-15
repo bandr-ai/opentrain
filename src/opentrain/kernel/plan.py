@@ -380,9 +380,11 @@ def require(project: Any, sid: str, kind: str, smoke: bool = False, about: str |
                 "added": True, "then": [], "smoke": True}
         project.store.update("plan", rec["id"], {"steps": [*rec["steps"], step]})
         return step["id"]
+    ran = [s for s in of_kind if not s.get("skipped") and s.get("job_id") and not s.get("smoke")]
+    of = _root(rec["steps"], ran[-1]["id"]) if ran else None  # the planned step it runs again, if any
     step = {"id": f"a{len(rec['steps']) + 1}", "kind": kind, "label": KINDS[kind].capitalize()[:120],
             "note": "run again after approval", "estimate_usd": 0.0, "minutes": None, "skipped": False,
-            "added": True, "smoke": smoke, **({"about": about} if about else {})}
+            "added": True, "smoke": smoke, **({"about": about} if about else {}), **({"of": of} if of else {})}
     project.store.update("plan", rec["id"], {"steps": [*rec["steps"], step]})
     return step["id"]
 
@@ -491,7 +493,11 @@ def covers(project: Any, sid: str, action: str, metadata: dict[str, Any] | None 
         return {"ok": False}
     step = next((s for s in live if step_id and s["id"] == step_id), None)
     if step is None and action == "spend":
-        return {"ok": True}  # a quick paid look outside any step (an eval on a few training rows): the plan is approved
+        # paid work the plan does not list: the person approved the plan, not this. It asks, with its price
+        usd = metadata.get("usd")
+        price = f"about ${float(usd):.2f}" if isinstance(usd, (int, float)) and not isinstance(usd, bool) else "no price yet"
+        return {"ok": False, "why": f"this paid call is not a step of the approved plan ({price}); approving it "
+                                    "adds it, or add it to the plan (plan_set)"}
     if step is None or action not in ("spend", "upload", "job.start"):
         return {"ok": False}
     if action != "spend":
@@ -541,14 +547,36 @@ def attach(project: Any, sid: str, kind: str, about: str | None = None) -> str:
     return ""
 
 
+def _root(steps: list[dict[str, Any]], step_id: str) -> str:
+    """The planned step a rerun repeats (following ``of`` back), or the step itself."""
+    by = {s["id"]: s for s in steps}
+    seen: set[str] = set()
+    while step_id in by and by[step_id].get("of") and step_id not in seen:
+        seen.add(step_id)
+        step_id = by[step_id]["of"]
+    return step_id
+
+
+def _runs(project: Any, steps: list[dict[str, Any]], root: str) -> list[dict[str, Any]]:
+    """The jobs that ran a planned step: its own and every rerun's."""
+    ids = [s.get("job_id") for s in steps if s.get("job_id") and _root(steps, s["id"]) == root]
+    return [j for j in (project.store.get("job", i) for i in ids) if j]
+
+
 def link(project: Any, sid: str, step_id: str, job_id: str) -> None:
     rec = _record(project, sid)
     if rec is None:
         return
     steps = [{**s, "job_id": job_id} if s["id"] == step_id else s for s in rec["steps"]]
     project.store.update("plan", rec["id"], {"steps": steps})
-    project.store.update("job", job_id, {"plan_id": rec["id"], "plan_revision": rec.get("revision", 1),
-                                         "plan_step_id": step_id})
+    fields: dict[str, Any] = {"plan_id": rec["id"], "plan_revision": rec.get("revision", 1), "plan_step_id": step_id}
+    root = _root(steps, step_id)
+    if root != step_id:  # a rerun: its alerts count what the step's earlier runs cost, against what was approved
+        est = next((s.get("estimate_usd") for s in steps if s["id"] == root), None)
+        earlier = [j for j in _runs(project, steps, root) if j["id"] != job_id]
+        fields.update(plan_estimate_usd=est, plan_runs=len(earlier) + 1,
+                      plan_prior_usd=round(sum(float(j.get("cost_usd") or 0.0) for j in earlier), 4))
+    project.store.update("job", job_id, fields)
 
 
 def show(project: Any, sid: str) -> dict[str, Any] | None:
@@ -576,6 +604,11 @@ def show(project: Any, sid: str) -> dict[str, Any] | None:
                       ("estimate" if cost else None), "result": result,
                       "error": (job or {}).get("error"), "started": t.get("started"), "ended": t.get("ended"),
                       **{k: job[k] for k in ("rungs", "skip_reason") if (job or {}).get(k)}})
+    for st in steps:  # each planned step's cost over all its runs (its own and its reruns'), beside its estimate
+        if not st.get("of"):
+            runs = _runs(project, rec["steps"], st["id"])
+            st["runs_cost_usd"] = round(sum(float(j.get("cost_usd") or 0.0) for j in runs), 2)
+            st["runs"] = len(runs)
     from opentrain.app import artifacts
 
     artifact_id = f"plan-{rec['id']}".lower()
@@ -616,7 +649,8 @@ def _approved_proposal(project: Any, sid: str, kind: str) -> dict[str, Any] | No
         return None
     found = [g for key in dict.fromkeys((root_session(project, sid), sid)) for g in props.live(key)
              if {"job.start", "spend"} & set(g.get("needs") or [])
-             and str(g.get("source") or "").startswith("prp_")]  # a page's go-ahead approves no job kind
+             and str(g.get("source") or "").startswith("prp_")  # a page's go-ahead approves no job kind
+             and not {"job.start", "spend"} & set(g.get("used") or [])]  # one approval, one job: a relaunch asks
     for g in found:
         if kind in (g.get("kinds") or []):
             return g

@@ -243,9 +243,12 @@ function StepRow({ group, n, now, pending, kept, onToggle, disabled, needs, para
   const failed = finished && !!s.error && state !== "succeeded";
   const out = failed ? s.error : (finished || running) ? s.result : null;
   // what it cost beside what was approved, so a step that went over shows it
-  const spentText = s.cost_usd && (running || finished) ? `${s.cost_source === "modal" ? "" : "≈"}${money(s.cost_usd)}` : "";
-  const over = !!(s.cost_usd && s.estimate_usd && s.cost_usd > s.estimate_usd * 1.05);
-  const cost = spentText ? (s.estimate_usd ? `${spentText} of est ${money(s.estimate_usd)}${over ? " · over" : ""}` : spentText)
+  // what the step cost over all its runs (reruns included) beside what was approved, so going over shows
+  const spent = Math.max(s.runs_cost_usd ?? 0, s.cost_usd ?? 0);
+  const spentText = spent && (running || finished || (s.runs ?? 0) > 1) ? `${s.cost_source === "modal" ? "" : "≈"}${money(spent)}` : "";
+  const over = !!(spent && s.estimate_usd && spent > s.estimate_usd * 1.05);
+  const reruns = (s.runs ?? 0) > 1 ? ` · ${s.runs} runs` : "";
+  const cost = spentText ? (s.estimate_usd ? `${spentText} of est ${money(s.estimate_usd)}${over ? " · over" : ""}${reruns}` : `${spentText}${reruns}`)
     : s.estimate_usd ? `est ${money(s.estimate_usd)}` : "";
   const time = elapsed !== null ? dur(elapsed) : s.minutes ? hours(s.minutes) : "";
   const shown = (needs || []).filter((x) => x.name !== "room" && x.state !== "ready");

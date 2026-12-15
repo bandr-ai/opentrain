@@ -172,7 +172,9 @@ def test_the_stop_button_keeps_the_adapter_first_and_cancels_on_a_second_press(t
                         lambda name, state: types.SimpleNamespace(cancel=lambda jid: cancelled.append(jid)))
     got = jobs.cancel(j["id"], keep=True)
     assert asked == ["bj1"] and not cancelled and "keeping the adapter" in got["detail"]
-    jobs.cancel(j["id"], keep=True)  # a second press: the trainer was already asked, so it is cancelled outright
+    again = jobs.cancel(j["id"], keep=True)  # a second Stop (a double click) changes nothing: the adapter is safe
+    assert asked == ["bj1"] and not cancelled and again["stopping"]
+    jobs.cancel(j["id"])  # Cancel is the outright stop
     assert cancelled == ["bj1"]
 
 

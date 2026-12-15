@@ -146,8 +146,8 @@ def test_a_proposal_grant_is_kept_across_a_restart(tmp_path):
     Proposals(project).grant(sid, ["spend", "job.start"], 2.0, source="prp_abcdef", kinds=["eval"])
     again = Proposals(project)  # the server restarted
     assert again.granted(sid, "spend", {"usd": 1.0})
-    assert again.granted(sid, "spend", {"usd": 2.5})  # past the proposal's estimate: counted, not refused
-    assert Proposals(project).grants[sid][0]["spent_usd"] == 3.5  # what it spent is kept across a restart
+    assert not Proposals(project).granted(sid, "spend", {"usd": 2.5})  # one approval, one job: a relaunch asks
+    assert Proposals(project).grants[sid][0]["spent_usd"] == 1.0  # what it spent is kept across a restart
 
 
 # ---------------------------------------------------------------- Modal apps an agent's command starts

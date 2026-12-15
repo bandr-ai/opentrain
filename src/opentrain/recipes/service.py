@@ -134,7 +134,9 @@ def _edited(att: Any) -> bool:
                for m in att.messages or [] for c in m.get("tool_calls") or [])
 
 
-STOP_GRACE_S = 300  # a step is seconds to a couple of minutes, plus saving the adapter
+STOP_GRACE_S = 300  # an SFT step is seconds, plus saving the adapter
+STOP_GRACE_SLOW_S = 900  # RL, rejection and distillation steps sample rollouts first: minutes each
+SLOW_METHODS = ("rl", "rejection", "opd")
 """How long a training job asked to stop at its next step may take before it is cancelled outright."""
 
 
@@ -502,7 +504,9 @@ class RunService:
             out["why"] = (f"stopped early by {why}: it ended at a step and kept the adapter trained so far" if kept
                           else f"stopped by {why}: it did not end at a step, so it was cancelled and nothing was kept")
         asked = self._stop_asked(job_id)
-        if not st.done and asked is not None and time.time() - asked > STOP_GRACE_S:
+        method = str((launched.get("spec") or {}).get("method") or "")
+        grace = STOP_GRACE_SLOW_S if method in SLOW_METHODS else STOP_GRACE_S
+        if not st.done and asked is not None and time.time() - asked > grace:
             # asked to end at its next step and keep its adapter, and still running: stop it outright
             get_backend(launched["backend"], self.state).cancel(job_id)
             out["cancelled"] = "it did not stop at a step in time"

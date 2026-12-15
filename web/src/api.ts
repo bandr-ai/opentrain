@@ -133,6 +133,7 @@ type Experiment = {
 };
 export type Job = {
   pid?: number;
+  stopping?: string;  // asked to end at its next step and keep its adapter
   model?: string;
   provider?: string;
   workdir?: string;
@@ -276,6 +277,8 @@ export type Status = {
 type PlanStepState = "planned" | "ready" | "skipped" | "running" | "succeeded" | "failed" | "cancelled";
 
 export type PlanStep = {
+  runs_cost_usd?: number;  // what the step cost over all its runs (reruns included)
+  runs?: number;
   parallel_group?: string;
   id: string;
   /** A rerun added after approval: the planned step it runs again. */

@@ -125,14 +125,17 @@ class JobContext:
     def log(self, line: str) -> None:
         self.jobs.append_log(self.job_id, line)
 
-    def cost(self, usd: float, source: str = "estimate") -> None:
+    def cost(self, usd: float, source: str = "estimate", final: bool = False) -> None:
         """What the job has spent so far, shown with the job, and where the figure comes from. Past its estimate
-        the agent and the person are told (``failures.over_estimate``); the job goes on."""
+        (or, for a rerun, past what its planned step was approved for) the agent and the person are told
+        (``failures.overruns``); the job goes on. ``final``: the job is ending, so no "still running" alert."""
         self.jobs.store.update("job", self.job_id, {"cost_usd": round(float(usd), 4), "cost_source": source})
-        from opentrain.kernel.failures import over_estimate
+        if final:
+            return
+        from opentrain.kernel.failures import overruns
 
         j = self.jobs.get(self.job_id)
-        if found := over_estimate(j.get("estimate_usd"), usd):
+        if found := overruns(j, usd):
             self.jobs.say_warnings(self.job_id, j, found)
 
     def note(self, **fields: Any) -> None:
@@ -539,7 +542,7 @@ class Jobs:
                 tail = "\n".join(self.logs(job_id, 10))
             except (KeyError, OSError):
                 tail = ""
-            money = all(w["kind"].startswith(("over_estimate", "over_time")) for w in new)
+            money = all(w["kind"].startswith(("over_estimate", "over_time", "plan_step_over")) for w in new)
             advice = ("Do not stop it for this: tell the person and let them decide." if money else
                       "Read its log (jobs logs) before deciding: an image build or a weights download early on is "
                       "not a hang. If the log shows it is stuck or broken, tell the person what you see and ask "
@@ -558,6 +561,8 @@ class Jobs:
         j = self.get(job_id)
         if j["state"] in TERMINAL:
             return j
+        if keep and j.get("stopping"):
+            return j  # already ending at its next step: a second Stop changes nothing (Cancel cancels outright)
         if j.get("backend_job"):
             from opentrain.recipes.backends import get_backend
 
@@ -568,8 +573,9 @@ class Jobs:
                     kept = RunService(self.project.state, "trainer", j["run_id"]).t_train_stop(j["backend_job"], by)
                 except Exception:  # noqa: BLE001 - a job this run did not launch, or an offline trainer: cancel
                     kept = False
-                if kept:
-                    self.store.update("job", job_id, {"detail": "stopping at the next step, keeping the adapter"})
+                if kept:  # kept on the job, not in detail (the trainer's own status overwrites that)
+                    self.store.update("job", job_id, {"stopping": "at its next step, keeping the adapter",
+                                                      "detail": "stopping at the next step, keeping the adapter"})
                     return self.get(job_id)
             get_backend(j["backend"], self.project.state).cancel(j["backend_job"])
             self.store.update("job", job_id, {"detail": "cancelling"})

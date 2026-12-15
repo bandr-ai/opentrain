@@ -399,7 +399,7 @@ def job_command(ctx: ToolContext, title: str, command: str | None = None, workdi
                 spent = (round(usd_per_hour * (time.time() - t0) / 3600, 4)
                          if usd_per_hour else (cost_usd or 0.0))
             if spent:
-                job.cost(spent, (cost_source or "billed") if billed else (source or "estimate"))
+                job.cost(spent, (cost_source or "billed") if billed else (source or "estimate"), final=True)
             if ledger is not None and rid:
                 ledger.settle(rid, spent)
         if code:
@@ -547,7 +547,7 @@ def resume(jobs: Any, j: dict[str, Any]) -> bool:
             spent = (round(per_hour * (time.time() - t0) / 3600, 4)
                      if per_hour else float(estimate or 0.0))
             if spent:
-                job.cost(spent, j.get("provider") or "estimate")
+                job.cost(spent, j.get("provider") or "estimate", final=True)
             if j.get("reservation"):
                 from opentrain.kernel.spend import Ledger
 

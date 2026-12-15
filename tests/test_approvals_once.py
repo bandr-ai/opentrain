@@ -63,9 +63,10 @@ def test_the_plan_step_covers_its_jobs_asks_whatever_they_cost(tmp_path):
     plan.reprice(project, sid, step, 20.0)
     got = plan.show(project, sid)["steps"][0]
     assert got["estimate_usd"] == 5.0 and got["priced_usd"] == 20.0  # the approved estimate stays; the price beside it
-    # a quick look outside any step: the plan is approved, whatever it costs
-    for usd in (1.0, 300.0, None):
-        assert plan.covers(project, sid, "spend", {"usd": usd}, None)["ok"]
+    # paid work the plan does not list asks, with its price: the person approved the plan, not this
+    for usd, price in ((1.0, "about $1.00"), (300.0, "about $300.00"), (None, "no price yet")):
+        got = plan.covers(project, sid, "spend", {"usd": usd}, None)
+        assert not got["ok"] and price in got["why"] and "not a step of the approved plan" in got["why"]
     assert plan.show(project, sid)["steps"][0]["sends"].startswith("the training rows go to your trainer")
 
 
@@ -282,6 +283,7 @@ def test_a_step_approved_with_no_price_goes_on_and_its_cost_counts(tmp_path):
     plan.reprice(project, sid, step, 4.0)
     job = project.store.create("job", {"session_id": sid, "kind": "train", "state": "succeeded", "cost_usd": 50.0})
     plan.link(project, sid, step, job["id"])
-    assert plan.covers(project, sid, "spend", {"usd": 1.0}, None)["ok"]  # what it spent never closes the plan
+    assert not plan.covers(project, sid, "spend", {"usd": 1.0}, None)["ok"]  # unplanned paid work asks
+    assert plan.covers(project, sid, "spend", {"usd": 90.0}, step)["ok"]  # what it spent never closes its step
     assert plan.require(project, sid, "eval")
 

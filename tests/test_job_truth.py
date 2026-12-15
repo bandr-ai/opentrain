@@ -123,6 +123,31 @@ def test_a_paid_job_past_its_expected_time_warns_and_runs_to_the_end(env):
     assert any("past" in t and "expected" in t and "until they say stop" in t for t in env.told)
 
 
+def test_alerts_keep_coming_every_doubling_so_a_job_that_keeps_billing_is_never_silent():
+    kinds = [failures.over_estimate(1.0, c)[0]["kind"] for c in (1.6, 3.1, 6.1, 12.5, 25.0)]
+    assert kinds == ["over_estimate_1.5x", "over_estimate_3x", "over_estimate_6x", "over_estimate_12x",
+                     "over_estimate_24x"]
+    assert [failures.over_time(10, m * 60)[0]["kind"] for m in (11, 21, 41, 81)] == [
+        "over_time_1x", "over_time_2x", "over_time_4x", "over_time_8x"]
+
+
+def test_reruns_of_a_planned_step_are_counted_together_against_what_was_approved(env):
+    project, sid = env.project, env.ctx.session_id
+    plan.set_plan(project, sid, "own-model", [{"kind": "command", "label": "Train", "estimate_usd": 20.0}])
+    plan.approve(project, sid)
+    for i, cost in enumerate((25.0, 30.0)):  # the first run and one rerun, each a bit over on its own
+        step = plan.require(project, sid, "command")
+        j = project.store.create("job", {"session_id": sid, "kind": "command", "title": f"t{i}",
+                                         "state": "succeeded" if i == 0 else "running", "cost_usd": cost})
+        plan.link(project, sid, step, j["id"])
+    rerun = project.store.get("job", j["id"])
+    assert rerun["plan_estimate_usd"] == 20.0 and rerun["plan_prior_usd"] == 25.0 and rerun["plan_runs"] == 2
+    got = failures.overruns(rerun, 30.0)  # $55 over two runs against the $20 approved
+    assert [w["kind"] for w in got] == ["plan_step_over_1.5x"] and "$55.00 over 2 runs" in got[0]["text"]
+    first = plan.show(project, sid)["steps"][0]
+    assert first["runs_cost_usd"] == 55.0 and first["runs"] == 2 and first["estimate_usd"] == 20.0
+
+
 def test_an_overrun_is_named_by_the_highest_multiple_passed():
     assert failures.over_estimate(2.0, 2.9) == []  # inside 1.5x: no alarm
     assert failures.over_estimate(2.0, 3.1)[0]["kind"] == "over_estimate_1.5x"
@@ -137,10 +162,9 @@ def test_a_metered_job_past_its_estimate_warns_and_runs_to_the_end(env):
                cost_usd=0.05, usd_per_hour=360, progress_regex=r"step (\d+)/(\d+)")
     j = _wait(env, jid)
     assert j["state"] == "succeeded", j
-    assert j["cost_usd"] > 0.15  # what it ran, well past the estimate
-    assert "over_estimate_3x" in j["warned"]  # the highest multiple it has passed, said once
-    warned = [t for t in env.told if "more than" in t and "estimate" in t]
-    assert warned and "keeps running" in warned[0] and "Tell the person" in warned[0]
+    assert j["cost_usd"] > 0.15  # what it ran, well past the estimate, and it was never stopped for it
+    # it ended before the meter's next look: not reported as "still running" after it had stopped
+    assert not any("keeps running" in t for t in env.told)
 
 
 def test_a_timeout_fails_the_job_saying_so(env):

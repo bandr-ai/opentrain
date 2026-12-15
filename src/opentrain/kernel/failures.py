@@ -245,7 +245,7 @@ def warnings(job: dict[str, Any], status: dict[str, Any], now: float | None = No
         head, tail = sum(curve[:5]) / 5, sum(curve[-5:]) / 5
         if math.isfinite(head) and tail > head * 1.2:
             out.append({"kind": "loss_rising", "text": f"loss rising: {head:.3f} at the start → {tail:.3f} lately"})
-    out += over_estimate(job.get("estimate_usd"), status.get("cost_usd") or job.get("cost_usd"))
+    out += overruns(job, status.get("cost_usd") or job.get("cost_usd"))
     saved, every = status.get("last_save_at"), status.get("save_every_s")
     if isinstance(saved, (int, float)) and isinstance(every, (int, float)) and now - saved > 2 * every:
         out.append({"kind": "saves_stopped", "text": f"no save for {int((now - saved) // 60)} min (every "
@@ -254,12 +254,22 @@ def warnings(job: dict[str, Any], status: dict[str, Any], now: float | None = No
 
 
 OVER = (1.5, 3.0)
-"""Multiples of its estimate at which a running job's cost is reported, once each. Nothing stops it: only the
-person does (the Stop button, or a limit they gave the agent)."""
+"""The first multiples of its estimate at which a running job's cost is reported; after 3x, every doubling
+(6x, 12x, ...), each said once, so a job that keeps billing is never silent. Nothing stops it: only the person
+does (the Stop button, or a limit they gave the agent)."""
+
+LATE = (1, 2)
+"""The first multiples of a paid job's expected run time at which it is reported; then every doubling."""
 
 
-LATE = (1, 2, 4)
-"""Multiples of a paid job's expected run time at which the agent and the person are told it is still going."""
+def _passed(start: tuple[float, ...], ratio: float) -> float | None:
+    """The highest multiple ``ratio`` has passed: ``start``, then doubling from its last value without end."""
+    if ratio <= start[0]:
+        return None
+    m = max(x for x in start if ratio > x)
+    while ratio > m * 2 and m >= start[-1]:
+        m *= 2
+    return m
 
 
 def over_time(expected_minutes: Any, seconds: float) -> list[dict[str, str]]:
@@ -267,15 +277,14 @@ def over_time(expected_minutes: Any, seconds: float) -> list[dict[str, str]]:
     passed, each its own kind so each is said once. It never stops the job: only the person does."""
     if not (isinstance(expected_minutes, (int, float)) and expected_minutes > 0):
         return []
-    passed = [m for m in LATE if seconds > expected_minutes * 60 * m]
-    if not passed:
+    m = _passed(LATE, seconds / (expected_minutes * 60))
+    if m is None:
         return []
-    m = passed[-1]
     took = f"{seconds / 60:.0f} min" if seconds < 5400 else f"{seconds / 3600:.1f} h"
-    return [{"kind": f"over_time_{m}x",
-             "text": f"it has run {took}, past {'its' if m == 1 else f'{m}x its'} expected {expected_minutes:g} min, "
-                     "and it keeps running (and billing). Tell the person what it has cost, whether it is still "
-                     "making progress, and that it runs until they say stop"}]
+    return [{"kind": f"over_time_{m:g}x",
+             "text": f"it has run {took}, past {'its' if m == 1 else f'{m:g}x its'} expected {expected_minutes:g} "
+                     "min, and it keeps running (and billing). Tell the person what it has cost, whether it is "
+                     "still making progress, and that it runs until they say stop"}]
 
 
 def over_estimate(est: Any, cost: Any) -> list[dict[str, str]]:
@@ -283,14 +292,35 @@ def over_estimate(est: Any, cost: Any) -> list[dict[str, str]]:
     of its own so each is said once."""
     if not (isinstance(est, (int, float)) and est > 0 and isinstance(cost, (int, float))):
         return []
-    passed = [m for m in OVER if cost > est * m]
-    if not passed:
+    m = _passed(OVER, cost / est)
+    if m is None:
         return []
-    m = passed[-1]
     return [{"kind": f"over_estimate_{m:g}x",
              "text": f"it has cost ${cost:.2f}, more than {m:g}x its ${est:.2f} estimate, and it keeps running. "
                      "Tell the person, with whether the run is still improving, so they can decide whether to let "
                      "it finish"}]
+
+
+def over_plan_step(job: dict[str, Any], cost: Any) -> list[dict[str, str]]:
+    """A rerun of a planned step, against what the person approved for that step: what all its runs have cost
+    together (``plan_prior_usd``: the earlier runs, set when the rerun joined the plan)."""
+    est, prior = job.get("plan_estimate_usd"), float(job.get("plan_prior_usd") or 0.0)
+    if not (isinstance(est, (int, float)) and est > 0 and isinstance(cost, (int, float))):
+        return []
+    total = prior + float(cost)
+    m = _passed(OVER, total / est)
+    if m is None:
+        return []
+    runs = int(job.get("plan_runs") or 1)
+    return [{"kind": f"plan_step_over_{m:g}x",
+             "text": f"this planned step has now cost ${total:.2f} over {runs} runs, more than {m:g}x the "
+                     f"${est:.2f} the person approved for it, and this run keeps going. Tell the person, with why "
+                     "it was run again and whether it is improving, so they can decide"}]
+
+
+def overruns(job: dict[str, Any], cost: Any) -> list[dict[str, str]]:
+    """Every money alert a job's cost has reached: against its own estimate, and for a rerun, its step's."""
+    return over_estimate(job.get("estimate_usd"), cost) + over_plan_step(job, cost)
 
 
 def where(job: dict[str, Any]) -> str:

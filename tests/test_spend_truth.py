@@ -426,3 +426,16 @@ def test_threads_reserving_and_settling_at_once_read_whole_lines(tmp_path):
     with ThreadPoolExecutor(max_workers=12) as pool:
         list(pool.map(step, range(600)))  # raises if any read saw half a line
     assert led.committed() == pytest.approx(600 * 0.005) and led.reserved() == 0
+
+
+def test_a_proposal_approves_one_job_and_a_relaunch_asks_again(tmp_path):
+    from opentrain.kernel.proposals import Proposals
+
+    project, sid = _project(tmp_path)
+    project.services["proposals"] = props = Proposals(project)
+    props.grant(sid, ["spend", "job.start"], 5.0, source="prp_000abc123456", kinds=["train"])
+    assert plan.require(project, sid, "train")  # the approved job
+    assert props.granted(sid, "job.start", {}) and props.granted(sid, "spend", {"usd": 60.0})  # whatever it costs
+    assert not props.granted(sid, "spend", {"usd": 5.0})  # a second job under it asks
+    with pytest.raises(plan.PlanError):  # and a relaunch is not covered by that one approval
+        plan.require(project, sid, "train")

@@ -152,13 +152,20 @@ class Proposals:
     # ------------------------------------------------------------------ grants
 
     def granted(self, sid: str, action: str, metadata: dict[str, Any]) -> bool:
-        """True when an approved step covers this action; a spend is recorded on the grant."""
+        """True when an approved step covers this action; a spend is recorded on the grant. A proposal approves
+        one step: each action it lists is covered once (the job it was for), whatever that job costs; doing it
+        again (a relaunch, a second job) asks again. A plan page's go-ahead covers the whole run it showed."""
         for g in self.live(sid):
             if action not in g["needs"]:
                 continue
+            once = str(g.get("source") or "").startswith("prp_")
+            if once and action in (g.get("used") or []):
+                continue
             if action == "spend" and isinstance(metadata.get("usd"), (int, float)):
                 g["spent_usd"] += float(metadata["usd"])
-                self.save(g)
+            if once:
+                g["used"] = [*(g.get("used") or []), action]
+            self.save(g)
             return True
         return False
 
